@@ -37,6 +37,25 @@
   }
   Object.defineProperty(window, 'kodeHost', { value: Object.freeze({ version: 1, request }) })
 
+  if (config.localDsh) window.addEventListener('DOMContentLoaded', () => {
+    const form = document.querySelector('form#token-form input[name="token"]')?.form
+    if (!form) return
+    const controls = document.createElement('p')
+    for (const [text, action] of [['重新连接本机 Kode', 'reconnect-local-dsh'], ['返回 Kode', 'leave']]) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.textContent = text
+      button.onclick = () => request(action)
+      controls.append(button)
+    }
+    form.before(controls)
+    const key = 'kode.local-dsh.last-reconnect'
+    if (Date.now() - Number(sessionStorage.getItem(key)) > 30000) {
+      sessionStorage.setItem(key, String(Date.now()))
+      request('reconnect-local-dsh')
+    }
+  }, { once: true })
+
   // Host → view.
   let layer = null
   const ensureLayer = () => {

@@ -170,15 +170,23 @@ function serve() {
   })
   let ready = false
   let buffer = ''
+  child.stdout.setEncoding('utf8')
   child.stdout.on('data', chunk => {
-    process.stderr.write(chunk)
-    if (ready) return
     buffer += chunk
-    const match = /dsh web: (http:\/\/127\.0\.0\.1:\d+\/\S*)/.exec(buffer)
-    if (!match) return
-    ready = true
-    buffer = ''
-    process.stdout.write(JSON.stringify({ type: 'kode.extension.ready', protocol_version: 1, url: match[1] }) + '\n')
+    let newline
+    while ((newline = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, newline).trimEnd()
+      buffer = buffer.slice(newline + 1)
+      if (line.startsWith('dsh web: http://127.0.0.1:')) {
+        if (ready) continue
+        const url = new URL(line.slice('dsh web: '.length))
+        if (url.hostname !== '127.0.0.1' || !url.searchParams.get('token')) continue
+        ready = true
+        process.stdout.write(JSON.stringify({ type: 'kode.extension.ready', protocol_version: 1, url: url.href }) + '\n')
+      } else {
+        process.stderr.write(line + '\n')
+      }
+    }
   })
   let stopping = false
   const stop = () => {

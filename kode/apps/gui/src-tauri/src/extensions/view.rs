@@ -163,11 +163,12 @@ pub async fn extension_view_show(
     let window = app.get_window("main").ok_or("main window unavailable")?;
     let actions = app.clone();
     let (action_extension, action_view) = (extension.clone(), view.clone());
+    let recovery_label = label.clone();
     let loads = app.clone();
     let builder = WebviewBuilder::new(&label, WebviewUrl::External(url))
         // Let the page take file drops as plain HTML5 events, like in a browser.
         .disable_drag_drop_handler()
-        .initialization_script(embed_script(&contribution))
+        .initialization_script(embed_script(&contribution, extension == "kode.new-ui" && view == "dsh"))
         .on_page_load(move |webview, payload| {
             if payload.event() == PageLoadEvent::Finished {
                 loads.state::<super::ExtensionHost>().views.finish_loading(webview.label());
@@ -182,6 +183,21 @@ pub async fn extension_view_show(
                     .and_then(|(_, value)| serde_json::from_str::<serde_json::Value>(&value).ok())
                     .unwrap_or_default();
                 let action = target.host_str().unwrap_or_default().to_string();
+                if action == "reconnect-local-dsh" {
+                    if action_extension == "kode.new-ui" && action_view == "dsh" {
+                        let app = actions.clone();
+                        let label = recovery_label.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let Some(webview) = app.get_webview(&label) else { return };
+                            let Some(running) = app.state::<super::ExtensionHost>().backends.status("kode.new-ui") else { return };
+                            let Ok(url) = super::backend::validate_url(&running.url) else { return };
+                            if webview.url().is_ok_and(|here| here.origin() == url.origin()) {
+                                let _ = webview.navigate(url);
+                            }
+                        });
+                    }
+                    return false;
+                }
                 tracing::info!(target: "extension", extension = %action_extension, %action, %params, "view action");
                 let _ = actions.emit_to(
                     "main",
@@ -322,7 +338,7 @@ fn platform() -> &'static str {
     }
 }
 
-fn embed_script(view: &ViewSpec) -> String {
+fn embed_script(view: &ViewSpec, local_dsh: bool) -> String {
     let platform = platform();
     let mut attributes = serde_json::Map::new();
     for key in ["*", platform] {
@@ -332,6 +348,7 @@ fn embed_script(view: &ViewSpec) -> String {
     }
     let config = serde_json::json!({
         "platform": platform,
+        "localDsh": local_dsh,
         "attributes": attributes,
         "drag": view.drag_region,
     });
