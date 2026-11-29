@@ -34,7 +34,7 @@ export function installRuntimeInteractions(ctx, bridge) {
     if (!service?.[method]) continue
     const original = service[method]
     const wrapper = function(request) {
-      if (!(bridge.mobileEnabled || bridge.guiEnabled) || !request.agent) return original.call(this, request)
+      if (!(bridge.mobileEnabled || bridge.guiEnabled || (approval && ctx.get?.('webServer'))) || !request.agent) return original.call(this, request)
       const copy = { ...request, [ownership]: true }
       return original.call(this, copy)
     }
@@ -50,7 +50,7 @@ export function installRuntimeInteractions(ctx, bridge) {
       request.signal = outerSignal ? AbortSignal.any([outerSignal, ui.signal]) : ui.signal
       const payload = approval ? {
         request_id: id, question_id: id, source: 'acp_permission', question: request.reason ?? request.toolName,
-        options: [{ label: 'Allow once', option_id: 'allowed-once' }, { label: 'Reject', option_id: 'rejected' }],
+        options: [{ label: '允许一次', option_id: 'allowed-once' }, { label: '拒绝', option_id: 'rejected' }],
       } : { request_id: id, question_id: id, source: 'acp_form', message: '请回答 Agent 的问题', requested_schema: questionSchema(request.questions) }
       const record = (state, extra = {}) => appendPluginRecord(request.agent.session, 'plugin:kode/shared-interaction', { id, kind: 'ask_user_question', payload, state, ...extra })
       const cancel = () => {
@@ -60,7 +60,7 @@ export function installRuntimeInteractions(ctx, bridge) {
       outerSignal?.addEventListener('abort', cancel, { once: true })
       if (outerSignal?.aborted) cancel()
       const pending = {
-        sessionId, cancel,
+        sessionId, cancel, ...(approval ? { approval: payload } : {}),
         answer: response => {
           const value = response.response ?? response
           if (approval) {
@@ -77,10 +77,12 @@ export function installRuntimeInteractions(ctx, bridge) {
       record('open')
       await request.agent.ctx?.sessions?.flush?.(request.agent.session)
       const downstream = Promise.resolve().then(next).then(value => {
-        if (approval && value === 'unavailable') return mobile
+        if (approval && !['allowed-once', 'rejected', 'cancelled'].includes(value)) return mobile
         return value
       }, error => {
-        if (error.code === 'NO_PROVIDER') return mobile
+        // A failed local answerer has made no permission decision. Keep the
+        // shared card available for an explicit answer or outer cancellation.
+        if (approval || error?.code === 'NO_PROVIDER') return mobile
         throw error
       })
       try { return await Promise.race([mobile, downstream]) }

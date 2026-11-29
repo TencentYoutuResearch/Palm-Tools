@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   const { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } = React
   const CARD_SECTIONS = 'conversation.session.panel.section'
   const CARD_ENVIRONMENT = 'conversation.session.panel.environment.row'
-  const { Menu, Modal, Button, Toast, Tooltip, MarkdownText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconAgentPresetOutlineRegular, MenuItemButton, IconFolderCloseRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconPersonalizationOutlineRegular, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconRefreshOutlineRegular, IconSettingsOutlineRegular, IconCheckCircleOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
+  const { IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, MarkdownText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconAgentPresetOutlineRegular, MenuItemButton, IconFolderCloseRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconPersonalizationOutlineRegular, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconRefreshOutlineRegular, IconSettingsOutlineRegular, IconCheckCircleOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
   const markdownLabels = { code: { copyLabel: '复制', copiedLabel: '已复制', toolbarLabels: { codeLabel: '代码', wrapLabel: '自动换行', unwrapLabel: '取消自动换行' } }, footnotes: '脚注' }
   // @include agent-directory.js
   // @include composer.js
@@ -64,13 +64,27 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         return () => { events?.close(); unsubscribe(); transport = undefined }
       }, 'kode.transport-binding')
     })
+    ctx.slots.inject('conversation.input.activity', () => {
+      const seat = 'conversation.input.activity', adapted = new Map()
+      const install = () => {
+        for (const entry of ctx.slots.entries(seat)) {
+          if (adapted.has(entry)) continue
+          const native = entry.component
+          const wrapper = props => props.useSpeechReadiness
+            ? h(VoiceProviderChoice, { ...props, native }) : h(native, props)
+          adapted.set(entry, { native, wrapper }); entry.component = wrapper
+        }
+      }
+      const unsubscribe = ctx.slots.subscribe(seat, install); install()
+      return () => { unsubscribe(); for (const [entry, { native, wrapper }] of adapted) if (entry.component === wrapper) entry.component = native }
+    })
     installInputPresentation(ctx)
     for (const seat of ['conversation.input.dock', 'conversation.composer.bar']) ctx.slots.inject(seat, () => {
       const adapted = new Map()
       const install = () => {
         for (const entry of ctx.slots.entries(seat)) {
           if (seat === 'conversation.input.dock' && entry.options.id !== 'queue' || adapted.has(entry)) continue
-          const native = entry.component, steering = props => h(SteeringControls, { ...props, native, seat })
+          const native = entry.component, steering = props => h(SteeringControls, { ...props, native, seat, slots: ctx.slots })
           const wrapper = seat === 'conversation.composer.bar' ? props => h(ComposerRecall, { ...props, native: steering }) : steering
           adapted.set(entry, { native, wrapper }); entry.component = wrapper
         }
@@ -88,6 +102,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.effect(() => scope.sidebarRightTabs.register({ id: 'kode-goal', kind: 'kode-goal', priority: 'builtin', title: () => 'Goal' }), 'kode-goal-tab')
     })
     loadNativeGoalUi()
+    ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'kode-pending-approvals', order: 10, inject: sessionId => ({ sessionId }) }, props => h(LocalApprovals, { ...props, key: props.sessionId })))
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'kode-goal-bar', order: 100, locale: 'goal', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, GoalBar))
     ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: 'kode-goal', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, GoalSidebar))
     ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: 'kode-goal' }, () => h(React.Fragment, null, h(IconGoalOutlineRegular, { size: 16 }), 'Goal')))

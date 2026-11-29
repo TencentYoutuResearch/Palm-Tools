@@ -103,6 +103,12 @@ export class CodexSession {
       else if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)) {
         const allowed = await this.handlers.approve?.(method, params, this.active.signal)
         result = { decision: allowed ? 'accept' : 'decline' }
+      } else if (method === 'item/permissions/requestApproval') {
+        const permissions = params.permissions
+        if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) throw new Error('Invalid Codex permission request')
+        const reason = [params.reason, '申请权限（仅本轮有效）', JSON.stringify(permissions, null, 2)].filter(Boolean).join('\n')
+        const allowed = await this.handlers.approve?.(method, { ...params, reason }, this.active.signal)
+        result = { permissions: allowed ? permissions : {}, scope: 'turn' }
       } else if (method === 'item/tool/requestUserInput') result = await this.handlers.question?.(params, this.active.signal)
       if (result === undefined) throw new Error(`unsupported Agent request: ${method}`)
       this.rpc.respond(id, result)

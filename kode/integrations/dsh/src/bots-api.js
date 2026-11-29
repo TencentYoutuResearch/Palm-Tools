@@ -26,7 +26,7 @@ const WATCH_ACTIONS = ['watch_upsert', 'watch_toggle', 'watch_delete', 'watch_ru
 const TEMPLATES = new URL('../assets/bot-templates.json', import.meta.url)
 const BUILDER_SKILL = new URL('../assets/skills/kode-bot-builder/SKILL.md', import.meta.url)
 // Fields the dsh view adds; the roster stores everything else.
-const VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'workspace', 'home', 'sessions', 'connectors', 'tone', 'tone_note']
+const VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'workspace', 'home', 'sessions', 'connectors', 'tone', 'tone_note']
 export const storedBot = bot => Object.fromEntries(Object.entries(bot).filter(([key]) => !VIEW_FIELDS.includes(key)))
 let catalog
 function templateCatalog() {
@@ -108,6 +108,8 @@ export function botsView(roster, { runtime, sessions, archived, workspaces, runs
     bots: roster.bots.map(bot => {
       const main = resolvedMainByBot.get(bot.id) ?? (bot.main_session?.runtime === 'dsh' ? bot.main_session.session_id : null)
       const agent = agentFor(runtime, bot.backend_key)
+      const mainSessionId = main && live.has(main) && !archived.has(main) ? main : null
+      const boundProfile = mainSessionId && runtime?.profiles.binding?.(mainSessionId)?.profile
       const home = roster.homes?.[bot.id] ?? null
       const ran = new Set(runs.filter(run => run.bot === bot.id && run.session_uuid).map(run => run.session_uuid))
       const isAdoptedRow = row => rowAliases(row).some(k => adoptedMap[k] === bot.id)
@@ -117,7 +119,7 @@ export function botsView(roster, { runtime, sessions, archived, workspaces, runs
         .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))
       const botConnectors = connectors.filter(row => row.bot_id === bot.id)
       const voice = normalizeTone(voices?.[bot.id]?.tone ?? bot.tone ?? DEFAULT_TONE, voices?.[bot.id]?.tone_note ?? bot.tone_note ?? '')
-      return { ...bot, workspace: roster.workspaces?.[bot.id] ?? bot.default_cwd ?? null, home, agent: agent?.name ?? null, agent_type: agent?.type ?? null, agent_id: agent?.id ?? null, main_session_id: main && live.has(main) && !archived.has(main) ? main : null, sessions: owned, connectors: botConnectors, tone: voice.tone, tone_note: voice.tone_note }
+      return { ...bot, workspace: roster.workspaces?.[bot.id] ?? bot.default_cwd ?? null, home, agent: agent?.name ?? null, agent_type: agent?.type ?? null, agent_id: agent?.id ?? null, main_session_id: mainSessionId, main_agent_mismatch: Boolean(agent && boundProfile && boundProfile.id !== agent.id), sessions: owned, connectors: botConnectors, tone: voice.tone, tone_note: voice.tone_note }
     }),
     root: roster.root ?? null,
     default_root: roster.default_root ?? null,
@@ -476,6 +478,27 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
           const beforeIds = !input.bot.id && hasVoice
             ? new Set((await backend.call(BOTS).catch(() => null))?.bots?.map(row => row.id) ?? [])
             : null
+          if (input.bot.id) {
+            const current = (await backend.call(BOTS)).bots.find(row => row.id === input.bot.id)
+            const main = current?.main_session
+            const changed = current && (current.backend_key !== input.bot.backend_key || (current.model ?? null) !== (input.bot.model ?? null))
+            const runtime = ctx.get('kodeAgents')
+            const agent = agentFor(runtime, input.bot.backend_key)
+            const boundProfile = main?.runtime === 'dsh' && runtime?.profiles.binding?.(main.session_id)?.profile
+            const mismatched = agent && boundProfile && boundProfile.id !== agent.id
+            if ((changed || mismatched) && main?.runtime === 'dsh') {
+              const archived = ctx.get('workspaceRegistry')?.archivedSessionIds ?? []
+              const sessions = (await ctx.get('sessionController')?.list({}))?.items ?? []
+              if (!new Set(archived).has(main.session_id) && sessions.some(row => row.sessionId === main.session_id)) {
+                if (!agent || !runtime.selectConversation) throw new Error('此 Agent 暂不可用，请稍后重新保存。')
+                await runtime.selectConversation({
+                  sessionId: main.session_id,
+                  profileId: agent.id,
+                  model: input.bot.model || undefined,
+                }, { allowAgentSwitch: true, resetModel: !input.bot.model })
+              }
+            }
+          }
           await backend.call(BOTS, { ...input, bot: storedBot(input.bot) })
           // Every bot has its own folder from the start.
           const after = await homes()

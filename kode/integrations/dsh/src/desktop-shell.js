@@ -11,7 +11,7 @@ export function screenCutouts(rows, previous = new Map()) {
     return cutout ? [[row.id, cutout]] : []
   }))
 }
-export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notification, shell }) {
+export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notification, shell, Menu }) {
   const executable = process.platform === 'darwin' ? findDevelopmentRuntime(process.execPath) : null
   if (executable) {
     void app.whenReady().then(() => {
@@ -83,6 +83,11 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
     screen.on('display-metrics-changed', changed)
     screen.on('display-added', changed)
     screen.on('display-removed', changed)
+  })
+  ipcMain.handle('kode-desktop:dictate', event => {
+    const window = owner(event)
+    if (process.platform !== 'darwin' || !window?.isFocused()) throw new Error('请先聚焦当前对话输入框')
+    Menu.sendActionToFirstResponder('startDictation:')
   })
   ipcMain.handle('kode-desktop:notification-settings', event => {
     if (!owner(event)) throw new Error('Owned application window required')

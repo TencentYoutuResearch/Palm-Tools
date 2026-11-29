@@ -42,5 +42,8 @@ export function patchDesktopSources(main, preload, bridgeSpecifier) {
   }
   `
   }
+  if (!preload.includes('kode-desktop:dictate')) preload = preload.replace(
+    "contextBridge.exposeInMainWorld('kodeDesktop', {",
+    "contextBridge.exposeInMainWorld('kodeDesktop', {\n      dictate: process.platform === 'darwin' ? () => ipcRenderer.invoke('kode-desktop:dictate') : undefined,")
   return { main, preload }
 }

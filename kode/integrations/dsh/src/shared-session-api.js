@@ -9,6 +9,11 @@ export function registerSharedSessionApi(ctx, backend) {
     try {
       if (req.method === 'GET') {
         const query = new URL(req.url, 'http://localhost').searchParams
+        if (query.has('approvals')) {
+          const sessionId = query.get('approvals')
+          const pending = ctx.get('kodeRuntimeBridge')?.pending
+          return send(200, { approvals: [...(pending?.values() ?? [])].filter(row => row.sessionId === sessionId && row.approval).map(row => row.approval) })
+        }
         const id = Number(query.get('id'))
         if (!Number.isSafeInteger(id) || id < 1) return send(400, { error: 'Session identity required' })
         const value = await backend.call(`/api/v1/messaging/runtime/history?id=${id}`)
@@ -18,6 +23,12 @@ export function registerSharedSessionApi(ctx, backend) {
       let body = ''
       for await (const chunk of req) { body += chunk; if (body.length > 128 * 1024) return send(413, { error: 'Message too large' }) }
       const input = JSON.parse(body)
+      if (input.kind === 'local_approval') {
+        if (!req.headers['content-type']?.startsWith('application/json')) return send(415, { error: 'JSON required' })
+        const bridge = ctx.get('kodeRuntimeBridge')
+        if (!bridge?.pending.get(input.payload?.request_id)?.approval) return send(409, { error: '审批已结束' })
+        return send(200, await bridge.answer(input.session_id, input.payload, 'answer'))
+      }
       if (!['input', 'interrupt', 'answer', 'plan_response', 'model', 'mode'].includes(input.kind)) return send(400, { error: 'Unsupported session operation' })
       return send(200, await backend.call('/api/v1/messaging/runtime/command', { session_id: input.session_id, kind: input.kind, payload: input.payload, request_id: input.request_id ?? randomUUID() }))
     } catch (error) { return send(400, { error: error.message }) }
