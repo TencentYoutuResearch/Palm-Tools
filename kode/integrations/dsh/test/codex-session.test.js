@@ -232,3 +232,19 @@ test('Codex lists desktop and CLI threads across workspaces and pages through it
     assert.ok(!records.some(row => ['thread/start', 'thread/resume', 'thread/unarchive'].includes(row.method)))
   } finally { await session.close(); await rm(root, { recursive: true, force: true }) }
 })
+
+test('Codex explicit permissions show the requested scope and grant only for the turn', async () => {
+  const permissions = { network: { enabled: true } }
+  for (const allowed of [true, false]) {
+    const session = new CodexSession({}, tmpdir(), { approve: async (_, request) => {
+      assert.match(request.reason, /network/)
+      return allowed
+    } })
+    session.active = { signal: new AbortController().signal }
+    session.threadId = 'current'
+    let reply
+    session.rpc = { respond: (_, result) => { reply = result } }
+    await session.answer({ id: 1, method: 'item/permissions/requestApproval', params: { threadId: 'current', permissions } })
+    assert.deepEqual(reply, { permissions: allowed ? permissions : {}, scope: 'turn' })
+  }
+})

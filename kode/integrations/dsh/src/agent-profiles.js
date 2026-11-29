@@ -154,6 +154,18 @@ export class AgentProfiles {
       return binding
     })
   }
+  switchConversationProfile(sessionId, profileId, previousProfileId) {
+    return this.update(state => {
+      const previous = Object.hasOwn(state.bindings, sessionId) ? state.bindings[sessionId] : undefined
+      if (previous && previous.profile.id !== previousProfileId) throw new Error('会话 Agent 已变更，请重新保存。')
+      const profile = state.profiles.find(row => row.id === profileId)
+      if (!profile) throw new Error('unknown Agent profile')
+      const supersededThreads = [...new Set([...(previous?.supersededThreads ?? []), previous?.threadId].filter(Boolean))]
+      const binding = { profile, revision: profileRevision(profile), seenInputs: previous?.seenInputs ?? [], agentSwitchBootstrap: true, supersededThreads }
+      Object.defineProperty(state.bindings, sessionId, { value: binding, enumerable: true, configurable: true, writable: true })
+      return binding
+    })
+  }
   patchBinding(sessionId, patch) {
     return this.update(state => {
       if (!Object.hasOwn(state.bindings, sessionId)) throw new Error('unknown Agent session binding')

@@ -58,7 +58,51 @@
     }, [recall])
     return h(native, { ...props, keyboard: recall?.keyboard ?? keyboard })
   }
-  function SteeringControls({ native, seat, ...props }) {
+  function VoiceProviderChoice({ native, ...props }) {
+    const ready = props.useSpeechReadiness(state => {
+      const catalog = state.catalog
+      const provider = catalog?.providers.find(row => row.id === catalog.selection.providerId)
+      return state.connected && ['ready', 'standby', 'waking'].includes(provider?.preparation.phase)
+    })
+    return ready ? h(native, props) : h(SystemVoiceInput, { key: props.sessionId, input: props.inputActions, locked: props.locked })
+  }
+  function SystemVoiceInput({ input, editor, locked }) {
+    const recognition = useRef(null)
+    const [listening, setListening] = useState(false), [notice, setNotice] = useState('')
+    useEffect(() => () => {
+      const current = recognition.current
+      recognition.current = null
+      current?.abort()
+    }, [])
+    const start = async () => {
+      if (recognition.current) { recognition.current.stop(); return }
+      setNotice('')
+      const field = editor?.getRootElement() ?? (document.activeElement?.isContentEditable ? document.activeElement : null)
+      field?.focus()
+      try {
+        if (window.kodeDesktop?.dictate && field === document.activeElement) { await window.kodeDesktop.dictate(); return }
+        const Speech = window.SpeechRecognition ?? window.webkitSpeechRecognition
+        if (!Speech) { setNotice('请在输入框中使用系统听写快捷键'); return }
+        const span = input.captureInsertion(), current = new Speech()
+        recognition.current = current
+        current.lang = document.documentElement.lang || navigator.language
+        current.onresult = event => {
+          if (recognition.current !== current) return
+          const text = Array.from(event.results).filter(row => row.isFinal).map(row => row[0].transcript).join('')
+          if (text && !input.insertText(text, span)) setNotice(text)
+        }
+        current.onerror = () => { if (recognition.current === current) setNotice('听写未完成，请检查麦克风权限或使用系统听写快捷键') }
+        current.onend = () => { if (recognition.current === current) { recognition.current = null; setListening(false) } }
+        current.start()
+        setListening(true)
+      } catch (error) { recognition.current = null; setListening(false); setNotice(error.message) }
+    }
+    const label = listening ? '停止听写' : '语音输入'
+    return h(React.Fragment, null, h('button', { type: 'button', className: 'kode-voice-trigger', title: label, 'aria-label': label, 'aria-pressed': listening,
+      disabled: locked || !input, onMouseDown: event => event.preventDefault(), onClick: start }, h(IconMicrophoneOutlineRegular ?? 'span', { size: 18 }, IconMicrophoneOutlineRegular ? undefined : '听写')),
+      notice && h('span', { role: 'status' }, notice))
+  }
+  function SteeringControls({ native, seat, slots, ...props }) {
     const binding = props.useProjection('kodeAgent')
     const capable = ['codex', 'claude', 'cursor', 'codebuddy'].includes(binding?.type)
     if (seat === 'conversation.composer.bar' || props.keyboard) {
@@ -67,6 +111,12 @@
         steerQueue: () => {},
       })
       return h(native, { ...props, keyboard,
+        renderSlot: (name, options) => {
+          if (name === 'conversation.input.activity' && !slots.entries(name).length) {
+            return h(SystemVoiceInput, { key: props.sessionId, input: props.inputActions, editor: keyboard?.editor, locked: options.locked })
+          }
+          return props.renderSlot(name, options)
+        },
         useBusyEnter: capable ? props.useBusyEnter : select => props.useBusyEnter(() => select('queue')),
         useInput: capable ? props.useInput : select => props.useInput(input => select(input ? { ...input, queue: [] } : input)),
       })

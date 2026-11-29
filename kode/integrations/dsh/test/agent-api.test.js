@@ -162,5 +162,21 @@ test('Agent configuration API admits only the dsh owner and preserves identity w
     assert.equal((await request({ action: 'save', profile: { name: 'Hidden', type: 'dsh' } })).status, 400)
     assert.equal((await request({ action: 'select', profileId: 'native', sessionId: agent.id })).status, 400)
     assert.equal(profiles.binding(agent.id).profile.executable, 'tcodex')
+    agent.isKodeNativeAgent = true
+    agent.runMaintenance = async job => job()
+    turns = 1
+    const closed = []
+    service.adapter.closeSession = async id => { closed.push(id) }
+    await profiles.patchBinding(agent.id, { threadId: 'previous-native-thread', seenInputs: ['already-sent'] })
+    const switched = await service.selectConversation({ sessionId: agent.id, profileId: one.profile.id, model: 'fixture' }, { allowAgentSwitch: true })
+    assert.equal(switched.selected.provider, `kode-agent-${one.profile.id}`)
+    assert.equal(switched.selected.model, 'fixture')
+    assert.deepEqual(closed, [agent.id])
+    const switchedBinding = profiles.binding(agent.id)
+    assert.equal(switchedBinding.profile.id, one.profile.id)
+    assert.equal(switchedBinding.threadId, undefined)
+    assert.equal(switchedBinding.agentSwitchBootstrap, true)
+    assert.deepEqual(switchedBinding.seenInputs, ['already-sent'])
+    assert.deepEqual(switchedBinding.supersededThreads, ['previous-native-thread'])
   } finally { await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true }) }
 })

@@ -25,13 +25,41 @@
         spec.type === 'number' || spec.type === 'integer' ? h('input', { type: 'number', step: spec.type === 'integer' ? 1 : 'any', min: spec.minimum, max: spec.maximum, required, value: value ?? '', onChange: event => set(event.target.value === '' ? undefined : Number(event.target.value)) }) :
         h(React.Fragment, null, (choices.length || spec.items?.oneOf?.length) && h('p', { className: 'kode-config-note' }, `可选：${(choices.length ? choices.map(choice => choice.label) : spec.items.oneOf.map(choice => choice.title ?? choice.const)).join('；')}${spec.type === 'array' ? '（每行填写一项）' : ''}`), h('textarea', { rows: 2, required, minLength: spec.minLength, maxLength: spec.maxLength, value: Array.isArray(value) ? value.join('\n') : value ?? '', onChange: event => set(spec.type === 'array' ? event.target.value.split('\n').filter(value => value.trim()) : event.target.value) })))
     }
-    return h('fieldset', { disabled: busy || done || resolved },
+    return h('fieldset', { className: p.source === 'acp_permission' ? 'kode-permission-actions' : undefined, disabled: busy || done || resolved },
       p.message && h(MarkdownText, { text: p.message, labels: markdownLabels }),
-      p.source === 'acp_permission' ? p.options.map(option => h(Button, { key: option.option_id, onClick: () => void respond({ optionId: option.option_id }) }, option.label)) :
+      p.source === 'acp_permission' ? p.options.map(option => h(Button, { key: option.option_id, variant: option.option_id === 'allowed-once' ? 'primary' : undefined, onClick: () => void respond({ optionId: option.option_id }) }, option.label)) :
       p.requested_schema ? h('form', { onSubmit: event => { event.preventDefault(); void respond(p.source === 'acp_questions' ? { decision: 'allow', content: values } : { action: 'accept', content: values }) } }, ...Object.entries(p.requested_schema.properties ?? {}).map(([key, spec]) => field(key, spec)), h(Button, { type: 'submit', variant: 'primary' }, '提交回答'), h(Button, { type: 'button', onClick: () => void respond(p.source === 'acp_questions' ? { decision: 'deny' } : { action: 'cancel' }) }, '取消')) :
       event.type === 'plan_proposed' ? h(React.Fragment, null, h(Button, { onClick: () => void act('plan_response', { plan_id: id, accept: true }) }, '批准计划'), h(Button, { onClick: () => void act('plan_response', { plan_id: id, accept: false }) }, '拒绝')) :
       (p.options ?? []).map((option, index) => h(Button, { key: index, onClick: () => void act('answer', { question_id: id, choice_index: index, submit: true }) }, typeof option === 'string' ? option : option.label ?? option.text)),
       (done || resolved) && h('p', { role: 'status', className: 'kode-config-note' }, '已处理'), h(Failure, { text: error }))
+  }
+  function LocalApprovals({ sessionId }) {
+    const host = transport?.current ?? 'local'
+    const [rows, setRows] = useState([])
+    useEffect(() => {
+      const controller = new AbortController()
+      let timer
+      const refresh = async () => {
+        try {
+          const response = await fetchHost('/api/kode/shared-session?approvals=' + encodeURIComponent(sessionId), { credentials: 'same-origin', cache: 'no-store', signal: controller.signal }, host)
+          if (response.ok) {
+            const value = await parseHostJson(response)
+            if (!controller.signal.aborted) setRows(value.approvals ?? [])
+          }
+        } catch {} finally {
+          if (!controller.signal.aborted) timer = setTimeout(refresh, 1500)
+        }
+      }
+      void refresh()
+      return () => { controller.abort(); clearTimeout(timer) }
+    }, [sessionId, host])
+    const operate = async (_, payload) => {
+      const response = await fetchHost('/api/kode/shared-session', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'local_approval', session_id: sessionId, payload }) }, host)
+      if (!response.ok) throw new Error((await parseHostJson(response)).error ?? '审批提交失败')
+    }
+    return rows.map(payload => h('section', { key: payload.request_id, className: 'kode-permission-card', 'aria-label': '操作审批' },
+      h('strong', null, '允许此操作？'), h('pre', null, payload.question),
+      h(SharedInteraction, { event: { payload }, operate })))
   }
   function SharedConversation({ target }) {
     const { session, host } = target

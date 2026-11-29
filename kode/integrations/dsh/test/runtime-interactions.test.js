@@ -65,3 +65,16 @@ test('mobile questions survive the real service request copy and return structur
   } finally { await h.close() }
   assert.throws(() => questionAnswer([{ id: 'one' }], { action: 'cancel' }), /cancelled/)
 })
+
+test('a disconnected local approval UI leaves the shared card answerable', async () => {
+  const h = await fixture()
+  try {
+    h.ctx.on('approval/request', () => { throw new Error('UI disconnected') })
+    const outcome = h.ctx.approval.request({ agent: h.agent, toolName: 'shell' })
+    const [id, request] = await pending(h.bridge)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.ok(h.bridge.pending.has(id))
+    request.answer({ response: { optionId: 'rejected' } })
+    assert.equal(await outcome, 'rejected')
+  } finally { await h.close() }
+})

@@ -340,7 +340,7 @@
   }
   // Fields the dsh view adds to a bot; the roster stores the rest.
   // (`tone` and `tone_note` are forwarded on upsert and stripped by the server before Rust.)
-  const BOT_VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'workspace', 'home', 'sessions', 'connectors']
+  const BOT_VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'workspace', 'home', 'sessions', 'connectors']
   function storedBotFields(bot) {
     const stored = Object.fromEntries(Object.entries(bot).filter(([key]) => !BOT_VIEW_FIELDS.includes(key)))
     return { ...stored, model: stored.model?.trim?.() || null, tagline: stored.tagline?.trim() || null }
@@ -562,7 +562,11 @@
       catch (failure) { setError(failure.message) } finally { setBusy(false) }
     }
     // Skills change on their own; saving the profile keeps the latest ones.
-    const save = () => run({ action: 'upsert', bot: { ...storedBotFields(draft), skills: bot.skills ?? [] } })
+    const needsAgentSync = tab === 'run' && bot.main_agent_mismatch
+    const save = async () => {
+      const next = await run({ action: 'upsert', bot: { ...storedBotFields(draft), skills: bot.skills ?? [] } })
+      if (next && bot.main_session_id) await directory(bot.main_session_id, 'local').load(true)
+    }
     const set = patch => setDraft({ ...draft, ...patch })
     const field = (label, key, props = {}) => h('label', { className: 'kode-field' }, h('span', null, label), h(props.rows ? 'textarea' : 'input', { value: draft[key] ?? '', disabled: busy, onChange: event => set({ [key]: event.target.value }), ...props }))
     const agents = data.agents.map(agent => ({ value: agent.backend_key, label: agent.name }))
@@ -589,6 +593,7 @@
       : tab === 'run' ? h('div', { className: 'kode-bot-run-form' },
         h(SelectField, { label: 'Agent', value: draft.backend_key, options: agents, disabled: busy, onChange: value => set({ backend_key: value, model: null }) }),
         h(BotModelPicker, { profileId: data.agents.find(agent => agent.backend_key === draft.backend_key)?.profile_id, model: draft.model, disabled: busy, onChange: value => set({ model: value || null }) }),
+        (needsAgentSync || draft.backend_key !== bot.backend_key) && h('span', { className: 'kode-config-note' }, '保存后，伙伴会在原对话里使用所选 Agent 和模型继续。'),
         h(SelectField, { label: '权限上限', value: draft.permission_ceiling, options: BOT_CEILINGS, disabled: busy, onChange: value => set({ permission_ceiling: value }) }),
         h(SelectField, { label: '默认工作区', value: draft.default_cwd ?? '', options: places, disabled: busy, onChange: value => set({ default_cwd: value || null }) }),
         h(SelectField, { label: '对外消息（企业微信等）', value: draft.outbound ?? 'direct', options: BOT_OUTBOUND, disabled: busy, onChange: value => set({ outbound: value === 'direct' ? null : value }) }),
@@ -625,7 +630,7 @@
       editable && h('footer', { className: 'kode-bot-settings-foot' },
         dirty && h('span', { className: 'kode-secondary' }, '有未保存的修改'),
         h(Button, { variant: 'outline', disabled: busy || !dirty, onClick: () => setDraft({ ...bot }) }, '撤销修改'),
-        h(Button, { variant: 'primary', disabled: busy || !dirty || !draft.name?.trim() || !draft.backend_key, onClick: () => void save() }, busy ? '保存中…' : '保存')))
+        h(Button, { variant: 'primary', disabled: busy || (!dirty && !needsAgentSync) || !draft.name?.trim() || !draft.backend_key, onClick: () => void save() }, busy ? '保存中…' : needsAgentSync && !dirty ? '同步到原对话' : '保存')))
   }
   // Where bots without a chosen workspace keep their own folder.
   function BotsRoot({ data, busy, act }) {

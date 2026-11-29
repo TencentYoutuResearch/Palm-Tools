@@ -13,7 +13,7 @@ import { mountNativeCommands } from './native-commands.js'
 import { humanInput, terminalOnlyCommands } from './native-commands.js'
 import { pendingShellContext } from './native-shell.js'
 import { classifyCommands } from './command-skills.js'
-import { branchHistoryInput, claudeHistoryBoundary, editedHistoryInput, latestHistoryEdit, nativeHistoryBoundary, rejectedLegacyHistory } from './history-edit.js'
+import { branchHistoryInput, claudeHistoryBoundary, editedHistoryInput, latestHistoryEdit, nativeHistoryBoundary, rejectedLegacyHistory, switchedAgentHistoryInput } from './history-edit.js'
 import { forkHistoryInput, isParentStillAtBoundary } from './session-fork.js'
 import { nativeInput } from './native-input.js'
 import { SessionAppearance } from './session-appearance.js'
@@ -361,7 +361,7 @@ export class AgentRuntimeAdapter {
       const editState = agent.ctx.sessionProjections?.stateOf(agent.session, 'kodeHistoryEdits')
       const edit = editState ? editState.lastEditSeq === null ? undefined : agent.session.eventAt(editState.lastEditSeq)
         : latestHistoryEdit(agent.session.snapshotEvents?.() ?? [])
-      const rewind = edit && binding.historyEditId !== edit.data.id ? edit : undefined
+      const rewind = !binding.agentSwitchBootstrap && edit && binding.historyEditId !== edit.data.id ? edit : undefined
       if (rewind) {
         // The visible edit must survive a restart before the CLI is rewound.
         await agent.ctx.sessions.flush(agent.session)
@@ -385,7 +385,9 @@ export class AgentRuntimeAdapter {
         this.live.set(agent.id, runtime)
         binding = this.profiles.binding(agent.id) ?? binding
       }
-      const history = edit
+      const history = binding.agentSwitchBootstrap
+        ? switchedAgentHistoryInput(agent.session, messages.map(message => message.id))
+        : edit
         ? binding.historyEditBootstrap ? editedHistoryInput(agent.session, edit) : []
         : binding.forkBootstrap
           ? forkHistoryInput(agent.session)
@@ -404,7 +406,7 @@ export class AgentRuntimeAdapter {
       const skillNames = messages.flatMap(message => [...(['user', 'human'].includes(message.source?.kind) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('\n') : '').matchAll(/(?:^|\s)\$([a-zA-Z][a-zA-Z0-9_:-]*)\b/g)].map(match => match[1]))
       // Commit admission before sending. A crash cannot automatically repeat a
       // native turn with potentially irreversible tools; the user may follow up.
-      await this.profiles.patchBinding(agent.id, { ...(binding.historyEditBootstrap ? { historyEditBootstrap: false } : {}), ...(binding.forkBootstrap ? { forkBootstrap: false } : {}), ...(!edit && !binding.forkBootstrap && history.length ? { historyBootstrapped: true } : {}), seenInputs: [...seen, ...messages.map(m => m.id)], inFlight: { inputIds: messages.map(m => m.id), startedAt: Date.now() } })
+      await this.profiles.patchBinding(agent.id, { ...(binding.agentSwitchBootstrap ? { agentSwitchBootstrap: false, ...(edit ? { historyEditId: edit.data.id } : {}) } : {}), ...(binding.historyEditBootstrap ? { historyEditBootstrap: false } : {}), ...(binding.forkBootstrap ? { forkBootstrap: false } : {}), ...(!edit && !binding.forkBootstrap && history.length ? { historyBootstrapped: true } : {}), seenInputs: [...seen, ...messages.map(m => m.id)], inFlight: { inputIds: messages.map(m => m.id), startedAt: Date.now() } })
       if (context.length) appendPluginRecord(agent.session, 'plugin:kode/shell-context-consumed', { ids: context.map(row => row.id) })
       await agent.ctx.parallel('session/flush', agent.session)
       let text = '', reasoning = '', textIndex, reasoningIndex, textItemId, nextIndex = 0

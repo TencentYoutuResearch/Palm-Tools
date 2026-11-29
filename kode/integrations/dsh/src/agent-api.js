@@ -22,6 +22,82 @@ export function registerAgentApi(ctx, service) {
   const modelsFor = async (profile, catalog, modelHint) => profile
     ? (adapter.listModels ? await adapter.listModels(profileRoute(profile.id), profile, modelHint) : catalog.groups.find(g => g.id === profileRoute(profile.id))?.models ?? []).filter(m => m.id !== 'default' || m.fastCapability)
     : catalog.groups.filter(g => !g.id.startsWith('kode-agent-')).flatMap(g => g.models.map(m => ({ ...m, provider: g.id })))
+  async function selectConversation(input, { allowAgentSwitch = false, resetModel = false } = {}) {
+    const found = await controller().resolveAgent(input.sessionId)
+    if (found.error) throw new Error(found.error.message)
+    let agent = found.agent
+    const binding = profiles.binding(agent.id)
+    const profile = binding?.profile.id === input.profileId ? binding.profile : profiles.get(input.profileId)
+    if (!profile || !available(profile)) throw new Error('此 Agent 的执行插件已拔出。')
+    if (!SUPPORTED_AGENT_TYPES.includes(profile.type)) throw new Error(`Persistent ${profile.type} adapter is not installed`)
+    const position = positionOf(agent)
+    const currentProfileId = binding?.profile.id ?? profiles.list().find(p => profileRoute(p.id) === selected(agent)?.provider)?.id ?? profiles.list().find(p => p.type === 'dsh')?.id
+    const switchAgent = currentProfileId !== profile.id
+    if (switchAgent && !allowAgentSwitch) {
+      if (position?.lastTurn > 0 || agent.status !== 'idle') throw new Error('Start a new conversation to change its Agent; the current conversation retains its history and runtime.')
+      // A draft with nothing in its log may still hold a native thread from a
+      // send whose turn never reached the log; it is not this conversation's history.
+      const empty = !agent.session.snapshotEvents?.().some(event => ['turn/start', 'user/message', 'assistant/message', 'request/header'].includes(event.type))
+      if (empty && profiles.binding(agent.id)?.threadId) await adapter.closeSession?.(agent.id)
+      await profiles.clearUnusedBinding(agent.id, { empty })
+    }
+    let provider, model, reasoningEffort, selectedModel, fast, requestedFast
+    {
+      provider = profileRoute(profile.id)
+      const prior = selected(agent), inheritDefaults = input.model === undefined && (resetModel || !binding || currentProfileId !== profile.id || prior?.provider !== provider || !prior.model || prior.model === 'default')
+      const defaults = inheritDefaults ? profiles.defaultModelFor?.(profile.id) : undefined
+      requestedFast = input.fast ?? defaults?.fast
+      const models = await modelsFor(profile, { groups: [] }, input.model ?? (!resetModel && prior?.provider === provider ? prior.model : undefined))
+      if (!models.length) throw new Error('无法读取此 Agent 的模型，请检查可执行文件和登录状态后重试。')
+      model = input.model ?? (!resetModel && prior?.provider === provider && prior.model !== 'default' ? prior.model : undefined) ?? defaults?.model ?? profile.defaultModel ?? models.find(m => m.isDefault)?.id ?? models[0].id
+      model = resolveAdvertisedModel(models, model)
+      selectedModel = models.find(row => row.id === model)
+      if (requestedFast !== undefined) {
+        if (typeof requestedFast !== 'boolean') throw new Error('Fast 必须是布尔值。')
+        const capability = selectedModel.fastCapability
+        if (!capability) throw new Error('此模型未公布 Fast 模式。')
+        if (capability.transport === 'model-variant') {
+          model = resolveAdvertisedModel(models, requestedFast ? capability.fastModelId : capability.standardModelId)
+          selectedModel = models.find(row => row.id === model)
+        }
+      }
+      const efforts = selectedModel.reasoningEfforts ?? []
+      const sameModel = !inheritDefaults && prior?.provider === provider && (prior.model === model || requestedFast !== undefined && prior.model === input.model)
+      reasoningEffort = input.reasoningEffort ?? (sameModel ? prior.reasoningEffort : undefined) ?? defaults?.reasoningEffort ?? selectedModel.defaultReasoningEffort
+      if (reasoningEffort && !efforts.some(row => row.id === reasoningEffort)) {
+        if (input.reasoningEffort) throw new Error('此模型未公布该推理强度，请重新选择。')
+        reasoningEffort = selectedModel.defaultReasoningEffort
+      }
+      fast = effectiveFast(ctx.sessionProjections.stateOf(agent.session, 'kodeFast'), { provider, model }, selectedModel)
+    }
+    // Verify the route before committing the profile binding; no executable is
+    // launched by changing the selector (only bounded model discovery runs).
+    const selectedRoute = {provider,model,...(reasoningEffort ? { reasoningEffort } : {})}
+    if (allowAgentSwitch && (!agent.isKodeNativeAgent || agent.status !== 'idle')) throw new Error('请等待伙伴结束当前一轮，再保存 Agent 和模型。')
+    let rebound = false
+    if (typeof agent.selectModel !== 'function') {
+      const factory = ctx.get?.('kodeNativeFactory')
+      if (!factory?.promote) throw new Error('Kode Agent 执行器尚未就绪。')
+      agent = await factory.promote(agent, selectedRoute)
+      rebound = true
+    }
+    const applySelection = async () => {
+      if (allowAgentSwitch && switchAgent) {
+        if (adapter.hasContinuation?.(agent.id)) throw new Error('请先处理伙伴当前的待办交互，再切换 Agent。')
+        await adapter.closeSession(agent.id)
+        await profiles.switchConversationProfile(agent.id, profile.id, currentProfileId)
+      }
+      const selection = agent.selectModel(selectedRoute)
+      if (typeof requestedFast === 'boolean' && selectedModel.fastCapability.transport !== 'model-variant') appendFastPreference(agent.session, selectedRoute, requestedFast, selectedModel.fastCapability.tier)
+      fast = requestedFast ?? fast
+      await profiles.bind(agent.id, profile.id)
+      service.recordBinding?.(agent, profile)
+      await agent.ctx?.parallel?.('session/flush', agent.session)
+      return { ...selection, ...(fast === undefined ? {} : { fast }), ...(rebound ? {rebound:true} : {}) }
+    }
+    return allowAgentSwitch ? agent.runMaintenance(applySelection) : applySelection()
+  }
+  service.selectConversation = selectConversation
   const disposeUpdates = ctx.webServer.register({ kind: 'exact', path: `${PATH}/runtimes`, handler: (req, res, peer) => {
     const admitted = admitHostRequest(ctx, req, peer)
     if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') { json(res, 403, { error: 'Host owner required' }); return }
@@ -121,69 +197,7 @@ export function registerAgentApi(ctx, service) {
       if (input.action === 'save') { if (!available(input.profile ?? {})) throw new Error('此 Agent 的执行插件尚未安装。'); const profile = await profiles.save(input.profile); service.refresh(); json(res, 200, { profile }); return }
       if (input.action === 'remove') { await profiles.remove(input.profileId); service.refresh(); json(res, 200, { ok: true }); return }
       if (input.action !== 'select') throw new Error('unknown Agent operation')
-      const found = await controller().resolveAgent(input.sessionId)
-      if (found.error) throw new Error(found.error.message)
-      let agent = found.agent
-      const binding = profiles.binding(agent.id)
-      const profile = binding?.profile.id === input.profileId ? binding.profile : profiles.get(input.profileId)
-      if (!available(profile)) throw new Error('此 Agent 的执行插件已拔出。')
-      if (!SUPPORTED_AGENT_TYPES.includes(profile.type)) throw new Error(`Persistent ${profile.type} adapter is not installed`)
-      const position = positionOf(agent)
-      const currentProfileId = binding?.profile.id ?? profiles.list().find(p => profileRoute(p.id) === selected(agent)?.provider)?.id ?? profiles.list().find(p => p.type === 'dsh')?.id
-      if (currentProfileId !== profile.id) {
-        if (position?.lastTurn > 0 || agent.status !== 'idle') throw new Error('Start a new conversation to change its Agent; the current conversation retains its history and runtime.')
-        // A draft with nothing in its log may still hold a native thread from a
-        // send whose turn never reached the log; it is not this conversation's history.
-        const empty = !agent.session.snapshotEvents?.().some(event => ['turn/start', 'user/message', 'assistant/message', 'request/header'].includes(event.type))
-        if (empty && profiles.binding(agent.id)?.threadId) await adapter.closeSession?.(agent.id)
-        await profiles.clearUnusedBinding(agent.id, { empty })
-      }
-      let provider, model, reasoningEffort, selectedModel, fast, requestedFast
-      {
-        provider = profileRoute(profile.id)
-        const prior = selected(agent), inheritDefaults = input.model === undefined && (!binding || currentProfileId !== profile.id || prior?.provider !== provider || !prior.model || prior.model === 'default')
-        const defaults = inheritDefaults ? profiles.defaultModelFor?.(profile.id) : undefined
-        requestedFast = input.fast ?? defaults?.fast
-        const models = await modelsFor(profile, { groups: [] }, input.model ?? (prior?.provider === provider ? prior.model : undefined))
-        if (!models.length) throw new Error('无法读取此 Agent 的模型，请检查可执行文件和登录状态后重试。')
-        model = input.model ?? (prior?.provider === provider && prior.model !== 'default' ? prior.model : undefined) ?? defaults?.model ?? profile.defaultModel ?? models.find(m => m.isDefault)?.id ?? models[0].id
-        model = resolveAdvertisedModel(models, model)
-        selectedModel = models.find(row => row.id === model)
-        if (requestedFast !== undefined) {
-          if (typeof requestedFast !== 'boolean') throw new Error('Fast 必须是布尔值。')
-          const capability = selectedModel.fastCapability
-          if (!capability) throw new Error('此模型未公布 Fast 模式。')
-          if (capability.transport === 'model-variant') {
-            model = resolveAdvertisedModel(models, requestedFast ? capability.fastModelId : capability.standardModelId)
-            selectedModel = models.find(row => row.id === model)
-          }
-        }
-        const efforts = selectedModel.reasoningEfforts ?? []
-        const sameModel = !inheritDefaults && prior?.provider === provider && (prior.model === model || requestedFast !== undefined && prior.model === input.model)
-        reasoningEffort = input.reasoningEffort ?? (sameModel ? prior.reasoningEffort : undefined) ?? defaults?.reasoningEffort ?? selectedModel.defaultReasoningEffort
-        if (reasoningEffort && !efforts.some(row => row.id === reasoningEffort)) {
-          if (input.reasoningEffort) throw new Error('此模型未公布该推理强度，请重新选择。')
-          reasoningEffort = selectedModel.defaultReasoningEffort
-        }
-        fast = effectiveFast(ctx.sessionProjections.stateOf(agent.session, 'kodeFast'), { provider, model }, selectedModel)
-      }
-      // Verify the route before committing the profile binding; no executable is
-      // launched by changing the selector (only bounded model discovery runs).
-      const selectedRoute = {provider,model,...(reasoningEffort ? { reasoningEffort } : {})}
-      let rebound = false
-      if (typeof agent.selectModel !== 'function') {
-        const factory = ctx.get?.('kodeNativeFactory')
-        if (!factory?.promote) throw new Error('Kode Agent 执行器尚未就绪。')
-        agent = await factory.promote(agent, selectedRoute)
-        rebound = true
-      }
-      const selection = agent.selectModel(selectedRoute)
-      if (typeof requestedFast === 'boolean' && selectedModel.fastCapability.transport !== 'model-variant') appendFastPreference(agent.session, selectedRoute, requestedFast, selectedModel.fastCapability.tier)
-      fast = requestedFast ?? fast
-      await agent.ctx?.parallel?.('session/flush',agent.session)
-      await profiles.bind(agent.id, profile.id)
-      service.recordBinding?.(agent, profile)
-      json(res, 200, { ...selection, ...(fast === undefined ? {} : { fast }), ...(rebound ? {rebound:true} : {}) })
+      json(res, 200, await selectConversation(input))
     } catch (error) { json(res, 400, { error: error.message }) }
   } })
   return () => { for (const res of streams) res.end(); disposeApi(); disposeUpdates() }

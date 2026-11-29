@@ -159,6 +159,15 @@ export function branchHistoryInput(session, binding, incomingIds = []) {
   return boundedHistory(folded.nodes.map(seq => deriveEventMessage(prefix[seq], folded.projectedMessages)).filter(Boolean))
 }
 
+export function switchedAgentHistoryInput(session, incomingIds) {
+  const incoming = new Set(incomingIds)
+  const surface = session.surface
+  const messages = (surface?.nodes ?? [])
+    .map(seq => deriveEventMessage(session.eventAt(seq), surface.projectedMessages))
+    .filter(message => message && !incoming.has(message.id))
+  return boundedHistory(messages)
+}
+
 export function editedHistoryInput(session, edit) {
   const nodes = session.surface.nodes
   const prefix = nodes.slice(0, nodes.indexOf(edit.seq))

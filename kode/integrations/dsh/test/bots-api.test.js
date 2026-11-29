@@ -31,6 +31,12 @@ test('bots map to the dsh Agent that runs their backend and only keep live main 
   assert.deepEqual(view.bots.map(bot => [bot.agent, bot.agent_type, bot.main_session_id]), [['TClaude', 'claude', 'live'], [null, null, null], ['Claude Code', 'claude', null]])
   assert.deepEqual(view.agents.map(agent => agent.backend_key), ['claude', 'tclaude'])
   assert.deepEqual(view.workspaces, [{ id: 'w', title: 'kode', path: '/p/kode' }])
+  const mismatched = botsView(roster, {
+    runtime: { ...runtime, profiles: { ...runtime.profiles, binding: () => ({ profile: { id: 'p-claude' } }) } },
+    sessions: [{ sessionId: 'live' }], archived: new Set(), workspaces: [],
+  })
+  assert.equal(mismatched.bots[0].main_session_id, 'live')
+  assert.equal(mismatched.bots[0].main_agent_mismatch, true)
 })
 
 function harness({ owner = true } = {}) {

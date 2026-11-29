@@ -169,7 +169,12 @@ BackendIdentity backendIdentity(String backendKey) {
     base.replaceFirst(RegExp(r'-cli$'), ''),
   };
   for (final candidate in candidates) {
-    final profile = _backendProfiles[candidate];
+    final profile = switch (candidate) {
+      'agy' ||
+      'builtin-antigravity' ||
+      'dsh:builtin-antigravity' => _backendProfiles['antigravity'],
+      _ => _backendProfiles[candidate],
+    };
     if (profile != null) return profile;
   }
 

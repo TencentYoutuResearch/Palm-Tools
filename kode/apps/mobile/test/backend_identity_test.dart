@@ -7,6 +7,14 @@ void main() {
   test('maps backend aliases to the same visual identity', () {
     expect(backendIdentity('claude-internal').asset, 'claudecode');
     expect(backendIdentity('/opt/bin/cursor-agent').asset, 'cursor');
+    for (final key in [
+      'agy',
+      '/usr/local/bin/agy',
+      'AGY.EXE',
+      'dsh:builtin-antigravity',
+    ]) {
+      expect(backendIdentity(key), same(backendIdentity('antigravity')));
+    }
     expect(backendIdentity('codex').label, 'Codex');
   });
 
