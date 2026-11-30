@@ -18,6 +18,8 @@ import { registerSharedSessionApi } from './shared-session-api.js'
 import { installSessionRecovery } from './session-recovery.js'
 import { installNativeStartupBarrier } from './native-startup.js'
 import { registerSessionNotifications, registerNotificationSettings } from './session-notifications.js'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { dismissHandler } from './review-dismiss.js'
 import { registerReviewStatusApi } from './review-status-api.js'
 import { registerModelUsageApi } from './model-usage-api.js'
 import { installSessionCreator, sessionNamingPolicy } from './session-create.js'
@@ -88,6 +90,12 @@ export async function apply(ctx, config = {}) {
     webCtx.effect(() => registerAccountApi(webCtx, admin), 'kode.account-api')
     const { registerMemoryApi } = await import('./memory-api.js')
     webCtx.effect(() => registerMemoryApi(webCtx, admin), 'kode.memory-api')
+    webCtx.inject(['sessionProjections'], scope => scope.effect(() => scope.webServer.register({
+      kind:'exact', path:'/api/kode/review-dismiss', handler:dismissHandler({
+        sessions:scope.sessions, stateOf:session => scope.sessionProjections.stateOf(session, 'kodeSessionPanel'),
+        admit:req => scope.connection.admit(req), append:appendPluginRecord,
+      }),
+    }), 'kode.review-dismiss'))
     webCtx.effect(() => registerReviewStatusApi(webCtx), 'kode.review-status-api')
     webCtx.effect(() => registerModelUsageApi(webCtx, admin), 'kode.model-usage-api')
     webCtx.effect(() => registerSessionNotifications(webCtx), 'kode.session-notifications')

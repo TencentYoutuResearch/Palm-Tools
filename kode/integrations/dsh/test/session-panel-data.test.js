@@ -116,3 +116,14 @@ test('delivery evidence keeps the newest peer receipt separate from a reply and 
   assert.equal(row.deliveryStatus,'accepted')
   assert.equal(row.answered,undefined)
 })
+
+test('removal survives replay, provider URL variants and later mentions, scoped to this session', () => {
+  const url='https://git.woa.com/team/repo/-/merge_requests/1'
+  const mention=assistant(url), other=assistant(url.replace('/-/','/'))
+  const dismiss={type:'plugin:kode/review-dismiss',data:{url}}
+  assert.deepEqual(project(mention,dismiss,other).reviews,[])
+  assert.equal(project(mention).reviews.length,1)
+  const native=action=>({type:'plugin:forge-session/binding',data:{url,action}})
+  assert.deepEqual(project(mention,native('dismiss'),other).reviews,[])
+  assert.equal(project(mention,native('dismiss'),native('track')).reviews.length,1)
+})

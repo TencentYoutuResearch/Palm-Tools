@@ -320,7 +320,8 @@
       const seq = ++requestSeqRef.current
       const requestedLimit = limit ?? commitLimitRef.current
       if (!silent) setLoading(true)
-      setError('')
+      // A silent poll keeps the current error line until it has an answer, so the line does not blink every cycle.
+      if (!silent) setError('')
       try {
         const params = new URLSearchParams({ sessionId, commitLimit: String(requestedLimit) })
         const res = await fetchHost(`/api/kode/git-changes?${params}`, {
@@ -328,7 +329,7 @@
         }, host)
         const value = await parseHostJson(res)
         if (!res.ok) throw new Error(value.error ?? '读取 Git 状态失败')
-        if (alive.current && seq === requestSeqRef.current) setStatus(value)
+        if (alive.current && seq === requestSeqRef.current) { setStatus(value); setError('') }
       } catch (failure) {
         if (alive.current && seq === requestSeqRef.current) setError(failure.message)
       } finally {

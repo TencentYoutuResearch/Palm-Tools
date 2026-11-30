@@ -110,7 +110,6 @@
               `${chat.name} (${chat.chat_id})`,
               h('button', { type: 'button', className: 'kode-bot-release', title: '移除监听', onClick: () => removeWatched(chat.chat_id) }, '×')))),
           sessions.length > 0 && h('div', { className: 'kode-wecom-discovered' },
-            h('span', { className: 'kode-config-note' }, '点击添加到监听列表：'),
             ...sessions.map(s => h('button', {
               key: s.chat_id,
               type: 'button',

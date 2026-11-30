@@ -16,7 +16,7 @@
     }
   }
   // `hint` names what the leading icon shows: a tooltip for pointers and hidden text for screen readers.
-  function SessionPanelRow({ icon, label, hint, preview, detail, detailTitle = detail, trailing, actionLabel, onClick, expanded, href, compact }) {
+  function SessionPanelRow({ icon, label, hint, preview, detail, detailTitle = detail, trailing, actionLabel, onClick, expanded, href, compact, remove }) {
     const body = [
       h('span', { key: 'icon', 'data-row-part': 'icon', 'aria-hidden': true, title: preview ? undefined : hint }, icon),
       h('span', { key: 'label', 'data-row-part': 'lines' },
@@ -24,11 +24,17 @@
         hint && h('span', { className: 'kode-sr-only' }, `，${hint}`),
         detail && h('span', { 'data-row-part': 'detail', title: preview ? undefined : detailTitle }, detail)),
     ]
-    const anchor = href ? h('a', { 'data-row-part': 'body', className: 'kode-panel-link', href, target: '_blank', rel: 'noopener noreferrer', 'aria-label': actionLabel }, body) :
+    // Delete/Backspace on a removable link is the keyboard shortcut for its remove button.
+    const onKeyDown = remove && (event => { if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); remove.onRemove(event) } })
+    const anchor = href ? h('a', { 'data-row-part': 'body', className: 'kode-panel-link', href, target: '_blank', rel: 'noopener noreferrer', 'aria-label': actionLabel, 'aria-keyshortcuts': remove ? 'Delete' : undefined, onKeyDown }, body) :
         onClick ? h('button', { type: 'button', 'data-row-part': 'body', 'aria-label': actionLabel, 'aria-expanded': expanded, onClick }, body) :
           h('span', { 'data-row-part': 'body' }, body)
-    return h('div', { 'data-session-panel-row': '', 'data-kode-panel-row': '', 'data-kode-compact': compact ? '' : undefined },
+    return h('div', { 'data-session-panel-row': '', 'data-kode-panel-row': '', 'data-kode-compact': compact ? '' : undefined, 'data-kode-removing': remove?.busy ? '' : undefined, 'data-kode-remove-failed': remove?.failed ? '' : undefined },
       preview ? h(Tooltip, { label: h('span', {style:{display:'grid',gap:3,whiteSpace:'normal',overflowWrap:'anywhere'}}, h('strong',null,preview[0]), ...preview.slice(1).map((line,i) => h('span',{key:i},line))), side: 'bottom', maxWidth: 360, delayMs: 350, portal: true }, anchor) : anchor,
+      remove && h(Tooltip, { label: remove.hint, side: 'bottom', delayMs: 350, portal: true },
+        h('button', { type: 'button', 'data-row-part': 'remove', className: 'kode-panel-remove', 'aria-label': remove.label, 'aria-disabled': remove.busy || undefined, 'aria-busy': remove.busy || undefined,
+          onClick: event => { if (!remove.busy) remove.onRemove(event) } },
+          h(remove.busy ? IconLoadingOutlineRegular : IconCloseOutlineRegular, { size: 14, 'aria-hidden': true, className: remove.busy ? 'kode-spin' : undefined }))),
       trailing && h('span', { 'data-row-part': 'trailing' }, trailing))
   }
   function SessionGitLocation({ git }) {
@@ -42,6 +48,7 @@
           h('code', { tabIndex: 0 }, branch)),
         h('span', { title: git.root, className: 'kode-environment-kind' }, kind)))
   }
+  const sessionGitCache = new Map(), sessionGitPresence = new Map()
   function SessionProjectLocation({ native, ...props }) {
     const { sessionId, useProjection, useSessions } = props
     const current = useProjection('workingDirectory'), created = useSessions(snapshot => snapshot.byId[sessionId]?.cwd)
@@ -50,7 +57,8 @@
     const host = useSyncExternalStore(
       useCallback(listener => transport?.subscribe(listener) ?? (() => {}), []),
       useCallback(() => transport?.current ?? 'local', []))
-    const key = JSON.stringify([host, sessionId, cwd]), [snapshot, setSnapshot] = useState(null)
+    const key = JSON.stringify([host, sessionId, cwd]), [snapshot, setSnapshotState] = useState(() => sessionGitCache.has(key) ? { key, git: sessionGitCache.get(key) } : null)
+    const setSnapshot = next => { sessionGitCache.set(next.key, next.git ?? null); if (cwd) sessionGitPresence.set(JSON.stringify([host, cwd]), Boolean(next.git?.root)); setSnapshotState(next) }
     useEffect(() => {
       if (!sessionId) return
       const lifetime = new AbortController()
@@ -79,9 +87,17 @@
         document.removeEventListener('visibilitychange', refresh)
       }
     }, [key, host, sessionId, running])
-    const git = snapshot?.key === key ? snapshot.git : null
+    // Each session reads its own location. Until it answers, hold the row's height unless this
+    // directory is already known to sit outside Git; a session never shows another session's branch.
+    const settled = snapshot?.key === key || sessionGitCache.has(key)
+    const git = snapshot?.key === key ? snapshot.git : sessionGitCache.get(key) ?? null
+    const expectGit = !settled && sessionId && sessionGitPresence.get(JSON.stringify([host, cwd])) !== false
     return h('div', { className: 'kode-environment-project', 'data-git': git ? git.kind : undefined },
       git && h(SessionGitLocation, { git }),
+      expectGit && h('div', { className: 'kode-environment-git kode-skeleton', 'aria-busy': true },
+        h(LoadingStatus, { label: '正在读取 Git 工作位置' }),
+        h(IconBranchOutlineRegular, { size: 14, 'aria-hidden': true }),
+        h('div', { className: 'kode-environment-ref', 'aria-hidden': true }, h('code', null, h(SkeletonBar, { width: '7em' })))),
       h(native, props))
   }
   function PanelList({ rows, renderFactorySlot, renderRow, visibleLimit = 3 }) {
@@ -126,8 +142,8 @@
   function relayTitle(row) {
     return row.title?.trim() || (row.reply || row.replyTo ? '会话回复' : '会话消息')
   }
-  // The collapsed row names the other end ("发往"/"来自" + its session title) next to the message title, never the body.
-  // This session is the implied other side; the expanded detail spells out both ends.
+  // The collapsed row places only the peer's name after the title; the plane/open-mail glyph, tooltip and
+  // accessible name retain the direction. This session is the implied other side; expanded detail spells out both ends.
   function relayPeer(row, nameOf) {
     return { direction: row.direction === 'sent' ? '发往' : '来自', name: row.sessionId ? nameOf(row.nodeId, row.sessionId) : '对端会话' }
   }
@@ -140,7 +156,8 @@
         return { icon: relayIcon(key, badge),
           label: title, hint: state,
           preview: [title, peer.direction + ' ' + peer.name + ' · ' + state],
-          detail: h('span', { className: 'kode-relay-peer' }, h('span', { className: 'kode-relay-direction' }, peer.direction), ' ', peer.name),
+          // The original plane/open-mail glyph carries direction; the trailing column needs only the peer's name.
+          detail: h('span', { className: 'kode-relay-peer' }, peer.name),
           detailTitle: `${peer.direction} ${peer.name}`, actionLabel: `${title}，${state}，${peer.direction} ${peer.name}`,
           trailing: h(IconChevronDownOutlineRegular, { size: 14, 'aria-hidden': true }) }
       },
@@ -148,8 +165,10 @@
         const kind = relayKinds[relayKind(row, messages)], status = row.direction === 'sent' && deliveryStatusLabels[row.deliveryStatus ?? row.status]
         const peer = relayPeer(row, nameOf), here = `本会话 ${nameOf(undefined, sessionId)}`
         const route = row.direction === 'sent' ? `${here} → ${peer.name}` : `${peer.name} → ${here}`
+        // A plain send or receive shows only its route; a real reply keeps its label, and an unfinished or failed delivery its latest status.
+        const label = ['waiting', 'sent', 'incoming'].includes(relayKind(row, messages)) ? '' : kind.label
         return h(React.Fragment, null,
-          h('p', { className: 'kode-panel-meta' }, [kind.label, route, status && `发送时${status}`].filter(Boolean).join(' · ')),
+          h('p', { className: 'kode-panel-meta' }, [label, route, deliveryBadges[row.deliveryStatus ?? row.status] && status].filter(Boolean).join(' · ')),
           h(PanelMarkdown, { text: row.content }))
       },
     })
@@ -158,11 +177,48 @@
     const messages = props.useProjection('kodeSessionPanel', state => state?.relays)
     return messages?.length ? h(CommunicationRows, { ...props, messages }) : null
   }
+  // Remove hides a link in this session only; the backend records it and refreshes the projection. Until that
+  // refresh lands the row stays hidden locally, keyed by Host and session so a switch never hides another card's row.
+  function useRowDismissal({ sessionId, host, path, noun }) {
+    const key = host + '\0' + sessionId
+    const [state, setState] = useState({ key, hidden: [], pending: null, error: null })
+    const current = state.key === key ? state : { key, hidden: [], pending: null, error: null }
+    const remove = async (url, event) => {
+      if (current.pending) return
+      const row = event?.currentTarget?.closest?.('[data-kode-panel-row]')
+      const neighbour = [row?.nextElementSibling, row?.previousElementSibling].find(node => node?.matches?.('[data-kode-panel-row]'))
+      setState({ ...current, pending: url, error: null })
+      let error = null
+      try {
+        const response = await fetchHost(path, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId, url }) }, host)
+        if (!response.ok) {
+          let body = null
+          try { body = await response.json() } catch {}
+          error = (typeof body?.error === 'string' && body.error.trim()) || (response.status === 403 ? '需要主机所有者权限才能移除。' : `移除${noun}失败，请重试。`)
+        }
+      } catch { error = '无法连接主机，请重试。' }
+      // A Host switch during the request leaves the answer to the panel that asked.
+      if ((transport?.current ?? 'local') !== host) return
+      setState(prior => {
+        const base = prior.key === key ? prior : current
+        return error ? { ...base, pending: null, error: { url, text: error } } : { ...base, pending: null, error: null, hidden: [...base.hidden, url] }
+      })
+      // Keep keyboard focus in the list: the row that took the removed row's place, else the one before it.
+      if (!error && neighbour) globalThis.requestAnimationFrame?.(() => neighbour.querySelector?.('[data-row-part=body]')?.focus())
+    }
+    const props = (url, name) => ({
+      label: `从此会话移除 ${name}`, hint: `仅从此会话移除，不会修改${noun}本身`,
+      busy: current.pending === url, failed: current.error?.url === url, onRemove: event => void remove(url, event),
+    })
+    const error = url => current.error?.url === url ? h('p', { key: 'error', className: 'kode-error kode-panel-row-error', role: 'alert' }, current.error.text) : null
+    return { hidden: new Set(current.hidden), props, error }
+  }
   function SessionReviewLinks({ sessionId, useProjection, renderFactorySlot, nativeChanges }) {
     const reviews = useProjection('kodeSessionPanel', state => state?.reviews)
     const tracked = new Set((nativeChanges ?? []).map(entry => entry.url?.split(/[?#]/)[0].replace(/\/$/, '')))
-    const rows = reviews?.filter(row => /^https?:\/\//i.test(row.url) && !tracked.has(row.url)).toReversed()
     const host = transport?.current ?? 'local'
+    const dismissal = useRowDismissal({ sessionId, host, path: '/api/kode/review-dismiss', noun: '代码评审' })
+    const rows = reviews?.filter(row => /^https?:\/\//i.test(row.url) && !tracked.has(row.url) && !dismissal.hidden.has(row.url)).toReversed()
     const [provider,setProvider] = useState({host,states:{}})
     const urls = (rows ?? []).map(row => row.url).filter(url => /^https:\/\/github\.com\/|^https?:\/\/git\.woa\.com\//.test(url)).join('\n')
     useEffect(() => {
@@ -193,11 +249,12 @@
     const labels = {open:'打开',closed:'已关闭',merged:'已合入',draft:'草稿'}
     const ordered = resolved && [...resolved.filter(row => !finished(row)), ...resolved.filter(finished)]
     return rows?.length ? h(PanelList, { key: cardKey(sessionId), rows:ordered, visibleLimit:Math.min(3,resolved.filter(row => !finished(row)).length), renderFactorySlot,
-      renderRow: row => h(SessionPanelRow, { key: row.url, href: row.url, compact: true, icon: h('span',{className:'kode-review-symbol'},h(IconBranchOutlineRegular, { size: 16 }),
+      renderRow: row => h(React.Fragment, { key: row.url }, h(SessionPanelRow, { href: row.url, compact: true, icon: h('span',{className:'kode-review-symbol'},h(IconBranchOutlineRegular, { size: 16 }),
           row.status && h('i',{'data-review-status':row.status})),
         preview: [`${row.repo} · ${row.kind} #${row.number}`, labels[row.status] ?? '状态未知', row.url],
         label: `${row.kind} #${row.number}`, detail: row.repo, actionLabel: `打开 ${row.repo} 的 ${row.kind} #${row.number}，${labels[row.status] ?? '状态未知'}`,
-        trailing: h(IconChevronRightOutlineRegular, { size: 14, 'aria-hidden': true }) }),
+        remove: dismissal.props(row.url, `${row.repo} 的 ${row.kind} #${row.number}`),
+        trailing: h(IconChevronRightOutlineRegular, { size: 14, 'aria-hidden': true }) }), dismissal.error(row.url)),
     }) : null
   }
   function ForgeReviewLinks({ usePanel, ...props }) {
@@ -241,12 +298,15 @@
       finally { setBusy(false) }
     }
     const preview = [...needs, ...working, ...waiting].slice(0, 5)
-    return h('div', { className: 'kode-session-bot-board' },
+    // Before the shared board store first answers, counts read "—" and the list keeps one line, not a false "暂无待办".
+    const count = value => watchData ? value : '—'
+    return h('div', { className: 'kode-session-bot-board', 'aria-busy': !watchData || undefined },
       h('div', { className: 'kode-session-bot-counts' },
-        h('span', { className: 'kode-kanban-pill is-amber' }, `待处理 ${needs.length}`),
-        h('span', { className: 'kode-kanban-pill is-blue' }, `进行中 ${working.length}`),
-        h('span', { className: 'kode-kanban-pill is-slate' }, `计划 ${waiting.length}`)),
-      preview.length > 0
+        h('span', { className: 'kode-kanban-pill is-amber' }, `待处理 ${count(needs.length)}`),
+        h('span', { className: 'kode-kanban-pill is-blue' }, `进行中 ${count(working.length)}`),
+        h('span', { className: 'kode-kanban-pill is-slate' }, `计划 ${count(waiting.length)}`)),
+      !watchData ? h('p', { className: 'kode-secondary kode-session-bot-empty kode-skeleton' }, h(LoadingStatus, { label: '正在读取看板' }), h(SkeletonBar, { width: '70%' }))
+      : preview.length > 0
         ? h('ul', { className: 'kode-session-bot-items' }, ...preview.map(item => h('li', { key: item.key, className: `kode-session-bot-item is-${item.status}` },
           h('span', { className: 'kode-session-bot-item-dot', 'aria-hidden': true }),
           h('span', { className: 'kode-session-bot-item-title', title: item.task?.reason || item.run?.summary || item.title }, item.title),
@@ -427,7 +487,7 @@
     let result
     try { result = JSON.parse(raw) } catch {}
     const title = { kode_sessions_list: '查找会话', kode_sessions_create: '创建协作会话', kode_sessions_send: args?.text('in_reply_to') ? '回复会话' : '发送会话消息', kode_sessions_read: '读取会话消息', kode_sessions_wait: '等待会话回复' }[toolName]
-    const status = block.isError ? '调用失败' : phase !== 'result' ? '进行中' : result?.message ? `发送时：${deliveryStatusLabels[result.message.status] ?? result.message.status}` : result?.timed_out ? '暂未收到新消息' : '已返回'
+    const status = block.isError ? '调用失败' : phase !== 'result' ? '进行中' : result?.message ? (deliveryStatusLabels[result.message.status] ?? result.message.status) : result?.timed_out ? '暂未收到新消息' : '已返回'
     if (toolName === 'kode_sessions_send' && target) {
       const peer = nameOf(args?.text('node_id'), args?.text('session_id'))
       // Prefer the projected row (it carries later receipts and the answered flag); the call's own result is the fallback.
@@ -436,12 +496,12 @@
       const outcome = block.isError ? { badge: 'fail', label: '未送达：通信未成功' } : phase !== 'result' ? {} : relayBadge(sent || { direction: 'sent', status: result?.message?.status }, kind)
       return h('section', { className: 'kode-relay', 'aria-label': title, 'data-open': open ? '' : undefined },
         h(RelayToggle, { from: currentEnd(nameOf(undefined, sessionId)), to: { name: peer, title: peer }, title: relayTitle({ title: args?.text('title') ?? result?.message?.title ?? relayTitlePrefix(content).title, replyTo: args?.text('in_reply_to') }), open, onToggle: () => setOpen(!open), kind, badge: outcome.badge, state: [relayKinds[kind].label, outcome.label].filter(Boolean).join('，') }),
-        open && h('div', { className: 'kode-relay-detail' }, h('p', { className: 'kode-panel-meta' }, `${title} · `, h('span', { className: block.isError ? 'kode-error' : undefined }, status)), h(PanelMarkdown, { text: relayTitlePrefix(content).content, className: 'kode-relay-body' }), h('p', { className: 'kode-config-note' }, '投递状态不代表目标任务已完成。'), block.isError && h(Failure, { text: '通信未成功，可在轨迹中查看原因。' })),
+        open && h('div', { className: 'kode-relay-detail' }, h(PanelMarkdown, { text: relayTitlePrefix(content).content, className: 'kode-relay-body' }), block.isError && h(Failure, { text: '通信未成功。' })),
       )
     }
     return h('section', { className: 'kode-message-tool' }, h('button', { type: 'button', className: 'kode-tool-heading', onClick: () => setOpen(!open), 'aria-expanded': open }, h(IconPaperPlaneOutlineRegular, { size: 14 }), h('span', null, title), h('span', { className: block.isError ? 'kode-error' : 'kode-secondary' }, status), h(IconChevronDownOutlineRegular, { size: 12 })),
       target && h('div', { className: 'kode-tool-target' }, `${nameOf(undefined, sessionId)}（当前） → `, nameOf(args?.text('node_id'), args?.text('session_id'))),
       toolName === 'kode_sessions_create' && h('div', { className: 'kode-tool-target' }, `新会话：${result?.title ?? args?.text('title') ?? '协作助手'}${args?.text('host') ? ` · ${args.text('host')}` : ''}`),
-      open && h('div', { className: 'kode-tool-detail' }, block.isError && h(Failure, { text: '通信未成功，可在轨迹中查看原因。' }), Array.isArray(result?.sessions) && h('ul', null, ...result.sessions.map(s => h('li', { key: `${s.address.node_id}/${s.address.session_id}` }, nameOf(s.address.node_id, s.address.session_id)))), Array.isArray(result?.events) && h('div', null, ...result.events.map((event, index) => h('p', { key: index }, event.message?.content ?? event.content ?? '收到一条投递状态更新')))),
+      open && h('div', { className: 'kode-tool-detail' }, block.isError && h(Failure, { text: '通信未成功。' }), Array.isArray(result?.sessions) && h('ul', null, ...result.sessions.map(s => h('li', { key: `${s.address.node_id}/${s.address.session_id}` }, nameOf(s.address.node_id, s.address.session_id)))), Array.isArray(result?.events) && h('div', null, ...result.events.map((event, index) => h('p', { key: index }, event.message?.content ?? event.content ?? '收到一条投递状态更新')))),
     )
   }

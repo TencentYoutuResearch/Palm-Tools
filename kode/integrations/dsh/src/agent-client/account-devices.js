@@ -263,7 +263,6 @@
         onClose: () => setDshModalOpen(false),
         footer: h(Button, { variant: 'outline', onClick: () => setDshModalOpen(false) }, '关闭'),
       },
-        h('p', { className: 'kode-config-note' }, 'Kode 账号是当前工作台的主账号（用于手机同步与多设备切换）。DeepSeek Harness（DSH）原生账号作为二级管理，仅在需要 DeepSeek 模型服务或 DSH 原生设置时使用。'),
         h('div', { className: 'kode-settings-card kode-settings-card-padded' },
           h('div', { className: 'kode-secondary-row' },
             h('div', null,
@@ -291,7 +290,7 @@
 
   // Full Kode Account + Multi-Device + Secondary DSH Account management inside KodeSettings.
   function AccountSettingsBody() {
-    const { status, error: loadError } = useKodeAccount()
+    const { status, loaded, error: loadError } = useKodeAccount()
     const dshSecondary = useDshSecondaryAccount()
     const signedIn = isKodeAccountSignedIn(status)
     const activeBackend = activeAccountBackend(status)
@@ -516,7 +515,7 @@
             onClick: () => { setMethod(id); setError(''); setMessage(''); if (qrFlow) void cancelQr() },
           }, label)))),
       method === 'email' && h('form', { className: 'kode-account-form', onSubmit: verifyCode },
-        h(AccountRow, { title: '邮箱', note: '验证码发送到此邮箱' },
+        h(AccountRow, { title: '邮箱' },
           h('input', { type: 'email', className: 'kode-account-input', 'aria-label': '邮箱', value: email, placeholder: 'name@example.com', disabled: busy, onChange: e => setEmail(e.target.value) }),
           h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || !email.trim() || !relayUrl.trim(), onClick: () => void sendCode() }, codeSent ? '重新发送' : '发送验证码')),
         codeSent && h(AccountRow, { title: '验证码', note: failure ? '' : `已发送到 ${email.trim()}`, error: failure },
@@ -566,25 +565,55 @@
         key: device.device_id,
         lead: h('span', { className: 'kode-account-device-icon', 'aria-hidden': true }, h(AccountComputerIcon), h('i', { 'data-online': online ? '' : undefined })),
         title: [device.name || device.device_id, isSelf && h(SettingsTag, { key: 'self', tone: 'kind' }, '此设备'), viewing && h(SettingsTag, { key: 'viewing', tone: 'info' }, '正在查看')],
-        note: isSelf ? '此电脑的本地工作台' : online ? '在线 · 可查看会话并对话' : '离线 · 上线后可切换查看',
+        note: isSelf ? '' : online ? '在线' : '离线',
         'data-device': device.device_id,
       }, !viewing && h(Button, { size: 'sm', variant: 'outline', disabled: !online, onClick: () => selectAccountDevice(isSelf ? null : device.device_id) }, isSelf ? '切回此设备' : '查看'))
     }
     const devicesBody = () => {
-      if (devicesSnap.loading && devices.length === 0) return h('p', { className: 'kode-account-loading', role: 'status' }, h(IconLoadingOutlineRegular, { size: 14, className: 'kode-spin', 'aria-hidden': true }), '正在读取账号下的设备…')
+      // Until the first device read settles (it starts an effect later), the list is unknown, not "only this computer".
+      // Rows go straight into the card (no wrapper) so its row borders match the loaded list.
+      if ((devicesSnap.loading || !devicesSnap.loaded) && devices.length === 0) return [h(LoadingStatus, { key: 'status', label: '正在读取账号下的设备' }), ...deviceSkeletons()]
       if (devices.length <= 1) return h(AccountRow, {
         lead: h('span', { className: 'kode-account-device-icon', 'aria-hidden': true }, h(AccountComputerIcon), h('i', { 'data-online': '' })),
         title: [devices[0]?.name || '此电脑', h(SettingsTag, { key: 'self', tone: 'kind' }, '此设备')],
-        note: '只有此电脑登录了该账号。在另一台电脑登录同一账号后可在这里切换查看',
+        note: '在其他电脑登录同一账号后可在此切换',
       })
       return devices.map(deviceRow)
     }
 
+    // Until the first status read, neither card is true: hold the signed-in shape (the common case after
+    // the first sign-in, remembered locally) instead of flashing 未登录 and then inserting the device group.
+    useEffect(() => { if (loaded) rememberAccountSignedIn(signedIn) }, [loaded, signedIn])
+    // The device list's last length sizes its placeholder, so a two-device account does not grow a row on arrival.
+    useEffect(() => { if (signedIn && devicesSnap.loaded && !devicesSnap.loading && !devicesSnap.error) rememberAccountDeviceRows(devices.length) }, [signedIn, devicesSnap.loaded, devicesSnap.loading, devicesSnap.error, devices.length])
+    const expectSignedIn = !loaded && accountSignedInHint()
+    // `actions` are the row's fixed button labels when the shape is known (disabled, out of the tab order) so a
+    // narrow window wraps them exactly like the loaded row; otherwise one button-sized block.
+    const accountRowSkeleton = (key, lead, actions, note = true) => h('div', { className: 'kode-integration-row kode-account-row kode-skeleton-row', key, 'aria-hidden': true },
+      h('span', { className: 'kode-account-row-main' }, lead,
+        h('span', { className: 'kode-account-row-copy' }, h('strong', null, h(SkeletonBar, { width: '6em' })), note && h('p', { className: 'kode-config-note' }, h(SkeletonBar, { width: '12em' })))),
+      h('span', { className: 'kode-account-actions' }, ...(actions
+        ? actions.filter(Boolean).map(label => h(Button, { key: label, size: 'sm', variant: 'outline', disabled: true, tabIndex: -1 }, label))
+        : [h('span', { key: 'control', className: 'kode-skeleton-control', 'data-control': 'button' })])))
+    // In a list, this device's row has no note and no action; a lone device keeps its hint line.
+    const deviceSkeletons = (rows = accountDeviceRowsHint()) => Array.from({ length: rows }, (_, index) => rows > 1 && index === 0
+      ? accountRowSkeleton('device-self', h('span', { className: 'kode-account-device-icon' }, h(AccountComputerIcon)), [], false)
+      : accountRowSkeleton('device-' + index, h('span', { className: 'kode-account-device-icon' }, h(AccountComputerIcon)), rows > 1 ? undefined : []))
     return h('div', { className: 'kode-account-settings' },
       h('section', { className: 'kode-settings-group', 'data-account-group': 'kode' },
         h('div', { className: 'kode-account-group-head' },
-          h(SettingsTitle, { icon: AccountUserIcon }, 'Kode 账号', !signedIn && h(SettingsTag, { tone: 'kind' }, '未登录'))),
-        signedIn ? signedInCard() : signedOutCard()),
+          h(SettingsTitle, { icon: AccountUserIcon }, 'Kode 账号', loaded && !signedIn && h(SettingsTag, { tone: 'kind' }, '未登录'))),
+        !loaded ? h('div', { className: 'kode-settings-card kode-skeleton', 'aria-busy': true },
+          h(LoadingStatus, { label: '正在读取 Kode 账号' }),
+          accountRowSkeleton('profile', h('span', { className: 'kode-account-avatar kode-account-avatar-lg kode-skeleton-avatar' }),
+            expectSignedIn && [kodeEmbedded() && '在 Kode 窗口管理', '修改名称', '退出登录']),
+          accountRowSkeleton('methods', null, expectSignedIn && ['绑定 PalmX']))
+        : signedIn ? signedInCard() : signedOutCard()),
+
+      expectSignedIn && h('section', { className: 'kode-settings-group', 'data-account-group': 'devices', 'aria-hidden': true },
+        h('div', { className: 'kode-account-group-head' }, h(SettingsTitle, { icon: AccountComputerIcon }, '设备'),
+          h(Button, { size: 'sm', variant: 'ghost', className: 'kode-account-refresh', disabled: true, tabIndex: -1 }, h(AccountRefreshIcon, { size: 14, 'aria-hidden': true }))),
+        h('div', { className: 'kode-settings-card kode-skeleton' }, ...deviceSkeletons())),
 
       signedIn && h('section', { className: 'kode-settings-group', 'data-account-group': 'devices' },
         h('div', { className: 'kode-account-group-head' },
@@ -592,7 +621,7 @@
           h(Tooltip, { label: '刷新设备', side: 'left', delayMs: 350, portal: true },
             h(Button, { size: 'sm', variant: 'ghost', className: 'kode-account-refresh', 'aria-label': '刷新设备', disabled: devicesSnap.loading, onClick: () => void refreshAccountDevices() },
               h(AccountRefreshIcon, { size: 14, className: devicesSnap.loading ? 'kode-spin' : undefined, 'aria-hidden': true })))),
-        h('div', { className: 'kode-settings-card' },
+        h('div', { className: 'kode-settings-card', 'aria-busy': (devicesSnap.loading || !devicesSnap.loaded) && devices.length === 0 ? true : undefined },
           devicesBody(),
           devicesSnap.error && h(AccountError, { text: devicesSnap.error, standalone: true }))),
 
@@ -602,7 +631,7 @@
           h(AccountRow, {
             title: ['DSH 原生账号', h(SettingsTag, { key: 'state', tone: dshSecondary.signedIn ? 'success' : 'kind' }, dshSecondary.signedIn ? '已登录' : '未登录')],
             note: dshSecondary.signedIn
-              ? [dshSecondary.label, '仅用于 DeepSeek 内置模型与原生服务'].filter(Boolean).join(' · ')
+              ? dshSecondary.label
               : '仅在使用 DeepSeek 内置模型或原生服务时需要',
           },
             dshSecondary.openSettings && h(Button, { size: 'sm', variant: 'outline', onClick: () => dshSecondary.openSettings() }, '原生设置'),
@@ -628,6 +657,13 @@
     return text ? h('p', { className: `kode-account-error${standalone ? ' is-standalone' : ''}`, role: 'alert' }, h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }), text) : null
   }
   // One settings row: optional leading tile, a title line (text + tags), a note and an inline error on the left; actions on the right.
+  const ACCOUNT_SIGNED_IN_HINT = 'kode.account.signed-in:v1'
+  function accountSignedInHint() { try { return localStorage.getItem(ACCOUNT_SIGNED_IN_HINT) === '1' } catch { return false } }
+  function rememberAccountSignedIn(value) { try { localStorage.setItem(ACCOUNT_SIGNED_IN_HINT, value ? '1' : '0') } catch {} }
+  const ACCOUNT_DEVICE_ROWS_HINT = 'kode.account.device-rows:v1'
+  // One row for a lone device (its own note row) or one per device, capped so a stale count never towers.
+  function accountDeviceRowsHint() { try { const value = Number(localStorage.getItem(ACCOUNT_DEVICE_ROWS_HINT)); return Number.isInteger(value) && value > 0 ? Math.min(value, 4) : 1 } catch { return 1 } }
+  function rememberAccountDeviceRows(count) { try { localStorage.setItem(ACCOUNT_DEVICE_ROWS_HINT, String(Math.max(1, count))) } catch {} }
   function AccountRow({ lead, title, note, error, children, ...props }) {
     const actions = (Array.isArray(children) ? children : [children]).filter(Boolean)
     return h('div', { className: 'kode-integration-row kode-account-row', ...props },

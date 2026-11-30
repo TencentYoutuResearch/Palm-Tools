@@ -125,7 +125,7 @@
         ? h('div', { className: 'kode-bot-proposal-actions' }, h(Button, { variant: 'primary', onClick: open }, state.sessionId ? '已创建 · 打开对话' : '已创建 · 打开伙伴'), state.failed?.length > 0 && h(Failure, { text: `这些没设置成功，可以在伙伴设置里重试：${state.failed.join('、')}` }))
         : h('div', { className: 'kode-bot-proposal-actions' },
           h(Button, { variant: 'primary', disabled: state.phase === 'working' || !bot.backend_key, onClick: create }, state.phase === 'working' ? state.note : '创建伙伴并打招呼'),
-          state.phase !== 'working' && h('span', { className: 'kode-secondary' }, '创建后会自动打开对话，让它先向你自我介绍；想改哪里直接告诉我。')),
+          state.phase !== 'working' && h('span', { className: 'kode-secondary' }, '想改哪里直接告诉我。')),
       h(Failure, { text: state.error }))
   }
   // Profile card body shared by the roster popover and proposals.
@@ -268,8 +268,7 @@
         h('button', { type: 'button', className: 'kode-task-remove', title: '关闭', disabled: busy, onClick: onCancel }, '×')),
       h('div', { className: 'kode-bot-quick-create-head' },
         h('div', null,
-          h('h4', null, initialTemplate ? `基于「${initialTemplate.name}」配置伙伴` : '快速创建伙伴'),
-          h('p', { className: 'kode-secondary' }, '起个名字、选好说话风格和连接器，创建后伙伴会立刻以自然口吻向你打招呼。'))),
+          h('h4', null, initialTemplate ? `基于「${initialTemplate.name}」配置伙伴` : '快速创建伙伴'))),
       h('div', { className: 'kode-watch-grid' },
         h('label', { className: 'kode-field' },
           h('span', null, '名字'),
@@ -342,7 +341,6 @@
     if (!templates?.length) return null
     return h('section', { className: 'kode-bots-section' },
       h('h3', { className: 'kode-bots-section-title' }, '推荐伙伴模板'),
-      h('p', { className: 'kode-secondary' }, '可点「配置创建」预填表单并挑选连接器，或「对话定制」慢慢聊；点「直接使用」会立刻创建并打招呼。'),
       h('ul', { className: 'kode-bot-templates' }, ...templates.map(template => {
         const css = BOT_BANNER_PRESETS.find(row => row.id === template.banner)?.css
         return h('li', { key: template.id, className: 'kode-bot-template', style: css ? { '--kode-bot-scene': css } : undefined },
@@ -518,7 +516,7 @@
         h('span', { className: 'kode-bot-create-icon', 'aria-hidden': true }, h(IconPlusOutlineRegular, { size: 28 })),
         h('div', { className: 'kode-bot-create-text' },
           h('h3', null, '对话引导创建伙伴'),
-          h('p', { className: 'kode-secondary' }, '说说你想要什么样的伙伴，对话会一步步帮你选好名字、形象、Agent、权限、技能和连接器，确认后它会立刻向你打招呼。')),
+          h('p', { className: 'kode-secondary' }, '说说你想要什么样的伙伴，对话会一步步帮你选好名字、形象、Agent、权限、技能和连接器。')),
         h(Button, { variant: 'primary', disabled: Boolean(busy) || !data.agents.length, onClick: () => void build(null) }, busy === 'builder' ? '正在打开…' : '开始对话')),
       !data.agents.length && h('p', { className: 'kode-config-note' }, '这台电脑的 dsh 里还没有可用的 Agent。'),
       busy && !['builder', 'start'].includes(busy) && h('p', { className: 'kode-config-note', role: 'status' }, busy === 'template' ? '正在创建伙伴…' : busy === 'greet' ? '正在唤醒伙伴向你打招呼…' : busy === 'quick' ? '正在创建伙伴…' : busy),

@@ -508,7 +508,6 @@
       (category === 'all' || app.category === category) && matchesSearch(app.name, app.id, app.summary, app.url))
 
     return h('div', { className: 'kode-connectors-panel' },
-      h('p', { className: 'kode-secondary' }, '给伙伴接入外部沟通通道、Webhook 或官方 MCP 应用（参考 Orca 连接器目录），外部消息、仓库变更或工具调用都能直接联动伙伴。'),
       h('div', { className: 'kode-connector-env-bar' },
         h('span', { className: `kode-connector-env-pill${env.wecom?.authorized ? ' is-ok' : ''}` }, h(ConnectorIcon, { type: 'wecom', size: 16, compact: true }), `企业微信：${env.wecom?.authorized ? (env.wecom.enabled ? '已授权 · 监听中' : '已授权 · 未开启监听') : env.wecom?.installed ? '未登录' : '未安装'}`),
         h('span', { className: `kode-connector-env-pill${env.github?.authenticated ? ' is-ok' : ''}` }, h(ConnectorIcon, { type: 'github', size: 16, compact: true }), `GitHub gh：${env.github?.authenticated ? (env.github.account || '已登录') : env.github?.installed ? '未登录' : '未安装'}`),

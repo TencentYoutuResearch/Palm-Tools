@@ -1,3 +1,4 @@
+import { isSessionClear } from './session-clear.js'
 /** Read-only observations of children owned by native Agents. */
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -68,7 +69,7 @@ export function foldNativeSubagent(state, update) {
 }
 export const nativeSubagentsProjection = {
   key: 'kodeNativeSubagents', stateVersion: 2, stateSchema, init: () => ({}),
-  apply: (state, event) => event.type === 'plugin:kode/subagent-update' ? foldNativeSubagent(state, event.data) : state,
+  apply: (state, event) => isSessionClear(event) ? {} : event.type === 'plugin:kode/subagent-update' ? foldNativeSubagent(state, event.data) : state,
   wire: { viewSchema: stateSchema, view: state => Object.fromEntries(Object.entries(state).map(([id, child]) =>
     [id, isActiveSubagent(child.status) && child.activityEpoch !== activityEpoch ? { ...child, status: 'disconnected' } : child])) },
 }

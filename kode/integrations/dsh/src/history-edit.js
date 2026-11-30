@@ -1,4 +1,5 @@
 /** Edit a durable message in the same session using DSH's surface replacement. */
+import { isSessionClear } from './session-clear.js'
 import { createHash } from 'node:crypto'
 import { deriveEventMessage, foldSurface } from '@deepseek-ai/dsh-session'
 import { z } from 'zod'
@@ -20,7 +21,7 @@ function isEdit(event) {
     && historyEditTarget(event.data) === event.surfaceOp.startSeq
 }
 
-export const latestHistoryEdit = events => events.findLast(isEdit)
+export const latestHistoryEdit = events => events.slice(events.findLastIndex(isSessionClear) + 1).findLast(isEdit)
 
 export function editedMessage(events, seq, text) {
   if (!Number.isSafeInteger(seq) || seq < 0) throw new Error('无效的历史消息位置。')
@@ -55,10 +56,11 @@ export function historyEditSurface(session, message) {
 const rangesSchema = z.array(z.object({ from: z.number(), through: z.number() }))
 export const historyEditProjection = {
   key: 'kodeHistoryEdits',
-  stateVersion: 1,
-  stateSchema: z.object({ turnStart: z.number(), lastEditSeq: z.number().nullable(), ranges: rangesSchema }),
+  stateVersion: 2,
+  stateSchema: z.object({ turnStart: z.number(), lastClearSeq: z.number().optional(), lastEditSeq: z.number().nullable(), ranges: rangesSchema }),
   init: () => ({ turnStart: 0, lastEditSeq: null, ranges: [] }),
   apply: (state, event) => {
+    if (isSessionClear(event)) return {turnStart: state.turnStart, lastClearSeq:event.seq, lastEditSeq:null, ranges:[{from:0,through:event.seq}]}
     if (event.type === 'turn/start') return { ...state, turnStart: event.seq }
     if (!isEdit(event)) return state
     const from = event.sourceEventSeqs?.[0] ?? event.surfaceOp.startSeq

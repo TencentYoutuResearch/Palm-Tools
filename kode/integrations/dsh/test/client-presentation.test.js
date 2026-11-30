@@ -2,10 +2,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
+import { readFileSync } from 'node:fs'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
-const SETTINGS_UI = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset' }
+const SETTINGS_UI = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
 function client(directoryData = { current: 'local', hosts: [] }, windowProperties = {}, contextProperties = {}, globals = {}, hooks = {}) {
   const { primitives: primitiveOverrides = {}, ...reactHooks } = hooks
   let plugin
@@ -334,8 +335,8 @@ test('send receipts are historical delivery states, never task completion', () =
       args: { text: key => ({ content: 'review result', node_id: 'worker.example', session_id: 'same-id' })[key] },
       content: [{ type: 'text', text: JSON.stringify({ message: { status } }) }],
     }, useDisclosure: () => ({ expanded: true, setExpanded() {} }) })
-    assert.match(JSON.stringify(tree), /发送时：/)
-    assert.doesNotMatch(JSON.stringify(tree).replace('投递状态不代表目标任务已完成。', ''), /任务完成|已完成/)
+    assert.doesNotMatch(JSON.stringify(tree), /发送时：|投递状态不代表/)
+    assert.doesNotMatch(JSON.stringify(tree), /任务完成|已完成/)
   }
 })
 test('native command cards describe the command and outcome instead of protocol names and IDs',()=>{
@@ -570,16 +571,13 @@ test('Plugin and Skills sources stay a multi-item list with an on-demand editor 
  const render=()=>{index=0;return scope.HubSettings({host:'local',sessions})}
  render();slots[0]={power:{supported:false},sources:[{id:'remote',kind:'git',location:'https://example.test/remote',subdir:'plugins/remote',targets:['dsh'],nativeStatus:{dsh:'skills-only'},updatedAt:1,release:'r1',packages:[{name:'remote',path:'.',displayName:'Remote Toolkit',description:'Remote summary',longDescription:'Long remote summary',version:'1.2.3',author:'team',category:'Engineering',logo:'assets/logo.png',skills:[{name:'example-skill',description:'Skill summary'}],agents:[{name:'reviewer',description:'Reviews changes'}],hooks:[{name:'PreToolUse',description:'Hook summary'}],commands:[{name:'build',description:'Build summary'}],rules:[{name:'discipline',description:'Rule summary'}],mcp:[{name:'remote-mcp',type:'http'}]}]},{id:'local',kind:'local',location:'/tmp/skills',targets:['dsh'],skills:['skills--local']}],targets:{dsh:'.agents/skills',codex:'.codex/skills',tclaude:'.tclaude/skills','directory-fixture':'/example/custom/skills'},profileTargets:{deepseek:'dsh',codex:'codex','codex-alt':'codex',tclaude:'tclaude','acp-with-skills':'directory-fixture'}}
  const closed=render(),text=JSON.stringify(closed)
- assert.match(text,/Remote Toolkit/);assert.match(text,/Remote summary/);assert.match(text,/local/);assert.match(text,/Plugin \/ Skills 来源/);assert.doesNotMatch(text,/Git 地址/)
+ assert.match(visibleText(closed),/插件与技能来源/);assert.match(visibleText(closed),/Git 仓库 · 1 个插件/);assert.doesNotMatch(visibleText(closed),/Remote summary|Remote Toolkit|点击查看详情/)
  const card=findNode(closed,node=>node.props?.className?.includes('kode-hub-sources-card'));assert.ok(findNode(card,node=>node.type==='ul'))
  assert.doesNotMatch(visibleText(closed),/nativeStatus|kode-agent-tag/)
- const logoNode=findNode(closed,node=>node.type===scope.SourceLogo),logo=findNode(logoNode.type(logoNode.props),node=>node.type==='img');assert.match(logo.props.src,/logo=remote&package=0&v=1/)
- const imageStyle={display:''};logo.props.onError({currentTarget:{style:imageStyle}});assert.equal(imageStyle.display,'none')
- const refreshedLogo=findNode(scope.SourceLogo({...logoNode.props,source:{...logoNode.props.source,updatedAt:2}}),node=>node.type==='img');assert.notEqual(refreshedLogo.props.key,logo.props.key);refreshedLogo.props.onLoad({currentTarget:{style:imageStyle}});assert.equal(imageStyle.display,'')
  assert.ok(findNode(closed,node=>node.props?.className==='kode-agent-row kode-source-card'),'source rows share the custom Agent row layout')
  const actions=findNode(closed,node=>node.props?.className==='kode-agent-row-actions kode-source-actions')
  assert.ok(actions);assert.deepEqual(actions.children.map(node=>node.children[0]),['详情','编辑','同步','移除'])
- assert.equal(actions.children[2].props['aria-label'],'更新并同步 Remote Toolkit')
+ assert.equal(actions.children[2].props['aria-label'],'更新并同步 remote')
  assert.equal(actions.children[3].props.className,'kode-source-remove')
  assert.match(source,/\.kode-agent-row-actions\{[^}]*justify-content:flex-end/)
   assert.match(source,/\.kode-source-remove\{--dsw-alias-button-primary-fill:var\(--dsw-alias-state-error-primary\)/)
@@ -587,6 +585,8 @@ test('Plugin and Skills sources stay a multi-item list with an on-demand editor 
  const preview=render(),dialog=findNode(preview,node=>node.type==='modal'&&node.props.open);assert.ok(dialog)
  const details=visibleText(dialog);assert.match(details,/Agent 同步/);assert.match(details,/DeepSeek Harness/);assert.match(details,/Skills 已同步/);assert.match(details,/example-skill/);assert.match(details,/Skill summary/);assert.match(details,/Subagents/);assert.match(details,/reviewer/);assert.match(details,/Reviews changes/);assert.match(details,/PreToolUse/);assert.match(details,/Hook summary/);assert.match(details,/\/build/);assert.match(details,/discipline/);assert.match(details,/Rule summary/);assert.match(details,/remote-mcp/);assert.match(details,/Long remote summary/);assert.match(details,/https:\/\/example.test\/remote/)
  const previewNode=findNode(dialog,node=>node.type===scope.SourcePreview),previewTree=previewNode.type(previewNode.props)
+ const version=findNode(previewTree,node=>node.type===scope.SettingsTag&&node.props?.tone==='version')
+ assert.equal(version.children[0],'v1.2.3')
  const syncSection=findNode(previewTree,node=>node.type===scope.SourcePreviewSection&&node.props.title==='Agent 同步（来源）');const syncTree=syncSection.type(syncSection.props);assert.ok(findNode(syncTree,node=>node.type==='check'&&node.props.className==='kode-source-sync-icon'))
  assert.match(source,/\.kode-source-dialog\{[^}]*max-height:min\(720px,calc\(100dvh - 64px\)\)/);assert.match(source,/\.kode-source-dialog :has\(>\.kode-source-preview\)\{[^}]*overflow-y:auto/)
  dialog.props.onClose();assert.equal(findNode(render(),node=>node.type==='modal').props.open,false)
@@ -757,7 +757,8 @@ test('plugin toggles preserve source boundaries and sequence MCP login with retr
   assert.ok(!findNode(remote, node => node.type === 'details'), 'manual configuration no longer folds out')
   const remoteTag = findNode(expand(remote), node => node.props?.className?.split(' ').includes('kode-mcp-agent'))
   assert.equal(remoteTag.type, 'button'); assert.equal(remoteTag.props['data-status'], 'manual')
-  assert.match(remoteTag.props['aria-label'], /Build host 的 Codex.*浏览器不会跨主机自动登录.*刷新状态/)
+  assert.match(remoteTag.props["aria-label"], /Build host 的 Codex.*授权，完成后点击刷新状态/)
+  assert.doesNotMatch(remoteTag.props["aria-label"], /浏览器不会跨主机自动登录/)
   assert.doesNotMatch(visibleText(remote), /重试登录/)
   remoteTag.props.onClick()
   assert.equal(manualRefresh[1], 'codex')
@@ -1329,6 +1330,8 @@ test('environment Git and folder rows are flat native-style rows with hover and 
  assert.match(source,/@media\(hover:hover\)\{\.kode-environment-git:hover\{background:var\(--dsw-alias-interactive-bg-hover\)\}\}/)
  assert.match(source,/\.kode-environment-git:has\(code:focus-visible\)\{outline:/)
  assert.match(source,/\.kode-environment-project\[data-git=worktree\] \.kode-environment-kind\{/,'the separate worktree badge stays')
+ assert.match(source,/\.kode-environment-project \[data-session-panel-project\] \[class\$="_folder"\]:has\(\[class\$="_parent"\]\)\{display:grid;grid-template-columns:minmax\(0,1fr\) fit-content\(55%\)/,'the native folder name and parent share the compact A grid')
+ assert.match(source,/\.kode-environment-project \[data-session-panel-project\] \[class\$="_parent"\]\{[^}]*min-width:0;[^}]*justify-self:end;[^}]*text-align:right;[^}]*text-overflow:ellipsis/,'the gray parent path is right aligned and ellipsizes without taking the whole row')
 })
 
 test('workspace status gives awaiting highest priority, then completion, then running',()=>{
@@ -1508,7 +1511,7 @@ test('connected service uses a success icon with compact Agent groups',()=>{
 test('mobile pairing uses one structured form and centers its QR invitation',()=>{
  assert.match(source,/className: 'kode-settings-card kode-mobile-pairing', 'aria-label': '手机配对'/)
  assert.match(source,/className: 'kode-mobile-pairing-form', onSubmit:/)
- assert.match(source,/type: 'submit', variant: 'primary', disabled: busy \|\| !server\.trim\(\)/)
+ assert.match(source,/type: 'submit', variant: 'primary', disabled: busy \|\| !data \|\| !server\.trim\(\)/)
  assert.match(source,/\.kode-mobile-pairing-form \.kode-field\{margin:0\}/)
  assert.match(source,/\.kode-pairing-qr\{display:flex;flex-direction:column;align-items:center;gap:12px;margin:0;text-align:center\}/)
  assert.doesNotMatch(source,/同步服务已连接。生成二维码后/)
@@ -1556,35 +1559,77 @@ test('goal dock pause, resume and clear controls retain the current session iden
  assert.equal(strip({sessionId:'session-goal-fixture',useProjection:()=>null}),null)
 })
 
-test('/clear creates a same-name fresh session for each Agent without copying its old thread', async () => {
-  for (const type of ['codex', 'claude', 'cursor', 'codebuddy', 'custom', 'dsh']) {
-    const contributions = [], calls = [], title = 'Keep this conversation name', original = 'source-session'
-    const agentDirectory = { currentProfile: { id: 'selected-agent', type }, profiles: [], selection: { provider: 'kode-agent-selected-agent', model: 'fixture', reasoningEffort: 'high' }, fast: true, models: [{ id: 'fixture', fastCapability: {} }], binding: { nativeThreadId: 'old-native-thread' } }
+test('/clear empties the current session in place on its Host, keeps the current view and never creates one; /new still starts fresh', async () => {
+  const agentDirectory = { currentProfile: { id: 'selected-agent', type: 'codex' }, profiles: [], selection: { model: 'fixture' }, models: [] }
+  const setup = ({ host, answer }) => {
+    const contributions = [], calls = [], notices = [], original = 'source-session'
     const sessions = {
-      list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: { [original]: { title, cwd: '/srv/project/worktree' } } }) },
-      binding: () => undefined,
+      list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: { [original]: { title: 'Keep', cwd: '/srv/project' } } }) },
+      binding: () => ({ ctx: { get: () => ({ input: { for: () => ({ notify: (kind, text) => notices.push([kind, text]) }) } }) } }),
       create: async input => { calls.push(['create', input]); return 'new-session' },
-      using: async (id, _options, run) => run({ binding: { session: { rename: async name => { calls.push(['rename', id, name]); return { ok: true } } } } }),
+      refresh: async () => { calls.push(['refresh']) },
     }
-    const workspace = { workspaceId: 'checkout', path: '/srv/project/worktree', sessionIds: [original] }
+    const json = body => ({ ok: true, status: 200, json: async () => body })
+    const fetchAny = async (url, init, via) => {
+      if (String(url).includes('/api/kode/session-clear')) { calls.push(['clear', JSON.parse(init.body), init.method, init.headers['content-type'], via]); return answer() }
+      if (String(url).includes('/api/kode/agents')) { if (!init?.body && String(url).includes('session_id=' + original)) calls.push(['card', via]); return json(agentDirectory) }
+      return json({})
+    }
+    const transport = host === 'local' ? undefined : { current: host, subscribe: () => () => {}, getSnapshot: () => ({ current: host }), path: url => url, fetch: fetchAny }
     const c = client(undefined, { agentDirectory }, {
+      ...(transport ? { kodeTransport: transport } : {}),
       sessions, inputTriggers: { sessionOf: () => ({}), registerSource: () => () => {} },
-      commandUi: { candidates: async () => [], register: value => { contributions.push(value); return () => {} }, decorate: () => () => {} },
+      commandUi: { candidates: async () => [], register: value => { contributions.push(value); return () => {} }, decorate: value => { contributions.push(value); return () => {} } },
       remote: { commands: { list: async () => ({ ok: true, value: [] }) } },
-      get: name => name === 'uiWorkspace' ? { openSession: async id => calls.push(['open', id]) } : name === 'workspaces' ? { list: { getSnapshot: () => ({ items: [workspace] }) } } : undefined,
-    })
+      get: name => name === 'uiWorkspace' ? { clearMain: () => calls.push(['clearMain']), openSession: async id => calls.push(['open', id]) } : name === 'workspaces' ? { list: { getSnapshot: () => ({ items: [] }) } } : undefined,
+    }, { setTimeout, clearTimeout, ...(transport ? {} : { fetch: fetchAny }) })
     const render = c.ctx.slots.entries('conversation.input.model')[0].component
-    render({ sessionId: original, sessions }); await new Promise(resolve => setImmediate(resolve))
-    const clear = contributions.find(value => value.name === 'clear')
-    assert.ok(clear?.available({ sessionId: original }), type)
+    render({ sessionId: original, sessions })
+    return { c, calls, notices, original, transport, openOther: () => calls.push(['open', 'other-session']), command: name => contributions.find(value => value.name === name) }
+  }
+  for (const host of ['local', 'ssh-m4']) {
+    const { calls, notices, original, command } = setup({ host, answer: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }) })
+    await new Promise(resolve => setImmediate(resolve)); calls.length = 0
+    const clear = command('clear')
+    assert.ok(clear.available({ sessionId: original }), host)
+    assert.match(clear.description(), /保留会话和设置/)
+    // A second trigger while the first runs joins it: one request, one reload.
     await Promise.all([clear.ui.run({ sessionId: original }), clear.ui.run({ sessionId: original })])
+    const viaExpected = host === 'local' ? undefined : host
+    assert.deepEqual(calls.filter(row => row[0] === 'clear'), [['clear', { sessionId: original }, 'POST', 'application/json', viaExpected]], host)
+    assert.equal(calls.filter(row => row[0] === 'create').length, 0, 'clear never creates a session')
+    assert.deepEqual(calls.filter(row => ['clearMain', 'refresh', 'open'].includes(row[0])), [], 'the view is never torn down or navigated')
+    assert.deepEqual(calls.filter(row => row[0] === 'card'), [['card', viaExpected]], 'the card rereads the same session on its Host')
+    assert.ok(calls.findIndex(row => row[0] === 'card') > calls.findIndex(row => row[0] === 'clear'))
+    assert.deepEqual(notices, [])
+    // Once settled, /clear may run again.
+    await clear.ui.run({ sessionId: original })
+    assert.equal(calls.filter(row => row[0] === 'clear').length, 2)
+    // /new keeps starting a separate session.
+    calls.length = 0
+    await command('new').ui.run({ sessionId: original })
     assert.equal(calls.filter(row => row[0] === 'create').length, 1)
-    assert.deepEqual({ ...calls[0][1] }, { workspaceId: 'checkout', agentPreset: 'kode-native' })
-    assert.deepEqual(calls.find(row => row[0] === 'rename'), ['rename', 'new-session', title])
-    assert.deepEqual(calls.at(-1), ['open', 'new-session'])
-    const selected = c.requests.find(row => row.action === 'select')
-    assert.equal(selected.sessionId, 'new-session'); assert.equal(selected.profileId, 'selected-agent'); assert.equal(selected.fast, true)
-    assert.equal(selected.reasoningEffort, 'high'); assert.equal(selected.model, 'fixture'); assert.equal(selected.threadId, undefined)
+    assert.equal(calls.filter(row => row[0] === 'clear').length, 0)
+  }
+  for (const [answer, message] of [
+    [async () => ({ ok: false, status: 409, json: async () => ({ error: '会话正在运行，请先停止。' }) }), '会话正在运行，请先停止。'],
+    [async () => ({ ok: false, status: 500, json: async () => { throw new Error('html') } }), '清空会话失败（HTTP 500），请重试。'],
+    [async () => { throw new Error('offline') }, '无法连接主机，会话未清空，请重试。'],
+  ]) {
+    const { calls, notices, original, command } = setup({ host: 'ssh-m4', answer })
+    await new Promise(resolve => setImmediate(resolve)); calls.length = 0
+    await command('clear').ui.run({ sessionId: original })
+    assert.deepEqual(notices, [['error', message]])
+    assert.equal(calls.filter(row => ['create', 'clearMain', 'open'].includes(row[0])).length, 0, 'a failed clear leaves the view alone')
+  }
+  // The person opened another session on the same Host, or switched Host, during the request: nothing pulls them back.
+  for (const [elsewhere, opened] of [[c => c.openOther(), [['open', 'other-session']]], [c => { c.transport.current = 'local' }, []]]) {
+    const moved = setup({ host: 'ssh-m4', answer: async () => { elsewhere(moved); return { ok: true, status: 200, json: async () => ({ ok: true }) } } })
+    await new Promise(resolve => setImmediate(resolve)); moved.calls.length = 0
+    await moved.command('clear').ui.run({ sessionId: moved.original })
+    assert.deepEqual(moved.calls.filter(row => ['clearMain', 'open'].includes(row[0])), opened, 'only the person\'s own navigation')
+    assert.deepEqual(moved.calls.filter(row => row[0] === 'card'), [['card', 'ssh-m4']], 'only the cleared session card on its own Host is reread')
+    assert.deepEqual(moved.notices, [])
   }
 })
 
@@ -1958,8 +2003,9 @@ test('Kode review, subagent and communication rows stay one line and show three 
   assert.equal(tree.children[0].length, 3)
   assert.ok(tree.children[0].every(item => item.children[0].props.compact === true))
   assert.equal(folds[0].label, '显示另外 2 项', 'the native fold still reveals every item')
-  assert.match(source, /\[data-kode-panel-row\]\[data-kode-compact\] \[data-row-part=lines\]\{flex-direction:row/)
-  assert.match(source, /renderRow: row => h\(SessionPanelRow, \{ key: row\.url, href: row\.url, compact: true,/)
+  assert.match(source, /\[data-kode-panel-row\]\[data-kode-compact\] \[data-row-part=lines\]\{display:grid;grid-template-columns:minmax\(0,1fr\) fit-content\(55%\)/)
+  assert.match(source, /\[data-kode-panel-row\]\[data-kode-compact\] \[data-row-part=detail\]\{[^}]*width:100%;min-width:0;max-width:none;justify-self:end;text-align:right/)
+  assert.match(source, /renderRow: row => h\(React\.Fragment, \{ key: row\.url \}, h\(SessionPanelRow, \{ href: row\.url, compact: true,/)
   const sub = scope.SessionPanelRow({ label: '一个很长的外部 CLI 子 Agent 标题', hint: '等待操作', detail: 'gpt-5-codex', compact: true })
   const [icon, lines] = sub.children[0].children[0]
   assert.equal(icon.props.title, '等待操作', 'the status dot names its state on hover')
@@ -2114,7 +2160,8 @@ test('sessions_send cards collapse to the two session names and title, with stat
   assert.match(shown, /代码评审/)
   assert.doesNotMatch(shown, /机密正文|发送时|发送会话消息|（当前）|投递状态/)
   assert.doesNotMatch(closed, /通信未成功/)
-  assert.match(text(card(true)), /发送会话消息 · 发送时：.*机密正文.*投递状态不代表目标任务已完成/)
+  assert.match(text(card(true)), /机密正文/)
+  assert.doesNotMatch(text(card(true)), /发送时：|投递状态不代表/)
   const expand = node => !node || typeof node !== 'object' ? node : Array.isArray(node) ? node.map(expand) : typeof node.type === 'function' ? expand(node.type(node.props)) : { ...node, children: expand(node.children) }
   const failed = JSON.stringify(expand(card(false, true)))
   assert.match(failed, /"className":"kode-relay-badge","data-badge":"fail"/, 'a failed send is told by the red corner badge')
@@ -2157,6 +2204,15 @@ test('shared memory approval page registers in sidebar panellist, trailing badge
   assert.equal(section.props.id, 'kode-memory-pending')
   assert.equal(section.props.className, 'kode-settings-section')
   assert.ok(findNode(section, node => node.props?.className === 'kode-memory-content'))
+  // Before this host answers the counts are unknown (never a false 0) and the list holds card-shaped placeholders.
+  assert.deepEqual(nav.children.map(tab => tab.children.join('')), ['待审批 (—)', '已入库 (—)'])
+  const placeholder = findNode(section, node => node.type?.name === 'MemoryCardsPlaceholder')
+  assert.ok(placeholder, 'pending memories show a placeholder while reading')
+  assert.equal(placeholder.props.label, '正在读取待审批记忆')
+  const placeholderTree = placeholder.type(placeholder.props)
+  assert.equal(placeholderTree.props['aria-busy'], true)
+  assert.equal(placeholderTree.children[0].props.label, '正在读取待审批记忆')
+  assert.doesNotMatch(JSON.stringify(section), /暂无待审批的记忆提议/, 'no empty state before the read answers')
 
   let stateIndex = 0
   const factsClient = client(undefined, undefined, { layout: { selectPanel() {} } }, {}, {
@@ -2181,7 +2237,7 @@ test('bots sidebar registers collapsible trailing toggle, larger nameplate styli
   const trailingEntry = c.ctx.slots.entries('sidebar.panellist.trailing').find(entry => entry.options.id === 'kode-bots')
   assert.ok(trailingEntry, 'bots panellist row should register a collapse toggle in trailing slot')
   assert.match(source, /botsCollapseStore/)
-  assert.match(source, /kode-bots-collapse/)
+  assert.match(source, /kode-bots-settings/)
   assert.match(source, /BOT_BANNER_PRESETS/)
   assert.match(source, /topic: 'wecom\/message'/)
   assert.match(source, /WeComBridgeCard/)
@@ -2647,7 +2703,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   assert.match(rowText(inactive), /账号同步 未启用/); assert.deepEqual(buttons(inactive), ['启用同步'])
   assert.deepEqual(all(methods, x => x.type === 'SettingsTag').map(t => visibleText(t).trim()), ['邮箱验证码', 'PalmX']); assert.deepEqual(buttons(methods), ['解绑 PalmX'])
   const devices = rest.filter(r => r.props['data-device'])
-  assert.deepEqual(devices.map(rowText), ['MacBook Pro 此设备 此电脑的本地工作台 切回此设备', 'Mac Studio 正在查看 在线 · 可查看会话并对话', 'M4 编译机 离线 · 上线后可切换查看 查看'])
+  assert.deepEqual(devices.map(rowText), ['MacBook Pro 此设备 切回此设备', 'Mac Studio 正在查看 在线', 'M4 编译机 离线 查看'])
   assert.equal(all(devices[2], x => x.type === 'Button')[0].props.disabled, true, 'offline devices cannot be viewed')
   assert.deepEqual(devices.map(d => all(d, x => x.type === 'i')[0].props['data-online']), ['', '', undefined])
   all(devices[0], x => x.type === 'Button')[0].props.onClick()
@@ -2661,10 +2717,17 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   assert.deepEqual(buttons(rows(tree)[2]), ['绑定 PalmX'])
   // Loading and single-device states.
   scope.publishDevices({ devices: [], selfDeviceId: 'a', activeDeviceId: null, loaded: false, loading: true, error: '' })
-  assert.match(visibleText(all(render(), x => x.props?.className === 'kode-account-loading')[0]), /正在读取账号下的设备…/)
+  const pendingDevices = all(render(), x => x.props?.className === 'kode-settings-card' && x.props['aria-busy'] === true)
+  assert.equal(pendingDevices.length, 1, 'the devices card announces it is reading')
+  assert.equal(all(pendingDevices[0], x => x.type === 'LoadingStatus' && x.props.label === '正在读取账号下的设备').length, 1)
+  const skeletonRows = all(pendingDevices[0], x => String(x.props?.className ?? '').includes('kode-skeleton-row'))
+  assert.ok(skeletonRows.length >= 1, 'device rows hold their shape while reading')
+  assert.ok(skeletonRows.every(row => row.props['aria-hidden'] === true))
+  assert.equal(all(pendingDevices[0], x => x.type === 'Button' && !x.props.disabled).length, 0, 'device placeholder must not expose actionable buttons')
+  assert.doesNotMatch(visibleText(pendingDevices[0]), /此电脑|在其他电脑登录/, 'no device state is claimed before the read answers')
   scope.publishDevices({ devices: [{ device_id: 'a', name: 'MacBook Pro' }], selfDeviceId: 'a', activeDeviceId: null, loaded: true, loading: false, error: '读取失败' })
   tree = render()
-  assert.match(visibleText(tree), /只有此电脑登录了该账号/); assert.match(visibleText(all(tree, x => x.props?.className === 'kode-account-error is-standalone')[0]), /读取失败/)
+  assert.match(visibleText(tree), /在其他电脑登录同一账号后可在此切换/); assert.match(visibleText(all(tree, x => x.props?.className === 'kode-account-error is-standalone')[0]), /读取失败/)
   // Every action keeps its original endpoint and payload.
   const click = async (tree, label, within = tree) => { const b = all(within, x => x.type === 'Button' && visibleText(x).trim() === label)[0]; assert.ok(b, label); await b.props.onClick?.({ preventDefault() {} }); await new Promise(r => setImmediate(r)) }
   posts.length = 0
@@ -2692,4 +2755,116 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   assert.match(source, /\.kode-account-seg>button\[aria-selected=true\]\{/)
   assert.match(source, /\.kode-account-device-icon>i\[data-online\]\{background:#1a7f37\}/)
   assert.match(source, /@container\(max-width:520px\)\{\.kode-account-row\{flex-wrap:wrap/)
+})
+
+test('review links remove from this session only: keyboard, fold, focus and inline errors', async () => {
+  const state = [], requests = []
+  let cursor = 0, answer = { ok: true }, focused = null
+  const slice = (from, to) => source.slice(source.indexOf(from), source.indexOf(to))
+  const scope = {
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    React: { Fragment: 'fragment' }, Tooltip: 'tooltip', IconBranchOutlineRegular: 'branch', IconChevronRightOutlineRegular: 'chevron',
+    IconCloseOutlineRegular: 'close', IconLoadingOutlineRegular: 'loading', cardKey: id => id, document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+    setInterval: () => 0, clearInterval() {}, AbortController, URLSearchParams, globalThis: { requestAnimationFrame: fn => fn() },
+    useState: initial => { const index = cursor++; if (!(index in state)) state[index] = initial; return [state[index], value => { state[index] = typeof value === 'function' ? value(state[index]) : value }] },
+    useEffect: () => {}, transport: { current: 'ssh-m4' },
+    fetchHost: async (url, options, host) => { requests.push({ url, options, host }); return answer },
+  }
+  vm.runInNewContext(slice('  function SessionPanelRow(', '  function SessionGitLocation(') + slice('  function PanelList(', '  function DisclosurePanelRows(') + slice('  function useRowDismissal(', '  function ForgeReviewLinks('), scope)
+  const reviews = [1, 2, 3, 4, 5].map(n => ({ url: 'https://git.woa.com/team/repo/-/merge_requests/' + n, repo: 'team/repo', kind: 'MR', number: String(n), status: 'open' }))
+  const folds = []
+  const draw = () => {
+    cursor = 0; folds.length = 0
+    return expand(scope.SessionReviewLinks({ sessionId: 's1', useProjection: (_, select) => select({ reviews }), renderFactorySlot: (_, props) => (folds.push(props), null) }))
+  }
+  const all = (node, test, found = []) => { if (Array.isArray(node)) node.forEach(child => all(child, test, found)); else if (node && typeof node === 'object') { if (test(node)) found.push(node); all(node.children, test, found) } return found }
+  const removeButtons = tree => all(tree, n => n.props?.['data-row-part'] === 'remove')
+  let tree = draw()
+  assert.deepEqual(removeButtons(tree).map(n => n.props['aria-label']), ['从此会话移除 team/repo 的 MR #5', '从此会话移除 team/repo 的 MR #4', '从此会话移除 team/repo 的 MR #3'])
+  assert.equal(folds[0].label, '显示另外 2 项')
+  const links = all(tree, n => n.type === 'a')
+  assert.equal(links[0].props['aria-keyshortcuts'], 'Delete')
+  // Delete on the focused link removes it and hands focus to the next row.
+  const nextRow = { matches: () => true, querySelector: () => ({ focus() { focused = 'MR #4' } }) }
+  const row = { nextElementSibling: nextRow, previousElementSibling: null }
+  let prevented = false
+  links[0].props.onKeyDown({ key: 'Delete', preventDefault() { prevented = true }, currentTarget: { closest: () => row } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(prevented)
+  assert.deepEqual(requests.map(r => [r.url, r.options.method, JSON.parse(r.options.body), r.host]), [['/api/kode/review-dismiss', 'POST', { sessionId: 's1', url: reviews[4].url }, 'ssh-m4']])
+  assert.equal(focused, 'MR #4')
+  tree = draw()
+  assert.doesNotMatch(visibleText(tree), /MR #5/)
+  assert.equal(folds[0].label, '显示另外 1 项')
+  // A failure keeps the row and names the reason inline as an alert.
+  answer = { ok: false, status: 500, json: async () => ({ error: '记录失败' }) }
+  removeButtons(tree)[0].props.onClick({})
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw()
+  assert.match(visibleText(tree), /MR #4/)
+  const alert = all(tree, n => n.props?.role === 'alert')
+  assert.equal(alert.length, 1)
+  assert.match(visibleText(alert[0]), /记录失败/)
+  assert.ok(all(tree, n => 'data-kode-remove-failed' in (n.props ?? {}) && n.props['data-kode-remove-failed'] === '').length === 1)
+  // A busy row ignores a second press.
+  let release
+  scope.fetchHost = (url, options, host) => { requests.push({ url }); return new Promise(resolve => { release = () => resolve({ ok: true }) }) }
+  removeButtons(tree)[0].props.onClick({})
+  tree = draw()
+  const busy = removeButtons(tree)[0]
+  assert.equal(busy.props['aria-disabled'], true)
+  const count = requests.length
+  busy.props.onClick({})
+  assert.equal(requests.length, count)
+  release(); await new Promise(resolve => setImmediate(resolve))
+  assert.doesNotMatch(visibleText(draw()), /MR #4/)
+  // Network failure copy.
+  scope.fetchHost = async () => { throw new Error('offline') }
+  removeButtons(draw())[0].props.onClick({})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.match(visibleText(draw()), /无法连接主机，请重试。/)
+})
+
+test('the remove control replaces the chevron only on hover, focus, touch, busy or failure', () => {
+  const css = source.slice(source.indexOf('.kode-panel-remove{'), source.indexOf('.kode-panel-row-error'))
+  assert.match(css, /\.kode-panel-remove\{display:none/)
+  assert.match(source, /@media\(hover:hover\)\{\[data-kode-panel-row\]:is\(:hover,:focus-within\)>\.kode-panel-remove\{display:inline-grid\}/)
+  assert.match(source, /@media\(hover:none\)\{\[data-kode-panel-row\]>\.kode-panel-remove\{display:inline-grid\}/)
+  assert.match(source, /:is\(\[data-kode-removing\],\[data-kode-remove-failed\]\)>\.kode-panel-remove\{display:inline-grid\}/)
+})
+
+test('trimmed copy: plugin detail lists only declared content, one empty line, no repeated or ambient notes', () => {
+  const scope = { React: { Fragment: 'fragment' }, Button: 'button', SelectField: 'select', transport: null, h: (type, props, ...children) => ({ type, props, children }) }
+  vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'), source.indexOf('  function GoalSidebar')), scope)
+  const note = pkg => {
+    const tree = scope.SourcePreview({ source: { id: 's', targets: [], packages: [pkg], ...(pkg.unsynced ? {} : { updatedAt: 1 }) }, packagePath: 'p', onPackageChange: () => {}, host: 'local' })
+    const found = findNode(tree, node => node.props?.className === 'kode-config-note kode-source-undeclared')
+    return found ? visibleText(found).trim() : null
+  }
+  assert.equal(note({ name: 'p', path: 'p', skills: [{ name: 'only-skill' }] }), null, 'partial content lists itself without an undeclared list')
+  assert.equal(note({ name: 'p', path: 'p' }), '此插件未声明可用内容。')
+  assert.equal(note({ name: 'p', path: 'p', unsynced: true }), '更新并同步后可查看完整详情。')
+  assert.doesNotMatch(source, /未声明 \$\{/)
+  assert.doesNotMatch(source, /可在轨迹中查看原因|浏览器不会跨主机自动登录|短暂断开，随后自动重连/)
+  assert.match(source, /'通信未成功。'/)
+  assert.match(source, /将中断 \$\{warning\.length\} 个运行中的会话/)
+  assert.match(source, /'aria-describedby': hint \? hintId : undefined/)
+  assert.match(source, /note: !editing/)
+  assert.match(source, /note && h\('p', \{ className: 'kode-config-note' \}, '仅用于新会话。'\)/)
+})
+
+test('trimmed copy, second batch: explanations that restate the UI are gone; guidance shows only when it applies', () => {
+  const chat = readFileSync(new URL('../packages/chat/workbench-ui.js', import.meta.url), 'utf8'), built = readFileSync(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
+  for (const text of [source, chat, built]) assert.doesNotMatch(text, /参考 Orca 连接器目录|实时汇聚所有伙伴|可点「配置创建」|验证码发送到此邮箱|memory_propose 后，提议|审批 Agent 提交的记忆提议|点击添加到监听列表|同步生成头像、会话背景和横幅|还没有自定义头像，可创建|SSH 会话也可使用此处|图表、活跃度与明细使用同一筛选|立刻以自然口吻|确认后它会立刻向你打招呼|语气风格决定|此电脑的本地工作台|可查看会话并对话|Kode 账号是当前工作台的主账号|仅用于 DeepSeek 内置模型与原生服务|二维码和链接仅可使用一次|主机信任记录|发送时/)
+  // Pairing: the manual-link guidance appears once, only when the QR code is unavailable.
+  assert.match(source, /pairing\.qr_error \|\| '二维码暂不可用。', '请将下方链接粘贴到手机 App 的手动配对页。'\)/)
+  assert.doesNotMatch(source, /也可粘贴到手机 App/)
+  // Memory: a query or a scope filter with no results is a no-match, not an empty library.
+  assert.match(source, /factsQuery\.trim\(\) \|\| factsScope \? '没有匹配的记忆' : '记忆库还是空的'/)
+  assert.match(source, /!factsQuery\.trim\(\) && !factsScope && h\('p'/)
+  // Partners: the draft explanation follows the draft choice; the settings pointer only shows without in-place generation.
+  assert.match(source, /draft\.outbound === 'draft' && h\('span', \{ className: 'kode-config-note' \}, '伙伴要发出去的消息/)
+  assert.match(source, /library\.loaded && !library\.avatars\.length && !bot/)
+  // Consequence notes stay.
+  assert.match(source, /运行中的远端会话会受到保护/); assert.match(chat, /不等同于当前对话上下文占用/); assert.match(source, /它的会话、伙伴空间里的文件和记忆都会保留/)
 })

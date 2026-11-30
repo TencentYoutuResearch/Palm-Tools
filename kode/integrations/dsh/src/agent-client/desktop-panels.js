@@ -109,8 +109,12 @@
         h('div', { className: 'kode-handoff-body', 'aria-busy': busy },
           h(SelectField, { label: '目标 Agent', value: target, disabled: busy || !profiles.length, options: [{ value: '', label: profiles.length ? '选择 Agent' : data ? '暂无可交接的 Agent' : '正在读取 Agent…' }, ...profiles.map(profile => ({ value: profile.id, label: profile.name }))],
             onChange: value => { if (value === target) return; setTarget(value); setPicked({}); requestId.current = null } }),
+          // A new target invalidates the previous model choices: keep the fields' place, block them, and say so.
           target && (loadingModels
-            ? h('p', { className: 'kode-config-note', role: 'status' }, '正在读取此 Agent 的模型…')
+            ? h('div', { className: 'kode-handoff-model kode-loading-overlay', 'aria-busy': true },
+              h(SelectField, { label: '模型', value: '', disabled: true, options: [{ value: '', label: '—' }], onChange() {} }),
+              h(SelectField, { label: '推理强度', value: '', disabled: true, options: [{ value: '', label: '—' }], onChange() {} }),
+              h('div', { className: 'kode-loading-cover', role: 'status' }, h(IconLoadingOutlineRegular, { size: 16, className: 'kode-spin', 'aria-hidden': true }), h('span', null, '正在读取此 Agent 的模型…')))
             : models.length > 0 && h('div', { className: 'kode-handoff-model' },
               h(SelectField, { label: '模型', value: model?.id ?? '', disabled: busy, options: models.map(row => ({ value: row.id, label: (row.name ?? row.id) + (row.id === targetData?.defaultModelSelection?.model ? '（默认）' : '') })),
                 onChange: id => choose({ model: id, reasoningEffort: undefined }) }),

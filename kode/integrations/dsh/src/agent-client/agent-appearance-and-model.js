@@ -75,11 +75,12 @@
         clip && h('p', { className: 'kode-config-note kode-background-filename', title: clip.file.name }, clip.file.name),
         h('div', { className: 'kode-avatar-grid', 'aria-label': '会话头像' },
           h('button', { type: 'button', className: 'kode-avatar-choice', 'aria-pressed': !selectedId, disabled: busy, onClick: () => select(null) }, h(AgentAvatar, { profile: { ...profile, avatar: null }, host, size: 36 }), h('span', { className: 'kode-avatar-caption' }, '默认图标')),
-          ...(avatars ?? []).map(avatar => h('button', { type: 'button', key: avatar.id, className: 'kode-avatar-choice', 'aria-pressed': selected?.id === avatar.id, disabled: busy, title: avatar.name, onClick: () => select(avatar.id) }, h(AgentAvatar, { profile: { ...profile, avatar }, host, size: 36, preview: true }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name), (avatar.background || avatar.backgroundVideo) && h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, role: 'img', 'aria-label': '有配套背景' }, h('title', null, '有配套背景'), h('rect', { x: 1.5, y: 2, width: 13, height: 12, rx: 2 }), h('path', { d: 'm2 11 3.5-3.5L9 11l2-2 3 3M10 5.5h.01', strokeLinecap: 'round', strokeLinejoin: 'round' })))))),
-        !avatars && !error && h('p', { className: 'kode-config-note', role: 'status' }, '正在读取头像…'),
-        avatars?.length === 0 && h('p', { className: 'kode-config-note' }, '还没有自定义头像，可创建头像与背景。'),
+          ...(avatars ?? []).map(avatar => h('button', { type: 'button', key: avatar.id, className: 'kode-avatar-choice', 'aria-pressed': selected?.id === avatar.id, disabled: busy, title: avatar.name, onClick: () => select(avatar.id) }, h(AgentAvatar, { profile: { ...profile, avatar }, host, size: 36, preview: true }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name), (avatar.background || avatar.backgroundVideo) && h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, role: 'img', 'aria-label': '有配套背景' }, h('title', null, '有配套背景'), h('rect', { x: 1.5, y: 2, width: 13, height: 12, rx: 2 }), h('path', { d: 'm2 11 3.5-3.5L9 11l2-2 3 3M10 5.5h.01', strokeLinecap: 'round', strokeLinejoin: 'round' }))))),
+          // Library still loading: hold a row of choice-sized slots inside the same grid.
+          ...(!avatars && !error ? [0, 1, 2].map(index => h('span', { className: 'kode-avatar-choice kode-skeleton', key: 'pending-' + index, 'aria-hidden': true }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '36' }), h('span', { className: 'kode-avatar-caption' }, h(SkeletonBar, { width: '3em' })))) : [])),
+        !avatars && !error && h(LoadingStatus, { label: '正在读取头像' }),
         h('div', { className: 'kode-avatar-actions' }, h(Button, { variant: 'outline', disabled: busy || !local, onClick: () => void generate(false) }, h(IconPlusOutlineRegular, { size: 16 }), '创建头像与背景'), selected && h(Button, { variant: 'ghost', disabled: busy || !local, onClick: () => void generate(true) }, '生成背景'), h(Button, { variant: 'ghost', disabled: busy, onClick: () => void loadAvatars(true) }, '刷新')),
-        !local && h('p', { className: 'kode-config-note' }, '生成素材请先切换到此计算机上的会话；SSH 会话也可使用此处的头像与背景。'),
+        !local && h('p', { className: 'kode-config-note' }, '生成素材请先切换到此计算机上的会话。'),
         h(Failure, { text: error || library.error })),
       h('div', { className: 'kode-avatar-footer' }, h(Button, { variant: 'outline', disabled: busy, onClick: onCancel }, '取消'), h(Button, { variant: 'primary', disabled: busy || clipFailed || !canApply || !library.loaded || Boolean(library.error), onClick: () => void apply() }, busy ? '应用中…' : '确认应用')))
   }
@@ -101,6 +102,20 @@
   function EditableAgentAvatar({ profile, host }) {
     return h('span', { className: 'kode-editable-avatar' }, h(AgentAvatar, { profile, host, size: 24 }), h('span', { className: 'kode-avatar-edit-mark', 'aria-hidden': true }, h(IconEditOutlineRegular, { size: 8 })))
   }
+  // The editor's own frame, inert, while the session's profile loads; its choices need that profile to start from.
+  function AvatarChoicesPlaceholder() {
+    return h(React.Fragment, null,
+      h('div', { className: 'kode-personalization-session', 'aria-hidden': true }, h('span', { className: 'kode-personalization-session-label' }, '当前会话'), h('strong', null, h(SkeletonBar, { width: '8em' }))),
+      h('div', { className: 'kode-avatar-editor kode-skeleton', 'aria-busy': true },
+        h(LoadingStatus, { label: '正在读取当前会话的头像' }),
+        h('div', { className: 'kode-avatar-content', 'aria-hidden': true },
+          h('div', { className: 'kode-avatar-preview-identity' }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '48' }), h('strong', null, h(SkeletonBar, { width: '6em' }))),
+          h('div', { className: 'kode-avatar-preview', 'data-has-background': false }, h('span', null, '\u00a0')),
+          h('div', { className: 'kode-background-controls' }, h('div', { className: 'kode-background-mode' }, ...['关闭', '静态', '动态'].map(label => h('button', { key: label, type: 'button', disabled: true, tabIndex: -1 }, label)))),
+          h('div', { className: 'kode-avatar-grid' }, ...[0, 1, 2, 3].map(index => h('span', { className: 'kode-avatar-choice', key: index }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '36' }), h('span', { className: 'kode-avatar-caption' }, h(SkeletonBar, { width: '3em' }))))),
+          h('div', { className: 'kode-avatar-actions' }, h(Button, { variant: 'outline', disabled: true, tabIndex: -1 }, '创建头像与背景'), h(Button, { variant: 'ghost', disabled: true, tabIndex: -1 }, '刷新'))),
+        h('div', { className: 'kode-avatar-footer', 'aria-hidden': true }, h(Button, { variant: 'outline', disabled: true, tabIndex: -1 }, '取消'), h(Button, { variant: 'primary', disabled: true, tabIndex: -1 }, '确认应用'))))
+  }
   function PersonalizationSettings({ sessions, close }) {
     const directoryState = useWorkspaceDirectory(), catalog = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
     const current = Object.values(catalog.byId).find(row => (row.retainedBy?.mainView ?? 0) > 0), host = directoryState.current
@@ -116,6 +131,7 @@
         h('span', { className: 'kode-personalization-session-label' }, '当前会话'),
         h('strong', null, current?.title || row?.title || '未命名会话')),
       h(Failure, { text: state.error }), notice && h('p', { className: 'kode-config-note', role: 'status' }, notice),
+      current && !profile && !state.error && h(AvatarChoicesPlaceholder),
       (!current || profile) && h(AvatarChoices, { key: `${current?.id}:${revision}`, profile: profile ?? { type: 'dsh', name: 'DeepSeek Harness' }, sessionId: current?.id, host, canApply: Boolean(current?.id && profile), onChoose: async avatarId => { await saveAvatarChoice(target, avatarId); setNotice('已应用头像与背景') }, onCancel: () => { setRevision(value => value + 1); setNotice('') }, onGenerated: close }))
   }
   function AgentIdentity({ sessionId, sessions, useSessionStatus, panel, dismissOverlay }) {
@@ -124,7 +140,15 @@
     const host = workspaceDirectory.current
     const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
     const base = data?.currentProfile
-    if (!base || catalogBlank(sessions, sessionId)) return null
+    if (catalogBlank(sessions, sessionId)) return null
+    // The card reserves the identity block while this session's profile loads; it never borrows the previous session's.
+    if (!base) return panel ? h(SessionIdentitySection, null, h('div', { className: 'kode-environment-identity kode-skeleton', 'aria-busy': true },
+      h(LoadingStatus, { label: '正在读取会话身份' }),
+      h('span', { className: 'kode-identity-avatar', 'aria-hidden': true }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '32' })),
+      h('span', { className: 'kode-identity-lines', 'aria-hidden': true },
+        h('span', { className: 'kode-identity-name' }, h('strong', null, h(SkeletonBar, { width: '7em' }))),
+        h('span', { className: 'kode-identity-type' }, h(SkeletonBar, { width: '4em' }))),
+      h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay }))) : null
     const sessionAvatar = currentSession?.agent?.avatar ?? base.avatar
     const profile = { ...base, name: bot?.name ?? base.name, avatar: bot?.avatar ? { id: bot.avatar } : sessionAvatar }
     const type = data.types?.[profile.type]?.name ?? profile.type

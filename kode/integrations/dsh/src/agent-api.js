@@ -1,5 +1,6 @@
 import { admitHostRequest } from './host-admission.js'
 /** Owner-only Agent configuration API over dsh's existing authenticated Web carrier. */
+import { registerSessionClear } from './session-clear.js'
 import { HistoryEditor } from './history-edit.js'
 import { findExecutable } from './agent-defaults.js'
 import { AGENT_TYPES } from './agent-profiles.js'
@@ -98,6 +99,7 @@ export function registerAgentApi(ctx, service) {
     return allowAgentSwitch ? agent.runMaintenance(applySelection) : applySelection()
   }
   service.selectConversation = selectConversation
+  const disposeClear = registerSessionClear(ctx,service)
   const disposeUpdates = ctx.webServer.register({ kind: 'exact', path: `${PATH}/runtimes`, handler: (req, res, peer) => {
     const admitted = admitHostRequest(ctx, req, peer)
     if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') { json(res, 403, { error: 'Host owner required' }); return }
@@ -200,5 +202,5 @@ export function registerAgentApi(ctx, service) {
       json(res, 200, await selectConversation(input))
     } catch (error) { json(res, 400, { error: error.message }) }
   } })
-  return () => { for (const res of streams) res.end(); disposeApi(); disposeUpdates() }
+  return () => { for (const res of streams) res.end(); disposeApi(); disposeUpdates(); disposeClear() }
 }

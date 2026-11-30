@@ -1,3 +1,4 @@
+import { isSessionClear } from './session-clear.js'
 /** Use the latest native context sample, never lifetime token billing totals. */
 import { z } from 'zod'
 export function nativeContextUsage(event, previous = {}) {
@@ -22,6 +23,6 @@ const schema = z.object({ used: z.number().int().nonnegative().optional(), total
 export const contextUsageProjection = {
   key: 'kodeContextUsage', stateVersion: 2, stateSchema: schema,
   init: () => ({}),
-  apply: (state, event) => nativeContextUsage(event, state) ?? state,
+  apply: (state, event) => isSessionClear(event) ? {} : nativeContextUsage(event, state) ?? state,
   wire: { viewSchema: schema, view: state => state },
 }

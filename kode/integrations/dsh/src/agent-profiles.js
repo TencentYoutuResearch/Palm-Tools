@@ -166,6 +166,14 @@ export class AgentProfiles {
       return binding
     })
   }
+  resetContext(sessionId, boundaryId) {
+    return this.update(state => {
+      const previous = state.bindings[sessionId]
+      if (!previous || previous.clearBoundary === boundaryId) return previous ?? null
+      const supersededThreads = [...new Set([...(previous.supersededThreads ?? []), previous.threadId].filter(Boolean))]
+      return state.bindings[sessionId] = { profile: previous.profile, revision: previous.revision, seenInputs: [], supersededThreads, clearBoundary: boundaryId }
+    })
+  }
   patchBinding(sessionId, patch) {
     return this.update(state => {
       if (!Object.hasOwn(state.bindings, sessionId)) throw new Error('unknown Agent session binding')

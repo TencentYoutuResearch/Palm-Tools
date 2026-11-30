@@ -1,3 +1,4 @@
+import { isSessionClear } from './session-clear.js'
 /** Project durable DSH messages, regardless of which Agent produced them. */
 import { z } from 'zod'
 import { readRelayEnvelope, validMessageTitle } from './message-pages.js'
@@ -12,7 +13,7 @@ const relaySchema = z.object({
   title: z.string().optional(), replyTo: z.string().optional(), answered: z.literal(true).optional(),
 })
 const viewSchema = z.object({ reviews: z.array(reviewSchema), relays: z.array(relaySchema) })
-const stateSchema = viewSchema.extend({ reviewStates: z.record(z.string(),reviewStatus), pendingTools: z.array(z.object({ callId: z.string(), kind: z.enum(['create', 'send', 'read', 'wait']) })) })
+const stateSchema = viewSchema.extend({ dismissedReviews: z.array(z.string()), nativeDismissed: z.array(z.string()), reviewStates: z.record(z.string(),reviewStatus), pendingTools: z.array(z.object({ callId: z.string(), kind: z.enum(['create', 'send', 'read', 'wait']) })) })
 const blocksText = (blocks, limit) => {
   if (!Array.isArray(blocks)) return ''
   let text = ''
@@ -66,7 +67,7 @@ function observedReviews(message) {
   return result
 }
 
-const reviewKey = url => url.replace(/^https?:\/\//,'').replace('/-/merge_requests/','/merge_requests/')
+export const reviewKey = url => url.replace(/^https?:\/\//,'').replace('/-/merge_requests/','/merge_requests/')
 
 function relayFor(message) {
   if (message.source?.kind !== 'agent-message' || !message.source.senderSessionId?.startsWith('kode:')) return
@@ -145,10 +146,28 @@ function addRecentRelays(rows, items) {
 
 export const sessionPanelProjection = {
   key: 'kodeSessionPanel',
-  stateVersion: 5,
+  stateVersion: 6,
   stateSchema,
-  init: () => ({ reviewStates: {}, reviews: [], relays: [], pendingTools: [] }),
+  init: () => ({ dismissedReviews: [], nativeDismissed: [], reviewStates: {}, reviews: [], relays: [], pendingTools: [] }),
   apply(state, event) {
+    if (isSessionClear(event)) return sessionPanelProjection.init()
+    // Forge's own Remove/Undo must also hide/restore a matching chat-discovered link.
+    if (event.type === 'plugin:forge-session/binding') {
+      const ref = reviewReference(event.data?.url)
+      if (!ref) return state
+      const key = reviewKey(ref.url), hidden = state.nativeDismissed
+      if (event.data.action === 'dismiss' && !hidden.includes(key)) return {...state,nativeDismissed:[...hidden,key]}
+      if (event.data.action === 'track' && hidden.includes(key)) return {...state,nativeDismissed:hidden.filter(url=>url!==key)}
+      return state
+    }
+    if (event.type === 'plugin:kode/review-dismiss') {
+      const ref = reviewReference(event.data?.url)
+      if (!ref) return state
+      const key = reviewKey(ref.url)
+      if (state.dismissedReviews.includes(key)) return state
+      return { ...state, dismissedReviews: [...state.dismissedReviews, key],
+        reviews: state.reviews.filter(row => reviewKey(row.url) !== key) }
+    }
     if (event.type === 'tool/call') {
       const kind = relayTool(event.data)
       const callId = event.data.callId
@@ -188,10 +207,10 @@ export const sessionPanelProjection = {
     if (!message || event.surfaceOp === 'replace') return state
     const relay = event.type === 'user/message' ? relayFor(message) : undefined
     const visible = event.type === 'assistant/message' || message.source?.kind === 'user'
-    const reviews = reviewsIn(relay?.content ?? (visible ? blocksText(message.content, 65536) : ''))
+    const reviews = reviewsIn(relay?.content ?? (visible ? blocksText(message.content, 65536) : '')).filter(row => !state.dismissedReviews.includes(reviewKey(row.url)))
     if (!reviews.length && !relay) return state
     return { ...state, reviews: reviews.length ? addRecent(state.reviews, reviews, row => row.url) : state.reviews,
       relays: relay ? addRecentRelays(state.relays, [relay]) : state.relays }
   },
-  wire: { viewSchema, view: ({ reviews, relays, reviewStates }) => ({ reviews:reviews.map(row => reviewStates?.[reviewKey(row.url)] ? {...row,status:reviewStates[reviewKey(row.url)]} : row), relays }) },
+  wire: { viewSchema, view: ({ reviews, relays, reviewStates, nativeDismissed }) => ({ reviews:reviews.filter(row => !nativeDismissed.includes(reviewKey(row.url))).map(row => reviewStates?.[reviewKey(row.url)] ? {...row,status:reviewStates[reviewKey(row.url)]} : row), relays }) },
 }

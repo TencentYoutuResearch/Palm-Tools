@@ -1,3 +1,4 @@
+import { isSessionClear } from './session-clear.js'
 import { asyncQuestion } from './codex-async-question.js'
 /** Native CLI protocols and model discovery; the Kode driver owns inbox scheduling and the shell renders canonical events. */
 import { nativeSubagentRecord } from './native-subagents.js'
@@ -350,6 +351,13 @@ export class AgentRuntimeAdapter {
       const profile = this.profile(options.provider)
       options = await this.compatibleEffort(profile, options)
       let binding = await this.profiles.bind(agent.id, profile.id)
+      // Repair a clear interrupted after the durable DSH event but before the CLI binding write.
+      const boundarySeq = agent.ctx.sessionProjections?.stateOf(agent.session,'kodeHistoryEdits')?.lastClearSeq
+      const boundaryId = boundarySeq === undefined ? undefined : agent.session.eventAt(boundarySeq)?.data.id
+      if (boundaryId && binding.clearBoundary !== boundaryId && agent.session.isOwnSeq(boundarySeq)) {
+        await this.closeSession(agent.id)
+        binding = await this.profiles.resetContext(agent.id,boundaryId)
+      }
       const seen = new Set(binding.seenInputs)
       const messages = options.messages.filter(m => m.role === 'user' && m.id && !seen.has(m.id))
       if (!messages.length && !options.nativeContinuation) throw new Error('No new user input; refusing to replay a native Agent turn')
@@ -570,7 +578,7 @@ export class AgentRuntimeAdapter {
 export async function installAgentRuntime(ctx, config) {
   const goalSchema = z.object({ objective: z.string(), status: z.string() }).passthrough().nullable()
   ctx.effect(() => ctx.sessionProjections.register({ key: 'kodeGoal', stateVersion: 1, stateSchema: goalSchema, init: () => null,
-    apply: (state, event) => event.type === 'plugin:kode/goal-state' ? event.data.goal : state,
+    apply: (state, event) => isSessionClear(event) ? null : event.type === 'plugin:kode/goal-state' ? event.data.goal : state,
     wire: { viewSchema: goalSchema, view: state => state },
   }), 'kode.goal-projection')
   const bindingSchema = z.object({ profileId: z.string(), name: z.string(), type: z.string(), uiChannel: z.string() }).nullable()

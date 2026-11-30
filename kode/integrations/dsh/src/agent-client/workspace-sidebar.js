@@ -6,10 +6,12 @@
     return value
   }
   const hostListeners = new Set()
+  // Saved hosts are this computer's own list: later mounts start from the last read instead of "local only".
+  let projectHostsCache
   function useProjectHosts() {
-    const [data, setData] = useState({ current: 'local', hosts: [{ id: 'local', name: '此计算机' }] }), [error, setError] = useState('')
-    useEffect(() => { let alive = true; const refresh = () => { void projectCall().then(value => { if (alive) { setData(value); setError('') } }, error => { if (alive) setError(error.message) }) }; const unsubscribe = transport?.subscribe(refresh); hostListeners.add(refresh); refresh(); return () => { alive = false; unsubscribe?.(); hostListeners.delete(refresh) } }, [])
-    return { data, setData, error, setError }
+    const [data, setData] = useState(() => projectHostsCache ?? { current: 'local', hosts: [{ id: 'local', name: '此计算机' }] }), [error, setError] = useState('')
+    useEffect(() => { let alive = true; const refresh = () => { void projectCall().then(value => { projectHostsCache = value; if (alive) { setData(value); setError('') } }, error => { if (alive) setError(error.message) }) }; const unsubscribe = transport?.subscribe(refresh); hostListeners.add(refresh); refresh(); return () => { alive = false; unsubscribe?.(); hostListeners.delete(refresh) } }, [])
+    return { data, setData, error, setError, loaded: projectHostsCache !== undefined }
   }
   // Use the shipped native/browse flow without recursing into our project dialog.
   function DirectoryFlow({ slots, ...owner }) {
@@ -50,12 +52,12 @@
         h('ol', { className: 'kode-deployment-steps' }, ...job.steps.map(step => h('li', { key: step.step, 'data-status': step.status }, h('span', { className: 'kode-deployment-state', 'aria-label': ({ pending: '等待', running: '进行中', done: '完成', failed: '失败' })[step.status] }, h(StateDot, { state: ({ pending: 'idle', running: 'ongoing', done: 'done', failed: 'error' })[step.status], size: 16, appearance: 'step', className: 'kode-status-dot' })), h('div', null, h('span', null, labels[step.step]), step.message && h('small', null, step.message))))),
         h('p', { role: 'status', 'aria-live': 'polite', className: 'kode-config-note' }, complete ? '服务已就绪。连接后即可选择远端项目。' : job.status === 'running' ? job.steps.find(step => step.status === 'running')?.message ?? '正在准备…' : '可以修正连接信息后重试。')) : h(React.Fragment, null,
         field('name', '主机名称', '例如：开发服务器'), field('host', 'SSH 地址', 'SSH 配置别名或 user@host'), field('port', 'SSH 端口', '22'),
-        h('p', { className: 'kode-config-note' }, supportsDeployment ? '使用已有 SSH 密钥和主机信任记录，自动部署 Kode 服务和 dsh，无需复制访问链接。运行中的远端会话会受到保护。' : '当前服务尚不支持自动部署，请更新服务或填写已有远端 dsh 的访问链接。'),
+        h('p', { className: 'kode-config-note' }, supportsDeployment ? '使用已有 SSH 密钥自动部署 Kode 服务和 dsh；运行中的远端会话会受到保护。' : '当前服务尚不支持自动部署，请更新服务或填写已有远端 dsh 的访问链接。'),
         h(AdvancedSection, { title: '高级连接设置', open: !supportsDeployment }, field('configFile', 'SSH 配置文件（可选）', '留空使用默认 SSH 配置'), field('accessUrl', '已有服务的访问链接（可选）', initial ? '留空保留已有连接' : '仅用于连接已手工部署的 dsh', 'password'))),
       h(Failure, { text: error }))
   }
   function SshSettings({ host, onBusyChange }) {
-    const { data, error: loadError } = useProjectHosts()
+    const { data, loaded, error: loadError } = useProjectHosts()
     const [editing, setEditing] = useState(false), [initial, setInitial] = useState(undefined), [busy, setBusy] = useState(false), [error, setError] = useState('')
     const hosts = data.hosts.filter(row => row.id !== 'local')
     return h('div', { className: 'kode-agent-settings' },
@@ -64,6 +66,11 @@
       h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconRemoteConnectionOutlineRegular }, 'SSH 连接'),
         h('div', { className: 'kode-settings-card kode-settings-card-padded kode-ssh-hosts-card' },
           data.current !== 'local' && h('div', null, h('p', { className: 'kode-config-note' }, '当前连接的主机需返回此计算机后编辑，其他主机可直接管理。'), h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: async () => { setBusy(true); try { await switchHost('local') } catch (error) { setError(error.message) } finally { setBusy(false) } } }, '返回此计算机')),
+          !loaded && !loadError && h(LoadingStatus, { label: '正在读取 SSH 主机' }),
+          !loaded && !loadError && h('ul', { className: 'kode-agent-rows kode-skeleton', 'aria-busy': true },
+            h('li', { className: 'kode-agent-row', 'aria-hidden': true },
+              h('div', { className: 'kode-agent-row-head' }, h(RemoteComputerIcon), h('span', { className: 'kode-agent-name' }, h(SkeletonBar, { width: '8em' })), h(Button, { size: 'sm', variant: 'outline', disabled: true, tabIndex: -1 }, '编辑')),
+              h('span', { className: 'kode-secondary' }, h(SkeletonBar, { width: '10em' })))),
           h('ul', { className: 'kode-agent-rows' }, ...hosts.map(host => h('li', { key: host.id, className: 'kode-agent-row' },
             h('div', { className: 'kode-agent-row-head' }, h(RemoteComputerIcon), h('span', { className: 'kode-agent-name' }, host.name), host.id === data.current && h(SettingsTag, { tone: 'info' }, '当前主机'), h(Button, { size: 'sm', variant: 'outline', className: 'kode-agent-edit', disabled: host.id === data.current, onClick: () => { setInitial(host); setEditing(true) } }, '编辑')),
             h('span', { className: 'kode-secondary' }, `${host.host}:${host.port}`)))),

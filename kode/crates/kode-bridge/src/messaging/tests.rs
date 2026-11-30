@@ -1159,6 +1159,10 @@ get) [ "$5" = "plugin:demo:calendar" ] || exit 3
      if [ -f "$PROBE_FILE" ]; then echo 'Status: ✓ Connected'; else echo 'Status: ⚠ Needs authentication'; fi
      echo 'private-cli-output';;
 login) [ -t 0 ] || exit 1
+       if [ "$EXPECT_NO_BROWSER" = 1 ]; then
+         [ "$5" = "--no-browser" ] || exit 4
+         shift
+       fi
        [ "$5" = "--" ] && [ "$6" = "plugin:demo:calendar" ] || exit 4
        [ ! -f "$PROBE_FILE.skip" ] || exit 0
        touch "$PROBE_FILE";;
@@ -1168,7 +1172,7 @@ esac
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
     let agents = hub.store.document("agents").unwrap();
     let mut state = agents["value"].clone();
-    state["profiles"] = json!([{"id":"fixture","type":"claude","executable":executable,"env":{"PROBE_FILE":root.join("authorized")}}]);
+    state["profiles"] = json!([{"id":"fixture","type":"claude","executable":executable,"env":{"PROBE_FILE":root.join("authorized"),"EXPECT_NO_BROWSER":if cfg!(target_os="macos") {"1"} else {"0"}}}]);
     hub.store.save_document("agents",agents["revision"].as_u64().unwrap(),state).unwrap();
     hub.extensions.change(hub, json!({"action":"save-source","source":{"id":"sample","kind":"local","location":origin,"targets":["claude","tclaude","dsh"]}})).unwrap();
     hub.extensions.change(hub, json!({"action":"sync-source","id":"sample"})).unwrap();

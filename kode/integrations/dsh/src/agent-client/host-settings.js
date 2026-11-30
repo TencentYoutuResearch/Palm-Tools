@@ -5,8 +5,34 @@
   function SettingsTag({ tone = 'kind', children, ...props }) {
     return h('span', { className: 'kode-settings-tag', 'data-tone': tone, ...props }, children)
   }
+  // Loading keeps the layout still: a first read holds the space of what it will show
+  // (static labels stay real, only unknown values become bars), and a refresh of the
+  // same host keeps the previous content. A different host never shows another host's data.
+  function LoadingStatus({ label }) { return h('span', { className: 'kode-sr-only', role: 'status' }, label) }
+  function SkeletonBar({ width = '60%', className = '' }) {
+    return h('span', { className: 'kode-skeleton-bar' + (className ? ' ' + className : ''), style: { '--kode-skeleton-width': width }, 'aria-hidden': true })
+  }
+  function SkeletonRows({ label, rows = 1, className = 'kode-settings-card', row = 'kode-integration-row', note = false, control = 'switch' }) {
+    return h('div', { className: className + ' kode-skeleton', 'aria-busy': true },
+      h(LoadingStatus, { label }),
+      ...Array.from({ length: rows }, (_, index) => h('div', { className: row + ' kode-skeleton-row', key: index, 'aria-hidden': true },
+        h('span', { className: 'kode-skeleton-copy' }, h(SkeletonBar, { width: ['42%', '34%', '48%'][index % 3] }), note && h(SkeletonBar, { width: '78%', className: 'is-note' })),
+        control && h('span', { className: 'kode-skeleton-control', 'data-control': control }))))
+  }
+  const integrationSettingsCache = new Map()
+  // Same length and word breaks as the Kode service's built-in naming rule (session-create.js); only sizes a placeholder.
+  const SESSION_NAMING_RULE_SIZER = 'Summarize the task as Intent-Detail. Use Feat for changes or new work, Bug for diagnosis or fixes, and MR for pull or merge request work. Choose a specific detail. Examples: Feat-Session Panel, Bug-SSH Workspace Resume, MR-Review Mobile Sync.'
   function useIntegrationSettings(host) {
-    const [data, setData] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState('')
+    const [entry, setEntry] = useState(() => ({ host, value: integrationSettingsCache.get(host) ?? null }))
+    // Reads are keyed by host so a late answer, or the previous host's cache, never renders for another host.
+    const data = entry.host === host ? entry.value : integrationSettingsCache.get(host) ?? null
+    const setData = next => setEntry(prior => {
+      const base = prior.host === host ? prior.value : integrationSettingsCache.get(host) ?? null
+      const value = typeof next === 'function' ? next(base) : next
+      if (value) integrationSettingsCache.set(host, value)
+      return { host, value }
+    })
+    const [busy, setBusy] = useState(false), [error, setError] = useState('')
     const [recoveryNeeded, setRecoveryNeeded] = useState(false), [reload, setReload] = useState(0)
     const writing = React.useRef(false), revision = React.useRef(0)
     const request = async (body, signal) => {
@@ -76,15 +102,14 @@
       finally { if (!controller.signal.aborted) setBusy(false); task.current = null }
     }
     const hint = host !== 'local' ? '通过 SSH 更新并重启所选主机的服务。'
-      : supported ? '重启时会话通信短暂断开，随后自动重连。'
-        : hosts.localRecoverySupported === false ? '此启动方式不支持在这里重启本机服务，请在服务部署处重启后重新连接。' : ''
+      : !supported && hosts.localRecoverySupported === false ? '此启动方式不支持在这里重启本机服务，请在服务部署处重启后重新连接。' : ''
     // One service row: state and what the buttons do on the left, the buttons themselves aligned on the right.
     return h('div', { className: 'kode-service-recovery', 'aria-busy': busy },
       h('div', { className: 'kode-service-row' },
         h('div', { className: 'kode-service-row-main' }, status,
           hint && h('p', { id: hintId, className: 'kode-config-note kode-service-hint' }, hint)),
         h('div', { className: 'kode-service-recovery-actions' },
-          supported && h(Button, { size: 'sm', variant: 'outline', 'aria-describedby': hintId, disabled: busy, onClick: () => void recover() }, busy ? host === 'local' ? '正在重启…' : '正在更新部署…' : host === 'local' ? '重启服务' : '更新并部署服务'),
+          supported && h(Button, { size: 'sm', variant: 'outline', 'aria-describedby': hint ? hintId : undefined, disabled: busy, onClick: () => void recover() }, busy ? host === 'local' ? '正在重启…' : '正在更新部署…' : host === 'local' ? '重启服务' : '更新并部署服务'),
           h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => { setSuccess(false); settings.retry() } }, '重新连接'))),
       (busy || success) && h('p', { className: 'kode-config-note kode-service-progress', role: 'status', 'aria-live': 'polite' },
         success ? (host === 'local' ? '服务已重启' : '服务已更新并连接')
@@ -124,11 +149,22 @@
     const integration = (key, label) => h('label', { className: 'kode-integration-row' },
       h('span', null, h('strong', null, label)),
       h('input', { type: 'checkbox', role: 'switch', checked: data.settings[key], disabled: busy, onChange: event => void update({ action: 'configure', settings: { [key]: event.target.checked } }) }))
+    const pendingIntegration = label => h('div', { className: 'kode-integration-row', 'aria-hidden': true }, h('span', null, h('strong', null, label)), h('input', { type: 'checkbox', role: 'switch', checked: false, disabled: true, tabIndex: -1, 'data-pending': true }))
     const namingPrompt = data?.settings.session_naming_prompt
     return h(React.Fragment, null,
       h('div', { className: 'kode-settings-group', 'aria-label': '内置能力' },
         h(SettingsTitle, { icon: IconSkillOutlineRegular }, '内置能力'),
-        !data && !error && h('p', { role: 'status', className: 'kode-config-note' }, '正在读取集成配置…'),
+        !data && !error && h('div', { className: 'kode-settings-card kode-skeleton', 'aria-busy': true },
+          h(LoadingStatus, { label: '正在读取集成配置' }),
+          h('div', { className: 'kode-messaging-settings', 'aria-hidden': true },
+            pendingIntegration('会话通信'),
+            h('div', { className: 'kode-session-naming' },
+              h('div', { className: 'kode-session-naming-head' }, h('span', { className: 'kode-session-naming-title' }, h('strong', null, '自定义会话命名规则')), h('span', { className: 'kode-skeleton-control', 'data-control': 'button' })),
+              h('p', { className: 'kode-config-note' }, h(SkeletonBar, { width: '46%' })),
+              // Invisible text as long as the service's default rule wraps exactly like it at any width.
+              h('pre', { className: 'kode-session-naming-rule kode-skeleton-text' }, h('span', null, SESSION_NAMING_RULE_SIZER)))),
+          pendingIntegration('共享记忆'),
+          typeof openMemoryPage === 'function' && h('div', { className: 'kode-integration-row', 'aria-hidden': true }, h('span', null, h('strong', null, '记忆审批')), h('span', { className: 'kode-skeleton-control', 'data-control': 'button' }))),
         data && h('div', { className: 'kode-settings-card' },
           h('div', { className: 'kode-messaging-settings', role: 'group', 'aria-label': '会话通信' },
             integration('messaging_enabled', '会话通信'),
@@ -188,11 +224,12 @@
     const settings = useIntegrationSettings(host), { data, busy, error, update } = settings
     return h(React.Fragment, null,
       h(SettingsTitle, { icon: IconClockOutlineRegular }, '会话行为'),
-      !data && !error && h('p', { role: 'status', className: 'kode-config-note' }, '正在读取会话配置…'),
-      data && h('div', { className: 'kode-settings-card' },
+      // The row's wording is fixed, so it renders at once; only the switch waits for the host.
+      !error || data ? h('div', { className: 'kode-settings-card', 'aria-busy': !data || undefined },
+        !data && h(LoadingStatus, { label: '正在读取会话配置' }),
         h('label', { className: 'kode-integration-row' },
           h('span', null, h('strong', null, '重启后自动续接'), h('span', { className: 'kode-config-note' }, '自动继续因重启或异常退出而中断的任务；已完成、主动停止和已归档的会话不续接。')),
-          h('input', { type: 'checkbox', role: 'switch', checked: data.settings.auto_resume_interrupted, disabled: busy, onChange: event => void update({ action: 'configure', settings: { auto_resume_interrupted: event.target.checked } }) }))),
+          h('input', { type: 'checkbox', role: 'switch', checked: data?.settings.auto_resume_interrupted ?? false, disabled: busy || !data, 'data-pending': !data || undefined, onChange: event => void update({ action: 'configure', settings: { auto_resume_interrupted: event.target.checked } }) }))) : null,
       h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots }))
   }
   function MobileSettingsBody({ host, slots }) {
@@ -209,14 +246,15 @@
     }
     return h('div', { className: 'kode-settings-group' },
       h(SettingsTitle, { icon: IconLinkOutlineRegular }, '手机配对'),
-      !data && !error && h('p', { role: 'status', className: 'kode-config-note' }, '正在读取手机与同步配置…'),
-      data && h('section', { className: 'kode-settings-card kode-mobile-pairing', 'aria-label': '手机配对' },
-        h('form', { className: 'kode-mobile-pairing-form', onSubmit: event => { event.preventDefault(); if (!busy && server.trim()) void pair() } },
-          h('label', { className: 'kode-field' }, h('span', null, '同步服务地址'), h('input', { type: 'url', 'aria-describedby': 'kode-sync-server-hint', value: server, disabled: busy, placeholder: 'https://sync.example.com', onChange: event => { setServer(event.target.value); setPairing(null) } })),
+      // The form is fixed; until the host answers, the address field and button wait in place.
+      (data || !error) && h('section', { className: 'kode-settings-card kode-mobile-pairing', 'aria-label': '手机配对', 'aria-busy': !data || undefined },
+        !data && h(LoadingStatus, { label: '正在读取手机与同步配置' }),
+        h('form', { className: 'kode-mobile-pairing-form', onSubmit: event => { event.preventDefault(); if (!busy && data && server.trim()) void pair() } },
+          h('label', { className: 'kode-field' }, h('span', null, '同步服务地址'), h('input', { type: 'url', 'aria-describedby': 'kode-sync-server-hint', value: server, disabled: busy || !data, placeholder: 'https://sync.example.com', onChange: event => { setServer(event.target.value); setPairing(null) } })),
           h('span', { id: 'kode-sync-server-hint', className: 'kode-config-note' }, '填写手机可访问的地址'),
           h('div', { className: 'kode-mobile-pairing-actions' },
-            data.cloud.connected && h('span', { className: 'kode-config-note kode-service-status', role: 'status' }, h(SettingsTag, { tone: 'success' }, '同步服务已连接')),
-            h(Button, { type: 'submit', variant: 'primary', disabled: busy || !server.trim() }, busy ? '正在生成…' : pairing ? '重新生成配对二维码' : '生成配对二维码'))),
+            data?.cloud.connected && h('span', { className: 'kode-config-note kode-service-status', role: 'status' }, h(SettingsTag, { tone: 'success' }, '同步服务已连接')),
+            h(Button, { type: 'submit', variant: 'primary', disabled: busy || !data || !server.trim() }, busy ? '正在生成…' : pairing ? '重新生成配对二维码' : '生成配对二维码'))),
         pairing && h(MobilePairingInvite, { key: pairing.uri, pairing })),
       h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots }))
   }
@@ -233,10 +271,10 @@
     const expiry = Number.isFinite(expiresAt) ? new Date(expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
     return h('div', { className: 'kode-pairing-result' },
       h('div', { className: 'kode-pairing-head' }, h('strong', null, '扫码配对'),
-        h(SettingsTag, { title: '二维码和链接仅可使用一次；使用后或过期后请重新生成。' }, expiry ? `一次性 · 至 ${expiry}` : '一次性')),
+        h(SettingsTag, null, expiry ? `一次性 · 至 ${expiry}` : '一次性')),
       pairing.qr_data_url && !imageFailed
         ? h('figure', { className: 'kode-pairing-qr' },
           h('img', { src: pairing.qr_data_url, alt: 'Kode 手机 App 一次性配对二维码', width: 280, height: 280, onError: () => setImageFailed(true) }))
-        : h('p', { className: 'kode-config-note', role: 'status' }, pairing.qr_error || '二维码暂不可用，请使用下方配对链接，或更新所选主机的 dsh 插件。'),
-      h('label', { className: 'kode-field' }, h('span', null, '手动配对链接'), h('textarea', { readOnly: true, value: pairing.uri, rows: 4, onFocus: event => event.target.select() }), h('span', { className: 'kode-config-note' }, '也可粘贴到手机 App 的手动配对页。')))
+        : h('p', { className: 'kode-config-note', role: 'status' }, pairing.qr_error || '二维码暂不可用。', '请将下方链接粘贴到手机 App 的手动配对页。'),
+      h('label', { className: 'kode-field' }, h('span', null, '手动配对链接'), h('textarea', { readOnly: true, value: pairing.uri, rows: 4, onFocus: event => event.target.select() })))
   }
