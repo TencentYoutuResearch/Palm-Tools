@@ -500,14 +500,14 @@
     )
   }
 
-  function RemoteRelayRow({ row, sessionTitle, senderName }) {
+  function RemoteRelayRow({ row, senderName }) {
     const [open, setOpen] = useState(false)
     const sender = senderName(row.relay.address)
     const kind = row.relay.replyTo ? 'reply' : 'incoming'
     return h('section', { className: 'kode-relay', 'aria-label': '会话消息', 'data-open': open ? '' : undefined },
       h(RelayToggle, {
-        from: { name: sender, title: sender },
-        to: currentEnd(sessionTitle),
+        // Remote event timestamps are not a verified wall clock here, so this card shows no time.
+        peer: { direction: 'from', name: sender },
         title: relayTitle(row.relay),
         open,
         onToggle: () => setOpen(v => !v),
@@ -636,7 +636,7 @@
     const renderRow = row => {
       const p = row.event.payload ?? {}
       if (row.kind === 'relay') {
-        return h(RemoteRelayRow, { key: row.key, row, sessionTitle: title, senderName })
+        return h(RemoteRelayRow, { key: row.key, row, senderName })
       }
       if (row.kind === 'user') {
         return h('div', { className: 'kode-remote-user-row', key: row.key },
