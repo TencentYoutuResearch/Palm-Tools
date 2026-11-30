@@ -163,7 +163,7 @@
         h('span', { className: 'kode-bot-rail-avatar' }, h(IconPlusOutlineRegular, { size: 24 })),
         h('span', { className: 'kode-bot-rail-name' }, '新建')))
   }
-  function BotProfilePopover({ bot, data, anchor, busy, floatingStyle = null, onMouseEnter, onMouseLeave, onMessage, onConnectors, onBoard, onEdit, onClose }) {
+  function BotProfilePopover({ bot, data, anchor, busy, floatingStyle = null, onMouseEnter, onMouseLeave, onMessage, onConnectors, onBoard, onEdit, onClose, onWatches }) {
     const library = useAvatarLibrary(Boolean(bot.avatar)), ref = React.useRef(null)
     useEffect(() => {
       const away = event => { if (ref.current && !ref.current.contains(event.target) && !event.target.closest?.('.kode-bot-rail-item, .kode-bot-line')) onClose() }
@@ -175,6 +175,7 @@
     const watches = watchData?.watches.filter(row => row.bot === bot.id && row.enabled).length ?? 0
     const open = watchData?.tasks?.filter(task => task.bot === bot.id && task.kind === 'task' && !task.closed).length ?? 0
     const conns = (bot.connectors ?? []).filter(row => row.enabled !== false).length
+    const waiting = inboxItems(watchData).filter(item => item.bot === bot.id).length, fresh = watchData?.unseen?.[bot.id] ?? 0
     return h('div', {
       ref,
       className: `kode-bot-popover${floatingStyle ? ' is-floating' : ''}`,
@@ -187,6 +188,8 @@
       h('div', { role: 'button', tabIndex: 0, className: 'kode-bot-popover-edit', title: '点击编辑资料', onClick: onEdit, onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onEdit() } } },
         h(BotNameplate, { bot, library, live: true },
           h('p', { className: 'kode-secondary' }, `${data.default_bot === bot.id ? '默认伙伴 · ' : ''}${conns ? `已接 ${conns} 个连接器 · ` : ''}${open ? `跟踪 ${open} 个任务 · ` : ''}${watches ? `关注与定时 ${watches} 项 · ` : ''}${bot.sessions?.length ?? 0} 个会话`))),
+      onWatches && (waiting > 0 || fresh > 0) && h('button', { type: 'button', className: 'kode-bot-popover-notice', onClick: () => onWatches(waiting) },
+        [waiting ? `${waiting} 件事等你处理` : '', fresh ? `${fresh} 条新的关注动态` : ''].filter(Boolean).join(' · ')),
       h('div', { className: 'kode-bot-popover-actions' },
         h(Button, { variant: 'primary', disabled: busy || !bot.agent, onClick: onMessage }, bot.main_session_id ? '继续对话' : '开始对话'),
         h(Button, { variant: 'outline', disabled: busy, onClick: onBoard }, '看板'),
@@ -522,5 +525,5 @@
       busy && !['builder', 'start'].includes(busy) && h('p', { className: 'kode-config-note', role: 'status' }, busy === 'template' ? '正在创建伙伴…' : busy === 'greet' ? '正在唤醒伙伴向你打招呼…' : busy === 'quick' ? '正在创建伙伴…' : busy),
       notice && h('p', { className: 'kode-config-note', role: 'status' }, notice),
       h(Failure, { text: error }),
-      h(AdvancedSection, { title: '伙伴设置' }, h(BotQuietHours, { data }), h(WeComBridgeCard), h(BotsRoot, { data, busy: Boolean(busy), act: async body => { const value = await task('root', () => botsCall(body)); if (value) publishBots({ data: value, error: '' }); return value } })))
+      h(AdvancedSection, { title: '伙伴设置' }, h(BotQuietHours, { data }), h(WeComBridgeCard), typeof TapdBridgeCard === 'function' && h(TapdBridgeCard), h(BotsRoot, { data, busy: Boolean(busy), act: async body => { const value = await task('root', () => botsCall(body)); if (value) publishBots({ data: value, error: '' }); return value } })))
   }

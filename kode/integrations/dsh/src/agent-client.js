@@ -21,6 +21,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include bot-board.js
   // @include bots-page.js
   // @include wecom-settings.js
+  // @include tapd-settings.js
   // @include memory-page.js
   // @include desktop-panels.js
   // @include settings-page.js
@@ -127,6 +128,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     wrapSlot(ctx, 'conversation.session.header.lineage', entry => typeof entry.component === 'function', native => props => h(FilteredSubagentCatalog, { ...props, native }))
     ctx.slots.inject('sidebar.session.row.hover', () => ctx.slots.register({ name: 'sidebar.session.row.hover', id: 'kode-saved-time' }, SavedSessionHover))
     ctx.slots.inject('sidebar.session.row.leading', () => ctx.slots.register({ name: 'sidebar.session.row.leading', id: 'kode-agent-avatar' }, SidebarAgentAvatar))
+    ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({ name: 'sidebar.session.row.trailing', id: 'kode-pending-badge' }, SessionPendingBadge))
     ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({ name: 'sidebar.workspaces.session.menu.item', id: 'kode-avatar', order: 350 }, SessionAvatarMenuItem))
     ctx.slots.inject('conversation.view',()=>{
       let source,original,wrapper
