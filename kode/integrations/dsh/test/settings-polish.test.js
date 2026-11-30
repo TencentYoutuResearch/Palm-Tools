@@ -49,9 +49,14 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   const storage = new Map()
   const box = { remove() { mounted = null } }
   const entry = { ownerDocument: { createElement: () => box }, after: element => { mounted = element } }
-  const anchor = { closest: selector => selector === '[class*="panelEntry"]' ? entry : null }
+  let click, expanded, opened = 0
+  const row = {
+    addEventListener: (_, fn) => { click = fn }, removeEventListener: () => { click = null },
+    setAttribute: (_, value) => { expanded = value }, removeAttribute: () => { expanded = null },
+  }
+  const anchor = { closest: selector => selector === 'button' ? row : entry }
   let mounted, host
-  const scope = { h, ...icons, IconChevronDownOutlineRegular: 'chevron',
+  const scope = { h, ...icons, openBotsPage: () => { opened++ }, IconChevronDownOutlineRegular: 'chevron',
     BotsNest: 'roster', createPortal: (child, target) => ({ child, target, children: [] }),
     useSyncExternalStore: (_, read) => read(), useBots: () => ({ data: { bots: [{id:'b1'}] } }),
     useWatches: () => ({ data: { unseen: { b1: 2 } } }),
@@ -63,32 +68,29 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   vm.runInNewContext(between('  const BOTS_COLLAPSED_KEY', '  function botBannerStyle('), scope)
   const openSession = () => {}
   const render = () => scope.BotsNavTrailing({ wide: true, openSession })
-  const control = () => render().children.find(node => node?.props?.role === 'button')
-  assert.equal(control().props['aria-expanded'], true)
+  render()
   const cleanup = effects.at(-1)()
+  assert.equal(expanded, 'true')
   assert.equal(mounted, box)
-  assert.equal(box.className, 'kode-bots-nest')
-  const roster = () => render().children.find(node => node?.target === box)?.child
-  assert.equal(roster().props.openSession, openSession)
-  assert.equal(roster().props.collapsed, false)
-  let stopped = 0, prevented = 0
-  const event = { stopPropagation() { stopped++ }, preventDefault() { prevented++ } }
-  control().props.onClick(event)
+  const portal = target => render().children.find(node => node?.target === target).child
+  assert.equal(portal(box).props.openSession, openSession)
+  const event = { stopPropagation() {} }
+  click(event)
+  assert.equal(expanded, 'false')
   assert.equal(storage.get('kode.dsh.botsCollapsed'), '1')
-  assert.deepEqual([stopped, prevented], [1, 1])
-  assert.equal(control().props['aria-expanded'], false)
-  assert.equal(roster().props.collapsed, true)
+  assert.equal(portal(box).props.collapsed, true)
   assert.match(text(render()), /2/)
-  control().props.onKeyDown({ ...event, key: 'Enter' })
-  assert.equal(storage.get('kode.dsh.botsCollapsed'), '0')
-  control().props.onKeyDown({ ...event, key: ' ' })
-  assert.equal(storage.get('kode.dsh.botsCollapsed'), '1')
-  assert.deepEqual([stopped, prevented], [3, 3])
-  assert.match(source, /\[class\*="panelEntry"\]:has\(\.kode-bots-collapse\) \[class\*="panelRow"\]\{padding-right:38px\}/)
-  assert.match(source, /:is\(:hover,:has\(:focus-visible\)\) \[class\*="panelTrailing"\]:has\(\.kode-bots-trailing\)\{opacity:1\}/)
-  assert.doesNotMatch(source, /\.kode-bots-collapse\{opacity:0\}/)
-  assert.match(source, /\.kode-bots-collapse:focus-visible\{outline:/)
+  const more = portal(entry)
+  assert.equal(more.type, 'button')
+  assert.equal(more.props['aria-label'], '伙伴配置')
+  more.props.onClick(event)
+  assert.equal(opened, 1)
+  assert.equal(expanded, 'false')
+  click(event)
+  assert.equal(expanded, 'true')
   cleanup()
+  assert.equal(click, null)
+  assert.equal(expanded, null)
   assert.equal(mounted, null)
 
   const rail = scope.BotsNavTrailing({ wide: false })

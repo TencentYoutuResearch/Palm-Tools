@@ -2234,7 +2234,7 @@ test('bots sidebar registers collapsible trailing toggle, larger nameplate styli
   const trailingEntry = c.ctx.slots.entries('sidebar.panellist.trailing').find(entry => entry.options.id === 'kode-bots')
   assert.ok(trailingEntry, 'bots panellist row should register a collapse toggle in trailing slot')
   assert.match(source, /botsCollapseStore/)
-  assert.match(source, /kode-bots-collapse/)
+  assert.match(source, /kode-bots-settings/)
   assert.match(source, /BOT_BANNER_PRESETS/)
   assert.match(source, /topic: 'wecom\/message'/)
   assert.match(source, /WeComBridgeCard/)

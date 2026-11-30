@@ -96,19 +96,33 @@
     const { data, error } = useBots()
     const watches = useWatches().data
     const totalUnseen = Object.values(watches?.unseen ?? {}).reduce((sum, n) => sum + (Number(n) || 0), 0) + inboxItems(watches).length
-    const count = data?.bots?.length ?? 0
     const anchor = useRef(null), [host, setHost] = useState(null)
     // The trailing slot declares whether the sidebar is wide. Mount the roster
     // next to the entry so its interactive rows sit outside the navigation button.
     useEffect(() => {
       if (!wide) return
       const entry = anchor.current?.closest('[class*="panelEntry"]')
-      if (!entry) return
+      const row = anchor.current?.closest('button')
+      if (!entry || !row) return
       const box = entry.ownerDocument.createElement('div')
       box.className = 'kode-bots-nest'
       entry.after(box)
-      setHost(box)
-      return () => { box.remove(); setHost(null) }
+      const toggle = event => {
+        event.stopPropagation()
+        setBotsCollapsed(!botsCollapseStore.getSnapshot())
+      }
+      row.addEventListener('click', toggle, true)
+      const sync = () => row.setAttribute('aria-expanded', String(!botsCollapseStore.getSnapshot()))
+      sync()
+      const unsubscribe = botsCollapseStore.subscribe(sync)
+      setHost({ box, entry })
+      return () => {
+        unsubscribe()
+        row.removeEventListener('click', toggle, true)
+        row.removeAttribute('aria-expanded')
+        box.remove()
+        setHost(null)
+      }
     }, [wide])
     if (!wide) {
       return totalUnseen > 0
@@ -117,17 +131,11 @@
     }
     return h('span', { ref: anchor, className: 'kode-bots-trailing' },
       collapsed && totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: `${totalUnseen} 条新动态或待你处理的事` }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
-      h('span', {
-        role: 'button',
-        tabIndex: 0,
-        className: 'kode-bots-collapse',
-        'aria-expanded': !collapsed,
-        'aria-label': collapsed ? '展开伙伴列表' : '折叠伙伴列表',
-        title: collapsed ? `展开伙伴（${count}）` : '折叠伙伴',
-        onClick: event => { event.stopPropagation(); event.preventDefault(); setBotsCollapsed(!collapsed) },
-        onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.stopPropagation(); event.preventDefault(); setBotsCollapsed(!collapsed) } },
-      }, h(IconChevronDownOutlineRegular, { size: 12 })),
-      host && createPortal(h(BotsNest, { collapsed, data, error, watches, openSession }), host))
+      host && createPortal(h('button', {
+        type: 'button', className: 'kode-bots-settings', title: '伙伴配置', 'aria-label': '伙伴配置',
+        onClick: event => { event.stopPropagation(); openBotsPage?.() },
+      }, '⋯'), host.entry),
+      host && createPortal(h(BotsNest, { collapsed, data, error, watches, openSession }), host.box))
   }
   function botBannerStyle(library, bot) {
     const raw = (bot?.banner ?? '').trim()
