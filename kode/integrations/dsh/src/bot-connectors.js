@@ -80,6 +80,15 @@ export const CONNECTOR_CATALOG = [
     needs_webhook: true,
   },
   {
+    type: 'tapd',
+    name: 'TAPD',
+    badge: 'TAPD',
+    category: 'docs',
+    summary: '绑定 TAPD 项目查询和流转需求/缺陷，或通过专属 Webhook 自动响应工单变更',
+    delivery: '内置 TAPD 桥接 + Webhook',
+    needs_webhook: true,
+  },
+  {
     type: 'google',
     name: 'Google',
     badge: 'Google',
@@ -243,6 +252,10 @@ export function connectorHowToAsk(connector, botName = '伙伴') {
       return `在 Discord ${cfg.channel ? `#${cfg.channel} ` : ''}频道/子区提及 @${cfg.mention_handle || botName}（转发至专属 Webhook）`
     case 'linear':
       return `在 Linear ${cfg.team ? `${cfg.team} ` : ''}添加标签 ${cfg.label || `bot:${botName}`} 或转发 Webhook`
+    case 'tapd':
+      return cfg.workspace_id
+        ? `默认关联 TAPD 项目 ${cfg.workspace_name ? `${cfg.workspace_name} (${cfg.workspace_id})` : cfg.workspace_id}，可直接调用 tapd_* 工具${cfg.watch_webhook === false ? '' : '，或通过专属 Webhook 接收工单变更'}`
+        : `可直接调用本机 tapd_* 工具读写需求与缺陷${cfg.watch_webhook === false ? '' : '，或通过专属 Webhook 触发'}`
     case 'google':
       return cfg.schedule_cron
         ? `按定时（${cfg.schedule_cron}）自动检查 ${(cfg.services ?? ['gmail', 'calendar']).join(' / ')}`
@@ -296,6 +309,8 @@ function sameConnectorTarget(existing, type, config) {
       return (prev.server ?? '') === (config.server ?? '') && (prev.channel ?? '') === (config.channel ?? '')
     case 'linear':
       return (prev.team ?? '') === (config.team ?? '') && (prev.label ?? '') === (config.label ?? '')
+    case 'tapd':
+      return (prev.workspace_id ?? '') === (config.workspace_id ?? '')
     case 'google':
       return (prev.account ?? '') === (config.account ?? '') && (prev.schedule_cron ?? '') === (config.schedule_cron ?? '')
     default:
@@ -393,6 +408,19 @@ export function normalizeConnectorConfig(type, raw = {}, bot = null) {
       permission: ['plan', 'default', 'acceptEdits'].includes(cfg.permission) ? cfg.permission : 'plan',
     }
   }
+  if (type === 'tapd') {
+    const workspaceId = clean(String(cfg.workspace_id ?? ''), 32)
+    if (workspaceId && !/^\d{4,20}$/.test(workspaceId)) {
+      throw new Error('TAPD 项目 ID（workspace_id）应为纯数字，例如 70139249')
+    }
+    return {
+      workspace_id: workspaceId,
+      workspace_name: clean(cfg.workspace_name, 120),
+      watch_webhook: cfg.watch_webhook !== false,
+      instructions: clean(cfg.instructions, 4000) || '收到 TAPD 需求或缺陷事件，请用 tapd_execute 查询工单详情与上下文，按职责分析处理并在主对话同步结论。',
+      permission: ['plan', 'default', 'acceptEdits'].includes(cfg.permission) ? cfg.permission : 'default',
+    }
+  }
   if (type === 'google') {
     const services = Array.isArray(cfg.services)
       ? cfg.services.filter(item => ['gmail', 'calendar', 'drive'].includes(item))
@@ -429,6 +457,7 @@ export function normalizeConnectorConfig(type, raw = {}, bot = null) {
 export function buildWatchSpecForConnector(connector) {
   if (connector.type === 'mcp') return null
   const cfg = connector.config ?? {}
+  if (connector.type === 'tapd' && cfg.watch_webhook === false) return null
   const name = `连接器 · ${connector.name}`.slice(0, 80)
   const permission = ['plan', 'default', 'acceptEdits'].includes(cfg.permission) ? cfg.permission : 'plan'
   const basePolicy = {
@@ -444,7 +473,7 @@ export function buildWatchSpecForConnector(connector) {
     return {
       name,
       on: { topic: 'wecom/mention', match: { bot_id: cfg.bot_id } },
-      do: `这条消息来自允许的成员：在企微单聊了你绑定的机器人，或在群里 @ 了它。处理完用 wecom_message_send 把结论发回事件里的 chat_id（会自动用这个机器人发送）。不要读取群历史。\n\n${cfg.instructions}`,
+      do: `这条消息来自允许的成员：在企微单聊了你绑定的机器人，或在群里 @ 了它。把给对方的回复直接写成本轮的最终回答，它会边写边流式显示在企微里，不用再调用 wecom_message_send 发同一条内容。不要读取群历史。\n\n${cfg.instructions}`,
       policy: { ...basePolicy, coalesce_secs: 0 },
     }
   }
@@ -500,9 +529,10 @@ function safeEqual(a, b) {
 }
 
 export class BotConnectors {
-  constructor(backend, { wecom = null, execFile = execFileAsync, storageFile } = {}) {
+  constructor(backend, { wecom = null, tapd = null, execFile = execFileAsync, storageFile } = {}) {
     this.backend = backend
     this.wecom = wecom
+    this.tapd = tapd
     this.execFile = execFile
     const fallbackFile = storageFile === undefined ? join(homedir(), '.config', 'kode', 'dsh-bot-connectors.json') : storageFile
     this.doc = new BackendDocument(backend, 'bot-connectors', { fallbackFile, migrateFallback: storageFile !== undefined })
@@ -663,8 +693,9 @@ export class BotConnectors {
   }
 
   async environment() {
-    const [wecomStatus, gh] = await Promise.all([
+    const [wecomStatus, tapdStatus, gh] = await Promise.all([
       this.wecom?.status?.().catch(() => null) ?? Promise.resolve(null),
+      this.tapd?.status?.().catch(() => null) ?? Promise.resolve(null),
       this.ghStatus(),
     ])
     return {
@@ -677,8 +708,15 @@ export class BotConnectors {
         long_connection: this.wecom?.longConnection?.state.phase,
         bots: this.wecom?.botStates?.() ?? [],
       } : { installed: false, authorized: false, bot_id: null, enabled: false, bots: this.wecom?.botStates?.() ?? [] },
+      tapd: tapdStatus ?? { enabled: false, configured: false, ready: false, source: 'none', source_label: '', default_workspace_id: '' },
       github: gh,
     }
+  }
+
+  /** The default TAPD workspace_id a 伙伴 is bound to, if any. */
+  async tapdWorkspaceFor(botId) {
+    const row = (await this.readAll()).find(item => item.type === 'tapd' && item.bot_id === botId && item.enabled !== false && item.config?.workspace_id)
+    return row?.config.workspace_id ?? null
   }
 
   publicView(connector, botName) {
@@ -725,6 +763,28 @@ export class BotConnectors {
         }
         if (!this.wecom?.ensureBotSecret) throw new Error('企业微信机器人桥接尚未就绪')
         await this.wecom.ensureBotSecret(config.bot_id, clean(input.config?.secret, 256))
+      }
+      if (type === 'tapd' && this.tapd) {
+        const inlineToken = clean(input.config?.token, 512)
+        const inlineUser = clean(input.config?.api_user, 128)
+        const inlinePassword = clean(input.config?.api_password, 256)
+        if (inlineToken || (inlineUser && inlinePassword)) {
+          const patch = { enabled: true }
+          if (config.workspace_id && !this.tapd.config?.default_workspace_id) {
+            patch.default_workspace_id = config.workspace_id
+            if (config.workspace_name) patch.default_workspace_name = config.workspace_name
+          }
+          await this.tapd.configure(patch, {
+            ...(inlineToken ? { token: inlineToken } : {}),
+            ...(inlineUser ? { api_user: inlineUser } : {}),
+            ...(inlinePassword ? { api_password: inlinePassword } : {}),
+          })
+        } else {
+          const st = await this.tapd.status()
+          if (!st.configured) {
+            throw new Error('未检测到本机 TAPD 凭证，请在表单中填写 TAPD 个人访问令牌（Token）')
+          }
+        }
       }
       const now = Date.now()
       const mcpApp = type === 'mcp' ? MCP_APP_CATALOG.find(item => item.id === config.app_id) : null
@@ -959,6 +1019,10 @@ export class BotConnectors {
     }
     if (target.type === 'mcp' && target.config?.url) {
       return { ok: true, mode: 'mcp_configured', url: target.config.url }
+    }
+    if (target.type === 'tapd') {
+      if (this.tapd?.verify) return { ok: true, mode: 'tapd_verified', ...(await this.tapd.verify()) }
+      return { ok: true, mode: 'tapd_configured', workspace_id: target.config?.workspace_id ?? '' }
     }
     throw new Error('该连接器尚未绑定触发规则')
   }

@@ -1,6 +1,6 @@
 import { createDeliveryTracker, deliveryInputId, DeliveryEvidenceUnavailable } from './delivery-tracker.js'
 /** Kode Host integration: durable backend messaging and independently owned native Agent execution. */
-import { eventPage, messagePage, messageTitleParameter, relayInput, replyMessageTitle, sessionAssignmentTitle } from './message-pages.js'
+import { eventPage, isKodeNotice, messagePage, messageTitleParameter, relayInput, replyMessageTitle, sessionAssignmentTitle } from './message-pages.js'
 import { retainClientBatches } from './client-asset-retention.js'
 import { randomUUID, createHash } from 'node:crypto'
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
@@ -24,6 +24,8 @@ import { registerReviewStatusApi } from './review-status-api.js'
 import { registerModelUsageApi } from './model-usage-api.js'
 import { installSessionCreator, sessionNamingPolicy } from './session-create.js'
 import { WeComBridge, registerWeComApi, wecomTools, runWeComTool } from './wecom-bridge.js'
+import { installWeComReplyStreams } from './wecom-reply-stream.js'
+import { TapdBridge, registerTapdApi, tapdTools, runTapdTool } from './tapd-bridge.js'
 import { botTools, draftOutbound, sessionBot, taskAssignment } from './bot-tools.js'
 
 export const name = 'kode'
@@ -63,6 +65,19 @@ export async function apply(ctx, config = {}) {
   if (wecom) {
     void wecom.start().catch(error => ctx.logger?.warn?.('WeCom bridge start failed: %s', error.message))
     ctx.effect(() => () => wecom.stop(), 'kode.wecom-bridge')
+    ctx.effect(() => installWeComReplyStreams(ctx, wecom.replyStreams, {
+      owner: async agent => {
+        const bot = await sessionBot(admin, agent)
+        return bot && { bot, wecomBot: await wecom.botIdForOwner?.(bot.id) }
+      },
+      draft: (agent, bot, chatId, content) => draftOutbound(admin, agent, { chat_id: chatId, content }, undefined, bot),
+      logger: ctx.logger,
+    }), 'kode.wecom-reply-streams')
+  }
+  const tapd = runtimeConfig.tapdBridge === false ? null : new TapdBridge(admin, { logger: ctx.logger, storageFile: join(stateDir, 'dsh-tapd-bridge.json') })
+  if (tapd) {
+    void tapd.start().catch(error => ctx.logger?.warn?.('TAPD bridge start failed: %s', error.message))
+    ctx.effect(() => () => tapd.stop(), 'kode.tapd-bridge')
   }
   let tokens = Object.create(null)
   try { tokens = Object.assign(Object.create(null), JSON.parse(await readFile(stateFile, 'utf8'))) } catch (e) { if (e.code !== 'ENOENT') throw e }
@@ -103,8 +118,9 @@ export async function apply(ctx, config = {}) {
     webCtx.effect(() => registerSharedSessionApi(webCtx, admin), 'kode.shared-session-api')
     installSessionCreator(webCtx, admin, node.node_id)
     const { registerBotsApi } = await import('./bots-api.js')
-    webCtx.effect(() => registerBotsApi(webCtx, admin, { wecom, storageDir: stateDir }), 'kode.bots-api')
+    webCtx.effect(() => registerBotsApi(webCtx, admin, { wecom, tapd, storageDir: stateDir }), 'kode.bots-api')
     if (wecom) webCtx.effect(() => registerWeComApi(webCtx, wecom), 'kode.wecom-api')
+    if (tapd) webCtx.effect(() => registerTapdApi(webCtx, tapd), 'kode.tapd-api')
     const { registerProjectHosts } = await import('./project-hosts.js')
     await registerProjectHosts(webCtx, { ...runtimeConfig, backendClient: admin })
     const { registerMessagingApi, syncSessionTitles } = await import('./messaging-api.js')
@@ -315,10 +331,22 @@ export async function apply(ctx, config = {}) {
         if (tool.name === 'wecom_message_send') {
           const owner = await sessionBot(admin, agent, signal)
           const draft = await draftOutbound(admin, agent, args, signal, owner)
-          if (draft) return draft
-          return runWeComTool(wecom, tool.name, { ...args, owner_bot_id: owner?.id }, signal)
+          if (draft) {
+            await wecom.replyStreams.drafted(agent.id, String(args.chat_id ?? '')).catch(() => {})
+            return draft
+          }
+          return runWeComTool(wecom, tool.name, { ...args, owner_bot_id: owner?.id, session_id: agent.id }, signal)
         }
         return runWeComTool(wecom, tool.name, args, signal)
+      })
+    }
+    if (tapd) {
+      for (const tool of tapdTools) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
+        if (tool.name === 'tapd_execute' && !args?.tool_args?.workspace_id) {
+          const owner = await sessionBot(admin, agent, signal).catch(() => null)
+          return runTapdTool(tapd, tool.name, { ...args, owner_bot_id: owner?.id ?? null }, signal)
+        }
+        return runTapdTool(tapd, tool.name, args, signal)
       })
     }
     for (const [name, description, parameters, execute] of botTools(admin, agent)) add(name, description, parameters, execute)
@@ -393,7 +421,7 @@ export async function apply(ctx, config = {}) {
                 // Subtask forgot in_reply_to: still treat its return message as a reply so the bot reports to the user instead of pinging the subtask again.
                 effectiveMessage = { ...message, in_reply_to: delegated.assignmentId, title: message.title || replyMessageTitle(delegated.title) }
                 entry.delegatedTo.delete(peerKey)
-              } else {
+              } else if (!isKodeNotice(message)) {
                 entry.unansweredInbound.set(peerKey, { id: message.id, title: message.title || sessionTitle(agent) })
               }
             } else {
