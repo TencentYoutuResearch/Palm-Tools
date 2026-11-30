@@ -7,13 +7,17 @@
  *   and testing.
  * - Exposes `wecom_*` Agent tools so bots and dsh sessions can list chats,
  *   read messages, and reply via `wecom-cli`.
+ * - Keeps one long connection per WeCom AI bot: the default bot from the
+ *   settings page plus every bot a 伙伴 binds in its WeCom connector, so
+ *   several bots coexist and each replies as itself.
  */
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { accessSync, constants as fsConstants } from 'node:fs'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { admitHostRequest } from './host-admission.js'
 import { BackendDocument, isDocumentConflictError } from './backend-state.js'
 import { WeComLongConnection } from './wecom-long-connection.js'
@@ -23,6 +27,7 @@ const MAX_BODY_BYTES = 32 * 1024
 const MAX_SEEN = 2000
 const DEFAULT_POLL_SECS = 30
 const VALID_CHAT_ID = /^[^\x00-\x1f\s]{1,160}$/
+const VALID_BOT_ID = /^aib[\w-]+$/
 
 export const DEFAULT_WECOM_CONFIG = {
   enabled: false,
@@ -158,15 +163,22 @@ export function sanitizeWeComConfig(input, current = DEFAULT_WECOM_CONFIG) {
 }
 
 export class WeComBridge {
-  constructor(backend, { runner, binary, logger, storageFile } = {}) {
+  constructor(backend, { runner, binary, logger, storageFile, createLongClient } = {}) {
     this.backend = backend
     this.binary = resolveWeComBinary(binary)
     this.runner = runner ?? ((args, signal) => execFileAsync(this.binary, args, { timeout: 15000, maxBuffer: 4 * 1024 * 1024, signal }))
     this.logger = logger ?? console
     const fallbackFile = storageFile === undefined ? join(homedir(), '.config', 'kode', 'dsh-wecom-bridge.json') : storageFile
     this.document = backend ? new BackendDocument(backend, 'wecom-bridge', { fallbackFile, migrateFallback: storageFile !== undefined }) : null
-    const credentialsFile = (fallbackFile || join(homedir(), '.config', 'kode', 'dsh-wecom-bridge.json')) + '.credentials'
-    this.longConnection = new WeComLongConnection(credentialsFile, event => this.publishMention(event))
+    const baseFile = fallbackFile || join(homedir(), '.config', 'kode', 'dsh-wecom-bridge.json')
+    this.createLongClient = createLongClient
+    this.longConnection = new WeComLongConnection(baseFile + '.credentials', event => this.publishMention(event), createLongClient)
+    // Connector-owned bots: secrets stay in this owner-only file, never in the connector document.
+    this.botSecretsFile = baseFile + '.bots'
+    this.bots = new Map()
+    this.connectorBotIds = []
+    this.lastBotByChat = new Map()
+    this.reconciling = Promise.resolve()
     this.config = { ...DEFAULT_WECOM_CONFIG }
     this.seen = new Set()
     this.seeded = false
@@ -280,12 +292,24 @@ export class WeComBridge {
     return { messages: normalizeWeComMessages(parsed, id), next_cursor: parsed.next_cursor ?? null, help_message: null }
   }
 
-  async sendMessage({ chat_id, content, format = 'markdown' } = {}, signal) {
+  async sendMessage({ chat_id, content, format = 'markdown', owner_bot_id } = {}, signal) {
     const id = String(chat_id ?? '').trim()
     if (!id || !VALID_CHAT_ID.test(id)) throw new Error('请提供有效的 chat_id')
     const text = String(content ?? '').trim()
     if (!text) throw new Error('消息内容不能为空')
     if (text.length > 4096) throw new Error('消息内容不能超过 4096 字')
+    // A 伙伴 with its own WeCom bot always speaks as that bot; otherwise reply
+    // as whichever bot last heard from this chat, else fall back to wecom-cli.
+    const ownBot = owner_bot_id ? await this.botIdForOwner?.(owner_bot_id) : null
+    const botId = ownBot || (owner_bot_id ? null : this.lastBotByChat.get(id))
+    const connection = botId ? this.connectionFor(botId) : null
+    if (connection?.state.phase === 'connected') {
+      await connection.send(id, text)
+      return { ok: true, via: 'long_connection', bot_id: botId }
+    }
+    if (ownBot && ownBot !== this.botId) {
+      return { ok: false, error: `企微机器人 ${ownBot} 的长连接当前未连接，消息没有发出。请在伙伴的企业微信连接器里检查 Bot ID / Secret。` }
+    }
     const args = format === 'text'
       ? ['message', 'send', '--chat-id', id, '--msg-type', 'text', '--text', JSON.stringify({ content: text })]
       : ['message', 'aibot', 'send', '--chat-id', id, '--msg-type', 'markdown', '--markdown', JSON.stringify({ content: text })]
@@ -301,6 +325,97 @@ export class WeComBridge {
     return { ok: true, result: parsed }
   }
 
+  async readBotSecrets() {
+    try {
+      const value = JSON.parse(await readFile(this.botSecretsFile, 'utf8'))
+      return value && typeof value === 'object' ? value : {}
+    } catch (error) {
+      if (error.code === 'ENOENT') return {}
+      throw error
+    }
+  }
+
+  /** Store a connector bot's secret; reuse the saved one (or the default bot's) when left blank. */
+  async ensureBotSecret(botId, secret = '') {
+    if (!VALID_BOT_ID.test(botId)) throw new Error('Bot ID 应以 aib 开头')
+    const key = String(secret ?? '').trim()
+    if (key.length > 256 || /\s/.test(key)) throw new Error('长连接 Secret 格式不对')
+    const secrets = await this.readBotSecrets()
+    const fallback = secrets[botId] ?? await this.longConnection.credentials().then(row => row?.botId === botId ? row.secret : null).catch(() => null)
+    const next = key || fallback
+    if (!next) throw new Error('请填写这个机器人的长连接 Secret')
+    if (secrets[botId] === next) return
+    await mkdir(dirname(this.botSecretsFile), { recursive: true, mode: 0o700 })
+    const temporary = `${this.botSecretsFile}.${randomUUID()}.tmp`
+    try {
+      await writeFile(temporary, JSON.stringify({ ...secrets, [botId]: next }), { mode: 0o600, flag: 'wx' })
+      await rename(temporary, this.botSecretsFile)
+    } finally {
+      await rm(temporary, { force: true })
+    }
+    // A changed secret must reconnect.
+    this.bots.get(botId)?.stop()
+    this.bots.delete(botId)
+  }
+
+  /** The enabled connector bots changed: connect new ones, drop removed ones. */
+  syncBots(botIds = []) {
+    this.connectorBotIds = [...new Set(botIds.filter(id => VALID_BOT_ID.test(id)))]
+    return this.reconcileBots()
+  }
+
+  reconcileBots() {
+    const run = this.reconciling.then(async () => {
+      const defaultActive = !this.stopped && this.config.enabled && this.config.receive_mode === 'long_connection'
+      const defaultBot = defaultActive ? (await this.longConnection.credentials().catch(() => null))?.botId : null
+      const secrets = await this.readBotSecrets().catch(() => ({}))
+      const wanted = new Set(this.stopped ? [] : this.connectorBotIds.filter(id => id !== defaultBot && secrets[id]))
+      for (const [id, connection] of this.bots) {
+        if (!wanted.has(id)) { connection.stop(); this.bots.delete(id) }
+      }
+      for (const id of wanted) {
+        if (this.bots.has(id)) continue
+        const connection = new WeComLongConnection(this.longConnection.file, event => this.publishMention(event), this.createLongClient, {
+          inboxDir: this.longConnection.inboxDir, credentials: { botId: id, secret: secrets[id] },
+        })
+        this.bots.set(id, connection)
+        void connection.start()
+      }
+    })
+    this.reconciling = run.catch(error => this.logger?.warn?.('WeCom bots reconcile failed: %s', error.message))
+    return this.reconciling
+  }
+
+  /** Tell a stranger they are waiting for approval, and ask the admin to approve in WeCom. */
+  async notifyMembers(botId, notice) {
+    const connection = botId ? this.connectionFor(botId) : null
+    if (connection?.state.phase !== 'connected') return
+    if (notice.kind === 'reply') return connection.send(notice.chat_id, notice.text)
+    const where = notice.chat_type === 'single' ? '单聊' : `群（${notice.chat_id}）`
+    await connection.send(notice.chat_id, '你还不在这个机器人的允许名单里，这条消息没有处理。已提醒管理员，授权后再 @ 我即可。')
+    if (notice.admin && notice.admin !== notice.sender) {
+      await connection.send(notice.admin, [
+        `**有人想用这个机器人**`,
+        `成员 \`${notice.sender}\` 在${where}呼叫了我：${notice.preview || '（无文字）'}`,
+        `要允许 TA，直接回复我：允许 ${notice.sender}`,
+        `也可以在 Kode → 伙伴 → 连接器 → 企业微信 里点「允许」。`,
+      ].join('\n\n'))
+    }
+  }
+
+  connectionFor(botId) {
+    return this.longConnection.state.bot_id === botId && this.longConnection.client ? this.longConnection : this.bots.get(botId) ?? null
+  }
+
+  botState(botId) {
+    const connection = this.connectionFor(botId)
+    return connection ? { bot_id: botId, phase: connection.state.phase, last_mention: connection.state.last_mention ?? null } : { bot_id: botId, phase: 'disabled', last_mention: null }
+  }
+
+  botStates() {
+    return this.connectorBotIds.map(id => this.botState(id))
+  }
+
   rememberSeen(id) {
     this.seen.add(id)
     if (this.seen.size > MAX_SEEN) {
@@ -311,7 +426,8 @@ export class WeComBridge {
 
   async publishMention(event) {
     if (!this.backend || !await this.acceptMention?.(event)) return
-    const key = `mention:${event.chat_id}:${event.msg_id}`
+    if (event.bot_id) this.lastBotByChat.set(event.chat_id, event.bot_id)
+    const key = `mention:${event.bot_id ?? ''}:${event.chat_id}:${event.msg_id}`
     if (this.seen.has(key)) return
     this.rememberSeen(key)
     try {
@@ -384,6 +500,7 @@ export class WeComBridge {
 
   reschedule() {
     if (this.timer) { clearInterval(this.timer); this.timer = null }
+    void this.reconcileBots()
     if (!this.stopped && this.config.enabled && this.config.receive_mode === 'long_connection') {
       if (this.longConnection.state.phase === 'disabled') void this.longConnection.start()
       return
@@ -408,6 +525,8 @@ export class WeComBridge {
   stop() {
     this.stopped = true
     this.longConnection.stop()
+    for (const connection of this.bots.values()) connection.stop()
+    this.bots.clear()
     if (this.timer) { clearInterval(this.timer); this.timer = null }
   }
 }
@@ -434,7 +553,7 @@ export const wecomTools = [
   },
   {
     name: 'wecom_message_send',
-    description: 'Send a message to a WeCom (企业微信) single chat or group chat via wecom-cli. Supports markdown (AI bot identity) or plain text.',
+    description: 'Send a message to a WeCom (企业微信) single chat or group chat. A 伙伴 with its own WeCom bot sends as that bot over its long connection; otherwise via wecom-cli. Supports markdown or plain text.',
     parameters: {
       chat_id: { type: 'string', required: true, description: 'Target WeCom chat_id (userid or group chat_id).' },
       content: { type: 'string', required: true, description: 'Message content to send.' },
@@ -478,6 +597,7 @@ export function registerWeComApi(ctx, bridge) {
             status,
             config: bridge.config,
             long_connection: bridge.longConnection.state,
+            bots: bridge.botStates(),
             last_poll: bridge.lastPoll,
             auth_notice: bridge.authNotice,
             recent_events: bridge.recentEvents,

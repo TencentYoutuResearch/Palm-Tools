@@ -6,11 +6,13 @@ import { WSClient } from '@wecom/aibot-node-sdk'
 const MEDIA_KINDS = ['image', 'file', 'video']
 
 export class WeComLongConnection {
-  constructor(file, onMention, createClient = options => new WSClient(options), { inboxDir } = {}) {
+  constructor(file, onMention, createClient = options => new WSClient(options), { inboxDir, credentials } = {}) {
     this.file = file
     this.onMention = onMention
     this.createClient = createClient
     this.inboxDir = inboxDir || join(dirname(file), 'wecom-inbox')
+    // A connector-owned bot passes its credentials in; the default bot reads them from `file`.
+    this.fixedCredentials = credentials ?? null
     this.state = { phase: 'disabled' }
   }
 
@@ -33,6 +35,7 @@ export class WeComLongConnection {
   }
 
   async credentials() {
+    if (this.fixedCredentials) return this.fixedCredentials
     try {
       return JSON.parse(await readFile(this.file, 'utf8'))
     } catch (error) {
@@ -83,7 +86,7 @@ export class WeComLongConnection {
         const text = String(content ?? '').trim()
         if (!text && !attachments.length) return
         const event = {
-          chat_id: chatId, chat_type: chatType, sender: body.from.userid, msg_id: body.msgid,
+          bot_id: credentials.botId, chat_id: chatId, chat_type: chatType, sender: body.from.userid, msg_id: body.msgid,
           content: text.slice(0, 4000), msg_type, attachments, inbox_dir: this.inboxDir,
         }
         this.state.last_mention = { chat_id: event.chat_id, chat_type: chatType, sender: event.sender, msg_type, at: Date.now() }
@@ -154,6 +157,13 @@ export class WeComLongConnection {
     } catch {
       if (generation === this.generation) this.state = { phase: 'error' }
     }
+  }
+
+  /** Proactively push markdown to a single chat (userid) or group (chatid) as this bot. */
+  async send(chatId, content) {
+    const client = this.client
+    if (!client || this.state.phase !== 'connected') throw new Error(`企微机器人 ${this.state.bot_id ?? ''} 长连接未连接`)
+    await client.sendMessage(chatId, { msgtype: 'markdown', markdown: { content } })
   }
 
   stop() {
