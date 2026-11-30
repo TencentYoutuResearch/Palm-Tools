@@ -56,7 +56,11 @@
   const pluginMask = encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="1 1 22 22" fill="none" stroke="black" stroke-width="${navigationStrokeWidth * 22 / sidebarIconSize}" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5 M15 8V2 M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z M9 8V2"/></svg>`)
   // Lucide Timer (ISC), https://lucide.dev/icons/timer
   const automationMask = encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="${navigationStrokeOn24Grid}" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15.5" y1="13" y2="9.5"/><circle cx="12" cy="13" r="9"/></svg>`)
-  function BotsNavGlyph({ size } = {}) { return companionIcon(size) }
+  function BotsNavGlyph({ size } = {}) {
+    return h('span', { className: 'kode-bots-glyph', 'aria-hidden': true },
+      h('span', { className: 'kode-bots-heart' }, companionIcon(size)),
+      h('span', { className: 'kode-bots-chevron' }, h(IconChevronDownOutlineRegular, { size })))
+  }
   function openBotStart(id) {
     requestedBotStart = id
     openBotsPage?.()
