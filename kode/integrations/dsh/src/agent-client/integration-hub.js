@@ -27,13 +27,14 @@
     return h('div', { className: 'kode-settings-group kode-power-settings' },
       h(SettingsTitle, { icon: IconGaugeOutlineRegular }, '电源'),
       h('div', { className: 'kode-settings-card' },
-        !data && !error && h('p', { className: 'kode-config-note', role: 'status' }, '正在读取电源设置…'),
-        data && h(React.Fragment, null,
-          h('label', { className: 'kode-integration-row' }, h('span', null,
-              h('strong', null, '息屏后继续运行', !data.power.error && h(SettingsTag, { tone: data.power.active ? 'success' : 'kind', role: 'status' }, data.power.active ? '保持唤醒' : data.power.supported ? '系统默认' : '不支持')),
+        // Fixed wording renders at once; the state tag and switch wait for this host's answer.
+        (data || !error) && h(React.Fragment, null,
+          !data && h(LoadingStatus, { label: '正在读取电源设置' }),
+          h('label', { className: 'kode-integration-row', 'aria-busy': !data || undefined }, h('span', null,
+              h('strong', null, '息屏后继续运行', data && !data.power.error && h(SettingsTag, { tone: data.power.active ? 'success' : 'kind', role: 'status' }, data.power.active ? '保持唤醒' : data.power.supported ? '系统默认' : '不支持')),
               h('span', { className: 'kode-config-note' }, '阻止自动休眠，屏幕仍可熄灭；合盖与手动休眠由系统控制。')),
-            h('input', { type: 'checkbox', role: 'switch', checked: data.keepAwake, disabled: busy || !data.power.supported, onChange: event => void update(event.target.checked) })),
-          data.power.error && h('p', { className: 'kode-config-note kode-error', role: 'status' }, data.power.error)),
+            h('input', { type: 'checkbox', role: 'switch', checked: data?.keepAwake ?? false, disabled: busy || !data?.power.supported, 'data-pending': !data || undefined, onChange: event => void update(event.target.checked) })),
+          data?.power.error && h('p', { className: 'kode-config-note kode-error', role: 'status' }, data.power.error)),
         h(Failure, { text: error })))
   }
   const hubTargetNames = { dsh: 'DeepSeek Harness', codex: 'Codex', claude: 'Claude Code', codebuddy: 'CodeBuddy', cursor: 'Cursor', antigravity: 'Antigravity', tcodex: 'TCodex', tclaude: 'TClaude' }
@@ -86,8 +87,12 @@
       return synced ? [{ profile, target }] : []
     })
   }
+  const hubSettingsCache = new Map()
   function HubSettings({ host, hosts = [], sessions, slots }) {
-    const [data, setData] = useState(null), [error, setError] = useState(''), [busy, setBusy] = useState(false)
+    // Mounted per host (keyed by the caller); re-entering the same host starts from its last read.
+    const [data, setHubData] = useState(() => hubSettingsCache.get(host) ?? null)
+    const setData = next => setHubData(prior => { const value = typeof next === 'function' ? next(prior) : next; if (value) hubSettingsCache.set(host, value); return value })
+    const [error, setError] = useState(''), [busy, setBusy] = useState(false)
     const [mcpStatuses, setMcpStatuses] = useState({}), [mcpErrors, setMcpErrors] = useState({}), [mcpPending, setMcpPending] = useState({}), [mcpBulk, setMcpBulk] = useState({})
     const [draft, setDraft] = useState(null)
     const [previewId, setPreviewId] = useState(null), [previewPackagePath, setPreviewPackagePath] = useState(null)
@@ -266,7 +271,17 @@
       h(SettingsTitle, { icon: IconPluginPinwheelOutlineRegular }, '插件与技能来源',
         host !== 'local' && h(SettingsTag, { 'aria-label': '配置主机 ' + (hosts.find(row => row.id === host)?.name ?? host) }, hosts.find(row => row.id === host)?.name ?? host)),
       h(Failure, { text: error || agentError }),
-      (!data || !agents) && !error && !agentError && h('p', { className: 'kode-config-note', role: 'status' }, '正在读取 Agent 和来源…'),
+      (!data || !agents) && !error && !agentError && h('div', { className: 'kode-settings-card kode-agent-list-card kode-hub-sources-card kode-skeleton', 'aria-busy': true },
+        h(LoadingStatus, { label: '正在读取 Agent 和来源' }),
+        h('ul', { className: 'kode-agent-rows', 'aria-hidden': true }, ...[0, 1].map(index => h('li', { className: 'kode-agent-row kode-source-card', key: index },
+          h('div', { className: 'kode-agent-row-head' },
+            h('span', { className: 'kode-source-summary' },
+              h('span', { className: 'kode-source-avatar' }),
+              h('span', { className: 'kode-source-copy' },
+                h('span', { className: 'kode-agent-name' }, h(SkeletonBar, { width: index ? '52%' : '64%' })),
+                h('span', { className: 'kode-agent-version-line kode-source-meta' }, h(SkeletonBar, { width: '40%' })))),
+            h('div', { className: 'kode-agent-row-actions kode-source-actions' },
+              ...['详情', '编辑', '同步', '移除'].map(label => h(Button, { key: label, size: 'sm', variant: label === '移除' ? 'primary' : 'outline', className: label === '移除' ? 'kode-source-remove' : undefined, disabled: true, tabIndex: -1 }, label)))))))),
       data && agents && sources.length > 0 && h('div', { className: 'kode-settings-card kode-agent-list-card kode-hub-sources-card' },
         h('ul', { className: 'kode-agent-rows' }, ...sources.map(source => {
           const packages = Array.isArray(source.packages) ? source.packages : []
@@ -300,7 +315,7 @@
       data && agents && !sources.length && !draft && h('p', { className: 'kode-config-note' }, options.size
         ? '尚未添加来源。可添加 Git 仓库或本地目录。' : '此主机暂无可同步的 Agent。'),
       data && agents && !draft && !options.size && unavailable.length > 0 && h('p', { className: 'kode-config-note' }, targetHelp),
-      data && agents && h(Button, { variant: 'outline', className: 'kode-agent-add', disabled: busy || Boolean(draft) || !options.size, onClick: add }, h(IconPlusOutlineRegular, { size: 16 }), '添加来源'),
+      (data && agents || !error && !agentError) && h(Button, { variant: 'outline', className: 'kode-agent-add', disabled: !data || !agents || busy || Boolean(draft) || !options.size, onClick: add }, h(IconPlusOutlineRegular, { size: 16 }), '添加来源'),
       draft && !draft.editing && form,
       h(Modal, { open: Boolean(previewSource), title: previewSource?.id ?? '来源详情', className: 'kode-source-dialog', closeLabel: '关闭', onClose: () => setPreviewId(null) },
         previewSource && h(Failure, { text: error }),

@@ -131,7 +131,12 @@
     const save = body => { void store.operate(body).catch(() => {}) }
     return h('div', { className: 'kode-agent-model-editor' },
       h(DefaultModelSettings, { data, disabled: busy || !data, onChange: save, note }),
-      !data && !error && h('p', { className: 'kode-config-note', role: 'status' }, '正在读取此 Agent 的模型…'),
+      // Same two fields the loaded editor shows, disabled, so opening the editor sizes it once.
+      !data && !error && h('section', { className: 'kode-default-models kode-skeleton', 'aria-label': '默认模型配置', 'aria-busy': true },
+        h(LoadingStatus, { label: '正在读取此 Agent 的模型' }),
+        h(SelectField, { label: '默认模型', labelHeading: true, value: '', disabled: true, options: [{ value: '', label: '正在读取…' }], onChange() {} }),
+        h(SelectField, { label: '推理强度', value: '', disabled: true, options: [{ value: '', label: '—' }], onChange() {} }),
+        note && h('p', { className: 'kode-config-note' }, '仅用于新会话。')),
       h(Failure, { text: error || data?.modelError }))
   }
   function useAgentVersions(profiles, host) {
@@ -265,11 +270,17 @@
       h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconAgentPresetOutlineRegular }, '默认 Agent'),
         h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h('div', { className: 'kode-settings-scope' },
           h(SelectField, { label: '默认 Agent', showLabel: false, value: data?.configuredDefaultProfileId ?? data?.profiles?.find(profile => `kode-agent-${profile.id}` === data?.selection?.provider)?.id ?? '', disabled: busy || defaultBusy || !data, options: [{ value: '', label: '自动选择' }, ...(data?.profiles ?? []).map(profile => ({ value: profile.id, label: profile.name }))], onChange: profileId => { setSaved(false); setFormError(''); setDefaultBusy(true); void saveDefaultAgent(settingsHost, profileId ? data.profiles.find(profile => profile.id === profileId) : null).then(async () => { await store.load(); setSaved(true) }).catch(error => setFormError(error.message)).finally(() => setDefaultBusy(false)) } })))),
-      !data && !error && h('p', { className: 'kode-config-note', role: 'status' }, '正在连接并读取 Agent 配置…'),
       error && h(Button, { variant: 'outline', onClick: () => store.load(), disabled: busy }, '重试连接'),
       saved && h('p', { className: 'kode-config-note', role: 'status' }, '已保存'),
       h(Failure, { text: !editing ? formError || error || versionState.error : '' }),
       h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconAgentPresetOutlineRegular }, '内置 Agent'),
+        !data && !error && h('div', { className: 'kode-settings-card kode-agent-list-card kode-skeleton', 'aria-busy': true },
+          h(LoadingStatus, { label: '正在连接并读取 Agent 配置' }),
+          h('ul', { className: 'kode-agent-rows', 'aria-hidden': true }, ...[0, 1, 2].map(index => h('li', { className: 'kode-agent-row', key: index },
+            h('div', { className: 'kode-agent-row-head' },
+              h('span', { className: 'kode-session-avatar-button' }, h('span', { className: 'kode-editable-avatar' }, h('span', { className: 'kode-skeleton-avatar' }))),
+              h('span', { className: 'kode-agent-version-identity' }, h('span', { className: 'kode-agent-name' }, h(SkeletonBar, { width: ['5em', '7em', '6em'][index] })), h('span', { className: 'kode-agent-version-line' }, h(SkeletonBar, { width: '4em' }))),
+              h('div', { className: 'kode-agent-row-actions' }, h(Button, { size: 'sm', variant: 'outline', disabled: true, tabIndex: -1 }, '默认模型'), h(Button, { size: 'sm', variant: 'outline', disabled: true, tabIndex: -1 }, '更新'))))))),
         data && h('div', { className: 'kode-settings-card kode-agent-list-card' }, h('ul', { className: 'kode-agent-rows' },
         ...(data?.profiles ?? []).filter(profile => profile.origin === 'builtin' && profile.type !== 'dsh').map(profile => h('li', { className: 'kode-agent-row', key: profile.id },
           h('div', { className: 'kode-agent-row-head' },

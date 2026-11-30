@@ -48,6 +48,7 @@
           h('code', { tabIndex: 0 }, branch)),
         h('span', { title: git.root, className: 'kode-environment-kind' }, kind)))
   }
+  const sessionGitCache = new Map(), sessionGitPresence = new Map()
   function SessionProjectLocation({ native, ...props }) {
     const { sessionId, useProjection, useSessions } = props
     const current = useProjection('workingDirectory'), created = useSessions(snapshot => snapshot.byId[sessionId]?.cwd)
@@ -56,7 +57,8 @@
     const host = useSyncExternalStore(
       useCallback(listener => transport?.subscribe(listener) ?? (() => {}), []),
       useCallback(() => transport?.current ?? 'local', []))
-    const key = JSON.stringify([host, sessionId, cwd]), [snapshot, setSnapshot] = useState(null)
+    const key = JSON.stringify([host, sessionId, cwd]), [snapshot, setSnapshotState] = useState(() => sessionGitCache.has(key) ? { key, git: sessionGitCache.get(key) } : null)
+    const setSnapshot = next => { sessionGitCache.set(next.key, next.git ?? null); if (cwd) sessionGitPresence.set(JSON.stringify([host, cwd]), Boolean(next.git?.root)); setSnapshotState(next) }
     useEffect(() => {
       if (!sessionId) return
       const lifetime = new AbortController()
@@ -85,9 +87,17 @@
         document.removeEventListener('visibilitychange', refresh)
       }
     }, [key, host, sessionId, running])
-    const git = snapshot?.key === key ? snapshot.git : null
+    // Each session reads its own location. Until it answers, hold the row's height unless this
+    // directory is already known to sit outside Git; a session never shows another session's branch.
+    const settled = snapshot?.key === key || sessionGitCache.has(key)
+    const git = snapshot?.key === key ? snapshot.git : sessionGitCache.get(key) ?? null
+    const expectGit = !settled && sessionId && sessionGitPresence.get(JSON.stringify([host, cwd])) !== false
     return h('div', { className: 'kode-environment-project', 'data-git': git ? git.kind : undefined },
       git && h(SessionGitLocation, { git }),
+      expectGit && h('div', { className: 'kode-environment-git kode-skeleton', 'aria-busy': true },
+        h(LoadingStatus, { label: '正在读取 Git 工作位置' }),
+        h(IconBranchOutlineRegular, { size: 14, 'aria-hidden': true }),
+        h('div', { className: 'kode-environment-ref', 'aria-hidden': true }, h('code', null, h(SkeletonBar, { width: '7em' })))),
       h(native, props))
   }
   function PanelList({ rows, renderFactorySlot, renderRow, visibleLimit = 3 }) {
@@ -287,12 +297,15 @@
       finally { setBusy(false) }
     }
     const preview = [...needs, ...working, ...waiting].slice(0, 5)
-    return h('div', { className: 'kode-session-bot-board' },
+    // Before the shared board store first answers, counts read "—" and the list keeps one line, not a false "暂无待办".
+    const count = value => watchData ? value : '—'
+    return h('div', { className: 'kode-session-bot-board', 'aria-busy': !watchData || undefined },
       h('div', { className: 'kode-session-bot-counts' },
-        h('span', { className: 'kode-kanban-pill is-amber' }, `待处理 ${needs.length}`),
-        h('span', { className: 'kode-kanban-pill is-blue' }, `进行中 ${working.length}`),
-        h('span', { className: 'kode-kanban-pill is-slate' }, `计划 ${waiting.length}`)),
-      preview.length > 0
+        h('span', { className: 'kode-kanban-pill is-amber' }, `待处理 ${count(needs.length)}`),
+        h('span', { className: 'kode-kanban-pill is-blue' }, `进行中 ${count(working.length)}`),
+        h('span', { className: 'kode-kanban-pill is-slate' }, `计划 ${count(waiting.length)}`)),
+      !watchData ? h('p', { className: 'kode-secondary kode-session-bot-empty kode-skeleton' }, h(LoadingStatus, { label: '正在读取看板' }), h(SkeletonBar, { width: '70%' }))
+      : preview.length > 0
         ? h('ul', { className: 'kode-session-bot-items' }, ...preview.map(item => h('li', { key: item.key, className: `kode-session-bot-item is-${item.status}` },
           h('span', { className: 'kode-session-bot-item-dot', 'aria-hidden': true }),
           h('span', { className: 'kode-session-bot-item-title', title: item.task?.reason || item.run?.summary || item.title }, item.title),

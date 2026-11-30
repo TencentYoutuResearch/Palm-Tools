@@ -112,12 +112,16 @@ test('the open partner sidebar shows loading, retry, or the first creation actio
   const scope = {
     h, useState: value => [value, () => {}], useRef: () => ({ current: null }), useEffect() {},
     useAvatarLibrary: () => ({}), IconPlusOutlineRegular: 'plus',
+    LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar',
     refreshBots: () => { retries++ }, openBotStart: id => starts.push(id),
   }
   vm.runInNewContext(between('  function BotsNest(', '  function BotModelPicker('), scope)
   const render = props => scope.BotsNest(props)
   assert.equal(render({ collapsed: true }), null)
-  assert.equal(render({}).children[0].props.role, 'status')
+  const pending = render({}).children[0]
+  assert.equal(pending.props['aria-busy'], true)
+  assert.equal(pending.children[0].type, 'LoadingStatus')
+  assert.equal(pending.children[1].props['aria-hidden'], true)
   const retry = render({ error: 'offline' }).children[0]
   assert.equal(retry.props.title, 'offline')
   retry.props.onClick({ stopPropagation() {} })

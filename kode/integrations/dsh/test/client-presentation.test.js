@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
-const SETTINGS_UI = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset' }
+const SETTINGS_UI = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
 function client(directoryData = { current: 'local', hosts: [] }, windowProperties = {}, contextProperties = {}, globals = {}, hooks = {}) {
   const { primitives: primitiveOverrides = {}, ...reactHooks } = hooks
   let plugin
@@ -1509,7 +1509,7 @@ test('connected service uses a success icon with compact Agent groups',()=>{
 test('mobile pairing uses one structured form and centers its QR invitation',()=>{
  assert.match(source,/className: 'kode-settings-card kode-mobile-pairing', 'aria-label': '手机配对'/)
  assert.match(source,/className: 'kode-mobile-pairing-form', onSubmit:/)
- assert.match(source,/type: 'submit', variant: 'primary', disabled: busy \|\| !server\.trim\(\)/)
+ assert.match(source,/type: 'submit', variant: 'primary', disabled: busy \|\| !data \|\| !server\.trim\(\)/)
  assert.match(source,/\.kode-mobile-pairing-form \.kode-field\{margin:0\}/)
  assert.match(source,/\.kode-pairing-qr\{display:flex;flex-direction:column;align-items:center;gap:12px;margin:0;text-align:center\}/)
  assert.doesNotMatch(source,/同步服务已连接。生成二维码后/)
@@ -2201,6 +2201,15 @@ test('shared memory approval page registers in sidebar panellist, trailing badge
   assert.equal(section.props.id, 'kode-memory-pending')
   assert.equal(section.props.className, 'kode-settings-section')
   assert.ok(findNode(section, node => node.props?.className === 'kode-memory-content'))
+  // Before this host answers the counts are unknown (never a false 0) and the list holds card-shaped placeholders.
+  assert.deepEqual(nav.children.map(tab => tab.children.join('')), ['待审批 (—)', '已入库 (—)'])
+  const placeholder = findNode(section, node => node.type?.name === 'MemoryCardsPlaceholder')
+  assert.ok(placeholder, 'pending memories show a placeholder while reading')
+  assert.equal(placeholder.props.label, '正在读取待审批记忆')
+  const placeholderTree = placeholder.type(placeholder.props)
+  assert.equal(placeholderTree.props['aria-busy'], true)
+  assert.equal(placeholderTree.children[0].props.label, '正在读取待审批记忆')
+  assert.doesNotMatch(JSON.stringify(section), /暂无待审批的记忆提议/, 'no empty state before the read answers')
 
   let stateIndex = 0
   const factsClient = client(undefined, undefined, { layout: { selectPanel() {} } }, {}, {
@@ -2705,7 +2714,14 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   assert.deepEqual(buttons(rows(tree)[2]), ['绑定 PalmX'])
   // Loading and single-device states.
   scope.publishDevices({ devices: [], selfDeviceId: 'a', activeDeviceId: null, loaded: false, loading: true, error: '' })
-  assert.match(visibleText(all(render(), x => x.props?.className === 'kode-account-loading')[0]), /正在读取账号下的设备…/)
+  const pendingDevices = all(render(), x => x.props?.className === 'kode-settings-card' && x.props['aria-busy'] === true)
+  assert.equal(pendingDevices.length, 1, 'the devices card announces it is reading')
+  assert.equal(all(pendingDevices[0], x => x.type === 'LoadingStatus' && x.props.label === '正在读取账号下的设备').length, 1)
+  const skeletonRows = all(pendingDevices[0], x => String(x.props?.className ?? '').includes('kode-skeleton-row'))
+  assert.ok(skeletonRows.length >= 1, 'device rows hold their shape while reading')
+  assert.ok(skeletonRows.every(row => row.props['aria-hidden'] === true))
+  assert.equal(all(pendingDevices[0], x => x.type === 'Button' && !x.props.disabled).length, 0, 'device placeholder must not expose actionable buttons')
+  assert.doesNotMatch(visibleText(pendingDevices[0]), /此电脑|在其他电脑登录/, 'no device state is claimed before the read answers')
   scope.publishDevices({ devices: [{ device_id: 'a', name: 'MacBook Pro' }], selfDeviceId: 'a', activeDeviceId: null, loaded: true, loading: false, error: '读取失败' })
   tree = render()
   assert.match(visibleText(tree), /在其他电脑登录同一账号后可在此切换/); assert.match(visibleText(all(tree, x => x.props?.className === 'kode-account-error is-standalone')[0]), /读取失败/)
@@ -2845,7 +2861,7 @@ test('trimmed copy, second batch: explanations that restate the UI are gone; gui
   assert.match(source, /!factsQuery\.trim\(\) && !factsScope && h\('p'/)
   // Partners: the draft explanation follows the draft choice; the settings pointer only shows without in-place generation.
   assert.match(source, /draft\.outbound === 'draft' && h\('span', \{ className: 'kode-config-note' \}, '伙伴要发出去的消息/)
-  assert.match(source, /!library\.avatars\.length && !\(bot && library\.loaded\)/)
+  assert.match(source, /library\.loaded && !library\.avatars\.length && !bot/)
   // Consequence notes stay.
   assert.match(source, /运行中的远端会话会受到保护/); assert.match(chat, /不等同于当前对话上下文占用/); assert.match(source, /它的会话、伙伴空间里的文件和记忆都会保留/)
 })

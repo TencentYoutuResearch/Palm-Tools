@@ -77,11 +77,40 @@
       return date.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
     } catch { return iso }
   }
+  // Two card-shaped slots with the real card frame and inert action buttons, instead of a false empty state.
+  // Meta width follows the real meta line ("author · 能量 15.0/15 · 置信度 0.80 · 11-30 10:00"), so the head wraps where real cards wrap.
+  // `count` comes from the stats the same host already reported, so the placeholder stands at the height the list will take.
+  function MemoryCardsPlaceholder({ label, actions, metaWidth, count = 2 }) {
+    const multiple = actions.length > 1
+    const rows = count > 0 ? Array.from({ length: Math.min(count, 4) }, (_, i) => i) : []
+    return h('div', { className: 'kode-skeleton', 'aria-busy': true },
+      h(LoadingStatus, { label }),
+      multiple && h('div', { className: 'kode-memory-batch-bar', 'aria-hidden': true }, h('label', { className: 'kode-memory-check' }, h('input', { type: 'checkbox', disabled: true, tabIndex: -1 }), h('span', null, '全选'))),
+      h('ul', { className: 'kode-agent-rows', 'aria-hidden': true }, ...rows.map(index => h('li', { key: index, className: 'kode-agent-row kode-memory-card' },
+        h('div', { className: 'kode-memory-card-head' },
+          multiple && h('input', { type: 'checkbox', disabled: true, tabIndex: -1 }),
+          h('span', { className: 'kode-agent-tag kode-memory-scope' }, h(SkeletonBar, { width: '2.5em' })),
+          h('span', { className: 'kode-agent-tag' }, h(SkeletonBar, { width: '2em' })),
+          h('strong', { className: 'kode-memory-title' }, h(SkeletonBar, { width: index ? '7em' : '8em' })),
+          h('span', { className: 'kode-memory-meta' }, h(SkeletonBar, { width: metaWidth }))),
+        // Most entries are one or two sentences with a tag line; size to that common card.
+        h('pre', { className: 'kode-memory-body' }, h(SkeletonBar, { width: index ? '64%' : '82%' })),
+        h('div', { className: 'kode-memory-tags' }, h('span', { className: 'kode-agent-tag' }, h(SkeletonBar, { width: '3.5em' }))),
+        h('div', { className: 'kode-memory-actions' }, ...actions.map(text => h(Button, { key: text, type: 'button', variant: text === '批准' ? 'primary' : 'outline', disabled: true, tabIndex: -1 }, text)))))))
+  }
+  const MEMORY_HOST_PICKER_HINT = 'kode.memory.host-picker:v1'
+  function memoryHostPickerHint() { try { return localStorage.getItem(MEMORY_HOST_PICKER_HINT) === '1' } catch { return false } }
+  function rememberMemoryHostPicker(shown) { try { localStorage.setItem(MEMORY_HOST_PICKER_HINT, shown ? '1' : '0') } catch {} }
   function KodeMemoryPage({ slots }) {
-    const { data: hostsData } = useProjectHosts()
+    const { data: hostsData, loaded: hostsLoaded } = useProjectHosts()
     const [host, setHost] = useState(() => transport?.current ?? 'local')
     const localSummary = useMemorySummary()
-    const [remoteData, setRemoteData] = useState(null)
+    // Remote and facts reads carry the host they answer for: switching hosts shows a placeholder,
+    // never the previous host's rows, while a refresh of the same host keeps its rows in place.
+    const [remote, setRemote] = useState({ host: null, value: null }), hostRef = useRef(host)
+    hostRef.current = host
+    const remoteData = remote.host === host ? remote.value : null
+    const setRemoteData = (value, targetHost) => { if (targetHost === hostRef.current) setRemote({ host: targetHost, value }) }
     const [remoteError, setRemoteError] = useState('')
     const [remoteRecovery, setRemoteRecovery] = useState(false)
     const [tab, setTab] = useState('pending')
@@ -92,7 +121,8 @@
     const [editingId, setEditingId] = useState(null)
     const [editDraft, setEditDraft] = useState({ title: '', scope: '', body: '', tags: '', confidence: '0.8' })
     const [reasonTarget, setReasonTarget] = useState(null) // { id, kind: 'reject'|'blacklist'|'deprecate'|'batch_reject', reason }
-    const [factsData, setFactsData] = useState(null)
+    const [facts, setFacts] = useState({ host: null, value: null })
+    const factsData = facts.host === host ? facts.value : null
     const [factsQuery, setFactsQuery] = useState('')
     const [factsScope, setFactsScope] = useState('')
     const [factsLoading, setFactsLoading] = useState(false)
@@ -114,7 +144,7 @@
         } else {
           setRemoteError(''); setRemoteRecovery(false)
           const next = await memoryCall('', null, targetHost)
-          setRemoteData(next)
+          setRemoteData(next, targetHost)
         }
       } catch (error) {
         if (targetHost !== 'local') {
@@ -129,7 +159,8 @@
         const qs = new URLSearchParams({ view: 'facts', limit: '60' })
         if (q.trim()) qs.set('q', q.trim())
         if (scope.trim()) qs.set('scope', scope.trim())
-        setFactsData(await memoryCall(`?${qs.toString()}`, null, targetHost))
+        const value = await memoryCall(`?${qs.toString()}`, null, targetHost)
+        if (targetHost === hostRef.current) setFacts({ host: targetHost, value })
       } catch (error) {
         setFactsError(error.message)
       } finally {
@@ -214,6 +245,8 @@
     })
     const allSelected = pending.length > 0 && pending.every(item => selectedIds.has(item.id))
     const hostOptions = (hostsData?.hosts ?? [{ id: 'local', name: '此计算机' }]).map(row => ({ value: row.id, label: row.name }))
+    const showHostPicker = hostsLoaded ? hostOptions.length > 1 : memoryHostPickerHint()
+    useEffect(() => { if (hostsLoaded) rememberMemoryHostPicker(hostOptions.length > 1) }, [hostsLoaded, hostOptions.length])
 
     return h('div', { className: 'kode-settings-page kode-agent-settings kode-memory-page' },
       h('header', { className: 'kode-settings-brand' },
@@ -224,12 +257,14 @@
         h('div', { className: 'kode-memory-toolbar' },
           h('nav', { className: 'kode-settings-nav', 'aria-label': '共享记忆视图' },
             h('button', { type: 'button', id: 'kode-memory-tab-pending', 'aria-current': tab === 'pending' ? 'page' : undefined, 'aria-controls': 'kode-memory-pending', onClick: () => setTab('pending') },
-              `待审批 (${stats.pending ?? pending.length})`),
+              // Counts are unknown until this host answers; never show a false 0.
+              data ? `待审批 (${stats.pending ?? pending.length})` : '待审批 (—)'),
             h('button', { type: 'button', id: 'kode-memory-tab-facts', 'aria-current': tab === 'facts' ? 'page' : undefined, 'aria-controls': 'kode-memory-facts', onClick: () => setTab('facts') },
-              `已入库 (${stats.facts ?? 0})`)),
+              data ? `已入库 (${stats.facts ?? 0})` : '已入库 (—)')),
           h('div', { className: 'kode-memory-header-actions' },
-            hostOptions.length > 1 && h('div', { className: 'kode-memory-host-picker' },
-              h(SelectField, { label: '主机', showLabel: false, value: host, options: hostOptions, onChange: setHost })),
+            showHostPicker && h('div', { className: 'kode-memory-host-picker' },
+              // Until the host list arrives, hold the picker's slot (when it was shown last time) with the current host, inert.
+              h(SelectField, { label: '主机', showLabel: false, value: host, options: hostsLoaded ? hostOptions : [{ value: host, label: host === 'local' ? '此计算机' : host }], disabled: !hostsLoaded, onChange: setHost })),
             h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => { void reloadPending(host); if (tab === 'facts') void loadFacts(factsQuery, factsScope, host) } }, '刷新'))),
         h('section', { id: `kode-memory-${tab}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': tab === 'pending' ? '待审批记忆' : '已入库记忆' },
           h('div', { className: 'kode-memory-stats' },
@@ -268,7 +303,8 @@
             h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => setReasonTarget(null) }, '取消'),
             h(Button, { type: 'submit', variant: 'primary', disabled: busy }, '确认批量拒绝'))),
 
-        !pending.length && !loadError && h('div', { className: 'kode-agent-row kode-memory-empty' },
+        !data && !loadError && h(MemoryCardsPlaceholder, { label: '正在读取待审批记忆', actions: ['批准', '编辑后批准', '拒绝', '拉黑'], metaWidth: '23em' }),
+        data && !pending.length && !loadError && h('div', { className: 'kode-agent-row kode-memory-empty' },
           h('strong', null, '暂无待审批的记忆提议')),
 
         h('ul', { className: 'kode-agent-rows' },
@@ -367,12 +403,13 @@
           h(Button, { type: 'submit', variant: 'outline', disabled: factsLoading }, factsLoading ? '搜索中…' : '搜索')),
 
         h(Failure, { text: factsError }),
-        !factsLoading && !(factsData?.facts?.length) && h('div', { className: 'kode-agent-row kode-memory-empty' },
+        !factsData && !factsError && h(MemoryCardsPlaceholder, { label: '正在读取已入库记忆', actions: ['废弃'], metaWidth: '15em', count: data && !factsQuery && !factsScope ? stats.facts : undefined }),
+        factsData && !factsLoading && !(factsData.facts?.length) && h('div', { className: 'kode-agent-row kode-memory-empty' },
           h('strong', null, factsQuery.trim() || factsScope ? '没有匹配的记忆' : '记忆库还是空的'),
           !factsQuery.trim() && !factsScope && h('p', { className: 'kode-config-note' }, '批准待审批提议后，记忆会出现在这里并可供所有 Agent 搜索。')),
 
-        h('ul', { className: 'kode-agent-rows' },
-          ...(factsData?.facts ?? []).map(fact => {
+        factsData && h('ul', { className: 'kode-agent-rows' },
+          ...(factsData.facts ?? []).map(fact => {
             const depTarget = reasonTarget?.id === fact.id && reasonTarget?.kind === 'deprecate' ? reasonTarget : null
             return h('li', { key: fact.id, className: 'kode-agent-row kode-memory-card' },
               h('div', { className: 'kode-memory-card-head' },

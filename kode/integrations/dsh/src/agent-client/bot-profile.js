@@ -194,13 +194,15 @@
       h('div', { className: 'kode-bot-subhead' }, '头像'),
       h('div', { className: 'kode-avatar-grid kode-bot-avatar-grid', 'aria-label': '伙伴头像' },
         h('button', { type: 'button', className: 'kode-avatar-choice', 'aria-pressed': !draft.avatar, disabled: busy, onClick: () => onChange({ ...draft, avatar: null }) }, h(AgentAvatar, { profile: { ...profile, avatar: null }, host: 'local', size: 36 }), h('span', { className: 'kode-avatar-caption' }, 'Agent 图标')),
-        ...library.avatars.map(avatar => h('button', { type: 'button', key: avatar.id, className: 'kode-avatar-choice', 'aria-pressed': draft.avatar === avatar.id, disabled: busy, title: avatar.name, onClick: () => onChange({ ...draft, avatar: avatar.id }) }, h(AgentAvatar, { profile: { ...profile, avatar }, host: 'local', size: 36, preview: true }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name))))),
+        ...library.avatars.map(avatar => h('button', { type: 'button', key: avatar.id, className: 'kode-avatar-choice', 'aria-pressed': draft.avatar === avatar.id, disabled: busy, title: avatar.name, onClick: () => onChange({ ...draft, avatar: avatar.id }) }, h(AgentAvatar, { profile: { ...profile, avatar }, host: 'local', size: 36, preview: true }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name)))),
+        ...(!library.loaded ? [0, 1, 2].map(index => h('span', { className: 'kode-avatar-choice kode-skeleton', key: 'pending-' + index, 'aria-hidden': true }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '36' }), h('span', { className: 'kode-avatar-caption' }, h(SkeletonBar, { width: '3em' })))) : [])),
       bot && h('div', { className: 'kode-bot-asset-actions' },
         h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => void stageAvatarPrompt(undefined, 'local', false, null, bot).catch(error => setAssetError(error.message)) }, 'AI 生成头像与背景'),
         draft.avatar && h(Button, { type: 'button', variant: 'ghost', disabled: busy, onClick: () => void stageAvatarPrompt(undefined, 'local', true, draft.avatar, bot).catch(error => setAssetError(error.message)) }, '只生成背景与横幅')),
       h(Failure, { text: assetError }),
       h('label', { className: 'kode-avatar-background-toggle' }, h('input', { type: 'checkbox', checked: showBackground, onChange: event => setDisplay(event.target.checked ? 'still' : 'off') }), '在对话里显示背景（所有会话共用这个开关）'),
-      !library.avatars.length && !(bot && library.loaded) && h('span', { className: 'kode-config-note' }, library.loaded ? '还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。' : '正在读取头像…'),
+      !library.loaded && h(LoadingStatus, { label: '正在读取头像' }),
+      library.loaded && !library.avatars.length && !bot && h('span', { className: 'kode-config-note' }, '还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。'),
       h(Failure, { text: library.error }))
   }
   function BotsNest({ collapsed, data, error, watches, openSession }) {
@@ -219,7 +221,8 @@
     if (!data) return h('div', { className: 'kode-bots-list' },
       error
         ? h('button', { type: 'button', className: 'kode-bot-row', title: error, onClick: event => { event.stopPropagation(); void refreshBots() } }, '伙伴读取失败，点击重试')
-        : h('span', { className: 'kode-bot-list-status', role: 'status' }, '正在读取伙伴…'))
+        : h('div', { className: 'kode-skeleton', 'aria-busy': true }, h(LoadingStatus, { label: '正在读取伙伴' }),
+          h('span', { className: 'kode-bot-row kode-bot-item', 'aria-hidden': true }, h('span', { className: 'kode-bot-avatar-frame' }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '24' })), h('span', { className: 'kode-bot-meta' }, h(SkeletonBar, { width: '5em' }), h(SkeletonBar, { width: '8em', className: 'is-note' })))))
     const start = bot => openBotStart(bot?.id ?? null)
     const measurePopover = element => {
       const rect = element?.getBoundingClientRect?.()
@@ -328,12 +331,14 @@
     const { data, error } = useSyncExternalStore(store.subscribe, store.getSnapshot)
     useEffect(() => { if (profileId) void store.load() }, [store, profileId])
     const models = profileId ? data?.models ?? [] : []
-    const options = [{ value: '', label: 'Agent 默认模型' }, ...models.filter(row => row.id !== 'default').map(row => ({ value: row.id, label: row.name ?? row.displayName ?? row.id }))]
+    const loading = Boolean(profileId && !data && !error)
+    // Reading a newly chosen Agent's models happens inside the field: no status line opens and closes below it.
+    const options = [{ value: '', label: loading ? '正在读取模型…' : 'Agent 默认模型' }, ...models.filter(row => row.id !== 'default').map(row => ({ value: row.id, label: row.name ?? row.displayName ?? row.id }))]
     if (model && !options.some(option => option.value === model)) options.push({ value: model, label: model })
     const failure = profileId && (error || data?.modelError)
     return h(React.Fragment, null,
-      h(SelectField, { label: '模型（可选）', value: model ?? '', options, disabled, onChange }),
-      profileId && !data && !error && h('span', { className: 'kode-config-note', role: 'status' }, '正在读取此 Agent 的模型…'),
+      h(SelectField, { label: '模型（可选）', value: loading ? '' : model ?? '', options, disabled: disabled || loading, onChange }),
+      loading && h(LoadingStatus, { label: '正在读取此 Agent 的模型' }),
       profileId && data && !failure && !models.length && h('span', { className: 'kode-config-note' }, '此 Agent 未提供可选模型'),
       failure && h('div', null, h(Failure, { text: failure }), h(Button, { type: 'button', variant: 'outline', onClick: () => void store.load(true) }, '重新读取模型')))
   }
@@ -412,8 +417,21 @@
       if (tab === 'skillhub' && !results) void load(botsQuery('skillhub=list'), setResults)
       if (tab === 'local' && !local) void load(botsQuery('skills=local').then(value => value.skills), setLocal)
     }, [tab])
-    const browse = next => { setCategory(next); setQuery(''); setResults(null); void load(botsQuery(`skillhub=list${next ? `&category=${encodeURIComponent(next)}` : ''}`), setResults) }
-    const search = event => { event.preventDefault(); setResults(null); void load(botsQuery(query.trim() ? `skillhub=search&q=${encodeURIComponent(query.trim())}` : `skillhub=list${category ? `&category=${encodeURIComponent(category)}` : ''}`), setResults) }
+    // Switching category or searching keeps the current list in place (marked busy) until the new one
+    // arrives; only the newest request may replace it.
+    const [searching, setSearching] = useState(false), searchSeq = useRef(0)
+    const reread = path => {
+      const seq = ++searchSeq.current
+      setSearching(true)
+      void load(botsQuery(path), value => { if (seq === searchSeq.current) setResults(value) }).finally(() => { if (seq === searchSeq.current) setSearching(false) })
+    }
+    const browse = next => { setCategory(next); setQuery(''); reread(`skillhub=list${next ? `&category=${encodeURIComponent(next)}` : ''}`) }
+    const search = event => { event.preventDefault(); reread(query.trim() ? `skillhub=search&q=${encodeURIComponent(query.trim())}` : `skillhub=list${category ? `&category=${encodeURIComponent(category)}` : ''}`) }
+    const skillSkeleton = label => h('div', { className: 'kode-skeleton', 'aria-busy': true }, h(LoadingStatus, { label }),
+      h('ul', { className: 'kode-skill-list', 'aria-hidden': true }, ...[0, 1, 2].map(index => h('li', { key: index, className: 'kode-skill-card' },
+        h('span', { className: 'kode-skill-icon' }),
+        h('span', { className: 'kode-skill-text' }, h('span', { className: 'kode-agent-name' }, h(SkeletonBar, { width: '40%' })), h('span', { className: 'kode-secondary kode-skill-desc' }, h(SkeletonBar, { width: '86%' })), h('span', { className: 'kode-skill-stats' }, h(SkeletonBar, { width: '30%' }))),
+        h(Button, { size: 'sm', variant: 'outline', disabled: true, tabIndex: -1 }, '安装')))))
     const act = async (slug, body) => {
       if (working) return
       setWorking(slug); setError(''); setNotice('')
@@ -446,15 +464,19 @@
           h(IconSearchOutlineRegular, { size: 16 }),
           h('input', { 'aria-label': '搜索 SkillHub', placeholder: '搜索技能，例如：代码审查、周报、调研', value: query, onChange: event => setQuery(event.target.value) }),
           h(Button, { type: 'submit', size: 'sm', variant: 'outline' }, '搜索')),
+        !categories.length && !error && h('div', { className: 'kode-bot-banner-picker kode-skill-categories kode-skeleton', 'aria-hidden': true },
+          ...['热门', '开发', '办公', '写作'].map(label => h('span', { key: label, className: 'kode-banner-chip' }, h(SkeletonBar, { width: label.length + 'em' })))),
         categories.length > 0 && h('div', { className: 'kode-bot-banner-picker kode-skill-categories' },
           h('button', { type: 'button', className: 'kode-banner-chip', 'aria-pressed': !category, onClick: () => browse('') }, '热门'),
           ...categories.map(row => h('button', { key: row.key, type: 'button', className: 'kode-banner-chip', 'aria-pressed': category === row.key, onClick: () => browse(row.key) }, row.name))),
-        !results && !error && h('p', { className: 'kode-secondary', role: 'status' }, '正在读取 SkillHub…'),
-        results && (results.skills.length ? h('ul', { className: 'kode-skill-list' }, ...results.skills.map(row => card(row, 'skillhub'))) : h('p', { className: 'kode-secondary' }, '没有找到相关技能，换个关键词试试。')),
+        !results && !error && skillSkeleton('正在读取 SkillHub'),
+        results && h('div', { className: 'kode-skill-results', 'aria-busy': searching || undefined },
+          searching && h(LoadingStatus, { label: '正在更新技能列表' }),
+          results.skills.length ? h('ul', { className: 'kode-skill-list' }, ...results.skills.map(row => card(row, 'skillhub'))) : h('p', { className: 'kode-secondary' }, '没有找到相关技能，换个关键词试试。')),
         h('p', { className: 'kode-config-note' }, '技能来自 SkillHub（lightmake.site），由第三方发布；安装前可在 SkillHub 查看说明。')),
       tab === 'local' && (local
         ? local.length ? h('ul', { className: 'kode-skill-list' }, ...local.map(row => card(row, 'local'))) : h('p', { className: 'kode-secondary' }, '这台电脑的 ~/.claude、~/.agents、~/.codex 等 skills 目录里没有找到技能。')
-        : !error && h('p', { className: 'kode-secondary', role: 'status' }, '正在读取这台电脑的技能…')),
+        : !error && skillSkeleton('正在读取这台电脑的技能')),
       notice && h('p', { className: 'kode-config-note', role: 'status' }, notice),
       h(Failure, { text: error }))
   }

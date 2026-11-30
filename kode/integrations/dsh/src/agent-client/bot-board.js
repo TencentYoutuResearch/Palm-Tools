@@ -194,7 +194,12 @@
             onChange: event => setNewTitle(event.target.value),
           }),
           h(Button, { type: 'submit', size: 'sm', variant: 'outline', disabled: busy || !newTitle.trim() || !(singleBot?.id || newBotId) }, '添加'))),
-      !watchesData && !watchState.error && h('p', { className: 'kode-secondary', role: 'status' }, '正在加载看板…'),
+      // First read: the four columns stand in place with "—" counts, so the board does not drop in below the composer.
+      !watchesData && !watchState.error && h('div', { className: 'kode-kanban-grid kode-skeleton', 'aria-busy': true },
+        h(LoadingStatus, { label: '正在加载看板' }),
+        ...KANBAN_COLUMNS.map(col => h('div', { key: col.key, className: `kode-kanban-col is-${col.tone}`, 'aria-hidden': true },
+          h('div', { className: 'kode-kanban-col-head' }, h('span', { className: 'kode-kanban-col-dot' }), h('h4', null, col.label), h('span', { className: 'kode-kanban-col-count' }, '—')),
+          h('p', { className: 'kode-kanban-empty' }, h(SkeletonBar, { width: '70%' }))))),
       watchesData && !watchesData.tasks && h('p', { className: 'kode-config-note' }, '当前 Kode 服务版本较旧，更新后即可使用完整看板功能。'),
       watchesData && h('div', { className: 'kode-kanban-grid' },
         ...KANBAN_COLUMNS.map(col => {
