@@ -2001,7 +2001,8 @@ test('Kode review, subagent and communication rows stay one line and show three 
   assert.equal(tree.children[0].length, 3)
   assert.ok(tree.children[0].every(item => item.children[0].props.compact === true))
   assert.equal(folds[0].label, '显示另外 2 项', 'the native fold still reveals every item')
-  assert.match(source, /\[data-kode-panel-row\]\[data-kode-compact\] \[data-row-part=lines\]\{flex-direction:row/)
+  assert.match(source, /\[data-kode-panel-row\]\[data-kode-compact\] \[data-row-part=lines\]\{display:grid;grid-template-columns:minmax\(0,1fr\) fit-content\(55%\)/)
+  assert.match(source, /\[data-kode-panel-row\]\[data-kode-compact\] \[data-row-part=detail\]\{[^}]*width:100%;min-width:0;max-width:none;justify-self:end;text-align:right/)
   assert.match(source, /renderRow: row => h\(React\.Fragment, \{ key: row\.url \}, h\(SessionPanelRow, \{ href: row\.url, compact: true,/)
   const sub = scope.SessionPanelRow({ label: '一个很长的外部 CLI 子 Agent 标题', hint: '等待操作', detail: 'gpt-5-codex', compact: true })
   const [icon, lines] = sub.children[0].children[0]

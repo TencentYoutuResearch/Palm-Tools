@@ -142,8 +142,8 @@
   function relayTitle(row) {
     return row.title?.trim() || (row.reply || row.replyTo ? '会话回复' : '会话消息')
   }
-  // The collapsed row names the other end ("发往"/"来自" + its session title) next to the message title, never the body.
-  // This session is the implied other side; the expanded detail spells out both ends.
+  // The collapsed row places only the peer's name after the title; the plane/open-mail glyph, tooltip and
+  // accessible name retain the direction. This session is the implied other side; expanded detail spells out both ends.
   function relayPeer(row, nameOf) {
     return { direction: row.direction === 'sent' ? '发往' : '来自', name: row.sessionId ? nameOf(row.nodeId, row.sessionId) : '对端会话' }
   }
@@ -156,7 +156,8 @@
         return { icon: relayIcon(key, badge),
           label: title, hint: state,
           preview: [title, peer.direction + ' ' + peer.name + ' · ' + state],
-          detail: h('span', { className: 'kode-relay-peer' }, h('span', { className: 'kode-relay-direction' }, peer.direction), ' ', peer.name),
+          // The original plane/open-mail glyph carries direction; the trailing column needs only the peer's name.
+          detail: h('span', { className: 'kode-relay-peer' }, peer.name),
           detailTitle: `${peer.direction} ${peer.name}`, actionLabel: `${title}，${state}，${peer.direction} ${peer.name}`,
           trailing: h(IconChevronDownOutlineRegular, { size: 14, 'aria-hidden': true }) }
       },

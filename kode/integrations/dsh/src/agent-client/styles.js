@@ -20,8 +20,8 @@ body[data-ds-dark-theme] [data-review-status=open]{--kode-review-fill:#3fb950}bo
 @media(hover:hover){[data-session-panel-row]:has(>.kode-panel-link):hover{background:var(--dsw-alias-interactive-bg-hover)}}
 .kode-panel-link:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px;border-radius:var(--dsw-radius-sm)}
 [data-kode-panel-row]:has(>button[aria-expanded=true])>[data-row-part=trailing]{transform:rotate(180deg)}
-/* Kode's own card lists keep one line per item: the detail trails the title and the disclosure still shows everything. */
-[data-kode-panel-row][data-kode-compact] [data-row-part=lines]{flex-direction:row;align-items:baseline;gap:6px}
+/* Compact metadata owns a right-aligned grid track; both title and detail can shrink without pushing the row wide. */
+[data-kode-panel-row][data-kode-compact] [data-row-part=lines]{display:grid;grid-template-columns:minmax(0,1fr) fit-content(55%);align-items:baseline;gap:6px}
 /* Session-only remove: replaces the trailing chevron while the row is hovered or holds focus; always shown on touch, while busy or after a failure. */
 [data-kode-panel-row]>.kode-panel-remove{display:none;flex:none;place-items:center;width:22px;height:22px;margin-inline-start:auto;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
 [data-kode-panel-row]>.kode-panel-remove[aria-disabled=true]{cursor:default}
@@ -44,9 +44,9 @@ body[data-ds-dark-theme] [data-review-status=open]{--kode-review-fill:#3fb950}bo
 body[data-ds-dark-theme] .kode-relay-badge[data-badge=reply]{--kode-badge:#3fb950}body[data-ds-dark-theme] .kode-relay-badge[data-badge=unknown]{--kode-badge:#d29922}body[data-ds-dark-theme] .kode-relay-badge[data-badge=fail]{--kode-badge:#f85149}
 body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5px var(--kode-badge-seam,var(--dsw-alias-bg-layer-1)),inset 0 0 0 1.5px #7d8590}
 .kode-panel-meta{color:var(--dsw-alias-label-tertiary)}
-[data-kode-panel-row][data-kode-compact] [data-row-part=detail]{flex:1 1 0;min-width:0}
-[data-kode-panel-row][data-kode-compact] [data-row-part=detail]:has(>.kode-relay-peer){flex:0 1 auto;min-width:min(7em,45%);max-width:55%;font-size:12px;color:var(--dsw-alias-label-secondary)}
-.kode-relay-direction{color:var(--dsw-alias-label-tertiary)}
+[data-kode-panel-row][data-kode-compact] [data-row-part=detail]{width:100%;min-width:0;max-width:none;justify-self:end;text-align:right}
+[data-kode-panel-row][data-kode-compact] [data-row-part=detail]:has(>.kode-relay-peer){min-width:min(7em,45%);font-size:12px;color:var(--dsw-alias-label-secondary)}
+.kode-relay-peer{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kode-panel-detail{display:grid;gap:6px;padding:2px 8px 8px 32px;color:var(--dsw-alias-label-secondary);font:var(--dsw-font-xxs-12);min-width:0}
 [data-kode-panel-row] [data-row-part=icon]:has(>.kode-agent-avatar){width:auto;height:auto;flex:none}
 [data-kode-panel-row] .kode-agent-avatar{position:relative;overflow:visible}

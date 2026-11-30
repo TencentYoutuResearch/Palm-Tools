@@ -134,7 +134,7 @@ test('the open partner sidebar shows loading, retry, or the first creation actio
   assert.deepEqual(starts, [null])
 })
 
-test('collapsed communication rows name the peer and direction but never the body', () => {
+test('collapsed communication rows name the peer without repeating direction or leaking the body', () => {
   const directory = { nodeId: 'local', sessions: [{ address: { node_id: 'n3', session_id: 'long' }, title: 'GPU 训练机上的发布值班会话（SSH）' }], error: '' }
   const local = { byId: { here: { title: '修复登录跳转' }, peer: { title: 'Bug-SSH Workspace Resume' } } }
   let captured
@@ -162,7 +162,8 @@ test('collapsed communication rows name the peer and direction but never the bod
   assert.equal(sent.detailTitle, '发往 Bug-SSH Workspace Resume')
   assert.equal(sent.actionLabel, '请复核登录修复，等待对方回复，发往 Bug-SSH Workspace Resume')
   assert.equal(incoming.detailTitle, '来自 GPU 训练机上的发布值班会话（SSH）')
-  assert.equal(text(incoming.detail), '来自 GPU 训练机上的发布值班会话（SSH）')
+  assert.equal(text(incoming.detail), 'GPU 训练机上的发布值班会话（SSH）')
+  assert.equal(text(sent.detail), 'Bug-SSH Workspace Resume', 'the original paper-plane icon carries direction; the right column stays concise')
   // Old rows without an address and without a title stay generic.
   assert.equal(legacy.detailTitle, '来自 对端会话'); assert.equal(legacy.label, '会话消息')
   for (const row of [sent, incoming, legacy]) assert.ok(!JSON.stringify(row).includes('SECRET-BODY'))
