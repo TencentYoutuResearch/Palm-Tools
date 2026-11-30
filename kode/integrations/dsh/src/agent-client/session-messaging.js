@@ -87,9 +87,11 @@
     ring: { label: status => deliveryStatusLabels[status] ?? '正在投递' },
   }
   const deliveryBadges = { queued: 'ring', received: 'ring', delivering: 'ring', uncertain: 'unknown', rejected: 'fail', expired: 'fail' }
-  // Priority: reply > fail > unknown > ring > none. A reply we sent never shows ↩: it has no answer to wait for.
+  // Priority: reply > fail > unknown > ring > none. A received message that names a reply-to (live or history) is a
+  // real reply and wears ↩ on its envelope; a plain incoming message or a delivery receipt never does. A reply we
+  // sent never shows ↩: it has no answer to wait for.
   function relayBadge(row, kind) {
-    if (kind === 'answered' || kind === 'responded') return { badge: 'reply' }
+    if (kind === 'answered' || kind === 'responded' || kind === 'reply') return { badge: 'reply' }
     if (row.direction !== 'sent') return {}
     const status = row.deliveryStatus ?? row.status, badge = deliveryBadges[status]
     return badge ? { badge, label: relayBadges[badge].label(status) } : {}
@@ -146,17 +148,33 @@
     const source = useMemo(() => String(text ?? '').trim() ? quietMarkdown(text) : '', [text])
     return source ? h('div', { className: ['kode-panel-markdown', className].filter(Boolean).join(' ') }, h(MarkdownText, { text: source, labels: markdownLabels, variant: 'compact', omitHtml: true })) : null
   }
-  // Collapsed relays show only the two real session names, the title and the
-  // disclosure chevron; time, delivery and body live in the expanded detail.
-  // The badge replaces the old ⚠: a failed relay is told once, by the red corner, and named for screen readers here.
-  function RelayToggle({ from, to, title, open, onToggle, kind, badge, state }) {
-    return h('button', { type: 'button', className: 'kode-relay-toggle', 'aria-expanded': open, onClick: onToggle, title: state || undefined },
-      h('span', { className: 'kode-relay-heading' }, relayIcon(kind, badge), h('strong', { title: from.title }, from.name), h('span', { className: 'kode-secondary', 'aria-label': '发往' }, '→'), h('strong', { title: to.title }, to.name)),
-      state && h('span', { className: 'kode-sr-only' }, `，${state}`),
-      h(IconChevronDownOutlineRegular, { size: 12 }),
-      h('span', { className: 'kode-relay-title' }, title))
+  // Chat relay time (T2): today HH:mm, earlier this year M/D HH:mm, other years YYYY/M/D HH:mm; the hover names the
+  // full minute and what it means. Missing or invalid times render nothing.
+  function relayTime(ms, what, now = Date.now()) {
+    if (!Number.isFinite(ms) || ms <= 0) return undefined
+    const d = new Date(ms), today = new Date(now), pad = n => String(n).padStart(2, '0'), hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+    const short = d.toDateString() === today.toDateString() ? hm : d.getFullYear() === today.getFullYear() ? `${d.getMonth() + 1}/${d.getDate()} ${hm}` : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${hm}`
+    return { short, iso: d.toISOString(), hover: `${what} ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}` }
   }
-  const currentEnd = name => ({ name, title: `${name}（当前会话）` })
+  const relayTimeNode = (time, slot) => h('time', { className: 'kode-relay-time', 'data-slot': slot, dateTime: time.iso, title: time.hover }, time.short)
+  // Line 1: icon · title · time · chevron. Line 2: only the other end — From <sender> inbound, To <recipient>
+  // outbound; this session is never named. The time sits at the title line end, one stable right column; a card
+  // narrower than 481px moves it to the peer line end so the title keeps the width (both copies exist, CSS shows one).
+  // The badge tells a failed relay once, by the red corner, and is named for screen readers here.
+  function RelayToggle({ peer, title, time, open, onToggle, kind, badge, state }) {
+    const label = peer.direction === 'to' ? ['To', '接收方'] : ['From', '发送方']
+    return h('button', { type: 'button', className: 'kode-relay-toggle', 'aria-expanded': open, onClick: onToggle, title: state || undefined },
+      relayIcon(kind, badge),
+      h('span', { className: 'kode-relay-title' }, title),
+      time && relayTimeNode(time, 'title'),
+      h(IconChevronDownOutlineRegular, { size: 12 }),
+      h('span', { className: 'kode-relay-peer-line' },
+        h('span', { className: 'kode-relay-peer-label', 'aria-label': label[1] }, label[0]),
+        h('strong', { title: peer.name }, peer.name),
+        time && relayTimeNode(time, 'peer')),
+      state && h('span', { className: 'kode-sr-only' }, `，${state}`))
+  }
+  // `time` is node.data.time: when the relay entered this conversation (the envelope carries no sender timestamp).
   function RelayCard({ relay, time, nameOf, sessionId, node, useChat, useProjection }) {
     const [open, setOpen] = useState(false)
     const relays = useProjection?.('kodeSessionPanel', state => state?.relays)
@@ -164,8 +182,8 @@
     const kind = relay.replyTo ? 'reply' : answeredBy(relays, relay.id, relay.address.slice(0, slash), relay.address.slice(slash + 1)) ? 'responded' : 'incoming'
     return h('section', { className: 'kode-relay', 'aria-label': '会话消息', 'data-open': open ? '' : undefined },
       useChat && h(RelayEchoVisibility, { node, sessionId, useChat }),
-      h(RelayToggle, { from: { name: sender, title: sender }, to: currentEnd(nameOf(undefined, sessionId)), title: relayTitle(relay), open, onToggle: () => setOpen(!open), kind, badge: relayBadge({ direction: 'received' }, kind).badge, state: relayKinds[kind].label }),
-      open && h('div', { className: 'kode-relay-detail' }, h('p', { className: 'kode-panel-meta' }, relay.replyTo ? '回复了这段对话' : '发来一条消息', Number.isFinite(time) && ' · ', Number.isFinite(time) && h('time', { dateTime: new Date(time).toISOString() }, new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))), h(PanelMarkdown, { text: relay.content, className: 'kode-relay-body' })),
+      h(RelayToggle, { peer: { direction: 'from', name: sender }, title: relayTitle(relay), time: relayTime(time, '收到于'), open, onToggle: () => setOpen(!open), kind, badge: relayBadge({ direction: 'received' }, kind).badge, state: relayKinds[kind].label }),
+      open && h('div', { className: 'kode-relay-detail' }, h(PanelMarkdown, { text: relay.content, className: 'kode-relay-body' })),
     )
   }
   function HistoricalRelay({ sessions, ...props }) {

@@ -24,13 +24,25 @@ export function acpToolItem(old, update) {
   }
 }
 
+/** Capture the scoped root once per native turn. Only JSON schema fields enter the session log. */
+export async function captureNativeTools(tools, agent) {
+  if (typeof tools.schemas === 'function') return { schemas: tools.schemas(agent) }
+  const { ToolStep } = await import('@deepseek-ai/dsh-tools/pipeline')
+  const step = ToolStep.capture(tools, agent)
+  const schemas = step.declarations.map(({ name, description, parameters, deferLoading }) => ({
+    name, description, parameters: structuredClone(parameters), ...(deferLoading === true ? { deferLoading } : {}),
+  }))
+  return { schemas, step }
+}
+
 /** Keep native Agent calls on the host's policy/executor path across DSH APIs.
  * 0.2.2 delegates raw call batches to scoped executors; older hosts accept one
  * parsed invocation. Omit batch logging because the native adapter owns it. */
 export async function executeNativeTool(tools, input) {
-  if (typeof tools.selectExecutor !== 'function') return tools.execute(input)
+  if (typeof tools.selectExecutor !== 'function' && typeof tools.getAll !== 'function') return tools.execute(input)
   const batch = await tools.execute({
     agent: input.agent, signal: input.signal,
+    ...(input.agent?.nativeToolStep ? { toolStep: input.agent.nativeToolStep } : {}),
     calls: [{ id: input.callId, name: input.name, arguments: JSON.stringify(input.arguments) }],
   })
   const result = batch.results?.find(row => row.callId === input.callId)?.result

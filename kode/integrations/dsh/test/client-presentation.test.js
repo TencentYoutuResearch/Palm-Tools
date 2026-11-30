@@ -1332,6 +1332,10 @@ test('environment Git and folder rows are flat native-style rows with hover and 
  assert.match(source,/\.kode-environment-project\[data-git=worktree\] \.kode-environment-kind\{/,'the separate worktree badge stays')
  assert.match(source,/\.kode-environment-project \[data-session-panel-project\] \[class\$="_folder"\]:has\(\[class\$="_parent"\]\)\{display:grid;grid-template-columns:minmax\(0,1fr\) fit-content\(55%\)/,'the native folder name and parent share the compact A grid')
  assert.match(source,/\.kode-environment-project \[data-session-panel-project\] \[class\$="_parent"\]\{[^}]*min-width:0;[^}]*justify-self:end;[^}]*text-align:right;[^}]*text-overflow:ellipsis/,'the gray parent path is right aligned and ellipsizes without taking the whole row')
+  assert.match(source,/\.kode-environment-project \[data-session-panel-project\] \[class\$="_parent"\]::before\{content:none\}/,'no decorative · before the parent path')
+  assert.match(source,/@media\(hover:hover\)\{\.kode-environment-project \[data-session-panel-project\]>\[data-row-part=menu\]:not\(:empty\)\{position:absolute;top:calc\(50% - 12px\);right:2px;width:24px;height:24px\}/,'the hidden More button takes no room and covers the path when shown')
+  assert.doesNotMatch(source,/\[data-row-part=menu\]:not\(:empty\)\{[^}]*background/,'no opaque plate: the path fades under the button instead')
+  assert.match(source,/\[data-session-panel-project\]:is\(:hover,:focus-within,:has\(\[aria-expanded=true\]\)\):has\(>\[data-row-part=menu\]:not\(:empty\)\) \[class\$="_folder"\]\{-webkit-mask-image:linear-gradient\(to left,transparent 0 22px,#000 34px\);mask-image:/,'fade cover: the path end fades whenever the menu shows')
 })
 
 test('workspace status gives awaiting highest priority, then completion, then running',()=>{
@@ -2030,7 +2034,7 @@ test('communication rows keep direction glyphs and add one outcome badge: a real
   const view = row => { const kind = scope.relayKind(row, rows), { badge, label } = scope.relayBadge(row, kind); return [row.id, kind, badge ?? null, label ?? null] }
   assert.deepEqual(rows.map(view), [
     ['ask', 'answered', 'reply', null],
-    ['ans', 'reply', null, null],
+    ['ans', 'reply', 'reply', null],
     ['theirs', 'responded', 'reply', null],
     ['back', 'replied', null, null],
     ['lone', 'incoming', null, null],
@@ -2040,6 +2044,9 @@ test('communication rows keep direction glyphs and add one outcome badge: a real
     ['old', 'waiting', null, null], ['odd', 'waiting', null, null],
     ['replyFail', 'replied', 'fail', '未送达：已过期'], ['replyPending', 'replied', 'ring', '已入队'],
   ])
+  // A real inbound reply (reply-to present, live or parsed from history) wears ↩; a plain incoming message never does.
+  assert.equal(scope.relayBadge({ ...base, direction: 'received', replyTo: 'ask' }, scope.relayKind({ ...base, direction: 'received', reply: true, replyTo: 'ask' }, [])).badge, 'reply')
+  assert.equal(scope.relayBadge(lone, scope.relayKind(lone, [lone])).badge, undefined, 'a plain incoming message is not a reply')
   // Delivery receipts never become ↩, however far they get.
   for (const status of ['queued', 'received', 'delivering', 'accepted', 'uncertain']) assert.notEqual(scope.relayBadge(sent('s', status), scope.relayKind(sent('s', status), [])).badge, 'reply', status)
   // Reply beats any receipt; a later receipt (deliveryStatus) beats the send-time status.
@@ -2071,7 +2078,7 @@ test('communication rows keep direction glyphs and add one outcome badge: a real
 
 test('panel bodies render compact Markdown without remote images, while paths and code stay literal', () => {
   const scope = vm.createContext({ h: (type, props, ...children) => ({ type, props: props ?? {}, children }), useMemo: make => make(), MarkdownText: 'MarkdownText', markdownLabels: { code: {} } })
-  vm.runInContext(source.slice(source.indexOf('  const fenceLine ='), source.indexOf('  // Collapsed relays show')) + ';globalThis.quietMarkdown = quietMarkdown', scope)
+  vm.runInContext(source.slice(source.indexOf('  const fenceLine ='), source.indexOf('  // Chat relay time (T2)')) + ';globalThis.quietMarkdown = quietMarkdown', scope)
   const quiet = scope.quietMarkdown
   assert.equal(quiet('![追踪](https://tracker.example/p.png) 和 [文档](https://a.example)'), '[追踪](https://tracker.example/p.png) 和 [文档](https://a.example)', 'images become plain links so nothing remote loads')
   assert.equal(quiet('改了 src/__init__.py 与 ./a_b/c_d.js'), String.raw`改了 src/\_\_init\_\_.py 与 ./a\_b/c\_d.js`, 'paths keep their underscores literal')
@@ -2126,19 +2133,39 @@ test('chat relay cards start collapsed to route and title, and reveal the body o
   assert.equal(toggle.props['aria-expanded'], false)
   assert.equal(find(card, node => node.props?.className === 'kode-relay-icon').children[0].type, 'mail-read', 'a received reply arrives as opened mail')
   assert.equal(find(render({ ...relay, replyTo: undefined }), node => node.props?.className === 'kode-relay-icon').children[0].type, 'mail-read', 'a received request arrives as the same opened mail')
-  assert.equal(find(render(relay), node => node.props?.className === 'kode-relay-icon').children.length, 1, 'a received reply carries no badge')
+  assert.equal(find(render(relay), node => node.props?.className === 'kode-relay-badge').props['data-badge'], 'reply', 'a received reply (reply-to present) wears ↩ on the opened mail')
+  assert.equal(find(render({ ...relay, replyTo: undefined }), node => node.props?.className === 'kode-relay-icon').children.length, 1, 'a plain received message carries no badge')
   const answered = expand(scope.RelayCard({ relay: { address: 'n/peer', id: 'm9', content: 'x' }, nameOf: () => 'p', sessionId: 'self', useProjection: () => [{ direction: 'sent', reply: true, replyTo: 'm9', nodeId: 'n', sessionId: 'peer' }] }))
   assert.equal(find(answered, node => node.props?.className === 'kode-relay-badge').props['data-badge'], 'reply', 'a request we answered shows ↩')
   const stranger = expand(scope.RelayCard({ relay: { address: 'n/peer', id: 'm9', content: 'x' }, nameOf: () => 'p', sessionId: 'self', useProjection: () => [{ direction: 'sent', reply: true, replyTo: 'm9', nodeId: 'n', sessionId: 'other' }] }))
   assert.equal(find(stranger, node => node.props?.className === 'kode-relay-badge'), undefined, 'a reply to another peer does not count')
-  assert.equal(text(card), '评审助手→当前会话，收到对方回复代码评审结论', 'the state is spoken, not drawn as text')
+  // T2: line 1 icon · title · time · chevron; line 2 names only the other end. This session is never named.
+  const now = new Date(Date.UTC(2026, 0, 1, 2, 42)), hm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+  const vmDate = vm.runInContext('Date', scope)
+  vmDate.now = () => now.getTime()
+  card = render(relay)
+  assert.deepEqual(find(card, node => node.type === 'button').children.filter(Boolean).map(node => node.props?.className ?? node.type), ['kode-relay-icon', 'kode-relay-title', 'kode-relay-time', 'chevron', 'kode-relay-peer-line', 'kode-sr-only'])
+  assert.equal(text(card), `代码评审结论${hm}From评审助手${hm}，收到对方回复`, 'title, time, From <peer>; the state is spoken, not drawn')
+  assert.doesNotMatch(JSON.stringify(card), /当前会话|→|"To"/, 'no arrow, no To, and this session is not named')
+  const peerLine = find(card, node => node.props?.className === 'kode-relay-peer-line')
+  assert.deepEqual([peerLine.children[0].props['aria-label'], peerLine.children[0].children[0], peerLine.children[1].props.title], ['发送方', 'From', '评审助手'])
+  const times = []; JSON.stringify(card, (key, value) => { if (value?.type === 'time') times.push(value); return value })
+  assert.deepEqual(times.map(t => t.props['data-slot']), ['title', 'peer'], 'one copy per slot; CSS shows the title copy, or the peer copy at ≤480px')
+  assert.equal(times[0].props.title, `收到于 ${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${hm}`, 'hover names the full minute and that it is the receive time')
+  assert.equal(times[0].props.dateTime, now.toISOString())
   assert.equal(find(card, node => node.props?.className === 'kode-sr-only').children[0], '，收到对方回复')
-  assert.equal(find(card, node => node.type === 'strong' && node.props.title === '当前会话（当前会话）') != null, true)
-  assert.equal(find(card, node => node.type === 'time'), undefined)
+  // Missing time renders nothing; other days and other years carry their date.
+  assert.equal(find(expand(scope.RelayCard({ relay, nameOf: () => '评审助手', sessionId: 'self' })), node => node.type === 'time'), undefined)
+  const at = (...args) => expand(scope.RelayCard({ relay, time: new Date(...args).getTime(), nameOf: () => '评审助手', sessionId: 'self' }))
+  vmDate.now = () => new Date(2026, 10, 30, 12).getTime()
+  assert.equal(find(at(2026, 10, 29, 23, 58), node => node.type === 'time').children[0], '11/29 23:58')
+  assert.equal(find(at(2025, 11, 31, 23, 58), node => node.type === 'time').children[0], '2025/12/31 23:58')
+  assert.equal(find(at(2026, 10, 30, 9, 5), node => node.type === 'time').children[0], '09:05')
   toggle.props.onClick()
   card = render(relay)
   assert.equal(find(card, node => node.type === 'button').props['aria-expanded'], true)
-  assert.match(text(card), /回复了这段对话 · \d\d:\d\d[^机]*机密正文第一行 {2}\n第二行/, 'the body keeps its line break as Markdown')
+  assert.match(text(card), /机密正文第一行 {2}\n第二行/, 'the body keeps its line break as Markdown')
+  assert.doesNotMatch(text(find(card, node => node.props?.className === 'kode-relay-detail')), /回复了这段对话|发来一条消息|From|评审助手/, 'the expanded body never repeats the header')
   const body = find(card, node => node.type === 'MarkdownText')
   assert.equal(body.props.variant, 'compact')
   assert.equal(find(card, node => node.props?.className === 'kode-panel-markdown kode-relay-body') != null, true)
@@ -2152,9 +2179,9 @@ test('chat relay cards start collapsed to route and title, and reveal the body o
 test('sessions_send cards collapse to the two session names and title, with status, time and body only when expanded', () => {
   const c = client(), render = c.entry('tool.call.toolview', 'kode_sessions_send')
   const text = node => node == null || node === false ? '' : typeof node !== 'object' ? String(node) : Array.isArray(node) ? node.map(text).join('') : typeof node.type === 'function' ? text(node.type(node.props)) : node.type === 'MarkdownText' ? node.props.text : text(node.children ?? node.props?.children)
-  const card = (expanded, isError) => render({ sessions: c.ctx.sessions, sessionId: 'current', toolName: 'kode_sessions_send', phase: 'result', block: {
+  const card = (expanded, isError, message = { status: 'accepted' }) => render({ sessions: c.ctx.sessions, sessionId: 'current', toolName: 'kode_sessions_send', phase: 'result', block: {
     isError, args: { text: key => ({ content: '机密正文', title: '代码评审', node_id: 'worker.example', session_id: 'peer' })[key] },
-    content: [{ type: 'text', text: JSON.stringify({ message: { status: 'accepted' } }) }],
+    content: isError ? [{ type: 'text', text: 'denied' }] : [{ type: 'text', text: JSON.stringify({ message }) }],
   }, useDisclosure: () => ({ expanded, setExpanded() {} }) })
   const closed = JSON.stringify(card(false)), shown = text(card(false))
   assert.match(shown, /代码评审/)
@@ -2168,6 +2195,16 @@ test('sessions_send cards collapse to the two session names and title, with stat
   assert.match(failed, /"className":"kode-sr-only"},"children":\["，已发送，未送达：通信未成功"\]/, 'and named for screen readers')
   assert.doesNotMatch(failed, /kode-relay-failed|"warning"|IconWarning/, 'no second ⚠ beside the red badge')
   assert.doesNotMatch(closed, /kode-relay-badge/, 'an accepted send draws no badge')
+  // T2: the outbound card names only the receiver (To), and its time is the message's created_at.
+  const sentAt = new Date(2026, 10, 30, 9, 5).getTime()
+  const timed = expand(card(false, false, { status: 'accepted', created_at: sentAt })), times = []
+  JSON.stringify(timed, (key, value) => { if (value?.type === 'time') times.push(value); return value })
+  assert.deepEqual(times.map(t => t.props['data-slot']), ['title', 'peer'])
+  assert.match(times[0].props.title, /^发送于 2026-11-30 09:05$/, 'hover tells this is the send time')
+  const peerLine = JSON.stringify(timed).match(/"className":"kode-relay-peer-line".*$/)[0]
+  assert.match(peerLine, /"aria-label":"接收方"},"children":\["To"\]/)
+  assert.doesNotMatch(peerLine, /"From"|当前/, 'this session is never named')
+  assert.doesNotMatch(closed + failed, /"type":"time"/, 'no created_at (or a failed call with no result) draws no time')
 })
 
 test('shared memory approval page registers in sidebar panellist, trailing badge, and main slot', () => {
@@ -2827,12 +2864,23 @@ test('review links remove from this session only: keyboard, fold, focus and inli
   assert.match(visibleText(draw()), /无法连接主机，请重试。/)
 })
 
-test('the remove control replaces the chevron only on hover, focus, touch, busy or failure', () => {
-  const css = source.slice(source.indexOf('.kode-panel-remove{'), source.indexOf('.kode-panel-row-error'))
-  assert.match(css, /\.kode-panel-remove\{display:none/)
-  assert.match(source, /@media\(hover:hover\)\{\[data-kode-panel-row\]:is\(:hover,:focus-within\)>\.kode-panel-remove\{display:inline-grid\}/)
-  assert.match(source, /@media\(hover:none\)\{\[data-kode-panel-row\]>\.kode-panel-remove\{display:inline-grid\}/)
+test('fade cover: right-edge actions take no room, appear on hover, focus or open, and fade the text beneath', () => {
+  assert.match(source, /\[data-kode-panel-row\]>\.kode-panel-remove\{display:none;position:absolute;top:calc\(50% - 11px\);right:3px;/)
+  assert.match(source, /\[data-kode-panel-row\]>\[data-row-part=trailing\]\{position:absolute;top:calc\(50% - 7px\);right:6px;opacity:0;pointer-events:none;/)
+  assert.match(source, /\[data-kode-panel-row\]:has\(>button\[aria-expanded=true\]\)>\[data-row-part=trailing\]\{opacity:1;transform:rotate\(180deg\)\}/, 'an open row keeps its chevron')
+  assert.match(source, /\[data-kode-panel-row\]:has\(>button\[aria-expanded=true\]\) \[data-row-part=lines\]\{-webkit-mask-image:linear-gradient\(to left,transparent 0 16px,#000 28px\)/)
+  assert.match(source, /@media\(hover:hover\)\{\[data-kode-panel-row\]:is\(:hover,:has\(:focus-visible\)\)>\[data-row-part=trailing\]\{opacity:1\}/)
+  assert.match(source, /\[data-kode-panel-row\]:is\(:hover,:has\(:focus-visible\)\)>\.kode-panel-remove\{display:inline-grid\}/)
+  assert.match(source, /\[data-kode-panel-row\]:is\(:hover,:has\(:focus-visible\),\[data-kode-removing\],\[data-kode-remove-failed\]\):has\(>\.kode-panel-remove\) \[data-row-part=lines\]\{-webkit-mask-image:linear-gradient\(to left,transparent 0 20px,#000 32px\)/)
+  assert.match(source, /@media\(hover:none\)\{\[data-kode-panel-row\]>\.kode-panel-remove\{display:inline-grid;position:static\}\}/, 'touch keeps × in flow and reachable')
   assert.match(source, /:is\(\[data-kode-removing\],\[data-kode-remove-failed\]\)>\.kode-panel-remove\{display:inline-grid\}/)
+  assert.doesNotMatch(source, /has\(>\.kode-panel-remove\)>\[data-row-part=trailing\]\{display:none\}/, 'nothing swaps places any more')
+})
+
+test('U1: expanded panel details start at the title edge with a hairline, no fill, quiet motion', () => {
+  assert.match(source, /\.kode-panel-detail\{display:grid;gap:6px;min-width:0;margin:0 0 6px 13px;padding:2px 8px 4px 16px;border-left:1px solid var\(--dsw-alias-border-l2\);[^}]*font-size:12px;line-height:18px;[^}]*animation:kode-detail-open 140ms/)
+  assert.match(source, /@media\(prefers-reduced-motion:reduce\)\{\.kode-panel-detail\{animation:none\}\}/)
+  assert.doesNotMatch(source, /\.kode-panel-detail\{[^}]*background/)
 })
 
 test('trimmed copy: plugin detail lists only declared content, one empty line, no repeated or ambient notes', () => {
@@ -2905,4 +2953,22 @@ globalThis.botPendingSessions = botPendingSessions`, scope)
   const statuses = new Map([['s1', { pendingInteraction: { kind: 'approval' } }], ['s2', { pendingInteraction: { kind: 'other' } }], ['m', { pendingInteraction: { kind: 'plan-review' } }]])
   assert.deepEqual(Array.from(scope.botPendingSessions(bot, statuses), row => `${row.id}:${row.kind}`), ['m:plan-review', 's1:approval'])
   assert.equal(scope.botPendingSessions(bot, new Map()).length, 0)
+})
+
+test('T2: chat relay time sits at the title end and moves to the peer line when the card is ≤480px wide', () => {
+  assert.match(source, /\.kode-relay:has\(>\.kode-relay-toggle\)\{padding:0;container-type:inline-size\}/, 'the card itself is the query container, so the side panel and chat agree')
+  assert.match(source, /\.kode-relay-peer-line>\.kode-relay-time\{display:none;margin-left:auto/)
+  assert.match(source, /@container\(max-width:480px\)\{\.kode-relay-toggle>\.kode-relay-time\{display:none\}\.kode-relay-peer-line>\.kode-relay-time\{display:inline\}\}/)
+  assert.doesNotMatch(source, /kode-relay-heading|回复了这段对话/, 'the old A→B heading and the repeated meta line are gone')
+  const remote = source.slice(source.indexOf('  function RemoteRelayRow('), source.indexOf('  function RemoteRelayRow(') + 1200)
+  assert.match(remote, /peer: \{ direction: 'from', name: sender \}/)
+  assert.doesNotMatch(remote, /relayTime\(/, 'remote rows draw no time until their ts unit is verified')
+})
+
+test('L1: review link rows carry no trailing arrow', () => {
+  const at = source.indexOf('// L1:')
+  assert.ok(at > 0)
+  const row = source.slice(source.lastIndexOf('renderRow:', at), source.indexOf('}) : null', at))
+  assert.doesNotMatch(row, /trailing:|IconChevronRight/, 'the whole row opens the link; × is its only action')
+  assert.match(row, /remove: dismissal\.props\(/)
 })

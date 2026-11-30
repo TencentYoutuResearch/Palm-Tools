@@ -34,7 +34,7 @@ async function load(ctx, plugin, ...args) {
 async function host(adapter, official = false, requests = false) {
   const ctx = new Context(), stored = new Map(), writers = new Map()
   await load(ctx,SessionStore); await load(ctx,AgentRegistry); await load(ctx,ProjectionRegistry)
-  ctx.provide('tools', { schemas: () => [], resolve: async () => ({ tools: [], schemas: [], dispose() {} }) })
+  ctx.provide('tools', { getAll: () => [], schemas: () => [], resolve: async () => ({ tools: [], schemas: [], dispose() {} }) })
   ctx.provide('agentPresets', { register: async () => () => {} })
   ctx.provide('kodeAgents', { adapter })
   const makeHandle = (row, write) => {
@@ -236,7 +236,9 @@ for (const type of ['claude', 'cursor', 'codebuddy']) for (const extension of [t
       assert.equal(events.find(row => row.type === 'tool/result').data.message.isError, true)
     }
     assert.equal(agent.inbox.nextTurn.length + agent.inbox.nextStep.length, 0)
-    assert.deepEqual(h.ctx.sessionProjections.stateOf(agent.session, 'inbox'), { 'next-turn': [], 'next-step': [] })
+    const inbox = h.ctx.sessionProjections.stateOf(agent.session, 'inbox')
+    assert.deepEqual(inbox.queues ?? inbox, { 'next-turn': [], 'next-step': [] })
+    if (inbox.queues) assert.deepEqual(inbox.claim, { pending: [], interrupted: [] })
     const { assertReleasedV4Relationships } = await import('@deepseek-ai/dsh-session-format-v3-to-v4')
     assert.doesNotThrow(() => assertReleasedV4Relationships({ header: h.stored.get(agent.id).header, events, inheritedEventCount: 0 }, KNOWN_SESSION_EVENT_TYPES))
     const rows = (await readFile(wire, 'utf8')).trim().split('\n').map(JSON.parse)

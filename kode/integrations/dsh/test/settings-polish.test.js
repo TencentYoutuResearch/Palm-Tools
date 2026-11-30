@@ -185,19 +185,27 @@ test('collapsed communication rows name the peer without repeating direction or 
   assert.equal(sent.detailTitle, '发往 Bug-SSH Workspace Resume')
   assert.equal(sent.actionLabel, '请复核登录修复，等待对方回复，发往 Bug-SSH Workspace Resume')
   assert.equal(incoming.detailTitle, '来自 GPU 训练机上的发布值班会话（SSH）')
-  assert.equal(text(incoming.detail), 'GPU 训练机上的发布值班会话（SSH）')
-  assert.equal(text(sent.detail), 'Bug-SSH Workspace Resume', 'the original paper-plane icon carries direction; the right column stays concise')
+  // B: a quiet From / To label precedes the peer's name; the label is decorative for screen readers (actionLabel says it).
+  assert.equal(text(incoming.detail), 'FromGPU 训练机上的发布值班会话（SSH）')
+  assert.equal(text(sent.detail), 'ToBug-SSH Workspace Resume')
+  assert.equal(sent.detail.children[0].props['aria-hidden'], true)
+  assert.equal(sent.detail.children[1].props.className, 'kode-relay-peer-name')
   // Old rows without an address and without a title stay generic.
   assert.equal(legacy.detailTitle, '来自 对端会话'); assert.equal(legacy.label, '会话消息')
   for (const row of [sent, incoming, legacy]) assert.ok(!JSON.stringify(row).includes('SECRET-BODY'))
-  const meta = row => text(nodes(captured.content(row)).find(node => node.props.className === 'kode-panel-meta'))
-  assert.equal(meta(messages[0]), '本会话 修复登录跳转 → Bug-SSH Workspace Resume', 'a normal delivery shows only its route')
-  // An unfinished or failed delivery shows its latest status, never "发送时"; a real reply keeps its label.
-  assert.equal(meta({ ...messages[0], status: 'expired' }), '本会话 修复登录跳转 → Bug-SSH Workspace Resume · 已过期')
-  assert.equal(meta({ ...messages[0], status: 'accepted', deliveryStatus: 'delivering' }), '本会话 修复登录跳转 → Bug-SSH Workspace Resume · 正在投递')
-  assert.equal(meta({ ...messages[1], reply: true }), '收到对方回复 · GPU 训练机上的发布值班会话（SSH） → 本会话 修复登录跳转')
-  assert.equal(meta(messages[1]), 'GPU 训练机上的发布值班会话（SSH） → 本会话 修复登录跳转')
-  assert.equal(meta(messages[2]), '对端会话 → 本会话 修复登录跳转')
+  // The row already names the peer and direction: normal sends, receipts and replies expand straight to the body.
+  const detail = row => nodes(captured.content(row))
+  const problem = row => detail(row).find(node => node.props?.className === 'kode-panel-meta kode-relay-problem')
+  for (const row of [messages[0], { ...messages[0], status: 'accepted', deliveryStatus: 'delivering' }, { ...messages[0], status: 'queued' }, { ...messages[1], reply: true, replyTo: 'a' }, messages[1], messages[2]]) {
+    assert.equal(problem(row), undefined, JSON.stringify(row))
+    assert.ok(!/本会话|→|收到对方回复|收到消息/.test(JSON.stringify(detail(row))), 'no repeated route or direction line')
+    assert.equal(detail(row).find(node => node.type === 'markdown')?.props.text, body)
+  }
+  // Only a failed or unconfirmed delivery adds its useful reason beside the body.
+  assert.equal(text(problem({ ...messages[0], status: 'expired' })), '未送达：已过期')
+  assert.equal(text(problem({ ...messages[0], status: 'accepted', deliveryStatus: 'rejected' })), '未送达：已拒绝')
+  assert.equal(text(problem({ ...messages[0], status: 'uncertain' })), '投递结果待确认，对方可能已收到')
+  assert.equal(problem({ ...messages[1], status: 'expired' }), undefined, 'received rows carry no delivery status')
   assert.match(source, /detailTitle = detail/)
 })
 
