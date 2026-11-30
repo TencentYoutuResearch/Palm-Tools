@@ -2,6 +2,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { homedir } from 'node:os'
+import { admitHostRequest } from './host-admission.js'
 import { RpcProcess } from './rpc-process.js'
 
 const exec = promisify(execFile)
@@ -76,8 +77,8 @@ export async function lookupReviews(urls) {
 
 export function registerReviewStatusApi(ctx, lookup = lookupReviews) {
   const cache = new Map()
-  return ctx.webServer.register({kind:'exact',path:'/api/kode/review-status',handler:async(req,res)=>{
-    const admission=ctx.connection.admit(req)
+  return ctx.webServer.register({kind:'exact',path:'/api/kode/review-status',handler:async(req,res,peer)=>{
+    const admission=admitHostRequest(ctx,req,peer)
     const send=(code,data)=>{res.writeHead(code,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(data))}
     if ('rejection' in admission || admission.peer.principal.kind!=='owner') return send(403,{})
     if (req.method!=='GET') return send(405,{})
