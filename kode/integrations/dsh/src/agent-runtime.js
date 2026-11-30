@@ -506,7 +506,7 @@ export class AgentRuntimeAdapter {
   async closeSession(id) { const runtime = this.live.get(id); this.live.delete(id); await runtime?.close() }
   supportsSteering(agent) {
     const profile = this.profiles.binding(agent.id)?.profile ?? this.profiles.list().find(profile => profileRoute(profile.id) === agent.options?.provider)
-    return Boolean(profile && (['codex', 'claude', 'cursor', 'codebuddy'].includes(profile.type) || profile.protocol === 'codex' || this.live.get(agent.id)?.supportsSteering?.()) && !this.live.get(agent.id)?.steeringUnsupported)
+    return Boolean(profile && (['codex', 'claude', 'cursor', 'codebuddy', 'antigravity'].includes(profile.type) || profile.protocol === 'codex' || this.live.get(agent.id)?.supportsSteering?.()) && !this.live.get(agent.id)?.steeringUnsupported)
   }
   canSteer(id) { return this.live.get(id)?.canSteer?.() === true }
   async steer(agent, message, signal, { admit, accepted }) {
