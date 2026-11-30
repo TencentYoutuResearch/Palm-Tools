@@ -78,7 +78,8 @@ export class WeComLongConnection {
       client.on('reconnecting', () => update('connecting'))
       client.on('error', () => update('error'))
 
-      const publish = (body, { content, msg_type = 'text', attachments = [] } = {}) => {
+      const publish = (frame, { content, msg_type = 'text', attachments = [] } = {}) => {
+        const body = frame?.body
         const chatType = body?.chattype
         if ((chatType !== 'group' && chatType !== 'single') || !body.from?.userid || !body.msgid) return
         const chatId = chatType === 'group' ? body.chatid : (body.chatid || body.from.userid)
@@ -90,18 +91,19 @@ export class WeComLongConnection {
           content: text.slice(0, 4000), msg_type, attachments, inbox_dir: this.inboxDir,
         }
         this.state.last_mention = { chat_id: event.chat_id, chat_type: chatType, sender: event.sender, msg_type, at: Date.now() }
-        void Promise.resolve(this.onMention(event)).catch(() => update('delivery_error'))
+        // The frame stays out of the event: it is only for replying on this connection.
+        void Promise.resolve(this.onMention(event, frame)).catch(() => update('delivery_error'))
       }
 
       client.on('message.text', frame => {
         if (this.client !== client) return
-        publish(frame?.body, { content: frame?.body?.text?.content, msg_type: 'text' })
+        publish(frame, { content: frame?.body?.text?.content, msg_type: 'text' })
       })
 
       // Voice arrives already transcribed; no media to download.
       client.on('message.voice', frame => {
         if (this.client !== client) return
-        publish(frame?.body, { content: frame?.body?.voice?.content, msg_type: 'voice' })
+        publish(frame, { content: frame?.body?.voice?.content, msg_type: 'voice' })
       })
 
       for (const kind of MEDIA_KINDS) {
@@ -121,7 +123,7 @@ export class WeComLongConnection {
             const label = attachments[0]
               ? `${attachments[0].filename} (${attachments[0].size} bytes) → ${attachments[0].path}`
               : ''
-            publish(body, {
+            publish(frame, {
               content: [label, note, `[${kind}]`].filter(Boolean).join(' '),
               msg_type: kind, attachments,
             })
@@ -149,7 +151,7 @@ export class WeComLongConnection {
           }
           if (this.client !== client) return
           const labels = attachments.map(a => `${a.filename} (${a.size} bytes) → ${a.path}`)
-          publish(body, { content: [...labels, ...texts].filter(Boolean).join('\n'), msg_type: 'mixed', attachments })
+          publish(frame, { content: [...labels, ...texts].filter(Boolean).join('\n'), msg_type: 'mixed', attachments })
         })().catch(() => update('delivery_error'))
       })
 
@@ -164,6 +166,15 @@ export class WeComLongConnection {
     const client = this.client
     if (!client || this.state.phase !== 'connected') throw new Error(`企微机器人 ${this.state.bot_id ?? ''} 长连接未连接`)
     await client.sendMessage(chatId, { msgtype: 'markdown', markdown: { content } })
+  }
+
+  /** Answer a received message in place; WeCom shows the stream as one growing reply. */
+  async replyStream(frame, streamId, content, finish = false) {
+    const client = this.client
+    if (!client || this.state.phase !== 'connected') throw new Error(`企微机器人 ${this.state.bot_id ?? ''} 长连接未连接`)
+    // A refresh is skipped while the previous one awaits its ack; the final frame always goes.
+    if (!finish && typeof client.replyStreamNonBlocking === 'function') return client.replyStreamNonBlocking(frame, streamId, content, false)
+    return client.replyStream(frame, streamId, content, finish)
   }
 
   stop() {
