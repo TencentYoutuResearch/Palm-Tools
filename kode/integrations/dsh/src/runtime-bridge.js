@@ -29,7 +29,7 @@ export function projectSessionEvent(event, messageId) {
     return [{ key, kind: 'message', payload: { id: messageId ?? message.id ?? key, role: event.type === 'user/message' ? 'user' : 'assistant', text: textOf(message.content), content: message.content, source_kind: message.source?.kind, streaming: false } }]
   }
   if (event.type === 'tool/call') return [{ key, kind: 'tool_use', payload: { id: data.callId, name: data.name, input: data.arguments, status: 'running' } }]
-  if (event.type === 'tool/result') return [{ key, kind: 'tool_use', payload: { id: data.callId, output: textOf(data.message?.content ?? data.content), status: data.message?.isError || data.isError ? 'error' : 'ok' } }]
+  if (event.type === 'tool/result') return [{ key, kind: 'tool_use', payload: { id: data.message?.toolCallId ?? data.message?.source?.callId, output: textOf(data.message?.content ?? data.content), status: data.message?.isError || data.isError ? 'error' : 'ok' } }]
   if (event.type === 'turn/start' || event.type === 'turn/end') return [{ key, kind: 'session.status', payload: { status: event.type === 'turn/start' ? 'busy' : 'idle' } }]
   if (event.type === 'plugin:kode/shared-interaction') return data.state === 'open'
     ? [{ key, kind: data.kind, payload: data.payload }]

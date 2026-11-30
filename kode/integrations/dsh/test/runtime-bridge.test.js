@@ -125,9 +125,12 @@ test('canonical messages, native tools and turn boundaries retain identities and
   const content = [{ type: 'text', text: 'A reply' }, { type: 'image', attachment: { id: 'image-1' } }]
   const [message] = projectSessionEvent({ seq: 5, type: 'assistant/message', data: { message: { id: 'native-message', content } } }, 'shared-message')
   assert.equal(message.payload.id, 'shared-message'); assert.equal(message.payload.text, 'A reply'); assert.deepEqual(message.payload.content, content)
-  assert.equal(projectSessionEvent({ seq: 6, type: 'tool/result', data: { callId: 'call-1', message: { isError: true, content: [{ type: 'text', text: 'Command failed' }] } } })[0].payload.status, 'error')
-  assert.equal(projectSessionEvent({ seq: 7, type: 'turn/end', data: {} })[0].payload.status, 'idle')
-  assert.deepEqual(projectSessionEvent({ seq: 8, type: 'request/header', data: { private: 'not a chat message' } }), [])
+  const [call] = projectSessionEvent({ seq: 6, type: 'tool/call', data: { turn: 1, step: 1, callId: 'call-1', name: 'exec_command', arguments: '{}' } })
+  // dsh carries the call identity on the result message, not on the event data.
+  const [result] = projectSessionEvent({ seq: 7, type: 'tool/result', data: { turn: 1, step: 1, message: { id: 'result-1', role: 'tool', source: { kind: 'tool', callId: 'call-1' }, toolCallId: 'call-1', isError: true, content: [{ type: 'text', text: 'Command failed' }] } } })
+  assert.equal(result.payload.id, call.payload.id); assert.equal(result.payload.status, 'error'); assert.equal(result.payload.output, 'Command failed')
+  assert.equal(projectSessionEvent({ seq: 8, type: 'turn/end', data: {} })[0].payload.status, 'idle')
+  assert.deepEqual(projectSessionEvent({ seq: 9, type: 'request/header', data: { private: 'not a chat message' } }), [])
 })
 
 test('stream snapshots are bounded and a committed reply wins over buffered deltas', async () => {

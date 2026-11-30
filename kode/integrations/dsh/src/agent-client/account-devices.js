@@ -879,6 +879,50 @@
     )
   }
 
+  const REMOTE_HISTORY_PAGE = 1000, REMOTE_HISTORY_KEEP = 5000
+  const REMOTE_ROW_TYPES = new Set(['message', 'tool_use', 'ask_user_question', 'plan_proposed'])
+  // Collapse projected events into conversation rows: one row per message,
+  // tool call or interaction id, latest payload wins.
+  function remoteConversationRows(events) {
+    const merged = new Map(), openCalls = []
+    for (const event of events) {
+      if (!REMOTE_ROW_TYPES.has(event.type)) continue
+      const p = event.payload ?? {}
+      let id = p.id ?? p.tool_use_id ?? p.question_id ?? p.plan_id
+      if (event.type === 'tool_use') {
+        // Older publishers dropped the call id from tool results; pair them
+        // with the oldest call still waiting for output. One with no call
+        // left is the tail of a call cut off by the history page.
+        if (p.name) { if (id != null && !openCalls.includes(id)) openCalls.push(id) }
+        else if (id == null) { id = openCalls.shift(); if (id == null) continue }
+        else if (openCalls.includes(id)) openCalls.splice(openCalls.indexOf(id), 1)
+      }
+      const key = `${event.type}:${id ?? event.ts}`
+      const prior = merged.get(key)
+      merged.set(key, { key, event: { ...event, payload: { ...prior?.event.payload, ...p } } })
+    }
+    const rows = []
+    for (const row of merged.values()) {
+      const p = row.event.payload
+      if (row.event.type === 'message') {
+        // Bootstrap prompts are model input, not conversation; tool-call-only
+        // steps are shown by their tool rows.
+        if (p.source_kind === 'kode-bootstrap') continue
+        const relay = p.source_kind === 'agent-message' ? remoteRelay(p.text) : undefined
+        const parsed = relay ? { text: relay.content, sections: [] } : splitInternalText(String(p.text ?? ''))
+        if (!parsed.text && !parsed.sections.length) continue
+        rows.push({ ...row, relay, sections: parsed.sections, text: parsed.text })
+      } else rows.push({ ...row, sections: [], text: row.event.type === 'tool_use' ? '' : (p.question ?? p.message ?? p.plan ?? '') })
+    }
+    return rows
+  }
+  // Remote payloads keep only the source kind, so the envelope is checked by text.
+  function remoteRelay(text) {
+    kodeRelayPattern.lastIndex = 0
+    const match = kodeRelayPattern.exec(String(text ?? ''))
+    return match ? { address: match[2], ...relayTitlePrefix(match[4]) } : undefined
+  }
+
   // Main-pane live conversation viewer for a session on another Kode account desktop.
   function RemoteDeviceConversation({ target }) {
     const { device, session } = target
@@ -890,6 +934,7 @@
     const scroll = React.useRef(null)
     const aliveRef = React.useRef(true)
     const pendingRef = React.useRef(false)
+    const cursorRef = React.useRef(0)
     const initialScrollDone = React.useRef(false)
     const library = useAvatarLibrary(Boolean(session.avatar_id || session.banner))
 
@@ -897,15 +942,22 @@
       if (pendingRef.current) return
       pendingRef.current = true
       try {
+        // The first page is the newest tail; later polls only ask for events
+        // after the last cursor. A full incremental page may have skipped
+        // events, so it restarts from the tail instead.
+        const from = cursorRef.current
         const res = await kodeAccountFetch('/api/kode/devices', {
           action: 'history',
           device_id: device.device_id,
           session_id: session.id,
-          from: 0,
-          limit: 1000,
+          from: from ? from + 1 : 0,
+          limit: REMOTE_HISTORY_PAGE,
         })
+        const page = Array.isArray(res?.events) ? res.events : (Array.isArray(res) ? res : [])
         if (aliveRef.current) {
-          setEvents(Array.isArray(res?.events) ? res.events : (Array.isArray(res) ? res : []))
+          const restart = !from || page.length >= REMOTE_HISTORY_PAGE
+          if (restart || page.length) setEvents(prior => (restart ? page : [...prior, ...page]).slice(-REMOTE_HISTORY_KEEP))
+          if (page.length) cursorRef.current = Math.max(...page.map(e => Number(e.ts) || 0))
           setError('')
         }
       } catch (err) {
@@ -918,23 +970,23 @@
     useEffect(() => {
       aliveRef.current = true
       initialScrollDone.current = false
+      cursorRef.current = 0
       void poll()
       const timer = setInterval(() => { if (!document.hidden) void poll() }, 2000)
       return () => { aliveRef.current = false; clearInterval(timer) }
     }, [poll])
 
     const resolved = useMemo(() => new Set(events.filter(e => e.type === 'interaction.resolved').map(e => e.payload?.request_id)), [events])
-    const rows = useMemo(() => {
-      const merged = new Map()
-      for (const event of events) {
-        if (!['message', 'tool_use', 'ask_user_question', 'plan_proposed'].includes(event.type)) continue
-        const p = event.payload ?? {}
-        const key = `${event.type}:${p.id ?? p.tool_use_id ?? p.question_id ?? p.plan_id ?? event.ts}`
-        const prior = merged.get(key)
-        merged.set(key, { ...event, payload: { ...prior?.payload, ...p } })
-      }
-      return [...merged.values()]
-    }, [events])
+    const rows = useMemo(() => remoteConversationRows(events), [events])
+    const names = useSyncExternalStore(namesStore.subscribe, namesStore.getSnapshot)
+    const hasRelay = rows.some(row => row.relay)
+    useEffect(() => { if (hasRelay) void refreshNames() }, [hasRelay])
+    // Envelope addresses are routing identities; show a session title or a neutral label.
+    const senderName = address => {
+      const slash = address.indexOf('/')
+      const title = names.sessions.find(s => s.address.node_id === address.slice(0, slash) && s.address.session_id === address.slice(slash + 1))?.title
+      return title && !/^session-[0-9a-f-]+$/i.test(title) ? title : '另一个会话'
+    }
 
     useEffect(() => {
       const el = scroll.current
@@ -996,11 +1048,13 @@
       ),
       h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' },
         !rows.length && h('p', { className: 'kode-config-note' }, '等待远端会话消息…'),
-        ...rows.map((event, index) => {
+        ...rows.map(({ key, event, relay, sections, text }) => {
           const p = event.payload ?? {}
-          return h('div', { className: 'kode-relay', key: `${event.type}:${p.id ?? p.tool_use_id ?? p.question_id ?? index}` },
-            h('strong', null, event.type === 'message' ? (p.role === 'user' ? '你' : (session.bot_name || 'Agent')) : event.type === 'tool_use' ? (p.name ?? '工具') : '需要回应'),
-            h(MarkdownText, { text: p.text ?? p.question ?? p.plan ?? p.output ?? '', labels: markdownLabels }),
+          const label = relay ? `来自 ${senderName(relay.address)}` : event.type === 'message' ? (p.role === 'user' ? '你' : (session.bot_name || 'Agent')) : event.type === 'tool_use' ? `${p.name ?? '工具'}${p.status === 'error' ? ' · 失败' : p.status === 'running' ? ' · 运行中' : ''}` : '需要回应'
+          return h('div', { className: 'kode-relay', key },
+            h('strong', null, relay?.title ? `${label} · ${relay.title}` : label),
+            ...sections.map((section, index) => h(InternalDisclosure, { key: `section:${index}`, section })),
+            text && h(MarkdownText, { text, labels: markdownLabels }),
             ['ask_user_question', 'plan_proposed'].includes(event.type) && h(SharedInteraction, {
               event,
               resolved: p.resolved === true || resolved.has(p.request_id ?? p.question_id ?? p.plan_id),
@@ -1009,6 +1063,10 @@
             event.type === 'tool_use' && p.input && h('details', null,
               h('summary', null, '查看输入'),
               h('pre', null, typeof p.input === 'string' ? p.input : JSON.stringify(p.input, null, 2)),
+            ),
+            event.type === 'tool_use' && p.output && h('details', null,
+              h('summary', null, p.status === 'error' ? '查看错误输出' : '查看输出'),
+              h('pre', null, p.output),
             ),
           )
         }),
