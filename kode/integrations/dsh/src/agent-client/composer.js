@@ -104,7 +104,7 @@
   }
   function SteeringControls({ native, seat, slots, ...props }) {
     const binding = props.useProjection('kodeAgent')
-    const capable = ['codex', 'claude', 'cursor', 'codebuddy'].includes(binding?.type)
+    const capable = ['codex', 'claude', 'cursor', 'codebuddy', 'antigravity'].includes(binding?.type)
     if (seat === 'conversation.composer.bar' || props.keyboard) {
       const keyboard = capable || !props.keyboard ? props.keyboard : Object.assign(Object.create(props.keyboard), {
         submit: (mode, ...args) => props.keyboard.submit(mode === 'steer' ? 'queue' : mode, ...args),

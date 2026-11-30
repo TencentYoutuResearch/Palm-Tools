@@ -449,7 +449,7 @@ export class AcpSession {
     }
     throw new Error(`Unsupported ACP interaction: ${method}`)
   }
-  supportsSteering() { return this.info?._meta?.steering?.supported === true || ['claude', 'cursor', 'codebuddy'].includes(this.profile.type) }
+  supportsSteering() { return this.info?._meta?.steering?.supported === true || ['claude', 'cursor', 'codebuddy', 'antigravity'].includes(this.profile.type) }
   canSteer() { return Boolean(this.supportsSteering() && this.active?.ready && !this.active.done && !this.active.restarting && !this.rpc.closed) }
   validateInput(input) {
     if (input.some(part => part.type === 'image') && !this.info.agentCapabilities?.promptCapabilities?.image && this.profile.type !== 'claude') throw Object.assign(new Error('此 Agent 未声明支持图片输入，请选择支持图片的 Agent。'), { rpcRejected: true })

@@ -30,7 +30,7 @@ test('unsupported Agent disables only the queue steering button without changing
   assert.equal(original.props.children[3].props.disabled, undefined)
 })
 
-for (const type of ['codex', 'claude', 'cursor', 'codebuddy']) test(`${type} keeps the original queue controls unchanged`, () => {
+for (const type of ['codex', 'claude', 'cursor', 'codebuddy', 'antigravity']) test(`${type} keeps the original queue controls unchanged`, () => {
   const tree = { type: 'button', props: { 'aria-label': 'steer', onClick() {} } }
   assert.equal(controls()({ native: () => tree, useProjection: () => ({ type }), t: () => 'steer' }), tree)
 })
