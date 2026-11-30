@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
+import { readFileSync } from 'node:fs'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
@@ -2690,7 +2691,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   assert.match(rowText(inactive), /账号同步 未启用/); assert.deepEqual(buttons(inactive), ['启用同步'])
   assert.deepEqual(all(methods, x => x.type === 'SettingsTag').map(t => visibleText(t).trim()), ['邮箱验证码', 'PalmX']); assert.deepEqual(buttons(methods), ['解绑 PalmX'])
   const devices = rest.filter(r => r.props['data-device'])
-  assert.deepEqual(devices.map(rowText), ['MacBook Pro 此设备 此电脑的本地工作台 切回此设备', 'Mac Studio 正在查看 在线 · 可查看会话并对话', 'M4 编译机 离线 · 上线后可切换查看 查看'])
+  assert.deepEqual(devices.map(rowText), ['MacBook Pro 此设备 切回此设备', 'Mac Studio 正在查看 在线', 'M4 编译机 离线 查看'])
   assert.equal(all(devices[2], x => x.type === 'Button')[0].props.disabled, true, 'offline devices cannot be viewed')
   assert.deepEqual(devices.map(d => all(d, x => x.type === 'i')[0].props['data-online']), ['', '', undefined])
   all(devices[0], x => x.type === 'Button')[0].props.onClick()
@@ -2707,7 +2708,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   assert.match(visibleText(all(render(), x => x.props?.className === 'kode-account-loading')[0]), /正在读取账号下的设备…/)
   scope.publishDevices({ devices: [{ device_id: 'a', name: 'MacBook Pro' }], selfDeviceId: 'a', activeDeviceId: null, loaded: true, loading: false, error: '读取失败' })
   tree = render()
-  assert.match(visibleText(tree), /只有此电脑登录了该账号/); assert.match(visibleText(all(tree, x => x.props?.className === 'kode-account-error is-standalone')[0]), /读取失败/)
+  assert.match(visibleText(tree), /在其他电脑登录同一账号后可在此切换/); assert.match(visibleText(all(tree, x => x.props?.className === 'kode-account-error is-standalone')[0]), /读取失败/)
   // Every action keeps its original endpoint and payload.
   const click = async (tree, label, within = tree) => { const b = all(within, x => x.type === 'Button' && visibleText(x).trim() === label)[0]; assert.ok(b, label); await b.props.onClick?.({ preventDefault() {} }); await new Promise(r => setImmediate(r)) }
   posts.length = 0
@@ -2831,4 +2832,20 @@ test('trimmed copy: plugin detail lists only declared content, one empty line, n
   assert.match(source, /'aria-describedby': hint \? hintId : undefined/)
   assert.match(source, /note: !editing/)
   assert.match(source, /note && h\('p', \{ className: 'kode-config-note' \}, '仅用于新会话。'\)/)
+})
+
+test('trimmed copy, second batch: explanations that restate the UI are gone; guidance shows only when it applies', () => {
+  const chat = readFileSync(new URL('../packages/chat/workbench-ui.js', import.meta.url), 'utf8'), built = readFileSync(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
+  for (const text of [source, chat, built]) assert.doesNotMatch(text, /参考 Orca 连接器目录|实时汇聚所有伙伴|可点「配置创建」|验证码发送到此邮箱|memory_propose 后，提议|审批 Agent 提交的记忆提议|点击添加到监听列表|同步生成头像、会话背景和横幅|还没有自定义头像，可创建|SSH 会话也可使用此处|图表、活跃度与明细使用同一筛选|立刻以自然口吻|确认后它会立刻向你打招呼|语气风格决定|此电脑的本地工作台|可查看会话并对话|Kode 账号是当前工作台的主账号|仅用于 DeepSeek 内置模型与原生服务|二维码和链接仅可使用一次|主机信任记录|发送时/)
+  // Pairing: the manual-link guidance appears once, only when the QR code is unavailable.
+  assert.match(source, /pairing\.qr_error \|\| '二维码暂不可用。', '请将下方链接粘贴到手机 App 的手动配对页。'\)/)
+  assert.doesNotMatch(source, /也可粘贴到手机 App/)
+  // Memory: a query or a scope filter with no results is a no-match, not an empty library.
+  assert.match(source, /factsQuery\.trim\(\) \|\| factsScope \? '没有匹配的记忆' : '记忆库还是空的'/)
+  assert.match(source, /!factsQuery\.trim\(\) && !factsScope && h\('p'/)
+  // Partners: the draft explanation follows the draft choice; the settings pointer only shows without in-place generation.
+  assert.match(source, /draft\.outbound === 'draft' && h\('span', \{ className: 'kode-config-note' \}, '伙伴要发出去的消息/)
+  assert.match(source, /!library\.avatars\.length && !\(bot && library\.loaded\)/)
+  // Consequence notes stay.
+  assert.match(source, /运行中的远端会话会受到保护/); assert.match(chat, /不等同于当前对话上下文占用/); assert.match(source, /它的会话、伙伴空间里的文件和记忆都会保留/)
 })

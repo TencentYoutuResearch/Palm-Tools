@@ -154,8 +154,10 @@
         const kind = relayKinds[relayKind(row, messages)], status = row.direction === 'sent' && deliveryStatusLabels[row.deliveryStatus ?? row.status]
         const peer = relayPeer(row, nameOf), here = `本会话 ${nameOf(undefined, sessionId)}`
         const route = row.direction === 'sent' ? `${here} → ${peer.name}` : `${peer.name} → ${here}`
+        // A plain send or receive shows only its route; a real reply keeps its label, and an unfinished or failed delivery its latest status.
+        const label = ['waiting', 'sent', 'incoming'].includes(relayKind(row, messages)) ? '' : kind.label
         return h(React.Fragment, null,
-          h('p', { className: 'kode-panel-meta' }, [kind.label, route, status && `发送时${status}`].filter(Boolean).join(' · ')),
+          h('p', { className: 'kode-panel-meta' }, [label, route, deliveryBadges[row.deliveryStatus ?? row.status] && status].filter(Boolean).join(' · ')),
           h(PanelMarkdown, { text: row.content }))
       },
     })
@@ -471,7 +473,7 @@
     let result
     try { result = JSON.parse(raw) } catch {}
     const title = { kode_sessions_list: '查找会话', kode_sessions_create: '创建协作会话', kode_sessions_send: args?.text('in_reply_to') ? '回复会话' : '发送会话消息', kode_sessions_read: '读取会话消息', kode_sessions_wait: '等待会话回复' }[toolName]
-    const status = block.isError ? '调用失败' : phase !== 'result' ? '进行中' : result?.message ? `发送时：${deliveryStatusLabels[result.message.status] ?? result.message.status}` : result?.timed_out ? '暂未收到新消息' : '已返回'
+    const status = block.isError ? '调用失败' : phase !== 'result' ? '进行中' : result?.message ? (deliveryStatusLabels[result.message.status] ?? result.message.status) : result?.timed_out ? '暂未收到新消息' : '已返回'
     if (toolName === 'kode_sessions_send' && target) {
       const peer = nameOf(args?.text('node_id'), args?.text('session_id'))
       // Prefer the projected row (it carries later receipts and the answered flag); the call's own result is the fallback.

@@ -263,7 +263,6 @@
         onClose: () => setDshModalOpen(false),
         footer: h(Button, { variant: 'outline', onClick: () => setDshModalOpen(false) }, '关闭'),
       },
-        h('p', { className: 'kode-config-note' }, 'Kode 账号是当前工作台的主账号（用于手机同步与多设备切换）。DeepSeek Harness（DSH）原生账号作为二级管理，仅在需要 DeepSeek 模型服务或 DSH 原生设置时使用。'),
         h('div', { className: 'kode-settings-card kode-settings-card-padded' },
           h('div', { className: 'kode-secondary-row' },
             h('div', null,
@@ -516,7 +515,7 @@
             onClick: () => { setMethod(id); setError(''); setMessage(''); if (qrFlow) void cancelQr() },
           }, label)))),
       method === 'email' && h('form', { className: 'kode-account-form', onSubmit: verifyCode },
-        h(AccountRow, { title: '邮箱', note: '验证码发送到此邮箱' },
+        h(AccountRow, { title: '邮箱' },
           h('input', { type: 'email', className: 'kode-account-input', 'aria-label': '邮箱', value: email, placeholder: 'name@example.com', disabled: busy, onChange: e => setEmail(e.target.value) }),
           h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || !email.trim() || !relayUrl.trim(), onClick: () => void sendCode() }, codeSent ? '重新发送' : '发送验证码')),
         codeSent && h(AccountRow, { title: '验证码', note: failure ? '' : `已发送到 ${email.trim()}`, error: failure },
@@ -566,7 +565,7 @@
         key: device.device_id,
         lead: h('span', { className: 'kode-account-device-icon', 'aria-hidden': true }, h(AccountComputerIcon), h('i', { 'data-online': online ? '' : undefined })),
         title: [device.name || device.device_id, isSelf && h(SettingsTag, { key: 'self', tone: 'kind' }, '此设备'), viewing && h(SettingsTag, { key: 'viewing', tone: 'info' }, '正在查看')],
-        note: isSelf ? '此电脑的本地工作台' : online ? '在线 · 可查看会话并对话' : '离线 · 上线后可切换查看',
+        note: isSelf ? '' : online ? '在线' : '离线',
         'data-device': device.device_id,
       }, !viewing && h(Button, { size: 'sm', variant: 'outline', disabled: !online, onClick: () => selectAccountDevice(isSelf ? null : device.device_id) }, isSelf ? '切回此设备' : '查看'))
     }
@@ -575,7 +574,7 @@
       if (devices.length <= 1) return h(AccountRow, {
         lead: h('span', { className: 'kode-account-device-icon', 'aria-hidden': true }, h(AccountComputerIcon), h('i', { 'data-online': '' })),
         title: [devices[0]?.name || '此电脑', h(SettingsTag, { key: 'self', tone: 'kind' }, '此设备')],
-        note: '只有此电脑登录了该账号。在另一台电脑登录同一账号后可在这里切换查看',
+        note: '在其他电脑登录同一账号后可在此切换',
       })
       return devices.map(deviceRow)
     }
@@ -602,7 +601,7 @@
           h(AccountRow, {
             title: ['DSH 原生账号', h(SettingsTag, { key: 'state', tone: dshSecondary.signedIn ? 'success' : 'kind' }, dshSecondary.signedIn ? '已登录' : '未登录')],
             note: dshSecondary.signedIn
-              ? [dshSecondary.label, '仅用于 DeepSeek 内置模型与原生服务'].filter(Boolean).join(' · ')
+              ? dshSecondary.label
               : '仅在使用 DeepSeek 内置模型或原生服务时需要',
           },
             dshSecondary.openSettings && h(Button, { size: 'sm', variant: 'outline', onClick: () => dshSecondary.openSettings() }, '原生设置'),

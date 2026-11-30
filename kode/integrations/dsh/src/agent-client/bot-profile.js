@@ -197,11 +197,10 @@
         ...library.avatars.map(avatar => h('button', { type: 'button', key: avatar.id, className: 'kode-avatar-choice', 'aria-pressed': draft.avatar === avatar.id, disabled: busy, title: avatar.name, onClick: () => onChange({ ...draft, avatar: avatar.id }) }, h(AgentAvatar, { profile: { ...profile, avatar }, host: 'local', size: 36, preview: true }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name))))),
       bot && h('div', { className: 'kode-bot-asset-actions' },
         h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => void stageAvatarPrompt(undefined, 'local', false, null, bot).catch(error => setAssetError(error.message)) }, 'AI 生成头像与背景'),
-        draft.avatar && h(Button, { type: 'button', variant: 'ghost', disabled: busy, onClick: () => void stageAvatarPrompt(undefined, 'local', true, draft.avatar, bot).catch(error => setAssetError(error.message)) }, '只生成背景与横幅'),
-        h('span', { className: 'kode-config-note' }, `在伙伴自己的文件夹里开一个会话，同步生成头像、会话背景和横幅，完成后回来选`)),
+        draft.avatar && h(Button, { type: 'button', variant: 'ghost', disabled: busy, onClick: () => void stageAvatarPrompt(undefined, 'local', true, draft.avatar, bot).catch(error => setAssetError(error.message)) }, '只生成背景与横幅')),
       h(Failure, { text: assetError }),
       h('label', { className: 'kode-avatar-background-toggle' }, h('input', { type: 'checkbox', checked: showBackground, onChange: event => setDisplay(event.target.checked ? 'still' : 'off') }), '在对话里显示背景（所有会话共用这个开关）'),
-      !library.avatars.length && h('span', { className: 'kode-config-note' }, library.loaded ? '还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。' : '正在读取头像…'),
+      !library.avatars.length && !(bot && library.loaded) && h('span', { className: 'kode-config-note' }, library.loaded ? '还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。' : '正在读取头像…'),
       h(Failure, { text: library.error }))
   }
   function BotsNest({ collapsed, data, error, watches, openSession }) {
@@ -587,7 +586,7 @@
         h(BotAvatarPicker, { bot, draft: { ...draft, agent_type: data.agents.find(agent => agent.backend_key === draft.backend_key)?.type ?? draft.agent_type }, busy, onChange: next => set({ avatar: next.avatar, banner: next.banner }) })))
       : tab === 'persona' ? h('section', { className: 'kode-bot-pane-card' },
         h('h4', null, '语气风格与角色说明'),
-        h('span', { className: 'kode-secondary' }, '语气风格决定伙伴怎么开口说话（去 AI 客服腔），角色说明决定它的职责和做事边界。改完后下次新对话或点「重新打招呼」立即生效。'),
+        h('span', { className: 'kode-secondary' }, '改完后下次新对话或点「重新打招呼」生效。'),
         h(BotTonePicker, { tone: draft.tone ?? 'colleague', toneNote: draft.tone_note ?? '', presets: data.tone_presets, disabled: busy, onChange: next => set(next) }),
         field('角色说明', 'persona', { rows: 14, placeholder: '这个伙伴负责什么、按什么标准做事、什么时候问你' }))
       : tab === 'run' ? h('div', { className: 'kode-bot-run-form' },
@@ -597,7 +596,7 @@
         h(SelectField, { label: '权限上限', value: draft.permission_ceiling, options: BOT_CEILINGS, disabled: busy, onChange: value => set({ permission_ceiling: value }) }),
         h(SelectField, { label: '默认工作区', value: draft.default_cwd ?? '', options: places, disabled: busy, onChange: value => set({ default_cwd: value || null }) }),
         h(SelectField, { label: '对外消息（企业微信等）', value: draft.outbound ?? 'direct', options: BOT_OUTBOUND, disabled: busy, onChange: value => set({ outbound: value === 'direct' ? null : value }) }),
-        h('span', { className: 'kode-config-note' }, '选「先起草」时，伙伴要发出去的消息会先放进伙伴页的「待你处理」，你改好、点发送才会发出。'))
+        draft.outbound === 'draft' && h('span', { className: 'kode-config-note' }, '伙伴要发出去的消息会先放进伙伴页的「待你处理」，你改好、点发送才会发出。'))
       : tab === 'connectors' ? h(BotConnectorsPanel, { bot, data })
       : tab === 'tasks' ? h(BotsKanbanBoard, { data, ui, singleBot: bot })
       : tab === 'skills' ? h(BotSkillsPanel, { bot })

@@ -232,10 +232,10 @@
     const expiry = Number.isFinite(expiresAt) ? new Date(expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
     return h('div', { className: 'kode-pairing-result' },
       h('div', { className: 'kode-pairing-head' }, h('strong', null, '扫码配对'),
-        h(SettingsTag, { title: '二维码和链接仅可使用一次；使用后或过期后请重新生成。' }, expiry ? `一次性 · 至 ${expiry}` : '一次性')),
+        h(SettingsTag, null, expiry ? `一次性 · 至 ${expiry}` : '一次性')),
       pairing.qr_data_url && !imageFailed
         ? h('figure', { className: 'kode-pairing-qr' },
           h('img', { src: pairing.qr_data_url, alt: 'Kode 手机 App 一次性配对二维码', width: 280, height: 280, onError: () => setImageFailed(true) }))
-        : h('p', { className: 'kode-config-note', role: 'status' }, pairing.qr_error || '二维码暂不可用，请使用下方配对链接，或更新所选主机的 dsh 插件。'),
-      h('label', { className: 'kode-field' }, h('span', null, '手动配对链接'), h('textarea', { readOnly: true, value: pairing.uri, rows: 4, onFocus: event => event.target.select() }), h('span', { className: 'kode-config-note' }, '也可粘贴到手机 App 的手动配对页。')))
+        : h('p', { className: 'kode-config-note', role: 'status' }, pairing.qr_error || '二维码暂不可用。', '请将下方链接粘贴到手机 App 的手动配对页。'),
+      h('label', { className: 'kode-field' }, h('span', null, '手动配对链接'), h('textarea', { readOnly: true, value: pairing.uri, rows: 4, onFocus: event => event.target.select() })))
   }

@@ -161,9 +161,13 @@ test('collapsed communication rows name the peer and direction but never the bod
   assert.equal(legacy.detailTitle, '来自 对端会话'); assert.equal(legacy.label, '会话消息')
   for (const row of [sent, incoming, legacy]) assert.ok(!JSON.stringify(row).includes('SECRET-BODY'))
   const meta = row => text(nodes(captured.content(row)).find(node => node.props.className === 'kode-panel-meta'))
-  assert.equal(meta(messages[0]), '等待对方回复 · 本会话 修复登录跳转 → Bug-SSH Workspace Resume · 发送时已交给目标会话')
-  assert.equal(meta(messages[1]), '收到消息 · GPU 训练机上的发布值班会话（SSH） → 本会话 修复登录跳转')
-  assert.equal(meta(messages[2]), '收到消息 · 对端会话 → 本会话 修复登录跳转')
+  assert.equal(meta(messages[0]), '本会话 修复登录跳转 → Bug-SSH Workspace Resume', 'a normal delivery shows only its route')
+  // An unfinished or failed delivery shows its latest status, never "发送时"; a real reply keeps its label.
+  assert.equal(meta({ ...messages[0], status: 'expired' }), '本会话 修复登录跳转 → Bug-SSH Workspace Resume · 已过期')
+  assert.equal(meta({ ...messages[0], status: 'accepted', deliveryStatus: 'delivering' }), '本会话 修复登录跳转 → Bug-SSH Workspace Resume · 正在投递')
+  assert.equal(meta({ ...messages[1], reply: true }), '收到对方回复 · GPU 训练机上的发布值班会话（SSH） → 本会话 修复登录跳转')
+  assert.equal(meta(messages[1]), 'GPU 训练机上的发布值班会话（SSH） → 本会话 修复登录跳转')
+  assert.equal(meta(messages[2]), '对端会话 → 本会话 修复登录跳转')
   assert.match(source, /detailTitle = detail/)
 })
 

@@ -219,8 +219,7 @@
       h('header', { className: 'kode-settings-brand' },
         h('span', { className: 'kode-settings-brand-avatar', 'aria-hidden': true }, h(MemoryNavIcon, { size: 20 })),
         h('div', { className: 'kode-settings-brand-meta' },
-          h('h2', null, '共享记忆'),
-          h('p', null, '审批 Agent 提交的记忆提议、查看能量配额，并检索已入库的团队与项目记忆。'))),
+          h('h2', null, '共享记忆'))),
       h('div', { className: 'kode-settings-layout' },
         h('div', { className: 'kode-memory-toolbar' },
           h('nav', { className: 'kode-settings-nav', 'aria-label': '共享记忆视图' },
@@ -270,8 +269,7 @@
             h(Button, { type: 'submit', variant: 'primary', disabled: busy }, '确认批量拒绝'))),
 
         !pending.length && !loadError && h('div', { className: 'kode-agent-row kode-memory-empty' },
-          h('strong', null, '暂无待审批的记忆提议'),
-          h('p', { className: 'kode-config-note' }, 'Agent 在对话中调用 memory_propose 后，提议会出现在这里；批准后即刻入库供所有会话检索，并全额返还消耗的能量。')),
+          h('strong', null, '暂无待审批的记忆提议')),
 
         h('ul', { className: 'kode-agent-rows' },
           ...pending.map(item => {
@@ -370,8 +368,8 @@
 
         h(Failure, { text: factsError }),
         !factsLoading && !(factsData?.facts?.length) && h('div', { className: 'kode-agent-row kode-memory-empty' },
-          h('strong', null, factsQuery.trim() ? '没有匹配的记忆' : '记忆库还是空的'),
-          h('p', { className: 'kode-config-note' }, '批准待审批提议后，记忆会出现在这里并可供所有 Agent 搜索。')),
+          h('strong', null, factsQuery.trim() || factsScope ? '没有匹配的记忆' : '记忆库还是空的'),
+          !factsQuery.trim() && !factsScope && h('p', { className: 'kode-config-note' }, '批准待审批提议后，记忆会出现在这里并可供所有 Agent 搜索。')),
 
         h('ul', { className: 'kode-agent-rows' },
           ...(factsData?.facts ?? []).map(fact => {
