@@ -67,6 +67,10 @@ body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5
 .kode-environment-project{min-width:0;margin-top:4px}
 .kode-environment-project[data-git]{display:grid;gap:0}
 .kode-environment-project[data-git] [data-session-panel-project] [data-row-part=content]{font-size:12px;color:var(--dsw-alias-label-secondary)}
+/* Keep the native folder, full-path tooltip and directory menu; only align its parent path like compact metadata. */
+.kode-environment-project [data-session-panel-project] [class$="_folder"]:has([class$="_parent"]){display:grid;grid-template-columns:minmax(0,1fr) fit-content(55%);align-items:baseline;gap:6px}
+.kode-environment-project [data-session-panel-project] [class$="_name"]{min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kode-environment-project [data-session-panel-project] [class$="_parent"]{width:100%;min-width:0;max-width:none;justify-self:end;overflow:hidden;text-align:right;text-overflow:ellipsis;white-space:nowrap}
 .kode-environment-git{display:grid;grid-template-columns:16px minmax(0,1fr);align-items:center;gap:8px;min-height:28px;padding:2px 6px;box-sizing:border-box;border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-secondary)}
 @media(hover:hover){.kode-environment-git:hover{background:var(--dsw-alias-interactive-bg-hover)}}
 .kode-environment-git:has(code:focus-visible){outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}

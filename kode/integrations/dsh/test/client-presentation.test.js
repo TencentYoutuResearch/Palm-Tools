@@ -1330,6 +1330,8 @@ test('environment Git and folder rows are flat native-style rows with hover and 
  assert.match(source,/@media\(hover:hover\)\{\.kode-environment-git:hover\{background:var\(--dsw-alias-interactive-bg-hover\)\}\}/)
  assert.match(source,/\.kode-environment-git:has\(code:focus-visible\)\{outline:/)
  assert.match(source,/\.kode-environment-project\[data-git=worktree\] \.kode-environment-kind\{/,'the separate worktree badge stays')
+ assert.match(source,/\.kode-environment-project \[data-session-panel-project\] \[class\$="_folder"\]:has\(\[class\$="_parent"\]\)\{display:grid;grid-template-columns:minmax\(0,1fr\) fit-content\(55%\)/,'the native folder name and parent share the compact A grid')
+ assert.match(source,/\.kode-environment-project \[data-session-panel-project\] \[class\$="_parent"\]\{[^}]*min-width:0;[^}]*justify-self:end;[^}]*text-align:right;[^}]*text-overflow:ellipsis/,'the gray parent path is right aligned and ellipsizes without taking the whole row')
 })
 
 test('workspace status gives awaiting highest priority, then completion, then running',()=>{
