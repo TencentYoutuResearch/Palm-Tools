@@ -57,9 +57,12 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   const anchor = { closest: selector => selector === 'button' ? row : entry }
   let mounted, host
   const scope = { h, ...icons, openBotsPage: () => { opened++ }, IconChevronDownOutlineRegular: 'chevron',
-    BotsNest: 'roster', createPortal: (child, target) => ({ child, target, children: [] }),
-    useSyncExternalStore: (_, read) => read(), useBots: () => ({ data: { bots: [{id:'b1'}] } }),
-    useWatches: () => ({ data: { unseen: { b1: 2 } } }),
+    BotsNest: 'roster', pendingBadges: {}, PendingBadge: 'pending', createPortal: (child, target) => ({ child, target, children: [] }),
+    useSyncExternalStore: (_, read) => read(), useBots: () => ({ data: { bots: [{ id: 'b1', main_session_id: 's1', sessions: [{ id: 's1' }, { id: 's2' }, { id: 's3' }, { id: 's4' }] }] } }),
+    // Watch activity no longer counts toward the sidebar badge: only sessions with a new reply do.
+    useWatches: () => ({ data: { unseen: { b1: 5 } } }),
+    emptyAvatarSubscribe: () => () => {}, emptyAvatarSnapshot: () => new Map(),
+    avatarContext: { get: () => ({ sessionStatus: { subscribe: () => () => {}, getSnapshot: () => new Map([['s1', { completionUnread: true }], ['s2', { completionUnread: true }], ['s3', { completionUnread: true, running: true }], ['s4', {}]]) } }) },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) } }
   const effects = []
   scope.useRef = () => ({ current: anchor })
@@ -106,6 +109,26 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   assert.match(source, /\[class\*="root"\]\[class\*="collapsed"\]:has\(\[data-sidebar-toggle\]\) \[class\*="panelEntry"\] \[class\*="panelRow"\]\{padding:0\}/)
   assert.match(source, /\[class\*="root"\]\[class\*="collapsed"\]:has\(\[data-sidebar-toggle\]\) \[class\*="scrollArea"\]\{[^}]*overflow-y:auto/)
 
+})
+
+test('partner sidebar rows hide sub-sessions and badge only sessions with a new reply', () => {
+  const opened = []
+  const scope = {
+    h, useState: value => [value, () => {}], useRef: () => ({ current: null }), useEffect() {},
+    useAvatarLibrary: () => ({}), IconPlusOutlineRegular: 'plus', BotAvatar: 'avatar', botBannerStyle: () => null,
+    inboxItems: () => [{ bot: 'b1' }], pendingBadges: {}, PendingBadge: 'pending',
+  }
+  vm.runInNewContext(between('  function useSessionStatuses(', '  function BotsNavTrailing('), scope)
+  vm.runInNewContext(between('  function BotsNest(', '  function BotModelPicker('), scope)
+  const bot = { id: 'b1', name: 'Kit', main_session_id: 'main', sessions: [{ id: 'main' }, { id: 'w1', kind: 'watch', title: '企业微信' }, { id: 'sub', kind: 'subtask', title: '子任务' }] }
+  const render = statuses => scope.BotsNest({ data: { bots: [bot] }, watches: { unseen: { b1: 4 } }, statuses, openSession: id => opened.push(id) })
+  const quiet = render(new Map())
+  assert.equal(nodes(quiet).some(node => node.props?.className?.includes?.('kode-bot-session')), false)
+  assert.equal(nodes(quiet).some(node => node.props?.className === 'kode-bot-badge'), false, 'watch activity alone shows no count')
+  const badge = nodes(render(new Map([['sub', { completionUnread: true }], ['w1', { completionUnread: true, running: true }]]))).find(node => node.props?.className === 'kode-bot-badge')
+  assert.equal(text(badge), '1')
+  badge.props.onClick({ stopPropagation() {} })
+  assert.deepEqual(opened, ['sub'])
 })
 
 test('the open partner sidebar shows loading, retry, or the first creation action', () => {

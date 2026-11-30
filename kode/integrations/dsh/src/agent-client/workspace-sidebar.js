@@ -181,6 +181,24 @@
       return () => { dispose?.(); workspaceSource = undefined; publish() }
     }, 'kode.global-activity-workspaces'))
   }
+  // Codex-style trailing badge: a session waiting on the user replaces its timestamp with a colored prompt.
+  const pendingBadges = {
+    approval: { label: '待确认', title: '等待你确认操作' },
+    'plan-review': { label: '计划待审', title: '计划等待你审阅' },
+    question: { label: '待回答', title: '等待你回答问题' },
+  }
+  function PendingBadge({ kind, count = 1, onClick }) {
+    const badge = pendingBadges[kind]
+    if (!badge) return null
+    const label = count > 1 ? `${count} ${badge.label}` : badge.label
+    return h('span', { className: 'kode-pending-badge', 'data-kind': kind, title: badge.title, ...onClick ? { role: 'button', onClick } : {} }, label)
+  }
+  function SessionPendingBadge({ sessionId, useSessionStatus }) {
+    const rendered = useSessionStatus?.(snapshot => snapshot.get(sessionId)?.pendingInteraction?.kind)
+    const source = avatarContext?.get?.('uiSession')?.sessionStatus
+    const live = useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, source?.getSnapshot ?? emptyAvatarSnapshot).get(sessionId)?.pendingInteraction?.kind
+    return h(PendingBadge, { kind: rendered ?? live })
+  }
   function SessionStatusAvatars({ root, rows, workspaces = [], statuses = new Map(), archivedSessionIds = [] }) {
     const [targets, setTargets] = useState([]), [workspaceTargets, setWorkspaceTargets] = useState([])
     const profileKey = Object.entries(rows).filter(([, row]) => row.agent).map(([id, row]) => `${id}:${row.agent.type}:${row.agent.avatar?.id}:${row.agent.avatar?.url}`).sort().join('|')

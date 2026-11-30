@@ -118,6 +118,9 @@ export function messagePage(message, offset = 0) {
 }
 
 /** Bound the entire followup object, including attribution and routing instructions. */
+/** Text Kode writes itself (watches, the task board) comes from a notice principal nobody answers. */
+export const isKodeNotice = message => typeof message?.source?.session_id === 'string' && message.source.session_id.startsWith('kode:notice:')
+
 export function relayInput(message, inputId) {
   const points = Array.from(message.content)
   const heading = validMessageTitle(message.title) ? `[Kode message title: ${JSON.stringify(message.title)}]\n` : ''
@@ -129,7 +132,9 @@ export function relayInput(message, inputId) {
     const titleHint = validMessageTitle(message.title) ? ` and a matching title such as ${JSON.stringify(replyMessageTitle(message.title))}` : ' and a concise matching title'
     const instructions = message.in_reply_to
       ? 'This is a reply: summarize the conclusion, key changes, and any open questions directly for the user. Do not send another message unless it contains a necessary new question.'
-      : `If the peer asked for work, complete it and return a concise summary using kode_sessions_send with in_reply_to=${message.id}${titleHint}. Do not send acknowledgement-only messages.`
+      : isKodeNotice(message)
+        ? 'This is a Kode notice (a watch, schedule or task update), not a peer conversation: handle it here and tell the user the outcome directly in this conversation. Do not answer it with kode_sessions_send.'
+        : `If the peer asked for work, complete it and return a concise summary using kode_sessions_send with in_reply_to=${message.id}${titleHint}. Do not send acknowledgement-only messages.`
     return {
       id: inputId,
       role: 'user',

@@ -17,6 +17,7 @@
     { type: 'slack', name: 'Slack', badge: 'Slack', tone: 'amber', category: 'chat', summary: '在 Slack 频道和私信里呼叫伙伴，通过专属 Webhook 接收事件' },
     { type: 'discord', name: 'Discord', badge: 'DC', tone: 'indigo', category: 'chat', summary: '在 Discord 频道、子区与私信中触发伙伴并同步回复' },
     { type: 'linear', name: 'Linear', badge: 'Linear', tone: 'indigo', category: 'docs', summary: '通过 @提及、指派或标签把 Linear Issue 交给伙伴自动跟进' },
+    { type: 'tapd', name: 'TAPD', badge: 'TAPD', tone: 'blue', category: 'docs', summary: '绑定 TAPD 项目查询和流转需求/缺陷，或通过专属 Webhook 自动响应工单变更' },
     { type: 'google', name: 'Google', badge: 'Google', tone: 'rose', category: 'mail', summary: '让伙伴访问 Gmail、Calendar 与 Drive，支持定时巡检或 Webhook' },
     { type: 'team', name: '团队频道', badge: 'Team', tone: 'blue', category: 'chat', summary: '在 Kode 团队频道被 @ 提及或监听指定频道新消息' },
     { type: 'webhook', name: 'Webhook', badge: 'Hook', tone: 'purple', category: 'custom', summary: '生成专属本机回调地址与密钥，CI、脚本或外部服务调用即触发' },
@@ -96,6 +97,14 @@
         h('circle', { key: 'c', cx: 12, cy: 12, r: 8.8, fill: 'none', stroke: '#fff', strokeWidth: 1.75 }),
         h('path', { key: 'l', d: 'M5.8 18.2 18.2 5.8M3.9 14.4 14.4 3.9M4.4 10.1 10.1 4.4', stroke: '#fff', strokeWidth: 1.75, strokeLinecap: 'round' }),
         h('path', { key: 'f', fill: '#fff', opacity: 0.92, d: 'M12 20.8a8.8 8.8 0 0 0 8.8-8.8L12 20.8Z' }),
+      ],
+    },
+    tapd: {
+      bg: '#006eff',
+      render: () => [
+        h('rect', { key: 'bar', x: 5, y: 5.5, width: 14, height: 3.2, rx: 1.3, fill: '#fff' }),
+        h('rect', { key: 'stem', x: 10.4, y: 8.2, width: 3.2, height: 10.3, rx: 1.3, fill: '#fff' }),
+        h('circle', { key: 'dot', cx: 17.5, cy: 16.5, r: 2.1, fill: '#7cc0ff' }),
       ],
     },
     google: {
@@ -277,6 +286,10 @@
       mention_handle: existing?.config?.mention_handle ?? bot.name,
       team: existing?.config?.team ?? '',
       label: existing?.config?.label ?? `bot:${bot.name}`,
+      tapd_workspace_id: existing?.config?.workspace_id ?? data.connector_env?.tapd?.default_workspace_id ?? '',
+      tapd_workspace_name: existing?.config?.workspace_name ?? data.connector_env?.tapd?.default_workspace_name ?? '',
+      tapd_watch_webhook: existing?.config?.watch_webhook !== false,
+      tapd_token: '',
       account: existing?.config?.account ?? '',
       services: existing?.config?.services ?? ['gmail', 'calendar'],
       schedule_cron: existing?.config?.schedule_cron ?? '',
@@ -284,12 +297,33 @@
       mcp_var: existing?.config?.[resolvedApp?.variable?.key] ?? resolvedApp?.variable?.default ?? '',
       notes: existing?.config?.notes ?? '',
       instructions: existing?.config?.instructions ?? '',
-      permission: existing?.config?.permission ?? (type === 'wecom' ? 'default' : 'plan'),
+      permission: existing?.config?.permission ?? (['wecom', 'tapd'].includes(type) ? 'default' : 'plan'),
     }))
     const [wecomSessions, setWecomSessions] = useState(null)
     const [wecomLoading, setWecomLoading] = useState(false)
     const [wecomHint, setWecomHint] = useState('')
+    const [tapdWorkspaces, setTapdWorkspaces] = useState(null)
+    const [tapdLoading, setTapdLoading] = useState(false)
+    const [tapdHint, setTapdHint] = useState('')
     const set = patch => setCfg(prev => ({ ...prev, ...patch }))
+    const loadTapdWorkspaces = async () => {
+      setTapdLoading(true); setTapdHint('')
+      try {
+        const res = await fetchHost('/api/kode/tapd', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'workspaces' }),
+        })
+        const json = await parseHostJson(res)
+        if (res.ok && Array.isArray(json.workspaces)) {
+          setTapdWorkspaces(json.workspaces)
+        } else if (json?.error) {
+          setTapdHint(json.error)
+        }
+      } catch { /* TAPD might not be configured yet. */ }
+      finally { setTapdLoading(false) }
+    }
     const loadWecomSessions = async () => {
       setWecomLoading(true); setWecomHint('')
       try {
@@ -314,6 +348,7 @@
     const legacyWecom = type === 'wecom' && Boolean(existing) && !existing.config?.bot_id
     useEffect(() => {
       if (legacyWecom && data.connector_env?.wecom?.authorized) void loadWecomSessions()
+      if (type === 'tapd' && data.connector_env?.tapd?.configured) void loadTapdWorkspaces()
     }, [type])
     const submit = event => {
       event.preventDefault()
@@ -333,7 +368,16 @@
                   ? { server: cfg.server, channel: cfg.channel, mention_handle: cfg.mention_handle, instructions: cfg.instructions, permission: cfg.permission }
                   : type === 'linear'
                     ? { team: cfg.team, label: cfg.label, instructions: cfg.instructions, permission: cfg.permission }
-                    : type === 'google'
+                    : type === 'tapd'
+                      ? {
+                        workspace_id: cfg.tapd_workspace_id.trim(),
+                        workspace_name: cfg.tapd_workspace_name.trim(),
+                        watch_webhook: cfg.tapd_watch_webhook,
+                        ...(cfg.tapd_token.trim() ? { token: cfg.tapd_token.trim() } : {}),
+                        instructions: cfg.instructions,
+                        permission: cfg.permission,
+                      }
+                      : type === 'google'
                       ? { account: cfg.account, services: cfg.services, schedule_cron: cfg.schedule_cron, instructions: cfg.instructions, permission: cfg.permission }
                       : {
                         app_id: resolvedApp?.id ?? 'custom',
@@ -450,6 +494,37 @@
           h('label', { className: 'kode-field' }, h('span', null, 'Linear 团队（可选）'), h('input', { value: cfg.team, disabled: busy, placeholder: '例如：ENG', onChange: event => set({ team: event.target.value }) })),
           h('label', { className: 'kode-field' }, h('span', null, '触发标签（Label）'), h('input', { value: cfg.label, disabled: busy, placeholder: `bot:${bot.name}`, onChange: event => set({ label: event.target.value }) }))),
         h('p', { className: 'kode-config-note' }, '保存后生成专属 Webhook 地址，配置到 Linear Webhook 即可在 Issue 贴标、指派或 @ 提及时自动唤醒伙伴。')),
+      type === 'tapd' && h(React.Fragment, null,
+        h('p', { className: 'kode-config-note' }, data.connector_env?.tapd?.configured
+          ? `本机 TAPD 已就绪（${data.connector_env.tapd.source === 'kode' ? 'Kode 本机私有配置' : `自动识别：${data.connector_env.tapd.source_label || '本机配置'}`}）。绑定项目后，这个伙伴调 tapd_* 工具会自动默认使用该项目。`
+          : '本机尚未检测到全局 TAPD 配置，直接在这里填写一次个人访问令牌（Token）即可打通全机 TAPD（仅保存在本机 0600 私有文件）。'),
+        !data.connector_env?.tapd?.configured && h('label', { className: 'kode-field' },
+          h('span', null, 'TAPD 个人访问令牌（Token，仅保存在本机）'),
+          h('input', { type: 'password', required: true, value: cfg.tapd_token, disabled: busy, autoComplete: 'new-password', placeholder: '粘贴 TAPD Personal Access Token', onChange: event => set({ tapd_token: event.target.value }) })),
+        data.connector_env?.tapd?.configured && h('div', { className: 'kode-connector-secret-row' },
+          h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || tapdLoading, onClick: () => void loadTapdWorkspaces() }, tapdLoading ? '正在拉取 TAPD 项目…' : '刷新 TAPD 项目'),
+          tapdWorkspaces && h('span', { className: 'kode-secondary' }, `已发现 ${tapdWorkspaces.length} 个参与项目`)),
+        tapdHint && h('p', { className: 'kode-config-note' }, tapdHint),
+        tapdWorkspaces?.length > 0 && h(SelectField, {
+          label: '选择关联的 TAPD 项目',
+          value: cfg.tapd_workspace_id,
+          options: [{ value: '', label: '不固定项目（按任务动态查询）' }, ...tapdWorkspaces.map(row => ({ value: row.id, label: `${row.name} (${row.id})` }))],
+          disabled: busy,
+          onChange: value => {
+            const picked = tapdWorkspaces.find(row => row.id === value)
+            set({ tapd_workspace_id: value, tapd_workspace_name: picked?.name ?? '' })
+          },
+        }),
+        h('div', { className: 'kode-watch-grid' },
+          h('label', { className: 'kode-field' },
+            h('span', null, '项目 ID（workspace_id，可选）'),
+            h('input', { value: cfg.tapd_workspace_id, disabled: busy, placeholder: '例如：70139249', onChange: event => set({ tapd_workspace_id: event.target.value }) })),
+          h('label', { className: 'kode-field' },
+            h('span', null, '项目名称备注（可选）'),
+            h('input', { value: cfg.tapd_workspace_name, disabled: busy, placeholder: '例如：腾讯刷掌出海', onChange: event => set({ tapd_workspace_name: event.target.value }) }))),
+        h('label', { className: 'kode-connector-check' },
+          h('input', { type: 'checkbox', checked: cfg.tapd_watch_webhook, disabled: busy, onChange: event => set({ tapd_watch_webhook: event.target.checked }) }),
+          h('span', null, '同时生成专属 Webhook 地址（配置到 TAPD 自动化助手后，工单变更可主动唤醒伙伴）'))),
       type === 'google' && h(React.Fragment, null,
         h('label', { className: 'kode-field' }, h('span', null, 'Google 账号邮箱（可选）'), h('input', { value: cfg.account, disabled: busy, placeholder: 'you@company.com', onChange: event => set({ account: event.target.value }) })),
         h('div', { className: 'kode-connector-services' },
@@ -561,6 +636,7 @@
     return h('div', { className: 'kode-connectors-panel' },
       h('div', { className: 'kode-connector-env-bar' },
         h('span', { className: `kode-connector-env-pill${env.wecom?.authorized ? ' is-ok' : ''}` }, h(ConnectorIcon, { type: 'wecom', size: 16, compact: true }), `企业微信：${wecomBots.length ? `${wecomBots.filter(row => row.phase === 'connected').length}/${wecomBots.length} 个伙伴机器人已连接` : env.wecom?.authorized ? (env.wecom.receive_mode === 'long_connection' ? (env.wecom.long_connection === 'connected' ? 'CLI 已授权 · 长连接已订阅' : 'CLI 已授权 · 长连接未订阅') : (env.wecom.enabled ? 'CLI 已授权 · 轮询中' : 'CLI 已授权')) : env.wecom?.installed ? '未登录' : '未安装'}`),
+        h('span', { className: `kode-connector-env-pill${env.tapd?.ready ? ' is-ok' : ''}` }, h(ConnectorIcon, { type: 'tapd', size: 16, compact: true }), `TAPD：${env.tapd?.ready ? (env.tapd.source === 'kode' ? '本机已配置' : '已自动就绪') : '待配置'}`),
         h('span', { className: `kode-connector-env-pill${env.github?.authenticated ? ' is-ok' : ''}` }, h(ConnectorIcon, { type: 'github', size: 16, compact: true }), `GitHub gh：${env.github?.authenticated ? (env.github.account || '已登录') : env.github?.installed ? '未登录' : '未安装'}`),
         h('span', { className: 'kode-connector-env-pill is-ok' }, h(ConnectorIcon, { type: 'webhook', size: 16, compact: true }), '本机 Webhook：就绪'),
         h('span', { className: 'kode-connector-env-pill is-ok' }, h(ConnectorIcon, { type: 'mcp', size: 16, compact: true }), `官方 MCP 目录：${mcpApps.length} 款`)),

@@ -176,6 +176,9 @@
           integration('memory_enabled', '共享记忆'),
           typeof openMemoryPage === 'function' && h(MemoryApprovalRow)),
         h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots })),
+      host === 'local' && typeof TapdBridgeCard === 'function' && h('div', { className: 'kode-settings-group', 'aria-label': '研发协作接入' },
+        h(SettingsTitle, { icon: IconLinkOutlineRegular }, '研发协作接入'),
+        h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(TapdBridgeCard))),
       h(HubSettings, { key: hubHost, host: hubHost, hosts, sessions, slots }))
   }
   function MemoryApprovalRow() {

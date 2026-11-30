@@ -130,6 +130,13 @@ export function nativeDelta(timeline, events) {
   } else {
     const lastUser = rows.findLastIndex(row => row.kind === 'text' && row.role === 'user')
     if (lastUser >= 0 && !rows.slice(lastUser + 1).some(row => row.kind === 'text' && row.role === 'agent')) rows = rows.slice(0, lastUser)
+    // Without markers a turn is over only when its answer is the last record.
+    // A tool call or result after it means the CLI still works, possibly on a
+    // turn it started by itself (a background task finished): hold it back.
+    const last = rows.at(-1)
+    if (last && !(last.kind === 'text' && last.role === 'agent')) {
+      rows = rows.slice(0, Math.max(0, rows.findLastIndex(row => row.kind === 'text' && row.role === 'user')))
+    }
   }
   return { rows, lastTurn }
 }

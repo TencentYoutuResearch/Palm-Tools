@@ -95,11 +95,29 @@
     const runs = (watches.runs ?? []).filter(run => run.status === 'needs_user').map(run => ({ key: run.id, kind: 'run', bot: run.bot, time: run.started, run }))
     return [...tasks, ...runs].sort((a, b) => b.time - a.time)
   }
+  function useSessionStatuses() {
+    const source = avatarContext?.get?.('uiSession')?.sessionStatus
+    return useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, source?.getSnapshot ?? emptyAvatarSnapshot)
+  }
+  /** The bot's sessions holding a reply you have not read yet, main first.
+   *  A running turn keeps its old unread flag, so it does not count as new. */
+  function botUnreadSessionIds(bot, statuses) {
+    const ids = [...new Set([bot.main_session_id, ...(bot.sessions ?? []).map(row => row.id)].filter(Boolean))]
+    return ids.filter(id => { const status = statuses?.get?.(id); return status?.completionUnread && !status.running })
+  }
+  /** The bot's sessions waiting on you (approval, plan review, question), main first. */
+  function botPendingSessions(bot, statuses) {
+    const ids = [...new Set([bot.main_session_id, ...(bot.sessions ?? []).map(row => row.id)].filter(Boolean))]
+    return ids.map(id => ({ id, kind: statuses?.get?.(id)?.pendingInteraction?.kind })).filter(row => pendingBadges[row.kind])
+  }
   function BotsNavTrailing({ wide = true, openSession } = {}) {
     const collapsed = useBotsCollapsed()
     const { data, error } = useBots()
     const watches = useWatches().data
-    const totalUnseen = Object.values(watches?.unseen ?? {}).reduce((sum, n) => sum + (Number(n) || 0), 0) + inboxItems(watches).length
+    const statuses = useSessionStatuses()
+    const totalUnseen = (data?.bots ?? []).reduce((sum, bot) => sum + botUnreadSessionIds(bot, statuses).length, 0)
+    const pending = (data?.bots ?? []).flatMap(bot => botPendingSessions(bot, statuses))
+    const pendingBadge = pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length })
     const anchor = useRef(null), [host, setHost] = useState(null)
     // The trailing slot declares whether the sidebar is wide. Mount the roster
     // next to the entry so its interactive rows sit outside the navigation button.
@@ -129,17 +147,18 @@
       }
     }, [wide])
     if (!wide) {
-      return totalUnseen > 0
-        ? h('span', { className: 'kode-bot-badge', title: `${totalUnseen} 条新动态或待你处理的事` }, totalUnseen > 99 ? '99+' : String(totalUnseen))
-        : null
+      return pendingBadge || (totalUnseen > 0
+        ? h('span', { className: 'kode-bot-badge', title: `${totalUnseen} 个会话有新回复` }, totalUnseen > 99 ? '99+' : String(totalUnseen))
+        : null)
     }
     return h('span', { ref: anchor, className: 'kode-bots-trailing' },
-      collapsed && totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: `${totalUnseen} 条新动态或待你处理的事` }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
+      collapsed && pendingBadge,
+      collapsed && totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: `${totalUnseen} 个会话有新回复` }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
       host && createPortal(h('button', {
         type: 'button', className: 'kode-bots-settings', title: '伙伴配置', 'aria-label': '伙伴配置',
         onClick: event => { event.stopPropagation(); openBotsPage?.() },
       }, '⋯'), host.entry),
-      host && createPortal(h(BotsNest, { collapsed, data, error, watches, openSession }), host.box))
+      host && createPortal(h(BotsNest, { collapsed, data, error, watches, statuses, openSession }), host.box))
   }
   function botBannerStyle(library, bot) {
     const raw = (bot?.banner ?? '').trim()
@@ -217,8 +236,7 @@
       library.loaded && !library.avatars.length && !bot && h('span', { className: 'kode-config-note' }, '还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。'),
       h(Failure, { text: library.error }))
   }
-  function BotsNest({ collapsed, data, error, watches, openSession }) {
-    const [expanded, setExpanded] = useState({})
+  function BotsNest({ collapsed, data, error, watches, statuses, openSession }) {
     const library = useAvatarLibrary(Boolean(data?.bots?.some(bot => bot.avatar)))
     const [hovered, setHovered] = useState(null)
     const [hoverBusy, setHoverBusy] = useState(false)
@@ -287,17 +305,16 @@
       window.dispatchEvent(new CustomEvent(eventName))
     }
     return h('div', { className: 'kode-bots-list', onClick: event => event.stopPropagation() },
-      ...data.bots.flatMap(bot => {
+      ...data.bots.map(bot => {
         const main = bot.main_session_id
-        // The bot's other sessions (assets, dispatched subtasks, watch runs) sit under it.
-        const others = (bot.sessions ?? []).filter(row => row.id !== main)
-        const open = expanded[bot.id] ?? false
+        // Subtasks, watch runs and other sessions live in the session panel, not here.
+        const unread = botUnreadSessionIds(bot, statuses), pending = botPendingSessions(bot, statuses)
         const banner = botBannerStyle(library, bot)
         const bannerStyle = banner?.kind === 'image'
           ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
           : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined
         const isBusy = watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status))
-        return [h('div', { key: bot.id, className: 'kode-bot-line' }, h('button', {
+        return h('div', { key: bot.id, className: 'kode-bot-line' }, h('button', {
           type: 'button',
           className: `kode-bot-row kode-bot-item${banner ? ` has-banner is-${banner.kind}` : ''}`,
           style: bannerStyle,
@@ -311,17 +328,10 @@
             h('span', { className: 'kode-bot-name' }, bot.name),
             (bot.tagline || bot.agent || !main) && h('span', { className: 'kode-bot-sub' }, bot.tagline || (!main ? '点击开始对话' : bot.agent))),
           data.default_bot === bot.id && h('span', { className: 'kode-bot-tag' }, '默认'),
-          (() => {
-            const waiting = inboxItems(watches).filter(item => item.bot === bot.id).length, count = (watches?.unseen?.[bot.id] ?? 0) + waiting
-            return count > 0 && h('span', { className: 'kode-bot-badge', title: waiting ? `${waiting} 件事等你处理` : '有新的关注动态', onClick: event => { event.stopPropagation(); if (!waiting) requestedBotWatches = bot.id; openBotsPage?.(); if (!waiting) window.dispatchEvent(new CustomEvent('kode-bot-watches')) } }, count)
-          })(),
-          isBusy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })),
-          others.length > 0 && h('button', { type: 'button', className: 'kode-bot-more', 'aria-expanded': open, title: open ? '收起子任务与其他会话' : `子任务与会话 ${others.length} 个`, onClick: () => setExpanded({ ...expanded, [bot.id]: !open }) }, open ? '−' : others.length)),
-          ...(open ? others.slice(0, 8).map(row => h('button', { key: `${bot.id}:${row.id}`, type: 'button', className: 'kode-bot-row kode-bot-session', title: row.title, onClick: () => openSession(row.id) },
-            h('span', { className: 'kode-bot-session-kind' }, row.kind === 'watch' ? '关注' : row.kind === 'subtask' ? '子任务' : '会话'),
-            h('span', { className: 'kode-bot-name' }, row.title),
-            // Filed here by hand: it can go back to its project.
-            row.adopted && h('span', { className: 'kode-bot-release', role: 'button', title: '移回原来的项目', onClick: event => { event.stopPropagation(); void botsCall({ action: 'adopt', session: row.id, id: null }).then(value => publishBots({ data: value, error: '' }), () => {}) } }, '×'))) : [])]
+          // Waiting on you outranks unread: click goes straight to the session holding the prompt.
+          pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(pending[0].id) } }),
+          unread.length > 0 && h('span', { className: 'kode-bot-badge', title: `${unread.length} 个会话有新回复`, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(unread[0]) } }, unread.length > 99 ? '99+' : unread.length),
+          isBusy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })))
       }),
       h('button', { type: 'button', className: 'kode-bot-row kode-bot-new', onClick: () => start(null) }, h('span', { className: 'kode-bot-avatar' }, h(IconPlusOutlineRegular, { size: 12 })), h('span', { className: 'kode-bot-name' }, data.bots.length ? '新建伙伴' : '创建第一个伙伴')),
       hoveredBot && typeof BotProfilePopover === 'function' && typeof document !== 'undefined' && document.body && createPortal(h(BotProfilePopover, {
@@ -336,6 +346,9 @@
         onBoard: () => openHoverTab('kode-bot-tasks', () => { requestedBotTasks = hoveredBot.id }),
         onConnectors: () => openHoverTab('kode-bot-connectors', () => { requestedBotConnectors = hoveredBot.id }),
         onEdit: () => openHoverTab('kode-bot-edit', () => { requestedBotEdit = hoveredBot.id }),
+        onWatches: waiting => waiting
+          ? (clearHoverTimers(), setHovered(null), openBotsPage?.())
+          : openHoverTab('kode-bot-watches', () => { requestedBotWatches = hoveredBot.id }),
       }), document.body))
   }
   function BotModelPicker({ profileId, model, disabled, onChange }) {

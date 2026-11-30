@@ -86,7 +86,15 @@
         const sourceHost = transport?.current ?? 'local', key = `${sourceHost}:${session.sessionId}`
         if (resetting.has(key)) return resetting.get(key)
         const binding = scope.sessions.binding(session.sessionId)
+        // A bot's main conversation restarts as the bot's new main conversation, persona included.
+        const bot = sourceHost === 'local' ? botsSnapshot.data?.bots?.find(row => row.main_session_id && row.main_session_id === session.sessionId) : null
         const task = (async () => {
+          if (bot) {
+            const started = await botsCall({ action: 'greet', id: bot.id, force: true, fresh: true, idempotency_key: `bot-new-${bot.id}-${Date.now()}` })
+            void refreshBots()
+            await scope.get('uiWorkspace').openSession(started.sessionId); await refreshWorkspaceDirectory()
+            return
+          }
           const store = directory(session.sessionId, sourceHost); await store.load()
           const data = store.getSnapshot().data, previous = scope.sessions.list.getSnapshot().byId[session.sessionId]
           if (!data?.currentProfile) throw new Error('请先选择此会话的 Agent。')

@@ -339,6 +339,27 @@
         : h('p', { className: 'kode-secondary kode-session-bot-empty' }, '尚未接入企微、GitHub、Webhook 或 MCP 应用。'),
       h(Button, { size: 'sm', variant: 'outline', onClick: openConnectors }, connectors.length ? '管理连接器' : '添加连接器'))
   }
+  // The bot's subtasks, watch runs and other sessions; the sidebar keeps one row per bot.
+  function BotSessionsSection({ sessionId, renderFactorySlot, dismissOverlay }) {
+    const host = useWorkspaceDirectory().current
+    const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
+    const statuses = useSessionStatuses()
+    const others = (bot?.sessions ?? []).filter(row => row.id !== bot.main_session_id && row.id !== sessionId)
+    if (!others.length) return null
+    const unread = new Set(botUnreadSessionIds(bot, statuses))
+    const open = id => { dismissOverlay?.(); void avatarContext?.get('uiWorkspace')?.openSession(id) }
+    return h(PanelList, { key: cardKey(sessionId), rows: others, renderFactorySlot, visibleLimit: 5, renderRow: row => {
+      const kind = row.kind === 'watch' ? '关注' : row.kind === 'subtask' ? '子任务' : '会话'
+      return h(SessionPanelRow, { key: row.id, compact: true, onClick: () => open(row.id),
+        icon: h(row.kind === 'watch' ? IconClockOutlineRegular : row.kind === 'subtask' ? IconBranchOutlineRegular : IconMailReadOutlineRegular, { size: 16 }),
+        hint: kind, label: row.title, detail: kind, actionLabel: `打开${kind}「${row.title}」`,
+        trailing: h(React.Fragment, null,
+          h(PendingBadge, { kind: statuses.get(row.id)?.pendingInteraction?.kind }),
+          unread.has(row.id) && h('span', { className: 'kode-bot-session-unread', title: '有新回复' }),
+          // Filed here by hand: it can go back to its project.
+          row.adopted && h('button', { type: 'button', className: 'kode-bot-release', title: '移回原来的项目', onClick: () => void botsCall({ action: 'adopt', session: row.id, id: null }).then(value => publishBots({ data: value, error: '' }), () => {}) }, '×')) })
+    } })
+  }
   function installSessionPanel(ctx) {
     const session = sessionId => ({ sessionId, sessions: ctx.sessions, slots: ctx.slots })
     ctx.slots.inject(CARD_ENVIRONMENT, function* () {
@@ -347,6 +368,7 @@
     wrapSlot(ctx, CARD_ENVIRONMENT, entry => entry.options.id === 'project',
       native => props => h(SessionProjectLocation, { ...props, native }))
     ctx.slots.inject(CARD_SECTIONS, function* () {
+      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-bot-sessions', order: 40, label: () => '子任务与会话', inject: session }, BotSessionsSection)
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-bot-board', order: 50, label: () => '伙伴看板', inject: session }, BotSessionBoardSection)
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-bot-connectors', order: 60, label: () => '连接器', inject: session }, BotSessionConnectorsSection)
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-review-links', order: 100, label: () => '代码评审', inject: session },

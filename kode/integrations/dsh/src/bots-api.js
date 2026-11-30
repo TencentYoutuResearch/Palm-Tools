@@ -177,12 +177,28 @@ export async function launchBot(ctx, roster, bot, { task, workspace, permission,
   })
 }
 
+/** The bot's dsh main conversation while it is still listed and not archived. */
+export async function liveMainSession(ctx, bot) {
+  if (bot.main_session?.runtime !== 'dsh' || !bot.main_session.session_id) return null
+  const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
+  const sessions = (await ctx.get('sessionController')?.list({}))?.items ?? []
+  const id = bot.main_session.session_id
+  return !archived.has(id) && sessions.some(row => row.sessionId === id) ? id : null
+}
+
 /** Runtime command `bot_run`: Kode's watch dispatcher starts a bot's run. */
-export async function runBotForWatch(ctx, backend, payload, requestId) {
+export async function runBotForWatch(ctx, backend, payload, requestId, signal) {
   const roster = await backend.call(BOTS)
   const bot = roster.bots.find(row => row.id === payload.bot_id)
   if (!bot) throw new Error('这个伙伴已不存在')
   if (typeof payload.task !== 'string' || !payload.task.trim()) throw new Error('Run task required')
+  // One conversation per bot: the main conversation takes the run when it is
+  // still there; a fresh session is only for a bot that has none.
+  const main = await liveMainSession(ctx, bot)
+  if (main) {
+    await ctx.get('sessionController').prompt({ sessionId: main, requestId, mode: 'queue', content: [{ type: 'text', text: payload.task }] }, signal)
+    return main
+  }
   const stores = STORES.get(backend)
   const voiceStore = stores?.voiceStore ?? new BotVoiceStore(backend)
   const connectorsStore = stores?.connectorsStore ?? new BotConnectors(backend)
@@ -205,6 +221,8 @@ export async function runBotForWatch(ctx, backend, payload, requestId) {
   })
   return created.address.session_id
 }
+
+const FRESH_MAIN_PROMPT = '用户刚用 /new 为你开了一个新的主对话，之后的消息和关注任务都会来到这里。用一句自然的话说明你已就绪（之前的事仍在看板和关注里），然后等用户开口。本轮不要改文件、不要对外发消息。'
 
 /** First message of a newly created bot's main session: proactively greets
  *  the user like a real teammate (anti-robotic, following the bot's tone
@@ -263,10 +281,11 @@ export async function builderPrompt({ agents, avatars, workspaces, template, rou
   return `${skill.replace(/^---[\s\S]*?---\s*/, '')}\n\n## 上下文\n\n\`\`\`json\n${JSON.stringify(context, null, 2)}\n\`\`\`\n\n${opening}`
 }
 
-export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, wecom = null, execFile, storageDir } = {}) {
+export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, wecom = null, tapd = null, execFile, storageDir } = {}) {
   const send = (res, status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
   const connectorsStore = new BotConnectors(backend, {
     wecom,
+    tapd,
     ...(execFile ? { execFile } : {}),
     ...(storageDir ? { storageFile: join(storageDir, 'dsh-bot-connectors.json') } : {}),
   })
@@ -274,6 +293,9 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     wecom.acceptMention = event => connectorsStore.acceptsWeComMention(event)
     wecom.botIdForOwner = botId => connectorsStore.wecomBotFor(botId)
     void connectorsStore.startWeComBots()
+  }
+  if (tapd) {
+    tapd.workspaceForOwner = botId => connectorsStore.tapdWorkspaceFor(botId)
   }
   const voiceStore = new BotVoiceStore(backend, {
     ...(storageDir ? { storageFile: join(storageDir, 'dsh-bot-voice.json') } : {}),
@@ -418,15 +440,8 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const bot = roster.bots.find(row => row.id === input.id)
     if (!bot) throw new Error('这个伙伴已不存在')
     // If this bot already has a live non-archived main session and force isn't set, reuse it.
-    if (!input.force && bot.main_session?.runtime === 'dsh') {
-      const registry = ctx.get('workspaceRegistry')
-      const archived = new Set(registry?.archivedSessionIds ?? [])
-      const sessions = (await ctx.get('sessionController')?.list({}))?.items ?? []
-      const liveId = bot.main_session.session_id
-      if (liveId && !archived.has(liveId) && sessions.some(row => row.sessionId === liveId)) {
-        return { sessionId: liveId, alreadyStarted: true }
-      }
-    }
+    const liveId = input.force ? null : await liveMainSession(ctx, bot)
+    if (liveId) return { sessionId: liveId, alreadyStarted: true }
     const [rawConnectors, watchData, voice] = await Promise.all([
       connectorsStore.readAll().catch(() => []),
       backend.call(WATCHES).catch(() => null),
@@ -435,7 +450,8 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const botConnectors = rawConnectors
       .filter(row => row.bot_id === bot.id)
       .map(row => connectorsStore.publicView(row, bot.name))
-    const task = greetingPrompt(bot, { connectors: botConnectors, watches: watchData?.watches ?? [], voice })
+    // `/new` in the main conversation: the user already knows the bot.
+    const task = input.fresh ? FRESH_MAIN_PROMPT : greetingPrompt(bot, { connectors: botConnectors, watches: watchData?.watches ?? [], voice })
     const created = await launchBot(ctx, roster, bot, {
       task,
       workspace: input.workspace || roster.workspaces?.[bot.id] || bot.default_cwd,

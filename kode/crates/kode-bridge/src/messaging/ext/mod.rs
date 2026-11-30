@@ -10,6 +10,7 @@ mod fswatch;
 mod ui;
 mod attention;
 mod progress;
+mod relay;
 mod schedule;
 mod session_tools;
 mod tasks;

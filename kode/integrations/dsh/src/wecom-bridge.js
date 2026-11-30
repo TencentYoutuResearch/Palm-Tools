@@ -21,6 +21,7 @@ import { dirname, join } from 'node:path'
 import { admitHostRequest } from './host-admission.js'
 import { BackendDocument, isDocumentConflictError } from './backend-state.js'
 import { WeComLongConnection } from './wecom-long-connection.js'
+import { WeComReplyStreams } from './wecom-reply-stream.js'
 
 const execFileAsync = promisify(execFile)
 const MAX_BODY_BYTES = 32 * 1024
@@ -172,7 +173,8 @@ export class WeComBridge {
     this.document = backend ? new BackendDocument(backend, 'wecom-bridge', { fallbackFile, migrateFallback: storageFile !== undefined }) : null
     const baseFile = fallbackFile || join(homedir(), '.config', 'kode', 'dsh-wecom-bridge.json')
     this.createLongClient = createLongClient
-    this.longConnection = new WeComLongConnection(baseFile + '.credentials', event => this.publishMention(event), createLongClient)
+    this.longConnection = new WeComLongConnection(baseFile + '.credentials', (event, frame) => this.publishMention(event, frame), createLongClient)
+    this.replyStreams = new WeComReplyStreams({ logger: this.logger })
     // Connector-owned bots: secrets stay in this owner-only file, never in the connector document.
     this.botSecretsFile = baseFile + '.bots'
     this.bots = new Map()
@@ -292,7 +294,7 @@ export class WeComBridge {
     return { messages: normalizeWeComMessages(parsed, id), next_cursor: parsed.next_cursor ?? null, help_message: null }
   }
 
-  async sendMessage({ chat_id, content, format = 'markdown', owner_bot_id } = {}, signal) {
+  async sendMessage({ chat_id, content, format = 'markdown', owner_bot_id, session_id } = {}, signal) {
     const id = String(chat_id ?? '').trim()
     if (!id || !VALID_CHAT_ID.test(id)) throw new Error('请提供有效的 chat_id')
     const text = String(content ?? '').trim()
@@ -304,6 +306,7 @@ export class WeComBridge {
     const botId = ownBot || (owner_bot_id ? null : this.lastBotByChat.get(id))
     const connection = botId ? this.connectionFor(botId) : null
     if (connection?.state.phase === 'connected') {
+      if (await this.replyStreams.answer(session_id, botId, id, text)) return { ok: true, via: 'reply_stream', bot_id: botId }
       await connection.send(id, text)
       return { ok: true, via: 'long_connection', bot_id: botId }
     }
@@ -375,7 +378,7 @@ export class WeComBridge {
       }
       for (const id of wanted) {
         if (this.bots.has(id)) continue
-        const connection = new WeComLongConnection(this.longConnection.file, event => this.publishMention(event), this.createLongClient, {
+        const connection = new WeComLongConnection(this.longConnection.file, (event, frame) => this.publishMention(event, frame), this.createLongClient, {
           inboxDir: this.longConnection.inboxDir, credentials: { botId: id, secret: secrets[id] },
         })
         this.bots.set(id, connection)
@@ -424,7 +427,7 @@ export class WeComBridge {
     }
   }
 
-  async publishMention(event) {
+  async publishMention(event, frame) {
     if (!this.backend || !await this.acceptMention?.(event)) return
     if (event.bot_id) this.lastBotByChat.set(event.chat_id, event.bot_id)
     const key = `mention:${event.bot_id ?? ''}:${event.chat_id}:${event.msg_id}`
@@ -436,6 +439,8 @@ export class WeComBridge {
       this.seen.delete(key)
       throw error
     }
+    // A 伙伴's own bot answers in place, streaming while the 伙伴 works.
+    if (frame && this.connectorBotIds.includes(event.bot_id)) this.replyStreams.open(this.connectionFor(event.bot_id), frame, event)
   }
 
   async pollOnce({ seed = !this.seeded } = {}, signal) {
@@ -524,6 +529,7 @@ export class WeComBridge {
 
   stop() {
     this.stopped = true
+    this.replyStreams.stop()
     this.longConnection.stop()
     for (const connection of this.bots.values()) connection.stop()
     this.bots.clear()

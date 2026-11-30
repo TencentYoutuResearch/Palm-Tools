@@ -2581,6 +2581,8 @@ test('plugin switches drop the duplicate state label and Remove uses the native 
 test('bot session sidebar registers kanban board and connectors and proposal parses discord/mcp and tone', () => {
   assert.match(source, /id: 'kode-bot-board', order: 50, label: \(\) => '伙伴看板'/)
   assert.match(source, /id: 'kode-bot-connectors', order: 60, label: \(\) => '连接器'/)
+  assert.match(source, /id: 'kode-bot-sessions', order: 40, label: \(\) => '子任务与会话'/)
+  assert.doesNotMatch(source.slice(source.indexOf('  function BotProfilePopover('), source.indexOf('  function BotQuickCreateForm(')), /kode-bot-session\b|onOpenSession/, 'subtasks and watch sessions stay out of the bot profile popover')
   assert.match(source, /VALID_CONNECTOR_TYPES = new Set\(\['wecom', 'webhook', 'github', 'team', 'slack', 'discord', 'linear', 'google', 'mcp'\]\)/)
   assert.match(source, /VALID_TONES = new Set\(\['colleague', 'direct', 'warm', 'humorous', 'butler', 'custom'\]\)/)
   assert.match(source, /function BotTonePicker\(/)
@@ -2867,4 +2869,40 @@ test('trimmed copy, second batch: explanations that restate the UI are gone; gui
   assert.match(source, /library\.loaded && !library\.avatars\.length && !bot/)
   // Consequence notes stay.
   assert.match(source, /运行中的远端会话会受到保护/); assert.match(chat, /不等同于当前对话上下文占用/); assert.match(source, /它的会话、伙伴空间里的文件和记忆都会保留/)
+})
+
+test('sidebar session rows show a colored pending badge in place of the timestamp while waiting on the user', () => {
+  assert.match(source, /ctx\.slots\.register\(\{ name: 'sidebar\.session\.row\.trailing', id: 'kode-pending-badge' \}, SessionPendingBadge\)/)
+  assert.match(source, /span:has\(\.kode-pending-badge\)>span\[aria-hidden="true"\]:first-child\{display:none\}/)
+  const statuses = new Map([['a', { pendingInteraction: { kind: 'approval' } }], ['p', { pendingInteraction: { kind: 'plan-review' } }], ['r', { running: true }]])
+  const scope = {
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
+    avatarContext: { get: () => ({ sessionStatus: { subscribe: () => () => {}, getSnapshot: () => statuses } }) },
+    emptyAvatarSubscribe: () => () => {}, emptyAvatarSnapshot: () => new Map(),
+  }
+  vm.runInNewContext(`${source.slice(source.indexOf('  // Codex-style trailing badge'), source.indexOf('  function SessionStatusAvatars('))}\nObject.assign(globalThis, { SessionPendingBadge, PendingBadge })`, scope)
+  const badge = props => { const element = scope.SessionPendingBadge(props); return element.type(element.props) }
+  const approval = badge({ sessionId: 'a' })
+  assert.equal(approval.props.className, 'kode-pending-badge')
+  assert.equal(approval.props['data-kind'], 'approval')
+  assert.deepEqual(approval.children, ['待确认'])
+  assert.deepEqual(badge({ sessionId: 'p' }).children, ['计划待审'])
+  assert.equal(badge({ sessionId: 'r' }), null)
+  // The native row hook wins over the shared status store.
+  assert.equal(badge({ sessionId: 'r', useSessionStatus: select => select(new Map([['r', { pendingInteraction: { kind: 'question' } }]])) }).props['data-kind'], 'question')
+  assert.deepEqual(scope.PendingBadge({ kind: 'approval', count: 3 }).children, ['3 待确认'])
+})
+
+test('bot rows surface the pending badge of any bot session and jump to it', () => {
+  assert.match(source, /pending\.length > 0 && h\(PendingBadge, \{ kind: pending\[0\]\.kind, count: pending\.length, onClick: event => \{ event\.stopPropagation\(\); clearHoverTimers\(\); setHovered\(null\); openSession\(pending\[0\]\.id\) \} \}\)/)
+  assert.match(source, /h\(PendingBadge, \{ kind: statuses\.get\(row\.id\)\?\.pendingInteraction\?\.kind \}\)/)
+  const scope = {}
+  vm.runInNewContext(`${source.slice(source.indexOf('  /** The bot\'s sessions waiting on you'), source.indexOf('  function BotsNavTrailing('))}
+const pendingBadges = { approval: {}, 'plan-review': {}, question: {} }
+globalThis.botPendingSessions = botPendingSessions`, scope)
+  const bot = { main_session_id: 'm', sessions: [{ id: 'm' }, { id: 's1' }, { id: 's2' }] }
+  const statuses = new Map([['s1', { pendingInteraction: { kind: 'approval' } }], ['s2', { pendingInteraction: { kind: 'other' } }], ['m', { pendingInteraction: { kind: 'plan-review' } }]])
+  assert.deepEqual(Array.from(scope.botPendingSessions(bot, statuses), row => `${row.id}:${row.kind}`), ['m:plan-review', 's1:approval'])
+  assert.equal(scope.botPendingSessions(bot, new Map()).length, 0)
 })
