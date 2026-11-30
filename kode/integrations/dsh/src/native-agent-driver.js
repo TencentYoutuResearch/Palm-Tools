@@ -5,6 +5,7 @@ import { agentEvents } from '@deepseek-ai/dsh-agent'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { ToolCallRecovery, appendPluginRecord } from '@deepseek-ai/dsh-session'
 import { AssistantStreamAccumulator, BlockAssembler } from '@deepseek-ai/dsh-llm'
+import { captureNativeTools } from './native-tools.js'
 import { questionHeaderTools } from './codex-async-question.js'
 import { humanInput } from './native-commands.js'
 import { runHumanShell } from './native-shell.js'
@@ -236,7 +237,8 @@ export class NativeAgentDriver {
           await runHumanShell(this, human.slice(1), signal)
           continue
         }
-        const tools = this.ctx.tools.schemas(this)
+        const { schemas: tools, step: toolStep } = await captureNativeTools(this.ctx.tools, this)
+        this.nativeToolStep = toolStep
         const headerTools = questionHeaderTools(tools,binding?.profile)
         const previous = this.session.requestHeader()
         this.session.append('request/header', { header: { config: selection, ...(headerTools.length ? { tools: headerTools } : {}) }, reason: previous ? 'resume' : 'initial' })
@@ -277,6 +279,7 @@ export class NativeAgentDriver {
         reason = signal.aborted ? { kind: 'aborted', reason: signal.reason?.kind ? signal.reason : { kind: 'disposed' } } : error instanceof AcpTurnCancelledError ? { kind: 'interrupted' } : { kind: 'error', error: { code: 'NATIVE_AGENT', message: error.message } }
         if (reason.kind === 'error') this.events.emit('agent/error', { turn, step, error })
       } finally {
+        this.nativeToolStep = undefined
         await this.steeringTask
         this.activeInputs.clear()
         stop()
