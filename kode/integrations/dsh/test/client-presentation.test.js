@@ -334,8 +334,8 @@ test('send receipts are historical delivery states, never task completion', () =
       args: { text: key => ({ content: 'review result', node_id: 'worker.example', session_id: 'same-id' })[key] },
       content: [{ type: 'text', text: JSON.stringify({ message: { status } }) }],
     }, useDisclosure: () => ({ expanded: true, setExpanded() {} }) })
-    assert.match(JSON.stringify(tree), /发送时：/)
-    assert.doesNotMatch(JSON.stringify(tree).replace('投递状态不代表目标任务已完成。', ''), /任务完成|已完成/)
+    assert.doesNotMatch(JSON.stringify(tree), /发送时：|投递状态不代表/)
+    assert.doesNotMatch(JSON.stringify(tree), /任务完成|已完成/)
   }
 })
 test('native command cards describe the command and outcome instead of protocol names and IDs',()=>{
@@ -570,16 +570,13 @@ test('Plugin and Skills sources stay a multi-item list with an on-demand editor 
  const render=()=>{index=0;return scope.HubSettings({host:'local',sessions})}
  render();slots[0]={power:{supported:false},sources:[{id:'remote',kind:'git',location:'https://example.test/remote',subdir:'plugins/remote',targets:['dsh'],nativeStatus:{dsh:'skills-only'},updatedAt:1,release:'r1',packages:[{name:'remote',path:'.',displayName:'Remote Toolkit',description:'Remote summary',longDescription:'Long remote summary',version:'1.2.3',author:'team',category:'Engineering',logo:'assets/logo.png',skills:[{name:'example-skill',description:'Skill summary'}],agents:[{name:'reviewer',description:'Reviews changes'}],hooks:[{name:'PreToolUse',description:'Hook summary'}],commands:[{name:'build',description:'Build summary'}],rules:[{name:'discipline',description:'Rule summary'}],mcp:[{name:'remote-mcp',type:'http'}]}]},{id:'local',kind:'local',location:'/tmp/skills',targets:['dsh'],skills:['skills--local']}],targets:{dsh:'.agents/skills',codex:'.codex/skills',tclaude:'.tclaude/skills','directory-fixture':'/example/custom/skills'},profileTargets:{deepseek:'dsh',codex:'codex','codex-alt':'codex',tclaude:'tclaude','acp-with-skills':'directory-fixture'}}
  const closed=render(),text=JSON.stringify(closed)
- assert.match(text,/Remote Toolkit/);assert.match(text,/Remote summary/);assert.match(text,/local/);assert.match(text,/Plugin \/ Skills 来源/);assert.doesNotMatch(text,/Git 地址/)
+ assert.match(visibleText(closed),/插件与技能来源/);assert.match(visibleText(closed),/Git 仓库 · 1 个插件/);assert.doesNotMatch(visibleText(closed),/Remote summary|Remote Toolkit|点击查看详情/)
  const card=findNode(closed,node=>node.props?.className?.includes('kode-hub-sources-card'));assert.ok(findNode(card,node=>node.type==='ul'))
  assert.doesNotMatch(visibleText(closed),/nativeStatus|kode-agent-tag/)
- const logoNode=findNode(closed,node=>node.type===scope.SourceLogo),logo=findNode(logoNode.type(logoNode.props),node=>node.type==='img');assert.match(logo.props.src,/logo=remote&package=0&v=1/)
- const imageStyle={display:''};logo.props.onError({currentTarget:{style:imageStyle}});assert.equal(imageStyle.display,'none')
- const refreshedLogo=findNode(scope.SourceLogo({...logoNode.props,source:{...logoNode.props.source,updatedAt:2}}),node=>node.type==='img');assert.notEqual(refreshedLogo.props.key,logo.props.key);refreshedLogo.props.onLoad({currentTarget:{style:imageStyle}});assert.equal(imageStyle.display,'')
  assert.ok(findNode(closed,node=>node.props?.className==='kode-agent-row kode-source-card'),'source rows share the custom Agent row layout')
  const actions=findNode(closed,node=>node.props?.className==='kode-agent-row-actions kode-source-actions')
  assert.ok(actions);assert.deepEqual(actions.children.map(node=>node.children[0]),['详情','编辑','同步','移除'])
- assert.equal(actions.children[2].props['aria-label'],'更新并同步 Remote Toolkit')
+ assert.equal(actions.children[2].props['aria-label'],'更新并同步 remote')
  assert.equal(actions.children[3].props.className,'kode-source-remove')
  assert.match(source,/\.kode-agent-row-actions\{[^}]*justify-content:flex-end/)
   assert.match(source,/\.kode-source-remove\{--dsw-alias-button-primary-fill:var\(--dsw-alias-state-error-primary\)/)
@@ -587,6 +584,8 @@ test('Plugin and Skills sources stay a multi-item list with an on-demand editor 
  const preview=render(),dialog=findNode(preview,node=>node.type==='modal'&&node.props.open);assert.ok(dialog)
  const details=visibleText(dialog);assert.match(details,/Agent 同步/);assert.match(details,/DeepSeek Harness/);assert.match(details,/Skills 已同步/);assert.match(details,/example-skill/);assert.match(details,/Skill summary/);assert.match(details,/Subagents/);assert.match(details,/reviewer/);assert.match(details,/Reviews changes/);assert.match(details,/PreToolUse/);assert.match(details,/Hook summary/);assert.match(details,/\/build/);assert.match(details,/discipline/);assert.match(details,/Rule summary/);assert.match(details,/remote-mcp/);assert.match(details,/Long remote summary/);assert.match(details,/https:\/\/example.test\/remote/)
  const previewNode=findNode(dialog,node=>node.type===scope.SourcePreview),previewTree=previewNode.type(previewNode.props)
+ const version=findNode(previewTree,node=>node.type===scope.SettingsTag&&node.props?.tone==='version')
+ assert.equal(version.children[0],'v1.2.3')
  const syncSection=findNode(previewTree,node=>node.type===scope.SourcePreviewSection&&node.props.title==='Agent 同步（来源）');const syncTree=syncSection.type(syncSection.props);assert.ok(findNode(syncTree,node=>node.type==='check'&&node.props.className==='kode-source-sync-icon'))
  assert.match(source,/\.kode-source-dialog\{[^}]*max-height:min\(720px,calc\(100dvh - 64px\)\)/);assert.match(source,/\.kode-source-dialog :has\(>\.kode-source-preview\)\{[^}]*overflow-y:auto/)
  dialog.props.onClose();assert.equal(findNode(render(),node=>node.type==='modal').props.open,false)
@@ -2114,7 +2113,8 @@ test('sessions_send cards collapse to the two session names and title, with stat
   assert.match(shown, /代码评审/)
   assert.doesNotMatch(shown, /机密正文|发送时|发送会话消息|（当前）|投递状态/)
   assert.doesNotMatch(closed, /通信未成功/)
-  assert.match(text(card(true)), /发送会话消息 · 发送时：.*机密正文.*投递状态不代表目标任务已完成/)
+  assert.match(text(card(true)), /机密正文/)
+  assert.doesNotMatch(text(card(true)), /发送时：|投递状态不代表/)
   const expand = node => !node || typeof node !== 'object' ? node : Array.isArray(node) ? node.map(expand) : typeof node.type === 'function' ? expand(node.type(node.props)) : { ...node, children: expand(node.children) }
   const failed = JSON.stringify(expand(card(false, true)))
   assert.match(failed, /"className":"kode-relay-badge","data-badge":"fail"/, 'a failed send is told by the red corner badge')

@@ -263,37 +263,35 @@
         h(Button, { variant: 'outline', disabled: busy, onClick: () => setDraft(null) }, '取消'),
         h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.targets.length }, busy ? '保存中…' : draft.editing ? '保存修改' : '添加来源')))
     return h('div', { className: 'kode-settings-group kode-hub-settings' },
-      h(SettingsTitle, { icon: IconPluginPinwheelOutlineRegular }, 'Plugin / Skills 来源',
+      h(SettingsTitle, { icon: IconPluginPinwheelOutlineRegular }, '插件与技能来源',
         host !== 'local' && h(SettingsTag, { 'aria-label': '配置主机 ' + (hosts.find(row => row.id === host)?.name ?? host) }, hosts.find(row => row.id === host)?.name ?? host)),
       h(Failure, { text: error || agentError }),
       (!data || !agents) && !error && !agentError && h('p', { className: 'kode-config-note', role: 'status' }, '正在读取 Agent 和来源…'),
       data && agents && sources.length > 0 && h('div', { className: 'kode-settings-card kode-agent-list-card kode-hub-sources-card' },
         h('ul', { className: 'kode-agent-rows' }, ...sources.map(source => {
-          const presentation = sourcePresentation(source), packages = Array.isArray(source.packages) ? source.packages : []
+          const packages = Array.isArray(source.packages) ? source.packages : []
           const needsSync = !source.updatedAt || (Array.isArray(source.syncedTargets) &&
             (source.syncedTargets.length !== source.targets.length || source.targets.some(target => !source.syncedTargets.includes(target))))
           const failed = Object.values(source.nativeStatus ?? {}).some(status => typeof status === 'string' && status.startsWith('failed:'))
           const mcpFailed = Object.keys(mcpErrors).some(key => key.startsWith(source.id + '\0'))
           const editing = Boolean(draft?.editing && draft.id === source.id)
-          const meta = [
-            packages.length > 1 ? `${packages.filter(pkg => pkg.enabled ?? true).length}/${packages.length} 个插件已启用` : null,
-            source.targets.map(target => sourceTargetLabel(target, options)).join('、'),
+          const meta = [source.kind === 'git' ? 'Git 仓库' : '本地目录',
+            source.updatedAt || packages.length ? `${packages.length} 个插件` : null,
             needsSync ? '待同步' : failed ? '原生插件同步失败' : mcpFailed ? 'MCP 登录失败' : null,
           ].filter(Boolean)
           return h('li', { className: 'kode-agent-row kode-source-card', key: source.id },
             h('div', { className: 'kode-agent-row-head' },
-              h('button', { type: 'button', className: 'kode-source-summary', 'aria-label': '查看 ' + presentation.name + ' 详情', 'aria-haspopup': 'dialog', 'aria-expanded': previewId === source.id, onClick: () => openPreview(source.id) },
-                h(SourceLogo, { source, host, name: presentation.name }),
+              h('button', { type: 'button', className: 'kode-source-summary', 'aria-label': '查看 ' + source.id + ' 详情', 'aria-haspopup': 'dialog', 'aria-expanded': previewId === source.id, onClick: () => openPreview(source.id) },
+                h('span', { className: 'kode-source-avatar', 'aria-hidden': true }, h(IconPluginPinwheelOutlineRegular, { size: 18 })),
                 h('span', { className: 'kode-source-copy' },
-                  h('span', { className: 'kode-agent-name' }, presentation.name),
-                  h('span', { className: 'kode-source-description' }, presentation.description),
+                  h('span', { className: 'kode-agent-name' }, source.id),
                   h('span', { className: 'kode-agent-version-line kode-source-meta' }, meta.join(' · ')))),
               h('div', { className: 'kode-agent-row-actions kode-source-actions' },
-                h(Button, { size: 'sm', variant: 'outline', 'aria-label': `查看 ${presentation.name} 详情`, onClick: () => openPreview(source.id) }, '详情'),
-                h(Button, { size: 'sm', variant: 'outline', disabled: busy || Boolean(draft && !editing), 'aria-label': `编辑 ${presentation.name}`, 'aria-expanded': editing,
+                h(Button, { size: 'sm', variant: 'outline', 'aria-label': `查看 ${source.id} 详情`, onClick: () => openPreview(source.id) }, '详情'),
+                h(Button, { size: 'sm', variant: 'outline', disabled: busy || Boolean(draft && !editing), 'aria-label': `编辑 ${source.id}`, 'aria-expanded': editing,
                   onClick: () => editing ? setDraft(null) : edit(source) }, editing ? '收起' : '编辑'),
-                h(Button, { size: 'sm', variant: 'outline', disabled: busy || Boolean(draft), 'aria-label': `更新并同步 ${presentation.name}`, onClick: () => void operate({ action: 'sync-source', id: source.id }) }, '同步'),
-                h(Button, { size: 'sm', variant: 'primary', className: 'kode-source-remove', disabled: busy || Boolean(draft), 'aria-label': `移除 ${presentation.name}`,
+                h(Button, { size: 'sm', variant: 'outline', disabled: busy || Boolean(draft), 'aria-label': `更新并同步 ${source.id}`, onClick: () => void operate({ action: 'sync-source', id: source.id }) }, '同步'),
+                h(Button, { size: 'sm', variant: 'primary', className: 'kode-source-remove', disabled: busy || Boolean(draft), 'aria-label': `移除 ${source.id}`,
                   onClick: () => void operate({ action: 'remove-source', id: source.id }).then(ok => { if (ok && previewId === source.id) setPreviewId(null) }) },
                 '移除'))),
             h(Failure, { text: source.error }),
@@ -304,7 +302,7 @@
       data && agents && !draft && !options.size && unavailable.length > 0 && h('p', { className: 'kode-config-note' }, targetHelp),
       data && agents && h(Button, { variant: 'outline', className: 'kode-agent-add', disabled: busy || Boolean(draft) || !options.size, onClick: add }, h(IconPlusOutlineRegular, { size: 16 }), '添加来源'),
       draft && !draft.editing && form,
-      h(Modal, { open: Boolean(previewSource), title: previewSource ? sourcePresentation(previewSource).name : '插件详情', className: 'kode-source-dialog', closeLabel: '关闭', onClose: () => setPreviewId(null) },
+      h(Modal, { open: Boolean(previewSource), title: previewSource?.id ?? '来源详情', className: 'kode-source-dialog', closeLabel: '关闭', onClose: () => setPreviewId(null) },
         previewSource && h(Failure, { text: error }),
         previewSource && h(SourcePreview, {
           source: previewSource, packagePath: previewPackagePath, onPackageChange: setPreviewPackagePath, host, targetOptions: options,
@@ -314,15 +312,6 @@
           mcpHostName: hosts.find(row => row.id === host)?.name ?? host,
           onRefreshMcp: readMcpStatus, onRetryMcp: loginMcp,
         })))
-  }
-  function sourcePresentation(source) {
-    const packages = Array.isArray(source.packages) ? source.packages : []
-    if (packages.length === 1) return {
-      name: packages[0].displayName || packages[0].name || source.id,
-      description: packages[0].description || packages[0].longDescription || '查看插件包含的 Skills、Commands 和 MCP。',
-    }
-    if (packages.length > 1) return { name: source.id, description: `包含 ${packages.length} 个插件，点击查看详情。` }
-    return { name: source.id, description: source.location || '点击查看来源详情。' }
   }
   function SourceLogo({ source, packageIndex = 0, host, name }) {
     const packages = Array.isArray(source.packages) ? source.packages : []
@@ -454,7 +443,8 @@
           const name = pkg.displayName || pkg.name || pkg.path || pkg.key, enabled = pkg.enabled ?? true, key = keyOf(pkg)
           return h('li', { key: pkg.path ?? pkg.key ?? index, className: 'kode-package-item', 'data-selected': index === selectedIndex ? 'true' : 'false', 'data-enabled': enabled ? 'true' : 'false' },
             h('button', { type: 'button', className: 'kode-package-select', 'aria-pressed': index === selectedIndex, onClick: () => onPackageChange(pkg.path) },
-              h('strong', null, name),
+              h('strong', { className: 'kode-package-name' }, name,
+                pkg.version && h(SettingsTag, { tone: 'version', 'aria-label': '版本 ' + pkg.version }, /^v/i.test(pkg.version) ? pkg.version : 'v' + pkg.version)),
               (pkg.description || pkg.path) && h('span', null, pkg.description || pkg.path)),
             h('label', { className: 'kode-package-toggle' },
               !key && h('span', null, '需更新服务'),
