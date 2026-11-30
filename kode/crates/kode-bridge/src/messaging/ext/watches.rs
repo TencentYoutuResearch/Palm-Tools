@@ -3,10 +3,13 @@
 //! One dispatcher follows the durable extension event log (session turns,
 //! file/Git changes from [`fswatch`], events extensions publish) and a clock
 //! for time triggers ([`schedule`]), matches each event against enabled
-//! watches, folds bursts per watch, and runs the bot in
-//! the watch's own session - in dsh when it is up, else in the GUI runtime.
-//! Later runs of a watch continue that session while it stays open, so one
-//! kind of event keeps one conversation. The run's first completed turn
+//! watches, folds bursts per watch, and runs the bot in its main
+//! conversation, so the user follows one conversation per bot. The run
+//! arrives there as a session message from the watch (see [`super::relay`]);
+//! without messaging its text is typed in. Only a bot
+//! without a main conversation gets a session of the watch's own - in dsh when
+//! it is up, else in the GUI runtime - which later runs continue while it
+//! stays open. The run's first completed turn
 //! after its task is its result; the run log is
 //! the bot's 动态 feed. Loops are cut three ways: run sessions never trigger
 //! watches, a bot's own file edits do not wake it again, and every watch has
@@ -276,9 +279,14 @@ fn observe(hub: &Hub, state: &mut Dispatcher, session: u64, topic: &str, payload
         payload.clone()
     } else {
         super::tasks::observe(hub, session, topic, payload);
+        super::relay::observe_helper(hub, session, topic, payload);
         if let Ok(Some(run)) = gateway.store.run_by_session(session) {
-            follow_run(hub, state, &run, topic, payload);
-            return;
+            // A main conversation hosts runs between ordinary turns; once its
+            // run is done it is watched like any other conversation.
+            if run.finished.is_none() || main_owner(hub, session).is_none() {
+                follow_run(hub, state, &run, topic, payload);
+                return;
+            }
         }
         if !matches!(topic, "session.turn_completed" | "session.awaiting" | "session.exited") {
             return;
@@ -338,11 +346,21 @@ fn enrich(hub: &Hub, session: u64, payload: &Value) -> Value {
     payload
 }
 
+fn run_message_key(run: &str) -> String {
+    format!("run_message:{run}")
+}
+
 fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, topic: &str, payload: &Value) {
     if run.finished.is_some() {
         return;
     }
     let store = &hub.ext.store;
+    // Until the run's message reaches the main conversation, its turns are
+    // the user's own.
+    let message = store.state(&run_message_key(&run.id)).ok().flatten().and_then(|v| v.as_str().map(str::to_owned));
+    if message.is_some_and(|message| !super::relay::delivered(hub, &message)) {
+        return;
+    }
     let watch = state.watches.iter().find(|w| w.id == run.watch_id);
     let policy = watch.map(|w| w.spec.policy.notify.clone()).unwrap_or_else(|| "attention".into());
     let report = watch.filter(|w| w.spec.policy.report_to_main).map(|w| w.spec.name.clone());
@@ -376,8 +394,11 @@ fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, topic: &str, p
         state.settle(&run.bot, run.workspace.as_deref());
         notify(hub, run, status, &summary, &policy);
         hub.ext.watches.changed();
-        // A batch held back while this run worked may go now.
-        if let Some(batch) = state.pending.get_mut(&run.watch_id) {
+        // A batch held back while this run worked may go now; in the main
+        // conversation that is every watch of the bot.
+        let main = in_main(hub, run);
+        let watches = &state.watches;
+        for (_, batch) in state.pending.iter_mut().filter(|(id, _)| **id == run.watch_id || (main && watches.iter().any(|w| w.id == **id && w.bot == run.bot))) {
             batch.due = batch.due.min(Instant::now());
         }
     }
@@ -386,6 +407,10 @@ fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, topic: &str, p
 /// The conclusion goes to the bot's main conversation as a queued message,
 /// so the bot summarizes and reports what happened directly to the user.
 fn report_to_main(hub: &Hub, run: &RunRecord, watch: &str, summary: &str) {
+    // A run in the main conversation already answered there.
+    if in_main(hub, run) {
+        return;
+    }
     let text = format!(
         "【关注 · {watch}】你在独立会话里完成了这次关注任务，原始结论如下。请提炼核心结论、关键改动/发现以及需要用户决定的事项，用简明清晰的话直接汇报给用户（无需重复派发或给子会话发回执）：\n\n{}",
         summary.chars().take(SUMMARY_CHARS).collect::<String>()
@@ -423,7 +448,8 @@ async fn fire(hub: &Arc<Hub>, state: &mut Dispatcher) {
             continue;
         };
         let store = &hub.ext.store;
-        let running = store.open_runs().map(|runs| runs.iter().any(|r| r.watch_id == id)).unwrap_or(false);
+        // The main conversation follows one run at a time, whichever watch it is for.
+        let running = store.open_runs().map(|runs| runs.iter().any(|r| r.watch_id == id || (r.bot == watch.bot && in_main(hub, r)))).unwrap_or(false);
         let spent = store.runs_since(&id, crate::now_ms().saturating_sub(HOUR_MS)).unwrap_or(0);
         if running || spent >= watch.spec.policy.max_runs_per_hour {
             // One run per watch at a time; the budget refills over the hour.
@@ -507,7 +533,20 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
     };
     run.workspace = Some(workspace.to_string_lossy().into_owned());
     store.insert_run(&run)?;
-    let reuse = reusable(hub, watch, &workspace);
+    // A bot with a main conversation takes the run there as a session message
+    // from the watch, which waits for the conversation to be free.
+    let main_id = bot.main_session.as_ref().zip(hub.ctx.upgrade()).and_then(|(main, ctx)| ctx.runtimes.find(&main.runtime, &main.session_id));
+    if let Some(main_id) = main_id {
+        if let Some(message) = super::relay::post_run(hub, &bot, watch, &spec.name, &run_text(spec, &events, dropped, None), &run_id) {
+            store.set_state(&run_message_key(&run_id), &json!(message.id))?;
+            store.run_started(&run_id, main_id, bot.main_session.as_ref().map(|main| main.session_id.as_str()))?;
+            return Ok(workspace);
+        }
+    }
+    // Without messaging the text is typed into the live main conversation,
+    // dsh brings an unloaded one back, and only a bot without one gets a
+    // session of the watch's own.
+    let reuse = main_session(hub, &bot).or_else(|| if bot.main_session.is_some() { None } else { reusable(hub, watch, &workspace) });
     // A continued session already remembers the last conclusion.
     let last = if reuse.is_some() { None } else { store.last_summary(watch)? };
     let text = run_text(spec, &events, dropped, last);
@@ -532,7 +571,24 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
     }
 }
 
-/// One watch keeps one conversation: its earlier session, while it is still
+fn in_main(hub: &Hub, run: &RunRecord) -> bool {
+    run.session_id.and_then(|session| main_owner(hub, session)).as_deref() == Some(run.bot.as_str())
+}
+
+/// The bot's main conversation while it is open and its runtime is up; the
+/// same lookup as [`main_owner`], so the run is known to be in main.
+fn main_session(hub: &Hub, bot: &crate::messaging::bots::Bot) -> Option<(u64, Option<String>)> {
+    let main = bot.main_session.as_ref()?;
+    let ctx = hub.ctx.upgrade()?;
+    let id = ctx.runtimes.find(&main.runtime, &main.session_id)?;
+    let dto = ctx.runtimes.snapshot(id).filter(|dto| dto["status"] != "exited")?;
+    if !dto["runtime"].as_str().is_some_and(|runtime| ctx.runtimes.available(runtime)) {
+        return None;
+    }
+    Some((id, Some(main.session_id.clone())))
+}
+
+/// Without a main conversation, one watch keeps one conversation: its earlier session, while it is still
 /// open in the same folder and its runtime is up, takes the next run instead
 /// of a new session.
 fn reusable(hub: &Hub, watch: &str, workspace: &Path) -> Option<(u64, Option<String>)> {

@@ -50,12 +50,17 @@ pub fn release_held(hub: &Hub) {
 }
 
 /// Queue `text` into the bot's main conversation, where the bot reads it and
-/// talks to the user. `except` is a session that must not receive it.
+/// talks to the user. `except` is the session the text is about, which never
+/// receives it: over session messaging it is the sender. Without messaging
+/// the text is typed into the conversation.
 pub fn post_to_main(hub: &Hub, bot: &str, text: String, rid: String, except: Option<(u64, Option<String>)>) -> bool {
     let Some(ctx) = hub.ctx.upgrade() else { return false };
     let Ok((_, roster)) = crate::messaging::bots::roster(hub) else { return false };
     let Some(bot_def) = roster.bots.iter().find(|b| b.id == bot).cloned() else { return false };
     let Some(main) = bot_def.main_session.clone() else { return false };
+    if super::relay::post_to_main(hub, &bot_def, &text, &rid, except.as_ref().map(|(id, _)| *id)).is_some() {
+        return true;
+    }
     let (except_id, except_uuid) = except.unwrap_or_default();
 
     let snapshots = ctx.runtimes.snapshots();

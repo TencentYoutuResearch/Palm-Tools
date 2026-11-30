@@ -931,6 +931,12 @@ async fn exec_sessions_create(
         },
     )?;
 
+    // A bot hears back from its helper when the helper's turn ends, whether or
+    // not it remembers to reply.
+    if bot.is_some() {
+        super::relay::remember_helper(hub, &target_session_id, &caller.session_id, &message.id, &title, runtime_public_id);
+    }
+
     let response = json!({
         "created": true,
         "runtime": if actual_runtime == "gui" { "tui" } else { "dsh" },

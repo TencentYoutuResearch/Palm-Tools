@@ -248,6 +248,14 @@ impl Store {
         let rows = q.query_map(params![self.node_id, peer], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
+    /// When `source` last wrote to `target`, in milliseconds.
+    pub fn last_sent(&self, source: &str, target: &str) -> Result<Option<u64>> {
+        Ok(self.db.lock().query_row(
+            "SELECT max(json_extract(body,'$.created_at')) FROM messages WHERE source_session=?1 AND target_session=?2",
+            [source, target],
+            |r| r.get::<_, Option<u64>>(0),
+        )?)
+    }
     pub fn get(&self, id: &str) -> Result<Option<Message>> {
         let body: Option<String> = self
             .db

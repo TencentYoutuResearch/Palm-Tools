@@ -617,7 +617,7 @@ async fn until<F: Fn(&Value) -> bool>(s: &Server, what: &str, ok: F) -> Value {
 }
 
 #[tokio::test]
-async fn published_events_wake_a_bot_into_its_own_run_session() {
+async fn published_events_wake_a_bot_without_a_main_conversation_into_a_run_session() {
     let s = server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let _host = host(s.ctx.clone(), recorded.clone());
@@ -625,9 +625,6 @@ async fn published_events_wake_a_bot_into_its_own_run_session() {
     let work = tempfile::tempdir().unwrap();
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","persona":"You triage.","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
     let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
-    // Kit's main conversation, where run results are posted.
-    publish_as(&s.ctx, "gui:main", "claude", "idle", json!([]));
-    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
 
     let bad = client
         .post(format!("{}/api/v1/messaging/workbench/watches", s.url))
@@ -690,30 +687,6 @@ async fn published_events_wake_a_bot_into_its_own_run_session() {
     let view = until(&s, "settled runs", |_| true).await;
     assert_eq!(view["runs"].as_array().unwrap().len(), 1, "a run's own turn never triggers a watch");
 
-    for _ in 0..100 {
-        if recorded.lock().inputs.len() >= 2 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    let posted = recorded.lock().inputs.get(1).cloned().unwrap_or_default();
-    assert!(posted.contains("【关注 · Mentions】") && posted.contains("Build is green"), "the conclusion reaches the main conversation: {posted}");
-    // The main conversation answering that is no reason to wake Kit again.
-    publish_as(
-        &s.ctx,
-        "gui:main",
-        "claude",
-        "idle",
-        json!([
-            {"key":"m1","kind":"session.status","payload":{"status":"busy"}},
-            {"key":"m2","kind":"message","payload":{"id":"m2","role":"assistant","text":"Noted."}},
-            {"key":"m3","kind":"session.status","payload":{"status":"idle"}},
-        ]),
-    );
-    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
-    let view = until(&s, "settled runs", |_| true).await;
-    assert_eq!(view["runs"].as_array().unwrap().len(), 1, "a bot's main conversation never triggers its own watches");
-
     // The same kind of event again continues the watch's session.
     publish_event(json!({"room":"general","text":"@Kit is the deploy done?"})).await.unwrap().error_for_status().unwrap();
     let view = until(&s, "the second run to start", |v| v["runs"].as_array().unwrap().len() == 2 && v["runs"][0]["status"] == "running").await;
@@ -738,6 +711,144 @@ async fn published_events_wake_a_bot_into_its_own_run_session() {
 
     let seen = watches(&s, json!({"action":"seen","bot":kit_id})).await;
     assert!(seen["unseen"].get(&kit_id).is_none());
+}
+
+#[tokio::test]
+async fn a_bot_with_a_main_conversation_takes_every_run_there() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let client = reqwest::Client::new();
+    let work = tempfile::tempdir().unwrap();
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","persona":"You triage.","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
+    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    publish_as(&s.ctx, "gui:main", "claude", "idle", json!([]));
+    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
+    let main = s.ctx.runtimes.find("gui", "gui:main").unwrap();
+    watches(&s, json!({"action":"upsert","bot":kit_id,"spec":{"name":"Mentions","on":{"topic":"kode.team/mention"},"do":"Answer the mention.","policy":{"coalesce_secs":0}}})).await;
+    watches(&s, json!({"action":"upsert","bot":kit_id,"spec":{"name":"Alerts","on":{"topic":"kode.team/alert"},"do":"Look at the alert.","policy":{"coalesce_secs":0}}})).await;
+    watches(&s, json!({"action":"upsert","bot":kit_id,"spec":{"name":"Turns","on":{"topic":"session.turn_completed"},"do":"Summarize.","policy":{"coalesce_secs":0}}})).await;
+    let team = grant(&s, "kode.team", &["events.publish"]).await;
+    let publish_event = |name: &str, payload: Value| client.post(format!("{}/api/ext/v1/events/publish", s.url)).bearer_auth(team.clone()).json(&json!({"name":name,"payload":payload})).send();
+    let finish = |key: &str, text: &str| {
+        publish_as(
+            &s.ctx,
+            "gui:main",
+            "claude",
+            "idle",
+            json!([
+                {"key":format!("{key}a"),"kind":"session.status","payload":{"status":"busy"}},
+                {"key":format!("{key}b"),"kind":"message","payload":{"id":format!("{key}b"),"role":"assistant","text":text}},
+                {"key":format!("{key}c"),"kind":"session.status","payload":{"status":"idle"}},
+            ]),
+        );
+    };
+
+    publish_event("mention", json!({"text":"@Kit can you check the build?"})).await.unwrap().error_for_status().unwrap();
+    let view = until(&s, "the run to start", |v| v["runs"].as_array().unwrap().iter().any(|r| r["status"] == "running")).await;
+    assert_eq!(view["runs"][0]["session_id"], main, "the run goes into the main conversation");
+    let task = inputs_containing(&recorded, "@Kit can you check the build?").await;
+    assert!(task.contains("Answer the mention."), "{task}");
+    // Another watch waits for the main conversation instead of opening a session.
+    publish_event("alert", json!({"text":"disk almost full"})).await.unwrap().error_for_status().unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(until(&s, "runs", |_| true).await["runs"].as_array().unwrap().len(), 1);
+
+    finish("m1", "Build is green.");
+    let view = until(&s, "the alert run to start", |v| v["runs"].as_array().unwrap().len() == 2 && v["runs"][0]["status"] == "running").await;
+    assert_eq!(view["runs"][1]["summary"], "Build is green.");
+    assert_eq!(view["runs"][0]["session_id"], main);
+    inputs_containing(&recorded, "disk almost full").await;
+    finish("m2", "Cleaned the cache.");
+    let view = until(&s, "the alert run to finish", |v| v["runs"][0]["status"] == "completed").await;
+    assert_eq!(view["runs"][0]["summary"], "Cleaned the cache.");
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let view = until(&s, "settled runs", |_| true).await;
+    assert_eq!(view["runs"].as_array().unwrap().len(), 2, "the main conversation's turns never wake its own bot");
+    assert!(recorded.lock().creates.is_empty(), "no new session while the main conversation is open");
+    assert!(!recorded.lock().inputs.iter().any(|t| t.contains("你在独立会话里完成了")), "a run in main is not reported back into itself");
+}
+
+async fn messages_to(s: &Server, target: &str, what: &str, ok: impl Fn(&crate::messaging::model::Message) -> bool) -> crate::messaging::model::Message {
+    for _ in 0..200 {
+        if let Some(found) = s.hub.store.messages().unwrap().into_iter().find(|m| m.target.session_id == target && ok(m)) {
+            return found;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("no message for {what}: {:?}", s.hub.store.messages().unwrap());
+}
+
+#[tokio::test]
+async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let http = reqwest::Client::new();
+    let work = tempfile::tempdir().unwrap();
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
+    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    // Published through the runtime API, the main conversation is a messaging principal.
+    let published: Value = http.post(format!("{}/api/v1/messaging/runtime/publish", s.url)).bearer_auth(ADMIN)
+        .json(&json!({"runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":"gui:main","dto":{"title":"Kit","backend_key":"claude","status":"idle","cwd":work.path()},"events":[]}]}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let main = published["sessions"][0]["id"].as_u64().unwrap();
+    let main_principal = format!("kode:runtime:gui:{main}");
+    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
+
+    // A watch run arrives as a message from the watch.
+    watches(&s, json!({"action":"upsert","bot":kit_id,"spec":{"name":"Mentions","on":{"topic":"kode.team/mention"},"do":"Answer the mention.","policy":{"coalesce_secs":0}}})).await;
+    let team = grant(&s, "kode.team", &["events.publish"]).await;
+    http.post(format!("{}/api/ext/v1/events/publish", s.url)).bearer_auth(&team).json(&json!({"name":"mention","payload":{"text":"@Kit check the build"}})).send().await.unwrap().error_for_status().unwrap();
+    let run_message = messages_to(&s, &main_principal, "the watch run", |m| m.content.contains("@Kit check the build")).await;
+    assert!(run_message.source.session_id.starts_with("kode:notice:watch:"), "{run_message:?}");
+    assert_eq!(run_message.title.as_deref(), Some("关注 · Mentions"));
+    assert!(!run_message.interrupt, "a run waits for the conversation's current turn");
+    let view = until(&s, "the run to start", |v| v["runs"].as_array().unwrap().iter().any(|r| r["status"] == "running")).await;
+    assert_eq!(view["runs"][0]["session_id"], main);
+    let typed = inputs_containing(&recorded, "@Kit check the build").await;
+    assert!(typed.starts_with(&format!("[Session message {}", run_message.id)), "{typed}");
+    let finish = |native: &str, key: &str, text: &str| {
+        publish_as(&s.ctx, native, "claude", "idle", json!([
+            {"key":format!("{key}a"),"kind":"session.status","payload":{"status":"busy"}},
+            {"key":format!("{key}b"),"kind":"message","payload":{"id":format!("{key}b"),"role":"assistant","text":text}},
+            {"key":format!("{key}c"),"kind":"session.status","payload":{"status":"idle"}},
+        ]));
+    };
+    finish("gui:main", "m1", "Build is green.");
+    let view = until(&s, "the run to finish", |v| v["runs"][0]["status"] == "completed").await;
+    assert_eq!(view["runs"][0]["summary"], "Build is green.");
+    assert!(recorded.lock().creates.is_empty());
+
+    // A helper the bot dispatched answers its assignment when its turn ends.
+    let credential: Value = http.post(format!("{}/api/v1/messaging/native/{main}/credential", s.url)).bearer_auth(ADMIN).send().await.unwrap().json().await.unwrap();
+    let spawned: Value = http.post(format!("{}/api/v1/messaging/session-tools/call", s.url)).bearer_auth(credential["token"].as_str().unwrap())
+        .json(&json!({"name":"kode_sessions_create","arguments":{"title":"调研-构建","task":"Find why CI is slow","idempotency_key":"helper-1","cwd":work.path(),"runtime":"tui"}}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let helper = spawned["target"]["session_id"].as_str().unwrap().to_owned();
+    let assignment = spawned["message_id"].as_str().unwrap().to_owned();
+    finish("gui:1:1", "h1", "CI waits on a cold cache.");
+    let reply = messages_to(&s, &main_principal, "the helper's conclusion", |m| m.source.session_id == helper).await;
+    assert_eq!(reply.in_reply_to.as_deref(), Some(assignment.as_str()), "the conclusion replies to the assignment");
+    assert_eq!(reply.content, "CI waits on a cold cache.");
+    assert_eq!(reply.title.as_deref(), Some("回复：调研-构建"));
+    inputs_containing(&recorded, "CI waits on a cold cache.").await;
+
+    // A helper that replied by itself is not echoed.
+    s.hub.send(&helper, crate::messaging::model::SendRequest {
+        source: Some(helper.clone()),
+        target: crate::messaging::model::Address { node_id: s.hub.node_id().into(), session_id: main_principal.clone() },
+        content: "Warmed the cache; CI takes 4 minutes now.".into(),
+        title: Some("回复：调研-构建".into()),
+        idempotency_key: "helper-own-reply".into(),
+        in_reply_to: Some(assignment.clone()),
+        interrupt: false,
+        ttl_seconds: 600,
+    }).unwrap();
+    finish("gui:1:1", "h2", "Warmed the cache; CI takes 4 minutes now.");
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let from_helper = s.hub.store.messages().unwrap().into_iter().filter(|m| m.source.session_id == helper && m.target.session_id == main_principal).count();
+    assert_eq!(from_helper, 2, "one automatic conclusion and the helper's own reply");
 }
 
 #[tokio::test]

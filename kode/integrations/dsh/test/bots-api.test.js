@@ -131,6 +131,30 @@ test('a watch run starts the bot in the watched folder at the capped mode, keyed
   await assert.rejects(runBotForWatch(ctx, backend, { bot_id: 'gone', task: 'x' }, 'r'), /不存在/)
 })
 
+test('a watch run goes into the bot main conversation while it exists instead of a new session', async () => {
+  const created = [], prompted = []
+  const roster = { bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude', permission_ceiling: 'acceptEdits', main_session: { runtime: 'dsh', session_id: 'main-1' } }], workspaces: { b1: '/bots/b1' } }
+  let archived = [], listed = [{ sessionId: 'main-1' }]
+  const signal = new AbortController().signal
+  const services = {
+    kodeAgents: runtime,
+    kodeSessionCreator: { create: async input => { created.push(input); return { address: { session_id: 'fresh' } } } },
+    sessionController: { list: async () => ({ items: listed }), prompt: async (input, given) => { prompted.push([input, given]); return { accepted: true } } },
+    workspaceRegistry: { get archivedSessionIds() { return archived }, list: () => [], resolveByPath: async () => ({}), create: async () => {} },
+  }
+  const ctx = { get: name => services[name] }
+  const backend = { call: async () => roster }
+  assert.equal(await runBotForWatch(ctx, backend, { bot_id: 'b1', task: '企微新消息', workspace: '/repo' }, 'watch.run-1', signal), 'main-1')
+  assert.deepEqual(created, [])
+  assert.deepEqual(prompted[0][0], { sessionId: 'main-1', requestId: 'watch.run-1', mode: 'queue', content: [{ type: 'text', text: '企微新消息' }] })
+  assert.equal(prompted[0][1], signal)
+  archived = ['main-1']
+  assert.equal(await runBotForWatch(ctx, backend, { bot_id: 'b1', task: 'x', workspace: '/repo' }, 'watch.run-2'), 'fresh', 'an archived main conversation is not revived')
+  archived = []; listed = []
+  assert.equal(await runBotForWatch(ctx, backend, { bot_id: 'b1', task: 'x', workspace: '/repo' }, 'watch.run-3'), 'fresh')
+  assert.equal(prompted.length, 1)
+})
+
 test('watch actions pass through to Kode as its own actions', async () => {
   let handler
   const calls = []
@@ -320,4 +344,13 @@ test('a newly configured bot greets the user in read-only mode with its tone, sk
   const second = await post({ action: 'greet', id: 'b1' })
   assert.deepEqual(second.body, { sessionId: 'greet-1', alreadyStarted: true })
   assert.equal(created.length, 1, 'second greet reuses the live main session')
+
+  // `/new` in the main conversation replaces it with a fresh main conversation that keeps the persona.
+  const fresh = await post({ action: 'greet', id: 'b1', force: true, fresh: true })
+  assert.deepEqual(fresh.body, { sessionId: 'greet-1' })
+  assert.equal(created.length, 2)
+  assert.match(created[1].task, /你是大管家。/)
+  assert.match(created[1].task, /\/new/)
+  assert.doesNotMatch(created[1].task, /第一次碰面/)
+  assert.deepEqual(mainSession, { runtime: 'dsh', session_id: 'greet-1' })
 })

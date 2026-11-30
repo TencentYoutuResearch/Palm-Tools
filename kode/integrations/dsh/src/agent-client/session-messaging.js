@@ -37,7 +37,10 @@
       const localTitle = nodeId == null || nodeId === directory.nodeId ? local.byId[sessionId]?.title : undefined
       const title = localTitle || row?.title
       // IDs are routing addresses, never a human-facing substitute for names.
-      return title && title !== sessionId && !/^session-[0-9a-f-]+$/i.test(title) ? title : directory.error || !row ? '会话名称暂不可用' : '未命名会话'
+      if (title && title !== sessionId && !/^session-[0-9a-f-]+$/i.test(title)) return title
+      // Watches and the task board write as Kode itself.
+      if (sessionId?.startsWith('kode:notice:')) return 'Kode 通知'
+      return directory.error || !row ? '会话名称暂不可用' : '未命名会话'
     }
   }
   // Presentation only: match the complete authenticated incoming envelope, never

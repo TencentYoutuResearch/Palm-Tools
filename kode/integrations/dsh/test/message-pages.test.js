@@ -126,6 +126,14 @@ test('automatic relay fits the full input object and preserves full-text continu
   )
 })
 
+test('a Kode notice asks for a report to the user instead of a reply to the notice', () => {
+  const notice = relayInput({ ...message('【关注 · 企微】有新消息'), source: { node_id: 'a', session_id: 'kode:notice:watch:w1' } }, 'id').content[0].text
+  assert.match(notice, /Kode notice/)
+  assert.match(notice, /Do not answer it with kode_sessions_send/)
+  assert.doesNotMatch(notice, /in_reply_to=/)
+  assert.match(relayInput(message('do this'), 'id').content[0].text, /in_reply_to=/)
+})
+
 test('title is preserved independently of the body and its continuation offsets', () => {
   const title = '审阅 "SSH" 状态 🦊'
   const source = { ...message('🦊'.repeat(4000)), title, in_reply_to: 'original' }

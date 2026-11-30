@@ -247,7 +247,7 @@ export class RuntimeBridge {
     }
     if (kind === 'bot_run') {
       const { runBotForWatch } = await import('./bots-api.js')
-      const sessionId = await runBotForWatch(this.ctx, this.backend, payload, id)
+      const sessionId = await runBotForWatch(this.ctx, this.backend, payload, id, this.stop.signal)
       // Kode follows the run by its routing id; wait for the first publication.
       for (let attempt = 0; attempt < 40 && !this.ids.get(sessionId); attempt++) {
         await this.publish()
