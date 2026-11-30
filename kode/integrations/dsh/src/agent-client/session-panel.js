@@ -191,7 +191,7 @@
         return error ? { ...base, pending: null, error: { url, text: error } } : { ...base, pending: null, error: null, hidden: [...base.hidden, url] }
       })
       // Keep keyboard focus in the list: the row that took the removed row's place, else the one before it.
-      if (!error && neighbour) requestAnimationFrame?.(() => neighbour.querySelector?.('[data-row-part=body]')?.focus())
+      if (!error && neighbour) globalThis.requestAnimationFrame?.(() => neighbour.querySelector?.('[data-row-part=body]')?.focus())
     }
     const props = (url, name) => ({
       label: `从此会话移除 ${name}`, hint: `仅从此会话移除，不会修改${noun}本身`,

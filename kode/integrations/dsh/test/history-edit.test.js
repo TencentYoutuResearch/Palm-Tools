@@ -353,3 +353,43 @@ test('history edits keep the host selected when the editor opened and refuse a l
   await assert.rejects(binding.editHistory(5, 'edited', 'request', host), /不同的会话/)
   assert.deepEqual(opened, [])
 })
+
+for (const type of ['codex','claude']) test(type+' clears the current durable session and starts a fresh CLI context on the next message', async t => {
+  const {clearConversation} = await import('../src/session-clear.js')
+  const {sessionPanelProjection} = await import('../src/session-panel-data.js')
+  const root = await mkdtemp(join(tmpdir(),'kode-clear-')), log = join(root,'wire.jsonl')
+  t.after(()=>rm(root,{recursive:true,force:true}))
+  const profile = {id:'fixture',name:'Custom CLI',type,executable:process.execPath,
+    args:[fileURLToPath(new URL(type==='codex'?'./fixture-codex-server.js':'./fixture-acp-server.js',import.meta.url))],
+    env:{KODE_FIXTURE_RPC_LOG:log,KODE_ACP_FIXTURE_LOG:log}}
+  const profiles=await new AgentProfiles(join(root,'profiles.json')).open([profile])
+  await profiles.bind('source','fixture')
+  await profiles.patchBinding('source',{threadId:'old-thread',agentSwitchBootstrap:true})
+  const header={...Session.create('source').header,cwd:root,title:'Keep my title'}
+  const session=Session.create('source',history(),header)
+  const agent={id:'source',session,inbox:{nextStep:[],nextTurn:[]},runMaintenance:fn=>fn(),
+    ctx:{sessions:{flush:async()=>true},parallel:async()=>{},get:()=>undefined,tools:{}}}
+  await clearConversation(agent,{profiles,adapter:{closeSession:async()=>{}}})
+  const events=session.snapshotEvents()
+  assertReleasedV4Relationships({header, events, inheritedEventCount:0}, KNOWN_SESSION_EVENT_TYPES)
+  agent.session=Session.create('source',events,header)
+  assert.equal(agent.session.header.title,'Keep my title')
+  assert.equal(agent.session.deriveMessages().some(m=>m.content?.some(b=>b.text?.includes('EARLIER'))),false)
+  const state=events.reduce(historyEditProjection.apply,historyEditProjection.init())
+  assert.deepEqual(state.ranges,[{from:0,through:events.at(-1).seq}])
+  assert.deepEqual(sessionPanelProjection.apply({...sessionPanelProjection.init(),relays:[{id:'old'}]},events.at(-1)),sessionPanelProjection.init())
+  assert.deepEqual(profiles.binding('source').supersededThreads,['old-thread'])
+  // Simulate a crash between publishing the boundary and updating the CLI binding.
+  await profiles.patchBinding('source',{clearBoundary:null,threadId:'old-thread'})
+  agent.ctx.sessionProjections={stateOf:()=>state}
+  const adapter=new AgentRuntimeAdapter({agents:{get:()=>agent},sessionProjections:{stateOf:()=>({lastTurn:4,lastStepBoundary:{kind:'start',step:1}})}},profiles,
+    {recordNative:()=>{},resolveProfile:async p=> type==='claude'?{...p,type:'custom',protocol:'acp'}:p})
+  try {
+    for await (const chunk of adapter.stream({...selection,model:type==='codex'?'fixture':'fixture-fast',sessionId:'source',tools:[],
+      messages:[{id:'next',role:'user',source:{kind:'user'},content:[{type:'text',text:'FRESH_INPUT'}]}]})) {}
+    const wire=await readFile(log,'utf8')
+    assert.match(wire,/FRESH_INPUT/)
+    assert.doesNotMatch(wire,/old-thread|EARLIER_|ORIGINAL_TO_EDIT|EXCLUDED_/)
+    assert.equal(profiles.binding('source').profile.id,'fixture')
+  } finally {await adapter.close()}
+})

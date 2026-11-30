@@ -22,6 +22,14 @@ body[data-ds-dark-theme] [data-review-status=open]{--kode-review-fill:#3fb950}bo
 [data-kode-panel-row]:has(>button[aria-expanded=true])>[data-row-part=trailing]{transform:rotate(180deg)}
 /* Kode's own card lists keep one line per item: the detail trails the title and the disclosure still shows everything. */
 [data-kode-panel-row][data-kode-compact] [data-row-part=lines]{flex-direction:row;align-items:baseline;gap:6px}
+/* Session-only remove: replaces the trailing chevron while the row is hovered or holds focus; always shown on touch, while busy or after a failure. */
+[data-kode-panel-row]>.kode-panel-remove{display:none;flex:none;place-items:center;width:22px;height:22px;margin-inline-start:auto;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
+[data-kode-panel-row]>.kode-panel-remove[aria-disabled=true]{cursor:default}
+[data-kode-panel-row]>.kode-panel-remove:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+@media(hover:hover){[data-kode-panel-row]:is(:hover,:focus-within)>.kode-panel-remove{display:inline-grid}[data-kode-panel-row]:is(:hover,:focus-within):has(>.kode-panel-remove)>[data-row-part=trailing]{display:none}.kode-panel-remove:not([aria-disabled=true]):hover{color:var(--dsw-alias-state-error-primary);background:var(--dsw-alias-interactive-bg-hover)}}
+@media(hover:none){[data-kode-panel-row]>.kode-panel-remove{display:inline-grid}[data-kode-panel-row]:has(>.kode-panel-remove)>[data-row-part=trailing]{display:none}}
+:is([data-kode-removing],[data-kode-remove-failed])>.kode-panel-remove{display:inline-grid}:is([data-kode-removing],[data-kode-remove-failed])>[data-row-part=trailing]{display:none}
+.kode-panel-row-error{padding:0 6px 4px 30px}
 [data-kode-panel-row][data-kode-compact] [data-row-part=content]{flex:0 1 auto}
 [data-kode-panel-row][data-kode-compact] [data-row-part=content]{min-width:2em}
 .kode-sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}

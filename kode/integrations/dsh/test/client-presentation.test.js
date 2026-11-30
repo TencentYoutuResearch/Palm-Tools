@@ -1555,35 +1555,77 @@ test('goal dock pause, resume and clear controls retain the current session iden
  assert.equal(strip({sessionId:'session-goal-fixture',useProjection:()=>null}),null)
 })
 
-test('/clear creates a same-name fresh session for each Agent without copying its old thread', async () => {
-  for (const type of ['codex', 'claude', 'cursor', 'codebuddy', 'custom', 'dsh']) {
-    const contributions = [], calls = [], title = 'Keep this conversation name', original = 'source-session'
-    const agentDirectory = { currentProfile: { id: 'selected-agent', type }, profiles: [], selection: { provider: 'kode-agent-selected-agent', model: 'fixture', reasoningEffort: 'high' }, fast: true, models: [{ id: 'fixture', fastCapability: {} }], binding: { nativeThreadId: 'old-native-thread' } }
+test('/clear empties the current session in place on its Host, keeps the current view and never creates one; /new still starts fresh', async () => {
+  const agentDirectory = { currentProfile: { id: 'selected-agent', type: 'codex' }, profiles: [], selection: { model: 'fixture' }, models: [] }
+  const setup = ({ host, answer }) => {
+    const contributions = [], calls = [], notices = [], original = 'source-session'
     const sessions = {
-      list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: { [original]: { title, cwd: '/srv/project/worktree' } } }) },
-      binding: () => undefined,
+      list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: { [original]: { title: 'Keep', cwd: '/srv/project' } } }) },
+      binding: () => ({ ctx: { get: () => ({ input: { for: () => ({ notify: (kind, text) => notices.push([kind, text]) }) } }) } }),
       create: async input => { calls.push(['create', input]); return 'new-session' },
-      using: async (id, _options, run) => run({ binding: { session: { rename: async name => { calls.push(['rename', id, name]); return { ok: true } } } } }),
+      refresh: async () => { calls.push(['refresh']) },
     }
-    const workspace = { workspaceId: 'checkout', path: '/srv/project/worktree', sessionIds: [original] }
+    const json = body => ({ ok: true, status: 200, json: async () => body })
+    const fetchAny = async (url, init, via) => {
+      if (String(url).includes('/api/kode/session-clear')) { calls.push(['clear', JSON.parse(init.body), init.method, init.headers['content-type'], via]); return answer() }
+      if (String(url).includes('/api/kode/agents')) { if (!init?.body && String(url).includes('session_id=' + original)) calls.push(['card', via]); return json(agentDirectory) }
+      return json({})
+    }
+    const transport = host === 'local' ? undefined : { current: host, subscribe: () => () => {}, getSnapshot: () => ({ current: host }), path: url => url, fetch: fetchAny }
     const c = client(undefined, { agentDirectory }, {
+      ...(transport ? { kodeTransport: transport } : {}),
       sessions, inputTriggers: { sessionOf: () => ({}), registerSource: () => () => {} },
-      commandUi: { candidates: async () => [], register: value => { contributions.push(value); return () => {} }, decorate: () => () => {} },
+      commandUi: { candidates: async () => [], register: value => { contributions.push(value); return () => {} }, decorate: value => { contributions.push(value); return () => {} } },
       remote: { commands: { list: async () => ({ ok: true, value: [] }) } },
-      get: name => name === 'uiWorkspace' ? { openSession: async id => calls.push(['open', id]) } : name === 'workspaces' ? { list: { getSnapshot: () => ({ items: [workspace] }) } } : undefined,
-    })
+      get: name => name === 'uiWorkspace' ? { clearMain: () => calls.push(['clearMain']), openSession: async id => calls.push(['open', id]) } : name === 'workspaces' ? { list: { getSnapshot: () => ({ items: [] }) } } : undefined,
+    }, { setTimeout, clearTimeout, ...(transport ? {} : { fetch: fetchAny }) })
     const render = c.ctx.slots.entries('conversation.input.model')[0].component
-    render({ sessionId: original, sessions }); await new Promise(resolve => setImmediate(resolve))
-    const clear = contributions.find(value => value.name === 'clear')
-    assert.ok(clear?.available({ sessionId: original }), type)
+    render({ sessionId: original, sessions })
+    return { c, calls, notices, original, transport, openOther: () => calls.push(['open', 'other-session']), command: name => contributions.find(value => value.name === name) }
+  }
+  for (const host of ['local', 'ssh-m4']) {
+    const { calls, notices, original, command } = setup({ host, answer: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }) })
+    await new Promise(resolve => setImmediate(resolve)); calls.length = 0
+    const clear = command('clear')
+    assert.ok(clear.available({ sessionId: original }), host)
+    assert.match(clear.description(), /保留会话和设置/)
+    // A second trigger while the first runs joins it: one request, one reload.
     await Promise.all([clear.ui.run({ sessionId: original }), clear.ui.run({ sessionId: original })])
+    const viaExpected = host === 'local' ? undefined : host
+    assert.deepEqual(calls.filter(row => row[0] === 'clear'), [['clear', { sessionId: original }, 'POST', 'application/json', viaExpected]], host)
+    assert.equal(calls.filter(row => row[0] === 'create').length, 0, 'clear never creates a session')
+    assert.deepEqual(calls.filter(row => ['clearMain', 'refresh', 'open'].includes(row[0])), [], 'the view is never torn down or navigated')
+    assert.deepEqual(calls.filter(row => row[0] === 'card'), [['card', viaExpected]], 'the card rereads the same session on its Host')
+    assert.ok(calls.findIndex(row => row[0] === 'card') > calls.findIndex(row => row[0] === 'clear'))
+    assert.deepEqual(notices, [])
+    // Once settled, /clear may run again.
+    await clear.ui.run({ sessionId: original })
+    assert.equal(calls.filter(row => row[0] === 'clear').length, 2)
+    // /new keeps starting a separate session.
+    calls.length = 0
+    await command('new').ui.run({ sessionId: original })
     assert.equal(calls.filter(row => row[0] === 'create').length, 1)
-    assert.deepEqual({ ...calls[0][1] }, { workspaceId: 'checkout', agentPreset: 'kode-native' })
-    assert.deepEqual(calls.find(row => row[0] === 'rename'), ['rename', 'new-session', title])
-    assert.deepEqual(calls.at(-1), ['open', 'new-session'])
-    const selected = c.requests.find(row => row.action === 'select')
-    assert.equal(selected.sessionId, 'new-session'); assert.equal(selected.profileId, 'selected-agent'); assert.equal(selected.fast, true)
-    assert.equal(selected.reasoningEffort, 'high'); assert.equal(selected.model, 'fixture'); assert.equal(selected.threadId, undefined)
+    assert.equal(calls.filter(row => row[0] === 'clear').length, 0)
+  }
+  for (const [answer, message] of [
+    [async () => ({ ok: false, status: 409, json: async () => ({ error: '会话正在运行，请先停止。' }) }), '会话正在运行，请先停止。'],
+    [async () => ({ ok: false, status: 500, json: async () => { throw new Error('html') } }), '清空会话失败（HTTP 500），请重试。'],
+    [async () => { throw new Error('offline') }, '无法连接主机，会话未清空，请重试。'],
+  ]) {
+    const { calls, notices, original, command } = setup({ host: 'ssh-m4', answer })
+    await new Promise(resolve => setImmediate(resolve)); calls.length = 0
+    await command('clear').ui.run({ sessionId: original })
+    assert.deepEqual(notices, [['error', message]])
+    assert.equal(calls.filter(row => ['create', 'clearMain', 'open'].includes(row[0])).length, 0, 'a failed clear leaves the view alone')
+  }
+  // The person opened another session on the same Host, or switched Host, during the request: nothing pulls them back.
+  for (const [elsewhere, opened] of [[c => c.openOther(), [['open', 'other-session']]], [c => { c.transport.current = 'local' }, []]]) {
+    const moved = setup({ host: 'ssh-m4', answer: async () => { elsewhere(moved); return { ok: true, status: 200, json: async () => ({ ok: true }) } } })
+    await new Promise(resolve => setImmediate(resolve)); moved.calls.length = 0
+    await moved.command('clear').ui.run({ sessionId: moved.original })
+    assert.deepEqual(moved.calls.filter(row => ['clearMain', 'open'].includes(row[0])), opened, 'only the person\'s own navigation')
+    assert.deepEqual(moved.calls.filter(row => row[0] === 'card'), [['card', 'ssh-m4']], 'only the cleared session card on its own Host is reread')
+    assert.deepEqual(moved.notices, [])
   }
 })
 
@@ -1958,7 +2000,7 @@ test('Kode review, subagent and communication rows stay one line and show three 
   assert.ok(tree.children[0].every(item => item.children[0].props.compact === true))
   assert.equal(folds[0].label, '显示另外 2 项', 'the native fold still reveals every item')
   assert.match(source, /\[data-kode-panel-row\]\[data-kode-compact\] \[data-row-part=lines\]\{flex-direction:row/)
-  assert.match(source, /renderRow: row => h\(SessionPanelRow, \{ key: row\.url, href: row\.url, compact: true,/)
+  assert.match(source, /renderRow: row => h\(React\.Fragment, \{ key: row\.url \}, h\(SessionPanelRow, \{ href: row\.url, compact: true,/)
   const sub = scope.SessionPanelRow({ label: '一个很长的外部 CLI 子 Agent 标题', hint: '等待操作', detail: 'gpt-5-codex', compact: true })
   const [icon, lines] = sub.children[0].children[0]
   assert.equal(icon.props.title, '等待操作', 'the status dot names its state on hover')
@@ -2692,4 +2734,80 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   assert.match(source, /\.kode-account-seg>button\[aria-selected=true\]\{/)
   assert.match(source, /\.kode-account-device-icon>i\[data-online\]\{background:#1a7f37\}/)
   assert.match(source, /@container\(max-width:520px\)\{\.kode-account-row\{flex-wrap:wrap/)
+})
+
+test('review links remove from this session only: keyboard, fold, focus and inline errors', async () => {
+  const state = [], requests = []
+  let cursor = 0, answer = { ok: true }, focused = null
+  const slice = (from, to) => source.slice(source.indexOf(from), source.indexOf(to))
+  const scope = {
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    React: { Fragment: 'fragment' }, Tooltip: 'tooltip', IconBranchOutlineRegular: 'branch', IconChevronRightOutlineRegular: 'chevron',
+    IconCloseOutlineRegular: 'close', IconLoadingOutlineRegular: 'loading', cardKey: id => id, document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+    setInterval: () => 0, clearInterval() {}, AbortController, URLSearchParams, globalThis: { requestAnimationFrame: fn => fn() },
+    useState: initial => { const index = cursor++; if (!(index in state)) state[index] = initial; return [state[index], value => { state[index] = typeof value === 'function' ? value(state[index]) : value }] },
+    useEffect: () => {}, transport: { current: 'ssh-m4' },
+    fetchHost: async (url, options, host) => { requests.push({ url, options, host }); return answer },
+  }
+  vm.runInNewContext(slice('  function SessionPanelRow(', '  function SessionGitLocation(') + slice('  function PanelList(', '  function DisclosurePanelRows(') + slice('  function useRowDismissal(', '  function ForgeReviewLinks('), scope)
+  const reviews = [1, 2, 3, 4, 5].map(n => ({ url: 'https://git.woa.com/team/repo/-/merge_requests/' + n, repo: 'team/repo', kind: 'MR', number: String(n), status: 'open' }))
+  const folds = []
+  const draw = () => {
+    cursor = 0; folds.length = 0
+    return expand(scope.SessionReviewLinks({ sessionId: 's1', useProjection: (_, select) => select({ reviews }), renderFactorySlot: (_, props) => (folds.push(props), null) }))
+  }
+  const all = (node, test, found = []) => { if (Array.isArray(node)) node.forEach(child => all(child, test, found)); else if (node && typeof node === 'object') { if (test(node)) found.push(node); all(node.children, test, found) } return found }
+  const removeButtons = tree => all(tree, n => n.props?.['data-row-part'] === 'remove')
+  let tree = draw()
+  assert.deepEqual(removeButtons(tree).map(n => n.props['aria-label']), ['从此会话移除 team/repo 的 MR #5', '从此会话移除 team/repo 的 MR #4', '从此会话移除 team/repo 的 MR #3'])
+  assert.equal(folds[0].label, '显示另外 2 项')
+  const links = all(tree, n => n.type === 'a')
+  assert.equal(links[0].props['aria-keyshortcuts'], 'Delete')
+  // Delete on the focused link removes it and hands focus to the next row.
+  const nextRow = { matches: () => true, querySelector: () => ({ focus() { focused = 'MR #4' } }) }
+  const row = { nextElementSibling: nextRow, previousElementSibling: null }
+  let prevented = false
+  links[0].props.onKeyDown({ key: 'Delete', preventDefault() { prevented = true }, currentTarget: { closest: () => row } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(prevented)
+  assert.deepEqual(requests.map(r => [r.url, r.options.method, JSON.parse(r.options.body), r.host]), [['/api/kode/review-dismiss', 'POST', { sessionId: 's1', url: reviews[4].url }, 'ssh-m4']])
+  assert.equal(focused, 'MR #4')
+  tree = draw()
+  assert.doesNotMatch(visibleText(tree), /MR #5/)
+  assert.equal(folds[0].label, '显示另外 1 项')
+  // A failure keeps the row and names the reason inline as an alert.
+  answer = { ok: false, status: 500, json: async () => ({ error: '记录失败' }) }
+  removeButtons(tree)[0].props.onClick({})
+  await new Promise(resolve => setImmediate(resolve))
+  tree = draw()
+  assert.match(visibleText(tree), /MR #4/)
+  const alert = all(tree, n => n.props?.role === 'alert')
+  assert.equal(alert.length, 1)
+  assert.match(visibleText(alert[0]), /记录失败/)
+  assert.ok(all(tree, n => 'data-kode-remove-failed' in (n.props ?? {}) && n.props['data-kode-remove-failed'] === '').length === 1)
+  // A busy row ignores a second press.
+  let release
+  scope.fetchHost = (url, options, host) => { requests.push({ url }); return new Promise(resolve => { release = () => resolve({ ok: true }) }) }
+  removeButtons(tree)[0].props.onClick({})
+  tree = draw()
+  const busy = removeButtons(tree)[0]
+  assert.equal(busy.props['aria-disabled'], true)
+  const count = requests.length
+  busy.props.onClick({})
+  assert.equal(requests.length, count)
+  release(); await new Promise(resolve => setImmediate(resolve))
+  assert.doesNotMatch(visibleText(draw()), /MR #4/)
+  // Network failure copy.
+  scope.fetchHost = async () => { throw new Error('offline') }
+  removeButtons(draw())[0].props.onClick({})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.match(visibleText(draw()), /无法连接主机，请重试。/)
+})
+
+test('the remove control replaces the chevron only on hover, focus, touch, busy or failure', () => {
+  const css = source.slice(source.indexOf('.kode-panel-remove{'), source.indexOf('.kode-panel-row-error'))
+  assert.match(css, /\.kode-panel-remove\{display:none/)
+  assert.match(source, /@media\(hover:hover\)\{\[data-kode-panel-row\]:is\(:hover,:focus-within\)>\.kode-panel-remove\{display:inline-grid\}/)
+  assert.match(source, /@media\(hover:none\)\{\[data-kode-panel-row\]>\.kode-panel-remove\{display:inline-grid\}/)
+  assert.match(source, /:is\(\[data-kode-removing\],\[data-kode-remove-failed\]\)>\.kode-panel-remove\{display:inline-grid\}/)
 })

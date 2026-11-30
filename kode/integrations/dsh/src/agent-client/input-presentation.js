@@ -82,7 +82,7 @@
       }
       commands.candidates = candidateWrapper
       const resetting = new Map()
-      const freshSession = (session, keepTitle = false) => {
+      const freshSession = session => {
         const sourceHost = transport?.current ?? 'local', key = `${sourceHost}:${session.sessionId}`
         if (resetting.has(key)) return resetting.get(key)
         const binding = scope.sessions.binding(session.sessionId)
@@ -97,15 +97,31 @@
           const supportsFast = data.models?.find(row => row.id === data.selection?.model)?.fastCapability
           await call({ action: 'select', sessionId: id, profileId: data.currentProfile.id, model: data.selection?.model, reasoningEffort: data.selection?.reasoningEffort, ...(supportsFast ? { fast: data.fast } : {}) }, id, false, sourceHost)
           checkHost()
-          const title = previous?.title ?? previous?.displayTitle
-          if (keepTitle && title) {
-            const result = await scope.sessions.using(id, { source: 'workspaceOperation' }, reference => reference.binding.session.rename(title))
-            if (result?.ok === false) throw new Error(result.error.message)
-          }
-          checkHost()
           await scope.get('uiWorkspace').openSession(id); await refreshWorkspaceDirectory()
         })().catch(error => binding?.ctx.get('conversation')?.input.for(binding.ctx).notify('error', error.message)).finally(() => resetting.delete(key))
         resetting.set(key, task); return task
+      }
+      // /clear empties this session in place on the Host that shows it: same id, Agent, model and options.
+      // The backend clears the context and replaces the surface; the client only rereads the session's card.
+      const clearing = new Map()
+      const clearSession = session => {
+        const sourceHost = transport?.current ?? 'local', key = `${sourceHost}:${session.sessionId}`
+        if (clearing.has(key)) return clearing.get(key)
+        const binding = scope.sessions.binding(session.sessionId)
+        const task = (async () => {
+          let response
+          try {
+            response = await fetchHost('/api/kode/session-clear', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: session.sessionId }) }, sourceHost)
+          } catch { throw new Error('无法连接主机，会话未清空，请重试。') }
+          let body = null
+          try { body = await response.json() } catch {}
+          const reason = typeof body?.error === 'string' ? body.error : body?.error?.message
+          if (!response.ok || body?.ok === false) throw new Error(reason || `清空会话失败（HTTP ${response.status ?? '未知'}），请重试。`)
+          // The Host publishes the cleared projection to the open binding; the view stays wherever the person is
+          // now (never navigated back). Only this session's card, keyed by its own Host, is reread.
+          await directory(session.sessionId, sourceHost).load(true)
+        })().catch(error => binding?.ctx.get('conversation')?.input.for(binding.ctx).notify('error', error.message)).finally(() => clearing.delete(key))
+        clearing.set(key, task); return task
       }
       const canStartFresh = session => Boolean(directory(session.sessionId).getSnapshot().data?.currentProfile && scope.get('uiWorkspace'))
       if (typeof commands.decorate === 'function') scope.effect(() => commands.decorate({
@@ -113,8 +129,8 @@
         ui: { kind: 'action', run: session => freshSession(session) },
       }), 'kode.new-session-command')
       if (typeof commands.register === 'function') scope.effect(() => commands.register({
-        name: 'clear', description: () => '清空上下文并开始同名新会话', icon: IconPlusOutlineRegular, available: canStartFresh,
-        ui: { kind: 'action', run: session => freshSession(session, true) },
+        name: 'clear', description: () => '清空此会话的上下文，保留会话和设置', icon: IconRefreshOutlineRegular, available: () => Boolean(scope.get('uiWorkspace')),
+        ui: { kind: 'action', run: clearSession },
       }), 'kode.clear-session-command')
       if (typeof commands.register === 'function') scope.effect(() => commands.register({
         name: 'fork', description: () => '从当前对话拉出新分支', icon: IconPlusOutlineRegular,

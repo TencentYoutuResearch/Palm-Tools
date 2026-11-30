@@ -1,3 +1,4 @@
+import { isSessionClear } from './session-clear.js'
 /** Project durable DSH messages, regardless of which Agent produced them. */
 import { z } from 'zod'
 import { readRelayEnvelope, validMessageTitle } from './message-pages.js'
@@ -149,6 +150,7 @@ export const sessionPanelProjection = {
   stateSchema,
   init: () => ({ dismissedReviews: [], nativeDismissed: [], reviewStates: {}, reviews: [], relays: [], pendingTools: [] }),
   apply(state, event) {
+    if (isSessionClear(event)) return sessionPanelProjection.init()
     // Forge's own Remove/Undo must also hide/restore a matching chat-discovered link.
     if (event.type === 'plugin:forge-session/binding') {
       const ref = reviewReference(event.data?.url)
