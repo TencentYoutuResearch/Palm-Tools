@@ -103,8 +103,8 @@
           void save({ receive_mode: 'long_connection', enabled: true }, { bot_id: (longBotId ?? connection?.bot_id ?? '').trim(), secret: longSecret })
         },
       },
-        h('div', { className: 'kode-agent-row-head' }, h('strong', null, '长连接'), h('span', { role: 'status', className: 'kode-agent-tag' }, connectionLabel)),
-        h('p', { className: 'kode-config-note' }, '收到单聊消息或群里的 @ 后，可在伙伴连接器中绑定会话和发送人。主动推送继续由 CLI 发送。'),
+        h('div', { className: 'kode-agent-row-head' }, h('strong', null, '默认机器人长连接（可选）'), h('span', { role: 'status', className: 'kode-agent-tag' }, connectionLabel)),
+        h('p', { className: 'kode-config-note' }, '每个伙伴可以在「伙伴 → 连接器 → 企业微信」里绑定自己的机器人，填 Bot ID 和 Secret 即可，不需要在这里配置。这里只给旧版按会话绑定的连接器使用。'),
         h('label', { className: 'kode-field' }, h('span', null, 'Bot ID'),
           h('input', { value: longBotId ?? connection?.bot_id ?? '', onChange: event => setLongBotId(event.target.value), disabled: busy, autoComplete: 'off' })),
         h('label', { className: 'kode-field' }, h('span', null, '长连接 Secret（仅保存在本机）'),
@@ -113,8 +113,12 @@
           h(Button, { type: 'submit', variant: 'primary', disabled: busy || !(longBotId ?? connection?.bot_id) }, '保存并连接'),
           config.enabled && h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => void save({ enabled: false }) }, '断开')),
         connection?.last_mention
-          ? h('p', { className: 'kode-config-note' }, `最近一次收到（${connection.last_mention.chat_type === 'single' ? '单聊' : '群内 @'}）：${new Date(connection.last_mention.at).toLocaleString()} · 会话回调 ID ${connection.last_mention.chat_id} · 成员 ID ${connection.last_mention.sender}`)
-          : h('p', { className: 'kode-config-note' }, '连接后单聊给机器人发一条文本或在目标群 @ 机器人，再点「刷新状态」查看绑定所需的 ID。')),
+          ? h('p', { className: 'kode-config-note' }, `最近一次收到（${connection.last_mention.chat_type === 'single' ? '单聊' : '群内 @'}）：${new Date(connection.last_mention.at).toLocaleString()} · 会话 ID ${connection.last_mention.chat_id} · 发送人 ID ${connection.last_mention.sender}（成员 ID 以这里为准，不是企微后台的 ww… ID）`)
+          : h('p', { className: 'kode-config-note' }, '连接后单聊给机器人发一条文本或在目标群 @ 机器人，再点「刷新状态」查看会话 ID 和发送人 ID。')),
+      state?.bots?.length > 0 && h('div', { className: 'kode-wecom-chats' },
+        h('strong', null, `伙伴绑定的机器人（${state.bots.length}）`),
+        ...state.bots.map(row => h('p', { key: row.bot_id, className: 'kode-config-note' },
+          `${row.bot_id} · ${{ connected: '已连接', connecting: '连接中', disconnected: '已断开', error: '连接失败', delivery_error: '投递失败' }[row.phase] ?? '未连接'}${row.last_mention ? ` · 最近收到 ${new Date(row.last_mention.at).toLocaleString()}` : ''}`))),
       status && !status.authorized && status.error && h(Failure, { text: status.error }),
       authNotice && h('div', { className: 'kode-wecom-auth-notice', role: 'alert' },
         h('strong', null, '企业微信消息权限提示：'),

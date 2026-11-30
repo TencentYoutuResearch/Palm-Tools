@@ -12,7 +12,7 @@
     { id: 'custom', label: '自定义' },
   ]
   const CONNECTOR_TYPES = [
-    { type: 'wecom', name: '企业微信', badge: '企微', tone: 'blue', category: 'chat', summary: '在企微单聊或群聊里直接呼叫伙伴，自动同步监听会话' },
+    { type: 'wecom', name: '企业微信', badge: '企微', tone: 'blue', category: 'chat', summary: '给伙伴绑定一个企微智能机器人，单聊或群里 @ 它即可呼叫' },
     { type: 'github', name: 'GitHub', badge: 'GH', tone: 'slate', category: 'coding', summary: '结合本机 gh 账号操作 PR/Issue，监听仓库提交与 Webhook' },
     { type: 'slack', name: 'Slack', badge: 'Slack', tone: 'amber', category: 'chat', summary: '在 Slack 频道和私信里呼叫伙伴，通过专属 Webhook 接收事件' },
     { type: 'discord', name: 'Discord', badge: 'DC', tone: 'indigo', category: 'chat', summary: '在 Discord 频道、子区与私信中触发伙伴并同步回复' },
@@ -43,6 +43,7 @@
     { id: 'stripe', name: 'Stripe', badge: 'SP', category: 'sales', summary: '查询支付订单、客户与订阅状态', url: 'https://mcp.stripe.com' },
     { id: 'intercom', name: 'Intercom', badge: 'IC', category: 'sales', summary: '搜索客服对话、联系人与帮助中心文章', url: 'https://mcp.{site}/mcp', variable: { key: 'site', label: 'Intercom 区域', default: 'intercom.com', choices: [{ name: 'US', value: 'intercom.com' }, { name: 'EU', value: 'eu.intercom.com' }] } },
   ]
+  const WECOM_PHASES = { connected: '已连接', connecting: '连接中', disconnected: '已断开', error: '连接失败', delivery_error: '投递失败', unconfigured: '缺少 Secret', disabled: '未连接' }
   const CATEGORY_TONES = { chat: 'green', coding: 'slate', monitoring: 'amber', docs: 'indigo', mail: 'rose', sales: 'purple', custom: 'blue' }
   const connectorMeta = (type, appId = null, apps = DEFAULT_MCP_APPS) => {
     if (type === 'mcp' && appId && appId !== 'custom') {
@@ -257,6 +258,9 @@
     const [name, setName] = useState(existing?.name ?? resolvedApp?.name ?? meta.name)
     const [cfg, setCfg] = useState(() => ({
       chat_id: existing?.config?.chat_id ?? '',
+      bot_id: existing?.config?.bot_id ?? '',
+      secret: '',
+      allowed_senders: (existing?.config?.allowed_senders ?? []).join(', '),
       inbound_chat_id: existing?.config?.inbound_chat_id ?? '',
       sender_id: existing?.config?.sender_id ?? '',
       chat_name: existing?.config?.chat_name ?? '',
@@ -306,13 +310,17 @@
       } catch { /* WeCom might not be authorized yet. */ }
       finally { setWecomLoading(false) }
     }
+    // Connectors saved before per-bot binding keep their chat/sender fields until upgraded.
+    const legacyWecom = type === 'wecom' && Boolean(existing) && !existing.config?.bot_id
     useEffect(() => {
-      if (type === 'wecom' && data.connector_env?.wecom?.authorized) void loadWecomSessions()
+      if (legacyWecom && data.connector_env?.wecom?.authorized) void loadWecomSessions()
     }, [type])
     const submit = event => {
       event.preventDefault()
       const payload = type === 'wecom'
-        ? { chat_id: cfg.chat_id, chat_name: cfg.chat_name, inbound_chat_id: cfg.inbound_chat_id, sender_id: cfg.sender_id, instructions: cfg.instructions, permission: cfg.permission }
+        ? (cfg.bot_id.trim() || !legacyWecom
+          ? { bot_id: cfg.bot_id.trim(), secret: cfg.secret.trim(), allowed_senders: cfg.allowed_senders, instructions: cfg.instructions, permission: cfg.permission }
+          : { chat_id: cfg.chat_id, chat_name: cfg.chat_name, inbound_chat_id: cfg.inbound_chat_id, sender_id: cfg.sender_id, instructions: cfg.instructions, permission: cfg.permission })
         : type === 'webhook'
           ? { events_hint: cfg.events_hint, instructions: cfg.instructions, permission: cfg.permission }
           : type === 'github'
@@ -350,30 +358,41 @@
         h('span', null, '显示名称'),
         h('input', { value: name, maxLength: 64, disabled: busy, placeholder: meta.name, onChange: event => setName(event.target.value) })),
       type === 'wecom' && h(React.Fragment, null,
-        h('p', { className: 'kode-config-note' }, '使用长连接时，在全局企业微信设置连接机器人并测试一次单聊或群内 @，然后填写收到的会话回调 ID 和成员 ID。群发 chat_id 用于把回复发回该会话。'),
+        h('p', { className: 'kode-config-note' }, '在企微后台「智能机器人」里选 API 模式 → 长连接，复制 Bot ID 和 Secret 填到这里。一个企微机器人对应一个伙伴；它所在的单聊和群都会转给这个伙伴，回复也由它发出。'),
         h('label', { className: 'kode-field' },
-          h('span', null, '会话回调 ID（长连接，群回调 ID 或单聊成员 ID）'),
-          h('input', { value: cfg.inbound_chat_id, required: data.connector_env?.wecom?.receive_mode === 'long_connection', disabled: busy, onChange: event => set({ inbound_chat_id: event.target.value }) })),
+          h('span', null, 'Bot ID'),
+          h('input', { value: cfg.bot_id, required: !legacyWecom, disabled: busy, autoComplete: 'off', placeholder: '以 aib 开头', onChange: event => set({ bot_id: event.target.value }) })),
         h('label', { className: 'kode-field' },
-          h('span', null, '允许发指令的成员 ID（长连接）'),
-          h('input', { value: cfg.sender_id, required: Boolean(cfg.inbound_chat_id), disabled: busy, onChange: event => set({ sender_id: event.target.value }) })),
-        data.connector_env?.wecom?.authorized && h('div', { className: 'kode-connector-secret-row' },
-          h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || wecomLoading, onClick: () => void loadWecomSessions() }, wecomLoading ? '正在拉取企微会话…' : '刷新企微会话'),
-          wecomSessions && h('span', { className: 'kode-secondary' }, `已发现 ${wecomSessions.length} 个会话`)),
-        wecomHint && h('p', { className: 'kode-config-note' }, wecomHint),
-        wecomSessions?.length > 0 && h(SelectField, {
-          label: '从最近企微会话选择',
-          value: cfg.chat_id,
-          options: [{ value: '', label: '全部已监听的企微会话' }, ...wecomSessions.map(row => ({ value: row.chat_id, label: `${row.name || row.chat_id} (${row.chat_id})` }))],
-          disabled: busy,
-          onChange: value => {
-            const picked = wecomSessions.find(row => row.chat_id === value)
-            set({ chat_id: value, chat_name: picked?.name ?? '' })
-          },
-        }),
+          h('span', null, '长连接 Secret（只保存在本机）'),
+          h('input', { type: 'password', value: cfg.secret, disabled: busy, autoComplete: 'new-password', placeholder: existing?.config?.bot_id ? '已保存，留空则不修改' : '', onChange: event => set({ secret: event.target.value }) })),
         h('label', { className: 'kode-field' },
-          h('span', null, cfg.inbound_chat_id ? '原群的 CLI 群发 chat_id' : '企微会话 chat_id（旧版轮询）'),
-          h('input', { value: cfg.chat_id, required: Boolean(cfg.inbound_chat_id), disabled: busy, placeholder: wecomLoading ? '正在加载企微会话…' : '例如 wrXXXX 或 userid', onChange: event => set({ chat_id: event.target.value }) }))),
+          h('span', null, existing?.config?.bot_id ? '允许呼叫的成员 ID（逗号分隔，第一位是管理员；也可以在连接器卡片上增删）' : '允许呼叫的成员 ID（可选，逗号分隔，第一位是管理员）'),
+          h('input', { value: cfg.allowed_senders, disabled: busy, placeholder: '留空：保存后第一个单聊或 @ 机器人的人自动成为允许成员', onChange: event => set({ allowed_senders: event.target.value }) })),
+        legacyWecom && h('details', null,
+          h('summary', null, '旧版：按会话绑定（填上面的 Bot ID 保存即可升级）'),
+          h('label', { className: 'kode-field' },
+            h('span', null, '会话回调 ID（长连接，群回调 ID 或单聊成员 ID）'),
+            h('input', { value: cfg.inbound_chat_id, required: !cfg.bot_id.trim() && data.connector_env?.wecom?.receive_mode === 'long_connection', disabled: busy, onChange: event => set({ inbound_chat_id: event.target.value }) })),
+          h('label', { className: 'kode-field' },
+            h('span', null, '允许发指令的成员 ID（长连接）'),
+            h('input', { value: cfg.sender_id, required: !cfg.bot_id.trim() && Boolean(cfg.inbound_chat_id), disabled: busy, onChange: event => set({ sender_id: event.target.value }) })),
+          data.connector_env?.wecom?.authorized && h('div', { className: 'kode-connector-secret-row' },
+            h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || wecomLoading, onClick: () => void loadWecomSessions() }, wecomLoading ? '正在拉取企微会话…' : '刷新企微会话'),
+            wecomSessions && h('span', { className: 'kode-secondary' }, `已发现 ${wecomSessions.length} 个会话`)),
+          wecomHint && h('p', { className: 'kode-config-note' }, wecomHint),
+          wecomSessions?.length > 0 && h(SelectField, {
+            label: '从最近企微会话选择',
+            value: cfg.chat_id,
+            options: [{ value: '', label: '全部已监听的企微会话' }, ...wecomSessions.map(row => ({ value: row.chat_id, label: `${row.name || row.chat_id} (${row.chat_id})` }))],
+            disabled: busy,
+            onChange: value => {
+              const picked = wecomSessions.find(row => row.chat_id === value)
+              set({ chat_id: value, chat_name: picked?.name ?? '' })
+            },
+          }),
+          h('label', { className: 'kode-field' },
+            h('span', null, cfg.inbound_chat_id ? '原群的 CLI 群发 chat_id' : '企微会话 chat_id（旧版轮询）'),
+            h('input', { value: cfg.chat_id, required: !cfg.bot_id.trim() && Boolean(cfg.inbound_chat_id), disabled: busy, placeholder: wecomLoading ? '正在加载企微会话…' : '例如 wrXXXX 或 userid', onChange: event => set({ chat_id: event.target.value }) })))),
       type === 'webhook' && h('label', { className: 'kode-field' },
         h('span', null, '用途说明（可选）'),
         h('input', { value: cfg.events_hint, disabled: busy, placeholder: '例如：CI 构建失败告警、Sentry 异常回调、表单提交', onChange: event => set({ events_hint: event.target.value }) })),
@@ -474,6 +493,31 @@
         h(Button, { type: 'submit', variant: 'primary', disabled: busy }, busy ? '保存中…' : existing ? '保存连接器' : '启用连接器')))
   }
 
+  function WeComMembers({ conn, busy, act }) {
+    const [adding, setAdding] = useState('')
+    const allowed = conn.config.allowed_senders ?? []
+    const members = (body, text) => act(`members:${conn.id}`, { action: 'connector_wecom_members', id: conn.id, ...body }, text)
+    return h('div', { className: 'kode-connector-webhook-box' },
+      h('div', { className: 'kode-connector-how' },
+        h('span', { className: 'kode-connector-how-label' }, '机器人'),
+        h('span', null, `${conn.config.bot_id} · ${WECOM_PHASES[conn.wecom.phase] ?? '未连接'}`)),
+      h('div', { className: 'kode-connector-how' },
+        h('span', { className: 'kode-connector-how-label' }, '允许成员'),
+        allowed.length
+          ? h('span', { className: 'kode-memory-tags' }, ...allowed.map((id, index) => h('span', { key: id, className: 'kode-agent-tag kode-wecom-chat-chip' },
+            index === 0 ? `${id}（管理员）` : id,
+            index > 0 && h('button', { type: 'button', className: 'kode-bot-release', title: '移除', disabled: busy, onClick: () => { if (confirm(`移除成员 ${id}？`)) void members({ remove: [id] }, `已移除 ${id}。`) } }, '×'))))
+          : h('span', { className: 'kode-secondary' }, '还没有。第一个单聊或 @ 机器人的人会自动成为管理员')),
+      ...(conn.wecom.pending ?? []).map(item => h('div', { key: item.sender, className: 'kode-connector-secret-row' },
+        h('span', { className: 'kode-secondary' }, `待授权：${item.sender} 在${item.chat_type === 'single' ? '单聊' : '群里'}呼叫了 ${item.count} 次（最近 ${shortTime(item.at)}）${item.preview ? `：${item.preview}` : ''}`),
+        h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void members({ allow: [item.sender] }, `已允许 ${item.sender}，下次呼叫会直接处理。`) }, '允许'),
+        h(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => void members({ dismiss: [item.sender] }) }, '忽略'))),
+      h('form', { className: 'kode-wecom-add-form', onSubmit: event => { event.preventDefault(); const id = adding.trim(); if (id) void members({ allow: [id] }, `已允许 ${id}。`).then(ok => { if (ok) setAdding('') }) } },
+        h('input', { type: 'text', value: adding, disabled: busy, placeholder: '手动添加成员 ID（不知道 ID 就让 TA 先 @ 一次机器人）', onChange: event => setAdding(event.target.value) }),
+        h(Button, { type: 'submit', size: 'sm', variant: 'outline', disabled: busy || !adding.trim() }, '添加')),
+      allowed.length > 0 && h('p', { className: 'kode-config-note' }, `没授权的人呼叫机器人时，管理员 ${allowed[0]} 会在企微单聊里收到提醒，直接回复「允许 <ID>」或「移除 <ID>」即可。`))
+  }
+
   function BotConnectorsPanel({ bot, data }) {
     const connectors = bot.connectors ?? []
     const mcpApps = data.mcp_app_catalog?.length ? data.mcp_app_catalog : DEFAULT_MCP_APPS
@@ -506,6 +550,7 @@
       catch { setNotice(text) }
     }
     const env = data.connector_env ?? {}
+    const wecomBots = env.wecom?.bots ?? []
     const needle = query.trim().toLowerCase()
     const matchesSearch = (...parts) => !needle || parts.some(part => String(part ?? '').toLowerCase().includes(needle))
     const directCatalog = CONNECTOR_TYPES.filter(item =>
@@ -516,7 +561,7 @@
     return h('div', { className: 'kode-connectors-panel' },
       h('p', { className: 'kode-secondary' }, '给伙伴接入外部沟通通道、Webhook 或官方 MCP 应用（参考 Orca 连接器目录），外部消息、仓库变更或工具调用都能直接联动伙伴。'),
       h('div', { className: 'kode-connector-env-bar' },
-        h('span', { className: `kode-connector-env-pill${env.wecom?.authorized ? ' is-ok' : ''}` }, h(ConnectorIcon, { type: 'wecom', size: 16, compact: true }), `企业微信：${env.wecom?.authorized ? (env.wecom.receive_mode === 'long_connection' ? (env.wecom.long_connection === 'connected' ? 'CLI 已授权 · 长连接已订阅' : 'CLI 已授权 · 长连接未订阅') : (env.wecom.enabled ? 'CLI 已授权 · 轮询中' : 'CLI 已授权')) : env.wecom?.installed ? '未登录' : '未安装'}`),
+        h('span', { className: `kode-connector-env-pill${env.wecom?.authorized ? ' is-ok' : ''}` }, h(ConnectorIcon, { type: 'wecom', size: 16, compact: true }), `企业微信：${wecomBots.length ? `${wecomBots.filter(row => row.phase === 'connected').length}/${wecomBots.length} 个伙伴机器人已连接` : env.wecom?.authorized ? (env.wecom.receive_mode === 'long_connection' ? (env.wecom.long_connection === 'connected' ? 'CLI 已授权 · 长连接已订阅' : 'CLI 已授权 · 长连接未订阅') : (env.wecom.enabled ? 'CLI 已授权 · 轮询中' : 'CLI 已授权')) : env.wecom?.installed ? '未登录' : '未安装'}`),
         h('span', { className: `kode-connector-env-pill${env.github?.authenticated ? ' is-ok' : ''}` }, h(ConnectorIcon, { type: 'github', size: 16, compact: true }), `GitHub gh：${env.github?.authenticated ? (env.github.account || '已登录') : env.github?.installed ? '未登录' : '未安装'}`),
         h('span', { className: 'kode-connector-env-pill is-ok' }, h(ConnectorIcon, { type: 'webhook', size: 16, compact: true }), '本机 Webhook：就绪'),
         h('span', { className: 'kode-connector-env-pill is-ok' }, h(ConnectorIcon, { type: 'mcp', size: 16, compact: true }), `官方 MCP 目录：${mcpApps.length} 款`)),
@@ -550,6 +595,7 @@
                 h('strong', null, conn.name),
                 h('span', { className: `kode-connector-status${conn.enabled ? ' is-on' : ''}` }, conn.enabled ? '已启用' : '已暂停')),
               h(FastSwitch, { checked: conn.enabled, disabled: Boolean(busy), label: conn.name, onChange: next => void act(conn.id, { action: 'connector_toggle', id: conn.id, enabled: next }) })),
+            conn.wecom && h(WeComMembers, { conn, busy: Boolean(busy), act }),
             conn.how_to_ask && h('div', { className: 'kode-connector-how' },
               h('span', { className: 'kode-connector-how-label' }, conn.type === 'mcp' ? 'MCP 入口' : '如何呼叫'),
               h('span', null, conn.how_to_ask)),
