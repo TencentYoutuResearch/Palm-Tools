@@ -354,7 +354,7 @@
     // Manual and unrecognised states are fixed outside Kode, so the tag itself re-reads the CLI afterwards.
     if (tag === 'manual' || tag === 'unknown') {
       const reading = Boolean(state?.busy), where = `${hostName ?? host ?? '本机'} 的 ${name}`
-      const hint = tag === 'manual' ? `请在 ${where} 配置中完成 ${row.name} 授权${host && host !== 'local' ? '（浏览器不会跨主机自动登录）' : ''}，完成后点击刷新状态` : `${where} 报告了未识别的 ${row.name} 状态，点击刷新状态`
+      const hint = tag === 'manual' ? `请在 ${where} 配置中完成 ${row.name} 授权，完成后点击刷新状态` : `${where} 报告了未识别的 ${row.name} 状态，点击刷新状态`
       return h('button', { ...base, type: 'button', disabled: reading, 'aria-busy': reading || undefined, title: hint,
         'aria-label': `${name}：${row.name} ${MCP_TAG_ACTIONS[tag]}，${reading ? '正在刷新状态' : hint}`, onClick: () => void onRefreshMcp(source, profile.id) },
       reading ? h(IconLoadingOutlineRegular, { size: 14, className: 'kode-spin', 'aria-hidden': true }) : tag === 'manual' ? h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }) : null,
@@ -370,12 +370,11 @@
     return [`一键授权完成：成功 ${ok.length} 项`, failed.length && `失败 ${failed.length} 项（${failed.map(label).join('、')}），可单独点击重试`,
       skipped.length && `跳过 ${skipped.length} 项（正在登录）`].filter(Boolean).join('，') + '。'
   }
-  function McpList({ source, current, packageKey, host, mcpHostName, mcpProfiles = [], mcpStatuses = {}, mcpErrors = {}, mcpPending = {}, mcpBulk = {}, onRefreshMcp, onRetryMcp, onAuthorizePackage, empty }) {
+  function McpList({ source, current, packageKey, host, mcpHostName, mcpProfiles = [], mcpStatuses = {}, mcpErrors = {}, mcpPending = {}, mcpBulk = {}, onRefreshMcp, onRetryMcp, onAuthorizePackage }) {
     const declared = current.mcp ?? []
     const rowsFor = profile => packageKey ? (mcpStatuses[mcpStatusKey(source.id, profile.id)]?.rows ?? []).filter(row => row.packageKey === packageKey) : []
     const names = [...new Set([...declared.map(item => item.name), ...mcpProfiles.flatMap(({ profile }) => rowsFor(profile).map(row => row.name))])]
-    const note = !names.length ? empty
-      : !packageKey ? '更新 Kode 服务后可读取各 CLI 的实际授权状态。'
+    const note = !packageKey ? '更新 Kode 服务后可读取各 CLI 的实际授权状态。'
         : !mcpProfiles.length ? '将来源同步到可用 Agent 后读取各 CLI 的实际授权状态。' : null
     const pairs = packageKey ? names.flatMap(name => mcpProfiles.map(({ profile }) => {
       const state = mcpStatuses[mcpStatusKey(source.id, profile.id)], row = rowsFor(profile).find(item => item.name === name)
@@ -426,13 +425,12 @@
       ['来源位置', source.location], ['子目录', source.subdir], ['同步目标', (source.targets ?? []).join('、')],
       ['Revision', source.revision], ['更新时间', Number.isFinite(source.updatedAt) ? new Date(source.updatedAt).toLocaleString() : '尚未同步'],
     ].filter(([, value]) => value !== null && value !== undefined && value !== '')
-    const empty = source.updatedAt ? '此插件未声明可用内容。' : '更新并同步后可查看完整详情。'
     const contents = [
       { title: 'Skills', items: current.skills ?? [] }, { title: 'Subagents', items: current.agents ?? [] },
       { title: 'Hooks', items: current.hooks ?? [] }, { title: 'Commands', items: current.commands ?? [], command: true },
       { title: 'Rules', items: current.rules ?? [] },
     ]
-    const undeclared = [...contents.filter(row => !row.items.length).map(row => row.title), ...((current.mcp ?? []).length ? [] : ['MCP'])]
+    const empty = contents.every(row => !row.items.length) && !(current.mcp ?? []).length
     return h('div', { className: 'kode-source-preview', 'data-layout': packages.length > 1 ? 'split' : 'single' },
       packages.length > 0 && h('section', { className: 'kode-source-preview-section kode-package-inventory' },
         h('h3', null, '插件', h('span', null, packages.length)),
@@ -457,10 +455,11 @@
           h(SourceLogo, { source, packageIndex: selectedIndex, host, name: current.displayName || current.name }),
           h('div', null, h('strong', null, current.displayName || current.name || source.id),
             (current.longDescription || current.description) && h('p', null, current.longDescription || current.description))),
-        ...contents.filter(row => row.items.length).map(row => h(SourcePreviewSection, { key: row.title, ...row, empty })),
-        (current.mcp ?? []).length > 0 && h(McpList, { source, current, packageKey: keyOf(current), host, empty, ...mcp }),
-        undeclared.length > 0 && h('p', { className: 'kode-config-note kode-source-undeclared' },
-          undeclared.length === contents.length + 1 ? empty : `未声明 ${undeclared.join('、')}。`),
+        ...contents.filter(row => row.items.length).map(row => h(SourcePreviewSection, { key: row.title, ...row })),
+        (current.mcp ?? []).length > 0 && h(McpList, { source, current, packageKey: keyOf(current), host, ...mcp }),
+        // Declared content lists itself; one line only when there is nothing yet: sync guidance before the first sync, else an empty state.
+        (!source.updatedAt || empty) && h('p', { className: 'kode-config-note kode-source-undeclared' },
+          !source.updatedAt ? '更新并同步后可查看完整详情。' : '此插件未声明可用内容。'),
         h(SourcePreviewSection, { title: 'Agent 同步（来源）', items: sync, sync: true, empty: '尚未选择同步 Agent。' }),
         h('section', { className: 'kode-source-preview-section kode-source-about' }, h('h3', null, '关于'),
           h('dl', null, ...about.map(([label, value]) => h('div', { key: label }, h('dt', null, label), h('dd', null, value)))))))

@@ -756,7 +756,8 @@ test('plugin toggles preserve source boundaries and sequence MCP login with retr
   assert.ok(!findNode(remote, node => node.type === 'details'), 'manual configuration no longer folds out')
   const remoteTag = findNode(expand(remote), node => node.props?.className?.split(' ').includes('kode-mcp-agent'))
   assert.equal(remoteTag.type, 'button'); assert.equal(remoteTag.props['data-status'], 'manual')
-  assert.match(remoteTag.props['aria-label'], /Build host 的 Codex.*浏览器不会跨主机自动登录.*刷新状态/)
+  assert.match(remoteTag.props["aria-label"], /Build host 的 Codex.*授权，完成后点击刷新状态/)
+  assert.doesNotMatch(remoteTag.props["aria-label"], /浏览器不会跨主机自动登录/)
   assert.doesNotMatch(visibleText(remote), /重试登录/)
   remoteTag.props.onClick()
   assert.equal(manualRefresh[1], 'codex')
@@ -2810,4 +2811,24 @@ test('the remove control replaces the chevron only on hover, focus, touch, busy 
   assert.match(source, /@media\(hover:hover\)\{\[data-kode-panel-row\]:is\(:hover,:focus-within\)>\.kode-panel-remove\{display:inline-grid\}/)
   assert.match(source, /@media\(hover:none\)\{\[data-kode-panel-row\]>\.kode-panel-remove\{display:inline-grid\}/)
   assert.match(source, /:is\(\[data-kode-removing\],\[data-kode-remove-failed\]\)>\.kode-panel-remove\{display:inline-grid\}/)
+})
+
+test('trimmed copy: plugin detail lists only declared content, one empty line, no repeated or ambient notes', () => {
+  const scope = { React: { Fragment: 'fragment' }, Button: 'button', SelectField: 'select', transport: null, h: (type, props, ...children) => ({ type, props, children }) }
+  vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'), source.indexOf('  function GoalSidebar')), scope)
+  const note = pkg => {
+    const tree = scope.SourcePreview({ source: { id: 's', targets: [], packages: [pkg], ...(pkg.unsynced ? {} : { updatedAt: 1 }) }, packagePath: 'p', onPackageChange: () => {}, host: 'local' })
+    const found = findNode(tree, node => node.props?.className === 'kode-config-note kode-source-undeclared')
+    return found ? visibleText(found).trim() : null
+  }
+  assert.equal(note({ name: 'p', path: 'p', skills: [{ name: 'only-skill' }] }), null, 'partial content lists itself without an undeclared list')
+  assert.equal(note({ name: 'p', path: 'p' }), '此插件未声明可用内容。')
+  assert.equal(note({ name: 'p', path: 'p', unsynced: true }), '更新并同步后可查看完整详情。')
+  assert.doesNotMatch(source, /未声明 \$\{/)
+  assert.doesNotMatch(source, /可在轨迹中查看原因|浏览器不会跨主机自动登录|短暂断开，随后自动重连/)
+  assert.match(source, /'通信未成功。'/)
+  assert.match(source, /将中断 \$\{warning\.length\} 个运行中的会话/)
+  assert.match(source, /'aria-describedby': hint \? hintId : undefined/)
+  assert.match(source, /note: !editing/)
+  assert.match(source, /note && h\('p', \{ className: 'kode-config-note' \}, '仅用于新会话。'\)/)
 })

@@ -114,7 +114,7 @@
         h('section', { id: `kode-settings-${active}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': title },
           bodies[active]())))
   }
-  function DefaultModelSettings({ data, disabled, onChange }) {
+  function DefaultModelSettings({ data, disabled, onChange, note = true }) {
     const selection = data?.defaultModelSelection, models = data?.models ?? []
     if (!selection || !data?.selectedProfileId) return null
     const selected = models.find(model => model.id === selection.model), efforts = selected?.reasoningEfforts ?? []
@@ -123,14 +123,14 @@
       h(SelectField, { label: '默认模型', labelHeading: true, value: selection.model, disabled, options: models.map(model => ({ value: model.id, label: model.name ?? model.id })), onChange: model => save({ model }) }),
       efforts.length > 0 && h(SelectField, { label: '推理强度', value: selection.reasoningEffort ?? selected?.defaultReasoningEffort ?? '', disabled: disabled || efforts.length < 2, options: efforts.map(effort => ({ value: effort.id, label: effort.name ?? effort.id })), onChange: reasoningEffort => save({ model: selection.model, reasoningEffort, fast: selection.fast }) }),
       selected?.fastCapability && h('div', { className: 'kode-default-fast' }, h('span', null, 'Fast'), h(FastSwitch, { checked: selection.fast, disabled, onChange: fast => save({ model: selection.model, reasoningEffort: selection.reasoningEffort, fast }) })),
-      h('p', { className: 'kode-config-note' }, '仅用于新会话。'))
+      note && h('p', { className: 'kode-config-note' }, '仅用于新会话。'))
   }
-  function AgentModelDefaults({ profile, settingsHost }) {
+  function AgentModelDefaults({ profile, settingsHost, note }) {
     const store = directory(undefined, settingsHost, true, profile.id), { data, busy, error } = useSyncExternalStore(store.subscribe, store.getSnapshot)
     useEffect(() => { void store.load() }, [store])
     const save = body => { void store.operate(body).catch(() => {}) }
     return h('div', { className: 'kode-agent-model-editor' },
-      h(DefaultModelSettings, { data, disabled: busy || !data, onChange: save }),
+      h(DefaultModelSettings, { data, disabled: busy || !data, onChange: save, note }),
       !data && !error && h('p', { className: 'kode-config-note', role: 'status' }, '正在读取此 Agent 的模型…'),
       h(Failure, { text: error || data?.modelError }))
   }
@@ -238,7 +238,8 @@
     const change = patch => { setSaved(false); setDraft(value => ({ ...value, ...patch })) }
     const field = (label, key, props = {}) => h('label', { className: 'kode-field' }, h('span', null, label), h('input', { value: draft[key] ?? '', onChange: e => change({ [key]: e.target.value }), ...props }))
     const modelButton = profile => h(Button, { size: 'sm', variant: 'outline', 'aria-label': `设置 ${profile.name} 默认模型`, 'aria-expanded': modelProfileId === profile.id, onClick: () => setModelProfileId(value => value === profile.id ? undefined : profile.id) }, '默认模型')
-    const modelEditor = profile => modelProfileId === profile.id && h(AgentModelDefaults, { key: profile.id, profile, settingsHost })
+    // The Agent form already says edits apply to new sessions; while it is open the model editor does not repeat it.
+    const modelEditor = profile => modelProfileId === profile.id && h(AgentModelDefaults, { key: profile.id, profile, settingsHost, note: !editing })
     useEffect(() => { if (requestedProfile && data) { const profile = data.profiles.find(p => p.id === requestedProfile); if (profile) setDraft({ ...profile, argsText: JSON.stringify(profile.args ?? []), envText: JSON.stringify(profile.env ?? {}, null, 2) }); requestedProfile = undefined } }, [data])
     const editor = h(React.Fragment, null, h('form', { id: 'kode-agent-form', className: 'kode-config-form', onSubmit: e => {
           e.preventDefault(); setSaved(false); setFormError('')

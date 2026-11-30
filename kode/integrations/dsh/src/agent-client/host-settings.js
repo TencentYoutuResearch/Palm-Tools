@@ -76,15 +76,14 @@
       finally { if (!controller.signal.aborted) setBusy(false); task.current = null }
     }
     const hint = host !== 'local' ? '通过 SSH 更新并重启所选主机的服务。'
-      : supported ? '重启时会话通信短暂断开，随后自动重连。'
-        : hosts.localRecoverySupported === false ? '此启动方式不支持在这里重启本机服务，请在服务部署处重启后重新连接。' : ''
+      : !supported && hosts.localRecoverySupported === false ? '此启动方式不支持在这里重启本机服务，请在服务部署处重启后重新连接。' : ''
     // One service row: state and what the buttons do on the left, the buttons themselves aligned on the right.
     return h('div', { className: 'kode-service-recovery', 'aria-busy': busy },
       h('div', { className: 'kode-service-row' },
         h('div', { className: 'kode-service-row-main' }, status,
           hint && h('p', { id: hintId, className: 'kode-config-note kode-service-hint' }, hint)),
         h('div', { className: 'kode-service-recovery-actions' },
-          supported && h(Button, { size: 'sm', variant: 'outline', 'aria-describedby': hintId, disabled: busy, onClick: () => void recover() }, busy ? host === 'local' ? '正在重启…' : '正在更新部署…' : host === 'local' ? '重启服务' : '更新并部署服务'),
+          supported && h(Button, { size: 'sm', variant: 'outline', 'aria-describedby': hint ? hintId : undefined, disabled: busy, onClick: () => void recover() }, busy ? host === 'local' ? '正在重启…' : '正在更新部署…' : host === 'local' ? '重启服务' : '更新并部署服务'),
           h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => { setSuccess(false); settings.retry() } }, '重新连接'))),
       (busy || success) && h('p', { className: 'kode-config-note kode-service-progress', role: 'status', 'aria-live': 'polite' },
         success ? (host === 'local' ? '服务已重启' : '服务已更新并连接')
