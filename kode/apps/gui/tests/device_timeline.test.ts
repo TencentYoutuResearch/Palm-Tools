@@ -77,3 +77,16 @@ test('questions asked together become one card in order', () => {
   assert.deepEqual(items[0].questions?.map((q) => q.question), ['First', 'Second'])
   assert.equal(items[1].questions?.length, 1)
 })
+
+test('task updates patch only the matching task status', () => {
+  const items = buildTimeline([
+    ev('task_create', 1, { id: 't1', subject: 'Run tests', description: 'pnpm test', status: 'pending' }),
+    ev('task_update', 2, { id: 't1', status: 'in_progress', subject: 'should not overwrite' }),
+    ev('task_update', 3, { id: 'orphan', status: 'completed', subject: 'Orphan task' }),
+  ])
+  assert.deepEqual(items.map((item) => item.key), ['task_create-t1', 'task_update-orphan'])
+  assert.equal(items[0].payload.status, 'in_progress')
+  assert.equal(items[0].payload.subject, 'Run tests')
+  assert.equal(items[1].type, 'task_update')
+  assert.equal(items[1].payload.status, 'completed')
+})

@@ -14,6 +14,7 @@
    */
   export type IconName =
     | 'check'
+    | 'circle'
     | 'x'
     | 'plus'
     | 'brain'
@@ -72,6 +73,8 @@
   const PATHS: Record<IconName, string> = {
     // lucide:check
     check: '<polyline points="20 6 9 17 4 12"/>',
+    // lucide:circle
+    circle: '<circle cx="12" cy="12" r="10"/>',
     // lucide:x
     x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
     // lucide:plus

@@ -44,6 +44,12 @@ command = ["cargo", "test", "--", "--test-threads=1"]
 timeout_ms = 300000
 output_limit_bytes = 1048576
 
+[verify.typescript]
+command = ["pnpm", "check"]
+cwd = "apps/gui"
+timeout_ms = 300000
+output_limit_bytes = 1048576
+
 [verify.specops]
 command = ["pnpm", "test"]
 cwd = "apps/specops"

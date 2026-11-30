@@ -17,8 +17,9 @@
     type AccountDeviceSession,
     type DiscoveredModel,
   } from './ipc'
-  import Icon from './Icon.svelte'
+  import Icon, { type IconName } from './Icon.svelte'
   import AvatarSprite from './AvatarSprite.svelte'
+  import ToolOutputBlock from './ToolOutputBlock.svelte'
   import LinkedText from './LinkedText.svelte'
   import ConfirmDialog from './ConfirmDialog.svelte'
   import { avatarLibrary, resolveBackgroundMedia } from './avatars'
@@ -31,6 +32,29 @@
     relayToolTitleKey,
     sessionNameFor,
   } from './device_timeline'
+  import {
+    buildTranscript,
+    doneActivityKey,
+    formatDuration,
+    isFailedTool,
+    isLongRelayContent,
+    isPlainTool,
+    isRelayEcho,
+    isRunningTool,
+    isTask,
+    itemActivity,
+    liveActivityKey,
+    rankedActivities,
+    relayResult,
+    toolOutputText,
+    turnFoldTitle,
+    type ItemEntry,
+    type ToolActivity,
+    type ToolGroupEntry,
+    type TranscriptEntry,
+    type TurnInput,
+  } from './device_transcript'
+  import { renderMessageMarkdown } from './device_message_markdown'
   import {
     MAX_MONITOR_ATTACHMENTS,
     composeMonitorMessage,
@@ -79,6 +103,21 @@
   let status = $derived(liveStatus(events, session.status))
   let busy = $derived(status === 'busy')
   let exited = $derived(status === 'exited')
+  let now = $state(Date.now())
+  let expanded = $state<Record<string, boolean>>({})
+  let incomingTexts = $derived(
+    items
+      .filter((item) => item.type === 'message' && item.payload.role === 'user' && item.payload.relay)
+      .map((item) => String(item.payload.text ?? '')),
+  )
+  let hiddenKeys = $derived(new Set(
+    items
+      .filter((item) => item.type === 'message'
+        && item.payload.role === 'assistant'
+        && isRelayEcho(String(item.payload.text ?? ''), incomingTexts))
+      .map((item) => item.key),
+  ))
+  let entries = $derived(buildTranscript(items, { running: busy, hiddenKeys }))
   let agentName = $derived(session.bot_name?.trim() || session.backend_key)
   let sessionTitle = $derived(
     localTitle ||
@@ -159,6 +198,7 @@
 
   onMount(() => {
     void loadModels()
+    const clock = setInterval(() => { now = Date.now() }, 1000)
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | undefined
     // Chain polls so a slow relay round-trip never stacks requests.
@@ -171,6 +211,7 @@
     return () => {
       stopped = true
       clearTimeout(timer)
+      clearInterval(clock)
     }
   })
 
@@ -378,13 +419,387 @@
   function relayTarget(relay: Record<string, any>): string {
     return sessionNameFor(relay.session_id, sessions) ?? tr('devices.relay.unknownSession')
   }
+  const DELIVERY_KEYS: Record<string, string> = {
+    queued: 'devices.delivery.queued',
+    received: 'devices.delivery.received',
+    delivering: 'devices.delivery.delivering',
+    accepted: 'devices.delivery.accepted',
+    uncertain: 'devices.delivery.uncertain',
+    rejected: 'devices.delivery.rejected',
+    expired: 'devices.delivery.expired',
+  }
   function deliveryLabel(payload: Record<string, any>): string {
     if (payload.status === 'error') return tr('devices.tool.failed')
     if (!payload.status || ['running', 'pending', 'in_progress'].includes(payload.status)) return tr('devices.tool.running')
     const delivery = relayDelivery(payload)
-    return delivery ? t('devices.tool.delivery', { status: delivery }) : tr('devices.tool.returned')
+    if (!delivery) {
+      return relayResult(payload)?.timed_out === true
+        ? tr('devices.tool.noNewMessages')
+        : tr('devices.tool.returned')
+    }
+    return t('devices.tool.delivery', { status: DELIVERY_KEYS[delivery] ? tr(DELIVERY_KEYS[delivery]) : delivery })
+  }
+
+  function toggle(key: string) {
+    expanded = { ...expanded, [key]: !expanded[key] }
+  }
+
+  function externalLinks(node: HTMLElement) {
+    const onClick = (event: MouseEvent) => {
+      const anchor = (event.target as HTMLElement | null)?.closest('a[href]') as HTMLAnchorElement | null
+      if (!anchor || !node.contains(anchor)) return
+      event.preventDefault()
+      event.stopPropagation()
+      const href = anchor.getAttribute('href') ?? ''
+      if (href) void ipc.openPath(href).catch((error) => console.warn('[monitor] open URL failed:', error))
+    }
+    node.addEventListener('click', onClick)
+    return { destroy() { node.removeEventListener('click', onClick) } }
+  }
+
+  function formatTime(ts: unknown): string {
+    if (typeof ts !== 'number' || ts <= 0) return ''
+    try {
+      return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    } catch {
+      return ''
+    }
+  }
+
+  function messageTail(ts: unknown, turnDurationMs?: number): string {
+    const parts: string[] = []
+    const time = formatTime(ts)
+    if (time) parts.push(time)
+    if (turnDurationMs != null) {
+      parts.push(t('devices.transcript.completedIn', { duration: formatDuration(turnDurationMs) }))
+    }
+    return parts.join(' · ')
+  }
+
+  function activityIcon(activity: ToolActivity): IconName {
+    switch (activity) {
+      case 'read': return 'file-text'
+      case 'search': return 'search'
+      case 'edit':
+      case 'write': return 'pencil'
+      case 'commands': return 'terminal'
+      case 'webSearch': return 'search'
+      case 'webFetch': return 'link'
+      case 'subagents': return 'users'
+      case 'plan': return 'list-checks'
+      case 'questions': return 'message-square'
+      default: return 'zap'
+    }
+  }
+
+  function runningStep(group: ToolGroupEntry): TurnInput | undefined {
+    if (!group.live) return undefined
+    for (let index = group.items.length - 1; index >= 0; index--) {
+      const item = group.items[index]
+      if (isPlainTool(item) && isRunningTool(item.payload)) return item
+    }
+    return undefined
+  }
+
+  function groupTitle(group: ToolGroupEntry): string {
+    const running = runningStep(group)
+    if (running) {
+      const activity = itemActivity(running)
+      const detail = String(running.payload.input_summary ?? '').trim()
+      return detail ? `${tr(liveActivityKey(activity))} · ${detail}` : tr(liveActivityKey(activity))
+    }
+    const ranked = rankedActivities(group.items)
+    if (ranked.length === 0) return tr('devices.transcript.analysisCompleted')
+    const labels = ranked.slice(0, 3).map((activity) => tr(doneActivityKey(activity)))
+    const title = labels.length === 1
+      ? t('devices.transcript.process1', { a: labels[0] })
+      : labels.length === 2
+        ? t('devices.transcript.process2', { a: labels[0], b: labels[1] })
+        : t('devices.transcript.process3', { a: labels[0], b: labels[1], c: labels[2] })
+    return ranked.length > 3 ? t('devices.transcript.processMore', { title }) : title
+  }
+
+  function groupIcon(group: ToolGroupEntry): IconName {
+    const failed = group.items.some((item) => isPlainTool(item) && isFailedTool(item.payload))
+    if (failed && !runningStep(group)) return 'x'
+    const activity = runningStep(group)
+      ? itemActivity(runningStep(group)!)
+      : rankedActivities(group.items)[0] ?? 'tools'
+    return activityIcon(activity)
+  }
+
+  function toolCountLabel(group: ToolGroupEntry): string {
+    const count = group.items.filter(isPlainTool).length
+    if (count === 0) return ''
+    return t(count === 1 ? 'devices.transcript.toolCallOne' : 'devices.transcript.toolCalls', { count })
+  }
+
+  function toolLabel(item: TurnInput): string {
+    const summary = String(item.payload.input_summary ?? '').trim()
+    if (summary) return summary
+    return String(item.payload.tool ?? item.payload.name ?? '').trim() || tr('devices.tool.generic')
+  }
+
+  function runningLabel(startTs: number, current: number): string {
+    const elapsed = current - startTs
+    if (startTs <= 0 || elapsed < 0) return tr('devices.transcript.working')
+    return t('devices.transcript.workingFor', { duration: formatDuration(elapsed) })
+  }
+
+  function relayCreatedLabel(relay: Record<string, any>, payload: Record<string, any>): string {
+    if (relay.op !== 'create') return ''
+    const title = String(relayResult(payload)?.title ?? relay.title ?? '').trim()
+    return title || tr('devices.relay.collaborator')
+  }
+
+  function relayFoundSessions(payload: Record<string, any>): string[] {
+    const found = relayResult(payload)?.sessions
+    if (!Array.isArray(found)) return []
+    return found
+      .filter((row) => row && typeof row === 'object')
+      .map((row) => String((row as Record<string, any>).title ?? '').trim() || tr('devices.relay.unknownSession'))
   }
 </script>
+
+{#snippet taskStep(item: TurnInput)}
+  {@const status = String(item.payload.status ?? 'pending')}
+  <div class="task-step">
+    <Icon
+      name={status === 'completed' ? 'check' : status === 'in_progress' ? 'refresh-cw' : 'circle'}
+      size={14}
+      class={status === 'in_progress' ? 'task-spin' : ''}
+    />
+    <span class:task-done={status === 'completed'}>{String(item.payload.subject ?? '').trim() || tr('devices.task')}</span>
+  </div>
+{/snippet}
+
+{#snippet toolStep(item: TurnInput)}
+  {@const output = toolOutputText(item.payload)}
+  {@const running = isRunningTool(item.payload)}
+  {@const failed = isFailedTool(item.payload)}
+  {@const activity = itemActivity(item)}
+  <div class="tool-step">
+    <button
+      type="button"
+      class="tool-step-head"
+      disabled={!output}
+      aria-expanded={output ? !!expanded[item.key] : undefined}
+      onclick={() => toggle(item.key)}
+    >
+      <Icon name={activityIcon(activity)} size={14} />
+      <span class="tool-label">{toolLabel(item)}</span>
+      {#if running}
+        <span class="tool-state running"><Icon name="refresh-cw" size={12} /></span>
+      {:else if failed}
+        <span class="tool-state failed"><Icon name="x" size={12} /></span>
+      {:else}
+        <span class="tool-state"><Icon name="check" size={12} /></span>
+      {/if}
+      {#if output}<Icon name={expanded[item.key] ? 'chevron-down' : 'chevron-right'} size={13} />{/if}
+    </button>
+    {#if output && expanded[item.key]}
+      <ToolOutputBlock
+        text={output}
+        label={activity === 'commands' ? toolLabel(item) : ''}
+      />
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet renderItem(entry: ItemEntry)}
+  {@const p = entry.item.payload}
+  {#if entry.item.type === 'message' && p.relay}
+    {@const content = String(p.relay.content ?? '')}
+    {@const long = isLongRelayContent(content)}
+    <article class="relay">
+      <div class="relay-head">
+        <span><strong>{relaySender(p.relay)}</strong> → {sessionTitle}</span>
+        <span class="head-actions">
+          {#if formatTime(p.timestamp_ms)}<span class="muted small">{formatTime(p.timestamp_ms)}</span>{/if}
+          <button class="icon message-copy" title={tr('devices.copyMessage')} aria-label={tr('devices.copyMessage')} onclick={() => void workspaceFiles.copyText(content)}>
+            <Icon name="copy" size={12} />
+          </button>
+        </span>
+      </div>
+      <span class="muted small">{p.relay.reply_to ? tr('devices.relay.replied') : tr('devices.relay.sent')}</span>
+      <div class="content" class:relay-clamped={long && !expanded[entry.key]}>
+        <LinkedText text={content} />
+      </div>
+      {#if long}
+        <button type="button" class="link-button" onclick={() => toggle(entry.key)}>
+          {expanded[entry.key] ? tr('devices.showLess') : tr('devices.showFullMessage')}
+        </button>
+      {/if}
+    </article>
+  {:else if entry.item.type === 'message' && p.role === 'system'}
+    <p class="system-message">{String(p.text ?? '')}</p>
+  {:else if entry.item.type === 'message'}
+    {@const tail = messageTail(p.timestamp_ms, entry.turnDurationMs)}
+    <article class:user={p.role === 'user'}>
+      <div class="message-head">
+        <strong>{p.role === 'user' ? tr('devices.you') : agentName}</strong>
+        <span class="head-actions">
+          {#if tail}<span class="muted small">{tail}</span>{/if}
+          <button class="icon message-copy" title={tr('devices.copyMessage')} aria-label={tr('devices.copyMessage')} onclick={() => void workspaceFiles.copyText(String(p.text ?? ''))}>
+            <Icon name="copy" size={12} />
+          </button>
+        </span>
+      </div>
+      <div class="markdown" use:externalLinks>{@html renderMessageMarkdown(String(p.text ?? ''))}</div>
+    </article>
+  {:else if entry.item.type === 'tool_use' && p.relay_tool}
+    {@const relay = p.relay_tool}
+    {@const created = relayCreatedLabel(relay, p)}
+    {@const found = relayFoundSessions(p)}
+    {@const content = String(relay.content ?? '')}
+    {@const long = isLongRelayContent(content)}
+    <article class="relay">
+      <div class="relay-head">
+        <button type="button" class="relay-title" onclick={() => toggle(entry.key)} aria-expanded={!!expanded[entry.key]}>
+          <strong>{tr(relayToolTitleKey(relay))}</strong>
+          {#if relay.session_id} → {relayTarget(relay)}{/if}
+        </button>
+        <span class="head-actions">
+          <span class="muted small" class:error-text={p.status === 'error'}>{deliveryLabel(p)}</span>
+          {#if content}
+            <button class="icon message-copy" title={tr('devices.copyMessage')} aria-label={tr('devices.copyMessage')} onclick={() => void workspaceFiles.copyText(content)}>
+              <Icon name="copy" size={12} />
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="icon"
+            title={expanded[entry.key] ? tr('devices.hideDetails') : tr('devices.toggleDetails')}
+            aria-label={expanded[entry.key] ? tr('devices.hideDetails') : tr('devices.toggleDetails')}
+            aria-expanded={!!expanded[entry.key]}
+            onclick={() => toggle(entry.key)}
+          >
+            <Icon name={expanded[entry.key] ? 'chevron-down' : 'chevron-right'} size={13} />
+          </button>
+        </span>
+      </div>
+      {#if created}
+        <span class="muted small">{tr('devices.relay.created')}: {created}{#if relay.host} · {String(relay.host)}{/if}</span>
+      {/if}
+      {#if content}
+        <div class="content" class:relay-clamped={long && !expanded[entry.key]}>
+          <LinkedText text={content} />
+        </div>
+      {/if}
+      {#if long}
+        <button type="button" class="link-button" onclick={() => toggle(entry.key)}>
+          {expanded[entry.key] ? tr('devices.showLess') : tr('devices.showFullMessage')}
+        </button>
+      {/if}
+      {#if expanded[entry.key]}
+        {#if relay.op === 'send'}<p class="muted small">{tr('devices.relay.sendHint')}</p>{/if}
+        {#if p.status === 'error'}<p class="error-text small">{tr('devices.relay.failedHint')}</p>{/if}
+        {#if found.length > 0}
+          <ul class="found-sessions">
+            {#each found as title, index (`${entry.key}-found-${index}`)}<li>{title}</li>{/each}
+          </ul>
+        {/if}
+      {/if}
+    </article>
+  {:else if entry.item.type === 'tool_use'}
+    {@render toolStep(entry.item)}
+  {:else if entry.item.type === 'task_create' || entry.item.type === 'task_update'}
+    {@render taskStep(entry.item)}
+  {:else if entry.item.type === 'ask_user_question'}
+    {@const questions = entry.item.questions ?? [p]}
+    {@const answerable = questions.every((q) => q.question_id && !q.multi_select && q.options?.length)}
+    <article class="ask">
+      {#each questions as q (q.question_id ?? q.request_id)}
+        <strong>{q.header ?? tr('devices.question')}</strong>
+        <p>{q.question}</p>
+        {#if entry.item.pending && !exited}
+          {#if q.request_id && q.options?.some((o: any) => o.option_id)}
+            <div class="actions">
+              {#each q.options as option}
+                <button disabled={sending} onclick={() => command('answer', { request_id: q.request_id, response: { optionId: option.option_id } })}>{option.label}</button>
+              {/each}
+            </div>
+          {:else if answerable}
+            <div class="actions" role="radiogroup" aria-label={q.question}>
+              {#each q.options as option, index}
+                <button
+                  role="radio"
+                  aria-checked={selections[q.question_id] === index}
+                  class:selected={selections[q.question_id] === index}
+                  disabled={sending}
+                  title={option.description ?? ''}
+                  onclick={() => (selections[q.question_id] = index)}
+                >{option.label}</button>
+              {/each}
+            </div>
+          {/if}
+        {/if}
+      {/each}
+      {#if !entry.item.pending || exited}
+        <p class="muted small">{tr('devices.answered')}</p>
+      {:else if answerable}
+        <div class="actions">
+          <button
+            class="primary"
+            disabled={sending || questions.some((q) => selections[q.question_id] === undefined)}
+            onclick={() => submitAnswers(questions)}
+          >{questions.length > 1 ? tr('devices.submitAll') : tr('devices.submit')}</button>
+        </div>
+      {:else if !questions.some((q) => q.request_id)}
+        <p class="muted small">{tr('devices.answerOnDevice')}</p>
+      {/if}
+    </article>
+  {:else if entry.item.type === 'plan_proposed'}
+    <article class="ask">
+      <strong>{tr('devices.plan')}</strong>
+      <div class="markdown" use:externalLinks>{@html renderMessageMarkdown(String(p.plan_md ?? ''))}</div>
+      {#if entry.item.pending && !exited}
+        <div class="actions">
+          <button disabled={sending} onclick={() => command('plan_response', { plan_id: p.plan_id, accept: true })}>{tr('devices.accept')}</button>
+          <button disabled={sending} onclick={() => command('plan_response', { plan_id: p.plan_id, accept: false })}>{tr('devices.reject')}</button>
+        </div>
+      {/if}
+    </article>
+  {/if}
+{/snippet}
+
+{#snippet renderEntries(list: TranscriptEntry[])}
+  {#each list as entry (entry.key)}
+    {#if entry.kind === 'item'}
+      {@render renderItem(entry)}
+    {:else if entry.kind === 'group'}
+      <div class="tool-group">
+        <button type="button" class="disclosure" aria-expanded={!!expanded[entry.key]} onclick={() => toggle(entry.key)}>
+          <Icon name={groupIcon(entry)} size={15} />
+          <span class="disclosure-title" class:live-text={entry.live}>{groupTitle(entry)}</span>
+          <span class="muted small">{toolCountLabel(entry)}</span>
+          <Icon name={expanded[entry.key] ? 'chevron-down' : 'chevron-right'} size={14} />
+        </button>
+        {#if expanded[entry.key]}
+          <div class="group-body">
+            {#each entry.items as child (child.key)}
+              {#if isTask(child)}{@render taskStep(child)}{:else}{@render toolStep(child)}{/if}
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {:else if entry.kind === 'fold'}
+      <button type="button" class="disclosure fold" aria-expanded={!!expanded[entry.key]} onclick={() => toggle(entry.key)}>
+        <Icon name="check" size={15} />
+        <span class="disclosure-title">{turnFoldTitle(entry, tr)}</span>
+        <Icon name={expanded[entry.key] ? 'chevron-down' : 'chevron-right'} size={14} />
+      </button>
+      {#if expanded[entry.key]}
+        <div class="group-body">{@render renderEntries(entry.children)}</div>
+      {/if}
+    {:else if entry.kind === 'running'}
+      <div class="running">
+        <span class="running-spin"><Icon name="refresh-cw" size={14} /></span>
+        <span>{runningLabel(entry.startTs, now)}</span>
+      </div>
+    {/if}
+  {/each}
+{/snippet}
 
 <section class="device-session" class:has-scene={!!remoteSceneBg} aria-label={t('devices.sessionLabel', { device: device.name, session: sessionTitle })}>
   {#if remoteSceneBg}
@@ -468,103 +883,10 @@
   <div class="transcript" bind:this={transcript} onscroll={onScroll}>
     {#if !loaded}
       <p class="muted center">{tr('devices.loading')}</p>
-    {:else if items.length === 0}
+    {:else if entries.length === 0}
       <p class="muted center">{tr('devices.emptyHistory')}</p>
     {/if}
-    {#each items as item (item.key)}
-      {@const p = item.payload}
-      {#if item.type === 'message' && p.relay}
-        <article class="relay">
-          <div class="relay-head">
-            <span><strong>{relaySender(p.relay)}</strong> → {sessionTitle}</span>
-            <button class="icon message-copy" title={tr('devices.copyMessage')} aria-label={tr('devices.copyMessage')} onclick={() => workspaceFiles.copyText(String(p.relay.content ?? ''))}>
-              <Icon name="copy" size={12} />
-            </button>
-          </div>
-          <span class="muted small">{p.relay.reply_to ? tr('devices.relay.replied') : tr('devices.relay.sent')}</span>
-          <div class="content"><LinkedText text={String(p.relay.content ?? '')} /></div>
-        </article>
-      {:else if item.type === 'message'}
-        <article class:user={p.role === 'user'}>
-          <div class="message-head">
-            <strong>{p.role === 'user' ? tr('devices.you') : agentName}</strong>
-            <button class="icon message-copy" title={tr('devices.copyMessage')} aria-label={tr('devices.copyMessage')} onclick={() => workspaceFiles.copyText(String(p.text ?? ''))}>
-              <Icon name="copy" size={12} />
-            </button>
-          </div>
-          <div class="content"><LinkedText text={String(p.text ?? '')} /></div>
-        </article>
-      {:else if item.type === 'tool_use' && p.relay_tool}
-        <article class="relay">
-          <div class="relay-head">
-            <strong>{tr(relayToolTitleKey(p.relay_tool))}</strong>
-            {#if p.relay_tool.session_id} → {relayTarget(p.relay_tool)}{/if}
-          </div>
-          <span class="muted small" class:error-text={p.status === 'error'}>{deliveryLabel(p)}</span>
-          {#if p.relay_tool.content}<div class="content">{p.relay_tool.content}</div>{/if}
-        </article>
-      {:else if item.type === 'tool_use'}
-        <details class="tool">
-          <summary><span class="tool-name">{p.tool ?? p.name ?? 'Tool'}</span> <span class="muted">{p.input_summary ?? ''}</span> <span class="tool-status {p.status ?? 'running'}">{p.status ?? 'running'}</span></summary>
-          {#if p.output_preview}<pre>{typeof p.output_preview === 'string' ? p.output_preview : JSON.stringify(p.output_preview, null, 2)}</pre>{/if}
-        </details>
-      {:else if item.type === 'ask_user_question'}
-        {@const questions = item.questions ?? [p]}
-        {@const answerable = questions.every((q) => q.question_id && !q.multi_select && q.options?.length)}
-        <article class="ask">
-          {#each questions as q (q.question_id ?? q.request_id)}
-            <strong>{q.header ?? tr('devices.question')}</strong>
-            <p>{q.question}</p>
-            {#if item.pending && !exited}
-              {#if q.request_id && q.options?.some((o: any) => o.option_id)}
-                <div class="actions">
-                  {#each q.options as option}
-                    <button disabled={sending} onclick={() => command('answer', { request_id: q.request_id, response: { optionId: option.option_id } })}>{option.label}</button>
-                  {/each}
-                </div>
-              {:else if answerable}
-                <div class="actions" role="radiogroup" aria-label={q.question}>
-                  {#each q.options as option, index}
-                    <button
-                      role="radio"
-                      aria-checked={selections[q.question_id] === index}
-                      class:selected={selections[q.question_id] === index}
-                      disabled={sending}
-                      title={option.description ?? ''}
-                      onclick={() => (selections[q.question_id] = index)}
-                    >{option.label}</button>
-                  {/each}
-                </div>
-              {/if}
-            {/if}
-          {/each}
-          {#if !item.pending || exited}
-            <p class="muted small">{tr('devices.answered')}</p>
-          {:else if answerable}
-            <div class="actions">
-              <button
-                class="primary"
-                disabled={sending || questions.some((q) => selections[q.question_id] === undefined)}
-                onclick={() => submitAnswers(questions)}
-              >{questions.length > 1 ? tr('devices.submitAll') : tr('devices.submit')}</button>
-            </div>
-          {:else if !questions.some((q) => q.request_id)}
-            <p class="muted small">{tr('devices.answerOnDevice')}</p>
-          {/if}
-        </article>
-      {:else if item.type === 'plan_proposed'}
-        <article class="ask">
-          <strong>{tr('devices.plan')}</strong>
-          <div class="content">{p.plan_md}</div>
-          {#if item.pending && !exited}
-            <div class="actions">
-              <button disabled={sending} onclick={() => command('plan_response', { plan_id: p.plan_id, accept: true })}>{tr('devices.accept')}</button>
-              <button disabled={sending} onclick={() => command('plan_response', { plan_id: p.plan_id, accept: false })}>{tr('devices.reject')}</button>
-            </div>
-          {/if}
-        </article>
-      {/if}
-    {/each}
+    {@render renderEntries(entries)}
   </div>
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -648,21 +970,52 @@
   .status.idle { color: var(--st-ok); }
   .status.exited { color: var(--fg-tertiary); }
   .transcript { flex: 1; min-height: 0; overflow: auto; padding: 20px; }
-  article, details.tool { max-width: 860px; margin: 0 auto 12px; padding: 12px 16px; border: 1px solid var(--bd-default); border-radius: var(--rad-lg); background: var(--bg-card); }
+  article { max-width: 860px; margin: 0 auto 12px; padding: 12px 16px; border: 1px solid var(--bd-default); border-radius: var(--rad-lg); background: var(--bg-card); }
   article.user { background: var(--bg-base); }
   article.relay { border-color: var(--acc-soft); background: var(--bg-base); }
   article.ask { border-color: var(--st-warn); }
   .relay-head, .message-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 2px; }
-  .relay-head > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .relay-head > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .message-copy { flex-shrink: 0; color: var(--fg-tertiary); opacity: 0; }
   article:hover .message-copy, article:focus-within .message-copy { opacity: 1; }
   .content { margin-top: 8px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-  details.tool { padding: 8px 16px; color: var(--fg-secondary); font-size: var(--fs-sm); }
-  summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-  .tool-name { color: var(--fg-primary); font-weight: 600; }
-  .tool-status.ok { color: var(--st-ok); }
-  .tool-status.error { color: var(--st-err); }
-  pre { max-height: 320px; overflow: auto; margin: 8px 0 0; padding: 10px; border-radius: var(--rad-sm); background: var(--bg-pre); font: var(--fs-xs) var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .relay-clamped { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; }
+  .markdown { margin-top: 8px; line-height: 1.6; overflow-wrap: anywhere; }
+  .markdown :global(p) { margin: 0 0 8px; }
+  .markdown :global(p:last-child) { margin-bottom: 0; }
+  .markdown :global(pre) { max-height: 420px; overflow: auto; margin: 8px 0; padding: 10px; border-radius: var(--rad-sm); background: var(--bg-pre); font: var(--fs-xs) var(--font-mono); white-space: pre; }
+  .markdown :global(code) { font-family: var(--font-mono); font-size: var(--fs-xs); }
+  .markdown :global(:not(pre) > code) { padding: 1px 4px; border-radius: 4px; background: var(--bg-pre); }
+  .markdown :global(a) { color: var(--acc); text-decoration: underline; text-underline-offset: 2px; }
+  .markdown :global(ul), .markdown :global(ol) { margin: 6px 0; padding-left: 22px; }
+  .markdown :global(blockquote) { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--bd-default); color: var(--fg-secondary); }
+  .markdown :global(table) { border-collapse: collapse; }
+  .markdown :global(th), .markdown :global(td) { padding: 4px 8px; border: 1px solid var(--bd-default); }
+  .disclosure { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 860px; margin: 2px auto; padding: 6px 2px; border: 0; border-radius: var(--rad-sm); background: transparent; color: var(--fg-secondary); text-align: left; }
+  .disclosure:hover:not(:disabled) { background: var(--bg-hover); }
+  .disclosure-title { flex: 1; min-width: 0; overflow: hidden; color: var(--fg-secondary); font-size: var(--fs-sm); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+  .live-text { color: var(--acc); }
+  .group-body { max-width: 846px; margin: 0 auto 6px; padding-left: 13px; border-left: 1px solid var(--bd-default); }
+  .tool-step { margin: 1px 0; }
+  .tool-step-head { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 2px; border: 0; background: transparent; color: var(--fg-secondary); text-align: left; }
+  .tool-step-head:hover:not(:disabled) { background: var(--bg-hover); }
+  .tool-step-head:disabled { opacity: 1; cursor: default; }
+  .tool-label { flex: 1; min-width: 0; overflow: hidden; color: var(--fg-primary); font: var(--fs-xs) var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
+  .tool-state { flex-shrink: 0; display: grid; place-items: center; color: var(--fg-tertiary); }
+  .tool-state.running { color: var(--acc); animation: spin 1s linear infinite; }
+  .tool-state.failed { color: var(--st-err); }
+  .task-step { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 2px; color: var(--fg-primary); font-size: var(--fs-sm); }
+  .task-step :global(.task-spin) { animation: spin 1s linear infinite; }
+  .task-done { text-decoration: line-through; opacity: .7; }
+  .running { display: flex; align-items: center; gap: 10px; max-width: 860px; margin: 4px auto; padding: 10px 2px; color: var(--acc); font-size: var(--fs-sm); font-weight: 600; }
+  .running-spin { display: grid; place-items: center; animation: spin 1s linear infinite; }
+  .link-button { padding: 2px 0; border: 0; background: transparent; color: var(--acc); font: inherit; font-size: var(--fs-xs); text-align: left; }
+  .link-button:hover:not(:disabled) { background: transparent; text-decoration: underline; }
+  .relay-title { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--fg-primary); font: inherit; text-align: left; }
+  .relay-title:hover:not(:disabled) { background: transparent; }
+  .head-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .found-sessions { margin: 8px 0 0; padding-left: 20px; color: var(--fg-secondary); font-size: var(--fs-sm); }
+  .system-message { max-width: 860px; margin: 8px auto; color: var(--fg-tertiary); font-size: var(--fs-xs); text-align: center; }
   .muted { color: var(--fg-tertiary); }
   .small { font-size: var(--fs-xs); }
   .center { text-align: center; }
