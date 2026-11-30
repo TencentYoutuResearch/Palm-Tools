@@ -739,7 +739,23 @@
     const load = useCallback(async () => {
       try {
         const res = await kodeAccountFetch('/api/kode/devices', { action: 'sessions', device_id: device.device_id })
-        setSessions(Array.isArray(res?.sessions) ? res.sessions : [])
+        const list = Array.isArray(res?.sessions) ? res.sessions : []
+        setSessions(list)
+        const current = sharedStore.getSnapshot()
+        if (current?.kind === 'remote-device' && current.device?.device_id === device.device_id) {
+          const fresh = list.find(s => s.id === current.session?.id)
+          if (fresh && (
+            fresh.status !== current.session.status
+            || fresh.title !== current.session.title
+            || fresh.model !== current.session.model
+            || fresh.cwd !== current.session.cwd
+            || fresh.bot_name !== current.session.bot_name
+            || fresh.avatar_id !== current.session.avatar_id
+            || fresh.banner !== current.session.banner
+          )) {
+            showShared({ ...current, session: fresh })
+          }
+        }
         setError('')
       } catch (err) {
         setError(err.message)
@@ -879,217 +895,3 @@
     )
   }
 
-  const REMOTE_HISTORY_PAGE = 1000, REMOTE_HISTORY_KEEP = 5000
-  const REMOTE_ROW_TYPES = new Set(['message', 'tool_use', 'ask_user_question', 'plan_proposed'])
-  // Collapse projected events into conversation rows: one row per message,
-  // tool call or interaction id, latest payload wins.
-  function remoteConversationRows(events) {
-    const merged = new Map(), openCalls = []
-    for (const event of events) {
-      if (!REMOTE_ROW_TYPES.has(event.type)) continue
-      const p = event.payload ?? {}
-      let id = p.id ?? p.tool_use_id ?? p.question_id ?? p.plan_id
-      if (event.type === 'tool_use') {
-        // Older publishers dropped the call id from tool results; pair them
-        // with the oldest call still waiting for output. One with no call
-        // left is the tail of a call cut off by the history page.
-        if (p.name) { if (id != null && !openCalls.includes(id)) openCalls.push(id) }
-        else if (id == null) { id = openCalls.shift(); if (id == null) continue }
-        else if (openCalls.includes(id)) openCalls.splice(openCalls.indexOf(id), 1)
-      }
-      const key = `${event.type}:${id ?? event.ts}`
-      const prior = merged.get(key)
-      merged.set(key, { key, event: { ...event, payload: { ...prior?.event.payload, ...p } } })
-    }
-    const rows = []
-    for (const row of merged.values()) {
-      const p = row.event.payload
-      if (row.event.type === 'message') {
-        // Bootstrap prompts are model input, not conversation; tool-call-only
-        // steps are shown by their tool rows.
-        if (p.source_kind === 'kode-bootstrap') continue
-        const relay = p.source_kind === 'agent-message' ? remoteRelay(p.text) : undefined
-        const parsed = relay ? { text: relay.content, sections: [] } : splitInternalText(String(p.text ?? ''))
-        if (!parsed.text && !parsed.sections.length) continue
-        rows.push({ ...row, relay, sections: parsed.sections, text: parsed.text })
-      } else rows.push({ ...row, sections: [], text: row.event.type === 'tool_use' ? '' : (p.question ?? p.message ?? p.plan ?? '') })
-    }
-    return rows
-  }
-  // Remote payloads keep only the source kind, so the envelope is checked by text.
-  function remoteRelay(text) {
-    kodeRelayPattern.lastIndex = 0
-    const match = kodeRelayPattern.exec(String(text ?? ''))
-    return match ? { address: match[2], ...relayTitlePrefix(match[4]) } : undefined
-  }
-
-  // Main-pane live conversation viewer for a session on another Kode account desktop.
-  function RemoteDeviceConversation({ target }) {
-    const { device, session } = target
-    const draftKey = `remote:${device.device_id}:${session.id}`
-    const [events, setEvents] = useState([])
-    const [draft, setDraft] = useState(() => sharedDrafts.get(draftKey) ?? '')
-    const [busy, setBusy] = useState(false)
-    const [error, setError] = useState('')
-    const scroll = React.useRef(null)
-    const aliveRef = React.useRef(true)
-    const pendingRef = React.useRef(false)
-    const cursorRef = React.useRef(0)
-    const initialScrollDone = React.useRef(false)
-    const library = useAvatarLibrary(Boolean(session.avatar_id || session.banner))
-
-    const poll = useCallback(async () => {
-      if (pendingRef.current) return
-      pendingRef.current = true
-      try {
-        // The first page is the newest tail; later polls only ask for events
-        // after the last cursor. A full incremental page may have skipped
-        // events, so it restarts from the tail instead.
-        const from = cursorRef.current
-        const res = await kodeAccountFetch('/api/kode/devices', {
-          action: 'history',
-          device_id: device.device_id,
-          session_id: session.id,
-          from: from ? from + 1 : 0,
-          limit: REMOTE_HISTORY_PAGE,
-        })
-        const page = Array.isArray(res?.events) ? res.events : (Array.isArray(res) ? res : [])
-        if (aliveRef.current) {
-          const restart = !from || page.length >= REMOTE_HISTORY_PAGE
-          if (restart || page.length) setEvents(prior => (restart ? page : [...prior, ...page]).slice(-REMOTE_HISTORY_KEEP))
-          if (page.length) cursorRef.current = Math.max(...page.map(e => Number(e.ts) || 0))
-          setError('')
-        }
-      } catch (err) {
-        if (aliveRef.current) setError(err.message)
-      } finally {
-        pendingRef.current = false
-      }
-    }, [device.device_id, session.id])
-
-    useEffect(() => {
-      aliveRef.current = true
-      initialScrollDone.current = false
-      cursorRef.current = 0
-      void poll()
-      const timer = setInterval(() => { if (!document.hidden) void poll() }, 2000)
-      return () => { aliveRef.current = false; clearInterval(timer) }
-    }, [poll])
-
-    const resolved = useMemo(() => new Set(events.filter(e => e.type === 'interaction.resolved').map(e => e.payload?.request_id)), [events])
-    const rows = useMemo(() => remoteConversationRows(events), [events])
-    const names = useSyncExternalStore(namesStore.subscribe, namesStore.getSnapshot)
-    const hasRelay = rows.some(row => row.relay)
-    useEffect(() => { if (hasRelay) void refreshNames() }, [hasRelay])
-    // Envelope addresses are routing identities; show a session title or a neutral label.
-    const senderName = address => {
-      const slash = address.indexOf('/')
-      const title = names.sessions.find(s => s.address.node_id === address.slice(0, slash) && s.address.session_id === address.slice(slash + 1))?.title
-      return title && !/^session-[0-9a-f-]+$/i.test(title) ? title : '另一个会话'
-    }
-
-    useEffect(() => {
-      const el = scroll.current
-      if (!el || !rows.length) return
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120
-      if (!initialScrollDone.current || nearBottom) {
-        el.scrollTop = el.scrollHeight
-        initialScrollDone.current = true
-      }
-    }, [rows.length])
-
-    const operate = async (op, body) => {
-      const res = await kodeAccountFetch('/api/kode/devices', {
-        action: 'command',
-        device_id: device.device_id,
-        session_id: session.id,
-        op,
-        body,
-      })
-      void poll()
-      return res
-    }
-
-    const send = async event => {
-      event?.preventDefault()
-      if (busy || !draft.trim()) return
-      setBusy(true); setError('')
-      try {
-        await operate('input', { text: draft })
-        sharedDrafts.delete(draftKey)
-        setDraft('')
-      } catch (err) {
-        setError(err.message)
-      } finally {
-        setBusy(false)
-      }
-    }
-
-    const interrupt = async () => {
-      setError('')
-      try { await operate('interrupt', {}) } catch (err) { setError(err.message) }
-    }
-
-    const title = session.bot_name || session.title || session.backend_key
-    const headerBanner = remoteBannerInlineStyle(library, session)
-    return h('section', { className: 'kode-shared-conversation kode-remote-conversation', 'aria-label': title },
-      h('header', { style: headerBanner },
-        h('div', { className: 'kode-remote-conv-title' },
-          h(AgentAvatar, { profile: remoteSessionProfile(session), size: 28, status: session.status === 'busy' ? 'running' : 'idle' }),
-          h('div', null,
-            h('strong', null, title),
-            h('p', { className: 'kode-config-note' }, `远端设备：${device.name || device.device_id}${session.model ? ` · ${session.model}` : ''}${session.cwd ? ` · ${session.cwd}` : ''}`),
-          ),
-        ),
-        h('div', { className: 'kode-secondary-actions' },
-          h(Button, { size: 'sm', variant: 'outline', onClick: () => showShared(null) }, '返回设备会话列表'),
-          h(Button, { size: 'sm', variant: 'outline', onClick: () => selectAccountDevice(null) }, '切回此设备'),
-        ),
-      ),
-      h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' },
-        !rows.length && h('p', { className: 'kode-config-note' }, '等待远端会话消息…'),
-        ...rows.map(({ key, event, relay, sections, text }) => {
-          const p = event.payload ?? {}
-          const label = relay ? `来自 ${senderName(relay.address)}` : event.type === 'message' ? (p.role === 'user' ? '你' : (session.bot_name || 'Agent')) : event.type === 'tool_use' ? `${p.name ?? '工具'}${p.status === 'error' ? ' · 失败' : p.status === 'running' ? ' · 运行中' : ''}` : '需要回应'
-          return h('div', { className: 'kode-relay', key },
-            h('strong', null, relay?.title ? `${label} · ${relay.title}` : label),
-            ...sections.map((section, index) => h(InternalDisclosure, { key: `section:${index}`, section })),
-            text && h(MarkdownText, { text, labels: markdownLabels }),
-            ['ask_user_question', 'plan_proposed'].includes(event.type) && h(SharedInteraction, {
-              event,
-              resolved: p.resolved === true || resolved.has(p.request_id ?? p.question_id ?? p.plan_id),
-              operate: (kind, payload) => operate(kind, payload),
-            }),
-            event.type === 'tool_use' && p.input && h('details', null,
-              h('summary', null, '查看输入'),
-              h('pre', null, typeof p.input === 'string' ? p.input : JSON.stringify(p.input, null, 2)),
-            ),
-            event.type === 'tool_use' && p.output && h('details', null,
-              h('summary', null, p.status === 'error' ? '查看错误输出' : '查看输出'),
-              h('pre', null, p.output),
-            ),
-          )
-        }),
-      ),
-      h('form', { className: 'kode-shared-composer', onSubmit: send },
-        h(Failure, { text: error }),
-        h('label', { className: 'kode-field' }, `发送到 ${device.name || device.device_id}`,
-          h('textarea', {
-            value: draft,
-            rows: 3,
-            disabled: busy,
-            placeholder: '输入消息发送到远端设备会话…',
-            onChange: event => {
-              const text = event.target.value
-              setDraft(text)
-              sharedDrafts.set(draftKey, text)
-            },
-          }),
-        ),
-        h('div', null,
-          h(Button, { type: 'button', onClick: () => void interrupt() }, '中断'),
-          h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.trim() }, busy ? '正在发送…' : '发送'),
-        ),
-      ),
-    )
-  }
