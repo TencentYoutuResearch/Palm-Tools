@@ -1,0 +1,322 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import vm from 'node:vm'
+import { readAgentClientSource } from '../scripts/build-agent-client.js'
+
+function createHarness({ historyEvents = [], devices = [], sessions = [] } = {}) {
+  let plugin
+  const stateMap = new Map()
+  let activeKey = 'root'
+  let hookCursor = 0
+  const requests = []
+
+  const react = {
+    Fragment: 'Fragment',
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() }),
+    useState(initial) {
+      const slotKey = `${activeKey}#${hookCursor++}`
+      if (!stateMap.has(slotKey)) {
+        stateMap.set(slotKey, typeof initial === 'function' ? initial() : initial)
+      }
+      const setter = next => {
+        const prev = stateMap.get(slotKey)
+        stateMap.set(slotKey, typeof next === 'function' ? next(prev) : next)
+      }
+      return [stateMap.get(slotKey), setter]
+    },
+    useEffect(fn, deps) {
+      const slotKey = `${activeKey}#eff${hookCursor++}`
+      const prev = stateMap.get(slotKey)
+      const changed = !prev || !deps || deps.length !== prev.deps?.length || deps.some((d, i) => !Object.is(d, prev.deps[i]))
+      if (changed) {
+        prev?.cleanup?.()
+        const cleanup = fn()
+        stateMap.set(slotKey, { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined })
+      }
+    },
+    useRef: value => ({ current: value }),
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useSyncExternalStore: (subscribe, get) => { subscribe(() => {}); return get() },
+  }
+
+  const primitives = new Proxy({}, { get: (_obj, key) => key })
+
+  function expandWithPath(node, path = 'r') {
+    if (node == null || typeof node === 'boolean') return null
+    if (typeof node === 'string' || typeof node === 'number') return node
+    if (Array.isArray(node)) return node.map((item, idx) => expandWithPath(item, `${path}.${idx}`)).filter(v => v !== null)
+    if (typeof node.type === 'function') {
+      const compKey = `${path}:${node.type.name || 'fn'}:${node.props?.key ?? ''}`
+      const prevKey = activeKey, prevCursor = hookCursor
+      activeKey = compKey; hookCursor = 0
+      try {
+        return expandWithPath(node.type(node.props), compKey)
+      } finally {
+        activeKey = prevKey; hookCursor = prevCursor
+      }
+    }
+    return {
+      ...node,
+      children: (node.children ?? []).map((child, idx) => expandWithPath(child, `${path}/${idx}`)).filter(v => v !== null),
+    }
+  }
+
+  return {
+    async mount(source) {
+      vm.runInNewContext(source, {
+        window: {
+          addEventListener() {},
+          removeEventListener() {},
+          matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+          __ModuleLoader__: {
+            load: def => { plugin = def.factory(name => (name === 'react' ? react : primitives)) },
+          },
+        },
+        document: {
+          hidden: false,
+          addEventListener() {},
+          removeEventListener() {},
+          documentElement: { classList: { toggle() {}, remove() {} } },
+          createElement: () => ({ remove() {} }),
+          head: { append() {} },
+        },
+        AbortController,
+        setInterval: () => 0,
+        clearInterval() {},
+        fetch: async (url, init) => {
+          const body = init?.body ? JSON.parse(init.body) : null
+          if (body) requests.push({ url: String(url), body })
+          if (String(url).includes('/api/kode/account/status')) {
+            return { ok: true, json: async () => ({ account_name: 'Alice', connected: true, backends: [{ id: 'b1', kind: 'account_relay', active: true }] }) }
+          }
+          if (String(url).includes('/api/kode/devices')) {
+            if (body?.action === 'devices') return { ok: true, json: async () => ({ self_device_id: 'self-dev', devices }) }
+            if (body?.action === 'sessions') return { ok: true, json: async () => ({ sessions }) }
+            if (body?.action === 'history') return { ok: true, json: async () => ({ events: historyEvents }) }
+            return { ok: true, json: async () => ({ accepted: true }) }
+          }
+          return { ok: true, json: async () => ({ current: 'local', hosts: [], sessions: [] }) }
+        },
+      })
+
+      const registry = []
+      const chatShell = { options: { id: 'chat' }, component: () => null, store: {} }
+      const mainShell = { options: { name: 'main.conversation' }, component: () => ({ type: 'native-main', props: {}, children: [] }) }
+      const sidebarShell = { options: { name: 'sidebar.workspaces' }, component: () => null, store: {} }
+      const launcherShell = { options: { name: 'settings.launcher' }, component: () => null }
+      const ctx = {
+        provide(k, v) { this[k] = v },
+        get(k) { return this[k] },
+        sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+        remote: { $host: { isLoopback: true } },
+        workspaces: {},
+        slots: {
+          entries: name => [
+            ...(name === 'conversation.view' ? [chatShell] : []),
+            ...(name === 'main.conversation' ? [mainShell] : []),
+            ...(name === 'sidebar.workspaces' ? [sidebarShell] : []),
+            ...(name === 'settings.launcher' ? [launcherShell] : []),
+            ...registry.filter(r => r.options.name === name),
+          ],
+          subscribe: () => () => {},
+          inject: (_name, cb) => { const r = cb(); if (r?.next) for (const _ of r) {} },
+          register: (options, component) => { registry.push({ options, component }); return () => {} },
+        },
+        inject: (_names, cb) => cb(ctx),
+        effect: cb => { cb() },
+      }
+      plugin.apply(ctx)
+      this.mainShell = mainShell
+      this.sidebarShell = sidebarShell
+      this.registry = registry
+    },
+    render(fn, scope = 'view') {
+      activeKey = scope; hookCursor = 0
+      return expandWithPath(fn(), scope)
+    },
+    resetRender(fn, scope = 'view') {
+      for (const k of stateMap.keys()) if (k.startsWith(scope)) stateMap.delete(k)
+      activeKey = scope; hookCursor = 0
+      return expandWithPath(fn(), scope)
+    },
+    requests,
+  }
+}
+
+function expand(node) {
+  return node
+}
+
+function findAll(node, pred, out = []) {
+  if (!node || typeof node !== 'object') return out
+  if (Array.isArray(node)) {
+    for (const item of node) findAll(item, pred, out)
+    return out
+  }
+  if (pred(node)) out.push(node)
+  for (const child of node.children ?? []) findAll(child, pred, out)
+  return out
+}
+
+function collectText(node) {
+  if (node == null || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(collectText).join(' ')
+  if (node.type === 'MarkdownText') return String(node.props.text ?? '')
+  if (node.type === 'TerminalBlock') return [node.props.command, node.props.output].filter(Boolean).join('\n')
+  return (node.children ?? []).map(collectText).join(' ')
+}
+
+test('settled remote turns fold intermediate tool calls and progress messages into a DSH TurnProcess bar above the final reply', async () => {
+  const source = await readAgentClientSource()
+  const historyEvents = [
+    // Orphaned legacy tool result at page boundary is dropped
+    { ts: 900, type: 'tool_use', payload: { output: 'cut-off tail', status: 'error' } },
+    // User prompt
+    { ts: 1000, type: 'message', payload: { id: 'u1', role: 'user', text: '发版 v0.2.13' } },
+    // Legacy tool call + id-less tool result (backfilled via openCalls)
+    { ts: 2000, type: 'tool_use', payload: { id: 'c1', name: 'exec_command', input: '{"cmd":"gh pr checks 90"}', status: 'running' } },
+    { ts: 3000, type: 'tool_use', payload: { output: JSON.stringify({ type: 'commandExecution', kind: 'execute', aggregatedOutput: 'Rust CI pending', exitCode: 8, status: 'failed' }), status: 'error' } },
+    // Intermediate assistant progress message
+    { ts: 4000, type: 'message', payload: { id: 'a1', role: 'assistant', text: '上一版是 v0.2.12，PR 还有一项 Rust CI 在跑。' } },
+    // Semantic PTY-style tool call + result where result carries input_summary: null
+    { ts: 5000, type: 'tool_use', payload: { id: 'c2', tool: 'Bash', input_summary: 'gh release create v0.2.13', output_preview: null, status: 'running' } },
+    { ts: 12000, type: 'tool_use', payload: { id: 'c2', tool: 'Bash', input_summary: null, output_preview: 'https://example.com/releases/tag/v0.2.13', status: 'ok' } },
+    // Final assistant reply
+    { ts: 15000, type: 'message', payload: { id: 'a2', role: 'assistant', text: 'PR #90 已合入 main，v0.2.13 Release Notes 已发布。' } },
+  ]
+
+  const remoteDevice = { device_id: 'remote-studio', name: 'Studio-Host', online: true }
+  const remoteSession = { id: 42, title: '发布流水线', backend_key: 'codex', model: 'gpt-5', cwd: '/srv/project', status: 'idle' }
+  const h = createHarness({
+    devices: [{ device_id: 'self-dev', name: 'Local', online: true }, remoteDevice],
+    sessions: [remoteSession],
+    historyEvents,
+  })
+  await h.mount(source)
+
+  // Activate remote device via switcher menu and open its session in sidebar
+  const switcherLayer = h.registry.find(r => r.options.id === 'kode-device-switcher').component
+  h.resetRender(() => expand(switcherLayer({ wide: true, children: null })))
+  await new Promise(r => setTimeout(r, 10))
+  h.resetRender(() => expand(switcherLayer({ wide: true, children: null })))
+  await new Promise(r => setTimeout(r, 10))
+  const switcherReady = h.resetRender(() => expand(switcherLayer({ wide: true, children: null })))
+  const readyMenu = findAll(switcherReady, n => n.type === 'Menu')[0]
+  assert.ok(readyMenu, 'device switcher menu renders once devices are loaded')
+  readyMenu.props.onSelect('remote-studio')
+
+  // Render remote sidebar to select session 42
+  const sidebarProps = {
+    wide: true,
+    useSessions: sel => sel({ ids: [], byId: {} }),
+    useWorkspaces: sel => sel({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }),
+  }
+  h.resetRender(() => expand(h.sidebarShell.component(sidebarProps)))
+  await new Promise(r => setTimeout(r, 10))
+  const sidebarLoaded = h.render(() => expand(h.sidebarShell.component(sidebarProps)))
+  const sessionButtons = findAll(sidebarLoaded, n => n.type === 'button' && String(n.props.className ?? '').includes('kode-remote-session-row'))
+  assert.equal(sessionButtons.length, 1)
+  sessionButtons[0].props.onClick()
+
+  // Render main conversation pane (first pass triggers history poll, second pass renders loaded events)
+  h.resetRender(() => expand(h.mainShell.component({})))
+  await new Promise(r => setTimeout(r, 10))
+  const convTree = h.render(() => expand(h.mainShell.component({})))
+
+  // 1. User message renders as a right-aligned DSH bubble, never a .kode-relay box
+  const userBubbles = findAll(convTree, n => n.props?.['data-kode-user-bubble'] === true)
+  assert.equal(userBubbles.length, 1)
+  assert.equal(collectText(userBubbles[0]), '发版 v0.2.13')
+  assert.equal(findAll(convTree, n => String(n.props?.className ?? '').includes('kode-relay')).length, 0)
+
+  // 2. Intermediate tools + intermediate assistant progress fold into a single collapsed TurnProcess bar
+  const foldButtons = findAll(convTree, n => n.type === 'button' && n.props?.className === 'kode-remote-turn-process')
+  assert.equal(foldButtons.length, 1)
+  assert.equal(foldButtons[0].props['aria-expanded'], false)
+  assert.match(collectText(foldButtons[0]), /已完成，用时 14s · 2 次工具调用 · 1 条消息/)
+
+  // 3. Final reply stays visible as clean borderless assistant markdown; intermediate text is hidden while collapsed
+  const visibleAssistantRows = findAll(convTree, n => String(n.props?.className ?? '').includes('kode-remote-assistant-row'))
+  assert.equal(visibleAssistantRows.length, 1)
+  assert.match(collectText(visibleAssistantRows[0]), /PR #90 已合入 main/)
+
+  // 4. Expanding the TurnProcess bar reveals compact tool rows with preserved command summaries & TerminalBlock
+  const expandedConv = (() => {
+    // Flip RemoteTurnFold's open state in a fresh render where RemoteTurnFold starts open
+    foldButtons[0].props.onClick()
+    return expand(RemoteTurnFoldExpanded(convTree))
+  })()
+  function RemoteTurnFoldExpanded() {
+    // Re-run mainShell with updated hook slot state
+    return h.render(() => expand(h.mainShell.component({})))
+  }
+  const toolRows = findAll(expandedConv, n => String(n.props?.className ?? '').includes('kode-remote-tool-row'))
+  assert.equal(toolRows.length, 2)
+  assert.match(collectText(toolRows[0]), /执行未完成.*gh pr checks 90/)
+  assert.match(collectText(toolRows[1]), /已执行.*gh release create v0.2.13/)
+
+  // Expanding tool 0 renders TerminalBlock with unwrapped aggregatedOutput (not raw JSON)
+  const firstToolBtn = findAll(toolRows[0], n => n.type === 'button')[0]
+  firstToolBtn.props.onClick()
+  const withTerminal = h.render(() => expand(h.mainShell.component({})))
+  const terminals = findAll(withTerminal, n => n.type === 'TerminalBlock')
+  assert.equal(terminals.length, 1)
+  assert.equal(terminals[0].props.command, 'gh pr checks 90')
+  assert.equal(terminals[0].props.output, 'Rust CI pending')
+  assert.equal(terminals[0].props.exitCode, 8)
+})
+
+test('live remote turns group active tool steps, pin interactive questions, and show a running indicator', async () => {
+  const source = await readAgentClientSource()
+  const historyEvents = [
+    { ts: 1000, type: 'message', payload: { id: 'u1', role: 'user', text: '检查状态并确认方案' } },
+    { ts: 2000, type: 'tool_use', payload: { id: 't1', name: 'exec_command', input: '{"cmd":"git status --short"}', status: 'running' } },
+    { ts: 2500, type: 'ask_user_question', payload: { question_id: 'q1', question: '是否继续部署？', options: ['继续', '取消'] } },
+  ]
+  const remoteDevice = { device_id: 'remote-studio', name: 'Studio-Host', online: true }
+  const remoteSession = { id: 99, title: '部署确认', backend_key: 'claude', cwd: '/srv/project', status: 'busy' }
+  const h = createHarness({
+    devices: [{ device_id: 'self-dev', name: 'Local', online: true }, remoteDevice],
+    sessions: [remoteSession],
+    historyEvents,
+  })
+  await h.mount(source)
+
+  const switcherLayer = h.registry.find(r => r.options.id === 'kode-device-switcher').component
+  h.resetRender(() => expand(switcherLayer({ wide: true, children: null })))
+  await new Promise(r => setTimeout(r, 10))
+  h.resetRender(() => expand(switcherLayer({ wide: true, children: null })))
+  await new Promise(r => setTimeout(r, 10))
+  const switcherReady = h.resetRender(() => expand(switcherLayer({ wide: true, children: null })))
+  findAll(switcherReady, n => n.type === 'Menu')[0].props.onSelect('remote-studio')
+
+  const sidebarProps = {
+    wide: true,
+    useSessions: sel => sel({ ids: [], byId: {} }),
+    useWorkspaces: sel => sel({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }),
+  }
+  h.resetRender(() => expand(h.sidebarShell.component(sidebarProps)))
+  await new Promise(r => setTimeout(r, 10))
+  const sidebarLoaded = h.render(() => expand(h.sidebarShell.component(sidebarProps)))
+  findAll(sidebarLoaded, n => n.type === 'button' && String(n.props.className ?? '').includes('kode-remote-session-row'))[0].props.onClick()
+
+  h.resetRender(() => expand(h.mainShell.component({})))
+  await new Promise(r => setTimeout(r, 10))
+  const convTree = h.render(() => expand(h.mainShell.component({})))
+
+  // Live step group shows active command preview
+  const stepHeader = findAll(convTree, n => String(n.props?.className ?? '').includes('kode-remote-step-header'))[0]
+  assert.ok(stepHeader)
+  assert.match(collectText(stepHeader), /正在运行命令 · git status --short/)
+
+  // Interactive question card remains visible (never hidden inside a collapsed group)
+  const interactionCards = findAll(convTree, n => String(n.props?.className ?? '').includes('kode-remote-interaction-card'))
+  assert.equal(interactionCards.length, 1)
+  assert.match(collectText(interactionCards[0]), /是否继续部署/)
+
+  // Running indicator is shown at the tail of the open turn
+  const runningRow = findAll(convTree, n => String(n.props?.className ?? '').includes('kode-remote-running'))
+  assert.equal(runningRow.length, 1)
+})
