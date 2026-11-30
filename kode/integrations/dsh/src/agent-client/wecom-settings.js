@@ -13,6 +13,8 @@
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
     const [notice, setNotice] = useState('')
+    const [longBotId, setLongBotId] = useState(null)
+    const [longSecret, setLongSecret] = useState('')
     const [sessions, setSessions] = useState([])
     const [newChatId, setNewChatId] = useState('')
     const [newChatName, setNewChatName] = useState('')
@@ -27,11 +29,12 @@
     }
     useEffect(() => { void load() }, [])
 
-    const save = async patch => {
+    const save = async (patch, credentials) => {
       setBusy(true); setError(''); setNotice('')
       try {
-        const res = await wecomCall({ action: 'configure', config: patch })
+        const res = await wecomCall({ action: 'configure', config: patch, credentials })
         setState(prev => ({ ...prev, ...res }))
+        if (credentials) setLongSecret('')
         setNotice('已保存企业微信机器人配置')
       } catch (err) { setError(err.message) } finally { setBusy(false) }
     }
@@ -68,6 +71,9 @@
 
     const status = state?.status
     const config = state?.config ?? { enabled: false, poll_interval_secs: 30, auto_discover_sessions: true, watched_chats: [] }
+    const longMode = config.receive_mode === 'long_connection'
+    const connection = state?.long_connection
+    const connectionLabel = { disabled: '已关闭', unconfigured: '待配置', connecting: '订阅中', connected: '已订阅', disconnected: '已断开', error: '连接或订阅失败', delivery_error: '投递失败' }[connection?.phase] ?? '待配置'
     const authNotice = state?.auth_notice
     const watched = config.watched_chats ?? []
     const addWatched = (chatId, name) => {
@@ -80,18 +86,47 @@
 
     return h('div', { className: 'kode-agent-row kode-wecom-card' },
       h('div', { className: 'kode-agent-row-head' },
-        h('span', { className: 'kode-agent-name' }, '企业微信机器人（wecom-cli）'),
-        status && h('span', { className: 'kode-agent-tag' }, !status.installed ? '未安装' : status.authorized ? `已授权 · ${status.bot_id || 'aibot'}` : '未授权'),
+        h('span', { className: 'kode-agent-name' }, '企业微信机器人'),
+        status && h('span', { className: 'kode-agent-tag' }, !status.installed ? '未安装' : status.authorized ? 'CLI 群发已授权' : 'CLI 群发未授权'),
         h('div', { className: 'kode-agent-row-actions' },
           h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => void load() }, '刷新状态'),
-          status?.authorized && h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => void pollNow() }, '立即检查'))),
+          !longMode && status?.authorized && h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => void pollNow() }, '检查旧版轮询'))),
+      h(SelectField, {
+        label: '消息接收方式', value: longMode ? 'long_connection' : 'poll', disabled: busy || !state,
+        options: [{ value: 'long_connection', label: '智能机器人长连接（单聊 / 群内 @）' }, { value: 'poll', label: '旧版群消息轮询' }],
+        onChange: receive_mode => void save({ receive_mode }),
+      }),
+      longMode && h('form', {
+        className: 'kode-agent-editor',
+        onSubmit: event => {
+          event.preventDefault()
+          void save({ receive_mode: 'long_connection', enabled: true }, { bot_id: (longBotId ?? connection?.bot_id ?? '').trim(), secret: longSecret })
+        },
+      },
+        h('div', { className: 'kode-agent-row-head' }, h('strong', null, '默认机器人长连接（可选）'), h('span', { role: 'status', className: 'kode-agent-tag' }, connectionLabel)),
+        h('p', { className: 'kode-config-note' }, '每个伙伴可以在「伙伴 → 连接器 → 企业微信」里绑定自己的机器人，填 Bot ID 和 Secret 即可，不需要在这里配置。这里只给旧版按会话绑定的连接器使用。'),
+        h('label', { className: 'kode-field' }, h('span', null, 'Bot ID'),
+          h('input', { value: longBotId ?? connection?.bot_id ?? '', onChange: event => setLongBotId(event.target.value), disabled: busy, autoComplete: 'off' })),
+        h('label', { className: 'kode-field' }, h('span', null, '长连接 Secret（仅保存在本机）'),
+          h('input', { type: 'password', value: longSecret, onChange: event => setLongSecret(event.target.value), disabled: busy, autoComplete: 'new-password' })),
+        h('div', { className: 'kode-agent-row-actions' },
+          h(Button, { type: 'submit', variant: 'primary', disabled: busy || !(longBotId ?? connection?.bot_id) }, '保存并连接'),
+          config.enabled && h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => void save({ enabled: false }) }, '断开')),
+        connection?.last_mention
+          ? h('p', { className: 'kode-config-note' }, `最近一次收到（${connection.last_mention.chat_type === 'single' ? '单聊' : '群内 @'}）：${new Date(connection.last_mention.at).toLocaleString()} · 会话 ID ${connection.last_mention.chat_id} · 发送人 ID ${connection.last_mention.sender}（成员 ID 以这里为准，不是企微后台的 ww… ID）`)
+          : h('p', { className: 'kode-config-note' }, '连接后单聊给机器人发一条文本或在目标群 @ 机器人，再点「刷新状态」查看会话 ID 和发送人 ID。')),
+      state?.bots?.length > 0 && h('div', { className: 'kode-wecom-chats' },
+        h('strong', null, `伙伴绑定的机器人（${state.bots.length}）`),
+        ...state.bots.map(row => h('p', { key: row.bot_id, className: 'kode-config-note' },
+          `${row.bot_id} · ${{ connected: '已连接', connecting: '连接中', disconnected: '已断开', error: '连接失败', delivery_error: '投递失败' }[row.phase] ?? '未连接'}${row.last_mention ? ` · 最近收到 ${new Date(row.last_mention.at).toLocaleString()}` : ''}`))),
       status && !status.authorized && status.error && h(Failure, { text: status.error }),
       authNotice && h('div', { className: 'kode-wecom-auth-notice', role: 'alert' },
         h('strong', null, '企业微信消息权限提示：'),
         h('pre', { className: 'kode-wecom-notice-text' }, authNotice)),
       status?.installed && h('div', { className: 'kode-wecom-controls' },
+        !longMode && h('details', { open: true }, h('summary', null, '旧版轮询设置'),
         h('label', { className: 'kode-integration-row' },
-          h('span', null, h('strong', null, '启用企微消息监听', h(SettingsTag, null, `每 ${config.poll_interval_secs ?? 30} 秒`)), h('span', { className: 'kode-config-note' }, '在伙伴「关注」里添加「企业微信机器人收到消息」即可自动响应。')),
+          h('span', null, h('strong', null, '启用旧版轮询', h(SettingsTag, null, `每 ${config.poll_interval_secs ?? 30} 秒`)), h('span', { className: 'kode-config-note' }, '按间隔轮询已关注会话的新消息并发布 wecom/message 事件唤醒伙伴。')),
           h('input', { type: 'checkbox', role: 'switch', checked: Boolean(config.enabled), disabled: busy, onChange: event => void save({ enabled: event.target.checked }) })),
         h('div', { className: 'kode-watch-grid' },
           h('label', { className: 'kode-field' },
@@ -103,8 +138,7 @@
         h('div', { className: 'kode-wecom-chats' },
           h('div', { className: 'kode-wecom-chats-head' },
             h('strong', null, `监听会话列表（${watched.length}）`),
-            h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => void fetchSessions() }, '拉取企微会话'),
-            h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => setTesting(!testing) }, testing ? '收起发消息' : '测试发送消息')),
+            h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => void fetchSessions() }, '拉取企微会话')),
           watched.length > 0 && h('div', { className: 'kode-memory-tags' },
             ...watched.map(chat => h('span', { key: chat.chat_id, className: 'kode-agent-tag kode-wecom-chat-chip' },
               `${chat.name} (${chat.chat_id})`,
@@ -120,7 +154,8 @@
           h('form', { className: 'kode-wecom-add-form', onSubmit: event => { event.preventDefault(); addWatched(newChatId, newChatName) } },
             h('input', { type: 'text', value: newChatId, placeholder: '输入 chat_id（单聊 userid 或群 chat_id）', disabled: busy, onChange: e => setNewChatId(e.target.value) }),
             h('input', { type: 'text', value: newChatName, placeholder: '备注名（可选）', disabled: busy, onChange: e => setNewChatName(e.target.value) }),
-            h(Button, { type: 'submit', variant: 'outline', disabled: busy || !newChatId.trim() }, '添加'))),
+            h(Button, { type: 'submit', variant: 'outline', disabled: busy || !newChatId.trim() }, '添加')))),
+        h(Button, { type: 'button', variant: 'outline', disabled: busy || !status.authorized, onClick: () => setTesting(!testing) }, testing ? '收起发消息' : '测试 CLI 群发'),
         testing && h('form', { className: 'kode-agent-editor', onSubmit: event => void sendTest(event) },
           h('div', { className: 'kode-watch-grid' },
             h('label', { className: 'kode-field' },

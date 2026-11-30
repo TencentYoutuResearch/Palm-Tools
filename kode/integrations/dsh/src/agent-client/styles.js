@@ -1202,6 +1202,49 @@ input[data-pending],[data-pending]>input{opacity:.55}
 .kode-remote-empty-stage{display:flex;align-items:center;justify-content:center;height:100%;min-height:320px;padding:24px}
 .kode-remote-empty-card{display:flex;flex-direction:column;gap:12px;max-width:440px;padding:22px 24px;border-radius:14px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer2)}
 .kode-remote-conv-title{display:flex;align-items:center;gap:10px;min-width:0}
+.kode-remote-conv-heading{min-width:0;display:flex;flex-direction:column}
+.kode-remote-conv-heading>strong{font-size:14px;font-weight:600;line-height:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kode-remote-conv-heading>.kode-config-note{margin:1px 0 0;font-size:12px;line-height:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kode-remote-conversation>.kode-shared-messages{padding:20px calc(var(--dsh-composer-side-clearance,16px) + 16px) 12px;gap:0}
+.kode-remote-chat-column{box-sizing:border-box;width:100%;max-width:var(--dsh-chat-content-width,840px);margin:0 auto;display:flex;flex-direction:column;gap:18px;min-width:0}
+.kode-remote-waiting{text-align:center;padding:32px 0}
+.kode-remote-user-row{display:flex;flex-direction:column;align-items:flex-end;gap:8px;min-width:0}
+.kode-remote-user-context{align-self:stretch}
+.kode-remote-user-stack{display:flex;flex-direction:column;align-items:flex-end;gap:8px;min-width:0;max-width:min(calc(var(--dsh-chat-content-width,748px) * .702),82%)}
+.kode-remote-attachments{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;max-width:100%}
+.kode-remote-attachment-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:var(--dsw-radius-md);border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-specific-input-major,var(--dsw-alias-bg-module-platform));color:var(--dsw-alias-label-secondary);font-size:12px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kode-remote-user-bubble{box-sizing:border-box;max-width:100%;padding:10px 16px;border-radius:var(--dsw-radius-xl,18px);background:var(--dsw-specific-bubble,var(--dsw-alias-bg-module-platform));color:var(--dsw-alias-label-primary);font-size:var(--dsh-content-font-size,14px);line-height:calc(22px + var(--dsh-content-font-delta,0px));white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
+.kode-remote-assistant-row{display:flex;flex-direction:column;gap:12px;min-width:0;font-size:var(--dsh-content-font-size,14px);line-height:calc(24px + var(--dsh-content-font-delta,0px));color:var(--dsw-alias-label-primary)}
+.kode-remote-assistant-body{min-width:0;overflow-wrap:anywhere}
+.kode-remote-turn-fold{display:flex;flex-direction:column;min-width:0}
+.kode-remote-turn-process{box-sizing:border-box;display:flex;align-items:center;gap:6px;width:100%;min-width:0;height:calc(33px + var(--dsh-content-font-delta,0px));padding:0 0 8px;border:0;border-bottom:.5px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:var(--dsh-content-font-size,14px);text-align:left;cursor:pointer;transition:color .12s ease}
+.kode-remote-turn-process:hover{color:var(--dsw-alias-label-secondary)}
+.kode-remote-turn-process:focus-visible,.kode-remote-step-header:focus-visible{outline:2px solid var(--dsw-focus-ring-color);outline-offset:2px}
+.kode-remote-turn-process-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+.kode-remote-turn-chevron{flex:none;transition:transform .12s ease}
+.kode-remote-step-group{display:flex;flex-direction:column;min-width:0}
+.kode-remote-step-header{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-width:0;padding:2px 0;border:0;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:var(--dsh-content-font-size,14px);text-align:left;cursor:pointer;transition:color .12s ease}
+.kode-remote-step-header:hover{color:var(--dsw-alias-label-secondary)}
+.kode-remote-step-icon{display:inline-flex;align-items:center;justify-content:center;flex:none}
+.kode-remote-step-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kode-remote-fold-body{display:flex;flex-direction:column;gap:4px;padding:8px 0 4px;min-width:0}
+.kode-remote-fold-body>.kode-remote-assistant-row{padding:4px 0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px}
+.kode-remote-tool-row{padding:1px 0}
+.kode-remote-tool-row>.kode-tool-heading{min-height:26px;padding:2px 0}
+.kode-remote-tool-row>.kode-tool-heading:disabled{cursor:default}
+.kode-remote-interaction-card{width:100%;max-width:100%;margin:4px 0}
+.kode-remote-system-notice{margin:0;text-align:center;font-size:12px;color:var(--dsw-alias-label-tertiary)}
+.kode-remote-running{display:inline-flex;align-items:center;gap:8px;padding:4px 0;font-size:13px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.kode-remote-running>svg{animation:kode-spin .9s linear infinite}
+@keyframes kode-spin{to{transform:rotate(360deg)}}
+.kode-remote-conversation>.kode-remote-composer{padding:8px calc(var(--dsh-composer-side-clearance,16px) + 16px) 16px;border-top:0}
+.kode-remote-composer-card{box-sizing:border-box;width:100%;max-width:var(--dsh-composer-card-max-width,var(--dsh-chat-content-width,840px));margin:0 auto;padding:12px 14px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-xl,18px);background:var(--dsw-specific-input-major,var(--dsw-alias-bg-module-platform));display:flex;flex-direction:column;gap:8px;transition:border-color .15s ease,box-shadow .15s ease}
+.kode-remote-composer-card:focus-within{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 55%,var(--dsw-alias-border-l2))}
+.kode-remote-composer-input{box-sizing:border-box;width:100%;min-height:44px;max-height:200px;resize:vertical;padding:0;border:0;outline:none;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:var(--dsh-content-font-size,14px);line-height:1.55}
+.kode-remote-composer-input::placeholder{color:var(--dsw-alias-label-tertiary)}
+.kode-remote-composer-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.kode-remote-composer-meta{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-tertiary);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kode-remote-composer-actions{display:inline-flex;align-items:center;gap:6px;margin-left:auto}
 `
 
     document.head.append(style)

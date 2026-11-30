@@ -76,6 +76,7 @@
     "@kode/dsh-directory-browse": "file:packages/directory-browse",
     "@kode/dsh-transport": "file:packages/transport",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@wecom/aibot-node-sdk": "1.0.7",
     "js-yaml": "4.3.2",
     "qrcode": "1.5.4",
     "zod": "4.6.7"

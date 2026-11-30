@@ -24,7 +24,7 @@ import { registerReviewStatusApi } from './review-status-api.js'
 import { registerModelUsageApi } from './model-usage-api.js'
 import { installSessionCreator, sessionNamingPolicy } from './session-create.js'
 import { WeComBridge, registerWeComApi, wecomTools, runWeComTool } from './wecom-bridge.js'
-import { botTools, draftOutbound, taskAssignment } from './bot-tools.js'
+import { botTools, draftOutbound, sessionBot, taskAssignment } from './bot-tools.js'
 
 export const name = 'kode'
 export const inject = ['agents', 'tools', 'sessions']
@@ -312,7 +312,12 @@ export async function apply(ctx, config = {}) {
     for (const tool of memoryTools) add(tool.name, tool.description, tool.parameters, (args, signal) => client.call(`${PREFIX}memory/tool`, { name: tool.name, arguments: args }, signal))
     if (wecom) {
       for (const tool of wecomTools) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
-        if (tool.name === 'wecom_message_send') { const draft = await draftOutbound(admin, agent, args, signal); if (draft) return draft }
+        if (tool.name === 'wecom_message_send') {
+          const owner = await sessionBot(admin, agent, signal)
+          const draft = await draftOutbound(admin, agent, args, signal, owner)
+          if (draft) return draft
+          return runWeComTool(wecom, tool.name, { ...args, owner_bot_id: owner?.id }, signal)
+        }
         return runWeComTool(wecom, tool.name, args, signal)
       })
     }

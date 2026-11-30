@@ -159,8 +159,13 @@ export function botTools(admin, agent) {
 }
 
 /** A WeCom message from a bot that drafts outbound messages waits for the user. */
-export async function draftOutbound(admin, agent, args, signal) {
-  const { bot } = await ownerOf(admin, agent.id, agent.session?.header?.cwd, signal, agentAliases(agent))
+/** The 伙伴 that owns this session, or null. */
+export async function sessionBot(admin, agent, signal) {
+  return (await ownerOf(admin, agent.id, agent.session?.header?.cwd, signal, agentAliases(agent))).bot ?? null
+}
+
+export async function draftOutbound(admin, agent, args, signal, owner) {
+  const bot = owner !== undefined ? owner : await sessionBot(admin, agent, signal)
   if (bot?.outbound !== 'draft') return null
   const content = String(args.content ?? '')
   const { task } = await admin.call(TASKS, { action: 'upsert', task: {

@@ -24,6 +24,14 @@ const WATCHES = '/api/v1/messaging/workbench/watches'
 const EVENTS = '/api/v1/messaging/workbench/events'
 const MAX_CONNECTORS_PER_BOT = 24
 const MAX_WEBHOOK_BODY_BYTES = 32 * 1024
+const MAX_WECOM_SENDERS = 50
+const MAX_WECOM_PENDING = 10
+const WECOM_NOTIFY_MS = 10 * 60_000
+// The admin (first allowed member) can manage members by messaging the bot: 「允许 T123」「移除 T123」.
+const WECOM_MEMBER_COMMAND = /^(?:@\S+\s+)*(允许|授权|移除|取消授权)\s*([\w.@-]{1,128})\s*$/
+const WECOM_ID = /^[\w.@-]{1,128}$/
+// Policy knobs users tune on the 关注 page; a connector save must not reset them.
+const WATCH_TUNED_POLICY = ['max_runs_per_hour', 'notify', 'report_to_main', 'carry_last_summary', 'workspace']
 
 export const CONNECTOR_CATALOG = [
   {
@@ -31,8 +39,8 @@ export const CONNECTOR_CATALOG = [
     name: '企业微信',
     badge: '企微',
     category: 'chat',
-    summary: '在企微单聊或群聊里直接呼叫伙伴，自动同步监听会话并回复',
-    delivery: '本机 wecom-cli',
+    summary: '给伙伴绑定一个企微智能机器人：单聊或群里 @ 它即可呼叫，回复也由它发出',
+    delivery: '智能机器人长连接',
     needs_webhook: false,
   },
   {
@@ -208,7 +216,12 @@ export function connectorHowToAsk(connector, botName = '伙伴') {
   const cfg = connector.config ?? {}
   switch (connector.type) {
     case 'wecom':
-      return cfg.chat_id ? `在企业微信会话 ${cfg.chat_id} 中发送消息即可触发` : '在已监听的企业微信会话中发送消息即可触发'
+      if (cfg.bot_id) {
+        return cfg.allowed_senders?.length
+          ? `在企微里单聊机器人，或在它所在的群里 @ 它（已允许 ${cfg.allowed_senders.length} 位成员）`
+          : '在企微里单聊机器人或在群里 @ 它；第一个发消息的人会自动成为允许的成员'
+      }
+      return cfg.inbound_chat_id ? '在绑定的企微单聊或群内 @ 机器人即可触发' : cfg.chat_id ? `在企业微信会话 ${cfg.chat_id} 中发送消息即可触发` : '在已监听的企业微信会话中发送消息即可触发'
     case 'webhook':
       return `POST ${webhookPathFor(connector.id)}（携带 Bearer 密钥）`
     case 'github':
@@ -264,7 +277,8 @@ function sameConnectorTarget(existing, type, config) {
   const prev = existing.config ?? {}
   switch (type) {
     case 'wecom':
-      return (prev.chat_id ?? '') === (config.chat_id ?? '')
+      if (config.bot_id || prev.bot_id) return prev.bot_id === config.bot_id
+      return (prev.chat_id ?? '') === (config.chat_id ?? '') && (prev.inbound_chat_id ?? '') === (config.inbound_chat_id ?? '') && (prev.sender_id ?? '') === (config.sender_id ?? '')
     case 'github':
       return cleanGithubRepo(prev.repo) === config.repo
         && (prev.workspace ?? '') === (config.workspace ?? '')
@@ -295,11 +309,35 @@ export function webhookPathFor(connectorId) {
 
 export function normalizeConnectorConfig(type, raw = {}, bot = null) {
   const cfg = raw && typeof raw === 'object' ? raw : {}
-  if (type === 'wecom') {
+  if (type === 'wecom' && clean(cfg.bot_id, 128)) {
+    // One WeCom AI bot per 伙伴: routing needs only the bot; senders are an allow-list.
+    const botId = clean(cfg.bot_id, 128)
+    if (!/^aib[\w-]+$/.test(botId)) throw new Error('Bot ID 应以 aib 开头，在企微后台「智能机器人 → API 模式」里复制')
+    const raw = Array.isArray(cfg.allowed_senders) ? cfg.allowed_senders : String(cfg.allowed_senders ?? '').split(/[\s,，;；]+/)
+    const senders = [...new Set(raw.map(id => clean(id, 128)).filter(Boolean))]
+    if (senders.some(id => !WECOM_ID.test(id))) throw new Error('允许的成员 ID 只能包含字母、数字和 . _ @ -')
+    if (senders.length > MAX_WECOM_SENDERS) throw new Error(`允许的成员最多 ${MAX_WECOM_SENDERS} 位`)
     return {
-      chat_id: clean(cfg.chat_id, 128),
+      bot_id: botId,
+      allowed_senders: senders,
+      instructions: clean(cfg.instructions, 4000) || '处理企微单聊或群里 @ 你的消息，给出简短结论。需要用户决定的事项单独列出。',
+      permission: ['plan', 'default', 'acceptEdits'].includes(cfg.permission) ? cfg.permission : 'default',
+    }
+  }
+  if (type === 'wecom') {
+    const chatId = clean(cfg.chat_id, 128)
+    const inboundChatId = clean(cfg.inbound_chat_id, 128)
+    const senderId = clean(cfg.sender_id, 128)
+    if (inboundChatId && (!chatId || !senderId || ![chatId, inboundChatId, senderId].every(id => /^[\w.@-]+$/.test(id)))) {
+      throw new Error('长连接绑定需要填写会话回调 ID、允许发指令的成员 ID 和群发 chat_id')
+    }
+    return {
+      chat_id: chatId,
+      ...(inboundChatId ? { inbound_chat_id: inboundChatId, sender_id: senderId } : {}),
       chat_name: clean(cfg.chat_name, 120),
-      instructions: clean(cfg.instructions, 4000) || '阅读企业微信收到的消息，必要时调用 wecom_messages_list 补充上下文，并用 wecom_message_send 回复对方；完成后把处理结论汇报到主对话。',
+      instructions: clean(cfg.instructions, 4000) || (inboundChatId
+        ? '处理企微单聊或群里的 @ 消息，给出简短结论。需要用户决定的事项单独列出。'
+        : '阅读企业微信收到的消息，必要时调用 wecom_messages_list 补充上下文，并用 wecom_message_send 回复对方；完成后把处理结论汇报到主对话。'),
       permission: ['plan', 'default', 'acceptEdits'].includes(cfg.permission) ? cfg.permission : 'default',
     }
   }
@@ -402,12 +440,24 @@ export function buildWatchSpecForConnector(connector) {
     notify: 'attention',
     report_to_main: true,
   }
+  if (connector.type === 'wecom' && cfg.bot_id) {
+    return {
+      name,
+      on: { topic: 'wecom/mention', match: { bot_id: cfg.bot_id } },
+      do: `这条消息来自允许的成员：在企微单聊了你绑定的机器人，或在群里 @ 了它。处理完用 wecom_message_send 把结论发回事件里的 chat_id（会自动用这个机器人发送）。不要读取群历史。\n\n${cfg.instructions}`,
+      policy: { ...basePolicy, coalesce_secs: 0 },
+    }
+  }
   if (connector.type === 'wecom') {
     return {
       name,
-      on: { topic: 'wecom/message', match: cfg.chat_id ? { chat_id: cfg.chat_id } : {} },
-      do: cfg.instructions,
-      policy: { ...basePolicy, ...(cfg.chat_id ? { post_to_wecom: cfg.chat_id } : {}) },
+      on: cfg.inbound_chat_id
+        ? { topic: 'wecom/mention', match: { chat_id: cfg.inbound_chat_id, sender: cfg.sender_id } }
+        : { topic: 'wecom/message', match: cfg.chat_id ? { chat_id: cfg.chat_id } : {} },
+      do: cfg.inbound_chat_id
+        ? `这条企微消息来自已绑定的群成员。仅处理本伙伴职责范围内的查询；涉及 GitHub 合入、推送、部署等写操作，只在主对话列为待用户决定。不要读取群历史或自行重复群发。\n\n${cfg.instructions}`
+        : cfg.instructions,
+      policy: { ...basePolicy, ...(cfg.inbound_chat_id ? { coalesce_secs: 0 } : {}), ...(cfg.chat_id ? { post_to_wecom: cfg.chat_id } : {}) },
     }
   }
   if (connector.type === 'team') {
@@ -472,6 +522,115 @@ export class BotConnectors {
     return list
   }
 
+  async acceptsWeComMention({ bot_id, chat_id, chat_type, sender, content }) {
+    const connectors = await this.readAll()
+    const owner = bot_id && connectors.find(row => row.type === 'wecom' && row.config?.bot_id === bot_id)
+    if (owner) return this.admitWeComSender(owner.id, { chat_id, chat_type, sender, content })
+    return connectors.some(row => row.type === 'wecom' && row.enabled && row.watch_id && !row.config?.bot_id
+      && row.config?.inbound_chat_id === chat_id && row.config?.sender_id === sender)
+  }
+
+  /**
+   * Allow-listed senders pass; an empty list adopts the first sender. Anyone
+   * else waits in `pending_senders` until the admin allows them, either on the
+   * connector card or by replying 「允许 <ID>」 to the bot in WeCom.
+   */
+  async admitWeComSender(id, { chat_id, chat_type, sender, content = '' }) {
+    let notice = null
+    const accepted = await this.serial(async () => {
+      const all = await this.readAll()
+      const row = all.find(item => item.id === id)
+      if (!row || row.enabled === false || !row.watch_id || !sender) return false
+      const allowed = row.config.allowed_senders ?? []
+      const pending = row.pending_senders ?? []
+      const now = Date.now()
+      const command = allowed[0] === sender ? WECOM_MEMBER_COMMAND.exec(String(content).trim()) : null
+      if (command) {
+        const [, verb, target] = command
+        const allow = verb === '允许' || verb === '授权'
+        if (!allow && target === sender) {
+          notice = { kind: 'reply', chat_id, text: '不能移除管理员自己。' }
+          return false
+        }
+        row.config = { ...row.config, allowed_senders: allow ? [...new Set([...allowed, target])] : allowed.filter(item => item !== target) }
+        row.pending_senders = pending.filter(item => item.sender !== target)
+        row.updated_at = now
+        await this.writeAll(all)
+        notice = { kind: 'reply', chat_id, text: allow ? `已允许 ${target}，TA 现在可以呼叫我了。` : `已移除 ${target}。` }
+        return false
+      }
+      if (allowed.includes(sender) || !allowed.length) {
+        if (!allowed.length) row.config = { ...row.config, allowed_senders: [sender] }
+        row.pending_senders = pending.filter(item => item.sender !== sender)
+        row.last_event_at = now
+        row.event_count = (row.event_count ?? 0) + 1
+        await this.writeAll(all)
+        return true
+      }
+      const previous = pending.find(item => item.sender === sender)
+      if (previous && now - previous.at < 60_000) return false
+      const notify = !previous || now - (previous.notified_at ?? 0) > WECOM_NOTIFY_MS
+      const entry = {
+        sender, chat_id, chat_type: chat_type === 'single' ? 'single' : 'group',
+        preview: String(content).replace(/\s+/g, ' ').slice(0, 80), at: now,
+        count: (previous?.count ?? 0) + 1, notified_at: notify ? now : previous?.notified_at ?? 0,
+      }
+      row.pending_senders = [entry, ...pending.filter(item => item.sender !== sender)].slice(0, MAX_WECOM_PENDING)
+      await this.writeAll(all)
+      if (notify) notice = { kind: 'pending', admin: allowed[0], ...entry }
+      return false
+    })
+    if (notice) {
+      const botId = (await this.readAll()).find(item => item.id === id)?.config?.bot_id
+      void Promise.resolve(this.wecom?.notifyMembers?.(botId, notice)).catch(() => {})
+    }
+    return accepted
+  }
+
+  /** Card actions: allow or remove members, or dismiss a pending request. */
+  async updateWeComMembers(id, { allow = [], remove = [], dismiss = [] } = {}) {
+    return this.serial(async () => {
+      const all = await this.readAll()
+      const row = all.find(item => item.id === id)
+      if (!row || row.type !== 'wecom' || !row.config?.bot_id) throw new Error('找不到这个企业微信连接器')
+      const ids = list => (Array.isArray(list) ? list : []).map(item => clean(item, 128)).filter(Boolean)
+      const adding = ids(allow), removing = new Set(ids(remove)), dropping = new Set([...ids(dismiss), ...adding])
+      if (adding.some(item => !WECOM_ID.test(item))) throw new Error('成员 ID 只能包含字母、数字和 . _ @ -')
+      const allowed = [...new Set([...(row.config.allowed_senders ?? []), ...adding])].filter(item => !removing.has(item))
+      if (!allowed.length) throw new Error('至少保留一位允许成员，否则下一个呼叫机器人的人会自动获得权限')
+      if (allowed.length > MAX_WECOM_SENDERS) throw new Error(`允许的成员最多 ${MAX_WECOM_SENDERS} 位`)
+      row.config = { ...row.config, allowed_senders: allowed }
+      row.pending_senders = (row.pending_senders ?? []).filter(item => !dropping.has(item.sender))
+      row.updated_at = Date.now()
+      await this.writeAll(all)
+      return row
+    })
+  }
+
+  /** Keep one long connection per enabled bot-bound WeCom connector. */
+  async syncWeComBots(connectors) {
+    if (!this.wecom?.syncBots) return
+    await this.wecom.syncBots(connectors.filter(row => row.type === 'wecom' && row.enabled !== false && row.config?.bot_id).map(row => row.config.bot_id))
+  }
+
+  /** Connect connector bots at startup, once the backend document is readable. */
+  async startWeComBots({ attempts = 20, delayMs = 3000 } = {}) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        const raw = await this.doc.read()
+        return await this.syncWeComBots(Array.isArray(raw?.connectors) ? raw.connectors : [])
+      } catch {
+        await new Promise(resolve => setTimeout(resolve, delayMs).unref?.())
+      }
+    }
+  }
+
+  /** The WeCom bot a 伙伴 speaks as, if its connector binds one. */
+  async wecomBotFor(botId) {
+    const row = (await this.readAll()).find(item => item.type === 'wecom' && item.bot_id === botId && item.enabled !== false && item.config?.bot_id)
+    return row?.config.bot_id ?? null
+  }
+
   async writeAll(connectors) {
     try {
       await this.doc.write({ version: 1, connectors })
@@ -514,7 +673,10 @@ export class BotConnectors {
         authorized: Boolean(wecomStatus.authorized),
         bot_id: wecomStatus.bot_id ?? null,
         enabled: Boolean(this.wecom?.config?.enabled),
-      } : { installed: false, authorized: false, bot_id: null, enabled: false },
+        receive_mode: this.wecom?.config?.receive_mode,
+        long_connection: this.wecom?.longConnection?.state.phase,
+        bots: this.wecom?.botStates?.() ?? [],
+      } : { installed: false, authorized: false, bot_id: null, enabled: false, bots: this.wecom?.botStates?.() ?? [] },
       github: gh,
     }
   }
@@ -531,6 +693,9 @@ export class BotConnectors {
       watch_id: connector.watch_id ?? null,
       ...(hasWebhook ? { webhook_path: webhookPathFor(connector.id), secret: connector.secret } : {}),
       how_to_ask: connectorHowToAsk(connector, botName),
+      ...(connector.type === 'wecom' && connector.config?.bot_id ? {
+        wecom: { phase: this.wecom?.botState?.(connector.config.bot_id)?.phase ?? 'disabled', pending: (connector.pending_senders ?? []).map(({ notified_at, ...item }) => item) },
+      } : {}),
       last_event_at: connector.last_event_at ?? null,
       event_count: connector.event_count ?? 0,
       created_at: connector.created_at ?? 0,
@@ -551,6 +716,16 @@ export class BotConnectors {
       if (!existing && all.filter(row => row.bot_id === bot.id).length >= MAX_CONNECTORS_PER_BOT) {
         throw new Error(`一个伙伴最多配置 ${MAX_CONNECTORS_PER_BOT} 个连接器`)
       }
+      if (type === 'wecom' && config.bot_id) {
+        if (all.some(row => row.id !== existing?.id && row.type === 'wecom' && row.config?.bot_id === config.bot_id)) {
+          throw new Error('这个企微机器人已经绑定了别的伙伴；一个企微机器人只能对应一个伙伴')
+        }
+        if (existing?.config?.allowed_senders?.length && !config.allowed_senders.length) {
+          throw new Error('至少保留一位允许成员，否则下一个呼叫机器人的人会自动获得权限')
+        }
+        if (!this.wecom?.ensureBotSecret) throw new Error('企业微信机器人桥接尚未就绪')
+        await this.wecom.ensureBotSecret(config.bot_id, clean(input.config?.secret, 256))
+      }
       const now = Date.now()
       const mcpApp = type === 'mcp' ? MCP_APP_CATALOG.find(item => item.id === config.app_id) : null
       const record = {
@@ -564,6 +739,7 @@ export class BotConnectors {
         watch_id: existing?.watch_id ?? null,
         last_event_at: existing?.last_event_at ?? null,
         event_count: existing?.event_count ?? 0,
+        ...(existing?.pending_senders?.length ? { pending_senders: existing.pending_senders.filter(item => !config.allowed_senders?.includes(item.sender)) } : {}),
         created_at: existing?.created_at ?? now,
         updated_at: now,
       }
@@ -573,7 +749,7 @@ export class BotConnectors {
         : this.wecom?.configure
           ? patch => this.wecom.configure(patch)
           : null
-      if (type === 'wecom' && saveWecom) {
+      if (type === 'wecom' && !config.bot_id && !config.inbound_chat_id && this.wecom?.config?.receive_mode !== 'long_connection' && saveWecom) {
         const patch = {}
         const watched = this.wecom.config?.watched_chats ?? []
         if (config.chat_id && !watched.some(row => row.chat_id === config.chat_id)) {
@@ -589,6 +765,12 @@ export class BotConnectors {
       // Bind or update the backing Kode watch (MCP apps are tool endpoints and need no watch).
       const spec = buildWatchSpecForConnector(record)
       let createdWatchId = null
+      if (spec && record.watch_id) {
+        const current = (await this.backend.call(WATCHES).catch(() => null))?.watches?.find(row => row.id === record.watch_id)
+        for (const key of WATCH_TUNED_POLICY) {
+          if (current?.spec?.policy?.[key] !== undefined) spec.policy[key] = current.spec.policy[key]
+        }
+      }
       if (spec) {
         const upsertWatch = async watchId => this.backend.call(WATCHES, {
           action: 'upsert',
@@ -633,6 +815,7 @@ export class BotConnectors {
         }
         throw error
       }
+      if (type === 'wecom') await this.syncWeComBots(next)
       return this.publicView(record, bot.name)
     })
   }
@@ -650,6 +833,7 @@ export class BotConnectors {
         })
       }
       await this.writeAll(all)
+      if (target.type === 'wecom') await this.syncWeComBots(all)
       return target
     })
   }
@@ -662,7 +846,9 @@ export class BotConnectors {
       if (target.watch_id) {
         await this.backend.call(WATCHES, { action: 'delete', id: target.watch_id }).catch(() => {})
       }
-      await this.writeAll(all.filter(row => row.id !== id))
+      const keep = all.filter(row => row.id !== id)
+      await this.writeAll(keep)
+      if (target.type === 'wecom') await this.syncWeComBots(keep)
       return { deleted: id }
     })
   }
@@ -677,7 +863,10 @@ export class BotConnectors {
           await this.backend.call(WATCHES, { action: 'delete', id: row.watch_id }).catch(() => {})
         }
       }
-      if (keep.length !== all.length) await this.writeAll(keep)
+      if (keep.length !== all.length) {
+        await this.writeAll(keep)
+        await this.syncWeComBots(keep)
+      }
     })
   }
 
@@ -690,6 +879,7 @@ export class BotConnectors {
       target.enabled = Boolean(enabled)
       target.updated_at = Date.now()
       await this.writeAll(all)
+      if (target.type === 'wecom') await this.syncWeComBots(all)
       return true
     })
   }
@@ -701,6 +891,7 @@ export class BotConnectors {
       const keep = all.filter(row => row.watch_id !== watchId)
       if (keep.length === all.length) return false
       await this.writeAll(keep)
+      await this.syncWeComBots(keep)
       return true
     })
   }

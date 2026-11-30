@@ -157,7 +157,7 @@ pub fn describe(topic: &str, payload: &Value) -> String {
         "fs.changed" => format!("{} 有文件变化：{}", field("workspace"), payload["paths"].as_array().map(|p| p.iter().filter_map(Value::as_str).take(20).collect::<Vec<_>>().join(", ")).unwrap_or_default()),
         "git.commit" => format!("{} 的 {} 分支有新提交 {}", field("workspace"), field("branch"), field("head")),
         "git.branch" => format!("{} 切换到分支 {}", field("workspace"), field("branch")),
-        "wecom/message" => {
+        "wecom/message" | "wecom/mention" => {
             let chat = payload["chat_name"].as_str().filter(|s| !s.is_empty()).unwrap_or_else(|| payload["chat_id"].as_str().unwrap_or("未知会话"));
             let sender = payload["sender_name"].as_str().filter(|s| !s.is_empty()).unwrap_or_else(|| payload["sender"].as_str().unwrap_or("成员"));
             let content: String = payload["content"].as_str().unwrap_or_default().chars().take(600).collect();

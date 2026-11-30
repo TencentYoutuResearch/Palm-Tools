@@ -270,6 +270,11 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     ...(execFile ? { execFile } : {}),
     ...(storageDir ? { storageFile: join(storageDir, 'dsh-bot-connectors.json') } : {}),
   })
+  if (wecom) {
+    wecom.acceptMention = event => connectorsStore.acceptsWeComMention(event)
+    wecom.botIdForOwner = botId => connectorsStore.wecomBotFor(botId)
+    void connectorsStore.startWeComBots()
+  }
   const voiceStore = new BotVoiceStore(backend, {
     ...(storageDir ? { storageFile: join(storageDir, 'dsh-bot-voice.json') } : {}),
   })
@@ -341,7 +346,8 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const content = typeof input.content === 'string' && input.content.trim() ? input.content.slice(0, 8000) : draft.payload?.content
     if (draft.payload?.channel !== 'wecom' || !draft.payload?.chat_id || !content) throw new Error('草稿缺少发送目标或内容')
     if (!wecom) throw new Error('企业微信机器人桥接尚未就绪')
-    await runWeComTool(wecom, 'wecom_message_send', { chat_id: draft.payload.chat_id, content, format: draft.payload.format ?? 'markdown' })
+    const sent = await runWeComTool(wecom, 'wecom_message_send', { chat_id: draft.payload.chat_id, content, format: draft.payload.format ?? 'markdown', owner_bot_id: draft.bot })
+    if (sent?.ok === false) throw new Error(sent.error ?? '企业微信发送失败')
     await backend.call(TASKS, { action: 'upsert', task: { id: draft.id, status: 'done', reason: '已发送', detail: content, payload: { ...draft.payload, content } } })
   }
   const builder = async input => {
@@ -540,6 +546,10 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       }
       if (input?.action === 'connector_delete') {
         await connectorsStore.remove(input.id)
+        return send(res, 200, await view())
+      }
+      if (input?.action === 'connector_wecom_members') {
+        await connectorsStore.updateWeComMembers(input.id, input)
         return send(res, 200, await view())
       }
       if (input?.action === 'connector_rotate') {
