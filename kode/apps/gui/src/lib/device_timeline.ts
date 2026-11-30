@@ -12,7 +12,7 @@ export type DeviceEvent = { type: string; ts: number; payload: Record<string, an
 
 export type TimelineItem = {
   key: string
-  type: 'message' | 'tool_use' | 'ask_user_question' | 'plan_proposed'
+  type: 'message' | 'tool_use' | 'ask_user_question' | 'plan_proposed' | 'task_create' | 'task_update'
   ts: number
   payload: Record<string, any>
   /** Questions and plans still waiting for an answer. */
@@ -21,7 +21,14 @@ export type TimelineItem = {
   questions?: Record<string, any>[]
 }
 
-const SHOWN = new Set(['message', 'tool_use', 'ask_user_question', 'plan_proposed'])
+const SHOWN = new Set([
+  'message',
+  'tool_use',
+  'ask_user_question',
+  'plan_proposed',
+  'task_create',
+  'task_update',
+])
 const CLEARS = new Set(['session.attention_cleared', 'interaction.resolved'])
 
 function itemKey(e: DeviceEvent): string {
@@ -29,6 +36,8 @@ function itemKey(e: DeviceEvent): string {
   if (e.type === 'ask_user_question' && p.question_id && !p.request_id) {
     return `${e.type}-${String(p.question_id).replace(/-\d+$/, '')}`
   }
+  if (e.type === 'task_create') return `task_create-${p.id ?? p.task_id ?? e.ts}`
+  if (e.type === 'task_update') return `task_update-${p.id ?? p.task_id ?? e.ts}`
   return `${e.type}-${p.id ?? p.tool_use_id ?? p.question_id ?? p.request_id ?? p.plan_id ?? e.ts}`
 }
 
@@ -46,6 +55,17 @@ export function buildTimeline(events: DeviceEvent[]): TimelineItem[] {
     }
     if (!SHOWN.has(e.type)) continue
     if (e.type === 'message' && e.payload.role === 'user') lastUserMessage = Math.max(lastUserMessage, e.ts)
+    if (e.type === 'task_update') {
+      // Like mobile, an update patches the matching task's status in place and
+      // does not overwrite its subject/description. An orphan update still
+      // renders so the window never silently loses information.
+      const id = e.payload.id ?? e.payload.task_id
+      const created = id == null ? undefined : items.get(`task_create-${id}`)
+      if (created) {
+        if (e.payload.status != null) created.payload = { ...created.payload, status: e.payload.status }
+        continue
+      }
+    }
     const key = itemKey(e)
     const previous = items.get(key)
     if (previous && e.type === 'tool_use') {
