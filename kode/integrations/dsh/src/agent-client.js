@@ -32,6 +32,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include internal-messages.js
   // @include session-messaging.js
   // @include session-panel.js
+  // @include remote-device-conversation.js
   // @include git-changes.js
   return { inject: ['slots', 'sessions', 'remote', 'remote.agentPresets', 'kodeNotifications', 'uiSession', 'uiSession.sessionStatus'], apply(ctx) {
     ctx.provide('kodeActivity', globalActivity)
