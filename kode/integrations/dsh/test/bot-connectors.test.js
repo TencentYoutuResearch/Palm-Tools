@@ -339,7 +339,7 @@ test('WeCom long connection separates inbound routing from the CLI reply destina
   const row = await store.upsert(bot, { type: 'wecom', config })
   const spec = backend.watches.get(row.watch_id).spec
   assert.deepEqual(spec.on, { topic: 'wecom/mention', match: { chat_id: 'group-test', sender: 'allowed-member' } })
-  assert.equal(spec.policy.permission, 'plan')
+  assert.equal(spec.policy.permission, 'acceptEdits', 'the connector permission is honoured, not forced to plan')
   assert.equal(spec.policy.post_to_wecom, 'wr-reply')
   assert.equal(await store.acceptsWeComMention({ chat_id: 'group-test', sender: 'allowed-member' }), true)
   assert.equal(await store.acceptsWeComMention({ chat_id: 'group-other', sender: 'allowed-member' }), false)
@@ -352,4 +352,92 @@ test('WeCom long connection separates inbound routing from the CLI reply destina
   assert.equal(await store.acceptsWeComMention({ chat_id: 'group-test', sender: 'allowed-member' }), true)
 
   await assert.rejects(store.upsert(bot, { type: 'wecom', config: { ...config, sender_id: '*' } }), /成员 ID/)
+})
+
+test('each 伙伴 binds its own WeCom bot: routing by bot, first sender adopted, others held for approval', async () => {
+  const backend = mockBackend()
+  const secrets = new Map()
+  let synced = []
+  const wecom = {
+    config: { enabled: true, receive_mode: 'long_connection' },
+    async saveConfig() { assert.fail('must not enable legacy polling') },
+    async ensureBotSecret(botId, secret) {
+      if (!secret && !secrets.has(botId)) throw new Error('请填写这个机器人的长连接 Secret')
+      if (secret) secrets.set(botId, secret)
+    },
+    async syncBots(ids) { synced = ids },
+    botStates: () => synced.map(bot_id => ({ bot_id, phase: 'connected' })),
+    botState: bot_id => ({ bot_id, phase: synced.includes(bot_id) ? 'connected' : 'disabled' }),
+    notices: [],
+    async notifyMembers(botId, notice) { this.notices.push({ botId, ...notice }) },
+  }
+  const store = new BotConnectors(backend, { wecom })
+  const alpha = { id: 'bot-alpha', name: 'Alpha' }
+  const beta = { id: 'bot-beta', name: 'Beta' }
+
+  await assert.rejects(store.upsert(alpha, { type: 'wecom', config: { bot_id: 'aib-alpha' } }), /Secret/)
+  await assert.rejects(store.upsert(alpha, { type: 'wecom', config: { bot_id: 'ww-not-a-bot', secret: 's' } }), /aib/)
+  const a = await store.upsert(alpha, { type: 'wecom', config: { bot_id: 'aib-alpha', secret: 'alpha-secret' } })
+  const b = await store.upsert(beta, { type: 'wecom', config: { bot_id: 'aib-beta', secret: 'beta-secret', allowed_senders: 'boss, lead' } })
+  assert.deepEqual(synced, ['aib-alpha', 'aib-beta'])
+  assert.doesNotMatch(JSON.stringify(backend.docs.get('bot-connectors')), /alpha-secret|beta-secret/, 'secrets never reach the connector document')
+  assert.deepEqual(b.config.allowed_senders, ['boss', 'lead'])
+  await assert.rejects(store.upsert(beta, { type: 'wecom', config: { bot_id: 'aib-alpha', secret: 'x' } }), /只能对应一个伙伴/)
+
+  const spec = backend.watches.get(a.watch_id).spec
+  assert.deepEqual(spec.on, { topic: 'wecom/mention', match: { bot_id: 'aib-alpha' } })
+  assert.equal(spec.policy.permission, 'default')
+  assert.equal(spec.policy.coalesce_secs, 0)
+  assert.equal(spec.policy.post_to_wecom, undefined, 'replies go back to the chat the message came from')
+  assert.equal(a.wecom.phase, 'connected')
+
+  // Empty allow-list: the first sender is adopted, later strangers are held for one-click approval.
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-alpha', chat_id: 'group-1', sender: 'owner' }), true)
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-alpha', chat_id: 'owner', sender: 'owner' }), true)
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-alpha', chat_id: 'group-1', sender: 'stranger' }), false)
+  let row = (await store.readAll()).find(item => item.id === a.id)
+  assert.deepEqual(row.config.allowed_senders, ['owner'])
+  assert.equal(row.event_count, 2)
+  assert.deepEqual(row.pending_senders.map(item => [item.sender, item.chat_id, item.count]), [['stranger', 'group-1', 1]])
+  assert.deepEqual(wecom.notices.map(item => [item.botId, item.kind, item.admin, item.sender]), [['aib-alpha', 'pending', 'owner', 'stranger']])
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-alpha', chat_id: 'group-1', sender: 'stranger' }), false)
+  assert.equal(wecom.notices.length, 1, 'repeat calls within a minute neither write nor re-notify')
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-beta', chat_id: 'group-1', sender: 'owner' }), false, 'each bot keeps its own allow-list')
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-unknown', chat_id: 'group-1', sender: 'owner' }), false)
+
+  // Approving the stranger keeps the stored secret and clears the notice.
+  backend.watches.get(a.watch_id).spec.policy.max_runs_per_hour = 30
+  const approved = await store.upsert(alpha, { id: a.id, type: 'wecom', config: { ...row.config, allowed_senders: [...row.config.allowed_senders, 'stranger'] } })
+  assert.deepEqual(approved.config.allowed_senders, ['owner', 'stranger'])
+  assert.deepEqual(approved.wecom.pending, [])
+  assert.equal(backend.watches.get(a.watch_id).spec.policy.max_runs_per_hour, 30, 'a connector save keeps policy tuned on the 关注 page')
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-alpha', chat_id: 'group-1', sender: 'stranger' }), true)
+  assert.equal(await store.wecomBotFor('bot-alpha'), 'aib-alpha')
+
+  // The admin manages members straight from WeCom; nobody else can.
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-alpha', chat_id: 'group-1', sender: 'stranger', content: '允许 intruder' }), true, 'a non-admin command is just a message')
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-alpha', chat_id: 'owner', sender: 'owner', content: '允许 newbie' }), false, 'commands do not start a run')
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-alpha', chat_id: 'group-1', sender: 'owner', content: '@机器人 移除 stranger' }), false)
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-alpha', chat_id: 'owner', sender: 'owner', content: '移除 owner' }), false)
+  row = (await store.readAll()).find(item => item.id === a.id)
+  assert.deepEqual(row.config.allowed_senders, ['owner', 'newbie'])
+  assert.deepEqual(wecom.notices.slice(-3).map(item => item.text), ['已允许 newbie，TA 现在可以呼叫我了。', '已移除 stranger。', '不能移除管理员自己。'])
+
+  // Card actions: allow, dismiss, remove — but never empty the list.
+  await store.acceptsWeComMention({ bot_id: 'aib-alpha', chat_id: 'group-2', sender: 'guest', content: 'hi' })
+  await store.acceptsWeComMention({ bot_id: 'aib-alpha', chat_id: 'group-2', sender: 'spammer', content: 'buy' })
+  await store.updateWeComMembers(a.id, { allow: ['guest'], dismiss: ['spammer'], remove: ['newbie'] })
+  row = (await store.readAll()).find(item => item.id === a.id)
+  assert.deepEqual(row.config.allowed_senders, ['owner', 'guest'])
+  assert.deepEqual(row.pending_senders, [])
+  await assert.rejects(store.updateWeComMembers(a.id, { remove: ['owner', 'guest'] }), /至少保留一位/)
+  await assert.rejects(store.upsert(alpha, { id: a.id, type: 'wecom', config: { ...row.config, allowed_senders: '' } }), /至少保留一位/)
+
+  // Pausing a connector drops its bot connection and stops routing.
+  await store.toggle(a.id, false)
+  assert.deepEqual(synced, ['aib-beta'])
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-alpha', chat_id: 'group-1', sender: 'owner' }), false)
+  assert.equal(await store.wecomBotFor('bot-alpha'), null)
+  await store.remove(b.id)
+  assert.deepEqual(synced, [])
 })

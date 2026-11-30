@@ -153,3 +153,66 @@ test('long connection exposes only binding metadata and publishes opted-in group
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('the bridge keeps one long connection per connector bot and replies as the owning 伙伴\'s bot', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { mkdtemp, rm, readFile, stat } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'kode-wecom-bots-'))
+  const clients = new Map()
+  const sent = []
+  const events = []
+  const createLongClient = ({ botId }) => {
+    const client = new EventEmitter()
+    client.connect = () => client.emit('authenticated')
+    client.disconnect = () => client.emit('disconnected')
+    client.sendMessage = async (chatId, body) => { sent.push({ botId, chatId, content: body.markdown.content }) }
+    clients.set(botId, client)
+    return client
+  }
+  const cli = []
+  const bridge = new WeComBridge({ async call(path, body) { events.push(body) } }, {
+    storageFile: join(dir, 'bridge.json'), createLongClient,
+    runner: async args => { cli.push(args); return { stdout: '{"errcode":0}' } },
+  })
+  bridge.acceptMention = async () => true
+  bridge.botIdForOwner = async owner => ({ 'bot-alpha': 'aib-alpha', 'bot-beta': 'aib-beta' })[owner] ?? null
+  try {
+    await bridge.ensureBotSecret('aib-alpha', 'alpha-secret')
+    await bridge.ensureBotSecret('aib-beta', 'beta-secret')
+    assert.equal((await stat(bridge.botSecretsFile)).mode & 0o777, 0o600)
+    await assert.rejects(bridge.ensureBotSecret('aib-gamma', ''), /Secret/)
+    await bridge.syncBots(['aib-alpha', 'aib-beta'])
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(bridge.botStates().map(row => [row.bot_id, row.phase]), [['aib-alpha', 'connected'], ['aib-beta', 'connected']])
+    assert.doesNotMatch(JSON.stringify(bridge.botStates()), /secret/)
+
+    clients.get('aib-beta').emit('message.text', { body: { chattype: 'group', chatid: 'group-1', msgid: 'm1', from: { userid: 'owner' }, text: { content: '@beta 看下' } } })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(events.length, 1)
+    assert.equal(events[0].payload.bot_id, 'aib-beta')
+
+    assert.deepEqual(await bridge.sendMessage({ chat_id: 'group-1', content: 'alpha 回复', owner_bot_id: 'bot-alpha' }), { ok: true, via: 'long_connection', bot_id: 'aib-alpha' })
+    await bridge.sendMessage({ chat_id: 'group-1', content: '未知会话回复' })
+    assert.deepEqual(sent.map(row => [row.botId, row.content]), [['aib-alpha', 'alpha 回复'], ['aib-beta', '未知会话回复']])
+    await bridge.sendMessage({ chat_id: 'group-1', content: '没绑机器人的伙伴', owner_bot_id: 'bot-plain' })
+    assert.equal(cli.length, 1, 'a 伙伴 without its own bot keeps using wecom-cli')
+
+    sent.length = 0
+    await bridge.notifyMembers('aib-alpha', { kind: 'pending', admin: 'owner', sender: 'guest', chat_id: 'group-1', chat_type: 'group', preview: '帮我看下' })
+    assert.deepEqual(sent.map(row => [row.botId, row.chatId]), [['aib-alpha', 'group-1'], ['aib-alpha', 'owner']])
+    assert.match(sent[1].content, /允许 guest/)
+
+    await bridge.syncBots(['aib-alpha'])
+    assert.equal(bridge.bots.has('aib-beta'), false)
+    bridge.botIdForOwner = async () => 'aib-beta'
+    const offline = await bridge.sendMessage({ chat_id: 'group-1', content: 'x', owner_bot_id: 'bot-beta' })
+    assert.equal(offline.ok, false)
+    assert.match(offline.error, /aib-beta/)
+    assert.match(await readFile(bridge.botSecretsFile, 'utf8'), /beta-secret/, 'pausing keeps the stored secret for later')
+  } finally {
+    bridge.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})

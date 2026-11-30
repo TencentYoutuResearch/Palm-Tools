@@ -110,7 +110,7 @@ test('a bot that drafts outbound messages leaves WeCom sends for the user', asyn
 test('the bots API proxies task actions and sends an approved draft once', async () => {
   let handler
   const calls = [], sent = []
-  const draft = { id: 'task-d', kind: 'outbound', status: 'needs_user', payload: { channel: 'wecom', chat_id: 'g1', content: 'old', format: 'markdown' } }
+  const draft = { id: 'task-d', bot: 'bot-x', kind: 'outbound', status: 'needs_user', payload: { channel: 'wecom', chat_id: 'g1', content: 'old', format: 'markdown' } }
   const backend = { call: async (path, body) => {
     calls.push([path, body])
     if (path.endsWith('/bot-tasks') && !body) return { tasks: [draft] }
@@ -124,7 +124,7 @@ test('the bots API proxies task actions and sends an approved draft once', async
   assert.deepEqual(calls.at(-1), ['/api/v1/messaging/workbench/bot-tasks', { id: 'plan-1', note: 'ok', action: 'approve' }])
   const res = await post({ action: 'outbox_send', id: 'task-d', content: '改过的内容' })
   assert.deepEqual(res.body, { sent: true })
-  assert.deepEqual(sent, [{ chat_id: 'g1', content: '改过的内容', format: 'markdown' }])
+  assert.deepEqual(sent, [{ chat_id: 'g1', content: '改过的内容', format: 'markdown', owner_bot_id: 'bot-x' }], 'sent as the drafting 伙伴\'s WeCom bot')
   assert.equal(calls.at(-1)[1].task.status, 'done')
   assert.equal(calls.at(-1)[1].task.payload.content, '改过的内容')
   assert.equal((await post({ action: 'outbox_send', id: 'task-d' })).body.error, '这条草稿已经处理过了')
