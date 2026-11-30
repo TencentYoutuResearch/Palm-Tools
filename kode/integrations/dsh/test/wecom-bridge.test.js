@@ -91,3 +91,65 @@ test('WeComBridge surfaces verbatim help_message on errcode 850003 and registerW
   assert.equal(ok.statusCode, 200)
   assert.equal(ok.body.auth_notice, help)
 })
+
+test('long connection exposes only binding metadata and publishes opted-in group mentions and single chats once', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { mkdtemp, rm, stat } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { WeComLongConnection } = await import('../src/wecom-long-connection.js')
+  const dir = await mkdtemp(join(tmpdir(), 'kode-wecom-test-'))
+  const file = join(dir, 'credentials')
+  const events = []
+  const bridge = new WeComBridge({ async call(path, body) { events.push({ path, body }) } })
+  bridge.acceptMention = async event => (event.chat_id === 'group-a' || event.chat_id === 'owner') && event.sender === 'owner'
+  const client = new EventEmitter()
+  client.connect = () => client.emit('authenticated')
+  client.disconnect = () => client.emit('disconnected')
+  const connection = new WeComLongConnection(file, event => bridge.publishMention(event), () => client)
+  try {
+    await connection.configure({ bot_id: 'aib-test', secret: 'local-test-secret' })
+    assert.equal((await stat(file)).mode & 0o777, 0o600)
+    await connection.start()
+    assert.equal(connection.state.phase, 'connected')
+    const message = { chattype: 'group', chatid: 'group-a', msgid: 'msg-1', from: { userid: 'owner' }, text: { content: 'PR 状态' } }
+    client.emit('message.text', { body: { ...message, from: { userid: 'visitor' } } })
+    client.emit('message.text', { body: message })
+    client.emit('message.text', { body: message })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(events.length, 1)
+    assert.equal(events[0].body.topic, 'wecom/mention')
+    assert.equal(events[0].body.payload.sender, 'owner')
+    assert.equal(events[0].body.payload.chat_type, 'group')
+    assert.equal(connection.state.last_mention.chat_id, 'group-a')
+    assert.equal(connection.state.last_mention.chat_type, 'group')
+
+    // Single chat omits chatid and falls back to from.userid
+    const direct = { chattype: 'single', msgid: 'msg-dm-1', from: { userid: 'owner' }, text: { content: '单聊查状态' } }
+    client.emit('message.text', { body: { chattype: 'single', msgid: 'msg-dm-0', from: { userid: 'visitor' }, text: { content: 'ignore' } } })
+    client.emit('message.text', { body: direct })
+    client.emit('message.text', { body: direct })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(events.length, 2)
+    assert.equal(events[1].body.topic, 'wecom/mention')
+    assert.equal(events[1].body.payload.chat_id, 'owner')
+    assert.equal(events[1].body.payload.chat_type, 'single')
+    assert.equal(events[1].body.payload.sender, 'owner')
+    assert.equal(connection.state.last_mention.chat_id, 'owner')
+    assert.equal(connection.state.last_mention.chat_type, 'single')
+
+    // Group message without chatid or unknown chattype is ignored
+    client.emit('message.text', { body: { chattype: 'group', msgid: 'msg-bad-1', from: { userid: 'owner' }, text: { content: 'no chatid' } } })
+    client.emit('message.text', { body: { chattype: 'unknown', chatid: 'group-a', msgid: 'msg-bad-2', from: { userid: 'owner' }, text: { content: 'bad type' } } })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(events.length, 2)
+
+    assert.doesNotMatch(JSON.stringify(connection.state), /local-test-secret|PR 状态|单聊查状态/)
+    connection.stop()
+    client.emit('message.text', { body: { ...message, msgid: 'msg-2' } })
+    assert.equal(events.length, 2)
+  } finally {
+    connection.stop()
+    await rm(dir, { recursive: true, force: true })
+  }
+})

@@ -16,6 +16,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { admitHostRequest } from './host-admission.js'
 import { BackendDocument, isDocumentConflictError } from './backend-state.js'
+import { WeComLongConnection } from './wecom-long-connection.js'
 
 const execFileAsync = promisify(execFile)
 const MAX_BODY_BYTES = 32 * 1024
@@ -25,6 +26,7 @@ const VALID_CHAT_ID = /^[^\x00-\x1f\s]{1,160}$/
 
 export const DEFAULT_WECOM_CONFIG = {
   enabled: false,
+  receive_mode: 'poll',
   poll_interval_secs: DEFAULT_POLL_SECS,
   auto_discover_sessions: true,
   watched_chats: [],
@@ -134,6 +136,7 @@ export function normalizeWeComMessages(parsed, chatId = '') {
 
 export function sanitizeWeComConfig(input, current = DEFAULT_WECOM_CONFIG) {
   const next = { ...DEFAULT_WECOM_CONFIG, ...current }
+  if (['poll', 'long_connection'].includes(input?.receive_mode)) next.receive_mode = input.receive_mode
   if (typeof input?.enabled === 'boolean') next.enabled = input.enabled
   if (typeof input?.auto_discover_sessions === 'boolean') next.auto_discover_sessions = input.auto_discover_sessions
   if (input?.poll_interval_secs !== undefined) {
@@ -162,6 +165,8 @@ export class WeComBridge {
     this.logger = logger ?? console
     const fallbackFile = storageFile === undefined ? join(homedir(), '.config', 'kode', 'dsh-wecom-bridge.json') : storageFile
     this.document = backend ? new BackendDocument(backend, 'wecom-bridge', { fallbackFile, migrateFallback: storageFile !== undefined }) : null
+    const credentialsFile = (fallbackFile || join(homedir(), '.config', 'kode', 'dsh-wecom-bridge.json')) + '.credentials'
+    this.longConnection = new WeComLongConnection(credentialsFile, event => this.publishMention(event))
     this.config = { ...DEFAULT_WECOM_CONFIG }
     this.seen = new Set()
     this.seeded = false
@@ -304,6 +309,19 @@ export class WeComBridge {
     }
   }
 
+  async publishMention(event) {
+    if (!this.backend || !await this.acceptMention?.(event)) return
+    const key = `mention:${event.chat_id}:${event.msg_id}`
+    if (this.seen.has(key)) return
+    this.rememberSeen(key)
+    try {
+      await this.backend.call('/api/v1/messaging/workbench/events', { topic: 'wecom/mention', payload: event })
+    } catch (error) {
+      this.seen.delete(key)
+      throw error
+    }
+  }
+
   async pollOnce({ seed = !this.seeded } = {}, signal) {
     if (this.polling) return { skipped: true }
     this.polling = true
@@ -366,6 +384,11 @@ export class WeComBridge {
 
   reschedule() {
     if (this.timer) { clearInterval(this.timer); this.timer = null }
+    if (!this.stopped && this.config.enabled && this.config.receive_mode === 'long_connection') {
+      if (this.longConnection.state.phase === 'disabled') void this.longConnection.start()
+      return
+    }
+    this.longConnection.stop()
     if (this.stopped || !this.config.enabled) return
     const ms = Math.max(10, Math.min(300, this.config.poll_interval_secs || DEFAULT_POLL_SECS)) * 1000
     void this.pollOnce({ seed: !this.seeded }).catch(() => {})
@@ -384,6 +407,7 @@ export class WeComBridge {
 
   stop() {
     this.stopped = true
+    this.longConnection.stop()
     if (this.timer) { clearInterval(this.timer); this.timer = null }
   }
 }
@@ -453,6 +477,7 @@ export function registerWeComApi(ctx, bridge) {
           return send(200, {
             status,
             config: bridge.config,
+            long_connection: bridge.longConnection.state,
             last_poll: bridge.lastPoll,
             auth_notice: bridge.authNotice,
             recent_events: bridge.recentEvents,
@@ -466,8 +491,12 @@ export function registerWeComApi(ctx, bridge) {
         }
         const input = JSON.parse(body || '{}')
         if (input.action === 'configure') {
+          if (input.credentials) {
+            await bridge.longConnection.configure(input.credentials)
+            bridge.longConnection.stop()
+          }
           const config = await bridge.saveConfig(input.config ?? input)
-          return send(200, { config, status: await bridge.status(), last_poll: bridge.lastPoll, auth_notice: bridge.authNotice })
+          return send(200, { config, long_connection: bridge.longConnection.state, status: await bridge.status(), last_poll: bridge.lastPoll, auth_notice: bridge.authNotice })
         }
         if (input.action === 'sessions') {
           return send(200, await bridge.listSessions({ includeGroups: Boolean(input.include_groups), hours: input.hours }))
@@ -479,6 +508,7 @@ export function registerWeComApi(ctx, bridge) {
           return send(200, await bridge.sendMessage(input))
         }
         if (input.action === 'poll_now') {
+          if (bridge.config.receive_mode === 'long_connection') return send(400, { error: '当前使用机器人长连接' })
           const result = await bridge.pollOnce({ seed: false })
           return send(200, { ...result, last_poll: bridge.lastPoll, auth_notice: bridge.authNotice, recent_events: bridge.recentEvents })
         }

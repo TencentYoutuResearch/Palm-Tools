@@ -329,3 +329,27 @@ test('deduplicates identical connector targets, normalizes GitHub URLs, prunes o
   await store.removeByWatchId(gh2.watch_id)
   assert.equal((await store.readAll()).length, 0)
 })
+
+test('WeCom long connection separates inbound routing from the CLI reply destination', async () => {
+  const backend = mockBackend()
+  const wecom = { config: { enabled: false, receive_mode: 'long_connection' }, async saveConfig() { assert.fail('must not enable legacy polling') } }
+  const store = new BotConnectors(backend, { wecom })
+  const bot = { id: 'bot-test', name: 'Test' }
+  const config = { chat_id: 'wr-reply', inbound_chat_id: 'group-test', sender_id: 'allowed-member', permission: 'acceptEdits' }
+  const row = await store.upsert(bot, { type: 'wecom', config })
+  const spec = backend.watches.get(row.watch_id).spec
+  assert.deepEqual(spec.on, { topic: 'wecom/mention', match: { chat_id: 'group-test', sender: 'allowed-member' } })
+  assert.equal(spec.policy.permission, 'plan')
+  assert.equal(spec.policy.post_to_wecom, 'wr-reply')
+  assert.equal(await store.acceptsWeComMention({ chat_id: 'group-test', sender: 'allowed-member' }), true)
+  assert.equal(await store.acceptsWeComMention({ chat_id: 'group-other', sender: 'allowed-member' }), false)
+  assert.equal(await store.acceptsWeComMention({ chat_id: 'group-test', sender: 'other-member' }), false)
+
+  // Same bot can bind a single-chat long connection alongside a group binding
+  const dm = await store.upsert(bot, { type: 'wecom', config: { chat_id: 'dm-reply', inbound_chat_id: 'allowed-member', sender_id: 'allowed-member', permission: 'plan' } })
+  assert.notEqual(dm.id, row.id)
+  assert.equal(await store.acceptsWeComMention({ chat_id: 'allowed-member', sender: 'allowed-member' }), true)
+  assert.equal(await store.acceptsWeComMention({ chat_id: 'group-test', sender: 'allowed-member' }), true)
+
+  await assert.rejects(store.upsert(bot, { type: 'wecom', config: { ...config, sender_id: '*' } }), /成员 ID/)
+})

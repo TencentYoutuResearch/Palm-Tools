@@ -257,6 +257,8 @@
     const [name, setName] = useState(existing?.name ?? resolvedApp?.name ?? meta.name)
     const [cfg, setCfg] = useState(() => ({
       chat_id: existing?.config?.chat_id ?? '',
+      inbound_chat_id: existing?.config?.inbound_chat_id ?? '',
+      sender_id: existing?.config?.sender_id ?? '',
       chat_name: existing?.config?.chat_name ?? '',
       events_hint: existing?.config?.events_hint ?? '',
       repo: existing?.config?.repo ?? '',
@@ -310,7 +312,7 @@
     const submit = event => {
       event.preventDefault()
       const payload = type === 'wecom'
-        ? { chat_id: cfg.chat_id, chat_name: cfg.chat_name, instructions: cfg.instructions, permission: cfg.permission }
+        ? { chat_id: cfg.chat_id, chat_name: cfg.chat_name, inbound_chat_id: cfg.inbound_chat_id, sender_id: cfg.sender_id, instructions: cfg.instructions, permission: cfg.permission }
         : type === 'webhook'
           ? { events_hint: cfg.events_hint, instructions: cfg.instructions, permission: cfg.permission }
           : type === 'github'
@@ -348,9 +350,13 @@
         h('span', null, '显示名称'),
         h('input', { value: name, maxLength: 64, disabled: busy, placeholder: meta.name, onChange: event => setName(event.target.value) })),
       type === 'wecom' && h(React.Fragment, null,
-        h('p', { className: 'kode-config-note' }, data.connector_env?.wecom?.authorized
-          ? `本机企业微信已授权${data.connector_env.wecom.bot_id ? `（${data.connector_env.wecom.bot_id}）` : ''}。保存后会自动开启企微消息监听、将所选会话加入监听列表并绑定到「${bot.name}」。`
-          : '本机企业微信尚未授权：可先在「伙伴页 → 高级设置 → 企业微信机器人」完成扫码登录，或先填写 chat_id 预绑定。'),
+        h('p', { className: 'kode-config-note' }, '使用长连接时，在全局企业微信设置连接机器人并测试一次单聊或群内 @，然后填写收到的会话回调 ID 和成员 ID。群发 chat_id 用于把回复发回该会话。'),
+        h('label', { className: 'kode-field' },
+          h('span', null, '会话回调 ID（长连接，群回调 ID 或单聊成员 ID）'),
+          h('input', { value: cfg.inbound_chat_id, required: data.connector_env?.wecom?.receive_mode === 'long_connection', disabled: busy, onChange: event => set({ inbound_chat_id: event.target.value }) })),
+        h('label', { className: 'kode-field' },
+          h('span', null, '允许发指令的成员 ID（长连接）'),
+          h('input', { value: cfg.sender_id, required: Boolean(cfg.inbound_chat_id), disabled: busy, onChange: event => set({ sender_id: event.target.value }) })),
         data.connector_env?.wecom?.authorized && h('div', { className: 'kode-connector-secret-row' },
           h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || wecomLoading, onClick: () => void loadWecomSessions() }, wecomLoading ? '正在拉取企微会话…' : '刷新企微会话'),
           wecomSessions && h('span', { className: 'kode-secondary' }, `已发现 ${wecomSessions.length} 个会话`)),
@@ -366,8 +372,8 @@
           },
         }),
         h('label', { className: 'kode-field' },
-          h('span', null, '企微会话 chat_id（留空 = 响应所有已监听会话）'),
-          h('input', { value: cfg.chat_id, disabled: busy, placeholder: wecomLoading ? '正在加载企微会话…' : '例如 wrXXXX 或 userid', onChange: event => set({ chat_id: event.target.value }) }))),
+          h('span', null, cfg.inbound_chat_id ? '原群的 CLI 群发 chat_id' : '企微会话 chat_id（旧版轮询）'),
+          h('input', { value: cfg.chat_id, required: Boolean(cfg.inbound_chat_id), disabled: busy, placeholder: wecomLoading ? '正在加载企微会话…' : '例如 wrXXXX 或 userid', onChange: event => set({ chat_id: event.target.value }) }))),
       type === 'webhook' && h('label', { className: 'kode-field' },
         h('span', null, '用途说明（可选）'),
         h('input', { value: cfg.events_hint, disabled: busy, placeholder: '例如：CI 构建失败告警、Sentry 异常回调、表单提交', onChange: event => set({ events_hint: event.target.value }) })),
@@ -510,7 +516,7 @@
     return h('div', { className: 'kode-connectors-panel' },
       h('p', { className: 'kode-secondary' }, '给伙伴接入外部沟通通道、Webhook 或官方 MCP 应用（参考 Orca 连接器目录），外部消息、仓库变更或工具调用都能直接联动伙伴。'),
       h('div', { className: 'kode-connector-env-bar' },
-        h('span', { className: `kode-connector-env-pill${env.wecom?.authorized ? ' is-ok' : ''}` }, h(ConnectorIcon, { type: 'wecom', size: 16, compact: true }), `企业微信：${env.wecom?.authorized ? (env.wecom.enabled ? '已授权 · 监听中' : '已授权 · 未开启监听') : env.wecom?.installed ? '未登录' : '未安装'}`),
+        h('span', { className: `kode-connector-env-pill${env.wecom?.authorized ? ' is-ok' : ''}` }, h(ConnectorIcon, { type: 'wecom', size: 16, compact: true }), `企业微信：${env.wecom?.authorized ? (env.wecom.receive_mode === 'long_connection' ? (env.wecom.long_connection === 'connected' ? 'CLI 已授权 · 长连接已订阅' : 'CLI 已授权 · 长连接未订阅') : (env.wecom.enabled ? 'CLI 已授权 · 轮询中' : 'CLI 已授权')) : env.wecom?.installed ? '未登录' : '未安装'}`),
         h('span', { className: `kode-connector-env-pill${env.github?.authenticated ? ' is-ok' : ''}` }, h(ConnectorIcon, { type: 'github', size: 16, compact: true }), `GitHub gh：${env.github?.authenticated ? (env.github.account || '已登录') : env.github?.installed ? '未登录' : '未安装'}`),
         h('span', { className: 'kode-connector-env-pill is-ok' }, h(ConnectorIcon, { type: 'webhook', size: 16, compact: true }), '本机 Webhook：就绪'),
         h('span', { className: 'kode-connector-env-pill is-ok' }, h(ConnectorIcon, { type: 'mcp', size: 16, compact: true }), `官方 MCP 目录：${mcpApps.length} 款`)),

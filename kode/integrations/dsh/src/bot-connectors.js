@@ -208,7 +208,7 @@ export function connectorHowToAsk(connector, botName = '伙伴') {
   const cfg = connector.config ?? {}
   switch (connector.type) {
     case 'wecom':
-      return cfg.chat_id ? `在企业微信会话 ${cfg.chat_id} 中发送消息即可触发` : '在已监听的企业微信会话中发送消息即可触发'
+      return cfg.inbound_chat_id ? '在绑定的企微单聊或群内 @ 机器人即可触发' : cfg.chat_id ? `在企业微信会话 ${cfg.chat_id} 中发送消息即可触发` : '在已监听的企业微信会话中发送消息即可触发'
     case 'webhook':
       return `POST ${webhookPathFor(connector.id)}（携带 Bearer 密钥）`
     case 'github':
@@ -264,7 +264,7 @@ function sameConnectorTarget(existing, type, config) {
   const prev = existing.config ?? {}
   switch (type) {
     case 'wecom':
-      return (prev.chat_id ?? '') === (config.chat_id ?? '')
+      return (prev.chat_id ?? '') === (config.chat_id ?? '') && (prev.inbound_chat_id ?? '') === (config.inbound_chat_id ?? '') && (prev.sender_id ?? '') === (config.sender_id ?? '')
     case 'github':
       return cleanGithubRepo(prev.repo) === config.repo
         && (prev.workspace ?? '') === (config.workspace ?? '')
@@ -296,10 +296,19 @@ export function webhookPathFor(connectorId) {
 export function normalizeConnectorConfig(type, raw = {}, bot = null) {
   const cfg = raw && typeof raw === 'object' ? raw : {}
   if (type === 'wecom') {
+    const chatId = clean(cfg.chat_id, 128)
+    const inboundChatId = clean(cfg.inbound_chat_id, 128)
+    const senderId = clean(cfg.sender_id, 128)
+    if (inboundChatId && (!chatId || !senderId || ![chatId, inboundChatId, senderId].every(id => /^[\w.@-]+$/.test(id)))) {
+      throw new Error('长连接绑定需要填写会话回调 ID、允许发指令的成员 ID 和群发 chat_id')
+    }
     return {
-      chat_id: clean(cfg.chat_id, 128),
+      chat_id: chatId,
+      ...(inboundChatId ? { inbound_chat_id: inboundChatId, sender_id: senderId } : {}),
       chat_name: clean(cfg.chat_name, 120),
-      instructions: clean(cfg.instructions, 4000) || '阅读企业微信收到的消息，必要时调用 wecom_messages_list 补充上下文，并用 wecom_message_send 回复对方；完成后把处理结论汇报到主对话。',
+      instructions: clean(cfg.instructions, 4000) || (inboundChatId
+        ? '处理企微单聊或群里的 @ 消息，给出简短结论。需要用户决定的事项单独列出。'
+        : '阅读企业微信收到的消息，必要时调用 wecom_messages_list 补充上下文，并用 wecom_message_send 回复对方；完成后把处理结论汇报到主对话。'),
       permission: ['plan', 'default', 'acceptEdits'].includes(cfg.permission) ? cfg.permission : 'default',
     }
   }
@@ -405,9 +414,13 @@ export function buildWatchSpecForConnector(connector) {
   if (connector.type === 'wecom') {
     return {
       name,
-      on: { topic: 'wecom/message', match: cfg.chat_id ? { chat_id: cfg.chat_id } : {} },
-      do: cfg.instructions,
-      policy: { ...basePolicy, ...(cfg.chat_id ? { post_to_wecom: cfg.chat_id } : {}) },
+      on: cfg.inbound_chat_id
+        ? { topic: 'wecom/mention', match: { chat_id: cfg.inbound_chat_id, sender: cfg.sender_id } }
+        : { topic: 'wecom/message', match: cfg.chat_id ? { chat_id: cfg.chat_id } : {} },
+      do: cfg.inbound_chat_id
+        ? `这条企微消息来自已绑定的群成员。仅处理本伙伴职责范围内的查询；涉及 GitHub 合入、推送、部署等写操作，只在主对话列为待用户决定。不要读取群历史或自行重复群发。\n\n${cfg.instructions}`
+        : cfg.instructions,
+      policy: { ...basePolicy, ...(cfg.inbound_chat_id ? { permission: 'plan', coalesce_secs: 0 } : {}), ...(cfg.chat_id ? { post_to_wecom: cfg.chat_id } : {}) },
     }
   }
   if (connector.type === 'team') {
@@ -472,6 +485,12 @@ export class BotConnectors {
     return list
   }
 
+  async acceptsWeComMention({ chat_id, sender }) {
+    const connectors = await this.readAll()
+    return connectors.some(row => row.type === 'wecom' && row.enabled && row.watch_id
+      && row.config?.inbound_chat_id === chat_id && row.config?.sender_id === sender)
+  }
+
   async writeAll(connectors) {
     try {
       await this.doc.write({ version: 1, connectors })
@@ -514,6 +533,8 @@ export class BotConnectors {
         authorized: Boolean(wecomStatus.authorized),
         bot_id: wecomStatus.bot_id ?? null,
         enabled: Boolean(this.wecom?.config?.enabled),
+        receive_mode: this.wecom?.config?.receive_mode,
+        long_connection: this.wecom?.longConnection?.state.phase,
       } : { installed: false, authorized: false, bot_id: null, enabled: false },
       github: gh,
     }
@@ -573,7 +594,7 @@ export class BotConnectors {
         : this.wecom?.configure
           ? patch => this.wecom.configure(patch)
           : null
-      if (type === 'wecom' && saveWecom) {
+      if (type === 'wecom' && !config.inbound_chat_id && this.wecom?.config?.receive_mode !== 'long_connection' && saveWecom) {
         const patch = {}
         const watched = this.wecom.config?.watched_chats ?? []
         if (config.chat_id && !watched.some(row => row.chat_id === config.chat_id)) {

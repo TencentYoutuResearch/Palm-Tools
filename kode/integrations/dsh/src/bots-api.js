@@ -270,6 +270,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     ...(execFile ? { execFile } : {}),
     ...(storageDir ? { storageFile: join(storageDir, 'dsh-bot-connectors.json') } : {}),
   })
+  if (wecom) wecom.acceptMention = event => connectorsStore.acceptsWeComMention(event)
   const voiceStore = new BotVoiceStore(backend, {
     ...(storageDir ? { storageFile: join(storageDir, 'dsh-bot-voice.json') } : {}),
   })
