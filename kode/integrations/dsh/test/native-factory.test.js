@@ -426,6 +426,26 @@ test('a takeover appends only the turns run in a terminal to the same conversati
   await h.fiber.dispose()
 })
 
+test('refreshing history leaves an attached Agent alone while its CLI runs a turn by itself', async () => {
+  const h=await host({async *stream(){yield{type:'block-start',index:0,blockType:'text'};yield{type:'text-delta',index:0,text:'dsh answer'};yield{type:'block-end',index:0,block:{type:'text',text:'dsh answer'}};yield{type:'finish',reason:{kind:'stop'}}},closeSession:async()=>{}})
+  const time=Date.parse('2026-01-01T00:00:00Z')
+  const first=[{kind:'text',role:'user',text:'Old question',time:time+1000},{kind:'text',role:'agent',text:'Old answer',time:time+2000}]
+  await h.ctx.kodeNativeFactory.importHistory(options.sessionId,buildHistorySeed({timeline:first},options.agentOptions),'/tmp',options.agentOptions)
+  const agent=h.ctx.agents.get(options.sessionId);agent.followup(message('in-dsh','Asked in dsh'));await agent.whenIdle()
+  // dsh saw its turn end; the CLI then answered a finished background task on its own.
+  const later=Date.now()+60000
+  const native=[...first,{kind:'text',role:'user',text:'Asked in dsh',time:later-119000},{kind:'text',role:'agent',text:'dsh answer',time:later-118000},
+    {kind:'text',role:'user',text:'<task-notification>done</task-notification>',time:later},{kind:'tool_call',call_id:'log',name:'Bash',arguments:{},time:later+1000},{kind:'tool_result',call_id:'log',text:'exit 0',time:later+2000},
+    {kind:'text',role:'agent',text:'Installed. Running the tests:',time:later+3000},{kind:'tool_call',call_id:'test',name:'Bash',arguments:{},time:later+4000},{kind:'tool_result',call_id:'test',text:'2 failed',time:later+5000}]
+  const refresh=timeline=>h.ctx.kodeNativeFactory.appendHistory(options.sessionId,events=>{const delta=nativeDelta(timeline,events);return delta&&buildHistorySeed({timeline:delta.rows},options.agentOptions,{firstTurn:delta.lastTurn+1})})
+  assert.equal(await refresh(native),0)
+  assert.equal(h.ctx.agents.get(options.sessionId),agent,'the Agent driving the CLI stays attached')
+  assert.equal(agent.disposed,false)
+  assert.ok(await refresh([...native,{kind:'text',role:'agent',text:'Two tests fail before any change.',time:later+6000}])>0,'the finished turn arrives on a later refresh')
+  assert.deepEqual(h.stored.get(options.sessionId).events.filter(e=>e.type==='user/message').map(e=>e.data.content[0].text),['Old question','Asked in dsh','<task-notification>done</task-notification>'])
+  await h.fiber.dispose()
+})
+
 test('unplugging a native runtime cancels and drains a live Agent before releasing storage', async () => {
   let started, ended = false
   const running = new Promise(resolve => { started = resolve })

@@ -107,3 +107,27 @@ test('delta repairs the remainder of a verified truncated turn and ignores later
   const altered = complete.map(row => row.call_id === 'one' && row.kind === 'tool_result' ? { ...row, text: 'mismatched tool result' } : row)
   assert.equal(nativeDelta(altered, stored), null)
 })
+
+test('an unmarked native turn still running is held back until its answer is the last record', async () => {
+  const { nativeDelta } = await import('../src/native-history.js')
+  const first = [{ kind: 'text', role: 'user', text: 'Install it', time: time + 1000 }, { kind: 'text', role: 'agent', text: 'Installing in the background.', time: time + 2000 }]
+  const stored = buildHistorySeed({ timeline: first }, selection)
+  // Claude logs carry no turn markers; a finished background task starts a turn by itself.
+  const running = [...first,
+    { kind: 'text', role: 'user', text: '<task-notification>done</task-notification>', time: time + 60_000 },
+    { kind: 'tool_call', call_id: 'log', name: 'Bash', arguments: { command: 'tail install.log' }, time: time + 61_000 },
+    { kind: 'tool_result', call_id: 'log', text: 'exit 0', time: time + 62_000 },
+    { kind: 'text', role: 'agent', text: 'Installed. Running the tests:', time: time + 63_000 },
+    { kind: 'tool_call', call_id: 'test', name: 'Bash', arguments: { command: 'pnpm test' }, time: time + 64_000 },
+    { kind: 'tool_result', call_id: 'test', text: '2 failed', time: time + 65_000 }]
+  assert.deepEqual(nativeDelta(running, stored).rows, [], 'a turn whose last record is a tool result is still running')
+  assert.deepEqual(nativeDelta(running.slice(0, -1), stored).rows, [], 'an unanswered tool call is still running')
+  const finished = [...running, { kind: 'text', role: 'agent', text: 'Two tests fail before any change.', time: time + 70_000 }]
+  const delta = nativeDelta(finished, stored)
+  assert.deepEqual(delta.rows.map(row => row.kind), ['text', 'tool_call', 'tool_result', 'text', 'tool_call', 'tool_result', 'text'])
+  const appended = buildHistorySeed({ timeline: delta.rows }, selection, { firstTurn: delta.lastTurn + 1 })
+  assert.doesNotThrow(() => Session.create('autonomous-turn', [...stored, ...appended.map((event, index) => ({ ...event, seq: stored.length + index }))]))
+  const next = [...finished, { kind: 'text', role: 'user', text: 'Fix them', time: time + 80_000 }, { kind: 'text', role: 'agent', text: 'Fixed.', time: time + 81_000 },
+    { kind: 'text', role: 'user', text: 'Deploy', time: time + 90_000 }, { kind: 'tool_call', call_id: 'deploy', name: 'Bash', arguments: {}, time: time + 91_000 }]
+  assert.deepEqual(nativeDelta(next, stored).rows.filter(row => row.role === 'user').map(row => row.text), ['<task-notification>done</task-notification>', 'Fix them'], 'finished turns before the running one still arrive')
+})
