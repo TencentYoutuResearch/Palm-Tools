@@ -193,3 +193,17 @@ test('the terminal mode never imports into the view', () => {
   const steps = planRestoreTabs([tab({ backend_key: 'codex', session_id: 'thread-1' })], [], deps)
   assert.equal(steps[0].kind, 'spawn')
 })
+
+test('shared owner claims by dsh_session_id even if persisted backend_key was recorded as dsh before binding', () => {
+  const owner = shared({ id: 42, backend_key: 'tclaude', runtime_session_id: 'session-bound-later', native_thread_id: 'cli-thread-1' })
+  const steps = planRestoreTabs(
+    [
+      tab({ backend_key: 'dsh', session_id: 'session-bound-later', dsh_session_id: 'session-bound-later', transport_kind: 'runtime' }),
+    ],
+    [owner],
+    { ...deps, viewBackends: ['tclaude'] },
+  )
+  assert.equal(steps.length, 1)
+  assert.equal(steps[0].kind, 'shared')
+})
+

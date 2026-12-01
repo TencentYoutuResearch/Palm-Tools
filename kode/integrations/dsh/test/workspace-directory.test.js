@@ -107,3 +107,23 @@ test('directory mutations route only allowlisted actions and never escalate arch
   assert.deepEqual(calls, [{ sessionId: 'remote' }, { workspaceId: 'project', title: 'Renamed' }])
   await assert.rejects(hostOperation(ctx, { operation: 'destroy', args: {} }), /未知目录操作/)
 })
+
+test('open saved tabs in an unregistered directory still appear under a synthesized workspace entry', async () => {
+  const ctx = context()
+  const unregisteredTab = { backend_key: 'tclaude', session_id: 'kode-thread-1', cwd: '/Users/example/Projects/kode', transport_kind: 'pty', title: 'Kode session' }
+  const index = { gui: { tabs: [unregisteredTab] } }
+  const backendClient = {
+    call: async path => {
+      if (path.endsWith('/node')) return { node_id: 'fixture-node' }
+      if (path.endsWith('/workbench/transcript')) return { messages: [], available: true }
+      return { revision: 1, value: path.endsWith('/session-index') ? index : { global: { archivedSessionIds: [], pinnedSessionIds: [] } } }
+    },
+  }
+  const result = await hostDirectory(ctx, { backendClient })
+  const ws = result.workspaces.find(w => w.path === '/Users/example/Projects/kode')
+  assert.ok(ws, 'expected synthesized workspace for unregistered saved tab cwd')
+  assert.equal(ws.title, 'kode')
+  assert.equal(ws.sessionIds.length, 1)
+  assert.ok(result.sessions.some(s => s.id === ws.sessionIds[0] && s.savedTab?.session_id === 'kode-thread-1'))
+})
+

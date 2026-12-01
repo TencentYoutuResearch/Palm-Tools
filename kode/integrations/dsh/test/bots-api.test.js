@@ -354,3 +354,50 @@ test('a newly configured bot greets the user in read-only mode with its tone, sk
   assert.doesNotMatch(created[1].task, /第一次碰面/)
   assert.deepEqual(mainSession, { runtime: 'dsh', session_id: 'greet-1' })
 })
+
+test('botsView and greet recover the live dsh replacement when an older main copy was retired or bridged from gui', async () => {
+  const bindings = {
+    'session-retired': { profile: { id: 'p-tclaude', name: 'TClaude', type: 'claude' }, threadId: 'thread-shared' },
+    'session-fresh': { profile: { id: 'p-tclaude', name: 'TClaude', type: 'claude' }, threadId: 'thread-shared' },
+    'session-from-gui': { profile: { id: 'p-claude', name: 'Claude Code', type: 'claude' }, threadId: 'gui-thread-1' },
+  }
+  const rt = {
+    ...runtime,
+    profiles: { ...runtime.profiles, bindings, binding: id => bindings[id] },
+  }
+  const roster = {
+    default_bot: 'b1',
+    bots: [
+      { id: 'b1', name: '柚子PM', backend_key: 'tclaude', main_session: { runtime: 'dsh', session_id: 'session-retired' } },
+      { id: 'b2', name: '刷掌PM', backend_key: 'claude', main_session: { runtime: 'gui', session_id: 'gui-thread-1' } },
+    ],
+  }
+  const sessions = [
+    { sessionId: 'session-retired', blank: false },
+    { sessionId: 'session-fresh', blank: false },
+    { sessionId: 'session-from-gui', blank: false },
+  ]
+  const archived = new Set(['session-retired'])
+  const view = botsView(roster, { runtime: rt, sessions, archived, workspaces: [] })
+  assert.equal(view.bots[0].main_session_id, 'session-fresh')
+  assert.equal(view.bots[1].main_session_id, 'session-from-gui')
+
+  // Calling greet on b1 heals main_session to session-fresh instead of launching a new greeting session.
+  const calls = []
+  let handler
+  const services = {
+    kodeAgents: rt,
+    kodeSessionCreator: { create: async () => assert.fail('must reuse existing thread copy instead of creating a greeting session') },
+    sessionController: { list: async () => ({ items: sessions }) },
+    workspaceRegistry: { list: () => [], archivedSessionIds: ['session-retired'] },
+  }
+  registerBotsApi(
+    { get: name => services[name], connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) }, webServer: { register: route => { if (route.path === '/api/kode/bots') handler = route.handler; return () => {} } } },
+    { call: async (path, body) => { if (body) calls.push(body); return roster } },
+  )
+  const res = { setHeader() {}, end(text) { this.body = JSON.parse(text) } }
+  await handler({ method: 'POST', async *[Symbol.asyncIterator]() { yield JSON.stringify({ action: 'greet', id: 'b1' }) } }, res)
+  assert.deepEqual(res.body, { sessionId: 'session-fresh', alreadyStarted: true })
+  assert.deepEqual(calls.at(-1), { action: 'set_main_session', id: 'b1', session: { runtime: 'dsh', session_id: 'session-fresh' } })
+})
+

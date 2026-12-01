@@ -18,11 +18,13 @@ import { sessionViews, viewForRuntime, type SessionViewTarget } from './extensio
 import {
   batchCurrentStep,
   createLimiter,
+  openIdentityKeys,
   partitionTuiTargets,
   reorderAfterBatch,
   runPool,
   SnapshotPoller,
   targetActiveAfterBatch,
+  type OpenIdentityLike,
   type SwitchStep,
 } from './runtime_switch_batch'
 
@@ -243,8 +245,7 @@ export async function openInView(saved: PersistedTab): Promise<TabInfo | null> {
   })
 }
 
-type OpenIdentity = { backend_key: string; session_id?: string | null; dsh_session_id?: string | null }
-const identity = (row: OpenIdentity) => [row.session_id, row.dsh_session_id].filter(Boolean).map((id) => `${row.backend_key}:${id}`)
+type OpenIdentity = OpenIdentityLike
 
 /**
  * One list of open conversations for both modes, which the view also edits
@@ -253,21 +254,22 @@ const identity = (row: OpenIdentity) => [row.session_id, row.dsh_session_id].fil
  * runtime was down) is closed here too. Busy sessions stay.
  */
 export async function alignSharedTabs(expected: OpenIdentity[]) {
-  const open = new Set(expected.flatMap(identity))
+  const open = new Set(expected.flatMap(openIdentityKeys))
   const extra = get(tabs).filter((tab) => tab.sharedRuntime && settled(tab)
-    && !identity({ backend_key: tab.backendKey, session_id: tab.sessionId, dsh_session_id: tab.dshSessionId }).some((key) => open.has(key)))
+    && !openIdentityKeys({ backend_key: tab.backendKey, session_id: tab.sessionId, dsh_session_id: tab.dshSessionId }).some((key) => open.has(key)))
   await Promise.all(extra.map((tab) => closeTab(tab.id).catch((error) => console.warn('closing a session the open list no longer has failed:', error))))
 }
 
 /** Align once the view's runtime comes online, for a start in the terminal
  *  mode that still brought it up (it hosts conversations of its own). */
-export function alignWhenOnline(expected: OpenIdentity[]) {
+export function alignWhenOnline(expected: OpenIdentity[], onSettled?: () => void) {
   const runtime = dshTarget()?.view.runtime
-  if (!runtime) return
+  if (!runtime) { onSettled?.(); return }
   void waitFor('view runtime offline', 120_000, async () => (await runtimeSnapshot()).runtimes[runtime])
     .then(() => syncSharedSessions())
     .then(() => alignSharedTabs(expected))
     .catch(() => {})
+    .finally(() => onSettled?.())
 }
 
 /**
@@ -372,7 +374,7 @@ async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, a
       mountedIds.update((ids) => ids.filter((id) => id !== tab.id))
       if (get(activeId) === tab.id) activeId.set(null)
       const created = await resumeLimit(() =>
-        newTab(tab.backendKey, { cwd: tab.cwd, resumeSessionId: native, endpointId: ENDPOINT_LOCAL }),
+        newTab(tab.backendKey, { cwd: tab.cwd, resumeSessionId: native, dshSessionId: tab.dshSessionId ?? null, endpointId: ENDPOINT_LOCAL }),
       )
       // The terminal holds it now, even before it reports its session id.
       forget(native)

@@ -108,11 +108,11 @@ export function planRestoreTabs<
       name: p.title || p.backend_key,
     }
     const owner = p.session_id && shared.find((row) =>
-      (row.native_thread_id === p.session_id ||
-        row.runtime_session_id === p.session_id ||
-        row.runtime_session_id === p.dsh_session_id) &&
-      row.backend_key === p.backend_key &&
-      row.status !== 'exited',
+      row.status !== 'exited' && (
+        (Boolean(p.dsh_session_id) && row.runtime_session_id === p.dsh_session_id) ||
+        (row.runtime_session_id === p.session_id && (row.backend_key === p.backend_key || p.backend_key === 'dsh')) ||
+        (row.native_thread_id === p.session_id && row.backend_key === p.backend_key)
+      ),
     )
     if (owner) return { kind: 'shared', input: p, owner, progress } as const
     const local = !p.endpoint_id || p.endpoint_id.kind === 'local'
