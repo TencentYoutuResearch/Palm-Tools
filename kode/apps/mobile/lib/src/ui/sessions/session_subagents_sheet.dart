@@ -169,9 +169,7 @@ Color subagentStatusColor(ColorScheme colors, String status) =>
       _ => colors.primary,
     };
 
-enum _OpenPillKind { session, subagent }
-
-/// Separate pills and floating lists for child sessions and CLI subagents.
+/// Unified pill and floating list that clearly distinguishes child sessions (`子会话`) from CLI subagents (`Subagent`).
 class SessionSubagentsBar extends StatefulWidget {
   const SessionSubagentsBar({
     super.key,
@@ -191,7 +189,7 @@ class SessionSubagentsBar extends StatefulWidget {
 }
 
 class _SessionSubagentsBarState extends State<SessionSubagentsBar> {
-  _OpenPillKind? _openKind;
+  bool _open = false;
   Timer? _ticker;
 
   List<SubagentItem> get _sessionItems =>
@@ -199,16 +197,10 @@ class _SessionSubagentsBarState extends State<SessionSubagentsBar> {
   List<SubagentItem> get _subagentItems =>
       widget.items.where((item) => !item.isSession).toList(growable: false);
 
-  List<SubagentItem> get _activeRows => switch (_openKind) {
-    _OpenPillKind.session => _sessionItems,
-    _OpenPillKind.subagent => _subagentItems,
-    null => const [],
-  };
-
   @override
   void didUpdateWidget(SessionSubagentsBar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_activeRows.isEmpty) _openKind = null;
+    if (widget.items.isEmpty) _open = false;
     _syncTicker();
   }
 
@@ -219,7 +211,7 @@ class _SessionSubagentsBarState extends State<SessionSubagentsBar> {
   }
 
   void _syncTicker() {
-    final wanted = _activeRows.any((item) => item.active);
+    final wanted = _open && widget.items.any((item) => item.active);
     if (wanted && _ticker == null) {
       _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
         if (mounted) setState(() {});
@@ -230,13 +222,13 @@ class _SessionSubagentsBarState extends State<SessionSubagentsBar> {
     }
   }
 
-  void _toggle(_OpenPillKind kind) {
-    setState(() => _openKind = _openKind == kind ? null : kind);
+  void _toggle() {
+    setState(() => _open = !_open);
     _syncTicker();
   }
 
   void _choose(SubagentItem item) {
-    setState(() => _openKind = null);
+    setState(() => _open = false);
     _syncTicker();
     final session = item.childSessionId;
     if (session != null) {
@@ -262,7 +254,7 @@ class _SessionSubagentsBarState extends State<SessionSubagentsBar> {
     final subagentItems = _subagentItems;
     final runningSessions = sessionItems.where((item) => item.active).length;
     final runningSubagents = subagentItems.where((item) => item.active).length;
-    final activeRows = _activeRows;
+    final running = runningSessions + runningSubagents;
 
     final sessionLabel = runningSessions > 0
         ? '$runningSessions/${sessionItems.length} 个子会话'
@@ -270,48 +262,33 @@ class _SessionSubagentsBarState extends State<SessionSubagentsBar> {
     final subagentLabel = runningSubagents > 0
         ? '$runningSubagents/${subagentItems.length} 个 Subagent'
         : '${subagentItems.length} 个 Subagent';
+    final label = [
+      if (sessionItems.isNotEmpty) sessionLabel,
+      if (subagentItems.isNotEmpty) subagentLabel,
+    ].join(' · ');
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (activeRows.isNotEmpty) ...[
+          if (_open) ...[
             _SubagentsPanel(
-              panelKey: ValueKey(
-                _openKind == _OpenPillKind.session
-                    ? 'session-child-sessions-panel'
-                    : 'session-subagents-panel',
-              ),
-              items: activeRows,
+              panelKey: const ValueKey('session-subagents-panel'),
+              items: widget.items,
               onChoose: _choose,
             ),
             const SizedBox(height: 8),
           ],
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            alignment: WrapAlignment.center,
-            children: [
-              if (sessionItems.isNotEmpty)
-                _PillButton(
-                  pillKey: const ValueKey('session-child-sessions-pill'),
-                  icon: Icons.forum_outlined,
-                  label: sessionLabel,
-                  running: runningSessions > 0,
-                  expanded: _openKind == _OpenPillKind.session,
-                  onTap: () => _toggle(_OpenPillKind.session),
-                ),
-              if (subagentItems.isNotEmpty)
-                _PillButton(
-                  pillKey: const ValueKey('session-subagents-pill'),
-                  icon: Icons.hub_outlined,
-                  label: subagentLabel,
-                  running: runningSubagents > 0,
-                  expanded: _openKind == _OpenPillKind.subagent,
-                  onTap: () => _toggle(_OpenPillKind.subagent),
-                ),
-            ],
+          _PillButton(
+            pillKey: const ValueKey('session-subagents-pill'),
+            icon: subagentItems.isEmpty
+                ? Icons.forum_outlined
+                : Icons.hub_outlined,
+            label: label,
+            running: running > 0,
+            expanded: _open,
+            onTap: _toggle,
           ),
         ],
       ),
@@ -410,10 +387,15 @@ class _SubagentsPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final now = DateTime.now();
-    final groups = [
-      ('运行中', items.where((item) => item.active).toList()),
-      ('已完成', items.where((item) => !item.active).toList()),
-    ].where((group) => group.$2.isNotEmpty);
+    final sessionItems = items.where((item) => item.isSession).toList();
+    final subagentItems = items.where((item) => !item.isSession).toList();
+    final mixed = sessionItems.isNotEmpty && subagentItems.isNotEmpty;
+    final groups = mixed
+        ? [('子会话', sessionItems), ('Subagent', subagentItems)]
+        : [
+            ('运行中', items.where((item) => item.active).toList()),
+            ('已完成', items.where((item) => !item.active).toList()),
+          ].where((group) => group.$2.isNotEmpty);
     final maxHeight = MediaQuery.sizeOf(context).height * 0.42;
     return GlassSurface(
       key: panelKey,

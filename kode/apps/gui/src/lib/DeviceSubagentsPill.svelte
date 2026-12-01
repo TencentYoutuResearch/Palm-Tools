@@ -1,9 +1,8 @@
 <script lang="ts">
   /**
    * Child sessions and CLI subagents of a session, above its composer:
-   * separate pills for Kode child sessions (`子会话`) and CLI-provided
-   * in-process subagents (`Subagent`). A child session opens in place; a CLI
-   * subagent opens its task and output.
+   * one unified pill and panel that clearly distinguishes Kode child sessions
+   * (`子会话`) from CLI-provided in-process subagents (`Subagent`).
    */
   import Icon from './Icon.svelte'
   import { currentLocale, t } from './i18n'
@@ -31,7 +30,7 @@
     return t
   })
 
-  let openKind = $state<'session' | 'subagent' | null>(null)
+  let open = $state(false)
   let selected = $state<SubagentEntry | null>(null)
   let now = $state(Date.now())
   let entries = $derived(subagentEntries(childSessionsOf(session, sessions), subagents ?? session.subagents ?? []))
@@ -39,15 +38,18 @@
   let cliSubagentEntries = $derived(entries.filter((entry) => entry.type === 'subagent'))
   let runningSessions = $derived(sessionEntries.filter(isActiveEntry).length)
   let runningSubagents = $derived(cliSubagentEntries.filter(isActiveEntry).length)
-  let activeRows = $derived(
-    openKind === 'session' ? sessionEntries : openKind === 'subagent' ? cliSubagentEntries : [],
-  )
-  let panelRunning = $derived(activeRows.some(isActiveEntry))
+  let running = $derived(runningSessions + runningSubagents)
+  let mixed = $derived(sessionEntries.length > 0 && cliSubagentEntries.length > 0)
   let groups = $derived(
-    [
-      { key: 'active', label: tr('devices.subagents.active'), rows: activeRows.filter(isActiveEntry) },
-      { key: 'done', label: tr('devices.subagents.done'), rows: activeRows.filter((entry) => !isActiveEntry(entry)) },
-    ].filter((group) => group.rows.length > 0),
+    mixed
+      ? [
+          { key: 'sessions', label: tr('devices.childSessions.list'), rows: sessionEntries },
+          { key: 'subagents', label: tr('devices.subagents.list'), rows: cliSubagentEntries },
+        ]
+      : [
+          { key: 'active', label: tr('devices.subagents.active'), rows: entries.filter(isActiveEntry) },
+          { key: 'done', label: tr('devices.subagents.done'), rows: entries.filter((entry) => !isActiveEntry(entry)) },
+        ].filter((group) => group.rows.length > 0),
   )
   let sessionPillLabel = $derived(
     runningSessions
@@ -69,16 +71,33 @@
       ? tr('devices.subagents.shortRunningCount', { running: runningSubagents, count: cliSubagentEntries.length })
       : tr('devices.subagents.shortCount', { count: cliSubagentEntries.length }),
   )
+  let pillLabel = $derived(
+    [sessionEntries.length ? sessionPillLabel : '', cliSubagentEntries.length ? subagentPillLabel : '']
+      .filter(Boolean)
+      .join(' · '),
+  )
+  let shortLabel = $derived(
+    [sessionEntries.length ? sessionShortLabel : '', cliSubagentEntries.length ? subagentShortLabel : '']
+      .filter(Boolean)
+      .join(' · '),
+  )
+  let panelLabel = $derived(
+    mixed
+      ? `${tr('devices.childSessions.list')} · ${tr('devices.subagents.list')}`
+      : sessionEntries.length
+        ? tr('devices.childSessions.list')
+        : tr('devices.subagents.list'),
+  )
 
   $effect(() => {
-    if (!activeRows.length || !panelRunning) return
+    if (!open || !running) return
     const timer = setInterval(() => (now = Date.now()), 1000)
     return () => clearInterval(timer)
   })
   $effect(() => {
     // A different session starts collapsed.
     void session.id
-    openKind = null
+    open = false
     selected = null
   })
 
@@ -91,15 +110,15 @@
     return entry.kind && entry.kind !== 'agent' ? `${base} · ${entry.kind}` : base
   }
 
-  function toggleKind(kind: 'session' | 'subagent') {
+  function toggle() {
     now = Date.now()
-    openKind = openKind === kind ? null : kind
+    open = !open
     selected = null
   }
 
   function choose(entry: SubagentEntry) {
     if (entry.childSessionId != null && onOpenSession) {
-      openKind = null
+      open = false
       onOpenSession(entry.childSessionId)
     } else {
       selected = entry
@@ -108,9 +127,9 @@
 </script>
 
 {#if entries.length > 0}
-  <div class="subagents" class:open={activeRows.length > 0}>
-    {#if activeRows.length > 0}
-      <div class="panel" role="dialog" aria-label={openKind === 'session' ? tr('devices.childSessions.list') : tr('devices.subagents.list')}>
+  <div class="subagents" class:open>
+    {#if open}
+      <div class="panel" role="dialog" aria-label={panelLabel}>
         {#if selected}
           <div class="detail">
             <button type="button" class="back" onclick={() => (selected = null)}>
@@ -163,28 +182,16 @@
         {/if}
       </div>
     {/if}
-    <div class="pills">
-      {#if sessionEntries.length > 0}
-        <button type="button" class="pill" class:active={openKind === 'session'} aria-expanded={openKind === 'session'} aria-label={sessionPillLabel} title={sessionPillLabel} onclick={() => toggleKind('session')}>
-          <Icon name="message-square" size={13} />
-          <span>{sessionShortLabel}</span>
-          {#if runningSessions}<span class="live" aria-hidden="true"></span>{/if}
-        </button>
-      {/if}
-      {#if cliSubagentEntries.length > 0}
-        <button type="button" class="pill" class:active={openKind === 'subagent'} aria-expanded={openKind === 'subagent'} aria-label={subagentPillLabel} title={subagentPillLabel} onclick={() => toggleKind('subagent')}>
-          <Icon name="users" size={13} />
-          <span>{subagentShortLabel}</span>
-          {#if runningSubagents}<span class="live" aria-hidden="true"></span>{/if}
-        </button>
-      {/if}
-    </div>
+    <button type="button" class="pill" class:active={open} aria-expanded={open} aria-label={pillLabel} title={pillLabel} onclick={toggle}>
+      <Icon name={cliSubagentEntries.length === 0 ? 'message-square' : 'users'} size={13} />
+      <span>{shortLabel}</span>
+      {#if running}<span class="live" aria-hidden="true"></span>{/if}
+    </button>
   </div>
 {/if}
 
 <style>
   .subagents { position: relative; display: flex; justify-content: center; padding: 6px 20px 0; }
-  .pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
   .pill { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border: 1px solid var(--bd-default); border-radius: 999px; background: var(--bg-card); color: var(--fg-primary); font: var(--fs-xs) var(--font-ui); font-variant-numeric: tabular-nums; cursor: pointer; box-shadow: 0 2px 8px rgb(0 0 0 / 10%); }
   .pill:hover, .pill.active { border-color: var(--acc-soft); }
   .live { width: 6px; height: 6px; border-radius: 50%; background: var(--st-busy); animation: pulse 1.4s ease-in-out infinite; }

@@ -1,5 +1,5 @@
   const internalTags = {
-    'task-notification': '子 Agent 通知', subagent_notification: '子 Agent 通知', environment_context: '环境上下文',
+    'task-notification': 'Subagent 通知', subagent_notification: 'Subagent 通知', environment_context: '环境上下文',
     INSTRUCTIONS: '项目规则', user_instructions: '会话规则', hook_prompt: 'Hook 提示',
     'system-reminder': '系统提醒', recommended_plugins: '插件上下文',
     skills_instructions: '技能上下文', skill: '技能上下文', 'app-context': '应用上下文',
@@ -18,16 +18,16 @@
         const kind = typeof state === 'string' ? state : state && typeof state === 'object' ? Object.keys(statuses).find(key => key in state) : undefined
         const result = typeof state === 'object' && state ? state[kind] : payload.message ?? payload.result
         const name = payload.agent_name ?? payload.nickname ?? payload.name
-        section.title = typeof name === 'string' && name.trim() && !/^[0-9a-f-]{20,}$/i.test(name) ? name : '子 Agent'
+        section.title = typeof name === 'string' && name.trim() && !/^[0-9a-f-]{20,}$/i.test(name) ? name : 'Subagent'
         section.status = statuses[kind] ?? '状态通知'
         section.tone = ['errored', 'failed', 'error'].includes(kind) ? 'error' : 'neutral'
         section.body = typeof result === 'string' ? result : typeof payload.message === 'string' ? payload.message : ''
-        if (!section.body) section.body = kind === 'running' ? '子 Agent 正在处理任务。' : '子 Agent 状态已更新。'
+        if (!section.body) section.body = kind === 'running' ? 'Subagent 正在处理任务。' : 'Subagent 状态已更新。'
       } catch { section.status = '格式未识别'; section.body = '通知格式未识别。' }
     } else if (tag === 'task-notification') {
       const field = key => new RegExp('<' + key + '>([\\s\\S]*?)</' + key + '>').exec(body)?.[1]?.trim()
       const status = field('status')
-      section.title = '子 Agent 通知'
+      section.title = 'Subagent 通知'
       section.status = { completed: '已完成', failed: '失败', stopped: '已中断', running: '进行中' }[status] ?? '状态通知'
       section.tone = status === 'failed' ? 'error' : 'neutral'
       section.body = [field('summary'), field('result')].filter(Boolean).join('\n\n') || section.status

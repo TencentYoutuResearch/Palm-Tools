@@ -208,32 +208,30 @@ test('local dock renders separate pills for Kode child sessions and CLI subagent
   await tick()
   let tree = h.render(() => expand(dock.component(props)))
   const pills = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')
-  assert.equal(pills.length, 2, 'child sessions and CLI subagents render as distinct pills')
-  assert.match(collectText(pills[0]), /1\/2 子会话/)
-  assert.match(collectText(pills[1]), /1 Subagent/)
+  assert.equal(pills.length, 1, 'unified pill clearly distinguishes child sessions and CLI subagents')
+  assert.match(collectText(pills[0]), /1\/2 子会话 · 1 Subagent/)
   assert.equal(findAll(tree, node => className(node) === 'kode-subagents-panel').length, 0, 'the list starts collapsed')
 
-  // Expand child sessions pill
+  // Expand unified pill: mixed panel groups into 子会话 and Subagent sections
   pills[0].props.onClick()
   tree = h.render(() => expand(dock.component(props)))
   let rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
-  assert.deepEqual(rows.map(row => row.props['data-status']), ['working', 'completed'], 'running child sessions come first')
+  assert.deepEqual(rows.map(row => row.props['data-status']), ['working', 'completed', 'completed'])
   assert.match(collectText(rows[0]), /追踪音效延迟[\s\S]*子会话 · 运行中[\s\S]*1m \ds/)
   assert.match(collectText(rows[1]), /Old task[\s\S]*子会话 · 任务 · 已完成[\s\S]*5s/)
-  assert.match(collectText(findAll(tree, node => className(node) === 'kode-subagents-panel')[0]), /运行中[\s\S]*已完成/)
+  assert.match(collectText(rows[2]), /Audit[\s\S]*Subagent · Explore · 已完成[\s\S]*3s/)
+  assert.match(collectText(findAll(tree, node => className(node) === 'kode-subagents-panel')[0]), /子会话[\s\S]*Subagent/)
 
   rows[0].props.onClick()
   await tick()
   assert.deepEqual(h.opened, ['session-helper'], 'a child session opens as its own conversation')
 
-  // Expand CLI Subagent pill
+  // Reopen pill and click CLI Subagent row -> opens details modal
   tree = h.render(() => expand(dock.component(props)))
-  findAll(tree, node => node.type === 'button' && node.props['data-pill-kind'] === 'subagent')[0].props.onClick()
+  findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0].props.onClick()
   tree = h.render(() => expand(dock.component(props)))
   rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
-  assert.equal(rows.length, 1)
-  assert.match(collectText(rows[0]), /Audit[\s\S]*Subagent · Explore · 已完成[\s\S]*3s/)
-  rows[0].props.onClick()
+  rows[2].props.onClick()
   tree = h.render(() => expand(dock.component(props)))
   const dialog = findAll(tree, node => node.type === 'Modal')[0]
   assert.ok(dialog, 'a CLI subagent opens its details')
@@ -267,7 +265,7 @@ test('unopened running and awaiting child sessions reflect live status instead o
   h.resetRender(() => expand(dock.component(props)))
   await tick()
   let tree = h.render(() => expand(dock.component(props)))
-  const pill = findAll(tree, node => node.type === 'button' && node.props['data-pill-kind'] === 'session')[0]
+  const pill = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
   assert.match(collectText(pill), /4\/4 子会话/)
 
   pill.props.onClick()
@@ -354,11 +352,9 @@ test('remote conversations fold Kode reports and separate child sessions from CL
   assert.match(collectText(report[0]), /关注 · 企业微信[\s\S]*已更新台账/)
   assert.doesNotMatch(collectText(conv), /你在独立会话里完成了这次关注任务/)
 
-  const sessionPill = findAll(conv, n => n.type === 'button' && n.props['data-pill-kind'] === 'session')[0]
-  const subagentPill = findAll(conv, n => n.type === 'button' && n.props['data-pill-kind'] === 'subagent')[0]
-  assert.match(collectText(sessionPill), /1 子会话/)
-  assert.match(collectText(subagentPill), /1\/1 Subagent/)
-  sessionPill.props.onClick()
+  const pill = findAll(conv, n => n.type === 'button' && className(n) === 'kode-subagents-pill')[0]
+  assert.match(collectText(pill), /1 子会话 · 1\/1 Subagent/)
+  pill.props.onClick()
   conv = h.render(() => expand(h.mainShell.component({})))
   const rows = findAll(conv, n => n.type === 'button' && className(n) === 'kode-subagents-row')
   const childRow = rows.find(row => collectText(row).includes('子任务会话'))

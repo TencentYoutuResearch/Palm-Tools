@@ -1,7 +1,7 @@
   const childStatusLabels = { running: '运行中', awaiting: '等待操作', completed: '已完成', failed: '失败', cancelled: '已停止', idle: '空闲', disconnected: '连接中断', unknown: '状态未知' }
   const childDotStates = { running: 'ongoing', awaiting: 'awaiting', completed: 'done', failed: 'error' }
   // The task body is Markdown; a title line drops heading/quote prefixes and emphasis/code markers.
-  const childTitle = child => child.name || child.task?.split('\n')[0]?.replace(/^\s*(?:#{1,6}|>|[-*+]|\d+[.)])\s+/, '').replace(/\*\*|~~|`/g, '').trim().slice(0, 120) || '子 Agent'
+  const childTitle = child => child.name || child.task?.split('\n')[0]?.replace(/^\s*(?:#{1,6}|>|[-*+]|\d+[.)])\s+/, '').replace(/\*\*|~~|`/g, '').trim().slice(0, 120) || 'Subagent'
   const childStatusLabel = child => childStatusLabels[child.status] ?? childStatusLabels.unknown
   const childStateDot = child => h(StateDot, { state: childDotStates[child.status] ?? 'idle', size: 14 })
   const deliveryStatusLabels = { queued: '已入队', received: '已到达目标节点', delivering: '正在投递', accepted: '已交给目标会话', uncertain: '投递结果待确认', rejected: '已拒绝', expired: '已过期' }
@@ -374,7 +374,7 @@
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-bot-connectors', order: 60, label: () => '连接器', inject: session }, BotSessionConnectorsSection)
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-review-links', order: 100, label: () => '代码评审', inject: session },
         props => h(FallbackPanelSection, { ...props, nativeId: 'change-requests', component: SessionReviewLinks }))
-      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-child-agents', order: 200, label: () => '子 Agent', inject: session },
+      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-child-agents', order: 200, label: () => 'Subagent', inject: session },
         props => h(FallbackPanelSection, { ...props, nativeId: 'subagents', component: NativeSubagentRows }))
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-communication', order: 250, label: () => '会话通信', inject: session }, KodeCommunication)
     })
@@ -408,7 +408,7 @@
     const active = Object.values(children ?? {}).filter(child => child.status === 'running' || child.status === 'awaiting')
     const child = selected?.sessionId === sessionId ? children?.[selected.id] : undefined
     const state = active.some(child => child.status === 'awaiting') ? 'awaiting' : 'running'
-    const label = `${active.length} 个活跃子 Agent${state === 'awaiting' ? '，有任务等待操作' : ''}`
+    const label = `${active.length} 个活跃 Subagent${state === 'awaiting' ? '，有任务等待操作' : ''}`
     return h(React.Fragment, null,
       active.length > 0 && h(Menu, {
         open, onClose: () => setOpen(false), portal: true,
@@ -449,7 +449,7 @@
     const projected = useProjection('kodeNativeSubagents', state => state?.[id])
     const child = { name: title === id ? undefined : title, task: block.args.text('task'), ...projected }
     const name = childTitle(child)
-    return h('section', { className: 'kode-message-tool', 'aria-label': `子 Agent ${name}` },
+    return h('section', { className: 'kode-message-tool', 'aria-label': `Subagent ${name}` },
       h('button', { type: 'button', className: 'kode-tool-heading', 'aria-expanded': open, onClick: () => setOpen(!open) },
         h(IconAgentPresetOutlineRegular, { size: 14 }), h('span', { className: 'kode-tool-action' }, name),
         h('span', { className: 'kode-tool-summary' }, childStatusLabel(child)), childStateDot(child),
@@ -457,7 +457,7 @@
       open && h(React.Fragment, null,
         child.task && h('p', { className: 'kode-native-input' }, child.task),
         child.output && h(ConsoleOutput, { text: child.output }),
-        h('div', { className: 'kode-tool-detail' }, h(Button, { variant: 'outline', onClick: () => setDetails(true) }, '查看子 Agent'))),
+        h('div', { className: 'kode-tool-detail' }, h(Button, { variant: 'outline', onClick: () => setDetails(true) }, '查看 Subagent'))),
       details && h(NativeSubagentDetails, { child, onClose: () => setDetails(false) }))
   }
   function NativeOperationTool({toolName,phase,block,useDisclosure}) {

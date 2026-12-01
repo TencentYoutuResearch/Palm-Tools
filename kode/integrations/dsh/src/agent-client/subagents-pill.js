@@ -66,33 +66,38 @@
       h('section', { className: 'kode-subagent-section' }, h('h4', null, '输出'),
         entry.output?.trim() ? h(PanelMarkdown, { text: entry.output }) : h('p', { className: 'kode-config-note' }, '暂无输出记录。')))
   }
-  /** Separate pills and panels for child sessions (`子会话`) and CLI subagents (`Subagent`). */
+  /** Single pill and panel that clearly distinguishes child sessions (`子会话`) from CLI subagents (`Subagent`). */
   function SubagentsPill({ entries, onOpenSession }) {
-    const [openKind, setOpenKind] = useState(null), [selected, setSelected] = useState(null), [now, setNow] = useState(() => Date.now())
+    const [open, setOpen] = useState(false), [selected, setSelected] = useState(null), [now, setNow] = useState(() => Date.now())
     const sessionEntries = entries.filter(entry => entry.type === 'session')
     const cliSubagentEntries = entries.filter(entry => entry.type === 'subagent')
     const runningSessions = sessionEntries.filter(isActiveEntry).length
     const runningSubagents = cliSubagentEntries.filter(isActiveEntry).length
-    const activeRows = openKind === 'session' ? sessionEntries : openKind === 'subagent' ? cliSubagentEntries : []
-    const panelRunning = activeRows.some(isActiveEntry)
+    const running = runningSessions + runningSubagents
     useEffect(() => {
-      if (!activeRows.length || !panelRunning) return
+      if (!open || !running) return
       const timer = setInterval(() => setNow(Date.now()), 1000)
       return () => clearInterval(timer)
-    }, [activeRows.length, panelRunning])
+    }, [open, running])
     if (!entries.length) return null
     const choose = entry => {
-      if (entry.childSessionId != null && onOpenSession) { setOpenKind(null); onOpenSession(entry.childSessionId) }
+      if (entry.childSessionId != null && onOpenSession) { setOpen(false); onOpenSession(entry.childSessionId) }
       else setSelected(entry)
     }
-    const groups = [['运行中', activeRows.filter(isActiveEntry)], ['已完成', activeRows.filter(entry => !isActiveEntry(entry))]].filter(([, rows]) => rows.length)
-    const toggleKind = kind => { setNow(Date.now()); setOpenKind(current => current === kind ? null : kind) }
+    const mixed = sessionEntries.length > 0 && cliSubagentEntries.length > 0
+    const groups = mixed
+      ? [['子会话', sessionEntries], ['Subagent', cliSubagentEntries]]
+      : [['运行中', entries.filter(isActiveEntry)], ['已完成', entries.filter(entry => !isActiveEntry(entry))]].filter(([, rows]) => rows.length)
     const sessionFullLabel = runningSessions ? `${runningSessions}/${sessionEntries.length} 个子会话运行中` : `${sessionEntries.length} 个子会话`
     const sessionShortLabel = runningSessions ? `${runningSessions}/${sessionEntries.length} 子会话` : `${sessionEntries.length} 子会话`
     const subagentFullLabel = runningSubagents ? `${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中` : `${cliSubagentEntries.length} 个 Subagent`
     const subagentShortLabel = runningSubagents ? `${runningSubagents}/${cliSubagentEntries.length} Subagent` : `${cliSubagentEntries.length} Subagent`
-    return h('div', { className: 'kode-subagents-dock', 'data-open': activeRows.length ? openKind : undefined },
-      activeRows.length > 0 && h('div', { className: 'kode-subagents-panel', role: 'list', 'aria-label': openKind === 'session' ? '子会话' : 'Subagent' },
+    const fullLabel = [sessionEntries.length ? sessionFullLabel : '', cliSubagentEntries.length ? subagentFullLabel : ''].filter(Boolean).join('，')
+    const shortLabel = [sessionEntries.length ? sessionShortLabel : '', cliSubagentEntries.length ? subagentShortLabel : ''].filter(Boolean).join(' · ')
+    const panelLabel = mixed ? '子会话与 Subagent' : sessionEntries.length ? '子会话' : 'Subagent'
+    const PillIcon = cliSubagentEntries.length === 0 ? IconAgentPresetOutlineRegular : IconUsersOutlineRegular
+    return h('div', { className: 'kode-subagents-dock', 'data-open': open ? '' : undefined },
+      open && h('div', { className: 'kode-subagents-panel', role: 'list', 'aria-label': panelLabel },
         ...groups.map(([title, rows]) => h('section', { key: title, className: 'kode-subagents-group' },
           h('h4', null, title),
           ...rows.map(entry => h('button', { key: entry.key, type: 'button', role: 'listitem', className: 'kode-subagents-row', 'data-status': entry.status, onClick: () => choose(entry) },
@@ -104,15 +109,10 @@
             isActiveEntry(entry) ? h(IconLoadingOutlineRegular, { size: 14, className: 'kode-subagents-spinner', 'aria-hidden': true })
               : entry.status === 'failed' ? h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }) : h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true }),
             h(IconChevronRightOutlineRegular, { size: 14, 'aria-hidden': true })))))),
-      h('div', { className: 'kode-subagents-pills' },
-        sessionEntries.length > 0 && h('button', { type: 'button', className: 'kode-subagents-pill', 'data-pill-kind': 'session', 'aria-expanded': openKind === 'session', 'aria-label': sessionFullLabel, title: sessionFullLabel, onClick: () => toggleKind('session') },
-          h(IconAgentPresetOutlineRegular, { size: 14, 'aria-hidden': true }),
-          h('span', null, sessionShortLabel),
-          runningSessions > 0 && h('span', { className: 'kode-subagents-live', 'aria-hidden': true })),
-        cliSubagentEntries.length > 0 && h('button', { type: 'button', className: 'kode-subagents-pill', 'data-pill-kind': 'subagent', 'aria-expanded': openKind === 'subagent', 'aria-label': subagentFullLabel, title: subagentFullLabel, onClick: () => toggleKind('subagent') },
-          h(IconUsersOutlineRegular, { size: 14, 'aria-hidden': true }),
-          h('span', null, subagentShortLabel),
-          runningSubagents > 0 && h('span', { className: 'kode-subagents-live', 'aria-hidden': true }))),
+      h('button', { type: 'button', className: 'kode-subagents-pill', 'aria-expanded': open, 'aria-label': fullLabel, title: fullLabel, onClick: () => { setNow(Date.now()); setOpen(value => !value) } },
+        h(PillIcon, { size: 14, 'aria-hidden': true }),
+        h('span', null, shortLabel),
+        running > 0 && h('span', { className: 'kode-subagents-live', 'aria-hidden': true })),
       selected && h(SubagentDetails, { entry: selected, onClose: () => setSelected(null) }))
   }
   // Local conversations: links come from Kode's session tree, in-process

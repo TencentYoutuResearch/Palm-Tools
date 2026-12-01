@@ -25,7 +25,7 @@
     commands: '正在运行命令',
     webSearch: '正在搜索网页',
     webFetch: '正在访问网页',
-    subagents: '正在协调子 Agent',
+    subagents: '正在协调 Subagent',
     plan: '正在更新计划',
     questions: '等待你的操作',
     tools: '正在调用工具',
@@ -39,7 +39,7 @@
     commands: '执行了命令',
     webSearch: '已搜索网页',
     webFetch: '已访问网页',
-    subagents: '已协调子 Agent',
+    subagents: '已协调 Subagent',
     plan: '更新了计划',
     questions: '向用户提出了问题',
     tools: '已调用工具',
@@ -170,7 +170,7 @@
     } else if (activity === 'webSearch' || activity === 'webFetch') {
       actionLabel = isError ? '查询未完成' : isRunning ? '正在访问网页' : '已查询网页'
     } else if (activity === 'subagents') {
-      actionLabel = isError ? '子 Agent 失败' : isRunning ? '正在运行子 Agent' : '子 Agent'
+      actionLabel = isError ? 'Subagent 失败' : isRunning ? '正在运行 Subagent' : 'Subagent'
     } else if (activity === 'plan') {
       actionLabel = isRunning ? '正在更新计划' : '已更新计划'
     } else {

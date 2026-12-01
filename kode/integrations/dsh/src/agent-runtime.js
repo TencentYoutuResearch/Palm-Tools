@@ -196,8 +196,8 @@ export class AgentRuntimeAdapter {
           knownChildren.add(data.id)
           if (this.busy.has(agent.id) && !update.replay) {
             const callId = `kode:${epoch}:subagent:${update.id}`
-            this.logCall(agent, callId, 'subagent_native', { id: data.id, title: data.name || data.task?.slice(0, 120) || '子 Agent', task: data.task, model: data.model })
-            this.logResult(agent, callId, [{ type: 'text', text: '原生子 Agent 已登记。' }])
+            this.logCall(agent, callId, 'subagent_native', { id: data.id, title: data.name || data.task?.slice(0, 120) || 'Subagent', task: data.task, model: data.model })
+            this.logResult(agent, callId, [{ type: 'text', text: '原生 Subagent 已登记。' }])
           }
         }
         if (!childFlush) childFlush = setTimeout(() => {
