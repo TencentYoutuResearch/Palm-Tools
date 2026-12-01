@@ -140,6 +140,7 @@ class SessionDto {
   /// The session that started this one, and how: `helper` | `subtask` | `watch`.
   final int? parentSessionId;
   final String? childKind;
+  final Map<String, dynamic>? attention;
 
   /// Children this session's Agent runs in-process.
   final List<SubagentDto> subagents;
@@ -171,6 +172,7 @@ class SessionDto {
     this.bannerImage,
     this.parentSessionId,
     this.childKind,
+    this.attention,
     this.subagents = const [],
   });
 
@@ -203,6 +205,9 @@ class SessionDto {
     bannerImage: SessionImageRef.tryParse(j['banner_image']),
     parentSessionId: (j['parent_session_id'] as num?)?.toInt(),
     childKind: j['child_kind'] as String?,
+    attention: j['attention'] is Map
+        ? Map<String, dynamic>.from(j['attention'] as Map)
+        : null,
     subagents: SubagentDto.listFrom(j['subagents']),
   );
 
@@ -238,6 +243,7 @@ class SessionDto {
     bannerImage: bannerImage,
     parentSessionId: parentSessionId,
     childKind: childKind,
+    attention: attention,
     subagents: subagents,
   );
 }

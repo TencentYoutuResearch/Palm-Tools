@@ -243,7 +243,7 @@ void main() {
         ),
       ),
     );
-    expect(find.text('1/2 个子 Agent'), findsOneWidget);
+    expect(find.text('1/1 个子会话 · 1 个 Subagent'), findsOneWidget);
     expect(find.byKey(const ValueKey('session-subagents-panel')), findsNothing);
 
     await tester.tap(find.byKey(const ValueKey('session-subagents-pill')));
@@ -252,10 +252,10 @@ void main() {
       find.byKey(const ValueKey('session-subagents-panel')),
       findsOneWidget,
     );
-    expect(find.text('运行中'), findsOneWidget);
-    expect(find.text('已完成'), findsOneWidget);
-    expect(find.text('子任务 · 运行中'), findsOneWidget);
-    expect(find.text('子 Agent · 已完成'), findsOneWidget);
+    expect(find.text('子会话'), findsOneWidget);
+    expect(find.text('Subagent'), findsOneWidget);
+    expect(find.text('子会话 · 任务 · 运行中'), findsOneWidget);
+    expect(find.text('Subagent · Explore · 已完成'), findsOneWidget);
     expect(find.text('1m 4s'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('subagent-row-session:8')));
@@ -355,8 +355,8 @@ void main() {
       expect(find.text('已更新台账。'), findsOneWidget);
       expect(find.text('【关注 · 企业微信】…'), findsNothing);
 
-      // One child session plus one in-process Task subagent from history.
-      expect(find.text('1/2 个子 Agent'), findsOneWidget);
+      // One child session plus one in-process Task subagent from history, distinguished in one pill.
+      expect(find.text('1 个子会话 · 1/1 个 Subagent'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('session-subagents-pill')));
       await tester.pump();
       expect(find.text('Trace rewards'), findsOneWidget);
@@ -366,12 +366,12 @@ void main() {
 
       // The child session has its own pill for its own child.
       expect(find.byKey(const ValueKey('8')), findsOneWidget);
-      expect(find.text('1/1 个子 Agent'), findsOneWidget);
+      expect(find.text('1/1 个子会话'), findsOneWidget);
       await tester.tap(
         find.byKey(const ValueKey('session-subagents-pill')).last,
       );
       await tester.pump();
-      expect(find.text('协作会话 · 运行中'), findsOneWidget);
+      expect(find.text('子会话 · 运行中'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('subagent-row-session:9')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));

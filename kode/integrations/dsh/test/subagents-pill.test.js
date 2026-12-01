@@ -1,10 +1,11 @@
-/** The child-agent pill: aggregation, expansion, drill-down and Kode reports in remote conversations. */
+/** Child-session & CLI Subagent pills: separate concept display, live status resolution for unopened child sessions, drill-down, and Kode reports in remote conversations. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
+import { sessionTreeLinks } from '../src/messaging-api.js'
 
-function createHarness({ historyEvents = [], devices = [], sessions = [], links = [], localSessions = {}, running = {} } = {}) {
+function createHarness({ historyEvents = [], devices = [], sessions = [], links = [], localSessions = {}, running = {}, sessionStatuses = new Map() } = {}) {
   const opened = []
   let plugin
   const stateMap = new Map()
@@ -111,7 +112,17 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
       const ctx = {
         provide(k, v) { this[k] = v },
         get(k) { return this[k] },
-        sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: localSessions }) }, getSnapshot: () => ({ byId: running }) },
+        sessions: {
+          list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: localSessions }) },
+          subscribe: () => () => {},
+          getSnapshot: () => ({ byId: running }),
+        },
+        uiSession: {
+          sessionStatus: {
+            subscribe: () => () => {},
+            getSnapshot: () => sessionStatuses,
+          },
+        },
         uiWorkspace: { openSession: async id => { opened.push(id) } },
         remote: { $host: { isLoopback: true } },
         workspaces: {},
@@ -177,12 +188,12 @@ function collectText(node) {
 const tick = () => new Promise(resolve => setTimeout(resolve, 10))
 const className = node => String(node?.props?.className ?? '')
 
-test('local pill aggregates child sessions and in-process subagents, expands, and drills into each', async () => {
+test('local dock renders separate pills for Kode child sessions and CLI subagents, and drills into each', async () => {
   const source = await readAgentClientSource()
   const h = createHarness({
     links: [
       { child: 'session-helper', parent: 'session-main', kind: 'helper', title: 'Trace audio', created: Date.now() - 65000 },
-      { child: 'session-done', parent: 'session-main', kind: 'subtask', title: 'Old task', created: 1 },
+      { child: 'session-done', parent: 'session-main', kind: 'subtask', title: 'Old task', created: 1000, updated_at: 6000 },
       { child: 'session-elsewhere', parent: 'session-other', kind: 'watch', title: 'Not mine', created: 1 },
     ],
     localSessions: { 'session-helper': { title: '追踪音效延迟' } },
@@ -191,37 +202,109 @@ test('local pill aggregates child sessions and in-process subagents, expands, an
   await h.mount(source)
   const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
   assert.equal(dock.options.name, 'conversation.input.dock')
-  const children = { 'codex-1': { id: 'codex-1', name: 'Audit', task: 'Audit the patch', model: 'gpt-5', status: 'completed', output: 'No findings', startedAt: 1000, updatedAt: 4000 } }
+  const children = { 'codex-1': { id: 'codex-1', name: 'Audit', kind: 'Explore', task: 'Audit the patch', model: 'gpt-5', status: 'completed', output: 'No findings', startedAt: 1000, updatedAt: 4000 } }
   const props = { sessionId: 'session-main', sessions: h.ctx.sessions, useProjection: key => key === 'kodeNativeSubagents' ? children : undefined }
   h.resetRender(() => expand(dock.component(props)))
   await tick()
   let tree = h.render(() => expand(dock.component(props)))
-  const pill = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
-  assert.ok(pill, 'the pill renders when the conversation has children')
-  assert.match(collectText(pill), /1\/3 子 Agent/)
+  const pills = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')
+  assert.equal(pills.length, 1, 'unified pill clearly distinguishes child sessions and CLI subagents')
+  assert.match(collectText(pills[0]), /1\/2 子会话 · 1 Subagent/)
   assert.equal(findAll(tree, node => className(node) === 'kode-subagents-panel').length, 0, 'the list starts collapsed')
 
-  pill.props.onClick()
+  // Expand unified pill: mixed panel groups into 子会话 and Subagent sections
+  pills[0].props.onClick()
   tree = h.render(() => expand(dock.component(props)))
-  const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
-  assert.deepEqual(rows.map(row => row.props['data-status']), ['working', 'completed', 'completed'], 'running children come first')
-  assert.match(collectText(rows[0]), /追踪音效延迟[\s\S]*协作会话 · 运行中[\s\S]*1m \ds/)
-  assert.match(collectText(rows[2]), /Audit[\s\S]*子 Agent · 已完成[\s\S]*3s/)
-  assert.match(collectText(findAll(tree, node => className(node) === 'kode-subagents-panel')[0]), /运行中[\s\S]*已完成/)
+  let rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
+  assert.deepEqual(rows.map(row => row.props['data-status']), ['working', 'completed', 'completed'])
+  assert.match(collectText(rows[0]), /追踪音效延迟[\s\S]*子会话 · 运行中[\s\S]*1m \ds/)
+  assert.match(collectText(rows[1]), /Old task[\s\S]*子会话 · 任务 · 已完成[\s\S]*5s/)
+  assert.match(collectText(rows[2]), /Audit[\s\S]*Subagent · Explore · 已完成[\s\S]*3s/)
+  assert.match(collectText(findAll(tree, node => className(node) === 'kode-subagents-panel')[0]), /子会话[\s\S]*Subagent/)
 
   rows[0].props.onClick()
   await tick()
   assert.deepEqual(h.opened, ['session-helper'], 'a child session opens as its own conversation')
 
+  // Reopen pill and click CLI Subagent row -> opens details modal
   tree = h.render(() => expand(dock.component(props)))
   findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0].props.onClick()
   tree = h.render(() => expand(dock.component(props)))
-  findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row').at(-1).props.onClick()
+  rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
+  rows[2].props.onClick()
   tree = h.render(() => expand(dock.component(props)))
   const dialog = findAll(tree, node => node.type === 'Modal')[0]
-  assert.ok(dialog, 'an in-process child opens its details')
+  assert.ok(dialog, 'a CLI subagent opens its details')
   assert.equal(dialog.props.title, 'Audit')
   assert.match(collectText(dialog), /gpt-5[\s\S]*Audit the patch[\s\S]*No findings/)
+})
+
+test('unopened running and awaiting child sessions reflect live status instead of completed', async () => {
+  const source = await readAgentClientSource()
+  const sessionStatuses = new Map([
+    ['child-stream-running', { running: true }],
+    ['child-awaiting', { running: true, pendingInteraction: { kind: 'approval' } }],
+  ])
+  const h = createHarness({
+    links: [
+      { child: 'child-stream-running', parent: 'session-main', kind: 'subtask', title: 'Feat-Console 用量页', created: Date.now() - 30000 },
+      { child: 'child-catalog-running', parent: 'session-main', kind: 'subtask', title: 'Feat-SuperAdmin Portal', created: Date.now() - 40000 },
+      { child: 'child-host-running', parent: 'session-main', kind: 'helper', title: 'Background worker', created: Date.now() - 20000, status: 'busy' },
+      { child: 'child-awaiting', parent: 'session-main', kind: 'helper', title: 'Needs approval', created: Date.now() - 10000 },
+    ],
+    // `running` (mounted open tabs) is intentionally empty because the user has never opened any child session!
+    running: {},
+    localSessions: {
+      'child-catalog-running': { title: 'Feat-SuperAdmin Portal', running: true },
+    },
+    sessionStatuses,
+  })
+  await h.mount(source)
+  const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
+  const props = { sessionId: 'session-main', sessions: h.ctx.sessions, useProjection: () => ({}) }
+  h.resetRender(() => expand(dock.component(props)))
+  await tick()
+  let tree = h.render(() => expand(dock.component(props)))
+  const pill = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
+  assert.match(collectText(pill), /4\/4 子会话/)
+
+  pill.props.onClick()
+  tree = h.render(() => expand(dock.component(props)))
+  const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
+  assert.deepEqual(rows.map(row => row.props['data-status']), ['working', 'working', 'working', 'waiting'])
+  assert.match(collectText(rows[0]), /Feat-Console 用量页[\s\S]*子会话 · 任务 · 运行中/)
+  assert.match(collectText(rows[1]), /Feat-SuperAdmin Portal[\s\S]*子会话 · 任务 · 运行中/)
+  assert.match(collectText(rows[3]), /Needs approval[\s\S]*子会话 · 等待中/)
+})
+
+test('sessionTreeLinks enriches child links with Host agent, catalog, inbox, and runtime session status', () => {
+  const doc = {
+    links: {
+      'dsh-1': { parent: 'main-1', kind: 'subtask', title: 'Task A', created: 100 },
+      'thread-uuid-2': { parent: 'main-1', kind: 'subtask', title: 'Task B', created: 200 },
+      'tui-3': { parent: 'main-1', kind: 'helper', title: 'TUI Helper', created: 300, child_id: 99 },
+    },
+  }
+  const links = sessionTreeLinks(doc, {
+    controllerItems: [
+      { sessionId: 'dsh-1', running: false, updatedAt: 5000, projections: { values: { title: 'Task A Live', kodeInbox: { q: ['msg'] } } } },
+      { sessionId: 'dsh-2', running: false, updatedAt: 6000, projections: { values: { title: 'Task B Live' } } },
+    ],
+    agents: {
+      get: id => (id === 'dsh-2' ? { status: 'running' } : undefined),
+    },
+    profiles: {
+      binding: id => (id === 'dsh-2' ? { threadId: 'thread-uuid-2' } : undefined),
+    },
+    runtimeSessions: [
+      { id: 99, runtime: 'gui', runtime_session_id: 'tui-3', status: 'busy', title: 'TUI Busy' },
+    ],
+  })
+  assert.deepEqual(links, [
+    { child: 'dsh-1', parent: 'main-1', kind: 'subtask', title: 'Task A Live', created: 100, status: 'busy', updated_at: 5000 },
+    { child: 'dsh-2', parent: 'main-1', kind: 'subtask', title: 'Task B Live', created: 200, status: 'busy', updated_at: 6000 },
+    { child: 'tui-3', parent: 'main-1', kind: 'helper', title: 'TUI Busy', created: 300, status: 'busy' },
+  ])
 })
 
 test('a conversation without children shows no pill', async () => {
@@ -235,7 +318,7 @@ test('a conversation without children shows no pill', async () => {
   assert.equal(findAll(h.render(() => expand(dock.component(props))), node => className(node).startsWith('kode-subagents')).length, 0)
 })
 
-test('remote conversations fold Kode reports and drill into child sessions', async () => {
+test('remote conversations fold Kode reports and separate child sessions from CLI subagents', async () => {
   const source = await readAgentClientSource()
   const parent = { id: 42, title: '主会话', backend_key: 'claude', cwd: '/srv', status: 'busy',
     subagents: [{ id: 'tu_1', title: 'Trace rewards', status: 'working', kind: 'Explore', started_at: Date.now() - 1000, prompt: 'Find why', output: '' }] }
@@ -270,12 +353,12 @@ test('remote conversations fold Kode reports and drill into child sessions', asy
   assert.doesNotMatch(collectText(conv), /你在独立会话里完成了这次关注任务/)
 
   const pill = findAll(conv, n => n.type === 'button' && className(n) === 'kode-subagents-pill')[0]
-  assert.match(collectText(pill), /1\/2 子 Agent/)
+  assert.match(collectText(pill), /1 子会话 · 1\/1 Subagent/)
   pill.props.onClick()
   conv = h.render(() => expand(h.mainShell.component({})))
   const rows = findAll(conv, n => n.type === 'button' && className(n) === 'kode-subagents-row')
   const childRow = rows.find(row => collectText(row).includes('子任务会话'))
-  assert.match(collectText(childRow), /子任务 · 已完成/)
+  assert.match(collectText(childRow), /子会话 · 任务 · 已完成/)
   childRow.props.onClick()
   h.resetRender(() => expand(h.mainShell.component({})))
   await tick()

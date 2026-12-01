@@ -1,12 +1,10 @@
-// Child agents of a conversation, above its composer.
+// Child sessions and CLI subagents of a conversation, above its composer.
 //
-// A compact pill shows how many children the session has (and how many are
-// still running). Tapping it opens a floating list grouped into running and
-// finished rows, each with its kind, status, a live elapsed time and an arrow.
-// A row that is a full session opens that session's own detail screen — which
-// shows its own pill, so the tree can be walked to any depth. An in-process
-// subagent (Claude Task / Codex collab agent / ACP subagent) opens
-// [SubagentDetailScreen] with its task and output.
+// Kode child sessions (`isSession == true`, backed by independent conversations
+// via `parent_session_id`) and CLI-provided in-process subagents (`isSession ==
+// false`, e.g. Claude Task / Codex collab agent / ACP subagent) render as
+// separate pills so child sessions and CLI subagents never conflate concepts or
+// counts.
 
 import 'dart:async';
 
@@ -17,7 +15,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import '../../protocol/protocol.dart';
 import '../glass.dart';
 
-/// One row of the list: a child session or an in-process subagent.
+/// One row of the list: a child session or a CLI subagent.
 class SubagentItem {
   final String key;
   final String title;
@@ -43,12 +41,25 @@ class SubagentItem {
   bool get isSession => childSessionId != null;
 }
 
-String _sessionStatus(SessionDto session) => switch (session.status) {
-  'busy' || 'starting' => 'working',
-  _ => 'completed',
-};
+String _sessionStatus(SessionDto session) {
+  if (session.status == 'busy' ||
+      session.status == 'starting' ||
+      session.status == 'running' ||
+      session.status == 'working') {
+    return 'working';
+  }
+  if (session.attention != null ||
+      session.status == 'waiting' ||
+      session.status == 'awaiting') {
+    return 'waiting';
+  }
+  if (session.status == 'failed' || session.status == 'error') {
+    return 'failed';
+  }
+  return 'completed';
+}
 
-/// Direct child sessions of [current] plus its in-process subagents, without
+/// Direct child sessions of [current] plus its in-process CLI subagents, without
 /// duplicates (a subagent backed by a listed session shows as that session).
 /// [fromHistory] fills in subagents the session list does not carry yet; the
 /// newer observation of the same child wins. Running rows come first.
@@ -128,19 +139,27 @@ const subagentStatusLabels = {
   'failed': '失败',
 };
 
-String subagentKindLabel(String kind) => switch (kind) {
-  'helper' => '协作会话',
-  'subtask' => '子任务',
-  'watch' => '关注',
-  _ => '子 Agent',
-};
+String subagentKindLabel(String kind, {bool isSession = false}) {
+  if (isSession) {
+    return switch (kind) {
+      'subtask' => '子会话 · 任务',
+      'watch' => '子会话 · 关注',
+      _ => '子会话',
+    };
+  }
+  return kind.isEmpty || kind == 'agent' ? 'Subagent' : 'Subagent · $kind';
+}
 
-IconData _kindIcon(SubagentItem item) => switch (item.kind) {
-  'watch' => Icons.visibility_outlined,
-  'subtask' => Icons.task_alt_rounded,
-  'helper' => Icons.forum_outlined,
-  _ => item.isSession ? Icons.forum_outlined : Icons.hub_outlined,
-};
+IconData _kindIcon(SubagentItem item) {
+  if (item.isSession) {
+    return switch (item.kind) {
+      'watch' => Icons.visibility_outlined,
+      'subtask' => Icons.task_alt_rounded,
+      _ => Icons.forum_outlined,
+    };
+  }
+  return Icons.hub_outlined;
+}
 
 Color subagentStatusColor(ColorScheme colors, String status) =>
     switch (status) {
@@ -150,7 +169,7 @@ Color subagentStatusColor(ColorScheme colors, String status) =>
       _ => colors.primary,
     };
 
-/// The pill and its floating list. Renders nothing without children.
+/// Unified pill and floating list that clearly distinguishes child sessions (`子会话`) from CLI subagents (`Subagent`).
 class SessionSubagentsBar extends StatefulWidget {
   const SessionSubagentsBar({
     super.key,
@@ -173,7 +192,10 @@ class _SessionSubagentsBarState extends State<SessionSubagentsBar> {
   bool _open = false;
   Timer? _ticker;
 
-  int get _running => widget.items.where((item) => item.active).length;
+  List<SubagentItem> get _sessionItems =>
+      widget.items.where((item) => item.isSession).toList(growable: false);
+  List<SubagentItem> get _subagentItems =>
+      widget.items.where((item) => !item.isSession).toList(growable: false);
 
   @override
   void didUpdateWidget(SessionSubagentsBar oldWidget) {
@@ -189,7 +211,7 @@ class _SessionSubagentsBarState extends State<SessionSubagentsBar> {
   }
 
   void _syncTicker() {
-    final wanted = _open && _running > 0;
+    final wanted = _open && widget.items.any((item) => item.active);
     if (wanted && _ticker == null) {
       _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
         if (mounted) setState(() {});
@@ -227,77 +249,46 @@ class _SessionSubagentsBarState extends State<SessionSubagentsBar> {
 
   @override
   Widget build(BuildContext context) {
-    final items = widget.items;
-    if (items.isEmpty) return const SizedBox.shrink();
-    final colors = Theme.of(context).colorScheme;
-    final running = _running;
-    final label = running > 0
-        ? '$running/${items.length} 个子 Agent'
-        : '${items.length} 个子 Agent';
+    if (widget.items.isEmpty) return const SizedBox.shrink();
+    final sessionItems = _sessionItems;
+    final subagentItems = _subagentItems;
+    final runningSessions = sessionItems.where((item) => item.active).length;
+    final runningSubagents = subagentItems.where((item) => item.active).length;
+    final running = runningSessions + runningSubagents;
+
+    final sessionLabel = runningSessions > 0
+        ? '$runningSessions/${sessionItems.length} 个子会话'
+        : '${sessionItems.length} 个子会话';
+    final subagentLabel = runningSubagents > 0
+        ? '$runningSubagents/${subagentItems.length} 个 Subagent'
+        : '${subagentItems.length} 个 Subagent';
+    final label = [
+      if (sessionItems.isNotEmpty) sessionLabel,
+      if (subagentItems.isNotEmpty) subagentLabel,
+    ].join(' · ');
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (_open) ...[
-            _SubagentsPanel(items: items, onChoose: _choose),
+            _SubagentsPanel(
+              panelKey: const ValueKey('session-subagents-panel'),
+              items: widget.items,
+              onChoose: _choose,
+            ),
             const SizedBox(height: 8),
           ],
-          Semantics(
-            button: true,
-            expanded: _open,
+          _PillButton(
+            pillKey: const ValueKey('session-subagents-pill'),
+            icon: subagentItems.isEmpty
+                ? Icons.forum_outlined
+                : Icons.hub_outlined,
             label: label,
-            child: GlassSurface(
-              key: const ValueKey('session-subagents-pill'),
-              radius: 999,
-              blur: true,
-              floating: true,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(999),
-                onTap: _toggle,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.hub_outlined, size: 16, color: colors.primary),
-                      const SizedBox(width: 8),
-                      Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: colors.onSurface,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                      if (running > 0) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          width: 7,
-                          height: 7,
-                          decoration: BoxDecoration(
-                            color: colors.tertiary,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                      ],
-                      const SizedBox(width: 4),
-                      Icon(
-                        _open
-                            ? Icons.keyboard_arrow_down_rounded
-                            : Icons.keyboard_arrow_up_rounded,
-                        size: 18,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+            running: running > 0,
+            expanded: _open,
+            onTap: _toggle,
           ),
         ],
       ),
@@ -305,9 +296,90 @@ class _SessionSubagentsBarState extends State<SessionSubagentsBar> {
   }
 }
 
-class _SubagentsPanel extends StatelessWidget {
-  const _SubagentsPanel({required this.items, required this.onChoose});
+class _PillButton extends StatelessWidget {
+  const _PillButton({
+    required this.pillKey,
+    required this.icon,
+    required this.label,
+    required this.running,
+    required this.expanded,
+    required this.onTap,
+  });
 
+  final Key pillKey;
+  final IconData icon;
+  final String label;
+  final bool running;
+  final bool expanded;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Semantics(
+      button: true,
+      expanded: expanded,
+      label: label,
+      child: GlassSurface(
+        key: pillKey,
+        radius: 999,
+        blur: true,
+        floating: true,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 16, color: colors.primary),
+                const SizedBox(width: 8),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurface,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                if (running) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: colors.tertiary,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 4),
+                Icon(
+                  expanded
+                      ? Icons.keyboard_arrow_down_rounded
+                      : Icons.keyboard_arrow_up_rounded,
+                  size: 18,
+                  color: colors.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SubagentsPanel extends StatelessWidget {
+  const _SubagentsPanel({
+    required this.panelKey,
+    required this.items,
+    required this.onChoose,
+  });
+
+  final Key panelKey;
   final List<SubagentItem> items;
   final ValueChanged<SubagentItem> onChoose;
 
@@ -315,13 +387,18 @@ class _SubagentsPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final now = DateTime.now();
-    final groups = [
-      ('运行中', items.where((item) => item.active).toList()),
-      ('已完成', items.where((item) => !item.active).toList()),
-    ].where((group) => group.$2.isNotEmpty);
+    final sessionItems = items.where((item) => item.isSession).toList();
+    final subagentItems = items.where((item) => !item.isSession).toList();
+    final mixed = sessionItems.isNotEmpty && subagentItems.isNotEmpty;
+    final groups = mixed
+        ? [('子会话', sessionItems), ('Subagent', subagentItems)]
+        : [
+            ('运行中', items.where((item) => item.active).toList()),
+            ('已完成', items.where((item) => !item.active).toList()),
+          ].where((group) => group.$2.isNotEmpty);
     final maxHeight = MediaQuery.sizeOf(context).height * 0.42;
     return GlassSurface(
-      key: const ValueKey('session-subagents-panel'),
+      key: panelKey,
       radius: 22,
       blur: true,
       floating: true,
@@ -404,7 +481,7 @@ class _SubagentRow extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '${subagentKindLabel(item.kind)} · '
+                    '${subagentKindLabel(item.kind, isSession: item.isSession)} · '
                     '${subagentStatusLabels[item.status] ?? item.status}',
                     style: TextStyle(
                       fontSize: 12,
@@ -451,7 +528,7 @@ class _SubagentRow extends StatelessWidget {
   }
 }
 
-/// Task and output of an in-process subagent, which has no session of its own.
+/// Task and output of an in-process CLI subagent, which has no session of its own.
 class SubagentDetailScreen extends StatefulWidget {
   const SubagentDetailScreen({super.key, required this.subagent});
 
@@ -512,7 +589,7 @@ class _SubagentDetailScreenState extends State<SubagentDetailScreen> {
               ),
               _Chip(
                 // Claude names its subagent types (`Explore`, `Plan`, …).
-                label: child.kind == 'agent' ? '子 Agent' : child.kind,
+                label: child.kind == 'agent' ? 'Subagent' : child.kind,
                 color: colors.onSurfaceVariant,
               ),
               if (child.model != null)

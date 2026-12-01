@@ -14,7 +14,7 @@ export function registerMessagingApi(ctx, client, nodeId) {
   } })
 }
 
-/** Parent/child links between conversations, for the child-agent pill. */
+/** Parent/child links between conversations, for the child-session pill. */
 export function registerSessionTreeApi(ctx, client) {
   return ctx.webServer.register({ kind: 'exact', path: '/api/kode/session-tree', handler: async (req, res, peer) => {
     const json = (status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
@@ -23,13 +23,92 @@ export function registerSessionTreeApi(ctx, client) {
     if (admitted.peer.principal.kind !== 'owner') return json(403, { error: 'Host owner required' })
     if (req.method !== 'GET') return json(405, { error: 'GET required' })
     try {
-      const document = await client.call('/api/v1/messaging/workbench/documents/session-tree')
-      json(200, { links: sessionTreeLinks(document?.value) })
+      const controller = ctx.get?.('sessionController')
+      const [document, directory, runtimeSnapshot] = await Promise.all([
+        client.call('/api/v1/messaging/workbench/documents/session-tree'),
+        controller?.list ? controller.list({}).catch(() => null) : Promise.resolve(null),
+        client.call('/api/v1/messaging/runtime/sessions').catch(() => null),
+      ])
+      json(200, {
+        links: sessionTreeLinks(document?.value, {
+          controllerItems: directory?.items ?? [],
+          agents: ctx.get?.('agents'),
+          profiles: ctx.get?.('kodeAgents')?.profiles,
+          runtimeSessions: runtimeSnapshot?.sessions ?? [],
+        }),
+      })
     } catch { json(502, { error: '暂时无法读取子会话' }) }
   } })
 }
-export const sessionTreeLinks = value => Object.entries(value?.links ?? {}).map(([child, row]) => ({ child, parent: row.parent, kind: row.kind, title: row.title, created: row.created }))
-  .filter(link => typeof link.parent === 'string' && ['helper', 'subtask', 'watch'].includes(link.kind))
+
+function hasQueuedMessages(agent, item) {
+  if (agent?.inbox?.nextTurn?.length || agent?.inbox?.nextStep?.length) return true
+  const values = item?.projections?.values
+  return ['inbox', 'kodeInbox'].some(key => Object.values(values?.[key] ?? {}).some(queue => Array.isArray(queue) && queue.length > 0))
+}
+
+function hasActiveQuestion(item) {
+  const active = item?.projections?.values?.userQuestions?.questions?.active
+  return Array.isArray(active) && active.some(question => question?.state && question.state !== 'answered' && question.state !== 'cancelled')
+}
+
+export function sessionTreeLinks(value, { controllerItems = [], agents, profiles, runtimeSessions = [] } = {}) {
+  const itemsById = new Map()
+  const dshIdByAlias = new Map()
+  for (const item of controllerItems) {
+    if (!item?.sessionId) continue
+    itemsById.set(item.sessionId, item)
+    dshIdByAlias.set(item.sessionId, item.sessionId)
+    const threadId = profiles?.binding?.(item.sessionId)?.threadId
+    if (threadId) dshIdByAlias.set(threadId, item.sessionId)
+  }
+  const runtimeByKey = new Map()
+  const runtimeById = new Map()
+  for (const session of runtimeSessions) {
+    if (!session) continue
+    if (session.id != null) runtimeById.set(session.id, session)
+    for (const key of [session.runtime_session_id, session.session_uuid, session.native_thread_id]) {
+      if (typeof key === 'string' && key) runtimeByKey.set(key, session)
+    }
+    if (session.runtime === 'dsh' && session.runtime_session_id) {
+      for (const key of [session.session_uuid, session.native_thread_id]) {
+        if (typeof key === 'string' && key && !dshIdByAlias.has(key)) dshIdByAlias.set(key, session.runtime_session_id)
+      }
+    }
+  }
+  return Object.entries(value?.links ?? {})
+    .filter(([, row]) => typeof row?.parent === 'string' && ['helper', 'subtask', 'watch'].includes(row?.kind))
+    .map(([rawChild, row]) => {
+      const child = dshIdByAlias.get(rawChild) ?? rawChild
+      const parent = dshIdByAlias.get(row.parent) ?? row.parent
+      const item = itemsById.get(child)
+      const agent = agents?.get?.(child)
+      const rt = runtimeByKey.get(child) ?? runtimeByKey.get(rawChild) ?? (row.child_id != null ? runtimeById.get(row.child_id) : undefined)
+      const hasContext = Boolean(item || agent || rt)
+      let status
+      if (hasContext) {
+        const waiting = Boolean(rt?.attention || rt?.status === 'waiting' || hasActiveQuestion(item))
+        const running = Boolean(
+          agent?.status === 'running'
+          || item?.running === true
+          || hasQueuedMessages(agent, item)
+          || rt?.status === 'busy'
+          || rt?.status === 'starting'
+        )
+        status = waiting ? 'waiting' : running ? 'busy' : (rt?.status === 'failed' || rt?.status === 'error') ? 'failed' : 'idle'
+      }
+      const liveTitle = item?.projections?.values?.title || rt?.title
+      return {
+        child,
+        parent,
+        kind: row.kind,
+        title: (typeof liveTitle === 'string' && liveTitle.trim()) ? liveTitle : row.title,
+        created: row.created,
+        ...(status ? { status } : {}),
+        ...(Number.isFinite(item?.updatedAt) ? { updated_at: item.updatedAt } : {}),
+      }
+    })
+}
 
 /** Backfill display names for previously registered, inactive sessions without resuming them. */
 export async function syncSessionTitles(controller, client, ownedIds, signal) {

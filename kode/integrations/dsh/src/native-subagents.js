@@ -45,7 +45,7 @@ export function subagentToolMeta(name, input) {
   if (typeof args === 'string') { try { args = JSON.parse(args) } catch { args = {} } }
   const text = key => typeof args?.[key] === 'string' && args[key].trim() ? args[key].trim() : undefined
   const prompt = text('prompt')
-  return { title: (text('description') ?? text('name') ?? prompt?.split('\n')[0] ?? '子 Agent').slice(0, 200), kind: text('subagent_type') ?? 'agent',
+  return { title: (text('description') ?? text('name') ?? prompt?.split('\n')[0] ?? 'Subagent').slice(0, 200), kind: text('subagent_type') ?? 'agent',
     ...(text('model') ? { model: text('model') } : {}), ...(prompt ? { prompt: prompt.slice(0, 4096) } : {}) }
 }
 const asyncLaunch = text => /Async agent launched|async_launched/.test(text)
@@ -104,7 +104,7 @@ const standardStatus = { running: 'working', unknown: 'working', awaiting: 'wait
 /** A child as every Kode client reads it:
  *  `{id, title, status: working|completed|failed|waiting, kind, model, started_at, updated_at, prompt, output}`. */
 export function standardSubagent(child, kind = 'agent') {
-  return { id: child.id, title: child.name || child.task?.split('\n')[0]?.slice(0, 120) || '子 Agent', status: standardStatus[child.status] ?? 'working', kind,
+  return { id: child.id, title: child.name || child.task?.split('\n')[0]?.slice(0, 120) || 'Subagent', status: standardStatus[child.status] ?? 'working', kind,
     ...(child.model ? { model: child.model } : {}), ...(child.startedAt ? { started_at: child.startedAt } : {}), ...(child.updatedAt ? { updated_at: child.updatedAt } : {}),
     ...(child.task ? { prompt: child.task } : {}), ...(child.output ? { output: child.output.slice(-8192) } : {}) }
 }

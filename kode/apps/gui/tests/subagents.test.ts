@@ -10,21 +10,27 @@ import {
   subagentsFromEvents,
 } from '../src/lib/subagents.ts'
 
-test('direct child sessions and in-process subagents merge without duplicates, running first', () => {
+test('direct child sessions and CLI subagents preserve distinct types without duplicates, running first', () => {
   const parent = { id: 1, title: 'Main', status: 'busy' }
   const sessions = [
     parent,
     { id: 2, title: 'Helper', status: 'idle', parent_session_id: 1, child_kind: 'helper' },
-    { id: 3, title: 'Watch run', status: 'busy', parent_session_id: 1, child_kind: 'watch' },
+    { id: 3, title: 'Watch run', status: 'running', parent_session_id: 1, child_kind: 'watch' },
     { id: 4, title: 'Grandchild', status: 'busy', parent_session_id: 3, child_kind: 'subtask' },
+    { id: 5, title: 'Needs approval', status: 'idle', attention: { kind: 'approval' }, parent_session_id: 1, child_kind: 'subtask' },
   ]
   const children = childSessionsOf(parent, sessions)
-  assert.deepEqual(children.map((row) => row.id), [2, 3])
+  assert.deepEqual(children.map((row) => row.id), [2, 3, 5])
   const entries = subagentEntries(children, [
     { id: 'tu_1', title: 'Trace rewards', status: 'working', kind: 'Explore', started_at: 1000 },
     { id: 'dup', title: 'Same as helper', status: 'completed', child_session_id: 2 },
   ])
-  assert.deepEqual(entries.map((row) => [row.key, row.status]), [['session:3', 'working'], ['agent:tu_1', 'working'], ['session:2', 'completed']])
+  assert.deepEqual(entries.map((row) => [row.key, row.type, row.status]), [
+    ['session:3', 'session', 'working'],
+    ['session:5', 'session', 'waiting'],
+    ['agent:tu_1', 'subagent', 'working'],
+    ['session:2', 'session', 'completed'],
+  ])
   assert.equal(entries[0].kind, 'watch')
   // The grandchild belongs to the watch run's own pill.
   assert.deepEqual(childSessionsOf(sessions[2], sessions).map((row) => row.id), [4])

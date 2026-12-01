@@ -2334,7 +2334,7 @@ test('subagent titles strip Markdown markers from the first task line', () => {
  assert.equal(childTitle({ task: '走查 **Kode 设置**各 tab：\n1. 字号' }), '走查 Kode 设置各 tab：')
  assert.equal(childTitle({ task: '## 修复 `quietLine`' }), '修复 quietLine')
  assert.equal(childTitle({ name: 'reviewer', task: '**x**' }), 'reviewer')
- assert.equal(childTitle({ task: '**' }), '子 Agent')
+ assert.equal(childTitle({ task: '**' }), 'Subagent')
 })
 
 test('goal dock borrows the public DSH GoalBar while Kode keeps Codex goal state',()=>{

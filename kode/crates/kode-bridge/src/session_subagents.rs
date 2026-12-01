@@ -38,7 +38,7 @@ pub(crate) fn tool(name: &str, input: &Value) -> Option<Value> {
     let title = text("description")
         .or_else(|| text("name"))
         .or_else(|| prompt.and_then(|p| p.lines().next()))
-        .unwrap_or("子 Agent");
+        .unwrap_or("Subagent");
     let mut out = Map::new();
     out.insert("title".into(), json!(cap(title, 200)));
     out.insert("kind".into(), json!(text("subagent_type").unwrap_or("agent")));
@@ -131,7 +131,7 @@ pub(crate) fn report(text: &str, declared: Option<&str>) -> Option<Value> {
     if trimmed.starts_with("<task-notification>") {
         let status = tag(trimmed, "status").unwrap_or("completed");
         let body = [tag(trimmed, "summary"), tag(trimmed, "result")].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
-        return Some(json!({"kind": "subagent", "title": "子 Agent 通知", "status": status, "body": cap(&body, OUTPUT_CAP)}));
+        return Some(json!({"kind": "subagent", "title": "Subagent 通知", "status": status, "body": cap(&body, OUTPUT_CAP)}));
     }
     let heading = trimmed
         .strip_prefix('【')
@@ -189,7 +189,7 @@ pub(crate) fn from_history(events: &[EventEnvelope]) -> Vec<Value> {
             if subagent.is_null() {
                 continue;
             }
-            let title = subagent["title"].as_str().or_else(|| subagent["summary"].as_str()).unwrap_or("子 Agent");
+            let title = subagent["title"].as_str().or_else(|| subagent["summary"].as_str()).unwrap_or("Subagent");
             records.insert(
                 id.to_owned(),
                 json!({"id": id, "title": title, "status": "working", "kind": subagent["kind"].as_str().unwrap_or("agent"), "started_at": env.ts, "updated_at": env.ts}),

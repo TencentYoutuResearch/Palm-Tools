@@ -22,6 +22,9 @@ export type ChildSession = {
   id: number
   title: string | null
   status: string
+  attention?: unknown
+  started_at?: number
+  updated_at?: number
   parent_session_id?: number | null
   child_kind?: string | null
 }
@@ -46,13 +49,14 @@ export function childSessionsOf<T extends ChildSession>(parent: { id: number }, 
   return sessions.filter((row) => row.parent_session_id != null && row.parent_session_id === parent.id && row.id !== parent.id)
 }
 
-function sessionStatus(status: string): SubagentStatus {
-  if (status === 'busy' || status === 'starting') return 'working'
-  if (status === 'waiting') return 'waiting'
+function sessionStatus(row: ChildSession): SubagentStatus {
+  if (row.status === 'busy' || row.status === 'starting' || row.status === 'running' || row.status === 'working') return 'working'
+  if (row.attention || row.status === 'waiting' || row.status === 'awaiting') return 'waiting'
+  if (row.status === 'failed' || row.status === 'error') return 'failed'
   return 'completed'
 }
 
-/** Direct child sessions plus in-process children, without duplicates; running first. */
+/** Direct child sessions plus CLI subagents, without duplicates; running first. */
 export function subagentEntries(childSessions: ChildSession[], subagents: SubagentRecord[] = []): SubagentEntry[] {
   const sessionIds = new Set(childSessions.map((row) => row.id))
   const rows: SubagentEntry[] = [
@@ -61,7 +65,9 @@ export function subagentEntries(childSessions: ChildSession[], subagents: Subage
       type: 'session',
       title: row.title?.trim() || `#${row.id}`,
       kind: row.child_kind || 'helper',
-      status: sessionStatus(row.status),
+      status: sessionStatus(row),
+      startedAt: row.started_at,
+      updatedAt: row.updated_at,
       childSessionId: row.id,
     })),
     ...subagents
