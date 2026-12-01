@@ -21,12 +21,13 @@ function isPidAlive(pid) {
   }
 }
 
-async function withFileLock(data, operation, { onWait, waitMs = 480_000 } = {}) {
+async function withFileLock(data, operation, { onWait, waitMs, signal }) {
   const lockPath = join(data, 'install.lock')
   const deadline = performance.now() + waitMs
   let handle = null
   let waiting = false
   for (;;) {
+    signal?.throwIfAborted()
     try {
       handle = await open(lockPath, 'wx', 0o600)
       await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }) + '\n')
@@ -48,10 +49,11 @@ async function withFileLock(data, operation, { onWait, waitMs = 480_000 } = {}) 
       }
       if (!waiting) onWait?.()
       waiting = true
-      await setTimeout(250)
+      await setTimeout(250, undefined, { signal })
     }
   }
   try {
+    signal?.throwIfAborted()
     return await operation()
   } finally {
     await handle?.close().catch(() => {})
@@ -63,17 +65,18 @@ async function withFileLock(data, operation, { onWait, waitMs = 480_000 } = {}) 
 // cannot leave an installation lock that future launches have to remove.
 // On older Node.js releases without `node:sqlite` (< 22.5), fall back to an
 // atomic PID lockfile so the launcher can still bootstrap fallbackNode.
-export async function withInstallLock(data, operation, { onWait, waitMs = 480_000 } = {}) {
+export async function withInstallLock(data, operation, { onWait, waitMs = 480_000, signal } = {}) {
   await mkdir(data, { recursive: true })
   const DatabaseSync = await loadSqlite()
   if (!DatabaseSync) {
-    return withFileLock(data, operation, { onWait, waitMs })
+    return withFileLock(data, operation, { onWait, waitMs, signal })
   }
   const db = new DatabaseSync(join(data, 'install.sqlite'))
   const deadline = performance.now() + waitMs
   try {
     let waiting = false
     for (;;) {
+      signal?.throwIfAborted()
       try {
         db.exec('BEGIN IMMEDIATE')
         break
@@ -84,7 +87,7 @@ export async function withInstallLock(data, operation, { onWait, waitMs = 480_00
         }
         if (!waiting) onWait?.()
         waiting = true
-        await setTimeout(250)
+        await setTimeout(250, undefined, { signal })
       }
     }
     return await operation()

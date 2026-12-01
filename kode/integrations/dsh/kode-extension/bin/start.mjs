@@ -18,8 +18,9 @@
  * $KODE_WORKBENCH_CONNECTION, which Kode passes because the manifest asks for
  * the `workbench` capability.
  */
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises'
 import { delimiter, dirname, join, resolve } from 'node:path'
@@ -52,15 +53,31 @@ const env = { ...process.env, DSH_HOME: dshHome, CI: '1' }
 delete env.KODE_DSH_HOME
 delete env.KODE_BRIDGE_TOKEN
 
-const dsh = await withInstallLock(data, async () => {
-  await ensureNode()
-  await mkdir(runtime, { recursive: true })
-  const bin = await ensureDsh()
-  await ensureProfile(bin)
-  await ensurePlugin(bin)
-  return bin
-}, { onWait: () => progress(1, '正在等待另一个 Kode 进程完成 dsh 安装') })
-serve()
+// Kode holds stdin open from spawn, including while another launcher owns the
+// install lock. Observe EOF before waiting for a lock or starting an installer.
+const lifetime = new AbortController()
+const stop = () => lifetime.abort()
+process.stdin.on('end', stop)
+process.stdin.on('close', stop)
+process.stdin.resume()
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, stop)
+
+let dsh
+try {
+  dsh = await withInstallLock(data, async () => {
+    await ensureNode()
+    await mkdir(runtime, { recursive: true })
+    const bin = await ensureDsh()
+    await ensureProfile(bin)
+    await ensurePlugin(bin)
+    return bin
+  }, { signal: lifetime.signal, onWait: () => progress(1, '正在等待另一个 Kode 进程完成 dsh 安装') })
+  lifetime.signal.throwIfAborted()
+  serve()
+} catch (error) {
+  process.stdin.pause()
+  if (!lifetime.signal.aborted) throw error
+}
 
 async function readPackageVersion(path) {
   if (!existsSync(path)) return null
@@ -85,7 +102,7 @@ async function ensureNode() {
       progress(1, `正在安装 dsh 专用 Node.js ${fallbackNode}`)
       log(`current Node.js is ${process.version}; installing private node@${fallbackNode} into ${nodeHome}`)
       await mkdir(nodeHome, { recursive: true })
-      run('npm', ['install', '--no-audit', '--no-fund', '--engine-strict=false', '--prefix', nodeHome, `node@${fallbackNode}`])
+      await run('npm', ['install', '--no-audit', '--no-fund', '--engine-strict=false', '--prefix', nodeHome, `node@${fallbackNode}`])
     }
     env.PATH = [nodeBin, env.PATH].filter(Boolean).join(delimiter)
   } else {
@@ -103,7 +120,7 @@ async function ensureDsh() {
     progress(1, `正在安装 dsh ${dshVersion} 运行环境（仅首次，约 1–3 分钟）`)
     log(`installing @deepseek-ai/dsh@${dshVersion} (first start can take a few minutes)`)
     if (!existsSync(join(runtime, 'package.json'))) await writeFile(join(runtime, 'package.json'), '{"private":true}\n')
-    run('npm', ['install', '--no-audit', '--no-fund', '--engine-strict=false', '--prefix', runtime, `@deepseek-ai/dsh@${dshVersion}`])
+    await run('npm', ['install', '--no-audit', '--no-fund', '--engine-strict=false', '--prefix', runtime, `@deepseek-ai/dsh@${dshVersion}`])
     await writeFile(join(runtime, 'install.complete'), dshVersion + '\n')
   }
   return bin
@@ -113,12 +130,12 @@ async function ensureProfile(dsh) {
   if (existsSync(join(dshHome, 'profiles', PROFILE, 'cordis.yml'))) return
   progress(2, '正在创建 dsh 配置')
   log(`creating dsh profile ${PROFILE}`)
-  run(dsh, ['--profile', PROFILE, '--from-default-profile', 'web', '--dump-config'], { quiet: true })
+  await run(dsh, ['--profile', PROFILE, '--from-default-profile', 'web', '--dump-config'], { quiet: true })
 }
 
 async function ensurePlugin(dsh) {
   const tgz = join(here, 'vendor/kode-dsh.tgz')
-  if (!existsSync(tgz)) fail('vendor/kode-dsh.tgz is missing; run `npm run build:kode-extension (in integrations/dsh)`')
+  if (!existsSync(tgz)) throw new Error('vendor/kode-dsh.tgz is missing; run `npm run build:kode-extension (in integrations/dsh)`')
   const stamp = createHash('sha256').update(await readFile(tgz)).digest('hex')
   const stampFile = join(data, 'plugin.stamp')
   const installStamp = `${dshVersion}:${stamp}`
@@ -141,14 +158,15 @@ async function ensurePlugin(dsh) {
       // Most bundled updates change only Kode's files. Keep dsh's normal
       // installation and validation, using pnpm's local cache first.
       try {
-        run(dsh, [...args, '--offline'])
+        await run(dsh, [...args, '--offline'])
       } catch (error) {
+        if (error.name === 'AbortError') throw error
         log('offline integration update failed; retrying online:', error.message)
         progress(3, '正在联网安装 Kode 会话整合')
-        run(dsh, args)
+        await run(dsh, args)
       }
     } else {
-      run(dsh, args)
+      await run(dsh, args)
     }
   } catch (error) {
     const profileLock = join(dshHome, 'profiles', PROFILE, 'package.json.lock')
@@ -195,11 +213,7 @@ function serve() {
     child.kill('SIGINT')
     setTimeout(() => child.kill('SIGKILL'), 5000).unref()
   }
-  // Kode holds our stdin open for its lifetime.
-  process.stdin.on('end', stop)
-  process.stdin.on('close', stop)
-  process.stdin.resume()
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, stop)
+  lifetime.signal.addEventListener('abort', stop, { once: true })
   child.on('error', error => { log(`dsh 启动失败：${error.message}`); process.exit(1) })
   child.on('exit', (code, signal) => {
     if (!stopping) log(`dsh exited (${signal ?? code})`)
@@ -207,10 +221,39 @@ function serve() {
   })
 }
 
-function run(command, args, { quiet = false } = {}) {
-  const result = spawnSync(command, args, { env, stdio: ['ignore', quiet ? 'ignore' : process.stderr, process.stderr] })
-  if (result.error) throw result.error
-  if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} exited ${result.signal ?? result.status}`)
+async function run(command, args, { quiet = false } = {}) {
+  const { signal } = lifetime
+  signal.throwIfAborted()
+  // dsh plugin forks the package manager, which can itself fork install scripts.
+  // Own the installation process group so all writers stop before we unlock.
+  const ownGroup = process.platform !== 'win32'
+  const child = spawn(command, args, { env, detached: ownGroup, stdio: ['ignore', quiet ? 'ignore' : process.stderr, process.stderr] })
+  function terminate(sig) {
+    if (!child.pid) return
+    try {
+      if (ownGroup) process.kill(-child.pid, sig)
+      else child.kill(sig)
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error
+    }
+  }
+  let timer
+  const cancel = () => {
+    terminate('SIGTERM')
+    timer = setTimeout(() => terminate('SIGKILL'), 1000)
+  }
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const [code, exitSignal] = await once(child, 'exit')
+    signal.throwIfAborted()
+    if (code !== 0) throw new Error(`${command} ${args.join(' ')} exited ${exitSignal ?? code}`)
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    if (timer) {
+      clearTimeout(timer)
+      if (ownGroup) terminate('SIGKILL') // Stop surviving descendants before releasing the lock.
+    }
+  }
 }
 
 function fail(message) {

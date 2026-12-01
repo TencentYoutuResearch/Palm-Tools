@@ -71,19 +71,23 @@ impl Managed {
     }
 
     fn stop(&mut self) {
-        // EOF first: dsh and friends flush session state and reap their own
-        // agent children on a graceful exit.
-        self.stdin.take();
-        for _ in 0..80 {
-            match self.child.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) => thread::sleep(Duration::from_millis(25)),
-                Err(_) => break,
-            }
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        stop_child(&mut self.child, self.stdin.take());
     }
+}
+
+fn stop_child(child: &mut Child, stdin: Option<ChildStdin>) {
+    // During startup EOF cancels dependency installation. Once ready it lets
+    // the server flush session state and reap its agent children.
+    drop(stdin);
+    for _ in 0..80 {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => thread::sleep(Duration::from_millis(25)),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[derive(Default)]
@@ -223,13 +227,11 @@ impl Backends {
         let url = match ready_rx.recv_timeout(timeout) {
             Ok(Ok(url)) => url,
             Ok(Err(error)) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_child(&mut child, stdin);
                 return Err(with_tail(error, &log));
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_child(&mut child, stdin);
                 return Err(with_tail(
                     format!("backend was not ready within {}s", timeout.as_secs()),
                     &log,
@@ -716,6 +718,32 @@ fn with_tail(error: String, log: &Mutex<VecDeque<String>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn ready_timeout_gives_installer_eof_to_release_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": "kode.extension/v1",
+            "id": "fixture", "name": "Fixture", "version": "0.0.1",
+            "backend": {
+                "command": "sh",
+                "args": ["-c", "read -r line || echo done > cleanup"],
+                "ready_timeout_secs": 1
+            }
+        }))
+        .unwrap();
+        let result = Backends::default().ensure(Launch {
+            manifest: &manifest,
+            dir: dir.path(),
+            data_dir: dir.path(),
+            env: vec![],
+            spawn_env: None,
+            on_progress: Box::new(|_| {}),
+        });
+        assert!(result.unwrap_err().contains("not ready within 1s"));
+        assert_eq!(std::fs::read_to_string(dir.path().join("cleanup")).unwrap(), "done\n");
+    }
 
     #[test]
     fn progress_lines_are_recognised() {
