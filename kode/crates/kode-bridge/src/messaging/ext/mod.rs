@@ -12,7 +12,7 @@ mod attention;
 mod progress;
 mod relay;
 mod schedule;
-mod session_tools;
+pub(super) mod session_tools;
 mod tasks;
 mod watch_spec;
 mod watches;
@@ -129,7 +129,7 @@ impl Gateway {
     }
 }
 
-struct Error(StatusCode, String);
+pub(super) struct Error(pub(super) StatusCode, pub(super) String);
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         (self.0, Json(json!({"error":self.1}))).into_response()

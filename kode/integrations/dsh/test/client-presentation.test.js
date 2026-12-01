@@ -2119,15 +2119,21 @@ test('relay cards consume an optional title line and keep malformed ones as body
 test('chat relay cards start collapsed to route and title, and reveal the body only when expanded', () => {
   let state = false
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
-  const scope = vm.createContext({ h, useState: initial => [state ?? initial, next => { state = next }], useMemo: make => make(), MarkdownText: 'MarkdownText', markdownLabels: {}, IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'mail-read', IconMailUnreadOutlineRegular: 'mail-unread', IconClockOutlineRegular: 'clock', IconCheckOutlineRegular: 'check', IconChevronDownOutlineRegular: 'chevron', IconWarningOutlineRegular: 'warning', RelayEchoVisibility: 'echo' })
+  const scope = vm.createContext({ h, SessionImages: "SessionImages", useState: initial => [state ?? initial, next => { state = next }], useMemo: make => make(), MarkdownText: 'MarkdownText', markdownLabels: {}, IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'mail-read', IconMailUnreadOutlineRegular: 'mail-unread', IconClockOutlineRegular: 'clock', IconCheckOutlineRegular: 'check', IconChevronDownOutlineRegular: 'chevron', IconWarningOutlineRegular: 'warning', RelayEchoVisibility: 'echo' })
   const slice = (from, to) => source.slice(source.indexOf(from), source.indexOf(to))
   vm.runInContext(slice('  const deliveryStatusLabels =', '  function useSlotEntry(') + slice('  function relayTitle(', '  function CommunicationRows') + slice("  // The projection's answered flag wins", '  function HistoricalRelay('), scope)
   const text = node => node == null || node === false ? '' : typeof node === 'string' ? node : Array.isArray(node) ? node.map(text).join('') : node.type === 'MarkdownText' ? node.props.text : text(node.children)
   const find = (node, test) => !node || typeof node !== 'object' ? undefined : Array.isArray(node) ? node.map(child => find(child, test)).find(Boolean) : test(node) ? node : find(node.children, test)
   const draw = relay => scope.RelayCard({ relay, time: Date.UTC(2026, 0, 1, 2, 42), nameOf: (node, id) => id === 'self' ? '当前会话' : '评审助手', sessionId: 'self' })
   const relay = { address: 'n/peer', replyTo: 'm1', title: '代码评审结论', content: '机密正文第一行\n第二行' }
+  const image = { id: 'a'.repeat(32), device_id: 'sender-device' }
+
   const expand = node => !node || typeof node !== 'object' ? node : Array.isArray(node) ? node.map(expand) : typeof node.type === 'function' ? expand(node.type(node.props)) : { ...node, children: expand(node.children) }
   const render = relay => expand(draw(relay))
+  state = true
+  assert.deepEqual(find(render({ ...relay, images: [image] }), node => node.type === 'SessionImages').props.images, [image])
+  state = false
+
   let card = render(relay)
   const toggle = find(card, node => node.type === 'button')
   assert.equal(toggle.props['aria-expanded'], false)
@@ -2971,4 +2977,74 @@ test('L1: review link rows carry no trailing arrow', () => {
   const row = source.slice(source.lastIndexOf('renderRow:', at), source.indexOf('}) : null', at))
   assert.doesNotMatch(row, /trailing:|IconChevronRight/, 'the whole row opens the link; × is its only action')
   assert.match(row, /remove: dismissal\.props\(/)
+})
+
+test('legacy watch reports render as disclosures without model instructions', () => {
+  const c = client()
+  const { tree } = internalTree(c, 'user', '【关注 · 企业微信】你在独立会话里完成了这次关注任务，原始结论如下。请提炼核心结论（无需重复派发）：\n\n已更新台账。')
+  const visible = visibleText(tree)
+  assert.match(visible, /企业微信.*已更新台账/)
+  assert.doesNotMatch(visible, /请提炼|无需重复派发/)
+})
+test('Claude task notifications expose summaries without protocol IDs', () => {
+  const c = client()
+  const { tree } = internalTree(c, 'user', '<task-notification>\n<task-id>private-id</task-id>\n<status>completed</status>\n<summary>Review complete</summary>\n<result>Two findings</result>\n</task-notification>')
+  const visible = visibleText(tree)
+  assert.match(visible, /已完成[\s\S]*Review complete[\s\S]*Two findings/)
+  assert.doesNotMatch(visible, /private-id/)
+})
+test('reports with a Kode source fold even without the legacy heading, relay envelopes stay relay cards', () => {
+  const c = client()
+  const { tree } = internalTree(c, 'context', '任务看板：已完成 3 项', { source: { kind: 'agent-message', form: 'relay', reportKind: 'subtask', title: '任务 · 发布' } })
+  assert.equal(tree.type.name, 'InternalDisclosure')
+  assert.equal(tree.props.section.tag, 'report')
+  assert.match(visibleText(tree), /任务 · 发布[\s\S]*已完成 3 项/)
+  const plain = internalTree(c, 'user', '帮我看看【关注 · 一个词】的意思')
+  assert.notEqual(plain.tree?.type?.name, 'InternalDisclosure', 'a human message mentioning the template is not a report')
+})
+
+test('bot avatars and pending badges aggregate side sessions and fresh bot-home sessions while LocalApprovals yields to native DSH approval', () => {
+  let statuses = new Map(), catalogById = {}
+  const scope = {
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    AgentAvatar: 'AgentAvatar',
+    pendingBadges: { approval: {}, 'plan-review': {}, question: {} },
+    emptyAvatarSubscribe: () => () => {},
+    emptyAvatarSnapshot: () => new Map(),
+    emptyAvatarListSnapshot: () => ({ byId: {} }),
+    useSyncExternalStore: (_sub, get) => get(),
+    useState: val => [typeof val === 'function' ? val() : val, () => {}],
+    useEffect: () => {},
+    transport: { current: 'local' },
+    avatarContext: {
+      get: name => name === 'uiSession' ? { sessionStatus: { subscribe: () => () => {}, getSnapshot: () => statuses } } : undefined,
+      sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: catalogById }) } },
+    },
+  }
+  vm.runInNewContext(`${source.slice(source.indexOf('  function useSessionStatuses('), source.indexOf('  function BotsNavTrailing('))}
+${source.slice(source.indexOf('  function botProfile('), source.indexOf('  function BotAvatarPicker('))}
+${source.slice(source.indexOf('  const emptyLocalStatuses'), source.indexOf('  function SharedConversation('))}
+Object.assign(globalThis, { botPendingSessions, BotAvatar, LocalApprovals })`, scope)
+
+  const bot = { id: 'pm', agent_type: 'claude', avatar: 'ava1', home: '/bots/pm', main_session_id: 'main', sessions: [{ id: 'main' }, { id: 'watch-1' }] }
+  catalogById = {
+    'fresh-home': { id: 'fresh-home', cwd: '/bots/pm/sub', running: false },
+    'sub-child': { id: 'sub-child', cwd: '/bots/pm', parentSessionId: 'main' },
+  }
+  statuses = new Map([
+    ['fresh-home', { pendingInteraction: { kind: 'approval' } }],
+    ['sub-child', { pendingInteraction: { kind: 'question' } }],
+  ])
+  assert.deepEqual(Array.from(scope.botPendingSessions(bot, statuses, catalogById), r => `${r.id}:${r.kind}`), ['fresh-home:approval'])
+  assert.equal(scope.BotAvatar({ bot }).props.status, 'awaiting')
+
+  statuses = new Map([['watch-1', { running: true }]])
+  assert.equal(scope.BotAvatar({ bot }).props.status, 'running')
+
+  statuses = new Map([['watch-1', { completionUnread: true, running: false }]])
+  assert.equal(scope.BotAvatar({ bot }).props.status, 'done')
+
+  statuses = new Map([['main', { pendingInteraction: { kind: 'approval' } }]])
+  assert.equal(scope.LocalApprovals({ sessionId: 'main' }), null, 'yields to DSH native ApprovalPanel when pendingInteraction is active')
+  assert.deepEqual(Array.from(scope.LocalApprovals({ sessionId: 'other' })), [], 'stays available as fallback when native pendingInteraction is absent')
 })

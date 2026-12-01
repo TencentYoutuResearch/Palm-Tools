@@ -191,7 +191,7 @@ export class AgentRuntimeAdapter {
         if (!data) return
         const known = knownChildren.has(data.id)
         if (known && update.replay) return
-        appendPluginRecord(agent.session, 'plugin:kode/subagent-update', data)
+        appendPluginRecord(agent.session, 'plugin:kode/subagent-update', update.replay ? data : { ...data, at: Date.now() })
         if (!known) {
           knownChildren.add(data.id)
           if (this.busy.has(agent.id) && !update.replay) {

@@ -6,6 +6,10 @@ library;
 
 import 'dart:convert';
 
+import 'subagents.dart';
+
+export 'subagents.dart';
+
 /// Bridge expands one AskUserQuestion tool call into ids such as `call-0`,
 /// `call-1`. Mobile groups them into one editable submit panel.
 String askQuestionGroupId(String questionId) {
@@ -57,11 +61,13 @@ class SessionImageRef {
   final String id;
   final String mime;
   final int size;
+  final String? deviceId;
 
   const SessionImageRef({
     required this.id,
     required this.mime,
     required this.size,
+    this.deviceId,
   });
 
   static final _idPattern = RegExp(r'^[0-9a-f]{32}$');
@@ -83,6 +89,7 @@ class SessionImageRef {
       id: id,
       mime: raw['mime'] as String? ?? 'image/png',
       size: (raw['size'] as num?)?.toInt() ?? 0,
+      deviceId: raw['device_id'] is String ? raw['device_id'] as String : null,
     );
   }
 
@@ -98,10 +105,11 @@ class SessionImageRef {
       other is SessionImageRef &&
       other.id == id &&
       other.mime == mime &&
-      other.size == size;
+      other.size == size &&
+      other.deviceId == deviceId;
 
   @override
-  int get hashCode => Object.hash(id, mime, size);
+  int get hashCode => Object.hash(id, mime, size, deviceId);
 }
 
 /// 协议 §4.1 / §5.3 session 对象。
@@ -129,6 +137,13 @@ class SessionDto {
   final SessionImageRef? backgroundImage;
   final SessionImageRef? bannerImage;
 
+  /// The session that started this one, and how: `helper` | `subtask` | `watch`.
+  final int? parentSessionId;
+  final String? childKind;
+
+  /// Children this session's Agent runs in-process.
+  final List<SubagentDto> subagents;
+
   bool get isBot => botId != null && botId!.trim().isNotEmpty;
 
   SessionDto({
@@ -154,6 +169,9 @@ class SessionDto {
     this.avatarImage,
     this.backgroundImage,
     this.bannerImage,
+    this.parentSessionId,
+    this.childKind,
+    this.subagents = const [],
   });
 
   factory SessionDto.fromJson(Map<String, dynamic> j) => SessionDto(
@@ -183,6 +201,9 @@ class SessionDto {
     avatarImage: SessionImageRef.tryParse(j['avatar_image']),
     backgroundImage: SessionImageRef.tryParse(j['background_image']),
     bannerImage: SessionImageRef.tryParse(j['banner_image']),
+    parentSessionId: (j['parent_session_id'] as num?)?.toInt(),
+    childKind: j['child_kind'] as String?,
+    subagents: SubagentDto.listFrom(j['subagents']),
   );
 
   SessionDto copyWith({
@@ -215,6 +236,9 @@ class SessionDto {
     avatarImage: avatarImage,
     backgroundImage: backgroundImage,
     bannerImage: bannerImage,
+    parentSessionId: parentSessionId,
+    childKind: childKind,
+    subagents: subagents,
   );
 }
 

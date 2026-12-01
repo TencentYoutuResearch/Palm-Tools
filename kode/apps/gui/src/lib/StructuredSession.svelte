@@ -1,8 +1,11 @@
 <script lang="ts">
+  import SessionImages from "./SessionImages.svelte"
   import { onMount, tick } from 'svelte'
   import { invoke } from '@tauri-apps/api/core'
   import { listen, type UnlistenFn } from '@tauri-apps/api/event'
   import { currentLocale, t } from './i18n'
+  import DeviceSubagentsPill from './DeviceSubagentsPill.svelte'
+  import { reportOf, subagentsFromEvents } from './subagents'
   const tr = (key: string) => { $currentLocale; return t(key) }
   type Event = { type: string; ts: number; payload: Record<string, any> }
   let { sessionId, visible, agentName = 'Agent', transparentBackground = false }: { sessionId: number; visible: boolean; agentName?: string; transparentBackground?: boolean } = $props()
@@ -23,6 +26,7 @@
   let custom: Record<string, boolean> = $state({})
   let busy = $derived(events.filter(e => e.type === 'session.status').at(-1)?.payload.status === 'busy')
   let exited = $derived(events.some(e => e.type === 'session.exited'))
+  let subagents = $derived(subagentsFromEvents(events))
   const requestIds = new Map<string, string>()
   const call = (action: string, payload: Record<string, any> = {}) => {
     if (sessionId < 2 ** 40 || action === 'history') return invoke<any>('acp_session_action', { id: sessionId, action, payload })
@@ -108,7 +112,9 @@
   <div class="transcript">
     {#each events.filter(e => ['message','tool_use','ask_user_question','plan_proposed','system'].includes(e.type)) as e (e.type + '-' + (e.payload.id ?? e.payload.tool_use_id ?? e.payload.question_id ?? e.payload.plan_id ?? e.ts))}
       {@const p = e.payload}
-      {#if e.type === 'message'}
+      {#if e.type === 'message' && reportOf(p)}
+        <details class="report"><summary>{reportOf(p)!.title || tr('devices.report.system')}</summary><div class="content">{reportOf(p)!.body}</div></details>
+      {:else if e.type === 'message'}
         <article class:user={p.role === 'user'}><strong>{p.role === 'user' ? tr('acp.you') : agentName}</strong><div class="content">{p.text}</div></article>
       {:else if e.type === 'tool_use'}
         <article><details><summary>{p.tool ?? p.name ?? 'Tool'} · {p.status ?? 'running'}</summary>
@@ -151,8 +157,10 @@
             <div class="actions"><button type="submit">{tr('acp.submit')}</button><button type="button" onclick={() => respond(p.request_id,formResponse(p,'decline'))}>{tr('acp.decline')}</button><button type="button" onclick={() => respond(p.request_id,formResponse(p,'cancel'))}>{tr('acp.cancel')}</button></div>
           </fieldset></form></article>
       {/if}
+      {#if p.images?.length}<SessionImages images={p.images} />{/if}
     {/each}
   </div>
+  <DeviceSubagentsPill session={{ id: sessionId }} {subagents} />
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <form novalidate class="composer" onsubmit={(e) => {e.preventDefault(); void send()}}><textarea class="resize-none" bind:this={composer} bind:value={draft} aria-label={t('acp.message', { backend: agentName })} placeholder={t('acp.message', { backend: agentName })} disabled={exited}></textarea>
     <button type="submit" disabled={sending || busy || exited || !draft.trim()}>{tr('acp.send')}</button>{#if busy}<button type="button" disabled={sending} onclick={() => void act('interrupt',{})}>{tr('acp.stop')}</button>{/if}</form>
@@ -163,6 +171,8 @@
   .structured-session.transparent-bg article {background:color-mix(in srgb, var(--bg-secondary) 84%, transparent);backdrop-filter:blur(8px)}
   .structured-session.transparent-bg article.user {background:color-mix(in srgb, var(--bg-primary) 84%, transparent)}
   .transcript {flex:1;min-height:0;overflow:auto;padding:24px}
+  .report {max-width:860px;margin:0 auto 12px;padding:8px 14px;border:1px dashed var(--bd-default);border-radius:12px;color:var(--fg-secondary)}
+  .report summary {cursor:pointer}
   article {max-width:900px;margin:0 auto 20px;padding:20px;border:1px solid var(--bd-default);border-radius:16px;background:var(--bg-secondary)}
   article.user {background:var(--bg-primary)}
   .content {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;margin-top:12px}

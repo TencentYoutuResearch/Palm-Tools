@@ -512,3 +512,115 @@ test('bot_report command prompts the bot main session even when it is currently 
   assert.equal(prompted[0].sessionId, 'bot-main-1')
   assert.equal(prompted[0].content[0].text, '关注「企微群」完成，请汇报给用户。')
 })
+
+test('runtime projection marks subagent launches and Kode report sources', () => {
+  const [call] = projectSessionEvent({ seq: 1, type: 'tool/call', data: { callId: 'call-1', name: 'Task', arguments: '{"description":"Audit","prompt":"Audit it"}' } })
+  assert.deepEqual(call.payload.subagent, { title: 'Audit', kind: 'agent', prompt: 'Audit it' })
+  const [message] = projectSessionEvent({ seq: 2, type: 'user/message', data: { id: 'm', source: { kind: 'agent-message', form: 'relay', reportKind: 'watch', title: '关注 · 企业微信' }, content: [{ type: 'text', text: '已更新' }] } })
+  assert.equal(message.payload.source_report_kind, 'watch')
+  assert.equal(message.payload.source_title, '关注 · 企业微信')
+})
+
+test('Kode reports are queued with a report source instead of the user source', async () => {
+  const followups = [], prompts = []
+  const agent = { followup: input => followups.push(input), session: {}, ctx: { parallel: async () => {} } }
+  const controller = { prompt: async request => { prompts.push(request); return { accepted: true } }, resolveAgent: async () => ({ agent }) }
+  const bridge = new RuntimeBridge({ get: name => name === 'sessionController' ? controller : undefined }, { call: async () => ({}) })
+  assert.deepEqual(await bridge.execute({ id: 'r1', kind: 'bot_report', payload: { session_id: 'session-main', text: '【关注 · X】结论', report_kind: 'watch', report_title: '关注 · X' } }), { accepted: true })
+  assert.deepEqual(followups[0].source, { kind: 'agent-message', form: 'relay', reportKind: 'watch', title: '关注 · X' })
+  assert.equal(followups[0].id, 'r1')
+  await bridge.execute({ id: 'r2', kind: 'bot_report', payload: { session_id: 'session-main', text: 'plain' } })
+  assert.equal(prompts[0].requestId, 'r2', 'text without a report kind keeps the ordinary prompt path')
+})
+
+test('initial publishSnapshot registers all cold conversations atomically in the first publish call and updates open tabs on binding change', async () => {
+  let activeInspects = 0, peakInspects = 0
+  const bindings = {}
+  const rows = ['s1', 's2', 's3', 's4'].map(sessionId => ({ sessionId, cwd: '/srv/project', title: sessionId, blank: false }))
+  const services = {
+    sessionController: {
+      list: async () => ({ items: rows }),
+      inspect: async id => {
+        activeInspects++
+        peakInspects = Math.max(peakInspects, activeInspects)
+        await new Promise(resolve => setTimeout(resolve, 20))
+        activeInspects--
+        return { events: [{ seq: 0, type: 'user/message', data: { id: `u-${id}`, content: [{ type: 'text', text: `hello ${id}` }] } }] }
+      },
+    },
+    agents: { get: () => undefined },
+    workspaceRegistry: { archivedSessionIds: [] },
+    kodeAgents: { profiles: { binding: id => bindings[id], sharedState: { desktop_ids: { 'kode-tclaude': 'tclaude' } } } },
+  }
+  const publications = []
+  let indexDoc = { version: 1, gui: { tabs: [] } }, revision = 0
+  const backend = {
+    call: async (path, body) => {
+      if (path.endsWith('/sessions')) return { sessions: [] }
+      if (path.endsWith('/documents/session-index')) {
+        if (body) { indexDoc = structuredClone(body.value); revision++ }
+        return { revision, value: structuredClone(indexDoc) }
+      }
+      publications.push(body)
+      return { sessions: (body.sessions ?? []).map((s, i) => ({ session_id: s.session_id, id: 200 + i })) }
+    },
+  }
+  const bridge = new RuntimeBridge({ get: key => services[key] }, backend)
+  await bridge.publish()
+  assert.ok(peakInspects >= 2, 'cold sessions are inspected concurrently on startup')
+  assert.equal(publications.length, 1, 'initial snapshot publishes all sessions in a single atomic batch')
+  assert.deepEqual(publications[0].sessions.map(s => s.session_id), ['s1', 's2', 's3', 's4'])
+
+  // A new conversation starts before its CLI thread / Agent profile binds, then binds on the next pass.
+  rows.push({ sessionId: 's5', cwd: '/srv/project', title: 'New session', blank: false })
+  await bridge.publish()
+  assert.equal(indexDoc.gui.tabs.find(t => t.dsh_session_id === 's5')?.backend_key, 'dsh')
+  assert.equal(indexDoc.gui.tabs.find(t => t.dsh_session_id === 's5')?.session_id, 's5')
+
+  bindings.s5 = { profile: { id: 'kode-tclaude', name: 'tclaude', type: 'claude' }, threadId: 'native-thread-5' }
+  rows[4] = { ...rows[4], updatedAt: 2 }
+  await bridge.publish()
+  assert.equal(indexDoc.gui.tabs.find(t => t.dsh_session_id === 's5')?.backend_key, 'tclaude')
+  assert.equal(indexDoc.gui.tabs.find(t => t.dsh_session_id === 's5')?.session_id, 'native-thread-5')
+})
+
+
+test('a failed first publication is retried before claiming, and one unreadable conversation does not block the directory', async () => {
+  const rows = ['ok', 'broken'].map(sessionId => ({ sessionId, cwd: '/srv/project', title: sessionId, blank: false }))
+  const services = {
+    sessionController: {
+      list: async () => ({ items: rows }),
+      inspect: async id => {
+        if (id === 'broken') throw new Error('unreadable log')
+        return { events: [{ seq: 0, type: 'user/message', data: { id: `u-${id}`, content: [{ type: 'text', text: 'hi' }] } }] }
+      },
+    },
+    agents: { get: () => undefined },
+    workspaceRegistry: { archivedSessionIds: [] },
+    kodeAgents: { profiles: { binding: () => undefined } },
+  }
+  let registered = false, failFirst = true
+  const publications = []
+  const backend = {
+    call: async (path, body) => {
+      if (path.endsWith('/sessions')) return { sessions: [], runtimes: {} }
+      if (path.endsWith('/cloud/status')) return {}
+      if (path.endsWith('/claim')) {
+        if (!registered) throw new Error('runtime ownership changed; publish before claiming')
+        return { commands: [] }
+      }
+      if (path.endsWith('/publish')) {
+        if (failFirst) { failFirst = false; throw new Error('transient') }
+        registered = true
+        publications.push(body)
+        return { sessions: body.sessions.map((s, i) => ({ session_id: s.session_id, id: i + 1 })) }
+      }
+      return {}
+    },
+  }
+  const bridge = new RuntimeBridge({ get: key => services[key], logger: { warn() {} } }, backend)
+  await assert.rejects(bridge.tick(), /transient/)
+  await bridge.tick()
+  assert.equal(bridge.initialPublishDone, true, 'the next tick republishes instead of failing on claim forever')
+  assert.deepEqual(publications[0].sessions.map(s => s.session_id), ['ok'])
+})

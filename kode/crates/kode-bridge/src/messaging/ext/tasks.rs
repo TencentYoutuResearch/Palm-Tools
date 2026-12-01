@@ -176,6 +176,13 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
             ctx.runtimes.resolve_any(&session.runtime, &session.session_id, &expanded)
         });
         task.payload["session_runtime"] = json!(session.runtime);
+        // The conversation doing a board task works for the bot's main one.
+        if let Some(main) = crate::messaging::bots::roster(hub).ok().and_then(|(_, roster)| roster.bots.into_iter().find(|b| b.id == task.bot)).and_then(|bot| bot.main_session) {
+            crate::messaging::session_tree::link(
+                &hub.store,
+                crate::messaging::session_tree::Link { child: &session.session_id, child_id: task.session_id, parent: &main.session_id, parent_id: None, kind: "subtask", title: &task.title },
+            );
+        }
         task.session_uuid = Some(session.session_id);
         task.last_activity = now;
         if task.status == "planned" && input.status.is_none() {

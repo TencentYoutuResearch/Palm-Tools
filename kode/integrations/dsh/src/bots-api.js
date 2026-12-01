@@ -63,26 +63,35 @@ export function botsView(roster, { runtime, sessions, archived, workspaces, runs
   const live = new Set(sessions.map(row => row.sessionId))
   const rowAliases = row => [
     row.sessionId,
+    runtime?.profiles?.binding?.(row.sessionId)?.threadId,
     runtime?.bindings?.get?.(row.sessionId)?.threadId,
     row.nativeThreadId,
     row.sessionUuid,
   ].filter(Boolean)
-  const mainAliasSets = new Map(roster.bots.map(bot => [
-    bot.id,
-    new Set([
-      ...(roster.main_aliases?.[bot.id] ?? []),
-      ...(bot.main_session?.session_id ? [bot.main_session.session_id] : []),
-    ]),
-  ]))
+  const mainAliasSets = new Map(roster.bots.map(bot => {
+    const mainId = bot.main_session?.session_id
+    const boundThread = mainId ? runtime?.profiles?.binding?.(mainId)?.threadId : null
+    return [
+      bot.id,
+      new Set([
+        ...(roster.main_aliases?.[bot.id] ?? []),
+        ...(mainId ? [mainId] : []),
+        ...(boundThread ? [boundThread] : []),
+      ]),
+    ]
+  }))
   const adoptedMap = { ...(roster.adopted ?? {}), ...(roster.adopted_aliases ?? {}) }
   const resolvedMainByBot = new Map()
   // One owner per session: a main conversation (dsh or bridged tui), one filed
   // under a bot, then a folder, then a run.
   const owner = new Map()
   for (const bot of roster.bots) {
-    if (bot.main_session?.runtime === 'dsh') {
-      owner.set(bot.main_session.session_id, bot.id)
-      resolvedMainByBot.set(bot.id, bot.main_session.session_id)
+    if (bot.main_session?.runtime === 'dsh' && bot.main_session.session_id) {
+      const mainId = bot.main_session.session_id
+      owner.set(mainId, bot.id)
+      if (live.has(mainId) && !archived.has(mainId)) {
+        resolvedMainByBot.set(bot.id, mainId)
+      }
     }
   }
   for (const row of sessions) {
@@ -91,7 +100,9 @@ export function botsView(roster, { runtime, sessions, archived, workspaces, runs
     const mainBot = roster.bots.find(bot => keys.some(k => mainAliasSets.get(bot.id)?.has(k)))
     if (mainBot) {
       owner.set(row.sessionId, mainBot.id)
-      if (!resolvedMainByBot.has(mainBot.id)) resolvedMainByBot.set(mainBot.id, row.sessionId)
+      if (!archived.has(row.sessionId) && !row.blank && !resolvedMainByBot.has(mainBot.id)) {
+        resolvedMainByBot.set(mainBot.id, row.sessionId)
+      }
     }
   }
   const known = new Set(roster.bots.map(bot => bot.id))
@@ -178,12 +189,19 @@ export async function launchBot(ctx, roster, bot, { task, workspace, permission,
 }
 
 /** The bot's dsh main conversation while it is still listed and not archived. */
-export async function liveMainSession(ctx, bot) {
-  if (bot.main_session?.runtime !== 'dsh' || !bot.main_session.session_id) return null
+export async function liveMainSession(ctx, bot, roster = null) {
+  if (!bot.main_session?.session_id && !roster?.main_aliases?.[bot.id]?.length) return null
   const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
   const sessions = (await ctx.get('sessionController')?.list({}))?.items ?? []
-  const id = bot.main_session.session_id
-  return !archived.has(id) && sessions.some(row => row.sessionId === id) ? id : null
+  if (bot.main_session?.runtime === 'dsh' && bot.main_session.session_id) {
+    const id = bot.main_session.session_id
+    if (!archived.has(id) && sessions.some(row => row.sessionId === id)) return id
+  }
+  const resolved = botsView(
+    { bots: [bot], main_aliases: roster?.main_aliases ?? {} },
+    { runtime: ctx.get('kodeAgents'), sessions, archived, workspaces: [] },
+  ).bots[0]?.main_session_id
+  return resolved ?? null
 }
 
 /** Runtime command `bot_run`: Kode's watch dispatcher starts a bot's run. */
@@ -194,7 +212,7 @@ export async function runBotForWatch(ctx, backend, payload, requestId, signal) {
   if (typeof payload.task !== 'string' || !payload.task.trim()) throw new Error('Run task required')
   // One conversation per bot: the main conversation takes the run when it is
   // still there; a fresh session is only for a bot that has none.
-  const main = await liveMainSession(ctx, bot)
+  const main = await liveMainSession(ctx, bot, roster)
   if (main) {
     await ctx.get('sessionController').prompt({ sessionId: main, requestId, mode: 'queue', content: [{ type: 'text', text: payload.task }] }, signal)
     return main
@@ -440,8 +458,13 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const bot = roster.bots.find(row => row.id === input.id)
     if (!bot) throw new Error('这个伙伴已不存在')
     // If this bot already has a live non-archived main session and force isn't set, reuse it.
-    const liveId = input.force ? null : await liveMainSession(ctx, bot)
-    if (liveId) return { sessionId: liveId, alreadyStarted: true }
+    const liveId = input.force ? null : await liveMainSession(ctx, bot, roster)
+    if (liveId) {
+      if (bot.main_session?.runtime !== 'dsh' || bot.main_session?.session_id !== liveId) {
+        await backend.call(BOTS, { action: 'set_main_session', id: bot.id, session: { runtime: 'dsh', session_id: liveId } }).catch(() => {})
+      }
+      return { sessionId: liveId, alreadyStarted: true }
+    }
     const [rawConnectors, watchData, voice] = await Promise.all([
       connectorsStore.readAll().catch(() => []),
       backend.call(WATCHES).catch(() => null),

@@ -561,6 +561,13 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
     };
     match launched {
         Ok((session, uuid)) => {
+            if let Some(main) = bot.main_session.as_ref().filter(|main| uuid.as_deref() != Some(main.session_id.as_str())) {
+                let child = uuid.clone().unwrap_or_else(|| format!("kode:runtime:gui:{session}"));
+                crate::messaging::session_tree::link(
+                    &hub.store,
+                    crate::messaging::session_tree::Link { child: &child, child_id: Some(session), parent: &main.session_id, parent_id: None, kind: "watch", title: &spec.name },
+                );
+            }
             store.run_started(&run_id, session, uuid.as_deref())?;
             Ok(workspace)
         }

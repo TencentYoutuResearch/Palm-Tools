@@ -4,6 +4,7 @@
 import { invoke, Channel } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
+import type { SubagentRecord } from './subagents'
 
 export type SessionId = number
 
@@ -537,6 +538,8 @@ export const ipc = {
   /** Other desktops on the signed-in account, through the relay's phone API. */
   accountDevices: () =>
     invoke<{ devices: AccountDevice[]; self_device_id: string }>('cloud_account_devices', { request: { action: 'devices' } }),
+  fetchRemoteDeviceImage: (deviceId: string | undefined, imageId: string) =>
+    invoke<{ mime: string; data_base64: string }>('fetch_remote_device_image', { deviceId, imageId }),
   accountDeviceSessions: (deviceId: string) =>
     invoke<{ sessions: AccountDeviceSession[] }>('cloud_account_devices', { request: { action: 'sessions', device_id: deviceId } }),
   accountDeviceHistory: (deviceId: string, sessionId: number, limit = 500) =>
@@ -1808,5 +1811,10 @@ export type AccountDeviceSession = {
   bot_kind?: string | null
   avatar_id?: string | null
   banner?: string | null
+  /** Session that started this one, and how (`helper` | `subtask` | `watch`). */
+  parent_session_id?: number | null
+  child_kind?: string | null
+  /** Children the session's Agent runs in-process. */
+  subagents?: SubagentRecord[] | null
 }
 export type AccountDeviceEvent = { type: string; ts: number; session_id?: number; payload: Record<string, any> }

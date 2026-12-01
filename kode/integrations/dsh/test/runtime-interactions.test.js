@@ -6,6 +6,7 @@ import { validateStoredEvents } from '@deepseek-ai/dsh-session-persistence'
 import ProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
+import { projectRemoteEventRequest } from '@deepseek-ai/dsh-api-gateway/stream-protocol'
 import { installRuntimeInteractions, questionAnswer } from '../src/runtime-interactions.js'
 
 async function fixture(policy = 'ask') {
@@ -76,5 +77,40 @@ test('a disconnected local approval UI leaves the shared card answerable', async
     assert.ok(h.bridge.pending.has(id))
     request.answer({ response: { optionId: 'rejected' } })
     assert.equal(await outcome, 'rejected')
+  } finally { await h.close() }
+})
+
+test('downstream DSH gateway receives pure JSON requests without ownership symbols so sidebar pending status works', async () => {
+  const h = await fixture()
+  try {
+    let projectedApproval, projectedQuestion
+    h.ctx.on('approval/request', request => {
+      projectedApproval = projectRemoteEventRequest(request, h.agent)
+      return 'allowed-once'
+    })
+    h.ctx.on('user-questions/request', request => {
+      projectedQuestion = projectRemoteEventRequest(request, h.agent)
+      return { answers: [{ id: 'q1', selected: ['Yes'] }] }
+    })
+    const approvalOutcome = await h.ctx.approval.request({
+      agent: h.agent,
+      toolName: 'kode_native_command',
+      reason: 'python3 tapd_mcp.py',
+      displayReason: undefined,
+    })
+    assert.equal(approvalOutcome, 'allowed-once')
+    assert.deepEqual({ ...projectedApproval.request }, { toolName: 'kode_native_command', reason: 'python3 tapd_mcp.py' })
+    assert.ok(projectedApproval.signal instanceof AbortSignal)
+
+    const questionOutcome = await h.ctx.userQuestions.ask({
+      agent: h.agent,
+      callId: undefined,
+      questions: [{ id: 'q1', question: 'Proceed?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+    })
+    assert.deepEqual(questionOutcome, { answers: [{ id: 'q1', selected: ['Yes'] }] })
+    assert.deepEqual({ ...projectedQuestion.request }, {
+      questions: [{ id: 'q1', question: 'Proceed?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+    })
+    assert.ok(projectedQuestion.signal instanceof AbortSignal)
   } finally { await h.close() }
 })

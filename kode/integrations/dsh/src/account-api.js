@@ -112,8 +112,39 @@ export function registerAccountApi(ctx, backend) {
     },
   })
 
+  const disposeImage = ctx.webServer.register({
+    kind: 'exact',
+    path: '/api/kode/devices/image',
+    handler: async (req, res, peer) => {
+      const admitted = admitHostRequest(ctx, req, peer)
+      if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') {
+        return send(res, 403, { error: 'Host owner required' })
+      }
+      if (req.method !== 'GET') return send(res, 405, { error: 'GET required' })
+      const query = new URL(req.url, 'http://localhost').searchParams
+      const id = query.get('id')
+      if (!id || !/^[0-9a-f]{32}$/.test(id)) return send(res, 400, { error: 'Invalid image id' })
+      try {
+        const image = await backend.call('/api/v1/messaging/cloud/account/devices', {
+          action: 'image', id, device_id: query.get('device_id') || undefined,
+        })
+        const bytes = Buffer.from(image.data_base64, 'base64')
+        res.writeHead(200, {
+          'content-type': image.mime,
+          'content-length': bytes.length,
+          'cache-control': 'private, max-age=86400',
+          'x-content-type-options': 'nosniff',
+        })
+        res.end(bytes)
+      } catch (error) {
+        return send(res, error.status ?? 502, { error: error.message || '图片读取失败' })
+      }
+    },
+  })
+
   return () => {
     disposeAccount?.()
     disposeDevices?.()
+    disposeImage?.()
   }
 }

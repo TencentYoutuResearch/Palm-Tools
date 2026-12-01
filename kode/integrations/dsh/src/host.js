@@ -123,8 +123,9 @@ export async function apply(ctx, config = {}) {
     if (tapd) webCtx.effect(() => registerTapdApi(webCtx, tapd), 'kode.tapd-api')
     const { registerProjectHosts } = await import('./project-hosts.js')
     await registerProjectHosts(webCtx, { ...runtimeConfig, backendClient: admin })
-    const { registerMessagingApi, syncSessionTitles } = await import('./messaging-api.js')
+    const { registerMessagingApi, registerSessionTreeApi, syncSessionTitles } = await import('./messaging-api.js')
     webCtx.effect(() => registerMessagingApi(webCtx, admin, node.node_id), 'kode.messaging-directory-api')
+    webCtx.effect(() => registerSessionTreeApi(webCtx, admin), 'kode.session-tree-api')
     webCtx.inject(['sessionController'], sessionCtx => sessionCtx.effect(() => {
       const lifetime = new AbortController()
       const task = syncSessionTitles(sessionCtx.sessionController, admin, new Set(Object.keys(tokens)), lifetime.signal).catch(error => { if (!lifetime.signal.aborted) ctx.logger.warn('Kode session name sync failed: %s', error.message) })
@@ -277,6 +278,7 @@ export async function apply(ctx, config = {}) {
       node_id: { type: 'string', required: true }, session_id: { type: 'string', required: true },
       content: { type: 'string', required: true }, idempotency_key: { type: 'string', required: true, description: 'Stable key for one logical send; reuse only when retrying the same content.' },
       ...(node.queued_messages === true ? { interrupt: { type: 'boolean', description: 'Set false to queue until the recipient finishes its current turn. Defaults to true.' } } : {}),
+      images: { type: 'array', items: { type: 'string' }, description: 'Local image paths relative to the sending session workspace.' },
       in_reply_to: { type: 'string' },
       ...(node.message_titles === true ? { title: messageTitleParameter } : {}),
     }
@@ -289,6 +291,7 @@ export async function apply(ctx, config = {}) {
         : (inReplyTo ? replyMessageTitle(inbound?.title || sessionTitle(agent)) : undefined)
       const message = await client.call(`${PREFIX}messages`, {
         target: { node_id: args.node_id, session_id: args.session_id }, content: args.content,
+        ...(args.images !== undefined ? { images: args.images } : {}),
         ...(args.interrupt !== undefined ? { interrupt: args.interrupt } : {}),
         idempotency_key: args.idempotency_key, in_reply_to: inReplyTo,
         ...(node.message_titles === true && resolvedTitle !== undefined ? { title: resolvedTitle } : {}),

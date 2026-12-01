@@ -27,6 +27,7 @@ pub use ssh::Tunnel as SshTunnel;
 mod store;
 mod session_catalog;
 mod session_visibility;
+pub(crate) mod session_tree;
 pub use session_visibility::filter_visible_runtime_sessions;
 pub(crate) use session_visibility::project_ctx_sessions;
 mod transcript;
@@ -89,14 +90,18 @@ pub struct Hub {
 }
 
 fn native_message_body(message: &Message) -> std::borrow::Cow<'_, str> {
-    match &message.title {
+    let body = match &message.title {
         Some(title) => format!(
             "[Kode message title: {}]\n{}",
             serde_json::json!(title),
             message.content
         ).into(),
-        None => message.content.as_str().into(),
+        None => std::borrow::Cow::Borrowed(message.content.as_str()),
+    };
+    if message.images.is_empty() {
+        return body;
     }
+    format!("{body}\n[Kode image attachments: {}]", serde_json::json!(message.images)).into()
 }
 
 impl Hub {
@@ -214,6 +219,42 @@ impl Hub {
         self.workspace_pending.lock().remove(&id);
         match response { Ok(Ok(Ok(value))) => Ok(value), Ok(Ok(Err(error))) => bail!(error), _ => bail!("workspace node is unavailable; no local directory fallback") }
     }
+    async fn serve_peer_image(&self, peer: &str, message_id: &str, id: String, offset: u64) -> Result<serde_json::Value> {
+        let message = self.store.get(message_id)?.filter(|message| {
+            message.target.node_id == peer && message.source.node_id == self.node_id()
+                && message.expires_at > now() && message.images.iter().any(|image| image["id"] == id)
+        }).ok_or_else(|| anyhow::anyhow!("image is not attached to a message for this peer"))?;
+        drop(message);
+        let (status, value) = tokio::task::spawn_blocking(move || crate::session_images::read_peer_chunk(id, offset)).await?;
+        if status != 200 {
+            bail!("session image is unavailable");
+        }
+        Ok(value)
+    }
+
+    fn cache_peer_images(self: &Arc<Self>, message: &Message) {
+        let hub = self.clone();
+        let message = message.clone();
+        tokio::spawn(async move {
+            for image in message.images {
+                let Some(id) = image["id"].as_str() else { continue };
+                let result = crate::remote_devices::read_image_chunks(id, |offset| {
+                    let command = workspaces::Command::SessionImage { message_id: message.id.clone(), id: id.to_owned(), offset };
+                    let hub = &hub;
+                    let peer = &message.source.node_id;
+                    async move { hub.workspace(peer, command).await.map_err(|error| error.to_string()) }
+                }).await;
+                match result {
+                    Ok((mime, bytes)) => {
+                        let id = id.to_owned();
+                        let _ = tokio::task::spawn_blocking(move || crate::session_images::store_peer_image(&id, &mime, &bytes)).await;
+                    }
+                    Err(error) => tracing::debug!(%error, "session image prefetch failed"),
+                }
+            }
+        });
+    }
+
     fn directory(&self) -> Result<Vec<SessionInfo>> {
         let mut all = self.store.sessions()?;
         for sessions in self.remote.lock().values() {
@@ -222,6 +263,10 @@ impl Hub {
         Ok(all)
     }
     pub(super) fn send(&self, source: &str, req: SendRequest) -> Result<Message> {
+        self.send_with_images(source, req, vec![])
+    }
+
+    fn send_with_images(&self, source: &str, req: SendRequest, images: Vec<serde_json::Value>) -> Result<Message> {
         if !integrations::settings(self)?.messaging_enabled {bail!("Session communication is disabled in Kode settings")}
         let _guard = self.gate.lock();
         if !valid_id(&req.target.node_id)
@@ -290,6 +335,7 @@ impl Hub {
             },
             target: req.target,
             content: req.content,
+            images,
             title: req.title.map(|title| title.trim().to_owned()),
             idempotency_key: req.idempotency_key,
             in_reply_to: req.in_reply_to,
@@ -317,6 +363,12 @@ impl Hub {
             || m.content.trim().is_empty()
             || m.content.len() > MAX_CONTENT_BYTES
             || m.title.as_deref().is_some_and(|title| !valid_message_title(title))
+            || m.images.len() > 16
+            || m.images.iter().any(|image| {
+                image["id"].as_str().is_none_or(|id| id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+                    || !matches!(image["mime"].as_str(), Some("image/png" | "image/jpeg" | "image/gif" | "image/webp"))
+                    || image["size"].as_u64().is_none_or(|size| size == 0 || size > kode_relay_protocol::MAX_ATTACHMENT_BYTES)
+            })
             || m.hop_count > 8
             || m.expires_at.saturating_sub(m.created_at) > 86400 * 1000
         {

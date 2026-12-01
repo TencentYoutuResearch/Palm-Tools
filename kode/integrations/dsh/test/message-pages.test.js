@@ -171,3 +171,10 @@ test('subtask assignments require titled summary replies and inbound replies pro
   assert.match(reply, /summarize the conclusion, key changes, and any open questions directly for the user/)
   assert.match(reply, /Do not send another message/)
 })
+
+test('relay attachment refs survive message paging and agent delivery', () => {
+  const image = { id: 'a'.repeat(32), mime: 'image/png', size: 8, device_id: 'source-device' }
+  const message = { id: 'm-image', source: { node_id: 'node', session_id: 'sender' }, content: 'Screenshot', images: [image] }
+  assert.deepEqual(messagePage(message).images, [image])
+  assert.match(relayInput(message, 'input').content[0].text, /Kode image attachments:.*source-device/)
+})

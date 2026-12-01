@@ -14,6 +14,23 @@ export function registerMessagingApi(ctx, client, nodeId) {
   } })
 }
 
+/** Parent/child links between conversations, for the child-agent pill. */
+export function registerSessionTreeApi(ctx, client) {
+  return ctx.webServer.register({ kind: 'exact', path: '/api/kode/session-tree', handler: async (req, res, peer) => {
+    const json = (status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
+    const admitted = admitHostRequest(ctx, req, peer)
+    if ('rejection' in admitted) return json(admitted.rejection, { error: 'authentication required' })
+    if (admitted.peer.principal.kind !== 'owner') return json(403, { error: 'Host owner required' })
+    if (req.method !== 'GET') return json(405, { error: 'GET required' })
+    try {
+      const document = await client.call('/api/v1/messaging/workbench/documents/session-tree')
+      json(200, { links: sessionTreeLinks(document?.value) })
+    } catch { json(502, { error: '暂时无法读取子会话' }) }
+  } })
+}
+export const sessionTreeLinks = value => Object.entries(value?.links ?? {}).map(([child, row]) => ({ child, parent: row.parent, kind: row.kind, title: row.title, created: row.created }))
+  .filter(link => typeof link.parent === 'string' && ['helper', 'subtask', 'watch'].includes(link.kind))
+
 /** Backfill display names for previously registered, inactive sessions without resuming them. */
 export async function syncSessionTitles(controller, client, ownedIds, signal) {
   if (!controller.list) return

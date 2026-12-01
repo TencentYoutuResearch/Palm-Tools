@@ -32,6 +32,8 @@ export class BackendClient {
       : ['/api/v1/messaging/workbench/handoff', '/api/v1/messaging/workbench/handoff/skill'].includes(path) ? 75000
       : path === '/api/v1/messaging/workbench/agent-versions' ? (body?.update_profile ? 3660000 : 45000)
       : path.startsWith('/api/v1/messaging/workbench/watches?after=') ? 40000
+      // The first runtime publication carries the whole directory in one batch.
+      : path === '/api/v1/messaging/runtime/publish' ? 60000
       : 15000
     const fetcher = body?.update_profile && path === '/api/v1/messaging/workbench/agent-versions' && this.fetch === globalThis.fetch
       ? fetchUpdate : this.fetch

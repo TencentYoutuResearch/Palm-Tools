@@ -43,7 +43,12 @@ export async function updateOpenTabs(client, { open = [], closed = [] }) {
     const before = state.gui?.tabs ?? []
     const tabs = before.filter(tab => !(tab.transport_kind === 'runtime' && gone.has(tab.dsh_session_id)))
     for (const row of open) {
-      if (!tabs.some(tab => openTabKey(tab) === openTabKey(row) || (row.dsh_session_id && tab.dsh_session_id === row.dsh_session_id))) tabs.push(row)
+      const idx = tabs.findIndex(tab => openTabKey(tab) === openTabKey(row) || (row.dsh_session_id && tab.dsh_session_id === row.dsh_session_id))
+      if (idx < 0) {
+        tabs.push(row)
+      } else if (tabs[idx].transport_kind === 'runtime' && (tabs[idx].backend_key !== row.backend_key || tabs[idx].session_id !== row.session_id)) {
+        tabs[idx] = { ...tabs[idx], backend_key: row.backend_key, session_id: row.session_id, ...(row.model ? { model: row.model } : {}) }
+      }
     }
     if (tabs.length === before.length && tabs.every((tab, index) => tab === before[index])) return false
     state.gui = { ...state.gui, tabs }

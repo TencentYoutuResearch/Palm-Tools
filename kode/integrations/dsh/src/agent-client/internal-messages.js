@@ -1,5 +1,5 @@
   const internalTags = {
-    subagent_notification: '子 Agent 通知', environment_context: '环境上下文',
+    'task-notification': '子 Agent 通知', subagent_notification: '子 Agent 通知', environment_context: '环境上下文',
     INSTRUCTIONS: '项目规则', user_instructions: '会话规则', hook_prompt: 'Hook 提示',
     'system-reminder': '系统提醒', recommended_plugins: '插件上下文',
     skills_instructions: '技能上下文', skill: '技能上下文', 'app-context': '应用上下文',
@@ -24,6 +24,13 @@
         section.body = typeof result === 'string' ? result : typeof payload.message === 'string' ? payload.message : ''
         if (!section.body) section.body = kind === 'running' ? '子 Agent 正在处理任务。' : '子 Agent 状态已更新。'
       } catch { section.status = '格式未识别'; section.body = '通知格式未识别。' }
+    } else if (tag === 'task-notification') {
+      const field = key => new RegExp('<' + key + '>([\\s\\S]*?)</' + key + '>').exec(body)?.[1]?.trim()
+      const status = field('status')
+      section.title = '子 Agent 通知'
+      section.status = { completed: '已完成', failed: '失败', stopped: '已中断', running: '进行中' }[status] ?? '状态通知'
+      section.tone = status === 'failed' ? 'error' : 'neutral'
+      section.body = [field('summary'), field('result')].filter(Boolean).join('\n\n') || section.status
     } else if (tag === 'environment_context') {
       for (const [key,label] of [['cwd','工作目录'],['shell','Shell'],['current_date','记录日期'],['timezone','时区']]) {
         const value = new RegExp(`<${key}>([\\s\\S]*?)</${key}>`).exec(body)?.[1]?.trim()
@@ -81,12 +88,30 @@
       h('div',{className:'kode-internal-body'},
         section.fields.length ? h('dl',null,...section.fields.map(([label,value])=>h('div',{key:label},h('dt',null,label),h('dd',null,value)))) : h(MarkdownText,{text:section.body,labels:markdownLabels})))
   }
+  function reportSection(data) {
+    if (!Array.isArray(data.content)) return
+    const text = data.content.find(block => (block.type ?? block.kind) === 'text')?.text
+    if (typeof text !== 'string') return
+    const legacy = /^【(关注|任务(?:到期|卡住)?) · ([^】\r\n]+)】([\s\S]*)$/.exec(text)
+    const kind = data.source?.reportKind
+    const legacyReport = legacy && /^(?:你在独立会话里完成了这次关注任务，原始结论如下。|执行它的会话|这个任务的截止时间已到)/.test(legacy[3])
+    if (!legacyReport && !['watch', 'subtask', 'system'].includes(kind)) return
+    if (parseRelay(data)) return
+    const title = data.source?.title || (legacy ? legacy[1] + ' · ' + legacy[2] : '系统通知')
+    const body = (legacy?.[3] ?? text)
+      .replace(/^你在独立会话里完成了这次关注任务，原始结论如下。请提炼核心结论[^\r\n]*\r?\n\s*/, '')
+      .replace(/\r?\n(?:请核对：完成了就用 bot_task_update|请判断任务是否完成并更新状态|能直接回答的，用 kode_sessions_send)[^\r\n]*\s*$/, '')
+      .trim()
+    return { tag: 'report', title, body, fields: [] }
+  }
   function InternalMessageAdapter({ native, kodeSessions, ...props }) {
     const data=props.node?.data
     if (!data || (props.node.kind==='assistant-step' && data.status!=='settled')) return h(native,props)
     // Bot creation and first-meeting prompts are real model input, but not
     // part of the user's conversation. The bot's reply is the confirmation.
     if (props.node.kind === 'user' && (data.source_kind === 'kode-bootstrap' || data.source?.kind === 'kode-bootstrap')) return null
+    const report = ['user', 'context'].includes(props.node.kind) ? reportSection(data) : undefined
+    if (report) return h(InternalDisclosure, { section: report })
     const relay = props.node.kind === 'context' ? parseRelay(data) : undefined
     if (relay) return h(HistoricalRelay, { relay, time: data.time, sessions: kodeSessions, sessionId: props.sessionId, node: props.node, useChat: props.useChat })
     const field=props.node.kind==='assistant-step'?'blocks':'content'

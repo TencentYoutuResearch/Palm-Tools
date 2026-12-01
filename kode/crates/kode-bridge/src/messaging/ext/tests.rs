@@ -827,6 +827,20 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     let helper = spawned["target"]["session_id"].as_str().unwrap().to_owned();
     let assignment = spawned["message_id"].as_str().unwrap().to_owned();
+    // The helper is remembered as a child of the conversation that created it,
+    // and every session list projects that link onto the child's DTO.
+    let tree = s.hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+    assert_eq!(tree["value"]["links"][&helper]["parent"], main_principal.as_str(), "{tree}");
+    assert_eq!(tree["value"]["links"][&helper]["kind"], "helper");
+    assert_eq!(tree["value"]["links"][&helper]["title"], "调研-构建");
+    let mut snapshots = s.ctx.runtimes.snapshots();
+    crate::messaging::project_ctx_sessions(&s.ctx, &mut snapshots);
+    let helper_id: u64 = helper.rsplit(':').next().unwrap().parse().unwrap();
+    let child = snapshots.iter().find(|row| row["local_id"] == helper_id).expect("helper session listed");
+    assert_eq!(child["dto"]["parent_session_id"], main, "{child}");
+    assert_eq!(child["dto"]["child_kind"], "helper");
+    let parent = snapshots.iter().find(|row| row["local_id"] == main).unwrap();
+    assert!(parent["dto"]["parent_session_id"].is_null());
     finish("gui:1:1", "h1", "CI waits on a cold cache.");
     let reply = messages_to(&s, &main_principal, "the helper's conclusion", |m| m.source.session_id == helper).await;
     assert_eq!(reply.in_reply_to.as_deref(), Some(assignment.as_str()), "the conclusion replies to the assignment");

@@ -1,6 +1,6 @@
 /** ACP v1 native conversations using the official SDK, shared by Cursor, Claude and custom Agents. */
 import { z } from 'zod'
-import { acpSubagents, isActiveSubagent, subagentStatus } from './native-subagents.js'
+import { acpSubagents, acpTaskSubagents, isActiveSubagent, subagentStatus } from './native-subagents.js'
 import { client, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { Readable, Writable } from 'node:stream'
 import { randomUUID } from 'node:crypto'
@@ -408,7 +408,7 @@ export class AcpSession {
       this.childContent(id, update)
       return
     }
-    for (const child of acpSubagents(update)) this.observeSubagent(child)
+    for (const child of [...acpSubagents(update), ...acpTaskSubagents(update, this.taskCalls ??= new Set())]) this.observeSubagent(child)
     if (update.sessionUpdate === 'available_commands_update') { this.commands = update.availableCommands ?? []; this.commandsReady.resolve(); this.handlers.commands?.(this.commands) }
     if (update.sessionUpdate === 'config_option_update' && this.state) this.state.configOptions = update.configOptions
     if (update.sessionUpdate === 'current_mode_update' && this.state?.modes) this.state.modes.currentModeId = update.currentModeId

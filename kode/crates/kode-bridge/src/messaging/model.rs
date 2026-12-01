@@ -52,6 +52,8 @@ pub struct Message {
     pub source: Address,
     pub target: Address,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub idempotency_key: String,

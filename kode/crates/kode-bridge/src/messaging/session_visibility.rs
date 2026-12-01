@@ -313,6 +313,43 @@ fn resolve_session_avatar_from_index(
     None
 }
 
+/// A session DTO's own identities: runtime/native ids and its GUI principal.
+fn seed_session_keys(dto: &Value, local_id: Option<u64>) -> Vec<String> {
+    let mut seed_keys: Vec<String> = Vec::new();
+    for field in ["runtime_session_id", "session_uuid", "native_thread_id"] {
+        if let Some(s) = dto.get(field).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if !seed_keys.iter().any(|k| k == s) {
+                seed_keys.push(s.to_string());
+            }
+        }
+    }
+    if let Some(local_id) = local_id {
+        seed_keys.push(format!("kode:runtime:gui:{local_id}"));
+    }
+    seed_keys
+}
+
+fn expand_keys(seeds: &[String], alias_graph: &HashMap<String, std::collections::HashSet<String>>) -> Vec<String> {
+    let mut session_keys: Vec<String> = Vec::new();
+    for seed in seeds {
+        for alias in crate::messaging::bot_prompt::expand_session_key(seed, alias_graph) {
+            if !session_keys.iter().any(|k| k == &alias) {
+                session_keys.push(alias);
+            }
+        }
+    }
+    session_keys
+}
+
+/// Every alias of every snapshot, in snapshot order.
+pub(crate) fn snapshot_session_keys(snapshots: &[Value], index_doc: &Value) -> Vec<Vec<String>> {
+    let alias_graph = crate::messaging::bot_prompt::build_session_aliases(index_doc, snapshots);
+    snapshots
+        .iter()
+        .map(|snapshot| expand_keys(&seed_session_keys(&snapshot["dto"], snapshot.get("local_id").and_then(Value::as_u64)), &alias_graph))
+        .collect()
+}
+
 fn path_within(child: &str, parent: &Path) -> bool {
     let child_path = Path::new(child);
     child_path == parent || child_path.starts_with(parent)
@@ -352,25 +389,8 @@ pub(crate) fn project_session_identity(
             .get("runtime")
             .and_then(Value::as_str)
             .unwrap_or("gui");
-        let mut seed_keys: Vec<String> = Vec::new();
-        for field in ["runtime_session_id", "session_uuid", "native_thread_id"] {
-            if let Some(s) = dto.get(field).and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                if !seed_keys.iter().any(|k| k == s) {
-                    seed_keys.push(s.to_string());
-                }
-            }
-        }
-        if let Some(local_id) = local_id {
-            seed_keys.push(format!("kode:runtime:gui:{local_id}"));
-        }
-        let mut session_keys: Vec<String> = Vec::new();
-        for seed in &seed_keys {
-            for alias in crate::messaging::bot_prompt::expand_session_key(seed, &alias_graph) {
-                if !session_keys.iter().any(|k| k == &alias) {
-                    session_keys.push(alias);
-                }
-            }
-        }
+        let seed_keys = seed_session_keys(dto, local_id);
+        let session_keys = expand_keys(&seed_keys, &alias_graph);
         let exec_cwd = dto
             .get("execution_cwd")
             .and_then(Value::as_str)
@@ -487,7 +507,11 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
         project_mobile_workspaces(snapshots, &workspaces, &index);
         let avatar_root = avatar_root_dir();
         project_session_identity(snapshots, &bots, &index, avatar_root.as_deref());
+        let tree = store.document(super::session_tree::DOCUMENT).unwrap_or_else(|_| json!({"value": null}));
+        let keys = snapshot_session_keys(snapshots, &index);
+        super::session_tree::project(snapshots, &keys, &tree);
     }
+    crate::session_subagents::project_ctx(ctx, snapshots);
 }
 
 #[cfg(test)]

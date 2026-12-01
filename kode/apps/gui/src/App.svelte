@@ -83,6 +83,7 @@
     duplicateTab,
     restoreTab,
     sessionExitRecovery,
+    setSharedPersistEnabled,
     setTabAvatar,
     type TabInfo,
   } from './lib/sessions'
@@ -2017,8 +2018,14 @@
       // have (closed while the other mode was in front) are closed too.
       // An empty list may only be an unreadable state file; never close
       // everything because of it.
-      if (persisted?.length && viewBackends) await alignSharedTabs(persisted)
-      else if (persisted?.some((tab) => tab.transport_kind === 'runtime')) alignWhenOnline(persisted)
+      if (persisted?.length && viewBackends) {
+        await alignSharedTabs(persisted)
+        setSharedPersistEnabled(true)
+      } else if (persisted?.some((tab) => tab.transport_kind === 'runtime')) {
+        alignWhenOnline(persisted, () => setSharedPersistEnabled(true))
+      } else {
+        setSharedPersistEnabled(true)
+      }
       // After restore: restored tabs follow the session view mode too.
       startModeWatch(migrationFailed)
       // Reopening in the view: cover Kode until the view is up.
@@ -3185,6 +3192,9 @@
           sessions={deviceView.sessions}
           workerScoped={deviceView.workerScoped ?? false}
           onClose={() => (deviceView = null)}
+          onOpenSession={(child) => {
+            if (deviceView) deviceView = { ...deviceView, session: child }
+          }}
           onChanged={() => {
             if (monitorWorkerId) void refreshMonitorSessions(monitorWorkerId, true)
           }}

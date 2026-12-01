@@ -204,16 +204,11 @@
     if (Array.isArray(p.content)) {
       for (const part of p.content) {
         if (!part || typeof part !== 'object') continue
-        if (part.type === 'image') {
+        if (part.type === 'image' && !p.images?.length) {
           items.push({ kind: 'image', name: part.attachment?.name || '图片附件', bytes: part.attachment?.bytes })
         } else if (part.type === 'file') {
           items.push({ kind: 'file', name: part.attachment?.name || '文件附件', bytes: part.attachment?.bytes })
         }
-      }
-    }
-    if (!items.length && Array.isArray(p.images)) {
-      for (const img of p.images) {
-        if (img && typeof img === 'object') items.push({ kind: 'image', name: img.name || '图片附件', bytes: img.size })
       }
     }
     return items
@@ -271,6 +266,11 @@
       if (event.type === 'message') {
         if (p.source_kind === 'kode-bootstrap') continue
         if (p.source_kind === 'user-approval') continue
+        if (p.role === 'user' && p.report && typeof p.report === 'object') {
+          // Kode's own report (watch result, task update): never a human bubble.
+          rows.push({ key, ts, event, kind: 'report', sections: [{ tag: 'report', title: p.report.title || '系统通知', body: String(p.report.body ?? ''), fields: [] }], text: '', isTurnStart: true })
+          continue
+        }
         const relay = p.source_kind === 'agent-message' ? remoteRelay(p.text) : undefined
         if (relay) {
           rows.push({ key, ts, event, kind: 'relay', relay, sections: [], text: relay.content, attachments: [], isTurnStart: true })
@@ -278,7 +278,7 @@
         }
         const parsed = splitInternalText(String(p.text ?? ''))
         const attachments = p.role === 'user' ? remoteAttachments(p) : []
-        if (!parsed.text && !parsed.sections.length && !attachments.length) continue
+        if (!parsed.text && !parsed.sections.length && !attachments.length && !p.images?.length) continue
         const isUser = p.role === 'user'
         rows.push({
           key,
@@ -288,7 +288,7 @@
           sections: parsed.sections,
           text: parsed.text,
           attachments,
-          isTurnStart: isUser && Boolean(parsed.text || attachments.length),
+          isTurnStart: isUser && Boolean(parsed.text || attachments.length || p.images?.length),
         })
       } else if (event.type === 'tool_use') {
         const tool = parseRemoteTool(p)
@@ -633,10 +633,13 @@
     const title = session.bot_name || session.title || session.backend_key || '未命名会话'
     const headerBanner = remoteBannerInlineStyle(library, session)
 
-    const renderRow = row => {
+    const renderRowBody = row => {
       const p = row.event.payload ?? {}
       if (row.kind === 'relay') {
         return h(RemoteRelayRow, { key: row.key, row, senderName })
+      }
+      if (row.kind === 'report') {
+        return h('div', { className: 'kode-internal-stack', key: row.key }, h(InternalDisclosure, { section: row.sections[0] }))
       }
       if (row.kind === 'user') {
         return h('div', { className: 'kode-remote-user-row', key: row.key },
@@ -690,6 +693,12 @@
       return null
     }
 
+    const renderRow = row => {
+      const body = renderRowBody(row)
+      const images = row.event.payload?.images
+      return images?.length ? h('div', { key: row.key }, body, h(SessionImages, { images, deviceId: device.device_id })) : body
+    }
+
     return h('section', { className: 'kode-shared-conversation kode-remote-conversation', 'aria-label': title },
       h('header', { style: headerBanner },
         h('div', { className: 'kode-remote-conv-title' },
@@ -720,6 +729,13 @@
           }),
         ),
       ),
+      h(SubagentsPill, {
+        entries: subagentEntries({ childSessions: childSessionsOf(session, target.sessions), subagents: session.subagents ?? [] }),
+        onOpenSession: id => {
+          const child = (target.sessions ?? []).find(row => String(row.id) === String(id))
+          if (child) showShared({ ...target, session: child })
+        },
+      }),
       h('form', { className: 'kode-shared-composer kode-remote-composer', onSubmit: send },
         h('div', { className: 'kode-remote-composer-card' },
           h(Failure, { text: error }),

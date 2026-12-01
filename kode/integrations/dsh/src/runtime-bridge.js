@@ -1,3 +1,4 @@
+import { relayImages } from './message-pages.js'
 import { resolveDefaultSelection } from './model-alias.js'
 import { appendFastPreference } from './model-fast.js'
 import { needsEmptySessionCheck, setupOnlySession, sessionInspector } from './empty-session.js'
@@ -12,6 +13,7 @@ import { ensureCursorCliChat } from './cursor-storage.js'
 import { updateOpenTabs } from './saved-session-state.js'
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { installRuntimeInteractions, questionSchema, questionAnswer } from './runtime-interactions.js'
+import { sessionSubagents, subagentToolMeta } from './native-subagents.js'
 
 export function permissionSnapshot(service, session, row) {
   if (!service) return {}
@@ -19,17 +21,39 @@ export function permissionSnapshot(service, session, row) {
 }
 
 const PREFIX = '/api/v1/messaging/runtime/'
+const INITIAL_BATCH_MAX_BYTES = 2 * 1024 * 1024
+const COLD_INSPECT_CONCURRENCY = 8
 const textOf = content => (content ?? []).filter(part => part.type === 'text').map(part => part.text).join('\n')
+
+async function mapConcurrent(items, limit, worker) {
+  if (!items.length) return []
+  const results = new Array(items.length)
+  let next = 0
+  const run = async () => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await worker(items[index], index)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
+  return results
+}
 
 export function projectSessionEvent(event, messageId) {
   const key = `log:${event.seq}`, data = event.data ?? {}
   if (event.type === 'user/message' || event.type === 'assistant/message') {
     const message = event.type === 'user/message' ? data : data.message
     if (!message) return []
-    return [{ key, kind: 'message', payload: { id: messageId ?? message.id ?? key, role: event.type === 'user/message' ? 'user' : 'assistant', text: textOf(message.content), content: message.content, source_kind: message.source?.kind, streaming: false } }]
+    const text = textOf(message.content)
+    return [{ key, kind: 'message', payload: { id: messageId ?? message.id ?? key, role: event.type === 'user/message' ? 'user' : 'assistant', text, content: message.content, source_kind: message.source?.kind,
+      ...(message.source?.kind === 'agent-message' && { images: relayImages(text) }),
+      ...(message.source?.reportKind ? { source_report_kind: message.source.reportKind, source_title: message.source.title } : {}), streaming: false } }]
   }
-  if (event.type === 'tool/call') return [{ key, kind: 'tool_use', payload: { id: data.callId, name: data.name, input: data.arguments, status: 'running' } }]
-  if (event.type === 'tool/result') return [{ key, kind: 'tool_use', payload: { id: data.message?.toolCallId ?? data.message?.source?.callId, output: textOf(data.message?.content ?? data.content), status: data.message?.isError || data.isError ? 'error' : 'ok' } }]
+  if (event.type === 'tool/call') {
+    const subagent = subagentToolMeta(data.name, data.arguments)
+    return [{ key, kind: 'tool_use', payload: { id: data.callId, name: data.name, input: data.arguments, status: 'running', ...(subagent ? { subagent } : {}) } }]
+  }
+  if (event.type === 'tool/result') return [{ key, kind: 'tool_use', payload: { id: data.message?.toolCallId ?? data.message?.source?.callId, output: textOf(data.message?.content ?? data.content), content: (data.message?.content ?? data.content ?? []).filter(part => part.type === 'image' || part.type === 'input_image'), status: data.message?.isError || data.isError ? 'error' : 'ok' } }]
   if (event.type === 'turn/start' || event.type === 'turn/end') return [{ key, kind: 'session.status', payload: { status: event.type === 'turn/start' ? 'busy' : 'idle' } }]
   if (event.type === 'plugin:kode/shared-interaction') return data.state === 'open'
     ? [{ key, kind: data.kind, payload: data.payload }]
@@ -41,7 +65,7 @@ export class RuntimeBridge {
   constructor(ctx, backend, { runtime = 'dsh', intervalMs = 500 } = {}) {
     this.ctx = ctx; this.backend = backend; this.runtime = runtime; this.intervalMs = intervalMs
     this.bootId = randomUUID(); this.stop = new AbortController(); this.cursors = new Map(); this.ids = new Map(); this.pending = new Map(); this.extra = new Map(); this.results = new Map(); this.streams = new Map(); this.known = null; this.continued = new Map(); this.answeredContinued = new Set(); this.coldStamps = new Map()
-    this.longPoll = true; this.publishActive = null; this.publishQueued = null
+    this.longPoll = true; this.publishActive = null; this.publishQueued = null; this.initialPublishDone = false
   }
   service(name) { return this.ctx.get?.(name) ?? this.ctx[name] }
   call(name, body) { return this.backend.call(PREFIX + name, body, this.stop.signal) }
@@ -68,6 +92,7 @@ export class RuntimeBridge {
     return task.finally(() => { if (this.publishActive === task) this.publishActive = null })
   }
   async publishSnapshot() {
+    const initial = !this.initialPublishDone
     const controller = this.service('sessionController'), directory = await controller.list({}, this.stop.signal)
     // Empty composer placeholders are not saved conversations. Retire older
     // publications too, so another frontend cannot persist and reimport them.
@@ -82,27 +107,58 @@ export class RuntimeBridge {
     for (const [sessionId, dto] of this.known) if (!listed.has(sessionId) && dto.status !== 'exited') {
       exited.push({ session_id: sessionId, dto: { ...dto, status: 'exited' }, events: [] })
     }
-    if (exited.length) {
+    if (!initial && exited.length) {
       await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: exited })
       for (const row of exited) this.known.set(row.session_id, row.dto)
     }
-    for (const row of items) {
-      this.stop.signal.throwIfAborted()
-      const agent = this.service('agents').get(row.sessionId)
+    const inspect = sessionInspector(controller, this.service('sessionQuery'))
+    const work = items.map(row => {
+      const agent = this.service('agents')?.get(row.sessionId)
       // An unloaded conversation changes only through its catalog row; skip
       // re-reading its whole log every pass while that row is unchanged.
       // A row that returns from the archive was published as exited; republish.
       const stamp = agent ? null : JSON.stringify([row, this.service('kodeAgents')?.profiles.binding(row.sessionId) ?? null])
-      if (stamp && this.coldStamps.get(row.sessionId) === stamp && this.known.get(row.sessionId)?.status !== 'exited' && this.known.has(row.sessionId)
+      const unchanged = Boolean(stamp && this.coldStamps.get(row.sessionId) === stamp && this.known.get(row.sessionId)?.status !== 'exited' && this.known.has(row.sessionId)
         && !this.extra.get(row.sessionId)?.length && !this.continued.get(row.sessionId)?.size
-        && ![...this.pending.values()].some(request => request.sessionId === row.sessionId)) continue
+        && ![...this.pending.values()].some(request => request.sessionId === row.sessionId))
+      return { row, agent, stamp, unchanged, observed: null }
+    })
+    const cold = work.filter(entry => !entry.unchanged && !entry.agent)
+    if (cold.length) {
+      await mapConcurrent(cold, COLD_INSPECT_CONCURRENCY, async entry => {
+        this.stop.signal.throwIfAborted()
+        // One unreadable conversation must not hold back the whole directory
+        // (on the first pass that kept the runtime offline); retried next pass.
+        try { entry.observed = await inspect(entry.row.sessionId, this.stop.signal) }
+        catch (error) {
+          if (this.stop.signal.aborted) throw error
+          entry.failed = true
+          this.ctx.logger?.warn?.('Kode runtime: reading conversation %s failed: %s', entry.row.sessionId, error.message)
+        }
+      })
+    }
+    const stagedLive = []
+    const finalizeEntry = entry => {
+      this.known.set(entry.row.sessionId, entry.dto)
+      if (entry.stamp) this.coldStamps.set(entry.row.sessionId, entry.stamp)
+      if (entry.events.length) this.cursors.set(entry.row.sessionId, entry.events.at(-1).seq)
+      this.extra.set(entry.row.sessionId, (this.extra.get(entry.row.sessionId) ?? []).filter(event => !entry.extra.includes(event)))
+    }
+    for (const item of work) {
+      this.stop.signal.throwIfAborted()
+      const { row, agent, stamp, unchanged } = item
+      if (unchanged || item.failed) continue
       this.coldStamps.delete(row.sessionId)
-      const observed = agent ? { events: agent.session.snapshotEvents() } : await sessionInspector(controller, this.service('sessionQuery'))(row.sessionId, this.stop.signal)
+      const observed = agent ? { events: agent.session.snapshotEvents() } : item.observed
       if (!agent && needsEmptySessionCheck(row) && setupOnlySession(observed)) {
         const previous = this.known.get(row.sessionId)
         if (previous && previous.status !== 'exited') {
-          await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [{ session_id: row.sessionId, dto: { ...previous, status: 'exited' }, events: [] }] })
-          this.known.set(row.sessionId, { ...previous, status: 'exited' })
+          const retired = { session_id: row.sessionId, dto: { ...previous, status: 'exited' }, events: [] }
+          if (initial) exited.push(retired)
+          else {
+            await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [retired] })
+            this.known.set(row.sessionId, retired.dto)
+          }
         }
         continue
       }
@@ -119,6 +175,15 @@ export class RuntimeBridge {
         }
         return event.seq > (this.cursors.get(row.sessionId) ?? -1) ? projectSessionEvent(event, messageId).filter(event => event.kind !== 'session.attention_cleared' || interactions.size === 0) : []
       })
+      const attachments = this.service('attachments')
+      if (attachments) for (const event of projected) {
+        if (!Array.isArray(event.payload.content)) continue
+        event.payload.content = event.payload.content.map(part => {
+          if (part.type !== 'image' || !part.attachment) return part
+          const path = attachments.imageHostPath(part.attachment)
+          return path ? { type: 'image', path, mimeType: part.attachment.mediaType } : part
+        })
+      }
       for (const id of interactions) if (!this.pending.has(id)) {
         projected.push({ key: `recovered:${id}`, kind: 'interaction.resolved', payload: { request_id: id } })
       }
@@ -152,35 +217,91 @@ export class RuntimeBridge {
       const extra = [...(this.extra.get(row.sessionId) ?? [])]
       const committed = new Set(projected.filter(event => event.kind === 'message' && event.payload.streaming === false).map(event => event.payload.id))
       const publication = [...projected, ...extra.filter(event => !committed.has(event.payload.id))]
-      const dto = this.projection(row, agent)
-      for (let offset = 0; offset < Math.max(1, publication.length); offset += 128) {
-        const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [{ session_id: row.sessionId, dto, events: publication.slice(offset, offset + 128) }] })
-        this.ids.set(row.sessionId, response.sessions[0].id)
+      const dto = { ...this.projection(row, agent), subagents: sessionSubagents(observed.events, { live: agent?.status === 'running' }) }
+      const entry = { row, dto, publication, stamp, events, extra }
+      if (initial) {
+        stagedLive.push(entry)
+      } else {
+        for (let offset = 0; offset < Math.max(1, publication.length); offset += 128) {
+          const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [{ session_id: row.sessionId, dto, events: publication.slice(offset, offset + 128) }] })
+          this.ids.set(row.sessionId, response.sessions[0].id)
+        }
+        finalizeEntry(entry)
       }
-      this.known.set(row.sessionId, dto)
-      if (stamp) this.coldStamps.set(row.sessionId, stamp)
-      if (events.length) this.cursors.set(row.sessionId, events.at(-1).seq)
-      this.extra.set(row.sessionId, (this.extra.get(row.sessionId) ?? []).filter(event => !extra.includes(event)))
     }
-    if (!items.length) await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [] })
+    if (initial) {
+      // Register every live conversation DTO in the very first publication so
+      // `runtimes.dsh` only flips online once the full directory is visible to Kode.
+      const firstSessions = [...exited]
+      const overflow = []
+      let batchBytes = JSON.stringify(firstSessions).length
+      for (const entry of stagedLive) {
+        const firstSlice = entry.publication.slice(0, 128)
+        const approxBytes = JSON.stringify(entry.dto).length + JSON.stringify(firstSlice).length
+        if (batchBytes + approxBytes <= INITIAL_BATCH_MAX_BYTES || firstSessions.length === exited.length) {
+          firstSessions.push({ session_id: entry.row.sessionId, dto: entry.dto, events: firstSlice })
+          batchBytes += approxBytes
+          for (let offset = 128; offset < entry.publication.length; offset += 128) {
+            overflow.push({ entry, slice: entry.publication.slice(offset, offset + 128) })
+          }
+        } else {
+          firstSessions.push({ session_id: entry.row.sessionId, dto: entry.dto, events: [] })
+          for (let offset = 0; offset < Math.max(1, entry.publication.length); offset += 128) {
+            if (entry.publication.length) overflow.push({ entry, slice: entry.publication.slice(offset, offset + 128) })
+          }
+        }
+      }
+      if (firstSessions.length || !items.length) {
+        const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: firstSessions })
+        const returned = response?.sessions ?? []
+        const bySession = new Map(returned.filter(s => s?.session_id).map(s => [s.session_id, s.id]))
+        if (firstSessions.length === 1 && returned.length === 1 && returned[0]?.id !== undefined && !returned[0].session_id) {
+          bySession.set(firstSessions[0].session_id, returned[0].id)
+        }
+        for (const row of exited) this.known.set(row.session_id, row.dto)
+        // The directory is registered, so the runtime is online from here on;
+        // remaining history chunks follow (a failure there resumes next pass).
+        this.initialPublishDone = true
+        const pendingEntries = new Set(overflow.map(item => item.entry))
+        for (const entry of stagedLive) {
+          const allocated = bySession.get(entry.row.sessionId)
+          if (allocated !== undefined) this.ids.set(entry.row.sessionId, allocated)
+          if (!pendingEntries.has(entry)) finalizeEntry(entry)
+        }
+      }
+      for (let i = 0; i < overflow.length; i++) {
+        const { entry, slice } = overflow[i]
+        const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [{ session_id: entry.row.sessionId, dto: entry.dto, events: slice }] })
+        if (response?.sessions?.[0]?.id !== undefined) this.ids.set(entry.row.sessionId, response.sessions[0].id)
+        const hasMore = overflow.slice(i + 1).some(next => next.entry === entry)
+        if (!hasMore) finalizeEntry(entry)
+      }
+      this.initialPublishDone = true
+    } else if (!items.length) {
+      await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [] })
+    }
     await this.syncOpenList(listed, archived)
   }
   /** Conversations opened here (created, sent their first turn, unarchived)
    *  join Kode's open list; archived ones leave it. The first pass only takes
    *  the baseline: what was open before this run is Kode's to reconcile. */
   async syncOpenList(listed, archived) {
-    if (!this.openSeen) { this.openSeen = listed; return }
-    const open = [...listed].filter(id => !this.openSeen.has(id)).map(id => {
+    const signature = id => { const dto = this.known.get(id); return dto ? `${dto.backend_key}\0${dto.native_thread_id ?? id}` : '' }
+    if (!this.openSeen) {
+      this.openSeen = new Map([...listed].map(id => [id, signature(id)]))
+      return
+    }
+    const open = [...listed].filter(id => !this.openSeen.has(id) || this.openSeen.get(id) !== signature(id)).map(id => {
       const dto = this.known.get(id)
       return dto && { backend_key: dto.backend_key, transport_kind: 'runtime', title: dto.title, title_pinned: false, cwd: dto.cwd, workspace_title: null,
         session_id: dto.native_thread_id ?? id, dsh_session_id: id, model: dto.model || null, permission_mode: null, endpoint_id: null, avatar_id: null }
     }).filter(row => row?.cwd)
-    const closed = [...this.openSeen].filter(id => !listed.has(id) && archived.has(id))
+    const closed = [...this.openSeen.keys()].filter(id => !listed.has(id) && archived.has(id))
     if (open.length || closed.length) {
       try { await updateOpenTabs(this.backend, { open, closed }) }
       catch (error) { this.ctx.logger?.warn?.('Kode open list update failed; retrying: %s', error.message); return }
     }
-    this.openSeen = listed
+    this.openSeen = new Map([...listed].map(id => [id, signature(id)]))
   }
   async execute(command, { deferPublish = false } = {}) {
     const { id, session_id: sessionId, kind, payload } = command, controller = this.service('sessionController')
@@ -260,7 +381,7 @@ export class RuntimeBridge {
     if (kind === 'bot_report') {
       if (typeof payload.session_id !== 'string' || !payload.session_id.trim()) throw new Error('Bot main session identity required')
       if (typeof payload.text !== 'string' || !payload.text.trim()) throw new Error('Report text required')
-      return controller.prompt({ sessionId: payload.session_id, requestId: id, mode: 'queue', content: [{ type: 'text', text: payload.text }] }, this.stop.signal)
+      return this.prompt(payload.session_id, id, payload)
     }
     if (kind === 'import_session') {
       // Kode GUI hands over a native session it has just stopped running in a
@@ -274,7 +395,7 @@ export class RuntimeBridge {
     if (!sessionId) throw new Error('Session identity required')
     if (kind === 'input') {
       if (typeof payload.text !== 'string' || !payload.text.trim()) throw new Error('Message must contain text')
-      const accepted = await controller.prompt({ sessionId, requestId: id, mode: 'queue', content: [{ type: 'text', text: payload.text }] }, this.stop.signal)
+      const accepted = await this.prompt(sessionId, id, payload)
       this.coldStamps.delete(sessionId)
       return accepted
     }
@@ -313,6 +434,18 @@ export class RuntimeBridge {
     }
     throw new Error(`Unsupported dsh session operation: ${kind}`)
   }
+  /** Queue text into a session. Text Kode posts on its own behalf (a watch
+   *  result, a task update) keeps a report source instead of the user's. */
+  async prompt(sessionId, requestId, payload) {
+    const controller = this.service('sessionController'), content = [{ type: 'text', text: payload.text }]
+    if (!['watch', 'subtask', 'system'].includes(payload.report_kind)) return controller.prompt({ sessionId, requestId, mode: 'queue', content }, this.stop.signal)
+    const { agent, error } = await controller.resolveAgent(sessionId)
+    if (error) throw new Error(error.message)
+    const title = typeof payload.report_title === 'string' && payload.report_title.trim() ? payload.report_title.trim().slice(0, 120) : 'Kode 通知'
+    agent.followup({ id: requestId, role: 'user', source: { kind: 'agent-message', form: 'relay', reportKind: payload.report_kind, title }, content })
+    await agent.ctx.parallel?.('session/flush', agent.session)
+    return { accepted: true }
+  }
   emit(sessionId, event) { const rows = this.extra.get(sessionId) ?? []; this.extra.set(sessionId, [...rows.filter(prior => !(event.payload.streaming && prior.payload.streaming && prior.payload.id === event.payload.id)), event]) }
   answer(sessionId, payload, kind) {
     const requestId = payload.request_id ?? payload.question_id ?? payload.plan_id
@@ -337,7 +470,9 @@ export class RuntimeBridge {
     }
   }
   async tick() {
-    if (!this.known) await this.publish()
+    // Until the first publication lands the host is unregistered and every
+    // claim is rejected, so retry it each tick, not only while `known` is unset.
+    if (!this.initialPublishDone) await this.publish()
     if (Date.now() - (this.lastPolicyCheck ?? 0) > 5000) {
       const [cloud, directory] = await Promise.all([this.backend.call('/api/v1/messaging/cloud/status', undefined, this.stop.signal), this.backend.call(PREFIX + 'sessions', undefined, this.stop.signal)])
       this.mobileEnabled = cloud.sync_enabled === true && cloud.binding_count > 0; this.guiEnabled = directory.runtimes?.gui === true; this.lastPolicyCheck = Date.now()
@@ -396,7 +531,7 @@ export class RuntimeBridge {
     return { hadCommands: commands.length > 0, elapsed: Date.now() - started }
   }
   start() {
-    this.heartbeat = setInterval(() => { if (!this.heartbeatPending) this.heartbeatPending = this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [] }).catch(error => { if (!this.stop.signal.aborted) this.ctx.logger.warn('Kode runtime heartbeat: %s', error.message) }).finally(() => { this.heartbeatPending = null }) }, 4000)
+    this.heartbeat = setInterval(() => { if (this.initialPublishDone && !this.heartbeatPending) this.heartbeatPending = this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [] }).catch(error => { if (!this.stop.signal.aborted) this.ctx.logger.warn('Kode runtime heartbeat: %s', error.message) }).finally(() => { this.heartbeatPending = null }) }, 4000)
     this.task = (async () => {
       while (!this.stop.signal.aborted) {
         let delay = this.intervalMs

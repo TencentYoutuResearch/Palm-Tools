@@ -62,7 +62,12 @@ export async function hostDirectory(ctx, config = {}) {
       if (runtime?.appearance) agent.avatar = runtime.appearance.avatarForSession(adopted, agent.type, index, agent.id)
       else if (tab.avatar_id) agent.avatar = { id: tab.avatar_id, url: `/api/kode/avatars/media?avatar=${encodeURIComponent(tab.avatar_id)}&state=idle` }
       sessions.push({ id, title: tab.title || '已保存的会话', cwd: tab.cwd, updatedAt: savedSessionTime(tab), running: false, nativeThreadId: tab.session_id, savedTab: tab, agent })
-      const workspace = result.workspaces.find(workspace => workspace.path === tab.cwd)
+      let workspace = result.workspaces.find(workspace => workspace.path === tab.cwd)
+      if (!workspace && tab.cwd) {
+        const title = tab.workspace_title || tab.cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || tab.cwd
+        workspace = { id: `saved-workspace:${tab.cwd}`, title, path: tab.cwd, sessionIds: [], createdAt: 0, updatedAt: 0 }
+        result.workspaces.push(workspace)
+      }
       if (workspace) workspace.sessionIds.push(id)
       if (result.archivedSessionIds.includes(adopted)) result.archivedSessionIds.push(id)
       if (result.pinnedSessionIds.includes(adopted)) result.pinnedSessionIds.push(id)

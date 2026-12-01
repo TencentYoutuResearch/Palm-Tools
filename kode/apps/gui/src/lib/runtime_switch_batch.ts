@@ -210,6 +210,26 @@ export function targetActiveAfterBatch<Id, T extends { id: Id }>(
  * advance in parallel: returns the earliest step among still-incomplete items
  * so a step is checked off only once every conversation has passed it.
  */
+export interface OpenIdentityLike {
+  backend_key: string
+  session_id?: string | null
+  dsh_session_id?: string | null
+}
+
+/**
+ * Compute matching keys for an open conversation across TUI and runtime views.
+ * Includes a backend-independent `dsh-id:` key when `dsh_session_id` is known,
+ * so a session recorded before its Agent profile bound (`backend_key === 'dsh'`)
+ * or after its native CLI thread rotated still matches its runtime owner.
+ */
+export function openIdentityKeys(row: OpenIdentityLike): string[] {
+  const keys = [row.session_id, row.dsh_session_id]
+    .filter((id): id is string => Boolean(id))
+    .map((id) => `${row.backend_key}:${id}`)
+  if (row.dsh_session_id) keys.push(`dsh-id:${row.dsh_session_id}`)
+  return keys
+}
+
 export function batchCurrentStep(
   steps: readonly SwitchStep[],
   activeStages: Iterable<SwitchStep>,

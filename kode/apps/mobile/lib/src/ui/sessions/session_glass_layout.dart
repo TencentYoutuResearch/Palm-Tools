@@ -9,12 +9,16 @@ class SessionGlassLayout extends StatefulWidget {
     required this.header,
     required this.composer,
     required this.transcriptBuilder,
+    this.aboveComposer,
     this.jumpToLatest,
     this.onComposerResize,
   });
 
   final Widget header;
   final Widget composer;
+
+  /// Floats directly above the composer and moves with it (the child-agent pill).
+  final Widget? aboveComposer;
   final Widget Function(EdgeInsets padding) transcriptBuilder;
   final Widget? jumpToLatest;
   final VoidCallback? onComposerResize;
@@ -98,7 +102,13 @@ class _SessionGlassLayoutState extends State<SessionGlassLayout> {
                 16,
                 (keyboardOpen ? 0 : safe.bottom) + 10,
               ),
-              child: widget.composer,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  widget.aboveComposer ?? const SizedBox.shrink(),
+                  widget.composer,
+                ],
+              ),
             ),
           ),
         ),

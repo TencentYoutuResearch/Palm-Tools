@@ -18,6 +18,7 @@ fn message(value: &Message) -> Value {
 }
 fn workspace(command: &Command) -> Value {
     match command {
+        Command::SessionImage { .. } => unreachable!("session images use messaging v2"),
         Command::SessionCatalog { offset } => json!({"action":"session-catalog","offset":offset}),
         Command::List => json!({"action":"list"}),
         Command::Create { path, title } => json!({"action":"create","path":path,"title":title}),
@@ -93,6 +94,7 @@ mod tests {
                 source: a.clone(),
                 target: a,
                 content: "中🦊".into(),
+                images: vec![],
                 title: None,
                 idempotency_key: "key".into(),
                 in_reply_to: None,

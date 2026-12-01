@@ -504,3 +504,71 @@ test('directory admission retrieves the exact Host summary without activating an
   assert.deepEqual(await directory.open({ sessionId: 'handoff', lookupOnly: true }), { sessionId: 'handoff', summary })
   await assert.rejects(directory.open({ sessionId: 'other', lookupOnly: true }), /找不到此会话/)
 })
+
+test('fresh import retiring a bot main session updates the bot main_session pointer to the new copy', async () => {
+  const cwd = '/tmp/bot-home', oldId = 'session-bot-old'
+  const archived = []
+  const botUpdates = []
+  const bindings = {
+    [oldId]: { profile: { id: 'kode-cursor', name: 'cursor', type: 'cursor', defaultModel: 'auto' }, threadId: 'cursor-bot-thread' },
+  }
+  const workspace = { id: 'ws-bot', path: cwd, attachSession: async () => {} }
+  const agent = { selectModel() {}, session: { header: { cwd }, snapshotEvents: () => [], requestHeader: () => ({ config: { model: 'auto' } }) }, ctx: { sessions: { flush: async () => {} } } }
+  const persisted = new Set([oldId])
+  const services = {
+    workspaceRegistry: {
+      get archivedSessionIds() { return archived },
+      list: () => [workspace],
+      resolveByPath: async () => workspace,
+      archiveSession: async id => { archived.push(id) },
+    },
+    kodeAgents: {
+      profiles: {
+        list: () => [bindings[oldId].profile],
+        bindings,
+        binding: id => bindings[id],
+        bindNative: async (id, profileId, threadId) => { bindings[id] = { profile: bindings[oldId].profile, threadId } },
+      },
+      recordBinding() {},
+    },
+    kodeNativeFactory: {
+      importHistory: async () => {},
+      release: async () => {},
+    },
+    sessionController: {
+      list: async () => ({ items: [...persisted].map(sessionId => ({ sessionId, cwd, blank: false, running: false, updatedAt: 1 })) }),
+      create: async req => { persisted.add(req.sessionId); return { sessionId: req.sessionId } },
+      resolveAgent: async () => ({ agent }),
+      rename: async () => {},
+    },
+  }
+  let indexDoc = { version: 1 }
+  const client = {
+    call: async (path, body) => {
+      if (path.endsWith('/runtime/sessions')) return { sessions: [] }
+      if (path.endsWith('/transcript')) return { available: true, timeline: [{ role: 'user', text: 'hi' }], history_window: { count: 1, truncated: false } }
+      if (path.endsWith('/workbench/bots')) {
+        if (body) { botUpdates.push(body); return {} }
+        return { bots: [{ id: 'bot-yuzu', main_session: { runtime: 'dsh', session_id: oldId } }] }
+      }
+      if (path.endsWith('/documents/session-index')) {
+        if (body) indexDoc = structuredClone(body.value)
+        return { revision: 1, value: structuredClone(indexDoc) }
+      }
+      return {}
+    },
+  }
+  const result = await importSavedSession(
+    { get: key => services[key] },
+    client,
+    { backend_key: 'cursor', session_id: 'cursor-bot-thread', cwd, title: 'Yuzu PM' },
+    { fresh: true },
+  )
+  assert.ok(archived.includes(oldId))
+  assert.deepEqual(botUpdates, [{
+    action: 'set_main_session',
+    id: 'bot-yuzu',
+    session: { runtime: 'dsh', session_id: result.sessionId },
+  }])
+})
+

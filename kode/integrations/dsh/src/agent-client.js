@@ -31,8 +31,10 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include shared-conversation.js
   // @include account-devices.js
   // @include internal-messages.js
+  // @include session-images-view.js
   // @include session-messaging.js
   // @include session-panel.js
+  // @include subagents-pill.js
   // @include remote-device-conversation.js
   // @include git-changes.js
   return { inject: ['slots', 'sessions', 'remote', 'remote.agentPresets', 'kodeNotifications', 'uiSession', 'uiSession.sessionStatus'], apply(ctx) {
@@ -105,6 +107,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     })
     loadNativeGoalUi()
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'kode-pending-approvals', order: 10, inject: sessionId => ({ sessionId }) }, props => h(LocalApprovals, { ...props, key: props.sessionId })))
+    ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'kode-subagents-pill', order: 50, inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, props => h(LocalSubagentsPill, { ...props, key: props.sessionId })))
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'kode-goal-bar', order: 100, locale: 'goal', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, GoalBar))
     ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: 'kode-goal', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, GoalSidebar))
     ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: 'kode-goal' }, () => h(React.Fragment, null, h(IconGoalOutlineRegular, { size: 16 }), 'Goal')))

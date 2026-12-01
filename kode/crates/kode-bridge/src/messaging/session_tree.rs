@@ -1,0 +1,146 @@
+//! Parent/child links between conversations.
+//!
+//! A conversation started by another one — a helper from `kode_sessions_create`,
+//! a session doing a board task, a watch run — is remembered in the
+//! `session-tree` workbench document as
+//! `{links: {<child key>: {parent, kind, title, created, child_id?, parent_id?}}}`.
+//! Keys are session principals or aliases (`session-…`, `kode:runtime:gui:<id>`,
+//! a native uuid); `child_id`/`parent_id` are public session ids when known.
+//!
+//! [`project`] resolves links against the listed sessions and adds
+//! `parent_session_id` (public id) and `child_kind` (`helper` | `subtask` |
+//! `watch`) to each child DTO. Each child is itself a full session, so the tree
+//! nests to any depth.
+
+use std::collections::HashMap;
+
+use serde_json::{json, Value};
+
+use super::Store;
+
+pub(crate) const DOCUMENT: &str = "session-tree";
+const MAX_LINKS: usize = 2000;
+pub(crate) const KINDS: [&str; 3] = ["helper", "subtask", "watch"];
+
+pub(crate) struct Link<'a> {
+    pub child: &'a str,
+    pub child_id: Option<u64>,
+    pub parent: &'a str,
+    pub parent_id: Option<u64>,
+    pub kind: &'a str,
+    pub title: &'a str,
+}
+
+/// Remember `link`. A helper link never replaces a more specific one
+/// (subtask, watch) to the same parent.
+pub(crate) fn link(store: &Store, link: Link) {
+    if link.child.is_empty() || link.parent.is_empty() || link.child == link.parent || !KINDS.contains(&link.kind) {
+        return;
+    }
+    for _ in 0..4 {
+        let Ok(document) = store.document(DOCUMENT) else { return };
+        let revision = document["revision"].as_u64().unwrap_or(0);
+        let mut value = document["value"].clone();
+        if !value["links"].is_object() {
+            value = json!({"version": 1, "links": {}});
+        }
+        let links = value["links"].as_object_mut().expect("links is an object");
+        if let Some(prior) = links.get(link.child) {
+            if link.kind == "helper" && prior["kind"] != "helper" && prior["parent"] == link.parent {
+                return;
+            }
+        }
+        let mut row = json!({"parent": link.parent, "kind": link.kind, "title": link.title.chars().take(200).collect::<String>(), "created": crate::now_ms()});
+        if let Some(id) = link.child_id {
+            row["child_id"] = json!(id);
+        }
+        if let Some(id) = link.parent_id {
+            row["parent_id"] = json!(id);
+        }
+        links.insert(link.child.to_owned(), row);
+        if links.len() > MAX_LINKS {
+            let mut by_age: Vec<(String, u64)> = links.iter().map(|(k, v)| (k.clone(), v["created"].as_u64().unwrap_or(0))).collect();
+            by_age.sort_by_key(|(_, created)| *created);
+            for (key, _) in by_age.into_iter().take(links.len() - MAX_LINKS) {
+                links.remove(&key);
+            }
+        }
+        match store.save_document(DOCUMENT, revision, value) {
+            Ok(_) => return,
+            Err(error) => tracing::debug!(%error, "session-tree link retry"),
+        }
+    }
+}
+
+/// Add `parent_session_id` / `child_kind` to the DTOs of linked children.
+/// `keys[i]` are the principals and aliases of `snapshots[i]`.
+pub(crate) fn project(snapshots: &mut [Value], keys: &[Vec<String>], tree_doc: &Value) {
+    let Some(links) = tree_doc.get("value").and_then(|v| v.get("links")).and_then(Value::as_object) else { return };
+    if links.is_empty() {
+        return;
+    }
+    let mut owner: HashMap<&str, u64> = HashMap::new();
+    let mut ids: Vec<Option<u64>> = Vec::with_capacity(snapshots.len());
+    for (index, snapshot) in snapshots.iter().enumerate() {
+        let id = snapshot["dto"]["id"].as_u64().or_else(|| snapshot["local_id"].as_u64());
+        ids.push(id);
+        if let Some(id) = id {
+            for key in keys.get(index).into_iter().flatten() {
+                owner.entry(key.as_str()).or_insert(id);
+            }
+        }
+    }
+    let by_child_id: HashMap<u64, &Value> = links.values().filter_map(|row| Some((row["child_id"].as_u64()?, row))).collect();
+    for (index, snapshot) in snapshots.iter_mut().enumerate() {
+        let Some(id) = ids[index] else { continue };
+        let row = keys
+            .get(index)
+            .into_iter()
+            .flatten()
+            .find_map(|key| links.get(key))
+            .or_else(|| by_child_id.get(&id).copied());
+        let Some(row) = row else { continue };
+        let parent = row["parent"].as_str().and_then(|key| owner.get(key).copied()).or_else(|| row["parent_id"].as_u64());
+        let Some(parent) = parent.filter(|parent| *parent != id) else { continue };
+        let dto = &mut snapshot["dto"];
+        dto["parent_session_id"] = json!(parent);
+        dto["child_kind"] = row["kind"].clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_persist_and_project_parent_ids_across_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("workbench.sqlite"), "node-a").unwrap();
+        link(&store, Link { child: "session-child", child_id: None, parent: "kode:runtime:gui:7", parent_id: None, kind: "subtask", title: "Fix" });
+        // A later helper link from the same parent keeps the task's kind.
+        link(&store, Link { child: "session-child", child_id: None, parent: "kode:runtime:gui:7", parent_id: None, kind: "helper", title: "Fix" });
+        link(&store, Link { child: "session-watch", child_id: Some(12), parent: "missing", parent_id: Some(7), kind: "watch", title: "Daily" });
+        let document = store.document(DOCUMENT).unwrap();
+        assert_eq!(document["value"]["links"]["session-child"]["kind"], "subtask");
+
+        let mut snapshots = vec![
+            json!({"local_id": 7, "dto": {"id": 7}}),
+            json!({"local_id": 9, "dto": {"id": 9}}),
+            json!({"local_id": 12, "dto": {"id": 12}}),
+            json!({"local_id": 13, "dto": {"id": 13}}),
+        ];
+        let keys = vec![
+            vec!["kode:runtime:gui:7".to_string()],
+            vec!["session-child".to_string()],
+            vec!["session-other".to_string()],
+            vec![],
+        ];
+        project(&mut snapshots, &keys, &document);
+        assert_eq!(snapshots[1]["dto"]["parent_session_id"], 7);
+        assert_eq!(snapshots[1]["dto"]["child_kind"], "subtask");
+        assert_eq!(snapshots[2]["dto"]["parent_session_id"], 7);
+        assert_eq!(snapshots[2]["dto"]["child_kind"], "watch");
+        assert!(snapshots[0]["dto"]["parent_session_id"].is_null());
+        assert!(snapshots[3]["dto"]["parent_session_id"].is_null());
+    }
+}

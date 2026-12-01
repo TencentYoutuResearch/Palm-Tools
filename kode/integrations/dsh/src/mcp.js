@@ -30,6 +30,7 @@ const tools = [
       node_id: { type: 'string' }, session_id: { type: 'string' }, content: { type: 'string' }, idempotency_key: { type: 'string' },
     }, {
       ...(capabilities.queued_messages === true ? { interrupt: { type: 'boolean', description: 'Set false to queue until the recipient finishes its current turn. Defaults to true.' } } : {}),
+      images: { type: 'array', items: { type: 'string' }, description: 'Local image paths relative to the sending session workspace.' },
       in_reply_to: { type: 'string' }, ...(capabilities.message_titles === true ? { title: messageTitleParameter } : {}),
     }),
   },
@@ -52,6 +53,7 @@ async function execute(name, args, signal) {
   if (name === 'kode_sessions_list') return searchSessions(await client.call(`${prefix}sessions`, undefined, signal), args.query)
   if (name === 'kode_sessions_send') return client.call(`${prefix}messages`, {
     target: { node_id: args.node_id, session_id: args.session_id }, content: args.content,
+        ...(args.images !== undefined ? { images: args.images } : {}),
     ...(args.interrupt !== undefined ? { interrupt: args.interrupt } : {}),
       idempotency_key: args.idempotency_key, in_reply_to: args.in_reply_to ?? null,
     ...(capabilities.message_titles === true && args.title !== undefined ? { title: args.title } : {}),

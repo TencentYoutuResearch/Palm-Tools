@@ -24,6 +24,18 @@ use crate::specops::SpecOpsSession;
 use crate::state::{AppState, SessionByteBuffer};
 
 #[tauri::command]
+pub async fn fetch_remote_device_image(
+    device_id: Option<String>,
+    image_id: String,
+    manager: State<'_, kode_bridge::cloud_sync::CloudSyncManager>,
+) -> Result<serde_json::Value, String> {
+    kode_bridge::remote_devices::call(
+        &manager,
+        kode_bridge::remote_devices::Request::Image { device_id, id: image_id },
+    ).await
+}
+
+#[tauri::command]
 pub async fn specops_open(
     workspace: String,
     state: State<'_, AppState>,

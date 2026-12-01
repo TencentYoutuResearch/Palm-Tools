@@ -103,6 +103,7 @@ export interface NewTabOptions {
   transportKind?: 'acp' | 'pty'
   cwd?: string
   resumeSessionId?: string | null
+  dshSessionId?: string | null
   permissionMode?: PermissionMode | null
   /// 用户在 BackendChooser 选定的 model;restore 时回填上次保存的值。
   /// undefined / null = 不传 --model,后端走 backend.default_model。
@@ -119,7 +120,7 @@ export async function newTab(
   backendKey: string,
   opts: NewTabOptions = {},
 ): Promise<TabInfo> {
-  const { cwd, resumeSessionId, permissionMode, model, endpointId, systemPrompt } = opts
+  const { cwd, resumeSessionId, dshSessionId, permissionMode, model, endpointId, systemPrompt } = opts
   const launchModel = await resolveSessionLaunchModel(backendKey, model, () =>
     endpointId?.kind === 'remote'
       ? endpointIpc.discoverBackendModels(endpointId.id, backendKey)
@@ -147,7 +148,8 @@ export async function newTab(
     // 后端 resolve_session_cwd 会兜底(显式 > override > KODE_CWD > current_dir > $HOME),
     // 前端没传 cwd 时也能拿到真实生效路径,所以优先用 s.cwd。
     cwd: s.cwd || cwd,
-    sessionId: s.session_id,
+    sessionId: s.session_id || resumeSessionId || null,
+    ...(dshSessionId ? { dshSessionId } : {}),
     permissionMode: permissionMode ?? null,
     // 后端返回的 endpoint_id 是权威来源(用户传 null 时后端兜底成 Local)
     endpointId: s.endpoint_id,
@@ -245,6 +247,13 @@ let focusUnlisten: (() => void) | null = null
 
 let sharedTimer: ReturnType<typeof setInterval> | null = null
 let sharedRefresh: Promise<void> | null = null
+let sharedPersistEnabled = false
+export function setSharedPersistEnabled(enabled: boolean): void { sharedPersistEnabled = enabled }
+const sharedPersistSignature = (list: TabInfo[]) =>
+  list
+    .filter((tab) => tab.sharedRuntime && tab.exited == null && tab.status !== 'exited')
+    .map((tab) => `${tab.backendKey}\0${tab.sessionId ?? ''}\0${tab.dshSessionId ?? ''}\0${tab.cwd ?? ''}\0${tab.title}\0${tab.model}`)
+    .join('\n')
 type SharedSession = { id: number; runtime: string; runtime_session_id: string; native_thread_id?: string; backend_key: string; title: string; model: string; status: string; cwd?: string; tokens?: { total?: number } }
 async function sharedSessions(): Promise<SharedSession[]> { return (await invoke<{ sessions: SharedSession[] }>('shared_runtime_sessions')).sessions.filter(row => row.runtime === 'dsh') }
 function sharedTab(row: SharedSession): TabInfo { return { id: row.id, sharedRuntime: true, dshSessionId: row.runtime_session_id, transportKind: 'acp', backendKey: row.backend_key, title: row.title, model: row.model, cwd: row.cwd, sessionId: row.native_thread_id ?? row.runtime_session_id, tokens: row.tokens?.total, status: row.status === 'busy' ? 'busy' : row.status === 'starting' ? 'starting' : 'idle', endpointId: ENDPOINT_LOCAL } }
@@ -254,7 +263,14 @@ async function refreshSharedSessions() {
   if (sharedRefresh) return sharedRefresh
   sharedRefresh = (async () => {
     const rows = await sharedSessions()
-    tabs.update(current => reconcileSharedSessionTabs(current, rows.filter(row => row.status !== 'exited').map(sharedTab), sessionMetadata))
+    let changed = false
+    tabs.update(current => {
+      const before = sharedPersistSignature(current)
+      const next = reconcileSharedSessionTabs(current, rows.filter(row => row.status !== 'exited').map(sharedTab), sessionMetadata)
+      changed = before !== sharedPersistSignature(next)
+      return next
+    })
+    if (changed && sharedPersistEnabled) schedulePersist()
     if (!get(tabs).some(tab => tab.id === get(activeId))) {
       if (get(tabs).length) selectTab(get(tabs)[0].id)
       else activeId.set(null)
@@ -501,11 +517,19 @@ export function schedulePersist() {
     const liveTabs = persistableTabs(get(tabs))
     // 合并 restore 失败 tab:它们不在 $tabs 里(没 spawn 成功),但 state.json 必须保留
     // 才能下次启动重试。按 session_id 去重(live 优先)。
-    const liveSids = new Set(liveTabs.map((t) => t.session_id?.trim()).filter(Boolean) as string[])
+    const liveSids = new Set(
+      liveTabs
+        .flatMap((t) => [t.session_id?.trim(), t.dsh_session_id?.trim()])
+        .filter(Boolean) as string[],
+    )
     const kept = [...failedRestoreTabs, ...exitedTabs.values()]
     const merged = dedupePersistedTabs([
       ...liveTabs,
-      ...kept.filter((t) => t.session_id?.trim() && !liveSids.has(t.session_id!.trim())),
+      ...kept.filter((t) => {
+        const sid = t.session_id?.trim()
+        const dsh = t.dsh_session_id?.trim()
+        return Boolean(sid) && !liveSids.has(sid!) && (!dsh || !liveSids.has(dsh))
+      }),
     ])
     ipc.saveTabs(merged).catch((e) => console.warn('saveTabs failed:', e))
   }, PERSIST_FRONT_DEBOUNCE_MS)
@@ -555,7 +579,10 @@ export async function restoreTabs(
         }
         // SpawnOptions 与 NewTabOptions 结构一致;endpointId 在纯决策层是
         // 宽类型 EndpointIdLike,这里窄回 ipc.ts::EndpointId。
-        const restored = await newTab(p.backend_key, step.options as NewTabOptions)
+        const restored = await newTab(p.backend_key, {
+          ...(step.options as NewTabOptions),
+          ...(p.dsh_session_id ? { dshSessionId: p.dsh_session_id } : {}),
+        })
         if (p.title) {
           tabs.update((arr) =>
             arr.map((t) =>

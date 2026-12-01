@@ -21,18 +21,30 @@
   // Avatars change outside this view (Kode settings, a generation session,
   // another window): a bot wearing one the library has not seen reloads it,
   // and coming back to the window rereads both the roster and the library.
-  let botsWatchingFocus = false, botsFocusAt = 0
+  let botsWatchingFocus = false, botsFocusAt = 0, botsCatalogCleanup, botsCatalogTimer
   function followBotsFreshness() {
-    if (botsWatchingFocus) return
-    botsWatchingFocus = true
-    const reread = () => {
-      if (document.hidden || Date.now() - botsFocusAt < 5000) return
-      botsFocusAt = Date.now()
-      void refreshBots()
-      void loadAvatars(true)
+    if (!botsWatchingFocus) {
+      botsWatchingFocus = true
+      const reread = () => {
+        if (document.hidden || Date.now() - botsFocusAt < 5000) return
+        botsFocusAt = Date.now()
+        void refreshBots()
+        void loadAvatars(true)
+      }
+      window.addEventListener?.('focus', reread)
+      document.addEventListener?.('visibilitychange', reread)
     }
-    window.addEventListener?.('focus', reread)
-    document.addEventListener?.('visibilitychange', reread)
+    const list = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list : undefined
+    if (list?.subscribe && !botsCatalogCleanup) {
+      let seenKey = Object.keys(list.getSnapshot?.()?.byId ?? {}).sort().join('\0')
+      botsCatalogCleanup = list.subscribe(() => {
+        const nextKey = Object.keys(list.getSnapshot?.()?.byId ?? {}).sort().join('\0')
+        if (nextKey === seenKey) return
+        seenKey = nextKey
+        clearTimeout(botsCatalogTimer)
+        botsCatalogTimer = setTimeout(() => { botsCatalogTimer = undefined; void refreshBots() }, 200)
+      })
+    }
   }
   botsListeners.add(() => {
     const bots = botsSnapshot.data?.bots ?? []
@@ -101,13 +113,24 @@
   }
   /** The bot's sessions holding a reply you have not read yet, main first.
    *  A running turn keeps its old unread flag, so it does not count as new. */
-  function botUnreadSessionIds(bot, statuses) {
-    const ids = [...new Set([bot.main_session_id, ...(bot.sessions ?? []).map(row => row.id)].filter(Boolean))]
-    return ids.filter(id => { const status = statuses?.get?.(id); return status?.completionUnread && !status.running })
+  function botUnreadSessionIds(bot, statuses, catalogById) {
+    return botSessionIds(bot, catalogById).filter(id => { const status = statuses?.get?.(id); return status?.completionUnread && !status.running })
   }
   /** The bot's sessions waiting on you (approval, plan review, question), main first. */
-  function botPendingSessions(bot, statuses) {
-    const ids = [...new Set([bot.main_session_id, ...(bot.sessions ?? []).map(row => row.id)].filter(Boolean))]
+  function botSessionIds(bot, catalogById) {
+    const ids = [bot?.main_session_id, ...(bot?.sessions ?? []).map(row => row.id)].filter(Boolean)
+    if (catalogById && typeof bot?.home === 'string' && bot.home) {
+      const home = bot.home.replace(/\/+$/, '')
+      for (const [id, row] of Object.entries(catalogById)) {
+        if (!row || row.parentSessionId) continue
+        const cwd = typeof row.cwd === 'string' ? row.cwd.replace(/\/+$/, '') : ''
+        if (cwd && (cwd === home || cwd.startsWith(`${home}/`))) ids.push(id)
+      }
+    }
+    return [...new Set(ids)]
+  }
+  function botPendingSessions(bot, statuses, catalogById) {
+    const ids = botSessionIds(bot, catalogById)
     return ids.map(id => ({ id, kind: statuses?.get?.(id)?.pendingInteraction?.kind })).filter(row => pendingBadges[row.kind])
   }
   function BotsNavTrailing({ wide = true, openSession } = {}) {
@@ -115,8 +138,10 @@
     const { data, error } = useBots()
     const watches = useWatches().data
     const statuses = useSessionStatuses()
-    const totalUnseen = (data?.bots ?? []).reduce((sum, bot) => sum + botUnreadSessionIds(bot, statuses).length, 0)
-    const pending = (data?.bots ?? []).flatMap(bot => botPendingSessions(bot, statuses))
+    const catalog = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list : undefined
+    const catalogById = useSyncExternalStore(catalog?.subscribe ?? (() => () => {}), catalog?.getSnapshot ?? (() => ({})))?.byId
+    const totalUnseen = (data?.bots ?? []).reduce((sum, bot) => sum + botUnreadSessionIds(bot, statuses, catalogById).length, 0)
+    const pending = (data?.bots ?? []).flatMap(bot => botPendingSessions(bot, statuses, catalogById))
     const pendingBadge = pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length })
     const anchor = useRef(null), [host, setHost] = useState(null)
     // The trailing slot declares whether the sidebar is wide. Mount the roster
@@ -158,7 +183,7 @@
         type: 'button', className: 'kode-bots-settings', title: '伙伴配置', 'aria-label': '伙伴配置',
         onClick: event => { event.stopPropagation(); openBotsPage?.() },
       }, '⋯'), host.entry),
-      host && createPortal(h(BotsNest, { collapsed, data, error, watches, statuses, openSession }), host.box))
+      host && createPortal(h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession }), host.box))
   }
   function botBannerStyle(library, bot) {
     const raw = (bot?.banner ?? '').trim()
@@ -182,8 +207,18 @@
   function sceneUrl(path) { return path && (transport ? transport.path(path, 'local') : path) }
   function botOfSession(data, sessionId) { return sessionId ? data?.bots.find(bot => bot.main_session_id === sessionId || bot.sessions?.some(row => row.id === sessionId)) : undefined }
   function botProfile(bot) { return { type: bot.agent_type ?? 'custom', avatar: bot.avatar ? { id: bot.avatar } : null } }
+  function useBotAvatarStatus(bot) {
+    const statuses = useSessionStatuses()
+    const catalog = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list : undefined
+    const byId = useSyncExternalStore(catalog?.subscribe ?? (() => () => {}), catalog?.getSnapshot ?? (() => ({})))?.byId ?? {}
+    const ids = botSessionIds(bot, byId)
+    if (ids.some(id => statuses?.get?.(id)?.pendingInteraction)) return 'awaiting'
+    if (ids.some(id => (byId[id]?.running ?? statuses?.get?.(id)?.running) === true)) return 'running'
+    if (ids.some(id => { const status = statuses?.get?.(id); return status?.completionUnread && !status.running })) return 'done'
+    return 'idle'
+  }
   function BotAvatar({ bot, size = 32, preview = false }) {
-    const status = useAvatarStatus(bot.main_session_id ?? '__none__')
+    const status = useBotAvatarStatus(bot)
     return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size, status: status ?? 'idle', preview })
   }
   function BotAvatarPicker({ draft, bot, busy, onChange }) {
@@ -236,7 +271,7 @@
       library.loaded && !library.avatars.length && !bot && h('span', { className: 'kode-config-note' }, '还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。'),
       h(Failure, { text: library.error }))
   }
-  function BotsNest({ collapsed, data, error, watches, statuses, openSession }) {
+  function BotsNest({ collapsed, data, error, watches, statuses, catalogById, openSession }) {
     const library = useAvatarLibrary(Boolean(data?.bots?.some(bot => bot.avatar)))
     const [hovered, setHovered] = useState(null)
     const [hoverBusy, setHoverBusy] = useState(false)
@@ -308,7 +343,7 @@
       ...data.bots.map(bot => {
         const main = bot.main_session_id
         // Subtasks, watch runs and other sessions live in the session panel, not here.
-        const unread = botUnreadSessionIds(bot, statuses), pending = botPendingSessions(bot, statuses)
+        const unread = botUnreadSessionIds(bot, statuses, catalogById), pending = botPendingSessions(bot, statuses, catalogById)
         const banner = botBannerStyle(library, bot)
         const bannerStyle = banner?.kind === 'image'
           ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }

@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   batchCurrentStep,
   createLimiter,
+  openIdentityKeys,
   partitionTuiTargets,
   reorderAfterBatch,
   runPool,
@@ -122,3 +123,19 @@ test('batchCurrentStep advances only after every active item passes the earlier 
   assert.equal(batchCurrentStep(steps, ['open']), 'open')
   assert.equal(batchCurrentStep(steps, []), 'open')
 })
+
+test('openIdentityKeys matches a shared dsh conversation even after backend_key or native_thread_id binds', () => {
+  const persistedBeforeBind = openIdentityKeys({
+    backend_key: 'dsh',
+    session_id: 'session-123',
+    dsh_session_id: 'session-123',
+  })
+  const liveAfterBind = openIdentityKeys({
+    backend_key: 'tclaude',
+    session_id: 'native-uuid-456',
+    dsh_session_id: 'session-123',
+  })
+  const expectedSet = new Set(persistedBeforeBind)
+  assert.equal(liveAfterBind.some((key) => expectedSet.has(key)), true)
+})
+
