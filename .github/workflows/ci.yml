@@ -45,9 +45,8 @@ jobs:
         run: pnpm test:session-input
         working-directory: kode/apps/gui
       - name: Build SpecOps node bundle
-        # build-sidecar.sh already installed dependencies and built specops/frontend;
-        # skip prebuild here so only the Node CLI/server bundle is emitted.
-        run: pnpm --ignore-scripts build
+        # build-sidecar.sh already installed specops dependencies; build the Node CLI/server bundle.
+        run: pnpm build
         working-directory: kode/apps/specops
       - name: Build bundled dsh extension
         # run.sh app ships this in the app; build it on every change so a
