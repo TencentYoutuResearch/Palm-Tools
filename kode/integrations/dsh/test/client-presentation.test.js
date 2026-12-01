@@ -2119,15 +2119,21 @@ test('relay cards consume an optional title line and keep malformed ones as body
 test('chat relay cards start collapsed to route and title, and reveal the body only when expanded', () => {
   let state = false
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
-  const scope = vm.createContext({ h, useState: initial => [state ?? initial, next => { state = next }], useMemo: make => make(), MarkdownText: 'MarkdownText', markdownLabels: {}, IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'mail-read', IconMailUnreadOutlineRegular: 'mail-unread', IconClockOutlineRegular: 'clock', IconCheckOutlineRegular: 'check', IconChevronDownOutlineRegular: 'chevron', IconWarningOutlineRegular: 'warning', RelayEchoVisibility: 'echo' })
+  const scope = vm.createContext({ h, SessionImages: "SessionImages", useState: initial => [state ?? initial, next => { state = next }], useMemo: make => make(), MarkdownText: 'MarkdownText', markdownLabels: {}, IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'mail-read', IconMailUnreadOutlineRegular: 'mail-unread', IconClockOutlineRegular: 'clock', IconCheckOutlineRegular: 'check', IconChevronDownOutlineRegular: 'chevron', IconWarningOutlineRegular: 'warning', RelayEchoVisibility: 'echo' })
   const slice = (from, to) => source.slice(source.indexOf(from), source.indexOf(to))
   vm.runInContext(slice('  const deliveryStatusLabels =', '  function useSlotEntry(') + slice('  function relayTitle(', '  function CommunicationRows') + slice("  // The projection's answered flag wins", '  function HistoricalRelay('), scope)
   const text = node => node == null || node === false ? '' : typeof node === 'string' ? node : Array.isArray(node) ? node.map(text).join('') : node.type === 'MarkdownText' ? node.props.text : text(node.children)
   const find = (node, test) => !node || typeof node !== 'object' ? undefined : Array.isArray(node) ? node.map(child => find(child, test)).find(Boolean) : test(node) ? node : find(node.children, test)
   const draw = relay => scope.RelayCard({ relay, time: Date.UTC(2026, 0, 1, 2, 42), nameOf: (node, id) => id === 'self' ? '当前会话' : '评审助手', sessionId: 'self' })
   const relay = { address: 'n/peer', replyTo: 'm1', title: '代码评审结论', content: '机密正文第一行\n第二行' }
+  const image = { id: 'a'.repeat(32), device_id: 'sender-device' }
+
   const expand = node => !node || typeof node !== 'object' ? node : Array.isArray(node) ? node.map(expand) : typeof node.type === 'function' ? expand(node.type(node.props)) : { ...node, children: expand(node.children) }
   const render = relay => expand(draw(relay))
+  state = true
+  assert.deepEqual(find(render({ ...relay, images: [image] }), node => node.type === 'SessionImages').props.images, [image])
+  state = false
+
   let card = render(relay)
   const toggle = find(card, node => node.type === 'button')
   assert.equal(toggle.props['aria-expanded'], false)

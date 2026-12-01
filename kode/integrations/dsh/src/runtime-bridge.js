@@ -1,3 +1,4 @@
+import { relayImages } from './message-pages.js'
 import { resolveDefaultSelection } from './model-alias.js'
 import { appendFastPreference } from './model-fast.js'
 import { needsEmptySessionCheck, setupOnlySession, sessionInspector } from './empty-session.js'
@@ -26,10 +27,10 @@ export function projectSessionEvent(event, messageId) {
   if (event.type === 'user/message' || event.type === 'assistant/message') {
     const message = event.type === 'user/message' ? data : data.message
     if (!message) return []
-    return [{ key, kind: 'message', payload: { id: messageId ?? message.id ?? key, role: event.type === 'user/message' ? 'user' : 'assistant', text: textOf(message.content), content: message.content, source_kind: message.source?.kind, streaming: false } }]
+    return [{ key, kind: 'message', payload: { id: messageId ?? message.id ?? key, role: event.type === 'user/message' ? 'user' : 'assistant', text: textOf(message.content), content: message.content, source_kind: message.source?.kind, ...(message.source?.kind === 'agent-message' && { images: relayImages(textOf(message.content)) }), streaming: false } }]
   }
   if (event.type === 'tool/call') return [{ key, kind: 'tool_use', payload: { id: data.callId, name: data.name, input: data.arguments, status: 'running' } }]
-  if (event.type === 'tool/result') return [{ key, kind: 'tool_use', payload: { id: data.message?.toolCallId ?? data.message?.source?.callId, output: textOf(data.message?.content ?? data.content), status: data.message?.isError || data.isError ? 'error' : 'ok' } }]
+  if (event.type === 'tool/result') return [{ key, kind: 'tool_use', payload: { id: data.message?.toolCallId ?? data.message?.source?.callId, output: textOf(data.message?.content ?? data.content), content: (data.message?.content ?? data.content ?? []).filter(part => part.type === 'image' || part.type === 'input_image'), status: data.message?.isError || data.isError ? 'error' : 'ok' } }]
   if (event.type === 'turn/start' || event.type === 'turn/end') return [{ key, kind: 'session.status', payload: { status: event.type === 'turn/start' ? 'busy' : 'idle' } }]
   if (event.type === 'plugin:kode/shared-interaction') return data.state === 'open'
     ? [{ key, kind: data.kind, payload: data.payload }]
@@ -119,6 +120,15 @@ export class RuntimeBridge {
         }
         return event.seq > (this.cursors.get(row.sessionId) ?? -1) ? projectSessionEvent(event, messageId).filter(event => event.kind !== 'session.attention_cleared' || interactions.size === 0) : []
       })
+      const attachments = this.service('attachments')
+      if (attachments) for (const event of projected) {
+        if (!Array.isArray(event.payload.content)) continue
+        event.payload.content = event.payload.content.map(part => {
+          if (part.type !== 'image' || !part.attachment) return part
+          const path = attachments.imageHostPath(part.attachment)
+          return path ? { type: 'image', path, mimeType: part.attachment.mediaType } : part
+        })
+      }
       for (const id of interactions) if (!this.pending.has(id)) {
         projected.push({ key: `recovered:${id}`, kind: 'interaction.resolved', payload: { request_id: id } })
       }

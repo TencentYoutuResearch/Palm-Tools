@@ -287,6 +287,7 @@ impl Store {
                 || p.target != m.target
                 || p.content != m.content
                 || (p.title != m.title && !title_may_be_omitted && !legacy_assignment)
+                || p.images != m.images
                 || p.idempotency_key != m.idempotency_key
                 || p.in_reply_to != m.in_reply_to
                 || p.interrupt != m.interrupt
@@ -396,6 +397,7 @@ mod query_tests {
                 session_id: session.into(),
             },
             content: "fixture".into(),
+            images: vec![],
             title: None,
             idempotency_key: id.into(),
             in_reply_to: None,

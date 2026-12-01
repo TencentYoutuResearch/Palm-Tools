@@ -204,16 +204,11 @@
     if (Array.isArray(p.content)) {
       for (const part of p.content) {
         if (!part || typeof part !== 'object') continue
-        if (part.type === 'image') {
+        if (part.type === 'image' && !p.images?.length) {
           items.push({ kind: 'image', name: part.attachment?.name || '图片附件', bytes: part.attachment?.bytes })
         } else if (part.type === 'file') {
           items.push({ kind: 'file', name: part.attachment?.name || '文件附件', bytes: part.attachment?.bytes })
         }
-      }
-    }
-    if (!items.length && Array.isArray(p.images)) {
-      for (const img of p.images) {
-        if (img && typeof img === 'object') items.push({ kind: 'image', name: img.name || '图片附件', bytes: img.size })
       }
     }
     return items
@@ -278,7 +273,7 @@
         }
         const parsed = splitInternalText(String(p.text ?? ''))
         const attachments = p.role === 'user' ? remoteAttachments(p) : []
-        if (!parsed.text && !parsed.sections.length && !attachments.length) continue
+        if (!parsed.text && !parsed.sections.length && !attachments.length && !p.images?.length) continue
         const isUser = p.role === 'user'
         rows.push({
           key,
@@ -288,7 +283,7 @@
           sections: parsed.sections,
           text: parsed.text,
           attachments,
-          isTurnStart: isUser && Boolean(parsed.text || attachments.length),
+          isTurnStart: isUser && Boolean(parsed.text || attachments.length || p.images?.length),
         })
       } else if (event.type === 'tool_use') {
         const tool = parseRemoteTool(p)
@@ -633,7 +628,7 @@
     const title = session.bot_name || session.title || session.backend_key || '未命名会话'
     const headerBanner = remoteBannerInlineStyle(library, session)
 
-    const renderRow = row => {
+    const renderRowBody = row => {
       const p = row.event.payload ?? {}
       if (row.kind === 'relay') {
         return h(RemoteRelayRow, { key: row.key, row, senderName })
@@ -688,6 +683,12 @@
         return h('p', { className: 'kode-remote-system-notice', key: row.key }, row.text)
       }
       return null
+    }
+
+    const renderRow = row => {
+      const body = renderRowBody(row)
+      const images = row.event.payload?.images
+      return images?.length ? h('div', { key: row.key }, body, h(SessionImages, { images, deviceId: device.device_id })) : body
     }
 
     return h('section', { className: 'kode-shared-conversation kode-remote-conversation', 'aria-label': title },

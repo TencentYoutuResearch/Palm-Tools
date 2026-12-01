@@ -916,6 +916,10 @@ impl CloudSyncManager {
         Ok((backend.server_url, session.access_token))
     }
 
+    pub(crate) fn installation_id(&self) -> String {
+        self.inner.config.lock().installation_id.clone()
+    }
+
     /// Relay URL, fresh access token and this desktop's own device id, for
     /// viewing the account's other devices.
     pub(crate) async fn account_viewer(&self) -> Result<(String, String, String), String> {

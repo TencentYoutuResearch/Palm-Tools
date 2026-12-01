@@ -82,6 +82,7 @@ function createHarness({ historyEvents = [], devices = [], sessions = [] } = {})
           head: { append() {} },
         },
         AbortController,
+        URLSearchParams,
         setInterval: () => 0,
         clearInterval() {},
         fetch: async (url, init) => {
@@ -184,7 +185,7 @@ test('settled remote turns fold intermediate tool calls and progress messages in
     { ts: 5000, type: 'tool_use', payload: { id: 'c2', tool: 'Bash', input_summary: 'gh release create v0.2.13', output_preview: null, status: 'running' } },
     { ts: 12000, type: 'tool_use', payload: { id: 'c2', tool: 'Bash', input_summary: null, output_preview: 'https://example.com/releases/tag/v0.2.13', status: 'ok' } },
     // Final assistant reply
-    { ts: 15000, type: 'message', payload: { id: 'a2', role: 'assistant', text: 'PR #90 已合入 main，v0.2.13 Release Notes 已发布。' } },
+    { ts: 15000, type: 'message', payload: { id: 'a2', role: 'assistant', images: [{ id: 'a'.repeat(32), device_id: 'image-origin' }], text: 'PR #90 已合入 main，v0.2.13 Release Notes 已发布。' } },
   ]
 
   const remoteDevice = { device_id: 'remote-studio', name: 'Studio-Host', online: true }
@@ -241,6 +242,9 @@ test('settled remote turns fold intermediate tool calls and progress messages in
   const visibleAssistantRows = findAll(convTree, n => String(n.props?.className ?? '').includes('kode-remote-assistant-row'))
   assert.equal(visibleAssistantRows.length, 1)
   assert.match(collectText(visibleAssistantRows[0]), /PR #90 已合入 main/)
+  const thumbnails = findAll(convTree, node => node.type === 'img' && node.props?.alt === '会话图片')
+  assert.equal(thumbnails.length, 1)
+  assert.equal(thumbnails[0].props.src, '/api/kode/devices/image?id=' + 'a'.repeat(32) + '&device_id=image-origin')
 
   // 4. Expanding the TurnProcess bar reveals compact tool rows with preserved command summaries & TerminalBlock
   const expandedConv = (() => {

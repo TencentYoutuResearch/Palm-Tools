@@ -181,6 +181,7 @@ impl Client {
                     "target":{"node_id":args["node_id"],"session_id":args["session_id"]},
                     "content":args["content"],"idempotency_key":args["idempotency_key"],"in_reply_to":args["in_reply_to"]
                 });
+                if let Some(images) = args.get("images") { body["images"] = images.clone(); }
                 if let Some(interrupt) = args.get("interrupt") { body["interrupt"] = interrupt.clone(); }
                 if let Some(title) = args.get("title").filter(|_| tool["inputSchema"]["properties"].get("title").is_some()) {
                     body["title"] = title.clone();
@@ -217,7 +218,8 @@ fn definition(name: &str, description: &str, properties: Value, required: &[&str
 fn tool_definitions(message_titles: bool, queued_messages: bool) -> Vec<Value> {
     let mut send_properties = json!({
         "node_id":{"type":"string"},"session_id":{"type":"string"},"content":{"type":"string"},
-        "idempotency_key":{"type":"string"},"in_reply_to":{"type":"string"}
+        "idempotency_key":{"type":"string"},"in_reply_to":{"type":"string"},
+        "images":{"type":"array","items":{"type":"string"},"description":"Local image paths relative to the sending session workspace."}
     });
     let mut send_description = "Send a request or reply to another conversation. Delivery is not task completion. For long tasks, ask the peer to send the result and end your turn when your own work is done. Its reply wakes your idle session. Reuse idempotency_key only for a retry; reply with in_reply_to.".to_owned();
     if queued_messages {

@@ -105,6 +105,31 @@ fn resolve_caller(
     Ok(inspect_session(hub, &bridge_ctx, session_id))
 }
 
+pub(crate) async fn register_send_images(hub: &Hub, source: &str, paths: Value) -> Result<Vec<Value>> {
+    let paths: Vec<String> = serde_json::from_value(paths).map_err(|_| bad("images must be an array of local paths"))?;
+    if paths.len() > 16 {
+        return Err(bad("a message supports up to 16 images"));
+    }
+    let bridge = ctx(hub)?;
+    let cwd = inspect_session(hub, &bridge, source.to_owned()).cwd;
+    let device = crate::cloud_sync::CloudSyncManager::new(bridge).installation_id();
+    tokio::task::spawn_blocking(move || {
+        let mut images = Vec::new();
+        for path in paths {
+            if path.starts_with("data:") {
+                return Err(bad("expected a local image path"));
+            }
+            let mut image = crate::session_images::from_reference(&path, cwd.as_deref(), None)
+                .ok_or_else(|| bad(format!("invalid local image path: {path}")))?;
+            image["device_id"] = json!(device);
+            if !images.contains(&image) {
+                images.push(image);
+            }
+        }
+        Ok(images)
+    }).await.map_err(|error| Error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+}
+
 fn inspect_session(hub: &Hub, bridge_ctx: &crate::Ctx, session_id: String) -> CallerCtx {
     let snapshots = bridge_ctx.runtimes.snapshots();
     let index = hub

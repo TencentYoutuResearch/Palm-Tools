@@ -4,7 +4,9 @@
     const raw = textContent(data.content)
     const match = kodeRelayPattern.exec(raw)
     if (!match || ((match[5] || match[6]) && match[1] !== (match[5] || match[6])) || data.source.senderSessionId !== `kode:${match[2].replace('/', ':')}`) return undefined
-    return { id: match[1], address: match[2], replyTo: match[3], ...relayTitlePrefix(match[4]) }
+    let images
+    try { images = JSON.parse(/^\[Kode image attachments: (.+)\]$/m.exec(match[4])?.[1] ?? '[]') } catch {}
+    return { ...(images?.length ? { images } : {}), id: match[1], address: match[2], replyTo: match[3], ...relayTitlePrefix(match[4]) }
   }
   // Optional `[Kode message title: "<JSON string>"]` first line; anything malformed stays plain content.
   function relayTitlePrefix(text) {
@@ -183,7 +185,7 @@
     return h('section', { className: 'kode-relay', 'aria-label': '会话消息', 'data-open': open ? '' : undefined },
       useChat && h(RelayEchoVisibility, { node, sessionId, useChat }),
       h(RelayToggle, { peer: { direction: 'from', name: sender }, title: relayTitle(relay), time: relayTime(time, '收到于'), open, onToggle: () => setOpen(!open), kind, badge: relayBadge({ direction: 'received' }, kind).badge, state: relayKinds[kind].label }),
-      open && h('div', { className: 'kode-relay-detail' }, h(PanelMarkdown, { text: relay.content, className: 'kode-relay-body' })),
+      open && h('div', { className: 'kode-relay-detail' }, h(PanelMarkdown, { text: relay.content.replace(/^\[Kode image attachments: .+\]$/m, ''), className: 'kode-relay-body' }), relay.images?.length ? h(SessionImages, { images: relay.images }) : null),
     )
   }
   function HistoricalRelay({ sessions, ...props }) {

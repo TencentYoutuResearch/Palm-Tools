@@ -357,14 +357,32 @@ class ApiClient {
 
   /// Reads a transcript image the desktop cached under [id] into [sink], in
   /// the chunks the desktop returns. Returns the image's MIME type.
-  Future<String> downloadImage(String id, IOSink sink) async {
+  Future<String> downloadImage(
+    String id,
+    IOSink sink, {
+    String? deviceId,
+  }) async {
     var offset = 0;
+    var sourceDevice = deviceId;
     while (true) {
       final resp = await _get(
         '/api/v1/images/$id',
         queryParameters: {'offset': offset},
-        options: Options(receiveTimeout: const Duration(seconds: 60)),
+        options: Options(
+          receiveTimeout: const Duration(seconds: 60),
+          headers: {
+            if (endpoint.isRelay && sourceDevice != null)
+              relayDeviceHeader: sourceDevice,
+          },
+        ),
       );
+      if (offset == 0 &&
+          sourceDevice != null &&
+          sourceDevice != endpoint.deviceId &&
+          ((resp.statusCode ?? 500) >= 400)) {
+        sourceDevice = null;
+        continue;
+      }
       if (resp.statusCode == 405 ||
           (resp.statusCode == 404 &&
               !(resp.data is Map && resp.data['error'] == 'not_found')) ||

@@ -17,7 +17,7 @@ function fixture(responder) {
   })
 
   async function request(url, { method = 'GET', body, role = 'owner' } = {}) {
-    const handler = url.startsWith('/api/kode/devices') ? routes.get('/api/kode/devices') : routes.get('/api/kode/account')
+    const handler = routes.get(url.split('?')[0]) ?? (url.startsWith('/api/kode/devices') ? routes.get('/api/kode/devices') : routes.get('/api/kode/account'))
     const req = Readable.from(body === undefined ? [] : [JSON.stringify(body)])
     req.method = method
     req.url = url
@@ -27,7 +27,8 @@ function fixture(responder) {
     const res = {
       statusCode: 200,
       setHeader: (key, value) => { headers[key] = value },
-      end: value => { payload = JSON.parse(value) },
+      writeHead(status, values) { this.statusCode = status; Object.assign(headers, values) },
+      end: value => { payload = Buffer.isBuffer(value) ? value : JSON.parse(value) },
     }
     await handler(req, res)
     return { status: res.statusCode, headers, payload }
@@ -115,4 +116,18 @@ test('devices proxy forwards devices, sessions, history, and commands', async ()
     path: '/api/v1/messaging/cloud/account/devices',
     body: { action: 'command', device_id: 'dev-remote', session_id: 7, op: 'input', body: { text: 'hi' } },
   })
+})
+
+test('owner image route forwards the source device and serves binary bytes', async () => {
+  const id = 'a'.repeat(32)
+  const data = Buffer.from('GIF89a')
+  const f = fixture(() => ({ mime: 'image/gif', data_base64: data.toString('base64') }))
+  const url = '/api/kode/devices/image?id=' + id + '&device_id=origin'
+  assert.equal((await f.request(url, { role: 'guest' })).status, 403)
+  const image = await f.request(url)
+  assert.equal(image.status, 200)
+  assert.equal(image.headers['content-type'], 'image/gif')
+  assert.equal(image.headers['cache-control'], 'private, max-age=86400')
+  assert.deepEqual(image.payload, data)
+  assert.deepEqual(f.calls[0].body, { action: 'image', id, device_id: 'origin' })
 })
