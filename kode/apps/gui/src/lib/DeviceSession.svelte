@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SessionImages from "./SessionImages.svelte"
   /**
    * Conversation with a session running on another desktop of the account.
    *
@@ -607,6 +608,7 @@
         label={activity === 'commands' ? toolLabel(item) : ''}
       />
     {/if}
+    {#if Array.isArray(item.payload.images)}<SessionImages images={item.payload.images} deviceId={device.device_id} />{/if}
   </div>
 {/snippet}
 
@@ -781,6 +783,7 @@
   {#each list as entry (entry.key)}
     {#if entry.kind === 'item'}
       {@render renderItem(entry)}
+      {#if entry.item.type !== "tool_use" && Array.isArray(entry.item.payload.images)}<SessionImages images={entry.item.payload.images} deviceId={device.device_id} />{/if}
     {:else if entry.kind === 'group'}
       <div class="tool-group">
         <button type="button" class="disclosure" aria-expanded={!!expanded[entry.key]} onclick={() => toggle(entry.key)}>

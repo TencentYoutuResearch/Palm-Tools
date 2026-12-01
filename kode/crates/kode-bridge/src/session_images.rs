@@ -87,6 +87,184 @@ pub fn from_file(path: &str, mime: Option<&str>) -> Option<Value> {
     store_file(&root(), Path::new(path), mime, SystemTime::now())
 }
 
+/// Resolves a local image reference in the publishing session's workspace.
+pub fn from_reference(reference: &str, cwd: Option<&str>, mime: Option<&str>) -> Option<Value> {
+    if reference.starts_with("data:") {
+        return from_data_url(reference);
+    }
+    let path = if reference.starts_with("file://") {
+        url::Url::parse(reference).ok()?.to_file_path().ok()?
+    } else if reference.contains("://") {
+        return None;
+    } else {
+        PathBuf::from(reference)
+    };
+    let path = if path.is_absolute() {
+        path
+    } else {
+        let root = Path::new(cwd?).canonicalize().ok()?;
+        let path = root.join(path).canonicalize().ok()?;
+        if !path.starts_with(root) {
+            return None;
+        }
+        path
+    };
+    let path = path.canonicalize().ok()?;
+    let ext = match mime {
+        Some(mime) => extension(mime)?,
+        None => extension(&format!("image/{}", path.extension()?.to_str()?))?,
+    };
+    let file = fs::File::open(&path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_ATTACHMENT_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_ATTACHMENT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let mime = mime_of(ext);
+    if bytes.len() as u64 > MAX_ATTACHMENT_BYTES
+        || !crate::remote_devices::valid_image(mime, &bytes)
+    {
+        return None;
+    }
+    let id = content_id(&bytes);
+    store_peer_image(&id, mime, &bytes)?;
+    Some(image_ref(&id, mime, bytes.len() as u64))
+}
+
+pub(crate) fn store_peer_image(id: &str, mime: &str, bytes: &[u8]) -> Option<()> {
+    if content_id(bytes) != id
+        || id.len() != ID_LEN
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || bytes.len() as u64 > MAX_ATTACHMENT_BYTES
+        || !crate::remote_devices::valid_image(mime, bytes)
+    {
+        return None;
+    }
+    let root = root();
+    let path = root.join(format!("{id}.{}", extension(mime)?));
+    if !path.exists() {
+        write(&root, &path, bytes, SystemTime::now())?;
+    }
+    Some(())
+}
+
+pub(crate) fn project_dsh_images(publication: &mut crate::runtime::Publication) {
+    for session in &mut publication.sessions {
+        let cwd = session.dto["cwd"].as_str();
+        for event in &mut session.events {
+            if !matches!(event.kind.as_str(), "message" | "tool_use") {
+                continue;
+            }
+            let Some(payload) = event.payload.as_object_mut() else {
+                continue;
+            };
+            let mut images = payload
+                .get("images")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(parts) = payload.get_mut("content").and_then(Value::as_array_mut) {
+                parts.retain(|part| {
+                    if !matches!(part["type"].as_str(), Some("image" | "input_image")) {
+                        return true;
+                    }
+                    let mime = part["mimeType"]
+                        .as_str()
+                        .or_else(|| part["mediaType"].as_str());
+                    let image = from_item(part)
+                        .or_else(|| from_base64(mime?, part["data"].as_str()?))
+                        .or_else(|| {
+                            let path = ["url", "path", "image_url"]
+                                .iter()
+                                .find_map(|field| part[*field].as_str())
+                                .or_else(|| part["attachment"]["path"].as_str())?;
+                            from_reference(path, cwd, mime)
+                        });
+                    if let Some(image) = image {
+                        images.push(image);
+                    }
+                    false
+                });
+            }
+            let mut seen = std::collections::HashSet::new();
+            images.retain(|image| {
+                seen.insert((
+                    image["device_id"].as_str().map(str::to_owned),
+                    image["id"].as_str().map(str::to_owned),
+                ))
+            });
+            if !images.is_empty() {
+                payload.insert("images".into(), Value::Array(images));
+            }
+            attach_text_images(&event.kind, &mut event.payload, cwd);
+        }
+    }
+}
+
+pub(crate) fn attach_text_images(kind: &str, payload: &mut Value, cwd: Option<&str>) {
+    if kind == "message" && payload["role"] == "user" {
+        if let Some(text) = payload["text"].as_str() {
+            if text.starts_with("Kode session message ") || text.starts_with("[Session message ") {
+                let images = text.lines().rev().find_map(|line| {
+                    let refs = line
+                        .strip_prefix("[Kode image attachments: ")?
+                        .strip_suffix(']')?;
+                    serde_json::from_str::<Vec<Value>>(refs).ok()
+                });
+                if let Some(images) = images {
+                    payload["images"] = json!(images);
+                }
+            }
+        }
+    }
+    let field = match kind {
+        "message" if payload["role"] == "assistant" => "text",
+        "tool_use" => "output",
+        _ => return,
+    };
+    let Some(text) = payload[field]
+        .as_str()
+        .or_else(|| payload["output_preview"].as_str())
+    else {
+        return;
+    };
+    let candidates: Vec<_> = local_image_references(text)
+        .filter_map(|path| from_reference(path, cwd, None))
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    if !payload["images"].is_array() {
+        payload["images"] = json!([]);
+    }
+    if let Some(images) = payload["images"].as_array_mut() {
+        for image in candidates {
+            if !images.iter().any(|existing| {
+                existing["id"] == image["id"] && existing["device_id"] == image["device_id"]
+            }) {
+                images.push(image);
+            }
+        }
+    }
+}
+
+fn local_image_references(text: &str) -> impl Iterator<Item = &str> {
+    let markdown = text.split("![").skip(1).filter_map(|part| {
+        let (_, target) = part.split_once("](")?;
+        let (target, _) = target.split_once(')')?;
+        Some(target.trim().trim_start_matches('<').trim_end_matches('>'))
+    });
+    let urls = text
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, '(' | ')' | '<' | '>' | '`' | '"'))
+        .filter(|part| part.starts_with("file://"));
+    markdown.chain(urls)
+}
+
 /// Images inside a transcript content array (Claude `image`, Codex and
 /// CodeBuddy `input_image`), stored and returned as refs.
 pub fn from_content(content: &Value) -> Vec<Value> {
@@ -235,6 +413,14 @@ pub async fn read(payload: Value) -> (u16, Value) {
 }
 
 fn read_in(root: &Path, payload: Value) -> (u16, Value) {
+    read_with_limit(root, payload, IMAGE_CHUNK_BYTES)
+}
+
+pub(crate) fn read_peer_chunk(id: String, offset: u64) -> (u16, Value) {
+    read_with_limit(&root(), json!({"id": id, "offset": offset}), 64 * 1024)
+}
+
+fn read_with_limit(root: &Path, payload: Value, chunk_bytes: usize) -> (u16, Value) {
     let request: ReadRequest = match serde_json::from_value(payload) {
         Ok(request) => request,
         Err(error) => {
@@ -270,7 +456,7 @@ fn read_in(root: &Path, payload: Value) -> (u16, Value) {
         let mut data = Vec::new();
         if request.offset < size {
             file.seek(SeekFrom::Start(request.offset))?;
-            file.take(IMAGE_CHUNK_BYTES as u64).read_to_end(&mut data)?;
+            file.take(chunk_bytes as u64).read_to_end(&mut data)?;
         }
         Ok((size, data))
     })();
@@ -431,6 +617,22 @@ mod tests {
         let evs = crate::semantic::parse_line(5, Backend::Codebuddy, &line);
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].payload["images"][0]["size"], 4);
+    }
+
+    #[test]
+    fn markdown_references_resolve_against_working_directory_and_deduplicate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("screenshot.png");
+        fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+        let url = url::Url::from_file_path(&path).unwrap();
+        let mut payload = json!({
+            "role": "assistant",
+            "text": format!("![relative](screenshot.png) {url} ![remote](https://example.com/screenshot.png)"),
+        });
+        attach_text_images("message", &mut payload, dir.path().to_str());
+        assert_eq!(payload["images"].as_array().unwrap().len(), 1);
+        assert_eq!(payload["images"][0]["mime"], "image/png");
+        assert!(from_reference("../outside.png", dir.path().to_str(), None).is_none());
     }
 
     #[test]

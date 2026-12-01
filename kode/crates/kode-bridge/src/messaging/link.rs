@@ -144,7 +144,12 @@ async fn incoming(
             if !valid_id(&id) {
                 bail!("invalid workspace request")
             }
-            let result = super::workspaces::execute(hub.clone(), command).await;
+            let result = match command {
+                super::workspaces::Command::SessionImage { message_id, id, offset } if delivery.session_images => {
+                    hub.serve_peer_image(peer, &message_id, id, offset).await
+                }
+                command => super::workspaces::execute(hub.clone(), command).await,
+            };
             Ok(Some(match result {
                 Ok(value) => Frame::WorkspaceResponse {
                     id,
@@ -192,11 +197,12 @@ async fn incoming(
         Frame::Message { message } => {
             let id = message.id.clone();
             match hub.receive(peer, message) {
-                Ok(m) => Ok(Some(Frame::Receipt {
-                    id: m.id,
-                    status: m.status,
-                    detail: m.detail,
-                })),
+                Ok(m) => {
+                    if delivery.session_images && m.status == Status::Received && !m.images.is_empty() {
+                        hub.cache_peer_images(&m);
+                    }
+                    Ok(Some(Frame::Receipt { id: m.id, status: m.status, detail: m.detail }))
+                }
                 Err(e) => Ok(Some(Frame::Receipt {
                     id,
                     status: Status::Rejected,
@@ -235,6 +241,7 @@ const CANCEL_FEATURE: &str = "input_cancellation_v1";
 const DELIVERY_FEATURE: &str = "delivery_observations_v1";
 const QUEUED_MESSAGE_FEATURE: &str = "queued_message_v1";
 const MESSAGE_TITLE_FEATURE: &str = "message_title_v1";
+const SESSION_IMAGE_FEATURE: &str = "session_images_v1";
 #[derive(Default)]
 struct DeliveryLink {
     enabled: bool,
@@ -242,6 +249,7 @@ struct DeliveryLink {
     cancel_enabled: bool,
     cancel_after: String,
     message_titles: bool,
+    session_images: bool,
     queued_messages: bool,
 }
 impl DeliveryLink {
@@ -249,6 +257,7 @@ impl DeliveryLink {
         self.enabled = features.iter().any(|feature| feature == DELIVERY_FEATURE);
         self.cancel_enabled = features.iter().any(|feature| feature == CANCEL_FEATURE);
         self.queued_messages = features.iter().any(|feature| feature == QUEUED_MESSAGE_FEATURE);
+        self.session_images = features.iter().any(|feature| feature == SESSION_IMAGE_FEATURE);
         self.message_titles = features.iter().any(|feature| feature == MESSAGE_TITLE_FEATURE);
     }
 
@@ -265,6 +274,19 @@ impl DeliveryLink {
                 if let Frame::Message { message } = &frame {
                     if !message.interrupt {
                         hub.receipt(peer, &message.id, Status::Rejected, Some("Peer does not support non-interrupting delivery".into()))?;
+                        continue;
+                    }
+                }
+                supported.push(frame);
+            }
+            frames = supported;
+        }
+        if !self.session_images {
+            let mut supported = Vec::with_capacity(frames.len());
+            for frame in frames {
+                if let Frame::Message { message } = &frame {
+                    if !message.images.is_empty() {
+                        hub.receipt(peer, &message.id, Status::Rejected, Some("Peer does not support session images".into()))?;
                         continue;
                     }
                 }
@@ -304,7 +326,7 @@ impl DeliveryLink {
 }
 fn capabilities() -> Frame {
     Frame::Capabilities {
-        features: vec![DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into()],
+        features: vec![DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into()],
     }
 }
 fn check_capabilities(text: &str) -> Result<Vec<String>> {
@@ -579,7 +601,7 @@ mod protocol_tests {
         .is_err());
         assert_eq!(
             check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap(),
-            [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE]
+            [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE]
         );
     }
     #[tokio::test]
@@ -596,6 +618,7 @@ mod protocol_tests {
                 session_id: "worker".into(),
             },
             content: "fixture".into(),
+            images: vec![],
             title: None,
             idempotency_key: "receipt-replay".into(),
             in_reply_to: None,
@@ -783,7 +806,7 @@ mod protocol_tests {
                 let caps = ws.next().await.unwrap().unwrap().into_text().unwrap();
                 assert_eq!(
                     check_capabilities(&caps).unwrap(),
-                    [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE]
+                    [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE]
                 );
                 assert!(tokio::time::timeout(Duration::from_millis(50), ws.next())
                     .await

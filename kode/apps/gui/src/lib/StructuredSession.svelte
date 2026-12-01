@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SessionImages from "./SessionImages.svelte"
   import { onMount, tick } from 'svelte'
   import { invoke } from '@tauri-apps/api/core'
   import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -156,6 +157,7 @@
             <div class="actions"><button type="submit">{tr('acp.submit')}</button><button type="button" onclick={() => respond(p.request_id,formResponse(p,'decline'))}>{tr('acp.decline')}</button><button type="button" onclick={() => respond(p.request_id,formResponse(p,'cancel'))}>{tr('acp.cancel')}</button></div>
           </fieldset></form></article>
       {/if}
+      {#if p.images?.length}<SessionImages images={p.images} />{/if}
     {/each}
   </div>
   <DeviceSubagentsPill session={{ id: sessionId }} {subagents} />

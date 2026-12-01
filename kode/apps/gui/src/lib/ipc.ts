@@ -538,6 +538,8 @@ export const ipc = {
   /** Other desktops on the signed-in account, through the relay's phone API. */
   accountDevices: () =>
     invoke<{ devices: AccountDevice[]; self_device_id: string }>('cloud_account_devices', { request: { action: 'devices' } }),
+  fetchRemoteDeviceImage: (deviceId: string | undefined, imageId: string) =>
+    invoke<{ mime: string; data_base64: string }>('fetch_remote_device_image', { deviceId, imageId }),
   accountDeviceSessions: (deviceId: string) =>
     invoke<{ sessions: AccountDeviceSession[] }>('cloud_account_devices', { request: { action: 'sessions', device_id: deviceId } }),
   accountDeviceHistory: (deviceId: string, sessionId: number, limit = 500) =>

@@ -533,8 +533,11 @@ async fn pending(
 async fn send(
     State(hub): State<Arc<Hub>>,
     h: HeaderMap,
-    Json(req): Json<SendRequest>,
+    Json(mut input): Json<serde_json::Value>,
 ) -> Result<Json<Message>> {
+    let paths = input.as_object_mut().and_then(|object| object.remove("images"));
+    let req: SendRequest = serde_json::from_value(input)
+        .map_err(|error| Error(StatusCode::BAD_REQUEST, error.to_string()))?;
     let source = match auth(&hub, &h)? {
         Principal::Admin => req
             .source
@@ -550,7 +553,12 @@ async fn send(
             id
         }
     };
-    Ok(Json(hub.send(&source, req)?))
+    let images = match paths {
+        Some(paths) => super::ext::session_tools::register_send_images(&hub, &source, paths).await
+            .map_err(|error| Error(error.0, error.1))?,
+        None => vec![],
+    };
+    Ok(Json(hub.send_with_images(&source, req, images)?))
 }
 async fn message(
     State(hub): State<Arc<Hub>>,
@@ -629,6 +637,12 @@ async fn runtime_publish(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(mut inp
     let archived = workspace_document["value"]["global"]["archivedSessionIds"]
         .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
     ctx.runtimes.retire_archived(&ctx, &archived)?;
+    if input.runtime == "dsh" {
+        input = tokio::task::spawn_blocking(move || {
+            crate::session_images::project_dsh_images(&mut input);
+            input
+        }).await.map_err(|error| Error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    }
     let runtime=input.runtime.clone();
     let result=ctx.runtimes.publish(&ctx,input)?;
     if runtime=="gui" {

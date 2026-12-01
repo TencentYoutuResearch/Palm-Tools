@@ -61,7 +61,7 @@ class SessionImageStore {
     final part = File('${file.path}.part');
     final sink = part.openWrite();
     try {
-      await api.downloadImage(ref.id, sink);
+      await api.downloadImage(ref.id, sink, deviceId: ref.deviceId);
       await sink.close();
       return await part.rename(file.path);
     } catch (_) {

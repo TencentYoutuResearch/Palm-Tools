@@ -9,6 +9,7 @@ use std::{collections::HashSet, path::Path, sync::Arc};
 #[serde(tag="action", rename_all="kebab-case", deny_unknown_fields)]
 pub enum Command {
     SessionCatalog { offset: usize },
+    SessionImage { message_id: String, id: String, offset: u64 },
     List,
     Create { path: String, title: Option<String> },
     Rename { id: String, title: String },
@@ -84,6 +85,7 @@ pub(super) fn local(hub: &Hub, command: Command) -> Result<Value> {
     simplify_paths(&mut value);
     let id=match command {
         Command::SessionCatalog { .. } => unreachable!(),
+        Command::SessionImage { .. } => bail!("session images require an authenticated peer"),
         Command::List=>None,
         Command::Create{path,title}=>Some(insert(&mut value,canonical(&path)?,title)?),
         Command::Rename{id,title:name}=>{ if value["tables"]["workspaces"].get(&id).is_none(){bail!("workspace not found on this node")};value["tables"]["workspaces"][&id]["title"]=json!(title(&name)?); value["tables"]["workspaces"][&id]["updatedAt"]=json!(stamp());Some(id) },

@@ -49,7 +49,7 @@ pub fn spawn(
             tracing::debug!(?cwd, %session_id, "no cursor transcript path; semantic tail not spawned");
             return;
         };
-        spawn_path(id, backend, path, bus);
+        spawn_with_cwd(id, backend, path, Some(cwd), bus);
         return;
     }
     // kimi 的 wire.jsonl 不在 jsonl_tail 的路径体系里(那套按 codebuddy/claude 格式解析),
@@ -62,7 +62,7 @@ pub fn spawn(
             tracing::debug!(?cwd, %session_id, "no kimi wire.jsonl; semantic tail not spawned");
             return;
         };
-        spawn_path(id, backend, path, bus);
+        spawn_with_cwd(id, backend, path, Some(cwd), bus);
         return;
     }
     // 优先 cwd 推算路径;文件不存在时全局扫描(处理 resume 时 cwd 被 override 的情况)
@@ -83,15 +83,19 @@ pub fn spawn(
             }
         }
     };
-    spawn_path(id, backend, path, bus);
+    spawn_with_cwd(id, backend, path, Some(cwd), bus);
 }
 
 /// 用 hook 已验证的权威 transcript 路径启动语义 tail。
 /// Cursor 的 metadata watcher 继续读 meta.json，不能被该路径 retarget。
 pub fn spawn_path(id: SessionId, backend: Backend, path: PathBuf, bus: Arc<BridgeBus>) {
+    spawn_with_cwd(id, backend, path, None, bus);
+}
+
+fn spawn_with_cwd(id: SessionId, backend: Backend, path: PathBuf, cwd: Option<PathBuf>, bus: Arc<BridgeBus>) {
     let task_bus = Arc::clone(&bus);
     let task = tokio::spawn(async move {
-        if let Err(e) = run(id, backend, path, task_bus).await {
+        if let Err(e) = run(id, backend, path, cwd, task_bus).await {
             tracing::debug!(error = %e, "semantic tail exited");
         }
     });
@@ -102,6 +106,7 @@ async fn run(
     id: SessionId,
     backend: Backend,
     path: PathBuf,
+    cwd: Option<PathBuf>,
     bus: Arc<BridgeBus>,
 ) -> std::io::Result<()> {
     // Wrapped CLIs may not create the transcript until their first request.
@@ -152,7 +157,10 @@ async fn run(
         if line.is_empty() {
             continue;
         }
-        for env in parse_line(id, backend, line) {
+        for mut env in parse_line(id, backend, line) {
+            crate::session_images::attach_text_images(
+                &env.r#type, &mut env.payload, cwd.as_deref().and_then(std::path::Path::to_str),
+            );
             // Replayed content is useful, but completed historical turns must
             // not drive status or duplicate completion notifications. Codex
             // alone retains the last unmatched start for live-state recovery.
@@ -1919,7 +1927,7 @@ mod tests {
         tokio::fs::write(&path, format!("{line}\n")).await.unwrap();
 
         let bus = Arc::new(BridgeBus::new());
-        let task = tokio::spawn(run(42, Backend::Codebuddy, path.clone(), Arc::clone(&bus)));
+        let task = tokio::spawn(run(42, Backend::Codebuddy, path.clone(), None, Arc::clone(&bus)));
         let events = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 let events = bus.history_for(42, 0, 10);
@@ -1949,7 +1957,7 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         let bus = Arc::new(BridgeBus::new());
-        let task = tokio::spawn(run(43, Backend::Tclaude, path.clone(), Arc::clone(&bus)));
+        let task = tokio::spawn(run(43, Backend::Tclaude, path.clone(), None, Arc::clone(&bus)));
         // No real CLI is invoked. Exceed the former 30-second retry deadline.
         sleep(Duration::from_secs(31)).await;
         assert!(!task.is_finished());
@@ -2000,7 +2008,7 @@ mod tests {
             .unwrap();
 
         let bus = Arc::new(BridgeBus::new());
-        let task = tokio::spawn(run(43, Backend::Codex, path.clone(), Arc::clone(&bus)));
+        let task = tokio::spawn(run(43, Backend::Codex, path.clone(), None, Arc::clone(&bus)));
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 if bus.history_for(43, 0, 10).iter().any(|event| {
