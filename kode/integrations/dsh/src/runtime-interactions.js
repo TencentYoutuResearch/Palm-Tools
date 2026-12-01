@@ -35,13 +35,15 @@ export function installRuntimeInteractions(ctx, bridge) {
     const original = service[method]
     const wrapper = function(request) {
       if (!(bridge.mobileEnabled || bridge.guiEnabled || (approval && ctx.get?.('webServer'))) || !request.agent) return original.call(this, request)
-      const copy = { ...request, [ownership]: true }
+      const copy = Object.fromEntries(Object.entries(request).filter(([key, value]) => key === 'agent' || key === 'signal' || value !== undefined))
+      copy[ownership] = true
       return original.call(this, copy)
     }
     service[method] = wrapper
     disposers.push(() => { if (service[method] === wrapper) service[method] = original })
     const stop = ctx.on(event, async (request, next) => {
       if (!request[ownership]) return next()
+      delete request[ownership]
       const id = randomUUID(), sessionId = request.agent.id, ui = new AbortController(), outerSignal = request.signal
       let resolveMobile, rejectMobile
       const mobile = new Promise((resolve, reject) => { resolveMobile = resolve; rejectMobile = reject })

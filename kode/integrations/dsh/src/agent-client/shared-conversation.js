@@ -33,10 +33,14 @@
       (p.options ?? []).map((option, index) => h(Button, { key: index, onClick: () => void act('answer', { question_id: id, choice_index: index, submit: true }) }, typeof option === 'string' ? option : option.label ?? option.text)),
       (done || resolved) && h('p', { role: 'status', className: 'kode-config-note' }, '已处理'), h(Failure, { text: error }))
   }
+  const emptyLocalStatuses = new Map(), emptyLocalSubscribe = () => () => {}, emptyLocalSnapshot = () => emptyLocalStatuses
   function LocalApprovals({ sessionId }) {
+    const statusSource = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('uiSession')?.sessionStatus : undefined
+    const nativePending = useSyncExternalStore(statusSource?.subscribe ?? emptyLocalSubscribe, statusSource?.getSnapshot ?? emptyLocalSnapshot)?.get?.(sessionId)?.pendingInteraction?.kind === 'approval'
     const host = transport?.current ?? 'local'
     const [rows, setRows] = useState([])
     useEffect(() => {
+      if (nativePending) { setRows([]); return }
       const controller = new AbortController()
       let timer
       const refresh = async () => {
@@ -52,7 +56,8 @@
       }
       void refresh()
       return () => { controller.abort(); clearTimeout(timer) }
-    }, [sessionId, host])
+    }, [sessionId, host, nativePending])
+    if (nativePending) return null
     const operate = async (_, payload) => {
       const response = await fetchHost('/api/kode/shared-session', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'local_approval', session_id: sessionId, payload }) }, host)
       if (!response.ok) throw new Error((await parseHostJson(response)).error ?? '审批提交失败')

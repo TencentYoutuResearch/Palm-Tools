@@ -3002,3 +3002,49 @@ test('reports with a Kode source fold even without the legacy heading, relay env
   const plain = internalTree(c, 'user', '帮我看看【关注 · 一个词】的意思')
   assert.notEqual(plain.tree?.type?.name, 'InternalDisclosure', 'a human message mentioning the template is not a report')
 })
+
+test('bot avatars and pending badges aggregate side sessions and fresh bot-home sessions while LocalApprovals yields to native DSH approval', () => {
+  let statuses = new Map(), catalogById = {}
+  const scope = {
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    AgentAvatar: 'AgentAvatar',
+    pendingBadges: { approval: {}, 'plan-review': {}, question: {} },
+    emptyAvatarSubscribe: () => () => {},
+    emptyAvatarSnapshot: () => new Map(),
+    emptyAvatarListSnapshot: () => ({ byId: {} }),
+    useSyncExternalStore: (_sub, get) => get(),
+    useState: val => [typeof val === 'function' ? val() : val, () => {}],
+    useEffect: () => {},
+    transport: { current: 'local' },
+    avatarContext: {
+      get: name => name === 'uiSession' ? { sessionStatus: { subscribe: () => () => {}, getSnapshot: () => statuses } } : undefined,
+      sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: catalogById }) } },
+    },
+  }
+  vm.runInNewContext(`${source.slice(source.indexOf('  function useSessionStatuses('), source.indexOf('  function BotsNavTrailing('))}
+${source.slice(source.indexOf('  function botProfile('), source.indexOf('  function BotAvatarPicker('))}
+${source.slice(source.indexOf('  const emptyLocalStatuses'), source.indexOf('  function SharedConversation('))}
+Object.assign(globalThis, { botPendingSessions, BotAvatar, LocalApprovals })`, scope)
+
+  const bot = { id: 'pm', agent_type: 'claude', avatar: 'ava1', home: '/bots/pm', main_session_id: 'main', sessions: [{ id: 'main' }, { id: 'watch-1' }] }
+  catalogById = {
+    'fresh-home': { id: 'fresh-home', cwd: '/bots/pm/sub', running: false },
+    'sub-child': { id: 'sub-child', cwd: '/bots/pm', parentSessionId: 'main' },
+  }
+  statuses = new Map([
+    ['fresh-home', { pendingInteraction: { kind: 'approval' } }],
+    ['sub-child', { pendingInteraction: { kind: 'question' } }],
+  ])
+  assert.deepEqual(Array.from(scope.botPendingSessions(bot, statuses, catalogById), r => `${r.id}:${r.kind}`), ['fresh-home:approval'])
+  assert.equal(scope.BotAvatar({ bot }).props.status, 'awaiting')
+
+  statuses = new Map([['watch-1', { running: true }]])
+  assert.equal(scope.BotAvatar({ bot }).props.status, 'running')
+
+  statuses = new Map([['watch-1', { completionUnread: true, running: false }]])
+  assert.equal(scope.BotAvatar({ bot }).props.status, 'done')
+
+  statuses = new Map([['main', { pendingInteraction: { kind: 'approval' } }]])
+  assert.equal(scope.LocalApprovals({ sessionId: 'main' }), null, 'yields to DSH native ApprovalPanel when pendingInteraction is active')
+  assert.deepEqual(Array.from(scope.LocalApprovals({ sessionId: 'other' })), [], 'stays available as fallback when native pendingInteraction is absent')
+})
