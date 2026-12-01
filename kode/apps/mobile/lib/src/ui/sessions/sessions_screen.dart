@@ -324,7 +324,16 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                 final workspaceSessions = filtered
                     .where((s) => !botSessionIds.contains(s.id))
                     .toList();
-                final groups = _buildGroups(workspaceSessions);
+                final childrenByParent = _childSessionsByParent(
+                  workspaceSessions,
+                );
+                final nested = {
+                  for (final rows in childrenByParent.values)
+                    for (final s in rows) s.id,
+                };
+                final groups = _buildGroups(
+                  workspaceSessions.where((s) => !nested.contains(s.id)).toList(),
+                );
 
                 if (!_groupsInitialized) {
                   _groupsInitialized = true;
@@ -365,6 +374,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                         for (var i = 0; i < groups.length; i++) ...[
                           _PathGroupCard(
                             group: groups[i],
+                            childrenByParent: childrenByParent,
                             expanded: _expandedGroups.contains(groups[i].key),
                             onToggle: () {
                               setState(() {
@@ -701,10 +711,12 @@ class _ConnBanner extends StatelessWidget {
 
 class _PathGroupCard extends StatelessWidget {
   final _SessionGroup group;
+  final Map<int, List<SessionDto>> childrenByParent;
   final bool expanded;
   final VoidCallback onToggle;
   const _PathGroupCard({
     required this.group,
+    this.childrenByParent = const {},
     required this.expanded,
     required this.onToggle,
   });
@@ -802,7 +814,10 @@ class _PathGroupCard extends StatelessWidget {
               color: colors.outlineVariant.withValues(alpha: 0.32),
             ),
             for (var i = 0; i < group.sessions.length; i++) ...[
-              _SessionTile(s: group.sessions[i]),
+              _SessionTreeTile(
+                session: group.sessions[i],
+                childrenByParent: childrenByParent,
+              ),
               if (i != group.sessions.length - 1)
                 Divider(
                   height: 1,
@@ -819,8 +834,125 @@ class _PathGroupCard extends StatelessWidget {
   }
 }
 
+/// Sessions started by another listed session, by parent id. A child whose
+/// parent chain loops or leaves the list stays a top-level row.
+Map<int, List<SessionDto>> _childSessionsByParent(List<SessionDto> sessions) {
+  final byId = {for (final s in sessions) s.id: s};
+  bool rooted(SessionDto s) {
+    final seen = <int>{s.id};
+    var current = s;
+    while (true) {
+      final parent = byId[current.parentSessionId];
+      if (parent == null) return true;
+      if (!seen.add(parent.id)) return false;
+      current = parent;
+    }
+  }
+
+  final children = <int, List<SessionDto>>{};
+  for (final s in sessions) {
+    final parent = s.parentSessionId;
+    if (parent == null || parent == s.id || !byId.containsKey(parent)) continue;
+    if (!rooted(s)) continue;
+    children.putIfAbsent(parent, () => <SessionDto>[]).add(s);
+  }
+  for (final rows in children.values) {
+    rows.sort((a, b) => b.id.compareTo(a.id));
+  }
+  return children;
+}
+
+/// A session row followed by its folded child sessions, recursively.
+class _SessionTreeTile extends StatefulWidget {
+  final SessionDto session;
+  final Map<int, List<SessionDto>> childrenByParent;
+  final int depth;
+  const _SessionTreeTile({
+    required this.session,
+    required this.childrenByParent,
+    this.depth = 0,
+  });
+
+  @override
+  State<_SessionTreeTile> createState() => _SessionTreeTileState();
+}
+
+class _SessionTreeTileState extends State<_SessionTreeTile> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final children =
+        widget.childrenByParent[widget.session.id] ?? const <SessionDto>[];
+    final running = children.where((s) => s.status == 'busy').length;
+    final indent = 14.0 + 18.0 * widget.depth;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.only(left: 18.0 * widget.depth),
+          child: _SessionTile(s: widget.session),
+        ),
+        if (children.isNotEmpty) ...[
+          InkWell(
+            key: ValueKey('session-children-${widget.session.id}'),
+            onTap: () => setState(() => _open = !_open),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(indent + 48, 0, 14, 10),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.subdirectory_arrow_right_rounded,
+                    size: 15,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    running > 0
+                        ? '${children.length} 个子会话 · $running 个运行中'
+                        : '${children.length} 个子会话',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: running > 0
+                          ? colors.primary
+                          : colors.onSurfaceVariant,
+                    ),
+                  ),
+                  Icon(
+                    _open
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_open)
+            for (final child in children)
+              _SessionTreeTile(
+                session: child,
+                childrenByParent: widget.childrenByParent,
+                depth: widget.depth + 1,
+              ),
+        ],
+      ],
+    );
+  }
+}
+
 String _sessionMetaLine(SessionDto s) {
   final parts = <String>[];
+  if (s.parentSessionId != null) {
+    parts.add(switch (s.childKind) {
+      'subtask' => '子任务',
+      'watch' => '关注',
+      _ => '协作会话',
+    });
+  }
   final backendLabel = backendIdentity(s.backendKey).label;
   if (s.botName != null && s.botName!.trim().isNotEmpty) {
     parts.add(s.botName!.trim());

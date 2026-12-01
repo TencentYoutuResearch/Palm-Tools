@@ -267,6 +267,7 @@ impl Client {
             }
             let mut env = EventEnvelope::new(self.local_id, kind, payload);
             crate::session_relay::annotate(&mut env);
+            crate::session_subagents::annotate_report(&mut env);
             ctx.bus.emit(env);
         }
     }

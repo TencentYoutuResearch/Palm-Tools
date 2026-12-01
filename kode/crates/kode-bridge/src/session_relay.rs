@@ -114,6 +114,8 @@ pub(crate) fn attach_tool(payload: &mut Value, name: &str, input: &Value) {
     if let (Some(relay), Some(payload)) = (tool(name, input), payload.as_object_mut()) {
         payload.insert("relay_tool".into(), relay);
     }
+    // Every tool card passes here; in-process subagent starts are annotated too.
+    crate::session_subagents::attach_tool(payload, name, input);
 }
 
 fn cap(text: &str) -> String {

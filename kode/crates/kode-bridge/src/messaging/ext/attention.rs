@@ -62,6 +62,9 @@ pub fn post_to_main(hub: &Hub, bot: &str, text: String, rid: String, except: Opt
         return true;
     }
     let (except_id, except_uuid) = except.unwrap_or_default();
+    // Typed-in text is still Kode's, not the user's: runtimes that keep
+    // message sources record it as a report.
+    let (report_kind, report_title) = report_source(&text);
 
     let snapshots = ctx.runtimes.snapshots();
     let index = hub
@@ -84,7 +87,7 @@ pub fn post_to_main(hub: &Hub, bot: &str, text: String, rid: String, except: Opt
         .filter(|id| *id != except_id)
     {
         tokio::spawn(async move {
-            if let Err(e) = ctx.runtimes.command(id, "input", json!({"text": text}), &rid).await {
+            if let Err(e) = ctx.runtimes.command(id, "input", json!({"text": text, "report_kind": report_kind, "report_title": report_title}), &rid).await {
                 tracing::warn!(error=%e, "message not posted to the bot's main conversation");
             }
         });
@@ -101,7 +104,7 @@ pub fn post_to_main(hub: &Hub, bot: &str, text: String, rid: String, except: Opt
         tokio::spawn(async move {
             if let Err(e) = ctx
                 .runtimes
-                .request("dsh", None, "bot_report", json!({"session_id": session_id, "text": text}), &rid)
+                .request("dsh", None, "bot_report", json!({"session_id": session_id, "text": text, "report_kind": report_kind, "report_title": report_title}), &rid)
                 .await
             {
                 tracing::warn!(error=%e, "message not delivered to the bot's unloaded dsh conversation");
@@ -184,4 +187,25 @@ pub fn post_to_main(hub: &Hub, bot: &str, text: String, rid: String, except: Opt
     }
 
     false
+}
+
+/// `(report_kind, title)` of text Kode posts into a main conversation.
+fn report_source(text: &str) -> (String, String) {
+    let report = crate::session_subagents::report(text, Some("system")).unwrap_or_default();
+    (
+        report["kind"].as_str().unwrap_or("system").to_owned(),
+        report["title"].as_str().unwrap_or("Kode 通知").to_owned(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::report_source;
+
+    #[test]
+    fn typed_in_reports_keep_their_kind_and_title() {
+        assert_eq!(report_source("【关注 · 企业微信】你在独立会话里完成了这次关注任务，原始结论如下。"), ("watch".into(), "关注 · 企业微信".into()));
+        assert_eq!(report_source("【任务卡住 · 发布】执行它的会话已经 3 小时没有动静。"), ("subtask".into(), "任务卡住 · 发布".into()));
+        assert_eq!(report_source("Something Kode noticed"), ("system".into(), "系统通知".into()));
+    }
 }

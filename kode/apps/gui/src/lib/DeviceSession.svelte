@@ -20,6 +20,8 @@
   import Icon, { type IconName } from './Icon.svelte'
   import AvatarSprite from './AvatarSprite.svelte'
   import ToolOutputBlock from './ToolOutputBlock.svelte'
+  import DeviceSubagentsPill from './DeviceSubagentsPill.svelte'
+  import { reportOf } from './subagents'
   import LinkedText from './LinkedText.svelte'
   import ConfirmDialog from './ConfirmDialog.svelte'
   import { avatarLibrary, resolveBackgroundMedia } from './avatars'
@@ -70,8 +72,10 @@
     workerScoped?: boolean
     onClose: () => void
     onChanged?: () => void
+    /** Opens another session of this device in place (a child from the subagent pill). */
+    onOpenSession?: (session: AccountDeviceSession) => void
   }
-  let { device, session, sessions, workerScoped = false, onClose, onChanged }: Props = $props()
+  let { device, session, sessions, workerScoped = false, onClose, onChanged, onOpenSession }: Props = $props()
   let tr = $derived.by(() => {
     void $currentLocale
     return t
@@ -608,7 +612,17 @@
 
 {#snippet renderItem(entry: ItemEntry)}
   {@const p = entry.item.payload}
-  {#if entry.item.type === 'message' && p.relay}
+  {#if entry.item.type === 'message' && reportOf(p)}
+    {@const report = reportOf(p)!}
+    <details class="report">
+      <summary>
+        <Icon name="bell" size={12} />
+        <strong>{report.title || tr('devices.report.system')}</strong>
+        {#if formatTime(p.timestamp_ms)}<span class="muted small">{formatTime(p.timestamp_ms)}</span>{/if}
+      </summary>
+      <div class="markdown" use:externalLinks>{@html renderMessageMarkdown(report.body)}</div>
+    </details>
+  {:else if entry.item.type === 'message' && p.relay}
     {@const content = String(p.relay.content ?? '')}
     {@const long = isLongRelayContent(content)}
     <article class="relay">
@@ -889,6 +903,14 @@
     {@render renderEntries(entries)}
   </div>
 
+  <DeviceSubagentsPill
+    {session}
+    {sessions}
+    onOpenSession={(id) => {
+      const child = sessions.find((row) => row.id === id)
+      if (child) onOpenSession?.(child)
+    }}
+  />
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <form class="composer" onsubmit={(e) => { e.preventDefault(); void send() }}>
     {#if attachments.length > 0}
@@ -973,6 +995,10 @@
   article { max-width: 860px; margin: 0 auto 12px; padding: 12px 16px; border: 1px solid var(--bd-default); border-radius: var(--rad-lg); background: var(--bg-card); }
   article.user { background: var(--bg-base); }
   article.relay { border-color: var(--acc-soft); background: var(--bg-base); }
+  details.report { max-width: 860px; margin: 0 auto 12px; padding: 8px 14px; border: 1px dashed var(--bd-default); border-radius: var(--rad-lg); background: var(--bg-base); color: var(--fg-secondary); }
+  details.report summary { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: var(--fs-sm); }
+  details.report summary .muted { margin-left: auto; }
+  details.report .markdown { margin-top: 6px; color: var(--fg-primary); }
   article.ask { border-color: var(--st-warn); }
   .relay-head, .message-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 2px; }
   .relay-head > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

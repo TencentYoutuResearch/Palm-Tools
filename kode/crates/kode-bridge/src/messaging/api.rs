@@ -198,6 +198,7 @@ fn document_key(key: &str) -> Result<()> {
         "agents"
             | "ssh-hosts"
             | "session-index"
+            | "session-tree"
             | "workspaces"
             | "bot-connectors"
             | "bot-voice"

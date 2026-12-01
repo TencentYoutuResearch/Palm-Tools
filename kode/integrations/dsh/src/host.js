@@ -123,8 +123,9 @@ export async function apply(ctx, config = {}) {
     if (tapd) webCtx.effect(() => registerTapdApi(webCtx, tapd), 'kode.tapd-api')
     const { registerProjectHosts } = await import('./project-hosts.js')
     await registerProjectHosts(webCtx, { ...runtimeConfig, backendClient: admin })
-    const { registerMessagingApi, syncSessionTitles } = await import('./messaging-api.js')
+    const { registerMessagingApi, registerSessionTreeApi, syncSessionTitles } = await import('./messaging-api.js')
     webCtx.effect(() => registerMessagingApi(webCtx, admin, node.node_id), 'kode.messaging-directory-api')
+    webCtx.effect(() => registerSessionTreeApi(webCtx, admin), 'kode.session-tree-api')
     webCtx.inject(['sessionController'], sessionCtx => sessionCtx.effect(() => {
       const lifetime = new AbortController()
       const task = syncSessionTitles(sessionCtx.sessionController, admin, new Set(Object.keys(tokens)), lifetime.signal).catch(error => { if (!lifetime.signal.aborted) ctx.logger.warn('Kode session name sync failed: %s', error.message) })

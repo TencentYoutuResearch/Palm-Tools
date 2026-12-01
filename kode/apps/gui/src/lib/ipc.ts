@@ -4,6 +4,7 @@
 import { invoke, Channel } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
+import type { SubagentRecord } from './subagents'
 
 export type SessionId = number
 
@@ -1808,5 +1809,10 @@ export type AccountDeviceSession = {
   bot_kind?: string | null
   avatar_id?: string | null
   banner?: string | null
+  /** Session that started this one, and how (`helper` | `subtask` | `watch`). */
+  parent_session_id?: number | null
+  child_kind?: string | null
+  /** Children the session's Agent runs in-process. */
+  subagents?: SubagentRecord[] | null
 }
 export type AccountDeviceEvent = { type: string; ts: number; session_id?: number; payload: Record<string, any> }

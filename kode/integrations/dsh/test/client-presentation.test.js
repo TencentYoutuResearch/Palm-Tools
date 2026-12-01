@@ -2972,3 +2972,27 @@ test('L1: review link rows carry no trailing arrow', () => {
   assert.doesNotMatch(row, /trailing:|IconChevronRight/, 'the whole row opens the link; × is its only action')
   assert.match(row, /remove: dismissal\.props\(/)
 })
+
+test('legacy watch reports render as disclosures without model instructions', () => {
+  const c = client()
+  const { tree } = internalTree(c, 'user', '【关注 · 企业微信】你在独立会话里完成了这次关注任务，原始结论如下。请提炼核心结论（无需重复派发）：\n\n已更新台账。')
+  const visible = visibleText(tree)
+  assert.match(visible, /企业微信.*已更新台账/)
+  assert.doesNotMatch(visible, /请提炼|无需重复派发/)
+})
+test('Claude task notifications expose summaries without protocol IDs', () => {
+  const c = client()
+  const { tree } = internalTree(c, 'user', '<task-notification>\n<task-id>private-id</task-id>\n<status>completed</status>\n<summary>Review complete</summary>\n<result>Two findings</result>\n</task-notification>')
+  const visible = visibleText(tree)
+  assert.match(visible, /已完成[\s\S]*Review complete[\s\S]*Two findings/)
+  assert.doesNotMatch(visible, /private-id/)
+})
+test('reports with a Kode source fold even without the legacy heading, relay envelopes stay relay cards', () => {
+  const c = client()
+  const { tree } = internalTree(c, 'context', '任务看板：已完成 3 项', { source: { kind: 'agent-message', form: 'relay', reportKind: 'subtask', title: '任务 · 发布' } })
+  assert.equal(tree.type.name, 'InternalDisclosure')
+  assert.equal(tree.props.section.tag, 'report')
+  assert.match(visibleText(tree), /任务 · 发布[\s\S]*已完成 3 项/)
+  const plain = internalTree(c, 'user', '帮我看看【关注 · 一个词】的意思')
+  assert.notEqual(plain.tree?.type?.name, 'InternalDisclosure', 'a human message mentioning the template is not a report')
+})

@@ -243,6 +243,11 @@ impl Registry {
             let (cursor, kind, payload) = row?;
             let mut event = EventEnvelope::new(id, kind, serde_json::from_str(&payload)?);
             event.ts = cursor;
+            // Events stored before annotations existed get them on read.
+            if event.payload["relay"].is_null() {
+                crate::session_relay::annotate(&mut event);
+            }
+            crate::session_subagents::annotate_report(&mut event);
             Ok(event)
         })
         .collect()
@@ -404,9 +409,13 @@ impl Registry {
                             r.get(0)
                         })?;
                     let timestamp = crate::now_ms().max(last + 1);
-                    let changed=tx.execute("INSERT OR IGNORE INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES(?1,?2,?3,?4,?5)",params![id,event.key,event.kind,serde_json::to_string(&event.payload)?,timestamp])?;
+                    // Runtimes publish plain chat; clients read the same
+                    // relay/report annotations as on transcript sessions.
+                    let mut env = EventEnvelope::new(id, event.kind, event.payload);
+                    crate::session_relay::annotate(&mut env);
+                    crate::session_subagents::annotate_report(&mut env);
+                    let changed=tx.execute("INSERT OR IGNORE INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES(?1,?2,?3,?4,?5)",params![id,event.key,env.r#type,serde_json::to_string(&env.payload)?,timestamp])?;
                     if changed > 0 {
-                        let mut env = EventEnvelope::new(id, event.kind, event.payload);
                         env.ts = timestamp;
                         emitted.push(env);
                     }

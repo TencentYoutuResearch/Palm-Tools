@@ -27,6 +27,7 @@ pub use ssh::Tunnel as SshTunnel;
 mod store;
 mod session_catalog;
 mod session_visibility;
+pub(crate) mod session_tree;
 pub use session_visibility::filter_visible_runtime_sessions;
 pub(crate) use session_visibility::project_ctx_sessions;
 mod transcript;

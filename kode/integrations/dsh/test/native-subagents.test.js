@@ -58,3 +58,30 @@ test('replayed and stopped child observations survive the session summary JSON r
   const summary = { projections: { values: { kodeNativeSubagents: nativeSubagentsProjection.wire.view(state) } } }
   assert.deepEqual(JSON.parse(JSON.stringify(summary)), summary)
 })
+
+test('Claude Task and Agent calls become standard child records with prompt, model and output', async () => {
+  const { acpTaskSubagents, sessionSubagents, subagentToolMeta } = await import('../src/native-subagents.js')
+  assert.deepEqual(subagentToolMeta('Task', '{"description":"Trace audio","prompt":"Find the delay","subagent_type":"Explore","model":"haiku"}'),
+    { title: 'Trace audio', kind: 'Explore', model: 'haiku', prompt: 'Find the delay' })
+  assert.equal(subagentToolMeta('Read', {}), undefined)
+  const calls = new Set()
+  const [started] = acpTaskSubagents({ sessionUpdate: 'tool_call', toolCallId: 'tu-1', _meta: { claudeCode: { toolName: 'Task' } }, rawInput: { description: 'Audit', prompt: 'Audit it' } }, calls)
+  assert.deepEqual(started, { id: 'tu-1', name: 'Audit', task: 'Audit it', model: undefined, status: 'running' })
+  const [done] = acpTaskSubagents({ sessionUpdate: 'tool_call_update', toolCallId: 'tu-1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'All good' } }] }, calls)
+  assert.equal(done.status, 'completed')
+  assert.equal(done.text, 'All good')
+  assert.deepEqual(acpTaskSubagents({ sessionUpdate: 'tool_call', toolCallId: 'other', _meta: { claudeCode: { toolName: 'Bash' } } }, calls), [])
+  const [background] = acpTaskSubagents({ sessionUpdate: 'tool_call_update', toolCallId: 'tu-1', status: 'completed', rawOutput: 'Async agent launched successfully' }, calls)
+  assert.equal(background.status, 'running', 'a background launch is still working')
+
+  const events = [
+    { seq: 1, time: 1000, type: 'tool/call', data: { callId: 'call-a', name: 'Agent', arguments: '{"description":"Trace rewards","prompt":"Why?","model":"sonnet"}' } },
+    { seq: 2, time: 4000, type: 'tool/result', data: { message: { toolCallId: 'call-a', content: [{ type: 'text', text: 'Because.' }] } } },
+    { seq: 3, time: 5000, type: 'plugin:kode/subagent-update', data: { id: 'codex-child', name: 'Reviewer', task: 'Review', status: 'completed', text: 'LGTM', at: 5000 } },
+    { seq: 4, time: 6000, type: 'tool/call', data: { callId: 'call-b', name: 'Task', arguments: '{"description":"Still going"}' } },
+  ]
+  const records = sessionSubagents(events, { live: true })
+  assert.deepEqual(records.map(row => [row.id, row.title, row.status]), [['call-a', 'Trace rewards', 'completed'], ['codex-child', 'Reviewer', 'completed'], ['call-b', 'Still going', 'working']])
+  assert.deepEqual({ model: records[0].model, prompt: records[0].prompt, output: records[0].output, started: records[0].started_at, updated: records[0].updated_at }, { model: 'sonnet', prompt: 'Why?', output: 'Because.', started: 1000, updated: 4000 })
+  assert.equal(sessionSubagents(events)[2].status, 'failed', 'an unfinished call of a stopped session is not shown as running')
+})

@@ -20,6 +20,7 @@ import 'session_model_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:flutter/services.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
@@ -38,6 +39,7 @@ import 'speech_locale.dart';
 import 'session_send_button.dart';
 import 'session_glass_layout.dart';
 import 'session_relay_cards.dart';
+import 'session_subagents_sheet.dart';
 import 'transcript_turns.dart';
 import 'transcript_widgets.dart';
 
@@ -871,6 +873,15 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     }
   }
 
+  /// A child session opens as its own conversation, with its own pill.
+  void _openChildSession(int id) {
+    _dismissKeyboard();
+    final sessions = ref.read(sessionsProvider.notifier);
+    GoRouter.of(context)
+        .push('/sessions/$id')
+        .whenComplete(() => sessions.refresh(showLoading: false));
+  }
+
   @override
   Widget build(BuildContext context) {
     final metaModel = _meta['model'] as String? ?? '';
@@ -996,6 +1007,18 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               ),
               if (attentionKind != null) _AttentionBanner(kind: attentionKind),
             ],
+          ),
+          aboveComposer: SessionSubagentsBar(
+            items: subagentItemsFor(
+              summary,
+              widget.sessionId,
+              sessionList,
+              fromHistory: subagentsFromEvents([
+                for (final item in _items)
+                  if (item.type == 'tool_use') (item.type, item.ts, item.payload),
+              ]),
+            ),
+            onOpenSession: _openChildSession,
           ),
           composer: GlassSurface(
             key: const ValueKey('session-floating-composer'),
@@ -1162,6 +1185,13 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         final role = item.payload['role'] as String? ?? '?';
         final text = item.payload['text'] as String? ?? '';
         final incoming = item.payload['relay'];
+        final report = incoming is Map ? null : reportOf(item.payload);
+        if (report != null) {
+          return ReportMessageCard(
+            report: report,
+            timestamp: (item.payload['timestamp_ms'] as num?)?.toInt(),
+          );
+        }
         if (role == 'user' && incoming is Map) {
           return RelayMessageCard(
             relay: Map<String, dynamic>.from(incoming),

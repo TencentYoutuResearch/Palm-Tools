@@ -21,7 +21,7 @@
     "test:chooser-history": "node --experimental-strip-types --test tests/backend_chooser_history.test.ts",
     "test:file-drop": "node --experimental-strip-types --test tests/file_drop.test.ts tests/platform_drag_config.test.ts tests/workspace_drop.test.ts tests/workspace_drag.test.ts",
     "test:rename-sync": "node --experimental-strip-types --test tests/rename_sync.test.ts",
-    "test:devices": "node --experimental-strip-types --test tests/device_timeline.test.ts tests/device_transcript.test.ts",
+    "test:devices": "node --experimental-strip-types --test tests/device_timeline.test.ts tests/device_transcript.test.ts tests/subagents.test.ts",
     "test:monitor-groups": "node --experimental-strip-types --test tests/monitor_groups.test.ts",
     "test:monitor-attachments": "node --experimental-strip-types --test tests/monitor_attachments.test.ts",
     "test:message-text": "node --experimental-strip-types --test tests/message_text.test.ts",

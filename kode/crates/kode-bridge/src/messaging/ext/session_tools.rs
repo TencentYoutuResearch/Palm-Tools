@@ -931,6 +931,18 @@ async fn exec_sessions_create(
         },
     )?;
 
+    crate::messaging::session_tree::link(
+        &hub.store,
+        crate::messaging::session_tree::Link {
+            child: &target_session_id,
+            child_id: runtime_public_id,
+            parent: &caller.session_id,
+            parent_id: None,
+            kind: if task_id.is_some() { "subtask" } else { "helper" },
+            title: &title,
+        },
+    );
+
     // A bot hears back from its helper when the helper's turn ends, whether or
     // not it remembers to reply.
     if bot.is_some() {

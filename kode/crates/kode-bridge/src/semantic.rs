@@ -214,6 +214,7 @@ pub fn parse_line(id: SessionId, backend: Backend, line: &str) -> Vec<EventEnvel
         Backend::Opencode => vec![],
     };
     events.iter_mut().for_each(crate::session_relay::annotate);
+    events.iter_mut().for_each(crate::session_subagents::annotate_report);
     events
 }
 
@@ -554,6 +555,9 @@ fn parse_claude(id: SessionId, line: &str) -> Vec<EventEnvelope> {
 
     if let Some(content) = msg.content {
         if let Some(s) = content.as_str() {
+            if role == "user" {
+                out.extend(crate::session_subagents::notification(id, s));
+            }
             // user 命令前缀(<command-name> 等)直接跳
             if !s.trim_start().starts_with('<') {
                 text_parts.push(s.to_string());
@@ -567,6 +571,9 @@ fn parse_claude(id: SessionId, line: &str) -> Vec<EventEnvelope> {
                 match item_ty {
                     "text" => {
                         if let Some(t) = obj.get("text").and_then(|v| v.as_str()) {
+                            if role == "user" {
+                                out.extend(crate::session_subagents::notification(id, t));
+                            }
                             if !t.trim_start().starts_with('<') {
                                 text_parts.push(t.to_string());
                             }

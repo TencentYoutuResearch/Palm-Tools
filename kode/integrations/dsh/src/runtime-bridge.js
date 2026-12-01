@@ -12,6 +12,7 @@ import { ensureCursorCliChat } from './cursor-storage.js'
 import { updateOpenTabs } from './saved-session-state.js'
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { installRuntimeInteractions, questionSchema, questionAnswer } from './runtime-interactions.js'
+import { sessionSubagents, subagentToolMeta } from './native-subagents.js'
 
 export function permissionSnapshot(service, session, row) {
   if (!service) return {}
@@ -26,9 +27,13 @@ export function projectSessionEvent(event, messageId) {
   if (event.type === 'user/message' || event.type === 'assistant/message') {
     const message = event.type === 'user/message' ? data : data.message
     if (!message) return []
-    return [{ key, kind: 'message', payload: { id: messageId ?? message.id ?? key, role: event.type === 'user/message' ? 'user' : 'assistant', text: textOf(message.content), content: message.content, source_kind: message.source?.kind, streaming: false } }]
+    return [{ key, kind: 'message', payload: { id: messageId ?? message.id ?? key, role: event.type === 'user/message' ? 'user' : 'assistant', text: textOf(message.content), content: message.content, source_kind: message.source?.kind,
+      ...(message.source?.reportKind ? { source_report_kind: message.source.reportKind, source_title: message.source.title } : {}), streaming: false } }]
   }
-  if (event.type === 'tool/call') return [{ key, kind: 'tool_use', payload: { id: data.callId, name: data.name, input: data.arguments, status: 'running' } }]
+  if (event.type === 'tool/call') {
+    const subagent = subagentToolMeta(data.name, data.arguments)
+    return [{ key, kind: 'tool_use', payload: { id: data.callId, name: data.name, input: data.arguments, status: 'running', ...(subagent ? { subagent } : {}) } }]
+  }
   if (event.type === 'tool/result') return [{ key, kind: 'tool_use', payload: { id: data.message?.toolCallId ?? data.message?.source?.callId, output: textOf(data.message?.content ?? data.content), status: data.message?.isError || data.isError ? 'error' : 'ok' } }]
   if (event.type === 'turn/start' || event.type === 'turn/end') return [{ key, kind: 'session.status', payload: { status: event.type === 'turn/start' ? 'busy' : 'idle' } }]
   if (event.type === 'plugin:kode/shared-interaction') return data.state === 'open'
@@ -152,7 +157,7 @@ export class RuntimeBridge {
       const extra = [...(this.extra.get(row.sessionId) ?? [])]
       const committed = new Set(projected.filter(event => event.kind === 'message' && event.payload.streaming === false).map(event => event.payload.id))
       const publication = [...projected, ...extra.filter(event => !committed.has(event.payload.id))]
-      const dto = this.projection(row, agent)
+      const dto = { ...this.projection(row, agent), subagents: sessionSubagents(observed.events, { live: agent?.status === 'running' }) }
       for (let offset = 0; offset < Math.max(1, publication.length); offset += 128) {
         const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [{ session_id: row.sessionId, dto, events: publication.slice(offset, offset + 128) }] })
         this.ids.set(row.sessionId, response.sessions[0].id)
@@ -260,7 +265,7 @@ export class RuntimeBridge {
     if (kind === 'bot_report') {
       if (typeof payload.session_id !== 'string' || !payload.session_id.trim()) throw new Error('Bot main session identity required')
       if (typeof payload.text !== 'string' || !payload.text.trim()) throw new Error('Report text required')
-      return controller.prompt({ sessionId: payload.session_id, requestId: id, mode: 'queue', content: [{ type: 'text', text: payload.text }] }, this.stop.signal)
+      return this.prompt(payload.session_id, id, payload)
     }
     if (kind === 'import_session') {
       // Kode GUI hands over a native session it has just stopped running in a
@@ -274,7 +279,7 @@ export class RuntimeBridge {
     if (!sessionId) throw new Error('Session identity required')
     if (kind === 'input') {
       if (typeof payload.text !== 'string' || !payload.text.trim()) throw new Error('Message must contain text')
-      const accepted = await controller.prompt({ sessionId, requestId: id, mode: 'queue', content: [{ type: 'text', text: payload.text }] }, this.stop.signal)
+      const accepted = await this.prompt(sessionId, id, payload)
       this.coldStamps.delete(sessionId)
       return accepted
     }
@@ -312,6 +317,18 @@ export class RuntimeBridge {
       return { accepted: true, mode: service.current(agent.session) }
     }
     throw new Error(`Unsupported dsh session operation: ${kind}`)
+  }
+  /** Queue text into a session. Text Kode posts on its own behalf (a watch
+   *  result, a task update) keeps a report source instead of the user's. */
+  async prompt(sessionId, requestId, payload) {
+    const controller = this.service('sessionController'), content = [{ type: 'text', text: payload.text }]
+    if (!['watch', 'subtask', 'system'].includes(payload.report_kind)) return controller.prompt({ sessionId, requestId, mode: 'queue', content }, this.stop.signal)
+    const { agent, error } = await controller.resolveAgent(sessionId)
+    if (error) throw new Error(error.message)
+    const title = typeof payload.report_title === 'string' && payload.report_title.trim() ? payload.report_title.trim().slice(0, 120) : 'Kode 通知'
+    agent.followup({ id: requestId, role: 'user', source: { kind: 'agent-message', form: 'relay', reportKind: payload.report_kind, title }, content })
+    await agent.ctx.parallel?.('session/flush', agent.session)
+    return { accepted: true }
   }
   emit(sessionId, event) { const rows = this.extra.get(sessionId) ?? []; this.extra.set(sessionId, [...rows.filter(prior => !(event.payload.streaming && prior.payload.streaming && prior.payload.id === event.payload.id)), event]) }
   answer(sessionId, payload, kind) {

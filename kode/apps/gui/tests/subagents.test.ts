@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import {
+  childSessionsOf,
+  entryElapsed,
+  formatSubagentElapsed,
+  reportOf,
+  subagentEntries,
+  subagentsFromEvents,
+} from '../src/lib/subagents.ts'
+
+test('direct child sessions and in-process subagents merge without duplicates, running first', () => {
+  const parent = { id: 1, title: 'Main', status: 'busy' }
+  const sessions = [
+    parent,
+    { id: 2, title: 'Helper', status: 'idle', parent_session_id: 1, child_kind: 'helper' },
+    { id: 3, title: 'Watch run', status: 'busy', parent_session_id: 1, child_kind: 'watch' },
+    { id: 4, title: 'Grandchild', status: 'busy', parent_session_id: 3, child_kind: 'subtask' },
+  ]
+  const children = childSessionsOf(parent, sessions)
+  assert.deepEqual(children.map((row) => row.id), [2, 3])
+  const entries = subagentEntries(children, [
+    { id: 'tu_1', title: 'Trace rewards', status: 'working', kind: 'Explore', started_at: 1000 },
+    { id: 'dup', title: 'Same as helper', status: 'completed', child_session_id: 2 },
+  ])
+  assert.deepEqual(entries.map((row) => [row.key, row.status]), [['session:3', 'working'], ['agent:tu_1', 'working'], ['session:2', 'completed']])
+  assert.equal(entries[0].kind, 'watch')
+  // The grandchild belongs to the watch run's own pill.
+  assert.deepEqual(childSessionsOf(sessions[2], sessions).map((row) => row.id), [4])
+})
+
+test('elapsed time ticks for running entries and freezes for finished ones', () => {
+  assert.equal(formatSubagentElapsed(306_000), '5m 6s')
+  assert.equal(formatSubagentElapsed(3_700_000), '1h 1m')
+  const [running] = subagentEntries([], [{ id: 'a', title: 'A', status: 'working', started_at: 0 }])
+  assert.equal(entryElapsed(running, 42_000), '42s')
+  const [done] = subagentEntries([], [{ id: 'b', title: 'B', status: 'completed', started_at: 0, updated_at: 5_000 }])
+  assert.equal(entryElapsed(done, 99_000), '5s')
+})
+
+test('local sessions derive subagents from annotated Task calls', () => {
+  const records = subagentsFromEvents([
+    { type: 'tool_use', ts: 10, payload: { id: 'tu', tool: 'Task', status: 'running', subagent: { title: 'Audit', kind: 'agent', prompt: 'Audit it', model: 'haiku' } } },
+    { type: 'tool_use', ts: 11, payload: { id: 'other', tool: 'Read', status: 'running' } },
+    { type: 'tool_use', ts: 20, payload: { id: 'tu', output_preview: 'Async agent launched', status: 'ok' } },
+  ])
+  assert.deepEqual(records.map((row) => [row.id, row.status, row.prompt, row.model]), [['tu', 'working', 'Audit it', 'haiku']])
+  const finished = subagentsFromEvents([
+    { type: 'tool_use', ts: 10, payload: { id: 'tu', tool: 'Task', status: 'running', subagent: { title: 'Audit' } } },
+    { type: 'tool_use', ts: 30, payload: { id: 'tu', output_preview: 'Done\n\nNo issues', status: 'ok', subagent: { status: 'completed' } } },
+  ])
+  assert.equal(finished[0].status, 'completed')
+  assert.equal(finished[0].output, 'Done\n\nNo issues')
+})
+
+test('Kode reports are recognised only on user messages', () => {
+  assert.deepEqual(reportOf({ role: 'user', report: { kind: 'watch', title: '关注 · X', body: '结论' } }), { kind: 'watch', title: '关注 · X', body: '结论' })
+  assert.equal(reportOf({ role: 'assistant', report: { title: 'x' } }), null)
+  assert.equal(reportOf({ role: 'user', text: 'hi' }), null)
+})

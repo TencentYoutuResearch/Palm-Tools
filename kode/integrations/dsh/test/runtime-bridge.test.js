@@ -512,3 +512,23 @@ test('bot_report command prompts the bot main session even when it is currently 
   assert.equal(prompted[0].sessionId, 'bot-main-1')
   assert.equal(prompted[0].content[0].text, '关注「企微群」完成，请汇报给用户。')
 })
+
+test('runtime projection marks subagent launches and Kode report sources', () => {
+  const [call] = projectSessionEvent({ seq: 1, type: 'tool/call', data: { callId: 'call-1', name: 'Task', arguments: '{"description":"Audit","prompt":"Audit it"}' } })
+  assert.deepEqual(call.payload.subagent, { title: 'Audit', kind: 'agent', prompt: 'Audit it' })
+  const [message] = projectSessionEvent({ seq: 2, type: 'user/message', data: { id: 'm', source: { kind: 'agent-message', form: 'relay', reportKind: 'watch', title: '关注 · 企业微信' }, content: [{ type: 'text', text: '已更新' }] } })
+  assert.equal(message.payload.source_report_kind, 'watch')
+  assert.equal(message.payload.source_title, '关注 · 企业微信')
+})
+
+test('Kode reports are queued with a report source instead of the user source', async () => {
+  const followups = [], prompts = []
+  const agent = { followup: input => followups.push(input), session: {}, ctx: { parallel: async () => {} } }
+  const controller = { prompt: async request => { prompts.push(request); return { accepted: true } }, resolveAgent: async () => ({ agent }) }
+  const bridge = new RuntimeBridge({ get: name => name === 'sessionController' ? controller : undefined }, { call: async () => ({}) })
+  assert.deepEqual(await bridge.execute({ id: 'r1', kind: 'bot_report', payload: { session_id: 'session-main', text: '【关注 · X】结论', report_kind: 'watch', report_title: '关注 · X' } }), { accepted: true })
+  assert.deepEqual(followups[0].source, { kind: 'agent-message', form: 'relay', reportKind: 'watch', title: '关注 · X' })
+  assert.equal(followups[0].id, 'r1')
+  await bridge.execute({ id: 'r2', kind: 'bot_report', payload: { session_id: 'session-main', text: 'plain' } })
+  assert.equal(prompts[0].requestId, 'r2', 'text without a report kind keeps the ordinary prompt path')
+})

@@ -6,6 +6,10 @@ library;
 
 import 'dart:convert';
 
+import 'subagents.dart';
+
+export 'subagents.dart';
+
 /// Bridge expands one AskUserQuestion tool call into ids such as `call-0`,
 /// `call-1`. Mobile groups them into one editable submit panel.
 String askQuestionGroupId(String questionId) {
@@ -129,6 +133,13 @@ class SessionDto {
   final SessionImageRef? backgroundImage;
   final SessionImageRef? bannerImage;
 
+  /// The session that started this one, and how: `helper` | `subtask` | `watch`.
+  final int? parentSessionId;
+  final String? childKind;
+
+  /// Children this session's Agent runs in-process.
+  final List<SubagentDto> subagents;
+
   bool get isBot => botId != null && botId!.trim().isNotEmpty;
 
   SessionDto({
@@ -154,6 +165,9 @@ class SessionDto {
     this.avatarImage,
     this.backgroundImage,
     this.bannerImage,
+    this.parentSessionId,
+    this.childKind,
+    this.subagents = const [],
   });
 
   factory SessionDto.fromJson(Map<String, dynamic> j) => SessionDto(
@@ -183,6 +197,9 @@ class SessionDto {
     avatarImage: SessionImageRef.tryParse(j['avatar_image']),
     backgroundImage: SessionImageRef.tryParse(j['background_image']),
     bannerImage: SessionImageRef.tryParse(j['banner_image']),
+    parentSessionId: (j['parent_session_id'] as num?)?.toInt(),
+    childKind: j['child_kind'] as String?,
+    subagents: SubagentDto.listFrom(j['subagents']),
   );
 
   SessionDto copyWith({
@@ -215,6 +232,9 @@ class SessionDto {
     avatarImage: avatarImage,
     backgroundImage: backgroundImage,
     bannerImage: bannerImage,
+    parentSessionId: parentSessionId,
+    childKind: childKind,
+    subagents: subagents,
   );
 }
 

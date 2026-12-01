@@ -45,6 +45,7 @@ pub mod model_usage;
 pub mod semantic;
 pub mod session_images;
 mod session_relay;
+mod session_subagents;
 pub mod runtime;
 pub mod session_mcp;
 pub mod cloud_sync;
@@ -270,6 +271,11 @@ impl BridgeBus {
             }
         }
         let _ = self.tx.send(env);
+    }
+
+    /// Read a session's retained events in place, without cloning them.
+    pub fn with_history<R>(&self, id: SessionId, read: impl FnOnce(&[EventEnvelope]) -> R) -> R {
+        read(self.history.lock().get(&id).map(Vec::as_slice).unwrap_or_default())
     }
 
     pub fn history_for(&self, id: SessionId, from: u64, limit: usize) -> Vec<EventEnvelope> {

@@ -292,6 +292,62 @@ class _SessionToolCardState extends State<SessionToolCard> {
   }
 }
 
+/// A Kode report typed into the conversation on someone's behalf — a watch
+/// result, a task board update, a child's conclusion. Never a user bubble.
+class ReportMessageCard extends StatelessWidget {
+  final SessionReport report;
+  final int? timestamp;
+  const ReportMessageCard({super.key, required this.report, this.timestamp});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final time = timestamp == null || timestamp! <= 0
+        ? null
+        : MaterialLocalizations.of(context).formatTimeOfDay(
+            TimeOfDay.fromDateTime(
+              DateTime.fromMillisecondsSinceEpoch(timestamp!),
+            ),
+            alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+          );
+    final icon = switch (report.kind) {
+      'watch' => Icons.visibility_outlined,
+      'subtask' => Icons.task_alt_rounded,
+      'subagent' => Icons.hub_outlined,
+      _ => Icons.notifications_none_rounded,
+    };
+    return _CardFrame(
+      children: [
+        Row(
+          children: [
+            Icon(icon, size: 15, color: colors.primary),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                report.title,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            if (time != null)
+              Text(
+                time,
+                style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+              ),
+          ],
+        ),
+        if (report.body.trim().isNotEmpty) ...[
+          const SizedBox(height: 6),
+          _ExpandableContent(content: report.body.trim()),
+        ],
+      ],
+    );
+  }
+}
+
 class _CardFrame extends StatelessWidget {
   final List<Widget> children;
   const _CardFrame({required this.children});

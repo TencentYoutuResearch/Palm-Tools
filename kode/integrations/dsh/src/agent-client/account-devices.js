@@ -788,8 +788,9 @@
             || fresh.bot_name !== current.session.bot_name
             || fresh.avatar_id !== current.session.avatar_id
             || fresh.banner !== current.session.banner
+            || subagentTreeSignature(fresh, list) !== subagentTreeSignature(current.session, current.sessions)
           )) {
-            showShared({ ...current, session: fresh })
+            showShared({ ...current, session: fresh, sessions: list })
           }
         }
         setError('')
@@ -834,7 +835,7 @@
 
     const openRemoteSession = session => {
       closeKodePanel?.()
-      showShared({ kind: 'remote-device', device, session, host: `device:${device.device_id}` })
+      showShared({ kind: 'remote-device', device, session, sessions, host: `device:${device.device_id}` })
     }
 
     if (!wide) {

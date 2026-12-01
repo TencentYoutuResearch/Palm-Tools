@@ -3185,6 +3185,9 @@
           sessions={deviceView.sessions}
           workerScoped={deviceView.workerScoped ?? false}
           onClose={() => (deviceView = null)}
+          onOpenSession={(child) => {
+            if (deviceView) deviceView = { ...deviceView, session: child }
+          }}
           onChanged={() => {
             if (monitorWorkerId) void refreshMonitorSessions(monitorWorkerId, true)
           }}
