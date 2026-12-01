@@ -7,8 +7,8 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TARGET_TRIPLE="${TARGET_TRIPLE:-x86_64-unknown-linux-musl}"
 DOCKER_PLATFORM="${DOCKER_PLATFORM:-linux/amd64}"
 BASE_IMAGE="${BASE_IMAGE:-rust:1.89-alpine}"
-BUILDER_IMAGE="${BUILDER_IMAGE:-kode-sync-server-builder:${TARGET_TRIPLE}}"
-CARGO_REGISTRY_VOLUME="${CARGO_REGISTRY_VOLUME:-kode-sync-server-cargo-registry}"
+BUILDER_IMAGE="${BUILDER_IMAGE:-kode-remote-memory-bridge-builder:${TARGET_TRIPLE}}"
+CARGO_HOME_DIR="${CARGO_HOME_DIR:-$ROOT/target/docker-cargo-home}"
 OUT_DIR="${OUT_DIR:-$ROOT/target/sync-server}"
 STAGE="$OUT_DIR/stage"
 
@@ -24,9 +24,11 @@ DOCKER_BUILDKIT=0 docker build \
   -t "$BUILDER_IMAGE" \
   "$ROOT/deploy"
 
+mkdir -p "$CARGO_HOME_DIR"
 docker run --rm \
   --platform "$DOCKER_PLATFORM" \
-  -v "$CARGO_REGISTRY_VOLUME:/usr/local/cargo/registry" \
+  -e CARGO_HOME=/cargo-home \
+  -v "$CARGO_HOME_DIR:/cargo-home" \
   -v "$ROOT:/work" \
   -w /work \
   "$BUILDER_IMAGE" \
@@ -36,6 +38,8 @@ docker run --rm \
     cargo build --release --locked --target '"$TARGET_TRIPLE"' \
       -p kode-sync-server --bin kode-sync-server \
       --manifest-path /work/Cargo.toml
+    chown -R '"$(id -u):$(id -g)"' /work/target
+    chown -R '"$(id -u):$(id -g)"' /cargo-home
   '
 
 rm -rf "$STAGE"
