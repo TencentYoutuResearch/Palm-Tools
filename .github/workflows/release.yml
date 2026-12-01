@@ -32,6 +32,51 @@ jobs:
             exit 1
           fi
 
+      - name: Keep previous Latest release active until assets publish
+        # Tauri updater fetches /releases/latest/download/latest.json. If a new
+        # GitHub Release was created without --draft before assets finish
+        # building, keep Latest pointed at the last complete release until
+        # publish-release atomically uploads latest.json and promotes the tag.
+        if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          latest_tag="$(gh api "repos/$REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+          if [[ "$latest_tag" != "$RELEASE_TAG" ]]; then
+            exit 0
+          fi
+          has_manifest="$(gh api "repos/$REPOSITORY/releases/tags/$RELEASE_TAG" --jq '[.assets[].name] | index("latest.json") != null' 2>/dev/null || echo false)"
+          if [[ "$has_manifest" == "true" ]]; then
+            exit 0
+          fi
+          fallback_tag="$(gh api "repos/$REPOSITORY/releases?per_page=20" --jq '
+            [.[] | select((.draft | not) and (.prerelease | not) and (.tag_name != "'"$RELEASE_TAG"'") and ([.assets[].name] | index("latest.json") != null))][0].tag_name // empty
+          ')"
+          if [[ -n "$fallback_tag" ]]; then
+            echo "Keeping $fallback_tag as Latest while $RELEASE_TAG builds so updater latest.json stays reachable..."
+            gh release edit "$fallback_tag" -R "$REPOSITORY" --latest
+          fi
+
+      - name: Cache musl Cargo dependencies and build artifacts
+        uses: actions/cache@v6
+        with:
+          path: |
+            kode/target/docker-cargo-home/registry/index
+            kode/target/docker-cargo-home/registry/cache
+            kode/target/docker-cargo-home/git/db
+            kode/target/release/build
+            kode/target/release/deps
+            kode/target/release/.fingerprint
+            kode/target/x86_64-unknown-linux-musl/release/build
+            kode/target/x86_64-unknown-linux-musl/release/deps
+            kode/target/x86_64-unknown-linux-musl/release/.fingerprint
+          key: linux-musl-cargo-${{ hashFiles('kode/Cargo.lock') }}
+          restore-keys: |
+            linux-musl-cargo-
+
       - name: Build musl remote memory bridge
         working-directory: kode
         run: bash deploy/build-remote-memory-bridge.sh --musl
@@ -97,6 +142,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: kode
+          cache-on-failure: true
 
       - uses: pnpm/action-setup@v6
         with:
@@ -285,6 +331,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: kode
+          cache-on-failure: true
       - uses: pnpm/action-setup@v6
         with:
           version: '11.2.2'
@@ -299,12 +346,81 @@ jobs:
       - name: Install GUI dependencies
         run: pnpm install --frozen-lockfile
         working-directory: kode/apps/gui
-      - name: Build Tauri sidecar binaries
-        # tauri.conf.json 的 externalBin 要求带 target 后缀的真实产物存在,
-        # 否则 tauri-build 直接失败;nsis 打包必须嵌入真 sidecar。
-        shell: bash
-        working-directory: kode
-        run: bash apps/gui/build-sidecar.sh
+      - name: Cache Tauri NSIS toolchain
+        uses: actions/cache@v6
+        with:
+          path: ~/AppData/Local/tauri/NSIS
+          key: tauri-nsis-3.11-utils-0.5.3-${{ hashFiles('kode/apps/gui/pnpm-lock.yaml') }}
+          restore-keys: |
+            tauri-nsis-3.11-utils-0.5.3-
+      - name: Prewarm Tauri NSIS toolchain with retry
+        # tauri-bundler downloads NSIS & nsis_tauri_utils.dll without retries
+        # after compiling Rust, so a transient GitHub CDN truncation wastes the
+        # entire build. Pre-fetching and SHA-1 verifying here fails fast and
+        # populates %LOCALAPPDATA%\tauri\NSIS for actions/cache.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tauriDir = Join-Path $env:LOCALAPPDATA 'tauri'
+          $nsisDir = Join-Path $tauriDir 'NSIS'
+          $pluginDir = Join-Path $nsisDir 'Plugins\x86-unicode\additional'
+          $pluginDll = Join-Path $pluginDir 'nsis_tauri_utils.dll'
+          $nsisSha1 = 'EF7FF767E5CBD9EDD22ADD3A32C9B8F4500BB10D'
+          $utilsSha1 = '75197FEE3C6A814FE035788D1C34EAD39349B860'
+
+          function Download-Verified($url, $expectedSha1, $dest) {
+            for ($attempt = 1; $attempt -le 5; $attempt++) {
+              if (Test-Path $dest) { Remove-Item -Force $dest }
+              curl.exe --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-delay 2 -o $dest $url
+              if ($LASTEXITCODE -eq 0 -and (Test-Path $dest)) {
+                $actual = (Get-FileHash -Algorithm SHA1 -Path $dest).Hash.ToUpperInvariant()
+                if ($actual -eq $expectedSha1) {
+                  return
+                }
+                Write-Warning "Attempt ${attempt}: SHA1 mismatch for $url (got $actual, expected $expectedSha1)"
+              } else {
+                Write-Warning "Attempt ${attempt}: download failed for $url (exit $LASTEXITCODE)"
+              }
+              Start-Sleep -Seconds (2 * $attempt)
+            }
+            throw "Failed to download and verify $url after 5 attempts"
+          }
+
+          $required = @(
+            'makensis.exe',
+            'Bin\makensis.exe',
+            'Stubs\lzma-x86-unicode',
+            'Stubs\lzma_solid-x86-unicode',
+            'Include\MUI2.nsh',
+            'Include\FileFunc.nsh',
+            'Include\x64.nsh',
+            'Include\nsDialogs.nsh',
+            'Include\WinMessages.nsh',
+            'Include\Win\COM.nsh',
+            'Include\Win\Propkey.nsh',
+            'Include\Win\RestartManager.nsh'
+          )
+          $needsNsis = -not (Test-Path $nsisDir) -or ($required | Where-Object { -not (Test-Path (Join-Path $nsisDir $_)) }).Count -gt 0
+          if ($needsNsis) {
+            Write-Host 'Downloading NSIS 3.11 toolchain...'
+            New-Item -ItemType Directory -Force $tauriDir | Out-Null
+            $zipPath = Join-Path $env:RUNNER_TEMP 'nsis-3.11.zip'
+            Download-Verified 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip' $nsisSha1 $zipPath
+            if (Test-Path $nsisDir) { Remove-Item -Recurse -Force $nsisDir }
+            $extractDir = Join-Path $tauriDir 'nsis-3.11'
+            if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
+            Expand-Archive -Path $zipPath -DestinationPath $tauriDir -Force
+            Rename-Item -Path $extractDir -NewName 'NSIS'
+            Remove-Item -Force $zipPath
+          }
+
+          $needsUtils = -not (Test-Path $pluginDll) -or ((Get-FileHash -Algorithm SHA1 -Path $pluginDll).Hash.ToUpperInvariant() -ne $utilsSha1)
+          if ($needsUtils) {
+            Write-Host 'Downloading nsis_tauri_utils.dll...'
+            New-Item -ItemType Directory -Force $pluginDir | Out-Null
+            Download-Verified 'https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll' $utilsSha1 $pluginDll
+          }
+          Write-Host "Tauri NSIS toolchain ready at $nsisDir"
       - name: Set application version from tag
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
@@ -324,6 +440,8 @@ jobs:
             $json | ConvertTo-Json -Depth 20 | Set-Content -Path $file
           }
       - name: Build Windows bundle
+        # tauri.conf.json's beforeBuildCommand runs `bash ./build-sidecar.sh && pnpm build`
+        # after version stamping above, producing real sidecar binaries before cargo builds.
         # No bundled extensions on Windows yet: the dsh view's launcher
         # (integrations/dsh/kode-extension) is macOS/Linux only.
         working-directory: kode/apps/gui
@@ -408,6 +526,7 @@ jobs:
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
+          draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: ${{ !contains(github.ref_name, '-') }}
           files: |
