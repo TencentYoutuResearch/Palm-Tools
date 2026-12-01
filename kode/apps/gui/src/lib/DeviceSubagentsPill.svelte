@@ -1,9 +1,9 @@
 <script lang="ts">
   /**
-   * Child agents of a session, above its composer: a count pill that opens a
-   * list of child sessions and in-process subagents. A child session opens in
-   * place (and shows its own pill, so the tree can be walked to any depth);
-   * an in-process subagent opens its task and output.
+   * Child sessions and CLI subagents of a session, above its composer:
+   * separate pills for Kode child sessions (`子会话`) and CLI-provided
+   * in-process subagents (`Subagent`). A child session opens in place; a CLI
+   * subagent opens its task and output.
    */
   import Icon from './Icon.svelte'
   import { currentLocale, t } from './i18n'
@@ -31,38 +31,75 @@
     return t
   })
 
-  let open = $state(false)
+  let openKind = $state<'session' | 'subagent' | null>(null)
   let selected = $state<SubagentEntry | null>(null)
   let now = $state(Date.now())
   let entries = $derived(subagentEntries(childSessionsOf(session, sessions), subagents ?? session.subagents ?? []))
-  let running = $derived(entries.filter(isActiveEntry).length)
+  let sessionEntries = $derived(entries.filter((entry) => entry.type === 'session'))
+  let cliSubagentEntries = $derived(entries.filter((entry) => entry.type === 'subagent'))
+  let runningSessions = $derived(sessionEntries.filter(isActiveEntry).length)
+  let runningSubagents = $derived(cliSubagentEntries.filter(isActiveEntry).length)
+  let activeRows = $derived(
+    openKind === 'session' ? sessionEntries : openKind === 'subagent' ? cliSubagentEntries : [],
+  )
+  let panelRunning = $derived(activeRows.some(isActiveEntry))
   let groups = $derived(
     [
-      { key: 'active', label: tr('devices.subagents.active'), rows: entries.filter(isActiveEntry) },
-      { key: 'done', label: tr('devices.subagents.done'), rows: entries.filter((entry) => !isActiveEntry(entry)) },
+      { key: 'active', label: tr('devices.subagents.active'), rows: activeRows.filter(isActiveEntry) },
+      { key: 'done', label: tr('devices.subagents.done'), rows: activeRows.filter((entry) => !isActiveEntry(entry)) },
     ].filter((group) => group.rows.length > 0),
   )
-  let pillLabel = $derived(
-    running
-      ? tr('devices.subagents.runningCount', { running, count: entries.length })
-      : tr('devices.subagents.count', { count: entries.length }),
+  let sessionPillLabel = $derived(
+    runningSessions
+      ? tr('devices.childSessions.runningCount', { running: runningSessions, count: sessionEntries.length })
+      : tr('devices.childSessions.count', { count: sessionEntries.length }),
+  )
+  let sessionShortLabel = $derived(
+    runningSessions
+      ? tr('devices.childSessions.shortRunningCount', { running: runningSessions, count: sessionEntries.length })
+      : tr('devices.childSessions.shortCount', { count: sessionEntries.length }),
+  )
+  let subagentPillLabel = $derived(
+    runningSubagents
+      ? tr('devices.subagents.runningCount', { running: runningSubagents, count: cliSubagentEntries.length })
+      : tr('devices.subagents.count', { count: cliSubagentEntries.length }),
+  )
+  let subagentShortLabel = $derived(
+    runningSubagents
+      ? tr('devices.subagents.shortRunningCount', { running: runningSubagents, count: cliSubagentEntries.length })
+      : tr('devices.subagents.shortCount', { count: cliSubagentEntries.length }),
   )
 
   $effect(() => {
-    if (!open || !running) return
+    if (!activeRows.length || !panelRunning) return
     const timer = setInterval(() => (now = Date.now()), 1000)
     return () => clearInterval(timer)
   })
   $effect(() => {
     // A different session starts collapsed.
     void session.id
-    open = false
+    openKind = null
     selected = null
   })
 
+  function kindLabel(entry: SubagentEntry): string {
+    if (entry.type === 'session') {
+      const key = ['helper', 'subtask', 'watch'].includes(entry.kind) ? entry.kind : 'helper'
+      return tr(`devices.subagents.kind.${key}`)
+    }
+    const base = tr('devices.subagents.kind.agent')
+    return entry.kind && entry.kind !== 'agent' ? `${base} · ${entry.kind}` : base
+  }
+
+  function toggleKind(kind: 'session' | 'subagent') {
+    now = Date.now()
+    openKind = openKind === kind ? null : kind
+    selected = null
+  }
+
   function choose(entry: SubagentEntry) {
     if (entry.childSessionId != null && onOpenSession) {
-      open = false
+      openKind = null
       onOpenSession(entry.childSessionId)
     } else {
       selected = entry
@@ -71,9 +108,9 @@
 </script>
 
 {#if entries.length > 0}
-  <div class="subagents" class:open>
-    {#if open}
-      <div class="panel" role="dialog" aria-label={tr('devices.subagents.list')}>
+  <div class="subagents" class:open={activeRows.length > 0}>
+    {#if activeRows.length > 0}
+      <div class="panel" role="dialog" aria-label={openKind === 'session' ? tr('devices.childSessions.list') : tr('devices.subagents.list')}>
         {#if selected}
           <div class="detail">
             <button type="button" class="back" onclick={() => (selected = null)}>
@@ -108,7 +145,7 @@
                   </span>
                   <span class="text">
                     <strong>{entry.title}</strong>
-                    <small>{tr(`devices.subagents.kind.${['helper', 'subtask', 'watch'].includes(entry.kind) ? entry.kind : 'agent'}`)} · {tr(`devices.subagents.status.${entry.status}`)}</small>
+                    <small>{kindLabel(entry)} · {tr(`devices.subagents.status.${entry.status}`)}</small>
                   </span>
                   <span class="time">{entryElapsed(entry, now)}</span>
                   {#if isActiveEntry(entry)}
@@ -126,18 +163,30 @@
         {/if}
       </div>
     {/if}
-    <button type="button" class="pill" aria-expanded={open} aria-label={pillLabel} title={pillLabel} onclick={() => { open = !open; selected = null }}>
-      <Icon name="users" size={13} />
-      <span>{running ? `${running}/${entries.length}` : entries.length}</span>
-      {#if running}<span class="live" aria-hidden="true"></span>{/if}
-    </button>
+    <div class="pills">
+      {#if sessionEntries.length > 0}
+        <button type="button" class="pill" class:active={openKind === 'session'} aria-expanded={openKind === 'session'} aria-label={sessionPillLabel} title={sessionPillLabel} onclick={() => toggleKind('session')}>
+          <Icon name="message-square" size={13} />
+          <span>{sessionShortLabel}</span>
+          {#if runningSessions}<span class="live" aria-hidden="true"></span>{/if}
+        </button>
+      {/if}
+      {#if cliSubagentEntries.length > 0}
+        <button type="button" class="pill" class:active={openKind === 'subagent'} aria-expanded={openKind === 'subagent'} aria-label={subagentPillLabel} title={subagentPillLabel} onclick={() => toggleKind('subagent')}>
+          <Icon name="users" size={13} />
+          <span>{subagentShortLabel}</span>
+          {#if runningSubagents}<span class="live" aria-hidden="true"></span>{/if}
+        </button>
+      {/if}
+    </div>
   </div>
 {/if}
 
 <style>
   .subagents { position: relative; display: flex; justify-content: center; padding: 6px 20px 0; }
+  .pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
   .pill { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border: 1px solid var(--bd-default); border-radius: 999px; background: var(--bg-card); color: var(--fg-primary); font: var(--fs-xs) var(--font-ui); font-variant-numeric: tabular-nums; cursor: pointer; box-shadow: 0 2px 8px rgb(0 0 0 / 10%); }
-  .pill:hover, .open .pill { border-color: var(--acc-soft); }
+  .pill:hover, .pill.active { border-color: var(--acc-soft); }
   .live { width: 6px; height: 6px; border-radius: 50%; background: var(--st-busy); animation: pulse 1.4s ease-in-out infinite; }
   .panel { position: absolute; bottom: calc(100% + 2px); left: 50%; z-index: 5; box-sizing: border-box; width: min(520px, calc(100% - 40px)); max-height: min(380px, 55vh); overflow: auto; padding: 8px; border: 1px solid var(--bd-default); border-radius: var(--rad-lg); background: var(--bg-card); box-shadow: 0 10px 28px rgb(0 0 0 / 18%); transform: translateX(-50%); }
   h4 { margin: 6px 8px 4px; color: var(--fg-tertiary); font-size: var(--fs-xs); font-weight: 500; }

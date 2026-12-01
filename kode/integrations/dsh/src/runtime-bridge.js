@@ -73,7 +73,8 @@ export class RuntimeBridge {
     const selection = agent?.session.requestHeader?.()?.config ?? row.projections?.values?.modelSelection?.lastUsed ?? {}
     const binding = this.service('kodeAgents').profiles.binding(row.sessionId)
     const profile = binding?.profile
-    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title: row.projections?.values?.title ?? row.title ?? '未命名会话', model: selection.model ?? profile?.defaultModel ?? '', status: agent?.status === 'running' ? 'busy' : 'idle', cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
+    const running = agent ? agent.status === 'running' : Boolean(row.running)
+    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title: row.projections?.values?.title ?? row.title ?? '未命名会话', model: selection.model ?? profile?.defaultModel ?? '', status: running ? 'busy' : 'idle', cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
   }
   publish() {
     if (this.publishActive) {
@@ -217,7 +218,8 @@ export class RuntimeBridge {
       const extra = [...(this.extra.get(row.sessionId) ?? [])]
       const committed = new Set(projected.filter(event => event.kind === 'message' && event.payload.streaming === false).map(event => event.payload.id))
       const publication = [...projected, ...extra.filter(event => !committed.has(event.payload.id))]
-      const dto = { ...this.projection(row, agent), subagents: sessionSubagents(observed.events, { live: agent?.status === 'running' }) }
+      const isRunning = agent ? agent.status === 'running' : Boolean(row.running)
+      const dto = { ...this.projection(row, agent), subagents: sessionSubagents(observed.events, { live: isRunning }) }
       const entry = { row, dto, publication, stamp, events, extra }
       if (initial) {
         stagedLive.push(entry)

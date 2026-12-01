@@ -167,8 +167,9 @@ body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5
 .kode-hero-controls .kode-trigger>svg,.kode-hero-controls .kode-trigger>.kode-hub-settings .kode-agent-row-head{flex-wrap:wrap}
 [data-composer-seat]>:has(.kode-goal-bar){row-gap:0}
 .kode-subagents-dock{position:relative;display:flex;flex-direction:column;align-items:center;gap:6px;margin:0 auto 6px;flex:none;font-size:13px;color:var(--dsw-alias-label-primary)}
+.kode-subagents-pills{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
 .kode-subagents-pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1));color:inherit;font:inherit;font-variant-numeric:tabular-nums;cursor:pointer;box-shadow:0 2px 8px color-mix(in srgb,#000 10%,transparent)}
-.kode-subagents-pill:hover,.kode-subagents-dock[data-open] .kode-subagents-pill{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,var(--dsw-alias-border-l1))}
+.kode-subagents-pill:hover,.kode-subagents-pill[aria-expanded=true]{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,var(--dsw-alias-border-l1))}
 .kode-subagents-live{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary);animation:kode-subagents-pulse 1.4s ease-in-out infinite}
 @keyframes kode-subagents-pulse{50%{opacity:.35}}
 .kode-subagents-panel{position:absolute;bottom:calc(100% + 2px);left:50%;transform:translateX(-50%);z-index:5;box-sizing:border-box;width:min(520px,calc(100vw - 48px));max-height:min(360px,50vh);overflow:auto;padding:8px;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 8px 28px color-mix(in srgb,#000 18%,transparent)}
