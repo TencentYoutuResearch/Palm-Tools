@@ -289,6 +289,39 @@ async fn primary_sync_never_touches_dirty_files_it_would_overwrite() {
 }
 
 #[tokio::test]
+async fn primary_sync_preserves_ignored_files_and_head() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    write(&repo, ".gitignore", "*.local\n");
+    commit_all(&repo, "ignore local files");
+    let path = f.create(&repo, "feat/track-local");
+    write(&path, "settings.local", "incoming\n");
+    sh(&path, &["add", "-f", "--", "settings.local"]);
+    let target = commit_all(&path, "track settings");
+    let before = head(&repo);
+
+    write(&repo, "settings.local", "private\n");
+    write(&repo, "unrelated.local", "keep me\n");
+    assert_eq!(sh(&repo, &["status", "--porcelain"]), "");
+    let sync = || sync_primary(&f.hub, SyncInput {
+        repo_path: repo.to_string_lossy().into(),
+        source_ref: Some(target.clone()),
+    }).unwrap();
+    let refused = sync();
+    assert_eq!(refused["synced"], false, "{refused}");
+    assert_eq!(head(&repo), before);
+    assert_eq!(std::fs::read(repo.join("settings.local")).unwrap().as_slice(), b"private\n");
+    assert_eq!(sh(&repo, &["status", "--porcelain"]), "");
+
+    std::fs::remove_file(repo.join("settings.local")).unwrap();
+    let synced = sync();
+    assert_eq!(synced["synced"], true, "{synced}");
+    assert_eq!(head(&repo), target);
+    assert_eq!(std::fs::read(repo.join("settings.local")).unwrap().as_slice(), b"incoming\n");
+    assert_eq!(std::fs::read(repo.join("unrelated.local")).unwrap().as_slice(), b"keep me\n");
+}
+
+#[tokio::test]
 async fn temporary_worktrees_are_flagged_and_pruned_once_deleted() {
     assert!(is_ephemeral(Path::new("/tmp/x/wt"), &[PathBuf::from("/tmp")]));
     assert!(!is_ephemeral(Path::new("/Users/me/.local/share/kode/worktrees/a"), &[PathBuf::from("/tmp"), PathBuf::from("/private/tmp")]));
@@ -363,6 +396,33 @@ async fn ttl_cleanup_reclaims_only_settled_offline_worktrees() {
     let pass = maintain(&f.hub, later).unwrap();
     assert_eq!(pass["removed"][0]["path"], key(&owned).as_str(), "{pass}");
     assert!(dirty.exists() && active.exists());
+}
+
+#[tokio::test]
+async fn unconfirmed_cleanup_preserves_ignored_files_and_branch() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    write(&repo, ".gitignore", "private/\n");
+    commit_all(&repo, "ignore local artifacts");
+    let path = f.create(&repo, "feat/ignored");
+    let empty = f.create(&repo, "feat/empty");
+    write(&path, "private/nested/notes.txt", "keep me\n");
+    let before = head(&path);
+    assert_eq!(sh(&path, &["status", "--porcelain"]), "");
+    let result = cleanup(&f.hub, CleanupInput {
+        worktree_path: Some(key(&path)),
+        ..Default::default()
+    }).unwrap();
+    assert_eq!(result["skipped"][0]["reason"], "ignored_files", "{result}");
+
+    let later = now() + 73 * 3_600_000;
+    let pass = maintain(&f.hub, later).unwrap();
+    assert_eq!(pass["removed"].as_array().unwrap().len(), 1, "{pass}");
+    assert_eq!(pass["removed"][0]["path"], key(&empty).as_str(), "{pass}");
+    assert!(!empty.exists());
+    assert_eq!(head(&path), before);
+    assert_eq!(sh(&repo, &["rev-parse", "refs/heads/feat/ignored"]), before);
+    assert_eq!(std::fs::read(path.join("private/nested/notes.txt")).unwrap().as_slice(), b"keep me\n");
 }
 
 #[tokio::test]

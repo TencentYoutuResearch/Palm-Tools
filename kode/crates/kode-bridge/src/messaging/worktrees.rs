@@ -13,9 +13,9 @@
 //!
 //! Metadata is kept twice: in worktree-scoped git config (`kode.*`, so other
 //! tools can read it) and in the ledger, which survives the directory being
-//! deleted. Nothing here removes a dirty or unmerged worktree unless the
-//! caller names that one worktree and confirms the discard, and the primary
-//! checkout is only ever fast-forwarded when no dirty file is touched.
+//! deleted. Removing a worktree with local changes (including ignored files)
+//! or unmerged work requires confirmation for that named worktree. Primary
+//! fast-forward sync does not overwrite local changes or ignored files.
 use super::{integrations, model::{now, valid_id}, Hub};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -1337,7 +1337,9 @@ pub fn sync_primary(hub: &Hub, input: SyncInput) -> Result<Value> {
         return Ok(refused(reason, conflicts, &view));
     }
     let primary = view.repo.primary_path.clone();
-    let merged = run(&primary, &["merge", "--ff-only", "--quiet", &target_commit])?;
+    // Ordinary porcelain status omits ignored files. Have Git itself
+    // refuse to overwrite them when checking out the fast-forward target.
+    let merged = run(&primary, &["merge", "--ff-only", "--quiet", "--no-overwrite-ignore", &target_commit])?;
     let after = view_of(hub, &repo_path)?;
     if !merged.ok() {
         return Ok(refused(&format!("merge_failed: {}", merged.stderr), vec![], &after));
@@ -1392,6 +1394,19 @@ fn remove(hub: &Hub, view: &View, worktree: &Worktree, forced: bool) -> std::res
     }
     if !worktree.cleanable && !forced {
         return Err(if worktree.dirty { "dirty".into() } else if worktree.unpushed_count > 0 { "unpushed".into() } else { format!("not_merged:{}", worktree.lifecycle) });
+    }
+    // Git's own non-forced removal also ignores these paths. Check immediately
+    // before the first mutation, including unlocking, and keep the worktree
+    // if the check fails. Honor repo, per-worktree and global ignore rules.
+    if !forced {
+        let ignored = git(
+            Path::new(&worktree.path),
+            &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory", "-z"],
+        )
+        .map_err(|error| format!("ignored_files_check_failed: {error}"))?;
+        if !ignored.is_empty() {
+            return Err("ignored_files".into());
+        }
     }
     let dir = view.repo.dir();
     if worktree.locked {
