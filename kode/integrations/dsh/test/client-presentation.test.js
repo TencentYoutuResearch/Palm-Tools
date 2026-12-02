@@ -1042,6 +1042,40 @@ test('native archive filters receive local, saved and remote archive IDs', async
   assert.deepEqual(c.requests.at(-1), { action: 'host-operation', id: 'ssh', operation: 'unarchive-session', args: { sessionId: 'remote-closed' } })
 })
 
+test('creating a draft preserves workspace members through a partial session snapshot', async () => {
+  const refs = []
+  let cursor = 0
+  const directory = { current: 'local', hosts: [] }
+  const c = client(directory, {}, {}, {}, {
+    useRef(initial) { return refs[cursor++] ??= { current: initial } },
+  })
+  let live = { ids: ['one', 'two'], byId: { one: { id: 'one', displayTitle: 'Original' }, two: { id: 'two' } } }
+  const workspaces = { items: ['one', 'two'].map(id => ({ workspaceId: id, sessionIds: [id] })), archivedSessionIds: [], pinnedSessionIds: [] }
+  const wrapper = c.workspaceShell.component({
+    useSessions: select => select(live), useWorkspaces: select => select(workspaces),
+  })
+  const render = () => {
+    cursor = 0
+    return findNode(wrapper.type(wrapper.props), node => node.type === c.native).props
+  }
+  const listed = native => Array.from(native.useWorkspaces(state => state.items), row => row.workspaceId)
+  assert.deepEqual(listed(render()), ['one', 'two'])
+  live = { ids: ['draft'], byId: { draft: { id: 'draft', blank: true } } }
+  workspaces.items[0].sessionIds.push('draft')
+  const partial = render()
+  assert.deepEqual(listed(partial), ['one', 'two'])
+  assert.equal(partial.useSessions(state => state.byId.one.displayTitle), 'Original')
+  workspaces.archivedSessionIds = ['two']
+  assert.deepEqual(listed(render()), ['one'])
+  workspaces.items[0].sessionIds = ['draft']
+  assert.deepEqual(listed(render()), [])
+  workspaces.archivedSessionIds = []
+  assert.deepEqual(listed(render()), ['two'])
+  directory.current = 'ssh'
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(listed(render()), [])
+})
+
 test('a local native session stays grouped as the saved row is replaced and the live feed catches up', async () => {
   const saved = { id: 'saved:thread', title: 'Restored conversation', nativeThreadId: 'thread' }
   const imported = { ...saved, id: 'session-imported' }
