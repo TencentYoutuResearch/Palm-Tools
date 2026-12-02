@@ -1122,6 +1122,30 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-source-dialog{--kode-dialog-min:480px;--kode-dialog-max:960px;max-height:min(720px,calc(100dvh - 64px))}
 .kode-source-dialog.kode-source-dialog{width:min(960px,calc(100vw - 48px))}
 .kode-avatar-dialog{--kode-dialog-min:560px;--kode-dialog-max:720px;max-height:calc(100dvh - 48px)}
+.kode-cli-access-dialog{--kode-dialog-min:440px;--kode-dialog-max:560px;width:fit-content;min-width:min(var(--kode-dialog-min),100%);max-width:min(var(--kode-dialog-max),100%);max-height:calc(100dvh - 48px)}
+.kode-cli-access-dialog>:first-child{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
+.kode-cli-access-dialog>:first-child>:last-child:not(:first-child){min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding-bottom:2px}
+.kode-cli-access-dialog>:last-child:not(:first-child){flex:none;flex-wrap:wrap}
+.kode-cli-access-target{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:center;gap:12px;margin-bottom:16px}
+.kode-cli-access-target>div{display:grid;gap:2px;min-width:0}
+.kode-cli-access-target span,.kode-cli-access-target small{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}
+.kode-cli-access-target strong{font-size:13px;line-height:20px;font-weight:500;overflow-wrap:anywhere}
+.kode-cli-access-phase{margin:0 0 16px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
+.kode-cli-access-challenge,.kode-cli-manual{display:grid;gap:10px;padding:16px 0;border-top:.5px solid var(--dsw-alias-border-l2)}
+.kode-cli-access-challenge+.kode-cli-code-form,.kode-cli-code-form+.kode-cli-manual{padding-top:16px;border-top:.5px solid var(--dsw-alias-border-l2)}
+.kode-cli-device-code{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.kode-cli-device-code>span{font-size:13px;color:var(--dsw-alias-label-secondary)}
+.kode-cli-device-code>code{font:600 22px/30px var(--dsw-font-family-mono,ui-monospace,SFMono-Regular,Menlo,monospace);letter-spacing:.06em;color:var(--dsw-alias-label-primary)}
+.kode-cli-access-url{max-height:96px;overflow:auto;margin:0;font:12px/18px var(--dsw-font-family-mono,ui-monospace,SFMono-Regular,Menlo,monospace);color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;user-select:text}
+.kode-cli-code-form{display:grid;gap:10px}
+.kode-cli-code-form .kode-field,.kode-cli-code-form .kode-config-note{margin:0}
+.kode-cli-code-form input{letter-spacing:.08em}
+.kode-cli-code-actions{display:flex;justify-content:flex-end}
+.kode-cli-manual>strong{font-size:13px;line-height:20px;font-weight:500}
+.kode-cli-manual>.kode-config-note{margin:0}
+.kode-cli-command{display:flex;align-items:flex-start;gap:10px}
+.kode-cli-command>code{flex:1;min-width:0;padding:8px 10px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);font:12px/18px var(--dsw-font-family-mono,ui-monospace,SFMono-Regular,Menlo,monospace);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+@media(max-width:600px){.kode-cli-access-dialog{width:100%;min-width:0}.kode-cli-access-target{grid-template-columns:minmax(0,1fr) auto}.kode-cli-access-target>div:nth-child(2){grid-column:1}.kode-cli-access-target>.kode-settings-tag{grid-column:2;grid-row:1}.kode-cli-command{flex-direction:column}.kode-cli-device-code>code{font-size:19px}}
 @media(min-width:1440px){.kode-subagent-dialog{--kode-dialog-max:960px}.kode-source-dialog{--kode-dialog-max:1120px;max-height:min(800px,calc(100dvh - 64px))}.kode-source-dialog.kode-source-dialog{width:1120px}}
 @media(max-width:600px){.kode-source-dialog.kode-source-dialog{width:100%}:is(.kode-project-dialog,.kode-handoff-dialog,.kode-subagent-dialog,.kode-confirm-dialog,.kode-source-dialog,.kode-avatar-dialog){width:100%;min-width:0}.kode-service-row{flex-direction:column;align-items:stretch}.kode-service-recovery-actions{margin-left:0;justify-content:stretch}.kode-service-recovery-actions>button,.kode-notification-actions>button{flex:1}.kode-notification-actions{margin-left:0;width:100%}.kode-session-naming-actions>button{flex:1 1 auto}.kode-session-naming-reset{margin-right:0}}
 @media(prefers-reduced-motion:reduce){.kode-spin{animation:none}}

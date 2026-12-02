@@ -13,6 +13,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include agent-controls.js
   // @include host-settings.js
   // @include integration-hub.js
+  // @include cli-access-ui.js
   // @include goal.js
   // @include desktop-navigation.js
   // @include bot-profile.js
@@ -109,6 +110,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'kode-pending-approvals', order: 10, inject: sessionId => ({ sessionId }) }, props => h(LocalApprovals, { ...props, key: props.sessionId })))
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'kode-subagents-pill', order: 50, inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, props => h(LocalSubagentsPill, { ...props, key: props.sessionId })))
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'kode-goal-bar', order: 100, locale: 'goal', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, GoalBar))
+    ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'kode-cli-authorization', order: 1000, inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, props => h(CliLoginRequiredDock, { ...props, key: props.sessionId })))
     ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: 'kode-goal', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, GoalSidebar))
     ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: 'kode-goal' }, () => h(React.Fragment, null, h(IconGoalOutlineRegular, { size: 16 }), 'Goal')))
     installGitChangesSidebar(ctx)

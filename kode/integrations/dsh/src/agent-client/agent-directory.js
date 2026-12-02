@@ -57,7 +57,11 @@
       return () => { unsubscribe(); restore() }
     })
   }
-  const fetchHost = (url, options, host) => transport ? transport.fetch(url, options, host) : fetch(url, options)
+  const fetchHost = async (url, options, host) => {
+    if (transport) return transport.fetch(url, options, host)
+    if (host && host !== 'local') throw new Error('SSH 主机连接尚未就绪，请重试。')
+    return fetch(url, options)
+  }
   const switchHost = (id, target) => { if (!transport) throw new Error('Kode 主机传输插件尚未就绪。'); return transport.select(id, target) }
   async function call(body, sessionId, refresh = false, host, configurationOnly = false, profileId) {
     const response = await fetchHost(body ? API : `${API}?session_id=${encodeURIComponent(sessionId ?? '')}${refresh ? '&refresh=1' : ''}${configurationOnly ? '&configuration=1' : ''}${profileId ? `&profile_id=${encodeURIComponent(profileId)}` : ''}`, {
