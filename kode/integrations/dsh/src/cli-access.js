@@ -82,6 +82,17 @@ async function readLogin(profile, executable, launch) {
   finally { clearTimeout(timer) }
 }
 
+// Some wrappers exit before advertising models. Probe only after a user-selected
+// profile fails discovery, never while browsing the catalog or on a timer.
+export async function loginBlocksSelection(error, profile) {
+  if (requiresCliLogin(error, profile)) return true
+  if (!profile.executable || !recipes.has(basename(profile.executable).replace(/\.exe$/i, ''))) return false
+  try {
+    const executable = await findExecutable(profile.executable, profile.env?.PATH)
+    return Boolean(executable && await readLogin(profile, executable, spawnAgent) === 'signed-out')
+  } catch { return false }
+}
+
 export function createCliAccess({ locate = findExecutable, launch = spawnAgent, timeout = 600000 } = {}) {
   const jobs = new Map()
   let closed = false

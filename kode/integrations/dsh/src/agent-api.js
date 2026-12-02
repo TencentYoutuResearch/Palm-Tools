@@ -1,3 +1,5 @@
+import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { loginBlocksSelection } from './cli-access.js'
 import { admitHostRequest } from './host-admission.js'
 /** Owner-only Agent configuration API over dsh's existing authenticated Web carrier. */
 import { registerSessionClear } from './session-clear.js'
@@ -31,25 +33,29 @@ export function registerAgentApi(ctx, service) {
     const profile = binding?.profile.id === input.profileId ? binding.profile : profiles.get(input.profileId)
     if (!profile || !available(profile)) throw new Error('此 Agent 的执行插件已拔出。')
     if (!SUPPORTED_AGENT_TYPES.includes(profile.type)) throw new Error(`Persistent ${profile.type} adapter is not installed`)
-    const position = positionOf(agent)
     const currentProfileId = binding?.profile.id ?? profiles.list().find(p => profileRoute(p.id) === selected(agent)?.provider)?.id ?? profiles.list().find(p => p.type === 'dsh')?.id
     const switchAgent = currentProfileId !== profile.id
-    if (switchAgent && !allowAgentSwitch) {
-      if (position?.lastTurn > 0 || agent.status !== 'idle') throw new Error('Start a new conversation to change its Agent; the current conversation retains its history and runtime.')
-      // A draft with nothing in its log may still hold a native thread from a
-      // send whose turn never reached the log; it is not this conversation's history.
-      const empty = !agent.session.snapshotEvents?.().some(event => ['turn/start', 'user/message', 'assistant/message', 'request/header'].includes(event.type))
-      if (empty && profiles.binding(agent.id)?.threadId) await adapter.closeSession?.(agent.id)
-      await profiles.clearUnusedBinding(agent.id, { empty })
+    const replacingDraft = switchAgent && !allowAgentSwitch
+    const assertIdleDraft = () => {
+      if (positionOf(agent)?.lastTurn > 0 || agent.status !== 'idle') throw new Error('Start a new conversation to change its Agent; the current conversation retains its history and runtime.')
     }
+    if (replacingDraft) assertIdleDraft()
     let provider, model, reasoningEffort, selectedModel, fast, requestedFast
     {
       provider = profileRoute(profile.id)
       const prior = selected(agent), inheritDefaults = input.model === undefined && (resetModel || !binding || currentProfileId !== profile.id || prior?.provider !== provider || !prior.model || prior.model === 'default')
       const defaults = inheritDefaults ? profiles.defaultModelFor?.(profile.id) : undefined
       requestedFast = input.fast ?? defaults?.fast
-      const models = await modelsFor(profile, { groups: [] }, input.model ?? (!resetModel && prior?.provider === provider ? prior.model : undefined))
-      if (!models.length) throw new Error('无法读取此 Agent 的模型，请检查可执行文件和登录状态后重试。')
+      let models
+      try {
+        models = await modelsFor(profile, { groups: [] }, input.model ?? (!resetModel && prior?.provider === provider ? prior.model : undefined))
+        if (!models.length) throw new Error('无法读取此 Agent 的模型，请检查可执行文件和登录状态后重试。')
+      } catch (error) {
+        if (await loginBlocksSelection(error, profile)) {
+          appendPluginRecord(agent.session, 'plugin:kode/cli-login-required', { profileId: profile.id })
+        }
+        throw error
+      }
       model = input.model ?? (!resetModel && prior?.provider === provider && prior.model !== 'default' ? prior.model : undefined) ?? defaults?.model ?? profile.defaultModel ?? models.find(m => m.isDefault)?.id ?? models[0].id
       model = resolveAdvertisedModel(models, model)
       selectedModel = models.find(row => row.id === model)
@@ -75,6 +81,15 @@ export function registerAgentApi(ctx, service) {
     // launched by changing the selector (only bounded model discovery runs).
     const selectedRoute = {provider,model,...(reasoningEffort ? { reasoningEffort } : {})}
     if (allowAgentSwitch && (!agent.isKodeNativeAgent || agent.status !== 'idle')) throw new Error('请等待伙伴结束当前一轮，再保存 Agent 和模型。')
+    if (replacingDraft) {
+      assertIdleDraft()
+      if (profiles.binding(agent.id)?.profile.id !== binding?.profile.id) throw new Error('当前会话的 Agent 已更换，请重新选择。')
+      // A draft with nothing in its log may still hold a native thread from a
+      // send whose turn never reached the log; it is not this conversation's history.
+      const empty = !agent.session.snapshotEvents?.().some(event => ['turn/start', 'user/message', 'assistant/message', 'request/header'].includes(event.type))
+      if (empty && profiles.binding(agent.id)?.threadId) await adapter.closeSession?.(agent.id)
+      await profiles.clearUnusedBinding(agent.id, { empty })
+    }
     let rebound = false
     if (typeof agent.selectModel !== 'function') {
       const factory = ctx.get?.('kodeNativeFactory')

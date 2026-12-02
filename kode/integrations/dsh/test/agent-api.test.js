@@ -102,6 +102,12 @@ test('Agent configuration API admits only the dsh owner and preserves identity w
     assert.deepEqual(catalog.models.map(m => m.id), ['fixture'])
     assert.equal((await request({ action: 'select', profileId: two.profile.id, sessionId: agent.id, model: 'nonexistent' })).status, 400)
     assert.equal(catalog.canChangeAgent, true, 'official sessions ignore Kode turn boundaries')
+    const beforeLoginFailure = profiles.binding(agent.id)
+    service.adapter.listModels = async () => { throw new Error('Please sign in') }
+    assert.equal((await request({ action: 'select', profileId: one.profile.id, sessionId: agent.id })).status, 400)
+    assert.deepEqual(profiles.binding(agent.id), beforeLoginFailure)
+    assert.equal(session.snapshotEvents().findLast(event => event.type === 'plugin:kode/cli-login-required')?.data.profileId, one.profile.id)
+    service.adapter.listModels = beforeDiscovery
     turns = 1
     agent.isKodeNativeAgent = true
     const nativeView = await (await request()).json()
