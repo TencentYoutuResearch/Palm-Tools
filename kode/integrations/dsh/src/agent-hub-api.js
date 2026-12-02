@@ -1,3 +1,4 @@
+import { createCliAccess } from './cli-access.js'
 import { admitHostRequest } from './host-admission.js'
 /** Authenticated Host-local controls for power, extensions, goals and handoff. */
 import { readFile } from 'node:fs/promises'
@@ -28,7 +29,8 @@ export function goalSnapshot(session) {
 }
 export function registerAgentHubApi(ctx, { hub, backend, service }) {
   const send = (res, code, value) => { res.statusCode = code; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
-  return ctx.webServer.register({ kind: 'exact', path: '/api/kode/agent-hub', handler: async (req, res, peer) => {
+  const access = createCliAccess()
+  const unregister = ctx.webServer.register({ kind: 'exact', path: '/api/kode/agent-hub', handler: async (req, res, peer) => {
     const admitted = admitHostRequest(ctx, req, peer)
     if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') return send(res, 403, { error: 'Host owner required' })
     try {
@@ -49,7 +51,12 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
         let body = ''
         for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 128 * 1024) return send(res, 413, { error: 'Request too large' }) }
         input = JSON.parse(body)
-        if (!input || typeof input !== 'object' || Array.isArray(input) || !['mcp-status', 'mcp-login', 'power', 'save-source', 'sync-source', 'set-package-enabled', 'remove-source', 'goal', 'handoff', 'handoff-skill', 'agent-versions', 'update-agent'].includes(input.action)) throw new Error('Unknown operation')
+        if (!input || typeof input !== 'object' || Array.isArray(input) || !['cli-access', 'cli-auth-status', 'cli-install', 'cli-login', 'cli-cancel', 'mcp-status', 'mcp-login', 'power', 'save-source', 'sync-source', 'set-package-enabled', 'remove-source', 'goal', 'handoff', 'handoff-skill', 'agent-versions', 'update-agent'].includes(input.action)) throw new Error('Unknown operation')
+        if (input.action.startsWith('cli-')) {
+          const profile = service.profiles.list().find(row => row.id === input.profileId)
+          if (!profile) throw new Error('Agent 配置不存在。')
+          return send(res, 200, await access.run(profile, input.action))
+        }
         if (input.action === 'agent-versions' || input.action === 'update-agent') {
           if (input.action === 'update-agent' && typeof input.profileId !== 'string') throw new Error('请选择要更新的 Agent。')
           const command = input.action === 'update-agent'
@@ -128,4 +135,5 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
       return send(res, 200, { supported: true, goal: goalSnapshot(agent.session) })
     } catch (error) { return send(res, error.status ?? 400, { error: error.message }) }
   } })
+  return () => { access.close(); unregister?.() }
 }

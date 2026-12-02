@@ -115,11 +115,14 @@
             const result = await call(body, id, false, host)
             if (result.rebound) {
               const ui = avatarContext?.get('uiWorkspace')
-              if (ui) {
+              if (ui && (transport?.current ?? 'local') === host) {
                 ui.clearMain()
-                await avatarContext.sessions.refresh()
                 await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-                await ui.openSession(id)
+                const selectedElsewhere = Object.values(avatarContext.sessions.list.getSnapshot().byId).some(row => row.id !== id && row.retainedBy?.mainView > 0)
+                if ((transport?.current ?? 'local') === host && avatarContext.get('uiWorkspace') === ui && !selectedElsewhere) {
+                  if (transport) await switchHost(host, { sessionId: id })
+                  else { await avatarContext.sessions.refresh(); await ui.openSession(id) }
+                }
               }
             }
             await pending

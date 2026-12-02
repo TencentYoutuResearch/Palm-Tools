@@ -1761,8 +1761,32 @@ async function openWorkspaceTarget(ctx, target, signal) {
     workspaceId = workspace.workspaceId;
   }
   const ui = ctx.get("uiWorkspace");
-  if (target.startSession) return ui.startSession(workspaceId, target.options);
+  if (target.startSession && target.options && Object.keys(target.options).length) {
+    return ui.startSession(workspaceId, target.options);
+  }
   return ui.openWorkspace(workspaceId);
+}
+function waitForWorkspaceBaseline(list, previousItems, signal) {
+  signal.throwIfAborted();
+  return new Promise((resolve2, reject) => {
+    const finish = (error) => {
+      unsubscribe();
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      if (error) reject(error);
+      else resolve2();
+    };
+    const check = () => {
+      const snapshot2 = list.getSnapshot();
+      if (snapshot2.state === "error") finish(new Error(snapshot2.error?.message || "\u65E0\u6CD5\u8BFB\u53D6\u76EE\u6807\u4E3B\u673A\u5DE5\u4F5C\u533A\u3002"));
+      else if (snapshot2.phase === "ready" && snapshot2.state !== "loading" && snapshot2.items !== previousItems) finish();
+    };
+    const abort = () => finish(signal.reason);
+    const timer = setTimeout(() => finish(new Error("\u5DE5\u4F5C\u533A\u76EE\u5F55\u8BFB\u53D6\u8D85\u65F6\u3002")), 15e3);
+    const unsubscribe = list.subscribe(check);
+    signal.addEventListener("abort", abort, { once: true });
+    check();
+  });
 }
 
 // packages/transport/client-source.js
@@ -1843,12 +1867,15 @@ async function apply(ctx) {
         publish();
         const previousHost = current;
         try {
-          const response = await fetch("/api/kode/project-hosts", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "prepare", id: host }), signal });
-          const value = await response.json();
-          if (!response.ok) throw new Error(value.error ?? "\u65E0\u6CD5\u8FDE\u63A5\u4E3B\u673A\u3002");
+          if (host !== "local") {
+            const response = await fetch("/api/kode/project-hosts", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "prepare", id: host }), signal });
+            const value = await response.json();
+            if (!response.ok) throw new Error(value.error ?? "\u65E0\u6CD5\u8FDE\u63A5\u4E3B\u673A\u3002");
+          }
           if (typeof ui.clearMain !== "function") throw new Error("\u5F53\u524D dsh \u7248\u672C\u4E0D\u652F\u6301\u4E3B\u673A\u4F1A\u8BDD\u91CA\u653E\u3002");
           ui.clearMain();
           await new Promise((resolve2) => requestAnimationFrame(() => requestAnimationFrame(resolve2)));
+          const previousItems = workspaces.list.getSnapshot().items;
           const generation = ctx.connection.generation.getSnapshot()?.id;
           current = host;
           revision++;
@@ -1856,25 +1883,8 @@ async function apply(ctx) {
           const connectionReady = ready(generation, signal);
           ctx.connection.reconnect();
           await connectionReady;
-          await ctx.get("sessions").refresh();
-          await new Promise((resolve2, reject) => {
-            let unsubscribe = () => {
-            };
-            const timer = setTimeout(() => {
-              unsubscribe();
-              reject(new Error("\u5DE5\u4F5C\u533A\u76EE\u5F55\u8BFB\u53D6\u8D85\u65F6\u3002"));
-            }, 15e3);
-            const currentWorkspaces = ctx.get("workspaces");
-            const check = () => {
-              if (currentWorkspaces.list.getSnapshot().phase === "ready") {
-                unsubscribe();
-                clearTimeout(timer);
-                resolve2();
-              }
-            };
-            unsubscribe = currentWorkspaces.list.subscribe(check);
-            check();
-          });
+          if (target.sessionId) await ctx.get("sessions").refresh();
+          else if (!target.create) await waitForWorkspaceBaseline(ctx.get("workspaces").list, previousItems, signal);
         } catch (error) {
           if (current !== previousHost) {
             current = previousHost;

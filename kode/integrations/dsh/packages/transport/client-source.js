@@ -5,7 +5,7 @@ import { fetchWithWorkspaceSessionCreation } from './session-creation.js'
 import { showConnectionProgress } from './connection-progress.js'
 import { installInterfacePreferences } from './interface.js'
 import { installSessionNotifications } from './notifications.js'
-import { openSessionTarget, openWorkspaceTarget } from './navigation.js'
+import { openSessionTarget, openWorkspaceTarget, waitForWorkspaceBaseline } from './navigation.js'
 export const inject = []
 export async function apply(ctx) {
   installInterfacePreferences(ctx)
@@ -62,25 +62,24 @@ export async function apply(ctx) {
         switching = true; publish()
         const previousHost = current
         try {
-          const response = await fetch('/api/kode/project-hosts', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'prepare', id: host }), signal })
-          const value = await response.json(); if (!response.ok) throw new Error(value.error ?? '无法连接主机。')
+          if (host !== 'local') {
+            const response = await fetch('/api/kode/project-hosts', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'prepare', id: host }), signal })
+            const value = await response.json(); if (!response.ok) throw new Error(value.error ?? '无法连接主机。')
+          }
           // rc.2's public connection API supports a new Host generation. Its workspace
           // navigator lacks a public release method; this adapter owns that pinned seam.
           if (typeof ui.clearMain !== 'function') throw new Error('当前 dsh 版本不支持主机会话释放。')
           ui.clearMain()
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          const previousItems = workspaces.list.getSnapshot().items
           const generation = ctx.connection.generation.getSnapshot()?.id
           current = host; revision++; publish()
           const connectionReady = ready(generation, signal)
           ctx.connection.reconnect(); await connectionReady
-          await ctx.get('sessions').refresh()
-          await new Promise((resolve, reject) => {
-            let unsubscribe = () => {}
-            const timer = setTimeout(() => { unsubscribe(); reject(new Error('工作区目录读取超时。')) }, 15000)
-            const currentWorkspaces = ctx.get('workspaces')
-            const check = () => { if (currentWorkspaces.list.getSnapshot().phase === 'ready') { unsubscribe(); clearTimeout(timer); resolve() } }
-            unsubscribe = currentWorkspaces.list.subscribe(check); check()
-          })
+          // Join the native session baseline for exact IDs. A workspace draft needs
+          // the new workspace baseline, while its create RPC admits the session.
+          if (target.sessionId) await ctx.get('sessions').refresh()
+          else if (!target.create) await waitForWorkspaceBaseline(ctx.get('workspaces').list, previousItems, signal)
         } catch (error) {
           if (current !== previousHost) { current = previousHost; revision++; publish(); ctx.connection.reconnect() }
           throw error

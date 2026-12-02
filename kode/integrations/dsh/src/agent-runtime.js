@@ -1,3 +1,4 @@
+import { requiresCliLogin } from './cli-access.js'
 import { isSessionClear } from './session-clear.js'
 import { asyncQuestion } from './codex-async-question.js'
 /** Native CLI protocols and model discovery; the Kode driver owns inbox scheduling and the shell renders canonical events. */
@@ -490,6 +491,12 @@ export class AgentRuntimeAdapter {
       await this.profiles.patchBinding(agent.id, { inFlight: null, lastOutcome: 'completed' })
       completed = true
       yield { type: 'finish', reason: { kind: 'stop' } }
+    } catch (error) {
+      const profileId = this.profiles.binding(agent.id)?.profile.id
+      if (profileId && !signal.aborted && requiresCliLogin(error)) {
+        appendPluginRecord(agent.session, 'plugin:kode/cli-login-required', { profileId })
+      }
+      throw error
     } finally {
       this.busy.delete(agent.id)
       this.stepPreparers.delete(agent.id)

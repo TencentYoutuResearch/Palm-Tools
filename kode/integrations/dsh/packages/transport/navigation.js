@@ -46,6 +46,35 @@ export async function openWorkspaceTarget(ctx, target, signal) {
     workspaceId = workspace.workspaceId
   }
   const ui = ctx.get('uiWorkspace')
-  if (target.startSession) return ui.startSession(workspaceId, target.options)
+  // startSession is fire-and-forget in DSH. For the ordinary + button,
+  // await admission of the blank and propagate a failed create to the caller.
+  // Draft initialization (prompt, replace, preset, etc.) stays with DSH.
+  if (target.startSession && target.options && Object.keys(target.options).length) {
+    return ui.startSession(workspaceId, target.options)
+  }
   return ui.openWorkspace(workspaceId)
+}
+
+
+// DSH retains phase=ready and the previous Host's rows during reconnect.
+// A full baseline installs a fresh items array, including for an empty Host.
+export function waitForWorkspaceBaseline(list, previousItems, signal) {
+  signal.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    const finish = error => {
+      unsubscribe(); clearTimeout(timer); signal.removeEventListener('abort', abort)
+      if (error) reject(error)
+      else resolve()
+    }
+    const check = () => {
+      const snapshot = list.getSnapshot()
+      if (snapshot.state === 'error') finish(new Error(snapshot.error?.message || '无法读取目标主机工作区。'))
+      else if (snapshot.phase === 'ready' && snapshot.state !== 'loading' && snapshot.items !== previousItems) finish()
+    }
+    const abort = () => finish(signal.reason)
+    const timer = setTimeout(() => finish(new Error('工作区目录读取超时。')), 15000)
+    const unsubscribe = list.subscribe(check)
+    signal.addEventListener('abort', abort, { once: true })
+    check()
+  })
 }

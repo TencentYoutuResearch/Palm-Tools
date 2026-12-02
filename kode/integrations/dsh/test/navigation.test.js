@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { openSessionTarget, openWorkspaceTarget } from '../packages/transport/navigation.js'
+import { openSessionTarget, openWorkspaceTarget, waitForWorkspaceBaseline } from '../packages/transport/navigation.js'
 
 test('resume unarchives the original session before navigation, so archive reconciliation cannot clear it', async () => {
   let archived = true, selected = 'current', refreshed = false, oldDraftCancelled = false
@@ -97,4 +97,27 @@ test('a workbench-only row is admitted by its exact native Host identity before 
   await open({ sessionId: 'original' })
   await open()
   assert.deepEqual(calls, ['refresh', 'lookup', 'refresh', 'lookup', 'open', 'open'])
+})
+
+test('opening an SSH workspace draft waits for native creation and reports rejection', async () => {
+  const gate = Promise.withResolvers()
+  const ctx = { get: key => key === 'workspaces'
+    ? { list: { getSnapshot: () => ({ items: [{ workspaceId: 'coding' }] }) } }
+    : { openWorkspace: id => { assert.equal(id, 'coding'); return gate.promise },
+        startSession() { assert.fail('fire-and-forget creation hides failures') } } }
+  const result = openWorkspaceTarget(ctx, { workspaceId: 'coding', startSession: true }, new AbortController().signal)
+  gate.reject(new Error('remote session unavailable'))
+  await assert.rejects(result, /remote session unavailable/)
+})
+
+test('a ready workspace snapshot from the previous host cannot admit a draft', async () => {
+  const previous = [{ workspaceId: 'local' }]
+  let state = { phase: 'ready', state: 'idle', items: previous }, listener
+  const list = { getSnapshot: () => state, subscribe(fn) { listener = fn; return () => { listener = null } } }
+  let ready = false
+  const pending = waitForWorkspaceBaseline(list, previous, new AbortController().signal).then(() => { ready = true })
+  state = { ...state, state: 'loading' }; listener()
+  await Promise.resolve(); assert.equal(ready, false)
+  state = { phase: 'ready', state: 'idle', items: [{ workspaceId: 'coding' }] }; listener()
+  await pending; assert.equal(listener, null)
 })
