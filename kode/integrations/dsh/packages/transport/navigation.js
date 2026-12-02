@@ -46,15 +46,16 @@ export async function openWorkspaceTarget(ctx, target, signal) {
     workspaceId = workspace.workspaceId
   }
   const ui = ctx.get('uiWorkspace')
-  // startSession is fire-and-forget in DSH. For the ordinary + button,
-  // await admission of the blank and propagate a failed create to the caller.
-  // Draft initialization (prompt, replace, preset, etc.) stays with DSH.
-  if (target.startSession && target.options && Object.keys(target.options).length) {
-    return ui.startSession(workspaceId, target.options)
+  // DSH's workspace picker passes { clearPreviousDraft: false } for a normal
+  // blank. Only request native draft initialization when it has work to do.
+  const options = target.startSession ? target.options : undefined
+  const replaceDraft = options?.whenDraftExists === undefined
+    ? options?.clearPreviousDraft === true : options.whenDraftExists === 'replace'
+  if (options?.prompt !== undefined || replaceDraft) {
+    return ui.startSession(workspaceId, options)
   }
-  return ui.openWorkspace(workspaceId)
+  return ui.openWorkspace(workspaceId, undefined, options?.agentPreset === undefined ? undefined : { agentPreset: options.agentPreset })
 }
-
 
 // DSH retains phase=ready and the previous Host's rows during reconnect.
 // A full baseline installs a fresh items array, including for an empty Host.

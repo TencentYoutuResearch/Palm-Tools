@@ -50,13 +50,13 @@ test('a directory-only workspace is admitted before the native Agent picker star
         assert.ok(items.some(row => row.workspaceId === id))
         actions.push(['start', id, draft])
       },
-      openWorkspace(id) { actions.push(['open', id]) },
+      openWorkspace(id, _, preset) { actions.push(['open', id, preset]) },
     },
   }
   const ctx = { get: name => services[name] }, signal = new AbortController().signal
   await openWorkspaceTarget(ctx, { workspaceId: 'directory-id', workspacePath: workspace.path, startSession: true, options }, signal)
   await openWorkspaceTarget(ctx, { workspaceId: workspace.workspaceId, workspacePath: workspace.path }, signal)
-  assert.deepEqual(actions, [['admit', { path: workspace.path }], ['start', workspace.workspaceId, options], ['open', workspace.workspaceId]])
+  assert.deepEqual(actions, [['admit', { path: workspace.path }], ['open', workspace.workspaceId, options], ['open', workspace.workspaceId, undefined]])
 })
 
 test('a superseded workspace lookup cannot start a session on the new Host', async () => {
@@ -105,9 +105,20 @@ test('opening an SSH workspace draft waits for native creation and reports rejec
     ? { list: { getSnapshot: () => ({ items: [{ workspaceId: 'coding' }] }) } }
     : { openWorkspace: id => { assert.equal(id, 'coding'); return gate.promise },
         startSession() { assert.fail('fire-and-forget creation hides failures') } } }
-  const result = openWorkspaceTarget(ctx, { workspaceId: 'coding', startSession: true }, new AbortController().signal)
+  const open = options => openWorkspaceTarget(ctx, { workspaceId: 'coding', startSession: true, options }, new AbortController().signal)
+  const result = assert.rejects(open(), /remote session unavailable/)
+  const fromPicker = assert.rejects(open({ clearPreviousDraft: false }), /remote session unavailable/)
   gate.reject(new Error('remote session unavailable'))
-  await assert.rejects(result, /remote session unavailable/)
+  await Promise.all([result, fromPicker])
+})
+
+test('native draft initialization still owns prompt and replacement semantics', async () => {
+  const ctx = { get: key => key === 'workspaces'
+    ? { list: { getSnapshot: () => ({ items: [{ workspaceId: 'coding' }] }) } }
+    : { startSession: (id, options) => ({ id, options }), openWorkspace: () => assert.fail('lost draft initialization') } }
+  for (const options of [{ prompt: '', whenDraftExists: 'keep' }, { clearPreviousDraft: true }, { whenDraftExists: 'replace', agentPreset: 'tcodex' }]) {
+    assert.deepEqual(await openWorkspaceTarget(ctx, { workspaceId: 'coding', startSession: true, options }, new AbortController().signal), { id: 'coding', options })
+  }
 })
 
 test('a ready workspace snapshot from the previous host cannot admit a draft', async () => {

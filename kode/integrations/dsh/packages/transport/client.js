@@ -1761,10 +1761,12 @@ async function openWorkspaceTarget(ctx, target, signal) {
     workspaceId = workspace.workspaceId;
   }
   const ui = ctx.get("uiWorkspace");
-  if (target.startSession && target.options && Object.keys(target.options).length) {
-    return ui.startSession(workspaceId, target.options);
+  const options = target.startSession ? target.options : void 0;
+  const replaceDraft = options?.whenDraftExists === void 0 ? options?.clearPreviousDraft === true : options.whenDraftExists === "replace";
+  if (options?.prompt !== void 0 || replaceDraft) {
+    return ui.startSession(workspaceId, options);
   }
-  return ui.openWorkspace(workspaceId);
+  return ui.openWorkspace(workspaceId, void 0, options?.agentPreset === void 0 ? void 0 : { agentPreset: options.agentPreset });
 }
 function waitForWorkspaceBaseline(list, previousItems, signal) {
   signal.throwIfAborted();
