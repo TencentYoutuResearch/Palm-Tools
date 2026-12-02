@@ -235,6 +235,92 @@
           h('input', { type: 'checkbox', role: 'switch', checked: data?.settings.auto_resume_interrupted ?? false, disabled: busy || !data, 'data-pending': !data || undefined, onChange: event => void update({ action: 'configure', settings: { auto_resume_interrupted: event.target.checked } }) }))) : null,
       h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots }))
   }
+  const DEFAULT_WORKTREE_ROOT_PLACEHOLDER = '~/.local/share/kode/worktrees'
+  const WORKTREE_TTL_CHOICES = [
+    { value: '24', label: '24 小时' },
+    { value: '72', label: '3 天' },
+    { value: '168', label: '7 天' },
+    { value: '336', label: '14 天' },
+  ]
+  function WorktreeSettings({ host, slots }) {
+    const settings = useIntegrationSettings(host), { data, busy, error, update } = settings
+    const [draft, setDraft] = useState(null), [saved, setSaved] = useState(false)
+    const configuredRoot = String(data?.settings?.worktree_root_dir ?? '').trim()
+    const inputValue = draft ?? configuredRoot
+    const normalizedRoot = inputValue.trim() === DEFAULT_WORKTREE_ROOT_PLACEHOLDER ? '' : inputValue.trim()
+    const rootDirty = Boolean(data) && draft !== null && normalizedRoot !== configuredRoot
+    const autoCleanup = data?.settings?.worktree_auto_cleanup ?? true
+    const autoPrune = data?.settings?.worktree_auto_prune ?? true
+    const ttlNumber = Number(data?.settings?.worktree_cleanup_ttl_hours ?? 72) || 72
+    const ttlValue = String(ttlNumber)
+    const ttlOptions = WORKTREE_TTL_CHOICES.some(item => item.value === ttlValue)
+      ? WORKTREE_TTL_CHOICES
+      : [...WORKTREE_TTL_CHOICES, { value: ttlValue, label: `${ttlValue} 小时` }]
+    const saveRoot = async nextValue => {
+      setSaved(false)
+      if (await update({ action: 'configure', settings: { worktree_root_dir: nextValue } })) {
+        setDraft(null)
+        setSaved(true)
+        if (typeof refreshWorktreeLedger === 'function') void refreshWorktreeLedger(host)
+      }
+    }
+    const titleIcon = typeof IconBranchOutlineRegular !== 'undefined' ? IconBranchOutlineRegular : IconClockOutlineRegular
+    return h(React.Fragment, null,
+      h(SettingsTitle, { icon: titleIcon }, 'Git Worktree'),
+      !error || data ? h('div', { className: 'kode-settings-card', 'aria-busy': !data || undefined },
+        !data && h(LoadingStatus, { label: '正在读取 Worktree 配置' }),
+        h('form', { className: 'kode-integration-row kode-worktree-root-row', onSubmit: event => { event.preventDefault(); if (rootDirty && !busy) void saveRoot(normalizedRoot) } },
+          h('span', null,
+            h('strong', null, '默认存放目录',
+              configuredRoot && h(SettingsTag, { tone: 'custom' }, '自定义'),
+              saved && h('span', { className: 'kode-saved', role: 'status' }, '已保存')),
+            h('span', { className: 'kode-config-note' }, '留空使用默认路径；避免在 /tmp 创建会话工作区。')),
+          h('div', { className: 'kode-worktree-root-controls' },
+            h('input', {
+              type: 'text',
+              className: 'kode-account-input kode-worktree-root-input',
+              'aria-label': '默认存放目录',
+              placeholder: DEFAULT_WORKTREE_ROOT_PLACEHOLDER,
+              spellCheck: false,
+              value: inputValue,
+              disabled: busy || !data,
+              onChange: event => { setDraft(event.target.value); setSaved(false) },
+            }),
+            h(Button, { type: 'submit', size: 'sm', variant: rootDirty ? 'primary' : 'outline', disabled: busy || !data || !rootDirty }, '保存'),
+            configuredRoot && h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || !data, onClick: () => void saveRoot('') }, '恢复默认'))),
+        h('label', { className: 'kode-integration-row' },
+          h('span', null, h('strong', null, '自动清理已同步 Worktree'), h('span', { className: 'kode-config-note' }, '仅清理工作区干净、无未推送提交且会话已离线的已同步目录。')),
+          h('input', {
+            type: 'checkbox',
+            role: 'switch',
+            checked: autoCleanup,
+            disabled: busy || !data,
+            'data-pending': !data || undefined,
+            onChange: event => void update({ action: 'configure', settings: { worktree_auto_cleanup: event.target.checked } }),
+          })),
+        h('div', { className: 'kode-integration-row kode-settings-select-row' },
+          h('span', null, h('strong', null, '离线保留时长')),
+          h('div', { className: 'kode-settings-row-control' },
+            h(SelectField, {
+              label: '离线保留时长',
+              showLabel: false,
+              value: ttlValue,
+              disabled: busy || !data,
+              options: ttlOptions,
+              onChange: next => void update({ action: 'configure', settings: { worktree_cleanup_ttl_hours: Number(next) } }),
+            }))),
+        h('label', { className: 'kode-integration-row' },
+          h('span', null, h('strong', null, '自动清理失效残留')),
+          h('input', {
+            type: 'checkbox',
+            role: 'switch',
+            checked: autoPrune,
+            disabled: busy || !data,
+            'data-pending': !data || undefined,
+            onChange: event => void update({ action: 'configure', settings: { worktree_auto_prune: event.target.checked } }),
+          }))) : null,
+      h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots }))
+  }
   function MobileSettingsBody({ host, slots }) {
     const settings = useIntegrationSettings(host), { data, busy, error, update } = settings
     const [server, setServer] = useState(''), [pairing, setPairing] = useState(null)

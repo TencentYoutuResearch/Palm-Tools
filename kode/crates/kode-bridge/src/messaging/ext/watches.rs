@@ -261,6 +261,9 @@ async fn follow(hub: &Arc<Hub>, state: &mut Dispatcher, cursor: &mut u64) -> any
         let batch = gateway.store.events(*cursor, None, None, 500)?;
         for event in &batch {
             *cursor = event.seq;
+            if event.session_id != 0 {
+                super::relay::remind_worktree(hub, event.session_id, &event.kind, &event.payload);
+            }
             observe(hub, state, event.session_id, &event.kind, &event.payload);
         }
         if batch.len() < 500 {

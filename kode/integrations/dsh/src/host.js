@@ -187,6 +187,22 @@ export async function apply(ctx, config = {}) {
       cwd: { type: 'string', description: 'Existing registered Kode workspace path on the selected Host. Does not create a workspace.' }, idempotency_key: { type: 'string', required: true },
       task_id: { type: 'string', description: 'A task on your bot task board that this conversation will do (local Host only); Kode then follows it for you.' },
       runtime: { type: 'string', enum: ['dsh', 'tui'], description: "Target local runtime surface: 'dsh' (default structured chat view) or 'tui' (native Kode terminal tab)." },
+      worktree: {
+        description: 'Run the new local session in its own Kode-managed git worktree of the target repository (true, or options). Locked to the session and tracked until merged back and cleaned up.',
+        oneOf: [
+          { type: 'boolean' },
+          {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              branch: { type: 'string', description: 'Branch to create or check out (default kode/<purpose>-<id>).' },
+              base_branch: { type: 'string', description: 'Base branch or ref to branch from and merge back into (default: primary checkout branch).' },
+              merge_policy: { type: 'string', enum: ['sync_primary', 'mr_only'], description: 'Whether to merge back and sync primary checkout, or open MR only.' },
+              purpose: { type: 'string', description: 'Short purpose slug when branch is omitted.' },
+            },
+          },
+        ],
+      },
     }, async (args, signal) => {
       const hosts = ctx.get?.('kodeProjectHosts')
       const isRemoteHost = Boolean(args.host && !['local', '此计算机', '本机'].includes(args.host.trim()))
@@ -207,6 +223,7 @@ export async function apply(ctx, config = {}) {
             ...(args.workspace_id || args.workspace ? { workspace: args.workspace_id ?? args.workspace } : {}),
             ...(args.cwd ? { cwd: args.cwd } : {}),
             ...(args.task_id ? { task_id: args.task_id } : {}),
+            ...(args.worktree !== undefined ? { worktree: args.worktree } : {}),
           },
         }, signal)
         entry.delegatedTo.set(`${res.target.node_id}/${res.target.session_id}`, {
@@ -220,6 +237,7 @@ export async function apply(ctx, config = {}) {
           agent: res.agent,
           runtime: 'tui',
           status: 'assigned',
+          ...(res.worktree ? { worktree: res.worktree } : {}),
           assignment: { id: res.message_id, status: res.delivery_status },
         }
       }

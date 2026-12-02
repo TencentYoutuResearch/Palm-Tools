@@ -33,6 +33,7 @@ pub(crate) use session_visibility::project_ctx_sessions;
 mod transcript;
 mod native_title;
 pub mod workspaces;
+mod worktrees;
 pub mod server;
 #[cfg(test)]
 mod tests;
@@ -170,6 +171,20 @@ impl Hub {
                 if let Err(e) = hub.tick().await {
                     tracing::warn!(error=%e,"messaging dispatch failed");
                 }
+            }
+        });
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            // Prune and reclaim worktrees in the background, as settings allow.
+            // Weak, so a sleeping pass never keeps a shut-down hub's store open.
+            tokio::time::sleep(worktrees::MAINTENANCE_DELAY).await;
+            while let Some(hub) = weak.upgrade().filter(|hub| !hub.stopped.load(Ordering::Relaxed)) {
+                match tokio::task::spawn_blocking(move || worktrees::maintain(&hub, now())).await {
+                    Ok(Err(e)) => tracing::warn!(error=%e,"worktree maintenance failed"),
+                    Err(e) => tracing::warn!(error=%e,"worktree maintenance panicked"),
+                    Ok(Ok(_)) => {}
+                }
+                tokio::time::sleep(worktrees::MAINTENANCE_INTERVAL).await;
             }
         });
         for peer in self

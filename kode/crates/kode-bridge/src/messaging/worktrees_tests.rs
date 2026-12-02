@@ -1,0 +1,541 @@
+//! Worktree lifecycle against real temporary repositories.
+use super::*;
+use std::sync::Arc;
+
+struct Fixture {
+    hub: Arc<Hub>,
+    _ctx: Arc<crate::Ctx>,
+    dir: tempfile::TempDir,
+}
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = Hub::open(super::super::Config { node_id: "worktree-test".into(), database: dir.path().join("backend.sqlite"), peers: vec![] }, &ctx).unwrap();
+        let root = dir.path().join("managed");
+        integrations::change(&hub, integrations::Change { worktree_root_dir: Some(root.to_string_lossy().into()), ..Default::default() }).unwrap();
+        Self { hub, _ctx: ctx, dir }
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        normal(self.dir.path()).join(name)
+    }
+    /// A repository on `main` with one commit.
+    fn repo(&self, name: &str) -> PathBuf {
+        let repo = self.path(name);
+        std::fs::create_dir_all(&repo).unwrap();
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        configure(&repo);
+        write(&repo, "README.md", "hello\n");
+        write(&repo, "apps/palmx-products/README.md", "products\n");
+        commit_all(&repo, "initial");
+        repo
+    }
+    fn scan(&self, repo: &Path) -> Value {
+        scan(&self.hub, &ScanQuery { repo: Some(repo.to_string_lossy().into()), session_id: None }).unwrap()
+    }
+    fn worktree(&self, repo: &Path, path: &Path) -> Value {
+        let scanned = self.scan(repo);
+        let path = key(path);
+        scanned["repositories"][0]["worktrees"].as_array().unwrap().iter().find(|w| w["path"] == path.as_str()).cloned().unwrap_or(Value::Null)
+    }
+    fn create(&self, repo: &Path, branch: &str) -> PathBuf {
+        let created = create(&self.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some(branch.into()), ..Default::default() }).unwrap();
+        PathBuf::from(created["path"].as_str().unwrap())
+    }
+}
+
+fn configure(repo: &Path) {
+    let hooks = repo.parent().unwrap().join(".no-hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    for (name, value) in [("user.name", "Kode Test"), ("user.email", "kode@example.com"), ("commit.gpgsign", "false"), ("tag.gpgsign", "false"), ("core.hooksPath", hooks.to_str().unwrap())] {
+        sh(repo, &["config", name, value]);
+    }
+}
+
+fn sh(dir: &Path, args: &[&str]) -> String {
+    let out = run(dir, args).unwrap();
+    assert!(out.ok(), "git {args:?} in {}: {}", dir.display(), out.stderr);
+    out.stdout.trim().to_owned()
+}
+
+fn write(dir: &Path, file: &str, text: &str) {
+    let path = dir.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn commit_all(dir: &Path, message: &str) -> String {
+    sh(dir, &["add", "-A"]);
+    sh(dir, &["commit", "-q", "-m", message]);
+    sh(dir, &["rev-parse", "HEAD"])
+}
+
+fn head(dir: &Path) -> String {
+    sh(dir, &["rev-parse", "HEAD"])
+}
+
+#[tokio::test]
+async fn a_fresh_worktree_without_commits_is_clean_not_unmerged() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/fresh");
+    assert!(path.starts_with(f.path("managed").join("app")), "{}", path.display());
+    assert!(path.ends_with("feat-fresh"));
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["lifecycle"], "clean", "{w}");
+    assert_eq!(w["merge_evidence"], "unmodified");
+    assert_eq!(w["base_branch"], "main");
+    assert_eq!(w["base_commit"].as_str(), Some(head(&repo).as_str()));
+    assert_eq!(w["is_kode_managed"], true);
+    assert_eq!(w["cleanable"], true);
+    assert_eq!(w["orphan_attention"], false);
+    assert_eq!(w["merge_policy"], "sync_primary");
+    // Metadata is readable by any git tool from the worktree's own config.
+    assert_eq!(sh(&path, &["config", "--worktree", "--get", "kode.baseBranch"]), "main");
+    assert_eq!(sh(&repo, &["config", "--bool", "extensions.worktreeConfig"]), "true");
+    assert!(!run(&repo, &["config", "--worktree", "--get", "kode.baseBranch"]).unwrap().ok(), "the primary checkout carries no worktree metadata");
+
+    // Retrying with the same request id returns the same worktree.
+    let input = CreateInput { repo_path: repo.to_string_lossy().into(), request_id: Some("req-1".into()), purpose: Some("Login Fix".into()), ..Default::default() };
+    let first = create(&f.hub, input.clone()).unwrap();
+    let again = create(&f.hub, input).unwrap();
+    assert_eq!(first["path"], again["path"]);
+    assert!(first["branch"].as_str().unwrap().starts_with("kode/login-fix-"), "{}", first["branch"]);
+}
+
+#[tokio::test]
+async fn ordinary_merge_is_found_by_ancestry_and_syncs_the_primary() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/plain");
+    write(&path, "src/a.rs", "fn a() {}\n");
+    commit_all(&path, "add a");
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["lifecycle"], "active", "{w}");
+    assert_eq!(w["ahead_of_base"], 1);
+    assert_eq!(w["unpushed_count"], 1);
+    assert_eq!(w["cleanable"], false);
+    assert_eq!(w["orphan_attention"], true);
+
+    sh(&repo, &["merge", "-q", "--ff-only", "feat/plain"]);
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["lifecycle"], "synced", "{w}");
+    assert_eq!(w["merge_evidence"], "ancestor");
+    assert_eq!(w["primary_synced"], true);
+    assert_eq!(w["unpushed_count"], 0);
+    assert_eq!(w["cleanable"], true);
+}
+
+#[tokio::test]
+async fn rebased_cherry_picks_are_found_by_patch_id() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/cherry");
+    write(&path, "src/b.rs", "fn b() {}\n");
+    let picked = commit_all(&path, "add b");
+    write(&repo, "CHANGELOG.md", "unrelated\n");
+    commit_all(&repo, "unrelated on main");
+    sh(&repo, &["cherry-pick", picked.as_str()]);
+    assert_ne!(head(&repo), picked, "the pick rewrote the SHA");
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["merge_evidence"], "cherry", "{w}");
+    assert_eq!(w["lifecycle"], "synced");
+    assert_eq!(w["cleanable"], true);
+}
+
+#[tokio::test]
+async fn squash_merge_is_found_by_merge_tree_even_after_the_base_moved_on() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/squash");
+    write(&path, "src/c.rs", "fn c() {}\n");
+    commit_all(&path, "add c");
+    write(&path, "src/c.rs", "fn c() { println!(\"c\"); }\n");
+    write(&path, "src/d.rs", "fn d() {}\n");
+    commit_all(&path, "extend c, add d");
+    sh(&repo, &["merge", "-q", "--squash", "feat/squash"]);
+    sh(&repo, &["commit", "-q", "-m", "squashed feature"]);
+    write(&repo, "docs/later.md", "after the squash\n");
+    commit_all(&repo, "base moves on");
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["merge_evidence"], "merge_tree", "{w}");
+    assert_eq!(w["lifecycle"], "synced");
+    assert_eq!(w["primary_synced"], true);
+    assert_eq!(w["cleanable"], true);
+    // Squashed commits are not ancestors: still "ahead", but nothing is lost.
+    assert_eq!(w["ahead_of_base"], 2);
+    assert_eq!(w["unpushed_count"], 0);
+
+    let cleaned = cleanup(&f.hub, CleanupInput { worktree_path: Some(path.to_string_lossy().into()), ..Default::default() }).unwrap();
+    assert_eq!(cleaned["removed"][0]["branch_deleted"], true, "{cleaned}");
+    assert!(!path.exists());
+    assert!(resolve(&repo, "refs/heads/feat/squash").is_none());
+}
+
+#[tokio::test]
+async fn squash_merge_is_found_even_after_later_edits_to_same_files() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/squash-overwritten");
+    write(&path, "src/c.rs", "fn c() { step_one(); }\n");
+    commit_all(&path, "step one");
+    write(&path, "src/c.rs", "fn c() { step_one(); step_two(); }\n");
+    commit_all(&path, "step two");
+
+    sh(&repo, &["merge", "-q", "--squash", "feat/squash-overwritten"]);
+    sh(&repo, &["commit", "-q", "-m", "squash feat/squash-overwritten"]);
+    // Subsequent commit on main rewrites the exact same lines so 3-way merge-tree conflicts.
+    write(&repo, "src/c.rs", "fn c() { refactored_v2(); }\n");
+    commit_all(&repo, "refactor c on main");
+
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["merge_evidence"], "merge_tree", "{w}");
+    assert_eq!(w["lifecycle"], "synced");
+    assert_eq!(w["primary_synced"], true);
+    assert_eq!(w["cleanable"], true);
+}
+
+/// `app` with an `origin` bare remote and a second clone `other` that pushes.
+fn with_remote(f: &Fixture) -> (PathBuf, PathBuf) {
+    let repo = f.repo("app");
+    let remote = f.path("origin.git");
+    sh(&f.path(""), &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
+    sh(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    sh(&repo, &["push", "-q", "-u", "origin", "main"]);
+    sh(&repo, &["remote", "set-head", "origin", "main"]);
+    let other = f.path("other");
+    sh(&f.path(""), &["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()]);
+    configure(&other);
+    (repo, other)
+}
+
+#[tokio::test]
+async fn merged_upstream_but_not_in_primary_is_merged_until_synced() {
+    let f = Fixture::new();
+    let (repo, other) = with_remote(&f);
+    let path = f.create(&repo, "feat/remote");
+    write(&path, "src/e.rs", "fn e() {}\n");
+    commit_all(&path, "add e");
+    // Two commits, so patch ids cannot match the single squash commit.
+    write(&path, "src/e.rs", "fn e() { todo!() }\n");
+    write(&path, "src/f.rs", "fn f() {}\n");
+    commit_all(&path, "extend e, add f");
+    sh(&path, &["push", "-q", "-u", "origin", "feat/remote"]);
+    assert_eq!(f.worktree(&repo, &path)["lifecycle"], "pushed");
+
+    // The feature lands upstream as a squash; the primary has not pulled.
+    sh(&other, &["fetch", "-q", "origin"]);
+    sh(&other, &["merge", "-q", "--squash", "origin/feat/remote"]);
+    sh(&other, &["commit", "-q", "-m", "squash feat/remote"]);
+    sh(&other, &["push", "-q", "origin", "main"]);
+    sh(&repo, &["fetch", "-q", "origin"]);
+    let scanned = f.scan(&repo);
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["lifecycle"], "merged", "{w}");
+    assert_eq!(w["merge_evidence"], "merge_tree");
+    assert_eq!(w["primary_synced"], false);
+    assert_eq!(w["orphan_attention"], true);
+    assert_eq!(scanned["repositories"][0]["primary"]["unsynced_merged_count"], 1);
+    assert_eq!(scanned["repositories"][0]["primary"]["behind_upstream"], 1);
+    assert_eq!(scanned["repositories"][0]["counts"]["merged_unsynced"], 1);
+    assert!(f.hub.store.document("worktree-ledger").unwrap()["value"]["worktrees"][key(&path)].is_object());
+
+    let synced = sync_primary(&f.hub, SyncInput { repo_path: repo.to_string_lossy().into(), source_ref: None }).unwrap();
+    assert_eq!(synced["synced"], true, "{synced}");
+    assert_eq!(synced["reason"], "fast_forwarded");
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["lifecycle"], "synced", "{w}");
+    assert_eq!(w["cleanable"], true);
+}
+
+#[tokio::test]
+async fn primary_sync_never_touches_dirty_files_it_would_overwrite() {
+    let f = Fixture::new();
+    let (repo, other) = with_remote(&f);
+    write(&other, "apps/palmx-products/README.md", "products v2\n");
+    write(&other, "server/api.rs", "fn api() {}\n");
+    commit_all(&other, "upstream change");
+    sh(&other, &["push", "-q", "origin", "main"]);
+    let before = head(&repo);
+
+    // A dirty file the fast-forward would overwrite: refuse, change nothing.
+    write(&repo, "apps/palmx-products/README.md", "local edit\n");
+    let refused = sync_primary(&f.hub, SyncInput { repo_path: repo.to_string_lossy().into(), source_ref: None }).unwrap();
+    assert_eq!(refused["synced"], false, "{refused}");
+    assert_eq!(refused["reason"], "dirty_conflict");
+    assert_eq!(refused["conflicting_dirty_files"], json!(["apps/palmx-products/README.md"]));
+    assert_eq!(head(&repo), before);
+    assert_eq!(std::fs::read_to_string(repo.join("apps/palmx-products/README.md")).unwrap(), "local edit\n");
+
+    // On another branch the primary is never moved either.
+    sh(&repo, &["checkout", "-q", "--", "apps/palmx-products/README.md"]);
+    sh(&repo, &["switch", "-q", "-c", "side"]);
+    let drifted = sync_primary(&f.hub, SyncInput { repo_path: repo.to_string_lossy().into(), source_ref: None }).unwrap();
+    assert_eq!(drifted["reason"], "branch_drifted", "{drifted}");
+    assert_eq!(drifted["primary"]["branch_drifted"], true);
+    assert_eq!(head(&repo), before);
+    sh(&repo, &["switch", "-q", "main"]);
+
+    // Unrelated dirty files stay as they are while the primary fast-forwards.
+    write(&repo, "README.md", "local readme edit\n");
+    write(&repo, "notes.txt", "scratch\n");
+    let synced = sync_primary(&f.hub, SyncInput { repo_path: repo.to_string_lossy().into(), source_ref: None }).unwrap();
+    assert_eq!(synced["synced"], true, "{synced}");
+    assert_ne!(head(&repo), before);
+    assert_eq!(std::fs::read_to_string(repo.join("README.md")).unwrap(), "local readme edit\n");
+    assert_eq!(std::fs::read_to_string(repo.join("apps/palmx-products/README.md")).unwrap(), "products v2\n");
+    assert_eq!(synced["primary"]["dirty"], true);
+    assert_eq!(synced["primary"]["dirty_files"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn primary_sync_preserves_ignored_files_and_head() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    write(&repo, ".gitignore", "*.local\n");
+    commit_all(&repo, "ignore local files");
+    let path = f.create(&repo, "feat/track-local");
+    write(&path, "settings.local", "incoming\n");
+    sh(&path, &["add", "-f", "--", "settings.local"]);
+    let target = commit_all(&path, "track settings");
+    let before = head(&repo);
+
+    write(&repo, "settings.local", "private\n");
+    write(&repo, "unrelated.local", "keep me\n");
+    assert_eq!(sh(&repo, &["status", "--porcelain"]), "");
+    let sync = || sync_primary(&f.hub, SyncInput {
+        repo_path: repo.to_string_lossy().into(),
+        source_ref: Some(target.clone()),
+    }).unwrap();
+    let refused = sync();
+    assert_eq!(refused["synced"], false, "{refused}");
+    assert_eq!(head(&repo), before);
+    assert_eq!(std::fs::read(repo.join("settings.local")).unwrap().as_slice(), b"private\n");
+    assert_eq!(sh(&repo, &["status", "--porcelain"]), "");
+
+    std::fs::remove_file(repo.join("settings.local")).unwrap();
+    let synced = sync();
+    assert_eq!(synced["synced"], true, "{synced}");
+    assert_eq!(head(&repo), target);
+    assert_eq!(std::fs::read(repo.join("settings.local")).unwrap().as_slice(), b"incoming\n");
+    assert_eq!(std::fs::read(repo.join("unrelated.local")).unwrap().as_slice(), b"keep me\n");
+}
+
+#[tokio::test]
+async fn temporary_worktrees_are_flagged_and_pruned_once_deleted() {
+    assert!(is_ephemeral(Path::new("/tmp/x/wt"), &[PathBuf::from("/tmp")]));
+    assert!(!is_ephemeral(Path::new("/Users/me/.local/share/kode/worktrees/a"), &[PathBuf::from("/tmp"), PathBuf::from("/private/tmp")]));
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let tmp = PathBuf::from("/tmp").join(format!("kode-wt-test-{}", uuid::Uuid::new_v4().simple()));
+    sh(&repo, &["worktree", "add", "-q", "-b", "scratch", tmp.to_str().unwrap()]);
+    let w = f.worktree(&repo, &tmp);
+    assert_eq!(w["is_ephemeral_tmp"], true, "{w}");
+    assert_eq!(w["is_kode_managed"], false, "a foreign worktree outside the managed root");
+
+    // A managed worktree keeps its owner and task in the ledger after its
+    // directory is deleted behind git's back.
+    let managed = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/gone".into()), owner_session_id: Some("owner-1".into()), task_id: Some("task-7".into()), ..Default::default() }).unwrap();
+    let managed = PathBuf::from(managed["path"].as_str().unwrap());
+    let managed_key = key(&managed);
+    assert_eq!(f.worktree(&repo, &managed)["lock_reason"], "kode:owner-1");
+    std::fs::remove_dir_all(&tmp).unwrap();
+    std::fs::remove_dir_all(&managed).unwrap();
+    let scanned = f.scan(&repo);
+    let rows = scanned["repositories"][0]["worktrees"].as_array().unwrap();
+    let gone = rows.iter().find(|w| w["path"] == managed_key.as_str()).unwrap();
+    assert_eq!(gone["prunable"], true, "{gone}");
+    assert_eq!(gone["owner_session_id"], "owner-1");
+    assert_eq!(gone["task_id"], "task-7");
+    assert_eq!(gone["base_branch"], "main");
+    assert_eq!(scanned["repositories"][0]["counts"]["prunable"], 2);
+
+    let pass = maintain(&f.hub, now()).unwrap();
+    assert_eq!(pass["pruned"].as_array().unwrap().len(), 2, "{pass}");
+    let scanned = f.scan(&repo);
+    assert_eq!(scanned["repositories"][0]["worktrees"].as_array().unwrap().len(), 1, "only the primary is left");
+    assert!(f.hub.store.document("worktree-ledger").unwrap()["value"]["worktrees"].get(&managed_key).is_none());
+}
+
+#[tokio::test]
+async fn ttl_cleanup_reclaims_only_settled_offline_worktrees() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let clean = f.create(&repo, "feat/clean");
+    let synced = f.create(&repo, "feat/synced");
+    write(&synced, "src/s.rs", "fn s() {}\n");
+    commit_all(&synced, "add s");
+    sh(&repo, &["merge", "-q", "--ff-only", "feat/synced"]);
+    let dirty = f.create(&repo, "feat/dirty");
+    write(&dirty, "wip.txt", "unsaved work\n");
+    let active = f.create(&repo, "feat/active");
+    write(&active, "src/t.rs", "fn t() {}\n");
+    commit_all(&active, "add t");
+    // A settled worktree whose session is still running is not touched.
+    let owner = "worker-live";
+    f.hub.store.register(crate::messaging::model::RegisterRequest { session_id: owner.into(), title: "Worker".into(), runtime: "kode".into(), owner_token: None }).unwrap();
+    let owned = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/owned".into()), owner_session_id: Some(owner.into()), ..Default::default() }).unwrap();
+    let owned = PathBuf::from(owned["path"].as_str().unwrap());
+    assert_eq!(f.worktree(&repo, &owned)["session_online"], true);
+    assert_eq!(f.worktree(&repo, &owned)["locked"], true);
+
+    let early = maintain(&f.hub, now()).unwrap();
+    assert!(early["removed"].as_array().unwrap().is_empty(), "nothing is older than the TTL yet: {early}");
+    let later = now() + 73 * 3_600_000;
+    let pass = maintain(&f.hub, later).unwrap();
+    let mut removed: Vec<String> = pass["removed"].as_array().unwrap().iter().map(|r| r["path"].as_str().unwrap().to_owned()).collect();
+    removed.sort();
+    let mut expected = vec![key(&clean), key(&synced)];
+    expected.sort();
+    assert_eq!(removed, expected, "{pass}");
+    assert!(dirty.exists() && active.exists() && owned.exists());
+    assert_eq!(sh(&dirty, &["status", "--porcelain"]), "?? wip.txt");
+
+    // Once its session is gone the Kode lock is released and it goes too.
+    f.hub.store.offline(owner).unwrap();
+    let pass = maintain(&f.hub, later).unwrap();
+    assert_eq!(pass["removed"][0]["path"], key(&owned).as_str(), "{pass}");
+    assert!(dirty.exists() && active.exists());
+}
+
+#[tokio::test]
+async fn unconfirmed_cleanup_preserves_ignored_files_and_branch() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    write(&repo, ".gitignore", "private/\n");
+    commit_all(&repo, "ignore local artifacts");
+    let path = f.create(&repo, "feat/ignored");
+    let empty = f.create(&repo, "feat/empty");
+    write(&path, "private/nested/notes.txt", "keep me\n");
+    let before = head(&path);
+    assert_eq!(sh(&path, &["status", "--porcelain"]), "");
+    let result = cleanup(&f.hub, CleanupInput {
+        worktree_path: Some(key(&path)),
+        ..Default::default()
+    }).unwrap();
+    assert_eq!(result["skipped"][0]["reason"], "ignored_files", "{result}");
+
+    let later = now() + 73 * 3_600_000;
+    let pass = maintain(&f.hub, later).unwrap();
+    assert_eq!(pass["removed"].as_array().unwrap().len(), 1, "{pass}");
+    assert_eq!(pass["removed"][0]["path"], key(&empty).as_str(), "{pass}");
+    assert!(!empty.exists());
+    assert_eq!(head(&path), before);
+    assert_eq!(sh(&repo, &["rev-parse", "refs/heads/feat/ignored"]), before);
+    assert_eq!(std::fs::read(path.join("private/nested/notes.txt")).unwrap().as_slice(), b"keep me\n");
+}
+
+#[tokio::test]
+async fn cleanup_discards_only_one_named_confirmed_worktree() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let dirty = f.create(&repo, "feat/wip");
+    write(&dirty, "wip.txt", "unsaved\n");
+    let named = Some(dirty.to_string_lossy().into_owned());
+    let refused = cleanup(&f.hub, CleanupInput { worktree_path: named.clone(), ..Default::default() }).unwrap();
+    assert_eq!(refused["skipped"][0]["reason"], "dirty", "{refused}");
+    let all = cleanup(&f.hub, CleanupInput::default()).unwrap();
+    assert!(all["removed"].as_array().unwrap().is_empty(), "{all}");
+    assert!(cleanup(&f.hub, CleanupInput { confirm_discard: true, ..Default::default() }).is_err());
+    let pruned = cleanup(&f.hub, CleanupInput { prune_only: true, ..Default::default() }).unwrap();
+    assert!(pruned["removed"].as_array().unwrap().is_empty());
+    assert!(dirty.exists());
+
+    let discarded = cleanup(&f.hub, CleanupInput { worktree_path: named, confirm_discard: true, ..Default::default() }).unwrap();
+    assert_eq!(discarded["removed"][0]["branch_deleted"], false, "unmerged work keeps its branch: {discarded}");
+    assert!(!dirty.exists());
+    assert!(resolve(&repo, "refs/heads/feat/wip").is_some());
+    let primary = cleanup(&f.hub, CleanupInput { worktree_path: Some(repo.to_string_lossy().into()), confirm_discard: true, ..Default::default() }).unwrap();
+    assert_eq!(primary["skipped"][0]["reason"], "primary");
+}
+
+#[tokio::test]
+async fn policy_records_mr_state_and_expected_primary_branch() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/mr");
+    write(&path, "src/m.rs", "fn m() {}\n");
+    commit_all(&path, "add m");
+    let opened = policy(&f.hub, PolicyInput { worktree_path: Some(path.to_string_lossy().into()), mr: Some(MrInput { iid: Some(json!(42)), url: "https://git.example.com/app/-/merge_requests/42".into(), state: Some("open".into()) }), ..Default::default() }).unwrap();
+    assert_eq!(opened["worktree"]["lifecycle"], "mr_open", "{opened}");
+    assert_eq!(opened["worktree"]["mr"]["iid"], "42");
+    assert_eq!(sh(&path, &["config", "--worktree", "--get", "kode.mrUrl"]), "https://git.example.com/app/-/merge_requests/42");
+
+    let merged = policy(&f.hub, PolicyInput { worktree_path: Some(path.to_string_lossy().into()), merge_policy: Some("mr_only".into()), mr: Some(MrInput { iid: None, url: "https://git.example.com/app/-/merge_requests/42".into(), state: Some("merged".into()) }), ..Default::default() }).unwrap();
+    let w = &merged["worktree"];
+    assert_eq!(w["merge_evidence"], "mr", "{w}");
+    assert_eq!(w["lifecycle"], "merged");
+    assert_eq!(w["merge_policy"], "mr_only");
+    assert_eq!(w["orphan_attention"], false, "mr_only worktrees wait for their MR");
+    assert_eq!(w["mr"]["iid"], "42", "an update without iid keeps the known one");
+    assert!(policy(&f.hub, PolicyInput { worktree_path: Some(path.to_string_lossy().into()), merge_policy: Some("yolo".into()), ..Default::default() }).is_err());
+
+    sh(&repo, &["branch", "develop"]);
+    let repo_policy = policy(&f.hub, PolicyInput { repo_path: Some(repo.to_string_lossy().into()), expected_primary_branch: Some("develop".into()), ..Default::default() }).unwrap();
+    assert_eq!(repo_policy["repository"]["expected_branch"], "develop", "{repo_policy}");
+    assert_eq!(repo_policy["repository"]["default_branch"], "main");
+    assert_eq!(repo_policy["repository"]["primary"]["branch_drifted"], true);
+}
+
+#[tokio::test]
+async fn idle_reminders_fire_once_per_state_and_respect_mr_only() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/remind");
+    assert!(idle_reminder(&f.hub, &path).is_none(), "nothing to merge back yet");
+    assert!(idle_reminder(&f.hub, &repo).is_none(), "the primary checkout is never reminded");
+    write(&path, "src/r.rs", "fn r() {}\n");
+    commit_all(&path, "add r");
+    std::fs::create_dir_all(path.join("src/deep")).unwrap();
+    let (_, text) = idle_reminder(&f.hub, &path.join("src/deep")).expect("work ahead of the base");
+    assert!(text.contains("多 1 个提交") && text.contains("feat/remind"), "{text}");
+    assert!(idle_reminder(&f.hub, &path).is_none(), "the same state is reminded once");
+    write(&path, "src/r2.rs", "fn r2() {}\n");
+    commit_all(&path, "add r2");
+    assert!(idle_reminder(&f.hub, &path).is_some(), "a new head is a new state");
+    policy(&f.hub, PolicyInput { worktree_path: Some(path.to_string_lossy().into()), merge_policy: Some("mr_only".into()), ..Default::default() }).unwrap();
+    write(&path, "src/r3.rs", "fn r3() {}\n");
+    commit_all(&path, "add r3");
+    assert!(idle_reminder(&f.hub, &path).is_none(), "mr_only worktrees are not nudged");
+}
+
+#[tokio::test]
+async fn scans_find_foreign_worktrees_and_filter_by_session() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let sibling = f.path("app-maestro");
+    sh(&repo, &["worktree", "add", "-q", "-b", "maestro/x", sibling.to_str().unwrap()]);
+    let owned = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/owned".into()), owner_session_id: Some("sess-9".into()), ..Default::default() }).unwrap();
+    // Repositories are found through workspace directories, deduplicated by
+    // their common git dir whichever checkout names them.
+    let catalog = json!({"version":2,"tables":{"workspaces":{
+        "a":{"path":repo,"title":"app","sessionIds":[]},
+        "b":{"path":sibling,"title":"maestro","sessionIds":[]}
+    }},"global":{"initialized":true,"workspaceIds":["a","b"],"archivedSessionIds":[],"pinnedSessionIds":[]}});
+    f.hub.store.save_document("workspaces", 0, catalog).unwrap();
+    let all = scan(&f.hub, &ScanQuery::default()).unwrap();
+    let repos = all["repositories"].as_array().unwrap();
+    assert_eq!(repos.len(), 1, "{all}");
+    assert_eq!(repos[0]["counts"]["total"], 3);
+    assert_eq!(repos[0]["worktrees"][0]["is_primary"], true);
+    assert_eq!(all["settings"]["worktree_cleanup_ttl_hours"], 72);
+    assert!(all["effective_root_dir"].as_str().unwrap().ends_with("managed"));
+    let mine = scan(&f.hub, &ScanQuery { repo: None, session_id: Some("sess-9".into()) }).unwrap();
+    let rows = mine["repositories"][0]["worktrees"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["path"], owned["path"]);
+    assert_eq!(rows[0]["lock_reason"], "kode:sess-9");
+}
+
+#[tokio::test]
+async fn root_dir_expands_home_and_defaults_outside_temp() {
+    let home = dirs::home_dir().unwrap();
+    let mut settings = integrations::Settings::default();
+    let default = effective_root_dir(&settings);
+    assert!(default.starts_with(&home) || cfg!(windows), "{}", default.display());
+    assert!(!is_ephemeral(&default, &temp_roots()));
+    settings.worktree_root_dir = "~/custom/trees".into();
+    assert_eq!(effective_root_dir(&settings), home.join("custom/trees"));
+    settings.worktree_root_dir = "/srv/trees".into();
+    assert_eq!(effective_root_dir(&settings), PathBuf::from("/srv/trees"));
+}

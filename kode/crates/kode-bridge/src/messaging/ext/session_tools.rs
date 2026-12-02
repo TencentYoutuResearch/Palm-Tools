@@ -10,7 +10,7 @@ use super::{ctx, progress, store, tasks, watches, Error, Result};
 use crate::messaging::{
     agents, bot_prompt, bots, integrations,
     model::{valid_id, Address, RegisterRequest, SendRequest},
-    Hub,
+    worktrees, Hub,
 };
 use axum::{
     extract::State,
@@ -377,7 +377,23 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                     "model": {"type": "string", "description": "Optional model override"},
                     "permission_mode": {"type": "string", "enum": ["plan", "default", "acceptEdits", "bypassPermissions"]},
                     "task_id": {"type": "string", "description": "Optional bot_tasks id to bind so turns, questions, and exit are automatically reported back"},
-                    "runtime": {"type": "string", "enum": ["tui", "dsh"], "description": "Target runtime surface: 'tui' for native Kode terminal tab or 'dsh' for structured chat view (defaults to caller's active runtime)"}
+                    "runtime": {"type": "string", "enum": ["tui", "dsh"], "description": "Target runtime surface: 'tui' for native Kode terminal tab or 'dsh' for structured chat view (defaults to caller's active runtime)"},
+                    "worktree": {
+                        "description": "Run the new session in its own Kode-managed git worktree of the target repository (true, or options). The worktree is locked to the session and tracked until merged back and cleaned up.",
+                        "oneOf": [
+                            {"type": "boolean"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "branch": {"type": "string", "description": "Branch to create or check out (default kode/<purpose>-<id>)"},
+                                    "base_branch": {"type": "string", "description": "Branch or ref to start from and merge back into (default: the primary checkout's branch)"},
+                                    "merge_policy": {"type": "string", "enum": ["sync_primary", "mr_only"]},
+                                    "purpose": {"type": "string"}
+                                },
+                                "additionalProperties": false
+                            }
+                        ]
+                    }
                 },
                 "required": ["title", "task", "idempotency_key"],
                 "additionalProperties": false
@@ -688,6 +704,31 @@ fn resolve_backend_key(
         .ok_or_else(|| bad("no enabled agent backend configured"))
 }
 
+/// `worktree: true | {branch?, base_branch?, merge_policy?, purpose?}`, as
+/// an options object; `None` when the session runs in the directory itself.
+fn worktree_option(raw: &Value) -> Result<Option<Value>> {
+    let options = match raw {
+        Value::Null | Value::Bool(false) => return Ok(None),
+        Value::Bool(true) => return Ok(Some(json!({}))),
+        Value::Object(options) => options,
+        _ => return Err(bad("worktree must be true or an object")),
+    };
+    for (name, value) in options {
+        if !matches!(name.as_str(), "branch" | "base_branch" | "merge_policy" | "purpose") {
+            return Err(bad(format!("unknown worktree option '{name}'")));
+        }
+        if !value.is_string() && !value.is_null() {
+            return Err(bad(format!("worktree.{name} must be a string")));
+        }
+    }
+    if let Some(policy) = options.get("merge_policy").and_then(Value::as_str) {
+        if !worktrees::MERGE_POLICIES.contains(&policy) {
+            return Err(bad("worktree.merge_policy must be sync_primary or mr_only"));
+        }
+    }
+    Ok(Some(raw.clone()))
+}
+
 fn resolve_permission_mode(
     caller: &CallerCtx,
     bot: Option<&bots::Bot>,
@@ -749,6 +790,7 @@ async fn exec_sessions_create(
 
     let cwd = resolve_target_cwd(hub, caller, bot, args)?;
     let cwd_str = cwd.to_string_lossy().into_owned();
+    let worktree_options = worktree_option(&args["worktree"])?;
     let backend_key = resolve_backend_key(hub, bridge_ctx, caller, bot, args["agent"].as_str())?;
     let permission_mode =
         resolve_permission_mode(caller, bot, args["permission_mode"].as_str())?;
@@ -786,6 +828,7 @@ async fn exec_sessions_create(
         "permission_mode": permission_mode,
         "runtime": requested_runtime,
         "task_id": task_id,
+        "worktree": worktree_options,
     })).unwrap_or_default());
     let state_key = format!(
         "session_create:{}",
@@ -804,6 +847,35 @@ async fn exec_sessions_create(
     }
 
     let rid = format!("st.{}", &store::digest(&state_key)[..40]);
+    // The worktree is created first (idempotently, keyed like the session)
+    // so the session starts inside it; its owner is bound once it exists.
+    let worktree = match &worktree_options {
+        Some(options) => {
+            let text = |name: &str| options[name].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+            let input = worktrees::CreateInput {
+                repo_path: cwd_str.clone(),
+                branch: text("branch"),
+                base_ref: text("base_branch"),
+                merge_policy: text("merge_policy"),
+                owner_session_id: None,
+                task_id: task_id.clone(),
+                purpose: text("purpose").or_else(|| Some(title.clone())),
+                request_id: Some(format!("sc.{}", &store::digest(&state_key)[..40])),
+            };
+            let owner = hub.clone();
+            let created = tokio::task::spawn_blocking(move || worktrees::create(&owner, input))
+                .await
+                .map_err(anyhow::Error::from)?
+                .map_err(|e| bad(format!("cannot create worktree: {e}")))?;
+            Some(created)
+        }
+        None => None,
+    };
+    let cwd_str = worktree
+        .as_ref()
+        .and_then(|w| w["path"].as_str())
+        .map(str::to_owned)
+        .unwrap_or(cwd_str);
     let mut create_payload = json!({
         "backend_key": backend_key,
         "cwd": cwd_str,
@@ -928,6 +1000,16 @@ async fn exec_sessions_create(
     } else {
         task_text.to_owned()
     };
+    let task_body = match &worktree {
+        Some(w) => format!(
+            "{task_body}\n\nYou work in a dedicated git worktree on branch `{}` (base `{}`). Commit your work there; when done, merge it back into `{}` per the worktree's merge policy (`{}`) so the primary checkout can be synced and the worktree cleaned up.",
+            w["branch"].as_str().unwrap_or_default(),
+            w["base_branch"].as_str().unwrap_or_default(),
+            w["base_branch"].as_str().unwrap_or_default(),
+            w["worktree"]["merge_policy"].as_str().unwrap_or("sync_primary"),
+        ),
+        None => task_body,
+    };
     let assignment = format!(
         "Task assigned by `{}` on node `{}`.\nTitle: {}\nWorking directory: {}\n\n{}\n\nWhen you have questions, progress updates, or your final summary, report back with `kode_sessions_send` to `node_id=\"{}\"`, `session_id=\"{}\"`.",
         caller.session_id,
@@ -974,7 +1056,31 @@ async fn exec_sessions_create(
         super::relay::remember_helper(hub, &target_session_id, &caller.session_id, &message.id, &title, runtime_public_id);
     }
 
-    let response = json!({
+    let worktree_summary = match &worktree {
+        Some(w) => {
+            let path = PathBuf::from(w["path"].as_str().unwrap_or_default());
+            let primary = PathBuf::from(w["repository"]["primary_path"].as_str().unwrap_or_default());
+            let (owner, session) = (hub.clone(), target_session_id.clone());
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = worktrees::bind_owner(&owner, &path, &session) {
+                    tracing::warn!(error=%e, "worktree not bound to its session");
+                }
+                if let Err(e) = worktrees::link_workspace_parent(&owner, &primary, &path) {
+                    tracing::debug!(error=%e, "worktree parent workspace not recorded");
+                }
+            })
+            .await;
+            json!({
+                "path": w["path"],
+                "branch": w["branch"],
+                "base_branch": w["base_branch"],
+                "merge_policy": w["worktree"]["merge_policy"],
+            })
+        }
+        None => Value::Null,
+    };
+
+    let mut response = json!({
         "created": true,
         "runtime": if actual_runtime == "gui" { "tui" } else { "dsh" },
         "target": {
@@ -991,6 +1097,9 @@ async fn exec_sessions_create(
         "message_id": message.id,
         "delivery_status": message.status,
     });
+    if !worktree_summary.is_null() {
+        response["worktree"] = worktree_summary;
+    }
 
     hub.ext.store.set_state(
         &state_key,

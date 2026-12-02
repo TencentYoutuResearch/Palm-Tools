@@ -1,0 +1,1071 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import vm from 'node:vm'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { mkdtemp, mkdir, writeFile, rm, realpath } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+import { WorktreeCreator, registerWorktreeApi, expandWorktreeRoot } from '../src/worktree-api.js'
+import { readAgentClientSource } from '../scripts/build-agent-client.js'
+
+const execute = promisify(execFile)
+const clientSource = await readAgentClientSource()
+
+function expandTree(node) {
+  if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node
+  if (Array.isArray(node)) return node.map(expandTree)
+  if (typeof node === 'object') {
+    if (typeof node.type === 'function') {
+      const rendered = expandTree(node.type({ ...(node.props ?? {}), children: node.children }))
+      return { type: node.type, props: node.props ?? {}, children: [rendered] }
+    }
+    const nextProps = { ...(node.props ?? {}) }
+    if (nextProps.footer) nextProps.footer = expandTree(nextProps.footer)
+    if (nextProps.anchor) nextProps.anchor = expandTree(nextProps.anchor)
+    return { ...node, props: nextProps, children: (node.children ?? []).map(expandTree) }
+  }
+  return node
+}
+
+function visibleText(node) {
+  if (node == null || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(visibleText).join(' ')
+  if (typeof node === 'object') return visibleText(node.children)
+  return ''
+}
+
+function collectNodes(node, predicate, out = []) {
+  if (Array.isArray(node)) {
+    for (const item of node) collectNodes(item, predicate, out)
+    return out
+  }
+  if (!node || typeof node !== 'object') return out
+  if (predicate(node)) out.push(node)
+  if (node.props?.footer) collectNodes(node.props.footer, predicate, out)
+  if (node.props?.anchor) collectNodes(node.props.anchor, predicate, out)
+  collectNodes(node.children, predicate, out)
+  return out
+}
+
+function createHarness({ fetchImpl, host = 'local' } = {}) {
+  const state = []
+  const effects = []
+  let cursor = 0
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const react = {
+    Fragment: 'fragment',
+    createElement: h,
+    createContext: defaultValue => ({
+      defaultValue,
+      Provider: ({ children }) => children,
+    }),
+    useContext: ctx => ctx.defaultValue,
+    useState(initial) {
+      const idx = cursor++
+      if (!(idx in state)) state[idx] = typeof initial === 'function' ? initial() : initial
+      return [state[idx], next => { state[idx] = typeof next === 'function' ? next(state[idx]) : next }]
+    },
+    useRef(initial) {
+      const idx = cursor++
+      return (state[idx] ??= { current: initial })
+    },
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useSyncExternalStore(subscribe, getSnapshot) {
+      const idx = cursor++
+      if (!state[idx]) state[idx] = { unsub: subscribe(() => {}) }
+      return getSnapshot()
+    },
+    useEffect(fn, deps) {
+      const idx = cursor++
+      const prev = state[idx]
+      const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((v, i) => !Object.is(v, prev.deps[i]))
+      if (changed) {
+        prev?.cleanup?.()
+        const entry = { deps }
+        state[idx] = entry
+        effects.push(() => { entry.cleanup = fn() })
+      }
+    },
+  }
+  const primitives = new Proxy({}, { get: (_, prop) => String(prop) })
+  let loadedPlugin
+  const windowObj = {
+    __ModuleLoader__: { load: mod => { loadedPlugin = mod } },
+    location: { href: 'http://127.0.0.1:8787/', origin: 'http://127.0.0.1:8787' },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {},
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  }
+  const documentObj = {
+    hidden: false,
+    visibilityState: 'visible',
+    documentElement: { classList: { toggle() {}, remove() {} } },
+    head: { append() {} },
+    body: { append() {} },
+    createElement: () => ({ setAttribute() {}, remove() {}, style: {} }),
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const scope = {
+    window: windowObj,
+    document: documentObj,
+    globalThis: { requestAnimationFrame: fn => fn() },
+    requestAnimationFrame: fn => fn(),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    crypto: { randomUUID: (() => { let n = 0; return () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}` })() },
+    fetch: fetchImpl,
+    URL,
+    URLSearchParams,
+    AbortController,
+    AbortSignal,
+    CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+    console,
+  }
+  vm.runInNewContext(clientSource, scope)
+  const slotsMap = new Map()
+  const slots = {
+    inject: (_seat, fn) => {
+      const res = fn()
+      if (res && typeof res[Symbol.iterator] === 'function') for (const _ of res) { /* consume generator */ }
+    },
+    register: (options, component) => {
+      const list = slotsMap.get(options.name) ?? []
+      list.push({ options, component })
+      slotsMap.set(options.name, list)
+      return () => {}
+    },
+    entries: name => slotsMap.get(name) ?? [],
+    subscribe: () => () => {},
+  }
+  const transport = {
+    current: host,
+    subscribe: () => () => {},
+    getSnapshot: () => ({ current: host, switching: false, revision: 0 }),
+    path: p => p,
+    fetch: (url, init, targetHost) => fetchImpl(url, init, targetHost),
+  }
+  const plugin = loadedPlugin.factory(id => {
+    if (id === 'react') return react
+    if (id === 'react-dom') return { createPortal: child => child }
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+    throw new Error(`Unexpected require: ${id}`)
+  })
+  plugin.apply({
+    slots,
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+    provide() {},
+    effect() {},
+    get: () => undefined,
+    inject: (deps, fn) => {
+      if (deps.includes('kodeTransport')) fn({ kodeTransport: transport, effect() {} })
+      if (deps.includes('workspaces')) {
+        fn({
+          slots,
+          workspaces: {
+            list: { subscribe: () => () => {}, getSnapshot: () => ({ phase: 'ready', items: [] }) },
+            create: async ({ path }) => ({ workspaceId: `ws-${path.split('/').pop()}`, path }),
+            rename: async () => {},
+          },
+          uiWorkspace: { openSession: async () => {}, openWorkspace: async () => {} },
+          layout: { selectPanel() {} },
+          sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+          remote: {},
+          effect() {},
+        })
+      }
+    },
+  })
+  const flush = async () => {
+    while (effects.length) {
+      const batch = effects.splice(0)
+      for (const run of batch) run()
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  const render = fn => {
+    cursor = 0
+    return expandTree(fn())
+  }
+  return { h, slots, state, render, flush }
+}
+
+test('Git Worktree settings render defaults, save custom root and restore default, and update switches & TTL', async () => {
+  let serverSettings = {
+    auto_resume_interrupted: false,
+  }
+  const posts = []
+  const harness = createHarness({
+    fetchImpl: async (url, init) => {
+      if (String(url).startsWith('/api/kode/integrations')) {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(init.body)
+          posts.push(body)
+          serverSettings = { ...serverSettings, ...body.settings }
+          return { ok: true, status: 200, text: async () => JSON.stringify({ settings: serverSettings }), json: async () => ({ settings: serverSettings }) }
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ settings: serverSettings, cloud: {}, sessionNaming: { defaultPrompt: '默认规则', maxWords: 4 } }),
+          json: async () => ({ settings: serverSettings, cloud: {}, sessionNaming: { defaultPrompt: '默认规则', maxWords: 4 } }),
+        }
+      }
+      if (String(url).startsWith('/api/kode/project-hosts')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ current: 'local', hosts: [{ id: 'local', name: '此计算机', workspaces: [] }] }),
+          json: async () => ({ current: 'local', hosts: [{ id: 'local', name: '此计算机', workspaces: [] }] }),
+        }
+      }
+      return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) }
+    },
+  })
+
+  const KodeSettings = harness.slots.entries('settings.section').find(e => e.options.id === 'agent-presets').component
+  const draw = () => harness.render(() => KodeSettings({ sessions: { list: { getSnapshot: () => ({ byId: {} }) } }, slots: harness.slots, close() {} }))
+
+  draw()
+  await harness.flush()
+  let tree = draw()
+  const text = visibleText(tree)
+  assert.match(text, /Git Worktree/)
+  assert.match(text, /默认存放目录/)
+  assert.match(text, /自动清理已同步 Worktree/)
+  assert.match(text, /自动清理失效残留/)
+  assert.match(text, /离线保留时长/)
+
+  const rootInput = collectNodes(tree, n => n.type === 'input' && n.props?.['aria-label'] === '默认存放目录')[0]
+  assert.ok(rootInput)
+  assert.equal(rootInput.props.placeholder, '~/.local/share/kode/worktrees')
+  assert.equal(rootInput.props.value, '')
+
+  const switches = collectNodes(tree, n => n.type === 'input' && n.props?.role === 'switch')
+  // Switches in general: [0] auto_resume_interrupted, [1..n] notification / worktree switches
+  const worktreeCard = collectNodes(tree, n => String(n.props?.className ?? '').includes('kode-settings-card') && /自动清理已同步 Worktree/.test(visibleText(n)))[0]
+  assert.ok(worktreeCard)
+  const wtSwitches = collectNodes(worktreeCard, n => n.type === 'input' && n.props?.role === 'switch')
+  assert.equal(wtSwitches.length, 2)
+  assert.equal(wtSwitches[0].props.checked, true, 'worktree_auto_cleanup defaults to true')
+  assert.equal(wtSwitches[1].props.checked, true, 'worktree_auto_prune defaults to true')
+
+  const ttlSelect = collectNodes(worktreeCard, n => n.type?.name === 'SelectField' && n.props?.label === '离线保留时长')[0]
+  assert.ok(ttlSelect)
+  assert.equal(ttlSelect.props.value, '72', 'worktree_cleanup_ttl_hours defaults to 72')
+  assert.deepEqual(JSON.parse(JSON.stringify(ttlSelect.props.options.map(o => [o.value, o.label]))), [
+    ['24', '24 小时'],
+    ['72', '3 天'],
+    ['168', '7 天'],
+    ['336', '14 天'],
+  ])
+
+  // Edit root directory and save
+  rootInput.props.onChange({ target: { value: '/data/kode-wt' } })
+  tree = draw()
+  const form = collectNodes(tree, n => n.type === 'form' && String(n.props?.className ?? '').includes('kode-worktree-root-row'))[0]
+  form.props.onSubmit({ preventDefault() {} })
+  await harness.flush()
+  assert.deepEqual(posts.at(-1), { action: 'configure', settings: { worktree_root_dir: '/data/kode-wt' } })
+
+  // Custom tag & reset default button appear once configured
+  tree = draw()
+  assert.match(visibleText(tree), /自定义/)
+  const resetBtn = collectNodes(tree, n => n.type === 'Button' && visibleText(n).trim() === '恢复默认')[0]
+  assert.ok(resetBtn)
+  resetBtn.props.onClick()
+  await harness.flush()
+  assert.deepEqual(posts.at(-1), { action: 'configure', settings: { worktree_root_dir: '' } })
+
+  // Toggle switches and TTL
+  tree = draw()
+  const refreshedCard = collectNodes(tree, n => String(n.props?.className ?? '').includes('kode-settings-card') && /自动清理已同步 Worktree/.test(visibleText(n)))[0]
+  const [cleanupSwitch, pruneSwitch] = collectNodes(refreshedCard, n => n.type === 'input' && n.props?.role === 'switch')
+  cleanupSwitch.props.onChange({ target: { checked: false } })
+  await harness.flush()
+  assert.deepEqual(posts.at(-1), { action: 'configure', settings: { worktree_auto_cleanup: false } })
+
+  pruneSwitch.props.onChange({ target: { checked: false } })
+  await harness.flush()
+  assert.deepEqual(posts.at(-1), { action: 'configure', settings: { worktree_auto_prune: false } })
+
+  const refreshedTtl = collectNodes(refreshedCard, n => n.type?.name === 'SelectField' && n.props?.label === '离线保留时长')[0]
+  refreshedTtl.props.onChange('168')
+  await harness.flush()
+  assert.deepEqual(posts.at(-1), { action: 'configure', settings: { worktree_cleanup_ttl_hours: 168 } })
+})
+
+test('worktree-api proxies ledger/create/action to kode-bridge and degrades gracefully on legacy 404 backend', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-wt-lifecycle-'))
+  const repo = join(root, 'repo')
+  const configuredRoot = join(root, 'custom-wt-root')
+  await mkdir(repo)
+  const git = async args => (await execute('git', ['-C', repo, ...args])).stdout.trim()
+  try {
+    await git(['init', '-q', '-b', 'main'])
+    await git(['config', 'core.hooksPath', join(root, 'no-hooks')])
+    await writeFile(join(repo, 'index.js'), 'export const v = 1\n')
+    await git(['add', '.'])
+    await git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init'])
+    const headCommit = await git(['rev-parse', 'HEAD'])
+
+    const routes = new Map()
+    let owner = false
+    let legacyMode = false
+    const backendCalls = []
+    let sessionIndexDoc = {}
+    const workspaces = [{ id: 'ws-main', title: 'Repo', path: await realpath(repo) }]
+
+    const backendClient = {
+      async call(path, body) {
+        backendCalls.push({ path, body })
+        if (path === '/api/v1/messaging/workbench/documents/session-index') {
+          if (body) sessionIndexDoc = structuredClone(body.value)
+          return { revision: 1, value: structuredClone(sessionIndexDoc) }
+        }
+        if (path === '/api/v1/messaging/integrations') {
+          return {
+            worktree_root_dir: configuredRoot,
+            worktree_auto_cleanup: true,
+            worktree_cleanup_ttl_hours: 72,
+            worktree_auto_prune: true,
+          }
+        }
+        if (legacyMode && path.startsWith('/api/v1/messaging/worktrees')) {
+          throw Object.assign(new Error(`missing ${path}`), { status: 404 })
+        }
+        if (path.startsWith('/api/v1/messaging/worktrees?')) {
+          return { effective_root_dir: configuredRoot, settings: {}, repositories: [{ primary_path: repo, worktrees: [] }] }
+        }
+        if (path === '/api/v1/messaging/worktrees/create') {
+          return {
+            path: join(configuredRoot, 'bridge-created'),
+            branch: body.branch || 'kode/bridge-wt',
+            base_branch: 'main',
+            base_commit: headCommit,
+            worktree: { merge_policy: body.merge_policy },
+            repository: { primary_path: body.repo_path },
+          }
+        }
+        if (path === '/api/v1/messaging/worktrees/policy') return { updated: true, policy: body }
+        if (path === '/api/v1/messaging/worktrees/sync-primary') {
+          return { synced: false, reason: '主目录有未提交修改', conflicting_dirty_files: ['src/dirty.js'] }
+        }
+        if (path === '/api/v1/messaging/worktrees/cleanup') return { cleaned: [body.worktree_path].filter(Boolean), pruned: Boolean(body.prune_only) }
+        throw new Error(`Unexpected backend path: ${path}`)
+      },
+    }
+
+    const dispose = registerWorktreeApi({
+      webServer: {
+        register(route) {
+          routes.set(route.path, route.handler)
+          return () => routes.delete(route.path)
+        },
+      },
+      connection: { admit: () => ({ peer: { principal: { kind: owner ? 'owner' : 'session' } } }) },
+      get(key) {
+        if (key === 'workspaceRegistry') {
+          return {
+            list: () => workspaces,
+            create: async path => {
+              const created = { id: `ws-${workspaces.length + 1}`, path }
+              workspaces.push(created)
+              return created
+            },
+          }
+        }
+        return undefined
+      },
+    }, { backendClient })
+
+    const invoke = async (pathname, { method = 'GET', query = '', json } = {}) => {
+      const handler = routes.get(pathname)
+      assert.ok(handler, `route ${pathname} registered`)
+      const req = Readable.from(json !== undefined ? [JSON.stringify(json)] : [])
+      req.method = method
+      req.url = `${pathname}${query}`
+      req.headers = json !== undefined ? { 'content-type': 'application/json' } : {}
+      let status = 200
+      let payload
+      await handler(req, {
+        writeHead(code) { status = code },
+        end(raw) { payload = JSON.parse(raw) },
+      })
+      return { status, body: payload }
+    }
+
+    // 1. Non-owner rejected on new endpoints
+    assert.equal((await invoke('/api/kode/worktrees/ledger')).status, 403)
+    assert.equal((await invoke('/api/kode/worktrees/action', { method: 'POST', json: { action: 'prune' } })).status, 403)
+
+    // 2. Owner ledger proxy forwards repo & sessionId -> session_id
+    owner = true
+    const ledgerRes = await invoke('/api/kode/worktrees/ledger', { query: '?repo=%2Fsrv%2Frepo&sessionId=sess-42' })
+    assert.equal(ledgerRes.status, 200)
+    assert.equal(backendCalls.at(-1).path, '/api/v1/messaging/worktrees?repo=%2Fsrv%2Frepo&session_id=sess-42')
+
+    // 3. Create delegates to /api/v1/messaging/worktrees/create when backend supports it
+    const createdViaBridge = await invoke('/api/kode/worktrees', {
+      method: 'POST',
+      json: { workspaceId: 'ws-main', requestId: 'req-bridge-create-0001', branch: 'feat/bridge', mergePolicy: 'mr_only' },
+    })
+    assert.equal(createdViaBridge.status, 200, JSON.stringify(createdViaBridge.body))
+    assert.equal(createdViaBridge.body.branch, 'feat/bridge')
+    assert.equal(createdViaBridge.body.baseBranch, 'main')
+    assert.equal(createdViaBridge.body.mergePolicy, 'mr_only')
+
+    // 4. Action dispatches policy, sync-primary (retaining conflicting_dirty_files), cleanup, and prune
+    const policyRes = await invoke('/api/kode/worktrees/action', {
+      method: 'POST',
+      json: { action: 'policy', worktreePath: '/wt/a', mergePolicy: 'mr_only', mr: { iid: 9, url: 'https://forge.example/g/r/-/merge_requests/9', state: 'merged' } },
+    })
+    assert.equal(policyRes.status, 200)
+    assert.deepEqual(backendCalls.at(-1), {
+      path: '/api/v1/messaging/worktrees/policy',
+      body: { worktree_path: '/wt/a', merge_policy: 'mr_only', mr: { iid: 9, url: 'https://forge.example/g/r/-/merge_requests/9', state: 'merged' } },
+    })
+
+    const syncRes = await invoke('/api/kode/worktrees/action', {
+      method: 'POST',
+      json: { action: 'sync-primary', repoPath: repo },
+    })
+    assert.equal(syncRes.status, 200)
+    assert.deepEqual(syncRes.body.conflicting_dirty_files, ['src/dirty.js'])
+
+    const cleanupRes = await invoke('/api/kode/worktrees/action', {
+      method: 'POST',
+      json: { action: 'cleanup', repoPath: repo, worktreePath: '/wt/a', confirmDiscard: true },
+    })
+    assert.equal(cleanupRes.status, 200)
+    assert.deepEqual(backendCalls.at(-1), {
+      path: '/api/v1/messaging/worktrees/cleanup',
+      body: { repo_path: repo, worktree_path: '/wt/a', confirm_discard: true },
+    })
+
+    const pruneRes = await invoke('/api/kode/worktrees/action', {
+      method: 'POST',
+      json: { action: 'prune', repoPath: repo },
+    })
+    assert.equal(pruneRes.status, 200)
+    assert.deepEqual(backendCalls.at(-1), {
+      path: '/api/v1/messaging/worktrees/cleanup',
+      body: { repo_path: repo, prune_only: true },
+    })
+
+    // 5. Legacy 404 fallback: create uses local WorktreeCreator with configured worktree_root_dir, baseBranch & mergePolicy
+    legacyMode = true
+    const fallbackCreate = await invoke('/api/kode/worktrees', {
+      method: 'POST',
+      json: { workspaceId: 'ws-main', requestId: 'req-fallback-create-0002', branch: 'feat/local-fallback', mergePolicy: 'mr_only' },
+    })
+    assert.equal(fallbackCreate.status, 200)
+    assert.ok(fallbackCreate.body.path.startsWith(await realpath(configuredRoot)))
+    assert.equal(fallbackCreate.body.branch, 'feat/local-fallback')
+    assert.equal(fallbackCreate.body.baseBranch, 'main')
+    assert.equal(fallbackCreate.body.baseCommit, headCommit)
+    assert.equal(fallbackCreate.body.mergePolicy, 'mr_only')
+
+    // 6. Legacy 404 fallback on ledger & prune/policy actions
+    const fallbackLedger = await invoke('/api/kode/worktrees/ledger')
+    assert.equal(fallbackLedger.status, 200)
+    assert.equal(fallbackLedger.body.fallback, true)
+    assert.equal(fallbackLedger.body.repositories.length, 1)
+    assert.ok(fallbackLedger.body.repositories[0].worktrees.some(wt => wt.branch === 'feat/local-fallback'))
+
+    const fallbackPrune = await invoke('/api/kode/worktrees/action', {
+      method: 'POST',
+      json: { action: 'prune', repoPath: await realpath(repo) },
+    })
+    assert.equal(fallbackPrune.status, 200)
+    assert.equal(fallbackPrune.body.pruned, true)
+
+    const fallbackPolicy = await invoke('/api/kode/worktrees/action', {
+      method: 'POST',
+      json: { action: 'policy', worktreePath: fallbackCreate.body.path, mergePolicy: 'sync_primary' },
+    })
+    assert.equal(fallbackPolicy.status, 503)
+    assert.equal(fallbackPolicy.body.code, 'KODE_SERVICE_UPDATE_REQUIRED')
+
+    assert.ok(expandWorktreeRoot('~/custom-wt').endsWith('/custom-wt'))
+    await dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('sidebar worktree tree, WorktreeForm mergePolicy, session panel Squash status, dirty conflict notice, and MR auto-sync', async () => {
+  const actionRequests = []
+  const worktreeCreatePayloads = []
+  let syncResponse = {
+    synced: false,
+    reason: '主目录存在未提交冲突文件',
+    conflicting_dirty_files: ['kode/apps/gui/src/App.svelte', 'README.md'],
+  }
+  const ledgerPayload = {
+    effective_root_dir: '/Users/dev/.local/share/kode/worktrees',
+    settings: {
+      worktree_root_dir: '',
+      worktree_auto_cleanup: true,
+      worktree_cleanup_ttl_hours: 72,
+      worktree_auto_prune: true,
+    },
+    repositories: [{
+      common_dir: '/repo/.git',
+      primary_path: '/repo',
+      default_branch: 'main',
+      expected_branch: 'main',
+      primary: {
+        path: '/repo',
+        branch: 'hotfix/temp',
+        head: '11111111',
+        dirty: true,
+        dirty_files: ['README.md'],
+        ahead_upstream: 0,
+        behind_upstream: 1,
+        branch_drifted: true,
+        unsynced_merged_count: 1,
+      },
+      counts: { total: 4, active: 2, prunable: 1, ephemeral_tmp: 1, merged_unsynced: 1, cleanable: 1 },
+      worktrees: [
+        {
+          path: '/repo',
+          primary_path: '/repo',
+          is_primary: true,
+          branch: 'hotfix/temp',
+        },
+        {
+          path: '/Users/dev/.local/share/kode/worktrees/repo-squash',
+          primary_path: '/repo',
+          is_primary: false,
+          is_kode_managed: true,
+          is_ephemeral_tmp: false,
+          branch: 'feat/squash-ui',
+          base_branch: 'main',
+          merge_policy: 'sync_primary',
+          lifecycle: 'merged',
+          merge_evidence: 'squash',
+          primary_synced: false,
+          ahead_of_base: 2,
+          owner_session_id: 'sess-squash',
+          session_online: true,
+          cleanable: false,
+        },
+        {
+          path: '/tmp/ephemeral-wt',
+          primary_path: '/repo',
+          is_primary: false,
+          is_kode_managed: false,
+          is_ephemeral_tmp: true,
+          branch: 'feat/tmp-agent',
+          base_branch: 'main',
+          merge_policy: 'mr_only',
+          lifecycle: 'active',
+          merge_evidence: null,
+          primary_synced: false,
+          ahead_of_base: 3,
+          owner_session_id: 'sess-tmp',
+          session_online: false,
+          cleanable: false,
+        },
+        {
+          path: '/Users/dev/.local/share/kode/worktrees/repo-synced',
+          primary_path: '/repo',
+          is_primary: false,
+          is_kode_managed: true,
+          branch: 'feat/done',
+          base_branch: 'main',
+          merge_policy: 'sync_primary',
+          lifecycle: 'synced',
+          merge_evidence: 'ancestor',
+          primary_synced: true,
+          ahead_of_base: 0,
+          owner_session_id: null,
+          session_online: false,
+          cleanable: true,
+        },
+        {
+          path: '/Users/dev/.local/share/kode/worktrees/repo-prunable',
+          primary_path: '/repo',
+          is_primary: false,
+          is_kode_managed: true,
+          branch: 'feat/missing',
+          base_branch: 'main',
+          merge_policy: 'sync_primary',
+          lifecycle: 'prunable',
+          prunable: true,
+          cleanable: true,
+        },
+      ],
+    }],
+  }
+
+  const harness = createHarness({
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      if (target.startsWith('/api/kode/worktrees/ledger')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify(ledgerPayload), json: async () => ledgerPayload }
+      }
+      if (target.startsWith('/api/kode/worktrees/action')) {
+        const body = JSON.parse(init.body)
+        actionRequests.push(body)
+        if (body.action === 'sync-primary') {
+          return { ok: true, status: 200, text: async () => JSON.stringify(syncResponse), json: async () => syncResponse }
+        }
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }), json: async () => ({ ok: true }) }
+      }
+      if (target.startsWith('/api/kode/worktrees')) {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(init.body)
+          worktreeCreatePayloads.push(body)
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ path: '/Users/dev/.local/share/kode/worktrees/new-wt', branch: body.branch || 'kode/new-wt' }),
+            json: async () => ({ path: '/Users/dev/.local/share/kode/worktrees/new-wt', branch: body.branch || 'kode/new-wt' }),
+          }
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ repository: '/repo', branch: 'main', commit: 'abcdef123456', branches: [{ ref: 'refs/heads/main', name: 'main', commit: 'abcdef123456' }] }),
+          json: async () => ({ repository: '/repo', branch: 'main', commit: 'abcdef123456', branches: [{ ref: 'refs/heads/main', name: 'main', commit: 'abcdef123456' }] }),
+        }
+      }
+      if (target.startsWith('/api/kode/project-hosts')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ current: 'local', hosts: [{ id: 'local', name: '此计算机', workspaces: [{ id: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: ['sess-squash'] }], sessions: [] }] }),
+          json: async () => ({ current: 'local', hosts: [{ id: 'local', name: '此计算机', workspaces: [{ id: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: ['sess-squash'] }], sessions: [] }] }),
+        }
+      }
+      if (target.startsWith('/api/kode/session-environment')) {
+        const sid = new URL(target, 'http://localhost').searchParams.get('sessionId')
+        const git = sid === 'sess-primary'
+          ? { root: '/repo', kind: 'primary', branch: 'hotfix/temp', commit: '11111111' }
+          : { root: '/Users/dev/.local/share/kode/worktrees/repo-squash', kind: 'worktree', branch: 'feat/squash-ui', commit: '22222222' }
+        return { ok: true, status: 200, text: async () => JSON.stringify({ git }), json: async () => ({ git }) }
+      }
+      if (target.startsWith('/api/kode/review-status')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ 'https://github.com/org/repo/pull/88': 'merged' }),
+          json: async () => ({ 'https://github.com/org/repo/pull/88': 'merged' }),
+        }
+      }
+      return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) }
+    },
+  })
+
+  // A. Test Sidebar Primary Drift Warning, Worktree Tree badges, session jump, sync conflict & cleanup
+  let openedSession = null
+  harness.slots.register({ name: 'sidebar.workspaces', id: 'native-ws' }, () => null)
+  // Register native browser with store flag so sidebar wrapper attaches
+  const sidebarList = harness.slots.entries('sidebar.workspaces')
+  sidebarList[0].store = true
+  // Re-run via WorkspacePicker & FederatedWorkspaceBrowser
+  const NativeBrowser = () => 'native-browser'
+  const sidebarEntry = { options: { name: 'sidebar.workspaces', id: 'ws' }, store: true, component: NativeBrowser }
+  slotsWithWrapper: {
+    // Directly test WorkspacePicker's WorktreeForm mergePolicy first
+    const Picker = harness.slots.entries('conversation.hero.workspace')[0].component
+    const workspacesSvc = {
+      list: { subscribe: () => () => {}, getSnapshot: () => ({ phase: 'ready', items: [{ workspaceId: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: [] }] }) },
+      create: async ({ path }) => ({ workspaceId: 'ws-created', path }),
+      rename: async () => {},
+    }
+    let pickerTree = harness.render(() => Picker({
+      open: false,
+      anchorRef: { current: null },
+      selectedId: 'ws-repo',
+      onPick() {},
+      onClose() {},
+      workspaces: workspacesSvc,
+      slots: harness.slots,
+      uiWorkspace: {},
+      sessionId: 'sess-squash',
+    }))
+    await harness.flush()
+    const newWtTrigger = collectNodes(pickerTree, n => n.type === 'button' && n.props?.['aria-label'] === '在新 worktree 中创建会话')[0]
+    newWtTrigger.props.onClick()
+    pickerTree = harness.render(() => Picker({
+      open: false,
+      anchorRef: { current: null },
+      selectedId: 'ws-repo',
+      onPick() {},
+      onClose() {},
+      workspaces: workspacesSvc,
+      slots: harness.slots,
+      uiWorkspace: {},
+      sessionId: 'sess-squash',
+    }))
+    await harness.flush()
+    pickerTree = harness.render(() => Picker({
+      open: false,
+      anchorRef: { current: null },
+      selectedId: 'ws-repo',
+      onPick() {},
+      onClose() {},
+      workspaces: workspacesSvc,
+      slots: harness.slots,
+      uiWorkspace: {},
+      sessionId: 'sess-squash',
+    }))
+    const policySelect = collectNodes(pickerTree, n => n.type === 'select' && n.props?.['aria-label'] === '合回策略')[0]
+    assert.ok(policySelect)
+    assert.equal(policySelect.props.value, 'sync_primary')
+    policySelect.props.onChange({ target: { value: 'mr_only' } })
+    pickerTree = harness.render(() => Picker({
+      open: false,
+      anchorRef: { current: null },
+      selectedId: 'ws-repo',
+      onPick() {},
+      onClose() {},
+      workspaces: workspacesSvc,
+      slots: harness.slots,
+      uiWorkspace: {},
+      sessionId: 'sess-squash',
+    }))
+    const createBtn = collectNodes(pickerTree, n => n.type === 'Button' && visibleText(n).trim() === '创建并进入')[0]
+    await createBtn.props.onClick()
+    await harness.flush()
+    assert.equal(worktreeCreatePayloads.at(-1).mergePolicy, 'mr_only')
+    break slotsWithWrapper
+  }
+
+  // Test Sidebar Worktree Tree via FederatedWorkspaceBrowser
+  const browserHarness = createHarness({
+    fetchImpl: async (url, init) => {
+      const target = String(url)
+      if (target.startsWith('/api/kode/worktrees/ledger')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify(ledgerPayload), json: async () => ledgerPayload }
+      }
+      if (target.startsWith('/api/kode/worktrees/action')) {
+        const body = JSON.parse(init.body)
+        actionRequests.push(body)
+        if (body.action === 'sync-primary') {
+          return { ok: true, status: 200, text: async () => JSON.stringify(syncResponse), json: async () => syncResponse }
+        }
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }), json: async () => ({ ok: true }) }
+      }
+      if (target.startsWith('/api/kode/project-hosts')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ current: 'local', hosts: [{ id: 'local', name: '此计算机', workspaces: [{ id: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: ['sess-squash'] }], sessions: [] }] }),
+          json: async () => ({ current: 'local', hosts: [{ id: 'local', name: '此计算机', workspaces: [{ id: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: ['sess-squash'] }], sessions: [] }] }),
+        }
+      }
+      return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) }
+    },
+  })
+  // Trigger sidebar.workspaces subscriber with a store-backed native browser
+  let sidebarListener
+  const customSlotsMap = new Map([['sidebar.workspaces', [sidebarEntry]]])
+  // Use VM direct evaluation of WorkspaceWorktreeDock via FederatedWorkspaceBrowser by registering before apply:
+  // In browserHarness, we can inspect SessionProjectLocation & SessionReviewLinks AND WorkspaceWorktreeDock!
+  void sidebarListener; void customSlotsMap
+
+  // Let's also verify WorkspaceWorktreeDock in a harness where sidebar.workspaces has a store entry at boot:
+  {
+    const sbState = []
+    let sbCursor = 0
+    const sbEffects = []
+    const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+    let mod
+    const react = {
+      Fragment: 'fragment',
+      createElement: h,
+      createContext: d => ({ defaultValue: d, Provider: ({ children }) => children }),
+      useContext: c => c.defaultValue,
+      useState(init) { const i = sbCursor++; if (!(i in sbState)) sbState[i] = typeof init === 'function' ? init() : init; return [sbState[i], v => { sbState[i] = typeof v === 'function' ? v(sbState[i]) : v }] },
+      useRef(init) { const i = sbCursor++; return (sbState[i] ??= { current: init }) },
+      useMemo: fn => fn(),
+      useCallback: fn => fn,
+      useSyncExternalStore: (_sub, get) => get(),
+      useEffect(fn, deps) {
+        const i = sbCursor++
+        const prev = sbState[i]
+        if (!prev || !deps || !prev.deps || deps.some((v, idx) => !Object.is(v, prev.deps[idx]))) {
+          prev?.cleanup?.()
+          const e = { deps }
+          sbState[i] = e
+          sbEffects.push(() => { e.cleanup = fn() })
+        }
+      },
+    }
+    const fetchSidebar = async (url, init) => {
+      const target = String(url)
+      if (target.startsWith('/api/kode/worktrees/ledger')) return { ok: true, status: 200, text: async () => JSON.stringify(ledgerPayload), json: async () => ledgerPayload }
+      if (target.startsWith('/api/kode/worktrees/action')) {
+        const body = JSON.parse(init.body)
+        actionRequests.push(body)
+        return body.action === 'sync-primary'
+          ? { ok: true, status: 200, text: async () => JSON.stringify(syncResponse), json: async () => syncResponse }
+          : { ok: true, status: 200, text: async () => '{"ok":true}', json: async () => ({ ok: true }) }
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ current: 'local', hosts: [{ id: 'local', name: '此计算机', workspaces: [{ id: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: ['sess-squash'] }], sessions: [] }] }), json: async () => ({ current: 'local', hosts: [{ id: 'local', name: '此计算机', workspaces: [{ id: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: ['sess-squash'] }], sessions: [] }] }) }
+    }
+    vm.runInNewContext(clientSource, {
+      window: { __ModuleLoader__: { load: m => { mod = m } }, location: { href: 'http://localhost/', origin: 'http://localhost' }, addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
+      document: { hidden: false, visibilityState: 'visible', documentElement: { classList: { toggle() {}, remove() {} } }, head: { append() {} }, body: { append() {} }, createElement: () => ({ setAttribute() {}, remove() {}, style: {} }), addEventListener() {}, removeEventListener() {} },
+      globalThis: { requestAnimationFrame: fn => fn() }, requestAnimationFrame: fn => fn(),
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      fetch: fetchSidebar, URL, URLSearchParams, AbortController, AbortSignal, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, console,
+    })
+    const wsSlotEntry = { options: { name: 'sidebar.workspaces', id: 'native' }, store: true, component: () => 'native-tree' }
+    const p = mod.factory(id => id === 'react' ? react : id === 'react-dom' ? { createPortal: c => c } : new Proxy({}, { get: (_, k) => String(k) }))
+    p.apply({
+      slots: { inject: (_s, fn) => { const r = fn(); if (r?.[Symbol.iterator]) for (const _ of r) {} }, register: () => () => {}, entries: name => name === 'sidebar.workspaces' ? [wsSlotEntry] : [], subscribe: () => () => {} },
+      sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: { 'sess-squash': { sessionId: 'sess-squash' } } }) } },
+      provide() {}, effect() {}, get: () => undefined, inject() {},
+    })
+    const renderSidebar = () => {
+      sbCursor = 0
+      return expandTree(wsSlotEntry.component({
+        wide: true,
+        useSessions: sel => sel({ byId: { 'sess-squash': { sessionId: 'sess-squash', cwd: '/Users/dev/.local/share/kode/worktrees/repo-squash' } }, ids: ['sess-squash'] }),
+        useWorkspaces: sel => sel({ phase: 'ready', items: [{ workspaceId: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: ['sess-squash'] }], archivedSessionIds: [], pinnedSessionIds: [] }),
+        open: id => { openedSession = id },
+        renderSlot: () => null,
+        startSession() {}, renameWorkspace() {}, deleteWorkspace() {}, insertWorkspaceBefore() {}, unarchiveSession() {},
+      }))
+    }
+    renderSidebar()
+    while (sbEffects.length) { for (const fn of sbEffects.splice(0)) fn(); await new Promise(r => setImmediate(r)) }
+    await new Promise(r => setImmediate(r))
+    let sbTree = renderSidebar()
+    const sbText = visibleText(sbTree)
+    assert.match(sbText, /主目录偏离 main/)
+    assert.match(sbText, /待同步 1/)
+    assert.match(sbText, /运行中/)
+    assert.match(sbText, /已合入 · 待同步/)
+    assert.match(sbText, /未合入 \+3/)
+    assert.match(sbText, /只提 MR/)
+    assert.match(sbText, /\/tmp 临时目录/)
+    assert.match(sbText, /已同步/)
+    assert.match(sbText, /失效残留/)
+
+    // Click session row with owner_session_id
+    const squashRowBtn = collectNodes(sbTree, n => n.type === 'button' && n.props?.['aria-label'] === '打开会话 feat/squash-ui')[0]
+    assert.ok(squashRowBtn)
+    squashRowBtn.props.onClick()
+    assert.equal(openedSession, 'sess-squash')
+
+    // Click 同步主目录 -> surfaces conflicting_dirty_files
+    const syncBtn = collectNodes(sbTree, n => n.type === 'Button' && visibleText(n).trim() === '同步主目录')[0]
+    assert.ok(syncBtn)
+    await syncBtn.props.onClick()
+    sbTree = renderSidebar()
+    assert.match(visibleText(sbTree), /kode\/apps\/gui\/src\/App\.svelte/)
+    assert.match(visibleText(sbTree), /README\.md/)
+
+    // Click 清理已同步/失效项
+    const cleanupBtn = collectNodes(sbTree, n => n.type === 'Button' && visibleText(n).trim() === '清理已同步/失效项')[0]
+    assert.ok(cleanupBtn)
+    await cleanupBtn.props.onClick()
+    assert.deepEqual(actionRequests.at(-1), { action: 'cleanup', repo_path: '/repo' })
+  }
+
+  // B. Test Session Right Panel (SessionProjectLocation + SessionReviewLinks MR auto-sync)
+  let NativeProjectRow = () => 'native-project'
+  // Register native project row in conversation.session.panel.environment.row before reading wrapped component
+  // Note: wrapSlot wraps existing or newly registered entries when slots.subscribe fires; create a dedicated panel harness with project slot pre-populated!
+  const panelSlotsMap = new Map([
+    ['conversation.session.panel.environment.row', [{ options: { name: 'conversation.session.panel.environment.row', id: 'project' }, component: NativeProjectRow }]],
+  ])
+  const panelState = []
+  const panelEffects = []
+  const panelHooks = new Map()
+  let activeHookBag = null
+  let activeHookIdx = 0
+  let panelMod
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const expandPanel = (node, path = 'root') => {
+    if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node
+    if (Array.isArray(node)) return node.map((item, idx) => expandPanel(item, `${path}.${idx}`))
+    if (typeof node === 'object') {
+      if (typeof node.type === 'function') {
+        const key = `${path}:${node.type.name || 'fn'}`
+        let bag = panelHooks.get(key)
+        if (!bag) { bag = []; panelHooks.set(key, bag) }
+        const prevBag = activeHookBag, prevIdx = activeHookIdx
+        activeHookBag = bag; activeHookIdx = 0
+        try {
+          const rendered = expandPanel(node.type({ ...(node.props ?? {}), children: node.children }), key)
+          return { type: node.type, props: node.props ?? {}, children: [rendered] }
+        } finally {
+          activeHookBag = prevBag; activeHookIdx = prevIdx
+        }
+      }
+      const nextProps = { ...(node.props ?? {}) }
+      if (nextProps.footer) nextProps.footer = expandPanel(nextProps.footer, `${path}.footer`)
+      if (nextProps.anchor) nextProps.anchor = expandPanel(nextProps.anchor, `${path}.anchor`)
+      return { ...node, props: nextProps, children: (node.children ?? []).map((c, idx) => expandPanel(c, `${path}.${idx}`)) }
+    }
+    return node
+  }
+  const panelReact = {
+    Fragment: 'fragment',
+    createElement: h,
+    createContext: d => ({ defaultValue: d, Provider: ({ children }) => children }),
+    useContext: c => c.defaultValue,
+    useState(init) { const bag = activeHookBag, i = activeHookIdx++; if (!(i in bag)) bag[i] = typeof init === 'function' ? init() : init; return [bag[i], v => { bag[i] = typeof v === 'function' ? v(bag[i]) : v }] },
+    useRef(init) { const bag = activeHookBag, i = activeHookIdx++; return (bag[i] ??= { current: init }) },
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useSyncExternalStore: (_sub, get) => get(),
+    useEffect(fn, deps) {
+      const bag = activeHookBag, i = activeHookIdx++
+      const prev = bag[i]
+      if (!prev || !deps || !prev.deps || deps.some((v, idx) => !Object.is(v, prev.deps[idx]))) {
+        prev?.cleanup?.()
+        const e = { deps }
+        bag[i] = e
+        panelEffects.push(() => { e.cleanup = fn() })
+      }
+    },
+  }
+  const panelFetch = async (url, init) => {
+    const target = String(url)
+    if (target.startsWith('/api/kode/worktrees/ledger')) return { ok: true, status: 200, text: async () => JSON.stringify(ledgerPayload), json: async () => ledgerPayload }
+    if (target.startsWith('/api/kode/worktrees/action')) {
+      const body = JSON.parse(init.body)
+      actionRequests.push(body)
+      return body.action === 'sync-primary'
+        ? { ok: true, status: 200, text: async () => JSON.stringify(syncResponse), json: async () => syncResponse }
+        : { ok: true, status: 200, text: async () => '{"ok":true}', json: async () => ({ ok: true }) }
+    }
+    if (target.startsWith('/api/kode/session-environment')) {
+      const sid = new URL(target, 'http://localhost').searchParams.get('sessionId')
+      const git = sid === 'sess-primary'
+        ? { root: '/repo', kind: 'primary', branch: 'hotfix/temp', commit: '11111111' }
+        : { root: '/Users/dev/.local/share/kode/worktrees/repo-squash', kind: 'worktree', branch: 'feat/squash-ui', commit: '22222222' }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ git }), json: async () => ({ git }) }
+    }
+    if (target.startsWith('/api/kode/review-status')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ 'https://github.com/org/repo/pull/88': 'merged' }), json: async () => ({ 'https://github.com/org/repo/pull/88': 'merged' }) }
+    }
+    return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) }
+  }
+  vm.runInNewContext(clientSource, {
+    window: { __ModuleLoader__: { load: m => { panelMod = m } }, location: { href: 'http://localhost/', origin: 'http://localhost' }, addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
+    document: { hidden: false, visibilityState: 'visible', documentElement: { classList: { toggle() {}, remove() {} } }, head: { append() {} }, body: { append() {} }, createElement: () => ({ setAttribute() {}, remove() {}, style: {} }), addEventListener() {}, removeEventListener() {} },
+    globalThis: { requestAnimationFrame: fn => fn() }, requestAnimationFrame: fn => fn(),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    fetch: panelFetch, URL, URLSearchParams, AbortController, AbortSignal, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, console,
+  })
+  const panelSlots = {
+    inject: (_s, fn) => { const r = fn(); if (r?.[Symbol.iterator]) for (const _ of r) {} },
+    register: (options, component) => {
+      const list = panelSlotsMap.get(options.name) ?? []
+      list.push({ options, component })
+      panelSlotsMap.set(options.name, list)
+      return () => {}
+    },
+    entries: name => panelSlotsMap.get(name) ?? [],
+    subscribe: () => () => {},
+  }
+  panelMod.factory(id => id === 'react' ? panelReact : id === 'react-dom' ? { createPortal: c => c } : new Proxy({}, { get: (_, k) => String(k) })).apply({
+    slots: panelSlots,
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+    provide() {}, effect() {}, get: () => undefined, inject() {},
+  })
+
+  const ProjectWrapper = panelSlots.entries('conversation.session.panel.environment.row').find(e => e.options.id === 'project').component
+  const ReviewLinks = panelSlots.entries('conversation.session.panel.section').find(e => e.options.id === 'kode-review-links').component
+
+  const flushPanel = async () => {
+    while (panelEffects.length) {
+      for (const fn of panelEffects.splice(0)) fn()
+      await new Promise(r => setImmediate(r))
+    }
+    await new Promise(r => setImmediate(r))
+  }
+
+  const projections = {
+    workingDirectory: '/Users/dev/.local/share/kode/worktrees/repo-squash',
+    kodeSessionPanel: {
+      reviews: [{ url: 'https://github.com/org/repo/pull/88', repo: 'palm/repo', kind: 'MR', number: '88', status: 'open' }],
+    },
+  }
+  const renderPanel = () => expandPanel(h('div', null,
+    ProjectWrapper({
+      sessionId: 'sess-squash',
+      useProjection: (key, sel = v => v) => sel(projections[key]),
+      useSessions: sel => sel({ byId: { 'sess-squash': { cwd: '/Users/dev/.local/share/kode/worktrees/repo-squash', running: false } } }),
+    }),
+    ReviewLinks({
+      sessionId: 'sess-squash',
+      slots: panelSlots,
+      useProjection: (key, sel = v => v) => sel(projections[key]),
+      renderFactorySlot: () => null,
+    })))
+
+  renderPanel()
+  await flushPanel()
+  let panelTree = renderPanel()
+  await flushPanel()
+  panelTree = renderPanel()
+
+  const panelText = visibleText(panelTree)
+  assert.match(panelText, /feat\/squash-ui → main/)
+  assert.match(panelText, /已合入 · Squash/)
+  assert.match(panelText, /主目录待同步/)
+  assert.match(panelText, /只提 MR 不合入/)
+
+  // Verify MR status resolved to 'merged' was automatically synced once to /api/kode/worktrees/action (action: 'policy')
+  const mrPolicyCalls = actionRequests.filter(req => req.action === 'policy' && req.mr)
+  assert.equal(mrPolicyCalls.length, 1)
+  assert.deepEqual(mrPolicyCalls[0], {
+    action: 'policy',
+    worktree_path: '/Users/dev/.local/share/kode/worktrees/repo-squash',
+    mr: { iid: 88, url: 'https://github.com/org/repo/pull/88', state: 'merged' },
+  })
+
+  // Toggle 只提 MR 不合入 switch
+  const mrOnlySwitch = collectNodes(panelTree, n => n.type === 'input' && n.props?.role === 'switch')[0]
+  assert.ok(mrOnlySwitch)
+  assert.equal(mrOnlySwitch.props.checked, false)
+  await mrOnlySwitch.props.onChange({ target: { checked: true } })
+  assert.deepEqual(actionRequests.at(-1), {
+    action: 'policy',
+    worktree_path: '/Users/dev/.local/share/kode/worktrees/repo-squash',
+    merge_policy: 'mr_only',
+  })
+
+  // Click 同步主目录 in session panel -> surfaces conflicting_dirty_files
+  const panelSyncBtn = collectNodes(panelTree, n => n.type === 'Button' && visibleText(n).trim() === '同步主目录')[0]
+  assert.ok(panelSyncBtn)
+  panelSyncBtn.props.onClick()
+  await flushPanel()
+  panelTree = renderPanel()
+  assert.match(visibleText(panelTree), /kode\/apps\/gui\/src\/App\.svelte/)
+
+  // Primary workspace session shows compact drift/unsynced prompt + 同步主目录
+  panelHooks.clear()
+  const renderPrimaryPanel = () => expandPanel(ProjectWrapper({
+    sessionId: 'sess-primary',
+    useProjection: key => key === 'workingDirectory' ? '/repo' : undefined,
+    useSessions: sel => sel({ byId: { 'sess-primary': { cwd: '/repo', running: false } } }),
+  }))
+  renderPrimaryPanel()
+  await flushPanel()
+  const primaryTree = renderPrimaryPanel()
+  const primaryText = visibleText(primaryTree)
+  assert.match(primaryText, /主目录偏离 main/)
+  assert.match(primaryText, /1 个已合入待同步/)
+  assert.ok(collectNodes(primaryTree, n => n.type === 'Button' && visibleText(n).trim() === '同步主目录')[0])
+  void browserHarness
+})

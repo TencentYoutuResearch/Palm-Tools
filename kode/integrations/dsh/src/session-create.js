@@ -6,6 +6,23 @@ import { profileRoute } from './agent-profiles.js'
 import { resolveDefaultSelection } from './model-alias.js'
 import { appendFastPreference } from './model-fast.js'
 
+function parseWorktreeInput(raw) {
+  if (raw === undefined || raw === false || raw === null) return null
+  if (raw === true) return {}
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid worktree options')
+  const branch = typeof raw.branch === 'string' && raw.branch.trim() ? required(raw.branch, 'worktree.branch', 200) : undefined
+  const base_branch = typeof raw.base_branch === 'string' && raw.base_branch.trim() ? required(raw.base_branch, 'worktree.base_branch', 200) : undefined
+  const merge_policy = raw.merge_policy === undefined ? undefined : required(raw.merge_policy, 'worktree.merge_policy', 32)
+  if (merge_policy && !['sync_primary', 'mr_only'].includes(merge_policy)) throw new Error('worktree.merge_policy must be sync_primary or mr_only')
+  const purpose = typeof raw.purpose === 'string' && raw.purpose.trim() ? required(raw.purpose, 'worktree.purpose', 120) : undefined
+  return {
+    ...(branch ? { branch } : {}),
+    ...(base_branch ? { base_branch } : {}),
+    ...(merge_policy ? { merge_policy } : {}),
+    ...(purpose ? { purpose } : {}),
+  }
+}
+
 const maxTitleWords = 4
 const titleWords = new Intl.Segmenter(undefined, { granularity: 'word' })
 const defaultTitlePrompt = 'Summarize the task as Intent-Detail. Use Feat for changes or new work, Bug for diagnosis or fixes, and MR for pull or merge request work. Choose a specific detail. Examples: Feat-Session Panel, Bug-SSH Workspace Resume, MR-Review Mobile Sync.'
@@ -40,9 +57,10 @@ export function installSessionCreator(ctx, backend, nodeId) {
     const title = required(input.title, 'title', 160), task = required(input.task, 'task', 64000)
     const key = createHash('sha256').update(`${source?.id ?? input.requester ?? 'owner'}:${required(input.idempotency_key, 'idempotency key', 160)}`).digest('hex')
     const modelRequest = input.model === undefined ? undefined : required(input.model, 'model', 256)
+    const worktreeRequest = parseWorktreeInput(input.worktree)
     const identity = { title, task, cwd: input.cwd, workspace: input.workspace, workspace_id: input.workspace_id, agent: input.agent, permission: input.permission, initial_message_source: input.initial_message_source }
     const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-    const fingerprint = digest({ ...identity, model: modelRequest })
+    const fingerprint = digest({ ...identity, model: modelRequest, ...(worktreeRequest ? { worktree: worktreeRequest } : {}) })
     const running = jobs.get(key)
     if (running) {
       if (running.fingerprint !== fingerprint) return Promise.reject(new Error('Creation key already belongs to a different task'))
@@ -109,6 +127,39 @@ export function installSessionCreator(ctx, backend, nodeId) {
       const selection = resolveDefaultSelection(models, preference, record.model ?? profile.defaultModel), model = selection.model
       const selectedModel = models.find(row => row.id === model), route = { provider, model, ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}) }
       await update(state => { state.creations[key].model = model; state.creations[key].selection = selection })
+      let launchWorkspace = workspace
+      let worktreeMeta
+      if (worktreeRequest) {
+        const wtCreated = await backend.call('/api/v1/messaging/worktrees/create', {
+          repo_path: workspace.path,
+          ...(worktreeRequest.branch ? { branch: worktreeRequest.branch } : {}),
+          ...(worktreeRequest.base_branch ? { base_ref: worktreeRequest.base_branch } : {}),
+          ...(worktreeRequest.merge_policy ? { merge_policy: worktreeRequest.merge_policy } : {}),
+          purpose: worktreeRequest.purpose ?? title,
+          owner_session_id: record.sessionId,
+          ...(input.task_id ? { task_id: input.task_id } : {}),
+          request_id: `sc-${key.slice(0, 32)}`,
+        })
+        const wtPath = wtCreated.path ?? wtCreated.worktree?.path
+        if (!wtPath) throw new Error('Backend did not return a worktree path')
+        const checkout = (await registry.resolveByPath?.(wtPath)) ?? await registry.create(wtPath)
+        await update(state => {
+          const parents = state.worktreeParents ?? {}
+          let rootId = workspace.id
+          const seen = new Set([checkout.id])
+          while (parents[rootId] && !seen.has(rootId)) { seen.add(rootId); rootId = parents[rootId] }
+          if (rootId !== checkout.id) {
+            state.worktreeParents = { ...parents, [checkout.id]: rootId }
+          }
+        })
+        launchWorkspace = checkout
+        worktreeMeta = {
+          path: wtPath,
+          branch: wtCreated.branch ?? wtCreated.worktree?.branch ?? null,
+          base_branch: wtCreated.base_branch ?? wtCreated.worktree?.base_branch ?? null,
+          merge_policy: wtCreated.worktree?.merge_policy ?? worktreeRequest.merge_policy ?? 'sync_primary',
+        }
+      }
       const controller = ctx.get('sessionController')
       if (registry.archivedSessionIds?.includes(record.sessionId)) throw new Error('The partial session was archived; inspect it before retrying')
       // Reuse partial sessions directly: controller.create may mint another ID
@@ -116,11 +167,11 @@ export function installSessionCreator(ctx, backend, nodeId) {
       const existing = ctx.get('agents')?.get(record.sessionId)
         ?? (await controller.list?.({}))?.items?.find(row => row.sessionId === record.sessionId)
       const result = existing ? { sessionId: record.sessionId }
-        : await controller.create({ sessionId: record.sessionId, agentPreset: 'kode-native', workspaceId: workspace.id })
+        : await controller.create({ sessionId: record.sessionId, agentPreset: 'kode-native', workspaceId: launchWorkspace.id })
       if (result.sessionId !== record.sessionId) throw new Error('Session identity changed; refusing to start an unrelated conversation')
       const { agent: resolved, error } = await controller.resolveAgent(result.sessionId)
       if (error) throw new Error(error.message)
-      if (resolved.session.header.cwd !== workspace.path) throw new Error('Partial session belongs to a different workspace')
+      if (resolved.session.header.cwd !== launchWorkspace.path) throw new Error('Partial session belongs to a different workspace')
       if (resolved.status === 'running' || resolved.session.snapshotEvents?.().some(event => ['turn/start', 'request/header', 'user/message'].includes(event.type))) {
         throw new Error('Partial session already has activity; inspect it before retrying task submission')
       }
@@ -140,7 +191,16 @@ export function installSessionCreator(ctx, backend, nodeId) {
       await update(state => { state.creations[key].stage = delegated ? 'ready' : 'submitting' })
       if (!delegated) agent.followup({ id: record.inputId, role: 'user', source: { kind: input.initial_message_source ?? 'user' }, content: [{ type: 'text', text: task }] })
       await agent.ctx.sessions.flush(agent.session)
-      const created = { address: { node_id: nodeId, session_id: agent.id }, title, agent: profile.name, model, workspace: { id: workspace.id, name: workspace.title, path: workspace.path }, cwd: agent.session.header.cwd, status: delegated ? 'ready' : 'started' }
+      const created = {
+        address: { node_id: nodeId, session_id: agent.id },
+        title,
+        agent: profile.name,
+        model,
+        workspace: { id: launchWorkspace.id, name: launchWorkspace.title, path: launchWorkspace.path },
+        cwd: agent.session.header.cwd,
+        ...(worktreeMeta ? { worktree: worktreeMeta } : {}),
+        status: delegated ? 'ready' : 'started',
+      }
       await update(state => { state.creations[key].stage = created.status; state.creations[key].result = created })
       return created
     })().finally(() => jobs.delete(key))

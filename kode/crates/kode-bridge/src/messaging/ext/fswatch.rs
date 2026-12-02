@@ -27,6 +27,9 @@ pub struct FsWatch {
 struct State {
     watcher: Option<notify::RecommendedWatcher>,
     roots: HashSet<PathBuf>,
+    /// Git paths of linked worktrees, which live outside their root: the
+    /// worktree's own git dir (HEAD) and the shared refs. Path -> roots.
+    linked: HashMap<PathBuf, HashSet<PathBuf>>,
     sender: Option<tokio::sync::mpsc::UnboundedSender<PathBuf>>,
 }
 
@@ -78,11 +81,25 @@ impl FsWatch {
                 tracing::warn!(%error, path = %added.display(), "workspace not watched");
             }
         }
+        let linked = linked_paths(&roots);
+        for gone in state.linked.keys().filter(|path| !linked.contains_key(*path)) {
+            let _ = watcher.unwatch(gone);
+        }
+        for added in linked.keys().filter(|path| !state.linked.contains_key(*path)) {
+            let _ = watcher.watch(added, RecursiveMode::Recursive);
+        }
         state.roots = roots;
+        state.linked = linked;
     }
 
     fn root_of(&self, path: &Path) -> Option<PathBuf> {
         self.state.lock().roots.iter().filter(|root| path.starts_with(root)).max_by_key(|root| root.as_os_str().len()).cloned()
+    }
+
+    /// Linked worktree roots whose HEAD or refs `path` may have moved.
+    fn linked_roots(&self, path: &Path) -> Vec<PathBuf> {
+        let state = self.state.lock();
+        state.linked.iter().filter(|(git, _)| path.starts_with(git)).flat_map(|(_, roots)| roots.iter().cloned()).collect()
     }
 }
 
@@ -104,6 +121,7 @@ async fn fold(watch: Arc<FsWatch>, mut receive: tokio::sync::mpsc::UnboundedRece
             }
         };
         if let Some(path) = next {
+            git.extend(watch.linked_roots(&path));
             let Some(root) = watch.root_of(&path) else { continue };
             let relative = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().into_owned();
             if relative == ".git" || relative.starts_with(".git/") {
@@ -134,13 +152,33 @@ async fn fold(watch: Arc<FsWatch>, mut receive: tokio::sync::mpsc::UnboundedRece
     }
 }
 
+/// A checkout's git directory; a linked worktree's `.git` file is followed.
+pub fn git_dir(root: &Path) -> Option<PathBuf> {
+    let git = root.join(".git");
+    if !git.is_file() {
+        return git.is_dir().then_some(git);
+    }
+    let pointer = std::fs::read_to_string(&git).ok()?;
+    Some(root.join(pointer.trim().strip_prefix("gitdir:")?.trim()))
+}
+
+/// Where a linked worktree root's HEAD and refs change: its own git dir and
+/// the common dir's refs. Primary checkouts are covered by their root watch.
+fn linked_paths(roots: &HashSet<PathBuf>) -> HashMap<PathBuf, HashSet<PathBuf>> {
+    let mut linked: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
+    for root in roots.iter().filter(|root| root.join(".git").is_file()) {
+        let Some(git) = git_dir(root).map(|git| git.canonicalize().unwrap_or(git)) else { continue };
+        let common = std::fs::read_to_string(git.join("commondir")).ok().map(|c| git.join(c.trim())).map(|c| c.canonicalize().unwrap_or(c));
+        for path in std::iter::once(git).chain(common.map(|c| c.join("refs"))).filter(|p| p.is_dir() && !p.starts_with(root)) {
+            linked.entry(path).or_default().insert(root.clone());
+        }
+    }
+    linked
+}
+
 /// `(branch, commit)` of a repository (a worktree's `.git` file is followed).
 pub fn read_head(root: &Path) -> Option<(String, String)> {
-    let mut git = root.join(".git");
-    if git.is_file() {
-        let pointer = std::fs::read_to_string(&git).ok()?;
-        git = root.join(pointer.trim().strip_prefix("gitdir:")?.trim());
-    }
+    let git = git_dir(root)?;
     let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
     let head = head.trim();
     let Some(reference) = head.strip_prefix("ref: ") else { return Some(("(detached)".into(), head.to_owned())) };
@@ -168,6 +206,26 @@ mod tests {
         std::fs::write(git.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
         std::fs::write(git.join("packed-refs"), "# pack\ndef456 refs/heads/feature\n").unwrap();
         assert_eq!(read_head(dir.path()), Some(("feature".into(), "def456".into())));
+    }
+
+    #[test]
+    fn linked_worktrees_read_their_head_and_watch_git_dirs_outside_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let common = dir.path().join("repo/.git");
+        let gitdir = common.join("worktrees/wt");
+        std::fs::create_dir_all(common.join("refs/heads")).unwrap();
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::write(gitdir.join("HEAD"), "ref: refs/heads/feat\n").unwrap();
+        std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+        std::fs::write(common.join("refs/heads/feat"), "abc789\n").unwrap();
+        let root = dir.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+        assert_eq!(read_head(&root), Some(("feat".into(), "abc789".into())));
+        let linked = linked_paths(&[root.clone()].into());
+        assert!(linked[&gitdir.canonicalize().unwrap()].contains(&root), "{linked:?}");
+        assert!(linked[&common.canonicalize().unwrap().join("refs")].contains(&root), "{linked:?}");
+        assert!(linked_paths(&[dir.path().join("repo")].into()).is_empty(), "a primary checkout is watched through its root");
     }
 
     #[tokio::test]
