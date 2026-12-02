@@ -54,7 +54,7 @@
   }
   // Broad task categories; small preferences belong in a section within a page.
   const settingsSections = [['account', '账号与设备'], ['general', '常规'], ['appearance', '外观'], ['agents', 'Agent'], ['integrations', '插件与集成'], ['mobile', '手机与同步'], ['ssh', '主机与服务']]
-  const settingsSectionAliases = { notifications: 'general', personalization: 'appearance', devices: 'account' }
+  const settingsSectionAliases = { notifications: 'general', worktrees: 'general', personalization: 'appearance', devices: 'account' }
   function resolveSettingsSection(section) {
     const id = settingsSectionAliases[section] ?? section
     return settingsSections.some(([key]) => key === id) ? id : 'general'
@@ -96,7 +96,8 @@
       integrations: () => h(IntegrationSettingsBody, { host: 'local', hubHost: agentHost, hosts: hosts.hosts, slots, sessions }),
       general: () => h('div', { className: 'kode-settings-general' },
         h('div', { className: 'kode-settings-group' }, h(SessionBehaviorSettings, { host: 'local', slots })),
-        h('div', { className: 'kode-settings-group' }, h(NotificationSettingsBody))),
+        h('div', { className: 'kode-settings-group' }, h(NotificationSettingsBody)),
+        h('div', { className: 'kode-settings-group' }, h(WorktreeSettings, { host: 'local', slots }))),
       appearance: () => h(React.Fragment, null,
         h('div', { className: 'kode-settings-group' }, h(InterfaceSettingsBody)),
         h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconPersonalizationOutlineRegular }, '头像与背景'),

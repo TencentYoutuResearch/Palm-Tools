@@ -37,15 +37,17 @@
           h(remove.busy ? IconLoadingOutlineRegular : IconCloseOutlineRegular, { size: 14, 'aria-hidden': true, className: remove.busy ? 'kode-spin' : undefined }))),
       trailing && h('span', { 'data-row-part': 'trailing' }, trailing))
   }
-  function SessionGitLocation({ git }) {
+  function SessionGitLocation({ git, worktree }) {
     if (!git?.root || !['primary', 'worktree'].includes(git.kind)) return null
-    const branch = git.branch || (git.commit ? `游离 HEAD · ${git.commit.slice(0, 8)}` : '游离 HEAD')
+    const branch = git.branch || worktree?.branch || (git.commit ? `游离 HEAD · ${git.commit.slice(0, 8)}` : '游离 HEAD')
+    const baseBranch = git.kind === 'worktree' && worktree?.base_branch && worktree.base_branch !== branch ? worktree.base_branch : null
+    const branchDisplay = baseBranch ? `${branch} → ${baseBranch}` : branch
     const kind = git.kind === 'worktree' ? '独立 worktree' : '主工作区'
     return h('div', { className: 'kode-environment-git', role: 'group', 'aria-label': 'Git 工作位置' },
       h(IconBranchOutlineRegular, { size: 14, 'aria-hidden': true }),
       h('div', { className: 'kode-environment-ref' },
-        h(Tooltip, { label: git.branch ? `当前分支：${git.branch}` : git.commit || branch, side: 'left', delayMs: 400, portal: true },
-          h('code', { tabIndex: 0 }, branch)),
+        h(Tooltip, { label: git.branch ? (baseBranch ? `当前分支：${branch}（基线：${baseBranch}）` : `当前分支：${git.branch}`) : git.commit || branchDisplay, side: 'left', delayMs: 400, portal: true },
+          h('code', { tabIndex: 0 }, branchDisplay)),
         h('span', { title: git.root, className: 'kode-environment-kind' }, kind)))
   }
   const sessionGitCache = new Map(), sessionGitPresence = new Map()
@@ -57,6 +59,7 @@
     const host = useSyncExternalStore(
       useCallback(listener => transport?.subscribe(listener) ?? (() => {}), []),
       useCallback(() => transport?.current ?? 'local', []))
+    const ledger = typeof useWorktreeLedger === 'function' ? useWorktreeLedger(host) : null
     const key = JSON.stringify([host, sessionId, cwd]), [snapshot, setSnapshotState] = useState(() => sessionGitCache.has(key) ? { key, git: sessionGitCache.get(key) } : null)
     const setSnapshot = next => { sessionGitCache.set(next.key, next.git ?? null); if (cwd) sessionGitPresence.set(JSON.stringify([host, cwd]), Boolean(next.git?.root)); setSnapshotState(next) }
     useEffect(() => {
@@ -92,8 +95,13 @@
     const settled = snapshot?.key === key || sessionGitCache.has(key)
     const git = snapshot?.key === key ? snapshot.git : sessionGitCache.get(key) ?? null
     const expectGit = !settled && sessionId && sessionGitPresence.get(JSON.stringify([host, cwd])) !== false
+    const matched = typeof matchSessionWorktree === 'function' ? matchSessionWorktree(ledger, { sessionId, git, cwd }) : { repository: null, worktree: null }
+    useEffect(() => {
+      if (typeof maybeSyncSessionWorktreeMr === 'function') maybeSyncSessionWorktreeMr(host, sessionId, git, matched.worktree)
+    }, [host, sessionId, git?.kind, git?.root, matched.worktree?.path])
     return h('div', { className: 'kode-environment-project', 'data-git': git ? git.kind : undefined },
-      git && h(SessionGitLocation, { git }),
+      git && h(SessionGitLocation, { git, worktree: matched.worktree }),
+      git && typeof SessionWorktreeStatus === 'function' && h(SessionWorktreeStatus, { git, worktree: matched.worktree, repository: matched.repository, host, sessionId }),
       expectGit && h('div', { className: 'kode-environment-git kode-skeleton', 'aria-busy': true },
         h(LoadingStatus, { label: '正在读取 Git 工作位置' }),
         h(IconBranchOutlineRegular, { size: 14, 'aria-hidden': true }),
@@ -249,6 +257,11 @@
     const finished = row => row.status === 'merged' || row.status === 'closed'
     const labels = {open:'打开',closed:'已关闭',merged:'已合入',draft:'草稿'}
     const ordered = resolved && [...resolved.filter(row => !finished(row)), ...resolved.filter(finished)]
+    const latestReview = resolved?.[0]
+    const latestProviderReady = Boolean(latestReview && (!/^https:\/\/github\.com\/|^https?:\/\/git\.woa\.com\//.test(latestReview.url) || (provider.host === host && latestReview.url in provider.states)))
+    useEffect(() => {
+      if (latestProviderReady && typeof recordSessionLatestReview === 'function') recordSessionLatestReview(host, sessionId, latestReview)
+    }, [host, sessionId, latestProviderReady, latestReview?.url, latestReview?.status, latestReview?.number])
     return rows?.length ? h(PanelList, { key: cardKey(sessionId), rows:ordered, visibleLimit:Math.min(3,resolved.filter(row => !finished(row)).length), renderFactorySlot,
       renderRow: row => h(React.Fragment, { key: row.url }, h(SessionPanelRow, { href: row.url, compact: true, icon: h('span',{className:'kode-review-symbol'},h(IconBranchOutlineRegular, { size: 16 }),
           row.status && h('i',{'data-review-status':row.status})),
@@ -528,4 +541,99 @@
       toolName === 'kode_sessions_create' && h('div', { className: 'kode-tool-target' }, `新会话：${result?.title ?? args?.text('title') ?? '协作助手'}${args?.text('host') ? ` · ${args.text('host')}` : ''}`),
       open && h('div', { className: 'kode-tool-detail' }, block.isError && h(Failure, { text: '通信未成功。' }), Array.isArray(result?.sessions) && h('ul', null, ...result.sessions.map(s => h('li', { key: `${s.address.node_id}/${s.address.session_id}` }, nameOf(s.address.node_id, s.address.session_id)))), Array.isArray(result?.events) && h('div', null, ...result.events.map((event, index) => h('p', { key: index }, event.message?.content ?? event.content ?? '收到一条投递状态更新')))),
     )
+  }
+  function SessionWorktreeStatus({ git, worktree, repository, host }) {
+    const [busyAction, setBusyAction] = useState('')
+    const [error, setError] = useState('')
+    const [conflict, setConflict] = useState(null)
+    if (!git?.root) return null
+    const triggerSyncPrimary = async repoPath => {
+      if (!repoPath) return
+      setBusyAction('sync'); setError(''); setConflict(null)
+      try {
+        const res = await runWorktreeAction({ action: 'sync-primary', repo_path: repoPath }, host)
+        if (res?.synced === false) {
+          if (res.conflicting_dirty_files?.length) {
+            setConflict({ message: res.reason || '主目录存在冲突脏文件，无法自动同步：', files: res.conflicting_dirty_files })
+          } else {
+            setError(res.reason || '主目录暂未满足快进同步条件。')
+          }
+        }
+      } catch (err) {
+        if (err?.conflicting_dirty_files?.length) {
+          setConflict({ message: err.message || '主目录存在冲突脏文件，无法自动同步：', files: err.conflicting_dirty_files })
+        } else {
+          setError(err.message || '同步主目录失败。')
+        }
+      } finally { setBusyAction('') }
+    }
+    if (git.kind === 'primary') {
+      const drifted = Boolean(repository?.primary?.branch_drifted)
+      const unsynced = repository?.primary?.unsynced_merged_count ?? 0
+      if (!drifted && unsynced <= 0 && !conflict && !error) return null
+      const expected = repository?.expected_branch || repository?.default_branch || '默认分支'
+      const summary = [
+        drifted ? `主目录偏离 ${expected}` : '',
+        unsynced > 0 ? `${unsynced} 个已合入待同步` : '',
+      ].filter(Boolean).join(' · ')
+      return h('div', { className: 'kode-session-worktree-status', 'data-kind': 'primary' },
+        h('div', { className: 'kode-session-worktree-bar' },
+          summary && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, summary),
+          repository?.primary_path && h(Button, {
+            size: 'sm',
+            variant: 'outline',
+            disabled: Boolean(busyAction),
+            onClick: () => void triggerSyncPrimary(repository.primary_path),
+          }, busyAction === 'sync' ? '同步中…' : '同步主目录')),
+        h(WorktreeDirtyConflictNotice, { conflict }),
+        error && h('p', { className: 'kode-error kode-worktree-error', role: 'alert' }, error))
+    }
+    const effectiveWt = worktree ?? {
+      path: git.root,
+      branch: git.branch,
+      is_ephemeral_tmp: isEphemeralTmpPath(git.root),
+    }
+    const badges = describeWorktreeBadges(effectiveWt, { panel: true })
+    if (!worktree && !badges.length && !conflict && !error) return null
+    const repoPath = repository?.primary_path ?? worktree?.primary_path ?? null
+    const mrOnly = worktree?.merge_policy === 'mr_only'
+    const showSyncPrimary = Boolean(repoPath) && (
+      (isWorktreeMerged(worktree) && !worktree?.primary_synced && !mrOnly)
+      || (repository?.primary?.unsynced_merged_count ?? 0) > 0
+      || Boolean(repository?.primary?.branch_drifted)
+    )
+    const toggleMrOnly = async nextChecked => {
+      if (!worktree?.path) return
+      setBusyAction('policy'); setError('')
+      try {
+        await runWorktreeAction({
+          action: 'policy',
+          worktree_path: worktree.path,
+          merge_policy: nextChecked ? 'mr_only' : 'sync_primary',
+        }, host)
+      } catch (err) {
+        setError(err.message || '更新合回策略失败。')
+      } finally { setBusyAction('') }
+    }
+    return h('div', { className: 'kode-session-worktree-status', 'data-kind': 'worktree' },
+      badges.length > 0 && h('div', { className: 'kode-session-worktree-badges' },
+        ...badges.map(badge => h('span', { key: badge.key, className: 'kode-worktree-pill', 'data-tone': badge.tone }, badge.label))),
+      worktree && h('div', { className: 'kode-session-worktree-controls' },
+        h('label', { className: 'kode-session-worktree-switch' },
+          h('span', null, '只提 MR 不合入'),
+          h('input', {
+            type: 'checkbox',
+            role: 'switch',
+            checked: mrOnly,
+            disabled: Boolean(busyAction),
+            onChange: event => void toggleMrOnly(event.target.checked),
+          })),
+        showSyncPrimary && h(Button, {
+          size: 'sm',
+          variant: 'outline',
+          disabled: Boolean(busyAction),
+          onClick: () => void triggerSyncPrimary(repoPath),
+        }, busyAction === 'sync' ? '同步中…' : '同步主目录')),
+      h(WorktreeDirtyConflictNotice, { conflict }),
+      error && h('p', { className: 'kode-error kode-worktree-error', role: 'alert' }, error))
   }

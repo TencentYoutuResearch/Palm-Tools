@@ -80,6 +80,11 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/workbench/handoff/skill", post(handoff_skill))
         .route("/api/v1/messaging/model-usage", get(model_usage))
         .route("/api/v1/messaging/integrations", get(integration_status).post(integration_configure))
+        .route("/api/v1/messaging/worktrees", get(worktrees_scan))
+        .route("/api/v1/messaging/worktrees/create", post(worktrees_create))
+        .route("/api/v1/messaging/worktrees/policy", post(worktrees_policy))
+        .route("/api/v1/messaging/worktrees/sync-primary", post(worktrees_sync_primary))
+        .route("/api/v1/messaging/worktrees/cleanup", post(worktrees_cleanup))
         .route("/api/v1/messaging/memory/tool", post(memory_tool))
         .route("/api/v1/messaging/memory/pending", get(memory_pending_list))
         .route("/api/v1/messaging/memory/pending/:id/review", post(memory_pending_review))
@@ -909,6 +914,26 @@ struct IntegrationStatus {
 async fn integration_status(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<IntegrationStatus>> {
     auth(&hub, &h)?;
     Ok(Json(IntegrationStatus { settings: super::integrations::settings(&hub)?, kode_version: env!("CARGO_PKG_VERSION") }))
+}
+// Git runs synchronously, so every worktree call leaves the async executor.
+async fn worktree_call(hub: Arc<Hub>, h: &HeaderMap, call: impl FnOnce(&Hub) -> anyhow::Result<serde_json::Value> + Send + 'static) -> Result<Json<serde_json::Value>> {
+    admin(&hub, h)?;
+    Ok(Json(tokio::task::spawn_blocking(move || call(&hub)).await.map_err(anyhow::Error::from)??))
+}
+async fn worktrees_scan(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<super::worktrees::ScanQuery>) -> Result<Json<serde_json::Value>> {
+    worktree_call(hub, &h, move |hub| super::worktrees::scan(hub, &query)).await
+}
+async fn worktrees_create(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::CreateInput>) -> Result<Json<serde_json::Value>> {
+    worktree_call(hub, &h, move |hub| super::worktrees::create(hub, input)).await
+}
+async fn worktrees_policy(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::PolicyInput>) -> Result<Json<serde_json::Value>> {
+    worktree_call(hub, &h, move |hub| super::worktrees::policy(hub, input)).await
+}
+async fn worktrees_sync_primary(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::SyncInput>) -> Result<Json<serde_json::Value>> {
+    worktree_call(hub, &h, move |hub| super::worktrees::sync_primary(hub, input)).await
+}
+async fn worktrees_cleanup(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::CleanupInput>) -> Result<Json<serde_json::Value>> {
+    worktree_call(hub, &h, move |hub| super::worktrees::cleanup(hub, input)).await
 }
 async fn integration_configure(State(hub): State<Arc<Hub>>, h: HeaderMap,Json(value):Json<super::integrations::Change>)->Result<Json<super::integrations::Settings>> {
     admin(&hub,&h)?;Ok(Json(super::integrations::change(&hub,value)?))

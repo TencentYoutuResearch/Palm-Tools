@@ -11,9 +11,10 @@ use super::super::{
     bot_prompt,
     bots::Bot,
     model::{valid_id, Address, Message, RegisterRequest, SendRequest, Status, MAX_CONTENT_BYTES, MAX_TITLE_CHARS},
-    Hub,
+    worktrees, Hub,
 };
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 const NOTICE_PREFIX: &str = "kode:notice:";
 const HELPER_PREFIX: &str = "helper:";
@@ -208,4 +209,28 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
     let base = record["title"].as_str().unwrap_or("子任务");
     let title: String = format!("回复：{base}").chars().take(MAX_TITLE_CHARS).collect();
     send(hub, &child, &parent, title, &text, &format!("helper.{session}.{now}"), Some(assignment));
+}
+
+// ---- worktree reminders ---------------------------------------------------
+
+/// A turn ended in a linked worktree whose work has not come back to the
+/// primary checkout: remind that conversation once per worktree state.
+pub(super) fn remind_worktree(hub: &Arc<Hub>, session: u64, topic: &str, payload: &Value) {
+    if topic != "session.turn_completed" || payload["outcome"] != "idle" {
+        return;
+    }
+    let Some(ctx) = hub.ctx.upgrade() else { return };
+    let Some(dto) = ctx.runtimes.snapshot(session) else { return };
+    let Some(cwd) = dto["execution_cwd"].as_str().or_else(|| dto["cwd"].as_str()).map(std::path::PathBuf::from) else { return };
+    // Most turns run outside linked worktrees; tell without spawning git.
+    if worktrees::linked_root(&cwd).is_none() {
+        return;
+    }
+    let hub = hub.clone();
+    tokio::task::spawn_blocking(move || {
+        let Some((key, text)) = worktrees::idle_reminder(&hub, &cwd) else { return };
+        let Some(target) = session_principal(&hub, session) else { return };
+        let Some(source) = notice_principal(&hub, "worktree", "Worktree 提醒") else { return };
+        send(&hub, &source, &target, title_of(&text, "Worktree 提醒"), &text, &format!("worktree.{}", &super::store::digest(&key)[..40]), None);
+    });
 }

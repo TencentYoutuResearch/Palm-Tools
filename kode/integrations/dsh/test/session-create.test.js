@@ -189,3 +189,77 @@ test('a partial native session with new activity cannot replay the creation task
   await assert.rejects(h.create(input), /already has activity/)
   assert.equal(h.createdIds.length, 1); assert.equal(h.starts(), 0)
 })
+
+test('worktree option creates a managed worktree, binds session ownership and groups under parent project', async () => {
+  let state = null, revision = 0, creator
+  const worktreeCalls = [], createdWorkspaces = []
+  const client = {
+    call: async (path, body) => {
+      if (path === '/api/v1/messaging/worktrees/create') {
+        worktreeCalls.push(body)
+        return {
+          path: '/managed/worktrees/project/feat-captcha',
+          branch: body.branch ?? 'kode/feat-captcha',
+          base_branch: 'feat/v1.5',
+          worktree: { path: '/managed/worktrees/project/feat-captcha', branch: body.branch ?? 'kode/feat-captcha', base_branch: 'feat/v1.5', merge_policy: body.merge_policy ?? 'sync_primary' },
+        }
+      }
+      if (!body) return { value: state && structuredClone(state), revision }
+      assert.equal(body.expected_revision, revision)
+      state = structuredClone(body.value)
+      return { value: state, revision: ++revision }
+    },
+  }
+  const profile = { id: 'worker', name: 'Worker', type: 'codex' }
+  const agent = { id: '', session: { header: { cwd: '/managed/worktrees/project/feat-captcha' } }, selectModel() {}, followup() {}, ctx: { sessions: { flush: async () => {} } } }
+  const workspaces = [{ id: 'proj-root', path: '/example/project', title: 'Project' }]
+  const services = {
+    agents: { get: () => undefined },
+    kodeAgents: { profiles: { list: () => [profile], binding: () => undefined, bind: async () => {} }, hasRuntime: () => true, recordBinding() {}, adapter: { listModels: async () => [{ id: 'real-model', isDefault: true }] } },
+    workspaceRegistry: {
+      list: () => workspaces,
+      get: id => workspaces.find(row => row.id === id),
+      resolveByPath: async path => workspaces.find(row => row.path === path),
+      create: async path => {
+        const entry = { id: `wt-${createdWorkspaces.length + 1}`, path, title: 'feat-captcha' }
+        createdWorkspaces.push(entry); workspaces.push(entry); return entry
+      },
+    },
+    sessionController: {
+      create: async request => { agent.id = request.sessionId; assert.equal(request.workspaceId, 'wt-1'); return { sessionId: request.sessionId } },
+      resolveAgent: async () => ({ agent }),
+      rename: async () => {},
+    },
+    permissionPresets: { set() {} },
+  }
+  installSessionCreator({ get: name => services[name], provide: (_name, value) => { creator = value }, effect() {} }, client, 'host.example')
+  const input = {
+    title: 'Feat-Captcha Login',
+    task: 'Implement slider captcha',
+    workspace: 'Project',
+    task_id: 'task-captcha',
+    worktree: { branch: 'feat/captcha', base_branch: 'feat/v1.5', merge_policy: 'sync_primary' },
+    idempotency_key: 'wt-session-1',
+  }
+  const created = await creator.create(input, readOnlySource())
+  assert.equal(worktreeCalls.length, 1)
+  assert.equal(worktreeCalls[0].repo_path, '/example/project')
+  assert.equal(worktreeCalls[0].branch, 'feat/captcha')
+  assert.equal(worktreeCalls[0].base_ref, 'feat/v1.5')
+  assert.equal(worktreeCalls[0].merge_policy, 'sync_primary')
+  assert.equal(worktreeCalls[0].owner_session_id, created.address.session_id)
+  assert.equal(worktreeCalls[0].task_id, 'task-captcha')
+  assert.deepEqual(created.worktree, {
+    path: '/managed/worktrees/project/feat-captcha',
+    branch: 'feat/captcha',
+    base_branch: 'feat/v1.5',
+    merge_policy: 'sync_primary',
+  })
+  assert.equal(created.cwd, '/managed/worktrees/project/feat-captcha')
+  assert.deepEqual(state.worktreeParents, { 'wt-1': 'proj-root' })
+  // Idempotent retry returns cached result without calling worktrees/create again.
+  assert.deepEqual(await creator.create(input, readOnlySource()), created)
+  assert.equal(worktreeCalls.length, 1)
+  // Changing worktree options with the same idempotency_key is rejected.
+  await assert.rejects(creator.create({ ...input, worktree: { branch: 'feat/other' } }, readOnlySource()), /different task/)
+})

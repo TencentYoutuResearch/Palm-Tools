@@ -865,6 +865,91 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     assert_eq!(from_helper, 2, "one automatic conclusion and the helper's own reply");
 }
 
+fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[tokio::test]
+async fn helpers_start_in_their_own_worktree_and_are_reminded_to_merge_back() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let http = reqwest::Client::new();
+    let work = tempfile::tempdir().unwrap();
+    let work_path = work.path().canonicalize().unwrap();
+    let repo = work_path.join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(work_path.join("hooks")).unwrap();
+    for (name, value) in [("user.name", "Kode Test"), ("user.email", "kode@example.com"), ("commit.gpgsign", "false"), ("core.hooksPath", work_path.join("hooks").to_str().unwrap())] {
+        git_in(&repo, &["config", name, value]);
+    }
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    git_in(&repo, &["add", "-A"]);
+    git_in(&repo, &["commit", "-q", "-m", "initial"]);
+    let managed = work_path.join("managed");
+    crate::messaging::integrations::change(&s.hub, crate::messaging::integrations::Change { worktree_root_dir: Some(managed.to_string_lossy().into()), ..Default::default() }).unwrap();
+    s.hub.store.save_document("workspaces", 0, json!({"version":2,"tables":{"workspaces":{"app":{"path":repo,"title":"app","sessionIds":[]}}},"global":{"initialized":true,"workspaceIds":["app"],"archivedSessionIds":[],"pinnedSessionIds":[]}})).unwrap();
+
+    let published: Value = http.post(format!("{}/api/v1/messaging/runtime/publish", s.url)).bearer_auth(ADMIN)
+        .json(&json!({"runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":"gui:main","dto":{"title":"Lead","backend_key":"claude","status":"idle","cwd":repo},"events":[]}]}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let main = published["sessions"][0]["id"].as_u64().unwrap();
+    let credential: Value = http.post(format!("{}/api/v1/messaging/native/{main}/credential", s.url)).bearer_auth(ADMIN).send().await.unwrap().json().await.unwrap();
+    let token = credential["token"].as_str().unwrap().to_owned();
+    let tools: Value = http.get(format!("{}/api/v1/messaging/session-tools", s.url)).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+    let create_tool = tools["tools"].as_array().unwrap().iter().find(|t| t["name"] == "kode_sessions_create").unwrap();
+    assert!(create_tool["inputSchema"]["properties"]["worktree"].is_object());
+    let rejected = http.post(format!("{}/api/v1/messaging/session-tools/call", s.url)).bearer_auth(&token)
+        .json(&json!({"name":"kode_sessions_create","arguments":{"title":"修复-登录","task":"Fix login","idempotency_key":"wt-bad","cwd":repo,"runtime":"tui","worktree":{"merge_policy":"yolo"}}}))
+        .send().await.unwrap();
+    assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let spawned: Value = http.post(format!("{}/api/v1/messaging/session-tools/call", s.url)).bearer_auth(&token)
+        .json(&json!({"name":"kode_sessions_create","arguments":{"title":"修复-登录","task":"Fix login","idempotency_key":"wt-1","cwd":repo,"runtime":"tui","worktree":{"branch":"feat/login"}}}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let helper = spawned["target"]["session_id"].as_str().unwrap().to_owned();
+    let path = std::path::PathBuf::from(spawned["worktree"]["path"].as_str().unwrap());
+    assert!(path.starts_with(managed.join("app")), "{spawned}");
+    assert_eq!(spawned["worktree"]["branch"], "feat/login");
+    assert_eq!(spawned["worktree"]["base_branch"], "main");
+    assert_eq!(spawned["worktree"]["merge_policy"], "sync_primary");
+    assert_eq!(spawned["cwd"], spawned["worktree"]["path"]);
+    assert_eq!(recorded.lock().creates[0]["cwd"], spawned["worktree"]["path"], "the session starts inside the worktree");
+    let listed = git_in(&repo, &["worktree", "list", "--porcelain"]);
+    assert!(listed.contains(&format!("locked kode:{helper}")), "{listed}");
+    assert_eq!(git_in(&path, &["config", "--worktree", "--get", "kode.ownerSession"]), helper);
+    let index = s.hub.store.document("session-index").unwrap();
+    let parents = index["value"]["worktreeParents"].as_object().expect("worktree parent recorded");
+    assert_eq!(parents.values().next().unwrap(), "app", "{index}");
+    let scanned: Value = http.get(format!("{}/api/v1/messaging/worktrees", s.url)).bearer_auth(ADMIN).query(&[("session_id", helper.as_str())])
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let row = &scanned["repositories"][0]["worktrees"][0];
+    assert_eq!(row["owner_session_id"], helper.as_str(), "{scanned}");
+    assert_eq!(row["lifecycle"], "clean");
+    assert_eq!(row["cleanable"], false, "its session is still running");
+    let forbidden = http.get(format!("{}/api/v1/messaging/worktrees", s.url)).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(forbidden.status(), reqwest::StatusCode::FORBIDDEN, "worktree administration needs the admin token");
+
+    // The helper commits and ends its turn: it is reminded to merge back.
+    std::fs::write(path.join("login.rs"), "fn login() {}\n").unwrap();
+    git_in(&path, &["add", "-A"]);
+    git_in(&path, &["commit", "-q", "-m", "fix login"]);
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let publication: Publication = serde_json::from_value(json!({"runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":"gui:1:1","dto":{"title":"Fixture","backend_key":"claude","status":"idle","cwd":path},"events":[
+        {"key":"w1a","kind":"session.status","payload":{"status":"busy"}},
+        {"key":"w1b","kind":"message","payload":{"id":"w1b","role":"assistant","text":"Login fixed."}},
+        {"key":"w1c","kind":"session.status","payload":{"status":"idle"}},
+    ]}]})).unwrap();
+    s.ctx.runtimes.publish(&s.ctx, publication).unwrap();
+    let reminder = messages_to(&s, &helper, "the worktree reminder", |m| m.source.session_id == "kode:notice:worktree").await;
+    assert!(reminder.content.contains("feat/login") && reminder.content.contains("多 1 个提交"), "{}", reminder.content);
+    assert_eq!(reminder.title.as_deref(), Some("Worktree 提醒"));
+    assert!(!reminder.interrupt);
+}
+
 #[tokio::test]
 async fn file_changes_wake_a_bot_but_its_own_edits_do_not() {
     let s = server().await;

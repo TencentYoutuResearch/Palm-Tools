@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub messaging_enabled: bool,
@@ -15,9 +15,20 @@ pub struct Settings {
     pub auto_resume_interrupted: bool,
     #[serde(default)]
     pub session_naming_prompt: String,
+    #[serde(default)]
+    pub worktree_root_dir: String,
+    #[serde(default = "enabled_by_default")]
+    pub worktree_auto_cleanup: bool,
+    #[serde(default = "default_worktree_cleanup_ttl_hours")]
+    pub worktree_cleanup_ttl_hours: u64,
+    #[serde(default = "enabled_by_default")]
+    pub worktree_auto_prune: bool,
 }
 fn enabled_by_default() -> bool {
     true
+}
+fn default_worktree_cleanup_ttl_hours() -> u64 {
+    72
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -26,8 +37,26 @@ impl Default for Settings {
             memory_enabled: true,
             auto_resume_interrupted: true,
             session_naming_prompt: String::new(),
+            worktree_root_dir: String::new(),
+            worktree_auto_cleanup: true,
+            worktree_cleanup_ttl_hours: default_worktree_cleanup_ttl_hours(),
+            worktree_auto_prune: true,
         }
     }
+}
+
+pub fn validate_worktree_root_dir(raw: &str) -> Result<String> {
+    let dir = raw.trim();
+    if dir.contains('\0') || dir.len() > 1024 || dir.chars().count() > 1024 {
+        bail!("worktree_root_dir must not contain null bytes and must be at most 1024 characters");
+    }
+    if !dir.is_empty() {
+        let is_tilde = dir.starts_with("~/") || (cfg!(windows) && dir.starts_with("~\\"));
+        if !is_tilde && !std::path::Path::new(dir).is_absolute() {
+            bail!("worktree_root_dir must be an absolute path or start with ~/");
+        }
+    }
+    Ok(dir.to_owned())
 }
 
 #[derive(Default, Deserialize)]
@@ -37,6 +66,10 @@ pub struct Change {
     pub memory_enabled: Option<bool>,
     pub auto_resume_interrupted: Option<bool>,
     pub session_naming_prompt: Option<String>,
+    pub worktree_root_dir: Option<String>,
+    pub worktree_auto_cleanup: Option<bool>,
+    pub worktree_cleanup_ttl_hours: Option<u64>,
+    pub worktree_auto_prune: Option<bool>,
 }
 pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
     let _gate = hub.gate.lock();
@@ -56,6 +89,21 @@ pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
             bail!("会话命名提示词须在 2000 字以内");
         }
         value.session_naming_prompt = prompt.to_owned();
+    }
+    if let Some(root_dir) = patch.worktree_root_dir {
+        value.worktree_root_dir = validate_worktree_root_dir(&root_dir)?;
+    }
+    if let Some(enabled) = patch.worktree_auto_cleanup {
+        value.worktree_auto_cleanup = enabled;
+    }
+    if let Some(ttl) = patch.worktree_cleanup_ttl_hours {
+        if !(1..=720).contains(&ttl) {
+            bail!("worktree_cleanup_ttl_hours must be between 1 and 720");
+        }
+        value.worktree_cleanup_ttl_hours = ttl;
+    }
+    if let Some(enabled) = patch.worktree_auto_prune {
+        value.worktree_auto_prune = enabled;
     }
     let row = hub.store.document("integrations")?;
     hub.store.save_document(
@@ -662,5 +710,130 @@ mod tests {
             .unwrap();
         assert_eq!(admin_ok.status(), reqwest::StatusCode::OK);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn worktree_settings_defaults_legacy_deserialization_and_validation() {
+        let def = Settings::default();
+        assert_eq!(def.worktree_root_dir, "");
+        assert!(def.worktree_auto_cleanup);
+        assert_eq!(def.worktree_cleanup_ttl_hours, 72);
+        assert!(def.worktree_auto_prune);
+
+        // Legacy stored JSON without worktree fields deserializes cleanly.
+        let legacy: Settings = serde_json::from_value(json!({
+            "messaging_enabled": true,
+            "memory_enabled": false
+        }))
+        .unwrap();
+        assert_eq!(legacy.worktree_root_dir, "");
+        assert!(legacy.worktree_auto_cleanup);
+        assert_eq!(legacy.worktree_cleanup_ttl_hours, 72);
+        assert!(legacy.worktree_auto_prune);
+
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = Hub::open(
+            super::super::Config {
+                node_id: "wt-settings-test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+
+        // Save raw legacy document directly in SQLite and verify settings() reads it.
+        hub.store
+            .save_document(
+                "integrations",
+                0,
+                json!({"messaging_enabled": true, "memory_enabled": true}),
+            )
+            .unwrap();
+        let loaded = settings(&hub).unwrap();
+        assert!(loaded.worktree_auto_cleanup);
+        assert!(loaded.worktree_auto_prune);
+        assert_eq!(loaded.worktree_cleanup_ttl_hours, 72);
+        assert_eq!(loaded.worktree_root_dir, "");
+
+        // Reject relative paths, null bytes, >1024 chars, and out-of-range TTL.
+        assert!(change(
+            &hub,
+            Change {
+                worktree_root_dir: Some("relative/worktrees".into()),
+                ..Change::default()
+            }
+        )
+        .is_err());
+        assert!(change(
+            &hub,
+            Change {
+                worktree_root_dir: Some("./worktrees".into()),
+                ..Change::default()
+            }
+        )
+        .is_err());
+        assert!(change(
+            &hub,
+            Change {
+                worktree_root_dir: Some("/abs/bad\0path".into()),
+                ..Change::default()
+            }
+        )
+        .is_err());
+        assert!(change(
+            &hub,
+            Change {
+                worktree_root_dir: Some(format!("/{}", "a".repeat(1025))),
+                ..Change::default()
+            }
+        )
+        .is_err());
+        assert!(change(
+            &hub,
+            Change {
+                worktree_cleanup_ttl_hours: Some(0),
+                ..Change::default()
+            }
+        )
+        .is_err());
+        assert!(change(
+            &hub,
+            Change {
+                worktree_cleanup_ttl_hours: Some(721),
+                ..Change::default()
+            }
+        )
+        .is_err());
+
+        // Accept ~/..., absolute path, empty reset, and valid TTL bounds.
+        let updated = change(
+            &hub,
+            Change {
+                worktree_root_dir: Some("~/custom/worktrees".into()),
+                worktree_auto_cleanup: Some(false),
+                worktree_cleanup_ttl_hours: Some(24),
+                worktree_auto_prune: Some(false),
+                ..Change::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.worktree_root_dir, "~/custom/worktrees");
+        assert!(!updated.worktree_auto_cleanup);
+        assert_eq!(updated.worktree_cleanup_ttl_hours, 24);
+        assert!(!updated.worktree_auto_prune);
+
+        let reset = change(
+            &hub,
+            Change {
+                worktree_root_dir: Some("  ".into()),
+                worktree_cleanup_ttl_hours: Some(720),
+                ..Change::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(reset.worktree_root_dir, "");
+        assert_eq!(reset.worktree_cleanup_ttl_hours, 720);
     }
 }
