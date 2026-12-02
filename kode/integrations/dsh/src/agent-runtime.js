@@ -347,9 +347,9 @@ export class AgentRuntimeAdapter {
     this.busy.add(agent.id)
     this.stepPreparers ??= new Map()
     if (options.prepareStep) this.stepPreparers.set(agent.id, options.prepareStep)
-    let runtime, completed = false
+    let runtime, profile, completed = false
     try {
-      const profile = this.profile(options.provider)
+      profile = this.profile(options.provider)
       options = await this.compatibleEffort(profile, options)
       let binding = await this.profiles.bind(agent.id, profile.id)
       // Repair a clear interrupted after the durable DSH event but before the CLI binding write.
@@ -492,9 +492,8 @@ export class AgentRuntimeAdapter {
       completed = true
       yield { type: 'finish', reason: { kind: 'stop' } }
     } catch (error) {
-      const profileId = this.profiles.binding(agent.id)?.profile.id
-      if (profileId && !signal.aborted && requiresCliLogin(error)) {
-        appendPluginRecord(agent.session, 'plugin:kode/cli-login-required', { profileId })
+      if (profile && !signal.aborted && requiresCliLogin(error, profile)) {
+        appendPluginRecord(agent.session, 'plugin:kode/cli-login-required', { profileId: profile.id })
       }
       throw error
     } finally {
@@ -588,6 +587,13 @@ export async function installAgentRuntime(ctx, config) {
     apply: (state, event) => isSessionClear(event) ? null : event.type === 'plugin:kode/goal-state' ? event.data.goal : state,
     wire: { viewSchema: goalSchema, view: state => state },
   }), 'kode.goal-projection')
+  const loginSchema = z.object({ profileId: z.string(), seq: z.number() }).nullable()
+  ctx.effect(() => ctx.sessionProjections.register({
+    key: 'kodeCliLoginRequired', stateVersion: 1, stateSchema: loginSchema, init: () => null,
+    apply: (state, event) => isSessionClear(event) ? null : event.type === 'plugin:kode/cli-login-required'
+      ? { profileId: event.data.profileId, seq: event.seq } : state,
+    wire: { viewSchema: loginSchema, view: state => state },
+  }), 'kode.cli-login-projection')
   const bindingSchema = z.object({ profileId: z.string(), name: z.string(), type: z.string(), uiChannel: z.string() }).nullable()
   ctx.effect(() => ctx.sessionProjections.register({ key: 'kodeAgent', stateVersion: 1, stateSchema: bindingSchema, init: () => null,
     apply: (state, event) => event.type === 'plugin:kode/agent-binding' ? event.data : state,

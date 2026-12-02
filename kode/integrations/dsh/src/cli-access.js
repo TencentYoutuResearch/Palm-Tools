@@ -1,36 +1,46 @@
 /** Host-local CLI operations. The web client supplies a profile ID, never a command. */
+import { randomUUID } from 'node:crypto'
+import { readCodeBuddyLogin, startCodeBuddyLogin } from './cli-access-codebuddy.js'
 import { basename, isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
 import { stripVTControlCharacters } from 'node:util'
 import { findExecutable } from './agent-defaults.js'
 import { spawnAgent } from './managed-agent-process.js'
 
+const cursor = { installer: 'https://cursor.com/install', login: ['login'], hosts: ['cursor.com', 'www.cursor.com', 'cursor.sh'] }
+const tencent = { registry: 'https://mirrors.tencent.com/npm', login: ['login'], hosts: ['copilot.tencent.com', 'tencent.sso.copilot.tencent.com', 'tencent.sso.codebuddy.cn'] }
 const recipes = new Map([
-  ['codex', { pkg: '@openai/codex', login: ['login', '--device-auth'] }],
-  ['claude', { pkg: '@anthropic-ai/claude-code', login: ['auth', 'login'] }],
-  ['agent', { installer: 'https://cursor.com/install', login: ['login'] }],
-  ['cursor-agent', { installer: 'https://cursor.com/install', login: ['login'] }],
-  ['codebuddy', { pkg: '@tencent-ai/codebuddy-code', manual: '在目标主机启动 CodeBuddy，按其登录提示操作。' }],
-  ['agy', { installer: 'https://antigravity.google/cli/install.sh', manual: '在目标主机启动 Antigravity，按其登录提示操作。' }],
-  ['tclaude', { pkg: '@tencent/tclaude', registry: 'https://mirrors.tencent.com/npm', login: ['login'] }],
-  ['tcodex', { pkg: '@tencent/tcodex', registry: 'https://mirrors.tencent.com/npm', login: ['login'] }],
+  ['codex', { pkg: '@openai/codex', login: ['login', '--device-auth'], hosts: ['auth.openai.com'] }],
+  ['claude', { pkg: '@anthropic-ai/claude-code', login: ['auth', 'login'], hosts: ['claude.com', 'claude.ai', 'platform.claude.com', 'console.anthropic.com'], paste: true }],
+  ['agent', cursor],
+  ['cursor-agent', cursor],
+  ['codebuddy', { pkg: '@tencent-ai/codebuddy-code', login: [] }],
+  ['agy', { installer: 'https://antigravity.google/cli/install.sh', login: ['acp', '--login'], hosts: ['accounts.google.com'], paste: true }],
+  ['tclaude', { ...tencent, pkg: '@tencent/tclaude' }],
+  ['tcodex', { ...tencent, pkg: '@tencent/tcodex' }],
 ])
 
-export function requiresCliLogin(error) {
-  return error?.rpcCode === -32000 || /\b(?:not (?:logged|signed) in|please (?:log|sign) in|please run \/login|authentication required)\b/i.test(error?.message ?? '')
+export function requiresCliLogin(error, profile) {
+  const acp = profile?.type !== 'codex' && profile?.protocol !== 'codex'
+  const message = error?.message ?? ''
+  if (/\bmcp\b/i.test(message)) return false
+  if (acp && (error?.code === -32000 || error?.rpcCode === -32000)) return true
+  return /\b(?:not (?:logged|signed) in|not authenticated|please (?:log|sign) in|login required|(?:please )?run ['"]?\/login|authentication required|refresh token (?:has expired|was revoked))\b/i.test(message)
 }
 
 // Publish only the authorization link and device code, never CLI stdout or tokens.
-function challenge(output) {
+function challenge(output, recipe) {
   const clean = stripVTControlCharacters(output)
   const candidates = clean.match(/https:\/\/[^\s<>"']+(?=[\s<>"'])/g) ?? []
   for (const candidate of candidates) {
     let url
     try { url = new URL(candidate.replace(/[).,]+$/, '')) } catch { continue }
-    if (url.username || url.password || url.hash || /(?:access_token|refresh_token|id_token)=/i.test(url.search)) continue
-    if (!/(?:auth|login|oauth|device|activate|verify)/i.test(url.hostname + url.pathname)) continue
-    const code = clean.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/)?.[0]
-    return { url: url.href, ...(code ? { deviceCode: code } : {}) }
+    if (!recipe.hosts?.includes(url.hostname) || url.port || url.username || url.password || url.hash) continue
+    if (Array.from(url.searchParams.keys()).some(key => /^(?:code|access_token|refresh_token|id_token|client_secret|token)$/i.test(key))) continue
+    if (!recipe.registry && !/(?:auth|login|device|activate|verify)/i.test(url.hostname + url.pathname)) continue
+    const code = recipe.pkg === '@openai/codex' && clean.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/)?.[0]
+    const matching = recipe === cursor && clean.match(/Matching code:\s*(\d{3} \d{3})\b/i)?.[1]
+    return { url: url.href, ...(matching && { matchingCode: matching }), ...(recipe.paste && { needsCode: true }), ...(code ? { deviceCode: code } : {}) }
   }
   return {}
 }
@@ -39,23 +49,31 @@ function challenge(output) {
 // is unknown; only explicit provider output may mark the account as signed out.
 async function readLogin(profile, executable, launch) {
   const name = basename(profile.executable).replace(/\.exe$/i, '')
+  if (name === 'codebuddy') return readCodeBuddyLogin(profile, executable, launch)
   let args
   if (['claude', 'tclaude', 'tcodex'].includes(name)) args = ['auth', 'status']
   else if (['agent', 'cursor-agent'].includes(name)) args = ['status', '--format', 'json']
   else if (name === 'codex') args = ['login', 'status']
+  else if (name === 'agy') args = ['models']
   else return 'unknown'
   const proc = launch(executable, args, homedir(), profile.env)
-  let output = ''
-  const collect = chunk => { output = (output + chunk).slice(-8192) }
-  proc.child.stdout.on('data', collect); proc.child.stderr.on('data', collect)
+  let stdout = '', stderr = ''
+  proc.child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-8192) })
+  proc.child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8192) })
   const timer = setTimeout(() => { void proc.close().catch(() => {}) }, 6000)
   try {
     await new Promise(resolve => proc.child.once('close', resolve))
+    if (name === 'agy') {
+      if (/please sign in to view available models/i.test(stdout + stderr)) return 'signed-out'
+      // Models may be cached. Only an explicit authentication result can confirm sign-in.
+      return 'unknown'
+    }
     if (name === 'codex') {
+      const output = stripVTControlCharacters(stdout + '\n' + stderr)
       if (/^not logged in\s*$/im.test(output)) return 'signed-out'
       if (/^logged in(?: using| as|\s*$)/im.test(output)) return 'signed-in'
     } else {
-      const json = JSON.parse(output)
+      const json = JSON.parse(stdout)
       const value = json.loggedIn ?? json.isAuthenticated
       if (typeof value === 'boolean') return value ? 'signed-in' : 'signed-out'
     }
@@ -67,22 +85,40 @@ async function readLogin(profile, executable, launch) {
 export function createCliAccess({ locate = findExecutable, launch = spawnAgent, timeout = 600000 } = {}) {
   const jobs = new Map()
   let closed = false
-  async function run(profile, operation) {
+  async function run(profile, operation, input = {}) {
     const env = profile.env ?? {}
     const executable = profile.executable
     if (!executable) throw new Error('该 Agent 不使用独立 CLI。')
-    const recipe = recipes.get(basename(executable).replace(/\.exe$/i, ''))
+    const name = basename(executable).replace(/\.exe$/i, '')
+    const recipe = recipes.get(name)
     const resolved = await locate(executable, env.PATH)
     const automaticInstall = !isAbsolute(executable) && process.platform !== 'win32' && Boolean(recipe?.pkg || recipe?.installer)
-    const info = { installed: Boolean(resolved), canInstall: !resolved && automaticInstall, canLogin: Boolean(resolved && recipe?.login),
-      manual: recipe?.manual ?? (!recipe ? '请使用该 CLI 提供的登录方式。' : undefined) }
+    const info = {
+      installed: Boolean(resolved),
+      canInstall: !resolved && automaticInstall,
+      canLogin: Boolean(resolved && recipe?.login),
+      authMode: !recipe ? 'terminal' : name === 'codex' ? 'device-code' : 'browser',
+      loginCommand: recipe ? [name, ...recipe.login].join(' ') : undefined,
+      ...(!recipe && { manual: '请在目标主机终端使用该 CLI 的登录方式。' }),
+    }
     if (closed) throw new Error('Host 已关闭。')
     if (operation === 'cli-auth-status') return { ...info, login: resolved ? await readLogin(profile, resolved, launch) : 'unknown' }
     if (operation === 'cli-access') return { ...info, job: jobs.get(profile.id)?.view }
     if (operation === 'cli-cancel') {
       const job = jobs.get(profile.id)
+      if (input.jobId && input.jobId !== job?.view.id) throw new Error('该任务已更换。')
       if (job?.active) { job.stop('cancelled'); await job.finished }
       return { ...info, job: job?.view }
+    }
+    if (operation === 'cli-login-code') {
+      const job = jobs.get(profile.id)
+      if (!job?.active || job.stopped || !job.view.needsCode || job.view.id !== input.jobId || !job.stdin?.writable) throw new Error('此授权已失效，请重新登录。')
+      if (typeof input.code !== 'string' || !/^[A-Za-z0-9._~/#=+%-]{4,4096}$/.test(input.code)) throw new Error('请输入授权页面给出的一次性授权码。')
+      delete job.view.needsCode
+      job.view.phase = 'running'
+      job.submitted = true
+      job.stdin.write(input.code + '\n')
+      return { ...info, job: job.view }
     }
     if (!['cli-login', 'cli-install'].includes(operation)) throw new Error('Unknown CLI operation')
     const existing = jobs.get(profile.id)
@@ -109,31 +145,53 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
       }
     }
     if (closed) throw new Error('Host 已关闭。')
-    if (jobs.get(profile.id)?.active) return run(profile, operation)
-    const proc = launch(command, args, homedir(), { ...env, NO_COLOR: '1', NO_OPEN_BROWSER: '1' })
-    const job = { active: true, view: { operation, phase: 'running' } }
+    if (jobs.get(profile.id)?.active) return run(profile, operation, input)
+    const id = randomUUID()
+    const job = { active: true, view: { operation, id, phase: 'running' } }
+    const publish = fields => {
+      if (fields?.url && job.active && !job.stopped && !job.submitted) Object.assign(job.view, fields, { phase: 'authorization' })
+    }
+    let close, exit
+    if (operation === 'cli-login' && name === 'codebuddy') {
+      const login = startCodeBuddyLogin(profile, resolved, launch, url => publish({ url }))
+      close = () => login.close()
+      exit = login.finished.then(ok => ok ? 0 : 1)
+    } else {
+      const proc = launch(command, args, homedir(), {
+        ...env, NO_COLOR: '1', NO_OPEN_BROWSER: '1',
+        ...(name === 'claude' && { CLAUDE_CODE_FULL_SIGN_IN_LINK: '1' }),
+      })
+      close = () => proc.close()
+      exit = new Promise(resolve => proc.child.once('close', resolve))
+      if (operation === 'cli-login') {
+        job.stdin = proc.child.stdin
+        job.stdin?.on('error', () => {}) // The CLI can exit as an authorization code arrives.
+        let tail = ''
+        for (const stream of [proc.child.stdout, proc.child.stderr]) {
+          stream.setEncoding('utf8')
+          stream.on('data', chunk => {
+            if (job.submitted) return
+            tail = (tail + chunk).slice(-16384)
+            publish(challenge(tail, recipe))
+          })
+        }
+      }
+    }
     jobs.set(profile.id, job)
-    let tail = '', stopped
-    const stop = reason => { stopped = reason; void proc.close().catch(() => {}) }
-    job.stop = stop
-    const timer = setTimeout(() => stop('timeout'), timeout)
+    job.stop = reason => {
+      if (job.stopped) return
+      job.stopped = reason
+      void close().catch(() => {})
+    }
+    const timer = setTimeout(() => job.stop('timeout'), timeout)
     timer.unref?.()
-    const collect = chunk => {
-      if (operation !== 'cli-login') return
-      tail = (tail + chunk).slice(-16384)
-      const fields = challenge(tail)
-      if (fields.url) Object.assign(job.view, fields, { phase: 'authorization' })
-    }
-    for (const stream of [proc.child.stdout, proc.child.stderr]) {
-      stream.setEncoding('utf8'); stream.on('data', collect)
-    }
-    job.finished = new Promise(resolve => proc.child.once('close', async code => {
-      clearTimeout(timer)
-      let phase = stopped ?? (code === 0 ? 'completed' : 'failed')
+    job.finished = exit.then(async code => {
+      let phase = job.stopped ?? (code === 0 ? 'completed' : 'failed')
       if (phase === 'completed' && operation === 'cli-install' && !await locate(executable, env.PATH).catch(() => undefined)) phase = 'missing-after-install'
-      job.view = { operation, phase, ...(code !== null ? { exitCode: code } : {}) }
-      job.active = false; tail = ''; resolve()
-    }))
+      job.view = { operation, id, phase, ...(Number.isInteger(code) ? { exitCode: code } : {}) }
+    }, error => {
+      job.view = { operation, id, phase: job.stopped ?? (error?.code === 'MANUAL_AUTH' ? 'manual' : 'failed') }
+    }).finally(() => { clearTimeout(timer); job.active = false; job.stdin = undefined; job.stop = undefined })
     return { ...info, job: job.view }
   }
   return { run, close() { closed = true; for (const job of jobs.values()) if (job.active) job.stop('cancelled'); jobs.clear() } }

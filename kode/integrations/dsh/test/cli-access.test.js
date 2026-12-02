@@ -16,13 +16,13 @@ test('login uses the selected profile, deduplicates and clears the challenge on 
   assert.deepEqual(calls[0].slice(0, 2), ['/remote/bin/codex', ['login', '--device-auth']])
   child.stdout.write('Open https://auth.openai.com/device\nCode ABCD-EFGH\n')
   const current = await access.run(profile, 'cli-access')
-  assert.deepEqual(current.job, { phase: 'authorization', operation: 'cli-login', url: 'https://auth.openai.com/device', deviceCode: 'ABCD-EFGH' })
+  assert.deepEqual(current.job, { id: both[0].job.id, phase: 'authorization', operation: 'cli-login', url: 'https://auth.openai.com/device', deviceCode: 'ABCD-EFGH' })
   await access.run(profile, 'cli-cancel')
   assert.equal((await access.run(profile, 'cli-access')).job.phase, 'cancelled')
   assert.equal((await access.run(profile, 'cli-access')).job.url, undefined)
   access.close()
 })
-test('missing package installation uses the target host and verifies discovery on exit', async () => {
+test('missing package installation uses the target host and verifies discovery on exit', { skip: process.platform === 'win32' }, async () => {
   let installed = false
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
   const access = createCliAccess({ locate: async name => (name === 'npm' || installed) ? '/target/' + name : undefined,
@@ -51,4 +51,130 @@ test('wrapper auth status is read-only and returns only a tri-state', async () =
     assert.ok(!JSON.stringify(state).includes('hidden'))
     access.close()
   }
+})
+
+test('only a capability for the current Host login accepts a one-time code', async () => {
+  for (const [executable, args, url] of [
+    ['agy', ['acp', '--login'], 'https://accounts.google.com/o/oauth2/auth?state=a'],
+    ['claude', ['auth', 'login'], 'https://claude.com/cai/oauth/authorize?state=b'],
+  ]) {
+    const process = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() })
+    const profile = { id: 'remote', executable }
+    const access = createCliAccess({
+      locate: async name => '/target/bin/' + name,
+      launch(command, argv, cwd, env) {
+        assert.equal(command, '/target/bin/' + executable)
+        assert.deepEqual(argv, args)
+        if (executable === 'claude') assert.equal(env.CLAUDE_CODE_FULL_SIGN_IN_LINK, '1')
+        return { child: process, async close() { process.emit('close', null) } }
+      },
+    })
+    const { job } = await access.run(profile, 'cli-login', { remote: true })
+    process.stderr.write('https://unrelated.invalid/oauth?state=unsafe\n')
+    assert.equal((await access.run(profile, 'cli-access')).job.url, undefined)
+    process.stderr.write(url.substring(0, 14))
+    process.stderr.write(url.substring(14) + '\nPaste the authorization code > ')
+    assert.equal((await access.run(profile, 'cli-access')).job.needsCode, true)
+    await assert.rejects(access.run(profile, 'cli-login-code', { jobId: 'stale', code: 'sample' }), /已失效/)
+    await assert.rejects(access.run(profile, 'cli-login-code', { jobId: job.id, code: 'multiple\nlines' }), /一次性/)
+    const code = 'one-time/code#example'
+    const result = await access.run(profile, 'cli-login-code', { jobId: job.id, code })
+    assert.equal(process.stdin.read().toString(), code + '\n')
+    assert.equal(JSON.stringify(result).includes(code), false)
+    await assert.rejects(access.run(profile, 'cli-login-code', { jobId: job.id, code }), /已失效/)
+    process.emit('close', 0)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal((await access.run(profile, 'cli-access')).job.phase, 'completed')
+    assert.equal((await access.run(profile, 'cli-access')).job.url, undefined)
+    access.close()
+  }
+})
+test('Codex generic server errors and MCP sign-in errors do not summon a CLI dialog', () => {
+  assert.equal(requiresCliLogin({ rpcCode: -32000, message: 'server overloaded' }, { type: 'codex' }), false)
+  assert.equal(requiresCliLogin({ code: -32000, message: 'login' }, { type: 'cursor' }), true)
+  assert.equal(requiresCliLogin(new Error('MCP authorization failed: authentication required'), { type: 'claude' }), false)
+  assert.equal(requiresCliLogin(new Error('Not authenticated. Please run /login.'), { type: 'cursor' }), true)
+})
+
+test('a login error from the active CLI reaches the native DSH session record', async () => {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { default: Sessions } = await import('@deepseek-ai/dsh-session')
+  const { default: Projections } = await import('@deepseek-ai/dsh-session-projection')
+  const { AgentRuntimeAdapter, profileRoute } = await import('../src/agent-runtime.js')
+  const ctx = new Context()
+  const projections = await ctx.plugin(Projections), sessions = await ctx.plugin(Sessions)
+  const session = ctx.sessions.prepare('needs-cli-login')
+  const leave = ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
+  const profile = { id: 'remote-account', name: 'Remote', type: 'cursor' }
+  const agent = { id: session.id, session, ctx }
+  const adapter = new AgentRuntimeAdapter({ agents: { get: () => agent } }, {
+    list: () => [profile], bind: async () => ({ seenInputs: [] }), binding: () => undefined,
+  })
+  let error = Object.assign(new Error('Authentication required'), { code: -32000 })
+  adapter.createRuntime = async () => { throw error }
+  async function send() {
+    const request = { sessionId: agent.id, provider: profileRoute(profile.id), model: 'fixture', messages: [{ role: 'user', id: 'one', content: [{ type: 'text', text: 'hello' }] }] }
+    for await (const _ of adapter.stream(request)) { /* drain the native turn */ }
+  }
+  try {
+    await assert.rejects(send(), /Authentication required/)
+    error = new Error('service timeout')
+    await assert.rejects(send(), /service timeout/)
+    const events = session.snapshotEvents().filter(e => e.type === 'plugin:kode/cli-login-required')
+    assert.deepEqual(events.map(e => e.data), [{ profileId: profile.id }])
+  } finally { await adapter.close(); leave(); await sessions.dispose(); await projections.dispose() }
+})
+
+test('owner HTTP requests complete a CLI login on the originating Host only', { skip: process.platform === 'win32' }, async t => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises')
+  const { createServer } = await import('node:http')
+  const { once } = await import('node:events')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { registerAgentHubApi } = await import('../src/agent-hub-api.js')
+  const root = await mkdtemp(join(tmpdir(), 'kode-host-login-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const executable = join(root, 'agy')
+  await writeFile(executable, '#!' + process.execPath + '\n' + [
+    'if (process.argv.slice(2).join(" ") !== "acp --login") process.exit(2)',
+    'console.log("https://accounts.google.com/o/oauth2/auth?state=test")',
+    'process.stdin.once("data", input => process.exit(input.toString().trim() === "one-time-example" ? 0 : 1))',
+  ].join('\n'), { mode: 0o700 })
+  async function host() {
+    let handler
+    const close = registerAgentHubApi({
+      webServer: { register(route) { handler = route.handler } },
+      connection: { admit: req => ({ peer: { principal: { kind: req.headers['x-role'] } } }) },
+    }, { service: { profiles: { list: () => [{ id: 'profile', executable }] } } })
+    const server = createServer((req, res) => void handler(req, res))
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    t.after(() => { close(); server.closeAllConnections(); server.close() })
+    return async (action, rest = {}, role = 'owner') => {
+      const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/kode/agent-hub', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-role': role },
+        body: JSON.stringify({ action, profileId: 'profile', ...rest }),
+      })
+      return { status: response.status, value: await response.json() }
+    }
+  }
+  const [local, remote] = await Promise.all([host(), host()])
+  assert.equal((await remote('cli-login', {}, 'guest')).status, 403)
+  const started = await remote('cli-login')
+  assert.equal(started.status, 200)
+  async function phase(expected) {
+    for (let i = 0; i < 100; i++) {
+      const { value } = await remote('cli-access')
+      if (value.job.phase === expected) return value.job
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.fail('job never reached ' + expected)
+  }
+  assert.equal((await phase('authorization')).needsCode, true)
+  const input = { jobId: started.value.job.id, code: 'one-time-example' }
+  assert.equal((await local('cli-login-code', input)).status, 400)
+  assert.equal((await remote('cli-login-code', input)).status, 200)
+  assert.equal((await phase('completed')).url, undefined)
+  assert.equal((await local('cli-access')).value.job, undefined)
 })

@@ -51,11 +51,11 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
         let body = ''
         for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 128 * 1024) return send(res, 413, { error: 'Request too large' }) }
         input = JSON.parse(body)
-        if (!input || typeof input !== 'object' || Array.isArray(input) || !['cli-access', 'cli-auth-status', 'cli-install', 'cli-login', 'cli-cancel', 'mcp-status', 'mcp-login', 'power', 'save-source', 'sync-source', 'set-package-enabled', 'remove-source', 'goal', 'handoff', 'handoff-skill', 'agent-versions', 'update-agent'].includes(input.action)) throw new Error('Unknown operation')
+        if (!input || typeof input !== 'object' || Array.isArray(input) || !['cli-access', 'cli-auth-status', 'cli-install', 'cli-login', 'cli-login-code', 'cli-cancel', 'mcp-status', 'mcp-login', 'power', 'save-source', 'sync-source', 'set-package-enabled', 'remove-source', 'goal', 'handoff', 'handoff-skill', 'agent-versions', 'update-agent'].includes(input.action)) throw new Error('Unknown operation')
         if (input.action.startsWith('cli-')) {
           const profile = service.profiles.list().find(row => row.id === input.profileId)
           if (!profile) throw new Error('Agent 配置不存在。')
-          return send(res, 200, await access.run(profile, input.action))
+          return send(res, 200, await access.run(profile, input.action, { remote: input.remote === true, jobId: input.jobId, code: input.code }))
         }
         if (input.action === 'agent-versions' || input.action === 'update-agent') {
           if (input.action === 'update-agent' && typeof input.profileId !== 'string') throw new Error('请选择要更新的 Agent。')
