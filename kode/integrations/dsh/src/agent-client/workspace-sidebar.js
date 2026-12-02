@@ -285,6 +285,9 @@
     const closeResume = () => { resumeRequest.current?.abort(); setResumeTarget(null) }
     useEffect(() => () => resumeRequest.current?.abort(), [])
     const source = props.useSessions(state => state), workspaceSource = props.useWorkspaces(state => state)
+    const previousMembers = React.useRef(null)
+    const currentHost = transport?.current ?? data.current
+    const rememberHost = currentHost === data.current && !transport?.getSnapshot?.().switching ? currentHost : null
     const bots = useBots()
     const accountDevices = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
     const activeRemoteDevice = accountDevices.activeDeviceId
@@ -361,6 +364,19 @@
         pinnedSessionIds.push(...(host.pinnedSessionIds ?? []).map(key))
       }
       if (!data.hosts.length) items.push(...workspaceSource.items)
+      // Workspace membership and live session summaries arrive independently.
+      // Only bridge a missing summary while the native workspace still owns the ID.
+      const memberRows = new Map()
+      for (const workspace of workspaceSource.items) {
+        for (const id of workspace.sessionIds) {
+          if (hidden.has(id)) continue
+          if (!byId[id] && rememberHost && previousMembers.current?.host === rememberHost) {
+            const previous = previousMembers.current.rows.get(id)
+            if (previous) { byId[id] = previous; ids.add(id) }
+          }
+          if (byId[id] && !byId[id].blank) memberRows.set(id, byId[id])
+        }
+      }
       // Sidebar presence follows visible conversations; the complete project
       // catalog remains available in the workspace picker and creation flow.
       // Bot conversations live in the 伙伴 group, not under projects.
@@ -372,8 +388,11 @@
           const row = byId[id]
           return row && !row.blank && row.origin !== 'subagent' && (archivedFilter !== 'default' || !archivedSessionIds.has(id))
         }))
-      return { sessions: { ...source, ids: [...ids].filter(id => !botSessions.has(id)), byId }, workspaces: { ...workspaceSource, items: populated, archivedSessionIds: [...archivedSessionIds], pinnedSessionIds }, routes, remoteRows }
-    }, [source, workspaceSource, data, archivedFilter, bots.data])
+      return { memberRows, sessions: { ...source, ids: [...ids].filter(id => !botSessions.has(id)), byId }, workspaces: { ...workspaceSource, items: populated, archivedSessionIds: [...archivedSessionIds], pinnedSessionIds }, routes, remoteRows }
+    }, [source, workspaceSource, data, archivedFilter, bots.data, rememberHost])
+    useEffect(() => {
+      previousMembers.current = rememberHost ? { host: rememberHost, rows: merged.memberRows } : null
+    }, [rememberHost, merged])
     useEffect(() => {
       if (!window.addEventListener) return
       const show = event => { const id = event.detail?.sessionId, profile = merged.sessions.byId[id]?.agent; if (!profile) return; const route = merged.routes.get(id) ?? { id, hostId: data.current }; openAvatarDialog({ profile, sessionId: route.id, host: route.hostId }) }
