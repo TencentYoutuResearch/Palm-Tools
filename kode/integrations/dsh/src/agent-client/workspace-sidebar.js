@@ -291,6 +291,25 @@
         return createPortal(h('span', { className: 'kode-workspace-status', 'data-status': preferredAvatarState(item.ongoing ? 'ongoing' : undefined, item.done ? 'done' : undefined, item.awaiting ? 'awaiting' : undefined), role: 'img', 'aria-label': label, title: label }), item.seat, `workspace:${item.id}`)
       }))
   }
+  // Alpha.3 publishes a new session list when a command catalog (or another
+  // background consumer) takes or releases a reference. Only mainView is
+  // visible in the workspace tree. Let other reference counts pass without
+  // rebuilding the tree, while forwarding every change to the actual rows.
+  function sameWorkspaceSessionList(before, next) {
+    if (before === next) return true
+    if (before.ids !== next.ids || before.phase !== next.phase ||
+        before.projectionsBySession !== next.projectionsBySession) return false
+    if (before.byId === next.byId) return true
+    return Object.keys(before.byId).length === Object.keys(next.byId).length &&
+      Object.entries(next.byId).every(([id, row]) => {
+        const previous = before.byId[id]
+        if (previous === row) return true
+        if (!previous || previous.retainedBy?.mainView !== row.retainedBy?.mainView) return false
+        const fields = Object.keys(row)
+        return fields.length === Object.keys(previous).length && fields.every(key =>
+          key === 'retainedBy' || (Object.hasOwn(previous, key) && Object.is(previous[key], row[key])))
+      })
+  }
   function FederatedWorkspaceBrowser({ native, slots, ...props }) {
     const treeRoot = React.useRef(null)
     const data = useWorkspaceDirectory(), [error, setError] = useState(''), [notice, setNotice] = useState(null), [busy, setBusy] = useState(false), [resumeTarget, setResumeTarget] = useState(null), [resumeQuery, setResumeQuery] = useState('')
@@ -321,7 +340,7 @@
     }
     const closeResume = () => { resumeRequest.current?.abort(); setResumeTarget(null) }
     useEffect(() => () => resumeRequest.current?.abort(), [])
-    const source = props.useSessions(state => state), workspaceSource = props.useWorkspaces(state => state)
+    const source = props.useSessions(state => state, sameWorkspaceSessionList), workspaceSource = props.useWorkspaces(state => state)
     const previousMembers = React.useRef(null)
     const currentHost = transport?.current ?? data.current
     const rememberHost = currentHost === data.current && !transport?.getSnapshot?.().switching ? currentHost : null

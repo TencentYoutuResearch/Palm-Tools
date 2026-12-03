@@ -45,13 +45,13 @@
       window.dispatchEvent(new Event('kode-avatar-background'))
     }]
   }
-  const emptyAvatarStatuses = new Map(), emptyAvatarSnapshot = () => emptyAvatarStatuses, emptyAvatarList = { byId: {} }, emptyAvatarListSnapshot = () => emptyAvatarList, emptyAvatarSubscribe = () => () => {}
+  const emptyAvatarStatuses = new Map(), emptyAvatarSnapshot = () => emptyAvatarStatuses, emptyAvatarSubscribe = () => () => {}
   function useAvatarStatus(sessionId, useSessionStatus) {
     const rendered = useSessionStatus?.(snapshot => snapshot.get(sessionId))
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
     const status = useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, source?.getSnapshot ?? emptyAvatarSnapshot).get(sessionId)
     const catalog = avatarContext?.sessions?.list
-    const catalogRunning = useSyncExternalStore(catalog?.subscribe ?? emptyAvatarSubscribe, catalog?.getSnapshot ?? emptyAvatarListSnapshot).byId[sessionId]?.running
+    const catalogRunning = useSyncExternalStore(catalog?.subscribe ?? emptyAvatarSubscribe, () => catalog?.getSnapshot().byId[sessionId]?.running)
     const running = rendered?.running ?? catalogRunning ?? status?.running
     return (rendered?.pendingInteraction ?? status?.pendingInteraction) ? 'awaiting' : running === true ? 'running' : running === false ? 'idle' : undefined
   }

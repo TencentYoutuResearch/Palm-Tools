@@ -1,5 +1,6 @@
 /** Session-scoped commands use dsh's existing slash menu and command lifecycle. */
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { parseGoalInput } from './codex-goal.js'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import { profileRevision, profileRoute } from './agent-profiles.js'
@@ -54,14 +55,9 @@ export async function mountNativeCommands(agent, service, profile) {
   if (service.commandOwners.get(agent.id) !== owner) { owner.ready.resolve(); return }
   try { owner.fork = agent.ctx.inject(['commands'], async ctx => {
     let capabilities = { commands: [], modes: [] }
-    let descriptors, releases = []
-    const update = commands => {
-      const advertised = [...commands]
-      if (['codex', 'claude'].includes(profile.type) || profile.protocol === 'codex') advertised.push({ name: 'resume', description: '恢复原生历史会话' })
-      if (profile.type === 'claude' && !advertised.some(row => row.name === 'autocompact')) advertised.push({ name: 'autocompact', description: '设置当前 Claude 会话的原生自动压缩', input: { hint: 'on | off | status' }, localAction: 'claude-autocompact' })
-      descriptors = commandDescriptors({ ...capabilities, commands: advertised })
-      for (const release of releases.splice(0)) release()
-      for (const descriptor of descriptors) releases.push(ctx.commands.register({
+    const registered = new Map()
+    let descriptors = [], localAutocompact = false
+    const register = descriptor => ctx.commands.register({
       definitionId: `@kode/dsh/native/${descriptor.kind === 'skill' ? 'skill/' : ''}${descriptor.name}`, ...descriptor,
       handler: async ({ agent: receiving, rawInput, signal, attachments = [] }) => {
         if (receiving !== agent) throw new Error('Command belongs to another conversation')
@@ -84,7 +80,7 @@ export async function mountNativeCommands(agent, service, profile) {
         if (descriptor.name === 'resume') return { kind: 'error', text: '请在 dsh 的 /resume 菜单中选择要恢复的原生会话。' }
         if (descriptor.name === 'new') return { kind: 'error', text: '/new 需要前端的新建会话入口。' }
         if (descriptor.name === 'diff') { if (input) throw new Error('/diff 不接受参数。'); enqueueCommand(agent, '!git diff --no-ext-diff && git diff --cached --no-ext-diff'); await agent.ctx.sessions.flush(agent.session); return { kind: 'success' } }
-        if (descriptor.name === 'autocompact' && profile.type === 'claude' && !commands.some(row => row.name === 'autocompact')) {
+        if (descriptor.name === 'autocompact' && localAutocompact) {
           const current = agent.session.snapshotEvents().findLast(event => event.type === 'plugin:kode/autocompact')?.data.enabled
           if (!input || input === 'status') return { kind: 'success', text: `自动压缩：${current == null ? '跟随 Claude 配置' : current ? '开启' : '关闭'}。使用 /autocompact on 或 off 设置当前会话。` }
           if (!['on', 'off'].includes(input)) throw new Error('使用 /autocompact on、off 或 status。')
@@ -120,7 +116,23 @@ export async function mountNativeCommands(agent, service, profile) {
         await agent.ctx.sessions.flush(agent.session)
         return { kind: 'success' }
       },
-      }))
+    })
+    const update = commands => {
+      const advertised = [...commands]
+      if (['codex', 'claude'].includes(profile.type) || profile.protocol === 'codex') advertised.push({ name: 'resume', description: '恢复原生历史会话' })
+      localAutocompact = profile.type === 'claude' && !advertised.some(row => row.name === 'autocompact')
+      if (localAutocompact) advertised.push({ name: 'autocompact', description: '设置当前 Claude 会话的原生自动压缩', input: { hint: 'on | off | status' } })
+      descriptors = commandDescriptors({ ...capabilities, commands: advertised })
+      const next = new Map(descriptors.map(row => [row.name, row]))
+      // Each registration and disposal broadcasts commands/change to all sessions.
+      for (const [name, current] of registered) {
+        if (isDeepStrictEqual(current.descriptor, next.get(name))) continue
+        current.release()
+        registered.delete(name)
+      }
+      for (const descriptor of descriptors) {
+        if (!registered.has(descriptor.name)) registered.set(descriptor.name, { descriptor, release: register(descriptor) })
+      }
     }
     owner.update = update
     update([])

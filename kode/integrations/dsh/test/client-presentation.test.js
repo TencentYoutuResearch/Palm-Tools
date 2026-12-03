@@ -1042,6 +1042,34 @@ test('native archive filters receive local, saved and remote archive IDs', async
   assert.deepEqual(c.requests.at(-1), { action: 'host-operation', id: 'ssh', operation: 'unarchive-session', args: { sessionId: 'remote-closed' } })
 })
 
+test('workspace subscription ignores background session references and still publishes navigation and catalog changes', () => {
+  const c = client()
+  const initial = { phase: 'ready', ids: ['one', 'two'], projectionsBySession: {},
+    byId: { one: { id: 'one', title: 'One', retainedBy: { mainView: 1 } }, two: { id: 'two', retainedBy: {} } } }
+  let same
+  const wrapper = c.workspaceShell.component({
+    useSessions(select, equal) { same = equal; return select(initial) },
+    useWorkspaces: selector => selector({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }),
+  })
+  wrapper.type(wrapper.props)
+  const background = { ...initial, byId: { ...initial.byId,
+    one: { ...initial.byId.one, retainedBy: { mainView: 1, commandCatalog: 2 } } } }
+  assert.equal(same(initial, background), true)
+  assert.equal(same(background, initial), true)
+  const switched = { ...background, byId: {
+    one: { ...background.byId.one, retainedBy: { commandCatalog: 1 } },
+    two: { ...background.byId.two, retainedBy: { mainView: 1 } },
+  } }
+  assert.equal(same(background, switched), false)
+  const renamed = { ...switched, byId: { ...switched.byId, two: { ...switched.byId.two, title: 'Two' } } }
+  assert.equal(same(switched, renamed), false)
+  for (const change of [{ phase: 'pending' }, { projectionsBySession: { two: {} } },
+    { ids: ['two'] }, { byId: { two: renamed.byId.two } }]) {
+    const next = { ...renamed, ...change }
+    assert.equal(same(renamed, next), false)
+  }
+})
+
 test('creating a draft preserves workspace members through a partial session snapshot', async () => {
   const refs = []
   let cursor = 0

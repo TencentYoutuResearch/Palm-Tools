@@ -395,6 +395,37 @@ test('native slash definitions shadow harness commands only for their Agent and 
   }finally{await h.fiber.dispose();global();await commands.dispose()}
 })
 
+test('repeated capability reports publish only changes to the scoped command catalog', async () => {
+  const h = await host({ closeSession: async () => {} })
+  const commands = await load(h.ctx, CommandRuntime)
+  const { agent } = await h.ctx.agents.create(options)
+  const first = [{ name: 'format', description: 'Format', input: { hint: 'file' } }, { name: 'review', description: 'Review' }]
+  const service = { commandOwners: new Map(), adapter: { capabilities: async () => ({ commands: first, modes: [] }) } }
+  let changes = 0
+  h.ctx.on('commands/change', () => { changes++ })
+  try {
+    await mountNativeCommands(agent, service, { id: 'fixture', name: 'Fixture', type: 'claude', executable: 'claude' })
+    assert.equal(changes, h.ctx.commands.list(agent).length, 'initial discovery adds each command only once')
+    const owner = service.commandOwners.get(agent.id)
+    changes = 0
+    owner.update(structuredClone(first).reverse())
+    assert.equal(changes, 0, 'equivalent capabilities, including a different order, need no broadcast')
+    const execute = name => h.ctx.commands.execute(agent, name, [], new AbortController().signal)
+    assert.match((await execute('/help')).result.text, /\/review[^\n]*\n\/format/)
+    owner.update([{ ...first[0], input: { hint: 'path' } }, { name: 'fix', description: 'Fix' }])
+    assert.equal(changes, 4, 'one replacement, one removal, one addition')
+    const rows = h.ctx.commands.list(agent)
+    assert.equal(rows.find(row => row.name === 'format').input.hint, 'path')
+    assert.equal(rows.some(row => row.name === 'review'), false)
+    assert.ok(rows.some(row => row.name === 'fix'))
+    await owner.dispose()
+    assert.equal(h.ctx.commands.list(agent).length, 0)
+  } finally {
+    await h.fiber.dispose()
+    await commands.dispose()
+  }
+})
+
 test('history import is seeded with native timestamps before its driver is published',async()=>{
   const h=await host({async *stream(){yield{type:'block-start',index:0,blockType:'text'};yield{type:'text-delta',index:0,text:'New answer'};yield{type:'block-end',index:0,block:{type:'text',text:'New answer'}};yield{type:'finish',reason:{kind:'stop'}}},closeSession:async()=>{}})
   const time=Date.parse('2026-01-01T00:00:00Z'),seed=buildHistorySeed({timeline:[{kind:'turn_start',time},{kind:'text',role:'user',text:'Old question',time:time+1000},{kind:'text',role:'agent',text:'Old answer',time:time+20000},{kind:'turn_end',reason:'completed',time:time+30000}]},options.agentOptions)
