@@ -439,7 +439,9 @@ async fn bot_sessions_carry_persona_scope_and_ceiling() {
     let none = create(&token, json!({"bot":"default","idempotency_key":"none"})).await.unwrap();
     assert_eq!(none.status(), 404, "no default bot until the user creates one");
 
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","persona":"You review code.","backend_key":"claude","permission_ceiling":"default","default_cwd":"/tmp"}})).await;
+    let default_cwd = tempfile::tempdir().unwrap();
+    let default_cwd_str = default_cwd.path().to_str().unwrap().to_owned();
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","persona":"You review code.","backend_key":"claude","permission_ceiling":"default","default_cwd":default_cwd.path()}})).await;
     let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
     let rex = bots(&s, json!({"action":"upsert","bot":{"name":"Rex","persona":"You write tests.","backend_key":"codex","permission_ceiling":"plan"}})).await;
     let rex_id = rex["bots"][1]["id"].as_str().unwrap().to_owned();
@@ -464,7 +466,7 @@ async fn bot_sessions_carry_persona_scope_and_ceiling() {
     {
         let recorded = recorded.lock();
         let payload = &recorded.creates[0];
-        assert_eq!((payload["backend_key"].as_str(), payload["cwd"].as_str(), payload["permission_mode"].as_str()), (Some("claude"), Some("/tmp"), Some("default")));
+        assert_eq!((payload["backend_key"].as_str(), payload["cwd"].as_str(), payload["permission_mode"].as_str()), (Some("claude"), Some(default_cwd_str.as_str()), Some("default")));
         let persona = payload["system_prompt"].as_str().unwrap();
         assert!(persona.contains("You review code.") && persona.contains(&format!("bot:{kit_id}")));
     }
@@ -878,12 +880,12 @@ async fn helpers_start_in_their_own_worktree_and_are_reminded_to_merge_back() {
     let _host = host(s.ctx.clone(), recorded.clone());
     let http = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
-    let work_path = work.path().canonicalize().unwrap();
+    let work_path = kode_core::pty::simplify_windows_path(&work.path().canonicalize().unwrap());
     let repo = work_path.join("app");
     std::fs::create_dir_all(&repo).unwrap();
     git_in(&repo, &["init", "-q", "-b", "main"]);
     std::fs::create_dir_all(work_path.join("hooks")).unwrap();
-    for (name, value) in [("user.name", "Kode Test"), ("user.email", "kode@example.com"), ("commit.gpgsign", "false"), ("core.hooksPath", work_path.join("hooks").to_str().unwrap())] {
+    for (name, value) in [("user.name", "Kode Test"), ("user.email", "kode@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false"), ("core.hooksPath", work_path.join("hooks").to_str().unwrap())] {
         git_in(&repo, &["config", name, value]);
     }
     std::fs::write(repo.join("README.md"), "hello\n").unwrap();
@@ -956,7 +958,7 @@ async fn file_changes_wake_a_bot_but_its_own_edits_do_not() {
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let _host = host(s.ctx.clone(), recorded.clone());
     let repo = tempfile::tempdir().unwrap();
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","persona":"p","backend_key":"claude","permission_ceiling":"default","default_cwd":"/tmp"}})).await;
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","persona":"p","backend_key":"claude","permission_ceiling":"default","default_cwd":std::env::temp_dir()}})).await;
     let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
     watches(&s, json!({"action":"upsert","bot":kit_id,"spec":{"name":"Docs","on":{"topic":"fs.changed","match":{"workspace":repo.path(),"paths":"docs/**"}},"do":"Check the docs.","policy":{"coalesce_secs":1}}})).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -965,7 +967,7 @@ async fn file_changes_wake_a_bot_but_its_own_edits_do_not() {
     std::fs::write(repo.path().join("docs/b.md"), "b").unwrap();
 
     let view = until(&s, "a file-triggered run", |v| v["runs"].as_array().unwrap().iter().any(|r| r["status"] == "running")).await;
-    let real = repo.path().canonicalize().unwrap();
+    let real = kode_core::pty::simplify_windows_path(&repo.path().canonicalize().unwrap());
     assert_eq!(view["runs"][0]["workspace"].as_str(), real.to_str(), "the run works where the files changed");
     assert_eq!(recorded.lock().creates[0]["cwd"].as_str(), real.to_str());
     // The run edits docs itself: that must not queue another run.

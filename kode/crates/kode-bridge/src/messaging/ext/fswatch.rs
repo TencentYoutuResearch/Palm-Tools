@@ -40,7 +40,11 @@ impl FsWatch {
 
     /// Watch exactly `roots` (existing directories); cheap when unchanged.
     pub fn sync(self: &Arc<Self>, roots: HashSet<PathBuf>) {
-        let roots: HashSet<PathBuf> = roots.into_iter().filter(|r| r.is_dir()).collect();
+        let roots: HashSet<PathBuf> = roots
+            .into_iter()
+            .filter(|r| r.is_dir())
+            .map(|r| kode_core::pty::simplify_windows_path(&r))
+            .collect();
         let mut state = self.state.lock();
         if state.roots == roots {
             return;
@@ -93,13 +97,57 @@ impl FsWatch {
     }
 
     fn root_of(&self, path: &Path) -> Option<PathBuf> {
-        self.state.lock().roots.iter().filter(|root| path.starts_with(root)).max_by_key(|root| root.as_os_str().len()).cloned()
+        let clean = kode_core::pty::simplify_windows_path(path);
+        self.state
+            .lock()
+            .roots
+            .iter()
+            .filter(|root| clean.starts_with(kode_core::pty::simplify_windows_path(root)))
+            .max_by_key(|root| root.as_os_str().len())
+            .cloned()
     }
 
     /// Linked worktree roots whose HEAD or refs `path` may have moved.
     fn linked_roots(&self, path: &Path) -> Vec<PathBuf> {
+        let clean = kode_core::pty::simplify_windows_path(path);
         let state = self.state.lock();
-        state.linked.iter().filter(|(git, _)| path.starts_with(git)).flat_map(|(_, roots)| roots.iter().cloned()).collect()
+        state
+            .linked
+            .iter()
+            .filter(|(git, _)| clean.starts_with(kode_core::pty::simplify_windows_path(git)))
+            .flat_map(|(_, roots)| roots.iter().cloned())
+            .collect()
+    }
+}
+
+fn collect_dir_files(root: &Path, dir: &Path, out: &mut BTreeSet<String>) {
+    let clean_root = kode_core::pty::simplify_windows_path(root);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else { continue };
+        for entry in entries.flatten() {
+            if out.len() >= MAX_PATHS {
+                return;
+            }
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str == ".git" || IGNORED.contains(&name_str.as_ref()) {
+                continue;
+            }
+            let path = entry.path();
+            let clean = kode_core::pty::simplify_windows_path(&path);
+            let rel = clean
+                .strip_prefix(&clean_root)
+                .unwrap_or(&clean)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !rel.is_empty() && !rel.split('/').any(|part| IGNORED.contains(&part)) {
+                out.insert(rel);
+            }
+            if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+                stack.push(path);
+            }
+        }
     }
 }
 
@@ -123,15 +171,25 @@ async fn fold(watch: Arc<FsWatch>, mut receive: tokio::sync::mpsc::UnboundedRece
         if let Some(path) = next {
             git.extend(watch.linked_roots(&path));
             let Some(root) = watch.root_of(&path) else { continue };
-            let relative = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().into_owned();
+            let clean_path = kode_core::pty::simplify_windows_path(&path);
+            let clean_root = kode_core::pty::simplify_windows_path(&root);
+            let relative = clean_path
+                .strip_prefix(&clean_root)
+                .unwrap_or(&clean_path)
+                .to_string_lossy()
+                .replace('\\', "/");
             if relative == ".git" || relative.starts_with(".git/") {
                 if relative.starts_with(".git/HEAD") || relative.starts_with(".git/refs/") || relative == ".git/packed-refs" {
                     git.insert(root);
                 }
             } else if !relative.is_empty() && !relative.split('/').any(|part| IGNORED.contains(&part)) {
-                let paths = changed.entry(root).or_default();
+                let is_dir = path.is_dir();
+                let paths = changed.entry(root.clone()).or_default();
                 if paths.len() < MAX_PATHS {
                     paths.insert(relative);
+                }
+                if is_dir && paths.len() < MAX_PATHS {
+                    collect_dir_files(&root, &path, paths);
                 }
             }
             continue;
@@ -231,7 +289,7 @@ mod tests {
     #[tokio::test]
     async fn bursts_fold_into_one_event_and_ignored_paths_stay_out() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = kode_core::pty::simplify_windows_path(&dir.path().canonicalize().unwrap());
         let seen = Arc::new(Mutex::new(vec![]));
         let sink = seen.clone();
         let watch = Arc::new(FsWatch::new(Arc::new(move |topic: &str, payload| sink.lock().push((topic.to_owned(), payload)))));

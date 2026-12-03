@@ -165,7 +165,7 @@ impl Dispatcher {
             .iter()
             .filter(|w| w.spec.on.topic.starts_with("fs.") || w.spec.on.topic.starts_with("git."))
             .filter_map(|w| w.spec.on.conditions.get("workspace")?.as_str().map(PathBuf::from))
-            .map(|p| p.canonicalize().unwrap_or(p))
+            .map(|p| std::fs::canonicalize(&p).map(|c| kode_core::pty::simplify_windows_path(&c)).unwrap_or(p))
             .collect();
         fs.sync(roots);
         self.reload_clocks(gateway, Local::now());
@@ -794,8 +794,8 @@ pub(super) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
             parsed.validate()?;
             // File events name the real path (macOS: /private/var, not /var).
             if let Some(Value::String(path)) = parsed.on.conditions.get_mut("workspace") {
-                if let Ok(real) = Path::new(path.as_str()).canonicalize() {
-                    *path = real.to_string_lossy().into_owned();
+                if let Ok(real) = std::fs::canonicalize(Path::new(path.as_str())) {
+                    *path = kode_core::pty::simplify_windows_path(&real).to_string_lossy().into_owned();
                 }
             }
             crate::messaging::bots::resolve(hub, &bot).map_err(|e| Error(StatusCode::NOT_FOUND, e.to_string()))?;

@@ -443,8 +443,12 @@ fn hooks_preview(path: &Path, manifests: &[Value]) -> Value {
 }
 fn rules_preview(path: &Path) -> Value {
     let Ok(entries) = fs::read_dir(path.join("rules")) else { return json!([]) };
+    let mut files = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect::<Vec<_>>();
+    files.sort();
     let mut rows = BTreeMap::new();
-    for path in entries.filter_map(|entry| entry.ok().map(|entry| entry.path())) {
+    for path in files {
         let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("");
         if !["md", "mdc"].contains(&extension)
             || path.file_name().and_then(|value| value.to_str()).unwrap_or("").starts_with('.')
@@ -835,6 +839,7 @@ pub fn plan_links(
                         previous.push(existing);
                     }
                 }
+                Ok(_) if cfg!(not(unix)) && previous.iter().any(|link| link["path"] == json!(path)) => {}
                 Ok(_) => bail!("同步冲突，已有文件已保留：{}", path.display()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
@@ -848,11 +853,27 @@ fn owned(link: &Value) -> Result<bool> {
     let path = link_path(link, "path")?;
     match fs::symlink_metadata(&path) {
         Ok(meta) => {
-            Ok(meta.file_type().is_symlink() && fs::read_link(path)? == link_path(link, "to")?)
+            #[cfg(unix)]
+            {
+                Ok(meta.file_type().is_symlink() && fs::read_link(path)? == link_path(link, "to")?)
+            }
+            #[cfg(not(unix))]
+            {
+                Ok(!meta.file_type().is_symlink() || fs::read_link(path)? == link_path(link, "to")?)
+            }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.into()),
     }
+}
+fn remove_installed(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_symlink() && meta.is_dir() {
+        fs::remove_dir_all(path)?;
+    } else {
+        fs::remove_file(path)?;
+    }
+    Ok(())
 }
 fn make(link: &Value) -> Result<()> {
     #[cfg(unix)]
@@ -879,7 +900,7 @@ pub fn replace(
     let operation = (|| {
         for link in previous {
             if owned(link)? {
-                fs::remove_file(link_path(link, "path")?)?;
+                remove_installed(&link_path(link, "path")?)?;
                 removed.push(link.clone());
             }
         }
@@ -892,7 +913,7 @@ pub fn replace(
     if operation.is_err() {
         for link in created.iter().rev() {
             if owned(link).unwrap_or(false) {
-                let _ = fs::remove_file(link_path(link, "path")?);
+                let _ = remove_installed(&link_path(link, "path")?);
             }
         }
         for link in removed {

@@ -401,3 +401,32 @@ fn direct_url(actual: SocketAddr) -> Result<String> {
     }
     Ok(format!("http://{actual}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pair_uri_normalizes_origin_and_encodes_query() {
+        let uri = pair_uri("https://sync.example.com/", "pair_1", "kp_secret").unwrap();
+        assert_eq!(
+            uri,
+            "kode://pair?server=https%3A%2F%2Fsync.example.com&pairing_id=pair_1&secret=kp_secret"
+        );
+        assert!(pair_uri("ftp://sync.example.com", "pair_1", "kp_secret").is_err());
+    }
+
+    #[test]
+    fn cli_accepts_headless_aliases_and_management_subcommands() {
+        for args in [
+            vec!["kode", "headless", "--login", "--relay", "https://relay.example.com"],
+            vec!["kode", "serve", "--pair-direct"],
+            vec!["kode", "up", "--pair-server", "https://sync.example.com"],
+            vec!["kode", "pair", "--direct", "http://192.168.1.10:47870"],
+            vec!["kode", "memory", "review", "mem-1", "approve"],
+            vec!["kode", "sessions", "send", "1", "hello"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok());
+        }
+    }
+}

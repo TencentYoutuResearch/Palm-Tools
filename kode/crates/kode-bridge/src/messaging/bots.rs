@@ -447,12 +447,14 @@ mod tests {
         apply(&mut roster, Change::Upsert { bot: bot("Kit") }, 1).unwrap();
         let kit = roster.bots[0].clone();
         assert_eq!(kit.workspace(&roster.root()), default_root().join(&kit.id));
-        apply(&mut roster, Change::SetRoot { root: Some("/data/bots".into()) }, 2).unwrap();
-        assert_eq!(kit.workspace(&roster.root()), PathBuf::from("/data/bots").join(&kit.id));
+        let custom_root = std::env::temp_dir().join("data-bots");
+        apply(&mut roster, Change::SetRoot { root: Some(custom_root.to_string_lossy().into_owned()) }, 2).unwrap();
+        assert_eq!(kit.workspace(&roster.root()), custom_root.join(&kit.id));
         assert!(apply(&mut roster, Change::SetRoot { root: Some("relative".into()) }, 3).is_err());
         let mut pinned = kit.clone();
-        pinned.default_cwd = Some("/work/repo".into());
-        assert_eq!(pinned.workspace(&roster.root()), PathBuf::from("/work/repo"), "a chosen workspace wins");
+        let chosen = std::env::temp_dir().join("work-repo");
+        pinned.default_cwd = Some(chosen.to_string_lossy().into_owned());
+        assert_eq!(pinned.workspace(&roster.root()), chosen, "a chosen workspace wins");
     }
 
     #[test]

@@ -8,8 +8,13 @@ use std::{
 struct Service(u32);
 impl Drop for Service {
     fn drop(&mut self) {
+        #[cfg(unix)]
         let _ = std::process::Command::new("kill")
             .args(["-INT", &self.0.to_string()])
+            .status();
+        #[cfg(windows)]
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &self.0.to_string(), "/T", "/F"])
             .status();
     }
 }
@@ -92,7 +97,10 @@ async fn adopts_legacy_dsh_database_and_restarts_from_stable_binary() {
     std::fs::create_dir_all(release.join("bin")).unwrap();
     std::fs::copy(
         env!("CARGO_BIN_EXE_kode-session-server"),
-        release.join("bin/kode-session-server"),
+        release.join(format!(
+            "bin/kode-session-server{}",
+            std::env::consts::EXE_SUFFIX
+        )),
     )
     .unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -119,8 +127,13 @@ async fn adopts_legacy_dsh_database_and_restarts_from_stable_binary() {
     );
     assert!(!root.path().join("workbench.sqlite").exists());
     drop(service);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    std::fs::remove_dir_all(release).unwrap();
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        if std::fs::remove_dir_all(&release).is_ok() {
+            break;
+        }
+    }
+    assert!(!release.exists(), "legacy release directory should be removable after service stop");
     assert_eq!(bootstrap(root.path()).await, first);
     let restarted = node(root.path()).await;
     let _service = Service(restarted["pid"].as_u64().unwrap() as u32);
