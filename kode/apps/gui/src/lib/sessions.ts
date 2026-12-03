@@ -26,7 +26,7 @@ import {
 } from './app_events'
 import { pushToast } from './toast'
 import { currentTermTheme } from './terminal_settings'
-import { SessionMetadataBuffer, upsertSessionTab, persistableTabs, reconcileSharedSessionTabs, sessionTabToPersisted } from './session_metadata'
+import { SessionMetadataBuffer, upsertSessionTab, persistableTabs, reconcileSharedSessionTabs, sessionTabToPersisted, sharedRowClaimsColdTab } from './session_metadata'
 import { shouldOfferTcodexExitRecovery } from './session_exit_guard'
 import { isWindowsUserAgent } from './platform'
 
@@ -222,17 +222,18 @@ export function ensureTabStarted(id: SessionId): Promise<SessionId> | null {
   if (!tab?.cold || !tab.coldLaunch) return null
   const pending = coldActivations.get(id)
   if (pending) return pending
+  const snapshot = tab
   const launch = tab.coldLaunch
   const job = (async () => {
     // A shared runtime may have claimed this native thread while we were cold.
     await syncSharedSessions().catch(() => {})
-    const claimed = get(tabs).find((t) => t.id === id && !t.cold)
+    const claimed = get(tabs).find((t) => !t.cold && (t.id === id || sharedRowClaimsColdTab(t, snapshot)))
     if (claimed) return claimed.id
     if (launch.importInView && coldViewOpen) {
       const opened = await coldViewOpen(launch.persisted as PersistedTab).catch(() => null)
       if (opened) { replaceColdTabId(id, opened.id, opened); return opened.id }
     }
-    const options = coldLaunchOptions(launch, tab.dshSessionId) as NewTabOptions
+    const options = coldLaunchOptions(launch, snapshot.dshSessionId) as NewTabOptions
     let spawned: TabInfo
     try {
       spawned = await newTab(launch.persisted.backend_key, {
@@ -267,8 +268,8 @@ function replaceColdTabId(oldId: SessionId, newId: SessionId, opened?: TabInfo) 
     ...(cold.dshSessionId ? { dshSessionId: cold.dshSessionId } : {}),
   }
   tabs.update((arr) => opened
-    ? arr.map((t) => t.id === oldId ? { ...opened, ...patch } : t)
-    : arr.filter((t) => t.id !== oldId).map((t) => t.id === newId ? { ...t, ...patch } : t))
+    ? arr.map((t) => t.id === oldId ? clearColdFields(opened, opened.id, patch) : t)
+    : arr.filter((t) => t.id !== oldId).map((t) => t.id === newId ? clearColdFields(t, newId, patch) : t))
   mountedIds.update((arr) => arr.map((x) => x === oldId ? newId : x))
   sessionStatuses.delete(oldId)
   sessionMetadata.delete(oldId)
@@ -345,18 +346,34 @@ async function refreshSharedSessions() {
   if (sharedRefresh) return sharedRefresh
   sharedRefresh = (async () => {
     const rows = await sharedSessions()
+    const incoming = rows.filter(row => row.status !== 'exited').map(sharedTab)
+    const claimedColdIds = new Map<SessionId, SessionId>()
     let changed = false
     tabs.update(current => {
+      for (const row of incoming) {
+        const cold = current.find(tab => sharedRowClaimsColdTab(row, tab))
+        if (cold) claimedColdIds.set(cold.id, row.id)
+      }
       const before = sharedPersistSignature(current)
-      const next = reconcileSharedSessionTabs(current, rows.filter(row => row.status !== 'exited').map(sharedTab), sessionMetadata)
-      changed = before !== sharedPersistSignature(next)
+      const next = reconcileSharedSessionTabs(current, incoming, sessionMetadata)
+      changed = before !== sharedPersistSignature(next) || claimedColdIds.size > 0
       return next
     })
+    if (claimedColdIds.size > 0) {
+      mountedIds.update(arr => arr.map(id => claimedColdIds.get(id) ?? id))
+      const curActive = get(activeId)
+      if (curActive != null && claimedColdIds.has(curActive)) {
+        const nextId = claimedColdIds.get(curActive)!
+        activeId.set(nextId)
+        ensureMounted(nextId)
+      }
+    }
     if (changed && sharedPersistEnabled) schedulePersist()
     if (!get(tabs).some(tab => tab.id === get(activeId))) {
       const first = coldFallbackTab(get(tabs))
-      // Selecting a cold tab would spawn its CLI two seconds after boot.
-      if (first?.cold) activeId.set(first.id)
+      // Selecting a cold tab would spawn its CLI two seconds after boot; mount
+      // only its placeholder wrapper so the cold-session notice is visible.
+      if (first?.cold) { activeId.set(first.id); ensureMounted(first.id) }
       else if (first) selectTab(first.id)
       else activeId.set(null)
     }
@@ -673,8 +690,13 @@ export async function restoreTabs(
     restoring = false
   }
   // Point activeId at a real tab without selectTab(): the boot itself must
-  // not activate (and therefore spawn) a cold tab.
-  if (get(activeId) == null && get(tabs).length) activeId.set(get(tabs)[0].id)
+  // not activate (and therefore spawn) a cold tab, while ensureMounted lets
+  // App.svelte render the `.cold-session` placeholder instead of a blank pane.
+  if (get(activeId) == null && get(tabs).length) {
+    const firstId = get(tabs)[0].id
+    activeId.set(firstId)
+    ensureMounted(firstId)
+  }
   // 全部成功 → 清空失败列表 + 补一次 persist 落盘最新状态。
   // 有失败 → 失败 tab 留在 failedRestoreTabs,后续 schedulePersist 会合并它们落盘。
   const { clearFailed, persist } = finalizeRestore(steps.length, ok)

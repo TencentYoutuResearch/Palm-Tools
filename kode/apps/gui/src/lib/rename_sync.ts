@@ -24,7 +24,8 @@ export async function applyTabRename(
   },
 ): Promise<boolean> {
   deps.renameTab(id, title)
-  if (!shouldSyncTitleToBackend(endpointId)) return true
+  // Negative synthetic IDs belong to unstarted cold placeholders (Rust expects u64).
+  if (id < 0 || !shouldSyncTitleToBackend(endpointId)) return true
   try {
     await deps.setTitle(id, title)
     return true

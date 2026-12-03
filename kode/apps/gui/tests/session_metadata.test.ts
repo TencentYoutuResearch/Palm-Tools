@@ -248,3 +248,44 @@ test('spawn fills absent identity and configuration on an early incomplete creat
   assert.equal(tabs[0].backendKey, 'tcodex')
   assert.deepEqual(sessionTabToPersisted(tabs[0]).endpoint_id, { kind: 'remote', id: 'original-connection' })
 })
+
+test('shared runtime refresh absorbs matching cold placeholder in place without duplicating tabs', () => {
+  const pending = new SessionMetadataBuffer()
+  const cold = tab({
+    id: -1,
+    cold: true,
+    backendKey: 'cursor',
+    title: 'Pinned cold title',
+    titlePinned: true,
+    workspaceTitle: 'palm-tools',
+    avatarId: 'gallery-2',
+    sessionId: uuid,
+    dshSessionId: 'session-dsh-1',
+    coldLaunch: {
+      options: { cwd: '/tmp/example', transportKind: 'pty', resumeSessionId: uuid, permissionMode: null, model: null, endpointId: { kind: 'local' } },
+      persisted: { backend_key: 'cursor', transport_kind: 'runtime', title: 'Pinned cold title', cwd: '/tmp/example', session_id: uuid, dsh_session_id: 'session-dsh-1' },
+      importInView: true,
+    },
+  })
+  // Before activation, persisting a cold runtime placeholder must preserve transport_kind: 'runtime'.
+  assert.equal(sessionTabToPersisted(cold).transport_kind, 'runtime')
+
+  const shared = tab({
+    id: 1099511627777,
+    sharedRuntime: true,
+    backendKey: 'cursor',
+    title: 'Runtime title',
+    sessionId: uuid,
+    dshSessionId: 'session-dsh-1',
+    status: 'busy',
+  })
+  const reconciled = reconcileSharedSessionTabs([cold], [shared], pending)
+  assert.equal(reconciled.length, 1)
+  assert.equal(reconciled[0].id, 1099511627777)
+  assert.equal('cold' in reconciled[0], false)
+  assert.equal('coldLaunch' in reconciled[0], false)
+  assert.equal(reconciled[0].title, 'Pinned cold title')
+  assert.equal(reconciled[0].workspaceTitle, 'palm-tools')
+  assert.equal(reconciled[0].avatarId, 'gallery-2')
+  assert.equal(reconciled[0].status, 'busy')
+})

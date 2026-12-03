@@ -1191,11 +1191,15 @@
 
     try {
       const request = await ipc.getAvatarGenerationPrompt($currentLocale)
-      selectTab(tab.id)
+      const startedId = await ensureTabStarted(tab.id)
+      if (startedId == null && tab.cold) return
+      const liveId = startedId ?? tab.id
+      const live = $tabs.find((t) => t.id === liveId) ?? tab
+      selectTab(liveId)
       await ipc.writeInput(
-        tab.id,
+        liveId,
         new TextEncoder().encode(`${request.prompt}\r`),
-        tab.endpointId,
+        live.endpointId,
       )
       pickerState = null
       pushToast({
@@ -1269,22 +1273,27 @@
     if (!tab || paths.length === 0) return
     if (source === 'external' && tab.endpointId?.kind === 'remote') {
       const target = { ...tab.endpointId }
-      const id = tab.id
-      const key = `${id}:${target.id}:${paths.join('\0')}`
-      const targetExists = () => $tabs.some(candidate => candidate.id === id && candidate.endpointId?.kind === 'remote'
-        && candidate.endpointId.id === target.id && candidate.exited == null)
-      void remoteDropGuard.run(key, () => withRemoteUpload(id, targetExists, async start => {
-        start()
-        const inserted = await insertRemoteAttachments(
-          () => ipc.uploadRemoteAttachments(target.id, paths),
-          targetExists,
-          text => ipc.writeInput(id, new TextEncoder().encode(text), target),
-        )
-        if (inserted) {
-          pushToast({ severity: 'success', title: t('attachments.added'), durationMs: 1800 })
-          if ($activeTab?.id === id) focusTerminal()
-        }
-      })).catch(error => pushToast({ severity: 'error', title: t('attachments.error.title'), detail: String(error) }))
+      const initialId = tab.id
+      const key = `${initialId}:${target.id}:${paths.join('\0')}`
+      void remoteDropGuard.run(key, async () => {
+        const startedId = await ensureTabStarted(initialId)
+        if (startedId == null && tab.cold) return
+        const id = startedId ?? initialId
+        const targetExists = () => $tabs.some(candidate => candidate.id === id && candidate.endpointId?.kind === 'remote'
+          && candidate.endpointId.id === target.id && candidate.exited == null)
+        await withRemoteUpload(id, targetExists, async start => {
+          start()
+          const inserted = await insertRemoteAttachments(
+            () => ipc.uploadRemoteAttachments(target.id, paths),
+            targetExists,
+            text => ipc.writeInput(id, new TextEncoder().encode(text), target),
+          )
+          if (inserted) {
+            pushToast({ severity: 'success', title: t('attachments.added'), durationMs: 1800 })
+            if ($activeTab?.id === id) focusTerminal()
+          }
+        })
+      }).catch(error => pushToast({ severity: 'error', title: t('attachments.error.title'), detail: String(error) }))
       return
     }
     if (source === 'external') {
@@ -3163,6 +3172,7 @@
             <span class="parked-spinner" aria-hidden="true"></span>
             <strong>会话已保存，点开后按需恢复</strong>
             <span>恢复前不会常驻 CLI 进程</span>
+            <button class="btn-ghost" onclick={() => selectTab(id)}>立即恢复会话</button>
           </div>
         {:else if tab?.transportKind === 'acp'}
           <StructuredSession

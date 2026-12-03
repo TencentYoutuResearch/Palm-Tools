@@ -29,6 +29,16 @@ test('remote rename only updates the tab store', async () => {
   assert.deepEqual(calls, ['rename:7:x'])
 })
 
+test('cold placeholder rename with negative id updates store without calling Rust u64 set_title', async () => {
+  const calls: string[] = []
+  const ok = await applyTabRename(-1, { kind: 'local' }, '冷恢复改名', {
+    renameTab: (id, t) => calls.push(`rename:${id}:${t}`),
+    setTitle: async () => { calls.push('set') },
+  })
+  assert.equal(ok, true)
+  assert.deepEqual(calls, ['rename:-1:冷恢复改名'])
+})
+
 test('backend failure keeps the optimistic rename and reports false', async () => {
   const calls: string[] = []
   const origError = console.error

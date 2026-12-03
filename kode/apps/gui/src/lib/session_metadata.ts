@@ -119,6 +119,15 @@ export function upsertSessionTab(
     : [...tabs, next]
 }
 
+export function sharedRowClaimsColdTab(row: TabInfo, tab: TabInfo): boolean {
+  if (!tab.cold) return false
+  if (row.dshSessionId && tab.dshSessionId && row.dshSessionId === tab.dshSessionId) return true
+  if (row.sessionId && tab.sessionId && row.sessionId === tab.sessionId) {
+    return tab.backendKey === row.backendKey || row.backendKey === 'dsh' || tab.backendKey === 'dsh'
+  }
+  return false
+}
+
 /** A successful directory refresh owns shared rows, including removals. */
 export function reconcileSharedSessionTabs(tabs: TabInfo[], incoming: TabInfo[], pending: SessionMetadataBuffer): TabInfo[] {
   const visible = new Set(incoming.map(tab => tab.id))
@@ -128,11 +137,18 @@ export function reconcileSharedSessionTabs(tabs: TabInfo[], incoming: TabInfo[],
     return false
   })
   for (const row of incoming) {
-    const existing = next.find(tab => tab.id === row.id)
-    const updated = pending.consume({ ...existing, ...row,
+    const existing = next.find(tab => tab.id === row.id) ?? next.find(tab => sharedRowClaimsColdTab(row, tab))
+    if (existing?.cold) pending.delete(existing.id)
+    const base = existing ? { ...existing, ...row } as TabInfo : row
+    delete base.cold
+    delete base.coldLaunch
+    const updated = pending.consume({
+      ...base,
       ...(existing?.titlePinned ? { title: existing.title, titlePinned: true } : {}),
+      ...(existing?.workspaceTitle != null && row.workspaceTitle == null ? { workspaceTitle: existing.workspaceTitle } : {}),
+      ...(existing?.avatarId != null && row.avatarId == null ? { avatarId: existing.avatarId } : {}),
     })
-    next = existing ? next.map(tab => tab.id === row.id ? updated : tab) : [...next, updated]
+    next = existing ? next.map(tab => tab.id === existing.id ? updated : tab) : [...next, updated]
   }
   return next
 }
@@ -145,7 +161,9 @@ export function persistableTabs(tabs: TabInfo[]): PersistedTab[] {
 export function sessionTabToPersisted(tab: TabInfo): PersistedTab {
   return {
     backend_key: tab.backendKey,
-    transport_kind: tab.sharedRuntime ? 'runtime' : tab.transportKind,
+    transport_kind: tab.sharedRuntime || tab.coldLaunch?.persisted.transport_kind === 'runtime'
+      ? 'runtime'
+      : tab.transportKind,
     title: tab.title,
     title_pinned: tab.titlePinned ?? false,
     cwd: tab.cwd ?? '',
