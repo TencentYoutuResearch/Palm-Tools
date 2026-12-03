@@ -5,6 +5,12 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      publish_cli_to_tag:
+        description: "Optional existing release tag (e.g. v0.2.15) to build & upload only CLI + install.sh/install.ps1"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -17,6 +23,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, suffix: "" }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, suffix: "" }
           - { os: macos-15, target: aarch64-apple-darwin, suffix: "" }
           - { os: macos-15, target: x86_64-apple-darwin, suffix: "" }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, suffix: ".exe" }
@@ -34,10 +41,10 @@ jobs:
           workspaces: kode
           key: headless-${{ matrix.target }}
       - name: Set application version from tag
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish_cli_to_tag != ''
         shell: bash
         env:
-          RELEASE_VERSION: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ inputs.publish_cli_to_tag || github.ref_name }}
         run: |
           set -euo pipefail
           node -e '
@@ -59,17 +66,60 @@ jobs:
           TARGET: ${{ matrix.target }}
           SUFFIX: ${{ matrix.suffix }}
         run: |
+          set -euo pipefail
           cargo build --locked --release --target "$TARGET" -p kode-cli -p kode-memory
           tar -czf "kode-cli-$TARGET.tar.gz" -C "target/$TARGET/release" \
             "kode$SUFFIX" "kode-memory$SUFFIX" "kode-memory-mcp$SUFFIX"
+          if [[ "$SUFFIX" == ".exe" ]]; then
+            pwsh -NoProfile -Command '
+              $target = $env:TARGET
+              $rel = "target/$target/release"
+              Compress-Archive -Force -LiteralPath "$rel/kode.exe", "$rel/kode-memory.exe", "$rel/kode-memory-mcp.exe" -DestinationPath "kode-cli-$target.zip"
+            '
+          fi
       - uses: actions/upload-artifact@v6
         with:
           name: kode-cli-${{ matrix.target }}
-          path: kode/kode-cli-${{ matrix.target }}.tar.gz
+          path: kode/kode-cli-${{ matrix.target }}.*
+          if-no-files-found: error
+
+  package-headless-cli:
+    name: Package CLI installer & checksums
+    runs-on: ubuntu-latest
+    needs: headless-cli
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: kode-cli-*
+          path: release-assets/headless
+          merge-multiple: true
+      - name: Stage installer scripts, checksums, and smoke-test install.sh
+        run: |
+          set -euo pipefail
+          python3 kode/deploy/test_install_cli.py
+          install -m 0755 kode/deploy/install-cli.sh release-assets/headless/install.sh
+          install -m 0644 kode/deploy/install-cli.ps1 release-assets/headless/install.ps1
+          (
+            cd release-assets/headless
+            sha256sum kode-cli-*.tar.gz kode-cli-*.zip > kode-cli-sha256sums.txt
+            cat kode-cli-sha256sums.txt
+          )
+          smoke_bin="$RUNNER_TEMP/kode-cli-smoke-bin"
+          KODE_RELEASE_BASE_URL="file://$PWD/release-assets/headless" \
+            sh release-assets/headless/install.sh --install-dir "$smoke_bin"
+          "$smoke_bin/kode" --version
+          "$smoke_bin/kode-memory" --version
+          "$smoke_bin/kode-memory-mcp" --help > /dev/null
+      - uses: actions/upload-artifact@v6
+        with:
+          name: headless-release-bundle
+          path: release-assets/headless/*
           if-no-files-found: error
 
   remote-memory-bridge:
     name: Build Linux bundles (bridge & sync server)
+    if: ${{ inputs.publish_cli_to_tag == '' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -377,6 +427,7 @@ jobs:
 
   windows-app:
     name: Build Windows app
+    if: ${{ inputs.publish_cli_to_tag == '' }}
     runs-on: windows-latest
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -531,7 +582,7 @@ jobs:
       - remote-memory-bridge
       - macos-app
       - windows-app
-      - headless-cli
+      - package-headless-cli
 
     steps:
       - uses: actions/download-artifact@v6
@@ -557,9 +608,8 @@ jobs:
 
       - uses: actions/download-artifact@v6
         with:
-          pattern: kode-cli-*
+          name: headless-release-bundle
           path: release-assets/headless
-          merge-multiple: true
 
       - name: Generate updater manifest
         env:
@@ -597,7 +647,31 @@ jobs:
           files: |
             release-assets/macos/*
             release-assets/windows/*
-            release-assets/headless/kode-cli-*.tar.gz
+            release-assets/headless/*
             release-assets/remote-bridge/kode-remote-memory-bridge-x86_64-unknown-linux-musl.tar.gz
             release-assets/sync-server/kode-sync-server-x86_64-unknown-linux-musl.tar.gz
           fail_on_unmatched_files: true
+
+  publish-cli-backfill:
+    name: Upload CLI installer & archives to existing release
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_cli_to_tag != ''
+    runs-on: ubuntu-latest
+    needs: package-headless-cli
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: headless-release-bundle
+          path: release-assets/headless
+      - name: Upload CLI assets to release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RAW_TAG: ${{ inputs.publish_cli_to_tag }}
+        run: |
+          set -euo pipefail
+          tag="$RAW_TAG"
+          if [[ "$tag" != v* ]]; then
+            tag="v$tag"
+          fi
+          gh release view "$tag" -R "$REPOSITORY" > /dev/null
+          gh release upload "$tag" -R "$REPOSITORY" --clobber release-assets/headless/*

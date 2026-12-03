@@ -117,9 +117,31 @@ SSH-tunneled remote tabs come built-in: `ssh -N -L` brings a no-public-IP devclo
 
 ## Install
 
-### Download
+### Quick install (CLI)
 
-Pre-built binaries are coming with the first public release. For now, build from source — it's fast (~30 s incremental Rust, ~13 s release).
+Install `kode`, `kode-memory`, and `kode-memory-mcp` directly from the latest GitHub Release (with automatic SHA-256 verification):
+
+**macOS & Linux**
+
+```bash
+curl -fsSL https://github.com/TencentYoutuResearch/Palm-Tools/releases/latest/download/install.sh | sh
+```
+
+Pin a specific release or custom directory:
+
+```bash
+curl -fsSL https://github.com/TencentYoutuResearch/Palm-Tools/releases/latest/download/install.sh | sh -s -- --version v0.2.15 --install-dir ~/.local/bin
+```
+
+**Windows (PowerShell)**
+
+```powershell
+irm https://github.com/TencentYoutuResearch/Palm-Tools/releases/latest/download/install.ps1 | iex
+```
+
+### Desktop app
+
+Download the signed macOS `.dmg` or Windows `-setup.exe` installer from [GitHub Releases](https://github.com/TencentYoutuResearch/Palm-Tools/releases/latest).
 
 ### Build from source
 

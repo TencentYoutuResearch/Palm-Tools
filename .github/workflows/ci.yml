@@ -29,6 +29,50 @@ jobs:
           workspaces: kode
       - run: cargo build --locked -p kode-cli -p kode-memory
       - run: cargo test --locked -p kode-cli -p kode-bridge -p kode-relay -p kode-sync-server -p kode-memory -- --test-threads=1
+      - name: Test Unix CLI installer script
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 deploy/test_install_cli.py
+          os_s="$(uname -s)"
+          arch_m="$(uname -m)"
+          if [[ "$os_s" == "Darwin" ]]; then
+            target="$( [[ "$arch_m" == "arm64" ]] && echo aarch64-apple-darwin || echo x86_64-apple-darwin )"
+          else
+            target="$( [[ "$arch_m" == "aarch64" || "$arch_m" == "arm64" ]] && echo aarch64-unknown-linux-gnu || echo x86_64-unknown-linux-gnu )"
+          fi
+          rel_dir="$RUNNER_TEMP/mock-cli-release"
+          bin_dir="$RUNNER_TEMP/mock-cli-bin"
+          mkdir -p "$rel_dir"
+          tar -czf "$rel_dir/kode-cli-$target.tar.gz" -C target/debug kode kode-memory kode-memory-mcp
+          (
+            cd "$rel_dir"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "kode-cli-$target.tar.gz" > kode-cli-sha256sums.txt
+            else
+              shasum -a 256 "kode-cli-$target.tar.gz" > kode-cli-sha256sums.txt
+            fi
+          )
+          KODE_RELEASE_BASE_URL="file://$rel_dir" sh deploy/install-cli.sh --install-dir "$bin_dir"
+          "$bin_dir/kode" --version
+      - name: Test Windows CLI installer script
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $relDir = Join-Path $env:RUNNER_TEMP 'mock-cli-release'
+          $binDir = Join-Path $env:RUNNER_TEMP 'mock-cli-bin'
+          New-Item -ItemType Directory -Force -Path $relDir | Out-Null
+          $archive = Join-Path $relDir 'kode-cli-x86_64-pc-windows-msvc.zip'
+          Compress-Archive -Force -LiteralPath 'target/debug/kode.exe', 'target/debug/kode-memory.exe', 'target/debug/kode-memory-mcp.exe' -DestinationPath $archive
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath (Join-Path $relDir 'kode-cli-sha256sums.txt') -Value "$hash  kode-cli-x86_64-pc-windows-msvc.zip"
+          $env:KODE_RELEASE_BASE_URL = ([System.Uri]$relDir).AbsoluteUri.TrimEnd('/')
+          $env:KODE_INSTALL_DIR = $binDir
+          $env:KODE_NO_MODIFY_PATH = '1'
+          pwsh -NoProfile -File deploy/install-cli.ps1
+          & (Join-Path $binDir 'kode.exe') --version
 
   rust:
     runs-on: macos-15
