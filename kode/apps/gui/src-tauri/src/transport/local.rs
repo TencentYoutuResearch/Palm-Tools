@@ -443,6 +443,37 @@ mod tests {
         transport.kill(9999).await.expect("kill ghost is no-op");
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn end_sessions_closes_every_session_as_closing_its_tab_would() {
+        let ctx = build_test_ctx(echo_config(), "tok".into());
+        let transport = LocalTransport::new_for_test(Arc::clone(&ctx));
+        let spawn = || {
+            transport.spawn(SpawnSpec {
+                backend_key: "echo".into(),
+                cols: 80,
+                rows: 24,
+                cwd: None,
+                resume_session_uuid: None,
+                permission_mode: None,
+                model: None,
+                memory_context: None,
+                system_prompt: None,
+                terminal_dark: None,
+            })
+        };
+        let first = spawn().await.unwrap().id;
+        let second = spawn().await.unwrap().id;
+        assert_eq!(ctx.sessions.lock().len(), 2);
+
+        let ended = crate::commands::end_sessions(&ctx, &Default::default(), &transport).await;
+
+        assert_eq!(ended, vec![first, second], "ends every session once");
+        assert!(ctx.sessions.lock().is_empty(), "no session is left registered");
+        assert!(ctx.byte_buffers.lock().is_empty(), "byte buffers go with them");
+        assert!(transport.kill(first).await.is_ok(), "a second pass has nothing left to end");
+    }
+
     #[tokio::test]
     async fn spawn_emits_session_created_on_bus() {
         let ctx = build_test_ctx(echo_config(), "tok".into());

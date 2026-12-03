@@ -96,10 +96,8 @@ pub fn run() {
         builder
     } else {
         builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
+            if let Err(error) = commands::ensure_main_window(app) {
+                tracing::warn!(%error, "restore main window on second launch failed");
             }
         }))
     };
@@ -389,12 +387,34 @@ pub fn run() {
             // app 退出时主动停掉所有 SpecOps sidecar 子进程,避免变成孤儿残留。
             // RunEvent::Exit 在主事件循环结束、进程真正退出前触发,比依赖
             // SpecOpsManager 的 Drop 更可靠(macOS GUI 直接 exit 时 Drop 不保证跑)。
-            // Quitting (Cmd+Q, last window closed, relaunch for an update):
-            // freeze the tab list before any CLI ends with Kode.
-            tauri::RunEvent::ExitRequested { .. } => {
-                use tauri::Emitter;
-                let _ = app_handle.emit("app-quitting", ());
-                app_handle.state::<AppState>().persist.begin_quit();
+            //
+            // Quitting (Cmd+Q, relaunch for an update, the last window on Windows
+            // and Linux): freeze the tab list before any CLI ends with Kode.
+            tauri::RunEvent::ExitRequested { code, api, .. } => {
+                // macOS: closing the last window closes the window only, as in
+                // VS Code. Kode stays in the Dock, the Dock icon brings the window
+                // back, and nothing is frozen because Kode is not quitting. Cmd+Q
+                // and Quit from the Dock menu terminate the process directly and
+                // never reach this event.
+                #[cfg(target_os = "macos")]
+                if code.is_none() {
+                    api.prevent_exit();
+                    return;
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = (code, api);
+                freeze_for_quit(app_handle);
+            }
+            // macOS: the main window is gone and Kode keeps running. Its CLI
+            // sessions and terminal shells end the way closing their tabs and
+            // panels would have ended them, so nothing outlives the window.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main" => {
+                let app = app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    commands::end_local_sessions(&app).await;
+                    shell_pty::end_shells(&app).await;
+                });
             }
             tauri::RunEvent::Exit => {
                 let state = app_handle.state::<AppState>();
@@ -406,14 +426,23 @@ pub fn run() {
             }
             // macOS 点击 Dock 图标会触发 Reopen。即使 model monitor 等辅助窗口
             // 仍可见，也必须显式恢复 main；否则最小化后的主窗口不会重新出现。
+            // main 已被关闭时按配置重建(见 ensure_main_window)。
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {
-                if let Err(error) = commands::restore_main_window(app_handle) {
+                if let Err(error) = commands::ensure_main_window(app_handle) {
                     tracing::warn!(%error, "restore main window on Dock reopen failed");
                 }
             }
             _ => {}
         });
+}
+
+/// Quitting: freeze the tab list before any CLI ends with Kode, so the next
+/// launch restores the tabs open when the user quit.
+fn freeze_for_quit(app_handle: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let _ = app_handle.emit("app-quitting", ());
+    app_handle.state::<AppState>().persist.begin_quit();
 }
 
 /// 关闭 macOS 长按字母重音菜单(press-and-hold accent popup)。
