@@ -167,7 +167,7 @@ export class WeComBridge {
   constructor(backend, { runner, binary, logger, storageFile, createLongClient } = {}) {
     this.backend = backend
     this.binary = resolveWeComBinary(binary)
-    this.runner = runner ?? ((args, signal) => execFileAsync(this.binary, args, { timeout: 15000, maxBuffer: 4 * 1024 * 1024, signal }))
+    this.runner = runner ?? ((args, signal) => execFileAsync(this.binary, args, { timeout: 15000, maxBuffer: 4 * 1024 * 1024, signal, windowsHide: true }))
     this.logger = logger ?? console
     const fallbackFile = storageFile === undefined ? join(homedir(), '.config', 'kode', 'dsh-wecom-bridge.json') : storageFile
     this.document = backend ? new BackendDocument(backend, 'wecom-bridge', { fallbackFile, migrateFallback: storageFile !== undefined }) : null

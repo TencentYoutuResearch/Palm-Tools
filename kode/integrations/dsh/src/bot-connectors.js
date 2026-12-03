@@ -678,7 +678,7 @@ export class BotConnectors {
   async ghStatus() {
     if (this.ghCache.value && Date.now() - this.ghCache.checkedAt < 60_000) return this.ghCache.value
     try {
-      const { stdout, stderr } = await this.execFile('gh', ['auth', 'status'], { timeout: 4000 })
+      const { stdout, stderr } = await this.execFile('gh', ['auth', 'status'], { timeout: 4000, windowsHide: true })
       const text = `${stdout ?? ''}\n${stderr ?? ''}`
       const match = /Logged in to [^\s]+ account ([^\s(]+)/i.exec(text) || /account ([^\s(]+)/i.exec(text)
       const value = { installed: true, authenticated: true, account: match?.[1] ?? null }

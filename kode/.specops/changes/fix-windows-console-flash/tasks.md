@@ -19,3 +19,6 @@ status: in_progress
 - [ ] 在远端 Windows 触发 MCP、模型/插件、git、SpecOps、SSH 路径，验证不闪窗。
 - [x] 在远端 Windows 运行 PTY 回归测试，确认终端路径未回退。
 - [x] 在 Windows 安装版环境完成冷启动人工确认，用户确认不再闪控制台。
+- [x] 回归审计 worktree、bot progress、extension auth 及 DSH 后台子进程。
+- [x] 在 worktree git helper、progress/auth 和 DSH 后台 spawn 上补齐无窗口标志。
+- [x] 重新构建 Windows GUI，连续触发 worktree 扫描并确认无新增 console host。

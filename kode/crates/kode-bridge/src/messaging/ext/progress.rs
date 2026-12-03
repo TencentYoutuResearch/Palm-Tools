@@ -8,6 +8,7 @@ use axum::{
     http::HeaderMap,
     Json,
 };
+use kode_core::process::HideConsole;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
@@ -32,7 +33,18 @@ fn inside(path: &str, folder: &str) -> bool {
 }
 
 async fn git(dir: &str, args: &[&str]) -> Option<String> {
-    let output = tokio::time::timeout(Duration::from_secs(5), tokio::process::Command::new("git").arg("-C").arg(dir).args(args).output()).await.ok()?.ok()?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::process::Command::new("git")
+            .hide_console()
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 

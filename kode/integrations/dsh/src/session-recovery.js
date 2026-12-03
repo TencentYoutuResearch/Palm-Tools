@@ -24,7 +24,7 @@ export async function repairStoredSession({ id, home, signal }) {
   const modules = resolve(dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-session'))), '../../..')
   const { stdout } = await run('python3', [worker, '--home', home, '--session-id', id,
     '--runtime-modules', modules, '--node', process.execPath, '--apply'],
-  { signal, maxBuffer: 1024 * 1024 })
+  { signal, maxBuffer: 1024 * 1024, windowsHide: true })
   return JSON.parse(stdout)
 }
 

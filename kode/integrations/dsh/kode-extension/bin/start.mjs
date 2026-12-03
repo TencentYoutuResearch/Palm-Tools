@@ -185,6 +185,7 @@ function serve() {
   const child = spawn(dsh, ['--profile', PROFILE, '--no-open', '--host', '127.0.0.1', '--port', '0'], {
     env,
     stdio: ['ignore', 'pipe', 'inherit'],
+    windowsHide: true,
   })
   let ready = false
   let buffer = ''
@@ -227,7 +228,7 @@ async function run(command, args, { quiet = false } = {}) {
   // dsh plugin forks the package manager, which can itself fork install scripts.
   // Own the installation process group so all writers stop before we unlock.
   const ownGroup = process.platform !== 'win32'
-  const child = spawn(command, args, { env, detached: ownGroup, stdio: ['ignore', quiet ? 'ignore' : process.stderr, process.stderr] })
+  const child = spawn(command, args, { env, detached: ownGroup, stdio: ['ignore', quiet ? 'ignore' : process.stderr, process.stderr], windowsHide: true })
   function terminate(sig) {
     if (!child.pid) return
     try {

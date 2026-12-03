@@ -12,12 +12,12 @@ const gongfeng = new RegExp('^https?://git\\.woa\\.com/('+project+'(?:/'+project
 
 async function githubToken() {
   if (process.env.GH_TOKEN || process.env.GITHUB_TOKEN) return process.env.GH_TOKEN || process.env.GITHUB_TOKEN
-  try { return (await exec('gh',['auth','token','--hostname','github.com'],{timeout:3000})).stdout.trim() } catch {}
+  try { return (await exec('gh',['auth','token','--hostname','github.com'],{timeout:3000,windowsHide:true})).stdout.trim() } catch {}
   // git credential fill reads the request on stdin. Never pass credentials through argv or the renderer.
   return new Promise(resolve => {
     const child = spawn('git',['-c','credential.interactive=false','credential','fill'],{
       env:{...process.env,GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'never',GIT_ASKPASS:'/usr/bin/false'},
-      stdio:['pipe','pipe','ignore'],timeout:3000,
+      stdio:['pipe','pipe','ignore'],timeout:3000,windowsHide:true,
     })
     let output = ''
     child.stdout.on('data', chunk => { output += chunk })
