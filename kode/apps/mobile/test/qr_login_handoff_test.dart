@@ -48,12 +48,13 @@ class TestRelay extends AccountClient {
   bool approved = false;
 
   @override
-  Future<void> approveQrLogin(
+  Future<String?> approveQrLogin(
     AccountSession session,
     QrLoginHandoff handoff,
   ) async {
     expect(handoff.id, 'handoff-1');
     approved = true;
+    return 'new';
   }
 
   @override
@@ -108,6 +109,16 @@ void main() {
               'access_token': 'paired-token',
               'device_id': 'paired-desktop',
               'device_name': 'Headless host',
+              'server_kind': 'kode-bridge',
+            }),
+          );
+        } else if (request.uri.path == '/api/v1/healthz') {
+          request.response.headers.contentType = ContentType.json;
+          request.response.write(
+            jsonEncode({
+              'status': 'ok',
+              'ok': true,
+              'server_kind': 'kode-bridge',
             }),
           );
         }
@@ -129,6 +140,8 @@ void main() {
       expect(body?['secret'], 'pairing-secret');
       expect(endpoint.deviceId, 'paired-desktop');
       expect(endpoint.token, 'paired-token');
+      expect(endpoint.serverKind, 'kode-bridge');
+      expect(await ApiClient(endpoint).healthz(), isTrue);
     }, _LoopbackHttpOverrides());
   });
 

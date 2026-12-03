@@ -80,8 +80,33 @@ pub(super) async fn claim(
     }
     invites.remove(&id);
     let cloud = cloud_sync::CloudSyncManager::new(ctx.clone());
-    Ok(Json(json!({"access_token":ctx.token.as_str(),
-        "device_id":cloud.installation_id(),"device_name":cloud_sync::host_name()})))
+    Ok(Json(json!({
+        "access_token": ctx.token.as_str(),
+        "device_id": cloud.installation_id(),
+        "device_name": cloud_sync::host_name(),
+        "server_kind": "kode-bridge",
+    })))
+}
+
+pub(super) async fn workers(Extension(ctx): Extension<Arc<Ctx>>) -> Json<Value> {
+    let cloud = cloud_sync::CloudSyncManager::new(ctx);
+    Json(json!({
+        "workers": [{
+            "worker_id": cloud.installation_id(),
+            "name": cloud_sync::host_name(),
+            "online": true,
+            "last_seen_at": now_ms(),
+            "kode_version": env!("CARGO_PKG_VERSION"),
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "inventory_capable": true,
+            "bound": true,
+        }]
+    }))
+}
+
+pub(super) async fn revoke_binding() -> StatusCode {
+    StatusCode::NO_CONTENT
 }
 
 #[cfg(test)]
@@ -137,6 +162,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(claimed["access_token"], "bridge-test");
+        assert_eq!(claimed["server_kind"], "kode-bridge");
+        let health: Value = client
+            .get(format!("{base}/api/v1/healthz"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["status"], "ok");
+        assert_eq!(health["server_kind"], "kode-bridge");
+        let workers: Value = client
+            .get(format!("{base}/api/v1/workers"))
+            .bearer_auth("bridge-test")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(workers["workers"][0]["online"], true);
+        assert_eq!(
+            client
+                .delete(format!("{base}/api/v1/bindings/current"))
+                .bearer_auth("bridge-test")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            204
+        );
         assert_eq!(
             client
                 .post(claim)

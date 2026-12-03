@@ -111,8 +111,8 @@ class _PairScreenState extends ConsumerState<PairScreen> {
           device.deviceId: device.online,
       };
       if (!mounted) return;
-      await client.approveQrLogin(session, handoff);
-      for (var attempt = 0; attempt < 12 && mounted; attempt++) {
+      final approvedDeviceId = await client.approveQrLogin(session, handoff);
+      for (var attempt = 0; attempt < 16 && mounted; attempt++) {
         if (attempt > 0) {
           await Future<void>.delayed(const Duration(milliseconds: 500));
         }
@@ -123,9 +123,11 @@ class _PairScreenState extends ConsumerState<PairScreen> {
             .where(
               (device) =>
                   device.online &&
-                  before[device.deviceId] != true &&
-                  (handoff.deviceName == null ||
-                      device.name == handoff.deviceName),
+                  (approvedDeviceId != null
+                      ? device.deviceId == approvedDeviceId
+                      : before[device.deviceId] != true &&
+                            (handoff.deviceName == null ||
+                                device.name == handoff.deviceName)),
             )
             .toList();
         if (candidates.length != 1) continue;

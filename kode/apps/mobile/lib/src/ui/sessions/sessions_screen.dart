@@ -190,10 +190,13 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
       appBar: GlassAppBar(
         title: InkWell(
           borderRadius: BorderRadius.circular(12),
-          // Account relays list the account's desktops; only self-hosted
-          // sync servers have Workers (`/api/v1/workers`).
+          // Account relays and direct bridge bindings manage hosts on /devices;
+          // only self-hosted sync servers expose multi-worker switching.
           onTap: () => context.push(
-            endpoint?.isRelay ?? false ? '/devices' : '/workers',
+            (endpoint?.isRelay ?? false) ||
+                    endpoint?.serverKind == 'kode-bridge'
+                ? '/devices'
+                : '/workers',
           ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),

@@ -841,6 +841,8 @@ fn build_router_with_pairings(
 ) -> Router {
     let protected = Router::new()
         .route("/api/v1/pairings", post(direct_pairing::create))
+        .route("/api/v1/workers", get(direct_pairing::workers))
+        .route("/api/v1/bindings/current", delete(direct_pairing::revoke_binding))
         .route("/api/v1/host/status", get(host_status))
         .route("/api/v1/host/reload", post(host_reload))
         .route("/api/v1/sessions", get(list_sessions).post(create_session))
@@ -888,7 +890,18 @@ fn build_router_with_pairings(
 
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/api/v1/healthz", get(|| async { Json(json!({"ok":true,"mode":"direct"})) }))
+        .route(
+            "/api/v1/healthz",
+            get(|| async {
+                Json(json!({
+                    "status": "ok",
+                    "ok": true,
+                    "server_kind": "kode-bridge",
+                    "mode": "direct",
+                    "version": env!("CARGO_PKG_VERSION"),
+                }))
+            }),
+        )
         .route("/api/v1/pairings/:id/claim", post(direct_pairing::claim))
         .merge(protected)
         .merge(messaging)

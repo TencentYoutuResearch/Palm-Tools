@@ -107,7 +107,7 @@ class ApiClient {
       token: responseBody['access_token'] as String,
       deviceId: responseBody['device_id'] as String,
       deviceName: responseBody['device_name'] as String? ?? 'Kode Desktop',
-      serverKind: 'kode-sync-server',
+      serverKind: responseBody['server_kind'] as String? ?? 'kode-sync-server',
     );
   }
 

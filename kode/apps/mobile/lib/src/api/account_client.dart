@@ -814,7 +814,7 @@ class AccountClient {
     );
   }
 
-  Future<void> approveQrLogin(
+  Future<String?> approveQrLogin(
     AccountSession session,
     QrLoginHandoff handoff,
   ) async {
@@ -829,12 +829,14 @@ class AccountClient {
     final fresh = session.needsRefresh(DateTime.now())
         ? await refresh(session)
         : session;
-    await _relay(
+    final body = await _relay(
       'POST',
       '${handoff.relayUrl}/api/v1/auth/qr/handoff/${Uri.encodeComponent(handoff.id)}/approve',
       token: fresh.accessToken,
       body: {'code': handoff.code},
     );
+    final deviceId = body['device_id'];
+    return deviceId is String && deviceId.isNotEmpty ? deviceId : null;
   }
 
   Future<List<AccountDevice>> devices(AccountSession session) async {
