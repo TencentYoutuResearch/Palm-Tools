@@ -262,8 +262,27 @@ fn merged_into(dir: &Path, head: &str, target: &str, base_commit: Option<&str>) 
 // ---- paths and settings ----------------------------------------------------
 
 fn normal(path: &Path) -> PathBuf {
-    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    kode_core::pty::simplify_windows_path(&path)
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return kode_core::pty::simplify_windows_path(&real);
+    }
+    let mut suffix = Vec::new();
+    let mut cur = path;
+    while let (Some(parent), Some(name)) = (cur.parent(), cur.file_name()) {
+        suffix.push(name.to_os_string());
+        if let Ok(real_parent) = std::fs::canonicalize(parent) {
+            let mut out = kode_core::pty::simplify_windows_path(&real_parent);
+            for part in suffix.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        cur = parent;
+    }
+    if cfg!(windows) {
+        kode_core::pty::simplify_windows_path(&PathBuf::from(path.to_string_lossy().replace('/', "\\")))
+    } else {
+        path.to_path_buf()
+    }
 }
 
 fn key(path: &Path) -> String {

@@ -204,7 +204,7 @@ fn with_remote(f: &Fixture) -> (PathBuf, PathBuf) {
     sh(&repo, &["push", "-q", "-u", "origin", "main"]);
     sh(&repo, &["remote", "set-head", "origin", "main"]);
     let other = f.path("other");
-    sh(&f.path(""), &["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()]);
+    sh(&f.path(""), &["-c", "core.autocrlf=false", "clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()]);
     configure(&other);
     (repo, other)
 }
