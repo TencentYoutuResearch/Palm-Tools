@@ -404,7 +404,8 @@ class PairingInvite {
     if (uri.scheme != 'kode' && uri.scheme != 'kodepair') {
       return null;
     }
-    if (uri.host != 'cloud-pair' &&
+    if (!(uri.scheme == 'kode' && uri.host == 'pair') &&
+        uri.host != 'cloud-pair' &&
         uri.path != 'cloud-pair' &&
         uri.path != '/cloud-pair') {
       return null;

@@ -263,6 +263,65 @@ class PalmHandoff {
   }
 }
 
+class QrLoginHandoff {
+  final String relayUrl;
+  final String id;
+  final String code;
+  final String? deviceName;
+
+  const QrLoginHandoff({
+    required this.relayUrl,
+    required this.id,
+    required this.code,
+    this.deviceName,
+  });
+
+  static bool acceptsRelay(String raw) {
+    final uri = Uri.tryParse(raw);
+    if (uri == null ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment) {
+      return false;
+    }
+    if (uri.scheme == 'https') return true;
+    if (uri.scheme != 'http') return false;
+    final host = uri.host;
+    return host == 'localhost' ||
+        host == '::1' ||
+        host.endsWith('.local') ||
+        RegExp(
+          r'^(127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)[0-9.]+$',
+        ).hasMatch(host);
+  }
+
+  static QrLoginHandoff? tryParseUri(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null || uri.scheme != 'kode' || uri.host != 'qr-login') {
+      return null;
+    }
+    final relay = uri.queryParameters['relay'];
+    final id = uri.queryParameters['id']?.trim();
+    final code = uri.queryParameters['code']?.trim();
+    final name = uri.queryParameters['name']?.trim();
+    if (relay == null ||
+        !acceptsRelay(relay) ||
+        id == null ||
+        id.isEmpty ||
+        code == null ||
+        code.isEmpty) {
+      return null;
+    }
+    return QrLoginHandoff(
+      relayUrl: AccountClient.normalizeServerUrl(relay),
+      id: id,
+      code: code,
+      deviceName: name == null || name.isEmpty ? null : name,
+    );
+  }
+}
+
 /// A code was emailed; the id must accompany the code the user types.
 class PendingSignIn {
   final String serverUrl;
@@ -752,6 +811,29 @@ class AccountClient {
         refreshToken: body['refresh_token'] as String?,
         expiresAt: _expiry(body, access),
       ),
+    );
+  }
+
+  Future<void> approveQrLogin(
+    AccountSession session,
+    QrLoginHandoff handoff,
+  ) async {
+    if (!QrLoginHandoff.acceptsRelay(handoff.relayUrl) ||
+        normalizeServerUrl(session.serverUrl) != handoff.relayUrl) {
+      throw ApiException(
+        0,
+        'wrong_relay',
+        'Sign in to the relay shown in the QR code.',
+      );
+    }
+    final fresh = session.needsRefresh(DateTime.now())
+        ? await refresh(session)
+        : session;
+    await _relay(
+      'POST',
+      '${handoff.relayUrl}/api/v1/auth/qr/handoff/${Uri.encodeComponent(handoff.id)}/approve',
+      token: fresh.accessToken,
+      body: {'code': handoff.code},
     );
   }
 
