@@ -184,6 +184,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
 
     final colors = Theme.of(context).colorScheme;
     final totalCount = sessions.valueOrNull?.length ?? 0;
+    final pendingCount = ref.watch(memoryPendingCountProvider);
 
     return GlassScaffold(
       appBar: GlassAppBar(
@@ -234,6 +235,16 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
           ),
         ),
         actions: [
+          IconButton(
+            key: const ValueKey('sessions-memory-button'),
+            tooltip: 'Memory',
+            onPressed: endpoint == null ? null : () => context.push('/memory'),
+            icon: Badge(
+              isLabelVisible: pendingCount > 0,
+              label: Text('$pendingCount'),
+              child: const Icon(Icons.auto_stories_outlined),
+            ),
+          ),
           if (totalCount > 3 || _searching)
             IconButton(
               tooltip: _searching ? 'Close search' : 'Search sessions',

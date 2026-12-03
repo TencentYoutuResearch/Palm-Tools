@@ -9,6 +9,7 @@ import 'src/api/account_client.dart';
 import 'src/platform/watch_link.dart';
 import 'src/state/providers.dart';
 import 'src/ui/login/login_screen.dart';
+import 'src/ui/memory/memory_screen.dart';
 import 'src/ui/pair/pair_screen.dart';
 import 'src/ui/devices/devices_screen.dart';
 import 'src/ui/devices/workers_screen.dart';
@@ -70,6 +71,7 @@ final _routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(path: '/devices', builder: (_, _) => const DevicesScreen()),
       GoRoute(path: '/workers', builder: (_, _) => const WorkersScreen()),
+      GoRoute(path: '/memory', builder: (_, _) => const MemoryScreen()),
       GoRoute(path: '/sessions', builder: (_, _) => const SessionsScreen()),
       GoRoute(
         path: '/sessions/new',
