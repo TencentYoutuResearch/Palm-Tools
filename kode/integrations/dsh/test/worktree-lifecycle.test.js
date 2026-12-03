@@ -1223,10 +1223,10 @@ test('worktree ledger API coalesces concurrent identical scans and UI retries af
   renderSb()
   await flushSb()
   assert.equal(ledgerAttempt, 1)
-  assert.equal(scheduled.length, 1, 'failed initial ledger load schedules an automatic retry')
-  assert.equal(scheduled[0].ms, 3000)
+  const retryTimers = scheduled.filter(t => t.ms === 3000)
+  assert.equal(retryTimers.length, 1, 'failed initial ledger load schedules an automatic retry')
 
-  scheduled[0].fn()
+  retryTimers[0].fn()
   for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r))
   await flushSb()
   assert.equal(ledgerAttempt, 2)

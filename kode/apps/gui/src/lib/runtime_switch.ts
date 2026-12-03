@@ -134,7 +134,7 @@ async function waitFor<T>(what: string, timeoutMs: number, probe: () => Promise<
 
 /** A PTY conversation the view's runtime can host. */
 export function movableToView(tab: TabInfo, target: SessionViewTarget): boolean {
-  return !tab.sharedRuntime && tab.transportKind !== 'acp' && tab.endpointId?.kind !== 'remote'
+  return !tab.cold && !tab.sharedRuntime && tab.transportKind !== 'acp' && tab.endpointId?.kind !== 'remote'
     && !!tab.sessionId && !!tab.cwd && target.view.backends.includes(tab.backendKey)
 }
 /** A runtime-hosted conversation backed by a native CLI thread Kode can resume. */
@@ -143,7 +143,7 @@ export function movableToTui(tab: TabInfo, target: SessionViewTarget): boolean {
     && target.view.backends.includes(tab.backendKey)
 }
 /** Between turns, with nothing waiting on the user. */
-const settled = (tab: TabInfo) => tab.status === 'idle' && !tab.attention
+const settled = (tab: TabInfo) => tab.status === 'idle' && !tab.attention && !tab.cold
 
 function restoreOrderAndFocus(
   initialOrder: SessionId[],

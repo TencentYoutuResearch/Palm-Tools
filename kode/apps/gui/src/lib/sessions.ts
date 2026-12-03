@@ -14,6 +14,10 @@ import {
 } from './ipc'
 import { sanitizeModelName } from './model_alias'
 import { dedupePersistedTabs, finalizeRestore, planRestoreTabs } from './restore_plan'
+import {
+  allocateColdId, coldTabFromStep, coldLaunchOptions, clearColdFields,
+  coldFallbackTab, coldTabReady, type ColdLaunch,
+} from './cold_restore'
 import { resolveSessionLaunchModel } from './session_launch_model'
 import {
   addOrUpdateAppEvent,
@@ -65,6 +69,9 @@ export interface TabInfo {
   /// 由 Rust scan_loop 每 200ms tick 后 emit `session-status` 推过来。
   /// 默认 'starting' 直到第一次扫描完成。
   status?: SessionStatus
+  /// 恢复时只保留元数据、CLI 未启动;点开 tab 时才 spawn(见 cold_restore.ts)。
+  cold?: boolean
+  coldLaunch?: ColdLaunch
 }
 
 export const tabs = writable<TabInfo[]>([])
@@ -99,6 +106,10 @@ export const activeTab = derived([tabs, activeId], ([$tabs, $id]) => {
 const sessionStatuses = new Map<SessionId, SessionStatus>()
 const sessionMetadata = new SessionMetadataBuffer()
 
+// Cold restore state: one in-flight activation per placeholder tab.
+const coldActivations = new Map<SessionId, Promise<SessionId>>()
+let coldViewOpen: ((tab: PersistedTab) => Promise<TabInfo | null>) | null = null
+
 export interface NewTabOptions {
   transportKind?: 'acp' | 'pty'
   cwd?: string
@@ -112,6 +123,9 @@ export interface NewTabOptions {
   endpointId?: EndpointId
   /// Optional bot persona injected onto `--append-system-prompt`.
   systemPrompt?: string | null
+  /// Cold restore: spawn without stealing focus or double-persisting.
+  activate?: boolean
+  persist?: boolean
 }
 
 /// 新建 tab。所有 spawn 路径(BackendChooser / restoreTabs / 命令面板 quick pick)都走这里。
@@ -157,15 +171,17 @@ export async function newTab(
     status: sessionStatuses.get(s.id) ?? (s.endpoint_id.kind === 'remote' ? 'idle' : 'starting'),
   }
   tabs.update((arr) => upsertSessionTab(arr, t, sessionMetadata, true))
-  activeId.set(s.id)
-  ensureMounted(s.id)
-  schedulePersist()
+  if (opts.activate !== false) activeId.set(s.id)
+  if (opts.activate !== false) ensureMounted(s.id)
+  if (opts.persist !== false) schedulePersist()
   return get(tabs).find((tab) => tab.id === s.id)!
 }
 
 export async function closeTab(id: SessionId) {
   const tab = get(tabs).find((t) => t.id === id)
-  await ipc.killSession(id, tab?.endpointId ?? null).catch(() => {})
+  // A cold tab has no live CLI behind its synthetic id; never send it to Rust.
+  if (!tab?.cold) await ipc.killSession(id, tab?.endpointId ?? null).catch(() => {})
+  coldActivations.delete(id)
   // Closing by hand is the only way a session leaves the saved list.
   exitedTabs.delete(id)
   if (tab?.sessionId) for (const [key, row] of exitedTabs) if (row.session_id === tab.sessionId && row.backend_key === tab.backendKey) exitedTabs.delete(key)
@@ -184,6 +200,9 @@ export async function closeTab(id: SessionId) {
 }
 
 export function selectTab(id: SessionId) {
+  // Selecting a restored tab is what starts its CLI; fire-and-forget so the UI
+  // switches immediately and shows a placeholder while the process boots.
+  void ensureTabStarted(id)
   activeId.set(id)
   // 切到当前 tab → 仅清未读(普通流量)。
   // **不**清 attention:必须真正回答 prompt(Rust 端 scan_loop 检测到屏幕清掉后会
@@ -192,6 +211,69 @@ export function selectTab(id: SessionId) {
   tabs.update((arr) => arr.map((t) => (t.id === id ? { ...t, unread: false } : t)))
   clearAppEvents((event) => event.sessionId === id && event.kind === 'turn_finished')
   ensureMounted(id)
+}
+
+/**
+ * Start a cold tab's CLI exactly once. Concurrent clicks, focus events and the
+ * first composer submit all funnel through the same in-flight promise.
+ */
+export function ensureTabStarted(id: SessionId): Promise<SessionId> | null {
+  const tab = get(tabs).find((t) => t.id === id)
+  if (!tab?.cold || !tab.coldLaunch) return null
+  const pending = coldActivations.get(id)
+  if (pending) return pending
+  const launch = tab.coldLaunch
+  const job = (async () => {
+    // A shared runtime may have claimed this native thread while we were cold.
+    await syncSharedSessions().catch(() => {})
+    const claimed = get(tabs).find((t) => t.id === id && !t.cold)
+    if (claimed) return claimed.id
+    if (launch.importInView && coldViewOpen) {
+      const opened = await coldViewOpen(launch.persisted as PersistedTab).catch(() => null)
+      if (opened) { replaceColdTabId(id, opened.id, opened); return opened.id }
+    }
+    const options = coldLaunchOptions(launch, tab.dshSessionId) as NewTabOptions
+    let spawned: TabInfo
+    try {
+      spawned = await newTab(launch.persisted.backend_key, {
+        ...options, activate: false, persist: false,
+      })
+    } catch (error) {
+      // Structured ACP only supports session/load, with no fallback. Its setup
+      // failure shuts the child down, so retrying as PTY with the same sid keeps
+      // the conversation instead of silently starting a new one.
+      if (launch.options.transportKind !== 'acp') throw error
+      console.warn(`ACP restore failed for ${launch.persisted.backend_key}; retrying as PTY:`, error)
+      spawned = await newTab(launch.persisted.backend_key, {
+        ...options, transportKind: 'pty', activate: false, persist: false,
+      })
+    }
+    replaceColdTabId(id, spawned.id)
+    return spawned.id
+  })().finally(() => { coldActivations.delete(id) })
+  coldActivations.set(id, job)
+  return job
+}
+
+/** Swap a cold placeholder for the live tab, preserving user-owned metadata. */
+function replaceColdTabId(oldId: SessionId, newId: SessionId, opened?: TabInfo) {
+  const cold = get(tabs).find((t) => t.id === oldId)
+  if (!cold) return
+  const patch: Partial<TabInfo> = {
+    titlePinned: cold.titlePinned,
+    ...(cold.titlePinned ? { title: cold.title } : {}),
+    ...(cold.workspaceTitle != null ? { workspaceTitle: cold.workspaceTitle } : {}),
+    ...(cold.avatarId != null ? { avatarId: cold.avatarId } : {}),
+    ...(cold.dshSessionId ? { dshSessionId: cold.dshSessionId } : {}),
+  }
+  tabs.update((arr) => opened
+    ? arr.map((t) => t.id === oldId ? { ...opened, ...patch } : t)
+    : arr.filter((t) => t.id !== oldId).map((t) => t.id === newId ? { ...t, ...patch } : t))
+  mountedIds.update((arr) => arr.map((x) => x === oldId ? newId : x))
+  sessionStatuses.delete(oldId)
+  sessionMetadata.delete(oldId)
+  if (get(activeId) === oldId) activeId.set(newId)
+  schedulePersist()
 }
 
 /**
@@ -272,7 +354,10 @@ async function refreshSharedSessions() {
     })
     if (changed && sharedPersistEnabled) schedulePersist()
     if (!get(tabs).some(tab => tab.id === get(activeId))) {
-      if (get(tabs).length) selectTab(get(tabs)[0].id)
+      const first = coldFallbackTab(get(tabs))
+      // Selecting a cold tab would spawn its CLI two seconds after boot.
+      if (first?.cold) activeId.set(first.id)
+      else if (first) selectTab(first.id)
       else activeId.set(null)
     }
   })().finally(() => { sharedRefresh = null })
@@ -553,6 +638,7 @@ export async function restoreTabs(
   // restoring 标记让 schedulePersist 全程跳过 —— 避免「成功 tab 子集」覆盖 state.json
   // 导致失败 tab 的持久化项被永久清掉。结束后按成功与否决定是否补一次 persist。
   restoring = true
+  coldViewOpen = view?.open ?? null
   failedRestoreTabs = [] // 清空上次的,本次重新记录
   const shared = await sharedSessions().catch(() => [] as SharedSession[])
   // 纯决策层(restore_plan.ts):去重、shared 认领、runtime 拒绝、参数收窄、progress。
@@ -570,35 +656,12 @@ export async function restoreTabs(
           selectTab(tab.id); onRestored?.(tab); ok++; continue
         }
         if (step.kind === 'failed') throw new Error(step.reason)
-        if (step.kind === 'import') {
-          const opened = await view!.open(p).catch((error) => {
-            console.warn(`opening ${p.backend_key}@${p.cwd} in the view failed; resuming it as a terminal:`, error)
-            return null
-          })
-          if (opened) { onRestored?.(opened); ok++; continue }
-        }
-        // SpawnOptions 与 NewTabOptions 结构一致;endpointId 在纯决策层是
-        // 宽类型 EndpointIdLike,这里窄回 ipc.ts::EndpointId。
-        const restored = await newTab(p.backend_key, {
-          ...(step.options as NewTabOptions),
-          ...(p.dsh_session_id ? { dshSessionId: p.dsh_session_id } : {}),
-        })
-        if (p.title) {
-          tabs.update((arr) =>
-            arr.map((t) =>
-              t.id === restored.id
-                ? { ...t, title: p.title, titlePinned: p.title_pinned ?? false, workspaceTitle: p.workspace_title }
-                : t,
-            ),
-          )
-        }
-        // 还原用户选定的 avatar id(老 state.json 没这字段 → null → backend fallback)
-        if (p.avatar_id) {
-          tabs.update((arr) =>
-            arr.map((t) => (t.id === restored.id ? { ...t, avatarId: p.avatar_id! } : t)),
-          )
-        }
-        onRestored?.(restored)
+        // Cold restore: keep the saved tab as metadata only. `newTab` was the
+        // only spawn point; deferring it to selectTab() means a boot no longer
+        // starts one CLI per saved conversation.
+        const cold = coldTabFromStep(p, step.options, allocateColdId(), step.kind === 'import') as unknown as TabInfo
+        tabs.update((arr) => upsertSessionTab(arr, cold, sessionMetadata, true))
+        onRestored?.(cold)
         ok++
       } catch (e) {
         // 记录失败 tab,让 schedulePersist 合并落盘 —— 不让它从 state.json 永久消失
@@ -609,6 +672,9 @@ export async function restoreTabs(
   } finally {
     restoring = false
   }
+  // Point activeId at a real tab without selectTab(): the boot itself must
+  // not activate (and therefore spawn) a cold tab.
+  if (get(activeId) == null && get(tabs).length) activeId.set(get(tabs)[0].id)
   // 全部成功 → 清空失败列表 + 补一次 persist 落盘最新状态。
   // 有失败 → 失败 tab 留在 failedRestoreTabs,后续 schedulePersist 会合并它们落盘。
   const { clearFailed, persist } = finalizeRestore(steps.length, ok)
@@ -624,7 +690,7 @@ export function waitForRestoredTabsReady(ids: SessionId[]): Promise<void> {
     const unsubscribe = tabs.subscribe((current) => {
       const ready = ids.every((id) => {
         const tab = current.find((item) => item.id === id)
-        return !tab || tab.status === 'idle' || tab.status === 'busy' || tab.status === 'exited'
+        return !tab || coldTabReady(tab)
       })
       if (ready) {
         // writable.subscribe invokes this callback synchronously before assigning unsubscribe.
@@ -723,6 +789,9 @@ export async function duplicateTab(id: SessionId) {
 export async function restoreTab(id: SessionId) {
   const src = get(tabs).find((t) => t.id === id)
   if (!src || !src.sessionId) return
+  // A cold tab has no CLI to restart. Delegate to the single activation path so
+  // repeated menu clicks stay idempotent and keep the ACP->PTY fallback.
+  if (src.cold) { await ensureTabStarted(id); return }
   const oldIndex = get(tabs).findIndex((t) => t.id === id)
   const model = src.model && src.model !== 'auto' ? sanitizeModelName(src.model) || null : null
   const restored = await newTab(src.backendKey, {
