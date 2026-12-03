@@ -376,7 +376,7 @@ impl ExtensionHost {
             if let Some(app) = &app {
                 let _ = app.emit(
                     PROGRESS_EVENT,
-                    serde_json::json!({"id": extension, "message": progress.message, "step": progress.step, "total": progress.total}),
+                    serde_json::json!({"id": extension, "message": progress.message, "step": progress.step, "total": progress.total, "percent": progress.percent}),
                 );
             }
         });

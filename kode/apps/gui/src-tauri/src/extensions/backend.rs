@@ -4,7 +4,8 @@
 //! the child exits when its held-open stdin reaches EOF, so a crashed or
 //! killed GUI never leaves extension servers behind. Before it is ready a
 //! backend may print progress lines
-//! (`{"type":"kode.extension.progress","message":..,"step":1,"total":3}`),
+//! (`{"type":"kode.extension.progress","message":..,"step":1,"total":3}`,
+//! optionally with `"percent"`),
 //! which Kode shows while the user waits. Other stdout/stderr lines are kept
 //! in a short ring buffer for the Extensions settings page.
 
@@ -41,6 +42,10 @@ pub struct Progress {
     pub step: Option<u32>,
     #[serde(default)]
     pub total: Option<u32>,
+    /// Completion of the current step in 0..=100, when it is measurable
+    /// (a download); the UI shows an indeterminate bar otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -371,10 +376,38 @@ fn node_download_urls(archive: &str) -> Vec<String> {
     ]
 }
 
-fn download_file(url: &str, dest: &Path) -> Result<(), String> {
+/// `Content-Length` of the final response after redirects, if the server
+/// reports one. Only used to scale the download progress bar.
+#[cfg(unix)]
+fn remote_size(url: &str) -> Option<u64> {
+    let output = Command::new("curl")
+        .hide_console()
+        .args(["-fsSIL", "--connect-timeout", "10", "--max-time", "20"])
+        .arg(url)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    // Each redirect hop prints its own headers; the last length wins.
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if !name.trim().eq_ignore_ascii_case("content-length") {
+                return None;
+            }
+            value.trim().parse::<u64>().ok()
+        })
+        .last()
+        .filter(|size| *size > 0)
+}
+
+/// Downloads `url` to `dest`, reporting `(bytes so far, total if known)`.
+fn download_file(url: &str, dest: &Path, on_bytes: &dyn Fn(u64, Option<u64>)) -> Result<(), String> {
     #[cfg(unix)]
     {
-        let output = Command::new("curl")
+        let total = remote_size(url);
+        let mut child = Command::new("curl")
             .hide_console()
             .args(["-fsSL", "--retry", "2", "--connect-timeout", "15", "-o"])
             .arg(dest)
@@ -382,12 +415,26 @@ fn download_file(url: &str, dest: &Path) -> Result<(), String> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .output()
+            .spawn()
             .map_err(|e| format!("failed to run curl: {e}"))?;
-        if !output.status.success() {
+        // curl writes straight into `dest`, so its size is the progress.
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    on_bytes(std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0), total);
+                    thread::sleep(Duration::from_millis(250));
+                }
+                Err(e) => return Err(format!("failed to wait for curl: {e}")),
+            }
+        };
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("failed to read curl output: {e}"))?;
+        if !status.success() {
             let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
             return Err(if err.is_empty() {
-                format!("curl exited with {}", output.status)
+                format!("curl exited with {status}")
             } else {
                 err
             });
@@ -396,6 +443,7 @@ fn download_file(url: &str, dest: &Path) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
+        let _ = on_bytes;
         let script = format!(
             "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -UseBasicParsing -Uri '{}' -OutFile '{}'",
             url.replace('\'', "''"),
@@ -489,10 +537,12 @@ fn provision_managed_node(
     let folder_name = format!("node-v{MANAGED_NODE_VERSION}-{slug}");
     let archive_name = format!("{folder_name}.{ext}");
 
+    let message = format!("正在下载 dsh 专用 Node.js {MANAGED_NODE_VERSION} 运行环境（仅首次）");
     on_progress(Progress {
-        message: format!("正在自动安装 dsh 专用 Node.js {MANAGED_NODE_VERSION} 运行环境（仅首次）"),
+        message: message.clone(),
         step: Some(1),
         total: Some(4),
+        percent: None,
     });
 
     let parent = target.parent().unwrap_or(data_dir);
@@ -506,7 +556,19 @@ fn provision_managed_node(
         let mut downloaded = false;
         for url in node_download_urls(&archive_name) {
             tracing::info!(target: "extension", %url, "downloading managed Node.js runtime");
-            match download_file(&url, &archive_path) {
+            let report = |done: u64, total: Option<u64>| {
+                let mb = |bytes: u64| bytes as f64 / 1_048_576.0;
+                on_progress(Progress {
+                    message: match total {
+                        Some(total) => format!("{message} · {:.1} / {:.1} MB", mb(done), mb(total)),
+                        None => format!("{message} · {:.1} MB", mb(done)),
+                    },
+                    step: Some(1),
+                    total: Some(4),
+                    percent: total.map(|total| (done as f64 * 100.0 / total as f64).min(100.0) as f32),
+                });
+            };
+            match download_file(&url, &archive_path, &report) {
                 Ok(()) => {
                     downloaded = true;
                     break;
@@ -523,6 +585,12 @@ fn provision_managed_node(
             ));
         }
 
+        on_progress(Progress {
+            message: format!("正在解压 Node.js {MANAGED_NODE_VERSION} 运行环境"),
+            step: Some(1),
+            total: Some(4),
+            percent: None,
+        });
         extract_archive(&archive_path, &staging, ext)?;
         let extracted = staging.join(&folder_name);
         let (staged_node, _) = managed_node_paths(&extracted);

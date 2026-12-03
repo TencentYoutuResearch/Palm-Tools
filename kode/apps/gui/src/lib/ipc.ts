@@ -1719,7 +1719,7 @@ export interface ExtensionInfo {
   running: { url: string; pid: number } | null
 }
 export type ExtensionRect = { x: number; y: number; width: number; height: number }
-export type ExtensionProgress = { id: string; message: string; step: number | null; total: number | null }
+export type ExtensionProgress = { id: string; message: string; step: number | null; total: number | null; percent?: number | null }
 export type ExtensionUiMessage =
   | { type: 'badge'; extension: string; panel: string; count: number }
   | { type: 'notify'; extension: string; title: string; body: string; severity: 'info' | 'success' | 'warning' | 'error'; panel: string | null }

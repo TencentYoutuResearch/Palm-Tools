@@ -6,6 +6,7 @@
    * view's runtime; its own progress shows under the `start` step.
    */
   import Icon from './Icon.svelte'
+  import { onMount } from 'svelte'
   import { extensionProgress } from './extensions'
   import type { SwitchProgress, SwitchStep } from './runtime_switch'
   import { currentLocale, t } from './i18n'
@@ -27,6 +28,25 @@
 
   const currentIndex = $derived(progress.steps.indexOf(progress.current))
   const startup = $derived(progress.extension ? $extensionProgress[progress.extension] : undefined)
+  const startupPercent = $derived(startup?.percent == null ? null : Math.max(0, Math.min(100, startup.percent)))
+  // Determinate only when something is measurable: a download, or how many
+  // conversations have moved. Otherwise the bar runs indeterminate.
+  const barPercent = $derived(
+    progress.current === 'start'
+      ? startupPercent
+      : progress.count && progress.count.total > 0
+        ? (progress.count.current / progress.count.total) * 100
+        : null,
+  )
+
+  // Installs can sit on one step for minutes; a ticking clock shows it is alive.
+  const startedAt = Date.now()
+  let elapsed = $state(0)
+  onMount(() => {
+    const timer = setInterval(() => (elapsed = Math.floor((Date.now() - startedAt) / 1000)), 1000)
+    return () => clearInterval(timer)
+  })
+  const elapsedLabel = $derived(elapsed < 60 ? `${elapsed}s` : `${Math.floor(elapsed / 60)}m ${elapsed % 60}s`)
 </script>
 
 <div class="switch-overlay" role="status" aria-live="polite">
@@ -34,7 +54,19 @@
     <div class="head">
       <Icon name={progress.to === 'view' ? 'message-square' : 'terminal'} size={16} />
       <span>{progress.to === 'view' ? tr('extensions.progress.toView', { name: progress.viewTitle }) : tr('extensions.progress.toTui')}</span>
-      {#if progress.count}<small class="count">{progress.count.current}/{progress.count.total}</small>{/if}
+      <small class="count">
+        {#if progress.count}{progress.count.current}/{progress.count.total} · {/if}{elapsedLabel}
+      </small>
+    </div>
+    <div
+      class="bar"
+      class:indeterminate={barPercent == null}
+      role="progressbar"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={barPercent == null ? undefined : Math.round(barPercent)}
+    >
+      <span style:width={barPercent == null ? undefined : `${barPercent}%`}></span>
     </div>
     {#if progress.title}<p class="session">{progress.title}</p>{/if}
     <ol>
@@ -95,7 +127,36 @@
     font-weight: var(--fw-med);
     font-variant-numeric: tabular-nums;
   }
-  .head + ol {
+  .bar {
+    position: relative;
+    height: 4px;
+    margin-top: var(--sp-3);
+    border-radius: 2px;
+    background: var(--bd-muted);
+    overflow: hidden;
+  }
+  .bar span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--acc);
+    transition: width 0.25s ease;
+  }
+  .bar.indeterminate span {
+    position: absolute;
+    width: 30%;
+    animation: slide 1.2s ease-in-out infinite;
+  }
+  @keyframes slide {
+    from {
+      left: -30%;
+    }
+    to {
+      left: 100%;
+    }
+  }
+  .bar + ol,
+  .bar + .session {
     margin-top: var(--sp-3);
   }
   .session {
