@@ -14,7 +14,10 @@ import '../glass.dart';
 import '../palm/palm_capture_screen.dart';
 
 class PairScreen extends ConsumerStatefulWidget {
-  const PairScreen({super.key});
+  const PairScreen({super.key, this.openScanner = false, this.pendingLogin});
+
+  final bool openScanner;
+  final QrLoginHandoff? pendingLogin;
 
   @override
   ConsumerState<PairScreen> createState() => _PairScreenState();
@@ -29,6 +32,152 @@ class _PairScreenState extends ConsumerState<PairScreen> {
   final _serverCtrl = TextEditingController();
   final _pairingIdCtrl = TextEditingController();
   final _secretCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _scanning = widget.openScanner;
+    final pending = widget.pendingLogin;
+    if (pending != null &&
+        ref.read(accountProvider)?.serverUrl == pending.relayUrl) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _approveQrLogin(pending);
+      });
+    }
+  }
+
+  Future<void> _approveQrLogin(QrLoginHandoff handoff) async {
+    if (_claiming) return;
+    final account = ref.read(accountProvider);
+    if (account == null ||
+        AccountClient.normalizeServerUrl(account.serverUrl) !=
+            handoff.relayUrl) {
+      context.push('/login', extra: handoff);
+      return;
+    }
+    setState(() {
+      _claiming = true;
+      _scanning = false;
+      _error = null;
+    });
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => Dialog(
+          backgroundColor: Colors.transparent,
+          child: GlassSurface(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Approve sign-in for "${handoff.deviceName ?? 'Kode CLI'}"?',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 8),
+                Text(handoff.relayUrl),
+                const SizedBox(height: 16),
+                Wrap(
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      child: const Text('Approve sign-in'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      final notifier = ref.read(accountProvider.notifier);
+      final session = await notifier.ensureFresh();
+      if (!mounted) return;
+      if (session == null || session.userId != account.userId) {
+        throw const FormatException(
+          'Your account session changed. Sign in and scan again.',
+        );
+      }
+      final client = ref.read(accountClientProvider);
+      final before = {
+        for (final device in await client.devices(session))
+          device.deviceId: device.online,
+      };
+      if (!mounted) return;
+      await client.approveQrLogin(session, handoff);
+      for (var attempt = 0; attempt < 12 && mounted; attempt++) {
+        if (attempt > 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+        }
+        if (!mounted) return;
+        final devices = await client.devices(session);
+        if (!mounted) return;
+        final candidates = devices
+            .where(
+              (device) =>
+                  device.online &&
+                  before[device.deviceId] != true &&
+                  (handoff.deviceName == null ||
+                      device.name == handoff.deviceName),
+            )
+            .toList();
+        if (candidates.length != 1) continue;
+        final endpoint = session.endpointFor(candidates.single);
+        final storage = ref.read(endpointStorageProvider);
+        await storage.save(endpoint);
+        final collection = await storage.loadCollection();
+        if (!mounted) return;
+        ref.read(savedEndpointsProvider.notifier).state = collection.endpoints;
+        ref.read(endpointProvider.notifier).state = endpoint;
+        context.go('/sessions');
+        return;
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Sign-in approved. Select your host when it appears in Devices.',
+            ),
+          ),
+        );
+        context.go('/devices');
+      }
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.detail);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'Could not complete CLI sign-in. Check the relay and host.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _claiming = false);
+    }
+  }
+
+  bool _handleQr(String raw) {
+    final login = QrLoginHandoff.tryParseUri(raw);
+    final palm = PalmHandoff.tryParse(raw);
+    final pair = PairingInvite.tryParseUri(raw);
+    if (login == null && palm == null && pair == null) return false;
+    setState(() => _scanning = false);
+    if (login != null) {
+      _approveQrLogin(login);
+    } else if (palm != null) {
+      _approvePalmHandoff(palm);
+    } else {
+      _claim(pair!);
+    }
+    return true;
+  }
 
   @override
   void dispose() {
@@ -85,11 +234,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
   }
 
   Future<void> _claimManual() async {
-    final invite = PairingInvite.tryParseUri(_serverCtrl.text.trim());
-    if (invite != null) {
-      await _claim(invite);
-      return;
-    }
+    if (_handleQr(_serverCtrl.text.trim())) return;
     final serverUrl = _serverCtrl.text.trim().replaceAll(RegExp(r'/+$'), '');
     final pairingId = _pairingIdCtrl.text.trim();
     final secret = _secretCtrl.text.trim();
@@ -151,7 +296,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
             _buildPermissionCard(colors),
             const SizedBox(height: 20),
             Text(
-              'Paste a pairing link or enter a code',
+              'Paste a Kode link or enter a pairing code',
               style: TextStyle(
                 color: colors.primary,
                 fontWeight: FontWeight.w700,
@@ -160,7 +305,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
             ),
             const SizedBox(height: 8),
             _input(
-              label: 'Sync server URL or pairing link',
+              label: 'Server URL or Kode link',
               controller: _serverCtrl,
               hint: 'https://sync.example.com',
               keyboardType: TextInputType.url,
@@ -250,7 +395,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Scan a pairing QR code',
+            'Scan a Kode QR code',
             style: TextStyle(
               color: colors.primary,
               fontSize: 16,
@@ -356,21 +501,11 @@ class _PairScreenState extends ConsumerState<PairScreen> {
               if (!_scanning || _claiming) return;
               final raw = result.text;
               if (raw == null || raw.isEmpty) return;
-              final handoff = PalmHandoff.tryParse(raw);
-              if (handoff != null) {
-                setState(() => _scanning = false);
-                _approvePalmHandoff(handoff);
-                return;
-              }
-              final invite = PairingInvite.tryParseUri(raw);
-              if (invite == null) {
+              if (!_handleQr(raw)) {
                 setState(
-                  () => _error = 'This is not a kode cloud pairing QR code.',
+                  () => _error = 'Scan a Kode pairing or sign-in QR code.',
                 );
-                return;
               }
-              setState(() => _scanning = false);
-              _claim(invite);
             },
           ),
           Positioned(
