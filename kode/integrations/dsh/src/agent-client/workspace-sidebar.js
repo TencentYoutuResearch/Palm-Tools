@@ -116,9 +116,9 @@
         const response = await fetch(`/api/kode/project-hosts?view=directory&current=${encodeURIComponent(host)}`, { credentials: 'same-origin', cache: 'no-store' })
         if (!response.ok) throw new Error('会话目录暂不可用')
         const value = await parseHostJson(response)
-        if (workspacePending === read) workspaceSnapshot = { ...value, error: '' }
+        if (workspacePending === read) workspaceSnapshot = { ...value, settledHost: host, error: '' }
       } catch (error) {
-        if (workspacePending === read) workspaceSnapshot = { ...workspaceSnapshot, error: error.message }
+        if (workspacePending === read) workspaceSnapshot = { ...workspaceSnapshot, settledHost: host, error: error.message }
       } finally {
         if (workspacePending === read) {
           workspacePending = undefined
@@ -133,6 +133,47 @@
     return useSyncExternalStore(workspaceDirectoryStore.subscribe, workspaceDirectoryStore.getSnapshot)
   }
   const foreignId = (hostId, id) => `kode-host:${encodeURIComponent(hostId)}/${encodeURIComponent(id)}`
+  function workspacePreferenceKeys(state) {
+    // The native store publishes new maps even for a no-op prune. Subscribe
+    // only to their keys so expanding or reordering a group cannot trigger it.
+    return JSON.stringify([...new Set([...Object.keys(state.groupExpansion ?? {}), ...Object.keys(state.sessionOrderByAccount ?? {})])].sort())
+  }
+  function workspacePreferenceActions(actions, native, directory, hostId, savedKeys) {
+    if (!actions?.retainAccountKeys) return actions
+    return { ...actions, retainAccountKeys(renderedKeys) {
+      if (!hostId || directory.settledHost !== hostId || directory.current !== hostId || directory.error ||
+          native.phase !== 'ready' || native.state !== 'idle' || !directory.hosts.some(host => host.id === hostId)) return
+      const saved = JSON.parse(savedKeys)
+      if (!saved.length) return
+      const keep = new Set(renderedKeys), unavailable = []
+      const includeWorkspace = (host, id) => {
+        // The active Host uses raw IDs; the same workspace is qualified when
+        // browsing from a different Host. Both forms can have preferences.
+        keep.add(id)
+        keep.add(foreignId(host, id))
+      }
+      for (const row of native.items) includeWorkspace(hostId, row.workspaceId)
+      const now = Date.now()
+      for (const host of directory.hosts) {
+        keep.add(`kode-host-status:${encodeURIComponent(host.id)}`)
+        for (const row of host.workspaces ?? []) includeWorkspace(host.id, row.id)
+        // ProjectHosts serves the previous SSH directory while its 10s cache
+        // revalidates. Only the local read and the active native baseline are live.
+        const age = now - host.checkedAt
+        const fresh = host.id === 'local' || host.id === hostId || (age >= 0 && age < 10_000)
+        if (!fresh || host.status !== 'online' || !Array.isArray(host.workspaces)) unavailable.push(`kode-host:${encodeURIComponent(host.id)}/`)
+      }
+      if (unavailable.length) {
+        // An unavailable Host can own an unqualified saved ID, even while a
+        // different Host is active. Its absence is only conclusive on reconnect.
+        for (const key of saved) {
+          if (key.startsWith('kode-host-status:')) continue
+          if (!key.startsWith('kode-host:') || unavailable.some(prefix => key.startsWith(prefix))) keep.add(key)
+        }
+      }
+      if (saved.some(key => !keep.has(key))) actions.retainAccountKeys([...keep])
+    } }
+  }
   const cssString = value => `"${Array.from(String(value), ch => `\\${ch.codePointAt(0).toString(16)} `).join('')}"`
   const avatarStateRank = { ongoing: 1, done: 2, awaiting: 3 }
   function preferredAvatarState(...states) {
@@ -310,6 +351,25 @@
           key === 'retainedBy' || (Object.hasOwn(previous, key) && Object.is(previous[key], row[key])))
       })
   }
+  // The native catalogs and the saved CLI directory are independent. A cold
+  // native list may already contain the restored session while both still load.
+  function useWorkspaceFirstPaint(host, sessions, workspaces, directory) {
+    const nativeReady = sessions.phase !== 'pending' && workspaces.phase !== 'pending'
+    const directorySettled = directory.settledHost === host
+    const ownDirectory = directorySettled && !directory.error && directory.current === host &&
+      directory.hosts.some(row => row.id === host && row.status === 'online')
+    const ready = directorySettled && (nativeReady || workspaces.state === 'error')
+    const [presented, setPresented] = useState(ready)
+    useEffect(() => {
+      if (presented) return
+      if (ready) { setPresented(true); return }
+      // If one service stalls, the usable catalog must remain reachable.
+      if (!nativeReady && !ownDirectory) return
+      const timer = setTimeout(() => setPresented(true), 2500)
+      return () => clearTimeout(timer)
+    }, [host, presented, ready, nativeReady, ownDirectory])
+    return presented
+  }
   function FederatedWorkspaceBrowser({ native, slots, ...props }) {
     const treeRoot = React.useRef(null)
     const data = useWorkspaceDirectory(), [error, setError] = useState(''), [notice, setNotice] = useState(null), [busy, setBusy] = useState(false), [resumeTarget, setResumeTarget] = useState(null), [resumeQuery, setResumeQuery] = useState('')
@@ -343,6 +403,7 @@
     const source = props.useSessions(state => state, sameWorkspaceSessionList), workspaceSource = props.useWorkspaces(state => state)
     const previousMembers = React.useRef(null)
     const currentHost = transport?.current ?? data.current
+    const firstPaint = useWorkspaceFirstPaint(currentHost, source, workspaceSource, data)
     const rememberHost = currentHost === data.current && !transport?.getSnapshot?.().switching ? currentHost : null
     const bots = useBots()
     const accountDevices = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
@@ -350,6 +411,9 @@
       ? accountDevices.devices.find(d => d.device_id === accountDevices.activeDeviceId) ?? { device_id: accountDevices.activeDeviceId, name: accountDevices.activeDeviceId, online: false }
       : null
     const archivedFilter = props.useStore?.(state => state.archivedFilter) ?? 'default'
+    const savedWorkspaceKeys = props.useStore?.(workspacePreferenceKeys) ?? '[]'
+    const workspaceActions = React.useMemo(() => workspacePreferenceActions(props.actions, workspaceSource, data, rememberHost, savedWorkspaceKeys),
+      [props.actions, workspaceSource, data, rememberHost, savedWorkspaceKeys])
     const liveSessionKey = source.ids.filter(id => !source.byId[id]?.blank).sort().join('\0')
     const archivedSessionKey = workspaceSource.archivedSessionIds.join('\0')
     useEffect(() => { void refreshWorkspaceDirectory() }, [archivedSessionKey, liveSessionKey])
@@ -578,7 +642,9 @@
       const selector = `[data-row-key=${cssString('session:'+id)}]>span:nth-child(3)`
       return `${selector}{font-size:0;visibility:hidden}${selector}::after{content:"已保存";font-size:12px;visibility:visible}`
     }).join('\n')
-    return h('div', { className: 'kode-unified-workspaces', 'aria-busy': busy, ref: treeRoot },
+    const waitingForTree = !firstPaint && !activeRemoteDevice && props.wide !== false
+    return h('div', { className: 'kode-unified-workspaces', 'aria-busy': busy || waitingForTree, 'data-kode-tree-pending': waitingForTree || undefined, ref: treeRoot },
+      waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
       !activeRemoteDevice && h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
         archivedSessionIds: merged.workspaces.archivedSessionIds }),
       !activeRemoteDevice && h('style', null, remoteCss + savedCss),
@@ -586,7 +652,7 @@
         onDone: () => setNotice(current => current?.id === notice.id ? null : current) }),
       activeRemoteDevice
         ? h(RemoteDeviceSidebar, { device: activeRemoteDevice, wide: props.wide !== false })
-        : h(native, { ...props, useSessions: selector => selector(merged.sessions), useWorkspaces: selector => selector(merged.workspaces), open, renderSlot, requestSessionRename: requestRename,
+        : h(native, { ...props, actions: workspaceActions, useSessions: selector => selector(merged.sessions), useWorkspaces: selector => selector(merged.workspaces), open, renderSlot, requestSessionRename: requestRename,
         startSession: (id, options) => {
           const route = merged.routes.get(id)
           if (route?.placeholder) return void navigate(route.hostId, { create: true })

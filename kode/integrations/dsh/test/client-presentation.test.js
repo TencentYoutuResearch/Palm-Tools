@@ -23,7 +23,7 @@ function client(directoryData = { current: 'local', hosts: [] }, windowPropertie
     ...reactHooks,
   }
   const primitives = new Proxy({}, { get: (_object, key) => primitiveOverrides[key] ?? key })
-  vm.runInNewContext(source, { window: { addEventListener() {}, removeEventListener() {}, ...windowProperties, __ModuleLoader__: { load: definition => { plugin = definition.factory(name => name === 'react' ? react : primitives) } } },
+  vm.runInNewContext(source, { setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout, window: { addEventListener() {}, removeEventListener() {}, ...windowProperties, __ModuleLoader__: { load: definition => { plugin = definition.factory(name => name === 'react' ? react : primitives) } } },
     AbortController, setInterval: () => 0, clearInterval() {}, fetch: async (url, options) => { if (options?.body) requests.push(JSON.parse(options.body)); return { ok: true, json: async () => String(url).includes('/api/kode/agents') && windowProperties.agentDirectory ? windowProperties.agentDirectory : String(url).includes('view=directory') ? directoryData : ({ nodeId: 'local', skills: windowProperties.skillFixtures ?? [], sessions: [{ address: { node_id: 'worker.example', session_id: 'session-same-id' }, title: '架构评审会话' }] }) } }, document: { createElement: () => ({ remove() {} }), head: { append() {} } }, ...globals,
   })
   const entries = name => [...(name === 'sidebar.settings' ? [shell] : name === 'sidebar.workspaces' ? [workspaceShell] : name==='conversation.view'?[chatShell]:[]), ...registry.filter(row => row.options.name === name), ...(name === 'conversation.chat.node' ? nodeSeats.values() : [])]
@@ -1040,6 +1040,39 @@ test('native archive filters receive local, saved and remote archive IDs', async
   assert.deepEqual(Array.from(badge.props.archivedSessionIds), ['saved:closed', 'live-closed', 'kode-host:ssh/remote-closed'])
   await archives.unarchiveSession('kode-host:ssh/remote-closed')
   assert.deepEqual(c.requests.at(-1), { action: 'host-operation', id: 'ssh', operation: 'unarchive-session', args: { sessionId: 'remote-closed' } })
+})
+
+test('first workspace paint joins native and saved catalogs once, with a usable fallback for a stalled peer', () => {
+  const wait = { phase: 'pending' }, loaded = { phase: 'ready' }
+  const cold = { current: 'local', hosts: [] }
+  const directory = { current: 'local', settledHost: 'local', hosts: [{ id: 'local', status: 'online' }] }
+  let presented, timer, cleanup
+  const scope = {
+    useState(initial) { presented ??= initial; return [presented, value => { presented = value }] },
+    useEffect(effect) { cleanup?.(); cleanup = effect() },
+    setTimeout(callback) { timer = callback; return callback },
+    clearTimeout() { timer = undefined },
+  }
+  vm.runInNewContext(source.slice(source.indexOf('  function useWorkspaceFirstPaint('), source.indexOf('  function FederatedWorkspaceBrowser(')), scope)
+  const paint = (session, workspace, data, host = 'local') => scope.useWorkspaceFirstPaint(host, session, workspace, data)
+  assert.equal(paint(wait, wait, cold), false)
+  assert.equal(timer, undefined)
+  assert.equal(paint(loaded, loaded, cold), false)
+  assert.equal(typeof timer, 'function')
+  paint(loaded, loaded, directory)
+  assert.equal(presented, true)
+  assert.equal(timer, undefined)
+  assert.equal(paint(loaded, wait, cold), true, 'a later refresh keeps the tree visible')
+  presented = undefined
+  assert.equal(paint(loaded, loaded, directory), true, 'warm remount')
+  presented = undefined
+  assert.equal(paint(wait, wait, directory, 'ssh'), false)
+  assert.equal(timer, undefined, 'the local directory cannot release a cold SSH view')
+  assert.equal(paint(wait, wait, directory), false)
+  timer()
+  assert.equal(presented, true, 'an available Kode directory survives a stalled native stream')
+  presented = undefined
+  assert.equal(paint(loaded, loaded, { ...cold, settledHost: 'local', error: 'offline' }), true)
 })
 
 test('workspace subscription ignores background session references and still publishes navigation and catalog changes', () => {
