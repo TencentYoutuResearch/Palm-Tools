@@ -13,7 +13,7 @@
 import { get, writable } from 'svelte/store'
 import { invoke } from '@tauri-apps/api/core'
 import { ENDPOINT_LOCAL, extensionIpc, ipc, type PersistedTab, type SessionId } from './ipc'
-import { activeId, closeTab, mountedIds, newTab, selectTab, syncSharedSessions, tabs, type TabInfo } from './sessions'
+import { activeId, adoptColdTab, closeTab, mountedIds, newTab, selectTab, syncSharedSessions, tabs, type TabInfo } from './sessions'
 import { sessionViews, viewForRuntime, type SessionViewTarget } from './extensions'
 import {
   batchCurrentStep,
@@ -489,6 +489,27 @@ async function dropCopy(tab: TabInfo) {
   if (get(activeId) === tab.id) activeId.set(null)
 }
 
+/**
+ * Saved tabs not opened yet have no CLI to stop: the view imports them as
+ * they are. Without this they would stay terminals after a switch, since the
+ * regular move only takes settled, running conversations.
+ */
+async function openColdInView(target: SessionViewTarget) {
+  const failed = get(migrationFailures)
+  const cold = get(tabs).filter((tab) => tab.cold && tab.coldLaunch && !tab.sharedRuntime
+    && tab.endpointId?.kind !== 'remote' && !!tab.sessionId && !!tab.cwd
+    && target.view.backends.includes(tab.backendKey) && !failed[nativeKey(tab)])
+  await runPool(cold, VIEW_IMPORT_CONCURRENCY, async (tab) => {
+    if (get(uiMode) !== 'view') return
+    try {
+      const opened = await openInView(tab.coldLaunch!.persisted as PersistedTab)
+      if (opened && get(tabs).some((t) => t.id === tab.id && t.cold)) adoptColdTab(tab.id, opened)
+    } catch (error) {
+      migrationFailures.update((all) => ({ ...all, [nativeKey(tab)]: error instanceof Error ? error.message : String(error) }))
+    }
+  })
+}
+
 async function moveAll(mode: UiMode, announce: boolean, target: SessionViewTarget) {
   const failed = get(migrationFailures)
   let due = get(tabs).filter((tab) =>
@@ -515,6 +536,7 @@ async function moveAll(mode: UiMode, announce: boolean, target: SessionViewTarge
     const saved = await ipc.getPersistedTabs().catch(() => null)
     await syncSharedSessions()
     if (saved) await alignSharedTabs([...before, ...saved])
+    await openColdInView(target)
   }
   if (get(uiMode) !== mode) return
   const liveById = new Map(get(tabs).map((tab) => [tab.id, tab]))

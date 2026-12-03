@@ -226,8 +226,13 @@ export function ensureTabStarted(id: SessionId): Promise<SessionId> | null {
   const job = (async () => {
     // A shared runtime may have claimed this native thread while we were cold.
     await syncSharedSessions().catch(() => {})
-    const claimed = get(tabs).find((t) => t.id === id && !t.cold)
-    if (claimed) return claimed.id
+    // A placeholder never turns live under its own (negative) id, so look for
+    // a runtime tab driving the same native thread instead of spawning a
+    // second writer for it.
+    const claimed = tab.sessionId
+      ? get(tabs).find((t) => !t.cold && t.sharedRuntime && t.backendKey === tab.backendKey && t.sessionId === tab.sessionId)
+      : undefined
+    if (claimed) { replaceColdTabId(id, claimed.id); return claimed.id }
     if (launch.importInView && coldViewOpen) {
       const opened = await coldViewOpen(launch.persisted as PersistedTab).catch(() => null)
       if (opened) { replaceColdTabId(id, opened.id, opened); return opened.id }
@@ -255,6 +260,12 @@ export function ensureTabStarted(id: SessionId): Promise<SessionId> | null {
   return job
 }
 
+/** A cold tab the view runtime opened directly (a mode switch): it never
+ *  had a CLI, so there is nothing to stop before swapping it in. */
+export function adoptColdTab(coldId: SessionId, opened: TabInfo) {
+  replaceColdTabId(coldId, opened.id, opened)
+}
+
 /** Swap a cold placeholder for the live tab, preserving user-owned metadata. */
 function replaceColdTabId(oldId: SessionId, newId: SessionId, opened?: TabInfo) {
   const cold = get(tabs).find((t) => t.id === oldId)
@@ -266,10 +277,14 @@ function replaceColdTabId(oldId: SessionId, newId: SessionId, opened?: TabInfo) 
     ...(cold.avatarId != null ? { avatarId: cold.avatarId } : {}),
     ...(cold.dshSessionId ? { dshSessionId: cold.dshSessionId } : {}),
   }
-  tabs.update((arr) => opened
+  // `session-created` may already have upserted and mounted the live id, so
+  // never let the swap produce a second entry for it (each-block keys).
+  tabs.update((arr) => opened && !arr.some((t) => t.id === newId)
     ? arr.map((t) => t.id === oldId ? { ...opened, ...patch } : t)
     : arr.filter((t) => t.id !== oldId).map((t) => t.id === newId ? { ...t, ...patch } : t))
-  mountedIds.update((arr) => arr.map((x) => x === oldId ? newId : x))
+  mountedIds.update((arr) => arr.includes(newId)
+    ? arr.filter((x) => x !== oldId)
+    : arr.map((x) => x === oldId ? newId : x))
   sessionStatuses.delete(oldId)
   sessionMetadata.delete(oldId)
   if (get(activeId) === oldId) activeId.set(newId)
@@ -656,6 +671,16 @@ export async function restoreTabs(
           selectTab(tab.id); onRestored?.(tab); ok++; continue
         }
         if (step.kind === 'failed') throw new Error(step.reason)
+        // The view lists only what its runtime holds, so a cold placeholder
+        // would leave the conversation missing there. Importing only registers
+        // it with dsh; the CLI still starts on first use.
+        if (step.kind === 'import' && view) {
+          const opened = await view.open(p).catch((error) => {
+            console.warn(`opening ${p.backend_key}@${p.cwd} in the view failed; keeping it as a terminal tab:`, error)
+            return null
+          })
+          if (opened) { onRestored?.(opened); ok++; continue }
+        }
         // Cold restore: keep the saved tab as metadata only. `newTab` was the
         // only spawn point; deferring it to selectTab() means a boot no longer
         // starts one CLI per saved conversation.
