@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import 'src/api/account_client.dart';
 import 'src/platform/watch_link.dart';
 import 'src/state/providers.dart';
 import 'src/ui/login/login_screen.dart';
@@ -49,8 +50,24 @@ final _routerProvider = Provider<GoRouter>((ref) {
     refreshListenable: _RouterRefresh(ref),
     routes: [
       GoRoute(path: '/loading', builder: (_, _) => const _LoadingScreen()),
-      GoRoute(path: '/pair', builder: (_, _) => const PairScreen()),
-      GoRoute(path: '/login', builder: (_, _) => const LoginScreen()),
+      GoRoute(
+        path: '/pair',
+        builder: (_, state) => PairScreen(
+          key: ValueKey(state.uri),
+          openScanner: state.uri.queryParameters['scan'] == '1',
+          pendingLogin: state.extra is QrLoginHandoff
+              ? state.extra as QrLoginHandoff
+              : null,
+        ),
+      ),
+      GoRoute(
+        path: '/login',
+        builder: (_, state) => LoginScreen(
+          pendingLogin: state.extra is QrLoginHandoff
+              ? state.extra as QrLoginHandoff
+              : null,
+        ),
+      ),
       GoRoute(path: '/devices', builder: (_, _) => const DevicesScreen()),
       GoRoute(path: '/workers', builder: (_, _) => const WorkersScreen()),
       GoRoute(path: '/sessions', builder: (_, _) => const SessionsScreen()),

@@ -16,7 +16,9 @@ import '../glass.dart';
 import '../palm/palm_capture_screen.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
-  const LoginScreen({super.key});
+  const LoginScreen({super.key, this.pendingLogin});
+
+  final QrLoginHandoff? pendingLogin;
 
   @override
   ConsumerState<LoginScreen> createState() => _LoginScreenState();
@@ -36,7 +38,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   @override
   void initState() {
     super.initState();
-    if (defaultRelayUrl.isEmpty) {
+    final handoff = widget.pendingLogin;
+    if (handoff != null) _serverCtrl.text = handoff.relayUrl;
+    if (_server.isEmpty) {
       _editRelay = true;
     } else {
       _loadMethods();
@@ -78,8 +82,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   void _checkRelay() {
-    final uri = Uri.tryParse(_server);
-    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+    if (!QrLoginHandoff.acceptsRelay(_server)) {
       throw ApiException(0, 'bad_url', 'Enter the relay\'s https:// address.');
     }
   }
@@ -178,7 +181,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Future<void> _finish(AccountSession session) async {
     await ref.read(accountProvider.notifier).signIn(session);
     ref.read(accountOnboardingProvider.notifier).state = true;
-    if (mounted) context.go('/devices');
+    if (!mounted) return;
+    final pending = widget.pendingLogin;
+    if (pending != null && pending.relayUrl == session.serverUrl) {
+      context.go('/pair?add=1&resume=1', extra: pending);
+    } else {
+      context.go('/devices');
+    }
   }
 
   @override
