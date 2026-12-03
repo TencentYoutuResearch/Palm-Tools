@@ -5,7 +5,7 @@ edition = "2021"
 description = "Console-based multi-tab AI session manager (frozen at v0.1.0-tui-final; depends on kode-core)"
 
 [[bin]]
-name = "kode"
+name = "kode-tui"
 path = "src/main.rs"
 
 [dependencies]
