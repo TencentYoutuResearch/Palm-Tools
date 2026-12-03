@@ -2846,11 +2846,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "tokio",
  "tokio-tungstenite 0.24.0",
  "tower-http 0.5.2",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 
@@ -2870,6 +2872,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "futures-util",
+ "kode-relay-protocol",
  "parking_lot",
  "reqwest 0.12.28",
  "rusqlite",

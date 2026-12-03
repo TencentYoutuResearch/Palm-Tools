@@ -506,7 +506,7 @@ pub(crate) async fn exchange(
     let identity = state.verify_provider(&req.provider_token).await?;
     let method = req
         .method
-        .filter(|m| matches!(m.as_str(), "email" | "palm" | "palmx"))
+        .filter(|m| matches!(m.as_str(), "email" | "palm" | "palmx" | "qr"))
         .unwrap_or_else(|| "email".into());
     let issued = sessions
         .start(

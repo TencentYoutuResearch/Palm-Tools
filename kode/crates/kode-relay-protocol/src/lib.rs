@@ -207,3 +207,11 @@ mod tests {
         ));
     }
 }
+
+pub const SETUP_KIND_MEMORY_PENDING: &str = "memory_pending";
+
+pub const SETUP_KIND_MEMORY_REVIEW: &str = "memory_review";
+
+pub const SETUP_KIND_MEMORY_SEARCH: &str = "memory_search";
+
+pub const SETUP_KIND_MEMORY_RECENT: &str = "memory_recent";

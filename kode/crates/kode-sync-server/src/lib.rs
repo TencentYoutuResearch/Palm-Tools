@@ -401,6 +401,10 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/v1/backends", get(mobile_setup::backends))
         .route("/api/v1/backends/:key/models", get(mobile_setup::models))
         .route("/api/v1/fs/list", get(mobile_setup::directories))
+        .route("/api/v1/memory/pending", get(mobile_setup::memory_pending))
+        .route("/api/v1/memory/pending/:id/review", post(mobile_setup::memory_review))
+        .route("/api/v1/memory/search", get(mobile_setup::memory_search))
+        .route("/api/v1/memory/recent", get(mobile_setup::memory_recent))
         .route("/api/v1/images/:id", get(mobile_setup::image))
         .route(
             "/api/v1/attachments",
@@ -1333,6 +1337,10 @@ fn handle_agent_frame(
             event,
         } => {
             if !state.sync_enabled(device_id)? {
+                return Ok(());
+            }
+            if local_session_id == 0 && event.kind == "memory.pending" {
+                state.publish(device_id, CloudEnvelope::new(0, "memory.pending", event.payload));
                 return Ok(());
             }
             persist_agent_event(state, device_id, &boot_id, local_session_id, event)?;
