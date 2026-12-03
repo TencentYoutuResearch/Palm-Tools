@@ -315,18 +315,23 @@
     const textarea = (term as any).textarea ?? (term as any)._core?.textarea
     if (windowsPlatform && textarea) {
       const onCompositionStart = () => imeOutput.begin()
-      const onCompositionEnd = () => {
+      const flushImeOutput = () => {
         const pending = imeOutput.end()
-        if (!pending) return
-        requestAnimationFrame(() => {
-          if (!destroyed && term) writeTerminalBytes(pending)
-        })
+        if (!pending || destroyed || !term) return
+        writeTerminalBytes(pending)
       }
+      const onCompositionEnd = () => flushImeOutput()
+      const onCompositionBlur = () => flushImeOutput()
+      const onWindowBlur = () => flushImeOutput()
       textarea.addEventListener('compositionstart', onCompositionStart, true)
       textarea.addEventListener('compositionend', onCompositionEnd, true)
+      textarea.addEventListener('blur', onCompositionBlur, true)
+      window.addEventListener('blur', onWindowBlur)
       disposeImeComposition = () => {
         textarea.removeEventListener('compositionstart', onCompositionStart, true)
         textarea.removeEventListener('compositionend', onCompositionEnd, true)
+        textarea.removeEventListener('blur', onCompositionBlur, true)
+        window.removeEventListener('blur', onWindowBlur)
       }
     }
     disposeCodexMouseSelection = installCodexMouseSelection(containerEl, term, {
