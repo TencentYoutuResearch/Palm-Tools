@@ -11,6 +11,25 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/windows') }}
 
 jobs:
+  headless:
+    name: Headless CLI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: kode
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kode
+      - run: cargo build --locked -p kode-cli -p kode-memory
+      - run: cargo test --locked -p kode-cli -p kode-bridge -p kode-relay -p kode-sync-server -p kode-memory -- --test-threads=1
+
   rust:
     runs-on: macos-15
     defaults:
