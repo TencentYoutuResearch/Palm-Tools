@@ -1145,6 +1145,35 @@ pub async fn kill_session(
     transport.kill(id).await.map_err(String::from)
 }
 
+/// main 窗口没了但 Kode 还在运行:把 CLI 跑在本进程里的会话按"关掉标签页"的
+/// 方式结束,免得之后重开的窗口冷恢复时,在同一段会话旁边再拉起一个 CLI。
+/// 远端 endpoint 和共享运行时的会话不在本进程,不在这里动。
+#[cfg(target_os = "macos")]
+pub(crate) async fn end_local_sessions(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let state = app.state::<AppState>();
+    let Ok(transport) = get_transport(&state, &EndpointId::Local) else {
+        return;
+    };
+    end_sessions(&state.ctx, &state.protocol_ctx.acp, transport.as_ref()).await;
+}
+
+/// 与 `kill_session` 同一语义,作用于 `ctx` 里登记的全部会话;返回结束了的 id。
+#[cfg(target_os = "macos")]
+pub(crate) async fn end_sessions(
+    ctx: &crate::bridge::ctx::BridgeCtx,
+    acp: &kode_bridge::acp::Registry,
+    transport: &dyn SessionTransport,
+) -> Vec<SessionId> {
+    let mut ids: Vec<SessionId> = ctx.sessions.lock().keys().copied().collect();
+    ids.sort_unstable();
+    for id in &ids {
+        acp.remove(*id);
+        let _ = transport.kill(*id).await;
+    }
+    ids
+}
+
 #[tauri::command]
 pub async fn set_title(
     id: SessionId,
@@ -1574,6 +1603,38 @@ pub(crate) fn restore_main_window(app: &tauri::AppHandle) -> Result<(), String> 
     win.set_focus()
         .map_err(|e| format!("set_focus failed: {e}"))?;
     Ok(())
+}
+
+/// 把 main 窗口带回来:还在就还原并聚焦;已被关闭(只在 macOS 发生,关最后一个
+/// 窗口不退出 Kode)则按 `tauri.conf.json` 里的配置重建,并重建随它一起关掉的
+/// model monitor。点 Dock 图标、重复启动应用都走这里。
+pub(crate) fn ensure_main_window(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    if app.get_window("main").is_some() {
+        return restore_main_window(app);
+    }
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .cloned()
+        .ok_or_else(|| "main window is not configured".to_string())?;
+    tauri::WebviewWindowBuilder::from_config(app, &config)
+        .map_err(|error| format!("rebuild main window: {error}"))?
+        .build()
+        .map_err(|error| format!("rebuild main window failed: {error}"))?;
+    #[cfg(windows)]
+    if let Some(window) = app.get_window("main") {
+        window
+            .set_decorations(false)
+            .map_err(|error| format!("hide main window decorations: {error}"))?;
+    }
+    if let Err(error) = crate::model_monitor::create_model_monitor(app) {
+        tracing::warn!(%error, "model monitor window unavailable");
+    }
+    restore_main_window(app)
 }
 
 #[tauri::command]

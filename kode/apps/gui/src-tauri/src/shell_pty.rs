@@ -75,6 +75,24 @@ impl ShellPtyManager {
     }
 }
 
+impl ShellPtyManager {
+    /// The main window is gone while Kode keeps running. Its terminal panels
+    /// went with it, so their shells end the way closing each panel would have
+    /// ended them; left alone they would outlive the window they belonged to.
+    /// Returns the ids that were ended.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn end_local_shells(&self) -> Vec<u32> {
+        let mut g = self.shells.lock();
+        let mut ids: Vec<u32> = g.keys().copied().collect();
+        ids.sort_unstable();
+        for shell in g.values_mut() {
+            let _ = shell.killer.lock().kill();
+        }
+        g.clear();
+        ids
+    }
+}
+
 impl Default for ShellPtyManager {
     fn default() -> Self {
         Self::new()
@@ -353,6 +371,30 @@ pub fn unsubscribe_shell_bytes(
     Ok(())
 }
 
+/// The main window is gone while Kode keeps running: end the shells of the
+/// terminal panels that went with it. Local shells end first; remote panels
+/// stop forwarding and are killed on their endpoint, as `kill_shell` does.
+#[cfg(target_os = "macos")]
+pub(crate) async fn end_shells(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let state = app.state::<ShellPtyManager>();
+    let app_state = app.state::<AppState>();
+    state.end_local_shells();
+    let remotes: Vec<(String, u32)> = {
+        let mut subs = state.remote_subs.lock();
+        let keys: Vec<(String, u32)> = subs.keys().cloned().collect();
+        for (_, handle) in subs.drain() {
+            handle.abort();
+        }
+        keys
+    };
+    for (key, id) in remotes {
+        if let Ok(remote) = get_remote_transport(&app_state, &EndpointId::Remote { id: key }) {
+            let _ = remote.shell_kill(id).await;
+        }
+    }
+}
+
 /// Get the ring buffer snapshot (for initial reconnect).
 #[tauri::command]
 pub fn get_shell_snapshot(
@@ -362,4 +404,58 @@ pub fn get_shell_snapshot(
     let g = state.shells.lock();
     let shell = g.get(&id).ok_or("shell not found")?;
     Ok(shell.ring_buffer.iter().copied().collect())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A real child behind a PTY, registered the way `spawn_shell` registers it.
+    fn spawn_sleeper(manager: &ShellPtyManager, id: u32) -> Box<dyn portable_pty::Child + Send + Sync> {
+        let pair = native_pty_system()
+            .openpty(PtySize { cols: 80, rows: 24, pixel_width: 0, pixel_height: 0 })
+            .unwrap();
+        let mut cmd = CommandBuilder::new("sleep");
+        cmd.arg("30");
+        let child = pair.slave.spawn_command(cmd).unwrap();
+        let killer = child.clone_killer();
+        let writer = pair.master.take_writer().unwrap();
+        manager.shells.lock().insert(
+            id,
+            ShellPty {
+                id,
+                writer: Arc::new(Mutex::new(writer)),
+                killer: Mutex::new(killer),
+                master: pair.master,
+                channel: None,
+                ring_buffer: VecDeque::new(),
+                cwd: "/".into(),
+            },
+        );
+        child
+    }
+
+    #[test]
+    fn end_local_shells_kills_every_shell_the_window_owned() {
+        let manager = ShellPtyManager::new();
+        let mut first = spawn_sleeper(&manager, 7);
+        let mut second = spawn_sleeper(&manager, 3);
+        assert_eq!(manager.shells.lock().len(), 2);
+
+        let ended = manager.end_local_shells();
+
+        assert_eq!(ended, vec![3, 7], "ends every shell once");
+        assert!(manager.shells.lock().is_empty(), "no shell is left registered");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let gone = first.try_wait().unwrap().is_some() && second.try_wait().unwrap().is_some();
+            if gone {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the shell processes were not killed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(manager.end_local_shells().is_empty(), "a second pass has nothing left to end");
+    }
 }
