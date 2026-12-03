@@ -104,3 +104,33 @@ Windows 运行时检查：
 
 远端自动观察受当时 C: 可用空间为 0 和交互 session 限制，未录屏；用户随后在真实
 Windows 安装环境确认了冷启动不闪窗。
+
+## Regression: worktree ledger polling
+
+`2026-12-03` 再次出现运行期闪窗。`#64` 的无窗口约定仍然有效，但 `#101` 新增的
+worktree 扫描绕过了该约定：
+
+- `apps/gui` 的 worktree ledger 每 15 秒刷新一次；
+- `/api/kode/worktrees/ledger` 代理到 `kode-bridge` 的 `/api/v1/messaging/worktrees`；
+- `crates/kode-bridge/src/messaging/worktrees.rs` 的 git helper 仍使用裸
+  `Command::new("git")`，每次扫描会并发拉起多个 `git.exe` 控制台进程。
+
+同一轮审计还发现 bot progress 和 extension auth 的非 PTY 子进程遗漏了
+`HideConsole`，DSH 侧也有 worktree、review、bot、session 和 service 子进程没有设置
+`windowsHide`。这些路径现已统一补上；PTY/ConPTY 路径保持不变。
+
+验证：
+
+- `cargo check -p kode-bridge` 通过；
+- `cargo test -p kode-core process::tests -- --test-threads=1` 4 项通过；
+- 修改的 15 个 DSH JavaScript 文件 `node --check` 全部通过；
+- `node --test test/review-status-api.test.js` 通过；
+- worktree API 回归场景执行到文件末尾，但被既有 Windows 路径分隔符断言
+  `endsWith('/custom-wt')` 阻断，属于测试本身的跨平台假设，不是本次改动回归；
+- 完整 DSH 套件受当前环境 Node 22 与依赖缺失影响无法作为有效证据。
+
+Windows 运行期验证：在隔离 target 构建 debug `kode-gui.exe`，以
+`--kode-workbench-server` 启动，先预热一次 worktree 扫描，再用
+`Win32_ProcessStartTrace` 记录随后 5 次 `/api/v1/messaging/worktrees?repo=...`
+扫描。测量窗口内记录到 `65` 个 `git.exe` 子进程，`conhost.exe`/`OpenConsole.exe`
+子进程为 `0`。

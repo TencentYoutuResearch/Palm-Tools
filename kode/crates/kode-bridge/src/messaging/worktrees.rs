@@ -18,6 +18,7 @@
 //! fast-forward sync does not overwrite local changes or ignored files.
 use super::{integrations, model::{now, valid_id}, Hub};
 use anyhow::{bail, Context, Result};
+use kode_core::process::HideConsole;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -86,7 +87,7 @@ impl Output {
 }
 
 fn command(dir: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new("git");
+    let mut command = Command::new("git").hide_console();
     command
         .arg("-C")
         .arg(dir)

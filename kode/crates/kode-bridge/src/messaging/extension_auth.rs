@@ -1,6 +1,7 @@
 //! Check the selected CLI profile's own MCP registry; credentials stay in that CLI.
 use super::{extension_files, extension_targets, extensions, Hub};
 use anyhow::{bail, Context, Result};
+use kode_core::process::HideConsole;
 use serde_json::{json, Value};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{process::Command, sync::Mutex, time::timeout};
@@ -70,7 +71,7 @@ async fn claude_browser_login(mut command: Command, seconds: u64) -> Result<Stri
 
 async fn cli(profile: &Value, args: &[String], seconds: u64, capture: bool) -> Result<String> {
     let exe = profile["executable"].as_str().context("CLI 未配置")?;
-    let mut command = Command::new(exe);
+    let mut command = Command::new(exe).hide_console();
     #[cfg(target_os = "macos")]
     let browser_login = !capture
         && profile["type"] == "claude"

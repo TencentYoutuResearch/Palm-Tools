@@ -25,7 +25,7 @@ function isEphemeralTmpDir(path) {
   return /^(\/tmp\/|\/private\/tmp\/|\/var\/folders\/|\/private\/var\/folders\/)/.test(String(path ?? ''))
 }
 async function git(cwd, args) {
-  try { return (await execute('git', ['-C', cwd, ...args], { timeout: 60000, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout.trim() }
+  try { return (await execute('git', ['-C', cwd, ...args], { timeout: 60000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout.trim() }
   catch (error) { throw new Error(String(error.stderr || error.message).trim().slice(0,1500)) }
 }
 async function save(path, value) {

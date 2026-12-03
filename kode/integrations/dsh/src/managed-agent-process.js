@@ -81,7 +81,7 @@ export function signalAgentProcess(child, signal, { platform = process.platform,
 export function spawnAgent(command, args, cwd, extraEnv = {}) {
   const env = { ...process.env, ...extraEnv }
   for (const name of HOST_ONLY_ENV) delete env[name]
-  const child = spawn(command, args, { cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
+  const child = spawn(command, args, { cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true })
   if (child.pid) {
     // Best-effort: a registry write failure must never block session startup.
     try { registerGroup(child.pid, command) } catch {}
