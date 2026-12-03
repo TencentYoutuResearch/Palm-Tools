@@ -44,13 +44,26 @@ test('0.2.2 cold query observations hide sealed placeholders and release every r
  assert.equal(disposed,4,'aborted reads release the retained observation too')
 })
 
-test('host directory applies query-based classification before exposing ungrouped histories', async () => {
+test('host directory hides setup-only sessions with default model selections on a cold metadata miss', async () => {
  const {hostDirectory}=await import('../src/workspace-directory.js')
+ const setupEvents = [{type:'permission/preset'}, {type:'sandbox/mode'}, {type:'approval/policy'}]
+ const selectedModel = {type:'model/selection'}
+ const placeholderIds = ['empty', 'first-account', 'first-official', 'second-account', 'second-official']
+ const item = sessionId => ({sessionId,blank:false,running:false})
+ const projected = {...item('projected'),projections:{values:{sessionListMetadata:{blank:false}}}}
+ const observations = []
  const services={
   workspaceRegistry:{list:()=>[],archivedSessionIds:[]},
-  sessionController:{list:async()=>({items:[{sessionId:'empty',blank:false,running:false},{sessionId:'real',blank:false,running:false}]})},
-  sessionQuery:{observeSession:async id=>({inheritedEventCount:0,events:[{type:id==='empty'?'session/end-seed':'user/message',data:{}}],[Symbol.dispose](){}})},
+  sessionController:{list:async()=>({items:[...placeholderIds.map(item),item('real'),projected]})},
+  sessionQuery:{observeSession:async id=>{
+   observations.push(id)
+   const events = id === 'empty' ? setupEvents : [...setupEvents,selectedModel]
+   if (id === 'real') events.push({type:'turn/start'})
+   return {inheritedEventCount:0,events,[Symbol.dispose](){}}
+  }},
  }
  const result=await hostDirectory({get:key=>services[key]})
- assert.deepEqual(result.hiddenSessionIds,['empty']);assert.deepEqual(result.sessions.map(row=>row.id),['real'])
+ assert.deepEqual(result.hiddenSessionIds,placeholderIds)
+ assert.deepEqual(result.sessions.map(row=>row.id).sort(),['projected','real'])
+ assert.deepEqual(observations,[...placeholderIds,'real'])
 })

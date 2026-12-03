@@ -2,8 +2,15 @@
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { scheduler } from 'node:timers/promises'
 import { isNativeRoutingFailure } from './native-startup.js'
 import { sessionInspector } from './empty-session.js'
+
+async function writeState(file, data) {
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+  const temp = `${file}.${process.pid}.tmp`
+  await writeFile(temp, data, { mode: 0o600 }); await rename(temp, file)
+}
 
 export function interruptedByRestart(events) {
   const start = events.findLast(event => event.type === 'turn/start')
@@ -19,19 +26,31 @@ export function interruptedByRestart(events) {
 export class RestartResume {
   constructor(ctx, backend, file) {
     this.ctx = ctx; this.backend = backend; this.file = file
+    // Keep the old intent file writable by an older installation after rollback.
+    this.discoveryFile = `${file}.discovery-v1.json`
     this.bootTime = Date.now(); this.records = {}; this.saving = Promise.resolve(); this.closed = false
   }
   async load() {
     try { this.records = JSON.parse(await readFile(this.file, 'utf8')) } catch (error) { if (error.code !== 'ENOENT') throw error; this.needsBootstrap = true }
+    try {
+      const state = JSON.parse(await readFile(this.discoveryFile, 'utf8'))
+      if (!state || (state.recentSince !== null && !Number.isFinite(state.recentSince))
+        || (state.pending !== null && (!Array.isArray(state.pending) || !state.pending.every(id => typeof id === 'string' && id.length > 0)))) {
+        throw new Error('Invalid restart discovery state')
+      }
+      this.discovery = state
+    } catch (error) {
+      if (error.code !== 'ENOENT') this.ctx.logger?.warn('Kode restart discovery state could not be read; discovery will retry.')
+    }
     this.previous = new Set(Object.keys(this.records))
+  }
+  async saveDiscovery() {
+    try { await writeState(this.discoveryFile, JSON.stringify(this.discovery)) }
+    catch { this.ctx.logger?.warn('Kode restart discovery state could not be saved; discovery may retry at next startup.') }
   }
   persist() {
     const data = JSON.stringify(this.records)
-    const write = this.saving.catch(() => {}).then(async () => {
-      await mkdir(dirname(this.file), { recursive: true, mode: 0o700 })
-      const temp = `${this.file}.${process.pid}.tmp`
-      await writeFile(temp, data, { mode: 0o600 }); await rename(temp, this.file)
-    })
+    const write = this.saving.catch(() => {}).then(() => writeState(this.file, data))
     this.saving = write
     return write
   }
@@ -42,58 +61,83 @@ export class RestartResume {
     await this.persist()
   }
   async recover(signal) {
-    const settings = await this.backend.call('/api/v1/messaging/integrations', undefined, signal)
+    const enabled = async () => (await this.backend.call('/api/v1/messaging/integrations', undefined, signal)).auto_resume_interrupted
     const get = name => this.ctx.get?.(name) ?? this.ctx[name]
     const controller = get('sessionController'), inspect = sessionInspector(controller, get('sessionQuery'))
-    if (!settings.auto_resume_interrupted) { for (const id of this.previous) delete this.records[id]; await this.persist(); return }
+    const shouldResume = await enabled()
+    signal.throwIfAborted()
+    if (!shouldResume) { for (const id of this.previous) delete this.records[id]; await this.persist(); return }
     if (!inspect) return
-    // Rediscover protected routing failures even if an older worker cleared intent.
-    // Other journal-free recovery is limited to recent first-upgrade evidence.
-    if (controller.list) {
-      const directory = await controller.list({}, signal)
-      for (const row of directory.items) {
-        signal.throwIfAborted()
-        if (row.blank) continue
-        try {
-          const agent = get('agents').get(row.sessionId)
-          if (agent?.status === 'running') continue
-          const events = agent?.session.snapshotEvents() ?? (await inspect(row.sessionId, signal)).events
-          const evidence = events.findLast(event => event.type === 'plugin:kode/restart-interrupted')
-          const lastEnd = events.findLast(event => event.type === 'turn/end')
-          const at = evidence?.data?.interruptedAt ?? lastEnd?.time ?? events.at(-1)?.time
-          if (interruptedByRestart(events) && (isNativeRoutingFailure(lastEnd?.data?.reason) || this.needsBootstrap && at >= this.bootTime - 120_000)) {
-            this.previous.add(row.sessionId); this.records[row.sessionId] = true
-          }
-        } catch (error) { if (signal.aborted) throw error }
-      }
-      this.needsBootstrap = false
-      await this.persist()
-    }
     const archived = new Set(get('workspaceRegistry')?.archivedSessionIds ?? [])
-    for (const id of this.previous) {
+    const continueSession = async (id, events) => {
       signal.throwIfAborted()
       try {
-        if (archived.has(id)) { delete this.records[id]; continue }
+        if (archived.has(id)) { delete this.records[id]; return true }
         const live = get('agents').get(id)
         if (live && !live.isKodeNativeAgent && live.options?.provider?.startsWith('kode-agent-')) throw new Error('会话仍由旧执行器持有，请重新启动 Desktop 以释放旧实例。')
-        if (live?.status === 'running') continue
-        const stored = live ? { events: live.session.snapshotEvents() } : await inspect(id, signal)
-        if (!interruptedByRestart(stored.events)) { delete this.records[id]; continue }
+        if (live?.status === 'running') return true
+        const storedEvents = live?.session.snapshotEvents() ?? events ?? (await inspect(id, signal)).events
+        if (!interruptedByRestart(storedEvents)) { delete this.records[id]; return true }
         // Re-read policy before every admission: turning off the switch stops the batch.
-        if (!(await this.backend.call('/api/v1/messaging/integrations', undefined, signal)).auto_resume_interrupted) break
+        if (!await enabled()) return false
+        signal.throwIfAborted()
         const result = live ? { agent: live } : await controller.resolveAgent(id)
         signal.throwIfAborted()
         if (result.error) throw new Error(result.error.message)
         const agent = result.agent
-        if (agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) continue
+        if (agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return true
         agent.followup({ id: randomUUID(), role: 'user', source: { kind: 'system' }, content: [{ type: 'text', text: '应用重启导致上一轮任务中断。请根据已有会话上下文检查当前执行结果，继续完成尚未完成的任务；已完成的操作不要重复执行。' }] })
         await agent.ctx.parallel('session/flush', agent.session)
       } catch (error) {
         if (signal.aborted) throw error
         this.ctx.logger.warn('Kode could not continue interrupted session %s: %s', id, error.message)
       }
+      return true
+    }
+    for (const id of this.previous) {
+      if (!await continueSession(id)) { await this.persist(); return }
     }
     await this.persist()
+    if (!this.discovery && controller.list) {
+      this.discovery = { recentSince: this.needsBootstrap ? this.bootTime - 120_000 : null, pending: null }
+      await this.saveDiscovery()
+    }
+    if (!this.discovery || this.discovery.pending?.length === 0) return
+    if (this.discovery.pending === null && !controller.list) return
+
+    // After the journal, discover once what an earlier installation may have
+    // dropped. Retries retain only inaccessible rows instead of scanning again.
+    await scheduler.yield()
+    signal.throwIfAborted()
+    const { recentSince } = this.discovery
+    const candidates = this.discovery.pending
+      ?? (await controller.list({}, signal)).items.filter(row => !row.blank).map(row => row.sessionId)
+    const pending = []
+    for (const id of candidates) {
+      await scheduler.yield()
+      signal.throwIfAborted()
+      if (this.previous.has(id) || archived.has(id)) continue
+      const live = get('agents').get(id)
+      if (live?.status === 'running') continue
+      let events
+      try { events = live?.session.snapshotEvents() ?? (await inspect(id, signal)).events }
+      catch (error) {
+        signal.throwIfAborted()
+        if (error.code !== 'ENOENT' && error.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') pending.push(id)
+        continue
+      }
+      const evidence = events.findLast(event => event.type === 'plugin:kode/restart-interrupted')
+      const lastEnd = events.findLast(event => event.type === 'turn/end')
+      const at = evidence?.data?.interruptedAt ?? lastEnd?.time ?? events.at(-1)?.time
+      if (!interruptedByRestart(events) || !(isNativeRoutingFailure(lastEnd?.data?.reason) || recentSince !== null && at >= recentSince)) continue
+      this.records[id] = true
+      await this.persist()
+      if (!await continueSession(id, events)) return
+    }
+    signal.throwIfAborted()
+    await this.persist()
+    this.discovery = { recentSince, pending }
+    await this.saveDiscovery()
   }
 }
 export async function installRestartResume(ctx, backend, file) {

@@ -492,6 +492,9 @@ test('opening the active local DSH owner uses its native composer without import
   h.client.call = async path => { assert.ok(path.endsWith('/runtime/sessions')); return { sessions: [live] } }
   assert.deepEqual(await importSavedSession(ctx, h.client, h.tab), { sessionId: owner, imported: false })
   assert.deepEqual(await importSavedSession(h.ctx, h.client, h.tab), { sharedSession: live, imported: false })
+  live.status = 'idle'
+  assert.deepEqual(await importSavedSession(ctx, h.client, h.tab, { refreshOnly: true, localSessionId: owner }), { sessionId: owner, imported: false })
+  assert.deepEqual(await importSavedSession(ctx, h.client, h.tab, { refreshOnly: true, localSessionId: 'another-copy' }), { sharedSession: live, imported: false })
   assert.deepEqual(h.calls, [])
 })
 

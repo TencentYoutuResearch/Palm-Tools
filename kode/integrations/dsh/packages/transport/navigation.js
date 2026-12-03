@@ -1,20 +1,20 @@
-/** Read only the intended local session while DSH reconnects its event stream. */
-export async function readLocalReturnSession(sessionId, fetchHost, signal) {
+/** Read one authenticated Host summary without opening a native runtime. */
+export async function readHostSession(sessionId, host, fetchHost, signal) {
   const query = new URLSearchParams({ summary: sessionId })
   try {
     const response = await fetchHost(`/api/kode/native-sessions?${query}`, {
       cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]),
-    }, 'local')
+    }, host)
     if (!response.ok) return
     const data = await response.json()
-    if (!signal.aborted && data.summary?.sessionId === sessionId && !data.archived) return data.summary
+    if (!signal.aborted && data.summary?.sessionId === sessionId) return data
   } catch {
-    // A missing session, old Host, or interrupted read uses normal native navigation.
+    // Older Hosts and interrupted reads fall back to the native catalog.
   }
 }
 
 /** Reacquire Host-scoped services after a generation switch; resume also restores archive membership. */
-export async function openSessionTarget(ctx, target, signal, fetchHost) {
+export async function openSessionTarget(ctx, target, signal, fetchHost, catalogRead = false) {
   signal.throwIfAborted()
   if (target.resume) {
     await ctx.get('workspaces').unarchiveSession(target.sessionId)
@@ -51,7 +51,7 @@ export async function openSessionTarget(ctx, target, signal, fetchHost) {
         lookupError = error.message
       }
     }
-    if (missing() && !target.resume) {
+    if (missing() && !target.resume && !catalogRead) {
       await sessions.refresh()
       checkHost()
     }
@@ -94,17 +94,15 @@ export function waitForWorkspaceBaseline(list, previousItems, signal) {
   signal.throwIfAborted()
   return new Promise((resolve, reject) => {
     const finish = error => {
-      unsubscribe(); clearTimeout(timer); signal.removeEventListener('abort', abort)
+      unsubscribe(); signal.removeEventListener('abort', abort)
       if (error) reject(error)
       else resolve()
     }
     const check = () => {
       const snapshot = list.getSnapshot()
-      if (snapshot.state === 'error') finish(new Error(snapshot.error?.message || '无法读取目标主机工作区。'))
-      else if (snapshot.phase === 'ready' && snapshot.state !== 'loading' && snapshot.items !== previousItems) finish()
+      if (snapshot.phase === 'ready' && snapshot.state === 'idle' && snapshot.items !== previousItems) finish()
     }
     const abort = () => finish(signal.reason)
-    const timer = setTimeout(() => finish(new Error('工作区目录读取超时。')), 15000)
     const unsubscribe = list.subscribe(check)
     signal.addEventListener('abort', abort, { once: true })
     check()

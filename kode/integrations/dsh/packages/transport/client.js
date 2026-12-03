@@ -1731,20 +1731,20 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
 }
 
 // packages/transport/navigation.js
-async function readLocalReturnSession(sessionId, fetchHost, signal) {
+async function readHostSession(sessionId, host, fetchHost, signal) {
   const query = new URLSearchParams({ summary: sessionId });
   try {
     const response = await fetchHost(`/api/kode/native-sessions?${query}`, {
       cache: "no-store",
       signal: AbortSignal.any([signal, AbortSignal.timeout(2e3)])
-    }, "local");
+    }, host);
     if (!response.ok) return;
     const data = await response.json();
-    if (!signal.aborted && data.summary?.sessionId === sessionId && !data.archived) return data.summary;
+    if (!signal.aborted && data.summary?.sessionId === sessionId) return data;
   } catch {
   }
 }
-async function openSessionTarget(ctx, target, signal, fetchHost) {
+async function openSessionTarget(ctx, target, signal, fetchHost, catalogRead = false) {
   signal.throwIfAborted();
   if (target.resume) {
     await ctx.get("workspaces").unarchiveSession(target.sessionId);
@@ -1776,7 +1776,7 @@ async function openSessionTarget(ctx, target, signal, fetchHost) {
         lookupError = error.message;
       }
     }
-    if (missing() && !target.resume) {
+    if (missing() && !target.resume && !catalogRead) {
       await sessions.refresh();
       checkHost();
     }
@@ -1810,18 +1810,15 @@ function waitForWorkspaceBaseline(list, previousItems, signal) {
   return new Promise((resolve2, reject) => {
     const finish = (error) => {
       unsubscribe();
-      clearTimeout(timer);
       signal.removeEventListener("abort", abort);
       if (error) reject(error);
       else resolve2();
     };
     const check = () => {
       const snapshot2 = list.getSnapshot();
-      if (snapshot2.state === "error") finish(new Error(snapshot2.error?.message || "\u65E0\u6CD5\u8BFB\u53D6\u76EE\u6807\u4E3B\u673A\u5DE5\u4F5C\u533A\u3002"));
-      else if (snapshot2.phase === "ready" && snapshot2.state !== "loading" && snapshot2.items !== previousItems) finish();
+      if (snapshot2.phase === "ready" && snapshot2.state === "idle" && snapshot2.items !== previousItems) finish();
     };
     const abort = () => finish(signal.reason);
-    const timer = setTimeout(() => finish(new Error("\u5DE5\u4F5C\u533A\u76EE\u5F55\u8BFB\u53D6\u8D85\u65F6\u3002")), 15e3);
     const unsubscribe = list.subscribe(check);
     signal.addEventListener("abort", abort, { once: true });
     check();
@@ -1830,18 +1827,24 @@ function waitForWorkspaceBaseline(list, previousItems, signal) {
 
 // packages/transport/client-source.js
 var inject = [];
+function sessionCatalogError(sessions) {
+  const snapshot2 = sessions.manager?.getListSnapshot?.() ?? sessions.list.getSnapshot();
+  if (snapshot2.state === "error") return new Error(snapshot2.error?.message || "\u65E0\u6CD5\u8BFB\u53D6\u76EE\u6807\u4E3B\u673A\u4F1A\u8BDD\u3002");
+}
 async function apply(ctx) {
   installInterfacePreferences(ctx);
   const startup = new AbortController();
   ctx.effect(() => () => startup.abort(new Error("Host transport unloaded")), "kode.transport-startup");
   await waitForSessionService(fetch, startup.signal);
   let current = "local", switching = false, revision = 0;
-  let navigation, lastLocalSessionId;
+  let navigation, catalogTransition, previousWorkspaceItems, rememberedLocalSummary, catalogHost = current;
+  let priorSessionIds = /* @__PURE__ */ new Set();
+  const lastSessions = /* @__PURE__ */ new Map();
   const listeners = /* @__PURE__ */ new Set(), publish = () => {
-    snapshot2 = { current, switching, revision };
+    snapshot2 = { current, switching, revision, catalogHost, priorSessionIds };
     for (const fn of listeners) fn();
   };
-  let snapshot2 = { current, switching, revision };
+  let snapshot2 = { current, switching, revision, catalogHost, priorSessionIds };
   const pathFor = (input, host = current) => {
     const url = new URL(input, window.location.href);
     if (url.origin !== window.location.origin && !["ws:", "wss:"].includes(url.protocol)) throw new Error("Unsupported cross-origin Host path");
@@ -1880,8 +1883,25 @@ async function apply(ctx) {
     const timer = setTimeout(() => done(new Error("\u8FDE\u63A5\u4E3B\u673A\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u3002")), 2e4);
     unsubscribe = ctx.connection.generation.subscribe(check);
     signal?.addEventListener("abort", abort, { once: true });
-    check();
+    if (signal?.aborted) abort();
+    else check();
   });
+  function watchCatalogs(host, previousItems) {
+    const controller = new AbortController();
+    catalogTransition = controller;
+    previousWorkspaceItems = previousItems;
+    const { signal } = controller;
+    const sessions = ctx.get("sessions"), workspaces = ctx.get("workspaces");
+    const sessionCatalog = Promise.resolve().then(() => sessions.refresh());
+    const workspaceCatalog = waitForWorkspaceBaseline(workspaces.list, previousItems, signal);
+    void Promise.all([sessionCatalog, workspaceCatalog]).then(() => {
+      if (signal.aborted || current !== host || sessionCatalogError(sessions)) return;
+      catalogHost = host;
+      publish();
+    }).catch(() => {
+    });
+    return sessionCatalog;
+  }
   const service = {
     get current() {
       return current;
@@ -1900,54 +1920,99 @@ async function apply(ctx) {
       navigation?.abort(new Error("Host navigation superseded"));
       navigation = new AbortController();
       const signal = navigation.signal;
-      let returnSessionId;
+      let opened, catalogRead = false;
       if (host !== current) {
-        let hideProgress, progressTimer;
-        if (host === "local") {
-          progressTimer = setTimeout(() => {
-            hideProgress = showConnectionProgress("\u6B63\u5728\u8FD4\u56DE\u6B64\u8BA1\u7B97\u673A\u2026");
-          }, 350);
-        } else hideProgress = showConnectionProgress("\u6B63\u5728\u8FDE\u63A5 SSH \u4E3B\u673A\u2026");
+        let hideProgress;
+        const progressTimer = setTimeout(() => {
+          hideProgress = showConnectionProgress(host === "local" ? "\u6B63\u5728\u8FD4\u56DE\u6B64\u8BA1\u7B97\u673A\u2026" : "\u6B63\u5728\u8FDE\u63A5 SSH \u4E3B\u673A\u2026");
+        }, 350);
         switching = true;
         publish();
         const previousHost = current;
+        const previousList = sessions.list.getSnapshot();
+        if (catalogHost === current) {
+          const selected = Object.values(previousList.byId).find((row) => row.retainedBy?.mainView > 0);
+          if (selected) lastSessions.set(current, selected.id);
+          else lastSessions.delete(current);
+          if (current === "local") {
+            const archived = workspaces.list.getSnapshot().archivedSessionIds;
+            rememberedLocalSummary = selected?.cwd && selected.blank === false && !selected.origin && !archived?.includes(selected.id) ? {
+              sessionId: selected.id,
+              cwd: selected.cwd,
+              updatedAt: selected.updatedAt,
+              agentAvailable: false,
+              running: false,
+              blank: false
+            } : void 0;
+          }
+        }
+        const remembered = !target.sessionId && !target.workspaceId && !target.create ? lastSessions.get(host) : void 0;
+        const id = !target.resume && (target.sessionId ?? remembered);
+        const warmLocal = host === "local" && id && id === remembered && rememberedLocalSummary?.sessionId === id;
         try {
           if (host !== "local") {
             const response = await fetch("/api/kode/project-hosts", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "prepare", id: host }), signal });
             const value = await response.json();
             if (!response.ok) throw new Error(value.error ?? "\u65E0\u6CD5\u8FDE\u63A5\u4E3B\u673A\u3002");
           }
+          const lookup = id && !warmLocal && readHostSession(id, host, fetchHost, signal);
           if (typeof ui.clearMain !== "function") throw new Error("\u5F53\u524D dsh \u7248\u672C\u4E0D\u652F\u6301\u4E3B\u673A\u4F1A\u8BDD\u91CA\u653E\u3002");
-          if (current === "local") {
-            const rows = sessions.list.getSnapshot().byId;
-            lastLocalSessionId = Object.values(rows).find((row) => row.retainedBy?.mainView > 0)?.id;
-          }
-          const returnId = host === "local" && !target.resume && !target.workspaceId && !target.create ? target.sessionId ?? lastLocalSessionId : void 0;
-          const localSession = returnId && readLocalReturnSession(returnId, fetchHost, signal);
+          layout.beginNavigation();
           ui.clearMain();
           await new Promise((resolve2) => requestAnimationFrame(() => requestAnimationFrame(resolve2)));
-          const previousItems = workspaces.list.getSnapshot().items;
+          signal.throwIfAborted();
           const generation = ctx.connection.generation.getSnapshot()?.id;
+          const previousItems = workspaces.list.getSnapshot().items;
+          const staleSessions = sessions.list.getSnapshot();
+          const previousIds = new Set(staleSessions.ids ?? Object.keys(staleSessions.byId));
+          catalogTransition?.abort();
+          catalogHost = null;
+          priorSessionIds = previousIds;
           current = host;
           revision++;
           publish();
           const connectionReady = ready(generation, signal);
           ctx.connection.reconnect();
           await connectionReady;
-          const summary = localSession && await localSession;
+          const sessionCatalog = watchCatalogs(host, previousItems);
+          const found = warmLocal ? { summary: rememberedLocalSummary } : lookup && await lookup;
           signal.throwIfAborted();
           const catalog = ctx.get("sessions");
-          if (summary && catalog?.handleSessionAdded) {
-            catalog.handleSessionAdded(summary);
-            returnSessionId = summary.sessionId;
-          } else if (target.sessionId) await catalog.refresh();
-          else if (!target.create) await waitForWorkspaceBaseline(ctx.get("workspaces").list, previousItems, signal);
+          if (found && catalog?.handleSessionAdded && (target.sessionId || !found.archived)) {
+            catalog.handleSessionAdded(found.summary);
+            opened = found.summary.sessionId;
+          } else if (target.sessionId && !target.resume) {
+            await sessionCatalog;
+            signal.throwIfAborted();
+            catalogRead = true;
+            const refreshError = sessionCatalogError(catalog);
+            if (refreshError) throw refreshError;
+            const row = catalog.list.getSnapshot().byId[target.sessionId];
+            if (row && previousIds.has(target.sessionId)) {
+              const remote = ctx.get("remote");
+              const result = await remote?.session?.list({});
+              signal.throwIfAborted();
+              if (!result?.ok || !result.value.items.some((item) => item.sessionId === target.sessionId)) {
+                throw new Error("\u5F53\u524D\u4E3B\u673A\u7684 DSH \u76EE\u5F55\u4E2D\u627E\u4E0D\u5230\u6B64\u4F1A\u8BDD\u3002");
+              }
+            }
+          }
         } catch (error) {
-          if (current !== previousHost) {
+          if (!signal.aborted && current !== previousHost) {
+            catalogTransition?.abort();
+            const interruptedList = ctx.get("sessions").list.getSnapshot();
+            priorSessionIds = new Set(interruptedList.ids ?? Object.keys(interruptedList.byId));
+            const interruptedItems = ctx.get("workspaces").list.getSnapshot().items;
             current = previousHost;
             revision++;
             publish();
+            const generation = ctx.connection.generation.getSnapshot()?.id;
+            const reconnect = ready(generation, signal);
             ctx.connection.reconnect();
+            void reconnect.then(() => {
+              if (!signal.aborted && current === previousHost) watchCatalogs(previousHost, interruptedItems);
+            }).catch(() => {
+            });
           }
           throw error;
         } finally {
@@ -1958,15 +2023,27 @@ async function apply(ctx) {
         }
       }
       signal.throwIfAborted();
-      if (returnSessionId) {
+      if (opened) {
         ctx.get("layout").beginNavigation();
-        await ctx.get("uiWorkspace").openSession(returnSessionId);
-      } else if (target.sessionId) await openSessionTarget(ctx, target, signal, fetchHost);
-      else if (target.workspaceId) await openWorkspaceTarget(ctx, target, signal);
-      else if (target.create) window.dispatchEvent(new CustomEvent("kode-create-project", { detail: { name: target.name ?? "" } }));
-      else {
-        const workspace = ctx.get("workspaces").list.getSnapshot().items[0];
-        if (workspace) await ctx.get("uiWorkspace").openWorkspace(workspace.workspaceId);
+        await ctx.get("uiWorkspace").openSession(opened);
+        lastSessions.set(host, opened);
+      } else if (target.sessionId) {
+        await openSessionTarget(ctx, target, signal, catalogRead ? void 0 : fetchHost, catalogRead);
+        lastSessions.set(host, target.sessionId);
+      } else if (target.workspaceId) {
+        if (catalogHost !== host) {
+          const waitSignal = AbortSignal.any([signal, AbortSignal.timeout(15e3)]);
+          try {
+            await waitForWorkspaceBaseline(ctx.get("workspaces").list, previousWorkspaceItems, waitSignal);
+          } catch (error) {
+            signal.throwIfAborted();
+            if (waitSignal.aborted) throw new Error("\u5DE5\u4F5C\u533A\u76EE\u5F55\u8BFB\u53D6\u8D85\u65F6\u3002");
+            throw error;
+          }
+        }
+        await openWorkspaceTarget(ctx, target, signal);
+      } else if (target.create) {
+        window.dispatchEvent(new CustomEvent("kode-create-project", { detail: { name: target.name ?? "" } }));
       }
     }
   };
@@ -1974,6 +2051,7 @@ async function apply(ctx) {
   installSessionNotifications(ctx, service);
   ctx.effect(() => () => {
     navigation?.abort(new Error("Host transport unplugged"));
+    catalogTransition?.abort();
     listeners.clear();
   }, "kode.transport");
 }
