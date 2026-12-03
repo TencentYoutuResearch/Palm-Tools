@@ -1,3 +1,18 @@
+/** Read only the intended local session while DSH reconnects its event stream. */
+export async function readLocalReturnSession(sessionId, fetchHost, signal) {
+  const query = new URLSearchParams({ summary: sessionId })
+  try {
+    const response = await fetchHost(`/api/kode/native-sessions?${query}`, {
+      cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]),
+    }, 'local')
+    if (!response.ok) return
+    const data = await response.json()
+    if (!signal.aborted && data.summary?.sessionId === sessionId && !data.archived) return data.summary
+  } catch {
+    // A missing session, old Host, or interrupted read uses normal native navigation.
+  }
+}
+
 /** Reacquire Host-scoped services after a generation switch; resume also restores archive membership. */
 export async function openSessionTarget(ctx, target, signal, fetchHost) {
   signal.throwIfAborted()

@@ -5,7 +5,7 @@ import { fetchWithWorkspaceSessionCreation } from './session-creation.js'
 import { showConnectionProgress } from './connection-progress.js'
 import { installInterfacePreferences } from './interface.js'
 import { installSessionNotifications } from './notifications.js'
-import { openSessionTarget, openWorkspaceTarget, waitForWorkspaceBaseline } from './navigation.js'
+import { openSessionTarget, openWorkspaceTarget, readLocalReturnSession, waitForWorkspaceBaseline } from './navigation.js'
 export const inject = []
 export async function apply(ctx) {
   installInterfacePreferences(ctx)
@@ -13,7 +13,7 @@ export async function apply(ctx) {
   ctx.effect(()=>()=>startup.abort(new Error('Host transport unloaded')),'kode.transport-startup')
   await waitForSessionService(fetch,startup.signal)
   let current = 'local', switching = false, revision = 0
-  let navigation
+  let navigation, lastLocalSessionId
   const listeners = new Set(), publish = () => { snapshot = { current, switching, revision }; for (const fn of listeners) fn() }
   let snapshot = { current, switching, revision }
   const pathFor = (input, host = current) => {
@@ -57,8 +57,12 @@ export async function apply(ctx) {
       navigation?.abort(new Error('Host navigation superseded'))
       navigation = new AbortController()
       const signal = navigation.signal
+      let returnSessionId
       if (host !== current) {
-        const hideProgress = showConnectionProgress(host === 'local' ? '正在返回此计算机…' : '正在连接 SSH 主机…')
+        let hideProgress, progressTimer
+        if (host === 'local') {
+          progressTimer = setTimeout(() => { hideProgress = showConnectionProgress('正在返回此计算机…') }, 350)
+        } else hideProgress = showConnectionProgress('正在连接 SSH 主机…')
         switching = true; publish()
         const previousHost = current
         try {
@@ -69,6 +73,13 @@ export async function apply(ctx) {
           // rc.2's public connection API supports a new Host generation. Its workspace
           // navigator lacks a public release method; this adapter owns that pinned seam.
           if (typeof ui.clearMain !== 'function') throw new Error('当前 dsh 版本不支持主机会话释放。')
+          if (current === 'local') {
+            const rows = sessions.list.getSnapshot().byId
+            lastLocalSessionId = Object.values(rows).find(row => row.retainedBy?.mainView > 0)?.id
+          }
+          const returnId = host === 'local' && !target.resume && !target.workspaceId && !target.create
+            ? target.sessionId ?? lastLocalSessionId : undefined
+          const localSession = returnId && readLocalReturnSession(returnId, fetchHost, signal)
           ui.clearMain()
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
           const previousItems = workspaces.list.getSnapshot().items
@@ -76,17 +87,26 @@ export async function apply(ctx) {
           current = host; revision++; publish()
           const connectionReady = ready(generation, signal)
           ctx.connection.reconnect(); await connectionReady
-          // Join the native session baseline for exact IDs. A workspace draft needs
-          // the new workspace baseline, while its create RPC admits the session.
-          if (target.sessionId) await ctx.get('sessions').refresh()
+          const summary = localSession && await localSession
+          signal.throwIfAborted()
+          const catalog = ctx.get('sessions')
+          if (summary && catalog?.handleSessionAdded) {
+            // Only admit the local Host's response, after its event stream is ready.
+            // Native session and workspace baselines continue in the background.
+            catalog.handleSessionAdded(summary)
+            returnSessionId = summary.sessionId
+          } else if (target.sessionId) await catalog.refresh()
           else if (!target.create) await waitForWorkspaceBaseline(ctx.get('workspaces').list, previousItems, signal)
         } catch (error) {
           if (current !== previousHost) { current = previousHost; revision++; publish(); ctx.connection.reconnect() }
           throw error
-        } finally { hideProgress(); switching = false; publish() }
+        } finally { clearTimeout(progressTimer); hideProgress?.(); switching = false; publish() }
       }
       signal.throwIfAborted()
-      if (target.sessionId) await openSessionTarget(ctx, target, signal, fetchHost)
+      if (returnSessionId) {
+        ctx.get('layout').beginNavigation()
+        await ctx.get('uiWorkspace').openSession(returnSessionId)
+      } else if (target.sessionId) await openSessionTarget(ctx, target, signal, fetchHost)
       else if (target.workspaceId) await openWorkspaceTarget(ctx, target, signal)
       else if (target.create) window.dispatchEvent(new CustomEvent('kode-create-project', { detail: { name: target.name ?? '' } }))
       else {

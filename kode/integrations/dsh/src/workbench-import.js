@@ -1,3 +1,4 @@
+import { readNativeSessionSummary } from './native-session-summary.js'
 import { freshImportIdentity, savedImportIdentity } from './saved-session-state.js'
 import { savedSessionProfile } from './saved-session-profile.js'
 /** Kode saved CLI sessions: import display history once, retain the original native thread. */
@@ -165,16 +166,17 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
     binding.profile?.id === profile.id && binding.supersededThreads?.includes(tab.session_id))
   if (redirected) {
     const sessionId = redirected[0]
-    if ((await controller.list({})).items.some(row => row.sessionId === sessionId)) return { sessionId, imported: false }
+    if (await readNativeSessionSummary(ctx, sessionId)) return { sessionId, imported: false }
   }
   // With several stored copies of the thread, continue the one it last ran in:
   // binding order carries no recency, and an older copy that cannot be brought
   // up to date forces yet another full import each time the thread comes back.
-  const reuse = await latestCopy(controller, runtime.profiles.bindings, tab.session_id, profile.id, registry.archivedSessionIds)
+  // An explicit refresh always targets that local copy and returns before import.
+  const reuse = (refreshOnly ? localSessionId : undefined) ?? await latestCopy(controller, runtime.profiles.bindings, tab.session_id, profile.id, registry.archivedSessionIds)
     ?? savedImportIdentity(tab, profile.id, runtime.profiles.bindings, registry.archivedSessionIds)
   const idToRefresh = localSessionId ?? reuse
   if (live && (live.runtime_session_id ?? live.session_uuid) !== idToRefresh) return { sharedSession: live, imported: false }
-  const existing = (await controller.list({})).items.find(row => row.sessionId === idToRefresh)
+  const existing = await readNativeSessionSummary(ctx, idToRefresh)
   const binding = runtime.profiles.binding?.(idToRefresh)
   const stored = existing && binding?.threadId === tab.session_id && binding.profile.id === profile.id
   const update = stored && !existing.running && await reloadNativeTurns(ctx, client, tab, idToRefresh)

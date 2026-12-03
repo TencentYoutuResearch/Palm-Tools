@@ -498,11 +498,83 @@ test('opening the active local DSH owner uses its native composer without import
 test('directory admission retrieves the exact Host summary without activating an Agent', async () => {
   const summary = { sessionId: 'handoff', agentAvailable: true, running: false, updatedAt: 123 }
   const directory = new NativeSessionDirectory({ get(name) {
-    assert.equal(name, 'sessionController')
-    return { list: async () => ({ items: [summary] }) }
+    if (name === 'sessionController') return { list: async () => ({ items: [summary] }) }
   } })
   assert.deepEqual(await directory.open({ sessionId: 'handoff', lookupOnly: true }), { sessionId: 'handoff', summary })
   await assert.rejects(directory.open({ sessionId: 'other', lookupOnly: true }), /找不到此会话/)
+})
+
+test('exact directory lookup reads one live or cold native row and respects archive and access state', async () => {
+  const signal = new AbortController().signal
+  const calls = [], sessions = new Map([['live', { id: 'live' }]])
+  const services = {
+    sessions, remoteAccess: { allows: ({ kind, id }) => kind === 'session' && id !== 'hidden' },
+    workspaceRegistry: { archivedSessionIds: ['cold'] },
+    sessionController: {
+      list: () => assert.fail('exact lookup must not enumerate sessions'),
+      listState: {
+        summaryFor: session => ({ sessionId: session.id, agentAvailable: true }),
+        summarizeCold: record => ({ sessionId: record.header.id, agentAvailable: false }),
+      },
+    },
+    sessionPersistence: { async stat(id, options) {
+      assert.equal(options.signal, signal)
+      calls.push(id)
+      if (id === 'absent') return
+      if (id === 'activated') sessions.set(id, { id })
+      return { header: { id, ...(id === 'no-cwd' ? {} : { cwd: '/workspace' }) } }
+    } },
+  }
+  const directory = new NativeSessionDirectory({ get: name => services[name] })
+  const lookup = id => directory.open({ sessionId: id, lookupOnly: true }, signal)
+  assert.equal((await lookup('live')).summary.agentAvailable, true)
+  const cold = await lookup('cold')
+  assert.deepEqual(cold, { sessionId: 'cold', summary: { sessionId: 'cold', agentAvailable: false }, archived: true })
+  assert.equal((await lookup('activated')).summary.agentAvailable, true)
+  for (const id of ['hidden', 'absent', 'no-cwd']) await assert.rejects(lookup(id), /找不到此会话/)
+  assert.deepEqual(calls, ['cold', 'activated', 'absent', 'no-cwd'])
+})
+
+test('opening a bound sidebar session refreshes its explicit copy without catalog scans or alias ranking', async () => {
+  const profile = { id: 'code', type: 'codex', name: 'Codex' }
+  const binding = { threadId: 'thread', profile }
+  const services = {
+    sessions: new Map([['clicked', { id: 'clicked' }]]), remoteAccess: { allows: () => true },
+    workspaceRegistry: { archivedSessionIds: [] },
+    kodeAgents: { profiles: { bindings: { clicked: binding, newer: binding }, binding: id => id === 'clicked' ? binding : undefined, list: () => [profile] } },
+    sessionController: {
+      list: () => assert.fail('must not enumerate unrelated sessions or rank alternate copies for this refresh'),
+      listState: {
+        summaryFor: session => ({ sessionId: session.id, cwd: '/tmp/project', running: false }),
+        summarizeCold() {},
+      },
+    },
+  }
+  let live = []
+  const directory = new NativeSessionDirectory({ get: name => services[name] }, { call: async path => {
+    if (path.endsWith('/runtime/sessions')) return { sessions: live }
+    if (path.endsWith('/workbench/catalog')) return {}
+    assert.ok(path.endsWith('/session-index'))
+    return { revision: 1, value: {} }
+  } })
+  assert.deepEqual(await directory.open({ sessionId: 'clicked' }), { sessionId: 'clicked', historyPending: true })
+  live = [{ runtime: 'dsh', backend_key: 'code', native_thread_id: 'thread', owner_alive: true, runtime_session_id: 'other-host', status: 'busy' }]
+  assert.deepEqual(await directory.open({ sessionId: 'clicked' }), { sharedSession: live[0], imported: false })
+})
+
+test('an aborted exact summary lookup does not publish the cold row', async () => {
+  const abort = new AbortController()
+  const services = {
+    sessions: new Map(), remoteAccess: { allows: () => true },
+    sessionController: { listState: { summaryFor() {}, summarizeCold: () => assert.fail('aborted read') } },
+    sessionPersistence: { async stat(id, { signal }) {
+      assert.equal(signal, abort.signal)
+      abort.abort(new Error('left Host'))
+      return { header: { id, cwd: '/workspace' } }
+    } },
+  }
+  const directory = new NativeSessionDirectory({ get: name => services[name] })
+  await assert.rejects(directory.open({ sessionId: 'cold', lookupOnly: true }, abort.signal), /left Host/)
 })
 
 test('fresh import retiring a bot main session updates the bot main_session pointer to the new copy', async () => {

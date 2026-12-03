@@ -6,6 +6,7 @@ import { profileRevision } from './agent-profiles.js'
 import { BackendDocument } from './backend-state.js'
 import { savedSessionProfile } from './saved-session-profile.js'
 import { localSavedTabs, savedSessionTime } from './saved-session-state.js'
+import { readNativeSessionSummary } from './native-session-summary.js'
 import { importSavedSession } from './workbench-import.js'
 
 export const NATIVE_SESSIONS_PATH = '/api/kode/native-sessions'
@@ -65,7 +66,7 @@ export class NativeSessionDirectory {
       session_id: sessionId, cwd, title: title || saved?.title,
     }
   }
-  async open(input) {
+  async open(input, signal) {
     if (typeof input.selection === 'string') {
       const selected = this.selections.get(input.selection)
       if (!selected || selected.expires <= Date.now()) throw new Error('原生会话列表已过期，请重新打开后选择。')
@@ -76,17 +77,15 @@ export class NativeSessionDirectory {
     }
     if (typeof input.sessionId !== 'string' || input.sessionId.length > 256) throw new Error('无效的会话 ID。')
     if (input.lookupOnly === true) {
-      const { items } = await this.ctx.get('sessionController').list({})
-      const summary = items.find(row => row.sessionId === input.sessionId)
+      const summary = await readNativeSessionSummary(this.ctx, input.sessionId, signal)
       if (!summary) throw new Error('当前主机的 DSH 目录中找不到此会话。')
-      return { sessionId: summary.sessionId, summary }
+      const archived = this.ctx.get('workspaceRegistry')?.archivedSessionIds?.includes(summary.sessionId)
+      return { sessionId: summary.sessionId, summary, ...(archived ? { archived: true } : {}) }
     }
     const runtime = this.runtime()
     const binding = runtime.profiles.binding(input.sessionId)
     if (!binding?.threadId || binding.profile.type === 'dsh') return { sessionId: input.sessionId }
-    const controller = this.ctx.get('sessionController')
-    const { items } = await controller.list({})
-    const item = items.find(row => row.sessionId === input.sessionId)
+    const item = await readNativeSessionSummary(this.ctx, input.sessionId, signal)
     if (!item?.cwd || item.running) return { sessionId: input.sessionId }
     const tab = await this.savedTab(binding.profile, binding.threadId, item.cwd)
     return importSavedSession(this.ctx, this.backend, tab, { localSessionId: input.sessionId, refreshOnly: true })
@@ -106,12 +105,13 @@ export function registerNativeSessionDirectory(ctx, backend) {
     try {
       if (req.method === 'GET') {
         const query = new URL(req.url, 'http://localhost').searchParams
-        if (query.has('summary')) return json(res, 200, await directory.open({ sessionId: query.get('summary'), lookupOnly: true }))
         const request = new AbortController()
         const cancel = () => request.abort()
         res.once('close', cancel)
         try {
-          const page = await directory.list(query.get('profile_id'), query.get('cursor'), request.signal)
+          const page = query.has('summary')
+            ? await directory.open({ sessionId: query.get('summary'), lookupOnly: true }, request.signal)
+            : await directory.list(query.get('profile_id'), query.get('cursor'), request.signal)
           if (!res.destroyed) json(res, 200, page)
         } finally { res.off('close', cancel) }
         return
