@@ -52,8 +52,8 @@ fn check_candidate(cand: &PathBuf, path_ext: Option<&std::ffi::OsStr>) -> Option
             .map(|value| value.to_string_lossy().into_owned())
             .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_owned());
         for ext in exts.split(';').filter(|ext| !ext.is_empty()) {
-            let ext = ext.trim_start_matches('.');
-            let with_ext = cand.with_extension(ext);
+            let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+            let with_ext = cand.with_extension(&ext);
             if let Some(found) = check_executable(&with_ext) {
                 return Some(found);
             }
