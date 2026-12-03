@@ -39,4 +39,43 @@ void main() {
       );
     });
   });
+
+  group('joinSpeechSegments', () {
+    test('does not inject ASCII spaces between Chinese clauses', () {
+      expect(
+        joinSpeechSegments('先合入一下最新的Main，', '然后修一下语音输入的问题'),
+        '先合入一下最新的Main，然后修一下语音输入的问题',
+      );
+      expect(
+        joinSpeechSegments('打开', '设置页面'),
+        '打开设置页面',
+      );
+    });
+
+    test('inserts spaces between Latin words and sentence punctuation', () {
+      expect(
+        joinSpeechSegments('merge latest main', 'then run flutter test'),
+        'merge latest main then run flutter test',
+      );
+      expect(
+        joinSpeechSegments('Build passed.', 'Open the pull request.'),
+        'Build passed. Open the pull request.',
+      );
+    });
+
+    test('preserves explicit trailing whitespace or newline in prefix', () {
+      expect(joinSpeechSegments('第一行\n', '第二行'), '第一行\n第二行');
+      expect(joinSpeechSegments('prefix ', 'next'), 'prefix next');
+    });
+  });
+
+  group('speechContextualStrings', () {
+    test('includes technical terms and Mandarin developer vocabulary', () {
+      final zh = speechContextualStrings(SpeechInputLanguage.mandarin);
+      expect(zh, containsAll(<String>['Kode', 'main', 'worktree', '合入', '语音输入']));
+
+      final en = speechContextualStrings(SpeechInputLanguage.english);
+      expect(en, containsAll(<String>['Kode', 'main', 'worktree', 'PR']));
+    });
+  });
 }

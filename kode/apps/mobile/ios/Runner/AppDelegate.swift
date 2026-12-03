@@ -5,6 +5,7 @@ import UIKit
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private let appChannelName = "kode/app"
   private var watchBridge: WatchBridge?
+  private var speechBridge: SpeechBridge?
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
@@ -12,6 +13,11 @@ import UIKit
       forPlugin: "KodeWatchChannel"
     ) {
       watchBridge = WatchBridge(messenger: watchRegistrar.messenger())
+    }
+    if let speechRegistrar = engineBridge.pluginRegistry.registrar(
+      forPlugin: "KodeSpeechChannel"
+    ) {
+      speechBridge = SpeechBridge(messenger: speechRegistrar.messenger())
     }
     guard let registrar = engineBridge.pluginRegistry.registrar(
       forPlugin: "KodeAppChannel"
