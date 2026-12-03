@@ -65,40 +65,81 @@ export async function importBackendProfiles(client, profiles) {
 export async function saveNativeTab(client, profiles, agent, title, { renameNative } = {}) {
   const binding = profiles.binding(agent.id)
   if (!binding?.threadId || binding.profile.type === 'dsh') return
+  return saveNativeTabs(client, profiles, [{ agent, title, renameNative, binding }])
+}
+
+async function saveNativeTabs(client, profiles, entries, signal) {
+  if (!entries.length) return
   const document = new BackendDocument(client, 'session-index')
   for (let attempt = 0; attempt < 4; attempt++) {
-    const state = await document.read() ?? { version: 1 }; state.native_sessions ??= []
-    const profile = binding.profile, catalog = await client.call('/api/v1/messaging/workbench/catalog')
-    const named = profile.id.startsWith('kode-') ? profile.id.slice(5) : profile.name
-    const matches = Object.keys(catalog.backends ?? {}).filter(key => catalog.backends[key].command === profile.executable)
-    const backend = catalog.agent_ids?.[profile.id]
-      ?? Object.keys(catalog.backends ?? {}).find(key => key.toLocaleLowerCase() === named.toLocaleLowerCase())
-      ?? (matches.length === 1 ? matches[0] : undefined)
-    if (!backend) return
-    const replaced = binding.supersededThreads ?? []
-    const isReplaced = row => row.backend_key === backend && row.dsh_session_id === agent.id && replaced.includes(row.session_id)
-    let index = state.native_sessions.findIndex(tab => tab.session_id === binding.threadId && tab.backend_key === backend)
-    if (index < 0) index = state.native_sessions.findIndex(isReplaced)
-    const saved=(catalog.tabs??[]).find(tab=>tab.session_id===binding.threadId && tab.backend_key===backend)
-    const model=agent.session.requestHeader()?.config?.model
-    const updatedAt = agent.updatedAt ?? agent.session.snapshotEvents?.().at(-1)?.time ?? saved?.updated_at ?? state.native_sessions[index]?.updated_at
-    const row = { ...(Number.isFinite(updatedAt) && updatedAt > 0 ? { updated_at: updatedAt } : {}), backend_key: backend, agent_id: profile.id, title: title?.trim() || saved?.title || state.native_sessions[index]?.title || '未命名会话', title_pinned: true, cwd: agent.session.header.cwd, session_id: binding.threadId, dsh_session_id: agent.id, ...(model?{model}:{}), transport_kind: 'pty', endpoint_id: null }
-    if (profile.type === 'claude' && row.title !== '未命名会话' && (state.native_sessions[index]?.session_id !== binding.threadId || state.native_sessions[index]?.native_title !== row.title)) {
-      await renameNative?.(row.title)
-      const result = await client.call('/api/v1/messaging/workbench/native-title', { backend_key: backend, session_id: binding.threadId, cwd: row.cwd, title: row.title })
-      if (result.updated) row.native_title = row.title
+    signal?.throwIfAborted()
+    const state = await document.read() ?? { version: 1 }
+    state.native_sessions ??= []
+    const catalog = await client.call('/api/v1/messaging/workbench/catalog')
+    let changed = false, failed
+    for (const entry of entries) {
+      signal?.throwIfAborted()
+      const binding = profiles.binding(entry.agent.id)
+      if (binding?.threadId !== entry.binding.threadId || binding.profile.id !== entry.binding.profile.id) continue
+      try {
+        if (await updateNativeTab(client, catalog, state, binding, entry)) changed = true
+      } catch (error) {
+        // Publish preceding rows even if e.g. one native title sync fails.
+        failed = error
+        break
+      }
     }
-    const pendingAvatars = state.presentation?.sessionAvatars
-    if (pendingAvatars && Object.hasOwn(pendingAvatars, agent.id)) {
-      row.avatar_id = pendingAvatars[agent.id]
-      // Preserve explicit default-icon intent; row nulls alone also occur in
-      // imported GUI snapshots and must otherwise inherit the Agent avatar.
-      if (pendingAvatars[agent.id] !== null) delete pendingAvatars[agent.id]
+    signal?.throwIfAborted()
+    if (changed) {
+      try { await document.write(state) }
+      catch (error) {
+        if (attempt === 3 || !/configuration changed/.test(error.message)) throw error
+        continue
+      }
     }
-    if (index >= 0) state.native_sessions[index] = { ...state.native_sessions[index], ...row }; else state.native_sessions.push(row)
-    state.native_sessions = state.native_sessions.filter(row => !isReplaced(row))
-    try { await document.write(state); return } catch (error) { if (attempt === 3 || !/configuration changed/.test(error.message)) throw error }
+    if (failed) throw failed
+    return
   }
+}
+
+async function updateNativeTab(client, catalog, state, binding, { agent, title, renameNative }) {
+  const profile = binding.profile
+  const named = profile.id.startsWith('kode-') ? profile.id.slice(5) : profile.name
+  const matches = Object.keys(catalog.backends ?? {}).filter(key => catalog.backends[key].command === profile.executable)
+  const backend = catalog.agent_ids?.[profile.id]
+    ?? Object.keys(catalog.backends ?? {}).find(key => key.toLocaleLowerCase() === named.toLocaleLowerCase())
+    ?? (matches.length === 1 ? matches[0] : undefined)
+  if (!backend) return
+  const replaced = binding.supersededThreads ?? []
+  const isReplaced = row => row.backend_key === backend && row.dsh_session_id === agent.id && replaced.includes(row.session_id)
+  let index = state.native_sessions.findIndex(tab => tab.session_id === binding.threadId && tab.backend_key === backend)
+  if (index < 0) index = state.native_sessions.findIndex(isReplaced)
+  const saved=(catalog.tabs??[]).find(tab=>tab.session_id===binding.threadId && tab.backend_key===backend)
+  const model=agent.session.requestHeader()?.config?.model
+  const updatedAt = agent.updatedAt ?? agent.session.snapshotEvents?.().at(-1)?.time ?? saved?.updated_at ?? state.native_sessions[index]?.updated_at
+  const row = { ...(Number.isFinite(updatedAt) && updatedAt > 0 ? { updated_at: updatedAt } : {}), backend_key: backend, agent_id: profile.id, title: title?.trim() || saved?.title || state.native_sessions[index]?.title || '未命名会话', title_pinned: true, cwd: agent.session.header.cwd, session_id: binding.threadId, dsh_session_id: agent.id, ...(model?{model}:{}), transport_kind: 'pty', endpoint_id: null }
+  if (profile.type === 'claude' && row.title !== '未命名会话' && (state.native_sessions[index]?.session_id !== binding.threadId || state.native_sessions[index]?.native_title !== row.title)) {
+    await renameNative?.(row.title)
+    const result = await client.call('/api/v1/messaging/workbench/native-title', { backend_key: backend, session_id: binding.threadId, cwd: row.cwd, title: row.title })
+    if (result.updated) row.native_title = row.title
+  }
+  const pendingAvatars = state.presentation?.sessionAvatars
+  let consumedAvatar = false
+  if (pendingAvatars && Object.hasOwn(pendingAvatars, agent.id)) {
+    row.avatar_id = pendingAvatars[agent.id]
+    // Explicit default-icon intent (null) must survive registration.
+    if (row.avatar_id !== null) {
+      delete pendingAvatars[agent.id]
+      consumedAvatar = true
+    }
+  }
+  const previous = state.native_sessions[index]
+  const staleCopies = replaced.length > 0 && state.native_sessions.some(isReplaced)
+  if (previous && !consumedAvatar && !staleCopies && Object.keys(row).every(key => previous[key] === row[key])) return false
+  if (previous) state.native_sessions[index] = { ...previous, ...row }
+  else state.native_sessions.push(row)
+  if (staleCopies) state.native_sessions = state.native_sessions.filter(tab => !isReplaced(tab))
+  return true
 }
 /** Reconcile persisted native identities without starting or resuming any Agent. */
 export async function syncNativeTabs(controller, client, profiles, signal) {
@@ -114,16 +155,20 @@ export async function syncNativeTabs(controller, client, profiles, signal) {
     const a = rank(session), b = prior && rank(prior)
     if (!prior || a[0] > b[0] || a[0] === b[0] && (a[1] > b[1] || a[1] === b[1] && a[2] > b[2])) canonical.set(key, session)
   }
+  const entries = []
   for (const session of canonical.values()) {
     signal?.throwIfAborted()
-    if (!session.cwd || !profiles.binding(session.sessionId)?.threadId) continue
+    const binding = profiles.binding(session.sessionId)
+    if (!session.cwd || !binding?.threadId || binding.profile.type === 'dsh') continue
     const projections = session.projections?.values
     const selection = projections?.modelSelection?.lastUsed ?? projections?.modelSelection?.pending
-    await saveNativeTab(client, profiles, {
+    const agent = {
       id: session.sessionId, updatedAt: session.updatedAt,
       session: { header: { cwd: session.cwd }, requestHeader: () => ({ config: selection ?? {} }) },
-    }, typeof projections?.title === 'string' ? projections.title : undefined)
+    }
+    entries.push({ agent, binding, title: typeof projections?.title === 'string' ? projections.title : undefined })
   }
+  await saveNativeTabs(client, profiles, entries, signal)
 }
 /** `fresh` takes over a native session another runtime (a Kode terminal)
  * has just been driving. The stored dsh copy is reused and brought up to date
@@ -136,10 +181,16 @@ export async function importSavedSession(ctx, client, tab, options = {}) {
   if (!pending) pendingImports.set(controller, pending = new Map())
   const key = JSON.stringify([tab.backend_key, tab.session_id])
   const previous = pending.get(key)
-  const task = (previous?.catch(() => {}) ?? Promise.resolve()).then(() => importSession(ctx, client, tab, options))
-  pending.set(key, task)
+  // Only identical explicit refreshes share work. A takeover/import or a
+  // different local copy remains an ordering barrier for later refreshes.
+  const refresh = options.refreshOnly && options.localSessionId
+    ? JSON.stringify([options.localSessionId, tab.agent_id, tab.cwd]) : undefined
+  if (refresh && previous?.refresh === refresh) return previous.task
+  const task = (previous?.task.catch(() => {}) ?? Promise.resolve()).then(() => importSession(ctx, client, tab, options))
+  const operation = { refresh, task }
+  pending.set(key, operation)
   try { return await task }
-  finally { if (pending.get(key) === task) pending.delete(key) }
+  finally { if (pending.get(key) === operation) pending.delete(key) }
 }
 
 async function importSession(ctx, client, tab, { fresh = false, discovered = false, localSessionId, refreshOnly = false } = {}) {

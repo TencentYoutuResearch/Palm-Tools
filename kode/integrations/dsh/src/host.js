@@ -17,6 +17,7 @@ import { registerAgentHubApi } from './agent-hub-api.js'
 import { registerSharedSessionApi } from './shared-session-api.js'
 import { installSessionRecovery } from './session-recovery.js'
 import { installNativeStartupBarrier } from './native-startup.js'
+import { registerSessionReadiness } from './host-admission.js'
 import { registerSessionNotifications, registerNotificationSettings } from './session-notifications.js'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import { dismissHandler } from './review-dismiss.js'
@@ -45,6 +46,7 @@ const output = {
 export async function apply(ctx, config = {}) {
   ctx.inject?.(['clientModules'], scope => retainClientBatches(scope.clientModules))
   installNativeStartupBarrier(ctx)
+  ctx.inject?.(['webServer', 'connection'], scope => scope.effect(() => registerSessionReadiness(scope), 'kode.session-ready'))
   if (ctx.inject) ctx.inject(['sessionPersistence'], scope => scope.effect(() => installSessionRecovery(scope), 'kode.session-recovery'))
   const runtimeConfig = await prepareRuntimeConfig(config)
   const token = runtimeConfig.tokenFile ? (await readFile(runtimeConfig.tokenFile, 'utf8')).trim() : process.env.KODE_BRIDGE_TOKEN

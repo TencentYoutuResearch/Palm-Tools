@@ -1420,7 +1420,17 @@ async function waitForSessionService(fetcher, signal, { timeoutMs = 15e3, retryM
   const deadline = Date.now() + timeoutMs;
   while (!signal.aborted && Date.now() < deadline) {
     try {
-      const response = await fetcher("/api/kode/project-hosts", { method: "GET", credentials: "same-origin", cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]) });
+      const options = {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))])
+      };
+      let response = await fetcher("/api/kode/session-ready", options);
+      if (response.status === 204) return true;
+      if (response.status === 404 || response.status === 405 || response.ok) {
+        response = await fetcher("/api/kode/project-hosts", options);
+      }
       if (response.ok) return true;
       if (response.status !== 404 && response.status !== 503) return false;
     } catch (error) {
@@ -1742,23 +1752,37 @@ async function openSessionTarget(ctx, target, signal, fetchHost) {
   }
   const sessions = ctx.get("sessions");
   const missing = () => sessions?.list && !sessions.list.getSnapshot().byId[target.sessionId] && !sessions.subagentAddress?.(target.sessionId);
-  if (target.resume || missing()) {
-    await sessions.refresh();
-    signal.throwIfAborted();
-  }
-  if (ctx.get("sessions") !== sessions) throw new Error("\u4F1A\u8BDD\u4E3B\u673A\u5DF2\u5207\u6362\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u3002");
-  if (missing() && fetchHost && sessions.handleSessionAdded) {
-    const query = new URLSearchParams({ summary: target.sessionId });
-    const response = await fetchHost(`/api/kode/native-sessions?${query}`, { cache: "no-store", signal });
-    const data = await response.json();
+  const checkHost = () => {
     signal.throwIfAborted();
     if (ctx.get("sessions") !== sessions) throw new Error("\u4F1A\u8BDD\u4E3B\u673A\u5DF2\u5207\u6362\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u3002");
-    if (!response.ok || data.summary?.sessionId !== target.sessionId) {
-      throw new Error(data.error || "\u5F53\u524D\u4E3B\u673A\u7684 DSH \u76EE\u5F55\u4E2D\u627E\u4E0D\u5230\u6B64\u4F1A\u8BDD\u3002");
-    }
-    sessions.handleSessionAdded(data.summary);
+  };
+  if (target.resume) {
+    await sessions.refresh();
+    checkHost();
   }
-  signal.throwIfAborted();
+  if (missing()) {
+    let lookupError;
+    if (fetchHost && sessions.handleSessionAdded) {
+      const query = new URLSearchParams({ summary: target.sessionId });
+      try {
+        const response = await fetchHost(`/api/kode/native-sessions?${query}`, { cache: "no-store", signal });
+        const data = await response.json();
+        checkHost();
+        if (response.ok && data.summary?.sessionId === target.sessionId) {
+          if (missing()) sessions.handleSessionAdded(data.summary);
+        } else lookupError = data.error;
+      } catch (error) {
+        checkHost();
+        lookupError = error.message;
+      }
+    }
+    if (missing() && !target.resume) {
+      await sessions.refresh();
+      checkHost();
+    }
+    if (missing()) throw new Error(lookupError || "\u5F53\u524D\u4E3B\u673A\u7684 DSH \u76EE\u5F55\u4E2D\u627E\u4E0D\u5230\u6B64\u4F1A\u8BDD\u3002");
+  }
+  checkHost();
   const ui = ctx.get("uiWorkspace"), layout = ctx.get("layout");
   if (!ui || !layout) throw new Error("\u4F1A\u8BDD\u89C6\u56FE\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u91CD\u8BD5\u3002");
   layout.beginNavigation();

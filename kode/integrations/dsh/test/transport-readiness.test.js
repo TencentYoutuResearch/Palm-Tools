@@ -4,11 +4,59 @@ import{waitForSessionService}from'../packages/transport/readiness.js'
 import{readFile}from'node:fs/promises'
 import vm from'node:vm'
 import { installInterfacePreferences } from '../packages/transport/interface.js'
+import { registerSessionReadiness } from '../src/host-admission.js'
 const clientSource=await readFile(new URL('../packages/transport/client-source.js',import.meta.url),'utf8')
-test('session subscription waits for the Host read endpoint without replaying any mutation',async()=>{
- const calls=[],statuses=[404,503,200]
- assert.equal(await waitForSessionService(async(path,options)=>{calls.push({path,options});const status=statuses.shift();return{status,ok:status===200}},new AbortController().signal,{timeoutMs:500,retryMs:1}),true)
- assert.equal(calls.length,3);assert.ok(calls.every(call=>call.options.method==='GET'&&call.path==='/api/kode/project-hosts'))
+test('session subscription waits for the native controller without reading the SSH catalog', async () => {
+ const calls = [], statuses = [503, 204]
+ const fetcher = async (path, options) => {
+   calls.push([path, options.method])
+   const status = statuses.shift()
+   return { status, ok: status === 204 }
+ }
+ assert.equal(await waitForSessionService(fetcher, new AbortController().signal, {timeoutMs:500,retryMs:1}), true)
+ assert.deepEqual(calls, [['/api/kode/session-ready','GET'], ['/api/kode/session-ready','GET']])
+})
+test('older Hosts use the owner read endpoint when the probe is absent or served by an HTML fallback', async () => {
+ for (const missing of [404, 405, 200]) {
+   const calls = []
+   const fetcher = async (path, {method}) => {
+     calls.push([path, method])
+     const status = path.endsWith('/session-ready') ? missing : 200
+     return {status, ok:status === 200}
+   }
+   assert.equal(await waitForSessionService(fetcher,new AbortController().signal),true)
+   assert.deepEqual(calls,[['/api/kode/session-ready','GET'],['/api/kode/project-hosts','GET']])
+ }
+})
+test('readiness requires both mounted services and the owner on both carrier generations', () => {
+ const services = new Map()
+ let checked = 0
+ const owner = {principal:{kind:'owner'}}, guest = {principal:{kind:'guest'}}
+ const route = registerSessionReadiness({
+   webServer:{register:route => route},
+   connection:{admit:req => req.peer ? {peer:req.peer} : {rejection:401}},
+   get(key) { checked++; return services.get(key) },
+ })
+ function request(method, peer, fallbackPeer) {
+   let status
+   route.handler({method, peer:fallbackPeer}, {writeHead(code, headers) {status=code;assert.equal(headers['cache-control'],'no-store')}, end() {}}, peer)
+   return status
+ }
+ assert.equal(route.path,'/api/kode/session-ready')
+ assert.equal(request('GET'),401)
+ assert.equal(request('GET',guest),403)
+ assert.equal(request('POST',owner),405)
+ assert.equal(checked,0)
+ assert.equal(request('GET',owner),503)
+ services.set('sessionController', {})
+ assert.equal(request('GET',owner),503)
+ services.set('kodeProjectHosts', {})
+ assert.equal(request('GET',undefined,owner),204)
+ services.delete('sessionController')
+ assert.equal(request('GET',owner),503)
+ services.set('sessionController', {})
+ services.delete('kodeProjectHosts')
+ assert.equal(request('GET',owner),503)
 })
 test('auth failures remain visible to the carrier and startup cancellation releases its wait',async()=>{
  let calls=0

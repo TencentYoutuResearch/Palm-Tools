@@ -3082,3 +3082,43 @@ Object.assign(globalThis, { botPendingSessions, BotAvatar, LocalApprovals })`, s
   assert.equal(scope.LocalApprovals({ sessionId: 'main' }), null, 'yields to DSH native ApprovalPanel when pendingInteraction is active')
   assert.deepEqual(Array.from(scope.LocalApprovals({ sessionId: 'other' })), [], 'stays available as fallback when native pendingInteraction is absent')
 })
+
+test('parallel views share the Host list and an older directory response cannot replace the current Host', async () => {
+  const reads = [], transport = { current: 'local' }
+  const scope = { transport, parseHostJson: response => response.json(), fetch(url) {
+    const gate = Promise.withResolvers()
+    reads.push({ url, gate })
+    return gate.promise
+  } }
+  vm.runInNewContext(source.slice(source.indexOf('  async function projectCall('), source.indexOf('  // Use the shipped native/browse')), scope)
+  vm.runInNewContext(source.slice(source.indexOf('  let workspaceSnapshot'), source.indexOf('  const foreignId')) + '\nthis.snapshot = workspaceDirectoryStore.getSnapshot', scope)
+  const first = scope.readProjectHosts(), second = scope.readProjectHosts()
+  assert.equal(first, second)
+  const response = current => ({ ok: true, json: async () => ({ current, hosts: [] }) })
+  reads[0].gate.resolve(response('local')); await first
+  const local = scope.refreshWorkspaceDirectory()
+  transport.current = 'ssh'
+  const remote = scope.refreshWorkspaceDirectory()
+  assert.deepEqual(reads.map(x => x.url), [
+    '/api/kode/project-hosts?current=local',
+    '/api/kode/project-hosts?view=directory&current=local',
+    '/api/kode/project-hosts?view=directory&current=ssh',
+  ])
+  reads[2].gate.resolve(response('ssh')); await remote
+  reads[1].gate.resolve(response('local')); await local
+  assert.equal(scope.snapshot().current, 'ssh')
+})
+
+test('runtime changes re-read the observed Agent directory and leave prior sessions lazy', async () => {
+  const calls = []
+  const scope = { stores: new Map(), startupRetryDelays: [], call: async (_, id) => { calls.push(id); return {} } }
+  vm.runInNewContext(source.slice(source.indexOf('  function directory(id'), source.indexOf('  const catalogBlank')), scope)
+  const first = scope.directory('one', 'local'), second = scope.directory('two', 'local')
+  await first.load(); await second.load()
+  calls.length = 0
+  const stop = second.subscribe(() => {})
+  first.refreshIfObserved(); second.refreshIfObserved()
+  assert.deepEqual(calls, ['two'])
+  stop(); await first.load()
+  assert.deepEqual(calls, ['two', 'one'])
+})

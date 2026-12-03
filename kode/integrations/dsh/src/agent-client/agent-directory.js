@@ -94,6 +94,7 @@
       const listeners = new Set(), publish = patch => { snapshot = { ...snapshot, ...patch }; for (const fn of listeners) fn() }
       const store = {
         subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, getSnapshot: () => snapshot,
+        refreshIfObserved() { if (listeners.size) void store.load() },
         load: (refresh = false) => pending ??= (async () => {
           const ticket = ++revision
           const delays = host === 'local' && !snapshot.data ? startupRetryDelays : []
@@ -131,7 +132,7 @@
             }
             await pending
             await store.load()
-            if (['save', 'remove'].includes(body.action)) for (const other of stores.values()) if (other !== store) void other.load()
+            if (['save', 'remove'].includes(body.action)) for (const other of stores.values()) if (other !== store) other.refreshIfObserved()
             return result
           } catch (error) { publish({ error: error.message }); throw error }
           finally { publish({ busy: false }) }

@@ -21,7 +21,7 @@ export async function hasTranscript(client, tab) {
     return available
   } catch { return true } // Formats Kode cannot read (opencode, kimi) stay listed.
 }
-export async function hostDirectory(ctx, config = {}) {
+export async function hostDirectory(ctx, config = {}, indexRead) {
   const registry = ctx.get('workspaceRegistry')
   if (!registry) throw new Error('工作区服务尚未就绪。')
   const controller = sessionController(ctx)
@@ -46,16 +46,26 @@ export async function hostDirectory(ctx, config = {}) {
     workspaces: registry.list().map(w => ({ id: w.id, title: w.title, path: w.path, sessionIds: [...w.sessionIds], createdAt: w.createdAt, updatedAt: w.updatedAt })) }
   if (config.backendClient) {
     const client = config.backendClient
-    const [index, workspaces, node] = await Promise.all([new BackendDocument(client, 'session-index').read(), new BackendDocument(client, 'workspaces').read(), client.call('/api/v1/messaging/node')])
+    const [index, workspaces, node] = await Promise.all([indexRead ?? new BackendDocument(client, 'session-index').read(), new BackendDocument(client, 'workspaces').read(), client.call('/api/v1/messaging/node')])
     for (const row of sessions) if (row.agent && runtime?.appearance) row.agent.avatar = runtime.appearance.avatarForSession(row.id, row.agent.type, index, row.agent.id)
     if (workspaces?.global) { result.archivedSessionIds = [...workspaces.global.archivedSessionIds]; result.pinnedSessionIds = [...(workspaces.global.pinnedSessionIds ?? [])] }
-    const saved = openSavedTabs(index), present = await Promise.all(saved.map(tab => hasTranscript(client, tab)))
-    for (const tab of saved.filter((_, i) => present[i])) {
-      // Older GUI builds persisted empty runtime placeholders as native tabs.
-      // Keep their files, but do not resurrect them under a new saved: alias.
-      if (items.some(item => item.blank && (item.sessionId === tab.session_id || item.sessionId === tab.dsh_session_id || profiles?.binding(item.sessionId)?.threadId === tab.session_id))) continue
+    const blankIds = new Set()
+    for (const item of items) if (item.blank) {
+      blankIds.add(item.sessionId)
+      const nativeId = profiles?.binding(item.sessionId)?.threadId
+      if (nativeId) blankIds.add(nativeId)
+    }
+    const represented = (tab, adopted) => sessions.some(row => row.id === adopted
+      || tab.transport_kind === 'runtime' && row.id === tab.session_id
+      || row.nativeThreadId === tab.session_id && (!tab.agent_id || row.agent?.id === tab.agent_id))
+    // No transcript read is needed for a hidden placeholder or a native row
+    // already present. Only saved aliases need to establish that history exists.
+    const candidates = openSavedTabs(index).filter(tab => !blankIds.has(tab.session_id) && !blankIds.has(tab.dsh_session_id)
+      && !represented(tab, tab.dsh_session_id ?? importedSessionId(tab)))
+    const present = await Promise.all(candidates.map(tab => hasTranscript(client, tab)))
+    for (const [i, tab] of candidates.entries()) {
       const adopted = tab.dsh_session_id ?? importedSessionId(tab)
-      if (sessions.some(row => row.id === adopted || tab.transport_kind === 'runtime' && row.id === tab.session_id || row.nativeThreadId === tab.session_id && (!tab.agent_id || row.agent?.id === tab.agent_id))) continue
+      if (!present[i] || represented(tab, adopted)) continue
       const id = savedDirectoryId(node.node_id, tab)
       const profile = savedSessionProfile(profiles, tab)
       const agent = profile ? presentation(profile) : { id: tab.agent_id ?? tab.backend_key, name: tab.backend_key, type: 'custom' }

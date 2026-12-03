@@ -2,15 +2,40 @@
     const response = await fetch(`/api/kode/project-hosts?current=${encodeURIComponent(transport?.current ?? 'local')}`, { credentials: 'same-origin', cache: 'no-store', ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) })
     const value = await parseHostJson(response)
     if (!response.ok) throw new Error(value.error || '无法连接主机。')
-    if (body?.action === 'save' || body?.action === 'delete') for (const refresh of hostListeners) refresh()
+    if (body?.action === 'save' || body?.action === 'delete') refreshProjectHostReaders()
     return value
   }
   const hostListeners = new Set()
   // Saved hosts are this computer's own list: later mounts start from the last read instead of "local only".
-  let projectHostsCache
+  let projectHostsCache, projectHostsRead
+  function refreshProjectHostReaders() {
+    projectHostsRead = undefined
+    for (const refresh of hostListeners) refresh()
+  }
+  function readProjectHosts() {
+    const host = transport?.current ?? 'local'
+    if (projectHostsRead?.host === host) return projectHostsRead.promise
+    const read = { host }
+    projectHostsRead = read
+    read.promise = projectCall().finally(() => { if (projectHostsRead === read) projectHostsRead = undefined })
+    return read.promise
+  }
   function useProjectHosts() {
     const [data, setData] = useState(() => projectHostsCache ?? { current: 'local', hosts: [{ id: 'local', name: '此计算机' }] }), [error, setError] = useState('')
-    useEffect(() => { let alive = true; const refresh = () => { void projectCall().then(value => { projectHostsCache = value; if (alive) { setData(value); setError('') } }, error => { if (alive) setError(error.message) }) }; const unsubscribe = transport?.subscribe(refresh); hostListeners.add(refresh); refresh(); return () => { alive = false; unsubscribe?.(); hostListeners.delete(refresh) } }, [])
+    useEffect(() => {
+      let revision = 0
+      const refresh = async () => {
+        const ticket = ++revision, host = transport?.current ?? 'local'
+        try {
+          const value = await readProjectHosts()
+          if (ticket !== revision || host !== (transport?.current ?? 'local')) return
+          projectHostsCache = value
+          setData(value); setError('')
+        } catch (error) { if (ticket === revision) setError(error.message) }
+      }
+      hostListeners.add(refresh); void refresh()
+      return () => { revision++; hostListeners.delete(refresh) }
+    }, [])
     return { data, setData, error, setError, loaded: projectHostsCache !== undefined }
   }
   // Use the shipped native/browse flow without recursing into our project dialog.
@@ -30,7 +55,7 @@
       const events = new EventSource(transport ? transport.path(`/api/kode/project-hosts?deployment=${encodeURIComponent(job.id)}&events=1`, 'local') : `/api/kode/project-hosts?deployment=${encodeURIComponent(job.id)}&events=1`)
       events.onmessage = event => {
         const value = JSON.parse(event.data); setJob(value); setError(value.error ?? '')
-        if (value.status !== 'running') { events.close(); setBusy(false); for (const refresh of hostListeners) refresh(); void refreshWorkspaceDirectory() }
+        if (value.status !== 'running') { events.close(); setBusy(false); refreshProjectHostReaders(); void refreshWorkspaceDirectory() }
       }
       events.onerror = () => setError('进度连接暂时中断，正在重连；部署仍在继续。')
       return () => events.close()
@@ -82,21 +107,30 @@
   const workspaceListeners = new Set()
   const workspaceDirectoryStore = { subscribe: fn => { workspaceListeners.add(fn); return () => workspaceListeners.delete(fn) }, getSnapshot: () => workspaceSnapshot }
   async function refreshWorkspaceDirectory() {
-    if (workspacePending) return workspacePending
-    workspacePending = (async () => {
+    const host = transport?.current ?? 'local'
+    if (workspacePending?.host === host) return workspacePending.promise
+    const read = { host }
+    workspacePending = read
+    read.promise = (async () => {
       try {
-        const response = await fetch(`/api/kode/project-hosts?view=directory&current=${encodeURIComponent(transport?.current ?? 'local')}`, { credentials: 'same-origin', cache: 'no-store' })
+        const response = await fetch(`/api/kode/project-hosts?view=directory&current=${encodeURIComponent(host)}`, { credentials: 'same-origin', cache: 'no-store' })
         if (!response.ok) throw new Error('会话目录暂不可用')
-        workspaceSnapshot = { ...await parseHostJson(response), error: '' }
-      } catch (error) { workspaceSnapshot = { ...workspaceSnapshot, error: error.message } }
-      finally { workspacePending = undefined; for (const listener of workspaceListeners) listener() }
+        const value = await parseHostJson(response)
+        if (workspacePending === read) workspaceSnapshot = { ...value, error: '' }
+      } catch (error) {
+        if (workspacePending === read) workspaceSnapshot = { ...workspaceSnapshot, error: error.message }
+      } finally {
+        if (workspacePending === read) {
+          workspacePending = undefined
+          for (const listener of workspaceListeners) listener()
+        }
+      }
     })()
-    return workspacePending
+    return read.promise
   }
   function useWorkspaceDirectory() {
-    const data = useSyncExternalStore(workspaceDirectoryStore.subscribe, workspaceDirectoryStore.getSnapshot)
-    useEffect(() => { void refreshWorkspaceDirectory() }, [])
-    return data
+    // The shared catalog subscription loads on startup, membership changes and polling.
+    return useSyncExternalStore(workspaceDirectoryStore.subscribe, workspaceDirectoryStore.getSnapshot)
   }
   const foreignId = (hostId, id) => `kode-host:${encodeURIComponent(hostId)}/${encodeURIComponent(id)}`
   const cssString = value => `"${Array.from(String(value), ch => `\\${ch.codePointAt(0).toString(16)} `).join('')}"`
@@ -104,12 +138,15 @@
   function preferredAvatarState(...states) {
     return states.reduce((preferred, state) => (avatarStateRank[state] ?? 0) > (avatarStateRank[preferred] ?? 0) ? state : preferred, undefined)
   }
+  function rowActivityState(row, status) {
+    if (status ? status.pendingInteraction : row.pendingInteraction) return 'awaiting'
+    if (status?.running ?? row.running) return 'ongoing'
+    if (status?.completionUnread ?? row.completed) return 'done'
+  }
   function sessionStateMap(rows, statuses) {
     const states = new Map()
     for (const [id, row] of Object.entries(rows)) {
-      const status = statuses.get(id), running = status?.running ?? row.running, completed = status?.completionUnread ?? row.completed, awaiting = status ? status.pendingInteraction : row.pendingInteraction
-      // A previous unread completion can remain set after the next turn starts.
-      const state = awaiting ? 'awaiting' : running ? 'ongoing' : completed ? 'done' : undefined
+      const state = rowActivityState(row, statuses.get(id))
       if (state) states.set(id, state)
     }
     return states
@@ -139,7 +176,7 @@
         const key = `${host.id}:${id}`
         if (hidden.has(id) || (row.blank && !(own && (statuses.get(id)?.running || statuses.get(id)?.pendingInteraction))) || seen.has(key)) continue
         seen.add(key)
-        const state = sessionStateMap({ [id]: row }, own ? statuses : new Map()).get(id)
+        const state = rowActivityState(row, own ? statuses.get(id) : undefined)
         if (state) counts[state]++
       }
     }
@@ -294,8 +331,9 @@
       ? accountDevices.devices.find(d => d.device_id === accountDevices.activeDeviceId) ?? { device_id: accountDevices.activeDeviceId, name: accountDevices.activeDeviceId, online: false }
       : null
     const archivedFilter = props.useStore?.(state => state.archivedFilter) ?? 'default'
-    const liveSessionKey = source.ids.filter(id => !source.byId[id]?.blank).join('\0')
-    useEffect(() => { void refreshWorkspaceDirectory() }, [workspaceSource.archivedSessionIds, liveSessionKey])
+    const liveSessionKey = source.ids.filter(id => !source.byId[id]?.blank).sort().join('\0')
+    const archivedSessionKey = workspaceSource.archivedSessionIds.join('\0')
+    useEffect(() => { void refreshWorkspaceDirectory() }, [archivedSessionKey, liveSessionKey])
     const sessionStatusSource = avatarContext?.get?.('uiSession')?.sessionStatus
     const sessionStatuses = useSyncExternalStore(sessionStatusSource?.subscribe ?? emptyAvatarSubscribe, sessionStatusSource?.getSnapshot ?? emptyAvatarSnapshot)
     const merged = React.useMemo(() => {
@@ -462,7 +500,7 @@
         }
         await switchHost(id, target)
         if (historyNotice) notify(historyNotice, historyWarning)
-        void refreshWorkspaceDirectory()
+        if (target.resume || target.selection || imported?.reloaded) void refreshWorkspaceDirectory()
         return true
       } catch (error) {
         if (target.resume) setError(error.message)

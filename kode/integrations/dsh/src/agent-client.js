@@ -55,7 +55,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           const host = transport.current
           events = new EventSource(transport.path(`${API}/runtimes`))
           events.onmessage = event => {
-            for (const [key, store] of stores) if (key.startsWith(`${host}:`)) void store.load()
+            for (const [key, store] of stores) if (key.startsWith(`${host}:`)) store.refreshIfObserved()
             void refreshWorkspaceDirectory()
           }
         }
@@ -63,7 +63,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         const unsubscribe = transport.subscribe(() => {
           if (current === transport.current) return
           current = transport.current; stagedAgent = undefined; connect()
-          void refreshWorkspaceDirectory(); for (const refresh of hostListeners) refresh()
+          void refreshWorkspaceDirectory(); refreshProjectHostReaders()
         })
         connect()
         return () => { events?.close(); unsubscribe(); transport = undefined }

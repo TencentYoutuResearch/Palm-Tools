@@ -96,7 +96,7 @@ test('a workbench-only row is admitted by its exact native Host identity before 
   await assert.rejects(open({ sessionId: 'wrong' }), /找不到/)
   await open({ sessionId: 'original' })
   await open()
-  assert.deepEqual(calls, ['refresh', 'lookup', 'refresh', 'lookup', 'open', 'open'])
+  assert.deepEqual(calls, ['lookup', 'refresh', 'lookup', 'open', 'open'])
 })
 
 test('opening an SSH workspace draft waits for native creation and reports rejection', async () => {
@@ -131,4 +131,26 @@ test('a ready workspace snapshot from the previous host cannot admit a draft', a
   await Promise.resolve(); assert.equal(ready, false)
   state = { phase: 'ready', state: 'idle', items: [{ workspaceId: 'coding' }] }; listener()
   await pending; assert.equal(listener, null)
+})
+
+test('an older Host can admit a missing cold row through its catalog', async () => {
+  const byId = {}, actions = []
+  const sessions = {
+    list: { getSnapshot: () => ({ byId }) },
+    handleSessionAdded() { assert.fail('unsupported exact response') },
+    async refresh() { actions.push('catalog'); byId.cold = { id: 'cold' } },
+  }
+  const services = { sessions, layout: { beginNavigation() {} }, uiWorkspace: { openSession(id) { actions.push(id) } } }
+  await openSessionTarget({ get: name => services[name] }, { sessionId: 'cold' }, new AbortController().signal,
+    async () => { actions.push('lookup'); return { ok: false, json: async () => { throw new SyntaxError('HTML') } } })
+  assert.deepEqual(actions, ['lookup', 'catalog', 'cold'])
+})
+
+test('a superseded exact lookup cannot admit its row or navigate', async () => {
+  const stop = new AbortController(), gate = Promise.withResolvers()
+  const sessions = { list: { getSnapshot: () => ({ byId: {} }) }, refresh: assert.fail, handleSessionAdded: assert.fail }
+  const result = openSessionTarget({ get: name => name === 'sessions' ? sessions : undefined }, { sessionId: 'one' }, stop.signal, () => gate.promise)
+  stop.abort(new Error('superseded'))
+  gate.resolve({ ok: true, json: async () => ({ summary: { sessionId: 'one' } }) })
+  await assert.rejects(result, /superseded/)
 })

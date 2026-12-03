@@ -103,7 +103,9 @@ export class ProjectHosts {
     }); return this.saving
   }
   async directory(current = 'local') {
-    const local = await hostDirectory(this.ctx, this.config)
+    const client = this.config.backendClient
+    const indexRead = client && new BackendDocument(client, 'session-index').read()
+    const [local, index] = await Promise.all([hostDirectory(this.ctx, this.config, indexRead), indexRead])
     for (const host of this.hosts) {
       if (this.directoryJobs.has(host.id)) continue
       const previous = this.directoryCache.get(host.id)
@@ -119,12 +121,14 @@ export class ProjectHosts {
       this.directoryJobs.set(host.id, job)
     }
     const hosts = [{ id: 'local', name: '此计算机', status: 'online', ...local }, ...this.hosts.map(host => ({ id: host.id, name: host.name, status:'connecting', workspaces:[], sessions:[], archivedSessionIds:[], pinnedSessionIds:[], ...this.directoryCache.get(host.id) }))]
-    if (this.config.backendClient) {
-      const catalog = await this.config.backendClient.call('/api/v1/messaging/workbench/catalog')
-      // The catalog also lists every conversation ever opened; the sidebar
-      // shows only the tabs Kode has open.
-      const index = await new BackendDocument(this.config.backendClient, 'session-index').read()
-      const open = new Set((index?.gui?.tabs ?? []).map(openTabKey))
+    if (client) {
+      const nativeIds = new Set([...local.hiddenSessionIds, ...local.sessions.map(row => row.nativeThreadId).filter(Boolean)])
+      // The full workbench catalog enumerates closed history as well. A local
+      // native thread already in this directory cannot produce another sidebar row.
+      const unresolved = (index?.gui?.tabs ?? []).filter(tab =>
+        (tab.endpoint_id && tab.endpoint_id.kind !== 'local') || !nativeIds.has(tab.session_id))
+      const open = new Set(unresolved.map(openTabKey))
+      const catalog = open.size ? await client.call('/api/v1/messaging/workbench/catalog') : {}
       this.saved.clear()
       for (const host of hosts) for (const row of host.sessions ?? []) if (row.savedTab) this.saved.set(row.id, { tab: row.savedTab, hostId: host.id })
       for (const tab of catalog.tabs ?? []) {
@@ -136,12 +140,12 @@ export class ProjectHosts {
         if (endpointId && !target) continue
         const hostId = target?.id ?? 'local', host = hosts.find(row => row.id === hostId)
         if (!host) continue
-        // A tab never prompted has no transcript to open; do not list it.
-        if (hostId === 'local' && !await hasTranscript(this.config.backendClient, tab)) continue
         const key = `saved:${createHash('sha256').update(`${hostId}:${tab.backend_key}:${tab.session_id}`).digest('hex').slice(0,32)}`
         const adopted = tab.dsh_session_id ?? `session-kode-${createHash('sha256').update(`${tab.backend_key}:${tab.session_id}`).digest('hex').slice(0,32)}`
         if (host.hiddenSessionIds?.includes(adopted) || host.hiddenSessionIds?.includes(tab.session_id)) continue
         if (host.sessions.some(row => row.id === adopted || tab.transport_kind === 'runtime' && row.id === tab.session_id || row.nativeThreadId === tab.session_id)) continue
+        // A tab never prompted has no transcript to open; do not list it.
+        if (hostId === 'local' && !await hasTranscript(this.config.backendClient, tab)) continue
         this.saved.set(key, { tab, hostId })
         host.sessions = [...host.sessions, { id: key, title: tab.title || '已保存的会话', cwd: tab.cwd, updatedAt: savedSessionTime(tab), running: false, nativeThreadId: tab.session_id }]
         if (host.archivedSessionIds?.includes(adopted)) host.archivedSessionIds.push(key)
@@ -404,7 +408,6 @@ export async function registerProjectHosts(ctx, config) {
   ctx.effect(() => registerGitChangesApi(ctx), 'kode.git-changes-api')
   ctx.effect(() => registerBrowserApi(ctx, { ...config, browserProfileDirectory: config.browserProfileDirectory ?? join(dirname(config.stateFile ?? join(homedir(), '.config/kode/owners.json')), 'sidebar-browser') }), 'kode.browser-api')
   const manager = new ProjectHosts(ctx, config); await manager.load()
-  ctx.provide('kodeProjectHosts', manager)
   ctx.effect(() => registerHostDirectory(ctx, config), 'kode.host-directory')
   ctx.effect(() => registerNativeSessionDirectory(ctx, config.backendClient), 'kode.native-session-directory')
   ctx.effect(() => () => manager.close(), 'kode.project-hosts')
@@ -450,4 +453,6 @@ export async function registerProjectHosts(ctx, config) {
     const current = requested && manager.hosts.some(host => host.id === requested) ? requested : 'local'
     return manager.handle(req, res, current)
   } }), 'kode.project-hosts-api')
+  // The startup probe also uses this scoped service to know the public routes are mounted.
+  ctx.provide('kodeProjectHosts', manager)
 }

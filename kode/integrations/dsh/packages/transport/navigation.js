@@ -25,23 +25,39 @@ export async function openSessionTarget(ctx, target, signal, fetchHost) {
   const sessions = ctx.get('sessions')
   const missing = () => sessions?.list && !sessions.list.getSnapshot().byId[target.sessionId]
     && !sessions.subagentAddress?.(target.sessionId)
-  if (target.resume || missing()) {
-    await sessions.refresh()
-    signal.throwIfAborted()
-  }
-  if (ctx.get('sessions') !== sessions) throw new Error('会话主机已切换，请重新打开。')
-  if (missing() && fetchHost && sessions.handleSessionAdded) {
-    const query = new URLSearchParams({ summary: target.sessionId })
-    const response = await fetchHost(`/api/kode/native-sessions?${query}`, { cache: 'no-store', signal })
-    const data = await response.json()
+  const checkHost = () => {
     signal.throwIfAborted()
     if (ctx.get('sessions') !== sessions) throw new Error('会话主机已切换，请重新打开。')
-    if (!response.ok || data.summary?.sessionId !== target.sessionId) {
-      throw new Error(data.error || '当前主机的 DSH 目录中找不到此会话。')
-    }
-    sessions.handleSessionAdded(data.summary)
   }
-  signal.throwIfAborted()
+  // For an ordinary cold row only its identity is needed. A full refresh is
+  // still authoritative for older Hosts and subagents absent from the owner route.
+  if (target.resume) {
+    await sessions.refresh()
+    checkHost()
+  }
+  if (missing()) {
+    let lookupError
+    if (fetchHost && sessions.handleSessionAdded) {
+      const query = new URLSearchParams({ summary: target.sessionId })
+      try {
+        const response = await fetchHost(`/api/kode/native-sessions?${query}`, { cache: 'no-store', signal })
+        const data = await response.json()
+        checkHost()
+        if (response.ok && data.summary?.sessionId === target.sessionId) {
+          if (missing()) sessions.handleSessionAdded(data.summary)
+        } else lookupError = data.error
+      } catch (error) {
+        checkHost()
+        lookupError = error.message
+      }
+    }
+    if (missing() && !target.resume) {
+      await sessions.refresh()
+      checkHost()
+    }
+    if (missing()) throw new Error(lookupError || '当前主机的 DSH 目录中找不到此会话。')
+  }
+  checkHost()
   const ui = ctx.get('uiWorkspace'), layout = ctx.get('layout')
   if (!ui || !layout) throw new Error('会话视图尚未就绪，请重试。')
   layout.beginNavigation()

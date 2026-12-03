@@ -3,7 +3,7 @@ import { admitHostRequest } from './host-admission.js'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { profileRevision } from './agent-profiles.js'
-import { BackendDocument } from './backend-state.js'
+import { BackendDocument, isDocumentUnsupportedError } from './backend-state.js'
 import { savedSessionProfile } from './saved-session-profile.js'
 import { localSavedTabs, savedSessionTime } from './saved-session-state.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
@@ -55,14 +55,21 @@ export class NativeSessionDirectory {
   }
   async savedTab(profile, sessionId, cwd, title) {
     const profiles = this.runtime().profiles
-    const [index, catalog] = await Promise.all([
-      new BackendDocument(this.backend, 'session-index').read(),
-      this.backend.call('/api/v1/messaging/workbench/catalog'),
-    ])
-    const saved = localSavedTabs(index).find(tab => tab.session_id === sessionId && savedSessionProfile(profiles, tab)?.id === profile.id)
-    const backend = catalog.agent_ids?.[profile.id] ?? profiles.sharedState?.desktop_ids?.[profile.id]
+    const index = await new BackendDocument(this.backend, 'session-index').read()
+    const saved = localSavedTabs(index, sessionId).find(tab => savedSessionProfile(profiles, tab)?.id === profile.id)
+    let backend = saved?.backend_key
+    if (!backend) {
+      // The workbench catalog enumerates every workspace and saved tab. Its
+      // agent_ids come directly from this document's desktop_ids.
+      let agents
+      try { agents = await new BackendDocument(this.backend, 'agents').read() }
+      catch (error) { if (!isDocumentUnsupportedError(error)) throw error }
+      if (agents?.desktop_ids) backend = agents.desktop_ids[profile.id]
+      else backend = (await this.backend.call('/api/v1/messaging/workbench/catalog')).agent_ids?.[profile.id]
+      backend ??= profiles.sharedState?.desktop_ids?.[profile.id]
+    }
     return {
-      ...saved, agent_id: profile.id, backend_key: saved?.backend_key ?? backend ?? profile.id,
+      ...saved, agent_id: profile.id, backend_key: backend ?? profile.id,
       session_id: sessionId, cwd, title: title || saved?.title,
     }
   }

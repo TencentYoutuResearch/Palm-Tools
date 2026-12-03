@@ -56,9 +56,10 @@ export async function updateOpenTabs(client, { open = [], closed = [] }) {
     catch (error) { if (attempt === 3 || !/configuration changed/.test(error.message)) throw error }
   }
 }
-export function localSavedTabs(index) {
+export function localSavedTabs(index, sessionId) {
   const seen = new Set()
   return [...(index?.native_sessions ?? []), ...(index?.gui?.tabs ?? [])].filter(tab => {
+    if (sessionId !== undefined && tab.session_id !== sessionId) return false
     const key = `${tab.backend_key}:${tab.session_id}`
     if (!local(tab) || !tab.session_id || !tab.backend_key || !tab.cwd || seen.has(key)) return false
     seen.add(key); return true

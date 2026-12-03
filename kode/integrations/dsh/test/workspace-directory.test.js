@@ -127,3 +127,30 @@ test('open saved tabs in an unregistered directory still appear under a synthesi
   assert.ok(result.sessions.some(s => s.id === ws.sessionIds[0] && s.savedTab?.session_id === 'kode-thread-1'))
 })
 
+
+test('sidebar directory shares the session index and probes transcripts only for additional rows', async () => {
+  const ctx = context(), calls = []
+  let tabs = []
+  const backendClient = { async call(path, body) {
+    calls.push({ path, body })
+    if (path.endsWith('/session-index')) return { revision: 1, value: { gui: { tabs } } }
+    if (path.endsWith('/workspaces')) return { revision: 0, value: null }
+    if (path.endsWith('/catalog')) return { tabs, endpoints: [] }
+    if (path.endsWith('/node')) return { node_id: 'here' }
+    if (path.endsWith('/transcript')) return { available: true }
+    throw new Error(path)
+  } }
+  const manager = new ProjectHosts(ctx, { backendClient })
+  await manager.directory()
+  assert.equal(calls.filter(x => x.path.endsWith('/session-index')).length, 1)
+  assert.ok(!calls.some(x => x.path.endsWith('/catalog')))
+  calls.length = 0
+  tabs = ['codex', 'blank', 'sidebar-extra'].map(session_id => ({
+    backend_key: 'fixture', session_id, cwd: '/work/project', transport_kind: 'runtime',
+  }))
+  const { hosts } = await manager.directory()
+  assert.ok(hosts[0].sessions.some(row => row.nativeThreadId === 'sidebar-extra'))
+  assert.ok(!hosts[0].sessions.some(row => row.nativeThreadId === 'blank'))
+  assert.deepEqual(calls.filter(x => x.path.endsWith('/transcript')).map(x => x.body.session_id), ['sidebar-extra'])
+  assert.equal(calls.filter(x => x.path.endsWith('/session-index')).length, 1)
+})
