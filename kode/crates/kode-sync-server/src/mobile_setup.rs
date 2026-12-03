@@ -176,7 +176,7 @@ async fn dispatch(
     payload: Value,
 ) -> Result<Response, ApiError> {
     let creating = kind == "create_session";
-    let scope = if creating || kind == ATTACHMENT_KIND {
+    let scope = if creating || kind == ATTACHMENT_KIND || kind == kode_relay_protocol::SETUP_KIND_MEMORY_REVIEW {
         "sessions.send"
     } else {
         "sessions.content.read"
@@ -400,4 +400,55 @@ pub(super) fn complete(
         let _ = tx.send(reply);
     }
     Ok(())
+}
+
+pub(crate) async fn memory_pending(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_MEMORY_PENDING, json!({})).await
+}
+
+pub(crate) async fn memory_review(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<MemoryReview>,
+) -> Result<Response, ApiError> {
+    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_MEMORY_REVIEW, json!({"id":id,"verdict":body.verdict})).await
+}
+
+pub(crate) async fn memory_search(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Query(query): Query<MemorySearch>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_MEMORY_SEARCH, json!(query)).await
+}
+
+pub(crate) async fn memory_recent(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Query(query): Query<MemoryRecent>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_MEMORY_RECENT, json!(query)).await
+}
+
+#[derive(Deserialize, serde::Serialize)]
+pub(crate) struct MemorySearch {
+    q: String,
+    scope: Option<String>,
+    top_k: Option<usize>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+pub(crate) struct MemoryRecent {
+    scope: Option<String>,
+    since_hours: Option<u64>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MemoryReview {
+    verdict: Value,
 }

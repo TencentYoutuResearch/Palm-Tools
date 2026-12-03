@@ -646,6 +646,14 @@ impl Hub {
     }
 }
 
+pub(crate) fn open_headless(ctx: &Arc<crate::Ctx>, defaults: Config) -> Result<Arc<Hub>> {
+    let config = match std::env::var_os("KODE_MESSAGING_CONFIG") {
+        Some(path) => serde_json::from_slice(&std::fs::read(path)?)?,
+        None => defaults,
+    };
+    Hub::open(config, ctx)
+}
+
 pub fn configured_router(ctx: &Arc<crate::Ctx>) -> Result<axum::Router> {
     let Some(path) = std::env::var_os("KODE_MESSAGING_CONFIG") else {
         return Ok(axum::Router::new());

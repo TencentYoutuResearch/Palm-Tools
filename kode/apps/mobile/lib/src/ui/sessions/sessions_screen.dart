@@ -184,15 +184,19 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
 
     final colors = Theme.of(context).colorScheme;
     final totalCount = sessions.valueOrNull?.length ?? 0;
+    final pendingCount = ref.watch(memoryPendingCountProvider);
 
     return GlassScaffold(
       appBar: GlassAppBar(
         title: InkWell(
           borderRadius: BorderRadius.circular(12),
-          // Account relays list the account's desktops; only self-hosted
-          // sync servers have Workers (`/api/v1/workers`).
+          // Account relays and direct bridge bindings manage hosts on /devices;
+          // only self-hosted sync servers expose multi-worker switching.
           onTap: () => context.push(
-            endpoint?.isRelay ?? false ? '/devices' : '/workers',
+            (endpoint?.isRelay ?? false) ||
+                    endpoint?.serverKind == 'kode-bridge'
+                ? '/devices'
+                : '/workers',
           ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
@@ -234,6 +238,16 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
           ),
         ),
         actions: [
+          IconButton(
+            key: const ValueKey('sessions-memory-button'),
+            tooltip: 'Memory',
+            onPressed: endpoint == null ? null : () => context.push('/memory'),
+            icon: Badge(
+              isLabelVisible: pendingCount > 0,
+              label: Text('$pendingCount'),
+              child: const Icon(Icons.auto_stories_outlined),
+            ),
+          ),
           if (totalCount > 3 || _searching)
             IconButton(
               tooltip: _searching ? 'Close search' : 'Search sessions',

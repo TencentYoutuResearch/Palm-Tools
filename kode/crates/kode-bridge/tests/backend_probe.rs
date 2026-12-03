@@ -5,9 +5,9 @@ use kode_bridge::backend_probe::which;
 
 #[test]
 fn which_finds_ls_on_path() {
-    // `ls` 在所有 Unix 上都该有;CI 跑 Linux/macOS 都能复现。
-    let found = which("ls");
-    assert!(found.is_some(), "ls should be on PATH");
+    let cmd = if cfg!(windows) { "cmd" } else { "ls" };
+    let found = which(cmd);
+    assert!(found.is_some(), "{cmd} should be on PATH");
     assert!(found.unwrap().is_file());
 }
 
@@ -18,17 +18,15 @@ fn which_returns_none_for_nonexistent_command() {
 
 #[test]
 fn which_absolute_path_checks_file_directly() {
-    // /bin/ls 或 /bin/echo 至少一个该存在(走 is_file 分支,不拼 PATH)。
-    let found = which("/bin/ls").or_else(|| which("/bin/echo"));
-    assert!(
-        found.is_some(),
-        "at least one of /bin/ls or /bin/echo should exist"
-    );
+    let exe = std::env::current_exe().unwrap();
+    let found = which(&exe.to_string_lossy());
+    assert!(found.is_some(), "current_exe should exist via absolute path");
 }
 
 #[test]
 fn which_absolute_path_nonexistent_returns_none() {
-    assert!(which("/usr/local/bin/kode-nope-not-here").is_none());
+    let missing = std::env::temp_dir().join("kode-nope-not-here-xyz");
+    assert!(which(&missing.to_string_lossy()).is_none());
 }
 
 #[test]

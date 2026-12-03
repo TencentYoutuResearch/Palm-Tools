@@ -37,6 +37,7 @@ pub enum LoginMethod {
     Email,
     Palmx,
     Palm,
+    Qr,
 }
 
 /// One sign-in method a relay offers, in its preferred order.
@@ -310,6 +311,7 @@ impl AccountClient {
             LoginMethod::Email => "email",
             LoginMethod::Palmx => "palmx",
             LoginMethod::Palm => "palm",
+            LoginMethod::Qr => "qr",
         };
         let (status, body) = self
             .relay_send(
@@ -571,6 +573,47 @@ impl AccountClient {
     }
 
     /// Asks the relay for a handoff a phone can approve with a palm scan.
+    pub async fn qr_handoff_start(&self, server_url: &str) -> Result<PalmHandoff, String> {
+        let body = self.relay_call(reqwest::Method::POST, server_url, "/api/v1/auth/qr/handoff",
+            None, Some(json!({"device_id":self.device_id,"device_name":self.device_name}))).await?;
+        let field = |key: &str| body[key].as_str().map(str::to_owned)
+            .ok_or_else(|| format!("QR handoff missing {key}"));
+        let id = field("handoff_id")?;
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("relay", server_url)
+            .append_pair("id", &id)
+            .append_pair("code", &field("code")?)
+            .append_pair("name", self.device_name.as_deref().unwrap_or("Kode host"))
+            .finish();
+        Ok(PalmHandoff {
+            qr_payload: format!("kode://qr-login?{query}"),
+            server_url: server_url.to_owned(),
+            issuer: server_url.to_owned(),
+            id,
+            secret: field("secret")?,
+            expires_at: body["expires_at"].as_u64().ok_or("QR handoff missing expiry")?,
+        })
+    }
+
+    pub async fn qr_handoff_poll(&self, handoff: &PalmHandoff, now_ms: u64)
+        -> Result<Option<AccountSession>, String>
+    {
+        let path = format!("/api/v1/auth/qr/handoff/{}?secret={}",
+            url_component(&handoff.id), url_component(&handoff.secret));
+        let mut body = self.relay_call(reqwest::Method::GET, &handoff.server_url, &path, None, None).await?;
+        if body["status"] == "pending" {
+            return Ok(None);
+        }
+        if body["status"] != "approved" || body["session"] != "relay" {
+            return Err("invalid QR handoff response".into());
+        }
+        body["token_issuer"] = json!("relay");
+        body["sub"] = body["user_id"].clone();
+        let source = SessionSource { issuer: &handoff.issuer, server_url: &handoff.server_url,
+            method: LoginMethod::Qr, email: "" };
+        Ok(Some(session_from(body, source, now_ms)?))
+    }
+
     pub async fn palm_handoff_start(&self, server_url: &str, now_ms: u64) -> Result<PalmHandoff, String> {
         let health = self.health(server_url).await?;
         let issuer = health["issuer"]
@@ -690,6 +733,9 @@ impl AccountClient {
         let mut request = self
             .with_device(self.http.request(method, format!("{server_url}{path}")))
             .header("x-kode-session", "relay");
+        if let Some(id) = &self.device_id {
+            request = request.header("x-kode-device-id", id);
+        }
         if let Some(name) = &self.device_name {
             request = request.header("x-kode-device-name", url_component(name));
         }
@@ -702,7 +748,7 @@ impl AccountClient {
         let response = request
             .send()
             .await
-            .map_err(|error| format!("cannot reach the account relay: {error}"))?;
+            .map_err(|error| format!("cannot reach the account relay: {}", error.without_url()))?;
         let status = response.status();
         let body: Value = response.json().await.unwrap_or(Value::Null);
         Ok((status, body))

@@ -192,6 +192,12 @@ fn handle_frame(
             if !device.sync_enabled {
                 return;
             }
+            if local_session_id == 0 && event.kind == "memory.pending" {
+                if device.boot_id.as_deref() == Some(boot_id.as_str()) {
+                    device.publish(CloudEnvelope::new(0, "memory.pending", event.payload, now));
+                }
+                return;
+            }
             if let Some(envelope) = device.sessions.translate(&boot_id, local_session_id, event) {
                 device.publish(envelope);
             }

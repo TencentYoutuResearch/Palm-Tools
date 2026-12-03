@@ -74,6 +74,12 @@ async fn setup_requests_are_scoped_and_creates_are_not_replayed() {
             json!({"path":"/workspace","parent":"/","entries":[]}),
         ),
         (
+            "/api/v1/memory/search?q=palm&scope=global&top_k=3",
+            "memory_search",
+            json!({"q":"palm","scope":"global","top_k":3}),
+            json!({"hits":[],"items":[]}),
+        ),
+        (
             "/api/v1/images/0123456789abcdef0123456789abcdef?offset=4",
             "image",
             json!({"id":"0123456789abcdef0123456789abcdef","offset":4}),

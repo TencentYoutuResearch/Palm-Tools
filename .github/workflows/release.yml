@@ -10,6 +10,44 @@ permissions:
   contents: write
 
 jobs:
+  headless-cli:
+    name: Build headless CLI (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, suffix: "" }
+          - { os: macos-15, target: aarch64-apple-darwin, suffix: "" }
+          - { os: macos-15, target: x86_64-apple-darwin, suffix: "" }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, suffix: ".exe" }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: kode
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kode
+          key: headless-${{ matrix.target }}
+      - name: Build and package headless binaries
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          cargo build --locked --release --target "$TARGET" -p kode-cli -p kode-memory
+          tar -czf "kode-cli-$TARGET.tar.gz" -C "target/$TARGET/release" \
+            "kode$SUFFIX" "kode-memory$SUFFIX" "kode-memory-mcp$SUFFIX"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: kode-cli-${{ matrix.target }}
+          path: kode/kode-cli-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
   remote-memory-bridge:
     name: Build Linux bundles (bridge & sync server)
     runs-on: ubuntu-latest
@@ -473,6 +511,7 @@ jobs:
       - remote-memory-bridge
       - macos-app
       - windows-app
+      - headless-cli
 
     steps:
       - uses: actions/download-artifact@v6
@@ -495,6 +534,12 @@ jobs:
         with:
           name: windows-app
           path: release-assets/windows
+
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: kode-cli-*
+          path: release-assets/headless
+          merge-multiple: true
 
       - name: Generate updater manifest
         env:
@@ -532,6 +577,7 @@ jobs:
           files: |
             release-assets/macos/*
             release-assets/windows/*
+            release-assets/headless/kode-cli-*.tar.gz
             release-assets/remote-bridge/kode-remote-memory-bridge-x86_64-unknown-linux-musl.tar.gz
             release-assets/sync-server/kode-sync-server-x86_64-unknown-linux-musl.tar.gz
           fail_on_unmatched_files: true

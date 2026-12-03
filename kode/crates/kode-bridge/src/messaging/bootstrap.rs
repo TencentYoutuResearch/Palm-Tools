@@ -90,6 +90,7 @@ fn save(path: &Path, bytes: &[u8]) -> Result<()> {
         let mut file = options.open(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        drop(file);
         std::fs::rename(&temporary, path)?;
         Ok(())
     })();
@@ -99,7 +100,10 @@ fn save(path: &Path, bytes: &[u8]) -> Result<()> {
     result
 }
 fn stable_binary(root: &Path, source: &Path, replace: bool) -> Result<PathBuf> {
-    let binary = root.join("bin/kode-session-server");
+    let binary = root.join(format!(
+        "bin/kode-session-server{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     std::fs::create_dir_all(binary.parent().unwrap())?;
     if binary.exists() && (!replace || source == binary) {
         return Ok(binary);
@@ -178,7 +182,10 @@ async fn ensure(
             url: format!("http://127.0.0.1:{port}"),
             token_file: data.join("admin.token"),
             server_config: Some(data.join("backend.json")),
-            server_command: Some(Path::new(release).join("bin/kode-session-server")),
+            server_command: Some(Path::new(release).join(format!(
+                "bin/kode-session-server{}",
+                std::env::consts::EXE_SUFFIX
+            ))),
             server_args: vec![],
         };
         // Verify the existing identity before publishing its connection. Keep its
@@ -295,7 +302,7 @@ async fn upgrade_service(
     save(connection_file, &serde_json::to_vec(connection)?)?;
     if !process
         .kill_with(sysinfo::Signal::Interrupt)
-        .unwrap_or(false)
+        .unwrap_or_else(|| process.kill())
     {
         bail!("cannot stop the previous Kode service for upgrade")
     }

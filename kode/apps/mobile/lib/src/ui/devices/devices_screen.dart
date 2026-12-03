@@ -224,7 +224,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                   height: 52,
                   child: TextButton.icon(
                     onPressed: _busyKey == null
-                        ? () => context.push('/pair?add=1')
+                        ? () => context.push('/pair?add=1&scan=1')
                         : null,
                     icon: const Icon(Icons.qr_code_scanner_rounded),
                     label: const Text('Add device with QR code'),

@@ -1381,3 +1381,67 @@ async fn a_handoff_session_belongs_to_the_waiting_desktop() {
     assert_eq!(sessions["sessions"][0]["device_id"], "desktop-install-mac1");
     assert_eq!(sessions["sessions"][0]["device_name"], "Mac");
 }
+
+#[tokio::test]
+async fn qr_handoff_requires_mobile_identity_and_collects_tokens_once() {
+    let (relay, _) = session_relay().await;
+    let uri = format!("{}/api/v1/auth/qr/handoff", relay.base);
+    let invite: Value = relay.http.post(&uri)
+        .json(&json!({"device_id":"qr-device","device_name":"Headless host"}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let secret = invite["secret"].as_str().unwrap();
+    let id = invite["handoff_id"].as_str().unwrap();
+    assert!(!invite["qr_payload"].as_str().unwrap().contains(secret));
+    let poll = format!("{uri}/{id}");
+    let pending: Value = relay.http.get(&poll).query(&[("secret",secret)])
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(pending["status"], "pending");
+    let approval = format!("{poll}/approve");
+    let payload = json!({"code":invite["code"]});
+    assert_eq!(relay.http.post(&approval).json(&payload).send().await.unwrap().status(), 401);
+    assert_eq!(relay.http.post(&approval).bearer_auth(ALICE).json(&json!({"code":"wrong"}))
+        .send().await.unwrap().status(), 401);
+    let accepted: Value = relay.http.post(&approval).bearer_auth(ALICE).json(&payload)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(accepted, json!({"ok":true,"device_id":"qr-device","device_name":"Headless host"}));
+    assert_eq!(relay.http.get(&poll).query(&[("secret","wrong")]).send().await.unwrap().status(), 401);
+    let tokens: Value = relay.http.get(&poll).query(&[("secret",secret)])
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(tokens["status"], "approved");
+    assert_eq!(tokens["provider"], "qr");
+    assert_eq!(tokens["user_id"], "alice");
+    assert!(relay.state.verify(tokens["access_token"].as_str().unwrap()).await.is_ok());
+    assert_eq!(relay.http.get(&poll).query(&[("secret",secret)]).send().await.unwrap().status(), 409);
+}
+
+#[tokio::test]
+async fn memory_review_tunnels_to_the_selected_device_and_updates_its_viewer() {
+    let relay = harness().await;
+    let mut desktop = relay.agent(ALICE, "desk").await;
+    let mut phone = relay.phone(ALICE_PHONE, "desk").await;
+    desktop.expect_gate(true, json!([])).await;
+
+    let base = relay.base.clone();
+    let client = relay.http.clone();
+    let review = tokio::spawn(async move {
+        client.post(format!("{base}/api/v1/memory/pending/fact-id/review"))
+            .bearer_auth(ALICE_PHONE).header("X-Kode-Device-Id", "desk")
+            .json(&json!({"verdict":{"kind":"approve"}}))
+            .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
+    });
+    let request = desktop.frame().await;
+    assert_eq!(request["type"], "setup.request");
+    assert_eq!(request["kind"], "memory_review");
+    assert_eq!(request["payload"], json!({"id":"fact-id","verdict":{"kind":"approve"}}));
+    let result = json!({"outcome":"approved","author_energy":12,"remaining_pending":0});
+    desktop.send(json!({"type":"setup.result","request_id":request["request_id"],
+        "boot_id":"boot-1","status":200,"body":result})).await;
+    assert_eq!(review.await.unwrap(), result);
+
+    desktop.send(json!({"type":"event","boot_id":"boot-1","local_session_id":0,
+        "event":{"type":"memory.pending","session_id":0,"ts":10,"payload":{"count":0}}})).await;
+    let event = next_json(&mut phone).await;
+    assert_eq!(event["type"], "memory.pending");
+    assert_eq!(event["session_id"], 0);
+    assert_eq!(event["payload"]["count"], 0);
+}

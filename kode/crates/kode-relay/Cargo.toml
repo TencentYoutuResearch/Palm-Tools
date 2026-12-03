@@ -5,6 +5,8 @@ edition.workspace = true
 description = "Multi-account in-memory relay between kode desktops and mobile viewers"
 
 [dependencies]
+url = "2"
+subtle = "2"
 kode-relay-protocol = { path = "../kode-relay-protocol" }
 anyhow = "1"
 axum = { version = "0.7", features = ["ws", "macros"] }

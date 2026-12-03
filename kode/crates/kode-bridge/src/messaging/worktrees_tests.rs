@@ -47,7 +47,7 @@ impl Fixture {
 fn configure(repo: &Path) {
     let hooks = repo.parent().unwrap().join(".no-hooks");
     std::fs::create_dir_all(&hooks).unwrap();
-    for (name, value) in [("user.name", "Kode Test"), ("user.email", "kode@example.com"), ("commit.gpgsign", "false"), ("tag.gpgsign", "false"), ("core.hooksPath", hooks.to_str().unwrap())] {
+    for (name, value) in [("user.name", "Kode Test"), ("user.email", "kode@example.com"), ("commit.gpgsign", "false"), ("tag.gpgsign", "false"), ("core.autocrlf", "false"), ("core.hooksPath", hooks.to_str().unwrap())] {
         sh(repo, &["config", name, value]);
     }
 }
@@ -327,7 +327,7 @@ async fn temporary_worktrees_are_flagged_and_pruned_once_deleted() {
     assert!(!is_ephemeral(Path::new("/Users/me/.local/share/kode/worktrees/a"), &[PathBuf::from("/tmp"), PathBuf::from("/private/tmp")]));
     let f = Fixture::new();
     let repo = f.repo("app");
-    let tmp = PathBuf::from("/tmp").join(format!("kode-wt-test-{}", uuid::Uuid::new_v4().simple()));
+    let tmp = normal(&std::env::temp_dir()).join(format!("kode-wt-test-{}", uuid::Uuid::new_v4().simple()));
     sh(&repo, &["worktree", "add", "-q", "-b", "scratch", tmp.to_str().unwrap()]);
     let w = f.worktree(&repo, &tmp);
     assert_eq!(w["is_ephemeral_tmp"], true, "{w}");

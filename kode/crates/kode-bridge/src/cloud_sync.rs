@@ -225,6 +225,8 @@ pub struct Inner {
     boot_id: String,
     client: reqwest::Client,
     account: AccountClient,
+    headless: std::sync::atomic::AtomicBool,
+    connections_enabled: std::sync::atomic::AtomicBool,
     pending_sign_in: Mutex<Option<PendingSignIn>>,
     pending_palmx: tokio::sync::Mutex<Option<(PalmxPending, PalmxPurpose)>>,
     pending_palm: tokio::sync::Mutex<Option<PalmHandoff>>,
@@ -266,6 +268,16 @@ impl Drop for StatusGuard<'_> {
 impl CloudSyncManager {
     pub fn new(ctx: Arc<crate::Ctx>) -> Self {
         Self::with_config_path(ctx, config_path())
+    }
+
+    pub fn for_headless(ctx: Arc<crate::Ctx>) -> Self {
+        let path = std::env::var_os("KODE_CLOUD_SYNC_CONFIG")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+                .join(".kode").join("cloud-sync.json"));
+        let manager = Self::with_config_path(ctx, path);
+        manager.inner.connections_enabled.store(false, Ordering::Relaxed);
+        manager
     }
 
     fn with_config_path(ctx: Arc<crate::Ctx>, config_path: PathBuf) -> Self {
@@ -324,6 +336,8 @@ impl CloudSyncManager {
                     .build()
                     .expect("cloud sync HTTP client"),
                 account,
+                headless: Default::default(),
+                connections_enabled: true.into(),
                 pending_sign_in: Mutex::new(None),
                 pending_palmx: tokio::sync::Mutex::new(None),
                 pending_palm: tokio::sync::Mutex::new(None),
@@ -336,7 +350,17 @@ impl CloudSyncManager {
         manager
     }
 
+    pub(crate) async fn set_headless(&self) -> Result<(), String> {
+        self.inner.headless.store(true, Ordering::Relaxed);
+        let _file_lock = lock_refresh(&self.inner.config_path).await?;
+        if !self.inner.config_path.exists() {
+            self.save_config(&self.inner.config.lock())?;
+        }
+        Ok(())
+    }
+
     pub fn start_saved(&self) {
+        self.inner.connections_enabled.store(true, Ordering::Relaxed);
         if self.inner.config.lock().active_backend().is_some() {
             self.restart_agent();
         }
@@ -1010,6 +1034,79 @@ impl CloudSyncManager {
         }
     }
 
+    pub fn relay_url(&self, explicit: Option<String>) -> Result<String, String> {
+        let saved = self.inner.config.lock().backends.iter()
+            .find(|backend| backend.kind == BackendKind::AccountRelay)
+            .map(|backend| backend.server_url.clone());
+        let url = explicit.or_else(|| std::env::var("KODE_RELAY_URL").ok()).or(saved)
+            .ok_or("set KODE_RELAY_URL or pass --relay")?;
+        normalize_server_url(&url)
+    }
+
+    pub fn activate_relay(&self, relay: &str) -> Result<CloudSyncStatus, String> {
+        let id = self.inner.config.lock().backends.iter()
+            .find(|backend| backend.server_url == relay && backend.kind == BackendKind::AccountRelay && backend.account.is_some())
+            .map(|backend| backend.id.clone()).ok_or("account backend was not found")?;
+        self.activate_backend(&id)
+    }
+
+    pub fn signed_in(&self, relay: &str) -> bool {
+        self.inner.config.lock().backends.iter().any(|backend|
+            backend.server_url == relay && backend.kind == BackendKind::AccountRelay && backend.account.is_some())
+    }
+
+    pub async fn qr_login_start(&self, relay: &str, palm: bool) -> Result<crate::account::PalmHandoff, String> {
+        if palm {
+            self.inner.account.palm_handoff_start(relay, now_ms()).await
+        } else {
+            self.inner.account.qr_handoff_start(relay).await
+        }
+    }
+
+    pub async fn qr_login_poll(&self, handoff: &crate::account::PalmHandoff, palm: bool)
+        -> Result<Option<CloudSyncStatus>, String>
+    {
+        let session = if palm {
+            self.inner.account.palm_handoff_poll(handoff, now_ms()).await?
+        } else {
+            self.inner.account.qr_handoff_poll(handoff, now_ms()).await?
+        };
+        let Some(session) = session else { return Ok(None); };
+        let _guard = self.inner.refresh_lock.lock().await;
+        let _file_lock = lock_refresh(&self.inner.config_path).await?;
+        if let Some(mut disk) = load_config(&self.inner.config_path) {
+            migrate_legacy_backend(&mut disk);
+            *self.inner.config.lock() = disk;
+        }
+        self.store_account_session(&handoff.server_url, session).map(Some)
+    }
+
+    pub async fn logout_relay(&self, relay: Option<String>) -> Result<CloudSyncStatus, String> {
+        let url = self.relay_url(relay)?;
+        let backend = self.inner.config.lock().backends.iter()
+            .find(|backend| backend.server_url == url && backend.kind == BackendKind::AccountRelay)
+            .cloned().ok_or("account backend was not found")?;
+        if let Ok(account) = self.fresh_session(&backend.id).await {
+            self.inner.account.sign_out(&account).await;
+        }
+        let _guard = self.inner.refresh_lock.lock().await;
+        let _file_lock = lock_refresh(&self.inner.config_path).await?;
+        if let Some(mut disk) = load_config(&self.inner.config_path) {
+            migrate_legacy_backend(&mut disk);
+            *self.inner.config.lock() = disk;
+        }
+        self.remove_account_backend(&backend.id)
+    }
+
+    pub fn reload_saved(&self) -> Result<(), String> {
+        let mut config = load_config(&self.inner.config_path).ok_or("could not read cloud sync config")?;
+        migrate_legacy_backend(&mut config);
+        *self.inner.config.lock() = config;
+        self.reset_status_for_active_backend();
+        self.restart_agent();
+        Ok(())
+    }
+
     pub async fn account_login_methods(&self, server_url: String) -> Result<Vec<LoginMethodInfo>, String> {
         let server_url = normalize_server_url(&server_url)?;
         self.inner.account.login_methods(&server_url).await
@@ -1192,6 +1289,10 @@ impl CloudSyncManager {
             let account = self.inner.account.clone();
             runtime.spawn(async move { account.sign_out(&session).await });
         }
+        self.remove_account_backend(backend_id)
+    }
+
+    fn remove_account_backend(&self, backend_id: &str) -> Result<CloudSyncStatus, String> {
         let restart = {
             let mut config = self.inner.config.lock();
             let before = config.backends.len();
@@ -1396,6 +1497,9 @@ impl CloudSyncManager {
 
     fn restart_agent(&self) {
         let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        if !self.inner.connections_enabled.load(Ordering::Relaxed) {
+            return;
+        }
         let manager = self.clone();
         tokio::spawn(async move {
             manager.run_agent_loop(generation).await;
@@ -1453,6 +1557,9 @@ impl CloudSyncManager {
             }
             let started = tokio::time::Instant::now();
             let result = self.run_agent_once(generation).await;
+            if self.inner.generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
             if started.elapsed() >= STABLE_CONNECTION {
                 backoff = Duration::from_secs(1);
             }
@@ -1632,8 +1739,13 @@ impl CloudSyncManager {
                                         self.record_command(&request_id, "accepted")?;
                                     }
                                     let ctx = Arc::clone(&self.inner.ctx);
+                                    let headless = self.inner.headless.load(Ordering::Relaxed);
                                     setup_tasks.push(tokio::spawn(async move {
-                                        let (status, body) = crate::mobile_setup::execute_hosted(ctx, &kind, payload).await;
+                                        let (status, body) = if headless && kind != kode_relay_protocol::SETUP_KIND_HISTORY {
+                                            crate::mobile_setup::execute(ctx, &kind, payload).await
+                                        } else {
+                                            crate::mobile_setup::execute_hosted(ctx, &kind, payload).await
+                                        };
                                         (request_id, status, body)
                                     }));
                                 }
@@ -1648,6 +1760,9 @@ impl CloudSyncManager {
                 }
                 event = events.recv(), if sync_enabled => {
                     match event {
+                        Ok(event) if event.session_id == 0 && event.r#type == "memory.pending" => {
+                            self.send_event(&mut socket, event).await?;
+                        }
                         Ok(event) => {
                             // A session may be created after the connection's initial hello.
                             // Refresh the snapshot before its first event so the center can
@@ -2174,28 +2289,15 @@ fn save_config(path: &Path, config: &CloudSyncConfig) -> Result<(), String> {
         .ok_or_else(|| "invalid cloud sync config path".to_string())?;
     std::fs::create_dir_all(parent)
         .map_err(|error| format!("create cloud sync config directory: {error}"))?;
-    let tmp = path.with_extension("json.tmp");
+    use std::io::Write;
     let bytes = serde_json::to_vec_pretty(config)
         .map_err(|error| format!("serialize cloud sync config: {error}"))?;
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|error| format!("open cloud sync config: {error}"))?;
-        file.write_all(&bytes)
-            .map_err(|error| format!("write cloud sync config: {error}"))?;
-        file.sync_all()
-            .map_err(|error| format!("sync cloud sync config: {error}"))?;
-    }
-    #[cfg(not(unix))]
-    std::fs::write(&tmp, bytes).map_err(|error| format!("write cloud sync config: {error}"))?;
-    std::fs::rename(&tmp, path).map_err(|error| format!("install cloud sync config: {error}"))
+    let mut file = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| format!("open cloud sync config: {error}"))?;
+    file.write_all(&bytes).and_then(|_| file.as_file().sync_all())
+        .map_err(|error| format!("write cloud sync config: {error}"))?;
+    file.persist(path).map(|_| ())
+        .map_err(|error| format!("install cloud sync config: {error}"))
 }
 
 pub fn normalize_server_url(raw: &str) -> Result<String, String> {
@@ -2204,6 +2306,9 @@ pub fn normalize_server_url(raw: &str) -> Result<String, String> {
         url::Url::parse(trimmed).map_err(|error| format!("invalid server URL: {error}"))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err("server URL must be an http(s) origin".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("server URL cannot include credentials".into());
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err("server URL cannot include query or fragment".into());
@@ -2250,7 +2355,7 @@ fn idle_state(kind: BackendKind) -> &'static str {
 
 /// The machine's name for the account device list. GUI processes on macOS
 /// usually lack `HOSTNAME`, so ask the OS.
-fn host_name() -> String {
+pub(crate) fn host_name() -> String {
     if let Ok(name) = std::env::var("KODE_WORKER_NAME") {
         let name = name.trim();
         if !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control) {

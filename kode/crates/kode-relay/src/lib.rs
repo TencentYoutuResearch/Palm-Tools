@@ -27,6 +27,7 @@ mod agent;
 pub mod identity;
 mod mobile;
 pub mod palm;
+mod qr;
 pub mod palmx;
 pub mod session;
 mod setup;
@@ -95,6 +96,7 @@ struct Inner {
     /// and then clients keep the provider's tokens.
     sessions: Option<session::Sessions>,
     timings: RelayTimings,
+    qr: Mutex<qr::Handoffs>,
     tenants: Mutex<HashMap<String, Arc<Mutex<Tenant>>>>,
 }
 
@@ -117,6 +119,7 @@ impl RelayState {
                 palm: None,
                 sessions: None,
                 timings,
+                qr: Default::default(),
                 tenants: Mutex::new(HashMap::new()),
             }),
         }
@@ -317,7 +320,14 @@ pub fn build_router(state: RelayState) -> Router {
         )
         .route("/api/v1/backends", get(setup::backends))
         .route("/api/v1/backends/:key/models", get(setup::models))
+        .route("/api/v1/auth/qr/handoff", post(qr::create))
+        .route("/api/v1/auth/qr/handoff/:id", get(qr::poll))
+        .route("/api/v1/auth/qr/handoff/:id/approve", post(qr::approve))
         .route("/api/v1/fs/list", get(setup::directories))
+        .route("/api/v1/memory/pending", get(setup::memory_pending))
+        .route("/api/v1/memory/pending/:id/review", post(setup::memory_review))
+        .route("/api/v1/memory/search", get(setup::memory_search))
+        .route("/api/v1/memory/recent", get(setup::memory_recent))
         .route("/api/v1/images/:id", get(setup::image))
         .route(
             "/api/v1/attachments",
@@ -343,7 +353,9 @@ pub fn build_router(state: RelayState) -> Router {
         .route("/api/v1/sessions/:id/mode", post(mobile::post_mode))
         .route("/api/v1/sessions/:id/model", post(mobile::post_model))
         .route("/ws", get(mobile::ws_upgrade))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<_>| {
+            tracing::debug_span!("http.request", method = %request.method(), path = request.uri().path())
+        }))
         .with_state(state)
 }
 
@@ -434,6 +446,8 @@ pub(crate) fn valid_device_id(raw: &str) -> bool {
 pub(crate) fn device_from_headers(headers: &HeaderMap) -> Result<String, ApiError> {
     headers
         .get(DEVICE_HEADER)
+        .or_else(|| headers.get("X-Kode-Device-Id"))
+        .or_else(|| headers.get("X-Kode-Worker-Id"))
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
         .filter(|value| valid_device_id(value))
