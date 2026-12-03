@@ -1407,3 +1407,227 @@ test('worktree ledger API coalesces concurrent identical scans and UI retries af
   assert.equal(ledgerAttempt, 2)
   assert.match(visibleText(renderSb()), /主目录偏离 main/)
 })
+
+test('Worktree sidebar trailing and main page bind class-based workspace/session stores and open panel on row click', async () => {
+  const hooks = new Map()
+  let activeBag = []
+  let activeIdx = 0
+  const effects = []
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const expand = (node, path = 'root') => {
+    if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node
+    if (Array.isArray(node)) return node.map((c, idx) => expand(c, `${path}[${idx}]`))
+    if (typeof node === 'object') {
+      if (typeof node.type === 'function') {
+        const key = `${path}:${node.type.name || 'fn'}`
+        let bag = hooks.get(key)
+        if (!bag) { bag = []; hooks.set(key, bag) }
+        const prevB = activeBag, prevI = activeIdx
+        activeBag = bag; activeIdx = 0
+        try { return { type: node.type, props: node.props ?? {}, children: [expand(node.type({ ...(node.props ?? {}), children: node.children }), key)] } }
+        finally { activeBag = prevB; activeIdx = prevI }
+      }
+      return { ...node, props: node.props ?? {}, children: (node.children ?? []).map((c, idx) => expand(c, `${path}.${idx}`)) }
+    }
+    return node
+  }
+  const react = {
+    Fragment: 'fragment',
+    createElement: h,
+    createContext: d => ({ defaultValue: d, Provider: ({ children }) => children }),
+    useContext: c => c.defaultValue,
+    useState(init) { const bag = activeBag, i = activeIdx++; if (!(i in bag)) bag[i] = typeof init === 'function' ? init() : init; return [bag[i], v => { bag[i] = typeof v === 'function' ? v(bag[i]) : v }] },
+    useRef(init) { const bag = activeBag, i = activeIdx++; return (bag[i] ??= { current: init }) },
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useSyncExternalStore(sub, get) { const bag = activeBag, i = activeIdx++; if (!bag[i]) bag[i] = { u: sub(() => {}) }; return get() },
+    useEffect(fn, deps) {
+      const bag = activeBag, i = activeIdx++
+      const prev = bag[i]
+      if (!prev || !deps || !prev.deps || deps.some((v, idx) => !Object.is(v, prev.deps[idx]))) {
+        prev?.cleanup?.()
+        const e = { deps }
+        bag[i] = e
+        effects.push(() => { e.cleanup = fn() })
+      }
+    },
+  }
+
+  class BoundWorkspaceListStore {
+    constructor(items) { this._snap = { items } }
+    refreshSnapshot() { return this._snap }
+    subscribe(listener) { if (!this || typeof this.refreshSnapshot !== 'function') throw new TypeError("Cannot read properties of undefined (reading 'refreshSnapshot')"); void listener; return () => {} }
+    getSnapshot() { return this.refreshSnapshot() }
+  }
+  class BoundSessionListStore {
+    constructor(byId) { this._snap = { byId } }
+    refreshSnapshot() { return this._snap }
+    subscribe(listener) { if (!this || typeof this.refreshSnapshot !== 'function') throw new TypeError("Cannot read properties of undefined (reading 'refreshSnapshot')"); void listener; return () => {} }
+    getSnapshot() { return this.refreshSnapshot() }
+  }
+
+  const wsList = new BoundWorkspaceListStore([
+    { workspaceId: 'ws-a', title: 'alpha', path: '/repos/alpha' },
+    { workspaceId: 'ws-b', title: 'beta', path: '/repos/beta' },
+  ])
+  const sessList = new BoundSessionListStore({ 'sess-a1': { id: 'sess-a1', title: 'Alpha WT' } })
+
+  const ledgerPayload = {
+    effective_root_dir: '/wt',
+    settings: {},
+    repositories: [
+      {
+        primary_path: '/repos/alpha',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/repos/alpha', branch: 'main', branch_drifted: false, unsynced_merged_count: 0 },
+        counts: { total: 2, cleanable: 0, prunable: 0 },
+        worktrees: [
+          { path: '/repos/alpha', is_primary: true, branch: 'main', lifecycle: 'clean' },
+          { path: '/wt/alpha-1', is_primary: false, branch: 'feat/a1', base_branch: 'main', lifecycle: 'running', session_online: true, owner_session_id: 'sess-a1' },
+        ],
+      },
+      {
+        primary_path: '/repos/beta',
+        default_branch: 'main',
+        expected_branch: 'main',
+        primary: { path: '/repos/beta', branch: 'main', branch_drifted: false, unsynced_merged_count: 0 },
+        counts: { total: 2, cleanable: 1, prunable: 0 },
+        worktrees: [
+          { path: '/repos/beta', is_primary: true, branch: 'main', lifecycle: 'clean' },
+          { path: '/wt/beta-1', is_primary: false, branch: 'feat/b1', base_branch: 'main', lifecycle: 'cleanable', cleanable: true },
+        ],
+      },
+    ],
+  }
+  const hostsPayload = { current: 'local', hosts: [{ id: 'local', name: '此计算机', workspaces: [], sessions: [] }] }
+
+  const captureListeners = []
+  const rowAttrs = new Map()
+  let insertedBox = null
+  const mockDoc = {
+    hidden: false,
+    visibilityState: 'visible',
+    documentElement: { classList: { toggle() {}, remove() {} } },
+    head: { append() {} },
+    body: { append() {} },
+    createElement: tag => ({ tag, className: '', setAttribute() {}, remove() { insertedBox = null }, style: {} }),
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const fakeEntry = { ownerDocument: mockDoc, after(box) { insertedBox = box } }
+  const fakeRow = {
+    addEventListener(type, fn, capture) { if (type === 'click' && capture) captureListeners.push(fn) },
+    removeEventListener(type, fn) { const idx = captureListeners.indexOf(fn); if (idx >= 0) captureListeners.splice(idx, 1) },
+    setAttribute(k, v) { rowAttrs.set(k, v) },
+    removeAttribute(k) { rowAttrs.delete(k) },
+  }
+
+  let mod
+  const storage = new Map([['kode.dsh.worktreesCollapsed', '1']])
+  vm.runInNewContext(clientSource, {
+    window: { __ModuleLoader__: { load: m => { mod = m } }, location: { href: 'http://localhost/', origin: 'http://localhost' }, addEventListener() {}, removeEventListener() {}, dispatchEvent() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
+    document: mockDoc,
+    CustomEvent: class CustomEvent { constructor(t) { this.type = t } },
+    globalThis: { requestAnimationFrame: fn => fn() },
+    requestAnimationFrame: fn => fn(),
+    localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: k => storage.delete(k) },
+    fetch: async url => {
+      const target = String(url)
+      if (target.startsWith('/api/kode/worktrees/ledger')) return { ok: true, status: 200, text: async () => JSON.stringify(ledgerPayload), json: async () => ledgerPayload }
+      if (target.startsWith('/api/kode/project-hosts')) return { ok: true, status: 200, text: async () => JSON.stringify(hostsPayload), json: async () => hostsPayload }
+      return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) }
+    },
+    URL, URLSearchParams, AbortController, AbortSignal,
+    setTimeout: () => ({ unref() {} }), clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console,
+  })
+
+  const slotsMap = new Map()
+  const slotsApi = {
+    inject: (_s, fn) => { const r = fn(); if (r?.[Symbol.iterator]) for (const _ of r) {} },
+    register: (options, component) => {
+      const list = slotsMap.get(options.name) ?? []
+      list.push({ options, component })
+      slotsMap.set(options.name, list)
+      return () => {}
+    },
+    entries: name => slotsMap.get(name) ?? [],
+    subscribe: () => () => {},
+  }
+  const selectedPanels = []
+  const getSvc = key => key === 'workspaces' ? { list: wsList } : undefined
+  mod.factory(id => id === 'react' ? react : id === 'react-dom' ? { createPortal: c => c } : new Proxy({}, { get: (_, k) => String(k) })).apply({
+    slots: slotsApi,
+    sessions: { list: sessList },
+    provide() {},
+    effect() {},
+    get: getSvc,
+    inject: (deps, fn) => {
+      if (deps.includes('layout')) {
+        fn({ slots: slotsApi, sessions: { list: sessList }, layout: { selectPanel: id => selectedPanels.push(id) }, get: getSvc, effect() {} })
+      }
+    },
+  })
+
+  const flush = async () => {
+    while (effects.length) {
+      for (const fn of effects.splice(0)) fn()
+      await new Promise(r => setImmediate(r))
+    }
+    await new Promise(r => setImmediate(r))
+  }
+
+  const trailingComp = slotsMap.get('sidebar.panellist.trailing').find(e => e.options.id === 'kode-worktrees').component
+  const mainPageComp = slotsMap.get('main').find(e => e.options.key === 'kode-worktrees').component
+
+  // First render with bound class stores must NOT throw refreshSnapshot TypeError
+  let trailingTree = expand(h(trailingComp, { wide: true, active: false }))
+  const anchorSpan = collectNodes(trailingTree, n => n.type === 'span' && n.props?.className === 'kode-worktrees-trailing')[0]
+  anchorSpan.props.ref.current = { closest: sel => sel.includes('panelEntry') ? fakeEntry : fakeRow }
+  await flush()
+  trailingTree = expand(h(trailingComp, { wide: true, active: false }))
+  assert.ok(insertedBox, 'nest container mounted next to panelEntry')
+  assert.equal(rowAttrs.get('aria-expanded'), 'false')
+
+  // Clicking the Worktree row while inactive does NOT stopPropagation -> lets PanelRow selectPanel('kode-worktrees') AND expands the tree
+  let stopped = false
+  captureListeners[0]({
+    target: { closest: () => null },
+    stopPropagation() { stopped = true },
+    preventDefault() {},
+  })
+  assert.equal(stopped, false, 'row click while inactive allows PanelRow to select kode-worktrees panel')
+  assert.equal(rowAttrs.get('aria-expanded'), 'true', 'row click while inactive expands sidebar tree')
+
+  // Re-render while active: true -> both repos render compactly with badge count 2, and main page renders cleanly
+  trailingTree = expand(h(trailingComp, { wide: true, active: true }))
+  const nestText = visibleText(trailingTree)
+  assert.match(nestText, /alpha/)
+  assert.match(nestText, /beta/)
+  assert.doesNotMatch(nestText, /feat\/a1/, 'multi-repo tree starts collapsed per project to stay compact')
+
+  // Expand alpha in sidebar tree
+  const alphaToggle = collectNodes(trailingTree, n => n.type === 'button' && n.props?.className === 'kode-wt-nest-project' && visibleText(n).includes('alpha'))[0]
+  alphaToggle.props.onClick({ stopPropagation() {} })
+  trailingTree = expand(h(trailingComp, { wide: true, active: true }))
+  assert.match(visibleText(trailingTree), /feat\/a1/)
+
+  // Clicking row again while active: true toggles collapse and stops propagation
+  let stoppedWhenActive = false
+  captureListeners[0]({
+    target: { closest: () => null },
+    stopPropagation() { stoppedWhenActive = true },
+    preventDefault() {},
+  })
+  assert.equal(stoppedWhenActive, true, 'clicking row while already viewing kode-worktrees toggles sidebar collapse')
+  assert.equal(rowAttrs.get('aria-expanded'), 'false')
+
+  // Main page also renders cleanly with class-bound stores
+  const mainTree = expand(h(mainPageComp, {}))
+  await flush()
+  const mainRendered = expand(h(mainPageComp, {}))
+  assert.match(visibleText(mainRendered), /全部 \(2\)/)
+  assert.match(visibleText(mainRendered), /alpha/)
+  assert.match(visibleText(mainRendered), /beta/)
+  void selectedPanels
+})

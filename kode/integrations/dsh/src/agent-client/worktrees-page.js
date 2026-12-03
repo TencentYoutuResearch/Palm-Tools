@@ -188,16 +188,20 @@
       }
     })
   }
+  const EMPTY_WORKSPACES_SNAPSHOT = Object.freeze({ items: Object.freeze([]) })
+  const EMPTY_SESSIONS_SNAPSHOT = Object.freeze({ byId: Object.freeze({}) })
+  const NOOP_STORE_SUBSCRIBE = () => () => {}
+
   function WorktreesNavGlyph({ size = sidebarIconSize } = {}) {
     return h('span', { className: 'kode-worktrees-glyph', 'aria-hidden': true },
       h('span', { className: 'kode-worktrees-branch' }, h(IconBranchOutlineRegular, { size })),
       h('span', { className: 'kode-worktrees-chevron' }, h(IconChevronDownOutlineRegular, { size })))
   }
-  function useCatalogWorkspacesForHost(host, hostsData) {
-    const wsStore = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('workspaces')?.list : undefined
-    const nativeItems = useSyncExternalStore(
-      wsStore?.subscribe ?? (() => () => {}),
-      wsStore?.getSnapshot ?? (() => ({ items: [] })))?.items ?? []
+  function useCatalogWorkspacesForHost(host, hostsData, workspacesProp) {
+    const wsStore = (workspacesProp ?? (typeof avatarContext !== 'undefined' ? avatarContext?.get?.('workspaces') : undefined))?.list
+    const subscribe = useCallback(fn => (wsStore ? wsStore.subscribe(fn) : NOOP_STORE_SUBSCRIBE()), [wsStore])
+    const getSnapshot = useCallback(() => (wsStore ? wsStore.getSnapshot() : EMPTY_WORKSPACES_SNAPSHOT), [wsStore])
+    const nativeItems = useSyncExternalStore(subscribe, getSnapshot)?.items ?? []
     const hostEntry = (hostsData?.hosts ?? []).find(row => row.id === host)
     const hostItems = (hostEntry?.workspaces ?? []).map(row => ({
       workspaceId: row.id ?? row.workspaceId,
@@ -205,6 +209,12 @@
       path: row.path,
     }))
     return host === (hostsData?.current ?? 'local') && nativeItems.length ? nativeItems : hostItems
+  }
+  function useSessionCatalogById(sessionsProp) {
+    const catalog = (sessionsProp ?? (typeof avatarContext !== 'undefined' ? avatarContext?.sessions : undefined))?.list
+    const subscribe = useCallback(fn => (catalog ? catalog.subscribe(fn) : NOOP_STORE_SUBSCRIBE()), [catalog])
+    const getSnapshot = useCallback(() => (catalog ? catalog.getSnapshot() : EMPTY_SESSIONS_SNAPSHOT), [catalog])
+    return useSyncExternalStore(subscribe, getSnapshot)?.byId ?? EMPTY_SESSIONS_SNAPSHOT.byId
   }
   function WorktreesNest({ collapsed, loaded, ledger, models, host, sessionsById, openSession }) {
     const [expandedRepos, setExpandedRepos] = useState(() => new Map())
@@ -216,15 +226,16 @@
     const withWorktrees = models.filter(item => item.nonPrimary.length > 0)
     const driftedOnlyCount = models.filter(item => item.nonPrimary.length === 0 && (item.drifted || item.unsyncedCount > 0)).length
     const totalCleanable = models.reduce((sum, item) => sum + item.cleanableCount, 0)
+    const defaultRepoExpanded = item => withWorktrees.length === 1 && item.nonPrimary.length <= 3
     const isRepoExpanded = item => {
       if (expandedRepos.has(item.repo.primary_path)) return expandedRepos.get(item.repo.primary_path)
-      return item.nonPrimary.length <= 3
+      return defaultRepoExpanded(item)
     }
     const toggleRepo = primaryPath => {
       setExpandedRepos(prev => {
         const next = new Map(prev)
         const model = withWorktrees.find(row => row.repo.primary_path === primaryPath)
-        const current = next.has(primaryPath) ? next.get(primaryPath) : (model ? model.nonPrimary.length <= 3 : false)
+        const current = next.has(primaryPath) ? next.get(primaryPath) : (model ? defaultRepoExpanded(model) : false)
         next.set(primaryPath, !current)
         return next
       })
@@ -304,14 +315,15 @@
             : '管理全部 Worktree'),
         h('span', { className: 'kode-wt-nest-footer-link' }, (totalCleanable > 0 || driftedOnlyCount > 0) ? '去处理' : '打开')))
   }
-  function WorktreesNavTrailing({ wide = true, openSession } = {}) {
+  function WorktreesNavTrailing({ wide = true, active = false, openSession } = {}) {
     const collapsed = useWorktreesCollapsed()
+    const activeRef = useRef(Boolean(active))
+    activeRef.current = Boolean(active)
     const { data: hostsData } = useProjectHosts()
     const host = hostsData?.current ?? currentHost()
     const { data: ledger, loaded } = useWorktreeLedgerState(host)
     const workspaces = useCatalogWorkspacesForHost(host, hostsData)
-    const catalog = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list : undefined
-    const sessionsById = useSyncExternalStore(catalog?.subscribe ?? (() => () => {}), catalog?.getSnapshot ?? (() => ({})))?.byId ?? {}
+    const sessionsById = useSessionCatalogById()
     const models = useMemo(() => resolveRepositoryModels(ledger, workspaces), [ledger, workspaces])
     const totalWorktrees = models.reduce((sum, item) => sum + item.nonPrimary.length, 0)
     const attentionCount = models.reduce((sum, item) => sum + item.cleanableCount + (item.drifted || item.unsyncedCount > 0 ? 1 : 0), 0)
@@ -324,18 +336,25 @@
       const box = entry.ownerDocument.createElement('div')
       box.className = 'kode-worktrees-nest'
       entry.after(box)
-      const toggle = event => {
-        event.stopPropagation()
-        setWorktreesCollapsed(!worktreesCollapseStore.getSnapshot())
+      const onRowClick = event => {
+        const clickedGlyph = Boolean(event.target?.closest?.('.kode-worktrees-glyph'))
+        if (clickedGlyph || activeRef.current) {
+          event.stopPropagation()
+          event.preventDefault?.()
+          setWorktreesCollapsed(!worktreesCollapseStore.getSnapshot())
+          return
+        }
+        requestedWorktreeRepo = null
+        if (worktreesCollapseStore.getSnapshot()) setWorktreesCollapsed(false)
       }
-      row.addEventListener('click', toggle, true)
+      row.addEventListener('click', onRowClick, true)
       const sync = () => row.setAttribute('aria-expanded', String(!worktreesCollapseStore.getSnapshot()))
       sync()
       const unsubscribe = worktreesCollapseStore.subscribe(sync)
       setPortalHost({ box, entry })
       return () => {
         unsubscribe()
-        row.removeEventListener('click', toggle, true)
+        row.removeEventListener('click', onRowClick, true)
         row.removeAttribute('aria-expanded')
         box.remove()
         setPortalHost(null)
@@ -351,7 +370,7 @@
         : null)
     if (!wide) return badge
     return h('span', { ref: anchor, className: 'kode-worktrees-trailing' },
-      collapsed && badge,
+      badge,
       portalHost && createPortal(h('button', {
         type: 'button',
         className: 'kode-bots-settings kode-worktrees-settings',
@@ -639,10 +658,8 @@
     }, [])
 
     const { data: ledger, loaded, loading } = useWorktreeLedgerState(host)
-    const catalogWorkspaces = useCatalogWorkspacesForHost(host, hostsData)
-    const sessionsById = useSyncExternalStore(
-      sessions?.list?.subscribe ?? (() => () => {}),
-      sessions?.list?.getSnapshot ?? (() => ({ byId: {} })))?.byId ?? {}
+    const catalogWorkspaces = useCatalogWorkspacesForHost(host, hostsData, workspacesSvc)
+    const sessionsById = useSessionCatalogById(sessions)
     const models = useMemo(() => resolveRepositoryModels(ledger, catalogWorkspaces), [ledger, catalogWorkspaces])
 
     const totalWorktrees = models.reduce((sum, item) => sum + item.nonPrimary.length, 0)
