@@ -189,11 +189,12 @@ class ApiClient {
     String? permissionMode,
     String? requestId,
   }) async {
-    final resp = await _dio.post(
+    final key = requestId ?? _idempotencyKey();
+    Future<Response<dynamic>> send() => _dio.post(
       '/api/v1/sessions',
       options: Options(
         receiveTimeout: const Duration(seconds: 60),
-        headers: {'Idempotency-Key': requestId ?? _idempotencyKey()},
+        headers: {'Idempotency-Key': key},
       ),
       data: {
         'backend_key': backendKey,
@@ -203,6 +204,11 @@ class ApiClient {
         'permission_mode': ?permissionMode,
       },
     );
+    var resp = await send();
+    if (_gateway.isAioForbidden(resp)) {
+      await _gateway.ensureReady(refresh: true);
+      resp = await send();
+    }
     _check(resp);
     if (resp.statusCode == 202) {
       throw ApiException(

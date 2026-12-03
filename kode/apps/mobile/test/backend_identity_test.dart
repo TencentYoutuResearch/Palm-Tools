@@ -16,6 +16,9 @@ void main() {
       expect(backendIdentity(key), same(backendIdentity('antigravity')));
     }
     expect(backendIdentity('codex').label, 'Codex');
+    for (final key in ['builtin-codex', 'dsh:builtin-codex']) {
+      expect(backendIdentity(key), same(backendIdentity('codex')));
+    }
   });
 
   test('unknown backends receive a readable monogram fallback', () {

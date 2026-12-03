@@ -170,6 +170,7 @@ BackendIdentity backendIdentity(String backendKey) {
   };
   for (final candidate in candidates) {
     final profile = switch (candidate) {
+      'builtin-codex' || 'dsh:builtin-codex' => _backendProfiles['codex'],
       'agy' ||
       'builtin-antigravity' ||
       'dsh:builtin-antigravity' => _backendProfiles['antigravity'],

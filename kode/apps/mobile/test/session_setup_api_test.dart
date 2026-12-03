@@ -58,6 +58,9 @@ void main() {
             );
             keys.add(req.headers.value('Idempotency-Key'));
             if (posts.length == 1) {
+              req.response.statusCode = 403;
+              req.response.headers.set('x-proxy-by', 'aio-forward');
+            } else if (posts.length == 2) {
               req.response.statusCode = 202;
               body = {'detail': 'Still pending'};
             } else {
@@ -113,7 +116,8 @@ void main() {
           'model': 'm1',
         });
         expect(posts[1], posts[0]);
-        expect(keys, ['same-key', 'same-key']);
+        expect(posts[2], posts[0]);
+        expect(keys, ['same-key', 'same-key', 'same-key']);
       } finally {
         await subscription.cancel();
         await server.close(force: true);
