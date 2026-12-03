@@ -38,3 +38,18 @@ fn which_relative_path_with_components_checks_file() {
         assert!(p.is_file());
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn which_in_resolves_windows_pathext() {
+    let dir = tempfile::tempdir().unwrap();
+    let cmd = dir.path().join("example-cli.cmd");
+    std::fs::write(&cmd, "@echo off\r\n").unwrap();
+    let path = std::env::join_paths([dir.path()]).unwrap();
+    let found = kode_bridge::backend_probe::which_in(
+        "example-cli",
+        &path,
+        Some(std::ffi::OsStr::new(".EXE;.CMD")),
+    );
+    assert_eq!(found, Some(cmd));
+}
