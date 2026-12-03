@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { absoluteDroppedFilePaths, absoluteOsDroppedPaths, composerPathReferences, hasExternalFileDrag, htmlDroppedPaths, pasteboardPathsForDrop } from '../src/lib/file_drop.ts'
+import { absoluteDroppedFilePaths, absoluteOsDroppedPaths, composerPathReferences, endsDragOverlay, hasExternalFileDrag, htmlDroppedPaths, pasteboardPathsForDrop } from '../src/lib/file_drop.ts'
 
 test('uses the absolute path supplied by the desktop webview', () => {
   const files = { 0: { name: 'notes.md', path: '/Users/dev/docs/notes.md' }, length: 1 }
@@ -13,6 +13,17 @@ test('falls back to decoded file URIs and preserves full paths', () => {
   assert.deepEqual(absoluteDroppedFilePaths([], uriList), [
     '/Users/dev/My Project/spec.md',
   ])
+})
+
+test('real pointer activity ends the drag overlay because a drag swallows it', () => {
+  assert.equal(endsDragOverlay('mousemove', 0), true)
+  assert.equal(endsDragOverlay('pointerdown'), true)
+  assert.equal(endsDragOverlay('focus'), true)
+  // A pointer drag inside the app keeps a button held; other events prove nothing.
+  assert.equal(endsDragOverlay('mousemove', 1), false)
+  assert.equal(endsDragOverlay('mousemove', 2), false)
+  assert.equal(endsDragOverlay('keydown'), false)
+  assert.equal(endsDragOverlay('dragover'), false)
 })
 
 test('accepts Finder URI-list drags without the generic Files type', () => {
