@@ -1,0 +1,814 @@
+  const WORKTREES_COLLAPSED_KEY = 'kode.dsh.worktreesCollapsed'
+  let worktreesCollapsed = (() => {
+    try { return typeof localStorage !== 'undefined' && localStorage.getItem(WORKTREES_COLLAPSED_KEY) === '1' } catch { return false }
+  })()
+  const worktreesCollapseListeners = new Set()
+  const worktreesCollapseStore = {
+    subscribe: fn => { worktreesCollapseListeners.add(fn); return () => worktreesCollapseListeners.delete(fn) },
+    getSnapshot: () => worktreesCollapsed,
+  }
+  function setWorktreesCollapsed(next) {
+    worktreesCollapsed = Boolean(next)
+    try { localStorage?.setItem(WORKTREES_COLLAPSED_KEY, worktreesCollapsed ? '1' : '0') } catch { /* ignore */ }
+    for (const listener of worktreesCollapseListeners) listener()
+  }
+  function useWorktreesCollapsed() {
+    return useSyncExternalStore(worktreesCollapseStore.subscribe, worktreesCollapseStore.getSnapshot)
+  }
+  function openWorktreesManagement(repoPath = null) {
+    requestedWorktreeRepo = repoPath ?? null
+    openWorktreesPage?.(repoPath)
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('kode-worktrees-navigate'))
+    }
+  }
+  function shortenWorktreePath(value) {
+    const raw = String(value ?? '').trim()
+    if (!raw) return ''
+    return raw
+      .replace(/^\/private\/(tmp|var)\//, '/$1/')
+      .replace(/^(\/Users\/[^/]+|\/home\/[^/]+)(?=\/|$)/, '~')
+  }
+  function worktreeBranchLabel(wt) {
+    return wt?.branch || (wt?.head ? wt.head.slice(0, 8) : (String(wt?.path ?? '').split('/').filter(Boolean).pop() || '游离分支'))
+  }
+  function describeWorktreeOverview(wt) {
+    if (!wt) {
+      return { key: 'idle', label: '空闲', tone: 'neutral', dot: 'idle', sidebarHint: '', detail: '', priority: 3 }
+    }
+    const online = Boolean(wt.session_online || wt.lifecycle === 'running')
+    if (wt.prunable || wt.lifecycle === 'prunable') {
+      return {
+        key: 'prunable',
+        label: '失效残留',
+        tone: 'danger',
+        dot: 'danger',
+        sidebarHint: '失效',
+        detail: '本地目录已被删除，可安全清理 Git 记录',
+        priority: 3,
+      }
+    }
+    if (isWorktreeMerged(wt)) {
+      const squash = isWorktreeSquashMerged(wt)
+      if (wt.primary_synced) {
+        return {
+          key: 'synced',
+          label: '已同步',
+          tone: 'success',
+          dot: 'success',
+          sidebarHint: wt.cleanable ? '可清理' : '已同步',
+          detail: wt.cleanable ? '已合入默认分支并同步，可安全移除' : '已合入默认分支并同步到主目录',
+          priority: 4,
+        }
+      }
+      if (wt.merge_policy === 'mr_only') {
+        return {
+          key: 'merged',
+          label: '已合入',
+          tone: 'success',
+          dot: 'success',
+          sidebarHint: '已合入',
+          detail: squash ? 'Squash 合入远端（不自动合回主目录）' : '已合入远端（不自动合回主目录）',
+          priority: 2,
+        }
+      }
+      return {
+        key: 'unsynced',
+        label: '已合入 · 待同步',
+        tone: 'warning',
+        dot: 'warning',
+        sidebarHint: '待同步',
+        detail: squash ? 'Squash 合入，同步主目录后即可清理' : '已合入基线分支，待同步回主目录',
+        priority: 1,
+      }
+    }
+    if ((wt.ahead_of_base ?? 0) > 0) {
+      const ahead = wt.ahead_of_base
+      const base = wt.base_branch || '默认分支'
+      const dirtyText = wt.dirty ? ` · ${wt.dirty_count > 0 ? `${wt.dirty_count} 处未提交` : '含未提交改动'}` : ''
+      return {
+        key: 'ahead',
+        label: `未合入 +${ahead}`,
+        tone: 'info',
+        dot: online ? 'running' : 'info',
+        sidebarHint: online ? '运行中' : `+${ahead}`,
+        detail: `领先 ${base} ${ahead} 个提交${dirtyText}`,
+        priority: 0,
+      }
+    }
+    if (wt.dirty) {
+      const countLabel = wt.dirty_count > 0 ? `未提交 ${wt.dirty_count}` : '未提交改动'
+      return {
+        key: 'dirty',
+        label: countLabel,
+        tone: 'warning',
+        dot: online ? 'running' : 'warning',
+        sidebarHint: online ? '运行中' : '有改动',
+        detail: wt.dirty_count > 0 ? `工作区有 ${wt.dirty_count} 个未提交文件` : '工作区有未提交改动',
+        priority: 0,
+      }
+    }
+    if (online) {
+      return {
+        key: 'running',
+        label: '运行中',
+        tone: 'active',
+        dot: 'running',
+        sidebarHint: '运行中',
+        detail: '关联会话正在运行',
+        priority: 0,
+      }
+    }
+    if (wt.cleanable) {
+      return {
+        key: 'cleanable',
+        label: '可清理',
+        tone: 'neutral',
+        dot: 'idle',
+        sidebarHint: '可清理',
+        detail: '无未合入提交且工作区干净，可安全移除',
+        priority: 4,
+      }
+    }
+    return {
+      key: 'idle',
+      label: '空闲就绪',
+      tone: 'neutral',
+      dot: 'idle',
+      sidebarHint: '',
+      detail: `基于 ${wt.base_branch || '默认分支'}，暂无新增提交`,
+      priority: 2,
+    }
+  }
+  function sortWorktreesForDisplay(list) {
+    return [...list].sort((a, b) => {
+      const pa = describeWorktreeOverview(a).priority
+      const pb = describeWorktreeOverview(b).priority
+      if (pa !== pb) return pa - pb
+      const onlineDiff = Number(Boolean(b.session_online)) - Number(Boolean(a.session_online))
+      if (onlineDiff !== 0) return onlineDiff
+      return worktreeBranchLabel(a).localeCompare(worktreeBranchLabel(b))
+    })
+  }
+  function resolveRepositoryModels(ledger, workspaces) {
+    const repos = ledger?.repositories ?? []
+    const wsByPath = new Map()
+    for (const ws of workspaces ?? []) {
+      const norm = normWorktreePath(ws.path)
+      if (norm && !wsByPath.has(norm)) wsByPath.set(norm, ws)
+    }
+    return repos.map(repo => {
+      const primaryNorm = normWorktreePath(repo.primary_path || repo.primary?.path)
+      const workspace = wsByPath.get(primaryNorm) ?? null
+      const rawTitle = workspace?.title === 'default-workspace'
+        ? '默认工作区'
+        : (workspace?.title || String(repo.primary_path ?? '').split('/').filter(Boolean).pop() || '项目')
+      const nonPrimary = sortWorktreesForDisplay((repo.worktrees ?? []).filter(wt => !wt.is_primary))
+      const drifted = Boolean(repo.primary?.branch_drifted)
+      const unsyncedCount = repo.primary?.unsynced_merged_count ?? 0
+      const cleanableCount = nonPrimary.filter(wt => wt.cleanable || wt.prunable).length
+      const activeCount = nonPrimary.filter(wt => {
+        const key = describeWorktreeOverview(wt).key
+        return key === 'running' || key === 'ahead' || key === 'dirty' || key === 'unsynced' || Boolean(wt.session_online)
+      }).length
+      const hasAttention = drifted
+        || unsyncedCount > 0
+        || cleanableCount > 0
+        || nonPrimary.some(wt => wt.orphan_attention || wt.prunable || wt.is_ephemeral_tmp || isEphemeralTmpPath(wt.path))
+      return {
+        repo,
+        workspace,
+        title: rawTitle,
+        nonPrimary,
+        drifted,
+        unsyncedCount,
+        cleanableCount,
+        activeCount,
+        hasAttention,
+      }
+    })
+  }
+  function WorktreesNavGlyph({ size = sidebarIconSize } = {}) {
+    return h('span', { className: 'kode-worktrees-glyph', 'aria-hidden': true },
+      h('span', { className: 'kode-worktrees-branch' }, h(IconBranchOutlineRegular, { size })),
+      h('span', { className: 'kode-worktrees-chevron' }, h(IconChevronDownOutlineRegular, { size })))
+  }
+  function useCatalogWorkspacesForHost(host, hostsData) {
+    const wsStore = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('workspaces')?.list : undefined
+    const nativeItems = useSyncExternalStore(
+      wsStore?.subscribe ?? (() => () => {}),
+      wsStore?.getSnapshot ?? (() => ({ items: [] })))?.items ?? []
+    const hostEntry = (hostsData?.hosts ?? []).find(row => row.id === host)
+    const hostItems = (hostEntry?.workspaces ?? []).map(row => ({
+      workspaceId: row.id ?? row.workspaceId,
+      title: row.title,
+      path: row.path,
+    }))
+    return host === (hostsData?.current ?? 'local') && nativeItems.length ? nativeItems : hostItems
+  }
+  function WorktreesNest({ collapsed, loaded, ledger, models, host, sessionsById, openSession }) {
+    const [expandedRepos, setExpandedRepos] = useState(() => new Map())
+    if (collapsed) return null
+    if (!loaded && !ledger?.repositories?.length) {
+      return h('div', { className: 'kode-worktrees-nest-body' },
+        h('div', { className: 'kode-wt-nest-empty' }, '正在读取 Worktree…'))
+    }
+    const withWorktrees = models.filter(item => item.nonPrimary.length > 0)
+    const driftedOnlyCount = models.filter(item => item.nonPrimary.length === 0 && (item.drifted || item.unsyncedCount > 0)).length
+    const totalCleanable = models.reduce((sum, item) => sum + item.cleanableCount, 0)
+    const isRepoExpanded = item => {
+      if (expandedRepos.has(item.repo.primary_path)) return expandedRepos.get(item.repo.primary_path)
+      return item.nonPrimary.length <= 3
+    }
+    const toggleRepo = primaryPath => {
+      setExpandedRepos(prev => {
+        const next = new Map(prev)
+        const model = withWorktrees.find(row => row.repo.primary_path === primaryPath)
+        const current = next.has(primaryPath) ? next.get(primaryPath) : (model ? model.nonPrimary.length <= 3 : false)
+        next.set(primaryPath, !current)
+        return next
+      })
+    }
+    return h('div', { className: 'kode-worktrees-nest-body', role: 'region', 'aria-label': 'Worktree 项目树' },
+      !withWorktrees.length && h('button', {
+        type: 'button',
+        className: 'kode-wt-nest-footer',
+        onClick: event => { event.stopPropagation(); openWorktreesManagement() },
+      },
+        h('span', { className: 'kode-wt-nest-footer-label' }, driftedOnlyCount > 0 ? `${driftedOnlyCount} 个主目录待同步` : '暂无独立 Worktree'),
+        h('span', { className: 'kode-wt-nest-footer-link' }, '管理')),
+      ...withWorktrees.map(item => {
+        const open = isRepoExpanded(item)
+        const previewRows = item.nonPrimary.slice(0, 6)
+        const hiddenCount = item.nonPrimary.length - previewRows.length
+        const FolderIcon = open && typeof IconFolderOpenRegular !== 'undefined' ? IconFolderOpenRegular : IconFolderCloseRegular
+        return h('div', { key: item.repo.primary_path, className: 'kode-wt-nest-group' },
+          h('div', { className: 'kode-wt-nest-project-wrap' },
+            h('button', {
+              type: 'button',
+              className: 'kode-wt-nest-project',
+              'aria-expanded': open,
+              title: shortenWorktreePath(item.repo.primary_path),
+              onClick: event => { event.stopPropagation(); toggleRepo(item.repo.primary_path) },
+            },
+              h('span', { className: 'kode-wt-nest-lead', 'aria-hidden': true },
+                h('span', { className: 'kode-wt-nest-folder' }, h(FolderIcon, { size: 15 })),
+                h('span', { className: 'kode-wt-nest-caret' }, h(IconChevronDownOutlineRegular, { size: 13 }))),
+              h('span', { className: 'kode-wt-nest-title' }, item.title),
+              (item.drifted || item.unsyncedCount > 0) && h('span', {
+                className: 'kode-wt-dot',
+                'data-tone': 'warning',
+                title: item.drifted ? '主目录偏离默认分支' : '有已合入分支待同步回主目录',
+              }),
+              h('span', { className: 'kode-wt-nest-count' }, String(item.nonPrimary.length)))),
+          open && h('ul', { className: 'kode-wt-nest-children', role: 'list' },
+            ...previewRows.map(wt => {
+              const branch = worktreeBranchLabel(wt)
+              const overview = describeWorktreeOverview(wt)
+              const targetSessionId = resolveWorktreeSessionTarget(wt.owner_session_id, host, sessionsById)
+              const tooltip = `${branch}${wt.base_branch && wt.base_branch !== branch ? ` → ${wt.base_branch}` : ''}\n${shortenWorktreePath(wt.path)}${overview.detail ? `\n${overview.detail}` : ''}`
+              return h('li', { key: wt.path, className: 'kode-wt-nest-child' },
+                h('button', {
+                  type: 'button',
+                  className: 'kode-wt-nest-item',
+                  title: tooltip,
+                  'aria-label': targetSessionId ? `打开会话 ${branch}` : `查看 Worktree ${branch}`,
+                  onClick: event => {
+                    event.stopPropagation()
+                    if (targetSessionId) void openSession?.(targetSessionId)
+                    else openWorktreesManagement(item.repo.primary_path)
+                  },
+                },
+                  h('span', { className: 'kode-wt-dot', 'data-tone': overview.dot, 'aria-hidden': true }),
+                  h('span', { className: 'kode-wt-nest-branch' }, branch),
+                  overview.sidebarHint && h('span', { className: 'kode-wt-nest-hint', 'data-tone': overview.tone }, overview.sidebarHint)))
+            }),
+            hiddenCount > 0 && h('li', { className: 'kode-wt-nest-child' },
+              h('button', {
+                type: 'button',
+                className: 'kode-wt-nest-more',
+                onClick: event => { event.stopPropagation(); openWorktreesManagement(item.repo.primary_path) },
+              }, `查看全部 ${item.nonPrimary.length} 个分支…`))))
+      }),
+      withWorktrees.length > 0 && h('button', {
+        type: 'button',
+        className: 'kode-wt-nest-footer',
+        onClick: event => { event.stopPropagation(); openWorktreesManagement() },
+      },
+        h('span', { className: 'kode-wt-nest-footer-label' },
+          (totalCleanable > 0 || driftedOnlyCount > 0)
+            ? [
+                totalCleanable > 0 ? `${totalCleanable} 项可清理` : '',
+                driftedOnlyCount > 0 ? `${driftedOnlyCount} 个主目录偏离` : '',
+              ].filter(Boolean).join(' · ')
+            : '管理全部 Worktree'),
+        h('span', { className: 'kode-wt-nest-footer-link' }, (totalCleanable > 0 || driftedOnlyCount > 0) ? '去处理' : '打开')))
+  }
+  function WorktreesNavTrailing({ wide = true, openSession } = {}) {
+    const collapsed = useWorktreesCollapsed()
+    const { data: hostsData } = useProjectHosts()
+    const host = hostsData?.current ?? currentHost()
+    const { data: ledger, loaded } = useWorktreeLedgerState(host)
+    const workspaces = useCatalogWorkspacesForHost(host, hostsData)
+    const catalog = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list : undefined
+    const sessionsById = useSyncExternalStore(catalog?.subscribe ?? (() => () => {}), catalog?.getSnapshot ?? (() => ({})))?.byId ?? {}
+    const models = useMemo(() => resolveRepositoryModels(ledger, workspaces), [ledger, workspaces])
+    const totalWorktrees = models.reduce((sum, item) => sum + item.nonPrimary.length, 0)
+    const attentionCount = models.reduce((sum, item) => sum + item.cleanableCount + (item.drifted || item.unsyncedCount > 0 ? 1 : 0), 0)
+    const anchor = useRef(null), [portalHost, setPortalHost] = useState(null)
+    useEffect(() => {
+      if (!wide) return
+      const entry = anchor.current?.closest?.('[class*="panelEntry"]')
+      const row = anchor.current?.closest?.('button')
+      if (!entry || !row) return
+      const box = entry.ownerDocument.createElement('div')
+      box.className = 'kode-worktrees-nest'
+      entry.after(box)
+      const toggle = event => {
+        event.stopPropagation()
+        setWorktreesCollapsed(!worktreesCollapseStore.getSnapshot())
+      }
+      row.addEventListener('click', toggle, true)
+      const sync = () => row.setAttribute('aria-expanded', String(!worktreesCollapseStore.getSnapshot()))
+      sync()
+      const unsubscribe = worktreesCollapseStore.subscribe(sync)
+      setPortalHost({ box, entry })
+      return () => {
+        unsubscribe()
+        row.removeEventListener('click', toggle, true)
+        row.removeAttribute('aria-expanded')
+        box.remove()
+        setPortalHost(null)
+      }
+    }, [wide])
+    const badge = totalWorktrees > 0
+      ? h('span', {
+          className: `kode-wt-nav-badge${attentionCount > 0 ? ' is-attention' : ''}`,
+          title: attentionCount > 0 ? `${totalWorktrees} 个 Worktree，其中 ${attentionCount} 项待同步或可清理` : `共 ${totalWorktrees} 个独立 Worktree`,
+        }, totalWorktrees > 99 ? '99+' : String(totalWorktrees))
+      : (attentionCount > 0
+        ? h('span', { className: 'kode-wt-nav-badge is-attention', title: `${attentionCount} 个项目主目录待同步` }, String(attentionCount))
+        : null)
+    if (!wide) return badge
+    return h('span', { ref: anchor, className: 'kode-worktrees-trailing' },
+      collapsed && badge,
+      portalHost && createPortal(h('button', {
+        type: 'button',
+        className: 'kode-bots-settings kode-worktrees-settings',
+        title: '打开 Worktree 管理页',
+        'aria-label': '打开 Worktree 管理页',
+        onClick: event => { event.stopPropagation(); openWorktreesManagement() },
+      }, '⋯'), portalHost.entry),
+      portalHost && createPortal(h(WorktreesNest, {
+        collapsed,
+        loaded,
+        ledger,
+        models,
+        host,
+        sessionsById,
+        openSession,
+      }), portalHost.box))
+  }
+  function WorktreeRepositorySection({
+    model,
+    rows,
+    host,
+    sessionsById,
+    openSession,
+    onCreateWorktree,
+    defaultExpanded = true,
+    highlighted = false,
+  }) {
+    const { repo, workspace, title, nonPrimary, drifted, unsyncedCount, cleanableCount } = model
+    const [expanded, setExpanded] = useState(defaultExpanded)
+    const [busyAction, setBusyAction] = useState('')
+    const [error, setError] = useState('')
+    const [notice, setNotice] = useState('')
+    const [conflict, setConflict] = useState(null)
+    const [confirmDiscardPath, setConfirmDiscardPath] = useState(null)
+    useEffect(() => { if (highlighted) setExpanded(true) }, [highlighted])
+
+    const expectedBranch = repo.expected_branch || repo.default_branch || '默认分支'
+    const primaryBranch = repo.primary?.branch || '游离 HEAD'
+    const canSyncPrimary = drifted
+      || unsyncedCount > 0
+      || nonPrimary.some(wt => isWorktreeMerged(wt) && !wt.primary_synced && wt.merge_policy !== 'mr_only')
+    const canCleanup = cleanableCount > 0 || (repo.counts?.cleanable ?? 0) > 0 || (repo.counts?.prunable ?? 0) > 0
+
+    const syncPrimary = async () => {
+      setBusyAction('sync'); setError(''); setNotice(''); setConflict(null)
+      try {
+        const res = await runWorktreeAction({ action: 'sync-primary', repo_path: repo.primary_path }, host)
+        if (res?.synced === false) {
+          if (res.conflicting_dirty_files?.length) {
+            setConflict({ message: res.reason || '主目录存在冲突脏文件，无法自动同步：', files: res.conflicting_dirty_files })
+          } else {
+            setError(res.reason || '主目录暂未满足快进同步条件。')
+          }
+        } else {
+          setNotice(`主目录已同步至 ${expectedBranch}`)
+        }
+      } catch (err) {
+        if (err?.conflicting_dirty_files?.length) {
+          setConflict({ message: err.message || '主目录存在冲突脏文件，无法自动同步：', files: err.conflicting_dirty_files })
+        } else {
+          setError(err.message || '同步主目录失败。')
+        }
+      } finally {
+        setBusyAction('')
+      }
+    }
+
+    const cleanupRepo = async () => {
+      setBusyAction('cleanup'); setError(''); setNotice(''); setConflict(null)
+      try {
+        const onlyPrunable = !((repo.counts?.cleanable ?? 0) > 0 || nonPrimary.some(wt => wt.cleanable && !wt.prunable))
+        const res = await runWorktreeAction({ action: onlyPrunable ? 'prune' : 'cleanup', repo_path: repo.primary_path }, host)
+        const removedCount = (res?.removed?.length ?? 0) + (res?.pruned?.length ?? 0)
+        if (removedCount > 0) setNotice(`已清理 ${removedCount} 个工作树`)
+        else if (res?.skipped?.length) setError('部分工作树含未追踪或忽略文件，已跳过自动清理；可在单行中手动强制删除。')
+      } catch (err) {
+        setError(err.message || '清理 Worktree 失败。')
+      } finally {
+        setBusyAction('')
+      }
+    }
+
+    const removeSingleWorktree = async (wt, force = false) => {
+      const actionKey = `wt:${wt.path}`
+      setBusyAction(actionKey); setError(''); setNotice(''); setConflict(null)
+      try {
+        const onlyPrunable = Boolean(wt.prunable && !wt.cleanable && !force)
+        const res = await runWorktreeAction({
+          action: onlyPrunable ? 'prune' : 'cleanup',
+          worktree_path: wt.path,
+          ...(force ? { confirm_discard: true } : {}),
+        }, host)
+        setConfirmDiscardPath(null)
+        const skipped = Array.isArray(res?.skipped) ? res.skipped.find(row => normWorktreePath(row.path) === normWorktreePath(wt.path)) : null
+        if (skipped && !force) {
+          setConfirmDiscardPath(wt.path)
+          setError(`安全移除未通过（${skipped.reason || '存在本地文件或未合入内容'}），确认无误可强制删除。`)
+        } else {
+          setNotice(`已移除分支工作树 ${worktreeBranchLabel(wt)}`)
+        }
+      } catch (err) {
+        setError(err.message || '移除工作树失败。')
+      } finally {
+        setBusyAction('')
+      }
+    }
+
+    // Zero-worktree primary-branch notice card (e.g. palm_link checked out on feature branch with 0 linked worktrees)
+    if (nonPrimary.length === 0) {
+      return h('section', {
+        className: `kode-wt-repo-card is-primary-only${highlighted ? ' is-highlighted' : ''}`,
+        'aria-label': `${title} 主目录分支状态`,
+      },
+        h('div', { className: 'kode-wt-repo-head' },
+          h('div', { className: 'kode-wt-repo-identity' },
+            h(IconFolderCloseRegular, { size: 16, className: 'kode-wt-repo-icon', 'aria-hidden': true }),
+            h('strong', { className: 'kode-wt-repo-title' }, title),
+            h('span', { className: 'kode-wt-repo-path', title: repo.primary_path }, shortenWorktreePath(repo.primary_path)),
+            drifted && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, `主目录偏离 ${expectedBranch}`),
+            unsyncedCount > 0 && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, `待同步 ${unsyncedCount}`)),
+          h('div', { className: 'kode-wt-repo-actions' },
+            workspace && onCreateWorktree && h(Button, {
+              size: 'sm',
+              variant: 'ghost',
+              disabled: Boolean(busyAction),
+              onClick: () => onCreateWorktree(workspace),
+            }, h(IconPlusOutlineRegular, { size: 14 }), '新建 Worktree'),
+            canSyncPrimary && h(Button, {
+              size: 'sm',
+              variant: 'outline',
+              disabled: Boolean(busyAction),
+              onClick: syncPrimary,
+            }, busyAction === 'sync' ? '同步中…' : '同步主目录'))),
+        h('p', { className: 'kode-wt-primary-explain' },
+          '该项目当前没有独立的分支 Worktree；主目录检出在 ',
+          h('code', null, primaryBranch),
+          `（默认分支为 ${expectedBranch}）。如需切回默认分支并快进更新，可点击「同步主目录」。`),
+        notice && h('p', { role: 'status', className: 'kode-saved kode-wt-inline-notice' }, notice),
+        h(WorktreeDirtyConflictNotice, { conflict }),
+        error && h('p', { className: 'kode-error kode-worktree-error', role: 'alert' }, error))
+    }
+
+    return h('section', {
+      className: `kode-wt-repo-card${highlighted ? ' is-highlighted' : ''}`,
+      'aria-label': `${title} Worktree 状态`,
+    },
+      h('div', { className: 'kode-wt-repo-head' },
+        h('button', {
+          type: 'button',
+          className: 'kode-wt-repo-toggle',
+          'aria-expanded': expanded,
+          onClick: () => setExpanded(value => !value),
+        },
+          h(IconChevronDownOutlineRegular, { size: 14, className: 'kode-wt-repo-chevron', 'aria-hidden': true }),
+          h(expanded && typeof IconFolderOpenRegular !== 'undefined' ? IconFolderOpenRegular : IconFolderCloseRegular, { size: 16, className: 'kode-wt-repo-icon', 'aria-hidden': true }),
+          h('strong', { className: 'kode-wt-repo-title' }, title),
+          h('span', { className: 'kode-wt-repo-path', title: repo.primary_path }, shortenWorktreePath(repo.primary_path)),
+          h('span', { className: 'kode-wt-repo-count' }, `${rows.length === nonPrimary.length ? nonPrimary.length : `${rows.length}/${nonPrimary.length}`} 个分支`)),
+        h('div', { className: 'kode-wt-repo-meta' },
+          drifted
+            ? h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning', title: `主目录当前分支：${primaryBranch}` }, `主目录偏离 ${expectedBranch}（当前 ${primaryBranch}）`)
+            : h('span', { className: 'kode-wt-primary-tag', title: `主目录当前分支：${primaryBranch}` }, `主目录: ${primaryBranch}`),
+          unsyncedCount > 0 && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, `待同步 ${unsyncedCount}`)),
+        h('div', { className: 'kode-wt-repo-actions' },
+          workspace && onCreateWorktree && h(Button, {
+            size: 'sm',
+            variant: 'ghost',
+            disabled: Boolean(busyAction),
+            onClick: () => onCreateWorktree(workspace),
+          }, h(IconPlusOutlineRegular, { size: 14 }), '新建 Worktree'),
+          canSyncPrimary && h(Button, {
+            size: 'sm',
+            variant: 'outline',
+            disabled: Boolean(busyAction),
+            onClick: syncPrimary,
+          }, busyAction === 'sync' ? '同步中…' : '同步主目录'),
+          canCleanup && h(Button, {
+            size: 'sm',
+            variant: 'outline',
+            disabled: Boolean(busyAction),
+            onClick: cleanupRepo,
+          }, busyAction === 'cleanup' ? '清理中…' : '清理已同步/失效项'))),
+
+      notice && h('p', { role: 'status', className: 'kode-saved kode-wt-inline-notice' }, notice),
+      h(WorktreeDirtyConflictNotice, { conflict }),
+      error && h('p', { className: 'kode-error kode-worktree-error', role: 'alert' }, error),
+
+      expanded && rows.length > 0 && h('div', { className: 'kode-wt-table', role: 'list' },
+        h('div', { className: 'kode-wt-table-head', 'aria-hidden': true },
+          h('span', null, '分支与工作树目录'),
+          h('span', null, '当前状态说明'),
+          h('span', { className: 'is-right' }, '操作')),
+        ...rows.map(wt => {
+          const branchLabel = worktreeBranchLabel(wt)
+          const baseBranch = wt.base_branch && wt.base_branch !== branchLabel ? wt.base_branch : null
+          const overview = describeWorktreeOverview(wt)
+          const targetSessionId = resolveWorktreeSessionTarget(wt.owner_session_id, host, sessionsById)
+          const isOnline = Boolean(wt.session_online || wt.lifecycle === 'running')
+          const isTmp = Boolean(wt.is_ephemeral_tmp || isEphemeralTmpPath(wt.path))
+          const isRowBusy = busyAction === `wt:${wt.path}`
+          const isConfirming = confirmDiscardPath === wt.path
+          return h('div', { key: wt.path, className: 'kode-wt-row', role: 'listitem' },
+            h('div', { className: 'kode-wt-col-main' },
+              h('div', { className: 'kode-wt-branch-line' },
+                h('span', { className: 'kode-wt-dot', 'data-tone': overview.dot, 'aria-hidden': true }),
+                h('code', { className: 'kode-wt-branch-name', title: branchLabel }, branchLabel),
+                baseBranch && h('span', { className: 'kode-wt-base' }, `→ ${baseBranch}`),
+                wt.mr?.url && h('a', {
+                  className: 'kode-wt-mr-link',
+                  href: wt.mr.url,
+                  target: '_blank',
+                  rel: 'noreferrer',
+                  title: wt.mr.url,
+                }, wt.mr.iid ? `#${wt.mr.iid}` : 'MR')),
+              h('div', { className: 'kode-wt-path-line' },
+                h('span', { className: 'kode-wt-path', title: wt.path }, shortenWorktreePath(wt.path)),
+                isTmp && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, '/tmp 临时目录'))),
+
+            h('div', { className: 'kode-wt-col-status' },
+              h('div', { className: 'kode-wt-status-pills' },
+                h('span', { className: 'kode-worktree-pill', 'data-tone': overview.tone }, overview.label),
+                isOnline && overview.key !== 'running' && h('span', { className: 'kode-worktree-pill', 'data-tone': 'active' }, '运行中'),
+                wt.merge_policy === 'mr_only' && h('span', { className: 'kode-worktree-pill', 'data-tone': 'neutral' }, '只提 MR')),
+              overview.detail && h('span', { className: 'kode-wt-status-detail' }, overview.detail)),
+
+            h('div', { className: 'kode-wt-col-actions' },
+              targetSessionId && h(Button, {
+                size: 'sm',
+                variant: 'outline',
+                'aria-label': `打开会话 ${branchLabel}`,
+                onClick: () => void openSession?.(targetSessionId),
+              }, '打开会话'),
+              !isOnline && (wt.cleanable || wt.prunable) && h(Button, {
+                size: 'sm',
+                variant: 'ghost',
+                disabled: Boolean(busyAction),
+                'aria-label': `移除 ${branchLabel}`,
+                onClick: () => void removeSingleWorktree(wt, false),
+              }, isRowBusy ? '移除中…' : '移除'),
+              !isOnline && !wt.cleanable && !wt.prunable && !isConfirming && h(Button, {
+                size: 'sm',
+                variant: 'ghost',
+                className: 'kode-wt-discard-trigger',
+                disabled: Boolean(busyAction),
+                title: '强制删除该工作树',
+                'aria-label': `删除 ${branchLabel}`,
+                onClick: () => setConfirmDiscardPath(wt.path),
+              }, typeof IconTrashOutlineRegular !== 'undefined' ? h(IconTrashOutlineRegular, { size: 14 }) : '删除')),
+
+            isConfirming && h('div', { className: 'kode-wt-confirm-bar' },
+              h('span', { className: 'kode-wt-confirm-text' },
+                wt.dirty
+                  ? `该工作树有未提交改动，强制删除后不可恢复，确认删除 ${branchLabel}？`
+                  : `该分支尚未合入默认分支，确认强制移除工作树 ${branchLabel}？`),
+              h('div', { className: 'kode-wt-confirm-actions' },
+                h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busyAction), onClick: () => setConfirmDiscardPath(null) }, '取消'),
+                h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: Boolean(busyAction), onClick: () => void removeSingleWorktree(wt, true) }, isRowBusy ? '删除中…' : '确认强制删除'))))
+        })))
+  }
+  function KodeWorktreesPage({ slots, workspaces: workspacesSvc, sessions, openSession }) {
+    const { data: hostsData, loaded: hostsLoaded } = useProjectHosts()
+    const [host, setHost] = useState(() => transport?.current ?? 'local')
+    const [tab, setTab] = useState('all')
+    const [query, setQuery] = useState('')
+    const [focusedRepo, setFocusedRepo] = useState(() => {
+      const initial = requestedWorktreeRepo
+      requestedWorktreeRepo = null
+      return initial ?? null
+    })
+    const [creatingWorkspace, setCreatingWorkspace] = useState(null)
+    const [batchBusy, setBatchBusy] = useState(false)
+    const [batchNotice, setBatchNotice] = useState('')
+    const [batchError, setBatchError] = useState('')
+
+    useEffect(() => {
+      const onNavigate = () => {
+        if (requestedWorktreeRepo) {
+          setFocusedRepo(requestedWorktreeRepo)
+          setTab('all')
+          requestedWorktreeRepo = null
+        }
+      }
+      window.addEventListener?.('kode-worktrees-navigate', onNavigate)
+      return () => window.removeEventListener?.('kode-worktrees-navigate', onNavigate)
+    }, [])
+
+    const { data: ledger, loaded, loading } = useWorktreeLedgerState(host)
+    const catalogWorkspaces = useCatalogWorkspacesForHost(host, hostsData)
+    const sessionsById = useSyncExternalStore(
+      sessions?.list?.subscribe ?? (() => () => {}),
+      sessions?.list?.getSnapshot ?? (() => ({ byId: {} })))?.byId ?? {}
+    const models = useMemo(() => resolveRepositoryModels(ledger, catalogWorkspaces), [ledger, catalogWorkspaces])
+
+    const totalWorktrees = models.reduce((sum, item) => sum + item.nonPrimary.length, 0)
+    const activeTotal = models.reduce((sum, item) => sum + item.activeCount, 0)
+    const cleanableTotal = models.reduce((sum, item) => sum + item.cleanableCount, 0)
+    const primaryAttentionModels = models.filter(item => item.drifted || item.unsyncedCount > 0)
+
+    const normalizedQuery = query.trim().toLowerCase()
+    const filterWorktreeRow = (model, wt) => {
+      if (tab === 'active') {
+        const key = describeWorktreeOverview(wt).key
+        if (!(key === 'running' || key === 'ahead' || key === 'dirty' || key === 'unsynced' || wt.session_online)) return false
+      } else if (tab === 'cleanable') {
+        if (!(wt.cleanable || wt.prunable)) return false
+      }
+      if (!normalizedQuery) return true
+      const hay = `${model.title} ${model.repo.primary_path} ${wt.branch ?? ''} ${wt.path ?? ''} ${wt.base_branch ?? ''}`.toLowerCase()
+      return hay.includes(normalizedQuery)
+    }
+
+    const visibleGroups = useMemo(() => {
+      if (tab === 'primary') {
+        return primaryAttentionModels
+          .filter(model => !normalizedQuery || `${model.title} ${model.repo.primary_path} ${model.repo.primary?.branch ?? ''}`.toLowerCase().includes(normalizedQuery))
+          .map(model => ({ model, rows: model.nonPrimary }))
+      }
+      const out = []
+      for (const model of models) {
+        if (model.nonPrimary.length === 0) continue
+        const rows = model.nonPrimary.filter(wt => filterWorktreeRow(model, wt))
+        if (rows.length > 0) out.push({ model, rows })
+      }
+      return out
+    }, [models, primaryAttentionModels, tab, normalizedQuery])
+
+    const zeroWorktreeDrifted = useMemo(() => (
+      tab === 'all'
+        ? models.filter(model => model.nonPrimary.length === 0 && (model.drifted || model.unsyncedCount > 0) && (!normalizedQuery || `${model.title} ${model.repo.primary_path}`.toLowerCase().includes(normalizedQuery)))
+        : []
+    ), [models, tab, normalizedQuery])
+
+    const cleanupAllCleanable = async () => {
+      setBatchBusy(true); setBatchError(''); setBatchNotice('')
+      try {
+        const res = await runWorktreeAction({ action: 'cleanup' }, host)
+        const count = (res?.removed?.length ?? 0) + (res?.pruned?.length ?? 0)
+        setBatchNotice(count > 0 ? `已批量清理 ${count} 个已同步或失效的工作树` : '当前没有满足安全自动清理条件的工作树')
+      } catch (err) {
+        setBatchError(err.message || '批量清理失败。')
+      } finally {
+        setBatchBusy(false)
+      }
+    }
+
+    const hostOptions = (hostsData?.hosts ?? [{ id: 'local', name: '此计算机' }]).map(row => ({ value: row.id, label: row.name }))
+    const showHostPicker = hostsLoaded && hostOptions.length > 1
+    const canOpenCreateModal = host === (transport?.current ?? 'local') && Boolean(workspacesSvc)
+
+    return h('div', { className: 'kode-settings-page kode-agent-settings kode-worktrees-page' },
+      h('header', { className: 'kode-settings-brand' },
+        h('span', { className: 'kode-settings-brand-avatar', 'aria-hidden': true }, h(IconBranchOutlineRegular, { size: 20 })),
+        h('div', { className: 'kode-settings-brand-meta' },
+          h('h2', null, 'Worktree'),
+          h('p', { className: 'kode-config-note' }, '按项目集中管理并行分支工作树、关联会话与主目录同步状态。'))),
+
+      h('div', { className: 'kode-settings-layout' },
+        h('div', { className: 'kode-memory-toolbar kode-wt-toolbar' },
+          h('nav', { className: 'kode-settings-nav', 'aria-label': 'Worktree 视图切换' },
+            h('button', { type: 'button', 'aria-current': tab === 'all' ? 'page' : undefined, onClick: () => setTab('all') },
+              loaded ? `全部 (${totalWorktrees})` : '全部 (—)'),
+            h('button', { type: 'button', 'aria-current': tab === 'active' ? 'page' : undefined, onClick: () => setTab('active') },
+              loaded ? `进行中 (${activeTotal})` : '进行中 (—)'),
+            h('button', { type: 'button', 'aria-current': tab === 'cleanable' ? 'page' : undefined, onClick: () => setTab('cleanable') },
+              loaded ? `可清理 (${cleanableTotal})` : '可清理 (—)'),
+            h('button', { type: 'button', 'aria-current': tab === 'primary' ? 'page' : undefined, onClick: () => setTab('primary') },
+              loaded ? `主目录状态 (${primaryAttentionModels.length})` : '主目录状态 (—)'),
+            h('button', { type: 'button', 'aria-current': tab === 'settings' ? 'page' : undefined, onClick: () => setTab('settings') }, '设置')),
+
+          h('div', { className: 'kode-memory-header-actions kode-wt-header-actions' },
+            tab !== 'settings' && h('div', { className: 'kode-wt-search' },
+              h(IconSearchOutlineRegular, { size: 15, 'aria-hidden': true }),
+              h('input', {
+                type: 'search',
+                value: query,
+                placeholder: '搜索项目、分支或路径…',
+                'aria-label': '搜索 Worktree',
+                onChange: event => setQuery(event.target.value),
+              })),
+            showHostPicker && h('div', { className: 'kode-memory-host-picker' },
+              h(SelectField, { label: '主机', showLabel: false, value: host, options: hostOptions, onChange: setHost })),
+            tab !== 'settings' && cleanableTotal > 0 && h(Button, {
+              type: 'button',
+              variant: 'outline',
+              disabled: batchBusy || loading,
+              onClick: () => void cleanupAllCleanable(),
+            }, batchBusy ? '正在清理…' : `一键清理 (${cleanableTotal})`),
+            h(Button, {
+              type: 'button',
+              variant: 'outline',
+              disabled: batchBusy || loading,
+              onClick: () => void refreshWorktreeLedger(host),
+            }, loading ? '刷新中…' : '刷新'))),
+
+        batchNotice && h('p', { role: 'status', className: 'kode-saved kode-memory-notice' }, batchNotice),
+        h(Failure, { text: batchError }),
+
+        tab === 'settings'
+          ? h('section', { className: 'kode-settings-section', 'aria-label': 'Worktree 自动清理设置' },
+              h(WorktreeSettings, { host, slots }))
+          : h('section', { className: 'kode-settings-section kode-wt-list-section', 'aria-label': 'Worktree 列表' },
+              !loaded && !models.length && h('div', { className: 'kode-agent-row kode-memory-empty' },
+                h(LoadingStatus, { label: '正在扫描 Git Worktree 状态…' }),
+                h('strong', null, '正在读取各项目的 Git Worktree…')),
+
+              loaded && visibleGroups.length === 0 && zeroWorktreeDrifted.length === 0 && h('div', { className: 'kode-agent-row kode-memory-empty' },
+                h('strong', null,
+                  normalizedQuery
+                    ? '没有匹配的 Worktree 分支或项目'
+                    : tab === 'cleanable'
+                      ? '当前没有可清理的已同步或失效 Worktree'
+                      : tab === 'active'
+                        ? '当前没有进行中的未合入 Worktree'
+                        : tab === 'primary'
+                          ? '所有项目的主目录均与默认分支保持一致'
+                          : '当前暂无独立的分支 Worktree'),
+                tab === 'all' && !normalizedQuery && h('span', { className: 'kode-config-note' }, '在新建会话时点击项目选择器旁的「+ 新建 worktree」，即可创建隔离的并行开发分支目录。')),
+
+              ...visibleGroups.map(({ model, rows }) => h(WorktreeRepositorySection, {
+                key: model.repo.primary_path,
+                model,
+                rows,
+                host,
+                sessionsById,
+                openSession,
+                onCreateWorktree: canOpenCreateModal ? ws => setCreatingWorkspace(ws) : null,
+                defaultExpanded: focusedRepo
+                  ? normWorktreePath(model.repo.primary_path) === normWorktreePath(focusedRepo)
+                  : (visibleGroups.length <= 3 || rows.length <= 8),
+                highlighted: Boolean(focusedRepo && normWorktreePath(model.repo.primary_path) === normWorktreePath(focusedRepo)),
+              })),
+
+              zeroWorktreeDrifted.length > 0 && h('div', { className: 'kode-wt-drift-group' },
+                h('h3', { className: 'kode-wt-subhead' }, '主目录分支提醒（无独立 Worktree）'),
+                ...zeroWorktreeDrifted.map(model => h(WorktreeRepositorySection, {
+                  key: model.repo.primary_path,
+                  model,
+                  rows: [],
+                  host,
+                  sessionsById,
+                  openSession,
+                  onCreateWorktree: canOpenCreateModal ? ws => setCreatingWorkspace(ws) : null,
+                  highlighted: Boolean(focusedRepo && normWorktreePath(model.repo.primary_path) === normWorktreePath(focusedRepo)),
+                }))))),
+
+      canOpenCreateModal && h(WorktreeForm, {
+        open: Boolean(creatingWorkspace),
+        workspace: creatingWorkspace,
+        workspaces: workspacesSvc,
+        onClose: () => setCreatingWorkspace(null),
+        onCreated: async createdWorkspaceId => {
+          setCreatingWorkspace(null)
+          void refreshWorktreeLedger(host)
+          if (createdWorkspaceId) {
+            closeKodePanel?.()
+            await avatarContext?.get?.('uiWorkspace')?.openWorkspace?.(createdWorkspaceId)
+          }
+        },
+      }))
+  }

@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   const { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } = React
   const CARD_SECTIONS = 'conversation.session.panel.section'
   const CARD_ENVIRONMENT = 'conversation.session.panel.environment.row'
-  const { IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, MarkdownText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconAgentPresetOutlineRegular, MenuItemButton, IconFolderCloseRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconPersonalizationOutlineRegular, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconRefreshOutlineRegular, IconSettingsOutlineRegular, IconCheckCircleOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
+  const { IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, MarkdownText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconAgentPresetOutlineRegular, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconPersonalizationOutlineRegular, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconRefreshOutlineRegular, IconSettingsOutlineRegular, IconCheckCircleOutlineRegular, IconTrashOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
   const markdownLabels = { code: { copyLabel: '复制', copiedLabel: '已复制', toolbarLabels: { codeLabel: '代码', wrapLabel: '自动换行', unwrapLabel: '取消自动换行' } }, footnotes: '脚注' }
   // @include agent-directory.js
   // @include composer.js
@@ -28,6 +28,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include settings-page.js
   // @include agent-appearance-and-model.js
   // @include workspace-sidebar.js
+  // @include worktrees-page.js
   // @include input-presentation.js
   // @include shared-conversation.js
   // @include account-devices.js
@@ -230,12 +231,23 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       })
       const openBotSession = async id => { scope.layout.selectPanel(null); await scope.get('uiWorkspace')?.openSession(id) }
       openBotChat = openBotSession
+      scope.slots.inject('main', () => {
+        const KodeWorktreesMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeWorktreesPage, {
+          slots: scope.slots,
+          workspaces: scope.get('workspaces'),
+          sessions: scope.sessions,
+          openSession: openBotSession,
+        }))
+        return scope.slots.register({ name: 'main', key: 'kode-worktrees' }, KodeWorktreesMainPage)
+      })
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'schedules' }, () => h('span', { className: 'kode-schedules-marker', hidden: true })))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'plugins' }, () => h('span', { className: 'kode-plugins-marker', hidden: true })))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-bots' }, props => h(BotsNavTrailing, { ...props, openSession: openBotSession })))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-memory' }, MemoryPendingBadge))
+      scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-worktrees' }, props => h(WorktreesNavTrailing, { ...props, openSession: openBotSession })))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-bots', order: 5, label: '伙伴' }, BotsNavGlyph))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-memory', order: 5.5, label: '共享记忆' }, MemoryNavIcon))
+      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-worktrees', order: 5.8, label: 'Worktree' }, WorktreesNavGlyph))
       if (kodeEmbedded()) {
         scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-leave' }, () => h(KodeLeavePage, { layout: scope.layout })))
         scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-resume' }, () => h(KodeResumePage, { layout: scope.layout })))
@@ -278,6 +290,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       closeKodePanel = () => { scope.layout.selectPanel(null) }
       openBotsPage = () => { scope.layout.selectPanel('kode-bots') }
       openMemoryPage = () => { scope.layout.selectPanel('kode-memory') }
+      openWorktreesPage = () => { scope.layout.selectPanel('kode-worktrees') }
       openKodeSettings = section => {
         requestedSettingsSection = section
         scope.layout.selectPanel('kode-settings')
@@ -294,6 +307,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         closeKodePanel = undefined
         openKodeSettings = undefined
         openMemoryPage = undefined
+        openWorktreesPage = undefined
         window.removeEventListener?.('keydown', onMemoryShortcut)
       }, 'kode.settings-panel')
     })
