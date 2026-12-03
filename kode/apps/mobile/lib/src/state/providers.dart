@@ -278,6 +278,47 @@ final eventStreamProvider = StreamProvider<Envelope>((ref) {
   return ws.events;
 });
 
+final memoryPendingCountProvider =
+    NotifierProvider.autoDispose<MemoryPendingCount, int>(
+      MemoryPendingCount.new,
+    );
+
+class MemoryPendingCount extends AutoDisposeNotifier<int> {
+  int _revision = 0;
+
+  @override
+  int build() {
+    final api = ref.watch(apiClientProvider);
+    final revision = ++_revision;
+    ref.onDispose(() => _revision++);
+    ref.listen(eventStreamProvider, (_, event) {
+      final envelope = event.valueOrNull;
+      final count = envelope?.payload['count'];
+      if (envelope?.type == 'memory.pending' && count is num) {
+        update(count.toInt());
+      }
+    });
+    if (api != null) {
+      unawaited(_load(api, revision));
+    }
+    return 0;
+  }
+
+  Future<void> _load(ApiClient api, int revision) async {
+    try {
+      final pending = await api.listPendingMemories();
+      if (revision == _revision) state = pending.length;
+    } catch (_) {
+      // Memory is optional on older endpoints.
+    }
+  }
+
+  void update(int count) {
+    _revision++;
+    state = count < 0 ? 0 : count;
+  }
+}
+
 /// "需要用户操作"的 session id 集合。
 ///
 /// 触发:WS 推 ask_user_question / plan_proposed → 加进集合(对应卡片在 _ingest 里

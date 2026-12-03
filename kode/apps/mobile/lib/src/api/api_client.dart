@@ -17,6 +17,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/io.dart';
 
 import '../protocol/attachments.dart';
+import '../protocol/memory.dart';
 import '../protocol/protocol.dart';
 import '../protocol/session_setup.dart';
 import 'gateway_session.dart';
@@ -426,6 +427,97 @@ class ApiClient {
     return list
         .map((e) => Envelope.fromJson(e as Map<String, dynamic>))
         .toList(growable: false);
+  }
+
+  Future<List<MemoryItem>> listPendingMemories() =>
+      _memoryList('pending', 'pending');
+
+  Future<List<MemoryItem>> searchMemories(
+    String query, {
+    String? scope,
+    int? topK,
+  }) => _memoryList('search', 'hits', {
+    'q': query,
+    'scope': ?scope,
+    'top_k': ?topK,
+  });
+
+  Future<List<MemoryItem>> listRecentMemories({
+    int? limit,
+    int? sinceHours,
+    String? scope,
+  }) => _memoryList('recent', 'hits', {
+    'limit': ?limit,
+    'since_hours': ?sinceHours,
+    'scope': ?scope,
+  });
+
+  Future<List<MemoryItem>> _memoryList(
+    String route,
+    String key, [
+    Map<String, dynamic>? query,
+  ]) async {
+    final response = await _get(
+      '/api/v1/memory/$route',
+      queryParameters: query,
+      options: _memoryRouting,
+    );
+    _check(response);
+    final data = response.data as Map<String, dynamic>;
+    final items = data[key] ?? data['items'];
+    return items is List
+        ? items
+              .whereType<Map<String, dynamic>>()
+              .map(MemoryItem.fromJson)
+              .toList()
+        : const [];
+  }
+
+  Options get _memoryRouting =>
+      Options(headers: {'X-Kode-Device-Id': endpoint.deviceId});
+
+  Future<MemoryReviewResult> reviewMemory(
+    String id,
+    MemoryVerdict verdict, {
+    String? reason,
+    String? title,
+    String? body,
+    String? scope,
+    List<String>? tags,
+  }) async {
+    final trimmedReason = reason?.trim() ?? '';
+    final data = {
+      'verdict': switch (verdict) {
+        MemoryVerdict.approve => {'kind': 'approve'},
+        MemoryVerdict.reject => {
+          'kind': 'reject',
+          'reason': trimmedReason.isEmpty
+              ? 'Rejected from Kode Mobile'
+              : trimmedReason,
+        },
+        MemoryVerdict.blacklist => {
+          'kind': 'blacklist',
+          'reason': trimmedReason.isEmpty
+              ? 'Blacklisted from Kode Mobile'
+              : trimmedReason,
+        },
+        MemoryVerdict.editThenApprove => {
+          'kind': 'edit_then_approve',
+          'title': ?title,
+          'body': ?body,
+          'scope': ?scope,
+          'tags': ?tags,
+        },
+      },
+    };
+    final path = '/api/v1/memory/pending/${Uri.encodeComponent(id)}/review';
+    var response = await _dio.post(path, data: data, options: _memoryRouting);
+    if (_gateway.isAioForbidden(response)) {
+      await _gateway.ensureReady(refresh: true);
+      response = await _dio.post(path, data: data, options: _memoryRouting);
+    }
+    _check(response);
+    return MemoryReviewResult.fromJson(response.data as Map<String, dynamic>);
   }
 
   Future<Response<dynamic>> _get(
