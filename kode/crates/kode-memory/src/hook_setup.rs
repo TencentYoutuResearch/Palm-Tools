@@ -1852,10 +1852,11 @@ mod tests {
 
     #[test]
     fn resolve_named_binary_finds_sh_in_path() {
-        // sh 几乎总在 PATH 上;锁住 resolve_named_binary 的 PATH 扫描基本契约。
+        // sh (Unix) / cmd (Windows) 几乎总在 PATH 上;锁住 resolve_named_binary 的 PATH 扫描基本契约。
         // 对齐 GUI memory_mcp.rs 原有的 which_finds_sh 测试。
-        let sh = super::resolve_named_binary("sh");
-        assert!(sh.is_some(), "sh should be resolvable on PATH");
+        let bin = if cfg!(windows) { "cmd" } else { "sh" };
+        let found = super::resolve_named_binary(bin);
+        assert!(found.is_some(), "{bin} should be resolvable on PATH");
     }
 
     #[test]

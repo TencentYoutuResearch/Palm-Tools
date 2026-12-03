@@ -1069,3 +1069,166 @@ test('sidebar worktree tree, WorktreeForm mergePolicy, session panel Squash stat
   assert.ok(collectNodes(primaryTree, n => n.type === 'Button' && visibleText(n).trim() === '同步主目录')[0])
   void browserHarness
 })
+
+test('worktree ledger API coalesces concurrent identical scans and UI retries after transient failure', async () => {
+  const routes = new Map()
+  let backendCalls = 0
+  let releaseScan
+  const gate = new Promise(resolve => { releaseScan = resolve })
+  const dispose = registerWorktreeApi({
+    webServer: {
+      register(spec) {
+        routes.set(spec.path, spec.handler)
+        return () => routes.delete(spec.path)
+      },
+    },
+    get: () => undefined,
+  }, {
+    backendClient: {
+      async call(endpoint) {
+        backendCalls++
+        await gate
+        return { effective_root_dir: '/wt', settings: {}, repositories: [{ primary_path: '/repo', endpoint }] }
+      },
+    },
+  })
+
+  const callLedger = url => new Promise(resolve => {
+    const req = Object.assign(Readable.from([]), { method: 'GET', url, headers: {} })
+    let status = 200
+    let body = ''
+    const res = {
+      writeHead(code) { status = code; return this },
+      end(chunk = '') { body += chunk; resolve({ status, body: JSON.parse(body) }) },
+    }
+    void routes.get('/api/kode/worktrees/ledger')(req, res, { principal: { kind: 'owner' } })
+  })
+
+  const [first, second] = [callLedger('/api/kode/worktrees/ledger'), callLedger('/api/kode/worktrees/ledger')]
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(backendCalls, 1, 'concurrent identical ledger reads share one backend scan')
+  releaseScan()
+  const [res1, res2] = await Promise.all([first, second])
+  assert.equal(res1.status, 200)
+  assert.equal(res2.status, 200)
+  assert.equal(res1.body.repositories[0].primary_path, '/repo')
+
+  const third = await callLedger('/api/kode/worktrees/ledger')
+  assert.equal(third.status, 200)
+  assert.equal(backendCalls, 2, 'subsequent sequential reads run a fresh scan')
+  dispose()
+
+  // Verify WorkspaceWorktreeDock recovers when the initial ledger fetch fails (e.g. timeout HTTP 400)
+  let ledgerAttempt = 0
+  const scheduled = []
+  const hooks = new Map()
+  let activeBag = []
+  let activeIdx = 0
+  const sbEffects = []
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const expandWithHooks = (node, path = 'root') => {
+    if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node
+    if (Array.isArray(node)) return node.map((c, idx) => expandWithHooks(c, `${path}[${idx}]`))
+    if (typeof node === 'object') {
+      if (typeof node.type === 'function') {
+        const key = `${path}:${node.type.name || 'fn'}`
+        let bag = hooks.get(key)
+        if (!bag) { bag = []; hooks.set(key, bag) }
+        const prevB = activeBag, prevI = activeIdx
+        activeBag = bag; activeIdx = 0
+        try { return { type: node.type, props: node.props ?? {}, children: [expandWithHooks(node.type({ ...(node.props ?? {}), children: node.children }), key)] } }
+        finally { activeBag = prevB; activeIdx = prevI }
+      }
+      return { ...node, props: node.props ?? {}, children: (node.children ?? []).map((c, idx) => expandWithHooks(c, `${path}.${idx}`)) }
+    }
+    return node
+  }
+  let mod
+  const react = {
+    Fragment: 'fragment',
+    createElement: h,
+    createContext: d => ({ defaultValue: d, Provider: ({ children }) => children }),
+    useContext: c => c.defaultValue,
+    useState(init) { const bag = activeBag, i = activeIdx++; if (!(i in bag)) bag[i] = typeof init === 'function' ? init() : init; return [bag[i], v => { bag[i] = typeof v === 'function' ? v(bag[i]) : v }] },
+    useRef(init) { const bag = activeBag, i = activeIdx++; return (bag[i] ??= { current: init }) },
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useSyncExternalStore(sub, get) { const bag = activeBag, i = activeIdx++; if (!bag[i]) bag[i] = { u: sub(() => {}) }; return get() },
+    useEffect(fn, deps) {
+      const bag = activeBag, i = activeIdx++
+      const prev = bag[i]
+      if (!prev || !deps || !prev.deps || deps.some((v, idx) => !Object.is(v, prev.deps[idx]))) {
+        prev?.cleanup?.()
+        const e = { deps }
+        bag[i] = e
+        sbEffects.push(() => { e.cleanup = fn() })
+      }
+    },
+  }
+  const recoveredPayload = {
+    effective_root_dir: '/wt',
+    settings: {},
+    repositories: [{
+      primary_path: '/repo-recover',
+      default_branch: 'main',
+      expected_branch: 'main',
+      primary: { path: '/repo-recover', branch: 'feat/drift', branch_drifted: true, unsynced_merged_count: 0 },
+      counts: { total: 1, cleanable: 0, prunable: 0 },
+      worktrees: [{ path: '/repo-recover', is_primary: true, branch: 'feat/drift', lifecycle: 'clean' }],
+    }],
+  }
+  const hostsPayload = { current: 'local', hosts: [{ id: 'local', name: '此计算机', workspaces: [{ id: 'ws-rec', title: 'palm-tools', path: '/repo-recover', sessionIds: ['s1'] }], sessions: [] }] }
+  vm.runInNewContext(clientSource, {
+    window: { __ModuleLoader__: { load: m => { mod = m } }, location: { href: 'http://localhost/', origin: 'http://localhost' }, addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
+    document: { hidden: false, visibilityState: 'visible', documentElement: { classList: { toggle() {}, remove() {} } }, head: { append() {} }, body: { append() {} }, createElement: () => ({ setAttribute() {}, remove() {}, style: {} }), addEventListener() {}, removeEventListener() {} },
+    globalThis: { requestAnimationFrame: fn => fn() }, requestAnimationFrame: fn => fn(),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    fetch: async url => {
+      const target = String(url)
+      if (target.startsWith('/api/kode/worktrees/ledger')) {
+        ledgerAttempt++
+        if (ledgerAttempt === 1) return { ok: false, status: 400, text: async () => '{"error":"timeout"}', json: async () => ({ error: 'timeout' }) }
+        return { ok: true, status: 200, text: async () => JSON.stringify(recoveredPayload), json: async () => recoveredPayload }
+      }
+      if (target.startsWith('/api/kode/project-hosts')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify(hostsPayload), json: async () => hostsPayload }
+      }
+      return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) }
+    },
+    URL, URLSearchParams, AbortController, AbortSignal,
+    setTimeout: (fn, ms) => { scheduled.push({ fn, ms }); return { unref() {} } },
+    clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console,
+  })
+  const wsSlotEntry = { options: { name: 'sidebar.workspaces', id: 'native' }, store: true, component: () => 'native-tree' }
+  mod.factory(id => id === 'react' ? react : id === 'react-dom' ? { createPortal: c => c } : new Proxy({}, { get: (_, k) => String(k) })).apply({
+    slots: { inject: (_s, fn) => { const r = fn(); if (r?.[Symbol.iterator]) for (const _ of r) {} }, register: () => () => {}, entries: name => name === 'sidebar.workspaces' ? [wsSlotEntry] : [], subscribe: () => () => {} },
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+    provide() {}, effect() {}, get: () => undefined, inject() {},
+  })
+  const flushSb = async () => {
+    while (sbEffects.length) {
+      for (const fn of sbEffects.splice(0)) fn()
+      await new Promise(r => setImmediate(r))
+    }
+    await new Promise(r => setImmediate(r))
+  }
+  const renderSb = () => expandWithHooks(h(wsSlotEntry.component, {
+    wide: true,
+    useSessions: sel => sel({ byId: { s1: { sessionId: 's1', cwd: '/repo-recover' } }, ids: ['s1'] }),
+    useWorkspaces: sel => sel({ phase: 'ready', items: [{ workspaceId: 'ws-rec', title: 'palm-tools', path: '/repo-recover', sessionIds: ['s1'] }], archivedSessionIds: [], pinnedSessionIds: [] }),
+    open() {},
+    renderSlot: () => null,
+    startSession() {}, renameWorkspace() {}, deleteWorkspace() {}, insertWorkspaceBefore() {}, unarchiveSession() {},
+  }))
+  renderSb()
+  await flushSb()
+  assert.equal(ledgerAttempt, 1)
+  assert.equal(scheduled.length, 1, 'failed initial ledger load schedules an automatic retry')
+  assert.equal(scheduled[0].ms, 3000)
+
+  scheduled[0].fn()
+  for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r))
+  await flushSb()
+  assert.equal(ledgerAttempt, 2)
+  assert.match(visibleText(renderSb()), /主目录偏离 main/)
+})

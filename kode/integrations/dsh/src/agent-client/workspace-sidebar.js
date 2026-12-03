@@ -804,7 +804,7 @@
   function getWorktreeLedgerEntry(host = currentHost()) {
     let entry = worktreeLedgers.get(host)
     if (!entry) {
-      entry = { data: emptyWorktreeLedger, loaded: false, pending: null }
+      entry = { data: emptyWorktreeLedger, loaded: false, pending: null, retryTimer: null }
       worktreeLedgers.set(host, entry)
     }
     return entry
@@ -812,15 +812,31 @@
   function notifyWorktreeLedger() {
     for (const listener of worktreeLedgerListeners) listener()
   }
+  function scheduleWorktreeLedgerRetry(host, entry) {
+    if (entry.retryTimer || !worktreeLedgerListeners.size) return
+    const timer = setTimeout(() => {
+      entry.retryTimer = null
+      if (worktreeLedgerListeners.size && !entry.loaded && !entry.pending) void refreshWorktreeLedger(host)
+    }, 3000)
+    timer?.unref?.()
+    entry.retryTimer = timer
+  }
   function refreshWorktreeLedger(host = currentHost()) {
     const entry = getWorktreeLedgerEntry(host)
     if (entry.pending) return entry.pending
+    if (entry.retryTimer) {
+      clearTimeout(entry.retryTimer)
+      entry.retryTimer = null
+    }
     entry.pending = Promise.resolve(fetchWorktreeEndpoint('/api/kode/worktrees/ledger', { credentials: 'same-origin', cache: 'no-store' }, host))
       .then(async response => {
-        if (!response?.ok) { entry.loaded = true; return entry.data }
+        if (!response?.ok) {
+          scheduleWorktreeLedgerRetry(host, entry)
+          return entry.data
+        }
         const value = await response.json().catch(() => null)
-        entry.loaded = true
         if (Array.isArray(value?.repositories)) {
+          entry.loaded = true
           entry.data = {
             effective_root_dir: value.effective_root_dir ?? '',
             settings: value.settings ?? {},
@@ -830,10 +846,15 @@
           }
           notifyWorktreeLedger()
           maybeSyncPendingWorktreeReviews(host)
+        } else {
+          scheduleWorktreeLedgerRetry(host, entry)
         }
         return entry.data
       })
-      .catch(() => { entry.loaded = true; return entry.data })
+      .catch(() => {
+        scheduleWorktreeLedgerRetry(host, entry)
+        return entry.data
+      })
       .finally(() => { entry.pending = null })
     return entry.pending
   }

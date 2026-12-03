@@ -151,6 +151,24 @@ fn push_origin(root: &Path, branch: &str) -> Result<()> {
     git(root, &["push", "origin", branch]).map(|_| ())
 }
 
+/// Ensure the vault repo has a local committer identity and LF preservation when
+/// running on headless hosts or CI runners without global Git configuration.
+fn ensure_git_identity(root: &Path) {
+    let has_value = |key: &str| {
+        git(root, &["config", key])
+            .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+            .unwrap_or(false)
+    };
+    if !has_value("user.name") {
+        let _ = git(root, &["config", "user.name", "Kode Memory"]);
+    }
+    if !has_value("user.email") {
+        let _ = git(root, &["config", "user.email", "kode-memory@localhost"]);
+    }
+    let _ = git(root, &["config", "commit.gpgsign", "false"]);
+    let _ = git(root, &["config", "core.autocrlf", "false"]);
+}
+
 /// 检查 vault/ 是否已 git init。
 pub fn is_git_repo(root: &Path) -> bool {
     vault_dir(root).join(".git").exists()
@@ -219,6 +237,7 @@ pub fn init_repo(root: &Path, remote: &str, branch: &str) -> Result<()> {
     if !is_git_repo(root) {
         git(root, &["init", "-b", branch])?;
     }
+    ensure_git_identity(root);
 
     // .gitattributes
     let ga = vault.join(".gitattributes");
@@ -281,6 +300,7 @@ pub fn auto_init(root: &Path) -> Result<()> {
     if !is_git_repo(root) {
         git(root, &["init", "-b", DEFAULT_BRANCH])?;
     }
+    ensure_git_identity(root);
 
     // .gitattributes
     let ga = vault.join(".gitattributes");
@@ -349,6 +369,7 @@ fn commit_and_push_internal(root: &Path, message: &str, force_push: bool) -> Res
     if !is_git_repo(root) {
         return Ok(false);
     }
+    ensure_git_identity(root);
 
     let cfg = load_config(root)?;
 
@@ -398,6 +419,7 @@ pub fn pull_union(root: &Path) -> Result<bool> {
     if ensure_git_available().is_err() {
         return Ok(false);
     }
+    ensure_git_identity(root);
 
     let cfg = load_config(root)?;
     if cfg.remote.is_none() {
@@ -832,7 +854,7 @@ mod tests {
             eprintln!("[test] git not found, skipping");
             return;
         }
-        let _lock = BARE_REPO_LOCK.lock().unwrap();
+        let _lock = BARE_REPO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let bare = TempDir::new().unwrap();
         // bare repo 作为"中心"
         std::process::Command::new("git")
@@ -841,7 +863,7 @@ mod tests {
             .output()
             .unwrap();
 
-        let bare_path = format!("file://{}", bare.path().display());
+        let bare_path = bare.path().to_string_lossy().into_owned();
 
         // clone A → 写 facts/a.md → push
         let tmp_a = init_test_root();
@@ -887,14 +909,14 @@ mod tests {
             eprintln!("[test] git not found, skipping");
             return;
         }
-        let _lock = BARE_REPO_LOCK.lock().unwrap();
+        let _lock = BARE_REPO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let bare = TempDir::new().unwrap();
         std::process::Command::new("git")
             .args(["init", "--bare", "-b", DEFAULT_BRANCH])
             .current_dir(bare.path())
             .output()
             .unwrap();
-        let bare_path = format!("file://{}", bare.path().display());
+        let bare_path = bare.path().to_string_lossy().into_owned();
 
         // 一台机 create+push
         let tmp_a = init_test_root();
@@ -1076,14 +1098,14 @@ mod tests {
             eprintln!("[test] git not found, skipping");
             return;
         }
-        let _lock = BARE_REPO_LOCK.lock().unwrap();
+        let _lock = BARE_REPO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let bare = TempDir::new().unwrap();
         std::process::Command::new("git")
             .args(["init", "--bare", "-b", DEFAULT_BRANCH])
             .current_dir(bare.path())
             .output()
             .unwrap();
-        let remote = format!("file://{}", bare.path().display());
+        let remote = bare.path().to_string_lossy().into_owned();
 
         let tmp = init_test_root();
         let fact_path = vault_dir(tmp.path())
@@ -1135,14 +1157,14 @@ mod tests {
             eprintln!("[test] git not found, skipping");
             return;
         }
-        let _lock = BARE_REPO_LOCK.lock().unwrap();
+        let _lock = BARE_REPO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let bare = TempDir::new().unwrap();
         std::process::Command::new("git")
             .args(["init", "--bare", "-b", DEFAULT_BRANCH])
             .current_dir(bare.path())
             .output()
             .unwrap();
-        let remote = format!("file://{}", bare.path().display());
+        let remote = bare.path().to_string_lossy().into_owned();
 
         let tmp = init_test_root();
         init_repo(tmp.path(), &remote, DEFAULT_BRANCH).unwrap();

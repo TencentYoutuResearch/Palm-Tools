@@ -12,19 +12,51 @@ use std::path::PathBuf;
 
 /// 在 `$PATH` 上找可执行文件;`name` 是绝对/相对路径时直接检查该文件。
 ///
-/// Unix 下还会校验可执行位(`mode & 0o111`)。
+/// Unix 下还会校验可执行位(`mode & 0o111`);Windows 下对无扩展名命令按 `PATHEXT` 探测。
 pub fn which(name: &str) -> Option<PathBuf> {
     let p = PathBuf::from(name);
     // 绝对 / 相对路径直接检查文件本身,不拼 PATH。
     // (Rust 的 `PathBuf::join("/abs")` 会吞掉前缀返回 `/abs`,但显式区分更清晰。)
     if p.is_absolute() || p.components().count() > 1 {
-        return check_executable(&p);
+        return check_candidate(&p, std::env::var_os("PATHEXT").as_deref());
     }
     let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
+    let path_ext = std::env::var_os("PATHEXT");
+    which_in(name, &path, path_ext.as_deref())
+}
+
+pub fn which_in(
+    name: &str,
+    path: &std::ffi::OsStr,
+    path_ext: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    for dir in std::env::split_paths(path) {
         let cand = dir.join(name);
-        if let Some(found) = check_executable(&cand) {
+        if let Some(found) = check_candidate(&cand, path_ext) {
             return Some(found);
+        }
+    }
+    None
+}
+
+fn check_candidate(cand: &PathBuf, path_ext: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    #[cfg(not(windows))]
+    let _ = path_ext;
+
+    if let Some(found) = check_executable(cand) {
+        return Some(found);
+    }
+    #[cfg(windows)]
+    if cand.extension().is_none() {
+        let exts = path_ext
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_owned());
+        for ext in exts.split(';').filter(|ext| !ext.is_empty()) {
+            let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+            let with_ext = cand.with_extension(&ext);
+            if let Some(found) = check_executable(&with_ext) {
+                return Some(found);
+            }
         }
     }
     None

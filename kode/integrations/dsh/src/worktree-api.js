@@ -277,6 +277,7 @@ export class WorktreeCreator {
 }
 export function registerWorktreeApi(ctx, config = {}) {
   const creator = new WorktreeCreator(config.worktreeDirectory, { backendClient: config.backendClient })
+  const inflightLedgers = new Map()
   const makeSend = res => (status, value) => {
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
     res.end(JSON.stringify(value))
@@ -290,19 +291,29 @@ export function registerWorktreeApi(ctx, config = {}) {
       const url = new URL(req.url, 'http://localhost')
       const repo = url.searchParams.get('repo')
       const sessionId = url.searchParams.get('sessionId') ?? url.searchParams.get('session_id')
-      if (config.backendClient) {
-        const params = new URLSearchParams()
-        if (repo) params.set('repo', repo)
-        if (sessionId) params.set('session_id', sessionId)
-        const suffix = params.size ? `?${params}` : ''
-        try {
-          return send(200, await config.backendClient.call(`/api/v1/messaging/worktrees${suffix}`))
-        } catch (error) {
-          if (error?.status !== 404) throw error
-        }
+      const cacheKey = `${repo ?? ''}\0${sessionId ?? ''}`
+      let pending = inflightLedgers.get(cacheKey)
+      if (!pending) {
+        pending = (async () => {
+          if (config.backendClient) {
+            const params = new URLSearchParams()
+            if (repo) params.set('repo', repo)
+            if (sessionId) params.set('session_id', sessionId)
+            const suffix = params.size ? `?${params}` : ''
+            try {
+              return await config.backendClient.call(`/api/v1/messaging/worktrees${suffix}`)
+            } catch (error) {
+              if (error?.status !== 404) throw error
+            }
+          }
+          const workspaces = ctx.get('workspaceRegistry')?.list() ?? []
+          return await creator.inspectLedgerFallback({ workspaces, repo })
+        })().finally(() => {
+          inflightLedgers.delete(cacheKey)
+        })
+        inflightLedgers.set(cacheKey, pending)
       }
-      const workspaces = ctx.get('workspaceRegistry')?.list() ?? []
-      return send(200, await creator.inspectLedgerFallback({ workspaces, repo }))
+      return send(200, await pending)
     } catch (error) {
       return send(400, { error: error.message })
     }

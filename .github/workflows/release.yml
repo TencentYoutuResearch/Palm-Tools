@@ -33,6 +33,26 @@ jobs:
         with:
           workspaces: kode
           key: headless-${{ matrix.target }}
+      - name: Set application version from tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const version = process.env.RELEASE_VERSION.replace(/^v/, "");
+            const cargo = "Cargo.toml";
+            const src = fs.readFileSync(cargo, "utf8");
+            const next = src.replace(
+              /(\[workspace\.package\][\s\S]*?^version = ")[^"]+(")/m,
+              (_, prefix, suffix) => `${prefix}${version}${suffix}`
+            );
+            if (next === src) throw new Error("Failed to stamp workspace version in Cargo.toml");
+            fs.writeFileSync(cargo, next);
+          '
+          cargo metadata --format-version 1 > /dev/null
       - name: Build and package headless binaries
         shell: bash
         env:

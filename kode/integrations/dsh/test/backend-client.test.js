@@ -41,3 +41,24 @@ test('CLI update waits for the installer response and preserves owner authentica
   const api = new BackendClient('http://127.0.0.1:' + server.address().port, 'test-token')
   assert.deepEqual(await api.call('/api/v1/messaging/workbench/agent-versions', { update_profile: 'cursor' }), { updated: true })
 })
+
+test('worktree ledger and sync endpoints receive an extended timeout budget', async () => {
+  const seen = []
+  const originalTimeout = AbortSignal.timeout
+  AbortSignal.timeout = ms => {
+    seen.push(ms)
+    return originalTimeout(ms)
+  }
+  try {
+    const api = new BackendClient('http://localhost:47870', 'test-token', {
+      fetch: async () => Response.json({ repositories: [] }),
+    })
+    await api.call('/api/v1/messaging/worktrees')
+    await api.call('/api/v1/messaging/worktrees?repo=%2Ftmp%2Frepo')
+    await api.call('/api/v1/messaging/worktrees/sync-primary', { repo_path: '/tmp/repo' })
+    await api.call(path)
+    assert.deepEqual(seen, [45000, 45000, 45000, 15000])
+  } finally {
+    AbortSignal.timeout = originalTimeout
+  }
+})
