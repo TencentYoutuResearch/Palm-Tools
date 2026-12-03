@@ -199,11 +199,12 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
   const live = (published.sessions ?? []).find(row => row.backend_key === tab.backend_key
     && (row.runtime === 'gui' && row.session_uuid === tab.session_id || row.runtime === 'dsh' && row.native_thread_id === tab.session_id)
     && !row.runtime_saved && row.status !== 'exited' && (row.owner_alive ?? row.runtime_online))
-  // The local Agent already owns the writer lease. Open that exact conversation
-  // directly, including during a turn, without replaying or importing its history.
-  if (live?.runtime === 'dsh' && live.status !== 'idle') {
+  // A sidebar reopen can use the same live local writer even when idle. Re-read
+  // the native transcript only for cold copies or explicit imports/takeovers.
+  if (live?.runtime === 'dsh') {
     const ownerId = live.runtime_session_id ?? live.session_uuid
-    const owner = ctx.get('agents')?.get(ownerId)
+    const reopensOwner = refreshOnly && localSessionId === ownerId
+    const owner = (live.status !== 'idle' || reopensOwner) && ctx.get('agents')?.get(ownerId)
     if (owner && ctx.get('kodeAgents').profiles.binding?.(ownerId)?.threadId === tab.session_id) {
       return { sessionId: ownerId, imported: false }
     }

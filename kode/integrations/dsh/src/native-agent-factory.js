@@ -12,6 +12,25 @@ import { extractForkSource, inheritedSeenInputs, readParentEvents } from './sess
 const selectedConfigFrom = events =>
   events?.findLast(event => event.type === 'model/selection')?.data
   ?? events?.findLast(event => event.type === 'request/header')?.data?.header?.config
+const hasNativeBinding = (ctx, id) => {
+  const binding = ctx.kodeAgents.profiles?.binding?.(id)
+  return Boolean(binding && binding.profile.type !== 'dsh')
+}
+
+// DSH resolves a preset from the read-only observation before opening a writer.
+// Route legacy bound sessions to our empty preset before that composition runs.
+export function installObservedNativePreset(ctx, controller) {
+  const agents = controller.agents
+  const original = agents?.presetForObservation
+  if (typeof original !== 'function') return
+  const wrapper = function (observation) {
+    if (hasNativeBinding(ctx, observation.header.id)) return 'kode-native'
+    return original.call(this, observation)
+  }
+  agents.presetForObservation = wrapper
+  return () => { if (agents.presetForObservation === wrapper) agents.presetForObservation = original }
+}
+
 export const name = 'kode-native-agent-factory'
 export const inject = ['agents', 'sessions', 'sessionProjections', 'sessionPersistence', 'kodeAgents', 'tools', 'agentPresets', 'agentLoop']
 export class NativeAgentFactory {
@@ -80,7 +99,7 @@ export class NativeAgentFactory {
     const check = () => { signal.throwIfAborted(); owner.fiber.assertActive(); if (closed || this.stopping) throw new Error('Agent owner was disposed during setup') }
     try {
       check()
-      let session, storedParentSource
+      let session, storedParentSource, storedCount = 0
       if (resume) {
         handle = await ctx.sessionPersistence.open(id, 'write', { signal }); check()
         const stored = await handle.read(0, undefined, { signal }); check()
@@ -93,9 +112,20 @@ export class NativeAgentFactory {
         if (closers.length) {
           const start = stored.events.findLast(event => event.type === 'turn/start')
           if (start) closers.push({ seq: stored.events.length + closers.length, time: Date.now(), type: 'plugin:kode/restart-interrupted', ignorable: true, data: { startSeq: start.seq, interruptedAt: stored.events.at(-1)?.time } })
-          await handle.append(closers)
         }
-        session = ctx.sessions.prepare(id, { seed: [...stored.events, ...closers], meta: handle.header, inheritedEventCount: handle.inheritedEventCount })
+        // Only migrate the session being resumed. Its writer is already held
+        // and the events are already in memory before the driver is announced.
+        const preset = stored.events.findLast(event => event.type === 'agent-preset/selected')?.data.agentPreset ?? handle.header.agentPreset
+        const migratePreset = preset !== 'kode-native' && hasNativeBinding(ctx, id)
+        if (migratePreset) {
+          closers.push({ seq: stored.events.length + closers.length, time: Date.now(), type: 'agent-preset/selected', data: { agentPreset: 'kode-native' } })
+        }
+        storedCount = stored.events.length + closers.length
+        // Adopt the validated persistence events the same way as DSH's factory.
+        // Deep copying every tool result and assistant stream blocks the Host.
+        session = ctx.sessions.prepare(id, { seed: [...stored.events, ...closers], meta: structuredClone(handle.header), inheritedEventCount: handle.inheritedEventCount, eventState: stored.eventState })
+        if (closers.length) await handle.append(closers)
+        if (migratePreset) await handle.flush()
       } else {
         const selected = selectedConfigFrom(options.seed)
         if (selected?.provider?.startsWith('kode-agent-')) {
@@ -105,9 +135,9 @@ export class NativeAgentFactory {
         session = ctx.sessions.prepare(id, { ...(options.meta ? { meta: options.meta } : {}), ...(options.seed ? { seed: options.seed } : {}), ...(options.inheritedEventCount ? { inheritedEventCount: options.inheritedEventCount } : {}) })
         storedParentSource = options.parentSource ? { ...options.parentSource, events: session.snapshotEvents() } : undefined
         handle = await ctx.sessionPersistence.create(session.header, { signal, ...(options.inheritedEventCount ? { inheritedEventCount: options.inheritedEventCount } : {}), ...(storedParentSource ? { parentSource: storedParentSource } : {}) }); check()
+        if (storedParentSource) storedCount = (await handle.read()).events.length
       }
       driver = new NativeAgentDriver(ctx, id, options.agentOptions ?? {}, session, ctx.kodeAgents)
-      const storedCount = resume || storedParentSource ? (await handle.read()).events.length : 0
       // DSH 0.2.2 requires store membership and completed session/created
       // publication before setup may append model/preset/binding events.
       const suffix = session.snapshotEvents(storedCount)
@@ -292,24 +322,12 @@ export async function apply(ctx) {
   ctx.inject(['sessionController'], scope => scope.effect(() => installQueueSteering(scope, scope.sessionController), 'kode.queue-steering'))
   const unregisterPreset = await ctx.agentPresets.register({ id: 'kode-native', name: '外部 Agent', description: '由所选 Agent 负责模型、指令和工具执行。', plugins: [] })
   ctx.effect(() => unregisterPreset, 'kode.native-preset')
-  // Migrate only this adapter's recorded external sessions. The original logs,
-  // model inputs and CLI thread identities remain intact; no turn is replayed.
-  for (const [id, binding] of Object.entries(ctx.kodeAgents.profiles?.bindings ?? {})) {
-    if (binding.profile.type === 'dsh') continue
-    let handle
-    try {
-      handle = await ctx.sessionPersistence.open(id, 'write')
-      const { events } = await handle.read()
-      const recorded = events.findLast(event => event.type === 'agent-preset/selected')?.data.agentPreset ?? handle.header.agentPreset
-      if (recorded === 'kode-native') continue
-      const closers = interruptedTurnClosers(events)
-      const seq = events.length + closers.length
-      await handle.append([...closers, { seq, time: Date.now(), type: 'agent-preset/selected', data: { agentPreset: 'kode-native' } }])
-      await handle.flush()
-    } catch (error) {
-      if (error.code !== 'ENOENT' && !/not found/i.test(error.message)) ctx.logger.warn('Kode session composition migration for %s: %s', id, error.message)
-    } finally { await handle?.close() }
-  }
+  ctx.inject(['sessionController'], async scope => {
+    const controller = scope.sessionController
+    // The async controller initializes its Agent helper after service publication.
+    if (!controller.agents) await controller.ctx?.fiber.await?.()
+    scope.effect(() => installObservedNativePreset(scope, controller), 'kode.native-observed-preset')
+  })
   ctx.on('kode/runtime-removed', async type => {
     const ids = [...factory.byId.keys()].filter(id => ctx.kodeAgents.profiles.binding(id)?.profile.type === type)
     await Promise.all(ids.map(id => factory.byId.get(id)?.()))

@@ -370,6 +370,9 @@
     }, [host, presented, ready, nativeReady, ownDirectory])
     return presented
   }
+  const emptyNativeSessions = { ids: [], byId: {}, projectionsBySession: {}, phase: 'pending' }
+  const emptyNativeWorkspaces = { items: [], archivedSessionIds: [], pinnedSessionIds: [], phase: 'pending' }
+  const noTransportSnapshot = () => undefined
   function FederatedWorkspaceBrowser({ native, slots, ...props }) {
     const treeRoot = React.useRef(null)
     const data = useWorkspaceDirectory(), [error, setError] = useState(''), [notice, setNotice] = useState(null), [busy, setBusy] = useState(false), [resumeTarget, setResumeTarget] = useState(null), [resumeQuery, setResumeQuery] = useState('')
@@ -400,11 +403,19 @@
     }
     const closeResume = () => { resumeRequest.current?.abort(); setResumeTarget(null) }
     useEffect(() => () => resumeRequest.current?.abort(), [])
-    const source = props.useSessions(state => state, sameWorkspaceSessionList), workspaceSource = props.useWorkspaces(state => state)
+    const nativeSessions = props.useSessions(state => state, sameWorkspaceSessionList)
+    const nativeWorkspaces = props.useWorkspaces(state => state)
+    const hostState = useSyncExternalStore(transport?.subscribe ?? emptyAvatarSubscribe, transport?.getSnapshot ?? noTransportSnapshot)
+    const currentHost = hostState?.current ?? transport?.current ?? data.current
+    // The native stores retain their previous Host's rows until each baseline
+    // finishes. The federation directory already scopes every row to a Host.
+    const ownsNativeCatalog = hostState?.catalogHost === undefined || hostState.catalogHost === currentHost
+    const source = ownsNativeCatalog ? nativeSessions : emptyNativeSessions
+    const workspaceSource = ownsNativeCatalog ? nativeWorkspaces : emptyNativeWorkspaces
+    const priorSessionIds = hostState?.priorSessionIds
     const previousMembers = React.useRef(null)
-    const currentHost = transport?.current ?? data.current
     const firstPaint = useWorkspaceFirstPaint(currentHost, source, workspaceSource, data)
-    const rememberHost = currentHost === data.current && !transport?.getSnapshot?.().switching ? currentHost : null
+    const rememberHost = ownsNativeCatalog && !hostState?.switching ? currentHost : null
     const bots = useBots()
     const accountDevices = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
     const activeRemoteDevice = accountDevices.activeDeviceId
@@ -420,20 +431,29 @@
     const sessionStatusSource = avatarContext?.get?.('uiSession')?.sessionStatus
     const sessionStatuses = useSyncExternalStore(sessionStatusSource?.subscribe ?? emptyAvatarSubscribe, sessionStatusSource?.getSnapshot ?? emptyAvatarSnapshot)
     const merged = React.useMemo(() => {
-      const own = data.hosts.find(host => host.id === data.current)
+      const own = data.hosts.find(host => host.id === currentHost)
       const hidden = new Set(own?.hiddenSessionIds ?? [])
-      const byId = Object.fromEntries(Object.entries(source.byId).filter(([id]) => !hidden.has(id)))
-      const ids = new Set(source.ids.filter(id => !hidden.has(id)))
+      const verified = new Set([
+        ...(own?.sessions ?? []).map(row => row.id),
+        ...workspaceSource.items.flatMap(row => row.sessionIds),
+      ])
+      const visibleNative = id => !hidden.has(id) && (!priorSessionIds?.has(id) || verified.has(id))
+      const byId = Object.fromEntries(Object.entries(source.byId).filter(([id]) => visibleNative(id)))
+      const ids = new Set(source.ids.filter(visibleNative))
       const items = [], routes = new Map(), remoteRows = []
       const archivedSessionIds = new Set(own?.archivedSessionIds ?? workspaceSource.archivedSessionIds)
       const pinnedSessionIds = [...workspaceSource.pinnedSessionIds]
       const addDirectoryRow = (row, hostId, id = row.id) => {
+        // DSH can already have opened a target Session while its full catalog
+        // still belongs to the previous Host. Preserve selection without
+        // copying any of that catalog into the federated directory.
+        const mainView = hostId === currentHost && !priorSessionIds?.has(id) && nativeSessions.byId[id]?.retainedBy?.mainView
         ids.add(id)
-        byId[id] = { ...row, id, updatedAt: row.updatedAt ?? 0, displayTitle: row.title, retainedBy: {}, blank: false, projectionValues: {} }
+        byId[id] = { ...row, id, updatedAt: row.updatedAt ?? 0, displayTitle: row.title, retainedBy: mainView > 0 ? { mainView } : {}, blank: false, projectionValues: {} }
         routes.set(id, { hostId, id: row.id })
       }
       for (const host of data.hosts) {
-        if (host.id === data.current) {
+        if (host.id === currentHost) {
           pinnedSessionIds.push(...(host.pinnedSessionIds ?? []))
           const memberships = new Map((host.workspaces ?? []).map(workspace => [workspace.id, workspace.sessionIds]))
           const accounted = new Set([...memberships.values()].flatMap(ids => ids ?? []))
@@ -445,7 +465,7 @@
             if (live) {
               if (listed) ids.add(row.id)
               // A newly retained live row may arrive before its history metadata.
-              byId[row.id] = { ...live, blank: false, displayTitle: live.displayTitle || row.title, ...(row.agent ? { agent: row.agent } : {}) }
+              byId[row.id] = { ...live, blank: listed ? false : live.blank, displayTitle: live.displayTitle || row.title, ...(row.agent ? { agent: row.agent } : {}) }
             } else if (listed) {
               // The saved alias can be retired before the live session feed
               // publishes its replacement, including during a history reload.
@@ -456,7 +476,10 @@
             ...workspace, sessionIds: [...new Set([...workspace.sessionIds, ...(memberships.get(workspace.workspaceId) ?? [])])],
           }]))
           for (const workspace of host.workspaces ?? []) {
-            if (!workspaces.has(workspace.id)) workspaces.set(workspace.id, { ...workspace, workspaceId: workspace.id })
+            if (!workspaces.has(workspace.id)) {
+              workspaces.set(workspace.id, { ...workspace, workspaceId: workspace.id })
+              if (!ownsNativeCatalog) routes.set(workspace.id, { hostId: host.id, id: workspace.id })
+            }
           }
           items.push(...groupProjectWorkspaces([...workspaces.values()], host.worktreeParents))
           if (host.id !== 'local') remoteRows.push(...workspaceSource.items.map(w => ({ id: w.workspaceId, name: host.name })))
@@ -493,7 +516,7 @@
           if (hidden.has(id)) continue
           if (!byId[id] && rememberHost && previousMembers.current?.host === rememberHost) {
             const previous = previousMembers.current.rows.get(id)
-            if (previous) { byId[id] = previous; ids.add(id) }
+            if (previous) { byId[id] = { ...previous, retainedBy: {} }; ids.add(id) }
           }
           if (byId[id] && !byId[id].blank) memberRows.set(id, byId[id])
         }
@@ -510,13 +533,13 @@
           return row && !row.blank && row.origin !== 'subagent' && (archivedFilter !== 'default' || !archivedSessionIds.has(id))
         }))
       return { memberRows, sessions: { ...source, ids: [...ids].filter(id => !botSessions.has(id)), byId }, workspaces: { ...workspaceSource, items: populated, archivedSessionIds: [...archivedSessionIds], pinnedSessionIds }, routes, remoteRows }
-    }, [source, workspaceSource, data, archivedFilter, bots.data, rememberHost])
+    }, [source, nativeSessions, workspaceSource, data, archivedFilter, bots.data, rememberHost, currentHost, priorSessionIds, ownsNativeCatalog])
     useEffect(() => {
       previousMembers.current = rememberHost ? { host: rememberHost, rows: merged.memberRows } : null
     }, [rememberHost, merged])
     useEffect(() => {
       if (!window.addEventListener) return
-      const show = event => { const id = event.detail?.sessionId, profile = merged.sessions.byId[id]?.agent; if (!profile) return; const route = merged.routes.get(id) ?? { id, hostId: data.current }; openAvatarDialog({ profile, sessionId: route.id, host: route.hostId }) }
+      const show = event => { const id = event.detail?.sessionId, profile = merged.sessions.byId[id]?.agent; if (!profile) return; const route = merged.routes.get(id) ?? { id, hostId: currentHost }; openAvatarDialog({ profile, sessionId: route.id, host: route.hostId }) }
       const resume = event => {
         const target = event.detail
         if (!target?.profile && !target?.global) return
@@ -525,7 +548,7 @@
         if (target.profile) { setResumeTarget(target); void loadNativePage(target); return }
         // The sidebar's resume entry: choose among the CLI Agents installed here.
         void (async () => {
-          const hostId = target.hostId ?? data.current, store = directory(undefined, hostId, true)
+          const hostId = target.hostId ?? currentHost, store = directory(undefined, hostId, true)
           await store.load()
           const info = store.getSnapshot().data
           const choices = (info?.profiles ?? []).filter(profile => profile.type !== 'dsh' && (!info?.supportedTypes || info.supportedTypes.includes(profile.type)))
@@ -593,7 +616,7 @@
     }
     const open = id => {
       showShared(null)
-      const route = merged.routes.get(id), hostId = route?.hostId ?? data.current, sessionId = route?.id ?? id
+      const route = merged.routes.get(id), hostId = route?.hostId ?? currentHost, sessionId = route?.id ?? id
       const refreshNative = data.hosts.find(host => host.id === hostId)?.sessions.some(row => row.id === sessionId && row.nativeThreadId && !row.running)
       if (route || refreshNative) void navigate(hostId, { sessionId, refreshNative })
       else props.open(id)
@@ -657,10 +680,11 @@
           const route = merged.routes.get(id)
           if (route?.placeholder) return void navigate(route.hostId, { create: true })
           const workspacePath = merged.workspaces.items.find(workspace => workspace.workspaceId === id)?.path
-            ?? data.hosts.find(host => host.id === data.current)?.workspaces?.find(workspace => workspace.id === id)?.path
-          const nativeWorkspaces = avatarContext?.get?.('workspaces')?.list?.getSnapshot() ?? workspaceSource
-          if (route || (workspacePath && !nativeWorkspaces.items.some(workspace => workspace.workspaceId === id))) {
-            return void navigate(route?.hostId ?? data.current, { workspaceId: route?.id ?? id, workspacePath, startSession: true, options })
+            ?? data.hosts.find(host => host.id === currentHost)?.workspaces?.find(workspace => workspace.id === id)?.path
+          const liveWorkspaces = ownsNativeCatalog
+            ? avatarContext?.get?.('workspaces')?.list?.getSnapshot() ?? workspaceSource : workspaceSource
+          if (route || (workspacePath && !liveWorkspaces.items.some(workspace => workspace.workspaceId === id))) {
+            return void navigate(route?.hostId ?? currentHost, { workspaceId: route?.id ?? id, workspacePath, startSession: true, options })
           }
           props.startSession(id, options)
         },
@@ -668,7 +692,7 @@
         deleteWorkspace: id => merged.routes.has(id) ? mutate(id, 'delete-workspace', { workspaceId: merged.routes.get(id).id }) : props.deleteWorkspace(id),
         insertWorkspaceBefore: (id, before) => {
           const route = merged.routes.get(id), anchor = merged.routes.get(before)
-          if ((route?.hostId ?? data.current) !== (anchor?.hostId ?? data.current) && before) return Promise.reject(new Error('项目排序只能在同一主机内调整。'))
+          if ((route?.hostId ?? currentHost) !== (anchor?.hostId ?? currentHost) && before) return Promise.reject(new Error('项目排序只能在同一主机内调整。'))
           return route ? mutate(id, 'reorder-workspace', { workspaceId: route.id, beforeWorkspaceId: anchor?.id }) : props.insertWorkspaceBefore(id, before)
         },
         unarchiveSession: id => merged.routes.has(id) ? mutate(id, 'unarchive-session', { sessionId: merged.routes.get(id).id }) : props.unarchiveSession(id),

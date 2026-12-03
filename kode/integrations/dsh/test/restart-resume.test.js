@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { interruptedByRestart, RestartResume } from '../src/restart-resume.js'
@@ -48,11 +48,13 @@ test('an already materialized idle tab is continued instead of skipped', async (
   await service.recover(new AbortController().signal)
   assert.equal(queued.length, 1)
 })
-test('first upgrade boot discovers recent restart evidence but excludes completed and stale history', async () => {
+test('first upgrade boot discovers recent restart evidence but excludes completed and stale history', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-restart-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
   const queued = [], now = Date.now()
   const rows = { interrupted: [start, { ...end({ kind: 'aborted', reason: { kind: 'disposed' } }), time: now - 1000 }], completed: [start, { ...end({ kind: 'completed' }), time: now - 1000 }], stale: [start, { ...end({ kind: 'aborted', reason: { kind: 'disposed' } }), time: now - 3600000 }] }
-  const service = new RestartResume({ agents: { get: () => undefined }, sessionController: { list: async () => ({ items: Object.keys(rows).map(sessionId => ({ sessionId })) }), inspect: async id => ({ events: rows[id] }), resolveAgent: async id => ({ agent: { status: 'idle', inbox: { nextTurn: [], nextStep: [] }, followup: () => queued.push(id), session: {}, ctx: { parallel: async () => {} } } }) }, logger: { warn: () => {} } }, { call: async () => ({ auto_resume_interrupted: true }) }, '')
-  service.previous = new Set(); service.needsBootstrap = true; service.persist = async () => {}
+  const service = new RestartResume({ agents: { get: () => undefined }, sessionController: { list: async () => ({ items: Object.keys(rows).map(sessionId => ({ sessionId })) }), inspect: async id => ({ events: rows[id] }), resolveAgent: async id => ({ agent: { status: 'idle', inbox: { nextTurn: [], nextStep: [] }, followup: () => queued.push(id), session: {}, ctx: { parallel: async () => {} } } }) }, logger: { warn: () => {} } }, { call: async () => ({ auto_resume_interrupted: true }) }, join(root, 'restart.json'))
+  await service.load()
   await service.recover(new AbortController().signal)
   assert.deepEqual(queued, ['interrupted'])
 })
@@ -63,16 +65,62 @@ test('factory repaired crash boundaries retain restart evidence without treating
 })
 
 
-test('a protected routing failure is rediscovered after an earlier journal dropped its intent', async () => {
+test('a protected routing failure is rediscovered after an earlier journal dropped its intent', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-restart-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
   const queued = []
   const failed = [start, end({ kind: 'error', error: { message: 'Kode 原生 Agent 会话被普通 dsh 执行器接管，已在写入系统提示前停止。' } })]
   const rows = { protected: failed, ordinary: [start, end({ kind: 'error', error: { message: 'network failed' } })], stopped: [...failed, { seq: 4, type: 'plugin:kode/manual-stop' }] }
+  const file = join(root, 'restart.json')
+  await writeFile(file, '{}')
   const service = new RestartResume({ agents: { get: () => undefined }, sessionController: {
     list: async () => ({ items: Object.keys(rows).map(sessionId => ({ sessionId })) }),
     inspect: async id => ({ events: rows[id] }),
     resolveAgent: async id => ({ agent: { isKodeNativeAgent: true, status: 'idle', inbox: { nextTurn: [], nextStep: [] }, followup: () => queued.push(id), session: {}, ctx: { parallel: async () => {} } } }),
-  }, logger: { warn: () => {} } }, { call: async () => ({ auto_resume_interrupted: true }) }, '')
-  service.previous = new Set(); service.persist = async () => {}
+  }, logger: { warn: () => {} } }, { call: async () => ({ auto_resume_interrupted: true }) }, file)
+  await service.load()
   await service.recover(new AbortController().signal)
   assert.deepEqual(queued, ['protected'])
+})
+
+test('journal work precedes legacy discovery and later boots retry only unreadable histories', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-restart-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'restart.json')
+  await writeFile(file, '{"saved":true}')
+  await writeFile(`${file}.discovery-v1.json`, '{"recentSince":null,"pending":[null]}')
+  const calls = [], warnings = [], listed = Promise.withResolvers(), releaseList = Promise.withResolvers(), stopped = new AbortController()
+  const ctx = { agents: { get: () => undefined }, sessionController: {
+    async list() {
+      calls.push('list'); listed.resolve(); await releaseList.promise
+      return { items: [{ sessionId: 'saved' }, { sessionId: 'ordinary' }, { sessionId: 'retry' }] }
+    },
+    async inspect(id) {
+      calls.push(`inspect:${id}`)
+      if (id === 'retry' && calls.includes('list')) throw Object.assign(new Error('temporary storage error'), { code: 'EIO' })
+      return { events: id === 'saved' ? [start] : [start, end({ kind: 'completed' })] }
+    },
+    async resolveAgent(id) {
+      calls.push(`resolve:${id}`)
+      return { agent: { status: 'idle', inbox: { nextTurn: [], nextStep: [] }, followup: () => calls.push(`followup:${id}`), session: {}, ctx: { parallel: async () => {} } } }
+    },
+  }, logger: { warn: message => warnings.push(message) } }
+  const backend = { call: async () => ({ auto_resume_interrupted: true }) }
+  const restore = async () => {
+    const service = new RestartResume(ctx, backend, file); await service.load(); await service.recover(stopped.signal)
+  }
+  const firstBoot = restore()
+  await Promise.race([listed.promise, firstBoot])
+  try { assert.deepEqual(calls, ['inspect:saved', 'resolve:saved', 'followup:saved', 'list']) }
+  finally { releaseList.resolve(); await firstBoot }
+  assert.deepEqual(calls, ['inspect:saved', 'resolve:saved', 'followup:saved', 'list', 'inspect:ordinary', 'inspect:retry'])
+  assert.deepEqual(warnings, ['Kode restart discovery state could not be read; discovery will retry.'])
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { saved: true }, 'keep the legacy intent format')
+  await writeFile(file, '{}')
+  calls.length = 0
+  await restore()
+  assert.deepEqual(calls, ['inspect:retry'])
+  calls.length = 0
+  await restore()
+  assert.deepEqual(calls, [], 'completed discovery does no history reads')
 })

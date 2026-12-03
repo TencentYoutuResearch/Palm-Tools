@@ -1,5 +1,5 @@
 /** Cold list cache misses are unknown, not proof of an existing conversation. */
-const setupEvents = new Set(['permission/preset', 'sandbox/mode', 'approval/policy'])
+const setupEvents = new Set(['permission/preset', 'sandbox/mode', 'approval/policy', 'model/selection'])
 export function needsEmptySessionCheck(row) {
   return row.blank === false && !row.running && !row.projections?.values?.sessionListMetadata
     && !row.title && !row.projections?.values?.title

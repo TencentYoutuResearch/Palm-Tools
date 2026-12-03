@@ -31,15 +31,15 @@ async function load(ctx, plugin, ...args) {
   await fiber.await?.()
   return fiber
 }
-async function host(adapter, official = false, requests = false) {
+async function host(adapter, official = false, requests = false, fixture = {}) {
   const ctx = new Context(), stored = new Map(), writers = new Map()
   await load(ctx,SessionStore); await load(ctx,AgentRegistry); await load(ctx,ProjectionRegistry)
   ctx.provide('tools', { getAll: () => [], schemas: () => [], resolve: async () => ({ tools: [], schemas: [], dispose() {} }) })
   ctx.provide('agentPresets', { register: async () => () => {} })
-  ctx.provide('kodeAgents', { adapter })
+  ctx.provide('kodeAgents', { adapter, profiles: fixture.profiles })
   const makeHandle = (row, write) => {
     const handle = { header: row.header, inheritedEventCount: 0,
-      read: async () => ({ events: [...row.events] }),
+      read: async () => { fixture.onRead?.(row.header.id); return { events: [...row.events], eventState: fixture.eventState } },
       append: async events => { assert.equal(events[0]?.seq ?? row.events.length, row.events.length); row.events.push(...events) },
       flush: async () => {}, close: async () => { if (writers.get(row.header.id) === handle) writers.delete(row.header.id) },
     }
@@ -48,7 +48,7 @@ async function host(adapter, official = false, requests = false) {
   }
   ctx.provide('sessionPersistence', {
     create: async header => { if (stored.has(header.id)) throw new Error('already exists'); const row = { header, events: [] }; stored.set(header.id, row); return makeHandle(row, true) },
-    open: async (id, access) => { if (!stored.has(id)) throw new Error('not found'); return makeHandle(stored.get(id), access === 'write') },
+    open: async (id, access) => { fixture.onOpen?.(id); if (!stored.has(id)) throw new Error('not found'); return makeHandle(stored.get(id), access === 'write') },
   })
   ctx.on('session/event', (session, event) => { const row = stored.get(session.id); if (row && writers.has(session.id)) { assert.equal(event.seq, row.events.length); row.events.push(event) } })
   ctx.on('session/flush', async () => {})
@@ -65,6 +65,43 @@ async function host(adapter, official = false, requests = false) {
 }
 const message = (id, text) => ({ id, role: 'user', source: { kind: 'human' }, content: [{ type: 'text', text }] })
 const options = { sessionId: 'session-native-check', agentOptions: { provider: 'kode-agent-fixture', model: 'fixture' }, meta: { cwd: '/tmp' } }
+
+test('startup skips stored bindings; legacy composition migrates only the resumed session, under one write handle', async () => {
+  const binding = { profile: { type: 'codex' } }
+  const bindings = { [options.sessionId]: binding, 'session-unrelated': binding }
+  const calls = [], reads = []
+  const profiles = { bindings, binding: id => bindings[id] }
+  const h = await host({ closeSession: async () => {} }, false, false, {
+    profiles, onOpen: id => calls.push(id), onRead: id => reads.push(id), eventState: 'detached',
+  })
+  try {
+    assert.deepEqual(calls, [])
+    const presetForObservation = observation => observation.projections.values.agentPreset
+    const controller = { agents: { presetForObservation } }
+    const dispose = factoryPlugin.installObservedNativePreset(h.ctx, controller)
+    const observed = id => ({ header: { id }, projections: { values: { agentPreset: 'old-preset' } } })
+    assert.equal(controller.agents.presetForObservation(observed(options.sessionId)), 'kode-native')
+    assert.equal(controller.agents.presetForObservation(observed('session-standard')), 'old-preset')
+    dispose(); assert.equal(controller.agents.presetForObservation, presetForObservation)
+
+    const first = await h.ctx.agents.create(options)
+    first.agent.session.append('agent-preset/selected', { agentPreset: 'old-preset' })
+    await first.dispose()
+    h.stored.set('session-unrelated', { header: { id: 'session-unrelated' }, events: [] })
+    const previous = [...h.stored.get(options.sessionId).events]
+    for (let i = 0; i < 2; i++) {
+      const { agent, dispose } = await h.ctx.agents.resume({ resumeSessionId: options.sessionId, agentOptions: options.agentOptions })
+      assert.equal(agent.session.snapshotEvents().findLast(event => event.type === 'agent-preset/selected').data.agentPreset, 'kode-native')
+      await dispose()
+    }
+    const restored = h.stored.get(options.sessionId).events
+    assert.deepEqual(restored.slice(0, previous.length), previous)
+    assert.equal(restored.filter(event => event.type === 'agent-preset/selected' && event.data.agentPreset === 'kode-native').length, 1)
+    assert.deepEqual(calls, [options.sessionId, options.sessionId])
+    assert.deepEqual(reads, calls)
+    assert.deepEqual(h.stored.get('session-unrelated').events, [])
+  } finally { await h.fiber.dispose() }
+})
 
 for (const cancelled of [true, false]) test(`native cancellation ${cancelled ? 'interrupts quietly' : 'does not hide genuine failures'} and preserves partial output`, async () => {
   let runs = 0

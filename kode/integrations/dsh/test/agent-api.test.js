@@ -37,6 +37,29 @@ test('Agent configuration API admits only the dsh owner and preserves identity w
     assert.equal((await request(undefined, 'anonymous')).status, 401)
     assert.equal((await request({ action: 'save', profile: { name: 'Must not persist', type: 'codex' } }, 'guest')).status, 403)
     assert.equal(profiles.list().length, 1)
+    const coldId = 'session-cold-agent-directory', cwd = '/fixture/workspace'
+    const statCalls = [], skillsCalls = []
+    const services = {
+      sessionController: {
+        list: async () => assert.fail('an Agent lookup must not read the full session directory'),
+        listState: { summaryFor() { assert.fail('a cold session is not attached') }, summarizeCold: record => record.summary },
+      },
+      remoteAccess: { allows: ({ id }) => id === coldId },
+      sessions: { get: () => undefined },
+      sessionPersistence: { stat: async id => {
+        statCalls.push(id)
+        return { header: { id, cwd }, summary: { sessionId: id, cwd, blank: false, projections: { values: { modelSelection: { next: selection } } } } }
+      } },
+    }
+    ctx.get = name => services[name]
+    ctx.agents.get = id => id === coldId ? undefined : agent
+    service.adapter.listSkills = async (_route, _profile, workspace) => { skillsCalls.push(workspace); return { skills: [], errors: [] } }
+    const coldResponse = await fetch(`${endpoint}?session_id=${coldId}&skills=1`, { headers: { 'x-test-role': 'owner' } })
+    assert.equal(coldResponse.status, 200)
+    assert.deepEqual((await coldResponse.json()).selection, selection)
+    assert.deepEqual(statCalls, [coldId])
+    assert.deepEqual(skillsCalls, [cwd])
+    delete ctx.get
     const cli = join(root, 'agy')
     const agy = await profiles.save({ name: 'Antigravity', type: 'antigravity', executable: 'agy', env: { PATH: root } })
     await profiles.setDefaultProfile(agy.id)

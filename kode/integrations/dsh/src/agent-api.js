@@ -10,6 +10,7 @@ import { profileRoute } from './agent-runtime.js'
 import { SUPPORTED_AGENT_TYPES } from './native-session.js'
 import { resolveAdvertisedModel, resolveDefaultSelection } from './model-alias.js'
 import { appendFastPreference, effectiveFast } from './model-fast.js'
+import { readNativeSessionSummary } from './native-session-summary.js'
 const PATH = '/api/kode/agents'
 const json = (res, status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
 export function registerAgentApi(ctx, service) {
@@ -140,7 +141,7 @@ export function registerAgentApi(ctx, service) {
         const configurationOnly = query.get('configuration') === '1'
         const agent = sessionId ? ctx.agents.get(sessionId) : undefined
         const binding = sessionId ? profiles.binding(sessionId) : undefined
-        const storedRow = sessionId && !agent ? (await controller().list?.({}))?.items.find(row => row.sessionId === sessionId) : undefined
+        const storedRow = sessionId && !agent ? await readNativeSessionSummary(ctx, sessionId) : undefined
         const stored = storedRow?.projections?.values?.modelSelection
         const selection = agent ? selected(agent) : stored?.pending ?? stored?.next ?? stored?.lastUsed ?? ctx.agentDefaultModel.currentSelection()
         const canChangeAgent = agent ? agent.status === 'idle' && !(positionOf(agent)?.lastTurn > 0) : storedRow?.blank === true
@@ -169,7 +170,7 @@ export function registerAgentApi(ctx, service) {
         }
         const policy = agent?.ctx?.get('sandboxPolicy')?.resolve({ session: agent.session })
         const visibleProfile = profile && (service.appearance?.profileView(profile, sessionId, appearanceIndex) ?? profile)
-        const skills = query.get('skills') === '1' && profile && available(profile) ? await adapter.listSkills(profileRoute(profile.id), profile, agent?.session.header.cwd ?? (await controller().list({})).items.find(row => row.sessionId === sessionId)?.cwd) : undefined
+        const skills = query.get('skills') === '1' && profile && available(profile) ? await adapter.listSkills(profileRoute(profile.id), profile, cwd) : undefined
         const fastState = agent ? ctx.sessionProjections.stateOf(agent.session, 'kodeFast') : storedRow?.projections?.values?.kodeFast
         const selectedModel = models.find(row => row.id === selection?.model || row.aliases?.includes(selection?.model))
         const displaySelection = selectedModel ? { ...selection, model: selectedModel.id } : selection

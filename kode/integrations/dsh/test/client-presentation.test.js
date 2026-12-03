@@ -1110,7 +1110,7 @@ test('creating a draft preserves workspace members through a partial session sna
   const c = client(directory, {}, {}, {}, {
     useRef(initial) { return refs[cursor++] ??= { current: initial } },
   })
-  let live = { ids: ['one', 'two'], byId: { one: { id: 'one', displayTitle: 'Original' }, two: { id: 'two' } } }
+  let live = { ids: ['one', 'two'], byId: { one: { id: 'one', displayTitle: 'Original', retainedBy: { mainView: 1 } }, two: { id: 'two' } } }
   const workspaces = { items: ['one', 'two'].map(id => ({ workspaceId: id, sessionIds: [id] })), archivedSessionIds: [], pinnedSessionIds: [] }
   const wrapper = c.workspaceShell.component({
     useSessions: select => select(live), useWorkspaces: select => select(workspaces),
@@ -1121,11 +1121,12 @@ test('creating a draft preserves workspace members through a partial session sna
   }
   const listed = native => Array.from(native.useWorkspaces(state => state.items), row => row.workspaceId)
   assert.deepEqual(listed(render()), ['one', 'two'])
-  live = { ids: ['draft'], byId: { draft: { id: 'draft', blank: true } } }
+  live = { ids: ['draft'], byId: { draft: { id: 'draft', blank: true, retainedBy: { mainView: 1 } } } }
   workspaces.items[0].sessionIds.push('draft')
   const partial = render()
   assert.deepEqual(listed(partial), ['one', 'two'])
   assert.equal(partial.useSessions(state => state.byId.one.displayTitle), 'Original')
+  assert.equal(partial.useSessions(state => state.byId.one.retainedBy.mainView), undefined, 'a cached row cannot remain selected after navigation')
   workspaces.archivedSessionIds = ['two']
   assert.deepEqual(listed(render()), ['one'])
   workspaces.items[0].sessionIds = ['draft']
@@ -1171,6 +1172,64 @@ test('a local native session stays grouped as the saved row is replaced and the 
   assert.deepEqual(Array.from(after.useSessions(state => state.ids)), [imported.id])
   assert.equal(after.useSessions(state => state.byId[imported.id].displayTitle), 'Live title')
   assert.equal(after.useSessions(state => state.byId[imported.id].retainedBy.mainView), 1)
+})
+
+test('returning to this computer keeps its project without publishing old SSH rows as ungrouped', async () => {
+  const leftovers = ['one', 'two', 'three', 'four', 'five']
+  const local = {
+    id: 'local', sessions: [{ id: 'local-live', title: 'Local history' }, { id: 'local-draft', title: 'Empty' }],
+    workspaces: [{ id: 'local-project', path: '/local/project', sessionIds: ['local-live'] }],
+  }
+  const remote = {
+    id: 'ssh', sessions: leftovers.map(id => ({ id, title: id })),
+    workspaces: [{ id: 'ssh-project', path: '/ssh/project', sessionIds: leftovers }],
+  }
+  let host = { current: 'ssh', catalogHost: 'ssh' }
+  const c = client({ current: 'ssh', hosts: [local, remote] }, {}, {
+    kodeTransport: { get current() { return host.current }, getSnapshot: () => host, subscribe: () => () => {} },
+  })
+  let nativeSessions = {
+    ids: leftovers,
+    byId: Object.fromEntries(leftovers.map(id => [id, { id, blank: false }])),
+  }
+  nativeSessions.byId.one.retainedBy = { mainView: 1 }
+  const nativeWorkspaces = { items: [], pinnedSessionIds: [], archivedSessionIds: [] }
+  const wrapper = c.workspaceShell.component({
+    useSessions: select => select(nativeSessions),
+    useWorkspaces: select => select(nativeWorkspaces),
+  })
+  const render = () => findNode(wrapper.type(wrapper.props), node => node.type === c.native).props
+  render()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(render().useSessions(state => state.byId.one))
+
+  host = { current: 'local', catalogHost: null, priorSessionIds: new Set(leftovers) }
+  nativeWorkspaces.items = [{ workspaceId: 'local-project', path: '/local/project', sessionIds: ['local-live'] }]
+  const during = render()
+  assert.ok(during.useWorkspaces(state => state.items.some(row => row.workspaceId === 'local-project')))
+  assert.ok(during.useSessions(state => state.byId['local-live']))
+  assert.ok(during.useSessions(state => leftovers.every(id => !state.byId[id])))
+  assert.equal(during.useSessions(state => state.byId['kode-host:ssh/one'].retainedBy.mainView), undefined)
+
+  nativeSessions = {
+    ...nativeSessions,
+    byId: { ...nativeSessions.byId, 'local-live': { id: 'local-live', retainedBy: { mainView: 1, recentView: 1 } } },
+  }
+  const selected = render()
+  assert.equal(selected.useSessions(state => state.byId['local-live'].retainedBy.mainView), 1)
+  assert.equal(selected.useSessions(state => state.byId['local-live'].retainedBy.recentView), undefined)
+  assert.match(source, /\.kode-unified-workspaces \[role=treeitem\]\[data-row-key\^="session:"\]\[aria-selected=true\]\{background-color:var\(--dsw-specific-sidebar-nav-item-active/)
+
+  host = { ...host, catalogHost: 'local' }
+  nativeSessions = {
+    ids: [...leftovers, 'local-live', 'local-draft'],
+    byId: { ...nativeSessions.byId, 'local-draft': { id: 'local-draft', blank: true } },
+  }
+  const settled = render()
+  assert.ok(settled.useSessions(state => leftovers.every(id => !state.byId[id])))
+  assert.equal(settled.useSessions(state => state.byId['local-live'].retainedBy.mainView), 1)
+  assert.ok(settled.useSessions(state => state.byId['local-draft'].blank))
+  assert.ok(settled.useSessions(state => state.byId['kode-host:ssh/one']))
 })
 
 test('host-qualified session rename opens the DSH dialog and writes only to the owning host', async () => {

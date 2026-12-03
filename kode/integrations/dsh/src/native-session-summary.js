@@ -1,12 +1,13 @@
 /** Read one visible row without activating the session or replaying its history. */
 export async function readNativeSessionSummary(ctx, sessionId, signal) {
   signal?.throwIfAborted()
-  const controller = ctx.get('sessionController')
+  const controller = ctx.get?.('sessionController') ?? ctx.sessionController
+  if (!controller) throw new Error('会话服务暂不可用，请稍后重试。')
   // alpha.3's list RPC has no ID filter. Reuse its row builders when present
   // so live hints and cold cache watermarks match the native directory.
   const rows = controller.listState
-  const access = ctx.get('remoteAccess')
-  const sessions = ctx.get('sessions')
+  const access = ctx.get?.('remoteAccess')
+  const sessions = ctx.get?.('sessions')
   if (typeof access?.allows === 'function' && typeof sessions?.get === 'function'
       && typeof rows?.summaryFor === 'function' && typeof rows.summarizeCold === 'function') {
     if (!access.allows({ kind: 'session', id: sessionId })) return
@@ -22,7 +23,7 @@ export async function readNativeSessionSummary(ctx, sessionId, signal) {
       return
     }
   }
-  const { items } = await controller.list({}, signal)
+  const result = await controller.list?.({}, signal)
   signal?.throwIfAborted()
-  return items.find(row => row.sessionId === sessionId)
+  return result?.items.find(row => row.sessionId === sessionId)
 }
