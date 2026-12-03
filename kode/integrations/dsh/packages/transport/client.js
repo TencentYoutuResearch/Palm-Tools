@@ -1827,6 +1827,10 @@ function waitForWorkspaceBaseline(list, previousItems, signal) {
 
 // packages/transport/client-source.js
 var inject = [];
+function sessionCatalogError(sessions) {
+  const snapshot2 = sessions.manager?.getListSnapshot?.() ?? sessions.list.getSnapshot();
+  if (snapshot2.state === "error") return new Error(snapshot2.error?.message || "\u65E0\u6CD5\u8BFB\u53D6\u76EE\u6807\u4E3B\u673A\u4F1A\u8BDD\u3002");
+}
 async function apply(ctx) {
   installInterfacePreferences(ctx);
   const startup = new AbortController();
@@ -1891,7 +1895,7 @@ async function apply(ctx) {
     const sessionCatalog = Promise.resolve().then(() => sessions.refresh());
     const workspaceCatalog = waitForWorkspaceBaseline(workspaces.list, previousItems, signal);
     void Promise.all([sessionCatalog, workspaceCatalog]).then(() => {
-      if (signal.aborted || current !== host || sessions.list.getSnapshot().state === "error") return;
+      if (signal.aborted || current !== host || sessionCatalogError(sessions)) return;
       catalogHost = host;
       publish();
     }).catch(() => {
@@ -1981,9 +1985,9 @@ async function apply(ctx) {
             await sessionCatalog;
             signal.throwIfAborted();
             catalogRead = true;
-            const baseline = catalog.list.getSnapshot();
-            if (baseline.state === "error") throw new Error(baseline.error?.message || "\u65E0\u6CD5\u8BFB\u53D6\u76EE\u6807\u4E3B\u673A\u4F1A\u8BDD\u3002");
-            const row = baseline.byId[target.sessionId];
+            const refreshError = sessionCatalogError(catalog);
+            if (refreshError) throw refreshError;
+            const row = catalog.list.getSnapshot().byId[target.sessionId];
             if (row && previousIds.has(target.sessionId)) {
               const remote = ctx.get("remote");
               const result = await remote?.session?.list({});

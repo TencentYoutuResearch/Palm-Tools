@@ -7,6 +7,13 @@ import { installInterfacePreferences } from './interface.js'
 import { installSessionNotifications } from './notifications.js'
 import { openSessionTarget, openWorkspaceTarget, readHostSession, waitForWorkspaceBaseline } from './navigation.js'
 export const inject = []
+
+function sessionCatalogError(sessions) {
+  // The public list omits refresh status in DSH alpha.3.
+  const snapshot = sessions.manager?.getListSnapshot?.() ?? sessions.list.getSnapshot()
+  if (snapshot.state === 'error') return new Error(snapshot.error?.message || '无法读取目标主机会话。')
+}
+
 export async function apply(ctx) {
   installInterfacePreferences(ctx)
   const startup=new AbortController()
@@ -61,7 +68,7 @@ export async function apply(ctx) {
     const sessionCatalog = Promise.resolve().then(() => sessions.refresh())
     const workspaceCatalog = waitForWorkspaceBaseline(workspaces.list, previousItems, signal)
     void Promise.all([sessionCatalog, workspaceCatalog]).then(() => {
-      if (signal.aborted || current !== host || sessions.list.getSnapshot().state === 'error') return
+      if (signal.aborted || current !== host || sessionCatalogError(sessions)) return
       catalogHost = host
       publish()
     }).catch(() => {})
@@ -139,9 +146,9 @@ export async function apply(ctx) {
             catalogRead = true
             // An older Host requires a complete baseline instead of a single
             // lookup. Never open a row merely because it survived the reconnect.
-            const baseline = catalog.list.getSnapshot()
-            if (baseline.state === 'error') throw new Error(baseline.error?.message || '无法读取目标主机会话。')
-            const row = baseline.byId[target.sessionId]
+            const refreshError = sessionCatalogError(catalog)
+            if (refreshError) throw refreshError
+            const row = catalog.list.getSnapshot().byId[target.sessionId]
             if (row && previousIds.has(target.sessionId)) {
               const remote = ctx.get('remote')
               const result = await remote?.session?.list({})

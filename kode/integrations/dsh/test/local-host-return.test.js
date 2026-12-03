@@ -7,16 +7,18 @@ import * as navigation from '../packages/transport/navigation.js'
 const source = (await readFile(new URL('../packages/transport/client-source.js', import.meta.url), 'utf8'))
   .replace(/^import .*$/gm, '').replace('export const', 'const').replace('export async function', 'async function')
 
-async function fixture({ warm = false, archived = false } = {}) {
+async function fixture({ warm = false, archived = false, catalogError } = {}) {
   const calls = [], listeners = new Set(), disposers = []
   const read = Promise.withResolvers(), handshake = Promise.withResolvers()
   const sshRead = Promise.withResolvers(), sshHandshake = Promise.withResolvers()
   const catalogs = Promise.withResolvers()
   let currentGeneration = { id: 1 }
   let selected = true
+  let refreshFailed = false
   const catalog = {
     list: { getSnapshot: () => ({ byId: { draft: { id: 'draft', retainedBy: selected ? { mainView: 1 } : {}, ...(warm ? { blank: false, cwd: '/work', updatedAt: 5 } : {}) } } }) },
-    async refresh() { calls.push('full session list'); await catalogs.promise },
+    manager: { getListSnapshot: () => refreshFailed ? { state: 'error', error: { message: catalogError } } : { state: 'idle' } },
+    async refresh() { calls.push('full session list'); await catalogs.promise; refreshFailed = Boolean(catalogError) },
     handleSessionAdded(row) { calls.push('admit ' + row.sessionId) },
   }
   const services = {
@@ -160,5 +162,30 @@ test('an explicit SSH conversation opens from its Host lookup while both native 
     f.catalogs.resolve()
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(f.transport.getSnapshot().catalogHost, 'ssh')
+  } finally { f.dispose() }
+})
+
+test('a failed native session refresh does not publish the stale catalog for another Host', async () => {
+  const f = await fixture({ catalogError: 'SSH session catalog unavailable' })
+  try {
+    await f.goToSsh()
+    f.catalogs.resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(f.transport.current, 'ssh')
+    assert.equal(f.transport.getSnapshot().catalogHost, null)
+  } finally { f.dispose() }
+})
+
+test('explicit Host navigation reports a native fallback catalog failure without opening a stale conversation', async () => {
+  const f = await fixture({ catalogError: 'SSH session catalog unavailable' })
+  try {
+    const selected = f.transport.select('ssh', { sessionId: 'draft' })
+    f.sshRead.resolve({})
+    f.sshHandshake.resolve()
+    f.handshake.resolve()
+    f.catalogs.resolve()
+    await assert.rejects(selected, /SSH session catalog unavailable/)
+    assert.equal(f.transport.current, 'local')
+    assert.ok(!f.calls.some(line => /^(admit |open )/.test(line)))
   } finally { f.dispose() }
 })
