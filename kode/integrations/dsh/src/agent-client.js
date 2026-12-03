@@ -108,7 +108,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     })
     loadNativeGoalUi()
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'kode-pending-approvals', order: 10, inject: sessionId => ({ sessionId }) }, props => h(LocalApprovals, { ...props, key: props.sessionId })))
-    ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'kode-subagents-pill', order: 50, inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, props => h(LocalSubagentsPill, { ...props, key: props.sessionId })))
+    // Above every other input dock strip on the y axis: todo=0, goal=10, queue=20, approvals=10.
+    ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'kode-subagents-pill', order: -10, inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, props => h(LocalSubagentsPill, { ...props, key: props.sessionId })))
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'kode-goal-bar', order: 100, locale: 'goal', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, GoalBar))
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'kode-cli-authorization', order: 1000, inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, props => h(CliLoginRequiredDock, { ...props, key: props.sessionId })))
     ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: 'kode-goal', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, GoalSidebar))

@@ -78,6 +78,7 @@
     stopEventSubscriptions,
     restoreTabs,
     waitForRestoredTabsReady,
+    ensureTabStarted,
     renameTab,
     reorderTabs,
     duplicateTab,
@@ -1398,17 +1399,22 @@
     const tab = $activeTab
     if (!tab || !text) return
     try {
+      // A cold placeholder has no live session id; start it before writing.
+      const startedId = await ensureTabStarted(tab.id)
+      if (startedId == null && tab.cold) return
+      const liveId = startedId ?? tab.id
+      const live = $tabs.find((t) => t.id === liveId) ?? tab
       // Never let referenced file content smuggle terminal control sequences into the PTY.
       // Multiline context uses bracketed paste so embedded LF stays in the composer.
       const safe = text
         .replace(/\r\n?/g, '\n')
         .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
-      if (tab.transportKind === 'acp') {
-        structuredSessions[tab.id]?.insertReference(safe)
+      if (live.transportKind === 'acp') {
+        structuredSessions[liveId]?.insertReference(safe)
         return
       }
       const input = safe.includes('\n') ? `\x1b[200~${safe}\x1b[201~` : safe
-      await ipc.writeInput(tab.id, new TextEncoder().encode(input), tab.endpointId)
+      await ipc.writeInput(liveId, new TextEncoder().encode(input), live.endpointId)
       focusTerminal()
     } catch (error) {
       pushToast({
@@ -2133,7 +2139,7 @@
   }
 
 
-  function statusLabel(t: { exited?: number | null; status?: string; attention?: string | null }): {
+  function statusLabel(t: { exited?: number | null; status?: string; attention?: string | null; cold?: boolean }): {
     cls: 'starting' | 'idle' | 'busy' | 'attention' | 'exited'
     text: string
   } {
@@ -2146,6 +2152,7 @@
           : tr('tab.status.exited'),
       }
     }
+    if (t.cold) return { cls: 'idle', text: '未启动' }
     // 等待用户操作覆盖 idle/busy(语义上"需要你");business 颜色用 attention
     if (t.attention) {
       return {
@@ -3148,6 +3155,14 @@
               <span class="parked-spinner" aria-hidden="true"></span>
               <strong>{tr(tab.status === 'idle' ? 'extensions.parked.moving' : 'extensions.parked.busy', { name: dshView?.view.title ?? 'dsh' })}</strong>
             {/if}
+          </div>
+        {:else if tab?.cold}
+          <!-- No Terminal/StructuredSession here: their onMount would call
+               Rust IPC for a session that does not exist yet. -->
+          <div class="cold-session" role="status">
+            <span class="parked-spinner" aria-hidden="true"></span>
+            <strong>会话已保存，点开后按需恢复</strong>
+            <span>恢复前不会常驻 CLI 进程</span>
           </div>
         {:else if tab?.transportKind === 'acp'}
           <StructuredSession
@@ -5033,7 +5048,8 @@
     opacity: 0;
     transition: opacity var(--t-fast) ease;
   }
-  .parked-session {
+  .parked-session,
+  .cold-session {
     position: absolute;
     inset: 0;
     display: flex;

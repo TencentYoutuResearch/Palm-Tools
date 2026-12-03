@@ -365,3 +365,19 @@ test('remote conversations fold Kode reports and separate child sessions from CL
   conv = h.render(() => expand(h.mainShell.component({})))
   assert.ok(findAll(conv, n => n.type === 'strong' && collectText(n) === '子任务会话').length > 0, 'the child session opens in place')
 })
+
+test('the subagent pill is the topmost input dock strip on the y axis', async () => {
+  const source = await readAgentClientSource()
+  const h = createHarness()
+  await h.mount(source)
+  const strips = h.registry.filter(row => row.options.name === 'conversation.input.dock')
+  const pill = strips.find(row => row.options.id === 'kode-subagents-pill')
+  assert.ok(pill, 'subagent pill must be registered in the input dock')
+  // DSH registers todo=0, goal=10, queue=20; the dock sorts ascending by order.
+  assert.ok(pill.options.order < 0, `must precede DSH todo/goal/queue, got order ${pill.options.order}`)
+  for (const strip of strips) {
+    if (strip === pill) continue
+    assert.ok(pill.options.order < strip.options.order,
+      `subagent pill must sit above ${strip.options.id} (order ${strip.options.order})`)
+  }
+})
