@@ -321,6 +321,7 @@ test('worktree-api proxies ledger/create/action to kode-bridge and degrades grac
     const routes = new Map()
     let owner = false
     let legacyMode = false
+    let staleBridge = false
     const backendCalls = []
     let sessionIndexDoc = {}
     const workspaces = [{ id: 'ws-main', title: 'Repo', path: await realpath(repo) }]
@@ -360,7 +361,11 @@ test('worktree-api proxies ledger/create/action to kode-bridge and degrades grac
         if (path === '/api/v1/messaging/worktrees/sync-primary') {
           return { synced: false, reason: '主目录有未提交修改', conflicting_dirty_files: ['src/dirty.js'] }
         }
-        if (path === '/api/v1/messaging/worktrees/cleanup') return { cleaned: [body.worktree_path].filter(Boolean), pruned: Boolean(body.prune_only) }
+        if (path === '/api/v1/messaging/worktrees/cleanup') {
+          // A bridge that predates `discard_ignored` answers 422 in plain text.
+          if (staleBridge && body?.discard_ignored) throw Object.assign(new Error('Kode backend returned invalid JSON (HTTP 422, /api/v1/messaging/worktrees/cleanup)'), { status: 422 })
+          return { cleaned: [body.worktree_path].filter(Boolean), pruned: Boolean(body.prune_only) }
+        }
         throw new Error(`Unexpected backend path: ${path}`)
       },
     }
@@ -461,6 +466,25 @@ test('worktree-api proxies ledger/create/action to kode-bridge and degrades grac
       path: '/api/v1/messaging/worktrees/cleanup',
       body: { repo_path: repo, prune_only: true },
     })
+
+    // 4b. Batch force cleanup relays `discard_ignored`; a bridge too old for the field asks for an update
+    const discardIgnoredRes = await invoke('/api/kode/worktrees/action', {
+      method: 'POST',
+      json: { action: 'cleanup', discardIgnored: true },
+    })
+    assert.equal(discardIgnoredRes.status, 200)
+    assert.deepEqual(backendCalls.at(-1), {
+      path: '/api/v1/messaging/worktrees/cleanup',
+      body: { discard_ignored: true },
+    })
+    staleBridge = true
+    const staleRes = await invoke('/api/kode/worktrees/action', {
+      method: 'POST',
+      json: { action: 'cleanup', repoPath: repo, discardIgnored: true },
+    })
+    assert.equal(staleRes.status, 503, JSON.stringify(staleRes.body))
+    assert.equal(staleRes.body.code, 'KODE_SERVICE_UPDATE_REQUIRED')
+    staleBridge = false
 
     // 5. Legacy 404 fallback: create uses local WorktreeCreator with configured worktree_root_dir, baseBranch & mergePolicy
     legacyMode = true
@@ -880,9 +904,12 @@ test('sidebar worktree tree, WorktreeForm mergePolicy, session panel Squash stat
       if (target.startsWith('/api/kode/worktrees/action')) {
         const body = JSON.parse(init.body)
         actionRequests.push(body)
-        return body.action === 'sync-primary'
-          ? { ok: true, status: 200, text: async () => JSON.stringify(syncResponse), json: async () => syncResponse }
-          : { ok: true, status: 200, text: async () => '{"ok":true,"removed":[{"path":"/ok"}],"pruned":[]}', json: async () => ({ ok: true, removed: [{ path: '/ok' }], pruned: [] }) }
+        if (body.action === 'sync-primary') return { ok: true, status: 200, text: async () => JSON.stringify(syncResponse), json: async () => syncResponse }
+        // A repository or batch pass that does not discard ignored files leaves the synced worktree behind.
+        const response = body.action === 'cleanup' && !body.worktree_path && !body.discard_ignored
+          ? { removed: [{ path: '/ok' }], pruned: [], skipped: [{ path: '/Users/dev/.local/share/kode/worktrees/repo-synced', reason: 'ignored_files' }] }
+          : { ok: true, removed: [{ path: '/ok' }], pruned: [] }
+        return { ok: true, status: 200, text: async () => JSON.stringify(response), json: async () => response }
       }
       return { ok: true, status: 200, text: async () => JSON.stringify(hostsForPage), json: async () => hostsForPage }
     }
@@ -1019,6 +1046,17 @@ test('sidebar worktree tree, WorktreeForm mergePolicy, session panel Squash stat
     await cleanupBtn.props.onClick()
     assert.deepEqual(actionRequests.at(-1), { action: 'cleanup', repo_path: '/repo' })
 
+    // ...its pass says what stayed behind and why, and asks before discarding ignored files
+    pageTree = expandPage(h(mainEntry.component, {}), 'page')
+    assert.match(visibleText(pageTree), /已清理 1 个已同步或失效的工作树；跳过 1 个：含未追踪或被忽略的文件 1 个/)
+    const repoForceBtn = collectNodes(pageTree, n => n.type === 'Button' && visibleText(n).trim() === '强制清理 (1)')[0]
+    assert.ok(repoForceBtn, 'offers a confirmed force cleanup for the repository')
+    await repoForceBtn.props.onClick()
+    await flushPage()
+    assert.deepEqual(actionRequests.at(-1), { action: 'cleanup', repo_path: '/repo', discard_ignored: true })
+    pageTree = expandPage(h(mainEntry.component, {}), 'page')
+    assert.doesNotMatch(visibleText(pageTree), /确认强制清理？/, 'the prompt goes once confirmed')
+
     // Click single-row 移除 on cleanable worktree
     const removeDoneBtn = collectNodes(pageTree, n => n.type === 'Button' && n.props?.['aria-label'] === '移除 feat/done')[0]
     assert.ok(removeDoneBtn)
@@ -1038,6 +1076,31 @@ test('sidebar worktree tree, WorktreeForm mergePolicy, session panel Squash stat
       worktree_path: '/tmp/ephemeral-wt',
       confirm_discard: true,
     })
+
+    // Click 一键清理 -> the pass says what stayed behind -> cancel keeps the worktrees -> confirm discards ignored files everywhere
+    const batchBtn = collectNodes(pageTree, n => n.type === 'Button' && /^一键清理 \(\d+\)$/.test(visibleText(n).trim()))[0]
+    assert.ok(batchBtn)
+    await batchBtn.props.onClick()
+    await flushPage()
+    assert.deepEqual(actionRequests.at(-1), { action: 'cleanup' })
+    pageTree = expandPage(h(mainEntry.component, {}), 'page')
+    assert.match(visibleText(pageTree), /已清理 1 个已同步或失效的工作树；跳过 1 个：含未追踪或被忽略的文件 1 个/)
+    const cancelBtn = collectNodes(pageTree, n => n.type === 'Button' && visibleText(n).trim() === '取消')[0]
+    assert.ok(cancelBtn)
+    cancelBtn.props.onClick()
+    pageTree = expandPage(h(mainEntry.component, {}), 'page')
+    assert.doesNotMatch(visibleText(pageTree), /确认强制清理？/, 'cancel dismisses the prompt')
+    await batchBtn.props.onClick()
+    await flushPage()
+    pageTree = expandPage(h(mainEntry.component, {}), 'page')
+    const batchForceBtn = collectNodes(pageTree, n => n.type === 'Button' && visibleText(n).trim() === '强制清理 (1)')[0]
+    assert.ok(batchForceBtn, 'offers a confirmed force cleanup across repositories')
+    await batchForceBtn.props.onClick()
+    await flushPage()
+    assert.deepEqual(actionRequests.at(-1), { action: 'cleanup', discard_ignored: true })
+    pageTree = expandPage(h(mainEntry.component, {}), 'page')
+    assert.match(visibleText(pageTree), /已强制清理 1 个已同步的工作树/)
+    assert.doesNotMatch(visibleText(pageTree), /确认强制清理？/)
   }
 
   // B. Test Session Right Panel (SessionProjectLocation + SessionReviewLinks MR auto-sync)

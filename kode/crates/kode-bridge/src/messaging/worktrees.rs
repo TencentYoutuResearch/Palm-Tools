@@ -1556,6 +1556,9 @@ pub struct CleanupInput {
     pub prune_only: bool,
     #[serde(default)]
     pub confirm_discard: bool,
+    /// Settled worktrees go together with their ignored files.
+    #[serde(default)]
+    pub discard_ignored: bool,
 }
 
 /// `git worktree prune`; the paths it forgot. Git never prunes a locked
@@ -1582,21 +1585,32 @@ fn prune(hub: &Hub, view: &View) -> Result<Vec<String>> {
     Ok(pruned)
 }
 
+/// How much a removal may throw away beyond the committed work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Force {
+    /// What git's plain `worktree remove` accepts: no uncommitted or ignored file.
+    None,
+    /// Ignored files too; uncommitted and unpushed work still keeps the worktree.
+    Ignored,
+    /// Everything in it.
+    All,
+}
+
 /// Remove one worktree. `Err(reason)` leaves it untouched.
-fn remove(hub: &Hub, view: &View, worktree: &Worktree, forced: bool) -> std::result::Result<Value, String> {
+fn remove(hub: &Hub, view: &View, worktree: &Worktree, force: Force) -> std::result::Result<Value, String> {
     if worktree.is_primary {
         return Err("primary".into());
     }
     if worktree.session_online {
         return Err("session_online".into());
     }
-    if !worktree.cleanable && !forced {
+    if !worktree.cleanable && force != Force::All {
         return Err(if worktree.dirty { "dirty".into() } else if worktree.unpushed_count > 0 { "unpushed".into() } else { format!("not_merged:{}", worktree.lifecycle) });
     }
     // Git's own non-forced removal also ignores these paths. Check immediately
     // before the first mutation, including unlocking, and keep the worktree
     // if the check fails. Honor repo, per-worktree and global ignore rules.
-    if !forced {
+    if force == Force::None {
         let ignored = git(
             Path::new(&worktree.path),
             &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory", "-z"],
@@ -1609,13 +1623,13 @@ fn remove(hub: &Hub, view: &View, worktree: &Worktree, forced: bool) -> std::res
     let dir = view.repo.dir();
     if worktree.locked {
         let ours = worktree.lock_reason.as_deref().is_some_and(|r| r.starts_with("kode:"));
-        if !ours && !forced {
+        if !ours && force != Force::All {
             return Err("locked".into());
         }
         let _ = run(dir, &["worktree", "unlock", &worktree.path]);
     }
     let mut args = vec!["worktree", "remove"];
-    if forced && worktree.dirty {
+    if force == Force::All && worktree.dirty {
         args.push("--force");
     }
     args.push(&worktree.path);
@@ -1647,6 +1661,11 @@ pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
     if input.confirm_discard && single.is_none() {
         bail!("confirm_discard needs a single worktree_path");
     }
+    let force = match (input.confirm_discard, input.discard_ignored) {
+        (true, _) => Force::All,
+        (false, true) => Force::Ignored,
+        (false, false) => Force::None,
+    };
     let targets = match &anchor {
         Some(path) => views(hub, Some(path))?,
         None => views(hub, None)?,
@@ -1673,7 +1692,7 @@ pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
             None => view.worktrees.iter().filter(|w| w.cleanable).collect(),
         };
         for worktree in chosen {
-            match remove(hub, &view, worktree, input.confirm_discard) {
+            match remove(hub, &view, worktree, force) {
                 Ok(done) => removed.push(done),
                 Err(reason) => skipped.push(json!({"path": worktree.path, "reason": reason})),
             }
@@ -1705,7 +1724,7 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
         }
         let view = if changed { view_of(hub, &dir)? } else { view };
         for worktree in view.worktrees.iter().filter(|w| w.cleanable && w.is_kode_managed && w.updated_at.is_some_and(|u| at.saturating_sub(u) >= ttl)) {
-            match remove(hub, &view, worktree, false) {
+            match remove(hub, &view, worktree, Force::None) {
                 Ok(done) => removed.push(done),
                 Err(reason) => tracing::debug!(path = %worktree.path, %reason, "worktree kept"),
             }

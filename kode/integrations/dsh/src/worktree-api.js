@@ -358,6 +358,7 @@ export function registerWorktreeApi(ctx, config = {}) {
           ...(worktreePath ? { worktree_path: worktreePath } : {}),
           ...(input.prune_only !== undefined || input.pruneOnly !== undefined ? { prune_only: Boolean(input.prune_only ?? input.pruneOnly) } : {}),
           ...(input.confirm_discard !== undefined || input.confirmDiscard !== undefined ? { confirm_discard: Boolean(input.confirm_discard ?? input.confirmDiscard) } : {}),
+          ...(input.discard_ignored !== undefined || input.discardIgnored !== undefined ? { discard_ignored: Boolean(input.discard_ignored ?? input.discardIgnored) } : {}),
         }
       } else if (action === 'prune') {
         endpoint = '/api/v1/messaging/worktrees/cleanup'
@@ -382,6 +383,10 @@ export function registerWorktreeApi(ctx, config = {}) {
             return send(200, { pruned: false, fallback: true, supported: false })
           }
           return send(503, { code: 'KODE_SERVICE_UPDATE_REQUIRED', fallback: true, error: '所选主机的 Kode 服务版本较旧，需要更新并重启。' })
+        }
+        // A bridge that predates `discard_ignored` rejects the field outright.
+        if (error?.status === 422 && payload.discard_ignored) {
+          return send(503, { code: 'KODE_SERVICE_UPDATE_REQUIRED', fallback: true, error: '所选主机的 Kode 服务版本较旧，不支持连同被忽略文件强制清理，需要更新并重启。' })
         }
         throw error
       }

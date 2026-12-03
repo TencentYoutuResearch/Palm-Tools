@@ -32,6 +32,45 @@
   function worktreeBranchLabel(wt) {
     return wt?.branch || (wt?.head ? wt.head.slice(0, 8) : (String(wt?.path ?? '').split('/').filter(Boolean).pop() || '游离分支'))
   }
+  // What kept a cleanup from taking a worktree, in the bridge's reason codes.
+  const WORKTREE_SKIP_REASONS = {
+    dirty: '有未提交改动',
+    unpushed: '有未推送的提交',
+    session_online: '会话仍在运行',
+    locked: '被其它工具锁定',
+    primary: '是主目录',
+  }
+  function worktreeSkipLabel(reason) {
+    const code = String(reason ?? '')
+    if (code === 'ignored_files') return '含未追踪或被忽略的文件'
+    if (code.startsWith('not_merged:')) return '尚未合入默认分支'
+    return WORKTREE_SKIP_REASONS[code] ?? '未满足安全清理条件'
+  }
+  function summarizeWorktreeSkips(skipped) {
+    const counts = new Map()
+    for (const row of Array.isArray(skipped) ? skipped : []) {
+      const label = worktreeSkipLabel(row?.reason)
+      counts.set(label, (counts.get(label) ?? 0) + 1)
+    }
+    return [...counts].map(([label, count]) => `${label} ${count} 个`).join('，')
+  }
+  // Settled worktrees a cleanup pass held back for nothing but ignored files.
+  function countIgnoredSkips(skipped) {
+    return (Array.isArray(skipped) ? skipped : []).filter(row => row?.reason === 'ignored_files').length
+  }
+  // A cleanup's outcome in full: what went, and what stayed behind and why.
+  function describeCleanupResult(res, discardIgnored = false) {
+    const removed = res?.removed?.length ?? 0
+    const pruned = Array.isArray(res?.pruned) ? res.pruned.length : res?.pruned ? 1 : 0
+    const skipped = Array.isArray(res?.skipped) ? res.skipped : []
+    const done = removed + pruned
+    let summary
+    if (discardIgnored && done > 0) summary = `已强制清理 ${done} 个已同步的工作树（连同其中被忽略的文件）`
+    else if (done > 0) summary = `已清理 ${done} 个已同步或失效的工作树`
+    else if (discardIgnored) summary = '当前没有被忽略文件拦下的可清理工作树'
+    else summary = '当前没有满足安全自动清理条件的工作树'
+    return skipped.length > 0 ? `${summary}；跳过 ${skipped.length} 个：${summarizeWorktreeSkips(skipped)}` : summary
+  }
   function describeWorktreeOverview(wt) {
     if (!wt) {
       return { key: 'idle', label: '空闲', tone: 'neutral', dot: 'idle', sidebarHint: '', detail: '', priority: 3 }
@@ -388,6 +427,15 @@
         openSession,
       }), portalHost.box))
   }
+  // Asks before settled worktrees go together with their ignored files.
+  function ForceCleanupBar({ count, busy, onCancel, onConfirm }) {
+    return h('div', { className: 'kode-wt-confirm-bar' },
+      h('span', { className: 'kode-wt-confirm-text' },
+        `${count} 个已同步的工作树因含有被忽略的文件（如 node_modules、target 等构建产物）未清理。强制清理会连同这些文件一并删除，不影响未提交或未推送的工作。确认强制清理？`),
+      h('div', { className: 'kode-wt-confirm-actions' },
+        h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: onCancel }, '取消'),
+        h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: busy, onClick: onConfirm }, busy ? '清理中…' : `强制清理 (${count})`)))
+  }
   function WorktreeRepositorySection({
     model,
     rows,
@@ -405,6 +453,8 @@
     const [notice, setNotice] = useState('')
     const [conflict, setConflict] = useState(null)
     const [confirmDiscardPath, setConfirmDiscardPath] = useState(null)
+    // Worktrees the last pass held back only for ignored files.
+    const [forcePrompt, setForcePrompt] = useState(0)
     useEffect(() => { if (highlighted) setExpanded(true) }, [highlighted])
 
     const expectedBranch = repo.expected_branch || repo.default_branch || '默认分支'
@@ -438,14 +488,15 @@
       }
     }
 
-    const cleanupRepo = async () => {
+    // Two steps: the safe pass, then the worktrees it held back for ignored
+    // files, and only once the user confirms.
+    const cleanupRepo = async (discardIgnored = false) => {
       setBusyAction('cleanup'); setError(''); setNotice(''); setConflict(null)
       try {
-        const onlyPrunable = !((repo.counts?.cleanable ?? 0) > 0 || nonPrimary.some(wt => wt.cleanable && !wt.prunable))
-        const res = await runWorktreeAction({ action: onlyPrunable ? 'prune' : 'cleanup', repo_path: repo.primary_path }, host)
-        const removedCount = (res?.removed?.length ?? 0) + (res?.pruned?.length ?? 0)
-        if (removedCount > 0) setNotice(`已清理 ${removedCount} 个工作树`)
-        else if (res?.skipped?.length) setError('部分工作树含未追踪或忽略文件，已跳过自动清理；可在单行中手动强制删除。')
+        const onlyPrunable = !discardIgnored && !((repo.counts?.cleanable ?? 0) > 0 || nonPrimary.some(wt => wt.cleanable && !wt.prunable))
+        const res = await runWorktreeAction({ action: onlyPrunable ? 'prune' : 'cleanup', repo_path: repo.primary_path, ...(discardIgnored ? { discard_ignored: true } : {}) }, host)
+        setNotice(describeCleanupResult(res, discardIgnored))
+        setForcePrompt(discardIgnored ? 0 : countIgnoredSkips(res?.skipped))
       } catch (err) {
         setError(err.message || '清理 Worktree 失败。')
       } finally {
@@ -467,7 +518,7 @@
         const skipped = Array.isArray(res?.skipped) ? res.skipped.find(row => normWorktreePath(row.path) === normWorktreePath(wt.path)) : null
         if (skipped && !force) {
           setConfirmDiscardPath(wt.path)
-          setError(`安全移除未通过（${skipped.reason || '存在本地文件或未合入内容'}），确认无误可强制删除。`)
+          setError(`安全移除未通过：${worktreeSkipLabel(skipped.reason)}，确认无误可强制删除。`)
         } else {
           setNotice(`已移除分支工作树 ${worktreeBranchLabel(wt)}`)
         }
@@ -555,6 +606,12 @@
           }, busyAction === 'cleanup' ? '清理中…' : '清理已同步/失效项'))),
 
       notice && h('p', { role: 'status', className: 'kode-saved kode-wt-inline-notice' }, notice),
+      forcePrompt > 0 && h(ForceCleanupBar, {
+        count: forcePrompt,
+        busy: busyAction === 'cleanup',
+        onCancel: () => setForcePrompt(0),
+        onConfirm: () => void cleanupRepo(true),
+      }),
       h(WorktreeDirtyConflictNotice, { conflict }),
       error && h('p', { className: 'kode-error kode-worktree-error', role: 'alert' }, error),
 
@@ -624,7 +681,9 @@
               h('span', { className: 'kode-wt-confirm-text' },
                 wt.dirty
                   ? `该工作树有未提交改动，强制删除后不可恢复，确认删除 ${branchLabel}？`
-                  : `该分支尚未合入默认分支，确认强制移除工作树 ${branchLabel}？`),
+                  : wt.cleanable
+                    ? `该工作树已合入并同步，但含有被忽略的文件，强制删除会连同这些文件一并删除，确认删除 ${branchLabel}？`
+                    : `该分支尚未合入默认分支，确认强制移除工作树 ${branchLabel}？`),
               h('div', { className: 'kode-wt-confirm-actions' },
                 h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busyAction), onClick: () => setConfirmDiscardPath(null) }, '取消'),
                 h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: Boolean(busyAction), onClick: () => void removeSingleWorktree(wt, true) }, isRowBusy ? '删除中…' : '确认强制删除'))))
@@ -644,6 +703,8 @@
     const [batchBusy, setBatchBusy] = useState(false)
     const [batchNotice, setBatchNotice] = useState('')
     const [batchError, setBatchError] = useState('')
+    // Worktrees the last pass held back only for ignored files.
+    const [forcePrompt, setForcePrompt] = useState(0)
 
     useEffect(() => {
       const onNavigate = () => {
@@ -656,6 +717,7 @@
       window.addEventListener?.('kode-worktrees-navigate', onNavigate)
       return () => window.removeEventListener?.('kode-worktrees-navigate', onNavigate)
     }, [])
+    useEffect(() => { setForcePrompt(0) }, [host])
 
     const { data: ledger, loaded, loading } = useWorktreeLedgerState(host)
     const catalogWorkspaces = useCatalogWorkspacesForHost(host, hostsData, workspacesSvc)
@@ -701,12 +763,14 @@
         : []
     ), [models, tab, normalizedQuery])
 
-    const cleanupAllCleanable = async () => {
+    // Two steps: the safe pass, then the worktrees it held back for ignored
+    // files, and only once the user confirms.
+    const cleanupAllCleanable = async (discardIgnored = false) => {
       setBatchBusy(true); setBatchError(''); setBatchNotice('')
       try {
-        const res = await runWorktreeAction({ action: 'cleanup' }, host)
-        const count = (res?.removed?.length ?? 0) + (res?.pruned?.length ?? 0)
-        setBatchNotice(count > 0 ? `已批量清理 ${count} 个已同步或失效的工作树` : '当前没有满足安全自动清理条件的工作树')
+        const res = await runWorktreeAction({ action: 'cleanup', ...(discardIgnored ? { discard_ignored: true } : {}) }, host)
+        setBatchNotice(describeCleanupResult(res, discardIgnored))
+        setForcePrompt(discardIgnored ? 0 : countIgnoredSkips(res?.skipped))
       } catch (err) {
         setBatchError(err.message || '批量清理失败。')
       } finally {
@@ -764,6 +828,12 @@
             }, loading ? '刷新中…' : '刷新'))),
 
         batchNotice && h('p', { role: 'status', className: 'kode-saved kode-memory-notice' }, batchNotice),
+        forcePrompt > 0 && h(ForceCleanupBar, {
+          count: forcePrompt,
+          busy: batchBusy,
+          onCancel: () => setForcePrompt(0),
+          onConfirm: () => void cleanupAllCleanable(true),
+        }),
         h(Failure, { text: batchError }),
 
         tab === 'settings'

@@ -426,6 +426,37 @@ async fn unconfirmed_cleanup_preserves_ignored_files_and_branch() {
 }
 
 #[tokio::test]
+async fn discard_ignored_removes_settled_worktrees_and_keeps_unfinished_work() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    write(&repo, ".gitignore", "node_modules/\n");
+    commit_all(&repo, "ignore dependencies");
+    let ignored = f.create(&repo, "feat/ignored");
+    let unfinished = f.create(&repo, "feat/wip");
+    write(&ignored, "node_modules/pkg/index.js", "dependency\n");
+    write(&unfinished, "wip.txt", "unsaved\n");
+    let plain = cleanup(&f.hub, CleanupInput::default()).unwrap();
+    let skipped: Vec<&str> = plain["skipped"].as_array().unwrap().iter().map(|s| s["path"].as_str().unwrap()).collect();
+    assert_eq!(skipped, vec![key(&ignored).as_str()], "{plain}");
+    assert_eq!(plain["skipped"][0]["reason"], "ignored_files", "{plain}");
+
+    // Another tool's lock still holds; only `confirm_discard` overrides it.
+    sh(&repo, &["worktree", "lock", "--reason", "tool:x", &key(&ignored)]);
+    let locked = cleanup(&f.hub, CleanupInput { discard_ignored: true, ..Default::default() }).unwrap();
+    assert_eq!(locked["skipped"][0]["reason"], "locked", "{locked}");
+    sh(&repo, &["worktree", "unlock", &key(&ignored)]);
+
+    let forced = cleanup(&f.hub, CleanupInput { discard_ignored: true, ..Default::default() }).unwrap();
+    assert_eq!(forced["removed"].as_array().unwrap().len(), 1, "{forced}");
+    assert_eq!(forced["removed"][0]["path"], key(&ignored).as_str(), "{forced}");
+    assert_eq!(forced["removed"][0]["branch_deleted"], true, "a merged branch goes with its worktree: {forced}");
+    assert!(forced["skipped"].as_array().unwrap().is_empty(), "{forced}");
+    assert!(!ignored.exists());
+    assert_eq!(std::fs::read_to_string(unfinished.join("wip.txt")).unwrap(), "unsaved\n");
+    assert!(resolve(&repo, "refs/heads/feat/wip").is_some());
+}
+
+#[tokio::test]
 async fn cleanup_discards_only_one_named_confirmed_worktree() {
     let f = Fixture::new();
     let repo = f.repo("app");

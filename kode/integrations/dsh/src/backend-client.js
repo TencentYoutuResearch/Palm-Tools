@@ -49,7 +49,7 @@ export class BackendClient {
     if (response.status === 404) throw Object.assign(new Error(`Kode backend is missing ${path} (HTTP 404); update the shared Kode backend and reconnect`), { status: 404 })
     let result
     try { result = text ? JSON.parse(text) : undefined } catch {
-      throw new Error(`Kode backend returned invalid JSON (HTTP ${response.status}, ${path})`)
+      throw Object.assign(new Error(`Kode backend returned invalid JSON (HTTP ${response.status}, ${path})`), { status: response.status })
     }
     if (result === undefined) throw new Error(`Kode backend returned an empty response (HTTP ${response.status}, ${path})`)
     if (!response.ok) throw Object.assign(new Error(`kode backend (${response.status}): ${result.error ?? 'request failed'}`), { status: response.status })
