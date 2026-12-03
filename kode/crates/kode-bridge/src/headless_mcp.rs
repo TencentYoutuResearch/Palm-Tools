@@ -1,0 +1,161 @@
+use super::*;
+
+pub(super) fn register() {
+    let Some(binary) = kode_memory::hook_setup::resolve_named_binary("kode-memory-mcp") else {
+        tracing::warn!("kode-memory-mcp was not found");
+        return;
+    };
+    let Some(home) = dirs::home_dir() else { return };
+    let root = resolve_memory_root();
+    for relative in [".claude.json", ".codebuddy/mcp.json", ".cursor/mcp.json"] {
+        let path = home.join(relative);
+        if let Err(error) = register_json(&path, &binary, &root, relative == ".cursor/mcp.json") {
+            tracing::warn!(path = %path.display(), %error, "memory MCP registration failed");
+        }
+    }
+    let path = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"))
+        .join("config.toml");
+    if let Err(error) = register_codex(&path, &binary, &root) {
+        tracing::warn!(path = %path.display(), %error, "memory MCP registration failed");
+    }
+}
+
+const BINARY: &str = "kode-memory-mcp";
+
+fn managed(command: Option<&str>) -> bool {
+    command
+        .and_then(|command| std::path::Path::new(command).file_stem())
+        .is_some_and(|stem| stem == BINARY)
+}
+
+fn read(path: &std::path::Path) -> std::io::Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        result => result,
+    }
+}
+
+fn save(path: &std::path::Path, before: &str, after: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    if before == after {
+        return Ok(());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("config has no parent"))?;
+    std::fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(after.as_bytes())?;
+    if let Ok(metadata) = std::fs::metadata(path) {
+        file.as_file().set_permissions(metadata.permissions())?;
+    }
+    file.persist(path)?;
+    Ok(())
+}
+
+fn register_json(
+    path: &std::path::Path,
+    binary: &std::path::Path,
+    root: &std::path::Path,
+    cursor: bool,
+) -> anyhow::Result<()> {
+    let before = read(path)?;
+    let mut config: Value = if before.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(&before)?
+    };
+    let servers = config
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("config must be an object"))?
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("mcpServers must be an object"))?;
+    if servers
+        .get("memory")
+        .is_some_and(|entry| !managed(entry["command"].as_str()))
+    {
+        anyhow::bail!("the memory server name is already in use");
+    }
+    let mut env = json!({"KODE_MEMORY_ROOT":root});
+    if cursor {
+        env["KODE_HOST"] = json!("${env:KODE_HOST}");
+        env["KODE_SESSION_ID"] = json!("${env:KODE_SESSION_ID}");
+        env["KODE_BACKEND_KEY"] = json!("${env:KODE_BACKEND_KEY}");
+    }
+    servers.insert(
+        "memory".into(),
+        json!({"command":binary,"type":"stdio","args":[],"env":env}),
+    );
+    save(path, &before, &serde_json::to_string_pretty(&config)?)
+}
+
+fn register_codex(
+    path: &std::path::Path,
+    binary: &std::path::Path,
+    root: &std::path::Path,
+) -> anyhow::Result<()> {
+    use toml_edit::{value, Array, DocumentMut, Item, Table};
+    let before = read(path)?;
+    let mut config: DocumentMut = before.parse()?;
+    let servers = config
+        .entry("mcp_servers")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("mcp_servers must be a table"))?;
+    if servers
+        .get("memory")
+        .is_some_and(|entry| !managed(entry.get("command").and_then(Item::as_str)))
+    {
+        anyhow::bail!("the memory server name is already in use");
+    }
+    let table = |name: &str| anyhow::anyhow!("{name} must be a TOML table");
+    let memory = servers
+        .entry("memory")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| table("memory"))?;
+    memory["command"] = value(binary.to_string_lossy().as_ref());
+    let env = memory
+        .entry("env")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| table("env"))?;
+    env["KODE_MEMORY_ROOT"] = value(root.to_string_lossy().as_ref());
+    let env_vars = memory
+        .entry("env_vars")
+        .or_insert(value(Array::new()))
+        .as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("env_vars must be a TOML array"))?;
+    for name in ["KODE_HOST", "KODE_SESSION_ID", "KODE_BACKEND_KEY"] {
+        if !env_vars.iter().any(|item| item.as_str() == Some(name)) {
+            env_vars.push(name);
+        }
+    }
+    memory
+        .entry("default_tools_approval_mode")
+        .or_insert(value("writes"));
+    memory.entry("disabled_tools").or_insert_with(|| {
+        let tools: Array = ["memory_list_pending", "memory_review", "memory_deprecate"]
+            .into_iter()
+            .collect();
+        value(tools)
+    });
+    let tools = memory
+        .entry("tools")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| table("tools"))?;
+    for name in ["memory_search", "memory_propose"] {
+        let tool = tools
+            .entry(name)
+            .or_insert(Item::Table(Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| table(name))?;
+        tool.entry("approval_mode").or_insert(value("approve"));
+    }
+    save(path, &before, &config.to_string())
+}

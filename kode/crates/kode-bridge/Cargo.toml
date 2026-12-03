@@ -5,6 +5,8 @@ edition.workspace = true
 description = "Headless kode remote bridge server without Tauri/WebKit"
 
 [dependencies]
+toml_edit = "0.22"
+subtle = "2"
 kode-core = { path = "../kode-core" }
 kode-memory = { path = "../kode-memory" }
 kode-relay-protocol = { path = "../kode-relay-protocol" }

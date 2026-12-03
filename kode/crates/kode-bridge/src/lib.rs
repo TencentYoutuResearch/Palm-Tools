@@ -324,15 +324,28 @@ impl Ctx {
     }
 }
 
+pub mod direct_pairing;
+mod headless_mcp;
+
 pub async fn run() -> anyhow::Result<()> {
+    run_headless(bridge_bind(), |_, _, _| async { Ok(()) }).await
+}
+
+pub async fn run_headless<F, Fut>(bind: SocketAddr, startup: F) -> anyhow::Result<()>
+where
+    F: FnOnce(cloud_sync::CloudSyncManager, direct_pairing::DirectPairings, SocketAddr) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<()>>,
+{
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
                 tracing_subscriber::EnvFilter::new("info,kode_bridge=debug,kode_core=debug")
             }),
         )
-        .init();
+        .try_init().ok();
 
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    let actual = listener.local_addr()?;
     let token = load_or_init_bridge_token()?;
     let config = Config::load();
     let (core_tx, core_rx) = mpsc::unbounded_channel();
@@ -384,14 +397,63 @@ pub async fn run() -> anyhow::Result<()> {
         inject_hooks_into_settings();
     }
 
-    let bind = bridge_bind();
-    let router = build_router(Arc::clone(&ctx));
-    let listener = tokio::net::TcpListener::bind(bind).await?;
-    let actual = listener.local_addr().unwrap_or(bind);
+    let cloud = cloud_sync::CloudSyncManager::for_headless(Arc::clone(&ctx));
+    cloud.set_headless().await.map_err(anyhow::Error::msg)?;
+    let pairings = direct_pairing::DirectPairings::default();
     *ctx.listen_addr.lock() = Some(actual);
-    tracing::info!(addr = %actual, token_file = "~/.kode/state.json", "kode-bridge listening");
-    axum::serve(listener, router).await?;
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
+    tokio::select! {
+        result = startup(cloud.clone(), pairings.clone(), actual) => result?,
+        _ = &mut shutdown => return Ok(()),
+    }
+    let hub_database = state_path()?.with_file_name("headless-messaging.sqlite");
+    let hub = messaging::open_headless(&ctx, messaging::Config {
+        node_id: format!("headless-{}", cloud.installation_id()),
+        database: hub_database,
+        peers: Vec::new(),
+    })?;
+    let router = build_router_with_pairings(Arc::clone(&ctx), pairings, hub.router());
+    hub.start();
+    cloud.start_saved();
+    headless_mcp::register();
+    tracing::info!(addr = %actual, "kode-bridge listening");
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(async { let _ = stopped.await; });
+    let server = std::future::IntoFuture::into_future(server);
+    tokio::pin!(server);
+    let result = tokio::select! {
+        result = &mut server => result,
+        _ = &mut shutdown => {
+            let _ = stop.send(());
+            tokio::time::timeout(Duration::from_secs(5), &mut server).await.unwrap_or(Ok(()))
+        }
+    };
+    hub.shutdown();
+    let ids: Vec<_> = ctx.sessions.lock().keys().copied().collect();
+    for id in ids {
+        let _ = delete_session(&ctx, id);
+    }
+    for (_, shell) in ctx.shells.shells.lock().drain() {
+        let _ = shell.killer.lock().kill();
+    }
+    result?;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        if let Ok(mut signal) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            tokio::select! {
+                _ = signal.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// 把 kode 管理的 hook 写入 codebuddy/claude settings.json + codex hooks.json。
@@ -489,7 +551,7 @@ pub fn build_test_ctx(config: Config, token: String) -> Arc<Ctx> {
     build_runtime_ctx(config, token)
 }
 
-fn bridge_bind() -> SocketAddr {
+pub fn bridge_bind() -> SocketAddr {
     let port = std::env::var("KODE_BRIDGE_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -509,7 +571,7 @@ fn state_path() -> anyhow::Result<PathBuf> {
     Ok(dir.join("state.json"))
 }
 
-fn load_or_init_bridge_token() -> anyhow::Result<String> {
+pub fn load_or_init_bridge_token() -> anyhow::Result<String> {
     let path = state_path()?;
     if let Ok(text) = std::fs::read_to_string(&path) {
         if let Ok(v) = serde_json::from_str::<Value>(&text) {
@@ -522,13 +584,11 @@ fn load_or_init_bridge_token() -> anyhow::Result<String> {
     }
     let token = uuid::Uuid::new_v4().simple().to_string();
     let value = json!({ "schema_version": 1, "bridge_token": token });
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&value)?)?;
-    std::fs::rename(tmp, path)?;
-    Ok(value["bridge_token"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string())
+    let parent = path.parent().ok_or_else(|| anyhow::anyhow!("invalid bridge state path"))?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(&serde_json::to_vec_pretty(&value)?)?;
+    file.persist(path)?;
+    Ok(token)
 }
 
 pub fn spawn_event_router(ctx: Arc<Ctx>, mut rx: mpsc::UnboundedReceiver<CoreEvent>) {
@@ -771,7 +831,18 @@ fn spawn_memory_pending_watcher(ctx: Arc<Ctx>) {
 
 pub fn build_router(ctx: Arc<Ctx>) -> Router {
     let messaging = messaging::configured_router(&ctx).expect("invalid KODE_MESSAGING_CONFIG");
+    build_router_with_pairings(ctx, direct_pairing::DirectPairings::default(), messaging)
+}
+
+fn build_router_with_pairings(
+    ctx: Arc<Ctx>,
+    pairings: direct_pairing::DirectPairings,
+    messaging: Router,
+) -> Router {
     let protected = Router::new()
+        .route("/api/v1/pairings", post(direct_pairing::create))
+        .route("/api/v1/host/status", get(host_status))
+        .route("/api/v1/host/reload", post(host_reload))
         .route("/api/v1/sessions", get(list_sessions).post(create_session))
         .route("/api/v1/sessions/history", get(list_sessions_history))
         .route(
@@ -817,9 +888,41 @@ pub fn build_router(ctx: Arc<Ctx>) -> Router {
 
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/api/v1/healthz", get(|| async { Json(json!({"ok":true,"mode":"direct"})) }))
+        .route("/api/v1/pairings/:id/claim", post(direct_pairing::claim))
         .merge(protected)
         .merge(messaging)
+        .layer(Extension(pairings))
         .layer(Extension(ctx))
+}
+
+async fn host_status(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Extension(pairings): Extension<direct_pairing::DirectPairings>,
+) -> Json<Value> {
+    let cloud = cloud_sync::CloudSyncManager::new(ctx.clone()).status();
+    let sessions = ctx.sessions.lock().values()
+        .filter(|session| !matches!(session.state.status, CoreStatus::Exited(_))).count();
+    let memory = memory_counts(&ctx.memory).await;
+    Json(json!({"server":"online","cloud":cloud,"active_sessions":sessions,
+        "direct_viewers":pairings.viewers(),"memory":memory}))
+}
+
+pub async fn memory_counts(memory: &Option<Arc<MemoryHandle>>) -> Value {
+    let Some(memory) = memory else { return Value::Null; };
+    let store = memory.store.lock().await;
+    json!({"approved":store.count().ok(),"pending":store.count_pending().ok()})
+}
+
+async fn host_reload(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+) -> Result<Json<Value>, ApiError> {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError::Unauthorized);
+    }
+    cloud_sync::CloudSyncManager::new(ctx).reload_saved().map_err(ApiError::Internal)?;
+    Ok(Json(json!({"ok":true})))
 }
 
 async fn get_model_usage(
@@ -3624,8 +3727,15 @@ fn is_valid_commit_hash(value: &str) -> bool {
     (7..=40).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-async fn ws_upgrade(Extension(ctx): Extension<Arc<Ctx>>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| ws_session(ctx, socket))
+async fn ws_upgrade(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Extension(pairings): Extension<direct_pairing::DirectPairings>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| async move {
+        let _viewer = pairings.connect_viewer();
+        ws_session(ctx, socket).await;
+    })
 }
 
 async fn ws_session(ctx: Arc<Ctx>, mut socket: WebSocket) {
@@ -3701,6 +3811,7 @@ async fn ws_send(socket: &mut WebSocket, env: &EventEnvelope) -> bool {
 
 #[derive(Clone, Serialize)]
 struct PendingDto {
+    pub title: Option<String>,
     id: String,
     author: String,
     session: Option<String>,
@@ -3733,6 +3844,7 @@ async fn memory_list_pending(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json
         .map(|p| {
             let energy = budget.current_energy(&p.meta.author);
             PendingDto {
+                title: p.meta.title,
                 id: p.meta.id,
                 author: p.meta.author,
                 session: p.meta.session,
@@ -3808,6 +3920,11 @@ async fn memory_review(
     Path(id): Path<String>,
     Json(req): Json<RemoteReviewReq>,
 ) -> Result<Json<Value>, ApiError> {
+    if id.is_empty() || id == "." || id == ".."
+        || id.contains(['/', '\\', ':', '\0'])
+    {
+        return Err(ApiError::BadRequest("invalid memory id".into()));
+    }
     let mem = ctx
         .memory
         .as_ref()

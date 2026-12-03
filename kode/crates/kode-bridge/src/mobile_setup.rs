@@ -110,7 +110,25 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
             return ctx.runtimes.request(runtime,None,kind,payload.clone(),&uuid::Uuid::new_v4().to_string()).await.map_err(|e|ApiError::BadRequest(e.to_string()));
         }
     }
+    let decode = |error: serde_json::Error| ApiError::BadRequest(error.to_string());
     match kind {
+        kode_relay_protocol::SETUP_KIND_MEMORY_PENDING => {
+            memory_list_pending(Extension(ctx)).await.map(|Json(value)| value)
+        }
+        kode_relay_protocol::SETUP_KIND_MEMORY_REVIEW => {
+            let id = payload["id"].as_str()
+                .ok_or_else(|| ApiError::BadRequest("id is required".into()))?.to_owned();
+            let req = serde_json::from_value(payload).map_err(decode)?;
+            memory_review(Extension(ctx), Path(id), Json(req)).await.map(|Json(value)| value)
+        }
+        kode_relay_protocol::SETUP_KIND_MEMORY_SEARCH => {
+            let query = serde_json::from_value(payload).map_err(decode)?;
+            memory_search(Extension(ctx), Query(query)).await.map(|Json(value)| value)
+        }
+        kode_relay_protocol::SETUP_KIND_MEMORY_RECENT => {
+            let query = serde_json::from_value(payload).map_err(decode)?;
+            memory_recent(Extension(ctx), Query(query)).await.map(|Json(value)| value)
+        }
         "worker_inventory" => Ok(crate::worker_inventory::collect(ctx).await),
         "backends" => {
             let Json(mut value) = list_backends(Extension(ctx.clone())).await;
