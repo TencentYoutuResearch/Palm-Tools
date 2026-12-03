@@ -539,3 +539,56 @@ async fn root_dir_expands_home_and_defaults_outside_temp() {
     settings.worktree_root_dir = "/srv/trees".into();
     assert_eq!(effective_root_dir(&settings), PathBuf::from("/srv/trees"));
 }
+
+#[tokio::test]
+async fn parallel_multi_repo_scan_preserves_order_and_lifecycles() {
+    let f = Fixture::new();
+    let alpha = f.repo("alpha");
+    let beta = f.repo("beta");
+
+    let alpha_clean = f.create(&alpha, "feat/clean");
+    let alpha_ahead = f.create(&alpha, "feat/ahead");
+    write(&alpha_ahead, "src/ahead.rs", "pub fn ahead() {}\n");
+    commit_all(&alpha_ahead, "feat: ahead commit");
+
+    let alpha_squashed = f.create(&alpha, "feat/squashed");
+    write(&alpha_squashed, "src/sq.rs", "pub fn sq() -> i32 { 7 }\n");
+    commit_all(&alpha_squashed, "feat: sq 1");
+    write(&alpha_squashed, "src/sq.rs", "pub fn sq() -> i32 { 42 }\n");
+    commit_all(&alpha_squashed, "feat: sq 2");
+    write(&alpha, "src/sq.rs", "pub fn sq() -> i32 { 42 }\n");
+    commit_all(&alpha, "feat: squash-merged sq");
+    write(&alpha, "src/sq.rs", "pub fn sq() -> i32 { 99 }\n");
+    commit_all(&alpha, "chore: follow-up edit touching sq.rs");
+
+    let beta_wt = f.create(&beta, "feat/beta-one");
+    write(&beta_wt, "src/b.rs", "pub fn b() {}\n");
+    commit_all(&beta_wt, "feat: beta work");
+
+    let catalog = json!({"version":2,"tables":{"workspaces":{
+        "w1":{"path":alpha,"title":"alpha","sessionIds":[]},
+        "w2":{"path":beta,"title":"beta","sessionIds":[]}
+    }},"global":{"initialized":true,"workspaceIds":["w1","w2"],"archivedSessionIds":[],"pinnedSessionIds":[]}});
+    f.hub.store.save_document("workspaces", 0, catalog).unwrap();
+
+    let result = scan(&f.hub, &ScanQuery::default()).unwrap();
+    let repos = result["repositories"].as_array().unwrap();
+    assert_eq!(repos.len(), 2, "{result}");
+    assert_eq!(repos[0]["primary_path"], key(&alpha));
+    assert_eq!(repos[1]["primary_path"], key(&beta));
+
+    let alpha_wts = repos[0]["worktrees"].as_array().unwrap();
+    assert_eq!(alpha_wts.len(), 4);
+    assert_eq!(alpha_wts[0]["is_primary"], true);
+    let by_path: HashMap<&str, &Value> = alpha_wts.iter().map(|w| (w["path"].as_str().unwrap(), w)).collect();
+    assert_eq!(by_path[key(&alpha_clean).as_str()]["lifecycle"], "clean");
+    assert_eq!(by_path[key(&alpha_ahead).as_str()]["lifecycle"], "active");
+    assert_eq!(by_path[key(&alpha_ahead).as_str()]["ahead_of_base"], 1);
+    assert_eq!(by_path[key(&alpha_squashed).as_str()]["lifecycle"], "synced");
+    assert_eq!(by_path[key(&alpha_squashed).as_str()]["merge_evidence"], "merge_tree");
+
+    let beta_wts = repos[1]["worktrees"].as_array().unwrap();
+    assert_eq!(beta_wts.len(), 2);
+    assert_eq!(beta_wts[1]["path"], key(&beta_wt));
+    assert_eq!(beta_wts[1]["lifecycle"], "active");
+}
