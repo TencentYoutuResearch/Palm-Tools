@@ -673,12 +673,6 @@
         },
         unarchiveSession: id => merged.routes.has(id) ? mutate(id, 'unarchive-session', { sessionId: merged.routes.get(id).id }) : props.unarchiveSession(id),
       }),
-      !activeRemoteDevice && props.wide !== false && h(WorkspaceWorktreeDock, {
-        workspaces: merged.workspaces.items,
-        sessionsById: merged.sessions.byId,
-        host: data.current,
-        openSession: open,
-      }),
       h(Modal, { open: Boolean(resumeTarget), title: '恢复原生会话', closeLabel: '关闭', onClose: closeResume },
         resumeTarget?.choices?.length > 1 && h('label', { className: 'kode-field' }, 'Agent', h('select', { value: resumeTarget.profile.id, disabled: busy, onChange: event => {
           const profile = resumeTarget.choices.find(row => row.id === event.target.value)
@@ -927,12 +921,25 @@
   function getWorktreeLedgerEntry(host = currentHost()) {
     let entry = worktreeLedgers.get(host)
     if (!entry) {
-      entry = { data: emptyWorktreeLedger, loaded: false, pending: null, retryTimer: null }
+      entry = {
+        data: emptyWorktreeLedger,
+        loaded: false,
+        pending: null,
+        retryTimer: null,
+        stateSnapshot: { data: emptyWorktreeLedger, loaded: false, loading: false },
+      }
       worktreeLedgers.set(host, entry)
     }
     return entry
   }
-  function notifyWorktreeLedger() {
+  function syncWorktreeEntrySnapshot(entry) {
+    const loading = Boolean(entry.pending)
+    const prev = entry.stateSnapshot
+    if (prev && prev.data === entry.data && prev.loaded === entry.loaded && prev.loading === loading) return
+    entry.stateSnapshot = { data: entry.data, loaded: entry.loaded, loading }
+  }
+  function notifyWorktreeLedger(entry) {
+    if (entry) syncWorktreeEntrySnapshot(entry)
     for (const listener of worktreeLedgerListeners) listener()
   }
   function scheduleWorktreeLedgerRetry(host, entry) {
@@ -967,7 +974,7 @@
             supported: !value.fallback,
             fallback: Boolean(value.fallback),
           }
-          notifyWorktreeLedger()
+          notifyWorktreeLedger(entry)
           maybeSyncPendingWorktreeReviews(host)
         } else {
           scheduleWorktreeLedgerRetry(host, entry)
@@ -978,13 +985,27 @@
         scheduleWorktreeLedgerRetry(host, entry)
         return entry.data
       })
-      .finally(() => { entry.pending = null })
+      .finally(() => {
+        entry.pending = null
+        notifyWorktreeLedger(entry)
+      })
+    syncWorktreeEntrySnapshot(entry)
     return entry.pending
   }
   function useWorktreeLedger(host = currentHost()) {
     const snapshot = useSyncExternalStore(
       useCallback(listener => { worktreeLedgerListeners.add(listener); return () => worktreeLedgerListeners.delete(listener) }, []),
       useCallback(() => getWorktreeLedgerEntry(host).data, [host]))
+    useEffect(() => {
+      const entry = getWorktreeLedgerEntry(host)
+      if (!entry.loaded && !entry.pending) void refreshWorktreeLedger(host)
+    }, [host])
+    return snapshot
+  }
+  function useWorktreeLedgerState(host = currentHost()) {
+    const snapshot = useSyncExternalStore(
+      useCallback(listener => { worktreeLedgerListeners.add(listener); return () => worktreeLedgerListeners.delete(listener) }, []),
+      useCallback(() => getWorktreeLedgerEntry(host).stateSnapshot, [host]))
     useEffect(() => {
       const entry = getWorktreeLedgerEntry(host)
       if (!entry.loaded && !entry.pending) void refreshWorktreeLedger(host)
@@ -1088,112 +1109,4 @@
       h('p', { className: 'kode-worktree-conflict-title' }, conflict.message || '主目录存在未提交冲突文件，已中止自动同步：'),
       files.length > 0 && h('div', { className: 'kode-worktree-conflict-files' },
         ...files.map(file => h('code', { key: file, className: 'kode-worktree-conflict-file' }, file))))
-  }
-  function WorkspaceWorktreeCard({ workspace, repo, host, sessionsById, openSession }) {
-    const nonPrimary = (repo.worktrees ?? []).filter(wt => !wt.is_primary)
-    const drifted = Boolean(repo.primary?.branch_drifted)
-    const unsyncedCount = repo.primary?.unsynced_merged_count ?? 0
-    const attention = drifted || unsyncedCount > 0 || nonPrimary.some(wt => wt.orphan_attention || wt.prunable || wt.is_ephemeral_tmp || isEphemeralTmpPath(wt.path))
-    const [expanded, setExpanded] = useState(attention)
-    const [busyAction, setBusyAction] = useState('')
-    const [error, setError] = useState('')
-    const [conflict, setConflict] = useState(null)
-    const canSyncPrimary = drifted || unsyncedCount > 0 || nonPrimary.some(wt => isWorktreeMerged(wt) && !wt.primary_synced && wt.merge_policy !== 'mr_only')
-    const canCleanup = (repo.counts?.cleanable ?? 0) > 0 || (repo.counts?.prunable ?? 0) > 0 || nonPrimary.some(wt => wt.cleanable || wt.prunable)
-    const expectedBranch = repo.expected_branch || repo.default_branch || '默认分支'
-    const syncPrimary = async () => {
-      setBusyAction('sync'); setError(''); setConflict(null)
-      try {
-        const res = await runWorktreeAction({ action: 'sync-primary', repo_path: repo.primary_path }, host)
-        if (res?.synced === false) {
-          if (res.conflicting_dirty_files?.length) {
-            setConflict({ message: res.reason || '主目录存在冲突脏文件，无法自动同步：', files: res.conflicting_dirty_files })
-          } else {
-            setError(res.reason || '主目录暂未满足快进同步条件。')
-          }
-        }
-      } catch (err) {
-        if (err?.conflicting_dirty_files?.length) {
-          setConflict({ message: err.message || '主目录存在冲突脏文件，无法自动同步：', files: err.conflicting_dirty_files })
-        } else {
-          setError(err.message || '同步主目录失败。')
-        }
-      } finally { setBusyAction('') }
-    }
-    const cleanupSynced = async () => {
-      setBusyAction('cleanup'); setError(''); setConflict(null)
-      try {
-        const onlyPrunable = !(repo.counts?.cleanable > 0 || nonPrimary.some(wt => wt.cleanable && !wt.prunable))
-        await runWorktreeAction({ action: onlyPrunable ? 'prune' : 'cleanup', repo_path: repo.primary_path }, host)
-      } catch (err) {
-        setError(err.message || '清理 Worktree 失败。')
-      } finally { setBusyAction('') }
-    }
-    const title = workspace?.title === 'default-workspace' ? '默认工作区' : (workspace?.title || repo.primary_path.split('/').pop() || '项目')
-    return h('section', { className: 'kode-worktree-card', 'data-attention': attention ? '' : undefined, 'aria-label': `${title} Worktree 状态` },
-      h('div', { className: 'kode-worktree-card-head' },
-        h('button', {
-          type: 'button',
-          className: 'kode-worktree-card-toggle',
-          'aria-expanded': expanded,
-          onClick: () => setExpanded(value => !value),
-        },
-          h(IconBranchOutlineRegular, { size: 14, 'aria-hidden': true }),
-          h('span', { className: 'kode-worktree-card-title' }, title),
-          drifted && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, `主目录偏离 ${expectedBranch}`),
-          unsyncedCount > 0 && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, `待同步 ${unsyncedCount}`),
-          nonPrimary.length > 0 && h('span', { className: 'kode-worktree-count' }, `${nonPrimary.length} 个 worktree`),
-          h(IconChevronDownOutlineRegular, { size: 12, className: 'kode-worktree-chevron', 'aria-hidden': true })),
-        (canSyncPrimary || canCleanup) && h('div', { className: 'kode-worktree-card-actions' },
-          canSyncPrimary && h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busyAction), onClick: syncPrimary }, busyAction === 'sync' ? '同步中…' : '同步主目录'),
-          canCleanup && h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busyAction), onClick: cleanupSynced }, busyAction === 'cleanup' ? '清理中…' : '清理已同步/失效项'))),
-      h(WorktreeDirtyConflictNotice, { conflict }),
-      error && h('p', { className: 'kode-error kode-worktree-error', role: 'alert' }, error),
-      expanded && nonPrimary.length > 0 && h('ul', { className: 'kode-worktree-tree', role: 'list' },
-        ...nonPrimary.map(wt => {
-          const branchLabel = wt.branch || (wt.head ? wt.head.slice(0, 8) : wt.path.split('/').pop())
-          const baseSuffix = wt.base_branch && wt.base_branch !== wt.branch ? ` → ${wt.base_branch}` : ''
-          const badges = describeWorktreeBadges(wt, { panel: false })
-          const targetSessionId = resolveWorktreeSessionTarget(wt.owner_session_id, host, sessionsById)
-          const inner = [
-            h('span', { key: 'branch', className: 'kode-worktree-row-branch', title: wt.path },
-              h('code', null, `${branchLabel}${baseSuffix}`)),
-            badges.length > 0 && h('span', { key: 'badges', className: 'kode-worktree-row-badges' },
-              ...badges.map(badge => h('span', { key: badge.key, className: 'kode-worktree-pill', 'data-tone': badge.tone }, badge.label))),
-          ]
-          return h('li', { key: wt.path, className: 'kode-worktree-row-item' },
-            targetSessionId
-              ? h('button', {
-                  type: 'button',
-                  className: 'kode-worktree-row is-clickable',
-                  'aria-label': `打开会话 ${branchLabel}`,
-                  onClick: () => openSession?.(targetSessionId),
-                }, ...inner)
-              : h('div', { className: 'kode-worktree-row' }, ...inner))
-        })))
-  }
-  function WorkspaceWorktreeDock({ workspaces, sessionsById, host, openSession }) {
-    const ledger = useWorktreeLedger(host)
-    if (!ledger?.repositories?.length || !workspaces?.length) return null
-    const matched = []
-    const seen = new Set()
-    for (const workspace of workspaces) {
-      const repo = findRepoForWorkspace(ledger, workspace)
-      if (!repo || seen.has(repo.primary_path)) continue
-      const nonPrimary = (repo.worktrees ?? []).filter(wt => !wt.is_primary)
-      if (repo.primary?.branch_drifted || (repo.primary?.unsynced_merged_count ?? 0) > 0 || nonPrimary.length > 0) {
-        seen.add(repo.primary_path)
-        matched.push({ workspace, repo })
-      }
-    }
-    if (!matched.length) return null
-    return h('div', { className: 'kode-worktree-dock', 'aria-label': '项目 Worktree 概览' },
-      ...matched.map(({ workspace, repo }) => h(WorkspaceWorktreeCard, {
-        key: repo.primary_path,
-        workspace,
-        repo,
-        host,
-        sessionsById,
-        openSession,
-      })))
   }

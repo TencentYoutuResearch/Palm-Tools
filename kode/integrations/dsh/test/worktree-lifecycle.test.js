@@ -777,105 +777,267 @@ test('sidebar worktree tree, WorktreeForm mergePolicy, session panel Squash stat
   // In browserHarness, we can inspect SessionProjectLocation & SessionReviewLinks AND WorkspaceWorktreeDock!
   void sidebarListener; void customSlotsMap
 
-  // Let's also verify WorkspaceWorktreeDock in a harness where sidebar.workspaces has a store entry at boot:
+  // Verify sidebar plugin registration (sidebar.panellist + trailing nest) & KodeWorktreesPage (main)
   {
-    const sbState = []
-    let sbCursor = 0
+    const pageHooks = new Map()
+    let activeBag = null, activeIdx = 0
     const sbEffects = []
     const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+    const expandPage = (node, path = 'root') => {
+      if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node
+      if (Array.isArray(node)) return node.map((c, idx) => expandPage(c, `${path}[${idx}]`))
+      if (typeof node === 'object') {
+        if (typeof node.type === 'function') {
+          const key = `${path}:${node.type.name || 'fn'}`
+          let bag = pageHooks.get(key)
+          if (!bag) { bag = []; pageHooks.set(key, bag) }
+          const prevB = activeBag, prevI = activeIdx
+          activeBag = bag; activeIdx = 0
+          try {
+            const rendered = expandPage(node.type({ ...(node.props ?? {}), children: node.children }), key)
+            return { type: node.type, props: node.props ?? {}, children: [rendered] }
+          } finally {
+            activeBag = prevB; activeIdx = prevI
+          }
+        }
+        return { ...node, props: node.props ?? {}, children: (node.children ?? []).map((c, idx) => expandPage(c, `${path}.${idx}`)) }
+      }
+      return node
+    }
     let mod
     const react = {
       Fragment: 'fragment',
       createElement: h,
       createContext: d => ({ defaultValue: d, Provider: ({ children }) => children }),
       useContext: c => c.defaultValue,
-      useState(init) { const i = sbCursor++; if (!(i in sbState)) sbState[i] = typeof init === 'function' ? init() : init; return [sbState[i], v => { sbState[i] = typeof v === 'function' ? v(sbState[i]) : v }] },
-      useRef(init) { const i = sbCursor++; return (sbState[i] ??= { current: init }) },
+      useState(init) { const bag = activeBag, i = activeIdx++; if (!(i in bag)) bag[i] = typeof init === 'function' ? init() : init; return [bag[i], v => { bag[i] = typeof v === 'function' ? v(bag[i]) : v }] },
+      useRef(init) {
+        const bag = activeBag, i = activeIdx++
+        if (!bag[i]) {
+          const mockBox = { className: '', remove() {} }
+          const mockRow = { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {} }
+          const mockEntry = { ownerDocument: { createElement: () => mockBox }, after() {} }
+          bag[i] = {
+            current: init ?? {
+              closest: sel => sel.includes('panelEntry') ? mockEntry : sel === 'button' ? mockRow : null,
+            },
+          }
+        }
+        return bag[i]
+      },
       useMemo: fn => fn(),
       useCallback: fn => fn,
       useSyncExternalStore: (_sub, get) => get(),
       useEffect(fn, deps) {
-        const i = sbCursor++
-        const prev = sbState[i]
+        const bag = activeBag, i = activeIdx++
+        const prev = bag[i]
         if (!prev || !deps || !prev.deps || deps.some((v, idx) => !Object.is(v, prev.deps[idx]))) {
           prev?.cleanup?.()
           const e = { deps }
-          sbState[i] = e
+          bag[i] = e
           sbEffects.push(() => { e.cleanup = fn() })
         }
       },
     }
+    const ledgerWithZeroWtRepo = {
+      ...ledgerPayload,
+      repositories: [
+        ...ledgerPayload.repositories,
+        {
+          common_dir: '/palm_link/.git',
+          primary_path: '/palm_link',
+          default_branch: 'master',
+          expected_branch: 'master',
+          primary: {
+            path: '/palm_link',
+            branch: 'fix/sdk/net-backoff',
+            head: '99999999',
+            dirty: false,
+            dirty_files: [],
+            branch_drifted: true,
+            unsynced_merged_count: 0,
+          },
+          counts: { total: 0, active: 0, prunable: 0, ephemeral_tmp: 0, merged_unsynced: 0, cleanable: 0 },
+          worktrees: [{ path: '/palm_link', primary_path: '/palm_link', is_primary: true, branch: 'fix/sdk/net-backoff' }],
+        },
+      ],
+    }
+    const hostsForPage = {
+      current: 'local',
+      hosts: [{
+        id: 'local',
+        name: '此计算机',
+        workspaces: [
+          { id: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: ['sess-squash'] },
+          { id: 'ws-link', title: 'palm_link', path: '/palm_link', sessionIds: [] },
+        ],
+        sessions: [],
+      }],
+    }
     const fetchSidebar = async (url, init) => {
       const target = String(url)
-      if (target.startsWith('/api/kode/worktrees/ledger')) return { ok: true, status: 200, text: async () => JSON.stringify(ledgerPayload), json: async () => ledgerPayload }
+      if (target.startsWith('/api/kode/worktrees/ledger')) return { ok: true, status: 200, text: async () => JSON.stringify(ledgerWithZeroWtRepo), json: async () => ledgerWithZeroWtRepo }
       if (target.startsWith('/api/kode/worktrees/action')) {
         const body = JSON.parse(init.body)
         actionRequests.push(body)
         return body.action === 'sync-primary'
           ? { ok: true, status: 200, text: async () => JSON.stringify(syncResponse), json: async () => syncResponse }
-          : { ok: true, status: 200, text: async () => '{"ok":true}', json: async () => ({ ok: true }) }
+          : { ok: true, status: 200, text: async () => '{"ok":true,"removed":[{"path":"/ok"}],"pruned":[]}', json: async () => ({ ok: true, removed: [{ path: '/ok' }], pruned: [] }) }
       }
-      return { ok: true, status: 200, text: async () => JSON.stringify({ current: 'local', hosts: [{ id: 'local', name: '此计算机', workspaces: [{ id: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: ['sess-squash'] }], sessions: [] }] }), json: async () => ({ current: 'local', hosts: [{ id: 'local', name: '此计算机', workspaces: [{ id: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: ['sess-squash'] }], sessions: [] }] }) }
+      return { ok: true, status: 200, text: async () => JSON.stringify(hostsForPage), json: async () => hostsForPage }
     }
     vm.runInNewContext(clientSource, {
-      window: { __ModuleLoader__: { load: m => { mod = m } }, location: { href: 'http://localhost/', origin: 'http://localhost' }, addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
+      window: { __ModuleLoader__: { load: m => { mod = m } }, location: { href: 'http://localhost/', origin: 'http://localhost' }, addEventListener() {}, removeEventListener() {}, dispatchEvent() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
       document: { hidden: false, visibilityState: 'visible', documentElement: { classList: { toggle() {}, remove() {} } }, head: { append() {} }, body: { append() {} }, createElement: () => ({ setAttribute() {}, remove() {}, style: {} }), addEventListener() {}, removeEventListener() {} },
       globalThis: { requestAnimationFrame: fn => fn() }, requestAnimationFrame: fn => fn(),
       localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-      fetch: fetchSidebar, URL, URLSearchParams, AbortController, AbortSignal, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, console,
+      fetch: fetchSidebar, URL, URLSearchParams, AbortController, AbortSignal, CustomEvent: class { constructor(t) { this.type = t } }, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, console,
     })
-    const wsSlotEntry = { options: { name: 'sidebar.workspaces', id: 'native' }, store: true, component: () => 'native-tree' }
+    const registeredSlots = new Map([['sidebar.workspaces', [{ options: { name: 'sidebar.workspaces', id: 'native' }, store: true, component: () => 'native-tree' }]]])
+    let selectedMainPanel = null
+    const slotsApi = {
+      inject: (_s, fn) => { const r = fn(); if (r?.[Symbol.iterator]) for (const _ of r) {} },
+      register: (options, component) => {
+        const list = registeredSlots.get(options.name) ?? []
+        list.push({ options, component })
+        registeredSlots.set(options.name, list)
+        return () => {}
+      },
+      entries: name => registeredSlots.get(name) ?? [],
+      subscribe: () => () => {},
+    }
+    const sessionsSvc = { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: { 'sess-squash': { sessionId: 'sess-squash' } } }) } }
+    const uiWorkspaceSvc = { openSession: async id => { openedSession = id } }
     const p = mod.factory(id => id === 'react' ? react : id === 'react-dom' ? { createPortal: c => c } : new Proxy({}, { get: (_, k) => String(k) }))
     p.apply({
-      slots: { inject: (_s, fn) => { const r = fn(); if (r?.[Symbol.iterator]) for (const _ of r) {} }, register: () => () => {}, entries: name => name === 'sidebar.workspaces' ? [wsSlotEntry] : [], subscribe: () => () => {} },
-      sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: { 'sess-squash': { sessionId: 'sess-squash' } } }) } },
-      provide() {}, effect() {}, get: () => undefined, inject() {},
+      slots: slotsApi,
+      sessions: sessionsSvc,
+      provide() {},
+      effect() {},
+      get: key => key === 'uiWorkspace' ? uiWorkspaceSvc : undefined,
+      inject: (deps, fn) => {
+        if (deps.includes('layout')) {
+          fn({
+            slots: slotsApi,
+            sessions: sessionsSvc,
+            layout: { selectPanel: key => { selectedMainPanel = key } },
+            get: key => key === 'uiWorkspace' ? uiWorkspaceSvc : undefined,
+            effect() {},
+          })
+        }
+      },
     })
-    const renderSidebar = () => {
-      sbCursor = 0
-      return expandTree(wsSlotEntry.component({
-        wide: true,
-        useSessions: sel => sel({ byId: { 'sess-squash': { sessionId: 'sess-squash', cwd: '/Users/dev/.local/share/kode/worktrees/repo-squash' } }, ids: ['sess-squash'] }),
-        useWorkspaces: sel => sel({ phase: 'ready', items: [{ workspaceId: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: ['sess-squash'] }], archivedSessionIds: [], pinnedSessionIds: [] }),
-        open: id => { openedSession = id },
-        renderSlot: () => null,
-        startSession() {}, renameWorkspace() {}, deleteWorkspace() {}, insertWorkspaceBefore() {}, unarchiveSession() {},
-      }))
+    const flushPage = async () => {
+      while (sbEffects.length) { for (const fn of sbEffects.splice(0)) fn(); await new Promise(r => setImmediate(r)) }
+      await new Promise(r => setImmediate(r))
     }
-    renderSidebar()
-    while (sbEffects.length) { for (const fn of sbEffects.splice(0)) fn(); await new Promise(r => setImmediate(r)) }
-    await new Promise(r => setImmediate(r))
-    let sbTree = renderSidebar()
-    const sbText = visibleText(sbTree)
-    assert.match(sbText, /主目录偏离 main/)
-    assert.match(sbText, /待同步 1/)
-    assert.match(sbText, /运行中/)
-    assert.match(sbText, /已合入 · 待同步/)
-    assert.match(sbText, /未合入 \+3/)
-    assert.match(sbText, /只提 MR/)
-    assert.match(sbText, /\/tmp 临时目录/)
-    assert.match(sbText, /已同步/)
-    assert.match(sbText, /失效残留/)
 
-    // Click session row with owner_session_id
-    const squashRowBtn = collectNodes(sbTree, n => n.type === 'button' && n.props?.['aria-label'] === '打开会话 feat/squash-ui')[0]
+    // 1. Workspaces sidebar no longer embeds the cramped bottom dock
+    const wsTree = expandPage(h(registeredSlots.get('sidebar.workspaces')[0].component, {
+      wide: true,
+      useSessions: sel => sel({ byId: { 'sess-squash': { sessionId: 'sess-squash' } }, ids: ['sess-squash'] }),
+      useWorkspaces: sel => sel({ phase: 'ready', items: [{ workspaceId: 'ws-repo', title: 'palm-tools', path: '/repo', sessionIds: ['sess-squash'] }], archivedSessionIds: [], pinnedSessionIds: [] }),
+      open() {}, renderSlot: () => null,
+      startSession() {}, renameWorkspace() {}, deleteWorkspace() {}, insertWorkspaceBefore() {}, unarchiveSession() {},
+    }), 'ws')
+    assert.equal(collectNodes(wsTree, n => n.props?.className === 'kode-worktree-dock').length, 0)
+
+    // 2. Sidebar plugin nav & trailing expandable tree (like 伙伴)
+    const navEntry = registeredSlots.get('sidebar.panellist').find(e => e.options.id === 'kode-worktrees')
+    assert.ok(navEntry, 'registers kode-worktrees in sidebar.panellist')
+    assert.equal(navEntry.options.label, 'Worktree')
+    const trailingEntry = registeredSlots.get('sidebar.panellist.trailing').find(e => e.options.id === 'kode-worktrees')
+    assert.ok(trailingEntry, 'registers kode-worktrees trailing nest')
+    expandPage(h(trailingEntry.component, { wide: true }), 'trailing')
+    await flushPage()
+    let nestTree = expandPage(h(trailingEntry.component, { wide: true }), 'trailing')
+    const nestText = visibleText(nestTree)
+    assert.match(nestText, /palm-tools/)
+    assert.doesNotMatch(nestText, /palm_link/, 'zero-worktree repo does not pretend to be a worktree folder in sidebar nest')
+    assert.match(nestText, /1 个主目录偏离/)
+    // Expand palm-tools (4 worktrees > 3 starts collapsed in sidebar nest)
+    const nestRepoToggle = collectNodes(nestTree, n => n.type === 'button' && n.props?.className === 'kode-wt-nest-project')[0]
+    assert.ok(nestRepoToggle)
+    nestRepoToggle.props.onClick({ stopPropagation() {} })
+    nestTree = expandPage(h(trailingEntry.component, { wide: true }), 'trailing')
+    const nestSessionBtn = collectNodes(nestTree, n => n.type === 'button' && n.props?.['aria-label'] === '打开会话 feat/squash-ui')[0]
+    assert.ok(nestSessionBtn)
+    nestSessionBtn.props.onClick({ stopPropagation() {} })
+    await flushPage()
+    assert.equal(openedSession, 'sess-squash')
+    assert.equal(selectedMainPanel, null)
+
+    // Clicking ⋯ opens KodeWorktreesPage
+    const openManageBtn = collectNodes(nestTree, n => n.type === 'button' && n.props?.['aria-label'] === '打开 Worktree 管理页')[0]
+    assert.ok(openManageBtn)
+    openManageBtn.props.onClick({ stopPropagation() {} })
+    assert.equal(selectedMainPanel, 'kode-worktrees')
+
+    // 3. Full KodeWorktreesPage structured 3-column layout & actions
+    const mainEntry = registeredSlots.get('main').find(e => e.options.key === 'kode-worktrees')
+    assert.ok(mainEntry, 'registers kode-worktrees main page')
+    openedSession = null
+    let pageTree = expandPage(h(mainEntry.component, {}), 'page')
+    await flushPage()
+    pageTree = expandPage(h(mainEntry.component, {}), 'page')
+    const pageText = visibleText(pageTree)
+    assert.match(pageText, /分支与工作树目录/)
+    assert.match(pageText, /当前状态说明/)
+    assert.match(pageText, /主目录偏离 main（当前 hotfix\/temp）/)
+    assert.match(pageText, /待同步 1/)
+    assert.match(pageText, /运行中/)
+    assert.match(pageText, /已合入 · 待同步/)
+    assert.match(pageText, /Squash 合入/)
+    assert.match(pageText, /未合入 \+3/)
+    assert.match(pageText, /只提 MR/)
+    assert.match(pageText, /\/tmp 临时目录/)
+    assert.match(pageText, /已同步/)
+    assert.match(pageText, /失效残留/)
+    // Explains palm_link zero-worktree primary drift clearly
+    assert.match(pageText, /palm_link/)
+    assert.match(pageText, /该项目当前没有独立的分支 Worktree/)
+    assert.match(pageText, /fix\/sdk\/net-backoff/)
+    assert.match(pageText, /主目录偏离 master/)
+
+    // Click 打开会话 on KodeWorktreesPage
+    const squashRowBtn = collectNodes(pageTree, n => n.type === 'Button' && n.props?.['aria-label'] === '打开会话 feat/squash-ui')[0]
     assert.ok(squashRowBtn)
-    squashRowBtn.props.onClick()
+    await squashRowBtn.props.onClick()
     assert.equal(openedSession, 'sess-squash')
 
     // Click 同步主目录 -> surfaces conflicting_dirty_files
-    const syncBtn = collectNodes(sbTree, n => n.type === 'Button' && visibleText(n).trim() === '同步主目录')[0]
+    const syncBtn = collectNodes(pageTree, n => n.type === 'Button' && visibleText(n).trim() === '同步主目录')[0]
     assert.ok(syncBtn)
     await syncBtn.props.onClick()
-    sbTree = renderSidebar()
-    assert.match(visibleText(sbTree), /kode\/apps\/gui\/src\/App\.svelte/)
-    assert.match(visibleText(sbTree), /README\.md/)
+    pageTree = expandPage(h(mainEntry.component, {}), 'page')
+    assert.match(visibleText(pageTree), /kode\/apps\/gui\/src\/App\.svelte/)
+    assert.match(visibleText(pageTree), /README\.md/)
 
-    // Click 清理已同步/失效项
-    const cleanupBtn = collectNodes(sbTree, n => n.type === 'Button' && visibleText(n).trim() === '清理已同步/失效项')[0]
+    // Click 清理已同步/失效项 on repo header
+    const cleanupBtn = collectNodes(pageTree, n => n.type === 'Button' && visibleText(n).trim() === '清理已同步/失效项')[0]
     assert.ok(cleanupBtn)
     await cleanupBtn.props.onClick()
     assert.deepEqual(actionRequests.at(-1), { action: 'cleanup', repo_path: '/repo' })
+
+    // Click single-row 移除 on cleanable worktree
+    const removeDoneBtn = collectNodes(pageTree, n => n.type === 'Button' && n.props?.['aria-label'] === '移除 feat/done')[0]
+    assert.ok(removeDoneBtn)
+    await removeDoneBtn.props.onClick()
+    assert.deepEqual(actionRequests.at(-1), { action: 'cleanup', worktree_path: '/Users/dev/.local/share/kode/worktrees/repo-synced' })
+
+    // Click single-row 删除 on unmerged idle worktree -> inline confirm -> 确认强制删除
+    const discardTrigger = collectNodes(pageTree, n => n.type === 'Button' && n.props?.['aria-label'] === '删除 feat/tmp-agent')[0]
+    assert.ok(discardTrigger)
+    discardTrigger.props.onClick()
+    pageTree = expandPage(h(mainEntry.component, {}), 'page')
+    const confirmDiscardBtn = collectNodes(pageTree, n => n.type === 'Button' && visibleText(n).trim() === '确认强制删除')[0]
+    assert.ok(confirmDiscardBtn)
+    await confirmDiscardBtn.props.onClick()
+    assert.deepEqual(actionRequests.at(-1), {
+      action: 'cleanup',
+      worktree_path: '/tmp/ephemeral-wt',
+      confirm_discard: true,
+    })
   }
 
   // B. Test Session Right Panel (SessionProjectLocation + SessionReviewLinks MR auto-sync)
@@ -1199,11 +1361,30 @@ test('worktree ledger API coalesces concurrent identical scans and UI retries af
     setTimeout: (fn, ms) => { scheduled.push({ fn, ms }); return { unref() {} } },
     clearTimeout() {}, setInterval: () => 0, clearInterval() {}, console,
   })
-  const wsSlotEntry = { options: { name: 'sidebar.workspaces', id: 'native' }, store: true, component: () => 'native-tree' }
+  const retrySlots = new Map()
+  const slotsApi = {
+    inject: (_s, fn) => { const r = fn(); if (r?.[Symbol.iterator]) for (const _ of r) {} },
+    register: (options, component) => {
+      const list = retrySlots.get(options.name) ?? []
+      list.push({ options, component })
+      retrySlots.set(options.name, list)
+      return () => {}
+    },
+    entries: name => retrySlots.get(name) ?? [],
+    subscribe: () => () => {},
+  }
+  const sessionsSvc = { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } }
   mod.factory(id => id === 'react' ? react : id === 'react-dom' ? { createPortal: c => c } : new Proxy({}, { get: (_, k) => String(k) })).apply({
-    slots: { inject: (_s, fn) => { const r = fn(); if (r?.[Symbol.iterator]) for (const _ of r) {} }, register: () => () => {}, entries: name => name === 'sidebar.workspaces' ? [wsSlotEntry] : [], subscribe: () => () => {} },
-    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
-    provide() {}, effect() {}, get: () => undefined, inject() {},
+    slots: slotsApi,
+    sessions: sessionsSvc,
+    provide() {},
+    effect() {},
+    get: () => undefined,
+    inject: (deps, fn) => {
+      if (deps.includes('layout')) {
+        fn({ slots: slotsApi, sessions: sessionsSvc, layout: { selectPanel() {} }, get: () => undefined, effect() {} })
+      }
+    },
   })
   const flushSb = async () => {
     while (sbEffects.length) {
@@ -1212,14 +1393,8 @@ test('worktree ledger API coalesces concurrent identical scans and UI retries af
     }
     await new Promise(r => setImmediate(r))
   }
-  const renderSb = () => expandWithHooks(h(wsSlotEntry.component, {
-    wide: true,
-    useSessions: sel => sel({ byId: { s1: { sessionId: 's1', cwd: '/repo-recover' } }, ids: ['s1'] }),
-    useWorkspaces: sel => sel({ phase: 'ready', items: [{ workspaceId: 'ws-rec', title: 'palm-tools', path: '/repo-recover', sessionIds: ['s1'] }], archivedSessionIds: [], pinnedSessionIds: [] }),
-    open() {},
-    renderSlot: () => null,
-    startSession() {}, renameWorkspace() {}, deleteWorkspace() {}, insertWorkspaceBefore() {}, unarchiveSession() {},
-  }))
+  const mainWtPage = retrySlots.get('main').find(e => e.options.key === 'kode-worktrees').component
+  const renderSb = () => expandWithHooks(h(mainWtPage, {}))
   renderSb()
   await flushSb()
   assert.equal(ledgerAttempt, 1)
