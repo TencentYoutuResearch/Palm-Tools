@@ -23,7 +23,7 @@ function client(directoryData = { current: 'local', hosts: [] }, windowPropertie
     ...reactHooks,
   }
   const primitives = new Proxy({}, { get: (_object, key) => primitiveOverrides[key] ?? key })
-  vm.runInNewContext(source, { window: { addEventListener() {}, removeEventListener() {}, ...windowProperties, __ModuleLoader__: { load: definition => { plugin = definition.factory(name => name === 'react' ? react : primitives) } } },
+  vm.runInNewContext(source, { setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout, window: { addEventListener() {}, removeEventListener() {}, ...windowProperties, __ModuleLoader__: { load: definition => { plugin = definition.factory(name => name === 'react' ? react : primitives) } } },
     AbortController, setInterval: () => 0, clearInterval() {}, fetch: async (url, options) => { if (options?.body) requests.push(JSON.parse(options.body)); return { ok: true, json: async () => String(url).includes('/api/kode/agents') && windowProperties.agentDirectory ? windowProperties.agentDirectory : String(url).includes('view=directory') ? directoryData : ({ nodeId: 'local', skills: windowProperties.skillFixtures ?? [], sessions: [{ address: { node_id: 'worker.example', session_id: 'session-same-id' }, title: '架构评审会话' }] }) } }, document: { createElement: () => ({ remove() {} }), head: { append() {} } }, ...globals,
   })
   const entries = name => [...(name === 'sidebar.settings' ? [shell] : name === 'sidebar.workspaces' ? [workspaceShell] : name==='conversation.view'?[chatShell]:[]), ...registry.filter(row => row.options.name === name), ...(name === 'conversation.chat.node' ? nodeSeats.values() : [])]
@@ -1040,6 +1040,67 @@ test('native archive filters receive local, saved and remote archive IDs', async
   assert.deepEqual(Array.from(badge.props.archivedSessionIds), ['saved:closed', 'live-closed', 'kode-host:ssh/remote-closed'])
   await archives.unarchiveSession('kode-host:ssh/remote-closed')
   assert.deepEqual(c.requests.at(-1), { action: 'host-operation', id: 'ssh', operation: 'unarchive-session', args: { sessionId: 'remote-closed' } })
+})
+
+test('first workspace paint joins native and saved catalogs once, with a usable fallback for a stalled peer', () => {
+  const wait = { phase: 'pending' }, loaded = { phase: 'ready' }
+  const cold = { current: 'local', hosts: [] }
+  const directory = { current: 'local', settledHost: 'local', hosts: [{ id: 'local', status: 'online' }] }
+  let presented, timer, cleanup
+  const scope = {
+    useState(initial) { presented ??= initial; return [presented, value => { presented = value }] },
+    useEffect(effect) { cleanup?.(); cleanup = effect() },
+    setTimeout(callback) { timer = callback; return callback },
+    clearTimeout() { timer = undefined },
+  }
+  vm.runInNewContext(source.slice(source.indexOf('  function useWorkspaceFirstPaint('), source.indexOf('  function FederatedWorkspaceBrowser(')), scope)
+  const paint = (session, workspace, data, host = 'local') => scope.useWorkspaceFirstPaint(host, session, workspace, data)
+  assert.equal(paint(wait, wait, cold), false)
+  assert.equal(timer, undefined)
+  assert.equal(paint(loaded, loaded, cold), false)
+  assert.equal(typeof timer, 'function')
+  paint(loaded, loaded, directory)
+  assert.equal(presented, true)
+  assert.equal(timer, undefined)
+  assert.equal(paint(loaded, wait, cold), true, 'a later refresh keeps the tree visible')
+  presented = undefined
+  assert.equal(paint(loaded, loaded, directory), true, 'warm remount')
+  presented = undefined
+  assert.equal(paint(wait, wait, directory, 'ssh'), false)
+  assert.equal(timer, undefined, 'the local directory cannot release a cold SSH view')
+  assert.equal(paint(wait, wait, directory), false)
+  timer()
+  assert.equal(presented, true, 'an available Kode directory survives a stalled native stream')
+  presented = undefined
+  assert.equal(paint(loaded, loaded, { ...cold, settledHost: 'local', error: 'offline' }), true)
+})
+
+test('workspace subscription ignores background session references and still publishes navigation and catalog changes', () => {
+  const c = client()
+  const initial = { phase: 'ready', ids: ['one', 'two'], projectionsBySession: {},
+    byId: { one: { id: 'one', title: 'One', retainedBy: { mainView: 1 } }, two: { id: 'two', retainedBy: {} } } }
+  let same
+  const wrapper = c.workspaceShell.component({
+    useSessions(select, equal) { same = equal; return select(initial) },
+    useWorkspaces: selector => selector({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }),
+  })
+  wrapper.type(wrapper.props)
+  const background = { ...initial, byId: { ...initial.byId,
+    one: { ...initial.byId.one, retainedBy: { mainView: 1, commandCatalog: 2 } } } }
+  assert.equal(same(initial, background), true)
+  assert.equal(same(background, initial), true)
+  const switched = { ...background, byId: {
+    one: { ...background.byId.one, retainedBy: { commandCatalog: 1 } },
+    two: { ...background.byId.two, retainedBy: { mainView: 1 } },
+  } }
+  assert.equal(same(background, switched), false)
+  const renamed = { ...switched, byId: { ...switched.byId, two: { ...switched.byId.two, title: 'Two' } } }
+  assert.equal(same(switched, renamed), false)
+  for (const change of [{ phase: 'pending' }, { projectionsBySession: { two: {} } },
+    { ids: ['two'] }, { byId: { two: renamed.byId.two } }]) {
+    const next = { ...renamed, ...change }
+    assert.equal(same(renamed, next), false)
+  }
 })
 
 test('creating a draft preserves workspace members through a partial session snapshot', async () => {
@@ -3081,4 +3142,44 @@ Object.assign(globalThis, { botPendingSessions, BotAvatar, LocalApprovals })`, s
   statuses = new Map([['main', { pendingInteraction: { kind: 'approval' } }]])
   assert.equal(scope.LocalApprovals({ sessionId: 'main' }), null, 'yields to DSH native ApprovalPanel when pendingInteraction is active')
   assert.deepEqual(Array.from(scope.LocalApprovals({ sessionId: 'other' })), [], 'stays available as fallback when native pendingInteraction is absent')
+})
+
+test('parallel views share the Host list and an older directory response cannot replace the current Host', async () => {
+  const reads = [], transport = { current: 'local' }
+  const scope = { transport, parseHostJson: response => response.json(), fetch(url) {
+    const gate = Promise.withResolvers()
+    reads.push({ url, gate })
+    return gate.promise
+  } }
+  vm.runInNewContext(source.slice(source.indexOf('  async function projectCall('), source.indexOf('  // Use the shipped native/browse')), scope)
+  vm.runInNewContext(source.slice(source.indexOf('  let workspaceSnapshot'), source.indexOf('  const foreignId')) + '\nthis.snapshot = workspaceDirectoryStore.getSnapshot', scope)
+  const first = scope.readProjectHosts(), second = scope.readProjectHosts()
+  assert.equal(first, second)
+  const response = current => ({ ok: true, json: async () => ({ current, hosts: [] }) })
+  reads[0].gate.resolve(response('local')); await first
+  const local = scope.refreshWorkspaceDirectory()
+  transport.current = 'ssh'
+  const remote = scope.refreshWorkspaceDirectory()
+  assert.deepEqual(reads.map(x => x.url), [
+    '/api/kode/project-hosts?current=local',
+    '/api/kode/project-hosts?view=directory&current=local',
+    '/api/kode/project-hosts?view=directory&current=ssh',
+  ])
+  reads[2].gate.resolve(response('ssh')); await remote
+  reads[1].gate.resolve(response('local')); await local
+  assert.equal(scope.snapshot().current, 'ssh')
+})
+
+test('runtime changes re-read the observed Agent directory and leave prior sessions lazy', async () => {
+  const calls = []
+  const scope = { stores: new Map(), startupRetryDelays: [], call: async (_, id) => { calls.push(id); return {} } }
+  vm.runInNewContext(source.slice(source.indexOf('  function directory(id'), source.indexOf('  const catalogBlank')), scope)
+  const first = scope.directory('one', 'local'), second = scope.directory('two', 'local')
+  await first.load(); await second.load()
+  calls.length = 0
+  const stop = second.subscribe(() => {})
+  first.refreshIfObserved(); second.refreshIfObserved()
+  assert.deepEqual(calls, ['two'])
+  stop(); await first.load()
+  assert.deepEqual(calls, ['two', 'one'])
 })

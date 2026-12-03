@@ -136,11 +136,16 @@
     return capable ? tree : disableSteering(tree)
   }
   function useDirectory(sessionId, sessions, host = transport?.current ?? 'local') {
-    const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
-    const id = sessionId ?? Object.values(listed.byId).find(s => s.blank && (s.retainedBy.mainView ?? 0) > 0)?.id
-    const selection = listed.byId[id]?.projectionValues?.modelSelection
-    const selected = selection?.pending ?? selection?.next ?? selection?.lastUsed
-    const selectedKey = `${selected?.provider ?? ''}/${selected?.model ?? ''}/${selected?.reasoningEffort ?? ''}`
+    const id = useSyncExternalStore(sessionId ? emptyAvatarSubscribe : sessions.list.subscribe, () =>
+      sessionId ?? Object.values(sessions.list.getSnapshot().byId).find(s => s.blank && (s.retainedBy.mainView ?? 0) > 0)?.id)
+    const readModel = () => {
+      const selection = sessions.list.getSnapshot().byId[id]?.projectionValues?.modelSelection
+      return selection?.pending ?? selection?.next ?? selection?.lastUsed
+    }
+    const selectedKey = useSyncExternalStore(sessions.list.subscribe, () => {
+      const model = readModel()
+      return `${model?.provider ?? ''}/${model?.model ?? ''}/${model?.reasoningEffort ?? ''}`
+    })
     const store = directory(id, host), state = useSyncExternalStore(store.subscribe, store.getSnapshot)
     useEffect(() => {
       let alive = true
@@ -148,6 +153,7 @@
         await store.load()
         let value = store.getSnapshot().data
         if (alive && id && catalogBlank(sessions, id) && value?.defaultProfileId && !value.binding && value.canChangeAgent) {
+          const selected = readModel()
           const fallback = value.profiles.find(p => p.id === value.configuredDefaultProfileId) ?? value.profiles.find(p => selected?.provider === 'kode-agent-' + p.id) ?? value.profiles.find(p => p.id === value.defaultProfileId)
           if (fallback) { await store.operate({ action: 'select', sessionId: id, profileId: fallback.id }); value = store.getSnapshot().data }
         }

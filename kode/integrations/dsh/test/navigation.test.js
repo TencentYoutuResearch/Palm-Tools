@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { openSessionTarget, openWorkspaceTarget } from '../packages/transport/navigation.js'
+import { openSessionTarget, openWorkspaceTarget, waitForWorkspaceBaseline } from '../packages/transport/navigation.js'
 
 test('resume unarchives the original session before navigation, so archive reconciliation cannot clear it', async () => {
   let archived = true, selected = 'current', refreshed = false, oldDraftCancelled = false
@@ -50,13 +50,13 @@ test('a directory-only workspace is admitted before the native Agent picker star
         assert.ok(items.some(row => row.workspaceId === id))
         actions.push(['start', id, draft])
       },
-      openWorkspace(id) { actions.push(['open', id]) },
+      openWorkspace(id, _, preset) { actions.push(['open', id, preset]) },
     },
   }
   const ctx = { get: name => services[name] }, signal = new AbortController().signal
   await openWorkspaceTarget(ctx, { workspaceId: 'directory-id', workspacePath: workspace.path, startSession: true, options }, signal)
   await openWorkspaceTarget(ctx, { workspaceId: workspace.workspaceId, workspacePath: workspace.path }, signal)
-  assert.deepEqual(actions, [['admit', { path: workspace.path }], ['start', workspace.workspaceId, options], ['open', workspace.workspaceId]])
+  assert.deepEqual(actions, [['admit', { path: workspace.path }], ['open', workspace.workspaceId, options], ['open', workspace.workspaceId, undefined]])
 })
 
 test('a superseded workspace lookup cannot start a session on the new Host', async () => {
@@ -96,5 +96,61 @@ test('a workbench-only row is admitted by its exact native Host identity before 
   await assert.rejects(open({ sessionId: 'wrong' }), /找不到/)
   await open({ sessionId: 'original' })
   await open()
-  assert.deepEqual(calls, ['refresh', 'lookup', 'refresh', 'lookup', 'open', 'open'])
+  assert.deepEqual(calls, ['lookup', 'refresh', 'lookup', 'open', 'open'])
+})
+
+test('opening an SSH workspace draft waits for native creation and reports rejection', async () => {
+  const gate = Promise.withResolvers()
+  const ctx = { get: key => key === 'workspaces'
+    ? { list: { getSnapshot: () => ({ items: [{ workspaceId: 'coding' }] }) } }
+    : { openWorkspace: id => { assert.equal(id, 'coding'); return gate.promise },
+        startSession() { assert.fail('fire-and-forget creation hides failures') } } }
+  const open = options => openWorkspaceTarget(ctx, { workspaceId: 'coding', startSession: true, options }, new AbortController().signal)
+  const result = assert.rejects(open(), /remote session unavailable/)
+  const fromPicker = assert.rejects(open({ clearPreviousDraft: false }), /remote session unavailable/)
+  gate.reject(new Error('remote session unavailable'))
+  await Promise.all([result, fromPicker])
+})
+
+test('native draft initialization still owns prompt and replacement semantics', async () => {
+  const ctx = { get: key => key === 'workspaces'
+    ? { list: { getSnapshot: () => ({ items: [{ workspaceId: 'coding' }] }) } }
+    : { startSession: (id, options) => ({ id, options }), openWorkspace: () => assert.fail('lost draft initialization') } }
+  for (const options of [{ prompt: '', whenDraftExists: 'keep' }, { clearPreviousDraft: true }, { whenDraftExists: 'replace', agentPreset: 'tcodex' }]) {
+    assert.deepEqual(await openWorkspaceTarget(ctx, { workspaceId: 'coding', startSession: true, options }, new AbortController().signal), { id: 'coding', options })
+  }
+})
+
+test('a ready workspace snapshot from the previous host cannot admit a draft', async () => {
+  const previous = [{ workspaceId: 'local' }]
+  let state = { phase: 'ready', state: 'idle', items: previous }, listener
+  const list = { getSnapshot: () => state, subscribe(fn) { listener = fn; return () => { listener = null } } }
+  let ready = false
+  const pending = waitForWorkspaceBaseline(list, previous, new AbortController().signal).then(() => { ready = true })
+  state = { ...state, state: 'loading' }; listener()
+  await Promise.resolve(); assert.equal(ready, false)
+  state = { phase: 'ready', state: 'idle', items: [{ workspaceId: 'coding' }] }; listener()
+  await pending; assert.equal(listener, null)
+})
+
+test('an older Host can admit a missing cold row through its catalog', async () => {
+  const byId = {}, actions = []
+  const sessions = {
+    list: { getSnapshot: () => ({ byId }) },
+    handleSessionAdded() { assert.fail('unsupported exact response') },
+    async refresh() { actions.push('catalog'); byId.cold = { id: 'cold' } },
+  }
+  const services = { sessions, layout: { beginNavigation() {} }, uiWorkspace: { openSession(id) { actions.push(id) } } }
+  await openSessionTarget({ get: name => services[name] }, { sessionId: 'cold' }, new AbortController().signal,
+    async () => { actions.push('lookup'); return { ok: false, json: async () => { throw new SyntaxError('HTML') } } })
+  assert.deepEqual(actions, ['lookup', 'catalog', 'cold'])
+})
+
+test('a superseded exact lookup cannot admit its row or navigate', async () => {
+  const stop = new AbortController(), gate = Promise.withResolvers()
+  const sessions = { list: { getSnapshot: () => ({ byId: {} }) }, refresh: assert.fail, handleSessionAdded: assert.fail }
+  const result = openSessionTarget({ get: name => name === 'sessions' ? sessions : undefined }, { sessionId: 'one' }, stop.signal, () => gate.promise)
+  stop.abort(new Error('superseded'))
+  gate.resolve({ ok: true, json: async () => ({ summary: { sessionId: 'one' } }) })
+  await assert.rejects(result, /superseded/)
 })

@@ -57,7 +57,11 @@
       return () => { unsubscribe(); restore() }
     })
   }
-  const fetchHost = (url, options, host) => transport ? transport.fetch(url, options, host) : fetch(url, options)
+  const fetchHost = async (url, options, host) => {
+    if (transport) return transport.fetch(url, options, host)
+    if (host && host !== 'local') throw new Error('SSH 主机连接尚未就绪，请重试。')
+    return fetch(url, options)
+  }
   const switchHost = (id, target) => { if (!transport) throw new Error('Kode 主机传输插件尚未就绪。'); return transport.select(id, target) }
   async function call(body, sessionId, refresh = false, host, configurationOnly = false, profileId) {
     const response = await fetchHost(body ? API : `${API}?session_id=${encodeURIComponent(sessionId ?? '')}${refresh ? '&refresh=1' : ''}${configurationOnly ? '&configuration=1' : ''}${profileId ? `&profile_id=${encodeURIComponent(profileId)}` : ''}`, {
@@ -90,6 +94,7 @@
       const listeners = new Set(), publish = patch => { snapshot = { ...snapshot, ...patch }; for (const fn of listeners) fn() }
       const store = {
         subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, getSnapshot: () => snapshot,
+        refreshIfObserved() { if (listeners.size) void store.load() },
         load: (refresh = false) => pending ??= (async () => {
           const ticket = ++revision
           const delays = host === 'local' && !snapshot.data ? startupRetryDelays : []
@@ -115,16 +120,19 @@
             const result = await call(body, id, false, host)
             if (result.rebound) {
               const ui = avatarContext?.get('uiWorkspace')
-              if (ui) {
+              if (ui && (transport?.current ?? 'local') === host) {
                 ui.clearMain()
-                await avatarContext.sessions.refresh()
                 await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-                await ui.openSession(id)
+                const selectedElsewhere = Object.values(avatarContext.sessions.list.getSnapshot().byId).some(row => row.id !== id && row.retainedBy?.mainView > 0)
+                if ((transport?.current ?? 'local') === host && avatarContext.get('uiWorkspace') === ui && !selectedElsewhere) {
+                  if (transport) await switchHost(host, { sessionId: id })
+                  else { await avatarContext.sessions.refresh(); await ui.openSession(id) }
+                }
               }
             }
             await pending
             await store.load()
-            if (['save', 'remove'].includes(body.action)) for (const other of stores.values()) if (other !== store) void other.load()
+            if (['save', 'remove'].includes(body.action)) for (const other of stores.values()) if (other !== store) other.refreshIfObserved()
             return result
           } catch (error) { publish({ error: error.message }); throw error }
           finally { publish({ busy: false }) }

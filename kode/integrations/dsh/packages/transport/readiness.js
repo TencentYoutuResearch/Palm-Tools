@@ -4,7 +4,16 @@ export async function waitForSessionService(fetcher,signal,{timeoutMs=15000,retr
   const deadline=Date.now()+timeoutMs
   while(!signal.aborted && Date.now()<deadline){
     try{
-      const response=await fetcher('/api/kode/project-hosts',{method:'GET',credentials:'same-origin',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,deadline-Date.now()))])})
+      const options = {
+        method: 'GET', credentials: 'same-origin', cache: 'no-store',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]),
+      }
+      let response = await fetcher('/api/kode/session-ready', options)
+      if (response.status === 204) return true
+      // Older Hosts have no probe. Some carriers return their HTML shell for unknown paths.
+      if (response.status === 404 || response.status === 405 || response.ok) {
+        response = await fetcher('/api/kode/project-hosts', options)
+      }
       if(response.ok)return true
       // Authentication and configuration errors belong to the normal carrier.
       if(response.status!==404 && response.status!==503)return false

@@ -2,15 +2,40 @@
     const response = await fetch(`/api/kode/project-hosts?current=${encodeURIComponent(transport?.current ?? 'local')}`, { credentials: 'same-origin', cache: 'no-store', ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) })
     const value = await parseHostJson(response)
     if (!response.ok) throw new Error(value.error || '无法连接主机。')
-    if (body?.action === 'save' || body?.action === 'delete') for (const refresh of hostListeners) refresh()
+    if (body?.action === 'save' || body?.action === 'delete') refreshProjectHostReaders()
     return value
   }
   const hostListeners = new Set()
   // Saved hosts are this computer's own list: later mounts start from the last read instead of "local only".
-  let projectHostsCache
+  let projectHostsCache, projectHostsRead
+  function refreshProjectHostReaders() {
+    projectHostsRead = undefined
+    for (const refresh of hostListeners) refresh()
+  }
+  function readProjectHosts() {
+    const host = transport?.current ?? 'local'
+    if (projectHostsRead?.host === host) return projectHostsRead.promise
+    const read = { host }
+    projectHostsRead = read
+    read.promise = projectCall().finally(() => { if (projectHostsRead === read) projectHostsRead = undefined })
+    return read.promise
+  }
   function useProjectHosts() {
     const [data, setData] = useState(() => projectHostsCache ?? { current: 'local', hosts: [{ id: 'local', name: '此计算机' }] }), [error, setError] = useState('')
-    useEffect(() => { let alive = true; const refresh = () => { void projectCall().then(value => { projectHostsCache = value; if (alive) { setData(value); setError('') } }, error => { if (alive) setError(error.message) }) }; const unsubscribe = transport?.subscribe(refresh); hostListeners.add(refresh); refresh(); return () => { alive = false; unsubscribe?.(); hostListeners.delete(refresh) } }, [])
+    useEffect(() => {
+      let revision = 0
+      const refresh = async () => {
+        const ticket = ++revision, host = transport?.current ?? 'local'
+        try {
+          const value = await readProjectHosts()
+          if (ticket !== revision || host !== (transport?.current ?? 'local')) return
+          projectHostsCache = value
+          setData(value); setError('')
+        } catch (error) { if (ticket === revision) setError(error.message) }
+      }
+      hostListeners.add(refresh); void refresh()
+      return () => { revision++; hostListeners.delete(refresh) }
+    }, [])
     return { data, setData, error, setError, loaded: projectHostsCache !== undefined }
   }
   // Use the shipped native/browse flow without recursing into our project dialog.
@@ -30,7 +55,7 @@
       const events = new EventSource(transport ? transport.path(`/api/kode/project-hosts?deployment=${encodeURIComponent(job.id)}&events=1`, 'local') : `/api/kode/project-hosts?deployment=${encodeURIComponent(job.id)}&events=1`)
       events.onmessage = event => {
         const value = JSON.parse(event.data); setJob(value); setError(value.error ?? '')
-        if (value.status !== 'running') { events.close(); setBusy(false); for (const refresh of hostListeners) refresh(); void refreshWorkspaceDirectory() }
+        if (value.status !== 'running') { events.close(); setBusy(false); refreshProjectHostReaders(); void refreshWorkspaceDirectory() }
       }
       events.onerror = () => setError('进度连接暂时中断，正在重连；部署仍在继续。')
       return () => events.close()
@@ -82,34 +107,87 @@
   const workspaceListeners = new Set()
   const workspaceDirectoryStore = { subscribe: fn => { workspaceListeners.add(fn); return () => workspaceListeners.delete(fn) }, getSnapshot: () => workspaceSnapshot }
   async function refreshWorkspaceDirectory() {
-    if (workspacePending) return workspacePending
-    workspacePending = (async () => {
+    const host = transport?.current ?? 'local'
+    if (workspacePending?.host === host) return workspacePending.promise
+    const read = { host }
+    workspacePending = read
+    read.promise = (async () => {
       try {
-        const response = await fetch(`/api/kode/project-hosts?view=directory&current=${encodeURIComponent(transport?.current ?? 'local')}`, { credentials: 'same-origin', cache: 'no-store' })
+        const response = await fetch(`/api/kode/project-hosts?view=directory&current=${encodeURIComponent(host)}`, { credentials: 'same-origin', cache: 'no-store' })
         if (!response.ok) throw new Error('会话目录暂不可用')
-        workspaceSnapshot = { ...await parseHostJson(response), error: '' }
-      } catch (error) { workspaceSnapshot = { ...workspaceSnapshot, error: error.message } }
-      finally { workspacePending = undefined; for (const listener of workspaceListeners) listener() }
+        const value = await parseHostJson(response)
+        if (workspacePending === read) workspaceSnapshot = { ...value, settledHost: host, error: '' }
+      } catch (error) {
+        if (workspacePending === read) workspaceSnapshot = { ...workspaceSnapshot, settledHost: host, error: error.message }
+      } finally {
+        if (workspacePending === read) {
+          workspacePending = undefined
+          for (const listener of workspaceListeners) listener()
+        }
+      }
     })()
-    return workspacePending
+    return read.promise
   }
   function useWorkspaceDirectory() {
-    const data = useSyncExternalStore(workspaceDirectoryStore.subscribe, workspaceDirectoryStore.getSnapshot)
-    useEffect(() => { void refreshWorkspaceDirectory() }, [])
-    return data
+    // The shared catalog subscription loads on startup, membership changes and polling.
+    return useSyncExternalStore(workspaceDirectoryStore.subscribe, workspaceDirectoryStore.getSnapshot)
   }
   const foreignId = (hostId, id) => `kode-host:${encodeURIComponent(hostId)}/${encodeURIComponent(id)}`
+  function workspacePreferenceKeys(state) {
+    // The native store publishes new maps even for a no-op prune. Subscribe
+    // only to their keys so expanding or reordering a group cannot trigger it.
+    return JSON.stringify([...new Set([...Object.keys(state.groupExpansion ?? {}), ...Object.keys(state.sessionOrderByAccount ?? {})])].sort())
+  }
+  function workspacePreferenceActions(actions, native, directory, hostId, savedKeys) {
+    if (!actions?.retainAccountKeys) return actions
+    return { ...actions, retainAccountKeys(renderedKeys) {
+      if (!hostId || directory.settledHost !== hostId || directory.current !== hostId || directory.error ||
+          native.phase !== 'ready' || native.state !== 'idle' || !directory.hosts.some(host => host.id === hostId)) return
+      const saved = JSON.parse(savedKeys)
+      if (!saved.length) return
+      const keep = new Set(renderedKeys), unavailable = []
+      const includeWorkspace = (host, id) => {
+        // The active Host uses raw IDs; the same workspace is qualified when
+        // browsing from a different Host. Both forms can have preferences.
+        keep.add(id)
+        keep.add(foreignId(host, id))
+      }
+      for (const row of native.items) includeWorkspace(hostId, row.workspaceId)
+      const now = Date.now()
+      for (const host of directory.hosts) {
+        keep.add(`kode-host-status:${encodeURIComponent(host.id)}`)
+        for (const row of host.workspaces ?? []) includeWorkspace(host.id, row.id)
+        // ProjectHosts serves the previous SSH directory while its 10s cache
+        // revalidates. Only the local read and the active native baseline are live.
+        const age = now - host.checkedAt
+        const fresh = host.id === 'local' || host.id === hostId || (age >= 0 && age < 10_000)
+        if (!fresh || host.status !== 'online' || !Array.isArray(host.workspaces)) unavailable.push(`kode-host:${encodeURIComponent(host.id)}/`)
+      }
+      if (unavailable.length) {
+        // An unavailable Host can own an unqualified saved ID, even while a
+        // different Host is active. Its absence is only conclusive on reconnect.
+        for (const key of saved) {
+          if (key.startsWith('kode-host-status:')) continue
+          if (!key.startsWith('kode-host:') || unavailable.some(prefix => key.startsWith(prefix))) keep.add(key)
+        }
+      }
+      if (saved.some(key => !keep.has(key))) actions.retainAccountKeys([...keep])
+    } }
+  }
   const cssString = value => `"${Array.from(String(value), ch => `\\${ch.codePointAt(0).toString(16)} `).join('')}"`
   const avatarStateRank = { ongoing: 1, done: 2, awaiting: 3 }
   function preferredAvatarState(...states) {
     return states.reduce((preferred, state) => (avatarStateRank[state] ?? 0) > (avatarStateRank[preferred] ?? 0) ? state : preferred, undefined)
   }
+  function rowActivityState(row, status) {
+    if (status ? status.pendingInteraction : row.pendingInteraction) return 'awaiting'
+    if (status?.running ?? row.running) return 'ongoing'
+    if (status?.completionUnread ?? row.completed) return 'done'
+  }
   function sessionStateMap(rows, statuses) {
     const states = new Map()
     for (const [id, row] of Object.entries(rows)) {
-      const status = statuses.get(id), running = status?.running ?? row.running, completed = status?.completionUnread ?? row.completed, awaiting = status ? status.pendingInteraction : row.pendingInteraction
-      // A previous unread completion can remain set after the next turn starts.
-      const state = awaiting ? 'awaiting' : running ? 'ongoing' : completed ? 'done' : undefined
+      const state = rowActivityState(row, statuses.get(id))
       if (state) states.set(id, state)
     }
     return states
@@ -139,7 +217,7 @@
         const key = `${host.id}:${id}`
         if (hidden.has(id) || (row.blank && !(own && (statuses.get(id)?.running || statuses.get(id)?.pendingInteraction))) || seen.has(key)) continue
         seen.add(key)
-        const state = sessionStateMap({ [id]: row }, own ? statuses : new Map()).get(id)
+        const state = rowActivityState(row, own ? statuses.get(id) : undefined)
         if (state) counts[state]++
       }
     }
@@ -254,6 +332,44 @@
         return createPortal(h('span', { className: 'kode-workspace-status', 'data-status': preferredAvatarState(item.ongoing ? 'ongoing' : undefined, item.done ? 'done' : undefined, item.awaiting ? 'awaiting' : undefined), role: 'img', 'aria-label': label, title: label }), item.seat, `workspace:${item.id}`)
       }))
   }
+  // Alpha.3 publishes a new session list when a command catalog (or another
+  // background consumer) takes or releases a reference. Only mainView is
+  // visible in the workspace tree. Let other reference counts pass without
+  // rebuilding the tree, while forwarding every change to the actual rows.
+  function sameWorkspaceSessionList(before, next) {
+    if (before === next) return true
+    if (before.ids !== next.ids || before.phase !== next.phase ||
+        before.projectionsBySession !== next.projectionsBySession) return false
+    if (before.byId === next.byId) return true
+    return Object.keys(before.byId).length === Object.keys(next.byId).length &&
+      Object.entries(next.byId).every(([id, row]) => {
+        const previous = before.byId[id]
+        if (previous === row) return true
+        if (!previous || previous.retainedBy?.mainView !== row.retainedBy?.mainView) return false
+        const fields = Object.keys(row)
+        return fields.length === Object.keys(previous).length && fields.every(key =>
+          key === 'retainedBy' || (Object.hasOwn(previous, key) && Object.is(previous[key], row[key])))
+      })
+  }
+  // The native catalogs and the saved CLI directory are independent. A cold
+  // native list may already contain the restored session while both still load.
+  function useWorkspaceFirstPaint(host, sessions, workspaces, directory) {
+    const nativeReady = sessions.phase !== 'pending' && workspaces.phase !== 'pending'
+    const directorySettled = directory.settledHost === host
+    const ownDirectory = directorySettled && !directory.error && directory.current === host &&
+      directory.hosts.some(row => row.id === host && row.status === 'online')
+    const ready = directorySettled && (nativeReady || workspaces.state === 'error')
+    const [presented, setPresented] = useState(ready)
+    useEffect(() => {
+      if (presented) return
+      if (ready) { setPresented(true); return }
+      // If one service stalls, the usable catalog must remain reachable.
+      if (!nativeReady && !ownDirectory) return
+      const timer = setTimeout(() => setPresented(true), 2500)
+      return () => clearTimeout(timer)
+    }, [host, presented, ready, nativeReady, ownDirectory])
+    return presented
+  }
   function FederatedWorkspaceBrowser({ native, slots, ...props }) {
     const treeRoot = React.useRef(null)
     const data = useWorkspaceDirectory(), [error, setError] = useState(''), [notice, setNotice] = useState(null), [busy, setBusy] = useState(false), [resumeTarget, setResumeTarget] = useState(null), [resumeQuery, setResumeQuery] = useState('')
@@ -284,9 +400,10 @@
     }
     const closeResume = () => { resumeRequest.current?.abort(); setResumeTarget(null) }
     useEffect(() => () => resumeRequest.current?.abort(), [])
-    const source = props.useSessions(state => state), workspaceSource = props.useWorkspaces(state => state)
+    const source = props.useSessions(state => state, sameWorkspaceSessionList), workspaceSource = props.useWorkspaces(state => state)
     const previousMembers = React.useRef(null)
     const currentHost = transport?.current ?? data.current
+    const firstPaint = useWorkspaceFirstPaint(currentHost, source, workspaceSource, data)
     const rememberHost = currentHost === data.current && !transport?.getSnapshot?.().switching ? currentHost : null
     const bots = useBots()
     const accountDevices = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
@@ -294,8 +411,12 @@
       ? accountDevices.devices.find(d => d.device_id === accountDevices.activeDeviceId) ?? { device_id: accountDevices.activeDeviceId, name: accountDevices.activeDeviceId, online: false }
       : null
     const archivedFilter = props.useStore?.(state => state.archivedFilter) ?? 'default'
-    const liveSessionKey = source.ids.filter(id => !source.byId[id]?.blank).join('\0')
-    useEffect(() => { void refreshWorkspaceDirectory() }, [workspaceSource.archivedSessionIds, liveSessionKey])
+    const savedWorkspaceKeys = props.useStore?.(workspacePreferenceKeys) ?? '[]'
+    const workspaceActions = React.useMemo(() => workspacePreferenceActions(props.actions, workspaceSource, data, rememberHost, savedWorkspaceKeys),
+      [props.actions, workspaceSource, data, rememberHost, savedWorkspaceKeys])
+    const liveSessionKey = source.ids.filter(id => !source.byId[id]?.blank).sort().join('\0')
+    const archivedSessionKey = workspaceSource.archivedSessionIds.join('\0')
+    useEffect(() => { void refreshWorkspaceDirectory() }, [archivedSessionKey, liveSessionKey])
     const sessionStatusSource = avatarContext?.get?.('uiSession')?.sessionStatus
     const sessionStatuses = useSyncExternalStore(sessionStatusSource?.subscribe ?? emptyAvatarSubscribe, sessionStatusSource?.getSnapshot ?? emptyAvatarSnapshot)
     const merged = React.useMemo(() => {
@@ -462,7 +583,7 @@
         }
         await switchHost(id, target)
         if (historyNotice) notify(historyNotice, historyWarning)
-        void refreshWorkspaceDirectory()
+        if (target.resume || target.selection || imported?.reloaded) void refreshWorkspaceDirectory()
         return true
       } catch (error) {
         if (target.resume) setError(error.message)
@@ -521,7 +642,9 @@
       const selector = `[data-row-key=${cssString('session:'+id)}]>span:nth-child(3)`
       return `${selector}{font-size:0;visibility:hidden}${selector}::after{content:"已保存";font-size:12px;visibility:visible}`
     }).join('\n')
-    return h('div', { className: 'kode-unified-workspaces', 'aria-busy': busy, ref: treeRoot },
+    const waitingForTree = !firstPaint && !activeRemoteDevice && props.wide !== false
+    return h('div', { className: 'kode-unified-workspaces', 'aria-busy': busy || waitingForTree, 'data-kode-tree-pending': waitingForTree || undefined, ref: treeRoot },
+      waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
       !activeRemoteDevice && h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
         archivedSessionIds: merged.workspaces.archivedSessionIds }),
       !activeRemoteDevice && h('style', null, remoteCss + savedCss),
@@ -529,7 +652,7 @@
         onDone: () => setNotice(current => current?.id === notice.id ? null : current) }),
       activeRemoteDevice
         ? h(RemoteDeviceSidebar, { device: activeRemoteDevice, wide: props.wide !== false })
-        : h(native, { ...props, useSessions: selector => selector(merged.sessions), useWorkspaces: selector => selector(merged.workspaces), open, renderSlot, requestSessionRename: requestRename,
+        : h(native, { ...props, actions: workspaceActions, useSessions: selector => selector(merged.sessions), useWorkspaces: selector => selector(merged.workspaces), open, renderSlot, requestSessionRename: requestRename,
         startSession: (id, options) => {
           const route = merged.routes.get(id)
           if (route?.placeholder) return void navigate(route.hostId, { create: true })

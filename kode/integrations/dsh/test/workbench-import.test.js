@@ -498,11 +498,83 @@ test('opening the active local DSH owner uses its native composer without import
 test('directory admission retrieves the exact Host summary without activating an Agent', async () => {
   const summary = { sessionId: 'handoff', agentAvailable: true, running: false, updatedAt: 123 }
   const directory = new NativeSessionDirectory({ get(name) {
-    assert.equal(name, 'sessionController')
-    return { list: async () => ({ items: [summary] }) }
+    if (name === 'sessionController') return { list: async () => ({ items: [summary] }) }
   } })
   assert.deepEqual(await directory.open({ sessionId: 'handoff', lookupOnly: true }), { sessionId: 'handoff', summary })
   await assert.rejects(directory.open({ sessionId: 'other', lookupOnly: true }), /找不到此会话/)
+})
+
+test('exact directory lookup reads one live or cold native row and respects archive and access state', async () => {
+  const signal = new AbortController().signal
+  const calls = [], sessions = new Map([['live', { id: 'live' }]])
+  const services = {
+    sessions, remoteAccess: { allows: ({ kind, id }) => kind === 'session' && id !== 'hidden' },
+    workspaceRegistry: { archivedSessionIds: ['cold'] },
+    sessionController: {
+      list: () => assert.fail('exact lookup must not enumerate sessions'),
+      listState: {
+        summaryFor: session => ({ sessionId: session.id, agentAvailable: true }),
+        summarizeCold: record => ({ sessionId: record.header.id, agentAvailable: false }),
+      },
+    },
+    sessionPersistence: { async stat(id, options) {
+      assert.equal(options.signal, signal)
+      calls.push(id)
+      if (id === 'absent') return
+      if (id === 'activated') sessions.set(id, { id })
+      return { header: { id, ...(id === 'no-cwd' ? {} : { cwd: '/workspace' }) } }
+    } },
+  }
+  const directory = new NativeSessionDirectory({ get: name => services[name] })
+  const lookup = id => directory.open({ sessionId: id, lookupOnly: true }, signal)
+  assert.equal((await lookup('live')).summary.agentAvailable, true)
+  const cold = await lookup('cold')
+  assert.deepEqual(cold, { sessionId: 'cold', summary: { sessionId: 'cold', agentAvailable: false }, archived: true })
+  assert.equal((await lookup('activated')).summary.agentAvailable, true)
+  for (const id of ['hidden', 'absent', 'no-cwd']) await assert.rejects(lookup(id), /找不到此会话/)
+  assert.deepEqual(calls, ['cold', 'activated', 'absent', 'no-cwd'])
+})
+
+test('opening a bound sidebar session refreshes its explicit copy without catalog scans or alias ranking', async () => {
+  const profile = { id: 'code', type: 'codex', name: 'Codex' }
+  const binding = { threadId: 'thread', profile }
+  const services = {
+    sessions: new Map([['clicked', { id: 'clicked' }]]), remoteAccess: { allows: () => true },
+    workspaceRegistry: { archivedSessionIds: [] },
+    kodeAgents: { profiles: { bindings: { clicked: binding, newer: binding }, binding: id => id === 'clicked' ? binding : undefined, list: () => [profile] } },
+    sessionController: {
+      list: () => assert.fail('must not enumerate unrelated sessions or rank alternate copies for this refresh'),
+      listState: {
+        summaryFor: session => ({ sessionId: session.id, cwd: '/tmp/project', running: false }),
+        summarizeCold() {},
+      },
+    },
+  }
+  let live = []
+  const directory = new NativeSessionDirectory({ get: name => services[name] }, { call: async path => {
+    if (path.endsWith('/runtime/sessions')) return { sessions: live }
+    if (path.endsWith('/documents/agents')) return { value: { desktop_ids: { code: 'code' } } }
+    assert.ok(path.endsWith('/session-index'), 'sidebar opens must not enumerate the workbench catalog')
+    return { revision: 1, value: {} }
+  } })
+  assert.deepEqual(await directory.open({ sessionId: 'clicked' }), { sessionId: 'clicked', historyPending: true })
+  live = [{ runtime: 'dsh', backend_key: 'code', native_thread_id: 'thread', owner_alive: true, runtime_session_id: 'other-host', status: 'busy' }]
+  assert.deepEqual(await directory.open({ sessionId: 'clicked' }), { sharedSession: live[0], imported: false })
+})
+
+test('an aborted exact summary lookup does not publish the cold row', async () => {
+  const abort = new AbortController()
+  const services = {
+    sessions: new Map(), remoteAccess: { allows: () => true },
+    sessionController: { listState: { summaryFor() {}, summarizeCold: () => assert.fail('aborted read') } },
+    sessionPersistence: { async stat(id, { signal }) {
+      assert.equal(signal, abort.signal)
+      abort.abort(new Error('left Host'))
+      return { header: { id, cwd: '/workspace' } }
+    } },
+  }
+  const directory = new NativeSessionDirectory({ get: name => services[name] })
+  await assert.rejects(directory.open({ sessionId: 'cold', lookupOnly: true }, abort.signal), /left Host/)
 })
 
 test('fresh import retiring a bot main session updates the bot main_session pointer to the new copy', async () => {
@@ -572,3 +644,92 @@ test('fresh import retiring a bot main session updates the bot main_session poin
   }])
 })
 
+
+test('cold metadata sync batches catalog and index work, retries conflicts and skips unchanged writes', async () => {
+  const rows = Array.from({ length: 100 }, (_, i) => ({
+    sessionId: `local-${i}`, cwd: '/project', updatedAt: 1000 + i,
+    projections: { values: { title: `Session ${i}` } },
+  }))
+  const profile = { id: 'builtin-codex', name: 'Codex', type: 'codex' }
+  const profiles = { binding: id => ({ profile, threadId: `cli-${id}` }) }
+  const controller = { list: async () => ({ items: rows }) }
+  let state = { version: 1 }, revision = 0, conflict = true
+  const counts = { catalogs: 0, reads: 0, writes: 0 }
+  const client = { async call(path, body) {
+    if (path.endsWith('/catalog')) { counts.catalogs++; return { agent_ids: { 'builtin-codex': 'codex' } } }
+    if (path.endsWith('/workspaces')) return { value: {} }
+    assert.ok(path.endsWith('/session-index'))
+    if (!body) { counts.reads++; return { value: structuredClone(state), revision } }
+    counts.writes++
+    if (conflict) {
+      conflict = false
+      state.unrelatedSetting = 'keep'
+      revision++
+      throw new Error('configuration changed')
+    }
+    assert.equal(body.expected_revision, revision)
+    revision++
+    state = structuredClone(body.value)
+    return { value: state, revision }
+  } }
+  await syncNativeTabs(controller, client, profiles)
+  assert.deepEqual(counts, { catalogs: 2, reads: 2, writes: 2 })
+  assert.equal(state.unrelatedSetting, 'keep')
+  assert.deepEqual(state.native_sessions.map(row => row.dsh_session_id), rows.map(row => row.sessionId))
+  await syncNativeTabs(controller, client, profiles)
+  assert.deepEqual(counts, { catalogs: 3, reads: 3, writes: 2 }, 'an unchanged restart writes nothing')
+})
+
+test('saved sidebar tab reads its own binding without requesting agent mappings or a catalog', async () => {
+  const h = importFixture({ cached: true })
+  const profile = { id: 'team-profile', type: 'codex' }
+  const tab = { backend_key: 'tcodex', agent_id: profile.id, session_id: 'thread', cwd: '/project', title: 'Saved' }
+  const dir = new NativeSessionDirectory({ get: () => ({ profiles: { list: () => [profile] } }) }, {
+    call: async path => {
+      assert.ok(path.endsWith('/documents/session-index'))
+      return { value: { native_sessions: [h.tab, tab] } }
+    },
+  })
+  assert.deepEqual(await dir.savedTab(profile, tab.session_id, tab.cwd), tab)
+})
+
+test('only overlapping refreshes of the same local copy share its live owner and transcript checks', async () => {
+  const h = importFixture({ cached: true })
+  const runtime = h.ctx.get('kodeAgents')
+  runtime.profiles.bindings = { [h.id]: { threadId: h.tab.session_id, profile: { id: 'kode-codex' } } }
+  runtime.profiles.binding = id => runtime.profiles.bindings[id]
+  h.ctx.get('kodeNativeFactory').appendHistory = () => assert.fail('unavailable transcript is never imported')
+  let owners = 0, transcripts = 0
+  const original = h.client.call
+  h.client.call = async (path, args) => {
+    if (path.endsWith('/runtime/sessions')) owners++
+    if (path.endsWith('/transcript')) { transcripts++; return { available: false } }
+    return original(path, args)
+  }
+  const check = () => importSavedSession(h.ctx, h.client, h.tab, { refreshOnly: true, localSessionId: h.id })
+  const results = await Promise.all([check(), check(), check()])
+  assert.ok(results.every(row => row.sessionId === h.id && row.historyPending))
+  assert.deepEqual([owners, transcripts], [1, 1])
+  await check()
+  assert.deepEqual([owners, transcripts], [2, 2], 'subsequent opens must see current ownership and retry pending history')
+})
+
+
+test('batch reconciliation retains earlier sessions when a later CLI title update is unavailable', async () => {
+  const h = fixture(), original = h.client.call
+  const ids = ['keep-first', 'fails-next']
+  const profiles = { binding: id => ({
+    threadId: id,
+    profile: id === ids[0] ? { id: 'codex', name: 'codex', type: 'codex' } : { id: 'claude', name: 'claude', type: 'claude' },
+  }) }
+  h.client.call = async (path, body) => {
+    if (path.endsWith('/catalog')) return { agent_ids: { codex: 'codex', claude: 'claude' } }
+    if (path.endsWith('/native-title')) throw new Error('native CLI unavailable')
+    return original(path, body)
+  }
+  const controller = { list: async () => ({ items: ids.map(id => ({
+    sessionId: id, cwd: '/project', projections: { values: { title: id } },
+  })) }) }
+  await assert.rejects(syncNativeTabs(controller, h.client, profiles), /native CLI unavailable/)
+  assert.deepEqual(h.state().native_sessions.map(tab => tab.dsh_session_id), [ids[0]])
+})

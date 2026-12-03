@@ -189,7 +189,7 @@
     return { versions, dshVersion, desktopStatus, desktopUpdates, error, pending, operate, outcomes,
       openDesktop: () => Promise.resolve(desktopUpdates.open()).catch(error => setError(error.message)) }
   }
-  function AgentVersionIdentity({ profile, state, type }) {
+  function AgentVersionIdentity({ profile, state, type, access = null }) {
     const desktop = profile.type === 'dsh'
     const status = state.versions?.[profile.id]
     const current = desktop ? state.dshVersion : status?.current
@@ -200,7 +200,8 @@
       h('span', { className: 'kode-agent-name' }, profile.name, type && h(SettingsTag, { tone: type === '自定义' ? 'custom' : 'kind' }, type)),
       h('span', { className: 'kode-agent-version-line' },
         current ? h(SettingsTag, { tone: 'version', 'aria-label': `已安装 ${current}` }, `v${current}`) : h('span', null, state.versions ? issue ?? '版本未知' : '正在读取版本…'),
-        latest ? h(SettingsTag, { tone: 'update', 'aria-label': `可更新到 ${latest}` }, `↑ ${latest}`) : current && issue && h('span', null, issue)))
+        latest ? h(SettingsTag, { tone: 'update', 'aria-label': `可更新到 ${latest}` }, `↑ ${latest}`) : current && issue && h('span', null, issue),
+        access !== null && h(CliAccessStatusTag, { info: access })))
   }
   function AgentUpdateStatus({ profile, state }) {
     const outcome = state.outcomes?.[profile.id]
@@ -235,11 +236,16 @@
     const [draft, setDraft] = useState(() => newDraft()), [saved, setSaved] = useState(false), [formError, setFormError] = useState(''), [deleting, setDeleting] = useState(false), [editing, setEditing] = useState(false)
     const [defaultBusy, setDefaultBusy] = useState(false), [modelProfileId, setModelProfileId] = useState()
     const versionState = useAgentVersions(data?.profiles ?? [], settingsHost)
+    const cliAccess = useCliAccessStates(data?.profiles ?? [], settingsHost)
+    const [accessTarget, setAccessTarget] = useState(null)
+    useEffect(() => setAccessTarget(null), [settingsHost])
+    const accessProfile = accessTarget?.host === settingsHost && data?.profiles.find(profile => profile.id === accessTarget.profileId)
     const harness = data?.profiles?.find(profile => profile.type === 'dsh')
     const customProfiles = (data?.profiles ?? []).filter(p => p.origin !== 'builtin' && p.type !== 'dsh')
-    const identity = (profile, type) => h(AgentVersionIdentity, { profile, state: versionState, type })
+    const identity = (profile, type) => h(AgentVersionIdentity, { profile, state: versionState, type, access: profile.type === 'dsh' ? null : cliAccess.states[profile.id] })
     const updateButton = profile => h(AgentUpdateButton, { profile, state: versionState })
     const updateStatus = profile => h(AgentUpdateStatus, { profile, state: versionState })
+    const accessButton = profile => h(CliAccessRowAction, { profile, info: cliAccess.states[profile.id], onOpen: intent => setAccessTarget({ host: settingsHost, profileId: profile.id, intent }), onRetry: cliAccess.refresh })
     const edit = profile => { setEditing(true); setSaved(false); setFormError(''); setDraft({ ...profile, argsText: JSON.stringify(profile.args ?? []), envText: JSON.stringify(profile.env ?? {}, null, 2) }) }
     const change = patch => { setSaved(false); setDraft(value => ({ ...value, ...patch })) }
     const field = (label, key, props = {}) => h('label', { className: 'kode-field' }, h('span', null, label), h('input', { value: draft[key] ?? '', onChange: e => change({ [key]: e.target.value }), ...props }))
@@ -286,7 +292,7 @@
         ...(data?.profiles ?? []).filter(profile => profile.origin === 'builtin' && profile.type !== 'dsh').map(profile => h('li', { className: 'kode-agent-row', key: profile.id },
           h('div', { className: 'kode-agent-row-head' },
             h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': `设置 ${profile.name} 默认头像`, onClick: () => openAvatarDialog({ profile, host: settingsHost }) }, h(EditableAgentAvatar, { profile, host: settingsHost })),
-            identity(profile), h('div', { className: 'kode-agent-row-actions' }, modelButton(profile), updateButton(profile))), updateStatus(profile), modelEditor(profile))),
+            identity(profile), h('div', { className: 'kode-agent-row-actions' }, modelButton(profile), updateButton(profile), accessButton(profile))), updateStatus(profile), modelEditor(profile))),
         harness && h('li', { className: 'kode-agent-row' },
           h('div', { className: 'kode-agent-row-head' },
             h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': '设置 DeepSeek Harness 默认头像', onClick: () => openAvatarDialog({ profile: harness, host: settingsHost }) }, h(EditableAgentAvatar, { profile: harness, host: settingsHost })),
@@ -299,11 +305,12 @@
           h('div', { className: 'kode-agent-row-head' },
             h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': `设置 ${p.name} 默认头像`, onClick: () => openAvatarDialog({ profile: p, host: settingsHost }) }, h(EditableAgentAvatar, { profile: p, host: settingsHost })),
             identity(p, '自定义'), h('div', { className: 'kode-agent-row-actions' }, modelButton(p),
-              h(Button, { size: 'sm', variant: 'outline', disabled: busy, 'aria-label': `编辑 ${p.name}`, 'aria-expanded': editing && draft.id === p.id, onClick: () => editing && draft.id === p.id ? setEditing(false) : edit(p) }, editing && draft.id === p.id ? '收起' : '编辑'), updateButton(p))),
+              h(Button, { size: 'sm', variant: 'outline', disabled: busy, 'aria-label': `编辑 ${p.name}`, 'aria-expanded': editing && draft.id === p.id, onClick: () => editing && draft.id === p.id ? setEditing(false) : edit(p) }, editing && draft.id === p.id ? '收起' : '编辑'), updateButton(p), accessButton(p))),
           updateStatus(p), modelEditor(p), editing && draft.id === p.id && h('div', { className: 'kode-agent-editor' }, editor))),
       ))),
       h(Button, { variant: 'outline', className: 'kode-agent-add', disabled: busy || !data, onClick: () => edit(newDraft(data?.types)) }, h(IconPlusOutlineRegular, { size: 16 }), '添加 Agent'),
       editing && !draft.id && h('div', { className: 'kode-agent-editor' }, editor),
+      accessProfile && h(CliAuthorizationDialog, { key: `${accessTarget.host}:${accessTarget.profileId}`, target: accessTarget, profile: accessProfile, onClose: () => setAccessTarget(null), onUpdate: cliAccess.update }),
       h(Modal, { open: deleting, title: `删除 ${draft.name}？`, className: 'kode-confirm-dialog', closeLabel: '关闭', onClose: () => setDeleting(false), description: '已有会话不受影响。', footer: h(React.Fragment, null, h(Button, { variant: 'outline', onClick: () => setDeleting(false) }, '取消'), h(Button, { variant: 'primary', disabled: busy, onClick: () => { void store.operate({ action: 'remove', profileId: draft.id }).then(async result => { if (result) { if (data?.selection?.provider === `kode-agent-${draft.id}`) await saveDefaultAgent(settingsHost, null); await store.load(); setDeleting(false); setEditing(false); setSaved(false) } }).catch(error => setFormError(error.message)) } }, '删除配置')) }, h(Failure, { text: error })),
     )
   }
