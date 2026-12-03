@@ -22,7 +22,6 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter/services.dart';
-import 'package:speech_to_text/speech_to_text.dart';
 
 import '../../protocol/attachments.dart';
 import '../../protocol/protocol.dart';
@@ -35,6 +34,7 @@ import 'backend_identity.dart';
 import 'session_appearance.dart';
 import 'composer_attachments.dart';
 import 'message_markdown.dart';
+import 'speech_dictation.dart';
 import 'speech_locale.dart';
 import 'session_send_button.dart';
 import 'session_glass_layout.dart';
@@ -105,19 +105,20 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   bool _interrupting = false;
   bool _permissionMenuOpen = false;
 
+  static const _appChannel = MethodChannel('kode/app');
+
   /// 输入框
   final _inputCtrl = TextEditingController();
+  final _inputScrollCtrl = ScrollController();
   final _inputFocus = FocusNode();
   late final _attachments = ComposerAttachments(
     () => ref.read(apiClientProvider),
   );
-  final _speech = SpeechToText();
-  bool _speechInitialized = false;
-  bool _speechAvailable = false;
-  bool _listening = false;
-  String _speechPrefix = '';
-  String? _speechError;
-  SpeechInputLanguage _speechLanguage = SpeechInputLanguage.mandarin;
+  late final SpeechDictationController _dictation;
+
+  bool get _listening => _dictation.listening || _dictation.starting;
+  String? get _speechError => _dictation.error;
+  SpeechInputLanguage get _speechLanguage => _dictation.language;
 
   bool _historyLoaded = false;
   String? _historyError;
@@ -143,6 +144,10 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     WidgetsBinding.instance.addObserver(this);
     _unreadCountNotifier = ref.read(sessionUnreadCountProvider.notifier)
       ..viewSession(widget.sessionId);
+    _dictation = SpeechDictationController(
+      engine: ref.read(speechDictationEngineProvider)(),
+      onTranscript: _applySpeechTranscript,
+    )..addListener(_handleDictationChanged);
     final draft = ref.read(sessionDraftProvider)[widget.sessionId];
     if (draft != null) {
       _inputCtrl.value = TextEditingValue(
@@ -199,9 +204,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _wsSub?.close();
-    if (_speechInitialized) unawaited(_speech.cancel());
+    _dictation
+      ..removeListener(_handleDictationChanged)
+      ..dispose();
     _inputCtrl.removeListener(_saveDraft);
     _inputCtrl.dispose();
+    _inputScrollCtrl.dispose();
     _inputFocus.removeListener(_handleComposerFocus);
     _inputFocus.dispose();
     _attachments.dispose();
@@ -212,9 +220,38 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   }
 
   void _saveDraft() {
-    ref
-        .read(sessionDraftProvider.notifier)
-        .save(widget.sessionId, _inputCtrl.text);
+    final text = _inputCtrl.text;
+    _dictation.onUserTextChanged(text);
+    ref.read(sessionDraftProvider.notifier).save(widget.sessionId, text);
+  }
+
+  void _applySpeechTranscript(String next) {
+    if (!mounted) return;
+    _inputCtrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+      composing: TextRange.empty,
+    );
+    _scrollComposerToLatest();
+  }
+
+  void _scrollComposerToLatest() {
+    void jumpToEnd() {
+      if (!mounted || !_inputScrollCtrl.hasClients) return;
+      final maxExtent = _inputScrollCtrl.position.maxScrollExtent;
+      if ((_inputScrollCtrl.offset - maxExtent).abs() > 0.5) {
+        _inputScrollCtrl.jumpTo(maxExtent);
+      }
+    }
+
+    jumpToEnd();
+    WidgetsBinding.instance.addPostFrameCallback((_) => jumpToEnd());
+  }
+
+  void _handleDictationChanged() {
+    if (!mounted) return;
+    setState(() {});
+    _scrollComposerToLatest();
   }
 
   void _handleComposerFocus() {
@@ -664,114 +701,33 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       return;
     }
     _dismissKeyboard();
-    if (mounted) setState(() => _speechError = null);
+    await _dictation.start(_inputCtrl.text);
+  }
 
-    try {
-      if (!_speechInitialized) {
-        final available = await _speech.initialize(
-          options: [SpeechToText.androidNoBluetooth],
-          onStatus: (status) {
-            if (!mounted) return;
-            final active = status == SpeechToText.listeningStatus;
-            if (_listening != active) setState(() => _listening = active);
-          },
-          onError: (error) {
-            if (!mounted) return;
-            setState(() {
-              _listening = false;
-              _speechError = error.errorMsg.contains('permission')
-                  ? 'Microphone or speech access is off. Enable it in Settings.'
-                  : 'Voice input stopped. Tap the microphone to try again.';
-            });
-          },
+  Future<void> _stopListening() => _dictation.stop();
+
+  Future<void> _toggleSpeechLanguage() async {
+    unawaited(HapticFeedback.selectionClick());
+    final next = await _dictation.switchLanguage(_inputCtrl.text);
+    if (!mounted) return;
+    if (!_listening) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Voice input: ${next.localeLabel}'),
+            duration: const Duration(milliseconds: 1200),
+          ),
         );
-        if (!mounted) return;
-        setState(() {
-          _speechInitialized = true;
-          _speechAvailable = available;
-        });
-      }
-
-      if (!_speechAvailable) {
-        if (mounted) {
-          setState(
-            () => _speechError =
-                'Speech recognition is not available on this device.',
-          );
-        }
-        return;
-      }
-
-      _speechPrefix = _inputCtrl.text.trimRight();
-      final availableLocales = await _speech.locales();
-      final localeId = resolveSpeechLocaleId(
-        availableLocales.map((locale) => locale.localeId),
-        _speechLanguage,
-      );
-      if (localeId == null) {
-        if (mounted) {
-          setState(
-            () => _speechError =
-                '${_speechLanguage.localeLabel} speech recognition is not available on this device.',
-          );
-        }
-        return;
-      }
-      await _speech.listen(
-        onResult: (result) {
-          if (!mounted) return;
-          final words = result.recognizedWords.trim();
-          if (words.isEmpty) return;
-          final separator = _speechPrefix.isEmpty ? '' : ' ';
-          final next = '$_speechPrefix$separator$words';
-          _inputCtrl.value = TextEditingValue(
-            text: next,
-            selection: TextSelection.collapsed(offset: next.length),
-          );
-        },
-        listenOptions: SpeechListenOptions(
-          listenMode: ListenMode.dictation,
-          localeId: localeId,
-          partialResults: true,
-          cancelOnError: true,
-          autoPunctuation: true,
-          pauseFor: const Duration(seconds: 3),
-          listenFor: const Duration(minutes: 1),
-        ),
-      );
-      if (mounted) setState(() => _listening = _speech.isListening);
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _listening = false;
-          _speechError = 'Could not start voice input. Tap to try again.';
-        });
-      }
     }
   }
 
-  Future<void> _stopListening() async {
-    if (!_speechInitialized) return;
-    await _speech.stop();
-    if (mounted) setState(() => _listening = false);
-  }
-
-  void _toggleSpeechLanguage() {
-    if (_listening) return;
-    final next = _speechLanguage.next;
-    unawaited(HapticFeedback.selectionClick());
-    setState(() {
-      _speechLanguage = next;
-      _speechError = null;
-    });
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          content: Text('Voice input: ${next.localeLabel}'),
-          duration: const Duration(milliseconds: 1200),
-        ),
-      );
+  Future<void> _openSpeechSettings() async {
+    try {
+      await _appChannel.invokeMethod<bool>('openSettings');
+    } on MissingPluginException {
+      // Non-iOS platforms may not register kode/app openSettings.
+    }
   }
 
   Future<void> _chooseModel(String backendKey, String currentModel) async {
@@ -1302,7 +1258,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     VoidCallback? onModelTap,
   }) {
     return ListenableBuilder(
-      listenable: Listenable.merge([_inputCtrl, _attachments]),
+      listenable: Listenable.merge([_inputCtrl, _attachments, _dictation]),
       builder: (context, _) {
         final value = _inputCtrl.value;
         final expanded = _inputFocus.hasFocus;
@@ -1319,8 +1275,13 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                     _VoiceInputRail(
                       listening: _listening,
                       error: _speechError,
+                      permissionDenied: _dictation.permissionDenied,
+                      soundLevel: _dictation.soundLevel,
                       languageLabel: _speechLanguage.localeLabel,
-                      onDismissError: () => setState(() => _speechError = null),
+                      nextLanguageLabel: _speechLanguage.next.compactLabel,
+                      onSwitchLanguage: _toggleSpeechLanguage,
+                      onOpenSettings: _openSpeechSettings,
+                      onDismissError: _dictation.dismissError,
                     ),
                   ComposerAttachmentStrip(attachments: _attachments),
                   Row(
@@ -1335,6 +1296,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                         child: TextField(
                           key: const ValueKey('session-composer-input'),
                           controller: _inputCtrl,
+                          scrollController: _inputScrollCtrl,
                           focusNode: _inputFocus,
                           onChanged: (text) => ref
                               .read(sessionDraftProvider.notifier)
@@ -1343,7 +1305,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                             if (!_permissionMenuOpen) _dismissKeyboard();
                           },
                           minLines: 1,
-                          maxLines: 4,
+                          maxLines: _listening ? 6 : 4,
                           keyboardType: TextInputType.multiline,
                           textInputAction: TextInputAction.newline,
                           decoration: InputDecoration(
@@ -1470,15 +1432,16 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   );
 
   Widget _voiceButton() => _ComposerIconButton(
+    key: const ValueKey('session-composer-voice'),
     icon: _listening ? Icons.stop_rounded : Icons.mic_none_rounded,
     label: _listening
         ? 'Stop ${_speechLanguage.localeLabel} voice input'
         : 'Start ${_speechLanguage.localeLabel} voice input',
-    hint: _listening ? null : 'Long press to switch language',
+    hint: 'Long press to switch language',
     badge: _speechLanguage.compactLabel,
     active: _listening,
     onPressed: _toggleSpeech,
-    onLongPress: _listening ? null : _toggleSpeechLanguage,
+    onLongPress: _toggleSpeechLanguage,
   );
 
   Widget _attachButton() => _ComposerIconButton(
@@ -1611,13 +1574,23 @@ class _ComposerIconButton extends StatelessWidget {
 class _VoiceInputRail extends StatelessWidget {
   final bool listening;
   final String? error;
+  final bool permissionDenied;
+  final double soundLevel;
   final String languageLabel;
+  final String nextLanguageLabel;
+  final VoidCallback onSwitchLanguage;
+  final VoidCallback onOpenSettings;
   final VoidCallback onDismissError;
 
   const _VoiceInputRail({
     required this.listening,
     required this.error,
+    required this.permissionDenied,
+    required this.soundLevel,
     required this.languageLabel,
+    required this.nextLanguageLabel,
+    required this.onSwitchLanguage,
+    required this.onOpenSettings,
     required this.onDismissError,
   });
 
@@ -1627,8 +1600,9 @@ class _VoiceInputRail extends StatelessWidget {
     final hasError = error != null;
     final accent = hasError ? colors.error : colors.primary;
     return Container(
+      key: const ValueKey('session-voice-rail'),
       margin: const EdgeInsets.only(bottom: 7),
-      padding: const EdgeInsets.fromLTRB(10, 7, 6, 7),
+      padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
       decoration: BoxDecoration(
         color: accent.withValues(alpha: 0.09),
         borderRadius: BorderRadius.circular(11),
@@ -1636,16 +1610,14 @@ class _VoiceInputRail extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Icon(
-            hasError ? Icons.mic_off_outlined : Icons.graphic_eq_rounded,
-            size: 18,
-            color: accent,
-          ),
+          if (hasError)
+            Icon(Icons.mic_off_outlined, size: 18, color: accent)
+          else
+            _VoiceActivityMeter(level: soundLevel, color: accent),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              error ??
-                  'Listening in $languageLabel · transcript stays editable',
+              error ?? 'Listening in $languageLabel · pauses stay connected',
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -1655,12 +1627,98 @@ class _VoiceInputRail extends StatelessWidget {
               ),
             ),
           ),
+          if (!hasError && listening)
+            Padding(
+              padding: const EdgeInsets.only(left: 6, right: 2),
+              child: Material(
+                color: accent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(8),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: const ValueKey('voice-rail-language-toggle'),
+                  onTap: onSwitchLanguage,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.translate_rounded,
+                          size: 13,
+                          color: accent,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          nextLanguageLabel,
+                          style: TextStyle(
+                            color: accent,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (hasError && permissionDenied)
+            TextButton(
+              key: const ValueKey('voice-rail-open-settings'),
+              onPressed: onOpenSettings,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                minimumSize: const Size(0, 30),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: const Text('Settings'),
+            ),
           if (hasError)
             IconButton(
               onPressed: onDismissError,
               tooltip: 'Dismiss',
               visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.close_rounded, size: 18),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _VoiceActivityMeter extends StatelessWidget {
+  final double level;
+  final Color color;
+
+  const _VoiceActivityMeter({required this.level, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    final clamped = level.clamp(0.0, 1.0);
+    final heights = <double>[
+      6 + clamped * 6,
+      9 + clamped * 9,
+      6 + clamped * 7,
+    ];
+    return SizedBox(
+      width: 18,
+      height: 18,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        children: [
+          for (final h in heights)
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 110),
+              curve: Curves.easeOut,
+              width: 3,
+              height: h.clamp(5.0, 18.0),
+              decoration: BoxDecoration(
+                color: color,
+                borderRadius: BorderRadius.circular(2),
+              ),
             ),
         ],
       ),
