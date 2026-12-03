@@ -64,7 +64,7 @@
   import ToastHost from './lib/ToastHost.svelte'
   import ScreenshotEditor, { type ScreenshotDraft, type ScreenshotCrop } from './lib/ScreenshotEditor.svelte'
   import { avatarLibrary, loadAvatarLibrary, resolveBackgroundMedia, type AvatarStatus } from './lib/avatars'
-  import { absoluteOsDroppedPaths, composerPathReferences, hasExternalFileDrag, htmlDroppedPaths } from './lib/file_drop'
+  import { absoluteOsDroppedPaths, composerPathReferences, endsDragOverlay, hasExternalFileDrag, htmlDroppedPaths } from './lib/file_drop'
   import { insertRemoteAttachments, RemoteDropGuard, withRemoteUpload } from './lib/remote_attachments'
   import {
     tabs,
@@ -1369,6 +1369,16 @@
     if (payload.type !== 'drop') return
     dragOver = false
     insertDroppedPaths(absoluteOsDroppedPaths(payload.paths ?? []), 'external')
+  }
+  /**
+   * `dragOver` is a latch that only drag events clear, and those can go missing:
+   * a file dragged in from outside has no source to end it, and WebView2 on
+   * Windows drops `leave` / `drop` at times. The overlay then stayed up and its
+   * capture layer kept the terminal from taking input. Real pointer activity
+   * means any drag is over.
+   */
+  function settleDragOver(e: Event) {
+    if (dragOver && endsDragOverlay(e.type, (e as MouseEvent).buttons)) dragOver = false
   }
   async function installNativeFileDropListeners() {
     let installed = 0
@@ -2719,7 +2729,7 @@
   </div>
 {/snippet}
 
-<svelte:window ondragend={() => { dragOver = false }} onkeydown={onKey} oncontextmenu={onContextMenu} onmessage={onSpecOpsMessage} onclick={onGlobalClick} />
+<svelte:window ondragend={() => { dragOver = false }} onmousemove={settleDragOver} onpointerdown={settleDragOver} onfocus={settleDragOver} onkeydown={onKey} oncontextmenu={onContextMenu} onmessage={onSpecOpsMessage} onclick={onGlobalClick} />
 
 {#snippet modeSwitcher(variant: 'full' | 'icon', placement: 'below' | 'right')}
   <ModeSwitcher

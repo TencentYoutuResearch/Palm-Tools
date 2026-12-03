@@ -108,3 +108,13 @@ export async function htmlDroppedPaths(
   if (paths.length > 0 || files.length === 0) return paths
   try { return pasteboardPathsForDrop(files, await readPasteboard()) } catch { return [] }
 }
+
+/**
+ * Whether an event proves that no drag is in progress. A drag swallows mouse
+ * input, so a pointer moved without a button held, a press, or the window
+ * regaining focus can only arrive once the drag is over.
+ */
+export function endsDragOverlay(type: string, buttons = 0): boolean {
+  if (type === 'mousemove') return buttons === 0
+  return type === 'pointerdown' || type === 'focus'
+}
