@@ -57,6 +57,13 @@
   import ShellTerminalPanel, { type ShellTerminalPosition } from './lib/ShellTerminalPanel.svelte'
   import Icon from './lib/Icon.svelte'
   import BackendIcon from './lib/BackendIcon.svelte'
+  import {
+    focusConversationInput,
+    isConversationSurfaceTarget,
+    isTextEntryTarget,
+    shouldRedirectConversationKey,
+  } from './lib/conversation_focus'
+  import { isWindowsUserAgent } from './lib/platform'
   import AvatarSprite from './lib/AvatarSprite.svelte'
   import AvatarPicker from './lib/AvatarPicker.svelte'
   import BotRosterSection, { type BotEntry } from './lib/BotRosterSection.svelte'
@@ -284,6 +291,7 @@
       postToHost({ type: 'kode-open-panel', panel: 'kode-bots' })
     }
   }
+  const windowsPlatform = isWindowsUserAgent(navigator.userAgent)
   let bootLoading = $state(true)
   let bootStep = $state(0)
   let bootSessionProgress = $state('')
@@ -1398,8 +1406,7 @@
   }
   /** 拖拽完成后 focus 到终端,让用户直接继续打字 */
   function focusTerminal() {
-    const el = document.querySelector<HTMLTextAreaElement>('.main .term-wrapper.visible .xterm-helper-textarea')
-    el?.focus()
+    focusConversationInput()
   }
 
   const structuredSessions: Record<number, StructuredSession | undefined> = {}
@@ -2201,11 +2208,30 @@
     e.preventDefault()
   }
 
+  function onMainPointerDown(e: PointerEvent) {
+    if (!windowsPlatform || anyModalOpen || e.button !== 0) return
+    if (!isConversationSurfaceTarget(e.target)) return
+    focusConversationInput()
+  }
+
+  function redirectWindowsConversationKey(e: KeyboardEvent): boolean {
+    if (!shouldRedirectConversationKey({
+      windows: windowsPlatform,
+      key: e.key,
+      modal: anyModalOpen,
+      editable: isTextEntryTarget(e.target),
+    })) return false
+    if (!focusConversationInput()) return false
+    if (e.key === 'Tab') e.preventDefault()
+    return true
+  }
+
   function onKey(e: KeyboardEvent) {
     if (bootLoading) {
       e.preventDefault()
       return
     }
+    if (redirectWindowsConversationKey(e)) return
     if (!import.meta.env.DEV) {
       // F12
       if (e.key === 'F12') { e.preventDefault(); return }
@@ -2993,7 +3019,7 @@
     </div>
   </aside>
 
-  <main class="main" class:drag-over={dragOver} style={bottomTerminalVisible ? `--bottom-terminal-h:${terminalHeight}px` : ''} data-workspace-reference-target use:workspaceReferenceTarget={{ hover: (active) => { dragOver = active }, drop: receiveWorkspaceReference }} ondragovercapture={onMainDragOver} ondropcapture={onOverlayDrop} ondragleave={onMainDragLeave}>
+  <main class="main" class:drag-over={dragOver} style={bottomTerminalVisible ? `--bottom-terminal-h:${terminalHeight}px` : ''} data-workspace-reference-target use:workspaceReferenceTarget={{ hover: (active) => { dragOver = active }, drop: receiveWorkspaceReference }} onpointerdowncapture={onMainPointerDown} ondragovercapture={onMainDragOver} ondropcapture={onOverlayDrop} ondragleave={onMainDragLeave}>
     <!-- 拖拽中覆盖终端区:捕获 drop 事件,防止 xterm.js 消费 -->
     {#if dragOver}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -3916,6 +3942,11 @@
        渲染成明显的右侧空带。内容溢出时继续使用全局可见滚动条。 */
     scrollbar-gutter: auto;
     scrollbar-width: thin;
+  }
+  .tab-list:focus,
+  .tab-list:focus-visible {
+    /* Scroll container, not a keyboard target: mouse focus must not paint a frame. */
+    outline: none;
   }
   .placeholder, .boot-error {
     padding: var(--sp-3);

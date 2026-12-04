@@ -339,6 +339,7 @@
       safeMouseMode: windowsPlatform,
       deferSingleClickMs: windowsPlatform ? CODEX_MULTI_CLICK_MS : 0,
       shouldIgnoreMouseDown: event => terminalLinkTargetAtEvent(event) !== null,
+      focus: () => term?.focus?.(),
     })
     syncCursorBlink()
     if (shouldInstallConptyCursorGuard(navigator.userAgent, endpointId?.kind === 'remote')) {
