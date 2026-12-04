@@ -41,6 +41,9 @@ notify = { version = "6", default-features = false, features = ["macos_fsevent"]
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.28", features = ["term"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
 [dev-dependencies]
 kode-relay = { path = "../kode-relay" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

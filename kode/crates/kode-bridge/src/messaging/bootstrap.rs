@@ -99,19 +99,6 @@ fn save(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     result
 }
-pub(crate) fn trace(stage: &str) {
-    use std::io::Write;
-    if let Some(path) = std::env::var_os("KODE_BOOTSTRAP_TRACE") {
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let _ = writeln!(file, "[server +{:?}] {stage}", std::time::Instant::now());
-        }
-    }
-    eprintln!("TRACE server {stage}");
-}
 fn stable_binary(root: &Path, source: &Path, replace: bool) -> Result<PathBuf> {
     let binary = root.join(format!(
         "bin/kode-session-server{}",
@@ -144,7 +131,6 @@ async fn ensure(
         .parent()
         .context("workbench connection needs a directory")?;
     std::fs::create_dir_all(root)?;
-    trace("ensure: acquiring lock");
     let lock_path = root.join("workbench-bootstrap.lock");
     let lock = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
         let mut options = std::fs::OpenOptions::new();
@@ -159,15 +145,12 @@ async fn ensure(
         Ok(file)
     })
     .await??;
-    trace("ensure: lock acquired");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     if let Some(mut connection) = read_optional::<Connection>(connection_file)? {
-        trace("ensure: existing connection, start_or_connect");
         let mut node = start_or_connect(&client, &connection).await?;
-        trace("ensure: existing connection connected");
         if let Some(legacy) = read_optional::<Value>(legacy_deployment)? {
             if legacy["nodeId"].is_string() && legacy["nodeId"] != node["node_id"] {
                 bail!("existing DSH and shared Kode backends have different identities; consolidate their saved data before switching")
@@ -207,9 +190,7 @@ async fn ensure(
         };
         // Verify the existing identity before publishing its connection. Keep its
         // binary outside release cleanup so either frontend can restart it later.
-        trace("ensure: legacy adopt, start_or_connect");
         let mut node = start_or_connect(&client, &connection).await?;
-        trace("ensure: legacy adopt connected");
         if node["node_id"] != legacy["nodeId"] {
             bail!("legacy DSH backend identity changed")
         }
@@ -260,9 +241,7 @@ async fn ensure(
         server_args: vec![],
     };
     save(connection_file, &serde_json::to_vec(&connection)?)?;
-    trace("ensure: fresh install, start_or_connect");
     let node = start_or_connect(&client, &connection).await?;
-    trace("ensure: fresh install connected");
     Ok((connection, node, lock))
 }
 async fn upgrade_service(
@@ -340,9 +319,37 @@ async fn upgrade_service(
     bail!("previous Kode service did not finish shutdown")
 }
 
+/// `CreateProcessW` hands every inheritable handle in this process to the child.
+/// The shared service outlives this bootstrap, so the caller's stdout/stderr
+/// pipe write ends must not be duplicated into it: the caller (`Command::output`,
+/// Node's `child_process`) would then never observe EOF and wait forever.
+#[cfg(windows)]
+fn seal_stdio_inheritance() {
+    use windows_sys::Win32::Foundation::{
+        GetHandleInformation, SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for std in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        let handle = unsafe { GetStdHandle(std) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        let mut flags = 0u32;
+        if unsafe { GetHandleInformation(handle, &mut flags) } == 0
+            || flags & HANDLE_FLAG_INHERIT == 0
+        {
+            continue;
+        }
+        unsafe {
+            SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+        }
+    }
+}
+
 async fn start_or_connect(client: &reqwest::Client, connection: &Connection) -> Result<Value> {
     let address = connection.address()?;
-    trace("start_or_connect: probe");
     match connection.request(client, "node", None).await {
         Ok(node) => {
             if node["managed_peers"] != true {
@@ -360,9 +367,7 @@ async fn start_or_connect(client: &reqwest::Client, connection: &Connection) -> 
         }
     }
     // An occupied origin must never cause another backend/database to be created.
-    trace("start_or_connect: port free check");
     drop(std::net::TcpListener::bind(&address).context("shared workbench origin is occupied")?);
-    trace("start_or_connect: port free");
     let executable = connection
         .server_command
         .as_ref()
@@ -371,6 +376,8 @@ async fn start_or_connect(client: &reqwest::Client, connection: &Connection) -> 
         .server_config
         .as_ref()
         .context("shared Kode service has no configuration file")?;
+    #[cfg(windows)]
+    seal_stdio_inheritance();
     let mut command = Command::new(executable).hide_console();
     command
         .args(&connection.server_args)
@@ -394,18 +401,15 @@ async fn start_or_connect(client: &reqwest::Client, connection: &Connection) -> 
             });
         }
     }
-    trace("start_or_connect: spawning service");
     let mut child = command
         .spawn()
         .context("cannot start the shared Kode workbench")?;
-    trace("start_or_connect: service spawned");
     for _ in 0..100 {
         if child.try_wait()?.is_some() {
             bail!("shared Kode workbench exited during startup")
         }
         if let Ok(node) = connection.request(client, "node", None).await {
             if node["managed_peers"] == true {
-                trace("start_or_connect: service responded");
                 return Ok(node);
             }
         }
