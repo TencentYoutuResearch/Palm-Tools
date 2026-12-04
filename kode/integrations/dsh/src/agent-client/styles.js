@@ -1323,11 +1323,17 @@ input[data-pending],[data-pending]>input{opacity:.55}
 .kode-worktree-root-input{flex:1 1 200px;min-width:180px;font-family:var(--dsw-font-mono,monospace);font-size:12px}
 .kode-worktrees-nest{display:block;align-self:stretch;min-width:0}
 .kode-worktrees-trailing{display:inline-flex;align-items:center;gap:4px}
-[class*="panelEntry"]:has(.kode-worktrees-trailing) button[class*="panelRow"]{padding-right:60px}
+/* Without a pointer the ⋯ button always shows, so the row keeps its corner free for it. */
+@media(hover:none){
+  [class*="panelEntry"]:has(.kode-worktrees-trailing) button[class*="panelRow"]{padding-right:60px}
+}
+/* With a pointer the button shows only under it. At rest the count ends the row where every other row's count rests; when the pointer arrives the row takes its corner back and the count slides aside. */
 .kode-worktrees-glyph,.kode-worktrees-branch{display:inline-grid;place-items:center}
 .kode-worktrees-chevron{display:none}
 button[aria-expanded=false] .kode-worktrees-chevron{transform:rotate(-90deg)}
 @media(hover:hover){
+  [class*="panelEntry"]:has(.kode-worktrees-trailing) button[class*="panelRow"]{transition:padding-right .15s ease}
+  [class*="panelEntry"]:has(.kode-worktrees-trailing):is(:hover,:has(:focus-visible)) button[class*="panelRow"]{padding-right:60px}
   [class*="panelEntry"]:has(.kode-worktrees-trailing):is(:hover,:has(:focus-visible)) .kode-worktrees-branch{display:none}
   [class*="panelEntry"]:has(.kode-worktrees-trailing):is(:hover,:has(:focus-visible)) .kode-worktrees-chevron{display:inline-grid}
 }
