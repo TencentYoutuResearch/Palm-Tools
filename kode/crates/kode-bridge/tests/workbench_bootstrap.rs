@@ -136,6 +136,29 @@ async fn concurrent_frontends_share_identity_process_and_pairing_token() {
 #[tokio::test]
 async fn adopts_legacy_dsh_database_and_restarts_from_stable_binary() {
     let root = tempfile::tempdir().unwrap();
+    {
+        let dir = root.path().to_path_buf();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(180));
+            eprintln!("WATCHDOG fired; trace follows");
+            dump_trace(&dir);
+            let list = std::process::Command::new("tasklist")
+                .args([
+                    "/FI",
+                    "IMAGENAME eq kode-session-server.exe",
+                    "/FO",
+                    "CSV",
+                    "/V",
+                ])
+                .output();
+            match list {
+                Ok(output) => eprintln!("tasklist: {}", String::from_utf8_lossy(&output.stdout)),
+                Err(error) => eprintln!("tasklist failed: {error}"),
+            }
+            std::io::Write::flush(&mut std::io::stderr()).ok();
+            std::process::abort();
+        });
+    }
     let legacy = root.path().join("legacy");
     let data = legacy.join("state");
     std::fs::create_dir_all(&data).unwrap();

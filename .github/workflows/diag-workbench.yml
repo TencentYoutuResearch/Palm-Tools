@@ -1,0 +1,28 @@
+name: diag-workbench
+on:
+  workflow_dispatch:
+  push:
+    branches: [kode/win-ci-bootstrap-diag]
+jobs:
+  diag:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: kode
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.89'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kode
+      - run: cargo test --locked -p kode-bridge --test workbench_bootstrap -- --test-threads=1 --nocapture adopts_legacy
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workbench-trace
+          path: |
+            kode/**/test-trace.log
+          if-no-files-found: ignore
