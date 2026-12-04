@@ -201,6 +201,7 @@ pub fn run() {
             commands::get_persisted_tabs,
             commands::save_tabs,
             commands::focus_main_window,
+            commands::hide_main_window,
             commands::open_specops_window,
             commands::specops_open,
             commands::specops_init_git_workspace,
@@ -409,6 +410,21 @@ pub fn run() {
                 let _ = (code, api);
                 freeze_for_quit(app_handle);
             }
+            // macOS: Cmd+W and the red button hide the main window instead of
+            // destroying it, like Finder or Music. Its webview, tabs and CLI
+            // sessions stay as they were; the Dock icon shows it again without
+            // a reload (`ensure_main_window` finds it and restores it).
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } if label == "main" => {
+                api.prevent_close();
+                match app_handle.get_webview_window("main") {
+                    Some(window) => {
+                        let visible = window.hide().and_then(|_| window.is_visible());
+                        tracing::info!(target: "window", visible = ?visible, "main window close requested: hidden, not destroyed");
+                    }
+                    None => tracing::warn!(target: "window", "main window close requested, but the window was not found; nothing hidden"),
+                }
+            }
             // macOS: the main window is gone and Kode keeps running. Its CLI
             // sessions and terminal shells end the way closing their tabs and
             // panels would have ended them, so nothing outlives the window.
@@ -432,7 +448,8 @@ pub fn run() {
             // 仍可见，也必须显式恢复 main；否则最小化后的主窗口不会重新出现。
             // main 已被关闭时按配置重建(见 ensure_main_window)。
             #[cfg(target_os = "macos")]
-            tauri::RunEvent::Reopen { .. } => {
+            tauri::RunEvent::Reopen { has_visible_windows, .. } => {
+                tracing::info!(target: "window", has_visible_windows, "Dock reopen: bringing the main window back");
                 if let Err(error) = commands::ensure_main_window(app_handle) {
                     tracing::warn!(%error, "restore main window on Dock reopen failed");
                 }

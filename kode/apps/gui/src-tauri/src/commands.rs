@@ -1642,6 +1642,20 @@ pub async fn focus_main_window(app: tauri::AppHandle) -> Result<(), String> {
     restore_main_window(&app)
 }
 
+/// Hide the main window and keep Kode running. On macOS the page sends
+/// `Cmd+W` here itself: the key must work whether or not the webview passes
+/// an unhandled key equivalent on to the native Close Window item.
+#[tauri::command]
+pub fn hide_main_window(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    window
+        .hide()
+        .map_err(|error| format!("hide main window failed: {error}"))
+}
+
 #[tauri::command]
 pub async fn open_specops_window(
     app: tauri::AppHandle,

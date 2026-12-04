@@ -448,6 +448,8 @@ export const ipc = {
   getPersistedTabs: () => invoke<PersistedTab[]>('get_persisted_tabs'),
   saveTabs: (tabs: PersistedTab[]) => invoke<void>('save_tabs', { tabs }),
   focusMainWindow: () => invoke<void>('focus_main_window'),
+  /** Hide the main window and keep Kode running (macOS Cmd+W). */
+  hideMainWindow: () => invoke<void>('hide_main_window'),
   captureWindowScreenshot: (windowLabel: string) =>
     invoke<ScreenshotDraft>('capture_window_screenshot', { windowLabel }),
   captureInteractiveScreenshot: () =>
