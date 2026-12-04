@@ -26,6 +26,7 @@ import { copyFile, mkdir, readFile, writeFile, rename, rm } from 'node:fs/promis
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { withInstallLock } from './install-lock.mjs'
+import { recoverStalePluginOperation } from './plugin-recovery.mjs'
 
 const PROFILE = 'kode'
 const here = resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -134,6 +135,11 @@ async function ensureProfile(dsh) {
 }
 
 async function ensurePlugin(dsh) {
+  const recovered = await recoverStalePluginOperation({ data, dshHome, profile: PROFILE })
+  if (recovered.recovered) {
+    const pids = recovered.pids?.length ? `, pids ${recovered.pids.join(', ')}` : recovered.pid ? `, pid ${recovered.pid}` : ''
+    log(`recovered the private dsh profile (${recovered.reason}${pids})`)
+  }
   const tgz = join(here, 'vendor/kode-dsh.tgz')
   if (!existsSync(tgz)) throw new Error('vendor/kode-dsh.tgz is missing; run `npm run build:kode-extension (in integrations/dsh)`')
   const stamp = createHash('sha256').update(await readFile(tgz)).digest('hex')
