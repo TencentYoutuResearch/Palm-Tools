@@ -183,6 +183,12 @@ pub async fn extension_view_show(
                     .and_then(|(_, value)| serde_json::from_str::<serde_json::Value>(&value).ok())
                     .unwrap_or_default();
                 let action = target.host_str().unwrap_or_default().to_string();
+                if action == "hide-window" {
+                    if let Err(error) = crate::commands::hide_main_window_handle(&actions) {
+                        tracing::warn!(target: "window", %error, "extension view hide-window failed");
+                    }
+                    return false;
+                }
                 if action == "reconnect-local-dsh" {
                     if action_extension == "kode.new-ui" && action_view == "dsh" {
                         let app = actions.clone();

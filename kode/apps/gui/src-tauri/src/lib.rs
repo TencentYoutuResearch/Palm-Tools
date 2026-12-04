@@ -417,12 +417,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } if label == "main" => {
                 api.prevent_close();
-                match app_handle.get_webview_window("main") {
-                    Some(window) => {
-                        let visible = window.hide().and_then(|_| window.is_visible());
-                        tracing::info!(target: "window", visible = ?visible, "main window close requested: hidden, not destroyed");
-                    }
-                    None => tracing::warn!(target: "window", "main window close requested, but the window was not found; nothing hidden"),
+                if let Err(error) = commands::hide_main_window_handle(app_handle) {
+                    tracing::warn!(target: "window", %error, "main window close requested, failed to hide");
                 }
             }
             // macOS: the main window is gone and Kode keeps running. Its CLI

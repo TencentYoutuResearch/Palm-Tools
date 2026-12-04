@@ -2341,6 +2341,14 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    // macOS: Cmd+W hides the main window and keeps Kode running, like the red
+    // button (see `CloseRequested` in lib.rs), even during startup or modals.
+    if (/Mac/i.test(navigator.platform) && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+        (e.code === 'KeyW' || e.key === 'w' || e.key === 'W')) {
+      e.preventDefault()
+      void ipc.hideMainWindow().catch((error) => console.warn('hiding the main window failed:', error))
+      return
+    }
     if (bootLoading) {
       e.preventDefault()
       return
@@ -2407,16 +2415,7 @@
       sessionStartError = null
       chooserWorkspace = null
       chooserOpen = true
-    } else if (k === 'w' || k === 'W') {
-      // macOS: Cmd+W hides the main window and keeps Kode running, like the
-      // red button (see `CloseRequested` in lib.rs). The page handles the key
-      // itself: left alone it may not reach the native Close Window item. Tabs
-      // close from the tab bar.
-      if (/Mac/i.test(navigator.platform)) {
-        e.preventDefault()
-        void ipc.hideMainWindow().catch((error) => console.warn('hiding the main window failed:', error))
-        return
-      }
+    } else if (!/Mac/i.test(navigator.platform) && (k === 'w' || k === 'W')) {
       const id = $activeId
       if (id != null) {
         e.preventDefault()

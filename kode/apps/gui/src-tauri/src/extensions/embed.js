@@ -37,6 +37,23 @@
   }
   Object.defineProperty(window, 'kodeHost', { value: Object.freeze({ version: 1, request }) })
 
+  // macOS: Cmd+W hides the main window without quitting Kode, matching the
+  // main webview and red close button even if the key reaches the child page.
+  if (config.platform === 'macos') {
+    window.addEventListener('keydown', event => {
+      if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+          (event.code === 'KeyW' || event.key === 'w' || event.key === 'W')) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        if (document.querySelector('form#token-form input[name="token"]')) {
+          window.location.assign('kode-host://hide-window')
+        } else {
+          request('hide-window')
+        }
+      }
+    }, true)
+  }
+
   if (config.localDsh) window.addEventListener('DOMContentLoaded', () => {
     const form = document.querySelector('form#token-form input[name="token"]')?.form
     if (!form) return

@@ -1642,18 +1642,55 @@ pub async fn focus_main_window(app: tauri::AppHandle) -> Result<(), String> {
     restore_main_window(&app)
 }
 
+/// Hide the main window and keep Kode running.
+///
+/// Must look up `"main"` with `get_window`, not `get_webview_window`: once an
+/// extension view (such as `dsh`) attaches a child webview to `"main"`,
+/// Tauri's `Window::is_webview_window()` becomes `false` and
+/// `get_webview_window("main")` returns `None`.
+pub(crate) fn hide_main_window_handle(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    let window = app
+        .get_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    #[cfg(target_os = "macos")]
+    if window.is_fullscreen().unwrap_or(false) {
+        let _ = window.set_fullscreen(false);
+        let win = window.clone();
+        tauri::async_runtime::spawn(async move {
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                if !win.is_fullscreen().unwrap_or(false) {
+                    break;
+                }
+            }
+            let visible = win.hide().and_then(|_| win.is_visible());
+            tracing::info!(
+                target: "window",
+                visible = ?visible,
+                "main window exited fullscreen and hid"
+            );
+        });
+        return Ok(());
+    }
+    let visible = window
+        .hide()
+        .map_err(|error| format!("hide main window failed: {error}"))
+        .and_then(|_| {
+            window
+                .is_visible()
+                .map_err(|error| format!("check main window visibility failed: {error}"))
+        })?;
+    tracing::info!(target: "window", visible, "main window hidden, not destroyed");
+    Ok(())
+}
+
 /// Hide the main window and keep Kode running. On macOS the page sends
 /// `Cmd+W` here itself: the key must work whether or not the webview passes
 /// an unhandled key equivalent on to the native Close Window item.
 #[tauri::command]
 pub fn hide_main_window(app: tauri::AppHandle) -> Result<(), String> {
-    use tauri::Manager;
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "main window not found".to_string())?;
-    window
-        .hide()
-        .map_err(|error| format!("hide main window failed: {error}"))
+    hide_main_window_handle(&app)
 }
 
 #[tauri::command]
