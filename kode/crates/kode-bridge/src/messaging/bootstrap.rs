@@ -319,6 +319,35 @@ async fn upgrade_service(
     bail!("previous Kode service did not finish shutdown")
 }
 
+/// `CreateProcessW` hands every inheritable handle in this process to the child.
+/// The shared service outlives this bootstrap, so the caller's stdout/stderr
+/// pipe write ends must not be duplicated into it: the caller (`Command::output`,
+/// Node's `child_process`) would then never observe EOF and wait forever.
+#[cfg(windows)]
+fn seal_stdio_inheritance() {
+    use windows_sys::Win32::Foundation::{
+        GetHandleInformation, SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for std in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        let handle = unsafe { GetStdHandle(std) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        let mut flags = 0u32;
+        if unsafe { GetHandleInformation(handle, &mut flags) } == 0
+            || flags & HANDLE_FLAG_INHERIT == 0
+        {
+            continue;
+        }
+        unsafe {
+            SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+        }
+    }
+}
+
 async fn start_or_connect(client: &reqwest::Client, connection: &Connection) -> Result<Value> {
     let address = connection.address()?;
     match connection.request(client, "node", None).await {
@@ -347,6 +376,8 @@ async fn start_or_connect(client: &reqwest::Client, connection: &Connection) -> 
         .server_config
         .as_ref()
         .context("shared Kode service has no configuration file")?;
+    #[cfg(windows)]
+    seal_stdio_inheritance();
     let mut command = Command::new(executable).hide_console();
     command
         .args(&connection.server_args)
