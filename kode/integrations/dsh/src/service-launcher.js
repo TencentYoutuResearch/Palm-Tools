@@ -14,7 +14,7 @@ export async function connectBackend(client, config) {
     ...(config.serverArgs ?? []),
     '--config', config.serverConfig, '--token-file', config.tokenFile,
     '--bind', `${url.hostname}:${url.port || '80'}`,
-  ], { stdio: config.sharedBackendState ? 'ignore' : ['ignore', 'ignore', 'pipe'], detached: Boolean(config.sharedBackendState), shell: false, windowsHide: true })
+  ], { stdio: config.sharedBackendState ? 'ignore' : ['ignore', 'ignore', 'pipe'], detached: Boolean(config.sharedBackendState), shell: false })
   let failure, stderr = ''
   child.on('error', error => { failure = error })
   child.stderr?.on('data', bytes => { stderr = (stderr + bytes.toString()).slice(-4096) })

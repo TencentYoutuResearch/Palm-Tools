@@ -37,7 +37,7 @@ export function validateHost(input, previous) {
 }
 export async function openKodeTunnel(command, host) {
   const args = host.use_config_port ? ['--use-config-port'] : []
-  const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true })
+  const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], shell: false })
   let errorText = ''
   child.stderr.on('data', chunk => { errorText = (errorText + chunk).slice(-2048) })
   child.stdin.on('error', () => {})

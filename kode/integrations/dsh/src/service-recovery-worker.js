@@ -14,7 +14,7 @@ const waitForExit = async pid => {
   }
 }
 const launch = (command, args) => new Promise((resolve, reject) => {
-  const child = spawn(command, args, { cwd: plan.cwd, env: plan.env, detached: true, stdio: 'ignore', shell: false, windowsHide: true })
+  const child = spawn(command, args, { cwd: plan.cwd, env: plan.env, detached: true, stdio: 'ignore', shell: false })
   child.once('error', reject); child.once('spawn', () => { child.unref(); resolve(child.pid) })
 })
 let committed = false

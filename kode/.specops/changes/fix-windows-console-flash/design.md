@@ -116,18 +116,17 @@ worktree 扫描绕过了该约定：
   `Command::new("git")`，每次扫描会并发拉起多个 `git.exe` 控制台进程。
 
 同一轮审计还发现 bot progress 和 extension auth 的非 PTY 子进程遗漏了
-`HideConsole`，DSH 侧也有 worktree、review、bot、session 和 service 子进程没有设置
-`windowsHide`。这些路径现已统一补上；PTY/ConPTY 路径保持不变。
+`HideConsole`。这两条 Kode 自身路径已补上。DSH 不在 Windows TCodex 的运行链路内，
+本次不改动其 Node 子进程，避免扩大改动面。PTY/ConPTY 路径以及 macOS/Linux 行为
+保持不变；`HideConsole` 在非 Windows 平台是原样返回的空实现。
 
 验证：
 
 - `cargo check -p kode-bridge` 通过；
 - `cargo test -p kode-core process::tests -- --test-threads=1` 4 项通过；
-- 修改的 15 个 DSH JavaScript 文件 `node --check` 全部通过；
-- `node --test test/review-status-api.test.js` 通过；
+- `pnpm check` 通过（svelte-check 0 错误，GUI 测试通过）；
 - worktree API 回归场景执行到文件末尾，但被既有 Windows 路径分隔符断言
   `endsWith('/custom-wt')` 阻断，属于测试本身的跨平台假设，不是本次改动回归；
-- 完整 DSH 套件受当前环境 Node 22 与依赖缺失影响无法作为有效证据。
 
 Windows 运行期验证：在隔离 target 构建 debug `kode-gui.exe`，以
 `--kode-workbench-server` 启动，先预热一次 worktree 扫描，再用

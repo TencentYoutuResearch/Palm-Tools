@@ -24,7 +24,7 @@ export function sshArgs(host) {
 }
 export function runProcess(command, args, { input, signal, onLine, timeout = 600000 } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true })
+    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], shell: false })
     let stdout = '', stderr = '', pending = '', timer, forced, failure
     const stop = () => { failure ??= signal?.reason ?? new Error('部署超时。'); child.kill('SIGTERM'); forced ??= setTimeout(() => child.kill('SIGKILL'), 3000) }
     signal?.addEventListener('abort', stop, { once: true }); timer = setTimeout(stop, timeout)
