@@ -43,6 +43,7 @@ function setup(
   const selections: Array<[number, number, number]> = []
   const lineSelections: Array<[number, number]> = []
   let wordSelections = 0
+  let focuses = 0
   let nextTimer = 1
   const timers = new Map<number, () => void>()
   const scheduler = {
@@ -85,6 +86,7 @@ function setup(
       safeMouseMode,
       deferSingleClickMs,
       shouldIgnoreMouseDown,
+      focus: () => { focuses++ },
     },
   )
   const runTimers = () => {
@@ -97,6 +99,7 @@ function setup(
     selections,
     lineSelections,
     getWordSelections: () => wordSelections,
+    getFocuses: () => focuses,
     clock,
     dispose,
     runTimers,
@@ -321,7 +324,7 @@ test('disposing cancels a queued single click', () => {
 })
 
 test('tcodex safe mode keeps single clicks local and forwards no mouse input', () => {
-  const { host, dispose, runTimers } = setup({ now: 0 }, true, () => 'tcodex', true)
+  const { host, dispose, runTimers, getFocuses } = setup({ now: 0 }, true, () => 'tcodex', true)
   let downs = 0
   let ups = 0
   host.addEventListener('mousedown', () => downs++)
@@ -333,6 +336,7 @@ test('tcodex safe mode keeps single clicks local and forwards no mouse input', (
 
   assert.equal(downs, 0)
   assert.equal(ups, 0)
+  assert.equal(getFocuses(), 1)
   dispose()
 })
 

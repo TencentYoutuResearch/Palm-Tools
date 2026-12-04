@@ -38,6 +38,7 @@ type InstallOptions = {
   safeMouseMode?: boolean
   deferSingleClickMs?: number
   shouldIgnoreMouseDown?: (event: MouseEvent) => boolean
+  focus?: () => void
 }
 const DRAG_DISTANCE_SQUARED = 25
 export const CODEX_MULTI_CLICK_MS = 500
@@ -72,6 +73,7 @@ export function installCodexMouseSelection(
     safeMouseMode = false,
     deferSingleClickMs = SINGLE_CLICK_FORWARD_DELAY_MS,
     shouldIgnoreMouseDown,
+    focus,
   } = options
   const doc = host.ownerDocument
   let pending: Gesture | null = null
@@ -221,6 +223,7 @@ export function installCodexMouseSelection(
     const detail = clickDetail(event)
     const start = cellAt(event, false)
     if (!start || !(event.target instanceof Element)) return
+    focus?.()
     event.preventDefault()
     event.stopImmediatePropagation()
     if (detail > 1) clearDeferredClick()
