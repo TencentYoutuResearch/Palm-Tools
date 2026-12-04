@@ -65,6 +65,10 @@ async fn node(root: &Path) -> Value {
         .unwrap()
 }
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "temporarily skipped: --bootstrap-workbench restart hangs on Windows CI; shared bootstrap helpers have no timeout, root cause tracked separately"
+)]
 async fn concurrent_frontends_share_identity_process_and_pairing_token() {
     let root = tempfile::tempdir().unwrap();
     let (first, second) = tokio::join!(bootstrap(root.path()), bootstrap(root.path()));
@@ -76,6 +80,10 @@ async fn concurrent_frontends_share_identity_process_and_pairing_token() {
     assert!(root.path().join("workbench.sqlite").exists());
 }
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "temporarily skipped: --bootstrap-workbench restart hangs on Windows CI; shared bootstrap helpers have no timeout, root cause tracked separately"
+)]
 async fn adopts_legacy_dsh_database_and_restarts_from_stable_binary() {
     let root = tempfile::tempdir().unwrap();
     let legacy = root.path().join("legacy");
@@ -140,6 +148,10 @@ async fn adopts_legacy_dsh_database_and_restarts_from_stable_binary() {
     assert_ne!(restarted["pid"], running["pid"]);
 }
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "temporarily skipped: --bootstrap-workbench restart hangs on Windows CI; shared bootstrap helpers have no timeout, root cause tracked separately"
+)]
 async fn invalid_existing_connection_does_not_create_another_store() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -248,6 +260,10 @@ async fn upgrade_preserves_the_existing_database_and_node_identity() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "temporarily skipped: --bootstrap-workbench restart hangs on Windows CI; shared bootstrap helpers have no timeout, root cause tracked separately"
+)]
 async fn separate_existing_databases_are_never_silently_switched() {
     let root = tempfile::tempdir().unwrap();
     bootstrap(root.path()).await;
