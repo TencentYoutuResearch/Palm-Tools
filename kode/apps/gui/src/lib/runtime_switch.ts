@@ -264,7 +264,13 @@ type OpenIdentity = OpenIdentityLike
  */
 export async function alignSharedTabs(expected: OpenIdentity[]) {
   const open = new Set(expected.flatMap(openIdentityKeys))
+  // Closing a runtime tab archives its conversation. A bot's main conversation
+  // must survive that even when no tab had it open, or the bot starts a new one.
+  const roster = await ipc.listBots().catch(() => null)
+  if (!roster) return
+  const botMains = new Set(roster.bots.flatMap((bot) => bot.main_session?.session_id ?? []))
   const extra = get(tabs).filter((tab) => tab.sharedRuntime && settled(tab)
+    && !(tab.dshSessionId && botMains.has(tab.dshSessionId))
     && !openIdentityKeys({ backend_key: tab.backendKey, session_id: tab.sessionId, dsh_session_id: tab.dshSessionId }).some((key) => open.has(key)))
   await Promise.all(extra.map((tab) => closeTab(tab.id).catch((error) => console.warn('closing a session the open list no longer has failed:', error))))
 }
