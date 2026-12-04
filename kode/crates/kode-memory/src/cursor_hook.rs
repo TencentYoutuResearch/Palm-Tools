@@ -16,7 +16,7 @@
 //! - `sessionStart` 向 stdout 回写 `env`,把 sock / tab id 注入后续 hook;
 //! - 有 token 的事件额外落 `~/.kode/usage/cursor.jsonl`,给模型用量面板用。
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -162,6 +162,21 @@ fn persist_usage(rewritten: &str) -> Result<()> {
     persist_usage_to_path(&path, &payload, input, output, cached)
 }
 
+/// Opens `path` for appending with a handle that can also be locked.
+///
+/// `read(true)` is required on Windows: an append-only std handle is opened with
+/// `FILE_APPEND_DATA` but without `GENERIC_READ`/`GENERIC_WRITE`, and
+/// `LockFileEx` rejects such a handle with `ERROR_ACCESS_DENIED`. The mode
+/// affects the handle's access rights only, not the permissions of a newly
+/// created file.
+fn open_append_locked(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)
+}
+
 fn persist_usage_to_path(
     path: &Path,
     payload: &Value,
@@ -182,7 +197,7 @@ fn persist_usage_to_path(
         "conversation_id": payload.get("conversation_id").cloned()
             .or_else(|| payload.get("session_uuid").cloned()),
     });
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let mut file = open_append_locked(path)?;
     file.lock_exclusive()?;
     writeln!(file, "{record}")?;
     file.flush()?;
@@ -426,6 +441,20 @@ mod tests {
                 .join(session_id)
                 .join(format!("{session_id}.jsonl"))
         );
+    }
+
+    #[test]
+    fn usage_append_handle_supports_exclusive_locking() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("usage.jsonl");
+        let first = open_append_locked(&path).unwrap();
+        first.lock_exclusive().unwrap();
+        first.unlock().unwrap();
+        drop(first);
+
+        let second = open_append_locked(&path).unwrap();
+        second.try_lock().unwrap();
+        second.unlock().unwrap();
     }
 
     #[test]
