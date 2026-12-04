@@ -50,7 +50,7 @@ pub use crate::bridge::BridgeCtx;
 #[doc(hidden)]
 pub use crate::transport::{start_remote_tasks, LocalTransport, RemoteConfig, RemoteTransport};
 #[doc(hidden)]
-pub use kode_bridge::{build_router, build_test_ctx};
+pub use kode_bridge::{bridge_service, build_router, build_test_ctx};
 
 use tauri::Manager;
 

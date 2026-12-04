@@ -61,7 +61,7 @@ pub fn spawn_bridge(ctx: Arc<kode_bridge::Ctx>, cfg: BridgeConfig) {
                     tracing::warn!(requested = %cfg.bind, addr = %actual, "bridge port occupied; using fallback port");
                 }
                 tracing::info!(addr = %actual, "bridge listening");
-                if let Err(e) = axum::serve(listener, router).await {
+                if let Err(e) = axum::serve(listener, kode_bridge::bridge_service(router)).await {
                     tracing::warn!(error = %e, "bridge server exited");
                 }
                 *ctx.listen_addr.lock() = None;
