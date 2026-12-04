@@ -1,0 +1,997 @@
+//! Unified `/api/v1/sessions*` routing across local PTY/ACP sessions, desktop
+//! `gui` runtime sessions, and `dsh` runtime sessions, with direct mode-aware
+//! placement and transparent `tui <-> dsh` migration handoff.
+
+use super::*;
+use crate::runtime::ResolveTargetError;
+use std::collections::HashSet;
+
+#[derive(Debug)]
+pub(crate) enum SessionTarget {
+    Local(SessionId),
+    Runtime { id: u64, history_ids: Vec<u64> },
+}
+
+/// Select the target runtime (`Some("dsh")`, `Some("gui")`, or `None` for local
+/// in-process PTY/ACP) according to explicit caller preference, backend prefix,
+/// `state.json` `session_view`, and live runtime availability.
+pub(crate) fn select_target_runtime(
+    ctx: &Ctx,
+    requested_runtime: Option<&str>,
+    backend_key: &str,
+    headless: bool,
+) -> Result<Option<&'static str>, ApiError> {
+    if headless {
+        return Ok(None);
+    }
+    let requested = requested_runtime
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+
+    if let Some(mode) = requested.as_deref() {
+        return match mode {
+            "headless" | "local" => Ok(None),
+            "dsh" | "view" => {
+                if ctx.runtimes.available("dsh") {
+                    Ok(Some("dsh"))
+                } else {
+                    Err(ApiError::ServiceUnavailable(
+                        "DSH runtime is not currently online".into(),
+                    ))
+                }
+            }
+            "gui" | "tui" => {
+                if ctx.runtimes.available("gui") {
+                    Ok(Some("gui"))
+                } else if !ctx.runtimes.is_open() {
+                    Ok(None)
+                } else {
+                    Err(ApiError::ServiceUnavailable(
+                        "GUI runtime is not currently online".into(),
+                    ))
+                }
+            }
+            "auto" => select_auto_runtime(ctx, backend_key),
+            other => Err(ApiError::BadRequest(format!(
+                "unsupported runtime '{other}' (expected auto, dsh, tui, or headless)"
+            ))),
+        };
+    }
+
+    select_auto_runtime(ctx, backend_key)
+}
+
+pub(crate) fn select_auto_runtime(
+    ctx: &Ctx,
+    backend_key: &str,
+) -> Result<Option<&'static str>, ApiError> {
+    if backend_key.starts_with("dsh:") {
+        return if ctx.runtimes.available("dsh") {
+            Ok(Some("dsh"))
+        } else {
+            Err(ApiError::ServiceUnavailable(
+                "DSH runtime is not currently online".into(),
+            ))
+        };
+    }
+    if backend_key.starts_with("gui:") {
+        return if ctx.runtimes.available("gui") {
+            Ok(Some("gui"))
+        } else if !ctx.runtimes.is_open() {
+            Ok(None)
+        } else {
+            Err(ApiError::ServiceUnavailable(
+                "GUI runtime is not currently online".into(),
+            ))
+        };
+    }
+
+    let preferred_view = host_discovery::preferred_session_view();
+    let dsh_online = ctx.runtimes.available("dsh");
+    let gui_online = ctx.runtimes.available("gui");
+
+    if preferred_view == "view" && dsh_online {
+        Ok(Some("dsh"))
+    } else if gui_online {
+        Ok(Some("gui"))
+    } else if dsh_online {
+        Ok(Some("dsh"))
+    } else {
+        Ok(None)
+    }
+}
+
+fn archived_keys(ctx: &Ctx) -> HashSet<String> {
+    let Some(store) = ctx.runtimes.workbench_store.lock().upgrade() else {
+        return HashSet::new();
+    };
+    let Ok(doc) = store.document("workspaces") else {
+        return HashSet::new();
+    };
+    let mut keys = HashSet::new();
+    if let Some(workspaces) = doc.pointer("/value/tables/workspaces").and_then(Value::as_object) {
+        for ws in workspaces.values() {
+            for field in ["archivedSessionIds", "deletedSessionIds"] {
+                if let Some(arr) = ws[field].as_array() {
+                    for id in arr.iter().filter_map(Value::as_str) {
+                        keys.insert(id.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    keys
+}
+
+fn runtime_snap_is_live(dto: &Value, archived: &HashSet<String>) -> bool {
+    if dto["status"] == "exited" {
+        return false;
+    }
+    if dto["runtime"] == "gui" && (dto["runtime_online"] != true || dto["owner_alive"] == false) {
+        return false;
+    }
+    for field in ["runtime_session_id", "session_uuid", "native_thread_id"] {
+        if dto[field].as_str().is_some_and(|id| archived.contains(id)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn thread_identity(dto: &Value) -> Option<String> {
+    dto["session_uuid"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| dto["native_thread_id"].as_str().filter(|s| !s.is_empty()))
+        .map(str::to_owned)
+}
+
+pub(crate) fn live_unified_snapshots(ctx: &Ctx) -> Vec<Value> {
+    let archived = archived_keys(ctx);
+    let mut runtime_rows: Vec<Value> = ctx
+        .runtimes
+        .snapshots()
+        .into_iter()
+        .filter(|snap| runtime_snap_is_live(&snap["dto"], &archived))
+        .collect();
+
+    // Deduplicate runtime rows sharing the same native CLI thread (`session_uuid`
+    // / `native_thread_id`), preferring the latest live owner (`dsh` or `gui`).
+    let mut seen_threads = HashSet::new();
+    let mut deduped_runtime = Vec::with_capacity(runtime_rows.len());
+    for snap in runtime_rows.drain(..).rev() {
+        if let Some(tid) = thread_identity(&snap["dto"]) {
+            if !seen_threads.insert(tid) {
+                continue;
+            }
+        }
+        deduped_runtime.push(snap);
+    }
+    deduped_runtime.reverse();
+
+    let mut snapshots: Vec<Value> = ctx
+        .sessions
+        .lock()
+        .values()
+        .filter(|s| {
+            if let Some(uuid) = s.session_id.as_deref().filter(|u| !u.is_empty()) {
+                if seen_threads.contains(uuid) || archived.contains(uuid) {
+                    return false;
+                }
+            }
+            true
+        })
+        .map(|s| {
+            json!({
+                "local_id": s.id,
+                "dto": serde_json::to_value(session_to_dto(s)).unwrap_or_default(),
+            })
+        })
+        .collect();
+
+    snapshots.extend(deduped_runtime);
+    messaging::project_ctx_sessions(ctx, &mut snapshots);
+    snapshots
+}
+
+pub(crate) fn active_session_count(ctx: &Ctx) -> usize {
+    live_unified_snapshots(ctx)
+        .into_iter()
+        .filter(|snap| snap["dto"]["status"] != "exited")
+        .count()
+}
+
+pub(crate) async fn list_sessions_route(Extension(ctx): Extension<Arc<Ctx>>) -> Json<Value> {
+    let sessions: Vec<Value> = live_unified_snapshots(&ctx)
+        .into_iter()
+        .map(|mut s| s["dto"].take())
+        .collect();
+    Json(json!({ "sessions": sessions }))
+}
+
+fn linked_runtime_ids(ctx: &Ctx, target_id: u64, seed_id: Option<u64>) -> Vec<u64> {
+    let mut ids = Vec::new();
+    let snapshots = ctx.runtimes.snapshots();
+    let mut seeds = vec![format!("kode:runtime:gui:{target_id}")];
+    if let Some(seed) = seed_id {
+        seeds.push(format!("kode:runtime:gui:{seed}"));
+    }
+    for id in [Some(target_id), seed_id].into_iter().flatten() {
+        if let Some(snap) = snapshots.iter().find(|s| s["local_id"].as_u64() == Some(id)) {
+            for field in ["session_uuid", "native_thread_id", "runtime_session_id"] {
+                if let Some(v) = snap["dto"][field].as_str().filter(|s| !s.is_empty()) {
+                    seeds.push(v.to_owned());
+                }
+            }
+        }
+    }
+    let primary = seeds.last().map(String::as_str).unwrap_or_default();
+    let aliases = ctx.runtimes.expand_aliases(primary, &seeds);
+    let alias_set: HashSet<&str> = aliases.iter().map(String::as_str).collect();
+    for snap in &snapshots {
+        let Some(lid) = snap["local_id"].as_u64() else {
+            continue;
+        };
+        let dto = &snap["dto"];
+        let gui_key = format!("kode:runtime:gui:{lid}");
+        let matched = alias_set.contains(gui_key.as_str())
+            || ["runtime_session_id", "session_uuid", "native_thread_id"]
+                .iter()
+                .any(|f| dto[*f].as_str().is_some_and(|v| alias_set.contains(v)));
+        if matched && !ids.contains(&lid) {
+            ids.push(lid);
+        }
+    }
+    if !ids.contains(&target_id) {
+        ids.push(target_id);
+    }
+    ids
+}
+
+fn map_resolve_error(err: ResolveTargetError) -> ApiError {
+    match err {
+        ResolveTargetError::Migrating(msg) => ApiError::Conflict(msg),
+        ResolveTargetError::NotFound(msg) | ResolveTargetError::Exited(msg) => {
+            ApiError::NotFound(msg)
+        }
+    }
+}
+
+async fn resolve_runtime_seed(
+    ctx: &Ctx,
+    seed_id: u64,
+    op_kind: Option<&str>,
+) -> Result<SessionTarget, ApiError> {
+    if let Some(kind) = op_kind {
+        match ctx.runtimes.resolve_command_target(seed_id, kind).await {
+            Ok(target_id) => Ok(SessionTarget::Runtime {
+                id: target_id,
+                history_ids: linked_runtime_ids(ctx, target_id, Some(seed_id)),
+            }),
+            Err(ResolveTargetError::Exited(_)) if kind == "delete" => Ok(SessionTarget::Runtime {
+                id: seed_id,
+                history_ids: vec![seed_id],
+            }),
+            Err(err) => Err(map_resolve_error(err)),
+        }
+    } else {
+        let target_id = if let Some(dto) = ctx.runtimes.snapshot(seed_id) {
+            if dto["status"] == "exited" {
+                let mut seeds = vec![format!("kode:runtime:gui:{seed_id}")];
+                for field in ["session_uuid", "native_thread_id", "runtime_session_id"] {
+                    if let Some(v) = dto[field].as_str().filter(|s| !s.is_empty()) {
+                        seeds.push(v.to_owned());
+                    }
+                }
+                let primary = seeds.last().map(String::as_str).unwrap_or_default();
+                let aliases = ctx.runtimes.expand_aliases(primary, &seeds);
+                ctx.runtimes
+                    .resolve_live("", primary, &aliases)
+                    .unwrap_or(seed_id)
+            } else {
+                seed_id
+            }
+        } else {
+            return Err(ApiError::NotFound(format!("session {seed_id}")));
+        };
+        Ok(SessionTarget::Runtime {
+            id: target_id,
+            history_ids: linked_runtime_ids(ctx, target_id, Some(seed_id)),
+        })
+    }
+}
+
+pub(crate) async fn resolve_session_target(
+    ctx: &Ctx,
+    raw: &str,
+    op_kind: Option<&str>,
+) -> Result<SessionTarget, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::BadRequest("session id is required".into()));
+    }
+
+    if let Ok(num) = trimmed.parse::<u64>() {
+        let local_state = {
+            let guard = ctx.sessions.lock();
+            guard
+                .get(&num)
+                .map(|s| (matches!(s.state.status, CoreStatus::Exited(_)), s.session_id.clone()))
+        };
+        if let Some((exited, ref local_uuid)) = local_state {
+            if !exited {
+                return Ok(SessionTarget::Local(num));
+            }
+            if let Some(uuid) = local_uuid.as_deref().filter(|u| !u.is_empty()) {
+                let aliases = ctx.runtimes.expand_aliases(uuid, &[]);
+                if let Some(seed_id) = ctx.runtimes.resolve_any("", uuid, &aliases) {
+                    if let Ok(target) = resolve_runtime_seed(ctx, seed_id, op_kind).await {
+                        return Ok(target);
+                    }
+                }
+            }
+            if op_kind.is_none() || op_kind == Some("delete") {
+                return Ok(SessionTarget::Local(num));
+            }
+        }
+
+        let runtime_seed = if ctx.runtimes.contains(num) {
+            Some(num)
+        } else {
+            ctx.runtimes
+                .snapshots()
+                .into_iter()
+                .filter(|snap| snap["dto"]["native_runtime_id"].as_u64() == Some(num))
+                .filter_map(|snap| snap["local_id"].as_u64())
+                .last()
+        };
+        if let Some(seed_id) = runtime_seed {
+            return resolve_runtime_seed(ctx, seed_id, op_kind).await;
+        }
+        if local_state.is_some() {
+            return Ok(SessionTarget::Local(num));
+        }
+    }
+
+    // String identifier (`session_uuid`, `native_thread_id`, `session-...`, or `kode:runtime:gui:<id>`).
+    let local_by_uuid = {
+        let guard = ctx.sessions.lock();
+        guard
+            .values()
+            .filter(|s| s.session_id.as_deref() == Some(trimmed))
+            .map(|s| (s.id, matches!(s.state.status, CoreStatus::Exited(_))))
+            .collect::<Vec<_>>()
+    };
+    if let Some((id, _)) = local_by_uuid.iter().find(|(_, exited)| !*exited) {
+        return Ok(SessionTarget::Local(*id));
+    }
+
+    let aliases = ctx.runtimes.expand_aliases(trimmed, &[]);
+    if let Some(seed_id) = ctx.runtimes.resolve_any("", trimmed, &aliases) {
+        return resolve_runtime_seed(ctx, seed_id, op_kind).await;
+    }
+
+    if let Some((id, _)) = local_by_uuid.last() {
+        if op_kind.is_none() || op_kind == Some("delete") {
+            return Ok(SessionTarget::Local(*id));
+        }
+    }
+
+    Err(ApiError::NotFound(format!("session {trimmed}")))
+}
+
+pub(crate) async fn create_runtime_session(
+    ctx: &Arc<Ctx>,
+    runtime: &str,
+    backend_key: &str,
+    cwd: &std::path::Path,
+    resume_session_uuid: Option<&str>,
+    permission_mode: Option<&str>,
+    model: Option<&str>,
+    title: Option<&str>,
+    prompt: Option<&str>,
+    system_prompt: Option<&str>,
+) -> Result<Value, ApiError> {
+    let stripped = backend_key
+        .strip_prefix("dsh:")
+        .or_else(|| backend_key.strip_prefix("gui:"))
+        .unwrap_or(backend_key);
+    let canonical = ctx
+        .agent_backends
+        .read()
+        .as_ref()
+        .map(|cat| cat.canonical_key(stripped).to_owned())
+        .unwrap_or_else(|| stripped.to_owned());
+    let dispatched_key = if backend_key.starts_with("dsh:") || backend_key.starts_with("gui:") {
+        backend_key.to_owned()
+    } else if runtime == "gui" {
+        format!("gui:{canonical}")
+    } else {
+        canonical.clone()
+    };
+
+    let mut payload = json!({
+        "backend_key": dispatched_key,
+        "cwd": cwd.to_string_lossy(),
+    });
+    if let Some(resume) = resume_session_uuid.filter(|s| !s.trim().is_empty()) {
+        payload["resume_session_uuid"] = json!(resume);
+        payload["resume_session_id"] = json!(resume);
+    }
+    if let Some(mode) = permission_mode.filter(|s| !s.trim().is_empty()) {
+        payload["permission_mode"] = json!(mode);
+    }
+    if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
+        payload["model"] = json!(m);
+    }
+    if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+        payload["title"] = json!(t);
+    }
+    if let Some(sp) = system_prompt.filter(|s| !s.trim().is_empty()) {
+        payload["system_prompt"] = json!(sp);
+    }
+    if runtime == "gui" {
+        if let Some(p) = prompt.filter(|s| !s.trim().is_empty()) {
+            payload["prompt"] = json!(p);
+        }
+    }
+
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let created = ctx
+        .runtimes
+        .request(runtime, None, "create_session", payload, &request_id)
+        .await
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+
+    let public_id = created["id"]
+        .as_u64()
+        .or_else(|| created["publicId"].as_u64())
+        .or_else(|| {
+            created["runtime_session_id"]
+                .as_str()
+                .or_else(|| created["id"].as_str())
+                .and_then(|sid| ctx.runtimes.find(runtime, sid))
+        })
+        .ok_or_else(|| {
+            ApiError::Internal(format!(
+                "{runtime} runtime did not return a valid session routing id"
+            ))
+        })?;
+
+    let sent_initial_prompt = if runtime == "dsh" {
+        if let Some(initial) = prompt.map(text_input_body).filter(|s| !s.is_empty()) {
+            let prompt_req_id = uuid::Uuid::new_v4().to_string();
+            ctx.runtimes
+                .command(
+                    public_id,
+                    "input",
+                    json!({ "text": initial }),
+                    &prompt_req_id,
+                )
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            true
+        } else {
+            false
+        }
+    } else {
+        prompt.is_some_and(|s| !s.trim().is_empty())
+    };
+
+    let mut dto = ctx.runtimes.snapshot(public_id).unwrap_or_else(|| {
+        json!({
+            "id": public_id,
+            "transport_kind": "runtime",
+            "runtime": runtime,
+            "backend_key": canonical,
+            "title": title.unwrap_or("New conversation"),
+            "model": model,
+            "status": if sent_initial_prompt { "busy" } else { "idle" },
+            "cwd": cwd.to_string_lossy(),
+            "tokens": { "total": 0, "input": 0, "output": 0, "cached": 0 },
+        })
+    });
+    dto["id"] = json!(public_id);
+    dto["runtime"] = json!(runtime);
+    if let Some(rsid) = created["runtime_session_id"].as_str() {
+        dto["runtime_session_id"] = json!(rsid);
+    }
+    // Blank DSH reservations use status="exited" before Turn 1; surface "idle"
+    // in the creation response so callers know the session is ready for input.
+    if runtime == "dsh" && !sent_initial_prompt && dto["status"] == "exited" {
+        dto["status"] = json!("idle");
+    }
+
+    let mut snapshots = [json!({ "local_id": public_id, "dto": dto })];
+    messaging::project_ctx_sessions(ctx, &mut snapshots);
+    Ok(snapshots[0]["dto"].take())
+}
+
+pub(crate) async fn create_session_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Json(mut req): Json<CreateSessionReq>,
+) -> Result<Json<Value>, ApiError> {
+    if req
+        .runtime
+        .as_deref()
+        .is_some_and(|r| r.trim().eq_ignore_ascii_case("headless"))
+    {
+        req.headless = true;
+    }
+    let target_runtime = select_target_runtime(
+        &ctx,
+        req.runtime.as_deref(),
+        &req.backend_key,
+        req.headless,
+    )?;
+
+    if let Some(runtime) = target_runtime {
+        let cwd = req
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        if !cwd.is_absolute() || !cwd.is_dir() {
+            return Err(ApiError::BadRequest(format!(
+                "working directory does not exist: {}",
+                cwd.display()
+            )));
+        }
+        let dto = create_runtime_session(
+            &ctx,
+            runtime,
+            &req.backend_key,
+            &cwd,
+            req.resume_session_uuid.as_deref(),
+            req.permission_mode.as_deref(),
+            req.model.as_deref(),
+            req.title.as_deref(),
+            req.prompt.as_deref(),
+            req.system_prompt.as_deref(),
+        )
+        .await?;
+        return Ok(Json(dto));
+    }
+
+    let Json(mut local_dto) = create_session(Extension(ctx.clone()), Json(req)).await?;
+    let mut value =
+        serde_json::to_value(&local_dto).map_err(|e| ApiError::Internal(e.to_string()))?;
+    value["runtime"] = json!("headless");
+    let mut snapshots = [json!({ "local_id": local_dto.id, "dto": value })];
+    messaging::project_ctx_sessions(&ctx, &mut snapshots);
+    let _ = &mut local_dto;
+    Ok(Json(snapshots[0]["dto"].take()))
+}
+
+pub(crate) async fn get_session_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(target): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    match resolve_session_target(&ctx, &target, None).await? {
+        SessionTarget::Local(id) => get_session(Extension(ctx), Path(id)).await,
+        SessionTarget::Runtime { id, .. } => {
+            let mut dto = ctx
+                .runtimes
+                .snapshot(id)
+                .ok_or_else(|| ApiError::NotFound(format!("session {target}")))?;
+            let has_thread = thread_identity(&dto).is_some();
+            if dto["runtime"] == "dsh"
+                && dto["runtime_online"] == true
+                && !has_thread
+                && dto["status"] == "exited"
+                && ctx
+                    .runtimes
+                    .history(id, 0, 1)
+                    .map(|ev| ev.is_empty())
+                    .unwrap_or(true)
+            {
+                dto["status"] = json!("idle");
+            }
+            let mut snapshots = [json!({ "local_id": id, "dto": dto })];
+            messaging::project_ctx_sessions(&ctx, &mut snapshots);
+            Ok(Json(snapshots[0]["dto"].take()))
+        }
+    }
+}
+
+pub(crate) async fn kill_session_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(target): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    match resolve_session_target(&ctx, &target, Some("delete")).await? {
+        SessionTarget::Local(id) => kill_session(Extension(ctx), Path(id)).await,
+        SessionTarget::Runtime { id, .. } => {
+            let rid = uuid::Uuid::new_v4().to_string();
+            ctx.runtimes
+                .command(id, "delete", json!({}), &rid)
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            Ok(StatusCode::NO_CONTENT)
+        }
+    }
+}
+
+pub(crate) async fn get_history_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(target): Path<String>,
+    Query(q): Query<HistoryQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let from = q.from.unwrap_or(0);
+    let limit = q.limit.unwrap_or(200).min(1000);
+    match resolve_session_target(&ctx, &target, None).await {
+        Ok(SessionTarget::Local(id)) => Ok(get_history(Extension(ctx), Path(id), Query(q)).await),
+        Ok(SessionTarget::Runtime { id, history_ids }) => {
+            let mut events = ctx.runtimes.history(id, from, limit).unwrap_or_default();
+            if events.is_empty() && history_ids.len() > 1 {
+                for prev_id in history_ids {
+                    if prev_id != id {
+                        let prev = ctx
+                            .runtimes
+                            .history(prev_id, from, limit)
+                            .unwrap_or_default();
+                        if !prev.is_empty() {
+                            events = prev;
+                        }
+                    }
+                }
+            }
+            let next_from = events.last().map(|e| e.ts + 1).unwrap_or(from);
+            Ok(Json(json!({ "events": events, "next_from": next_from })))
+        }
+        Err(_) => {
+            if let Ok(num) = target.trim().parse::<u64>() {
+                Ok(get_history(Extension(ctx), Path(num), Query(q)).await)
+            } else {
+                Ok(Json(json!({ "events": [], "next_from": from })))
+            }
+        }
+    }
+}
+
+fn backend_kind_from_dto(dto: &Value) -> Option<kode_core::session::jsonl_tail::Backend> {
+    let raw = dto["backend_key"].as_str()?;
+    let stripped = raw
+        .strip_prefix("dsh:")
+        .or_else(|| raw.strip_prefix("gui:"))
+        .unwrap_or(raw);
+    kode_core::session::jsonl_tail::Backend::from_backend_key(stripped).or_else(|| {
+        stripped
+            .strip_suffix("-code")
+            .and_then(kode_core::session::jsonl_tail::Backend::from_backend_key)
+    })
+}
+
+fn project_events_to_transcript(events: &[EventEnvelope]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for ev in events {
+        match ev.r#type.as_str() {
+            "message" => {
+                let role = match ev.payload["role"].as_str() {
+                    Some("user") => "user",
+                    _ => "agent",
+                };
+                if let Some(text) = ev.payload["text"].as_str().map(str::trim) {
+                    if !text.is_empty() {
+                        out.push(json!({
+                            "role": role,
+                            "text": text,
+                            "kind": "text",
+                        }));
+                    }
+                }
+            }
+            "tool_use" => {
+                let tool = ev.payload["tool"]
+                    .as_str()
+                    .or_else(|| ev.payload["name"].as_str())
+                    .unwrap_or("tool");
+                let call_id = ev.payload["tool_call_id"]
+                    .as_str()
+                    .or_else(|| ev.payload["id"].as_str())
+                    .unwrap_or("");
+                let summary = ev.payload["summary"].as_str().unwrap_or(tool);
+                out.push(json!({
+                    "role": "agent",
+                    "kind": "tool_use",
+                    "tool": tool,
+                    "tool_call_id": call_id,
+                    "summary": summary,
+                    "status": "running",
+                }));
+            }
+            "tool_result" => {
+                let tool = ev.payload["tool"]
+                    .as_str()
+                    .or_else(|| ev.payload["name"].as_str())
+                    .unwrap_or("tool");
+                let call_id = ev.payload["tool_call_id"]
+                    .as_str()
+                    .or_else(|| ev.payload["id"].as_str())
+                    .unwrap_or("");
+                let preview = ev.payload["preview"]
+                    .as_str()
+                    .or_else(|| ev.payload["output"].as_str())
+                    .unwrap_or("");
+                let status = ev.payload["status"].as_str().unwrap_or("ok");
+                out.push(json!({
+                    "role": "agent",
+                    "kind": "tool_result",
+                    "tool": tool,
+                    "tool_call_id": call_id,
+                    "preview": preview,
+                    "status": status,
+                }));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub(crate) async fn get_transcript_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(target): Path<String>,
+) -> Json<Value> {
+    let Ok(resolved) = resolve_session_target(&ctx, &target, None).await else {
+        return Json(json!({ "messages": [] }));
+    };
+    match resolved {
+        SessionTarget::Local(id) => {
+            let Json(val) = get_transcript(Extension(ctx.clone()), Path(id)).await;
+            if val["messages"].as_array().is_some_and(|m| !m.is_empty()) {
+                return Json(val);
+            }
+            let events = ctx.bus.history_for(id, 0, 10_000);
+            Json(json!({ "messages": project_events_to_transcript(&events) }))
+        }
+        SessionTarget::Runtime { id, history_ids } => {
+            if let Some(dto) = ctx.runtimes.snapshot(id) {
+                if let (Some(backend), Some(cwd_str), Some(uuid)) = (
+                    backend_kind_from_dto(&dto),
+                    dto["cwd"].as_str(),
+                    thread_identity(&dto),
+                ) {
+                    let cwd = PathBuf::from(cwd_str);
+                    if let Some(path) = kode_core::session::jsonl_tail::resolve_transcript_path(
+                        backend, &cwd, &uuid,
+                    ) {
+                        if let Ok(file) = std::fs::File::open(&path) {
+                            let reader = std::io::BufReader::new(file);
+                            let messages =
+                                parse_transcript_lines(reader.lines().map_while(Result::ok));
+                            if !messages.is_empty() {
+                                return Json(json!({ "messages": messages }));
+                            }
+                        }
+                    }
+                }
+            }
+            let mut events = ctx.runtimes.history(id, 0, 10_000).unwrap_or_default();
+            if events.is_empty() {
+                for prev in history_ids {
+                    if prev != id {
+                        let candidate = ctx.runtimes.history(prev, 0, 10_000).unwrap_or_default();
+                        if !candidate.is_empty() {
+                            events = candidate;
+                        }
+                    }
+                }
+            }
+            Json(json!({ "messages": project_events_to_transcript(&events) }))
+        }
+    }
+}
+
+pub(crate) async fn post_input_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(target): Path<String>,
+    Json(req): Json<InputReq>,
+) -> Result<StatusCode, ApiError> {
+    match resolve_session_target(&ctx, &target, Some("input")).await? {
+        SessionTarget::Local(id) => post_input(Extension(ctx), Path(id), Json(req)).await,
+        SessionTarget::Runtime { id, .. } => {
+            if req.bytes_b64.is_some() {
+                return Err(ApiError::BadRequest(
+                    "Runtime sessions accept structured text input only".into(),
+                ));
+            }
+            let text = req
+                .text
+                .as_deref()
+                .map(text_input_body)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::BadRequest("text is required".into()))?;
+            let rid = uuid::Uuid::new_v4().to_string();
+            ctx.runtimes
+                .command(id, "input", json!({ "text": text }), &rid)
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            Ok(StatusCode::NO_CONTENT)
+        }
+    }
+}
+
+pub(crate) async fn post_interrupt_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(target): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    match resolve_session_target(&ctx, &target, Some("interrupt")).await? {
+        SessionTarget::Local(id) => post_interrupt(Extension(ctx), Path(id)).await,
+        SessionTarget::Runtime { id, .. } => {
+            let rid = uuid::Uuid::new_v4().to_string();
+            ctx.runtimes
+                .command(id, "interrupt", json!({}), &rid)
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            Ok(StatusCode::NO_CONTENT)
+        }
+    }
+}
+
+fn find_latest_runtime_interaction(
+    ctx: &Ctx,
+    id: u64,
+    event_kind: &str,
+    id_field: &str,
+) -> Option<String> {
+    let events = ctx.runtimes.history(id, 0, 500).ok()?;
+    for ev in events.iter().rev() {
+        if matches!(
+            ev.r#type.as_str(),
+            "session.attention_cleared" | "interaction.resolved"
+        ) {
+            return None;
+        }
+        if ev.r#type == event_kind {
+            return ev.payload[id_field]
+                .as_str()
+                .or_else(|| ev.payload["request_id"].as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
+    }
+    None
+}
+
+pub(crate) async fn post_answer_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(target): Path<String>,
+    Json(req): Json<AnswerReq>,
+) -> Result<StatusCode, ApiError> {
+    match resolve_session_target(&ctx, &target, Some("answer")).await? {
+        SessionTarget::Local(id) => post_answer(Extension(ctx), Path(id), Json(req)).await,
+        SessionTarget::Runtime { id, .. } => {
+            if req.choice_index > 8 {
+                return Err(ApiError::BadRequest(format!(
+                    "choice_index out of range: {} (max 8)",
+                    req.choice_index
+                )));
+            }
+            let inferred_id = req
+                .request_id
+                .clone()
+                .or_else(|| req.question_id.clone())
+                .or_else(|| {
+                    find_latest_runtime_interaction(&ctx, id, "ask_user_question", "question_id")
+                });
+            let mut payload = json!({
+                "choice_index": req.choice_index,
+                "submit": req.submit,
+            });
+            if let Some(qid) = &inferred_id {
+                payload["request_id"] = json!(qid);
+                payload["question_id"] = json!(qid);
+            }
+            if let Some(resp) = req.response {
+                payload["response"] = resp;
+            }
+            if let Some(free) = req.free_text {
+                payload["free_text"] = json!(free);
+            }
+            let rid = uuid::Uuid::new_v4().to_string();
+            ctx.runtimes
+                .command(id, "answer", payload, &rid)
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            Ok(StatusCode::NO_CONTENT)
+        }
+    }
+}
+
+pub(crate) async fn post_plan_response_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(target): Path<String>,
+    Json(req): Json<PlanResponseReq>,
+) -> Result<StatusCode, ApiError> {
+    match resolve_session_target(&ctx, &target, Some("plan_response")).await? {
+        SessionTarget::Local(id) => post_plan_response(Extension(ctx), Path(id), Json(req)).await,
+        SessionTarget::Runtime { id, .. } => {
+            let plan_id = req
+                .plan_id
+                .clone()
+                .or_else(|| find_latest_runtime_interaction(&ctx, id, "plan_proposed", "plan_id"));
+            let mut payload = json!({ "accept": req.accept });
+            if let Some(pid) = plan_id {
+                payload["plan_id"] = json!(pid);
+                payload["request_id"] = json!(pid);
+            }
+            let rid = uuid::Uuid::new_v4().to_string();
+            ctx.runtimes
+                .command(id, "plan_response", payload, &rid)
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            Ok(StatusCode::NO_CONTENT)
+        }
+    }
+}
+
+pub(crate) async fn post_mode_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(target): Path<String>,
+    Json(req): Json<ModeReq>,
+) -> Result<Json<ModeResp>, ApiError> {
+    match resolve_session_target(&ctx, &target, Some("mode")).await? {
+        SessionTarget::Local(id) => post_mode(Extension(ctx), Path(id), Json(req)).await,
+        SessionTarget::Runtime { id, .. } => {
+            let rid = uuid::Uuid::new_v4().to_string();
+            let result = ctx
+                .runtimes
+                .command(id, "mode", json!({ "mode": req.mode }), &rid)
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            let mode = result["mode"].as_str().unwrap_or(&req.mode).to_owned();
+            Ok(Json(ModeResp { mode, cycles: 0 }))
+        }
+    }
+}
+
+pub(crate) async fn post_model_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(target): Path<String>,
+    Json(req): Json<ModelReq>,
+) -> Result<Json<Value>, ApiError> {
+    match resolve_session_target(&ctx, &target, Some("model")).await? {
+        SessionTarget::Local(id) => post_model(Extension(ctx), Path(id), Json(req)).await,
+        SessionTarget::Runtime { id, .. } => {
+            let rid = uuid::Uuid::new_v4().to_string();
+            ctx.runtimes
+                .command(id, "model", json!({ "model": req.model }), &rid)
+                .await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            Ok(Json(json!({ "model": req.model })))
+        }
+    }
+}
+
+pub(crate) async fn post_focus_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(target): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    match resolve_session_target(&ctx, &target, None).await? {
+        SessionTarget::Local(id) => post_focus(Extension(ctx), Path(id)).await,
+        SessionTarget::Runtime { id, .. } => {
+            let dto = ctx
+                .runtimes
+                .snapshot(id)
+                .ok_or_else(|| ApiError::NotFound(format!("session {target}")))?;
+            ctx.bus
+                .emit(EventEnvelope::new(id, "session.focus_requested", dto));
+            Ok(StatusCode::NO_CONTENT)
+        }
+    }
+}
+
+pub(crate) async fn post_resize_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(target): Path<String>,
+    Json(req): Json<ResizeReq>,
+) -> Result<StatusCode, ApiError> {
+    match resolve_session_target(&ctx, &target, None).await? {
+        SessionTarget::Local(id) => post_resize(Extension(ctx), Path(id), Json(req)).await,
+        SessionTarget::Runtime { .. } => Ok(StatusCode::NO_CONTENT),
+    }
+}

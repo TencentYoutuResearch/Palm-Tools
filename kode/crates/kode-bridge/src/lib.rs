@@ -52,6 +52,8 @@ pub mod cloud_sync;
 pub mod account;
 pub mod remote_devices;
 pub mod worker_inventory;
+pub mod host_discovery;
+mod hosted_sessions;
 
 pub use hook_relay::HookRelay;
 
@@ -322,6 +324,22 @@ impl Ctx {
         *g += 1;
         id
     }
+
+    pub fn is_admin_token(&self, candidate: &str) -> bool {
+        constant_eq(candidate, &self.token) || self.runtimes.matches_extra_admin_token(candidate)
+    }
+
+    pub fn effective_memory(&self) -> Option<Arc<MemoryHandle>> {
+        self.memory
+            .clone()
+            .or_else(|| self.runtimes.memory_or_open())
+    }
+
+    pub fn active_memory_if_open(&self) -> Option<Arc<MemoryHandle>> {
+        self.memory
+            .clone()
+            .or_else(|| self.runtimes.opened_memory())
+    }
 }
 
 pub mod direct_pairing;
@@ -343,6 +361,26 @@ where
             }),
         )
         .try_init().ok();
+
+    if bind.ip().is_loopback() && bind.port() == DEFAULT_PORT {
+        if let Some((origin, wb_token, node)) = host_discovery::probe_running_workbench().await {
+            let parsed_addr = reqwest::Url::parse(&origin)
+                .ok()
+                .and_then(|u| u.port())
+                .map(|port| SocketAddr::from(([127, 0, 0, 1], port)))
+                .unwrap_or(bind);
+            let temp_ctx = build_runtime_ctx(Config::load(), wb_token.clone());
+            let cloud = cloud_sync::CloudSyncManager::for_headless(temp_ctx);
+            let pairings = direct_pairing::DirectPairings::default();
+            startup(cloud, pairings, parsed_addr).await?;
+            let _ = host_discovery::reload_workbench_host(&origin, &wb_token).await;
+            let node_id = node["node_id"].as_str().unwrap_or("workbench");
+            println!(
+                "Kode host service is already running at {origin} ({node_id}); reloaded configuration."
+            );
+            return Ok(());
+        }
+    }
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let actual = listener.local_addr()?;
@@ -374,6 +412,7 @@ where
 
     spawn_event_router(Arc::clone(&ctx), core_rx);
     spawn_status_ticker(Arc::clone(&ctx));
+    spawn_turn_hold_from_bus(Arc::clone(&ctx));
     spawn_memory_pending_watcher(Arc::clone(&ctx));
 
     // spawn HookRelay 主循环(需要 ctx.bus)。
@@ -407,12 +446,39 @@ where
         result = startup(cloud.clone(), pairings.clone(), actual) => result?,
         _ = &mut shutdown => return Ok(()),
     }
-    let hub_database = state_path()?.with_file_name("headless-messaging.sqlite");
-    let hub = messaging::open_headless(&ctx, messaging::Config {
-        node_id: format!("headless-{}", cloud.installation_id()),
-        database: hub_database,
-        peers: Vec::new(),
-    })?;
+    let default_node_id = format!("headless-{}", cloud.installation_id());
+    let (hub_config, _workbench_lease) = if std::env::var_os("KODE_MESSAGING_CONFIG").is_none() {
+        match host_discovery::HeadlessWorkbenchLease::prepare(&default_node_id)? {
+            Some((cfg, admin_token, existing_conn, conn_path, prev_bytes)) => {
+                ctx.runtimes.add_admin_token(admin_token);
+                let lease = host_discovery::HeadlessWorkbenchLease::publish(
+                    actual,
+                    existing_conn,
+                    conn_path,
+                    prev_bytes,
+                )?;
+                (cfg, lease)
+            }
+            None => (
+                messaging::Config {
+                    node_id: default_node_id,
+                    database: state_path()?.with_file_name("headless-messaging.sqlite"),
+                    peers: Vec::new(),
+                },
+                None,
+            ),
+        }
+    } else {
+        (
+            messaging::Config {
+                node_id: default_node_id,
+                database: state_path()?.with_file_name("headless-messaging.sqlite"),
+                peers: Vec::new(),
+            },
+            None,
+        )
+    };
+    let hub = messaging::open_headless(&ctx, hub_config)?;
     let router = build_router_with_pairings(Arc::clone(&ctx), pairings, hub.router());
     hub.start();
     cloud.start_saved();
@@ -542,6 +608,7 @@ pub fn build_runtime_ctx(config: Config, token: String) -> Arc<Ctx> {
     });
     spawn_event_router(Arc::clone(&ctx), core_rx);
     spawn_status_ticker(Arc::clone(&ctx));
+    spawn_turn_hold_from_bus(Arc::clone(&ctx));
     spawn_memory_pending_watcher(Arc::clone(&ctx));
     ctx
 }
@@ -844,7 +911,7 @@ pub fn bridge_service(
     router.into_make_service_with_connect_info::<SocketAddr>()
 }
 
-fn build_router_with_pairings(
+pub(crate) fn build_router_with_pairings(
     ctx: Arc<Ctx>,
     pairings: direct_pairing::DirectPairings,
     messaging: Router,
@@ -855,25 +922,55 @@ fn build_router_with_pairings(
         .route("/api/v1/bindings/current", delete(direct_pairing::revoke_binding))
         .route("/api/v1/host/status", get(host_status))
         .route("/api/v1/host/reload", post(host_reload))
-        .route("/api/v1/sessions", get(list_sessions).post(create_session))
+        .route(
+            "/api/v1/sessions",
+            get(hosted_sessions::list_sessions_route).post(hosted_sessions::create_session_route),
+        )
         .route("/api/v1/sessions/history", get(list_sessions_history))
         .route(
             "/api/v1/sessions/:id",
-            get(get_session).delete(kill_session),
+            get(hosted_sessions::get_session_route).delete(hosted_sessions::kill_session_route),
         )
-        .route("/api/v1/sessions/:id/history", get(get_history))
-        .route("/api/v1/sessions/:id/transcript", get(get_transcript))
-        .route("/api/v1/sessions/:id/input", post(post_input))
-        .route("/api/v1/sessions/:id/interrupt", post(post_interrupt))
-        .route("/api/v1/sessions/:id/focus", post(post_focus))
-        .route("/api/v1/sessions/:id/answer", post(post_answer))
+        .route(
+            "/api/v1/sessions/:id/history",
+            get(hosted_sessions::get_history_route),
+        )
+        .route(
+            "/api/v1/sessions/:id/transcript",
+            get(hosted_sessions::get_transcript_route),
+        )
+        .route(
+            "/api/v1/sessions/:id/input",
+            post(hosted_sessions::post_input_route),
+        )
+        .route(
+            "/api/v1/sessions/:id/interrupt",
+            post(hosted_sessions::post_interrupt_route),
+        )
+        .route(
+            "/api/v1/sessions/:id/focus",
+            post(hosted_sessions::post_focus_route),
+        )
+        .route(
+            "/api/v1/sessions/:id/answer",
+            post(hosted_sessions::post_answer_route),
+        )
         .route(
             "/api/v1/sessions/:id/plan_response",
-            post(post_plan_response),
+            post(hosted_sessions::post_plan_response_route),
         )
-        .route("/api/v1/sessions/:id/mode", post(post_mode))
-        .route("/api/v1/sessions/:id/model", post(post_model))
-        .route("/api/v1/sessions/:id/resize", post(post_resize))
+        .route(
+            "/api/v1/sessions/:id/mode",
+            post(hosted_sessions::post_mode_route),
+        )
+        .route(
+            "/api/v1/sessions/:id/model",
+            post(hosted_sessions::post_model_route),
+        )
+        .route(
+            "/api/v1/sessions/:id/resize",
+            post(hosted_sessions::post_resize_route),
+        )
         .route("/api/v1/shells", post(shell_spawn))
         .route("/api/v1/shells/:id", delete(shell_kill))
         .route("/api/v1/shells/:id/input", post(shell_input))
@@ -924,10 +1021,11 @@ async fn host_status(
     Extension(pairings): Extension<direct_pairing::DirectPairings>,
 ) -> Json<Value> {
     let cloud = cloud_sync::CloudSyncManager::new(ctx.clone()).status();
-    let sessions = ctx.sessions.lock().values()
-        .filter(|session| !matches!(session.state.status, CoreStatus::Exited(_))).count();
-    let memory = memory_counts(&ctx.memory).await;
+    let sessions = hosted_sessions::active_session_count(&ctx);
+    let mem_handle = ctx.active_memory_if_open();
+    let memory = memory_counts(&mem_handle).await;
     Json(json!({"server":"online","cloud":cloud,"active_sessions":sessions,
+        "runtimes":{"gui":ctx.runtimes.available("gui"),"dsh":ctx.runtimes.available("dsh")},
         "direct_viewers":pairings.viewers(),"memory":memory}))
 }
 
@@ -992,7 +1090,7 @@ async fn auth_layer(
         bearer(req.headers().get(header::AUTHORIZATION))
     };
     match provided {
-        Some(p) if constant_eq(&p, &ctx.token) => Ok(next.run(req).await),
+        Some(p) if ctx.is_admin_token(&p) => Ok(next.run(req).await),
         _ => Err(ApiError::Unauthorized),
     }
 }
@@ -1034,6 +1132,8 @@ enum ApiError {
     Unauthorized,
     NotFound(String),
     BadRequest(String),
+    Conflict(String),
+    ServiceUnavailable(String),
     Internal(String),
 }
 
@@ -1043,6 +1143,10 @@ impl IntoResponse for ApiError {
             ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", String::new()),
             ApiError::NotFound(d) => (StatusCode::NOT_FOUND, "not_found", d),
             ApiError::BadRequest(d) => (StatusCode::BAD_REQUEST, "bad_request", d),
+            ApiError::Conflict(d) => (StatusCode::CONFLICT, "conflict", d),
+            ApiError::ServiceUnavailable(d) => {
+                (StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable", d)
+            }
             ApiError::Internal(d) => (StatusCode::INTERNAL_SERVER_ERROR, "internal", d),
         };
         (code, Json(json!({ "error": name, "detail": detail }))).into_response()
@@ -1102,22 +1206,6 @@ fn session_to_dto(s: &Session) -> SessionDto {
     }
 }
 
-async fn list_sessions(Extension(ctx): Extension<Arc<Ctx>>) -> Json<Value> {
-    let mut snapshots: Vec<Value> = ctx
-        .sessions
-        .lock()
-        .values()
-        .map(|s| json!({ "local_id": s.id, "dto": serde_json::to_value(session_to_dto(s)).unwrap_or_default() }))
-        .collect();
-    snapshots.extend(ctx.runtimes.snapshots());
-    messaging::project_ctx_sessions(&ctx, &mut snapshots);
-    let sessions: Vec<Value> = snapshots
-        .into_iter()
-        .map(|mut s| s["dto"].take())
-        .collect();
-    Json(json!({ "sessions": sessions }))
-}
-
 #[derive(Deserialize)]
 struct CreateSessionReq {
     transport: Option<String>,
@@ -1129,25 +1217,17 @@ struct CreateSessionReq {
     permission_mode: Option<String>,
     model: Option<String>,
     memory_context: Option<String>,
-    /// Additional CLI args appended to the backend command (e.g. `--add-dir`).
-    /// Used by SpecOps to inject `--add-dir <worktree>` so codebuddy trusts the directory.
     extra_args: Option<Vec<String>>,
-    /// Initial prompt passed as a positional arg to the backend CLI.
-    /// Inserted BEFORE injected flags so variadic flags like --add-dir don't consume it.
     prompt: Option<String>,
-    /// Headless session: a background agent the user never interacts with
-    /// directly (e.g. SpecOps auto-review). When true, the bridge does NOT emit
-    /// `session.created`, so the kode GUI opens no tab for it. The session still
-    /// exists and is reachable via the HTTP API (get/transcript/kill).
     #[serde(default)]
     headless: bool,
-    /// `light` / `dark`. When omitted the child gets Kode's dark default so
-    /// cursor-agent skips the OSC 11 probe that times out over PTY IPC.
+    /// Target runtime placement (`auto`, `dsh`, `tui`, or `headless`).
+    #[serde(default)]
+    runtime: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
     #[serde(default)]
     term_theme: Option<String>,
-    /// A Kode agent persona (`kode_core::session::persona_prompt`). Applied
-    /// to the system prompt when the backend has one; ignored otherwise, so
-    /// callers check `inject_persona` and send it as a message instead.
     #[serde(default)]
     system_prompt: Option<String>,
 }
@@ -1229,7 +1309,16 @@ async fn create_session(
         );
         session.backend_protocol=backend.protocol_key(&req.backend_key).into();
         session.launch_config=backend.clone();
-        let dto = session_to_dto(&session);
+        if let Some(requested_title) = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 200)
+    {
+        session.state.title = requested_title.to_owned();
+        session.state.title_pinned = true;
+    }
+    let dto = session_to_dto(&session);
         ctx.sessions.lock().insert(id, session);
         ctx.acp.insert(id, client.clone());
         if !req.headless {
@@ -1276,6 +1365,15 @@ async fn create_session(
         if let Some(tokens) = meta.total_tokens {
             session.state.tokens = Some(tokens);
         }
+    }
+    if let Some(requested_title) = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 200)
+    {
+        session.state.title = requested_title.to_owned();
+        session.state.title_pinned = true;
     }
     let dto = session_to_dto(&session);
     ctx.sessions.lock().insert(id, session);
@@ -3762,7 +3860,10 @@ async fn ws_upgrade(
 }
 
 async fn ws_session(ctx: Arc<Ctx>, mut socket: WebSocket) {
-    let active: Vec<SessionId> = ctx.sessions.lock().keys().copied().collect();
+    let active: Vec<SessionId> = hosted_sessions::live_unified_snapshots(&ctx)
+        .into_iter()
+        .filter_map(|s| s["local_id"].as_u64())
+        .collect();
     let hello = EventEnvelope::new(
         0,
         "connection.hello",
@@ -3852,8 +3953,7 @@ struct PendingDto {
 
 async fn memory_list_pending(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Value>, ApiError> {
     let mem = ctx
-        .memory
-        .as_ref()
+        .effective_memory()
         .ok_or_else(|| ApiError::Internal("memory vault not available".into()))?;
     let pending = mem
         .store
@@ -3949,8 +4049,7 @@ async fn memory_review(
         return Err(ApiError::BadRequest("invalid memory id".into()));
     }
     let mem = ctx
-        .memory
-        .as_ref()
+        .effective_memory()
         .ok_or_else(|| ApiError::Internal("memory vault not available".into()))?;
     let verdict = req
         .verdict
@@ -4020,8 +4119,7 @@ async fn memory_search(
     Query(q): Query<MemorySearchQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let mem = ctx
-        .memory
-        .as_ref()
+        .effective_memory()
         .ok_or_else(|| ApiError::Internal("memory vault not available".into()))?;
     let store = mem.store.lock().await;
     let hits = store
@@ -4055,8 +4153,7 @@ async fn memory_recent(
     Query(q): Query<MemoryRecentQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let mem = ctx
-        .memory
-        .as_ref()
+        .effective_memory()
         .ok_or_else(|| ApiError::Internal("memory vault not available".into()))?;
     let store = mem.store.lock().await;
     let since = q.since_hours.unwrap_or(24 * 30);

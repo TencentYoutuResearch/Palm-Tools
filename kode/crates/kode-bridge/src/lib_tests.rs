@@ -373,6 +373,8 @@ async fn mobile_text_input_submits_with_a_separate_carriage_return() {
             extra_args: None,
             prompt: None,
             headless: false,
+            runtime: None,
+            title: None,
             term_theme: None,
             system_prompt: None,
         }),
@@ -713,7 +715,9 @@ async fn create_session_emits_session_created_on_bus() {
         extra_args: None,
         prompt: Some("test specops prompt".to_string()),
         headless: false,
-        term_theme: None,
+        runtime: None,
+            title: None,
+            term_theme: None,
         system_prompt: None,
     };
 
@@ -762,7 +766,9 @@ async fn focus_session_emits_focus_requested_on_bus() {
         extra_args: None,
         prompt: Some("test focus prompt".to_string()),
         headless: false,
-        term_theme: None,
+        runtime: None,
+            title: None,
+            term_theme: None,
         system_prompt: None,
     };
     let response = create_session(axum::Extension(Arc::clone(&ctx)), axum::Json(req))
@@ -971,6 +977,8 @@ async fn pty_permission_snapshot_lists_native_modes() {
             extra_args: None,
             prompt: None,
             headless: false,
+            runtime: None,
+            title: None,
             term_theme: None,
             system_prompt: None,
         };
@@ -1061,6 +1069,8 @@ async fn restore_matrix_spawns_representative_backends_with_correct_resume_args(
             extra_args: None,
             prompt: None,
             headless: false,
+            runtime: None,
+            title: None,
             term_theme: None,
             system_prompt: None,
         };

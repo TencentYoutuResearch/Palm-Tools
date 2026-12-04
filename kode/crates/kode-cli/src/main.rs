@@ -1,15 +1,17 @@
+mod sessions;
+
 use std::{io::IsTerminal, net::SocketAddr, time::Duration};
 
 use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use kode_bridge::cloud_sync::CloudSyncManager;
-use reqwest::Method;
+use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 #[derive(Parser)]
 #[command(name = "kode", version)]
 struct Cli {
-    /// Local bridge URL for management commands.
+    /// Local Kode host URL for management and session commands.
     #[arg(long, global = true)]
     host: Option<String>,
     #[command(subcommand)]
@@ -50,30 +52,11 @@ enum Command {
     Status,
     Sessions {
         #[command(subcommand)]
-        command: Sessions,
+        command: sessions::Sessions,
     },
     Memory {
         #[command(subcommand)]
         command: Memory,
-    },
-}
-
-#[derive(Subcommand)]
-enum Sessions {
-    List,
-    Create {
-        backend: String,
-        #[arg(long)]
-        cwd: Option<String>,
-        #[arg(long)]
-        model: Option<String>,
-    },
-    Send {
-        id: u64,
-        text: String,
-    },
-    Kill {
-        id: u64,
     },
 }
 
@@ -99,52 +82,106 @@ enum Memory {
     Recent,
 }
 
-struct Bridge {
+pub(crate) struct Bridge {
     client: reqwest::Client,
     host: String,
+    token: Option<String>,
 }
 
 impl Bridge {
-    fn new(host: Option<String>) -> Result<Self> {
-        let host = host.unwrap_or_else(|| {
-            let bind = kode_bridge::bridge_bind();
-            let address = if bind.ip().is_unspecified() {
-                SocketAddr::from(([127, 0, 0, 1], bind.port()))
-            } else {
-                bind
-            };
-            format!("http://{address}")
+    async fn connect(explicit_host: Option<String>) -> Result<Self> {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(60))
+            .build()?;
+
+        let explicit = explicit_host.or_else(|| {
+            std::env::var("KODE_HOST")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
         });
+        let env_token = std::env::var("KODE_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+
+        if let Some(raw_host) = explicit {
+            let host = kode_bridge::cloud_sync::normalize_server_url(&raw_host)
+                .map_err(anyhow::Error::msg)?;
+            let matched_wb_token = kode_bridge::host_discovery::workbench_connection_path()
+                .and_then(|p| kode_bridge::host_discovery::read_connection_with_token(&p).ok())
+                .flatten()
+                .and_then(|(origin, wb_token, _)| (origin == host).then_some(wb_token));
+            return Ok(Self {
+                client,
+                host,
+                token: env_token.or(matched_wb_token),
+            });
+        }
+
+        if let Some((origin, wb_token)) =
+            kode_bridge::host_discovery::discover_workbench_bridge().await
+        {
+            return Ok(Self {
+                client,
+                host: origin,
+                token: env_token.or(Some(wb_token)),
+            });
+        }
+
+        let bind = kode_bridge::bridge_bind();
+        let address = if bind.ip().is_unspecified() {
+            SocketAddr::from(([127, 0, 0, 1], bind.port()))
+        } else {
+            bind
+        };
+        let host = kode_bridge::cloud_sync::normalize_server_url(&format!("http://{address}"))
+            .map_err(anyhow::Error::msg)?;
         Ok(Self {
-            host: kode_bridge::cloud_sync::normalize_server_url(&host)
-                .map_err(anyhow::Error::msg)?,
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(2))
-                .timeout(Duration::from_secs(60))
-                .build()?,
+            client,
+            host,
+            token: env_token,
         })
     }
 
-    async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
-        let mut request = self
-            .client
-            .request(method, format!("{}{}", self.host, path))
-            .bearer_auth(kode_bridge::load_or_init_bridge_token()?);
-        if let Some(body) = body {
-            request = request.json(&body);
+    pub(crate) async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value> {
+        let token = match &self.token {
+            Some(tok) => tok.clone(),
+            None => kode_bridge::load_or_init_bridge_token()?,
+        };
+        let url = format!("{}{}", self.host, path);
+        for attempt in 0..8 {
+            let mut request = self
+                .client
+                .request(method.clone(), &url)
+                .bearer_auth(&token);
+            if let Some(ref body) = body {
+                request = request.json(body);
+            }
+            let response = request.send().await?;
+            let status = response.status();
+            let text = response.text().await?;
+            if status == StatusCode::CONFLICT && attempt < 7 {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                continue;
+            }
+            if !status.is_success() {
+                anyhow::bail!("bridge returned {status}: {text}");
+            }
+            if text.is_empty() {
+                return Ok(json!({ "ok": true }));
+            }
+            return Ok(serde_json::from_str(&text)?);
         }
-        let response = request.send().await?;
-        let status = response.status();
-        let text = response.text().await?;
-        if !status.is_success() {
-            anyhow::bail!("bridge returned {status}: {text}");
-        }
-        if text.is_empty() {
-            return Ok(json!({"ok":true}));
-        }
-        Ok(serde_json::from_str(&text)?)
+        unreachable!("conflict loop exits via return or bail")
     }
 
     async fn reload(&self) {
@@ -221,15 +258,23 @@ async fn login(cloud: &CloudSyncManager, relay: &str, palm: bool) -> Result<()> 
     Err(anyhow!("QR login expired"))
 }
 
-fn print_json(value: Value) -> Result<()> {
+pub(crate) fn print_json(value: Value) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        Some("--kode-session-mcp") => return kode_bridge::session_mcp::run().await,
+        Some("--kode-workbench-server") => {
+            return kode_bridge::messaging::server::run(std::env::args().skip(2)).await;
+        }
+        _ => {}
+    }
+
     let Cli { host, command } = Cli::parse();
-    let bridge = Bridge::new(host)?;
+    let bridge = Bridge::connect(host).await?;
     match command {
         Command::Headless {
             bind,
@@ -332,27 +377,7 @@ async fn main() -> Result<()> {
             };
             print_json(status)
         }
-        Command::Sessions { command } => {
-            let (method, path, body) = match command {
-                Sessions::List => (Method::GET, "/api/v1/sessions".into(), None),
-                Sessions::Create {
-                    backend,
-                    cwd,
-                    model,
-                } => (
-                    Method::POST,
-                    "/api/v1/sessions".into(),
-                    Some(json!({"backend_key":backend,"cwd":cwd,"model":model})),
-                ),
-                Sessions::Send { id, text } => (
-                    Method::POST,
-                    format!("/api/v1/sessions/{id}/input"),
-                    Some(json!({"text":text})),
-                ),
-                Sessions::Kill { id } => (Method::DELETE, format!("/api/v1/sessions/{id}"), None),
-            };
-            print_json(bridge.request(method, &path, body).await?)
-        }
+        Command::Sessions { command } => sessions::run(&bridge, command).await,
         Command::Memory { command } => {
             let (method, path, body) = match command {
                 Memory::Pending => (Method::GET, "/api/v1/memory/pending".into(), None),
@@ -417,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_accepts_headless_aliases_and_management_subcommands() {
+    fn cli_accepts_headless_aliases_and_multi_turn_session_subcommands() {
         for args in [
             vec!["kode", "headless", "--login", "--relay", "https://relay.example.com"],
             vec!["kode", "serve", "--pair-direct"],
@@ -425,8 +450,148 @@ mod tests {
             vec!["kode", "pair", "--direct", "http://192.168.1.10:47870"],
             vec!["kode", "memory", "review", "mem-1", "approve"],
             vec!["kode", "sessions", "send", "1", "hello"],
+            vec![
+                "kode",
+                "sessions",
+                "send",
+                "550e8400-e29b-41d4-a716-446655440000",
+                "continue",
+                "--wait",
+            ],
+            vec![
+                "kode",
+                "sessions",
+                "create",
+                "claude",
+                "--runtime",
+                "dsh",
+                "--mode",
+                "bypassPermissions",
+                "--prompt",
+                "inspect repo",
+                "--wait",
+            ],
+            vec!["kode", "sessions", "read", "session-abc123", "--limit", "20"],
+            vec!["kode", "sessions", "watch", "550e8400-e29b-41d4-a716-446655440000"],
+            vec!["kode", "sessions", "interrupt", "1099511627777"],
+            vec!["kode", "sessions", "answer", "1099511627777", "--choice", "1", "--submit"],
+            vec!["kode", "sessions", "answer", "1099511627777", "--accept-plan"],
+            vec!["kode", "sessions", "get", "kode:runtime:gui:1099511627777"],
         ] {
-            assert!(Cli::try_parse_from(args).is_ok());
+            assert!(
+                Cli::try_parse_from(&args).is_ok(),
+                "failed to parse CLI args: {args:?}"
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn bridge_connect_discovers_workbench_and_retries_migration_conflict() {
+        use axum::{
+            http::{HeaderMap, StatusCode as AxumStatus},
+            routing::{get, post},
+            Json as AxumJson, Router,
+        };
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_route = attempts.clone();
+        let expected_token = "workbench-admin-token-for-cli-test-123456";
+
+        let app = Router::new()
+            .route(
+                "/api/v1/host/status",
+                get(move |headers: HeaderMap| async move {
+                    let ok = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        == Some(&format!("Bearer {expected_token}"));
+                    if ok {
+                        (AxumStatus::OK, AxumJson(json!({ "server": "online" })))
+                    } else {
+                        (AxumStatus::UNAUTHORIZED, AxumJson(json!({ "error": "unauthorized" })))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/sessions/uuid-1/input",
+                post(move || {
+                    let attempts_route = attempts_route.clone();
+                    async move {
+                        let n = attempts_route.fetch_add(1, Ordering::SeqCst);
+                        if n < 2 {
+                            (
+                                AxumStatus::CONFLICT,
+                                AxumJson(json!({
+                                    "error": "conflict",
+                                    "detail": "session is migrating between runtimes"
+                                })),
+                            )
+                        } else {
+                            (AxumStatus::OK, AxumJson(json!({ "ok": true })))
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("workbench-admin.token");
+        let conn_file = dir.path().join("workbench-connection.json");
+        std::fs::write(&token_file, expected_token).unwrap();
+        std::fs::write(
+            &conn_file,
+            json!({
+                "url": origin,
+                "token_file": token_file,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let prev_wb = std::env::var_os("KODE_WORKBENCH_CONNECTION");
+        let prev_host = std::env::var_os("KODE_HOST");
+        let prev_tok = std::env::var_os("KODE_TOKEN");
+        std::env::set_var("KODE_WORKBENCH_CONNECTION", &conn_file);
+        std::env::remove_var("KODE_HOST");
+        std::env::remove_var("KODE_TOKEN");
+
+        let bridge = Bridge::connect(None).await.unwrap();
+        assert_eq!(bridge.host, origin);
+        assert_eq!(bridge.token.as_deref(), Some(expected_token));
+
+        let res = bridge
+            .request(
+                Method::POST,
+                "/api/v1/sessions/uuid-1/input",
+                Some(json!({ "text": "hello after handoff" })),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+
+        match prev_wb {
+            Some(v) => std::env::set_var("KODE_WORKBENCH_CONNECTION", v),
+            None => std::env::remove_var("KODE_WORKBENCH_CONNECTION"),
+        }
+        match prev_host {
+            Some(v) => std::env::set_var("KODE_HOST", v),
+            None => std::env::remove_var("KODE_HOST"),
+        }
+        match prev_tok {
+            Some(v) => std::env::set_var("KODE_TOKEN", v),
+            None => std::env::remove_var("KODE_TOKEN"),
+        }
+        server.abort();
     }
 }

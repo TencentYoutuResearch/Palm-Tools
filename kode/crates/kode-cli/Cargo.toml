@@ -15,5 +15,9 @@ kode-core = { path = "../kode-core" }
 qrcode = { version = "0.14", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"] }
 url = "2"
+
+[dev-dependencies]
+axum = "0.7"
+tempfile = "3"
