@@ -398,6 +398,11 @@ impl ExtensionHost {
         })
     }
 
+    /// The backend's newest output lines, for a diagnostics report.
+    pub fn backend_logs(&self, id: &str) -> Vec<String> {
+        self.backends.logs(id)
+    }
+
     pub fn shutdown(&self) {
         self.backends.stop_all();
     }

@@ -1818,3 +1818,10 @@ export type AccountDeviceSession = {
   subagents?: SubagentRecord[] | null
 }
 export type AccountDeviceEvent = { type: string; ts: number; session_id?: number; payload: Record<string, any> }
+
+/** Frontend diagnostic events for the app log (see lib/diagnostics.ts). */
+export const diagIpc = {
+  log: (lines: string[]) => invoke<void>('diag_log', { lines }),
+  /** Write a diagnostics report for an issue to `path`; returns its size in bytes. */
+  exportReport: (path: string, context: string) => invoke<number>('export_diagnostics', { path, context }),
+}

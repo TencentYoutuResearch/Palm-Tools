@@ -10,6 +10,7 @@
     | 'memory'
     | 'terminal'
     | 'capture'
+    | 'diagnostics'
     | 'language'
     | 'updates'
 </script>
@@ -40,6 +41,7 @@
   import BackendIcon from './BackendIcon.svelte'
   import BackendAddPicker from './BackendAddPicker.svelte'
   import ConfirmDialog from './ConfirmDialog.svelte'
+  import DiagnosticsSettings from './DiagnosticsSettings.svelte'
   import UpdateSettings from './UpdateSettings.svelte'
   import IntegrationSettings from './IntegrationSettings.svelte'
   import { currentLocale, systemLanguageLabel, t } from './i18n'
@@ -532,6 +534,10 @@
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M5 20h14" /></svg>
         <span>{tr('settings.updates.title')}</span>
       </button>
+      <button class="nav-item" class:active={tab === 'diagnostics'} onclick={() => (tab = 'diagnostics')}>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M4 10h16M4 15h10M4 20h6" /></svg>
+        <span>{tr('settings.diagnostics.title')}</span>
+      </button>
       <div class="nav-spacer"></div>
       <button class="nav-close" onclick={onClose} aria-label={tr('settings.close')}>
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -983,6 +989,8 @@
         </div>
       {:else if tab === 'updates'}
         <UpdateSettings />
+      {:else if tab === 'diagnostics'}
+        <DiagnosticsSettings />
       {:else if tab === 'language'}
         <div class="content-head">
           <h2>{tr('settings.language.title')}</h2>

@@ -21,6 +21,7 @@ mod cloud_sync;
 mod backend_runtime;
 mod shared_services;
 mod commands;
+mod diagnostics;
 mod deploy;
 mod drag_paths;
 mod endpoints;
@@ -63,13 +64,7 @@ use kode_bridge::HookRelay;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     std::env::set_var("KODE_GUI_RUNTIME","1");
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                tracing_subscriber::EnvFilter::new("info,kode_gui=debug,kode_core=debug")
-            }),
-        )
-        .try_init();
+    // Logging starts in `setup`, once the app can say where its log directory is.
 
     // 修双击 .app 启动时 PATH 只有 launchd 最小集(`/usr/bin:/bin:...`)的问题。
     // 必须在 tauri::Builder 之前调用 —— `portable_pty::CommandBuilder` 在
@@ -107,6 +102,13 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            match diagnostics::log_dir(app.handle()).and_then(|dir| diagnostics::init_logging(&dir).map(|guard| (dir, guard))) {
+                Ok((dir, guard)) => {
+                    app.manage(guard);
+                    tracing::info!(dir = %dir.display(), "logging to file");
+                }
+                Err(error) => eprintln!("file logging unavailable: {error}"),
+            }
             #[cfg(windows)]
             if let Some(window) = app.get_window("main") {
                 window.set_decorations(false)?;
@@ -375,6 +377,8 @@ pub fn run() {
             extensions::extension_start,
             extensions::extension_restart,
             extensions::extension_logs,
+            diagnostics::diag_log,
+            diagnostics::export_diagnostics,
             extensions::view::extension_view_show,
             extensions::view::extension_view_hide,
             extensions::view::extension_view_eval,

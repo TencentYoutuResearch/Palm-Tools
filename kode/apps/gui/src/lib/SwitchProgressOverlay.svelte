@@ -20,6 +20,7 @@
 
   const labels: Record<SwitchStep, string> = {
     start: 'extensions.progress.start',
+    ready: 'extensions.progress.ready',
     stop: 'extensions.progress.stop',
     import: 'extensions.progress.import',
     open: 'extensions.progress.open',

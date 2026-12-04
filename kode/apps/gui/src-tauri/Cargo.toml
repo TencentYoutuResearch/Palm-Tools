@@ -38,6 +38,8 @@ toml_edit = { version = "0.22", features = ["serde"] }
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# The desktop app has no terminal when launched from Finder or the Dock: its log goes to a file.
+tracing-appender = "0.2"
 parking_lot = "0.12"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png"] }
