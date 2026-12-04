@@ -36,7 +36,13 @@ fn command(root: &Path) -> tokio::process::Command {
     command
 }
 async fn bootstrap(root: &Path) -> Value {
-    let output = command(root).output().await.unwrap();
+    // The long-lived service must not keep the caller's stdout pipe open; on
+    // Windows that relies on the bootstrap sealing handle inheritance. Fail
+    // fast instead of stalling the whole test binary if it regresses.
+    let output = tokio::time::timeout(Duration::from_secs(120), command(root).output())
+        .await
+        .expect("bootstrap did not exit; a detached service likely inherited the stdout pipe")
+        .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -49,7 +55,10 @@ async fn node(root: &Path) -> Value {
         serde_json::from_slice(&std::fs::read(root.join("workbench-connection.json")).unwrap())
             .unwrap();
     let token = std::fs::read_to_string(connection["token_file"].as_str().unwrap()).unwrap();
-    reqwest::Client::new()
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap()
         .get(format!(
             "{}/api/v1/messaging/node",
             connection["url"].as_str().unwrap()
@@ -65,10 +74,6 @@ async fn node(root: &Path) -> Value {
         .unwrap()
 }
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "temporarily skipped: --bootstrap-workbench restart hangs on Windows CI; shared bootstrap helpers have no timeout, root cause tracked separately"
-)]
 async fn concurrent_frontends_share_identity_process_and_pairing_token() {
     let root = tempfile::tempdir().unwrap();
     let (first, second) = tokio::join!(bootstrap(root.path()), bootstrap(root.path()));
@@ -80,10 +85,6 @@ async fn concurrent_frontends_share_identity_process_and_pairing_token() {
     assert!(root.path().join("workbench.sqlite").exists());
 }
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "temporarily skipped: --bootstrap-workbench restart hangs on Windows CI; shared bootstrap helpers have no timeout, root cause tracked separately"
-)]
 async fn adopts_legacy_dsh_database_and_restarts_from_stable_binary() {
     let root = tempfile::tempdir().unwrap();
     let legacy = root.path().join("legacy");
@@ -148,10 +149,6 @@ async fn adopts_legacy_dsh_database_and_restarts_from_stable_binary() {
     assert_ne!(restarted["pid"], running["pid"]);
 }
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "temporarily skipped: --bootstrap-workbench restart hangs on Windows CI; shared bootstrap helpers have no timeout, root cause tracked separately"
-)]
 async fn invalid_existing_connection_does_not_create_another_store() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -260,10 +257,6 @@ async fn upgrade_preserves_the_existing_database_and_node_identity() {
 }
 
 #[tokio::test]
-#[cfg_attr(
-    windows,
-    ignore = "temporarily skipped: --bootstrap-workbench restart hangs on Windows CI; shared bootstrap helpers have no timeout, root cause tracked separately"
-)]
 async fn separate_existing_databases_are_never_silently_switched() {
     let root = tempfile::tempdir().unwrap();
     bootstrap(root.path()).await;
