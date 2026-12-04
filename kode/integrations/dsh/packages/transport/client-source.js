@@ -31,6 +31,20 @@ export async function apply(ctx) {
     return host === 'local' ? url.pathname + url.search : `/api/kode/transport/${encodeURIComponent(host)}${url.pathname}${url.search}`
   }
   const fetchHost = (input, init, host = current) => fetch(pathFor(input, host), { ...init, credentials: 'same-origin' })
+  // The DSH file upload service captures its binary fetch carrier when the connection starts.
+  ctx.effect(() => {
+    const previous = globalThis.__DSH_FILE_UPLOAD__
+    const hooks = { ...previous, fetch: (input, init) => {
+      const host = current
+      return previous?.fetch ? previous.fetch(host === 'local' ? input : pathFor(input, host), init) : fetchHost(input, init, host)
+    } }
+    globalThis.__DSH_FILE_UPLOAD__ = hooks
+    return () => {
+      if (globalThis.__DSH_FILE_UPLOAD__ !== hooks) return
+      if (previous === undefined) delete globalThis.__DSH_FILE_UPLOAD__
+      else globalThis.__DSH_FILE_UPLOAD__ = previous
+    }
+  }, 'kode.transport-file-upload')
   const carrier = globalThis.__DSH_TRANSPORT__
   installConnection(ctx, { location: window.location, transport: {
     ...carrier,

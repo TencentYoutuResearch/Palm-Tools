@@ -7,8 +7,9 @@ import * as navigation from '../packages/transport/navigation.js'
 const source = (await readFile(new URL('../packages/transport/client-source.js', import.meta.url), 'utf8'))
   .replace(/^import .*$/gm, '').replace('export const', 'const').replace('export async function', 'async function')
 
-async function fixture({ warm = false, archived = false, catalogError } = {}) {
-  const calls = [], listeners = new Set(), disposers = []
+async function fixture({ warm = false, archived = false, catalogError, uploadCarrier } = {}) {
+  const calls = [], uploads = [], listeners = new Set(), disposers = []
+  let upload
   const read = Promise.withResolvers(), handshake = Promise.withResolvers()
   const sshRead = Promise.withResolvers(), sshHandshake = Promise.withResolvers()
   const catalogs = Promise.withResolvers()
@@ -40,18 +41,25 @@ async function fixture({ warm = false, archived = false, catalogError } = {}) {
   const scope = {
     ...navigation, URL, URLSearchParams, AbortController, AbortSignal, setTimeout, clearTimeout,
     window: { location: new URL('https://dsh.local') },
-    installInterfacePreferences() {}, waitForSessionService() {}, installConnection() {}, installSessionNotifications() {},
+    ...(uploadCarrier && { __DSH_FILE_UPLOAD__: uploadCarrier }),
+    installInterfacePreferences() {}, waitForSessionService() {}, installSessionNotifications() {},
+    installConnection() { upload = scope.__DSH_FILE_UPLOAD__?.fetch },
     requestAnimationFrame: queueMicrotask,
     waitForWorkspaceBaseline() { calls.push('workspace baseline'); return catalogs.promise },
     showConnectionProgress() { calls.push('show progress'); return () => {} },
-    fetch: async url => {
+    fetch: async (url, init) => {
+      if (url.includes('/api/session/uploadFileBinary')) {
+        uploads.push({ url, init })
+        return new Response('{}')
+      }
       if (url === '/api/kode/project-hosts') return { ok: true, json: async () => ({}) }
       calls.push('GET ' + url)
       return { ok: true, json: () => url.startsWith('/api/kode/transport/') ? sshRead.promise : read.promise }
     },
   }
   await vm.runInNewContext(source + '\napply', scope)(ctx)
-  return { transport: services.kodeTransport, calls, read, handshake, sshRead, sshHandshake, catalogs,
+  return { transport: services.kodeTransport, calls, read, handshake, sshRead, sshHandshake, catalogs, uploads, upload,
+    uploadHook: () => scope.__DSH_FILE_UPLOAD__,
     clearSelection() { selected = false },
     async goToSsh() {
       const selected = services.kodeTransport.select('ssh')
@@ -188,4 +196,58 @@ test('explicit Host navigation reports a native fallback catalog failure without
     assert.equal(f.transport.current, 'local')
     assert.ok(!f.calls.some(line => /^(admit |open )/.test(line)))
   } finally { f.dispose() }
+})
+
+const uploadPath = 'api/session/uploadFileBinary?sessionId=remote-session&mediaType=image%2Fpng&name=a%20b.png'
+
+test('a binary upload uses the selected SSH Host and keeps its request data', async () => {
+  const f = await fixture()
+  const body = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })
+  const signal = new AbortController().signal
+  const headers = { 'content-type': 'application/octet-stream' }
+  const init = { method: 'POST', body, headers, signal }
+  try {
+    assert.equal((await f.upload(uploadPath, init)).status, 200)
+    assert.equal(f.uploads[0].url, '/' + uploadPath)
+    f.clearSelection()
+    await f.goToSsh()
+    assert.equal((await f.upload(uploadPath, init)).status, 200)
+    const sent = f.uploads[1]
+    assert.equal(sent.url, '/api/kode/transport/ssh/' + uploadPath)
+    assert.equal(sent.init.method, 'POST')
+    assert.equal(sent.init.body, body)
+    assert.equal(sent.init.headers, headers)
+    assert.equal(sent.init.signal, signal)
+    assert.equal(sent.init.credentials, 'same-origin')
+
+    f.handshake.resolve()
+    await f.transport.select('local')
+    await f.upload(uploadPath, init)
+    assert.equal(f.uploads[2].url, '/' + uploadPath)
+  } finally { f.dispose() }
+  assert.equal(f.uploadHook(), undefined)
+})
+
+test('the active Host routes uploads through an existing desktop carrier and restores it on unload', async () => {
+  const calls = []
+  const carrier = {
+    fetch(url, init) {
+      assert.equal(this, carrier)
+      calls.push({ url, init })
+      return Promise.resolve(new Response('{}'))
+    },
+  }
+  const f = await fixture({ uploadCarrier: carrier })
+  const init = { method: 'POST', body: new ReadableStream(), duplex: 'half' }
+  try {
+    await f.upload(uploadPath, init)
+    await f.goToSsh()
+    await f.upload(uploadPath, init)
+    assert.deepEqual(calls, [
+      { url: uploadPath, init },
+      { url: '/api/kode/transport/ssh/' + uploadPath, init },
+    ])
+    assert.equal(f.uploads.length, 0)
+  } finally { f.dispose() }
+  assert.equal(f.uploadHook(), carrier)
 })
