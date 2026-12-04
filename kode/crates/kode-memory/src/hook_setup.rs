@@ -815,6 +815,58 @@ pub fn build_codex_hook_command() -> String {
     format!("{bin} codex-hook")
 }
 
+/// Prefer keeping an already-configured working `kode-memory codex-hook` command
+/// in `path` (`hooks.json`). Codex hashes each hook entry in `~/.codex/config.toml`
+/// (`[hooks.state]`), so alternating between `~/.local/bin/kode-memory` (CLI) and
+/// `/Applications/kode.app/Contents/MacOS/kode-memory` (Desktop) would invalidate
+/// `trusted_hash` and trigger an untrusted-hooks block on startup.
+pub fn build_codex_hook_command_for(path: &Path) -> String {
+    if let Some(existing) = existing_valid_codex_hook_command(path) {
+        return existing;
+    }
+    build_codex_hook_command()
+}
+
+fn existing_valid_codex_hook_command(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let hooks_obj = doc.get("hooks")?.as_object()?;
+    for entries in hooks_obj.values() {
+        let Some(arr) = entries.as_array() else {
+            continue;
+        };
+        for entry in arr.iter().filter(|e| is_kode_codex_entry(e)) {
+            let Some(hooks) = entry.get("hooks").and_then(|h| h.as_array()) else {
+                continue;
+            };
+            for hook in hooks {
+                let Some(cmd) = hook.get("command").and_then(|c| c.as_str()) else {
+                    continue;
+                };
+                if let Some(bin) = parse_codex_hook_binary(cmd) {
+                    if is_executable(&bin) && supports_subcommand(&bin, "codex-hook") {
+                        return Some(cmd.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_codex_hook_binary(command: &str) -> Option<PathBuf> {
+    let rest = command.trim().strip_suffix("codex-hook")?.trim();
+    let rest = rest.strip_prefix('&').map(str::trim).unwrap_or(rest);
+    if let Some(inner) = rest.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        let unescaped = inner.replace(r#"'\''"#, "'").replace("''", "'");
+        return Some(PathBuf::from(unescaped));
+    }
+    if let Some(inner) = rest.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return Some(PathBuf::from(inner));
+    }
+    (!rest.is_empty() && !rest.contains(char::is_whitespace)).then(|| PathBuf::from(rest))
+}
+
 fn codex_hook_quote(path: &Path) -> String {
     #[cfg(windows)]
     {

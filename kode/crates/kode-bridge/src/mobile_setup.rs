@@ -16,6 +16,8 @@ struct MobileCreate {
     resume_session_uuid: Option<String>,
     #[serde(default)]
     title: Option<String>,
+    #[serde(default)]
+    runtime: Option<String>,
 }
 
 pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) {
@@ -284,7 +286,7 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                     extra_args: None,
                     prompt: None,
                     headless: false,
-                    runtime: None,
+                    runtime: req.runtime,
                     title: requested_title.clone(),
                     term_theme: None,
                     system_prompt: req.system_prompt,

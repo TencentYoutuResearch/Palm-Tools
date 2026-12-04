@@ -54,9 +54,36 @@
     }, true)
   }
 
+  // Diagnostic bridge: capture uncaught errors / auth stalls / blank pages
+  // inside the child webview into Kode's unified app log (capped per page load).
+  let diagCount = 0
+  const reportDiag = (level, event, message) => {
+    if (diagCount >= 12) return
+    diagCount += 1
+    request('view-diag', {
+      level,
+      event,
+      message: String(message ?? '').slice(0, 500),
+    })
+  }
+  window.addEventListener('error', event => {
+    const loc = event.filename ? ` (${event.filename}:${event.lineno}:${event.colno})` : ''
+    reportDiag('error', 'js-error', `${event.message || 'Script error'}${loc}`)
+  })
+  window.addEventListener('unhandledrejection', event => {
+    const reason = event.reason instanceof Error ? (event.reason.stack || event.reason.message) : String(event.reason ?? 'unhandled rejection')
+    reportDiag('error', 'unhandledrejection', reason)
+  })
+
   if (config.localDsh) window.addEventListener('DOMContentLoaded', () => {
     const form = document.querySelector('form#token-form input[name="token"]')?.form
-    if (!form) return
+    if (!form) {
+      setTimeout(() => {
+        const textLen = document.body?.innerText?.trim().length ?? 0
+        if (textLen === 0) reportDiag('warn', 'blank-page', `dsh page body is still empty 2s after DOMContentLoaded (readyState=${document.readyState})`)
+      }, 2000)
+      return
+    }
     // The sign-in page blocks child frames. Kode intercepts top-level actions
     // in the same navigation handler and cancels them before the page changes.
     const loginAction = action => window.location.assign(`kode-host://${action}`)
@@ -73,6 +100,8 @@
     if (Date.now() - Number(sessionStorage.getItem(key)) > 30000) {
       sessionStorage.setItem(key, String(Date.now()))
       loginAction('reconnect-local-dsh')
+    } else {
+      window.location.assign(`kode-host://view-diag?params=${encodeURIComponent(JSON.stringify({ level: 'warn', event: 'token-form-cooldown', message: 'dsh landed on token sign-in page again within 30s cooldown' }))}`)
     }
   }, { once: true })
 

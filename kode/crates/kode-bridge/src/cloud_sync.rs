@@ -1741,7 +1741,20 @@ impl CloudSyncManager {
                                     let ctx = Arc::clone(&self.inner.ctx);
                                     let headless = self.inner.headless.load(Ordering::Relaxed);
                                     setup_tasks.push(tokio::spawn(async move {
-                                        let (status, body) = if headless && kind != kode_relay_protocol::SETUP_KIND_HISTORY {
+                                        let explicit_headless = payload["runtime"]
+                                            .as_str()
+                                            .is_some_and(|r| {
+                                                matches!(
+                                                    r.trim().to_ascii_lowercase().as_str(),
+                                                    "headless" | "local"
+                                                )
+                                            });
+                                        let has_attached_runtime = ctx.runtimes.available("dsh")
+                                            || ctx.runtimes.available("gui");
+                                        let (status, body) = if headless
+                                            && (!has_attached_runtime || explicit_headless)
+                                            && kind != kode_relay_protocol::SETUP_KIND_HISTORY
+                                        {
                                             crate::mobile_setup::execute(ctx, &kind, payload).await
                                         } else {
                                             crate::mobile_setup::execute_hosted(ctx, &kind, payload).await

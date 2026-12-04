@@ -101,8 +101,13 @@ export class SnapshotPoller<S> {
     if (this.loop) return
     this.loop = (async () => {
       try {
+        let lastError: string | null = null
         while (this.waiters.size > 0) {
-          const snapshot = await this.fetchSnapshot().catch(() => null)
+          const snapshot = await this.fetchSnapshot().catch((error) => {
+            lastError = error instanceof Error ? error.message : String(error)
+            return null
+          })
+          if (snapshot !== null) lastError = null
           const now = Date.now()
           for (const waiter of [...this.waiters]) {
             if (snapshot !== null) {
@@ -116,7 +121,7 @@ export class SnapshotPoller<S> {
             }
             if (now > waiter.deadline) {
               this.waiters.delete(waiter)
-              waiter.reject(new Error(waiter.what))
+              waiter.reject(new Error(lastError ? `${waiter.what}: ${lastError}` : waiter.what))
             }
           }
           if (this.waiters.size > 0) {
@@ -228,6 +233,11 @@ export function openIdentityKeys(row: OpenIdentityLike): string[] {
     .map((id) => `${row.backend_key}:${id}`)
   if (row.dsh_session_id) keys.push(`dsh-id:${row.dsh_session_id}`)
   return keys
+}
+
+/** Skip idle background reconcile noise when nothing is moving. */
+export function shouldLogMoveBatch(dueCount: number, announce: boolean): boolean {
+  return dueCount > 0 || announce
 }
 
 export function batchCurrentStep(

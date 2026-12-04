@@ -7,6 +7,7 @@ import {
   partitionTuiTargets,
   reorderAfterBatch,
   runPool,
+  shouldLogMoveBatch,
   SnapshotPoller,
   targetActiveAfterBatch,
   type SwitchStep,
@@ -138,4 +139,21 @@ test('openIdentityKeys matches a shared dsh conversation even after backend_key 
   const expectedSet = new Set(persistedBeforeBind)
   assert.equal(liveAfterBind.some((key) => expectedSet.has(key)), true)
 })
+
+test('SnapshotPoller preserves the last probe error when timing out', async () => {
+  const poller = new SnapshotPoller(10, async () => {
+    throw new Error('workbench returned 403')
+  })
+  await assert.rejects(
+    poller.waitFor('dsh did not come online', 35, () => false),
+    /dsh did not come online: workbench returned 403/,
+  )
+})
+
+test('shouldLogMoveBatch skips idle zero-move reconciles unless announced', () => {
+  assert.equal(shouldLogMoveBatch(0, false), false)
+  assert.equal(shouldLogMoveBatch(0, true), true)
+  assert.equal(shouldLogMoveBatch(2, false), true)
+})
+
 

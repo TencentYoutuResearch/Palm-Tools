@@ -25,7 +25,9 @@ use kode_core::process::HideConsole;
 use parking_lot::Mutex;
 use serde::Deserialize;
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl,
+};
 use tokio::sync::Notify;
 
 use super::manifest::ViewSpec;
@@ -48,11 +50,18 @@ pub struct Views {
 /// Longest wait for a page before showing it anyway.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// Where a loading view waits: off every screen, at its real size.
-const OFF_SCREEN: LogicalPosition<f64> = LogicalPosition { x: -100_000.0, y: -100_000.0 };
+const OFF_SCREEN: LogicalPosition<f64> = LogicalPosition {
+    x: -100_000.0,
+    y: -100_000.0,
+};
 
 impl Views {
     fn start_loading(&self, label: &str) -> Arc<Notify> {
-        self.loading.lock().entry(label.to_string()).or_insert_with(|| Arc::new(Notify::new())).clone()
+        self.loading
+            .lock()
+            .entry(label.to_string())
+            .or_insert_with(|| Arc::new(Notify::new()))
+            .clone()
     }
 
     fn finish_loading(&self, label: &str) {
@@ -63,7 +72,9 @@ impl Views {
 
     /// Resolve once `label`'s page has loaded (or at once if it is not loading).
     async fn wait_loaded(&self, label: &str) {
-        let Some(notify) = self.loading.lock().get(label).cloned() else { return };
+        let Some(notify) = self.loading.lock().get(label).cloned() else {
+            return;
+        };
         let loaded = notify.notified();
         tokio::pin!(loaded);
         loaded.as_mut().enable();
@@ -109,7 +120,10 @@ pub async fn extension_view_show(
     // Fast path for layout updates; a backend that restarted serves on a new
     // origin and the page has to follow it.
     let live = existing.as_ref().is_some_and(|webview| {
-        let served = host(&app).ok().and_then(|h| h.backends.status(&extension)).map(|r| origin(&r.url));
+        let served = host(&app)
+            .ok()
+            .and_then(|h| h.backends.status(&extension))
+            .map(|r| origin(&r.url));
         served.is_some() && served == webview.url().ok().map(|url| origin(url.as_str()))
     });
     let views = &app.state::<super::ExtensionHost>().views;
@@ -132,7 +146,9 @@ pub async fn extension_view_show(
         tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
             let host = host(&worker)?;
             let version = app_version(&worker);
-            let (manifest, _) = host.active(&extension, &version).map_err(|e| format!("{e:#}"))?;
+            let (manifest, _) = host
+                .active(&extension, &version)
+                .map_err(|e| format!("{e:#}"))?;
             let contribution = manifest
                 .view(&view)
                 .ok_or_else(|| format!("{extension} has no view {view}"))?;
@@ -151,7 +167,9 @@ pub async fn extension_view_show(
     }
     if let Some(webview) = existing {
         views.start_loading(&label);
-        webview.set_position(OFF_SCREEN).map_err(|e| e.to_string())?;
+        webview
+            .set_position(OFF_SCREEN)
+            .map_err(|e| e.to_string())?;
         webview.set_size(size).map_err(|e| e.to_string())?;
         webview.navigate(url).map_err(|e| e.to_string())?;
         webview.show().map_err(|e| e.to_string())?;
@@ -190,6 +208,7 @@ pub async fn extension_view_show(
                     return false;
                 }
                 if action == "reconnect-local-dsh" {
+                    tracing::warn!(target: "extension", extension = %action_extension, view = %action_view, "dsh view hit token sign-in page; reconnecting with fresh URL");
                     if action_extension == "kode.new-ui" && action_view == "dsh" {
                         let app = actions.clone();
                         let label = recovery_label.clone();
@@ -201,6 +220,17 @@ pub async fn extension_view_show(
                                 let _ = webview.navigate(url);
                             }
                         });
+                    }
+                    return false;
+                }
+                if action == "view-diag" {
+                    let level = params["level"].as_str().unwrap_or("info");
+                    let event = params["event"].as_str().unwrap_or("unknown");
+                    let message = params["message"].as_str().unwrap_or("");
+                    match level {
+                        "error" => tracing::error!(target: "extension", extension = %action_extension, view = %action_view, %event, %message, "view page diagnostic"),
+                        "warn" => tracing::warn!(target: "extension", extension = %action_extension, view = %action_view, %event, %message, "view page diagnostic"),
+                        _ => tracing::info!(target: "extension", extension = %action_extension, view = %action_view, %event, %message, "view page diagnostic"),
                     }
                     return false;
                 }
@@ -249,23 +279,45 @@ pub async fn extension_view_show_in(
     let container = app
         .get_webview(&label(&host_extension, &host_view))
         .ok_or("host view is not open")?;
-    let scale = container.window().scale_factor().map_err(|e| e.to_string())?;
-    let origin = container.position().map_err(|e| e.to_string())?.to_logical::<f64>(scale);
+    let scale = container
+        .window()
+        .scale_factor()
+        .map_err(|e| e.to_string())?;
+    let origin = container
+        .position()
+        .map_err(|e| e.to_string())?
+        .to_logical::<f64>(scale);
     if restack {
         let own = label(&extension, &view);
         if let Some(existing) = app.get_webview(&own) {
-            app.state::<super::ExtensionHost>().views.labels.lock().remove(&own);
+            app.state::<super::ExtensionHost>()
+                .views
+                .labels
+                .lock()
+                .remove(&own);
             let _ = existing.close();
         }
     }
-    let rect = Rect { x: origin.x + rect.x, y: origin.y + rect.y, width: rect.width, height: rect.height };
+    let rect = Rect {
+        x: origin.x + rect.x,
+        y: origin.y + rect.y,
+        width: rect.width,
+        height: rect.height,
+    };
     extension_view_show(app, extension, view, rect, None).await
 }
 
 #[tauri::command]
-pub fn extension_view_hide(app: AppHandle, extension: Option<String>, view: Option<String>) -> Result<(), String> {
+pub fn extension_view_hide(
+    app: AppHandle,
+    extension: Option<String>,
+    view: Option<String>,
+) -> Result<(), String> {
     let host = host(&app)?;
-    let only = extension.as_deref().zip(view.as_deref()).map(|(e, v)| label(e, v));
+    let only = extension
+        .as_deref()
+        .zip(view.as_deref())
+        .map(|(e, v)| label(e, v));
     let labels: Vec<_> = host
         .views
         .labels
@@ -280,7 +332,9 @@ pub fn extension_view_hide(app: AppHandle, extension: Option<String>, view: Opti
             // A hidden WKWebView still takes file drags over its frame, so
             // Finder drops never reach Kode's terminals. Move it out of the way;
             // show() puts it back in place before revealing it.
-            webview.set_position(OFF_SCREEN).map_err(|e| e.to_string())?;
+            webview
+                .set_position(OFF_SCREEN)
+                .map_err(|e| e.to_string())?;
             webview.hide().map_err(|e| e.to_string())?;
         }
     }
@@ -325,13 +379,17 @@ pub fn extension_view_post(
     };
     let message = serde_json::to_string(&message).map_err(|e| e.to_string())?;
     webview
-        .eval(format!("window.__kodeHostReceive && window.__kodeHostReceive({message})"))
+        .eval(format!(
+            "window.__kodeHostReceive && window.__kodeHostReceive({message})"
+        ))
         .map_err(|e| e.to_string())?;
     Ok(true)
 }
 
 fn origin(url: &str) -> Option<String> {
-    url::Url::parse(url).ok().map(|url| url.origin().ascii_serialization())
+    url::Url::parse(url)
+        .ok()
+        .map(|url| url.origin().ascii_serialization())
 }
 
 fn platform() -> &'static str {

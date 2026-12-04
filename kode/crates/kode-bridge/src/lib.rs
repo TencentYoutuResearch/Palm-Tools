@@ -35,25 +35,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc};
 
+pub mod account;
 pub mod acp;
 pub mod attachments;
-pub mod messaging;
 pub mod backend_probe;
-pub mod hook_relay;
-pub mod mobile_setup;
-pub mod model_usage;
-pub mod semantic;
-pub mod session_images;
-mod session_relay;
-mod session_subagents;
-pub mod runtime;
-pub mod session_mcp;
 pub mod cloud_sync;
-pub mod account;
-pub mod remote_devices;
-pub mod worker_inventory;
+pub mod hook_relay;
 pub mod host_discovery;
 mod hosted_sessions;
+pub mod messaging;
+pub mod mobile_setup;
+pub mod model_usage;
+pub mod net;
+pub mod remote_devices;
+pub mod runtime;
+pub mod semantic;
+pub mod session_images;
+pub mod session_mcp;
+mod session_relay;
+mod session_subagents;
+pub mod worker_inventory;
 
 pub use hook_relay::HookRelay;
 
@@ -277,7 +278,13 @@ impl BridgeBus {
 
     /// Read a session's retained events in place, without cloning them.
     pub fn with_history<R>(&self, id: SessionId, read: impl FnOnce(&[EventEnvelope]) -> R) -> R {
-        read(self.history.lock().get(&id).map(Vec::as_slice).unwrap_or_default())
+        read(
+            self.history
+                .lock()
+                .get(&id)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+        )
     }
 
     pub fn history_for(&self, id: SessionId, from: u64, limit: usize) -> Vec<EventEnvelope> {
@@ -309,13 +316,26 @@ pub fn now_ms() -> u64 {
 }
 
 impl Ctx {
-    pub fn backend_for_session(&self, key: &str, thread: Option<&str>) -> anyhow::Result<BackendConfig> {
-        if let Some(catalog)=self.agent_backends.read().as_ref() { return messaging::agents::resolve(catalog,key,thread); }
-        self.config.backend(key).cloned().ok_or_else(||anyhow::anyhow!("Agent is not configured"))
+    pub fn backend_for_session(
+        &self,
+        key: &str,
+        thread: Option<&str>,
+    ) -> anyhow::Result<BackendConfig> {
+        if let Some(catalog) = self.agent_backends.read().as_ref() {
+            return messaging::agents::resolve(catalog, key, thread);
+        }
+        self.config
+            .backend(key)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Agent is not configured"))
     }
 
     pub fn backends(&self) -> HashMap<String, BackendConfig> {
-        self.agent_backends.read().as_ref().map(|catalog|catalog.backends.clone()).unwrap_or_else(|| self.config.backends.clone())
+        self.agent_backends
+            .read()
+            .as_ref()
+            .map(|catalog| catalog.backends.clone())
+            .unwrap_or_else(|| self.config.backends.clone())
     }
 
     pub fn alloc_id(&self) -> SessionId {
@@ -360,7 +380,8 @@ where
                 tracing_subscriber::EnvFilter::new("info,kode_bridge=debug,kode_core=debug")
             }),
         )
-        .try_init().ok();
+        .try_init()
+        .ok();
 
     if bind.ip().is_loopback() && bind.port() == DEFAULT_PORT {
         if let Some((origin, wb_token, node)) = host_discovery::probe_running_workbench().await {
@@ -382,8 +403,14 @@ where
         }
     }
 
-    let listener = tokio::net::TcpListener::bind(bind).await?;
+    // The desktop bridge and `kode headless` share the default port. Whichever
+    // starts second moves to an ephemeral port instead of failing: a headless
+    // instance must come up next to a running desktop.
+    let (listener, used_fallback) = net::bind_with_fallback(bind).await?;
     let actual = listener.local_addr()?;
+    if used_fallback {
+        tracing::warn!(requested = %bind, addr = %actual, "bridge port occupied; using fallback port");
+    }
     let token = load_or_init_bridge_token()?;
     let config = Config::load();
     let (core_tx, core_rx) = mpsc::unbounded_channel();
@@ -447,6 +474,13 @@ where
         _ = &mut shutdown => return Ok(()),
     }
     let default_node_id = format!("headless-{}", cloud.installation_id());
+    let private_config = |node_id: String| -> anyhow::Result<messaging::Config> {
+        Ok(messaging::Config {
+            node_id,
+            database: state_path()?.with_file_name("headless-messaging.sqlite"),
+            peers: Vec::new(),
+        })
+    };
     let (hub_config, _workbench_lease) = if std::env::var_os("KODE_MESSAGING_CONFIG").is_none() {
         match host_discovery::HeadlessWorkbenchLease::prepare(&default_node_id)? {
             Some((cfg, admin_token, existing_conn, conn_path, prev_bytes)) => {
@@ -459,34 +493,32 @@ where
                 )?;
                 (cfg, lease)
             }
-            None => (
-                messaging::Config {
-                    node_id: default_node_id,
-                    database: state_path()?.with_file_name("headless-messaging.sqlite"),
-                    peers: Vec::new(),
-                },
-                None,
-            ),
+            None => (private_config(default_node_id.clone())?, None),
         }
     } else {
-        (
-            messaging::Config {
-                node_id: default_node_id,
-                database: state_path()?.with_file_name("headless-messaging.sqlite"),
-                peers: Vec::new(),
-            },
-            None,
-        )
+        (private_config(default_node_id.clone())?, None)
     };
-    let hub = messaging::open_headless(&ctx, hub_config)?;
+    let (hub, _workbench_lease) = match messaging::open_headless(&ctx, hub_config) {
+        Ok(hub) => (hub, _workbench_lease),
+        // The desktop service already holds the shared store's lock. Serve this
+        // instance from a private store and withdraw the document it does not
+        // own, rather than failing to start next to a healthy desktop.
+        Err(error) => {
+            tracing::warn!(error = %error, "shared workbench store is in use; using a private store");
+            drop(_workbench_lease);
+            let hub = messaging::open_headless(&ctx, private_config(default_node_id)?)?;
+            (hub, None)
+        }
+    };
     let router = build_router_with_pairings(Arc::clone(&ctx), pairings, hub.router());
     hub.start();
     cloud.start_saved();
     headless_mcp::register();
     tracing::info!(addr = %actual, "kode-bridge listening");
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    let server = axum::serve(listener, bridge_service(router))
-        .with_graceful_shutdown(async { let _ = stopped.await; });
+    let server = axum::serve(listener, bridge_service(router)).with_graceful_shutdown(async {
+        let _ = stopped.await;
+    });
     let server = std::future::IntoFuture::into_future(server);
     tokio::pin!(server);
     let result = tokio::select! {
@@ -511,9 +543,14 @@ where
 async fn shutdown_signal() {
     #[cfg(unix)]
     {
-        if let Ok(mut signal) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        // A closed terminal sends SIGHUP. Take it as a shutdown request so the
+        // workbench document this process published is put back on the way out.
+        let terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+        let hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup());
+        if let (Ok(mut terminate), Ok(mut hangup)) = (terminate, hangup) {
             tokio::select! {
-                _ = signal.recv() => {}
+                _ = terminate.recv() => {}
+                _ = hangup.recv() => {}
                 _ = tokio::signal::ctrl_c() => {}
             }
             return;
@@ -547,7 +584,7 @@ fn inject_hooks_into_settings() {
         }
     }
     for (label, path) in kode_memory::hook_setup::codex_hook_targets() {
-        let cmd = kode_memory::hook_setup::build_codex_hook_command();
+        let cmd = kode_memory::hook_setup::build_codex_hook_command_for(&path);
         if let Err(e) = kode_memory::hook_setup::inject_codex_hooks(&path, &cmd) {
             tracing::warn!(label, error = %e, "codex family hook inject failed");
         }
@@ -651,7 +688,9 @@ pub fn load_or_init_bridge_token() -> anyhow::Result<String> {
     }
     let token = uuid::Uuid::new_v4().simple().to_string();
     let value = json!({ "schema_version": 1, "bridge_token": token });
-    let parent = path.parent().ok_or_else(|| anyhow::anyhow!("invalid bridge state path"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("invalid bridge state path"))?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     file.write_all(&serde_json::to_vec_pretty(&value)?)?;
     file.persist(path)?;
@@ -710,7 +749,7 @@ pub fn spawn_event_router(ctx: Arc<Ctx>, mut rx: mpsc::UnboundedReceiver<CoreEve
                                 s.session_id = Some(sid.clone());
                                 if should_start_semantic {
                                     s.backend_kind()
-                                    .map(|backend| (backend, s.cwd.clone(), sid.clone()))
+                                        .map(|backend| (backend, s.cwd.clone(), sid.clone()))
                                 } else {
                                     None
                                 }
@@ -821,21 +860,81 @@ fn spawn_turn_hold_from_bus(ctx: Arc<Ctx>) {
             match rx.recv().await {
                 Ok(env) if env.r#type == "session.session_uuid_mapped" => {
                     // The headless host needs the same explicit binding as the
-                    // desktop host; new Codex sessions never guess by cwd/mtime.
-                    if let Some(session) = ctx.sessions.lock().get(&env.session_id) {
-                        let retargeted = if let Some(path) = env.payload["transcript_path"].as_str()
+                    // desktop host; new Codex/Cursor sessions never guess by cwd/mtime.
+                    let transcript = env.payload["transcript_path"].as_str();
+                    let uuid = env.payload["session_uuid"].as_str();
+                    let path_buf = transcript.map(PathBuf::from);
+                    let cursor_semantic = uuid.and_then(|uuid| {
+                        let path_buf = path_buf.as_ref()?;
+                        let mut locked = ctx.sessions.lock();
+                        let session = locked.get_mut(&env.session_id)?;
+                        let backend = session.backend_kind()?;
+                        if backend != kode_core::session::jsonl_tail::Backend::Cursor
+                            || !session.accepts_transcript_path(path_buf)
                         {
-                            session.retarget_tail(PathBuf::from(path))
-                        } else if let Some(uuid) = env.payload["session_uuid"].as_str() {
+                            return None;
+                        }
+                        let should_spawn = session.claim_semantic_session(uuid);
+                        session.session_id = Some(uuid.to_string());
+                        Some((backend, should_spawn, path_buf.clone()))
+                    });
+                    let retargeted = if let Some((backend, should_spawn, cursor_path)) =
+                        cursor_semantic
+                    {
+                        if should_spawn {
+                            semantic::spawn_path(
+                                env.session_id,
+                                backend,
+                                cursor_path,
+                                Arc::clone(&ctx.bus),
+                            );
+                        }
+                        true
+                    } else if let Some(session) = ctx.sessions.lock().get(&env.session_id) {
+                        if let Some(path) = path_buf.clone() {
+                            session.retarget_tail(path)
+                        } else if let Some(uuid) = uuid {
                             session.retarget_tail_to_session_id(uuid)
                         } else {
                             false
-                        };
-                        if retargeted {
-                            if let Some(uuid) = env.payload["session_uuid"].as_str() {
-                                kode_core::session::backend::bind_hook_conversation(
-                                    uuid,
+                        }
+                    } else {
+                        false
+                    };
+                    if retargeted {
+                        if let Some(uuid) = uuid {
+                            kode_core::session::backend::bind_hook_conversation(
+                                uuid,
+                                env.session_id,
+                            );
+                            let codex_semantic = {
+                                let mut locked = ctx.sessions.lock();
+                                locked.get_mut(&env.session_id).and_then(|session| {
+                                    let backend = session.backend_kind()?;
+                                    if !backend.is_codex_family() {
+                                        return None;
+                                    }
+                                    let path = path_buf
+                                        .as_ref()
+                                        .filter(|p| session.accepts_transcript_path(p))
+                                        .cloned()
+                                        .or_else(|| {
+                                            kode_core::session::jsonl_tail::resolve_session_path(
+                                                backend,
+                                                &session.cwd,
+                                                uuid,
+                                            )
+                                        })?;
+                                    session.session_id = Some(uuid.to_string());
+                                    session.claim_semantic_session(uuid).then_some((backend, path))
+                                })
+                            };
+                            if let Some((backend, path)) = codex_semantic {
+                                semantic::spawn_path(
                                     env.session_id,
+                                    backend,
+                                    path,
+                                    Arc::clone(&ctx.bus),
                                 );
                             }
                         }
@@ -919,7 +1018,10 @@ pub(crate) fn build_router_with_pairings(
     let protected = Router::new()
         .route("/api/v1/pairings", post(direct_pairing::create))
         .route("/api/v1/workers", get(direct_pairing::workers))
-        .route("/api/v1/bindings/current", delete(direct_pairing::revoke_binding))
+        .route(
+            "/api/v1/bindings/current",
+            delete(direct_pairing::revoke_binding),
+        )
         .route("/api/v1/host/status", get(host_status))
         .route("/api/v1/host/reload", post(host_reload))
         .route(
@@ -1024,13 +1126,17 @@ async fn host_status(
     let sessions = hosted_sessions::active_session_count(&ctx);
     let mem_handle = ctx.active_memory_if_open();
     let memory = memory_counts(&mem_handle).await;
-    Json(json!({"server":"online","cloud":cloud,"active_sessions":sessions,
+    Json(
+        json!({"server":"online","cloud":cloud,"active_sessions":sessions,
         "runtimes":{"gui":ctx.runtimes.available("gui"),"dsh":ctx.runtimes.available("dsh")},
-        "direct_viewers":pairings.viewers(),"memory":memory}))
+        "direct_viewers":pairings.viewers(),"memory":memory}),
+    )
 }
 
 pub async fn memory_counts(memory: &Option<Arc<MemoryHandle>>) -> Value {
-    let Some(memory) = memory else { return Value::Null; };
+    let Some(memory) = memory else {
+        return Value::Null;
+    };
     let store = memory.store.lock().await;
     json!({"approved":store.count().ok(),"pending":store.count_pending().ok()})
 }
@@ -1042,7 +1148,9 @@ async fn host_reload(
     if !peer.ip().is_loopback() {
         return Err(ApiError::Unauthorized);
     }
-    cloud_sync::CloudSyncManager::new(ctx).reload_saved().map_err(ApiError::Internal)?;
+    cloud_sync::CloudSyncManager::new(ctx)
+        .reload_saved()
+        .map_err(ApiError::Internal)?;
     Ok(Json(json!({"ok":true})))
 }
 
@@ -1060,13 +1168,19 @@ async fn get_model_usage(
     }
     if query.since_ms.is_some_and(|start| start < 0)
         || query.until_ms.is_some_and(|end| end < 0)
-        || query.since_ms.zip(query.until_ms).is_some_and(|(start, end)| start > end)
+        || query
+            .since_ms
+            .zip(query.until_ms)
+            .is_some_and(|(start, end)| start > end)
     {
         return Err(ApiError::BadRequest("invalid usage time range".into()));
     }
     let snapshot = tokio::task::spawn_blocking(move || {
         model_usage::collect_snapshot(
-            &period, query.since_ms, query.until_ms, query.timezone_offset_minutes,
+            &period,
+            query.since_ms,
+            query.until_ms,
+            query.timezone_offset_minutes,
         )
     })
     .await
@@ -1239,8 +1353,9 @@ async fn create_session(
     if let Some(catalog) = ctx.agent_backends.read().as_ref() {
         req.backend_key = catalog.canonical_key(&req.backend_key).to_owned();
     }
-    let mut backend = ctx.backend_for_session(&req.backend_key,req.resume_session_uuid.as_deref())
-        .map_err(|error|ApiError::BadRequest(error.to_string()))?;
+    let mut backend = ctx
+        .backend_for_session(&req.backend_key, req.resume_session_uuid.as_deref())
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     // Append extra_args to the backend args (e.g. --add-dir for directory trust).
     if let Some(extra) = &req.extra_args {
         backend.args.extend(extra.iter().cloned());
@@ -1254,11 +1369,17 @@ async fn create_session(
         .map(PathBuf::from)
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("/"));
-    if std::env::var("KODE_GUI_RUNTIME").as_deref()==Ok("1") {
-        session_mcp::reserve_gui_session(id,&req.backend_key,&cwd,req.model.as_deref()).await.map_err(|e|ApiError::BadRequest(e.to_string()))?;
+    if std::env::var("KODE_GUI_RUNTIME").as_deref() == Ok("1") {
+        session_mcp::reserve_gui_session(id, &req.backend_key, &cwd, req.model.as_deref())
+            .await
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     }
     if let Some(persona) = req.system_prompt.as_deref() {
-        if let Some(args) = kode_core::session::inject_persona(&backend.args, backend.protocol_key(&req.backend_key), persona) {
+        if let Some(args) = kode_core::session::inject_persona(
+            &backend.args,
+            backend.protocol_key(&req.backend_key),
+            persona,
+        ) {
             backend.args = args;
         }
     }
@@ -1307,18 +1428,18 @@ async fn create_session(
                 .or(backend.default_model.clone())
                 .unwrap_or_else(|| "auto".into()),
         );
-        session.backend_protocol=backend.protocol_key(&req.backend_key).into();
-        session.launch_config=backend.clone();
+        session.backend_protocol = backend.protocol_key(&req.backend_key).into();
+        session.launch_config = backend.clone();
         if let Some(requested_title) = req
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.chars().count() <= 200)
-    {
-        session.state.title = requested_title.to_owned();
-        session.state.title_pinned = true;
-    }
-    let dto = session_to_dto(&session);
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().count() <= 200)
+        {
+            session.state.title = requested_title.to_owned();
+            session.state.title_pinned = true;
+        }
+        let dto = session_to_dto(&session);
         ctx.sessions.lock().insert(id, session);
         ctx.acp.insert(id, client.clone());
         if !req.headless {
@@ -1357,7 +1478,11 @@ async fn create_session(
         req.prompt.as_deref(),
     )
     .map_err(|e| ApiError::Internal(format!("spawn failed: {e}")))?;
-    let resume_meta = resume_meta_snapshot(backend.protocol_key(&req.backend_key), &cwd, session.session_id.as_deref());
+    let resume_meta = resume_meta_snapshot(
+        backend.protocol_key(&req.backend_key),
+        &cwd,
+        session.session_id.as_deref(),
+    );
     if let Some(meta) = &resume_meta {
         if let Some(title) = &meta.title {
             session.state.title = title.clone();
@@ -1379,7 +1504,9 @@ async fn create_session(
     ctx.sessions.lock().insert(id, session);
     if let (Some(sid), Some(backend_kind)) = (
         dto.session_uuid.as_deref(),
-        kode_core::session::jsonl_tail::Backend::from_backend_key(backend.protocol_key(&req.backend_key)),
+        kode_core::session::jsonl_tail::Backend::from_backend_key(
+            backend.protocol_key(&req.backend_key),
+        ),
     ) {
         let claimed = ctx
             .sessions
@@ -1545,7 +1672,14 @@ async fn get_history(
     Query(q): Query<HistoryQuery>,
 ) -> Json<Value> {
     let from = q.from.unwrap_or(0);
-    let events = if ctx.runtimes.contains(id) { ctx.runtimes.history(id,from,q.limit.unwrap_or(200).min(1000)).unwrap_or_default() } else { ctx.bus.history_for(id,from,q.limit.unwrap_or(200).min(1000)) };
+    let events = if ctx.runtimes.contains(id) {
+        ctx.runtimes
+            .history(id, from, q.limit.unwrap_or(200).min(1000))
+            .unwrap_or_default()
+    } else {
+        ctx.bus
+            .history_for(id, from, q.limit.unwrap_or(200).min(1000))
+    };
     let next_from = events.last().map(|e| e.ts + 1).unwrap_or(from);
     Json(json!({ "events": events, "next_from": next_from }))
 }
@@ -1564,8 +1698,7 @@ async fn get_transcript(
         let guard = ctx.sessions.lock();
         guard.get(&id).and_then(|s| {
             let uuid = s.session_id.clone()?;
-            let backend =
-                s.backend_kind()?;
+            let backend = s.backend_kind()?;
             Some((backend, s.cwd.clone(), uuid))
         })
     };
@@ -1605,8 +1738,11 @@ fn json_content_to_text(v: &Value) -> Option<String> {
             .filter_map(|item| {
                 // Claude tool results are user-role envelopes, but their content
                 // belongs to the tool card. Only text blocks are dialogue.
-                if item.get("type").and_then(Value::as_str)
-                    .is_some_and(|kind| !matches!(kind, "text" | "input_text" | "output_text")) {
+                if item
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| !matches!(kind, "text" | "input_text" | "output_text"))
+                {
                     return None;
                 }
                 item.get("text")
@@ -1638,14 +1774,20 @@ fn parse_transcript_lines<S: AsRef<str>>(lines: impl IntoIterator<Item = S>) -> 
         // Codex rollouts and Claude's native JSONL keep messages in envelopes.
         // Do not interpret tools, system instructions or reasoning as dialogue.
         let native = match ty {
-            "response_item" if v["payload"]["type"]=="message" => Some(&v["payload"]),
+            "response_item" if v["payload"]["type"] == "message" => Some(&v["payload"]),
             "user" | "assistant" if v["message"].is_object() => Some(&v["message"]),
             _ => None,
         };
-        if let Some(message)=native {
-            let role=match message["role"].as_str(){Some("user")=>"user",Some("assistant")=>"agent",_=>continue};
-            if let Some(text)=json_content_to_text(&message["content"]) {
-                if !is_control_line(role,text.trim()) {messages.push(json!({"role":role,"text":text.trim(),"kind":"text"}));}
+        if let Some(message) = native {
+            let role = match message["role"].as_str() {
+                Some("user") => "user",
+                Some("assistant") => "agent",
+                _ => continue,
+            };
+            if let Some(text) = json_content_to_text(&message["content"]) {
+                if !is_control_line(role, text.trim()) {
+                    messages.push(json!({"role":role,"text":text.trim(),"kind":"text"}));
+                }
             }
             continue;
         }
@@ -1825,7 +1967,6 @@ const TEXT_INPUT_SUBMIT_DELAY: Duration = Duration::from_millis(50);
 // composer to become ready so a later mobile message cannot append to it.
 #[cfg(windows)]
 const TEXT_INPUT_SUBMIT_DELAY: Duration = Duration::from_millis(300);
-
 
 /// REST `text` 表示一条要提交的消息，不是原始 PTY 字节。
 ///
@@ -2503,7 +2644,11 @@ pub async fn set_session_permission_mode(
 ) -> Result<(String, u32), String> {
     if let Some(client) = ctx.acp.get(id) {
         client.set_mode(mode).await?;
-        let reached = if mode == "bypass" { "bypassPermissions" } else { mode };
+        let reached = if mode == "bypass" {
+            "bypassPermissions"
+        } else {
+            mode
+        };
         emit_mode_changed(ctx, id, reached);
         return Ok((reached.to_string(), 0));
     }
@@ -2517,8 +2662,12 @@ pub async fn set_session_permission_mode(
         .backend_kind()
         .is_some_and(|kind| kind.is_codex_family());
     let cycles = if codex {
-        permission_switch::set_codex_permission(ctx, id, target == PermissionMode::BypassPermissions)
-            .await?;
+        permission_switch::set_codex_permission(
+            ctx,
+            id,
+            target == PermissionMode::BypassPermissions,
+        )
+        .await?;
         0
     } else {
         cycle_pty_mode(ctx, id, target).await?
@@ -2535,7 +2684,11 @@ pub fn permission_snapshot(ctx: &Ctx, session: &kode_core::session::Session) -> 
     if let Some(client) = ctx.acp.get(session.id) {
         return client.permission_snapshot();
     }
-    let flag = session.launch_config.permission_mode_flag.as_deref().unwrap_or("");
+    let flag = session
+        .launch_config
+        .permission_mode_flag
+        .as_deref()
+        .unwrap_or("");
     if flag.is_empty() || !session.is_running() {
         return json!({});
     }
@@ -2545,9 +2698,16 @@ pub fn permission_snapshot(ctx: &Ctx, session: &kode_core::session::Session) -> 
         .as_deref()
         .and_then(PermissionMode::from_str)
         .unwrap_or(Default);
-    if session.backend_kind().is_some_and(|kind| kind.is_codex_family()) {
+    if session
+        .backend_kind()
+        .is_some_and(|kind| kind.is_codex_family())
+    {
         // Codex's own /permissions preset names.
-        let current = if current == BypassPermissions { current } else { Default };
+        let current = if current == BypassPermissions {
+            current
+        } else {
+            Default
+        };
         return json!({
             "permission_mode": current.as_str(),
             "permission_modes": [
@@ -2941,7 +3101,10 @@ async fn list_sessions_history(
         return Err(ApiError::BadRequest("cwd must be absolute".into()));
     }
     let backends = ctx.backends();
-    let protocol = backends.get(&q.backend_key).map(|config|config.protocol_key(&q.backend_key)).unwrap_or(&q.backend_key);
+    let protocol = backends
+        .get(&q.backend_key)
+        .map(|config| config.protocol_key(&q.backend_key))
+        .unwrap_or(&q.backend_key);
     let profile = kode_core::session::backend::profile_for_key(protocol)
         .ok_or_else(|| ApiError::BadRequest(format!("unsupported backend: {}", q.backend_key)))?;
     let (page, has_more) =
@@ -3440,7 +3603,16 @@ fn read_git_summary_best_effort(path: &std::path::Path, commit_limit: usize) -> 
         commits: read_git_commits(path, commit_limit),
         ..Default::default()
     };
-    if let Ok(status) = run_git_raw(path, &["status", "--porcelain=v1", "--branch", "--untracked-files=all", "-z"]) {
+    if let Ok(status) = run_git_raw(
+        path,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--branch",
+            "--untracked-files=all",
+            "-z",
+        ],
+    ) {
         parse_git_status(&status, &mut summary, "");
     }
     // porcelain v1 把 submodule 折叠成单个 M 条目,内部文件不可见。
@@ -3639,9 +3811,16 @@ fn collect_submodule_changes(root: &std::path::Path, summary: &mut WsGitSummary)
         if !sub_abs.is_dir() {
             continue;
         }
-        if let Ok(sub_status) =
-            run_git_raw(&sub_abs, &["status", "--porcelain=v1", "--branch", "--untracked-files=all", "-z"])
-        {
+        if let Ok(sub_status) = run_git_raw(
+            &sub_abs,
+            &[
+                "status",
+                "--porcelain=v1",
+                "--branch",
+                "--untracked-files=all",
+                "-z",
+            ],
+        ) {
             parse_git_status(&sub_status, summary, &format!("{sub_path}/"));
         }
     }
@@ -4043,9 +4222,7 @@ async fn memory_review(
     Path(id): Path<String>,
     Json(req): Json<RemoteReviewReq>,
 ) -> Result<Json<Value>, ApiError> {
-    if id.is_empty() || id == "." || id == ".."
-        || id.contains(['/', '\\', ':', '\0'])
-    {
+    if id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\', ':', '\0']) {
         return Err(ApiError::BadRequest("invalid memory id".into()));
     }
     let mem = ctx

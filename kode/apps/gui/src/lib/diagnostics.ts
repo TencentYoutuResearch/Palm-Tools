@@ -12,6 +12,13 @@ const started = Date.now()
 export type DiagnosticsContext = Record<string, unknown>
 export type ExportResult = { path: string; bytes: number }
 
+let contextProvider: (() => DiagnosticsContext) | null = null
+
+/** Register live frontend state (mode, view phase, tab counts) for settings exports. */
+export function registerDiagnosticsContextProvider(provider: (() => DiagnosticsContext) | null): void {
+  contextProvider = provider
+}
+
 /** One line in the app log. `scope` names the area, such as `dsh` or `switch`. */
 export function diag(level: DiagLevel, scope: string, message: string, detail?: Record<string, unknown>): void {
   logger.log(level, scope, message, detail)
@@ -31,10 +38,11 @@ export async function flushDiag(): Promise<void> {
   await logger.flush()
 }
 
-/** State worth having in a report: the caller adds what only it knows (mode, failures, phases). */
+/** State worth having in a report: merges the registered frontend snapshot and caller extras. */
 export function diagnosticsContext(extra: DiagnosticsContext = {}): DiagnosticsContext {
   return {
     app: { uptimeSeconds: Math.round((Date.now() - started) / 1000), userAgent: typeof navigator === 'undefined' ? null : navigator.userAgent },
+    ...(contextProvider ? contextProvider() : {}),
     ...extra,
   }
 }

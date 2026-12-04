@@ -1,0 +1,1503 @@
+diff --git a/cordis.patch.yml b/cordis.patch.yml
+index f15a295..fa4ab47 100644
+--- a/cordis.patch.yml
++++ b/cordis.patch.yml
+@@ -14,6 +14,10 @@
+     - id: dsh-superagent-feishu
+       name: dsh-superagent/feishu-watch
+       disabled: true
++    # Optional Kode Source; paired Kode partners talk with the agent and take on work workers hand them over kode-link/1.
++    - id: dsh-superagent-kode
++      name: dsh-superagent/kode-watch
++      disabled: true
+     # The agent preset of every Executor Session (WORKER_PRESET in src/app/sessions.ts); the main Session has its own, below.
+     # It is DSH's `standard` preset with only what a worker needs, and a shell whose foreground command moves to a background job
+     # after 5 seconds, so a long command does not hold back a person's message, which the Session takes at its next step. Left
+diff --git a/docs/007-architecture.md b/docs/007-architecture.md
+index 26a5763..bb3bb29 100644
+--- a/docs/007-architecture.md
++++ b/docs/007-architecture.md
+@@ -253,7 +253,7 @@ Each model request binds the Session to the current prompt revision. The revisio
+ | `src/app/tools/main.ts`, `src/app/tools/executor.ts` | Tool arguments of the main Session and the Executor Sessions into calls of the core classes, and their results into cards |
+ | `src/app/http.ts`, `src/app/views/`, `src/app/api.ts` | HTTP requests into calls, and Store reads into the panel's views; `api.ts` types every route for the panel |
+ | `src/app/resources.ts`, `src/app/links.ts`, `src/app/cards.ts` | Resource names into reads, source messages into links, records into compact cards for models |
+-| `src/sources/github*.ts`, `src/sources/feishu*.ts`, `src/sources/cnb.ts`, `src/sources/cnb/*.ts`, `src/sources/poll.ts` | Source payloads into Triggers and Thread facts; GitHub and Feishu also translate replies into CLI calls |
++| `src/sources/github*.ts`, `src/sources/feishu*.ts`, `src/sources/cnb.ts`, `src/sources/cnb/*.ts`, `src/sources/kode*.ts`, `src/sources/kode/*.ts`, `src/sources/poll.ts` | Source payloads into Triggers and Thread facts; GitHub and Feishu also translate replies into CLI calls, and Kode into its partners' inboxes |
+ | `src/deployment.ts`, `src/setup.ts`, `src/infra/` | Setup probes and problems, CLI transport, the agent's process environment |
+ 
+ ## Dependency rules
+@@ -393,6 +393,13 @@ Some generic modules still refer directly to GitHub or Feishu:
+ | `src/sources/cnb/watch.ts` | Bounded Issue and PR reads through cancellable native jobs, revision deduplication and target-qualified cursors; cancelled, superseded and failed rounds do not advance checkpoints |
+ | `src/sources/cnb/schedules.ts` | Native Host automation tasks per repository, bidirectional repository switches, and restart reconciliation |
+ | `src/sources/feishu.ts` | The Feishu kind and plugin entry, exported as `./feishu-watch` |
++| `src/sources/kode.ts` | The Kode kind and plugin entry, exported as `./kode-watch`: kode-link/1 routes on the Web server, the workers' `kode-link` command and the Source's health |
++| `src/sources/kode-link.ts` | The workers' `kode-link` CLI, built as `lib/kode-link.js`: lists partners, hands them work and reads a conversation through the Source's local API |
++| `src/sources/kode/README.md` | The Kode Source's identity model, kode-link/1 wire protocol and worker handoff reference |
++| `src/sources/kode/protocol.ts` | kode-link/1 identifiers, request schemas, inbox items and key hashing |
++| `src/sources/kode/store.ts` | Kode pairing records, per-link inboxes with long-poll waiters, and conversation history on the Source's KV records |
++| `src/sources/kode/trigger.ts` | Kode Thread, Channel and Trigger IDs; a link's message into a Trigger |
++| `src/sources/kode/http.ts` | The kode-link/1 public API, authenticated by each link's key, and the loopback-only local API of the workers' command |
+ | `src/sources/feishu-trigger.ts` | Feishu messages as Triggers, by one rule for live events, history pages and topic pages |
+ | `src/sources/feishu-loops.ts` | The Feishu loops: the event consumer, history recovery, chat names and polling of subscribed topics |
+ | `src/sources/feishu-channel.ts` | The Feishu Channel: topic replies, `sent` or `gone` |
+@@ -432,7 +439,7 @@ Some generic modules still refer directly to GitHub or Feishu:
+ | `src/sdlc/tasks.ts` | Native observation leases and last-plan task progress; reported completion remains separate from independently checkable citations |
+ | `src/sdlc/test-selection.ts` | Revisioned independent selection of existing native successful test builds for one registered task |
+ 
+-`src/sources/github.ts`, `src/sources/cnb.ts` and `src/sources/feishu.ts` are Source plugin entries, built by `tsdown.config.ts` and exported in `package.json` as `./github-watch`, `./cnb-watch` and `./feishu-watch`. The bundle's `cordis.patch.yml` inserts the main plugin and these three Sources, with CNB and Feishu disabled by default.
++`src/sources/github.ts`, `src/sources/cnb.ts`, `src/sources/feishu.ts` and `src/sources/kode.ts` are Source plugin entries, built by `tsdown.config.ts` and exported in `package.json` as `./github-watch`, `./cnb-watch`, `./feishu-watch` and `./kode-watch`. The bundle's `cordis.patch.yml` inserts the main plugin and these four Sources, with CNB, Feishu and Kode disabled by default.
+ 
+ ## Tests
+ 
+@@ -443,6 +450,7 @@ Some generic modules still refer directly to GitHub or Feishu:
+ | `tests/policy.spec.ts` | Source scope, the gate, the admission table, Mandate revalidation, the Policy version, settings migrations and assessment outcomes |
+ | `tests/registry.spec.ts` | `SourceRegistry`: instances, validation, Policy parts, Channels and Thread context |
+ | `tests/sources.spec.ts` | The Feishu and GitHub Sources on a `SourceContext`: translation, polls and read positions, the pull request rules, health |
++| `tests/kode.spec.ts` | The Kode Source: translation, pairing and key identity, admission of partners and relayed owners, inboxes and long polls, the local API, and the plugin end to end over HTTP with the workers' CLI |
+ | `tests/cnb.spec.ts` | CNB read argv, native identity, context pagination, durable revision deduplication, failed reads, cancelled and superseded refreshes, and watcher shutdown |
+ | `tests/cnb-schedules.spec.ts` | Native automation, native jobs and revisioned Settings together: repository switches, pause, resume, delete, restart and in-flight cancellation without Session activation |
+ | `tests/cnb-deployment.spec.ts` | CNB-only setup, explicit Host endpoints, read-access probes, setup failures and source account changes |
+diff --git a/package.json b/package.json
+index 9b51135..127e6e8 100644
+--- a/package.json
++++ b/package.json
+@@ -19,6 +19,7 @@
+     "./package.json": "./package.json",
+     "./locale/*.json": "./locale/*.json",
+     "./cnb-watch": "./lib/cnb-watch.js",
++    "./kode-watch": "./lib/kode-watch.js",
+     "./proposal-guard": "./lib/proposal-guard.js"
+   },
+   "files": [
+diff --git a/src/client/locales.ts b/src/client/locales.ts
+index 2499836..2da2445 100644
+--- a/src/client/locales.ts
++++ b/src/client/locales.ts
+@@ -734,6 +734,7 @@ const TEXT = {
+   'reason.direct_messages_not_allowed': ['私聊未开放', 'Direct messages are off'],
+   'reason.source_observe_only': ['来源只读观察，不接单或恢复执行', 'Source observes only; does not accept or resume execution'],
+   'reason.cnb_target_changed': ['不属于当前 CNB 平台和仓库', 'Outside the current CNB Host and repository'],
++  'reason.kode_link_not_listed': ['Kode 伙伴不在已批准的连接里', 'The Kode partner is not an approved link'],
+   'reason.observation_only': ['仅观察的群（旧版过滤）', 'Observe-only chat (legacy filter)'],
+   'reason.untracked_source': ['线程未被订阅', 'Thread not subscribed'],
+   'reason.issue_assigned': ['Issue 已有负责人', 'Issue has an assignee'],
+@@ -926,6 +927,8 @@ const TEXT = {
+   'healthCode.connectRuntimeUnavailable': ['任务答复服务发生错误，请查看原任务', HEALTH_TEXT.connectRuntimeUnavailable],
+   'healthCode.connectToolApprovalUnavailable': ['企微工具审批暂不可用，请查看 DSH 原会话', HEALTH_TEXT.connectToolApprovalUnavailable],
+   'healthCode.connectDeliveryUnknown': ['通知投递结果未知，请在重发前查看原任务', HEALTH_TEXT.connectDeliveryUnknown],
++  'healthCode.kodeReady': ['已配对 {linked} 个 Kode 伙伴；{pending} 个配对请求等待批准{waiting}', HEALTH_TEXT.kodeReady],
++  'healthCode.kodeLocalUnavailable': ['执行器的 kode-link 命令不可用：{error}', HEALTH_TEXT.kodeLocalUnavailable],
+ } as const satisfies Record<string, readonly [string, string]>
+ export type DshSuperagentKey = keyof typeof TEXT
+ const language = (index: 0 | 1) => Object.fromEntries(Object.entries(TEXT).map(([key, pair]) => [key, pair[index]])) as Record<DshSuperagentKey, string>
+diff --git a/src/kv.ts b/src/kv.ts
+index ea3957f..7231481 100644
+--- a/src/kv.ts
++++ b/src/kv.ts
+@@ -7,6 +7,7 @@ import type { PromptVersion } from './app/prompts.ts'
+ import type { SettingsVersion } from './app/store.ts'
+ import type { SettingsSave } from './policy.ts'
+ import type { Retry } from './sources/github.ts'
++import type { ConversationEntry, Inbox, LinkRecord } from './sources/kode/protocol.ts'
+ 
+ /** Key of a KV record whose value has type `V`; a plain string represents an untyped key. */
+ export type Key<V> = string & { readonly __value?: V }
+@@ -57,4 +58,10 @@ export const KV = {
+   feishu: { chats: record<Record<string, boolean>>('feishu-chats'), history: family<string, [chat: string]>('feishu-history:'),
+     topics: family<Record<string, string>, [chat: string]>('feishu-history-threads:'),
+     seen: family<string[], [thread: string]>('thread-seen:'), initialized: family<boolean, [thread: string]>('thread-initialized:') },
++  /**
++   * Kode Source: pairing records by link ID; each link's inbox of messages waiting for it to pull; and each conversation's
++   * messages in both directions, which thread context reads.
++   */
++  kode: { links: record<Record<string, LinkRecord>>('kode-links'), inbox: family<Inbox, [link: string]>('kode-inbox:'),
++    conversation: family<ConversationEntry[], [link: string, conversation: string]>('kode-conversation:') },
+ }
+diff --git a/src/sources/host.ts b/src/sources/host.ts
+index c934800..644519c 100644
+--- a/src/sources/host.ts
++++ b/src/sources/host.ts
+@@ -25,6 +25,8 @@ export const HEALTH_TEXT = {
+   connectRuntimeUnavailable: 'The task reply service encountered an error. Check the original task.',
+   connectToolApprovalUnavailable: 'WeCom tool approval is unavailable. Check the original DSH session.',
+   connectDeliveryUnknown: 'Task notification delivery is unknown. Check the original task before sending another notice.',
++  kodeReady: '{linked} paired Kode partners; {pending} pairing requests wait for approval{waiting}',
++  kodeLocalUnavailable: 'The workers\' kode-link command is unavailable: {error}',
+ } as const
+ export type HealthCode = keyof typeof HEALTH_TEXT
+ /** Current bounded read progress; an omitted total is unknown while enumeration is incomplete. */
+diff --git a/src/sources/kode-link.ts b/src/sources/kode-link.ts
+new file mode 100644
+index 0000000..9a85c40
+--- /dev/null
++++ b/src/sources/kode-link.ts
+@@ -0,0 +1,135 @@
++/**
++ * `kode-link`: the command dsh-superagent writes for its workers, at `$DSH_SUPERAGENT_KODE_CLI`. It calls this deployment's
++ * local endpoint, which only answers on the loopback listener with the key in the file named by `KODE_LINK_LOCAL`.
++ *
++ *   kode-link partners [--json]
++ *   kode-link send --to <link> (--text <text> | --text-file <path> | --text -) [--conversation <id>] [--intent <intent>]
++ *                   [--ticket <id>] [--reply-to <id>] [--json]
++ *   kode-link thread --to <link> --conversation <id> [--json]
++ *
++ * `send` exits 0 when the partner's inbox accepted the message; `online` in its output says whether the partner is polling
++ * now. The partner's answers reach the ticket only once the worker follows the conversation's Thread, which `send` prints.
++ */
++import { readFileSync } from 'node:fs'
++
++const HELP = `kode-link: talk with paired Kode partners (agents on people's own machines).
++
++  kode-link partners [--json]
++      Lists approved partners: link ID, owner, whether it is online, what it said it can do.
++
++  kode-link send --to <link> (--text <text> | --text-file <path> | --text -) [options] [--json]
++      Queues a message for a partner. Use it to hand over work that needs that person's own environment,
++      such as deploying a branch, debugging on a device, or checking something only their machine reaches.
++      Then follow the conversation's Thread it prints with orchestrator_thread_follow, once per conversation:
++      the partner's answers (accepted, progress, need_info, done, failed) then reach this ticket.
++        --conversation <id>  Continue an existing conversation; omitted, a new one starts.
++        --intent <intent>    handoff (default), message, progress, need_info, done, failed
++        --ticket <id>        The ticket the message belongs to; recorded for the partner to see.
++        --reply-to <id>      The partner message this answers.
++
++  kode-link thread --to <link> --conversation <id> [--json]
++      Shows the conversation so far, both directions.
++
++Who to ask: the person's instruction on the Issue or chat first, then the partner whose owner or CNB username
++matches the person the work belongs to. Hand over one piece of work per conversation, and write its goal, what
++done looks like, the branch or MR, and what you already tried. A partner may reject work; then tell the person.`
++const INTENTS = ['handoff', 'message', 'progress', 'need_info', 'done', 'failed']
++
++function fail(message: string): never {
++  process.stderr.write(`kode-link: ${message}\n`)
++  process.exit(2)
++}
++
++function endpoint(): { url: string; key: string } {
++  const file = process.env.KODE_LINK_LOCAL
++  if (!file) fail('KODE_LINK_LOCAL is not set; run this command as the worker, not by hand')
++  try {
++    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { url?: unknown; key?: unknown }
++    if (typeof parsed.url !== 'string' || typeof parsed.key !== 'string') fail(`${file} does not name the local endpoint`)
++    return { url: parsed.url, key: parsed.key }
++  } catch (error) { fail(`cannot read ${file}: ${String(error)}`) }
++}
++
++async function call(method: string, path: string, body?: unknown): Promise<unknown> {
++  const { url, key } = endpoint()
++  let response: Response
++  try { response = await fetch(url + path, { method, headers: { 'x-kode-link-local': key, ...body ? { 'content-type': 'application/json' } : {} },
++    ...body ? { body: JSON.stringify(body) } : {} }) }
++  catch (error) { fail(`cannot reach dsh-superagent at ${url}: ${String(error)}`) }
++  const text = await response.text()
++  let parsed: unknown
++  try { parsed = JSON.parse(text) } catch { fail(`dsh-superagent answered ${response.status}: ${text.slice(0, 400)}`) }
++  if (!response.ok) fail(`${response.status}: ${(parsed as { message?: string }).message ?? text.slice(0, 400)}`)
++  return parsed
++}
++
++/** Option values by name; `--flag` without a value is refused so a mistyped command fails instead of sending half of it. */
++function options(args: string[], known: readonly string[]): Map<string, string> {
++  const values = new Map<string, string>()
++  for (let index = 0; index < args.length; index++) {
++    const arg = args[index]!
++    if (!arg.startsWith('--')) fail(`unexpected argument ${arg}`)
++    const name = arg.slice(2)
++    if (!known.includes(name)) fail(`unknown option --${name}`)
++    if (name === 'json') { values.set(name, 'true'); continue }
++    const value = args[++index]
++    if (value === undefined) fail(`--${name} needs a value`)
++    values.set(name, value)
++  }
++  return values
++}
++function text(values: Map<string, string>): string {
++  if (values.has('text-file')) return readFileSync(values.get('text-file')!, 'utf8')
++  const value = values.get('text')
++  if (value === '-') return readFileSync(0, 'utf8')
++  if (value === undefined) fail('pass the message with --text <text>, --text-file <path>, or --text - to read stdin')
++  return value
++}
++/** One partner per line, as a person would read them; `--json` prints the record. */
++function partnerLines(partners: unknown): string {
++  if (!Array.isArray(partners) || !partners.length) return 'No partner is paired and approved yet.'
++  return partners.map(raw => {
++    const partner = raw as { link: string; owner?: string | null; online: boolean; profile: { name: string; description?: string; capabilities?: string[]; cnb_username?: string } }
++    const who = [partner.profile.name, partner.owner ? `owner ${partner.owner}` : undefined, partner.profile.cnb_username ? `CNB ${partner.profile.cnb_username}` : undefined].filter(Boolean).join(', ')
++    const can = partner.profile.capabilities?.length ? ` — can: ${partner.profile.capabilities.join('; ')}` : ''
++    const about = partner.profile.description ? `\n    ${partner.profile.description}` : ''
++    return `${partner.link} [${partner.online ? 'online' : 'offline'}] ${who}${can}${about}`
++  }).join('\n')
++}
++
++async function main(argv: string[]): Promise<void> {
++  const [command, ...rest] = argv
++  if (command === 'help' || command === '--help' || command === '-h' || command === undefined) { process.stdout.write(`${HELP}\n`); return }
++  if (command === 'partners') {
++    const values = options(rest, ['json']), result = (await call('GET', '/partners')) as { partners: unknown[] }
++    process.stdout.write(values.has('json') ? `${JSON.stringify(result.partners, null, 2)}\n` : `${partnerLines(result.partners)}\n`)
++    return
++  }
++  if (command === 'send') {
++    const values = options(rest, ['to', 'text', 'text-file', 'conversation', 'intent', 'ticket', 'reply-to', 'json'])
++    const to = values.get('to') ?? fail('--to <link> is required; list links with kode-link partners')
++    const intent = values.get('intent') ?? 'handoff'
++    if (!INTENTS.includes(intent)) fail(`--intent is one of ${INTENTS.join(', ')}`)
++    const sent = (await call('POST', '/send', { to, text: text(values), intent, ...values.get('conversation') ? { conversation: values.get('conversation') } : {},
++      ...values.get('ticket') ? { ticket: values.get('ticket') } : {}, ...values.get('reply-to') ? { reply_to: values.get('reply-to') } : {} })) as
++      { id: string; conversation: string; online: boolean; thread: string }
++    process.stdout.write(values.has('json') ? `${JSON.stringify(sent, null, 2)}\n`
++      : `Sent ${sent.id} to ${to} (conversation ${sent.conversation}, ${sent.online ? 'online' : 'offline right now'}).\n`
++        + `Follow its Thread so the answers reach this ticket: orchestrator_thread_follow thread=${sent.thread}\n`
++        + (sent.online ? '' : 'The partner is offline; it reads the message when it connects. Tell the person rather than waiting.\n'))
++    return
++  }
++  if (command === 'thread') {
++    const values = options(rest, ['to', 'conversation', 'json'])
++    const to = values.get('to') ?? fail('--to <link> is required')
++    const conversation = values.get('conversation') ?? fail('--conversation <id> is required')
++    const result = (await call('GET', `/thread?to=${encodeURIComponent(to)}&conversation=${encodeURIComponent(conversation)}`)) as
++      { thread: string; messages: { id: string; from: string; at: string; intent: string; text: string }[] }
++    process.stdout.write(values.has('json') ? `${JSON.stringify(result, null, 2)}\n`
++      : result.messages.map(message => `[${message.at}] ${message.from} (${message.intent}): ${message.text}`).join('\n\n') + '\n')
++    return
++  }
++  fail(`unknown command ${command}; run kode-link help`)
++}
++
++await main(process.argv.slice(2))
+diff --git a/src/sources/kode.ts b/src/sources/kode.ts
+new file mode 100644
+index 0000000..93a9087
+--- /dev/null
++++ b/src/sources/kode.ts
+@@ -0,0 +1,218 @@
++/**
++ * Kode Source kind and Cordis plugin entry: Kode partners (agents on people's own machines) pair with this deployment over
++ * kode-link/1, talk with the agent on conversations of their own, and take on work a worker hands them through the
++ * `kode-link` command, such as a deployment or debugging that needs a person's local environment.
++ * See `src/sources/kode/README.md` for the protocol.
++ */
++import type { Context } from '@deepseek-ai/cordis'
++import type {} from '@deepseek-ai/dsh-host-webserver'
++import { randomBytes } from 'node:crypto'
++import { chmod, mkdir, rename, writeFile } from 'node:fs/promises'
++import { join } from 'node:path'
++import { setTimeout as delay } from 'node:timers/promises'
++import { fileURLToPath } from 'node:url'
++import { z } from 'zod'
++import type { ContextMessage } from './kind.ts'
++import { health, sourceContext, type SourceContext } from './host.ts'
++import type { SourceKind } from './kind.ts'
++import { createKodeHandler, kodeRoute, ROUTE } from './kode/http.ts'
++import { FINGERPRINT, LINK_ID, OWNER_ID, SOURCE, type ConversationEntry } from './kode/protocol.ts'
++import { LinkStore } from './kode/store.ts'
++import { kodeThreadKey, kodeTriggerId } from './kode/trigger.ts'
++
++export { SOURCE } from './kode/protocol.ts'
++export { kodeChannel, kodeThreadId, kodeThreadKey, kodeTrigger, kodeTriggerId } from './kode/trigger.ts'
++export { createKodeHandler, type KodeRequest, type KodeResponse } from './kode/http.ts'
++export { LinkStore } from './kode/store.ts'
++
++const KodeConfigSchema = z.object({
++  links: z.array(z.object({
++    id: z.string().regex(LINK_ID),
++    key: z.string().regex(FINGERPRINT),
++    owner: z.string().regex(OWNER_ID).optional(),
++    relay: z.enum(['agent', 'owner']).default('agent'),
++  }).strict()).refine(links => new Set(links.map(link => link.id)).size === links.length, 'Duplicate link IDs').default([]),
++  retentionDays: z.number().int().min(1).max(90).default(14),
++  inboxLimit: z.number().int().min(50).max(5000).default(500),
++  waitSeconds: z.number().int().min(0).max(55).default(25),
++}).strict()
++export type KodeConfig = z.infer<typeof KodeConfigSchema>
++
++/** The directory where the Source writes the workers' `kode-link` command and its local endpoint. */
++export const kodeDirectory = (stateDir: string): string => join(stateDir, 'kode-link')
++export const kodeCommand = (stateDir: string): string => join(kodeDirectory(stateDir), 'kode-link')
++/** The built CLI beside this module (`lib/kode-link.js` next to `lib/kode-watch.js`). */
++const CLI = fileURLToPath(new URL('./kode-link.js', import.meta.url))
++const MARKER = '# Written by dsh-superagent-kode on every start; edits are lost.'
++const PAGE = 20
++const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
++
++/** A conversation entry as thread context shows it; everything but a relayed person's message is a bot's. */
++function contextMessage(entry: ConversationEntry, link: string, owner: string | undefined): ContextMessage {
++  const from = entry.from === 'agent' ? link : entry.from === 'owner' ? owner ?? link : entry.from === 'worker' ? 'dsh-superagent worker' : 'dsh-superagent'
++  return { id: entry.id, from, at: entry.at, text: entry.text, ...entry.from === 'owner' ? {} : { bot: true as const }, ...entry.reply_to ? { reply_to: entry.reply_to } : {} }
++}
++
++/** The Kode Source kind; `store` is the running plugin's link state, undefined while it is not running. */
++export function createKodeKind(store: () => LinkStore | undefined): SourceKind<KodeConfig> {
++  const running = (): LinkStore => {
++    const links = store()
++    if (!links) throw new Error('The Kode Source is not running')
++    return links
++  }
++  const kind: SourceKind<KodeConfig> = {
++    kind: SOURCE,
++    defaultEnabled: false,
++    title: { zh: 'Kode 伙伴', en: 'Kode partners' },
++    description: { zh: '与已配对的 Kode 伙伴（各人本机上的智能体）对话；执行器可以用 kode-link 命令把部署、本机调试等工作交给它们，并在工单里收到它们的回复。',
++      en: 'Talks with paired Kode partners, agents on people\'s own machines; workers can hand them work such as deployments or local debugging with the kode-link command and receive their answers on the ticket.' },
++    schema: KodeConfigSchema,
++    fields: [
++      { key: 'links', type: 'rows', label: { zh: '已批准的伙伴', en: 'Approved partners' },
++        hint: { zh: '伙伴发起配对后，健康状态里会列出它的连接 ID 和指纹；核对伙伴那边显示的指纹一致后，把两者填进这里即批准。所属人是这个人在本来源的身份；只有“伙伴和本人”的连接可以转述所属人本人的话，那时消息算作所属人发的。',
++          en: 'After a partner asks to pair, the Source\'s health lists its link ID and fingerprint; check that the partner shows the same fingerprint, then enter both here to approve it. The owner is that person\'s identity on this Source; only a link set to "Partner and owner" may relay the owner\'s own words, which then count as the owner\'s.' },
++        columns: [
++          { key: 'id', type: 'text', label: { zh: '连接 ID', en: 'Link ID' }, pattern: LINK_ID.source.slice(1, -1) },
++          { key: 'key', type: 'text', label: { zh: '指纹', en: 'Fingerprint' }, pattern: FINGERPRINT.source.slice(1, -1) },
++          { key: 'owner', type: 'text', label: { zh: '所属人', en: 'Owner' }, pattern: OWNER_ID.source.slice(1, -1), optional: true },
++          { key: 'relay', type: 'select', label: { zh: '可以代表', en: 'Speaks for' }, options: [
++            { value: 'agent', label: { zh: '仅伙伴', en: 'Partner only' } }, { value: 'owner', label: { zh: '伙伴和本人', en: 'Partner and owner' } }] },
++        ] },
++      { key: 'waitSeconds', type: 'number', advanced: true, min: 0, max: 55, label: { zh: '收件箱长轮询上限 / 秒', en: 'Inbox long poll limit / seconds' } },
++      { key: 'retentionDays', type: 'number', advanced: true, min: 1, max: 90, label: { zh: '未取消息保留天数', en: 'Days an unread message is kept' } },
++      { key: 'inboxLimit', type: 'number', advanced: true, min: 50, max: 5000, label: { zh: '每个伙伴的收件箱容量', en: 'Messages kept per partner inbox' } },
++    ],
++    health: [SOURCE],
++    // Every message of an approved link is addressed to the agent, as a direct message is; each link is its own receiving scope.
++    scope: ({ meta }, config) => config.links.some(link => link.id === meta.link)
++      ? { listened: true, observed: false, row: String(meta.link) } : { listened: false, reason: 'kode_link_not_listed' },
++    channel: {
++      allowed: (address, config) => config.links.some(link => link.id === address.link),
++      send: async (_host, message) => {
++        const { link, conversation, messageId } = message.channel.address
++        if (!link || !conversation) throw new Error('Missing Kode reply target')
++        const links = running()
++        const item = links.deliver(link, { id: message.id, conversation, text: message.text, from: 'superagent', intent: 'message', kind: message.kind,
++          ...message.ticketId ? { ticket: message.ticketId } : {}, ...messageId ? { reply_to: messageId } : {} })
++        links.remember(link, conversation, { id: message.id, from: 'superagent', text: message.text, at: item.at, intent: 'message',
++          ...message.ticketId ? { ticket: message.ticketId } : {}, ...messageId ? { reply_to: messageId } : {} })
++        return 'sent'
++      },
++      link: address => ({ url: '', label: { zh: `Kode 伙伴 ${address.link ?? ''}`, en: `Kode partner ${address.link ?? ''}` },
++        ...address.link && address.messageId ? { triggerId: kodeTriggerId(address.link, address.messageId) } : {} }),
++    },
++    threadContext: {
++      messageId: trigger => String(trigger.meta.messageId ?? ''),
++      read: async (_commands, trigger, part, cursor, config) => {
++        const link = String(trigger.meta.link ?? ''), conversation = String(trigger.meta.conversation ?? '')
++        const owner = config.links.find(row => row.id === link)?.owner
++        const entries = running().conversation(link, conversation)
++        const picked = part === 'root' ? entries.slice(0, 1)
++          : part === 'parent' ? entries.filter(entry => entry.id === trigger.meta.replyTo)
++            : entries.slice(Number(cursor ?? 0), Number(cursor ?? 0) + PAGE)
++        const messages = picked.map(entry => contextMessage(entry, link, owner))
++        const next = part === 'thread' && Number(cursor ?? 0) + PAGE < entries.length ? String(Number(cursor ?? 0) + PAGE) : undefined
++        return { messages, ...next ? { next } : {}, body: { messages } }
++      },
++    },
++    find: query => ({ threads: [...new Set([...query.matchAll(/\bkode:([a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*):([A-Za-z0-9][A-Za-z0-9._-]*)/g)]
++      .map(match => kodeThreadKey(match[1]!, match[2]!)))], terms: [] }),
++    repliesTo: trigger => typeof trigger.meta.replyTo === 'string' && typeof trigger.meta.link === 'string'
++      ? kodeTriggerId(trigger.meta.link, trigger.meta.replyTo) : undefined,
++    policy: {
++      unnamed: { person: { zh: 'Kode 用户', en: 'Kode user' }, bot: { zh: 'Kode 伙伴', en: 'Kode partner' } },
++      schema: z.object({
++        allowed: z.array(z.object({ id: z.string().regex(OWNER_ID), name: z.string().trim().max(100).optional() }).strict())
++          .refine(people => new Set(people.map(person => person.id.toLowerCase())).size === people.length, 'Duplicate owners').default([]),
++        bots: z.array(z.object({ id: z.string().regex(LINK_ID), name: z.string().trim().max(100).optional() }).strict())
++          .refine(links => new Set(links.map(link => link.id)).size === links.length, 'Duplicate link IDs').optional(),
++      }).strict(),
++      fields: [
++        { key: 'allowed', type: 'rows', label: { zh: '能发起工作的所属人', en: 'Owners who may originate work' },
++          hint: { zh: '填伙伴连接里的所属人。只有允许转述本人的连接转述的这些人的话，才是明确的请求。', en: 'Owners as the partner links name them. Only their own words, relayed by a link allowed to relay them, make explicit requests.' },
++          columns: [{ key: 'id', type: 'text', label: { zh: '所属人', en: 'Owner' }, pattern: OWNER_ID.source.slice(1, -1) },
++            { key: 'name', type: 'text', label: { zh: '名字', en: 'Name' }, optional: true }] },
++        { key: 'bots', type: 'rows', label: { zh: '消息可以成为候选的伙伴', en: 'Partners whose messages may become candidates' },
++          hint: { zh: '名单里的伙伴自己写的消息成为推断的候选，交给评估；它们不能发起明确的请求，也不能停止工单。它们在执行器订阅的会话里的回复不受这个名单影响，总会到达工单。', en: 'A listed partner\'s own messages become inferred candidates for an assessment; they never make an explicit request or stop a ticket. Its answers on a conversation a worker follows reach the ticket whether or not it is listed.' },
++          columns: [{ key: 'id', type: 'text', label: { zh: '连接 ID', en: 'Link ID' }, pattern: LINK_ID.source.slice(1, -1) },
++            { key: 'name', type: 'text', label: { zh: '名字', en: 'Name' }, optional: true }] },
++      ],
++      explicit: { zh: '名单里的所属人通过允许转述本人的伙伴发来的话，总是明确的请求，不需要配置。', en: 'An owner on the list, whose words a link allowed to relay them sends, always makes an explicit request; that needs no setting.' },
++      rows: stored => KodeConfigSchema.parse(stored).links.map(link => ({ id: link.id, label: link.id,
++        note: link.relay === 'owner' ? { zh: '伙伴和本人', en: 'Partner and owner' } : { zh: '仅伙伴', en: 'Partner only' },
++        cells: { listedUnaddressed: false, unlistedAddressed: true, unlistedUnaddressed: false } })),
++    },
++    environment: {
++      variables: [
++        { key: 'DSH_SUPERAGENT_KODE_CLI', description: { zh: 'kode-link 命令：把部署、本机调试等需要某人本机环境的工作交给已配对的 Kode 伙伴，并读取回复；先运行 "$DSH_SUPERAGENT_KODE_CLI" help 查看用法',
++          en: 'The kode-link command: hands work that needs a person\'s own environment, such as a deployment or local debugging, to a paired Kode partner, and reads its answers; run "$DSH_SUPERAGENT_KODE_CLI" help first' } },
++        { key: 'DSH_SUPERAGENT_KODE_THREAD', description: { zh: '接下工单的 Kode 会话线程；工单不是从 Kode 伙伴来的时为空', en: 'The Kode conversation Thread that started the ticket; empty when the ticket did not start with a Kode partner' } },
++      ],
++      values: ({ deployment, trigger }) => ({
++        DSH_SUPERAGENT_KODE_CLI: kodeCommand(deployment.stateDir),
++        DSH_SUPERAGENT_KODE_THREAD: trigger?.source === SOURCE && typeof trigger.meta.link === 'string' && typeof trigger.meta.conversation === 'string'
++          ? kodeThreadKey(trigger.meta.link, trigger.meta.conversation) : '',
++      }),
++    },
++  }
++  return kind
++}
++
++/** Writes the workers' `kode-link` command and the local endpoint it calls, readable only by the operator's OS user. */
++export async function writeKodeCommand(stateDir: string, url: string, key: string, cli = CLI, node = process.execPath): Promise<string> {
++  const dir = kodeDirectory(stateDir), local = join(dir, 'local.json'), command = kodeCommand(stateDir)
++  await mkdir(dir, { recursive: true, mode: 0o700 })
++  await chmod(dir, 0o700)
++  const write = async (file: string, text: string, mode: number): Promise<void> => {
++    const temporary = `${file}.${process.pid}.tmp`
++    await writeFile(temporary, text, { mode })
++    await chmod(temporary, mode)
++    await rename(temporary, file)
++  }
++  await write(local, `${JSON.stringify({ url, key })}\n`, 0o600)
++  await write(command, ['#!/bin/sh', MARKER, `KODE_LINK_LOCAL=${quote(local)}`, 'export KODE_LINK_LOCAL', `exec ${quote(node)} ${quote(cli)} "$@"`, ''].join('\n'), 0o755)
++  return command
++}
++
++/** Waits for setup, writes the workers' command once the Web server has a port, and keeps the Source's health current. */
++async function watch(source: SourceContext, links: LinkStore, port: () => number | undefined, key: string, signal: AbortSignal): Promise<void> {
++  await source.ready
++  if (!source.configured()) { source.report(SOURCE, health('paused', 'setupPending')); return }
++  let written = false
++  while (!signal.aborted) {
++    if (!written && port() !== undefined) {
++      try { await writeKodeCommand(source.deployment.stateDir, `http://127.0.0.1:${port()}${ROUTE}/local`, key); written = true }
++      catch (error) { source.report(SOURCE, health('error', 'kodeLocalUnavailable', { error: String(error) })) }
++    }
++    if (!source.config(SOURCE)) source.report(SOURCE, health('paused', 'sourceOff'))
++    else if (written) {
++      const pending = links.pending()
++      source.report(SOURCE, { ...health('ready', 'kodeReady', { linked: String(links.directory().length), pending: String(pending.length),
++        waiting: pending.length ? `: ${pending.slice(0, 5).map(item => `${item.link} (${item.name}, ${item.fingerprint})`).join(', ')}` : '' }), at: new Date().toISOString() })
++    }
++    await delay(written ? 10_000 : 1_000, undefined, { signal }).catch(() => {})
++  }
++}
++
++export const name = 'dsh-superagent-kode'
++export const inject = ['orchestrator', 'webServer']
++export function apply(ctx: Context): void {
++  let links: LinkStore | undefined
++  const kind = createKodeKind(() => links)
++  ctx.effect(() => ctx.orchestrator.sources.register(kind), 'kode: source kind')
++  ctx.effect(() => {
++    const source = sourceContext(ctx.orchestrator, kind)
++    const config = (): KodeConfig | undefined => source.config<KodeConfig>(SOURCE)
++    const store = links = new LinkStore(source, () => config()?.links ?? [], () => config() ?? KodeConfigSchema.parse({}))
++    const key = randomBytes(32).toString('base64url')
++    const port = (): number | undefined => ctx.webServer.port
++    const handle = createKodeHandler({ store, source, config, localKey: () => key,
++      localHosts: () => port() === undefined ? [] : [`127.0.0.1:${port()}`, `localhost:${port()}`] })
++    const unregister = ctx.webServer.register({ kind: 'prefix', path: ROUTE, auth: 'anonymous', handler: kodeRoute(handle) })
++    const controller = new AbortController()
++    // DSH ends its process on an unhandled rejection, so a failure that escapes the loop becomes the Source's health.
++    const running = watch(source, store, port, key, controller.signal)
++      .catch((error: unknown) => { source.report(SOURCE, { state: 'error', detail: String(error) }) })
++    return async () => { controller.abort(); unregister(); store.close(); links = undefined; await running }
++  }, 'kode: link routes, worker command and health')
++}
+diff --git a/src/sources/kode/README.md b/src/sources/kode/README.md
+new file mode 100644
+index 0000000..3560d54
+--- /dev/null
++++ b/src/sources/kode/README.md
+@@ -0,0 +1,91 @@
++---
++kind: reference
++description: Kode Source pairing, identity, the kode-link/1 wire protocol, and how workers hand work to Kode partners.
++---
++
++# Kode Source
++
++The Kode Source connects dsh-superagent with **Kode partners**: agents that run on people's own machines. A worker hands
++a partner work that dsh-superagent cannot do from its host, such as deploying a branch, debugging on a device, or checking
++something only that person's network reaches, and receives the partner's answers on its ticket. People can also talk with
++the agent through their partner.
++
++The Source is one more Source kind, built the way [008 Cookbook](../../../docs/008-cookbook.md) adds one. It is off by
++default and inserted disabled by the bundle's `cordis.patch.yml`; enable `dsh-superagent-kode` in the profile.
++
++| Concept | For Kode |
++| --- | --- |
++| Trigger | One message a link sent |
++| Thread | One conversation between the agent and one link: `kode:<owner>/<partner>:<conversation>` |
++| Actor | The link ID (`alice/deployer`), a bot; or, for words a link may relay, its owner (`alice`), a person |
++| Channel address | `{link, conversation, messageId}`; replies go to that link's inbox |
++| Receiving scope | One approved link, with its own admission row |
++
++## Identity
++
++Every link pairs once. It generates a random key locally and sends only the key's SHA-256 with `POST /v1/pair`; the
++operator approves the link by entering its ID and the first 12 hex digits of that hash (the **fingerprint**) in the
++Source's settings, after checking that the partner shows the same fingerprint. From then on every request carries
++`x-kode-link-id` and `Authorization: Bearer <key>`; the host compares hashes in constant time.
++
++- The sender of a message is the link whose key signed it. Names in a body are display data and authorize nothing.
++- An approved link's key cannot be replaced by pairing again (`409`); the operator removes the row first.
++- A link reads only its own inbox and writes only its own conversations, whose Thread keys carry its ID.
++- Messages a partner writes are a bot's (`human: false`): on the Policy's partner list they become inferred candidates at
++  most; they never make an explicit request or stop a ticket. Its answers on a Thread a worker follows reach the ticket
++  regardless, as context.
++- A link whose row allows **Partner and owner** may send `from: "owner"` to relay its owner's own words; those count as
++  that owner's (`human: true`) and make explicit requests when the owner is on the allowed list. Approve it only for a
++  partner whose owner relays through it deliberately.
++- A partner may state a CNB username in its profile. It is a routing hint for the agents, never a mapping of identities:
++  following [001 Domain model](../../../docs/001-domain.md), identities on different Sources are never mapped to each other.
++
++## Handing work to a partner
++
++The Source writes `<stateDir>/kode-link/kode-link` and gives workers its path in `DSH_SUPERAGENT_KODE_CLI`. The command
++calls the Source's local API on the loopback listener with a key that changes on every start and lives in
++`<stateDir>/kode-link/local.json` (mode 0600). A paired link's key opens nothing local.
++
++```sh
++"$DSH_SUPERAGENT_KODE_CLI" partners
++"$DSH_SUPERAGENT_KODE_CLI" send --to alice/deployer --ticket <ticket> --text '把 !17 部署到 staging，验收：…'
++# Sent sa-… to alice/deployer (conversation h-…, online).
++# Follow its Thread so the answers reach this ticket: orchestrator_thread_follow thread=kode:alice/deployer:h-…
++"$DSH_SUPERAGENT_KODE_CLI" thread --to alice/deployer --conversation h-…
++```
++
++The worker then follows the printed Thread with `orchestrator_thread_follow`. The partner's `accepted`, `progress`,
++`need_info`, `done` and `failed` messages arrive as Inputs on the ticket. Several partners can work on one ticket, each on
++its own conversation: a worker picks partners by the person's instruction first, then by the owner or CNB username that
++`partners` lists.
++
++## kode-link/1
++
++All routes are under `/kode-link` on DSH's Web server and are anonymous to DSH: no DSH owner cookie is involved. Bodies are
++JSON of at most 64 KiB; errors answer `{error, message}`.
++
++| Request | Auth | Body or query | Answer |
++| --- | --- | --- | --- |
++| `GET /v1` | none | | `{protocol: "kode-link/1", source: "kode"}` |
++| `POST /v1/pair` | none, 30/min | `{link, key_hash, profile}` | `202 {status: "pending", fingerprint}`, or `200` once approved |
++| `GET /v1/hello` | link key | | `{link, approved, owner?, relay?}` |
++| `PUT /v1/profile` | approved | `profile` | `{link, profile}` |
++| `POST /v1/messages` | approved, 120/min | `{id, conversation, text, from?, intent?, reply_to?, data?}` | `{trigger_id, thread, result}` |
++| `GET /v1/inbox` | approved | `after`, `wait` (seconds, capped by `waitSeconds`) | `{items, next, reset?}` |
++
++- `link` is `<owner>/<partner>`, each `[a-z0-9][a-z0-9._-]{0,39}`; `conversation` and message `id` are chosen by the
++  sender. A resent `id` is a `duplicate`.
++- `profile` is `{name, owner_name?, description?, capabilities?, cnb_username?}`.
++- `intent` is one of `message`, `handoff`, `accepted`, `rejected`, `progress`, `need_info`, `done`, `failed`. `data` holds
++  structured facts, such as a deployment URL, that the agents read as JSON after the text.
++- An inbox item is `{seq, id, conversation, text, at, from: "superagent" | "worker", intent, kind, ticket?, reply_to?}`.
++  Pass the last `seq` as `after`. `reset: true` means the cursor was beyond the inbox, which started over; process the
++  items again by `id`. Items past `retentionDays` or beyond `inboxLimit` are dropped.
++
++The partner side needs no DSH: any client that keeps its key and long-polls the inbox can be a partner. The Kode desktop
++app's connector is one such client.
++
++## Exposure
++
++The routes ride the same listener as the DSH Web UI. Behind the deployment's HTTPS reverse proxy, partners reach them at
++`<managementOrigin>/kode-link/v1`. To expose only kode-link/1 publicly, proxy `/kode-link/v1/` and nothing else.
+diff --git a/src/sources/kode/http.ts b/src/sources/kode/http.ts
+new file mode 100644
+index 0000000..b0d45dd
+--- /dev/null
++++ b/src/sources/kode/http.ts
+@@ -0,0 +1,219 @@
++/**
++ * HTTP routes of the Kode Source under `/kode-link`: the public kode-link/1 API that paired links call with their own key,
++ * and the local API of the worker CLI, which only a request to the loopback listener carrying this process's local key
++ * reaches. The routes are anonymous to DSH: no DSH owner cookie is involved, so a link can do nothing but talk on its own
++ * conversations.
++ */
++import { randomBytes, timingSafeEqual } from 'node:crypto'
++import type { IncomingMessage, ServerResponse } from 'node:http'
++import { ZodError } from 'zod'
++import type { SourceContext } from '../host.ts'
++import { InboundSchema, LINK_ID, LocalSendSchema, PairSchema, PROTOCOL, ProfileSchema, SOURCE, type LinkRecord } from './protocol.ts'
++import type { LinkRow, LinkStore } from './store.ts'
++import { kodeThreadKey, kodeTrigger } from './trigger.ts'
++
++export const ROUTE = '/kode-link'
++export const MAX_BODY_BYTES = 64 * 1024
++/** Messages one link may send per minute, and pairing requests the whole Source takes per minute. */
++export const MESSAGES_PER_MINUTE = 120
++export const PAIRS_PER_MINUTE = 30
++
++export interface KodeRequest {
++  method: string
++  /** The path below `/kode-link`, such as `/v1/messages`. */
++  path: string
++  query: URLSearchParams
++  headers: Record<string, string | string[] | undefined>
++  body(): Promise<unknown>
++  signal: AbortSignal
++}
++export interface KodeResponse { status: number; body: unknown }
++/** What the routes read: the Source's configuration, its link state and context, and this process's local key. */
++export interface KodeHttpDeps {
++  store: LinkStore
++  source: Pick<SourceContext, 'ready' | 'configured' | 'receive' | 'threads'>
++  /** The enabled Source's limits; undefined while the Source is off. */
++  config(): { waitSeconds: number } | undefined
++  /** The key the worker CLI presents, rotated on every start. */
++  localKey(): string
++  /** `Host` header values of the loopback listener, the only ones the local API answers. */
++  localHosts(): readonly string[]
++  now?(): Date
++}
++
++class HttpError extends Error {
++  constructor(readonly status: number, readonly code: string, message: string) { super(message) }
++}
++/** A sliding one-minute window of hits per key. */
++class PerMinute {
++  private readonly hits = new Map<string, number[]>()
++  constructor(private readonly max: number) {}
++  allow(key: string, now: number): boolean {
++    const recent = (this.hits.get(key) ?? []).filter(at => now - at < 60_000)
++    if (recent.length >= this.max) { this.hits.set(key, recent); return false }
++    this.hits.set(key, [...recent, now])
++    return true
++  }
++}
++const header = (request: KodeRequest, name: string): string | undefined => {
++  const value = request.headers[name]
++  return Array.isArray(value) ? value[0] : value
++}
++function sameSecret(a: string, b: string): boolean {
++  const left = Buffer.from(a), right = Buffer.from(b)
++  return left.length === right.length && timingSafeEqual(left, right)
++}
++function count(query: URLSearchParams, name: string): number {
++  const value = query.get(name)
++  if (value === null || value === '') return 0
++  if (!/^\d{1,15}$/.test(value)) throw new HttpError(400, 'bad_request', `${name} is a non-negative integer`)
++  return Number(value)
++}
++const ok = (body: unknown, status = 200): KodeResponse => ({ status, body })
++
++/** Builds the request handler with its own rate limits; `handle` answers every request, errors included, as JSON. */
++export function createKodeHandler(deps: KodeHttpDeps): (request: KodeRequest) => Promise<KodeResponse> {
++  const now = deps.now ?? (() => new Date())
++  const messages = new PerMinute(MESSAGES_PER_MINUTE), pairs = new PerMinute(PAIRS_PER_MINUTE)
++
++  /** The link whose key the request presents, approved or not. */
++  const authenticated = (request: KodeRequest): { link: string; record: LinkRecord; row: LinkRow | undefined } => {
++    const link = header(request, 'x-kode-link-id'), key = /^Bearer\s+(\S+)$/i.exec(header(request, 'authorization') ?? '')?.[1]
++    const found = link && LINK_ID.test(link) && key ? deps.store.authenticate(link, key) : undefined
++    if (!link || !found) throw new HttpError(401, 'unauthenticated', 'Present the link ID in x-kode-link-id and its key as a Bearer token')
++    return { link, ...found }
++  }
++  const approved = (request: KodeRequest): { record: LinkRecord; row: LinkRow } => {
++    const { record, row } = authenticated(request)
++    if (!row) throw new HttpError(403, 'not_approved', 'The operator has not approved this link\'s key yet')
++    return { record, row }
++  }
++
++  async function publicApi(request: KodeRequest, operation: string, config: { waitSeconds: number }): Promise<KodeResponse> {
++    switch (`${request.method} ${operation}`) {
++      case 'POST pair': {
++        if (!pairs.allow('pair', now().getTime())) throw new HttpError(429, 'rate_limited', 'Too many pairing requests; try again in a minute')
++        const body = PairSchema.parse(await request.body())
++        const result = deps.store.pair(body.link, body.key_hash, body.profile)
++        if ('refused' in result) {
++          throw result.refused === 'too_many_pending'
++            ? new HttpError(429, result.refused, 'Too many pairing requests wait for approval')
++            : new HttpError(409, result.refused, 'This link is approved with another key; the operator must remove it before it pairs again')
++        }
++        return ok({ protocol: PROTOCOL, link: body.link, ...result }, result.status === 'approved' ? 200 : 202)
++      }
++      case 'GET hello': {
++        const { link, row } = authenticated(request)
++        return ok({ protocol: PROTOCOL, link, approved: !!row, ...row ? { owner: row.owner ?? null, relay: row.relay } : {} })
++      }
++      case 'PUT profile': {
++        const { row } = approved(request)
++        const profile = ProfileSchema.parse(await request.body())
++        deps.store.setProfile(row.id, profile)
++        return ok({ link: row.id, profile })
++      }
++      case 'POST messages': {
++        const { row, record } = approved(request)
++        if (!messages.allow(row.id, now().getTime())) throw new HttpError(429, 'rate_limited', 'Too many messages; try again in a minute')
++        const message = InboundSchema.parse(await request.body())
++        if (message.from === 'owner' && (row.relay !== 'owner' || !row.owner)) {
++          throw new HttpError(403, 'relay_not_allowed', 'The operator has not allowed this link to relay its owner\'s messages')
++        }
++        await deps.source.ready
++        if (!deps.source.configured()) throw new HttpError(503, 'setup_pending', 'dsh-superagent is waiting for its deployment check')
++        const at = now().toISOString(), trigger = kodeTrigger(row, message, at)
++        const result = await deps.source.receive(trigger)
++        deps.store.remember(row.id, message.conversation, { id: message.id, from: message.from, text: trigger.text, at, intent: message.intent,
++          ...message.reply_to ? { reply_to: message.reply_to } : {} })
++        const thread = kodeThreadKey(row.id, message.conversation)
++        deps.source.threads.describe(thread, { label: `${record.profile.name} · ${message.conversation}`,
++          facts: { partner: { label: { zh: 'Kode 伙伴', en: 'Kode partner' }, value: row.owner ? `${record.profile.name}（${row.owner}）` : record.profile.name } } })
++        return ok({ trigger_id: trigger.id, thread, result })
++      }
++      case 'GET inbox': {
++        const { row } = approved(request)
++        let after = count(request.query, 'after')
++        const wait = Math.min(count(request.query, 'wait'), config.waitSeconds)
++        let page = deps.store.inbox(row.id, after)
++        // A cursor beyond the newest message means this inbox started over, such as after the state directory was replaced.
++        const reset = after > page.next
++        if (reset) { after = 0; page = deps.store.inbox(row.id, 0) }
++        if (!page.items.length && wait > 0) { await deps.store.wait(row.id, wait * 1000, request.signal); page = deps.store.inbox(row.id, after) }
++        return ok({ items: page.items, next: page.items.at(-1)?.seq ?? after, ...reset ? { reset: true } : {} })
++      }
++      default: throw new HttpError(404, 'not_found', 'Unknown kode-link operation')
++    }
++  }
++
++  async function localApi(request: KodeRequest, operation: string): Promise<KodeResponse> {
++    if (!deps.localHosts().includes(header(request, 'host') ?? '')) throw new HttpError(403, 'local_only', 'The local API answers only on the loopback listener')
++    const key = header(request, 'x-kode-link-local')
++    if (!key || !sameSecret(key, deps.localKey())) throw new HttpError(401, 'unauthenticated', 'Run the kode-link command this deployment wrote')
++    switch (`${request.method} ${operation}`) {
++      case 'GET partners': return ok({ partners: deps.store.directory() })
++      case 'POST send': {
++        const body = LocalSendSchema.parse(await request.body())
++        if (!deps.store.approved(body.to)) throw new HttpError(404, 'unknown_partner', `${body.to} is not a paired, approved partner; list them with partners`)
++        const conversation = body.conversation ?? `h-${randomBytes(5).toString('hex')}`, id = `sa-${randomBytes(8).toString('hex')}`
++        const item = deps.store.deliver(body.to, { id, conversation, text: body.text, from: 'worker', intent: body.intent, kind: 'message',
++          ...body.ticket ? { ticket: body.ticket } : {}, ...body.reply_to ? { reply_to: body.reply_to } : {} })
++        deps.store.remember(body.to, conversation, { id, from: 'worker', text: body.text, at: item.at, intent: body.intent,
++          ...body.ticket ? { ticket: body.ticket } : {}, ...body.reply_to ? { reply_to: body.reply_to } : {} })
++        const online = deps.store.directory().find(entry => entry.link === body.to)?.online ?? false
++        return ok({ id, to: body.to, conversation, thread: kodeThreadKey(body.to, conversation), online })
++      }
++      case 'GET thread': {
++        const to = request.query.get('to') ?? '', conversation = request.query.get('conversation') ?? ''
++        if (!LINK_ID.test(to) || !conversation) throw new HttpError(400, 'bad_request', 'Pass to and conversation')
++        return ok({ thread: kodeThreadKey(to, conversation), messages: deps.store.conversation(to, conversation) })
++      }
++      default: throw new HttpError(404, 'not_found', 'Unknown local kode-link operation')
++    }
++  }
++
++  return async request => {
++    try {
++      const path = request.path.replace(/\/+$/, '')
++      if (request.method === 'GET' && path === '/v1') return ok({ protocol: PROTOCOL, source: SOURCE })
++      const config = deps.config()
++      if (!config) throw new HttpError(503, 'source_off', 'The Kode Source is off')
++      if (path.startsWith('/v1/')) return await publicApi(request, path.slice('/v1/'.length), config)
++      if (path.startsWith('/local/')) return await localApi(request, path.slice('/local/'.length))
++      throw new HttpError(404, 'not_found', 'Unknown kode-link operation')
++    } catch (error) {
++      if (error instanceof HttpError) return { status: error.status, body: { error: error.code, message: error.message } }
++      if (error instanceof ZodError) return { status: 400, body: { error: 'bad_request', message: 'The request body does not match kode-link/1', issues: error.issues } }
++      return { status: 500, body: { error: 'internal', message: String(error) } }
++    }
++  }
++}
++
++async function readJson(req: IncomingMessage): Promise<unknown> {
++  const chunks: Buffer[] = []
++  let size = 0
++  for await (const chunk of req) {
++    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string)
++    size += bytes.length
++    if (size > MAX_BODY_BYTES) throw new HttpError(413, 'too_large', `A request body has at most ${MAX_BODY_BYTES} bytes`)
++    chunks.push(bytes)
++  }
++  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown }
++  catch { throw new HttpError(400, 'bad_request', 'The request body is not JSON') }
++}
++/** Adapts the handler to DSH's Web server route, ending a long poll when the client goes away. */
++export function kodeRoute(handle: (request: KodeRequest) => Promise<KodeResponse>): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
++  return async (req, res) => {
++    const url = new URL(req.url ?? '/', 'http://localhost')
++    const controller = new AbortController()
++    const closed = (): void => { controller.abort() }
++    res.once('close', closed)
++    try {
++      const response = await handle({ method: req.method ?? 'GET', path: url.pathname.slice(ROUTE.length), query: url.searchParams, headers: req.headers,
++        body: () => readJson(req), signal: controller.signal })
++      if (!res.writableEnded) {
++        res.writeHead(response.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
++        res.end(JSON.stringify(response.body))
++      }
++    } finally { res.removeListener('close', closed) }
++  }
++}
+diff --git a/src/sources/kode/protocol.ts b/src/sources/kode/protocol.ts
+new file mode 100644
+index 0000000..dab727f
+--- /dev/null
++++ b/src/sources/kode/protocol.ts
+@@ -0,0 +1,93 @@
++/**
++ * The kode-link/1 wire protocol: identifiers, request bodies and inbox items shared by the Kode Source, its HTTP routes and
++ * the worker CLI. A link is one paired Kode partner (an agent running on a person's own machine); every request a link makes
++ * is authenticated by the key it registered when it paired, never by a name it states in a body.
++ */
++import { createHash, timingSafeEqual } from 'node:crypto'
++import { z } from 'zod'
++
++export const SOURCE = 'kode'
++export const PROTOCOL = 'kode-link/1'
++/** `<owner>/<partner>`: the person's slug and the partner's slug, as the Kode client chose them when it paired. */
++export const LINK_ID = /^[a-z0-9][a-z0-9._-]{0,39}\/[a-z0-9][a-z0-9._-]{0,39}$/
++/** The operator-entered identity of the person behind a link; a relayed message of that person uses it as its actor. */
++export const OWNER_ID = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/
++export const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
++export const MESSAGE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/
++/** Hex SHA-256 of a link's key; the first 12 digits are its fingerprint, which the operator enters to approve that exact key. */
++export const KEY_HASH = /^[0-9a-f]{64}$/
++export const FINGERPRINT = /^[0-9a-f]{12}$/
++export const fingerprintOf = (keyHash: string): string => keyHash.slice(0, 12)
++export const hashKey = (key: string): string => createHash('sha256').update(key, 'utf8').digest('hex')
++/** Compares a presented key with a stored hash in constant time. */
++export function keyMatches(key: string, keyHash: string): boolean {
++  const presented = Buffer.from(hashKey(key), 'hex'), stored = Buffer.from(keyHash, 'hex')
++  return presented.length === stored.length && timingSafeEqual(presented, stored)
++}
++
++/**
++ * What a message says it is in the exchange. `handoff` asks a partner to take on work; the rest answer one: `accepted`,
++ * `rejected`, `progress`, `need_info` (a question back), `done` and `failed`. `message` is plain conversation.
++ */
++export const INTENTS = ['message', 'handoff', 'accepted', 'rejected', 'progress', 'need_info', 'done', 'failed'] as const
++export const IntentSchema = z.enum(INTENTS)
++export type Intent = z.infer<typeof IntentSchema>
++export const INTENT_LABELS: Readonly<Record<Intent, string>> = {
++  message: '消息', handoff: '交接任务', accepted: '已接受', rejected: '已拒绝', progress: '进展', need_info: '需要补充信息', done: '已完成', failed: '失败',
++}
++
++const short = (max: number) => z.string().trim().min(1).max(max)
++/** How a link describes itself in the partner directory; display data only, never authority. */
++export const ProfileSchema = z.object({
++  name: short(60),
++  owner_name: short(60).optional(),
++  description: short(500).optional(),
++  capabilities: z.array(short(80)).max(20).default([]),
++  /** The person's CNB username, a routing hint for the agents; it maps no identity and grants nothing. */
++  cnb_username: z.string().trim().regex(/^[A-Za-z0-9_.-]{1,64}$/).optional(),
++}).strict()
++export type Profile = z.infer<typeof ProfileSchema>
++
++export const PairSchema = z.object({ link: z.string().regex(LINK_ID), key_hash: z.string().regex(KEY_HASH), profile: ProfileSchema }).strict()
++/** A message a link sends; `from: owner` relays the person's own words and needs a link the operator allows to relay. */
++export const InboundSchema = z.object({
++  id: z.string().regex(MESSAGE_ID),
++  conversation: z.string().regex(CONVERSATION_ID),
++  text: z.string().trim().min(1).max(20000),
++  from: z.enum(['agent', 'owner']).default('agent'),
++  intent: IntentSchema.default('message'),
++  reply_to: z.string().regex(MESSAGE_ID).optional(),
++  /** Structured facts such as a deployment URL or the commands that ran; shown to the agents as JSON after the text. */
++  data: z.record(z.string(), z.unknown()).optional(),
++}).strict()
++export type Inbound = z.infer<typeof InboundSchema>
++/** A message the worker CLI sends to a partner. */
++export const LocalSendSchema = z.object({
++  to: z.string().regex(LINK_ID),
++  conversation: z.string().regex(CONVERSATION_ID).optional(),
++  text: z.string().trim().min(1).max(20000),
++  intent: IntentSchema.default('handoff'),
++  ticket: z.string().trim().min(1).max(80).optional(),
++  reply_to: z.string().regex(MESSAGE_ID).optional(),
++}).strict()
++
++/** One message waiting for a link to pull it: a reply from the main Session or a worker's message. */
++export interface InboxItem {
++  seq: number; id: string; conversation: string; text: string; at: string
++  from: 'superagent' | 'worker'; intent: Intent; kind: 'acknowledgement' | 'reply' | 'notice' | 'message'
++  ticket?: string; reply_to?: string
++}
++/** One message of a conversation, in either direction, as thread context reads it. */
++export interface ConversationEntry {
++  id: string; from: 'agent' | 'owner' | 'superagent' | 'worker'; text: string; at: string; intent: Intent; reply_to?: string; ticket?: string
++}
++/** A link's pairing record: its key hash, its self-description and when it was last seen. */
++export interface LinkRecord { keyHash: string; profile: Profile; requestedAt: string; lastSeenAt?: string }
++export interface Inbox { next: number; items: InboxItem[] }
++
++/** The text the agents read for an inbound message: its intent, the text, and its data as JSON. */
++export function inboundText(message: Pick<Inbound, 'intent' | 'text' | 'data'>): string {
++  const head = message.intent === 'message' ? '' : `【${INTENT_LABELS[message.intent]}】\n`
++  const data = message.data && Object.keys(message.data).length ? `\n\n\`\`\`json\n${JSON.stringify(message.data, null, 2)}\n\`\`\`` : ''
++  return `${head}${message.text}${data}`
++}
+diff --git a/src/sources/kode/store.ts b/src/sources/kode/store.ts
+new file mode 100644
+index 0000000..b906561
+--- /dev/null
++++ b/src/sources/kode/store.ts
+@@ -0,0 +1,146 @@
++/**
++ * Durable state of the Kode Source on its KV records: pairing records, each link's inbox and each conversation's messages,
++ * plus in-memory waiters that end a link's long poll as soon as a message arrives for it.
++ */
++import { KV } from '../../kv.ts'
++import type { SourceContext } from '../host.ts'
++import { fingerprintOf, keyMatches, type ConversationEntry, type InboxItem, type LinkRecord, type Profile } from './protocol.ts'
++
++/** Unapproved pairing requests kept at once; a new link beyond this is refused until the operator approves or removes one. */
++export const MAX_PENDING = 20
++/** Messages of one conversation kept for thread context, oldest dropped first. */
++export const CONVERSATION_LIMIT = 200
++/** A link counts as online while it polled within this window or holds a long poll. */
++export const ONLINE_MS = 2 * 60_000
++/** `lastSeenAt` is rewritten at most this often, so a polling link does not write on every request. */
++const SEEN_WRITE_MS = 30_000
++
++/** A link the operator approved: its ID, the fingerprint of the key it paired with, its owner and whether it may relay them. */
++export interface LinkRow { id: string; key: string; owner?: string | undefined; relay: 'agent' | 'owner' }
++export interface InboxLimits { retentionDays: number; inboxLimit: number }
++export type PairResult = { status: 'pending' | 'approved'; fingerprint: string } | { refused: 'approved_with_other_key' | 'too_many_pending' }
++export interface DirectoryEntry {
++  link: string; owner?: string | undefined; relay: LinkRow['relay']; profile: Profile; online: boolean; lastSeenAt?: string | undefined
++}
++
++export class LinkStore {
++  private readonly waiters = new Map<string, Set<() => void>>()
++  constructor(private readonly ctx: Pick<SourceContext, 'state' | 'atomic'>, private readonly rows: () => LinkRow[],
++    private readonly limits: () => InboxLimits, private readonly now: () => Date = () => new Date()) {}
++
++  records(): Record<string, LinkRecord> { return this.ctx.state.get(KV.kode.links) ?? {} }
++  /** The approved row of a link: listed with the fingerprint of the key it paired with. */
++  approved(link: string): LinkRow | undefined {
++    const record = this.records()[link]
++    return record ? this.rows().find(row => row.id === link && row.key === fingerprintOf(record.keyHash)) : undefined
++  }
++  /**
++   * Records a pairing request. Repeating it with the same key refreshes the profile; a different key replaces a pending
++   * request but never an approved one, which the operator must remove first.
++   */
++  pair(link: string, keyHash: string, profile: Profile): PairResult {
++    return this.ctx.atomic(() => {
++      const records = this.records(), existing = records[link], fingerprint = fingerprintOf(keyHash)
++      if (existing && existing.keyHash !== keyHash) {
++        if (this.approved(link)) return { refused: 'approved_with_other_key' as const }
++      } else if (!existing && Object.keys(records).filter(id => !this.approved(id)).length >= MAX_PENDING) {
++        return { refused: 'too_many_pending' as const }
++      }
++      const requestedAt = existing?.keyHash === keyHash ? existing.requestedAt : this.now().toISOString()
++      records[link] = { ...existing?.keyHash === keyHash ? existing : {}, keyHash, profile, requestedAt }
++      this.ctx.state.set(KV.kode.links, records)
++      return { status: this.approved(link) ? 'approved' as const : 'pending' as const, fingerprint }
++    })
++  }
++  /** The record of a link whose presented key matches the one it paired with, noting that it was seen. */
++  authenticate(link: string, key: string): { record: LinkRecord; row: LinkRow | undefined } | undefined {
++    const record = this.records()[link]
++    if (!record || !keyMatches(key, record.keyHash)) return undefined
++    const now = this.now()
++    if (!record.lastSeenAt || now.getTime() - Date.parse(record.lastSeenAt) > SEEN_WRITE_MS) {
++      this.ctx.atomic(() => {
++        const records = this.records()
++        if (records[link]?.keyHash === record.keyHash) { records[link] = { ...records[link]!, lastSeenAt: now.toISOString() }; this.ctx.state.set(KV.kode.links, records) }
++      })
++    }
++    return { record, row: this.approved(link) }
++  }
++  setProfile(link: string, profile: Profile): void {
++    this.ctx.atomic(() => {
++      const records = this.records()
++      if (records[link]) { records[link] = { ...records[link]!, profile }; this.ctx.state.set(KV.kode.links, records) }
++    })
++  }
++  /** Pairing requests the operator has not approved, newest first, for the Source's health. */
++  pending(): { link: string; fingerprint: string; name: string; requestedAt: string }[] {
++    return Object.entries(this.records()).filter(([link]) => !this.approved(link))
++      .map(([link, record]) => ({ link, fingerprint: fingerprintOf(record.keyHash), name: record.profile.name, requestedAt: record.requestedAt }))
++      .sort((a, b) => b.requestedAt.localeCompare(a.requestedAt))
++  }
++  /** The approved partners as the worker CLI lists them. */
++  directory(): DirectoryEntry[] {
++    const records = this.records(), now = this.now().getTime()
++    return this.rows().flatMap(row => {
++      const record = records[row.id]
++      if (!record || row.key !== fingerprintOf(record.keyHash)) return []
++      const recent = record.lastSeenAt !== undefined && now - Date.parse(record.lastSeenAt) < ONLINE_MS
++      return [{ link: row.id, owner: row.owner, relay: row.relay, profile: record.profile, online: recent || (this.waiters.get(row.id)?.size ?? 0) > 0,
++        lastSeenAt: record.lastSeenAt }]
++    })
++  }
++
++  /**
++   * Queues a message for a link once by ID and wakes its long poll; a message whose ID is already queued keeps its first
++   * copy. Items past the retention window or beyond the inbox limit are dropped, oldest first.
++   */
++  deliver(link: string, item: Omit<InboxItem, 'seq' | 'at'>): InboxItem {
++    const delivered = this.ctx.atomic(() => {
++      const inbox = this.ctx.state.get(KV.kode.inbox(link)) ?? { next: 1, items: [] }
++      const existing = inbox.items.find(entry => entry.id === item.id)
++      if (existing) return existing
++      const now = this.now(), { retentionDays, inboxLimit } = this.limits()
++      const queued: InboxItem = { ...item, seq: inbox.next, at: now.toISOString() }
++      const horizon = new Date(now.getTime() - retentionDays * 86_400_000).toISOString()
++      const items = [...inbox.items.filter(entry => entry.at >= horizon), queued].slice(-inboxLimit)
++      this.ctx.state.set(KV.kode.inbox(link), { next: inbox.next + 1, items })
++      return queued
++    })
++    for (const wake of this.waiters.get(link) ?? []) wake()
++    return delivered
++  }
++  /** The link's queued messages after `after`, oldest first, and the cursor to pass next. */
++  inbox(link: string, after: number): { items: InboxItem[]; next: number } {
++    const inbox = this.ctx.state.get(KV.kode.inbox(link)) ?? { next: 1, items: [] }
++    return { items: inbox.items.filter(item => item.seq > after), next: inbox.next - 1 }
++  }
++  /** Resolves once a message is delivered to the link, `ms` pass or `signal` aborts. */
++  wait(link: string, ms: number, signal: AbortSignal): Promise<void> {
++    if (ms <= 0 || signal.aborted) return Promise.resolve()
++    return new Promise(resolve => {
++      const set = this.waiters.get(link) ?? new Set<() => void>()
++      this.waiters.set(link, set)
++      const done = (): void => {
++        clearTimeout(timer); signal.removeEventListener('abort', done); set.delete(done)
++        if (!set.size) this.waiters.delete(link)
++        resolve()
++      }
++      const timer = setTimeout(done, ms)
++      signal.addEventListener('abort', done, { once: true })
++      set.add(done)
++    })
++  }
++  /** Ends every long poll, as the Source stops. */
++  close(): void { for (const set of this.waiters.values()) for (const wake of [...set]) wake() }
++
++  /** Appends a message to its conversation once by ID. */
++  remember(link: string, conversation: string, entry: ConversationEntry): void {
++    this.ctx.atomic(() => {
++      const entries = this.conversation(link, conversation)
++      if (entries.some(item => item.id === entry.id)) return
++      this.ctx.state.set(KV.kode.conversation(link, conversation), [...entries, entry].slice(-CONVERSATION_LIMIT))
++    })
++  }
++  conversation(link: string, conversation: string): ConversationEntry[] {
++    return this.ctx.state.get(KV.kode.conversation(link, conversation)) ?? []
++  }
++}
+diff --git a/src/sources/kode/trigger.ts b/src/sources/kode/trigger.ts
+new file mode 100644
+index 0000000..a3784c5
+--- /dev/null
++++ b/src/sources/kode/trigger.ts
+@@ -0,0 +1,30 @@
++/** Translates a link's message into a Trigger, and names its Threads, Channels and Trigger IDs. */
++import { key, type ChannelRef, type Trigger } from '../../core/index.ts'
++import { inboundText, SOURCE, type Inbound } from './protocol.ts'
++import type { LinkRow } from './store.ts'
++
++/** A conversation between the agent and one link: `<link>:<conversation>`, so the full key is `kode:<owner>/<partner>:<conversation>`. */
++export const kodeThreadId = (link: string, conversation: string): string => `${link}:${conversation}`
++export const kodeThreadKey = (link: string, conversation: string): string => `${SOURCE}:${kodeThreadId(link, conversation)}`
++/** Deterministic Trigger ID of a link's message; the link's own message ID makes a resent message a duplicate. */
++export const kodeTriggerId = (link: string, messageId: string): string => key(SOURCE, link, messageId)
++export const kodeChannel = (link: string, conversation: string, messageId: string): ChannelRef =>
++  ({ source: SOURCE, thread: kodeThreadKey(link, conversation), address: { link, conversation, messageId } })
++
++/**
++ * The Trigger of one message a link sent, received at `at` (the Host's clock; a link's own time is not trusted). A partner
++ * writes as itself, a bot on the Source; a message the operator lets it relay from its owner is that person's. Either way
++ * the message is addressed to the agent, as a direct message is.
++ */
++export function kodeTrigger(row: LinkRow, message: Inbound, at: string): Trigger {
++  const relayed = message.from === 'owner'
++  if (relayed && (row.relay !== 'owner' || !row.owner)) throw new Error(`The link ${row.id} may not relay its owner`)
++  const thread = kodeThreadId(row.id, message.conversation)
++  return {
++    id: kodeTriggerId(row.id, message.id), source: SOURCE, threads: [{ source: SOURCE, id: thread }],
++    actor: { source: SOURCE, id: relayed ? row.owner! : row.id }, human: relayed, addressed: 'direct', at, text: inboundText(message),
++    channel: kodeChannel(row.id, message.conversation, message.id),
++    meta: { link: row.id, conversation: message.conversation, messageId: message.id, from: message.from, intent: message.intent,
++      ...message.reply_to ? { replyTo: message.reply_to } : {} },
++  }
++}
+diff --git a/tests/bundle-patch.spec.ts b/tests/bundle-patch.spec.ts
+index 87e4145..2890fa7 100644
+--- a/tests/bundle-patch.spec.ts
++++ b/tests/bundle-patch.spec.ts
+@@ -29,9 +29,10 @@ const presetOf = (rows: readonly Row[], id: string) => rows.map(row => row.confi
+ 
+ it('defines the worker preset Executor Sessions run under, with a shell that moves long commands to the background', async () => {
+   const rows = await patched()
+-  expect(rows.map(row => row.id)).toEqual(['dsh-superagent', 'dsh-superagent-github', 'dsh-superagent-cnb', 'dsh-superagent-feishu', 'dsh-superagent-worker-preset',
++  expect(rows.map(row => row.id)).toEqual(['dsh-superagent', 'dsh-superagent-github', 'dsh-superagent-cnb', 'dsh-superagent-feishu', 'dsh-superagent-kode', 'dsh-superagent-worker-preset',
+     'dsh-superagent-router-preset', 'dsh-superagent-planning-preset'])
+   expect(rows.find(row => row.id === 'dsh-superagent-cnb')).toMatchObject({ name: 'dsh-superagent/cnb-watch', disabled: true })
++  expect(rows.find(row => row.id === 'dsh-superagent-kode')).toMatchObject({ name: 'dsh-superagent/kode-watch', disabled: true })
+   const preset = presetOf(rows, WORKER_PRESET)
+   expect(preset.id).toBe(WORKER_PRESET)
+   const plugins = flat(preset.plugins)
+diff --git a/tests/kode.spec.ts b/tests/kode.spec.ts
+new file mode 100644
+index 0000000..ac3e28a
+--- /dev/null
++++ b/tests/kode.spec.ts
+@@ -0,0 +1,366 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
++import { execFile } from 'node:child_process'
++import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
++import { promisify } from 'node:util'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { Engine, type Assessor, type Executor, type Ticket, type Trigger } from '../src/core/index.ts'
++import { KV } from '../src/kv.ts'
++import { Store } from '../src/app/store.ts'
++import { sourceContextOf, type SourceContextDeps } from '../src/app/source-context.ts'
++import { Commands } from '../src/infra/commands.ts'
++import { HealthBoard } from '../src/infra/health.ts'
++import { SettingsSchema, settingsPolicy } from '../src/policy.ts'
++import { SourceRegistry } from '../src/sources/registry.ts'
++import { apply as applyKode, createKodeHandler, createKodeKind, kodeThreadKey, kodeTrigger, kodeTriggerId, LinkStore, writeKodeCommand, type KodeConfig, type KodeRequest } from '../src/sources/kode.ts'
++import { fingerprintOf, hashKey, inboundText, type InboxItem } from '../src/sources/kode/protocol.ts'
++import { testDeployment } from './fixtures/deployment.ts'
++
++const ALICE = { link: 'alice/deployer', key: 'alice-secret-key-0001' }
++const BOB = { link: 'bob/debugger', key: 'bob-secret-key-0002' }
++const LOCAL = 'local-key'
++const PORT = 3082
++const profile = (name: string) => ({ name, capabilities: ['deploy staging'] })
++const temporary: string[] = []
++afterEach(() => { for (const dir of temporary.splice(0)) rmSync(dir, { recursive: true, force: true }) })
++
++/**
++ * A Store, registry, Engine and Source context as tests/sources.spec.ts builds them, with the Kode kind registered and its
++ * links approved as `links` lists them.
++ */
++function host(links: KodeConfig['links'] = [], allowed: { id: string }[] = [], bots: { id: string }[] = []) {
++  const dir = mkdtempSync(join(tmpdir(), 'kode-')); temporary.push(dir)
++  const store = new Store(join(dir, 'db.sqlite'))
++  store.saveSettings(SettingsSchema.parse({ eval: { mode: 'auto' }, sources: { kode: { enabled: true, config: { links } } },
++    policy: { sources: { kode: { allowed, ...bots.length ? { bots } : {} } } } }))
++  const board = new HealthBoard()
++  const sources = new SourceRegistry(() => store.settings(), board)
++  let state: LinkStore | undefined
++  const kind = createKodeKind(() => state)
++  sources.register(kind)
++  const assessor: Assessor = { request: vi.fn(async () => {}) }
++  const executor: Executor = { start: vi.fn(async () => {}), deliver: vi.fn(async () => {}), stop: vi.fn(async () => {}) }
++  const engine = new Engine({ repo: store, scope: sources, policy: () => settingsPolicy(store.settings(), sources), assessor, executor,
++    outbox: { send: () => {}, status: () => undefined, withdraw: () => {} } })
++  const deployment = testDeployment({ stateDir: dir })
++  const receive = vi.fn((trigger: Trigger) => { const result = engine.receive(trigger); engine.evaluateDue(); return result })
++  const deps: SourceContextDeps = { store, engine, outbox: { send: message => { store.receipts.add(message) } }, sources, deployment,
++    commands: new Commands(() => deployment, {}, new AbortController().signal), ready: Promise.resolve(), configured: () => true, receive }
++  const ctx = sourceContextOf(deps, kind)
++  const config = (): KodeConfig | undefined => ctx.config<KodeConfig>('kode')
++  let clock = new Date('2026-11-30T08:00:00.000Z')
++  const linkStore = state = new LinkStore(ctx, () => config()?.links ?? [], () => config() ?? { links: [], retentionDays: 14, inboxLimit: 500, waitSeconds: 25 },
++    () => clock)
++  const handle = createKodeHandler({ store: linkStore, source: ctx, config, localKey: () => LOCAL, localHosts: () => [`127.0.0.1:${PORT}`], now: () => clock })
++  const request = (method: string, path: string, options: { body?: unknown; link?: { link: string; key: string }; headers?: Record<string, string>; signal?: AbortSignal } = {}) =>
++    handle({ method, path: path.split('?')[0]!, query: new URLSearchParams(path.split('?')[1] ?? ''), signal: options.signal ?? new AbortController().signal,
++      headers: { ...options.link ? { 'x-kode-link-id': options.link.link, authorization: `Bearer ${options.link.key}` } : {}, ...options.headers },
++      body: async () => options.body } satisfies KodeRequest)
++  const local = (method: string, path: string, body?: unknown) =>
++    request(method, `/local${path}`, { body, headers: { host: `127.0.0.1:${PORT}`, 'x-kode-link-local': LOCAL } })
++  const approve = (rows: KodeConfig['links']) => {
++    store.saveSettings(SettingsSchema.parse({ ...store.settings(), sources: { kode: { enabled: true, config: { links: rows } } } }))
++  }
++  return { dir, store, engine, sources, kind, links: linkStore, ctx, receive, request, local, approve, executor, health: board.all,
++    tick: (ms: number) => { clock = new Date(clock.getTime() + ms) } }
++}
++const row = (link: { link: string; key: string }, extra: Partial<KodeConfig['links'][number]> = {}): KodeConfig['links'][number] =>
++  ({ id: link.link, key: fingerprintOf(hashKey(link.key)), relay: 'agent', ...extra })
++async function paired(h: ReturnType<typeof host>, link: { link: string; key: string }, extra: Partial<KodeConfig['links'][number]> = {}) {
++  const answer = await h.request('POST', '/v1/pair', { body: { link: link.link, key_hash: hashKey(link.key), profile: profile(link.link) } })
++  expect(answer.status).toBe(202)
++  h.approve([...h.ctx.config<KodeConfig>('kode')!.links, row(link, extra)])
++}
++const message = (id: string, extra: Record<string, unknown> = {}) => ({ id, conversation: 'c1', text: `hello ${id}`, ...extra })
++const openTicket = (id: string): Ticket => ({ id, title: id, decisionId: `d-${id}`, mandate: { strength: 'explicit', policyVersion: '',
++  basis: { via: 'listed' }, actor: { source: 'github', id: 'alice' }, scope: '' },
++  channels: [], assignments: [{ id: 'a1', state: 'running', createdAt: '2026-11-30T07:00:00.000Z' }], inputs: [], undelivered: [],
++  createdAt: '', updatedAt: '', origin: { triggerId: `source-${id}`, triggerIds: [] } })
++
++describe('Kode Source', () => {
++  describe('translation', () => {
++    it('makes a stable Trigger on the link\'s own conversation Thread, from the partner as a bot addressing the agent', () => {
++      const trigger = kodeTrigger({ id: ALICE.link, key: 'x', relay: 'agent' }, { id: 'm1', conversation: 'c1', text: 'deploy done', from: 'agent', intent: 'done', data: { url: 'https://staging.example' } }, '2026-11-30T08:00:00.000Z')
++      expect(trigger).toMatchObject({ id: kodeTriggerId(ALICE.link, 'm1'), source: 'kode', threads: [{ source: 'kode', id: 'alice/deployer:c1' }],
++        actor: { source: 'kode', id: ALICE.link }, human: false, addressed: 'direct',
++        channel: { source: 'kode', thread: 'kode:alice/deployer:c1', address: { link: ALICE.link, conversation: 'c1', messageId: 'm1' } } })
++      expect(trigger.text).toContain('【已完成】')
++      expect(trigger.text).toContain('"url": "https://staging.example"')
++      expect(kodeTriggerId(ALICE.link, 'm1')).not.toBe(kodeTriggerId(BOB.link, 'm1'))
++    })
++    it('makes a relayed message the owner\'s, and refuses one from a link that may not relay', () => {
++      const relayed = kodeTrigger({ id: ALICE.link, key: 'x', owner: 'alice', relay: 'owner' }, { id: 'm1', conversation: 'c1', text: 'ship it', from: 'owner', intent: 'message' }, '2026-11-30T08:00:00.000Z')
++      expect(relayed).toMatchObject({ actor: { source: 'kode', id: 'alice' }, human: true })
++      expect(() => kodeTrigger({ id: ALICE.link, key: 'x', owner: 'alice', relay: 'agent' }, { id: 'm1', conversation: 'c1', text: 'x', from: 'owner', intent: 'message' }, '')).toThrow(/may not relay/)
++    })
++    it('shows plain messages without an intent heading', () => {
++      expect(inboundText({ intent: 'message', text: 'hi' })).toBe('hi')
++    })
++  })
++
++  describe('pairing and identity', () => {
++    it('keeps a request pending until the operator lists its link with the fingerprint of the key it paired with', async () => {
++      const h = host()
++      const answer = await h.request('POST', '/v1/pair', { body: { link: ALICE.link, key_hash: hashKey(ALICE.key), profile: profile('Alice deployer') } })
++      expect(answer).toEqual({ status: 202, body: { protocol: 'kode-link/1', link: ALICE.link, status: 'pending', fingerprint: fingerprintOf(hashKey(ALICE.key)) } })
++      expect((await h.request('GET', '/v1/hello', { link: ALICE })).body).toMatchObject({ approved: false })
++      expect((await h.request('POST', '/v1/messages', { link: ALICE, body: message('m1') })).status).toBe(403)
++      // A row with another fingerprint approves nothing.
++      h.approve([{ id: ALICE.link, key: '000000000000', relay: 'agent' }])
++      expect((await h.request('GET', '/v1/hello', { link: ALICE })).body).toMatchObject({ approved: false })
++      h.approve([row(ALICE, { owner: 'alice' })])
++      expect((await h.request('GET', '/v1/hello', { link: ALICE })).body).toMatchObject({ approved: true, owner: 'alice', relay: 'agent' })
++      expect(h.links.pending()).toEqual([])
++      h.store.close()
++    })
++    it('authenticates by the key alone: a wrong key, or another link\'s key, is refused', async () => {
++      const h = host()
++      await paired(h, ALICE); await paired(h, BOB)
++      expect((await h.request('GET', '/v1/hello', { link: { link: ALICE.link, key: BOB.key } })).status).toBe(401)
++      expect((await h.request('GET', '/v1/hello', { link: { link: ALICE.link, key: 'guess' } })).status).toBe(401)
++      expect((await h.request('GET', '/v1/hello')).status).toBe(401)
++      h.store.close()
++    })
++    it('lets no one replace the key of an approved link; the operator removes it first', async () => {
++      const h = host()
++      await paired(h, ALICE)
++      const stolen = await h.request('POST', '/v1/pair', { body: { link: ALICE.link, key_hash: hashKey('attacker-key-000000'), profile: profile('Mallory') } })
++      expect(stolen).toMatchObject({ status: 409, body: { error: 'approved_with_other_key' } })
++      expect((await h.request('GET', '/v1/hello', { link: ALICE })).body).toMatchObject({ approved: true })
++      // Repairing with the same key keeps the approval and refreshes the profile.
++      expect((await h.request('POST', '/v1/pair', { body: { link: ALICE.link, key_hash: hashKey(ALICE.key), profile: profile('Alice again') } })).status).toBe(200)
++      expect(h.links.directory()[0]!.profile.name).toBe('Alice again')
++      h.store.close()
++    })
++    it('takes no message while the Source is off', async () => {
++      const h = host()
++      await paired(h, ALICE)
++      h.store.saveSettings(SettingsSchema.parse({ ...h.store.settings(), sources: { kode: { enabled: false, config: h.ctx.config<KodeConfig>('kode') } } }))
++      expect((await h.request('POST', '/v1/messages', { link: ALICE, body: message('m1') })).status).toBe(503)
++      expect((await h.request('GET', '/v1')).status).toBe(200)
++      h.store.close()
++    })
++  })
++
++  describe('messages from partners', () => {
++    it('takes in a message once, filters an unlisted link, and keeps the conversation for context', async () => {
++      const h = host()
++      await paired(h, ALICE)
++      const first = await h.request('POST', '/v1/messages', { link: ALICE, body: message('m1', { intent: 'progress' }) })
++      expect(first).toMatchObject({ status: 200, body: { result: 'stored', thread: 'kode:alice/deployer:c1', trigger_id: kodeTriggerId(ALICE.link, 'm1') } })
++      expect((await h.request('POST', '/v1/messages', { link: ALICE, body: message('m1') })).body).toMatchObject({ result: 'duplicate' })
++      expect(h.store.threads.get('kode:alice/deployer:c1')?.meta.label).toBe('alice/deployer · c1')
++      const context = h.sources.threadContext(h.store.triggers.get(kodeTriggerId(ALICE.link, 'm1'))!)!
++      const page = await context.read(new Commands(() => testDeployment(), {}, new AbortController().signal), 'thread')
++      expect(page.messages).toEqual([expect.objectContaining({ id: 'm1', from: ALICE.link, bot: true })])
++      h.store.close()
++    })
++    it('admits a partner\'s own message at most as an inferred candidate, and an allowed owner\'s relayed words as an explicit request', async () => {
++      const h = host([], [{ id: 'alice' }], [{ id: ALICE.link }])
++      await paired(h, ALICE, { owner: 'alice', relay: 'owner' })
++      await h.request('POST', '/v1/messages', { link: ALICE, body: message('m1') })
++      expect(h.engine.candidate(kodeTriggerId(ALICE.link, 'm1'))?.strength).toBe('inferred')
++      await h.request('POST', '/v1/messages', { link: ALICE, body: message('m2', { conversation: 'c2', from: 'owner' }) })
++      expect(h.engine.candidate(kodeTriggerId(ALICE.link, 'm2'))?.strength).toBe('explicit')
++      h.store.close()
++    })
++    it('lets a link relay its owner only when the operator allowed it', async () => {
++      const h = host([], [{ id: 'alice' }])
++      await paired(h, ALICE, { owner: 'alice' })
++      expect((await h.request('POST', '/v1/messages', { link: ALICE, body: message('m1', { from: 'owner' }) })).body).toMatchObject({ error: 'relay_not_allowed' })
++      h.store.close()
++    })
++    it('admits no message of a partner that is neither on the bot list nor relaying an allowed owner', async () => {
++      const h = host()
++      await paired(h, ALICE)
++      await h.request('POST', '/v1/messages', { link: ALICE, body: message('m1') })
++      expect(h.engine.candidate(kodeTriggerId(ALICE.link, 'm1'))).toBeUndefined()
++      h.store.close()
++    })
++    it('delivers a partner\'s answer to the ticket that follows its conversation, whatever the bot list says', async () => {
++      const h = host()
++      await paired(h, ALICE)
++      h.store.tickets.save(openTicket('t1'))
++      h.engine.followForContext('t1', { source: 'kode', id: 'alice/deployer:c1' })
++      await h.request('POST', '/v1/messages', { link: ALICE, body: message('m1', { intent: 'done' }) })
++      expect(h.store.tickets.get('t1')!.inputs).toEqual([expect.objectContaining({ kind: 'trigger', triggerId: kodeTriggerId(ALICE.link, 'm1'), context: true })])
++      h.store.close()
++    })
++    it('validates a message against kode-link/1', async () => {
++      const h = host()
++      await paired(h, ALICE)
++      expect((await h.request('POST', '/v1/messages', { link: ALICE, body: { id: 'bad id', conversation: 'c1', text: 'x' } })).status).toBe(400)
++      expect((await h.request('POST', '/v1/messages', { link: ALICE, body: { ...message('m1'), extra: true } })).status).toBe(400)
++      h.store.close()
++    })
++  })
++
++  describe('messages to partners', () => {
++    it('sends a worker\'s handoff to the named partner only, and reads it from that partner\'s inbox', async () => {
++      const h = host()
++      await paired(h, ALICE); await paired(h, BOB)
++      // A partner that has not polled lately is offline; the message waits in its inbox.
++      const sent = await h.local('POST', '/send', { to: ALICE.link, text: 'Deploy !17 to staging', ticket: 't1' })
++      expect(sent).toMatchObject({ status: 200, body: { to: ALICE.link, online: false, thread: expect.stringMatching(/^kode:alice\/deployer:h-[0-9a-f]{10}$/) } })
++      const { conversation, id } = sent.body as { conversation: string; id: string }
++      const inbox = await h.request('GET', '/v1/inbox?after=0', { link: ALICE })
++      expect(inbox.body).toMatchObject({ next: 1, items: [{ seq: 1, id, conversation, from: 'worker', intent: 'handoff', ticket: 't1', text: 'Deploy !17 to staging' }] })
++      expect((await h.request('GET', '/v1/inbox?after=1', { link: ALICE })).body).toEqual({ items: [], next: 1 })
++      // Having polled, it is online; Bob, who never connected, is not, and finds nothing of Alice's in his inbox.
++      expect((await h.local('GET', '/partners')).body).toMatchObject({ partners: [expect.objectContaining({ link: ALICE.link, online: true }), expect.objectContaining({ link: BOB.link, online: false })] })
++      expect((await h.request('GET', '/v1/inbox?after=0', { link: BOB })).body).toEqual({ items: [], next: 0 })
++      h.store.close()
++    })
++    it('refuses a send to a partner that is not approved, and the local API off the loopback listener or without its key', async () => {
++      const h = host()
++      await paired(h, ALICE)
++      expect((await h.local('POST', '/send', { to: BOB.link, text: 'x' })).status).toBe(404)
++      expect((await h.request('GET', '/local/partners', { headers: { host: 'superagent.example', 'x-kode-link-local': LOCAL } })).status).toBe(403)
++      expect((await h.request('GET', '/local/partners', { headers: { host: `127.0.0.1:${PORT}`, 'x-kode-link-local': 'wrong' } })).status).toBe(401)
++      // A paired link's own key opens nothing local.
++      expect((await h.request('GET', '/local/partners', { link: ALICE, headers: { host: `127.0.0.1:${PORT}` } })).status).toBe(401)
++      h.store.close()
++    })
++    it('lists approved partners with their owner and profile, never their key', async () => {
++      const h = host()
++      await paired(h, ALICE, { owner: 'alice' })
++      await h.request('POST', '/v1/pair', { body: { link: BOB.link, key_hash: hashKey(BOB.key), profile: profile('Bob') } })
++      const listed = (await h.local('GET', '/partners')).body as { partners: Record<string, unknown>[] }
++      expect(listed.partners).toEqual([expect.objectContaining({ link: ALICE.link, owner: 'alice', relay: 'agent', profile: expect.objectContaining({ capabilities: ['deploy staging'] }) })])
++      expect(JSON.stringify(listed)).not.toContain(hashKey(ALICE.key))
++      h.store.close()
++    })
++    it('replies through the Channel into the conversation\'s inbox once per message ID', async () => {
++      const h = host()
++      await paired(h, ALICE)
++      const channel = { source: 'kode', thread: kodeThreadKey(ALICE.link, 'c1'), address: { link: ALICE.link, conversation: 'c1', messageId: 'm1' } }
++      const reply = { id: 'r1', channel, text: 'On it', kind: 'acknowledgement' as const, ticketId: 't1' }
++      expect(await h.kind.channel!.send({ commands: h.ctx.commands }, reply)).toBe('sent')
++      expect(await h.kind.channel!.send({ commands: h.ctx.commands }, reply)).toBe('sent')
++      const items = ((await h.request('GET', '/v1/inbox', { link: ALICE })).body as { items: InboxItem[] }).items
++      expect(items).toEqual([expect.objectContaining({ id: 'r1', from: 'superagent', kind: 'acknowledgement', reply_to: 'm1', ticket: 't1' })])
++      expect(h.kind.channel!.allowed!(channel.address, h.ctx.config<KodeConfig>('kode')!)).toBe(true)
++      expect(h.kind.channel!.allowed!({ ...channel.address, link: BOB.link }, h.ctx.config<KodeConfig>('kode')!)).toBe(false)
++      h.store.close()
++    })
++    it('ends a long poll when a message arrives, and when the client goes away', async () => {
++      const h = host()
++      await paired(h, ALICE)
++      const waiting = h.request('GET', '/v1/inbox?after=0&wait=20', { link: ALICE })
++      await new Promise(resolve => setTimeout(resolve, 10))
++      await h.local('POST', '/send', { to: ALICE.link, text: 'x' })
++      expect(((await waiting).body as { items: unknown[] }).items).toHaveLength(1)
++      const controller = new AbortController()
++      const abandoned = h.request('GET', '/v1/inbox?after=1&wait=20', { link: ALICE, signal: controller.signal })
++      controller.abort()
++      expect((await abandoned).body).toEqual({ items: [], next: 1 })
++      h.store.close()
++    })
++    it('starts a link over from the beginning when its cursor is past the inbox, and drops what is past retention', async () => {
++      const h = host()
++      await paired(h, ALICE)
++      await h.local('POST', '/send', { to: ALICE.link, text: 'old' })
++      h.tick(15 * 86_400_000)
++      await h.local('POST', '/send', { to: ALICE.link, text: 'new' })
++      expect(((await h.request('GET', '/v1/inbox', { link: ALICE })).body as { items: InboxItem[] }).items.map(item => item.text)).toEqual(['new'])
++      expect((await h.request('GET', '/v1/inbox?after=99', { link: ALICE })).body).toMatchObject({ reset: true, next: 2 })
++      expect(h.store.get(KV.kode.inbox(ALICE.link))!.next).toBe(3)
++      h.store.close()
++    })
++  })
++
++  describe('kind', () => {
++    it('listens to approved links only, each as its own admission row', () => {
++      const h = host([row(ALICE, { relay: 'owner', owner: 'alice' })])
++      const config = h.ctx.config<KodeConfig>('kode')!
++      expect(h.kind.scope!({ meta: { link: ALICE.link } }, config)).toEqual({ listened: true, observed: false, row: ALICE.link })
++      expect(h.kind.scope!({ meta: { link: BOB.link } }, config)).toEqual({ listened: false, reason: 'kode_link_not_listed' })
++      expect(h.kind.policy!.rows!({ links: config.links })).toEqual([expect.objectContaining({ id: ALICE.link, cells: { listedUnaddressed: false, unlistedAddressed: true, unlistedUnaddressed: false } })])
++      h.store.close()
++    })
++    it('finds a conversation by its Thread key, and names the message a reply answers', () => {
++      const h = host()
++      expect(h.kind.find!('see kode:alice/deployer:h-0011aabbcc please')).toEqual({ threads: ['kode:alice/deployer:h-0011aabbcc'], terms: [] })
++      const trigger = kodeTrigger({ id: ALICE.link, key: 'x', relay: 'agent' }, { id: 'm2', conversation: 'c1', text: 'x', from: 'agent', intent: 'message', reply_to: 'sa-1' }, '')
++      expect(h.kind.repliesTo!(trigger)).toBe(kodeTriggerId(ALICE.link, 'sa-1'))
++      h.store.close()
++    })
++    it('names the workers\' command and the Thread a ticket started on', () => {
++      const h = host()
++      const values = h.kind.environment!.values({ deployment: testDeployment({ stateDir: '/srv/sa' }), config: h.ctx.config<KodeConfig>('kode')!,
++        trigger: kodeTrigger({ id: ALICE.link, key: 'x', relay: 'agent' }, { id: 'm1', conversation: 'c1', text: 'x', from: 'agent', intent: 'message' }, '') })
++      expect(values).toEqual({ DSH_SUPERAGENT_KODE_CLI: '/srv/sa/kode-link/kode-link', DSH_SUPERAGENT_KODE_THREAD: 'kode:alice/deployer:c1' })
++      h.store.close()
++    })
++    it('defaults to off with no links', () => {
++      const h = host()
++      expect(h.kind.defaultEnabled).toBe(false)
++      expect(h.kind.schema.parse({})).toEqual({ links: [], retentionDays: 14, inboxLimit: 500, waitSeconds: 25 })
++      h.store.close()
++    })
++  })
++
++  it('writes the workers\' command and its endpoint file for the operator\'s user only', async () => {
++    const dir = mkdtempSync(join(tmpdir(), 'kode-cmd-')); temporary.push(dir)
++    const command = await writeKodeCommand(dir, 'http://127.0.0.1:3082/kode-link/local', 'k', '/opt/sa/lib/kode-link.js', '/usr/bin/node')
++    expect(existsSync(command)).toBe(true)
++    expect(statSync(command).mode & 0o777).toBe(0o755)
++    expect(statSync(join(dir, 'kode-link', 'local.json')).mode & 0o777).toBe(0o600)
++    expect(statSync(join(dir, 'kode-link')).mode & 0o777).toBe(0o700)
++    expect(readFileSync(command, 'utf8')).toContain(`exec '/usr/bin/node' '/opt/sa/lib/kode-link.js' "$@"`)
++    expect(JSON.parse(readFileSync(join(dir, 'kode-link', 'local.json'), 'utf8'))).toEqual({ url: 'http://127.0.0.1:3082/kode-link/local', key: 'k' })
++  })
++
++  it('runs as a plugin: serves kode-link/1 on the Web server, and its workers\' command hands work to a partner end to end', async () => {
++    const h = host()
++    // A real HTTP listener stands in for DSH's Web server; the plugin registers its prefix route on it.
++    let route: { path: string; auth?: unknown; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> } | undefined
++    const server = createServer((req, res) => { void (route && req.url?.startsWith(route.path) ? route.handler(req, res) : (res.writeHead(404), res.end())) })
++    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
++    const port = (server.address() as { port: number }).port
++    const orchestrator = { sources: h.sources, settings: { block: () => { throw new Error('unused') }, save: async () => { throw new Error('unused') }, subscribe: () => () => {} },
++      context: (kind: { kind: string; health: readonly string[] }) => sourceContextOf({ store: h.store, engine: h.engine, outbox: { send: () => {} }, sources: h.sources,
++        deployment: testDeployment({ stateDir: h.dir }), commands: h.ctx.commands, ready: Promise.resolve(), configured: () => true, receive: h.receive }, kind) }
++    const disposers: (() => unknown)[] = []
++    // The fixture already registered the kind; the plugin registers it again on its own registry.
++    const sources = new SourceRegistry(() => h.store.settings(), new HealthBoard())
++    applyKode({ orchestrator: { ...orchestrator, sources, context: orchestrator.context },
++      webServer: { port, register: (value: typeof route) => { route = value; return () => { route = undefined } } },
++      effect: (effect: () => () => unknown) => { disposers.push(effect()) } } as never)
++    try {
++      expect(route).toMatchObject({ path: '/kode-link', auth: 'anonymous' })
++      const base = `http://127.0.0.1:${port}/kode-link`
++      const command = join(h.dir, 'kode-link', 'kode-link')
++      for (let tries = 0; !existsSync(join(h.dir, 'kode-link', 'local.json')) && tries < 100; tries++) await new Promise(resolve => setTimeout(resolve, 20))
++      // A partner pairs over HTTP, and the operator approves its fingerprint.
++      const pair = await fetch(`${base}/v1/pair`, { method: 'POST', body: JSON.stringify({ link: ALICE.link, key_hash: hashKey(ALICE.key), profile: { name: 'Alice 的部署伙伴', capabilities: ['部署 staging'], cnb_username: 'alice' } }) })
++      expect(pair.status).toBe(202)
++      h.approve([row(ALICE, { owner: 'alice' })])
++      // The worker lists partners and hands over work with the command the plugin wrote, run with the built CLI.
++      const cli = join(process.cwd(), 'src', 'sources', 'kode-link.ts')
++      const run = (...args: string[]) => promisify(execFile)(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, ...args],
++        { env: { ...process.env, KODE_LINK_LOCAL: join(h.dir, 'kode-link', 'local.json') } })
++      expect(readFileSync(command, 'utf8')).toContain('KODE_LINK_LOCAL=')
++      expect((await run('partners')).stdout).toContain('alice/deployer [offline] Alice 的部署伙伴, owner alice, CNB alice — can: 部署 staging')
++      const sent = JSON.parse((await run('send', '--to', ALICE.link, '--text', '把 !17 部署到 staging', '--ticket', 't1', '--json')).stdout) as { conversation: string; thread: string }
++      // The partner long-polls its inbox with its own key and answers on the same conversation.
++      const auth = { 'x-kode-link-id': ALICE.link, authorization: `Bearer ${ALICE.key}` }
++      const inbox = await (await fetch(`${base}/v1/inbox?after=0&wait=1`, { headers: auth })).json() as { items: InboxItem[] }
++      expect(inbox.items).toEqual([expect.objectContaining({ conversation: sent.conversation, intent: 'handoff', text: '把 !17 部署到 staging', ticket: 't1' })])
++      h.store.tickets.save(openTicket('t1'))
++      h.engine.followForContext('t1', { source: 'kode', id: sent.thread.slice('kode:'.length) })
++      const done = await fetch(`${base}/v1/messages`, { method: 'POST', headers: auth, body: JSON.stringify({ id: 'a1', conversation: sent.conversation, intent: 'done', reply_to: inbox.items[0]!.id, text: '已部署', data: { url: 'https://staging.example' } }) })
++      expect(done.status).toBe(200)
++      expect(h.store.tickets.get('t1')!.inputs).toEqual([expect.objectContaining({ triggerId: kodeTriggerId(ALICE.link, 'a1') })])
++      expect((await run('thread', '--to', ALICE.link, '--conversation', sent.conversation)).stdout).toMatch(/worker \(handoff\): 把 !17[\s\S]*agent \(done\): 【已完成】/)
++      // The local API is refused through the public listener's name, and a wrong key gets nothing.
++      expect((await fetch(`${base}/local/partners`, { headers: { 'x-kode-link-local': 'nope' } })).status).toBe(401)
++    } finally {
++      for (const dispose of disposers.reverse()) await dispose()
++      expect(route).toBeUndefined()
++      await new Promise(resolve => server.close(resolve))
++      h.store.close()
++    }
++  }, 30_000)
++})
+diff --git a/tsdown.config.ts b/tsdown.config.ts
+index 54c33d9..5d574ee 100644
+--- a/tsdown.config.ts
++++ b/tsdown.config.ts
+@@ -7,7 +7,7 @@ const raw = { name: 'raw',
+   load: (id: string) => id.endsWith('?raw') ? { code: `export default ${JSON.stringify(readFileSync(id.slice(0, -4), 'utf8'))}`, moduleType: 'js' as const }
+     : undefined }
+ export default defineConfig([
+-  { entry: { index: 'src/index.ts', 'proposal-guard': 'src/sdlc/proposal-guard.ts', 'github-watch': 'src/sources/github.ts', 'cnb-watch': 'src/sources/cnb.ts', 'feishu-watch': 'src/sources/feishu.ts' }, outDir: 'lib', format: 'esm', fixedExtension: false, platform: 'node', target: 'es2024', dts: true, clean: true, deps: { neverBundle: [/^@deepseek-ai\//, 'zod', 'proper-lockfile'] } },
++  { entry: { index: 'src/index.ts', 'proposal-guard': 'src/sdlc/proposal-guard.ts', 'github-watch': 'src/sources/github.ts', 'cnb-watch': 'src/sources/cnb.ts', 'feishu-watch': 'src/sources/feishu.ts', 'kode-watch': 'src/sources/kode.ts', 'kode-link': 'src/sources/kode-link.ts' }, outDir: 'lib', format: 'esm', fixedExtension: false, platform: 'node', target: 'es2024', dts: true, clean: true, deps: { neverBundle: [/^@deepseek-ai\//, 'zod', 'proper-lockfile'] } },
+   { entry: { client: 'src/client/index.tsx' }, outDir: 'lib', format: 'cjs', platform: 'browser', dts: false, clean: false, plugins: [raw],
+     deps: { neverBundle: ['react', 'react/jsx-runtime', 'react-dom'] },
+     outputOptions: { entryFileNames: 'client.js', banner: 'window.__ModuleLoader__.load({ id: "dsh-superagent", factory: (require) => {', footer: 'return module.exports; } });', intro: 'var module = { exports: {} }; var exports = module.exports;' } },

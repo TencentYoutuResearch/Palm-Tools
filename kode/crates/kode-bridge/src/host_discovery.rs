@@ -139,20 +139,46 @@ pub async fn probe_running_workbench() -> Option<(String, String, Value)> {
 /// Manages `workbench-connection.json` + `workbench-server.json` while
 /// `kode headless` runs on a machine without an existing desktop workbench
 /// daemon, allowing standalone `dsh` and `kode` CLI to auto-discover it.
+///
+/// The published document names this process's bridge as the workbench origin,
+/// so it must not outlive the process: a later frontend would connect to a dead
+/// port, or to whatever else took that port over. `Drop` restores the document
+/// that was there before, removes one it created, and leaves a document another
+/// frontend rewrote in the meantime (a reseat) alone.
 pub struct HeadlessWorkbenchLease {
     connection_path: PathBuf,
+    published_url: String,
     previous_bytes: Option<Vec<u8>>,
-    created_connection: bool,
 }
 
 impl HeadlessWorkbenchLease {
     pub fn prepare(
         default_node_id: &str,
-    ) -> Result<Option<(messaging::Config, String, Option<Connection>, PathBuf, Option<Vec<u8>>)>>
-    {
+    ) -> Result<
+        Option<(
+            messaging::Config,
+            String,
+            Option<Connection>,
+            PathBuf,
+            Option<Vec<u8>>,
+        )>,
+    > {
         let Some(connection_path) = workbench_connection_path() else {
             return Ok(None);
         };
+        Self::prepare_at(connection_path, default_node_id).map(Some)
+    }
+
+    fn prepare_at(
+        connection_path: PathBuf,
+        default_node_id: &str,
+    ) -> Result<(
+        messaging::Config,
+        String,
+        Option<Connection>,
+        PathBuf,
+        Option<Vec<u8>>,
+    )> {
         let root = connection_path
             .parent()
             .context("workbench connection path has no parent directory")?;
@@ -189,13 +215,13 @@ impl HeadlessWorkbenchLease {
             cfg
         };
 
-        Ok(Some((
+        Ok((
             config,
             admin_token,
             existing_conn,
             connection_path,
             previous_bytes,
-        )))
+        ))
     }
 
     pub fn publish(
@@ -210,7 +236,7 @@ impl HeadlessWorkbenchLease {
         let root = connection_path
             .parent()
             .context("workbench connection path has no parent directory")?;
-        let url = format!("http://127.0.0.1:{}", actual.port());
+        let published_url = format!("http://127.0.0.1:{}", actual.port());
         let (server_command, server_args) = match &existing_conn {
             Some(conn) if conn.server_command.is_some() => {
                 (conn.server_command.clone(), conn.server_args.clone())
@@ -221,7 +247,7 @@ impl HeadlessWorkbenchLease {
             ),
         };
         let conn = Connection {
-            url,
+            url: published_url.clone(),
             token_file: existing_conn
                 .as_ref()
                 .map(|c| c.token_file.clone())
@@ -233,38 +259,42 @@ impl HeadlessWorkbenchLease {
                     .unwrap_or_else(|| root.join("workbench-server.json")),
             ),
             server_args,
+            owner: Some("headless".to_owned()),
         };
-        let created_connection = previous_bytes.is_none();
         write_private_atomic(&connection_path, &serde_json::to_vec_pretty(&conn)?)?;
         Ok(Some(Self {
             connection_path,
+            published_url,
             previous_bytes,
-            created_connection,
         }))
     }
 }
 
 impl Drop for HeadlessWorkbenchLease {
     fn drop(&mut self) {
-        if let Some(prev) = &self.previous_bytes {
-            let _ = write_private_atomic(&self.connection_path, prev);
-        } else if self.created_connection {
-            // Keep workbench-server.json & workbench.sqlite intact, and leave
-            // workbench-connection.json if server_command can re-spawn cleanly;
-            // if binary no longer exists, remove stale connection file.
-            if let Ok(bytes) = std::fs::read(&self.connection_path) {
-                if let Ok(conn) = serde_json::from_slice::<Connection>(&bytes) {
-                    if conn
-                        .server_command
-                        .as_deref()
-                        .is_none_or(|cmd| !cmd.exists())
-                    {
-                        let _ = std::fs::remove_file(&self.connection_path);
-                    }
-                }
+        // Another frontend may have reseated the document while we ran (a
+        // desktop moved a stale origin to a fresh port, for instance). Our
+        // lease owns only the document that still names our own origin.
+        if current_origin(&self.connection_path).as_deref() != Some(self.published_url.as_str()) {
+            return;
+        }
+        match &self.previous_bytes {
+            Some(prev) => {
+                let _ = write_private_atomic(&self.connection_path, prev);
+            }
+            // Keep workbench-server.json & workbench.sqlite intact; they are
+            // what a frontend needs to start its own service.
+            None => {
+                let _ = std::fs::remove_file(&self.connection_path);
             }
         }
     }
+}
+
+fn current_origin(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let conn: Connection = serde_json::from_slice(&bytes).ok()?;
+    Some(conn.url)
 }
 
 fn read_or_create_admin_token(path: &Path) -> Result<String> {
@@ -324,11 +354,146 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 pub async fn reload_workbench_host(origin: &str, token: &str) -> Result<()> {
     let client = probe_client()?;
     client
-        .post(format!("{}/api/v1/host/reload", origin.trim_end_matches('/')))
+        .post(format!(
+            "{}/api/v1/host/reload",
+            origin.trim_end_matches('/')
+        ))
         .bearer_auth(token)
         .json(&json!({}))
         .send()
         .await?
         .error_for_status()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, SocketAddr};
+
+    /// A desktop's document. Every path stays inside `root`: the lease follows
+    /// the token and config paths a previous document names, so a relative one
+    /// would be resolved against the working directory and leak out of the
+    /// temporary directory.
+    fn doc(root: &Path, url: &str) -> Value {
+        json!({
+            "url": url,
+            "token_file": root.join("admin.token"),
+            "server_command": "/Applications/kode.app/Contents/MacOS/kode-gui",
+            "server_config": root.join("workbench-server.json"),
+            "server_args": ["--kode-workbench-server"],
+        })
+    }
+
+    fn publish(conn_path: &Path, port: u16) -> Option<HeadlessWorkbenchLease> {
+        let (_, _, existing, path, previous) =
+            HeadlessWorkbenchLease::prepare_at(conn_path.to_path_buf(), "headless-test").unwrap();
+        HeadlessWorkbenchLease::publish(
+            SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            existing,
+            path,
+            previous,
+        )
+        .unwrap()
+    }
+
+    /// A finished headless run must not leave its document behind: the next
+    /// frontend would find a dead port and never start its own service.
+    #[test]
+    fn lease_removes_the_document_it_created() {
+        let root = tempfile::tempdir().unwrap();
+        let conn_path = root.path().join("workbench-connection.json");
+        let lease = publish(&conn_path, 47870).expect("loopback publishes");
+        assert!(conn_path.exists());
+        assert_eq!(
+            current_origin(&conn_path).as_deref(),
+            Some("http://127.0.0.1:47870")
+        );
+        drop(lease);
+        assert!(!conn_path.exists(), "a created document is withdrawn");
+    }
+
+    /// A document that existed before the headless run is put back verbatim.
+    #[test]
+    fn lease_restores_the_previous_document() {
+        let root = tempfile::tempdir().unwrap();
+        let conn_path = root.path().join("workbench-connection.json");
+        let previous =
+            serde_json::to_vec_pretty(&doc(root.path(), "http://127.0.0.1:52657")).unwrap();
+        std::fs::write(&conn_path, &previous).unwrap();
+
+        let lease = publish(&conn_path, 47870).expect("loopback publishes");
+        assert_eq!(
+            current_origin(&conn_path).as_deref(),
+            Some("http://127.0.0.1:47870")
+        );
+        drop(lease);
+        assert_eq!(std::fs::read(&conn_path).unwrap(), previous);
+    }
+
+    /// A frontend that reseated the document off the headless port owns it now;
+    /// the lease must not undo that.
+    #[test]
+    fn lease_leaves_a_reseated_document_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let conn_path = root.path().join("workbench-connection.json");
+        let lease = publish(&conn_path, 47870).expect("loopback publishes");
+        let reseated =
+            serde_json::to_vec_pretty(&doc(root.path(), "http://127.0.0.1:61234")).unwrap();
+        std::fs::write(&conn_path, &reseated).unwrap();
+
+        drop(lease);
+        assert_eq!(std::fs::read(&conn_path).unwrap(), reseated);
+    }
+
+    /// The document says who published it, so a desktop knows it may attach to
+    /// this host but must not replace or re-point it.
+    #[test]
+    fn published_document_is_marked_headless() {
+        let root = tempfile::tempdir().unwrap();
+        let conn_path = root.path().join("workbench-connection.json");
+        let lease = publish(&conn_path, 47870).expect("loopback publishes");
+        let (_, _, conn) = read_connection_with_token(&conn_path).unwrap().unwrap();
+        assert_eq!(conn.owner.as_deref(), Some("headless"));
+        drop(lease);
+    }
+
+    /// Only loopback and wildcard binds are shared with the machine's other
+    /// frontends. A routable address would publish an origin nobody on this
+    /// machine can reach.
+    #[test]
+    fn non_loopback_publish_is_declined() {
+        let root = tempfile::tempdir().unwrap();
+        let conn_path = root.path().join("workbench-connection.json");
+        let lease = HeadlessWorkbenchLease::publish(
+            SocketAddr::from(([192, 0, 2, 10], 47870)),
+            None,
+            conn_path.clone(),
+            None,
+        )
+        .unwrap();
+        assert!(lease.is_none());
+        assert!(!conn_path.exists());
+    }
+
+    /// `--pair-direct` binds the wildcard address; its document still points at
+    /// loopback, which is what local dsh and kode CLI clients use.
+    #[test]
+    fn wildcard_publish_names_the_loopback_origin() {
+        let root = tempfile::tempdir().unwrap();
+        let conn_path = root.path().join("workbench-connection.json");
+        let lease = HeadlessWorkbenchLease::publish(
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 47870)),
+            None,
+            conn_path.clone(),
+            None,
+        )
+        .unwrap()
+        .expect("wildcard publishes");
+        assert_eq!(
+            current_origin(&conn_path).as_deref(),
+            Some("http://127.0.0.1:47870")
+        );
+        drop(lease);
+    }
 }

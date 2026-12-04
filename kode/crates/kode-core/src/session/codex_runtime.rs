@@ -8,6 +8,12 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use crate::process::HideConsole;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CodexCliSupport {
+    no_daemon: bool,
+    config_override: bool,
+}
+
 pub(super) fn isolated_args(command: &str, args: &[String]) -> Result<Vec<String>> {
     // A remote server cannot inherit this PTY's KODE_SESSION_ID either.
     if args
@@ -20,30 +26,44 @@ pub(super) fn isolated_args(command: &str, args: &[String]) -> Result<Vec<String
         return Ok(args.to_vec());
     }
     let command = crate::pty::resolve_spawn_command(command);
-    static SUPPORT: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    static SUPPORT: OnceLock<Mutex<HashMap<String, CodexCliSupport>>> = OnceLock::new();
     let cache = SUPPORT.get_or_init(|| Mutex::new(HashMap::new()));
     let cached = cache.lock().unwrap().get(&command).copied();
-    let supported = match cached {
-        Some(supported) => supported,
+    let support = match cached {
+        Some(support) => support,
         None => {
-            let supported = supports_no_daemon(&command)?;
-            cache.lock().unwrap().insert(command, supported);
-            supported
+            let support = inspect_codex_cli(&command)?;
+            cache.lock().unwrap().insert(command, support);
+            support
         }
     };
-    Ok(with_isolation_flag(args, supported))
+    Ok(with_codex_pty_flags(args, support))
 }
 
-fn with_isolation_flag(args: &[String], supported: bool) -> Vec<String> {
-    let mut result = args.to_vec();
-    if supported && !result.iter().any(|arg| arg == "--no-daemon") {
-        // Must precede `resume` and its positional prompt.
-        result.insert(0, "--no-daemon".into());
+fn has_update_check_override(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| arg.contains("check_for_update_on_startup") || arg == "in_app_updates")
+}
+
+fn with_codex_pty_flags(args: &[String], support: CodexCliSupport) -> Vec<String> {
+    let mut prefix = Vec::new();
+    if support.no_daemon && !args.iter().any(|arg| arg == "--no-daemon") {
+        prefix.push("--no-daemon".into());
     }
-    result
+    // Suppress Codex TUI's blocking "Update available" modal in PTY/headless sessions
+    // so API/Mobile input reaches the prompt composer instead of the update picker.
+    if support.config_override && !has_update_check_override(args) {
+        prefix.push("-c".into());
+        prefix.push("check_for_update_on_startup=false".into());
+    }
+    if prefix.is_empty() {
+        return args.to_vec();
+    }
+    prefix.extend(args.iter().cloned());
+    prefix
 }
 
-fn supports_no_daemon(command: &str) -> Result<bool> {
+fn inspect_codex_cli(command: &str) -> Result<CodexCliSupport> {
     let mut child = Command::new(command)
         .hide_console()
         .arg("--help")
@@ -59,9 +79,16 @@ fn supports_no_daemon(command: &str) -> Result<bool> {
             if !output.status.success() {
                 bail!("Codex --help failed while checking process isolation support");
             }
-            return Ok(String::from_utf8_lossy(&output.stdout)
-                .split_whitespace()
-                .any(|word| word == "--no-daemon"));
+            let text = String::from_utf8_lossy(&output.stdout);
+            let no_daemon = text.split_whitespace().any(|word| word == "--no-daemon");
+            let config_override = no_daemon
+                && text
+                    .split_whitespace()
+                    .any(|word| word == "--config" || word == "--config,");
+            return Ok(CodexCliSupport {
+                no_daemon,
+                config_override,
+            });
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -84,10 +111,41 @@ mod tests {
             "resume".into(),
             "thread-a".into(),
         ];
-        assert_eq!(with_isolation_flag(&args, false), args);
-        let isolated = with_isolation_flag(&args, true);
-        assert_eq!(isolated[0], "--no-daemon");
-        assert_eq!(&isolated[1..], &args);
-        assert_eq!(with_isolation_flag(&isolated, true), isolated);
+        assert_eq!(
+            with_codex_pty_flags(
+                &args,
+                CodexCliSupport {
+                    no_daemon: false,
+                    config_override: false,
+                }
+            ),
+            args
+        );
+        let isolated = with_codex_pty_flags(
+            &args,
+            CodexCliSupport {
+                no_daemon: true,
+                config_override: true,
+            },
+        );
+        assert_eq!(
+            &isolated[..3],
+            &[
+                "--no-daemon".to_string(),
+                "-c".to_string(),
+                "check_for_update_on_startup=false".to_string()
+            ]
+        );
+        assert_eq!(&isolated[3..], &args);
+        assert_eq!(
+            with_codex_pty_flags(
+                &isolated,
+                CodexCliSupport {
+                    no_daemon: true,
+                    config_override: true,
+                }
+            ),
+            isolated
+        );
     }
 }

@@ -12,10 +12,10 @@
  */
 import { get, writable } from 'svelte/store'
 import { invoke } from '@tauri-apps/api/core'
-import { diag, diagError } from './diagnostics'
+import { diag, diagError, flushDiag } from './diagnostics'
 import { ENDPOINT_LOCAL, extensionIpc, ipc, type PersistedTab, type SessionId } from './ipc'
 import { activeId, adoptColdTab, closeTab, mountedIds, newTab, selectTab, syncSharedSessions, tabs, type TabInfo } from './sessions'
-import { sessionViews, viewForRuntime, type SessionViewTarget } from './extensions'
+import { extensions, sessionViews, viewForRuntime, type SessionViewTarget } from './extensions'
 import {
   batchCurrentStep,
   createLimiter,
@@ -23,6 +23,7 @@ import {
   partitionTuiTargets,
   reorderAfterBatch,
   runPool,
+  shouldLogMoveBatch,
   SnapshotPoller,
   targetActiveAfterBatch,
   type OpenIdentityLike,
@@ -125,10 +126,16 @@ const TUI_RESUME_CONCURRENCY = 4
 
 async function waitFor<T>(what: string, timeoutMs: number, probe: () => Promise<T | null | undefined | false>): Promise<T> {
   const deadline = Date.now() + timeoutMs
+  let lastError: string | null = null
   for (;;) {
-    const value = await probe().catch(() => null)
-    if (value) return value
-    if (Date.now() > deadline) throw new Error(what)
+    try {
+      const value = await probe()
+      if (value) return value
+      lastError = null
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error)
+    }
+    if (Date.now() > deadline) throw new Error(lastError ? `${what}: ${lastError}` : what)
     await new Promise((resolve) => setTimeout(resolve, SNAPSHOT_POLL_MS))
   }
 }
@@ -219,14 +226,27 @@ async function startHost(target: SessionViewTarget) {
  * in a broken view mode across restarts.
  */
 export async function prepareViewRestore(onFallback?: (detail: string) => void): Promise<string[] | null> {
+  if (get(uiMode) !== 'view') return null
   const target = dshTarget()
-  if (get(uiMode) !== 'view' || !target?.view.runtime) return null
+  if (!target?.view.runtime) {
+    const installed = get(extensions)
+    const dshExt = installed.find((ext) => ext.id === 'kode.new-ui' || ext.manifest?.contributes.sessionViews.some((v) => v.runtime === 'dsh'))
+    diag('warn', 'dsh', 'view mode requested at startup, but dsh extension is unavailable', {
+      extensionCount: installed.length,
+      dshEnabled: dshExt?.enabled ?? null,
+      dshCompatible: dshExt?.compatible ?? null,
+      dshError: dshExt?.error ?? null,
+    })
+    return null
+  }
   try {
     await startHost(target)
     await syncSharedSessions()
     return target.view.backends
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
+    diagError('dsh', 'startup restore in view mode failed; falling back to terminals', error)
+    void flushDiag()
     console.warn('view runtime unavailable; falling back to terminals:', error)
     uiMode.set('tui')
     void invoke('set_session_view', { mode: 'tui' }).catch((e) => console.warn('session view fallback not saved:', e))
@@ -242,16 +262,24 @@ export async function openInView(saved: PersistedTab): Promise<TabInfo | null> {
   const probe = { backendKey: saved.backend_key, sessionId: saved.session_id, cwd: saved.cwd } as TabInfo
   // A never-prompted terminal has nothing to show in the view.
   if (!await hasTranscript(probe)) return null
-  const imported = await extensionIpc.runtimeImport(target.view.runtime, {
-    backend_key: saved.backend_key,
-    session_id: saved.session_id,
-    cwd: saved.cwd,
-    title: saved.title || undefined,
-  })
-  return waitFor('the structured session did not appear', 15_000, async () => {
-    await syncSharedSessions()
-    return get(tabs).find((t) => t.sharedRuntime && (imported.id != null ? t.id === imported.id : t.dshSessionId === imported.runtime_session_id))
-  })
+  try {
+    const imported = await extensionIpc.runtimeImport(target.view.runtime, {
+      backend_key: saved.backend_key,
+      session_id: saved.session_id,
+      cwd: saved.cwd,
+      title: saved.title || undefined,
+    })
+    return await waitFor('the structured session did not appear', 15_000, async () => {
+      await syncSharedSessions()
+      return get(tabs).find((t) => t.sharedRuntime && (imported.id != null ? t.id === imported.id : t.dshSessionId === imported.runtime_session_id))
+    })
+  } catch (error) {
+    diagError('switch', 'opening persisted conversation in view failed', error, {
+      backend: saved.backend_key,
+      sessionId: saved.session_id,
+    })
+    throw error
+  }
 }
 
 type OpenIdentity = OpenIdentityLike
@@ -409,6 +437,7 @@ async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, a
 
 let running: Promise<void> | null = null
 let again = false
+let pendingAnnounce = false
 
 /**
  * Move every settled conversation into the current mode's runtime.
@@ -418,13 +447,16 @@ let again = false
 function reconcile(announce = false): Promise<void> {
   if (running) {
     again = true
+    if (announce) pendingAnnounce = true
     return running
   }
   running = (async () => {
     try {
       do {
+        const show = announce || pendingAnnounce
         again = false
-        await reconcileOnce(announce)
+        pendingAnnounce = false
+        await reconcileOnce(show)
         announce = false
       } while (again)
     } finally {
@@ -522,6 +554,7 @@ async function openColdInView(target: SessionViewTarget) {
       const opened = await openInView(tab.coldLaunch!.persisted as PersistedTab)
       if (opened && get(tabs).some((t) => t.id === tab.id && t.cold)) adoptColdTab(tab.id, opened)
     } catch (error) {
+      diagError('switch', 'opening saved conversation in view failed', error, { title: tab.title, backend: tab.backendKey })
       migrationFailures.update((all) => ({ ...all, [nativeKey(tab)]: error instanceof Error ? error.message : String(error) }))
     }
   })
@@ -538,7 +571,9 @@ async function moveAll(mode: UiMode, announce: boolean, target: SessionViewTarge
     const present = await Promise.all(due.map(hasTranscript))
     due = due.filter((_, index) => present[index])
   }
-  diag('info', 'switch', 'moving conversations', { to: mode, count: due.length, announce })
+  if (shouldLogMoveBatch(due.length, announce)) {
+    diag('info', 'switch', 'moving conversations', { to: mode, count: due.length, announce })
+  }
   if (!due.length && !(announce && mode === 'view')) return
   if (mode === 'view') {
     if (announce) switchProgress.set({

@@ -198,7 +198,13 @@ impl ExtensionHost {
         self.install_from(source, link, false, app_version)
     }
 
-    fn install_from(&self, source: &Path, link: bool, bundled: bool, app_version: &str) -> Result<ExtensionInfo> {
+    fn install_from(
+        &self,
+        source: &Path,
+        link: bool,
+        bundled: bool,
+        app_version: &str,
+    ) -> Result<ExtensionInfo> {
         let source = std::fs::canonicalize(source)
             .with_context(|| format!("extension directory {}", source.display()))?;
         let manifest = manifest::read(&source)?;
@@ -215,7 +221,9 @@ impl ExtensionHost {
         let _guard = self.registry.lock();
         let mut registry = self.load()?;
         let entry_source = if link {
-            Source::Link { path: source.clone() }
+            Source::Link {
+                path: source.clone(),
+            }
         } else {
             let packages = self.root.join("packages");
             std::fs::create_dir_all(&packages)?;
@@ -235,15 +243,29 @@ impl ExtensionHost {
                 return Err(e.into());
             }
             let _ = std::fs::remove_dir_all(&old);
-            Source::Copy { origin: source.clone() }
+            Source::Copy {
+                origin: source.clone(),
+            }
         };
-        if let Some(Entry { source: Source::Copy { .. }, .. }) = registry.extensions.get(&id) {
+        if let Some(Entry {
+            source: Source::Copy { .. },
+            ..
+        }) = registry.extensions.get(&id)
+        {
             if link {
                 let _ = std::fs::remove_dir_all(self.root.join("packages").join(&id));
             }
         }
-        let enabled = registry.extensions.get(&id).map(|e| e.enabled).unwrap_or(true);
-        let entry = Entry { source: entry_source, enabled, bundled };
+        let enabled = registry
+            .extensions
+            .get(&id)
+            .map(|e| e.enabled)
+            .unwrap_or(true);
+        let entry = Entry {
+            source: entry_source,
+            enabled,
+            bundled,
+        };
         registry.extensions.insert(id.clone(), entry.clone());
         registry.declined_bundled.remove(&id);
         self.save(&registry)?;
@@ -275,7 +297,11 @@ impl ExtensionHost {
             return false;
         };
         let mut changed = false;
-        for package in entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()) {
+        for package in entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+        {
             let bundled = match manifest::read(&package) {
                 Ok(manifest) => manifest,
                 Err(error) => {
@@ -285,13 +311,21 @@ impl ExtensionHost {
             };
             let wanted = {
                 let _guard = self.registry.lock();
-                let Ok(registry) = self.load() else { return changed };
+                let Ok(registry) = self.load() else {
+                    return changed;
+                };
                 if registry.declined_bundled.contains(&bundled.id) {
                     false
                 } else {
                     match registry.extensions.get(&bundled.id) {
                         None => true,
-                        Some(entry @ Entry { source: Source::Copy { .. }, bundled: true, .. }) => {
+                        Some(
+                            entry @ Entry {
+                                source: Source::Copy { .. },
+                                bundled: true,
+                                ..
+                            },
+                        ) => {
                             let dir = self.package_dir(&bundled.id, entry);
                             let installed = manifest::read(&dir)
                                 .ok()
@@ -315,7 +349,9 @@ impl ExtensionHost {
                     tracing::info!(extension = %bundled.id, version = %bundled.version, "installed bundled extension");
                     changed = true;
                 }
-                Err(error) => tracing::warn!(extension = %bundled.id, error = %format!("{error:#}"), "bundled extension install failed"),
+                Err(error) => {
+                    tracing::warn!(extension = %bundled.id, error = %format!("{error:#}"), "bundled extension install failed")
+                }
             }
         }
         changed
@@ -350,7 +386,10 @@ impl ExtensionHost {
         if let Some(error) = info.error {
             bail!("extension {id}: {error}");
         }
-        Ok((info.manifest.expect("valid manifest"), self.package_dir(id, entry)))
+        Ok((
+            info.manifest.expect("valid manifest"),
+            self.package_dir(id, entry),
+        ))
     }
 
     /// Start the backend if needed. Blocking.
@@ -359,8 +398,14 @@ impl ExtensionHost {
         let data_dir = self.data_dir(id);
         let mut env = vec![
             ("KODE_EXTENSION_ID".to_string(), id.to_string()),
-            ("KODE_EXTENSION_DIR".to_string(), dir.to_string_lossy().into_owned()),
-            ("KODE_EXTENSION_DATA".to_string(), data_dir.to_string_lossy().into_owned()),
+            (
+                "KODE_EXTENSION_DIR".to_string(),
+                dir.to_string_lossy().into_owned(),
+            ),
+            (
+                "KODE_EXTENSION_DATA".to_string(),
+                data_dir.to_string_lossy().into_owned(),
+            ),
             ("KODE_APP_VERSION".to_string(), app_version.to_string()),
         ];
         if manifest.has("workbench") {
@@ -395,6 +440,9 @@ impl ExtensionHost {
             env,
             spawn_env,
             on_progress,
+        }).map_err(|error| {
+            tracing::warn!(target: "extension", extension = %id, %error, "extension backend launch failed");
+            error
         })
     }
 
@@ -412,15 +460,23 @@ impl ExtensionHost {
 /// `KODE_BUNDLED_EXTENSIONS_DIR` overrides it for development.
 /// Mint the extension's scoped token (revoking its previous one) and tell the
 /// backend where the extension API lives. The admin token stays in Kode.
-async fn api_grant(id: &str, capabilities: &[String], tools: &[serde_json::Value]) -> Result<Vec<(String, String)>, String> {
+async fn api_grant(
+    id: &str,
+    capabilities: &[String],
+    tools: &[serde_json::Value],
+) -> Result<Vec<(String, String)>, String> {
     let granted = crate::backend_runtime::call(
         "/extensions/grants",
         Some(serde_json::json!({"extension_id": id, "capabilities": capabilities, "agent_tools": tools})),
     )
     .await
     .map_err(|e| format!("extension API unavailable: {e}"))?;
-    let token = granted["token"].as_str().ok_or("extension API returned no token")?;
-    let (_, document, _) = crate::workbench_state::connection().await.map_err(|e| e.to_string())?;
+    let token = granted["token"]
+        .as_str()
+        .ok_or("extension API returned no token")?;
+    let (_, document, _) = crate::workbench_state::connection()
+        .await
+        .map_err(|e| e.to_string())?;
     let origin = document
         .strip_suffix("/api/v1/messaging/workbench/documents/session-index")
         .ok_or("unexpected Kode backend address")?;
@@ -432,8 +488,12 @@ async fn api_grant(id: &str, capabilities: &[String], tools: &[serde_json::Value
 
 /// Best effort: a stopped or removed extension keeps no live token.
 async fn revoke_grant(id: &str) {
-    let Ok((client, document, token)) = crate::workbench_state::connection().await else { return };
-    let Some(base) = document.strip_suffix("/workbench/documents/session-index") else { return };
+    let Ok((client, document, token)) = crate::workbench_state::connection().await else {
+        return;
+    };
+    let Some(base) = document.strip_suffix("/workbench/documents/session-index") else {
+        return;
+    };
     if let Err(error) = client
         .delete(format!("{base}/extensions/grants/{id}"))
         .bearer_auth(token.trim())
@@ -494,8 +554,7 @@ fn same_tree(a: &Path, b: &Path) -> bool {
     right.sort();
     left.len() == right.len()
         && left.iter().zip(&right).all(|((ra, pa), (rb, pb))| {
-            ra == rb
-                && matches!((std::fs::read(pa), std::fs::read(pb)), (Ok(x), Ok(y)) if x == y)
+            ra == rb && matches!((std::fs::read(pa), std::fs::read(pb)), (Ok(x), Ok(y)) if x == y)
         })
 }
 
@@ -552,7 +611,10 @@ async fn blocking<T: Send + 'static>(
 
 #[tauri::command]
 pub async fn extension_list(app: AppHandle) -> Result<Vec<ExtensionInfo>, String> {
-    blocking(app, |host, version| host.list(version).map_err(|e| format!("{e:#}"))).await
+    blocking(app, |host, version| {
+        host.list(version).map_err(|e| format!("{e:#}"))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -575,7 +637,10 @@ pub async fn extension_install(
 pub async fn extension_uninstall(app: AppHandle, id: String) -> Result<(), String> {
     let notify = app.clone();
     let views = id.clone();
-    blocking(app, move |host, _| host.uninstall(&id).map_err(|e| format!("{e:#}"))).await?;
+    blocking(app, move |host, _| {
+        host.uninstall(&id).map_err(|e| format!("{e:#}"))
+    })
+    .await?;
     revoke_grant(&views).await;
     view::close_extension(&notify, &views);
     changed(&notify);
@@ -583,7 +648,11 @@ pub async fn extension_uninstall(app: AppHandle, id: String) -> Result<(), Strin
 }
 
 #[tauri::command]
-pub async fn extension_set_enabled(app: AppHandle, id: String, enabled: bool) -> Result<(), String> {
+pub async fn extension_set_enabled(
+    app: AppHandle,
+    id: String,
+    enabled: bool,
+) -> Result<(), String> {
     let notify = app.clone();
     let views = id.clone();
     blocking(app, move |host, _| {
@@ -677,9 +746,15 @@ mod tests {
         let shipped = tmp.path().join("bundle");
         package(&shipped.join("sample"), "kode.sample", "0.1.0");
         assert!(host.seed_bundled(&shipped, "0.2.2"));
-        assert!(!host.seed_bundled(&shipped, "0.2.2"), "same version is not reinstalled");
+        assert!(
+            !host.seed_bundled(&shipped, "0.2.2"),
+            "same version is not reinstalled"
+        );
         std::fs::write(shipped.join("sample/payload.txt"), "rebuilt").unwrap();
-        assert!(host.seed_bundled(&shipped, "0.2.2"), "a rebuild under the same version is refreshed");
+        assert!(
+            host.seed_bundled(&shipped, "0.2.2"),
+            "a rebuild under the same version is refreshed"
+        );
         let copied = tmp.path().join("ext/packages/kode.sample/payload.txt");
         assert_eq!(std::fs::read_to_string(&copied).unwrap(), "rebuilt");
         assert!(!host.seed_bundled(&shipped, "0.2.2"));
@@ -692,11 +767,15 @@ mod tests {
         assert!(!info.enabled, "upgrades keep the user's choice");
 
         host.uninstall("kode.sample").unwrap();
-        assert!(!host.seed_bundled(&shipped, "0.2.2"), "removed bundled extensions stay removed");
+        assert!(
+            !host.seed_bundled(&shipped, "0.2.2"),
+            "removed bundled extensions stay removed"
+        );
         assert!(host.list("0.2.2").unwrap().is_empty());
 
         // Installing it again by hand clears the removal.
-        host.install(&shipped.join("sample"), false, "0.2.2").unwrap();
+        host.install(&shipped.join("sample"), false, "0.2.2")
+            .unwrap();
         host.uninstall("kode.sample").unwrap();
         assert!(host.seed_bundled(&shipped, "0.2.2"));
     }

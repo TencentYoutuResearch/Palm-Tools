@@ -619,14 +619,14 @@ pub fn install_managed_hooks(app_state: &AppState) {
     }
 
     // Codex-family hooks are command-only and use separate user-level files.
-    let cmd = kode_memory::hook_setup::build_codex_hook_command();
     for (label, path) in kode_memory::hook_setup::codex_hook_targets() {
+        let cmd = kode_memory::hook_setup::build_codex_hook_command_for(&path);
         if let Err(e) = kode_memory::hook_setup::inject_codex_hooks(&path, &cmd) {
             tracing::warn!("codex hook inject failed for {label}: {e}");
         }
     }
     if let Some(path) = kode_memory::hook_setup::tcodex_hooks_path() {
-        let cmd = kode_memory::hook_setup::build_codex_hook_command();
+        let cmd = kode_memory::hook_setup::build_codex_hook_command_for(&path);
         if let Err(e) = kode_memory::hook_setup::inject_codex_hooks(&path, &cmd) {
             tracing::warn!("tcodex hook inject failed: {e}");
         }

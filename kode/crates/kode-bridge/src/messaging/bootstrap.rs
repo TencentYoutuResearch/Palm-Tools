@@ -19,6 +19,12 @@ pub struct Connection {
     pub server_config: Option<PathBuf>,
     #[serde(default)]
     pub server_args: Vec<String>,
+    /// Who published this document. Absent means the desktop's own workbench
+    /// service, which the desktop may replace or re-point at will; `"headless"`
+    /// marks a `kode headless` process, whose document other frontends attach
+    /// to but never take over while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 impl Connection {
     fn address(&self) -> Result<String> {
@@ -187,6 +193,7 @@ async fn ensure(
                 std::env::consts::EXE_SUFFIX
             ))),
             server_args: vec![],
+            owner: None,
         };
         // Verify the existing identity before publishing its connection. Keep its
         // binary outside release cleanup so either frontend can restart it later.
@@ -239,6 +246,7 @@ async fn ensure(
         server_config: Some(server_config),
         server_command: Some(stable_binary(root, executable, false)?),
         server_args: vec![],
+        owner: None,
     };
     save(connection_file, &serde_json::to_vec(&connection)?)?;
     let node = start_or_connect(&client, &connection).await?;
