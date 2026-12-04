@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Arc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kode_core::process::HideConsole;
 use parking_lot::Mutex;
@@ -156,6 +156,9 @@ impl Backends {
 
         let (program, prepend_bin) =
             resolve_command(&backend.command, launch.dir, launch.data_dir, &launch.on_progress)?;
+        // The env may hold tokens, so it stays out of the log.
+        let started = Instant::now();
+        tracing::info!(target: "extension", extension = %id, command = %program.display(), ready_timeout_secs = backend.ready_timeout_secs, "starting extension backend");
         let mut command = Command::new(&program).hide_console();
         command
             .args(&backend.args)
@@ -178,9 +181,14 @@ impl Backends {
             // backend forked if it ignores EOF.
             command.process_group(0);
         }
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("failed to start {}: {e}", program.display()))?;
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let message = format!("failed to start {}: {error}", program.display());
+                tracing::warn!(target: "extension", extension = %id, %message, "extension backend did not start");
+                return Err(message);
+            }
+        };
 
         let log = self.log_buffer(&id);
         log.lock().clear();
@@ -229,21 +237,21 @@ impl Backends {
         }
 
         let timeout = Duration::from_secs(backend.ready_timeout_secs.max(1));
-        let url = match ready_rx.recv_timeout(timeout) {
-            Ok(Ok(url)) => url,
-            Ok(Err(error)) => {
+        let failure = match ready_rx.recv_timeout(timeout) {
+            Ok(Ok(url)) => Ok(url),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(format!("backend was not ready within {}s", timeout.as_secs())),
+        };
+        let url = match failure {
+            Ok(url) => url,
+            Err(error) => {
                 stop_child(&mut child, stdin);
+                tracing::warn!(target: "extension", extension = %id, elapsed_ms = started.elapsed().as_millis() as u64, %error, "extension backend failed to start");
                 return Err(with_tail(error, &log));
-            }
-            Err(_) => {
-                stop_child(&mut child, stdin);
-                return Err(with_tail(
-                    format!("backend was not ready within {}s", timeout.as_secs()),
-                    &log,
-                ));
             }
         };
         let running = Running { url, pid: child.id() };
+        tracing::info!(target: "extension", extension = %id, url = %running.url, pid = running.pid, elapsed_ms = started.elapsed().as_millis() as u64, "extension backend ready");
         self.running.lock().insert(
             id,
             Managed {

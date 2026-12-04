@@ -115,9 +115,11 @@
   import { pushToast } from './lib/toast'
   import { extensionIpc, type ExtensionRect, type ExtensionViewAction } from './lib/ipc'
   import ExtensionViewPort from './lib/ExtensionViewPort.svelte'
-  import { autostartRuntimeHosts, panelBadges, panelKey, panels, sessionViews, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
-  import { alignSharedTabs, alignWhenOnline, loadUiMode, migrationFailures, openInView, prepareViewRestore, movableToTui, movableToView, nativeKey, retryMigration, setUiMode, startModeWatch, switchProgress, uiMode, type UiMode } from './lib/runtime_switch'
+  import { autostartRuntimeHosts, extensionProgress, panelBadges, panelKey, panels, sessionViews, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
+  import { alignSharedTabs, alignWhenOnline, loadUiMode, migrationFailures, openInView, prepareViewRestore, movableToTui, movableToView, nativeKey, retryMigration, setUiMode, startModeWatch, switchProgress, uiMode, type SwitchProgress, type UiMode } from './lib/runtime_switch'
   import SwitchProgressOverlay from './lib/SwitchProgressOverlay.svelte'
+  import SwitchFailureDialog from './lib/SwitchFailureDialog.svelte'
+  import { describeError, diag, diagError, diagnosticsContext, exportDiagnostics, formatBytes } from './lib/diagnostics'
   import { toasts } from './lib/toast'
   import { floatingOverlays } from './lib/overlay_guard'
 
@@ -1575,7 +1577,8 @@
     modeTarget = mode
     if (modeTimer) clearTimeout(modeTimer)
     // Never strand the user behind the cover.
-    modeTimer = setTimeout(() => (modeTarget = null), 120_000)
+    diag('info', 'switch', 'covering until the other side is ready', { mode })
+    modeTimer = setTimeout(() => (modeTarget = null), COVER_TIMEOUT_MS)
   }
   $effect(() => {
     if (!modeTarget || modeMoving || $switchProgress) return
@@ -1591,6 +1594,111 @@
     if (modeTimer) clearTimeout(modeTimer)
     modeTimer = null
   }
+  /** How long the cover waits for the other side before it steps aside. */
+  const COVER_TIMEOUT_MS = 120_000
+  /**
+   * A view page that is still not up, and whose startup has reported nothing
+   * for this long, has failed rather than being slow.
+   */
+  const VIEW_STARTUP_QUIET_MS = 150_000
+  /// A switch that gave up, shown until the user decides what to do.
+  let switchFailure = $state<{ reason: 'timeout' | 'error'; message: string } | null>(null)
+  /// The view page's own error text, bound from its port.
+  let extError = $state('')
+  /// Bumped to ask the view page to show again.
+  let viewRetry = $state(0)
+  let exportingDiagnostics = $state(false)
+  let diagnosticsResult = $state<{ path: string; bytes: number } | null>(null)
+  let diagnosticsError = $state('')
+  /// A dsh port is in front, so its phase says something about the view.
+  let viewPortShown = $derived(viewHome || (!!$activeTab?.sharedRuntime && !chooserOpen && !deviceView))
+  // With the move done, the cover waits for the page alone and says so.
+  const coverProgress = $derived(
+    $switchProgress ??
+      ({
+        to: modeTarget ?? 'view',
+        title: '',
+        steps: modeTarget === 'tui' ? ['resume'] : ['start', 'ready'],
+        current: modeTarget === 'tui' ? 'resume' : 'ready',
+        count: null,
+        extension: dshView?.extension ?? null,
+        viewTitle: dshView?.view.title ?? 'dsh',
+      } satisfies SwitchProgress),
+  )
+  // When the page's startup last reported progress. A startup that goes quiet
+  // and never ends has failed; one that keeps reporting is only slow.
+  let lastViewProgressAt = Date.now()
+  $effect(() => {
+    const extension = dshView?.extension
+    if (extension && $extensionProgress[extension]) lastViewProgressAt = Date.now()
+  })
+  // The page's phase, for the log. A page that failed to start is said aloud.
+  $effect(() => {
+    const phase = extPhase
+    diag('info', 'dsh', 'view page phase', { phase, mode: $uiMode, error: extError || undefined })
+    if (phase === 'error' && $uiMode === 'view' && untrack(() => switchFailure?.reason) !== 'error') {
+      switchFailure = { reason: 'error', message: extError }
+    }
+  })
+  $effect(() => {
+    // A new try starts a new wait.
+    void viewRetry
+    // A port behind a modal or a move is not trying; the wait starts once it is in front.
+    if ($uiMode !== 'view' || !viewPortShown || extPhase !== 'starting' || overlayBlocked || $switchProgress) return
+    const waitedSince = Date.now()
+    const timer = setInterval(() => {
+      if (Date.now() - Math.max(waitedSince, lastViewProgressAt) < VIEW_STARTUP_QUIET_MS) return
+      if (untrack(() => $uiMode !== 'view' || extPhase !== 'starting' || switchFailure !== null)) return
+      untrack(() => {
+        diag('warn', 'dsh', 'the view page is not coming up', { quietMs: VIEW_STARTUP_QUIET_MS, error: extError || undefined })
+        switchFailure = { reason: 'timeout', message: extError }
+      })
+    }, 5_000)
+    return () => clearInterval(timer)
+  })
+  function retryViewSwitch() {
+    const previous = switchFailure
+    switchFailure = null
+    diagnosticsResult = null
+    extError = ''
+    diag('info', 'switch', 'trying the switch again', { after: previous?.reason, error: previous?.message || undefined })
+    if ($uiMode === 'view' && dshView) {
+      // The page gets another go; the cover says that something is happening.
+      coverModeSwitch('view')
+      viewRetry += 1
+    } else {
+      switchMode('view')
+    }
+  }
+  function backToTuiAfterFailure() {
+    const failure = switchFailure
+    switchFailure = null
+    diag('info', 'switch', 'going back to the terminal after a failed switch', { after: failure?.reason })
+    switchMode('tui')
+  }
+  async function exportDiagnosticsNow() {
+    exportingDiagnostics = true
+    diagnosticsError = ''
+    diagnosticsResult = null
+    try {
+      const exported = await exportDiagnostics(
+        diagnosticsContext({
+          uiMode: $uiMode,
+          view: { title: dshView?.view.title ?? null, phase: extPhase, error: extError || null, shown: viewPortShown },
+          switchFailure: switchFailure ?? null,
+          migrationFailures: $migrationFailures,
+          tabs: { total: $tabs.length, runtimeHosted: $tabs.filter((tab) => tab.sharedRuntime).length, cold: $tabs.filter((tab) => tab.cold).length },
+        }),
+      )
+      diagnosticsResult = exported
+      if (exported) diag('info', 'diagnostics', 'report exported', { bytes: exported.bytes })
+    } catch (e) {
+      diagnosticsError = describeError(e)
+      diagError('diagnostics', 'exporting the report failed', e)
+    } finally {
+      exportingDiagnostics = false
+    }
+  }
   function switchMode(mode: UiMode) {
     if ($switchProgress || modeTarget) return
     terminalPeek = null
@@ -1599,11 +1707,16 @@
     void setUiMode(mode)
       .catch((e) => {
         clearModeCover()
-        pushToast({ severity: 'error', title: tr('extensions.switch.failed'), detail: e instanceof Error ? e.message : String(e), durationMs: 8000 })
+        const message = e instanceof Error ? e.message : String(e)
+        diagError('switch', 'the switch failed', e, { to: mode })
+        // The toast is gone in a few seconds; the dialog stays until the user decides.
+        if (mode === 'view') switchFailure = { reason: 'error', message }
+        pushToast({ severity: 'error', title: tr('extensions.switch.failed'), detail: message, durationMs: 8000 })
       })
       .finally(() => (modeMoving = false))
   }
   function migrationFailed(tab: TabInfo, message: string) {
+    diag('warn', 'switch', 'a conversation could not be moved', { title: tab.title, backend: tab.backendKey, error: message })
     pushToast({ severity: 'error', title: tr('extensions.switch.moveFailed', { title: tab.title || tab.backendKey }), detail: message, durationMs: 8000 })
   }
   function onExtensionViewAction(event: ExtensionViewAction) {
@@ -1804,6 +1917,7 @@
     anyModalOpen ||
       bootLoading ||
       closeConfirm != null ||
+      switchFailure != null ||
       $sessionExitRecovery != null ||
       specopsInitConfirm != null ||
       screenshotDraft != null ||
@@ -3174,7 +3288,7 @@
       <div class="term-wrapper" class:visible={isActive} inert={!isActive}>
         {#if extTarget}
           {#if isActive}
-            <ExtensionViewPort target={extTarget} sessionRef={tab?.dshSessionId} visible={isActive} blocked={overlayBlocked || !!$switchProgress} bind:phase={extPhase} onFallbackToTui={() => switchMode('tui')} />
+            <ExtensionViewPort target={extTarget} sessionRef={tab?.dshSessionId} visible={isActive} blocked={overlayBlocked || !!$switchProgress} bind:phase={extPhase} bind:error={extError} bind:retryToken={viewRetry} onFallbackToTui={() => switchMode('tui')} />
           {/if}
         {:else if tab?.sharedRuntime}
           <!-- TUI mode never opens the view: this conversation is still in
@@ -3222,7 +3336,7 @@
     {/each}
     {#if viewHome && dshView}
       <div class="term-wrapper visible">
-        <ExtensionViewPort target={dshView} sessionRef={undefined} visible={true} blocked={overlayBlocked || !!$switchProgress} bind:phase={extPhase} onFallbackToTui={() => switchMode('tui')} />
+        <ExtensionViewPort target={dshView} sessionRef={undefined} visible={true} blocked={overlayBlocked || !!$switchProgress} bind:phase={extPhase} bind:error={extError} bind:retryToken={viewRetry} onFallbackToTui={() => switchMode('tui')} />
       </div>
     {/if}
     {#if panelView}
@@ -3351,15 +3465,24 @@
 
 {#if modeTarget && !bootLoading}
   <div class="mode-cover" role="status" aria-live="polite">
-    {#if $switchProgress}
-      <SwitchProgressOverlay progress={$switchProgress} />
-    {:else}
-      <div class="mode-cover-card">
-        <div class="startup-indicator" aria-hidden="true"></div>
-        <span>{modeTarget === 'view' ? tr('extensions.progress.toView', { name: dshView?.view.title ?? 'dsh' }) : tr('extensions.progress.toTui')}</span>
-      </div>
-    {/if}
+    <!-- Also once the move is done: the cover keeps saying what it waits for. -->
+    <SwitchProgressOverlay progress={coverProgress} />
   </div>
+{/if}
+
+{#if switchFailure}
+  <SwitchFailureDialog
+    name={dshView?.view.title ?? 'dsh'}
+    reason={switchFailure.reason}
+    message={switchFailure.message}
+    seconds={VIEW_STARTUP_QUIET_MS / 1000}
+    exporting={exportingDiagnostics}
+    result={diagnosticsResult}
+    error={diagnosticsError}
+    onRetry={retryViewSwitch}
+    onTui={backToTuiAfterFailure}
+    onExport={() => void exportDiagnosticsNow()}
+  />
 {/if}
 
 {#if pickerState}
@@ -3593,14 +3716,6 @@
     background: color-mix(in srgb, var(--bg-base) 82%, transparent);
     backdrop-filter: blur(2px);
     cursor: wait;
-  }
-  .mode-cover-card {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 16px;
-    color: var(--fg-secondary);
-    font: var(--fw-med) var(--fs-md) var(--font-ui);
   }
   @keyframes startup-spin {
     to { transform: rotate(360deg); }

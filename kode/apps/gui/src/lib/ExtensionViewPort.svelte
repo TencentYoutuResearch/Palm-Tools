@@ -7,6 +7,7 @@
 
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte'
+  import { describeError, diag, diagError } from './diagnostics'
   import { extensionIpc } from './ipc'
   import { extensionProgress, type ViewTarget } from './extensions'
   import { currentLocale, t } from './i18n'
@@ -17,6 +18,8 @@
     visible,
     blocked,
     phase = $bindable('starting'),
+    error = $bindable(''),
+    retryToken = $bindable(0),
     onFallbackToTui,
   }: {
     target: ViewTarget
@@ -27,6 +30,10 @@
     blocked: boolean
     /** Whether the page is up; Kode keeps its chrome until it is. */
     phase?: 'starting' | 'ready' | 'error'
+    /** The page's own error text, once it failed to start. */
+    error?: string
+    /** Bumped by the owner to show the page again after it gave up waiting. */
+    retryToken?: number
     /** Escape hatch back to TUI if the extension view fails to start. */
     onFallbackToTui?: () => void
   } = $props()
@@ -41,7 +48,6 @@
 
   let host: HTMLDivElement | undefined = $state()
   let claim = 0
-  let error = $state('')
   let attempt = $state(0)
 
   const startup = $derived($extensionProgress[target.extension])
@@ -62,11 +68,16 @@
     claim = ++latestClaim
     const mine = claim
     const next = fragment
+    const started = Date.now()
+    const view = target.view.id
+    diag('info', 'dsh', 'showing the view page', { extension: target.extension, view, attempt, session: sessionRef ?? null })
     try {
       await extensionIpc.showView(target.extension, target.view.id, rect(), next === applied ? null : next)
       if (mine !== claim) return settleLate(mine)
       applied = next
       phase = 'ready'
+      error = ''
+      diag('info', 'dsh', 'the view page is up', { extension: target.extension, view, elapsedMs: Date.now() - started })
       // Starting can take minutes; Kode's chrome may have collapsed around
       // the port meanwhile, so place the view where the port is now.
       sync()
@@ -74,6 +85,7 @@
       if (mine !== claim) return
       phase = 'error'
       error = e instanceof Error ? e.message : String(e)
+      diagError('dsh', 'showing the view page failed', e, { extension: target.extension, view, elapsedMs: Date.now() - started })
     }
   }
 
@@ -109,7 +121,7 @@
         const mine = claim
         void extensionIpc.showView(target.extension, target.view.id, rect(), null)
           .then(() => { if (mine !== claim) settleLate(mine) })
-          .catch(() => {})
+          .catch((e) => diag('warn', 'dsh', 'placing the view page failed', { extension: target.extension, error: describeError(e) }))
       }
     })
   }
@@ -134,11 +146,21 @@
   onDestroy(hide)
 
   function retry() {
+    diag('info', 'dsh', 'showing the view page again', { extension: target.extension, attempt })
     applied = null
     phase = 'starting'
     error = ''
     attempt += 1
   }
+
+  // The owner asks for another try once it has told the user the page never came up.
+  let seenRetry = untrack(() => retryToken)
+  $effect(() => {
+    const token = retryToken
+    if (token === seenRetry) return
+    seenRetry = token
+    retry()
+  })
 </script>
 
 <div class="ext-port" bind:this={host}>

@@ -12,6 +12,7 @@
  */
 import { get, writable } from 'svelte/store'
 import { invoke } from '@tauri-apps/api/core'
+import { diag, diagError } from './diagnostics'
 import { ENDPOINT_LOCAL, extensionIpc, ipc, type PersistedTab, type SessionId } from './ipc'
 import { activeId, adoptColdTab, closeTab, mountedIds, newTab, selectTab, syncSharedSessions, tabs, type TabInfo } from './sessions'
 import { sessionViews, viewForRuntime, type SessionViewTarget } from './extensions'
@@ -198,8 +199,16 @@ function createBatchProgress(
 async function startHost(target: SessionViewTarget) {
   const runtime = target.view.runtime!
   if ((await runtimeSnapshot().catch(() => null))?.runtimes[runtime]) return
-  await extensionIpc.start(target.extension)
-  await waitFor(`${target.extensionName} did not come online`, 60_000, async () => (await runtimeSnapshot()).runtimes[runtime])
+  const started = Date.now()
+  diag('info', 'dsh', 'starting the view runtime', { extension: target.extension, runtime })
+  try {
+    await extensionIpc.start(target.extension)
+    await waitFor(`${target.extensionName} did not come online`, 60_000, async () => (await runtimeSnapshot()).runtimes[runtime])
+  } catch (error) {
+    diagError('dsh', 'starting the view runtime failed', error, { extension: target.extension, runtime, elapsedMs: Date.now() - started })
+    throw error
+  }
+  diag('info', 'dsh', 'the view runtime is online', { extension: target.extension, runtime, elapsedMs: Date.now() - started })
 }
 
 /**
@@ -268,7 +277,7 @@ export function alignWhenOnline(expected: OpenIdentity[], onSettled?: () => void
   void waitFor('view runtime offline', 120_000, async () => (await runtimeSnapshot()).runtimes[runtime])
     .then(() => syncSharedSessions())
     .then(() => alignSharedTabs(expected))
-    .catch(() => {})
+    .catch((error) => diagError('switch', 'aligning conversations once the view runtime came online failed', error))
     .finally(() => onSettled?.())
 }
 
@@ -331,6 +340,7 @@ async function moveBatchToView(activeDue: TabInfo[], target: SessionViewTarget, 
         replacements.set(tab.id, back.id)
       }
       const message = error instanceof Error ? error.message : String(error)
+      diagError('switch', 'moving a conversation failed', error, { title: tab.title, backend: tab.backendKey, view: target.extensionName })
       migrationFailures.update((all) => ({ ...all, [nativeKey(tab)]: message }))
       onFailure?.(tab, message)
     } finally {
@@ -381,6 +391,7 @@ async function moveBatchToTui(activeDue: TabInfo[], target: SessionViewTarget, a
       replacements.set(tab.id, created.id)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      diagError('switch', 'moving a conversation failed', error, { title: tab.title, backend: tab.backendKey, view: target.extensionName })
       migrationFailures.update((all) => ({ ...all, [nativeKey(tab)]: message }))
       onFailure?.(tab, message)
     } finally {
@@ -521,6 +532,7 @@ async function moveAll(mode: UiMode, announce: boolean, target: SessionViewTarge
     const present = await Promise.all(due.map(hasTranscript))
     due = due.filter((_, index) => present[index])
   }
+  diag('info', 'switch', 'moving conversations', { to: mode, count: due.length, announce })
   if (!due.length && !(announce && mode === 'view')) return
   if (mode === 'view') {
     if (announce) switchProgress.set({
@@ -568,13 +580,15 @@ export function startModeWatch(failure: (tab: TabInfo, message: string) => void)
   sessionViews.subscribe(schedule)
   if (get(uiMode) === 'view') {
     const target = dshTarget()
-    if (target) void startHost(target).catch(() => {})
+    if (target) void startHost(target).catch((error) => diagError('dsh', 'starting the view runtime in the background failed', error))
   }
 }
 
 /** Switch every conversation to `mode`. Resolves once the settled ones moved. */
 export async function setUiMode(mode: UiMode): Promise<void> {
   const previous = get(uiMode)
+  const started = Date.now()
+  diag('info', 'switch', 'switching', { to: mode, from: previous })
   if (mode === 'view' && previous !== 'view') {
     const target = dshTarget()
     if (!target?.view.runtime) throw new Error('dsh extension is not available')
@@ -602,6 +616,7 @@ export async function setUiMode(mode: UiMode): Promise<void> {
   uiMode.set(mode)
   if (changed) migrationFailures.set({})
   await reconcile(true)
+  diag('info', 'switch', 'switched', { to: mode, elapsedMs: Date.now() - started })
 }
 
 /** Try one conversation again after a failed move. */

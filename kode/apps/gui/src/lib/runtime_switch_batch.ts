@@ -3,7 +3,7 @@
  * Kept free of Tauri/Svelte imports so Node unit tests can exercise them directly.
  */
 
-export type SwitchStep = 'start' | 'stop' | 'import' | 'open' | 'resume'
+export type SwitchStep = 'start' | 'ready' | 'stop' | 'import' | 'open' | 'resume'
 
 /**
  * Concurrency semaphore for bounding one heavy phase (such as spawning PTYs or

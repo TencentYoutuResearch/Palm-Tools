@@ -109,6 +109,12 @@
     "message": "Dismiss",
     "description": "Dismiss an inline alert"
   },
+  "settings.diagnostics.title": { "message": "Diagnostics" },
+  "settings.diagnostics.description": { "message": "When something goes wrong (for example switching to dsh does nothing, or fails without a word), export the diagnostics and attach the file to an issue. It holds the app version, the state of every extension and the newest log lines; credentials are masked." },
+  "settings.diagnostics.logHint": { "message": "The log is split by day and keeps the last 7 days." },
+  "settings.diagnostics.export": { "message": "Export diagnostics…" },
+  "settings.diagnostics.exporting": { "message": "Exporting…" },
+  "settings.diagnostics.exported": { "message": "Exported to {path} ({size}). Attach it to an issue." },
   "settings.language.title": {
     "message": "Language",
     "description": "Settings section for UI language"
@@ -332,6 +338,15 @@
   "extensions.parked.busy": { "message": "This session is running in {name}; it returns to the terminal when the turn ends" },
   "extensions.parked.moving": { "message": "Returning to the terminal…" },
   "extensions.parked.failed": { "message": "This session could not return to the terminal" },
+  "extensions.progress.ready": { "message": "Waiting for {name} to come up" },
+  "extensions.switch.errorTitle": { "message": "Could not switch to {name}" },
+  "extensions.switch.timeout": { "message": "Switching to {name} timed out" },
+  "extensions.switch.timeoutDetail": { "message": "{name} did not come up within {seconds} seconds. Retry, go back to the terminal, or export the diagnostics and attach them to an issue." },
+  "extensions.switch.errorDetail": { "message": "Something went wrong while switching. Retry, go back to the terminal, or export the diagnostics and attach them to an issue." },
+  "extensions.switch.retry": { "message": "Try again" },
+  "extensions.switch.backToTui": { "message": "Back to the terminal" },
+  "extensions.switch.report": { "message": "Export diagnostics" },
+  "extensions.switch.exportFailed": { "message": "Could not export the diagnostics: {error}" },
   "extensions.progress.resume": { "message": "Resume in the terminal" },
   "extensions.progress.open": { "message": "Open the {name} view" },
   "extensions.progress.import": { "message": "Load the conversation history" },
