@@ -47,7 +47,7 @@ export class AcpSession {
       const launcher = join(this.launchRoot, 'cli.mjs')
       // The upstream bridge accepts a configurable Claude executable. This tiny
       // launcher preserves argument arrays and custom wrappers without a shell.
-      await writeFile(launcher, `import {spawn} from 'node:child_process';\nconst env={...process.env};delete env.CLAUDE_CODE_EXECUTABLE;\nconst child=spawn(${JSON.stringify(this.profile.executable)},[...${JSON.stringify(this.profile.args ?? [])},...process.argv.slice(2)],{env,stdio:'inherit',shell:false,windowsHide:true});\nfor(const signal of ['SIGINT','SIGTERM','SIGHUP'])process.on(signal,()=>child.kill(signal));\nchild.on('error',()=>process.exit(1));child.on('exit',code=>process.exit(code??1));\n`, { mode: 0o600 })
+      await writeFile(launcher, `import {spawn} from 'node:child_process';\nconst env={...process.env};delete env.CLAUDE_CODE_EXECUTABLE;\nconst child=spawn(${JSON.stringify(this.profile.executable)},[...${JSON.stringify(this.profile.args ?? [])},...process.argv.slice(2)],{env,stdio:'inherit',shell:false});\nfor(const signal of ['SIGINT','SIGTERM','SIGHUP'])process.on(signal,()=>child.kill(signal));\nchild.on('error',()=>process.exit(1));child.on('exit',code=>process.exit(code??1));\n`, { mode: 0o600 })
       this.lifetime.signal.throwIfAborted()
       this.process = spawnAgent(process.execPath, [fileURLToPath(import.meta.resolve('@agentclientprotocol/claude-agent-acp/dist/index.js'))], this.cwd, { ...this.profile.env, CLAUDE_CODE_EXECUTABLE: launcher })
     } else {

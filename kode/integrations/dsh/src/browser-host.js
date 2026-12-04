@@ -60,7 +60,7 @@ export class SidebarBrowserHost {
       if (!executable) throw new Error('未找到 Chrome/Chromium。请安装浏览器，或配置 browserExecutable。')
       if (this.closed) throw new Error('浏览器服务正在关闭。')
       await mkdir(this.profile, { recursive: true, mode: 0o700 }); await rm(join(this.profile, 'DevToolsActivePort'), { force: true })
-      const child = spawn(executable, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${this.profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32', shell: false, windowsHide: true })
+      const child = spawn(executable, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${this.profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32', shell: false })
       this.child = child; let failure, diagnostic = ''
       child.on('error', error => { failure = error }); child.stderr.on('data', data => { diagnostic = (diagnostic + data).slice(-2048) })
       child.once('exit', () => { if (this.child !== child) return; this.ready = undefined; this.rpc?.socket.close(); for (const page of this.pages.values()) this.publish(page, { type: 'closed' }); this.pages.clear() })

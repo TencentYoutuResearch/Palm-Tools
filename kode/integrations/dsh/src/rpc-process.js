@@ -10,7 +10,7 @@ export class RpcProcess extends EventEmitter {
     const env = { ...process.env, ...profile.env }
     for (const name of HOST_ONLY_ENV) delete env[name]
     this.child = spawn(profile.executable, [...(profile.args ?? []), 'app-server', '--listen', 'stdio://'], {
-      cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true,
+      cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: false,
     })
     this.child.stdout.setEncoding('utf8')
     this.child.stdout.on('data', chunk => {

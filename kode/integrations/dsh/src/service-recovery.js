@@ -87,7 +87,7 @@ export async function prepareLocalRecovery(ctx, config, { argv = process.argv, v
   let child
   try {
     await writeFile(planFile, JSON.stringify({ backendOnly, parent: process.pid, backend, command, args, tokenFile: resolve(cwd, config.tokenFile), url: config.url, executable: process.execPath, argv: [...process.execArgv, ...process.argv.slice(1)], cwd, env: process.env }), { mode: 0o600 })
-    child = spawn(process.execPath, [fileURLToPath(new URL('./service-recovery-worker.js', import.meta.url)), planFile], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], shell: false, windowsHide: true, env: mode === 'desktop' ? { ...process.env, ELECTRON_RUN_AS_NODE: '1' } : process.env })
+    child = spawn(process.execPath, [fileURLToPath(new URL('./service-recovery-worker.js', import.meta.url)), planFile], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], shell: false, env: mode === 'desktop' ? { ...process.env, ELECTRON_RUN_AS_NODE: '1' } : process.env })
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('重启准备超时，服务未停止。')), 5000)
       const finish = fn => value => { clearTimeout(timer); fn(value) }
