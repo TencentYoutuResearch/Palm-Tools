@@ -58,10 +58,24 @@ pub async fn execute_hosted(ctx:Arc<Ctx>,kind:&str,mut payload:Value)->(u16,Valu
         return (200,json!({"backends":rows,"home":dirs::home_dir().map(|path|path.to_string_lossy().into_owned())}));
     }
     if matches!(kind,"models"|"create_session"){
-        let key=payload["backend_key"].as_str().unwrap_or_default();
+        let key=payload["backend_key"].as_str().unwrap_or_default().to_owned();
         if !key.starts_with("dsh:") && !key.starts_with("gui:"){
-            if ctx.runtimes.available("gui"){payload["backend_key"]=json!(format!("gui:{key}"));}
-            else{return (503,json!({"error":"runtime_unavailable","detail":"Open Kode GUI or dsh on this Host before creating a session."}));}
+            let requested = payload["runtime"].as_str();
+            match crate::hosted_sessions::select_target_runtime(&ctx, requested, &key, false) {
+                Ok(Some(runtime)) => {
+                    payload["backend_key"] = json!(format!("{runtime}:{key}"));
+                }
+                Ok(None) => {
+                    return (503,json!({"error":"runtime_unavailable","detail":"Open Kode GUI or dsh on this Host before creating a session."}));
+                }
+                Err(err) => {
+                    let detail = match err {
+                        ApiError::ServiceUnavailable(d) | ApiError::BadRequest(d) | ApiError::Conflict(d) | ApiError::NotFound(d) | ApiError::Internal(d) => d,
+                        ApiError::Unauthorized => "unauthorized".into(),
+                    };
+                    return (503,json!({"error":"runtime_unavailable","detail":detail}));
+                }
+            }
         }
     }
     execute(ctx,kind,payload).await
@@ -77,7 +91,24 @@ fn history(ctx: &Ctx, payload: &Value) -> (u16, Value) {
     let from = payload["from"].as_u64().unwrap_or(0);
     let limit = payload["limit"].as_u64().unwrap_or(1000).clamp(1, 2000) as usize;
     let events = if ctx.runtimes.contains(id) {
-        match ctx.runtimes.history(id, from, 10000) {
+        let target_id = ctx
+            .runtimes
+            .snapshot(id)
+            .filter(|dto| dto["status"] == "exited")
+            .and_then(|dto| {
+                let primary = dto["session_uuid"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| dto["native_thread_id"].as_str().filter(|s| !s.is_empty()))
+                    .unwrap_or_default();
+                if primary.is_empty() {
+                    return None;
+                }
+                let aliases = ctx.runtimes.expand_aliases(primary, &[]);
+                ctx.runtimes.resolve_live("", primary, &aliases)
+            })
+            .unwrap_or(id);
+        match ctx.runtimes.history(target_id, from, 10000) {
             Ok(events) => events,
             Err(error) => {
                 return (503, json!({"error":"runtime_unavailable","detail":error.to_string()}))
@@ -107,6 +138,27 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
     if matches!(kind,"models"|"create_session") {
         let runtime=payload["backend_key"].as_str().and_then(|key|key.split_once(':')).map(|(runtime,_)|runtime).filter(|runtime|matches!(*runtime,"dsh"|"gui"));
         if let Some(runtime)=runtime {
+            if kind == "create_session" {
+                let cwd = payload["cwd"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+                    .or_else(dirs::home_dir)
+                    .ok_or_else(|| ApiError::BadRequest("cwd is required".into()))?;
+                return crate::hosted_sessions::create_runtime_session(
+                    &ctx,
+                    runtime,
+                    payload["backend_key"].as_str().unwrap_or_default(),
+                    &cwd,
+                    payload["resume_session_uuid"].as_str(),
+                    payload["permission_mode"].as_str(),
+                    payload["model"].as_str(),
+                    payload["title"].as_str(),
+                    payload["prompt"].as_str(),
+                    payload["system_prompt"].as_str(),
+                )
+                .await;
+            }
             return ctx.runtimes.request(runtime,None,kind,payload.clone(),&uuid::Uuid::new_v4().to_string()).await.map_err(|e|ApiError::BadRequest(e.to_string()));
         }
     }
@@ -232,6 +284,8 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                     extra_args: None,
                     prompt: None,
                     headless: false,
+                    runtime: None,
+                    title: requested_title.clone(),
                     term_theme: None,
                     system_prompt: req.system_prompt,
                 }),

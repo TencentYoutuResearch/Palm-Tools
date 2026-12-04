@@ -41,7 +41,7 @@ fn auth(hub: &Hub, headers: &HeaderMap) -> Result<Principal> {
     if hub
         .ctx
         .upgrade()
-        .is_some_and(|ctx| crate::constant_eq(token, &ctx.token))
+        .is_some_and(|ctx| ctx.is_admin_token(token))
     {
         return Ok(Principal::Admin);
     }

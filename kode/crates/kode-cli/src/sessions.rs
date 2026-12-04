@@ -1,0 +1,526 @@
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Result};
+use clap::{Subcommand, ValueEnum};
+use reqwest::Method;
+use serde_json::{json, Value};
+
+use crate::{print_json, Bridge};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum RuntimeChoice {
+    Auto,
+    Dsh,
+    Tui,
+    Headless,
+}
+
+impl RuntimeChoice {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Dsh => "dsh",
+            Self::Tui => "tui",
+            Self::Headless => "headless",
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Sessions {
+    /// List active sessions across GUI, DSH, and headless runtimes.
+    List,
+    /// Inspect one session by numeric ID, UUID, or DSH session ID.
+    #[command(visible_aliases = ["info", "show"])]
+    Get { id: String },
+    /// Create a new session, placing it into DSH, TUI, or headless runtime.
+    Create {
+        backend: String,
+        #[arg(long)]
+        cwd: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        mode: Option<String>,
+        #[arg(long, value_enum, default_value_t = RuntimeChoice::Auto)]
+        runtime: RuntimeChoice,
+        #[arg(long)]
+        resume: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        prompt: Option<String>,
+        /// Wait for the initial `--prompt` turn to finish and return its reply.
+        #[arg(long)]
+        wait: bool,
+        #[arg(long, default_value_t = 600)]
+        timeout_secs: u64,
+    },
+    /// Send a user message to a session (supports `--wait` for full turn completion).
+    Send {
+        id: String,
+        text: String,
+        #[arg(long)]
+        wait: bool,
+        #[arg(long, default_value_t = 600)]
+        timeout_secs: u64,
+    },
+    /// Read conversation transcript messages for a session.
+    #[command(visible_alias = "transcript")]
+    Read {
+        id: String,
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Stream incremental session events as NDJSON until exit or Ctrl-C.
+    Watch {
+        id: String,
+        #[arg(long, default_value_t = 0)]
+        from: u64,
+    },
+    /// Interrupt the currently running turn in a session.
+    #[command(visible_alias = "cancel")]
+    Interrupt { id: String },
+    /// Respond to a pending question or plan confirmation in a session.
+    Answer {
+        id: String,
+        #[arg(long, default_value_t = 0)]
+        choice: u32,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        submit: bool,
+        #[arg(long)]
+        request_id: Option<String>,
+        #[arg(long, conflicts_with = "reject_plan")]
+        accept_plan: bool,
+        #[arg(long)]
+        reject_plan: bool,
+    },
+    /// Switch permission mode for a session.
+    Mode { id: String, mode: String },
+    /// Switch model for a session.
+    Model { id: String, model: String },
+    /// Stop and close/archive a session.
+    #[command(visible_alias = "delete")]
+    Kill { id: String },
+}
+
+pub fn encode_id(id: &str) -> String {
+    url::form_urlencoded::byte_serialize(id.trim().as_bytes()).collect()
+}
+
+pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
+    match command {
+        Sessions::List => {
+            print_json(bridge.request(Method::GET, "/api/v1/sessions", None).await?)
+        }
+        Sessions::Get { id } => {
+            let encoded = encode_id(&id);
+            print_json(
+                bridge
+                    .request(Method::GET, &format!("/api/v1/sessions/{encoded}"), None)
+                    .await?,
+            )
+        }
+        Sessions::Create {
+            backend,
+            cwd,
+            model,
+            mode,
+            runtime,
+            resume,
+            title,
+            prompt,
+            wait,
+            timeout_secs,
+        } => {
+            let mut body = json!({
+                "backend_key": backend,
+                "runtime": runtime.as_str(),
+            });
+            if let Some(cwd) = cwd {
+                body["cwd"] = json!(cwd);
+            }
+            if let Some(model) = model {
+                body["model"] = json!(model);
+            }
+            if let Some(mode) = mode {
+                body["permission_mode"] = json!(mode);
+            }
+            if let Some(resume) = resume {
+                body["resume_session_uuid"] = json!(resume);
+            }
+            if let Some(title) = title {
+                body["title"] = json!(title);
+            }
+            let has_prompt = prompt.as_deref().is_some_and(|p| !p.trim().is_empty());
+            if let Some(prompt) = prompt {
+                body["prompt"] = json!(prompt);
+            }
+            let created = bridge
+                .request(Method::POST, "/api/v1/sessions", Some(body))
+                .await?;
+            if wait && has_prompt {
+                let target = session_handle_from_dto(&created)?;
+                let turn = wait_for_turn(bridge, &target, 0, Duration::from_secs(timeout_secs)).await?;
+                print_json(json!({
+                    "session": created,
+                    "turn": turn,
+                }))
+            } else {
+                print_json(created)
+            }
+        }
+        Sessions::Send {
+            id,
+            text,
+            wait,
+            timeout_secs,
+        } => {
+            let encoded = encode_id(&id);
+            let initial_cursor = if wait {
+                current_history_cursor(bridge, &encoded).await.unwrap_or(0)
+            } else {
+                0
+            };
+            let res = bridge
+                .request(
+                    Method::POST,
+                    &format!("/api/v1/sessions/{encoded}/input"),
+                    Some(json!({ "text": text })),
+                )
+                .await?;
+            if wait {
+                let turn = wait_for_turn(
+                    bridge,
+                    &id,
+                    initial_cursor,
+                    Duration::from_secs(timeout_secs),
+                )
+                .await?;
+                print_json(turn)
+            } else {
+                print_json(res)
+            }
+        }
+        Sessions::Read { id, limit } => {
+            let encoded = encode_id(&id);
+            let mut transcript = bridge
+                .request(
+                    Method::GET,
+                    &format!("/api/v1/sessions/{encoded}/transcript"),
+                    None,
+                )
+                .await?;
+            if let (Some(limit), Some(messages)) = (limit, transcript["messages"].as_array_mut()) {
+                if messages.len() > limit {
+                    let drop_count = messages.len() - limit;
+                    messages.drain(..drop_count);
+                }
+            }
+            print_json(transcript)
+        }
+        Sessions::Watch { id, mut from } => {
+            let encoded = encode_id(&id);
+            let ctrl_c = tokio::signal::ctrl_c();
+            tokio::pin!(ctrl_c);
+            loop {
+                let history = bridge
+                    .request(
+                        Method::GET,
+                        &format!("/api/v1/sessions/{encoded}/history?from={from}&limit=200"),
+                        None,
+                    )
+                    .await?;
+                let mut saw_exit = false;
+                if let Some(events) = history["events"].as_array() {
+                    for ev in events {
+                        println!("{}", serde_json::to_string(ev)?);
+                        if ev["type"] == "session.exited" {
+                            saw_exit = true;
+                        }
+                    }
+                }
+                if let Some(next) = history["next_from"].as_u64() {
+                    from = next.max(from);
+                }
+                if saw_exit {
+                    return Ok(());
+                }
+                tokio::select! {
+                    _ = &mut ctrl_c => return Ok(()),
+                    _ = tokio::time::sleep(Duration::from_millis(300)) => {}
+                }
+            }
+        }
+        Sessions::Interrupt { id } => {
+            let encoded = encode_id(&id);
+            print_json(
+                bridge
+                    .request(
+                        Method::POST,
+                        &format!("/api/v1/sessions/{encoded}/interrupt"),
+                        Some(json!({})),
+                    )
+                    .await?,
+            )
+        }
+        Sessions::Answer {
+            id,
+            choice,
+            text,
+            submit,
+            request_id,
+            accept_plan,
+            reject_plan,
+        } => {
+            let encoded = encode_id(&id);
+            if accept_plan || reject_plan {
+                let mut body = json!({ "accept": accept_plan });
+                if let Some(pid) = request_id {
+                    body["plan_id"] = json!(pid);
+                }
+                return print_json(
+                    bridge
+                        .request(
+                            Method::POST,
+                            &format!("/api/v1/sessions/{encoded}/plan_response"),
+                            Some(body),
+                        )
+                        .await?,
+                );
+            }
+            let mut body = json!({
+                "choice_index": choice,
+                "submit": submit,
+            });
+            if let Some(free_text) = text {
+                body["free_text"] = json!(free_text);
+            }
+            if let Some(rid) = request_id {
+                body["request_id"] = json!(rid.clone());
+                body["question_id"] = json!(rid);
+            }
+            print_json(
+                bridge
+                    .request(
+                        Method::POST,
+                        &format!("/api/v1/sessions/{encoded}/answer"),
+                        Some(body),
+                    )
+                    .await?,
+            )
+        }
+        Sessions::Mode { id, mode } => {
+            let encoded = encode_id(&id);
+            print_json(
+                bridge
+                    .request(
+                        Method::POST,
+                        &format!("/api/v1/sessions/{encoded}/mode"),
+                        Some(json!({ "mode": mode })),
+                    )
+                    .await?,
+            )
+        }
+        Sessions::Model { id, model } => {
+            let encoded = encode_id(&id);
+            print_json(
+                bridge
+                    .request(
+                        Method::POST,
+                        &format!("/api/v1/sessions/{encoded}/model"),
+                        Some(json!({ "model": model })),
+                    )
+                    .await?,
+            )
+        }
+        Sessions::Kill { id } => {
+            let encoded = encode_id(&id);
+            print_json(
+                bridge
+                    .request(Method::DELETE, &format!("/api/v1/sessions/{encoded}"), None)
+                    .await?,
+            )
+        }
+    }
+}
+
+fn session_handle_from_dto(dto: &Value) -> Result<String> {
+    if let Some(uuid) = dto["session_uuid"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| dto["native_thread_id"].as_str().filter(|s| !s.is_empty()))
+    {
+        return Ok(uuid.to_owned());
+    }
+    if let Some(id) = dto["id"].as_u64() {
+        return Ok(id.to_string());
+    }
+    if let Some(rsid) = dto["runtime_session_id"].as_str().filter(|s| !s.is_empty()) {
+        return Ok(rsid.to_owned());
+    }
+    bail!("created session did not include an identifier")
+}
+
+async fn current_history_cursor(bridge: &Bridge, encoded_id: &str) -> Result<u64> {
+    let history = bridge
+        .request(
+            Method::GET,
+            &format!("/api/v1/sessions/{encoded_id}/history?from=0&limit=1000"),
+            None,
+        )
+        .await?;
+    Ok(history["next_from"].as_u64().unwrap_or(0))
+}
+
+async fn wait_for_turn(
+    bridge: &Bridge,
+    raw_id: &str,
+    mut cursor: u64,
+    timeout: Duration,
+) -> Result<Value> {
+    let encoded = encode_id(raw_id);
+    let started = Instant::now();
+    let mut saw_activity = false;
+    let mut saw_turn_end = false;
+    let mut last_agent_reply: Option<String> = None;
+    let mut pending_interaction: Option<Value> = None;
+
+    while started.elapsed() < timeout {
+        let history = bridge
+            .request(
+                Method::GET,
+                &format!("/api/v1/sessions/{encoded}/history?from={cursor}&limit=200"),
+                None,
+            )
+            .await?;
+
+        if let Some(events) = history["events"].as_array() {
+            for ev in events {
+                let kind = ev["type"].as_str().unwrap_or_default();
+                let payload = &ev["payload"];
+                match kind {
+                    "message" => {
+                        let role = payload["role"].as_str().unwrap_or("agent");
+                        if role != "user" {
+                            if let Some(text) = payload["text"].as_str().filter(|s| !s.is_empty()) {
+                                saw_activity = true;
+                                last_agent_reply = Some(text.to_owned());
+                            }
+                        } else {
+                            saw_activity = true;
+                        }
+                    }
+                    "tool_use" => {
+                        saw_activity = true;
+                        let tool = payload["tool"]
+                            .as_str()
+                            .or_else(|| payload["name"].as_str())
+                            .unwrap_or("tool");
+                        let summary = payload["summary"].as_str().unwrap_or("");
+                        eprintln!("[tool] {tool} {summary}");
+                    }
+                    "ask_user_question" => {
+                        saw_activity = true;
+                        pending_interaction = Some(json!({
+                            "kind": "ask_user_question",
+                            "payload": payload,
+                        }));
+                    }
+                    "plan_proposed" => {
+                        saw_activity = true;
+                        pending_interaction = Some(json!({
+                            "kind": "plan_proposed",
+                            "payload": payload,
+                        }));
+                    }
+                    "session.attention_cleared" | "interaction.resolved" => {
+                        pending_interaction = None;
+                    }
+                    "session.turn_finished" => {
+                        saw_activity = true;
+                        saw_turn_end = true;
+                    }
+                    "session.status" => {
+                        if matches!(payload["status"].as_str(), Some("busy" | "working")) {
+                            saw_activity = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(next) = history["next_from"].as_u64() {
+            cursor = next.max(cursor);
+        }
+
+        if let Some(interaction) = pending_interaction.take() {
+            let snap = bridge
+                .request(Method::GET, &format!("/api/v1/sessions/{encoded}"), None)
+                .await
+                .unwrap_or(Value::Null);
+            return Ok(json!({
+                "ok": true,
+                "status": "awaiting_interaction",
+                "session_id": snap["id"],
+                "session_uuid": snap["session_uuid"].as_str().or_else(|| snap["native_thread_id"].as_str()),
+                "runtime": snap["runtime"],
+                "reply": last_agent_reply,
+                "pending_interaction": interaction,
+            }));
+        }
+
+        let snap = bridge
+            .request(Method::GET, &format!("/api/v1/sessions/{encoded}"), None)
+            .await?;
+        let status = snap["status"].as_str().unwrap_or("idle");
+        if matches!(status, "busy" | "working") {
+            saw_activity = true;
+        }
+        let settled = status == "exited"
+            || saw_turn_end
+            || (status == "idle"
+                && (saw_activity || started.elapsed() >= Duration::from_secs(3))
+                && last_agent_reply.is_some());
+
+        if settled {
+            if last_agent_reply.is_none() {
+                if let Ok(tr) = bridge
+                    .request(
+                        Method::GET,
+                        &format!("/api/v1/sessions/{encoded}/transcript"),
+                        None,
+                    )
+                    .await
+                {
+                    last_agent_reply = tr["messages"]
+                        .as_array()
+                        .and_then(|msgs| {
+                            msgs.iter()
+                                .rev()
+                                .find(|m| m["role"] == "agent" && m["kind"] == "text")
+                        })
+                        .and_then(|m| m["text"].as_str())
+                        .map(str::to_owned);
+                }
+            }
+            return Ok(json!({
+                "ok": true,
+                "status": status,
+                "session_id": snap["id"],
+                "session_uuid": snap["session_uuid"].as_str().or_else(|| snap["native_thread_id"].as_str()),
+                "runtime": snap["runtime"],
+                "reply": last_agent_reply,
+            }));
+        }
+
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    bail!(
+        "timed out after {}s waiting for session '{raw_id}' turn to settle",
+        timeout.as_secs()
+    )
+}

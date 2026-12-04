@@ -30,10 +30,27 @@ pub const EVENT_KINDS: &[&str] = &[
 pub struct Registry {
     db: Mutex<Option<Connection>>,
     pub(crate) workbench_store: Mutex<std::sync::Weak<crate::messaging::Store>>,
+    extra_admin_tokens: parking_lot::RwLock<Vec<String>>,
+    lazy_memory: Mutex<Option<Arc<crate::MemoryHandle>>>,
     /// Wakes hosts long-polling `claim_wait` when a command is queued.
     queued: tokio::sync::Notify,
     /// Wakes requesters waiting for a host's receipt.
     settled: tokio::sync::Notify,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolveTargetError {
+    NotFound(String),
+    Migrating(String),
+    Exited(String),
+}
+
+impl std::fmt::Display for ResolveTargetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(msg) | Self::Migrating(msg) | Self::Exited(msg) => f.write_str(msg),
+        }
+    }
 }
 
 /// Longest a host may hold one claim open.
@@ -381,6 +398,15 @@ impl Registry {
                 dto["runtime"] = json!(input.runtime);
                 dto["runtime_session_id"] = json!(session.session_id);
                 dto["transport_kind"] = json!("runtime");
+                if dto["status"] == "exited" {
+                    let prev_exited = prior
+                        .as_ref()
+                        .and_then(|(_, raw)| serde_json::from_str::<Value>(raw).ok())
+                        .and_then(|prev| prev["exited_at"].as_u64());
+                    dto["exited_at"] = json!(prev_exited.unwrap_or_else(crate::now_ms));
+                } else if let Some(obj) = dto.as_object_mut() {
+                    obj.remove("exited_at");
+                }
                 let encoded = serde_json::to_string(&dto)?;
                 tx.execute(
                     "UPDATE runtime_sessions SET dto=?2 WHERE id=?1",
@@ -628,6 +654,148 @@ impl Registry {
             .last()
     }
 
+    pub fn is_open(&self) -> bool {
+        self.db.lock().is_some()
+    }
+
+    pub fn add_admin_token(&self, token: String) {
+        if token.trim().is_empty() {
+            return;
+        }
+        let mut guard = self.extra_admin_tokens.write();
+        if !guard.iter().any(|existing| existing == &token) {
+            guard.push(token);
+        }
+    }
+
+    pub fn matches_extra_admin_token(&self, candidate: &str) -> bool {
+        self.extra_admin_tokens
+            .read()
+            .iter()
+            .any(|token| crate::constant_eq(candidate, token))
+    }
+
+    pub fn opened_memory(&self) -> Option<Arc<crate::MemoryHandle>> {
+        self.lazy_memory.lock().clone()
+    }
+
+    pub fn memory_or_open(&self) -> Option<Arc<crate::MemoryHandle>> {
+        let mut guard = self.lazy_memory.lock();
+        if guard.is_none() {
+            *guard = crate::MemoryHandle::open();
+        }
+        guard.clone()
+    }
+
+    /// Expand a session identifier through `dsh-session-index` and published
+    /// runtime snapshots (`session_uuid`, `native_thread_id`, `runtime_session_id`,
+    /// `kode:runtime:gui:<id>`).
+    pub fn expand_aliases(&self, seed: &str, extra: &[String]) -> Vec<String> {
+        let snapshots = self.snapshots();
+        let index = self
+            .workbench_store
+            .lock()
+            .upgrade()
+            .and_then(|store| store.document("dsh-session-index").ok())
+            .map(|doc| doc["value"].clone())
+            .unwrap_or_default();
+        let graph = crate::messaging::bot_prompt::build_session_aliases(&index, &snapshots);
+        let mut merged = crate::messaging::bot_prompt::expand_session_key(seed, &graph);
+        for item in extra {
+            for expanded in crate::messaging::bot_prompt::expand_session_key(item, &graph) {
+                if !merged.contains(&expanded) {
+                    merged.push(expanded);
+                }
+            }
+        }
+        merged
+    }
+
+    fn is_live_dto(dto: &Value) -> bool {
+        dto["status"] != "exited"
+            && dto["runtime_online"] == true
+            && (dto["native_process_id"].is_null() || dto["owner_alive"] == true)
+    }
+
+    /// Resolve a runtime session `id` to its currently live owner (`id` itself
+    /// or its migrated `tui <-> dsh` successor), waiting briefly when a mode
+    /// switch is actively in flight.
+    pub async fn resolve_command_target(
+        &self,
+        id: u64,
+        kind: &str,
+    ) -> std::result::Result<u64, ResolveTargetError> {
+        let Some(dto) = self.snapshot(id) else {
+            return Err(ResolveTargetError::NotFound(format!("session {id}")));
+        };
+        if Self::is_live_dto(&dto) {
+            return Ok(id);
+        }
+
+        let mut seeds = vec![format!("kode:runtime:gui:{id}")];
+        for field in ["session_uuid", "native_thread_id", "runtime_session_id"] {
+            if let Some(val) = dto[field].as_str().filter(|s| !s.is_empty()) {
+                seeds.push(val.to_owned());
+            }
+        }
+        let primary = dto["session_uuid"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| dto["native_thread_id"].as_str().filter(|s| !s.is_empty()))
+            .or_else(|| dto["runtime_session_id"].as_str().filter(|s| !s.is_empty()))
+            .unwrap_or_default();
+        let preferred = match dto["runtime"].as_str() {
+            Some("gui") => "dsh",
+            Some("dsh") => "gui",
+            _ => "",
+        };
+        let aliases = self.expand_aliases(primary, &seeds);
+        if let Some(live_id) = self.resolve_live(preferred, primary, &aliases) {
+            return Ok(live_id);
+        }
+
+        let has_native_thread = dto["session_uuid"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+            || dto["native_thread_id"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty());
+
+        // Blank DSH sessions created via `create_session` reserve their routing
+        // id with `status = "exited"` until the first prompt revives them.
+        if dto["runtime"] == "dsh" && dto["runtime_online"] == true && !has_native_thread {
+            return Ok(id);
+        }
+
+        let recently_exited = dto["exited_at"]
+            .as_u64()
+            .is_some_and(|ts| crate::now_ms().saturating_sub(ts) <= 15_000);
+        let peer_runtime_online = !preferred.is_empty() && self.available(preferred);
+
+        if kind != "delete" && has_native_thread && recently_exited && peer_runtime_online {
+            for _ in 0..25 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let aliases = self.expand_aliases(primary, &seeds);
+                if let Some(live_id) = self.resolve_live(preferred, primary, &aliases) {
+                    return Ok(live_id);
+                }
+            }
+            return Err(ResolveTargetError::Migrating(
+                "session is migrating between runtimes; retry shortly".into(),
+            ));
+        }
+
+        if dto["status"] != "exited"
+            || (dto["runtime"] == "dsh" && dto["runtime_online"] == true)
+        {
+            return Ok(id);
+        }
+
+        Err(ResolveTargetError::Exited(format!(
+            "session {id} is no longer running"
+        )))
+    }
+
     pub async fn command(
         &self,
         id: u64,
@@ -635,12 +803,19 @@ impl Registry {
         payload: Value,
         request_id: &str,
     ) -> Result<Value> {
+        let target_id = match self.resolve_command_target(id, kind).await {
+            Ok(target) => target,
+            Err(ResolveTargetError::Exited(_)) if kind == "delete" => {
+                return Ok(json!({ "accepted": true, "already_exited": true }));
+            }
+            Err(err) => bail!("{err}"),
+        };
         let (runtime, native) = {
             let guard = self.db.lock();
             let db = guard.as_ref().context("runtime unavailable")?;
             db.query_row(
                 "SELECT runtime,native_id FROM runtime_sessions WHERE id=?1",
-                [id],
+                [target_id],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )?
         };
