@@ -419,7 +419,7 @@ where
     headless_mcp::register();
     tracing::info!(addr = %actual, "kode-bridge listening");
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    let server = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
+    let server = axum::serve(listener, bridge_service(router))
         .with_graceful_shutdown(async { let _ = stopped.await; });
     let server = std::future::IntoFuture::into_future(server);
     tokio::pin!(server);
@@ -832,6 +832,16 @@ fn spawn_memory_pending_watcher(ctx: Arc<Ctx>) {
 pub fn build_router(ctx: Arc<Ctx>) -> Router {
     let messaging = messaging::configured_router(&ctx).expect("invalid KODE_MESSAGING_CONFIG");
     build_router_with_pairings(ctx, direct_pairing::DirectPairings::default(), messaging)
+}
+
+/// The service every Kode bridge is served with. It attaches each request's
+/// peer address, which loopback-only handlers extract as `ConnectInfo<SocketAddr>`;
+/// a router served without it answers them with 500. The desktop used to serve
+/// its bridge bare, so `POST /api/v1/host/reload` from the CLI always failed there.
+pub fn bridge_service(
+    router: Router,
+) -> axum::extract::connect_info::IntoMakeServiceWithConnectInfo<Router, SocketAddr> {
+    router.into_make_service_with_connect_info::<SocketAddr>()
 }
 
 fn build_router_with_pairings(

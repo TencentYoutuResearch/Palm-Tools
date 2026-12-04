@@ -270,12 +270,12 @@ impl CloudSyncManager {
         Self::with_config_path(ctx, config_path())
     }
 
+    /// Headless hosts and the CLI share the desktop's config file: `kode login`
+    /// saves there and then asks the desktop to reload, which only reaches the
+    /// saved settings when both read the same file. A copy an earlier build left
+    /// in `~/.kode` is adopted while the shared file does not exist yet.
     pub fn for_headless(ctx: Arc<crate::Ctx>) -> Self {
-        let path = std::env::var_os("KODE_CLOUD_SYNC_CONFIG")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
-                .join(".kode").join("cloud-sync.json"));
-        let manager = Self::with_config_path(ctx, path);
+        let manager = Self::with_config_path(ctx, headless_config_path());
         manager.inner.connections_enabled.store(false, Ordering::Relaxed);
         manager
     }
@@ -2180,6 +2180,32 @@ fn config_path() -> PathBuf {
         .join("cloud-sync.json")
 }
 
+fn headless_config_path() -> PathBuf {
+    let path = config_path();
+    let legacy = dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".kode")
+        .join("cloud-sync.json");
+    if let Err(error) = adopt_legacy_headless_config(&path, &legacy) {
+        tracing::warn!(%error, "legacy cloud sync config not adopted");
+    }
+    path
+}
+
+/// Copy the config an earlier headless build kept in `~/.kode` to `path`.
+/// Nothing is copied unless `path` is missing and the legacy file parses, so a
+/// config the desktop already owns always wins.
+fn adopt_legacy_headless_config(path: &Path, legacy: &Path) -> Result<bool, String> {
+    if path.exists() {
+        return Ok(false);
+    }
+    let Some(config) = load_config(legacy) else {
+        return Ok(false);
+    };
+    save_config(path, &config)?;
+    Ok(true)
+}
+
 /// Exclusive lock beside the config, held for one refresh. Released on drop.
 async fn lock_refresh(config_path: &Path) -> Result<std::fs::File, String> {
     use fs2::FileExt;
@@ -2425,6 +2451,38 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headless_adopts_the_legacy_home_config_only_while_the_shared_one_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("Library/kode/cloud-sync.json");
+        let legacy = dir.path().join(".kode/cloud-sync.json");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        let config = |id: &str| json!({"installation_id": id}).to_string();
+        std::fs::write(&legacy, config("legacy")).unwrap();
+
+        assert!(adopt_legacy_headless_config(&shared, &legacy).unwrap(), "the missing shared config is created");
+        assert_eq!(load_config(&shared).unwrap().installation_id, "legacy");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777, 0o600, "the copy holds tokens");
+        }
+
+        // Both present: the desktop's config is left alone.
+        std::fs::write(&legacy, config("newer-legacy")).unwrap();
+        assert!(!adopt_legacy_headless_config(&shared, &legacy).unwrap());
+        assert_eq!(load_config(&shared).unwrap().installation_id, "legacy");
+
+        // Nothing to adopt from: no file is created.
+        let fresh = dir.path().join("fresh/cloud-sync.json");
+        assert!(!adopt_legacy_headless_config(&fresh, &dir.path().join("missing.json")).unwrap());
+        assert!(!fresh.exists());
+        std::fs::write(legacy.parent().unwrap().join("cloud-sync.json"), "not json").unwrap();
+        let other = dir.path().join("other/cloud-sync.json");
+        assert!(!adopt_legacy_headless_config(&other, &legacy).unwrap(), "an unreadable legacy config is not adopted");
+        assert!(!other.exists());
+    }
 
     /// Two managers stand in for the GUI and its workbench service: separate
     /// in-memory state over one config file. The mock issuer rotates refresh

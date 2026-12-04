@@ -3,6 +3,24 @@ use std::path::PathBuf;
 
 use super::*;
 
+#[tokio::test]
+async fn bridge_service_attaches_the_peer_address() {
+    let router = axum::Router::new().route(
+        "/peer",
+        axum::routing::get(
+            |axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>| async move {
+                peer.ip().to_string()
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, bridge_service(router)).await.unwrap() });
+
+    let peer = reqwest::get(format!("http://{addr}/peer")).await.unwrap().text().await.unwrap();
+    assert_eq!(peer, "127.0.0.1", "handlers see who is talking");
+}
+
 #[test]
 fn native_transcripts_decode_codex_and_claude_envelopes_without_system_or_tool_noise() {
     let rows = [

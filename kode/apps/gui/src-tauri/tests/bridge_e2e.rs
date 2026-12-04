@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use kode_core::config::{BackendConfig, Config, UiConfig};
-use kode_gui_lib::{build_router, build_test_ctx};
+use kode_gui_lib::{bridge_service, build_router, build_test_ctx};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
@@ -54,7 +54,7 @@ async fn start_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(listener, router).await.ok();
+        axum::serve(listener, bridge_service(router)).await.ok();
     });
     // 给 server 一拍起来
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -68,6 +68,34 @@ fn auth_headers() -> reqwest::header::HeaderMap {
         format!("Bearer {TOKEN}").parse().unwrap(),
     );
     h
+}
+
+/// `kode login` ends by asking the host to reload its cloud config. The desktop
+/// serves this router, and served without the peer address the handler answers
+/// 500 before it runs.
+#[tokio::test]
+async fn host_reload_answers_with_the_peer_address_attached() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("cloud-sync.json");
+    std::fs::write(&config, json!({"installation_id": "e2e", "backends": []}).to_string()).unwrap();
+    let previous = std::env::var_os("KODE_CLOUD_SYNC_CONFIG");
+    std::env::set_var("KODE_CLOUD_SYNC_CONFIG", &config);
+    let addr = start_server().await;
+    let client = reqwest::Client::new();
+    let response = client
+        .post(format!("http://{addr}/api/v1/host/reload"))
+        .headers(auth_headers())
+        .send()
+        .await
+        .unwrap();
+    match previous {
+        Some(value) => std::env::set_var("KODE_CLOUD_SYNC_CONFIG", value),
+        None => std::env::remove_var("KODE_CLOUD_SYNC_CONFIG"),
+    }
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, "{\"ok\":true}");
 }
 
 #[tokio::test]
