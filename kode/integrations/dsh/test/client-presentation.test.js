@@ -155,14 +155,15 @@ test('Agent selector stops automatic retries and can reload after a prolonged st
   assert.equal(delays.length, 6)
 })
 
-test('inline native citations split line suffixes before entering the shipped file preview',async()=>{
- const c=client(),calls=[],children=c.chatShell.children,store=c.chatShell.store
+test('native file links open one right sidebar preview and line citations retain their destination',async()=>{
+ const previews=[],c=client(undefined, {}, {sidebarRight:{openTab:(kind,{params})=>{assert.equal(kind,'kode-file-preview');previews.push(params)}}}),calls=[],children=c.chatShell.children,store=c.chatShell.store
  const wrapped=c.chatShell.component({openFile:async(path,options)=>calls.push({path,options})}),view=wrapped.type(wrapped.props)
  for(const [path,expected,line] of [['/srv/project/app.rs:42','/srv/project/app.rs',42],['src/app.ts:12:3','src/app.ts',12],['C:\\project\\app.ts:8','C:\\project\\app.ts',8],['/srv/project/doc.md#L15','/srv/project/doc.md',15]]){
   await view.props.openFile(path);assert.equal(calls.at(-1).path,expected);assert.equal(calls.at(-1).options.line,line)
  }
  const options={line:7};await view.props.openFile('/srv/project/app.rs:42',options);assert.equal(calls.at(-1).options.line,7);assert.deepEqual(options,{line:7})
- for(const path of ['/srv/project/plain.md','/srv/project/a%20literal.md','https://example.com/page:12']){await view.props.openFile(path);assert.equal(calls.at(-1).path,path)}
+ for(const path of ['/srv/project/plain.md','/srv/project/a%20literal.md','/srv/project/photo.jpg','/srv/project/movie.mp4','/srv/project/page.html']){await view.props.openFile(path);assert.equal(previews.at(-1).path,path)}
+ await view.props.openFile('https://example.com/page:12'); assert.equal(calls.at(-1).path,'https://example.com/page:12')
  assert.equal(c.chatShell.children,children);assert.equal(c.chatShell.store,store)
  for(const dispose of c.disposers)dispose();assert.equal(c.chatShell.component,c.native)
 })

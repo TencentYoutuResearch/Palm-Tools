@@ -35,6 +35,51 @@ void main() {
     expect(splitAttachmentMessage(plain).attachments, isEmpty);
   });
 
+  test('preview downloads a linked workspace file in order', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final offsets = <int>[];
+    server.listen((request) async {
+      if (request.uri.path == '/healthz') {
+        await request.response.close();
+        return;
+      }
+      expect(request.uri.path, '/api/v1/sessions/17/file-preview');
+      expect(request.uri.queryParameters['path'], 'docs/计划 #1.md');
+      final offset = int.parse(request.uri.queryParameters['offset']!);
+      offsets.add(offset);
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'offset': offset,
+          'size': 4,
+          'complete': offset == 2,
+          'data': base64Encode(offset == 0 ? [35, 32] : [79, 75]),
+        }),
+      );
+      await request.response.close();
+    });
+    final api = ApiClient(
+      Endpoint(
+        serverUrl: 'http://127.0.0.1:${server.port}',
+        token: 'test',
+        deviceId: 'desktop',
+        deviceName: 'Desktop',
+      ),
+    );
+    final dir = await Directory.systemTemp.createTemp('kode-preview-test');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/preview.md');
+    final sink = file.openWrite();
+    try {
+      await api.downloadPreview(17, 'docs/计划 #1.md', sink);
+    } finally {
+      await sink.close();
+    }
+    expect(offsets, [0, 2]);
+    expect(await file.readAsString(), '# OK');
+  });
+
   test('uploads send ordered chunks and return the desktop path', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final chunks = <Map<String, dynamic>>[];

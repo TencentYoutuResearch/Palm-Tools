@@ -82,32 +82,42 @@ export class AgentRuntimeAdapter {
     throw new Error('Kode 原生 Agent 会话被普通 dsh 执行器接管，已在写入系统提示前停止。请等待原生执行器就绪后重新打开会话。')
   }
   invalidateModels(provider) { for (const key of this.catalogs.keys()) if (key === provider || key.startsWith(`${provider}:`)) this.catalogs.delete(key) }
-  async capabilities(provider, profileOverride, cwd = process.cwd(), modelHint) {
+  async capabilities(provider, profileOverride, cwd = process.cwd(), modelHint, includeCommands = true) {
     this.stop.signal.throwIfAborted()
     const profile = profileOverride ?? this.profile(provider)
     if (profile.type === 'codex' || profile.protocol === 'codex') modelHint = undefined
     const extensionRevision = await this.extensionRevision?.() ?? 0
     const key = `${provider}:${profileRevision(profile)}:${cwd}:${modelHint ?? ''}:${extensionRevision}`
     if (!this.catalogs.has(key)) {
+      const ready = Promise.withResolvers()
+      ready.promise.catch(() => {})
       const task = (async () => {
         const session = await createNativeSession(await this.resolveProfile(profile), cwd)
         this.probes.add(session)
         try {
+          // Codex shares one initialize handshake for both independent RPCs.
+          const skills = profile.type === 'codex' || profile.protocol === 'codex'
+            ? session.listSkills(AbortSignal.any([this.stop.signal, AbortSignal.timeout(20000)]))
+              .catch(error => { this.ctx.logger?.warn('Codex skill discovery failed: %s', error.message); return { skills: [] } })
+            : undefined
           const models = await session.listModels(AbortSignal.any([this.stop.signal, AbortSignal.timeout(45000)]), { model: modelHint })
-          const commands = await classifyCommands(session.commands ?? [], profile, cwd)
-          if (profile.type === 'codex' || profile.protocol === 'codex') {
-            try {
-              const { skills } = await session.listSkills(AbortSignal.any([this.stop.signal, AbortSignal.timeout(20000)]))
-              commands.push(...skills.map(skill => ({ name: skill.name, description: skill.description, kind: 'skill', input: { hint: '技能参数或任务' } })))
-            } catch (error) { this.stop.signal.throwIfAborted(); this.ctx.logger?.warn('Codex skill discovery failed: %s', error.message) }
-          }
           const rows = models.filter(m => (m.model ?? m.id) !== 'default' || m.fastCapability).map(m => ({ provider, id: m.model ?? m.id, name: m.displayName ?? m.model ?? m.id, ...(m.aliases ? { aliases: m.aliases } : {}), isDefault: Boolean(m.isDefault), inputModalities: profile.type === 'codex' || profile.protocol === 'codex' || profile.type === 'claude' ? ['text', 'image'] : m.inputModalities ?? ['text'], reasoningEfforts: m.reasoningEfforts ?? (m.supportedReasoningEfforts ?? []).map(effort => ({ id: effort.reasoningEffort, name: effort.reasoningEffort, description: effort.description })), ...(m.defaultReasoningEffort ? { defaultReasoningEffort: m.defaultReasoningEffort } : {}), ...(m.fastCapability ? { fastCapability: m.fastCapability } : {}), ...(profile.type === 'codex' || profile.protocol === 'codex' ? { fastCapability: codexFastCapability(m) } : {}) }))
-          return { models: profile.type === 'cursor' ? withModelVariantFast(rows) : rows, commands, modes: session.state?.modes?.availableModes ?? [] }
+          const modelCatalog = { models: profile.type === 'cursor' ? withModelVariantFast(rows) : rows, modes: session.state?.modes?.availableModes ?? [] }
+          ready.resolve(modelCatalog)
+          const commands = await classifyCommands(session.commands ?? [], profile, cwd)
+          if (skills) {
+            const discovered = await skills
+            this.stop.signal.throwIfAborted()
+            commands.push(...discovered.skills.map(skill => ({ name: skill.name, description: skill.description, kind: 'skill', input: { hint: '技能参数或任务' } })))
+          }
+          return { ...modelCatalog, commands }
         } finally { this.probes.delete(session); await session.close() }
-      })().catch(error => { if (this.catalogs.get(key) === task) this.catalogs.delete(key); throw error })
-      this.catalogs.set(key, task)
+      })().catch(error => { ready.reject(error); if (this.catalogs.get(key)?.complete === task) this.catalogs.delete(key); throw error })
+      task.catch(() => {})
+      this.catalogs.set(key, { models: ready.promise, complete: task })
     }
-    return this.catalogs.get(key)
+    const catalog = this.catalogs.get(key)
+    return includeCommands ? catalog.complete : catalog.models
   }
   async probeNativeHistory(profile, cwd, signal, read) {
     const request = AbortSignal.any([this.stop.signal, AbortSignal.timeout(30000), ...(signal ? [signal] : [])])
@@ -124,7 +134,7 @@ export class AgentRuntimeAdapter {
     return this.probeNativeHistory(profile, cwd, undefined, (session, request) => session.readHistory?.(threadId, request))
   }
   async listModels(provider, profile, modelHint) {
-    const { models } = await this.capabilities(provider, profile, process.cwd(), modelHint)
+    const { models } = await this.capabilities(provider, profile, process.cwd(), modelHint, false)
     // The UI uses flat effort fields, while dsh validates the canonical ModelInfo.
     // Publish both from the same advertised capabilities; never invent support.
     return models.map(model => model.reasoning || !model.reasoningEfforts?.length ? model : {
@@ -577,7 +587,7 @@ export class AgentRuntimeAdapter {
   async close() {
     this.stop.abort(new Error('Agent adapter closed'))
     await Promise.all([...this.live.keys()].map(id => this.closeSession(id)).concat([...this.probes].map(s => s.close())))
-    await Promise.allSettled([...this.catalogs.values()])
+    await Promise.allSettled([...this.catalogs.values()].map(catalog => catalog.complete))
   }
 }
 

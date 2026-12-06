@@ -34,6 +34,16 @@ pub const MAX_ATTACHMENT_REQUEST_BYTES: usize = MAX_ATTACHMENT_CHUNK_BYTES / 3 *
 /// cached under a content id named by a `message` or `tool_use` event.
 pub const SETUP_KIND_IMAGE: &str = "image";
 
+/// Read a chunk of a file in the selected session's workspace.
+pub const SETUP_KIND_FILE_PREVIEW: &str = "file_preview";
+
+#[derive(Debug, Deserialize)]
+pub struct FilePreviewQuery {
+    pub path: String,
+    #[serde(default)]
+    pub offset: u64,
+}
+
 /// Largest decoded image chunk per reply.
 pub const IMAGE_CHUNK_BYTES: usize = 1024 * 1024;
 

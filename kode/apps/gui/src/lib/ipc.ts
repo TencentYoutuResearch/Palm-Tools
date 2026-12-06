@@ -229,16 +229,25 @@ export interface ModelUsageRow extends ModelUsageTotals {
   requests: number
 }
 
+export interface ModelUsageDay { date: string; total_tokens: number; by_backend?: Record<string, number> }
+export interface ModelUsageTimeBucket { date: string; rows: ModelUsageRow[] }
+export interface QuotaWindow { id: string; label: string; group?: string | null; used_percent: number; remaining_percent: number; used?: number | null; limit?: number | null; window_minutes?: number | null; resets_at_ms?: number | null }
+export interface QuotaCredits { unlimited: boolean; balance?: string | null; used?: number | null; limit?: number | null }
+export interface BackendQuota { backend: string; source: string; plan?: string | null; status: string; method: string; windows: QuotaWindow[]; credits?: QuotaCredits | null; message?: string | null; updated_at_ms: number }
+export interface BackendQuotaSnapshot { fetched_at_ms: number; backends: BackendQuota[] }
 export interface ModelUsageSnapshot {
   period: ModelUsagePeriod
   scanned_files: number
   rows: ModelUsageRow[]
   totals: ModelUsageTotals
-  daily: { date: string; total_tokens: number }[]
+  daily: ModelUsageDay[]
+  timeline?: ModelUsageTimeBucket[]
+  until_ms?: number | null
   warnings: string[]
 }
 
 export const modelUsageIpc = {
+  quota: (force = false) => invoke<BackendQuotaSnapshot>("model_quota_snapshot", { force }),
   snapshot: (period: ModelUsagePeriod) =>
     invoke<ModelUsageSnapshot>('model_usage_snapshot', { period }),
 }

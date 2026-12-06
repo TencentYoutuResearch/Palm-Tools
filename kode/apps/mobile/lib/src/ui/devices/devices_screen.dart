@@ -17,6 +17,7 @@ class DevicesScreen extends ConsumerStatefulWidget {
 }
 
 class _DevicesScreenState extends ConsumerState<DevicesScreen> {
+  final _accountKey = GlobalKey<_AccountDesktopsState>();
   String? _busyKey;
   String? _error;
 
@@ -124,93 +125,138 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
               Container(
                 width: double.infinity,
                 margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+                padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: colors.errorContainer,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Text(
-                  _error!,
-                  style: TextStyle(color: colors.onErrorContainer),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _error!,
+                        style: TextStyle(color: colors.onErrorContainer),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: "Dismiss error",
+                      onPressed: () => setState(() => _error = null),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
                 ),
               ),
             Expanded(
-              child: ListView.separated(
-                padding: const EdgeInsets.all(12),
-                itemCount: endpoints.length + (signedIn ? 1 : 0),
-                separatorBuilder: (_, _) => const SizedBox(height: 8),
-                itemBuilder: (context, index) {
-                  if (signedIn && index == 0) {
-                    return _AccountDesktops(
-                      busy: _busyKey != null,
-                      onActivate: _activate,
-                      onboard: ref.read(accountOnboardingProvider),
-                    );
+              child: RefreshIndicator(
+                onRefresh: () async {
+                  await _accountKey.currentState?.refresh();
+                  final collection = await ref
+                      .read(endpointStorageProvider)
+                      .loadCollection();
+                  if (mounted) {
+                    ref.read(savedEndpointsProvider.notifier).state =
+                        collection.endpoints;
                   }
-                  final endpoint = endpoints[index - (signedIn ? 1 : 0)];
-                  final active = endpoint.storageKey == activeKey;
-                  final busy = endpoint.storageKey == _busyKey;
-                  final uri = Uri.tryParse(endpoint.baseUrl);
-                  return GlassSurface(
-                    child: ListTile(
-                      minVerticalPadding: 12,
-                      leading: CircleAvatar(
-                        backgroundColor: active
-                            ? colors.primary.withValues(alpha: .12)
-                            : colors.onSurface.withValues(alpha: .04),
-                        child: Icon(
-                          Icons.computer_rounded,
-                          color: active
-                              ? colors.primary
-                              : colors.onSurfaceVariant,
-                        ),
-                      ),
-                      title: Text(
-                        endpoint.deviceName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        '${uri?.host.isNotEmpty == true ? uri!.host : endpoint.baseUrl}${active ? ' · Current' : ''}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: busy
-                          ? const SizedBox.square(
-                              dimension: 22,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : PopupMenuButton<String>(
-                              tooltip: 'Device actions',
-                              onSelected: (action) {
-                                if (action == 'switch') {
-                                  _activate(endpoint);
-                                } else if (action == 'remove') {
-                                  _remove(endpoint);
-                                }
-                              },
-                              itemBuilder: (_) => [
-                                if (!active)
-                                  const PopupMenuItem(
-                                    value: 'switch',
-                                    child: Text('Switch to device'),
-                                  ),
-                                const PopupMenuItem(
-                                  value: 'remove',
-                                  child: Text('Remove device'),
-                                ),
-                              ],
-                            ),
-                      selected: active,
-                      selectedTileColor: colors.primaryContainer.withValues(
-                        alpha: 0.22,
-                      ),
-                      onTap: active || _busyKey != null
-                          ? null
-                          : () => _activate(endpoint),
-                    ),
-                  );
                 },
+                child: ListView.separated(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.all(12),
+                  itemCount: endpoints.length + (signedIn ? 1 : 0) + 1,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (context, index) {
+                    if (signedIn && index == 0) {
+                      return _AccountDesktops(
+                        key: _accountKey,
+                        busy: _busyKey != null,
+                        onActivate: _activate,
+                        onboard: ref.read(accountOnboardingProvider),
+                      );
+                    }
+                    if (index == (signedIn ? 1 : 0)) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Paired devices',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          if (endpoints.isEmpty)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 16),
+                              child: Text(
+                                '1. Open Show Pairing QR on your desktop.\n2. Scan the code with this phone.',
+                              ),
+                            ),
+                        ],
+                      );
+                    }
+                    final endpoint = endpoints[index - (signedIn ? 1 : 0) - 1];
+                    final active = endpoint.storageKey == activeKey;
+                    final busy = endpoint.storageKey == _busyKey;
+                    final uri = Uri.tryParse(endpoint.baseUrl);
+                    return GlassSurface(
+                      child: ListTile(
+                        minVerticalPadding: 12,
+                        leading: CircleAvatar(
+                          backgroundColor: active
+                              ? colors.primary.withValues(alpha: .12)
+                              : colors.onSurface.withValues(alpha: .04),
+                          child: Icon(
+                            Icons.computer_rounded,
+                            color: active
+                                ? colors.primary
+                                : colors.onSurfaceVariant,
+                          ),
+                        ),
+                        title: Text(
+                          endpoint.deviceName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          '${uri?.host.isNotEmpty == true ? uri!.host : endpoint.baseUrl}${active ? ' · Current' : ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: busy
+                            ? const SizedBox.square(
+                                dimension: 22,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : PopupMenuButton<String>(
+                                tooltip: 'Device actions',
+                                onSelected: (action) {
+                                  if (action == 'switch') {
+                                    _activate(endpoint);
+                                  } else if (action == 'remove') {
+                                    _remove(endpoint);
+                                  }
+                                },
+                                itemBuilder: (_) => [
+                                  if (!active)
+                                    const PopupMenuItem(
+                                      value: 'switch',
+                                      child: Text('Switch to device'),
+                                    ),
+                                  const PopupMenuItem(
+                                    value: 'remove',
+                                    child: Text('Remove device'),
+                                  ),
+                                ],
+                              ),
+                        selected: active,
+                        selectedTileColor: colors.primaryContainer.withValues(
+                          alpha: 0.22,
+                        ),
+                        onTap: active || _busyKey != null
+                            ? null
+                            : () => _activate(endpoint),
+                      ),
+                    );
+                  },
+                ),
               ),
             ),
             Padding(
@@ -222,7 +268,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                 child: SizedBox(
                   width: double.infinity,
                   height: 52,
-                  child: TextButton.icon(
+                  child: FilledButton.icon(
                     onPressed: _busyKey == null
                         ? () => context.push('/pair?add=1&scan=1')
                         : null,
@@ -254,6 +300,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
 /// stream; nothing is uploaded for desktops the phone is not viewing.
 class _AccountDesktops extends ConsumerStatefulWidget {
   const _AccountDesktops({
+    super.key,
     required this.busy,
     required this.onActivate,
     this.onboard = false,
@@ -431,6 +478,13 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
     return 'Palm deleted.';
   });
 
+  Future<void> refresh() async {
+    _reload();
+    try {
+      await _devices;
+    } catch (_) {}
+  }
+
   void _reload() {
     final session = ref.read(accountProvider);
     if (session == null) return;
@@ -468,6 +522,14 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            ListTile(
+              title: const Text('Account desktops'),
+              trailing: IconButton(
+                tooltip: 'Refresh desktops',
+                onPressed: _reload,
+                icon: const Icon(Icons.refresh),
+              ),
+            ),
             ListTile(
               leading: CircleAvatar(
                 backgroundColor: colors.primary,
@@ -583,6 +645,15 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
                                 activeKey)
                               'Current',
                           ].join(' · '),
+                        ),
+                        trailing: Icon(
+                          session.endpointFor(device).storageKey == activeKey
+                              ? Icons.check_circle_rounded
+                              : Icons.circle,
+                          size: 14,
+                          color: device.online
+                              ? colors.primary
+                              : colors.onSurfaceVariant,
                         ),
                         enabled: device.online && !widget.busy,
                         onTap: () => _open(session, device),

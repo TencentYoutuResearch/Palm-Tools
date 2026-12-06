@@ -328,6 +328,7 @@ pub fn build_router(state: RelayState) -> Router {
         .route("/api/v1/memory/pending/:id/review", post(setup::memory_review))
         .route("/api/v1/memory/search", get(setup::memory_search))
         .route("/api/v1/memory/recent", get(setup::memory_recent))
+        .route("/api/v1/sessions/:id/file-preview", get(setup::file_preview))
         .route("/api/v1/images/:id", get(setup::image))
         .route(
             "/api/v1/attachments",

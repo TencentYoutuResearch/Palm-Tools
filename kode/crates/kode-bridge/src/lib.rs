@@ -46,11 +46,13 @@ mod hosted_sessions;
 pub mod messaging;
 pub mod mobile_setup;
 pub mod model_usage;
+pub mod quota_usage;
 pub mod net;
 pub mod remote_devices;
 pub mod runtime;
 pub mod semantic;
 pub mod session_images;
+mod file_preview;
 pub mod session_mcp;
 mod session_relay;
 mod session_subagents;
@@ -218,7 +220,7 @@ impl BridgeBus {
         }
     }
 
-    pub fn emit(&self, env: EventEnvelope) {
+    pub fn emit(&self, mut env: EventEnvelope) {
         if env.r#type == "session.exited" {
             if let Some(task) = self.semantic_tasks.lock().remove(&env.session_id) {
                 task.abort();
@@ -227,6 +229,11 @@ impl BridgeBus {
         if env.r#type != "pty_bytes" && env.r#type != "shell.pty_bytes" {
             let mut h = self.history.lock();
             let list = h.entry(env.session_id).or_default();
+            // History cursors are exclusive (last ts + 1). Ensure a later event
+            // cannot share a cursor with an already-read event.
+            if let Some(last) = list.last() {
+                env.ts = env.ts.max(last.ts.saturating_add(1));
+            }
             if env.r#type == "message"
                 && env.payload["source"] == "acp"
                 && env.payload["id"].is_string()
@@ -236,7 +243,8 @@ impl BridgeBus {
                 if let Some(index) = list.iter().position(|item| {
                     item.r#type == "message" && item.payload["id"] == env.payload["id"]
                 }) {
-                    list[index] = env.clone();
+                    list.remove(index);
+                    list.push(env.clone());
                 } else {
                     list.push(env.clone());
                 }
@@ -1080,10 +1088,12 @@ pub(crate) fn build_router_with_pairings(
         .route("/api/v1/shells/:id/snapshot", get(shell_snapshot))
         .route("/api/v1/backends", get(list_backends))
         .route("/api/v1/model-usage", get(get_model_usage))
+        .route("/api/v1/model-quota", get(get_model_quota))
         .route("/api/v1/backends/:key/models", get(list_backend_models))
         .route("/api/v1/fs/list", get(fs_list))
         .route("/api/v1/fs/edit", post(fs_edit))
         .route("/api/v1/fs/preview", get(fs_preview))
+        .route("/api/v1/sessions/:id/file-preview", get(file_preview))
         .route("/api/v1/images/:id", get(get_image))
         .route("/api/v1/git/status", get(git_status))
         .route("/api/v1/git/diff", get(git_diff))
@@ -1154,6 +1164,9 @@ async fn host_reload(
     Ok(Json(json!({"ok":true})))
 }
 
+async fn get_model_quota(Query(query): Query<quota_usage::QuotaQuery>) -> Json<quota_usage::BackendQuotaSnapshot> {
+    Json(quota_usage::collect(query.force == Some(1)).await)
+}
 async fn get_model_usage(
     Query(query): Query<model_usage::ModelUsageQuery>,
 ) -> Result<Json<model_usage::ModelUsageSnapshot>, ApiError> {
@@ -1657,6 +1670,16 @@ struct ImageQuery {
 }
 
 /// One chunk of a transcript image, as the `image` setup request returns it.
+async fn file_preview(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(id): Path<SessionId>,
+    Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
+) -> Response {
+    let payload = json!({"local_session_id": id, "path": query.path, "offset": query.offset});
+    let (status, body) = file_preview::read(&ctx, payload).await;
+    (StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), Json(body)).into_response()
+}
+
 async fn get_image(Path(id): Path<String>, Query(q): Query<ImageQuery>) -> Response {
     let (status, body) = session_images::read(json!({"id": id, "offset": q.offset})).await;
     (

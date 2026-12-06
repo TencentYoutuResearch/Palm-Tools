@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'backend_identity.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -12,7 +14,8 @@ import 'directory_picker_screen.dart';
 import 'project_path_tile.dart';
 
 class NewSessionScreen extends ConsumerStatefulWidget {
-  const NewSessionScreen({super.key});
+  const NewSessionScreen({super.key, this.initialCwd});
+  final String? initialCwd;
   @override
   ConsumerState<NewSessionScreen> createState() => _NewSessionScreenState();
 }
@@ -48,6 +51,7 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
   @override
   void initState() {
     super.initState();
+    _cwd.text = widget.initialCwd ?? "";
     _api = ref.read(apiClientProvider);
     unawaited(_load());
   }
@@ -234,6 +238,50 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
     });
   }
 
+  Future<void> _chooseModel() async {
+    final generation = _modelGeneration;
+    final value = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              title: const Text('Backend default'),
+              onTap: () => Navigator.pop(context, ''),
+            ),
+            for (final model in {
+              for (final m in _models?.models ?? <ModelOption>[])
+                if (m.id.isNotEmpty && m.id != '__custom__') m.id: m,
+            }.values)
+              ListTile(
+                title: Text(model.label),
+                subtitle: Text(model.id),
+                onTap: () => Navigator.pop(context, model.id),
+              ),
+            if (_models?.customAllowed ?? true)
+              ListTile(
+                title: const Text('Custom model…'),
+                onTap: () => Navigator.pop(context, '__custom__'),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!_current ||
+        _locked ||
+        generation != _modelGeneration ||
+        value == null) {
+      return;
+    }
+    setState(() {
+      _custom = value == '__custom__';
+      _model = _custom ? '' : value;
+      _dirty = true;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     ref.listen(endpointProvider, (previous, next) {
@@ -256,226 +304,275 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
         body: SafeArea(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
-              : ListView(
-                  padding: const EdgeInsets.all(16),
+              : Column(
                   children: [
-                    Text(
-                      'On ${ref.watch(endpointProvider)?.deviceName ?? 'your desktop'}',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: 16),
-                    if (_loadError != null) ...[
-                      Text(_loadError!, style: TextStyle(color: colors.error)),
-                      TextButton(onPressed: _load, child: const Text('Retry')),
-                    ] else if (_catalogue?.backends.isEmpty ?? true) ...[
-                      const Text(
-                        'No available backends. Install and enable a backend on the desktop, then refresh.',
-                      ),
-                      TextButton(
-                        onPressed: _load,
-                        child: const Text('Refresh'),
-                      ),
-                    ] else
-                      Form(
-                        key: _form,
-                        child: GlassSurface(
-                          padding: const EdgeInsets.all(16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                    Expanded(
+                      child: ListView(
+                        padding: const EdgeInsets.all(16),
+                        children: [
+                          Row(
                             children: [
-                              DropdownButtonFormField<String>(
-                                initialValue: _backend?.key,
-                                isExpanded: true,
-                                decoration: const InputDecoration(
-                                  labelText: 'Backend',
+                              const Icon(Icons.computer_rounded),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'On ${ref.watch(endpointProvider)?.deviceName ?? 'your desktop'}',
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.titleMedium,
                                 ),
-                                items: [
-                                  for (final backend in _catalogue!.backends)
-                                    DropdownMenuItem(
-                                      value: backend.key,
-                                      child: Text(
-                                        backend.label,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                ],
-                                onChanged: _locked
-                                    ? null
-                                    : (key) {
-                                        setState(() {
-                                          _backend = _catalogue!.backends
-                                              .firstWhere((b) => b.key == key);
-                                          _dirty = true;
-                                        });
-                                        unawaited(_loadModels());
-                                      },
                               ),
-                              const SizedBox(height: 20),
-                              if (_backend?.modelFlag != null) ...[
-                                if (_loadingModels)
-                                  const LinearProgressIndicator(),
-                                DropdownButtonFormField<String>(
-                                  key: ValueKey(
-                                    '${_backend?.key}:$_custom:$_model:$_loadingModels',
-                                  ),
-                                  initialValue: _custom ? '__custom__' : _model,
-                                  isExpanded: true,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Model',
-                                  ),
-                                  items: [
-                                    const DropdownMenuItem(
-                                      value: '',
-                                      child: Text('Backend default'),
-                                    ),
-                                    for (final model in {
-                                      for (final m
-                                          in _models?.models ?? <ModelOption>[])
-                                        if (m.id.isNotEmpty &&
-                                            m.id != '__custom__')
-                                          m.id: m,
-                                    }.values)
-                                      DropdownMenuItem(
-                                        value: model.id,
-                                        child: Text(
-                                          model.label,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                    if (!_loadingModels &&
-                                        (_models?.customAllowed ?? true))
-                                      const DropdownMenuItem(
-                                        value: '__custom__',
-                                        child: Text('Custom model…'),
-                                      ),
-                                  ],
-                                  onChanged: _locked || _loadingModels
-                                      ? null
-                                      : (value) => setState(() {
-                                          _custom = value == '__custom__';
-                                          _model = _custom ? '' : value ?? '';
-                                          _dirty = true;
-                                        }),
-                                ),
-                                if (_custom)
-                                  Padding(
-                                    padding: const EdgeInsets.only(top: 12),
-                                    child: TextFormField(
-                                      controller: _customModel,
-                                      focusNode: _modelFocus,
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          if (_loadError != null) ...[
+                            Text(
+                              _loadError!,
+                              style: TextStyle(color: colors.error),
+                            ),
+                            TextButton(
+                              onPressed: _load,
+                              child: const Text('Retry'),
+                            ),
+                          ] else if (_catalogue?.backends.isEmpty ?? true) ...[
+                            const Text(
+                              'No available backends. Install and enable a backend on the desktop, then refresh.',
+                            ),
+                            TextButton(
+                              onPressed: _load,
+                              child: const Text('Refresh'),
+                            ),
+                          ] else
+                            Form(
+                              key: _form,
+                              child: GlassSurface(
+                                padding: const EdgeInsets.all(16),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    TextFormField(
+                                      controller: _cwd,
+                                      focusNode: _cwdFocus,
                                       enabled: !_locked,
                                       autocorrect: false,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Model ID',
+                                      enableSuggestions: false,
+                                      decoration: InputDecoration(
+                                        labelText: 'Working directory',
+                                        helperText:
+                                            'Absolute path on the selected desktop',
+                                        helperMaxLines: 2,
+                                        suffixIcon: IconButton(
+                                          tooltip: 'Browse desktop directories',
+                                          onPressed: _locked ? null : _browse,
+                                          icon: const Icon(Icons.folder_open),
+                                        ),
                                       ),
                                       onChanged: (_) =>
                                           setState(() => _dirty = true),
-                                      validator: (value) =>
-                                          _custom &&
-                                              (value?.trim().isEmpty ?? true)
-                                          ? 'Enter a model ID.'
-                                          : null,
+                                      validator: (value) {
+                                        final path = value?.trim() ?? '';
+                                        if (!path.startsWith('/') &&
+                                            !RegExp(
+                                              r'^[A-Za-z]:[\\/]',
+                                            ).hasMatch(path)) {
+                                          return 'Choose or enter an absolute desktop path.';
+                                        }
+                                        return null;
+                                      },
                                     ),
-                                  ),
-                                if (_modelError != null) ...[
-                                  Text(
-                                    _modelError!,
-                                    style: TextStyle(color: colors.error),
-                                  ),
-                                  TextButton(
-                                    onPressed: _locked ? null : _loadModels,
-                                    child: const Text('Reload models'),
-                                  ),
-                                ],
-                                if (_models?.warning != null)
-                                  Text(_models!.warning!),
-                                const SizedBox(height: 20),
-                              ],
-                              if (_backend?.bypassLabel != null) ...[
-                                SwitchListTile(
-                                  key: const ValueKey('new-session-bypass'),
-                                  contentPadding: EdgeInsets.zero,
-                                  value: _bypass,
-                                  title: Text(_backend!.bypassLabel!),
-                                  subtitle: const Text(
-                                    'Skip permission prompts. You can change this later in the session.',
-                                  ),
-                                  onChanged: _locked
-                                      ? null
-                                      : (value) => setState(() {
-                                          _bypass = value;
-                                          _dirty = true;
-                                        }),
-                                ),
-                                const SizedBox(height: 12),
-                              ],
-                              TextFormField(
-                                controller: _cwd,
-                                focusNode: _cwdFocus,
-                                enabled: !_locked,
-                                autocorrect: false,
-                                enableSuggestions: false,
-                                decoration: InputDecoration(
-                                  labelText: 'Working directory',
-                                  helperText:
-                                      'Absolute path on the selected desktop',
-                                  helperMaxLines: 2,
-                                  suffixIcon: IconButton(
-                                    tooltip: 'Browse desktop directories',
-                                    onPressed: _locked ? null : _browse,
-                                    icon: const Icon(Icons.folder_open),
-                                  ),
-                                ),
-                                onChanged: (_) => setState(() => _dirty = true),
-                                validator: (value) {
-                                  final path = value?.trim() ?? '';
-                                  if (!path.startsWith('/') &&
-                                      !RegExp(
-                                        r'^[A-Za-z]:[\\/]',
-                                      ).hasMatch(path)) {
-                                    return 'Choose or enter an absolute desktop path.';
-                                  }
-                                  return null;
-                                },
-                              ),
-                              if (recentPaths.isNotEmpty) ...[
-                                const SizedBox(height: 12),
-                                Text(
-                                  'Existing projects',
-                                  style: Theme.of(context).textTheme.titleSmall,
-                                ),
-                                const SizedBox(height: 8),
-                                GlassSurface(
-                                  radius: 16,
-                                  child: Column(
-                                    children: [
-                                      for (final path in recentPaths)
-                                        ProjectPathTile(
-                                          path: path,
-                                          selected: _cwd.text.trim() == path,
-                                          onTap: _locked
-                                              ? null
-                                              : () => setState(() {
-                                                  _cwd.text = path;
-                                                  _dirty = true;
-                                                }),
+                                    if (recentPaths.isNotEmpty) ...[
+                                      const SizedBox(height: 12),
+                                      Text(
+                                        'Existing projects',
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.titleSmall,
+                                      ),
+                                      const SizedBox(height: 8),
+                                      GlassSurface(
+                                        radius: 16,
+                                        child: Column(
+                                          children: [
+                                            for (final path in recentPaths)
+                                              ProjectPathTile(
+                                                path: path,
+                                                selected:
+                                                    _cwd.text.trim() == path,
+                                                onTap: _locked
+                                                    ? null
+                                                    : () => setState(() {
+                                                        _cwd.text = path;
+                                                        _dirty = true;
+                                                      }),
+                                              ),
+                                          ],
                                         ),
+                                      ),
                                     ],
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(height: 20),
-                              if (_submitError != null)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 12),
-                                  child: Semantics(
-                                    liveRegion: true,
-                                    child: Text(
-                                      _submitError!,
-                                      style: TextStyle(color: colors.error),
+                                    const SizedBox(height: 20),
+                                    Text(
+                                      'Backend',
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.titleSmall,
                                     ),
-                                  ),
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 8,
+                                      children: [
+                                        for (final backend
+                                            in _catalogue!.backends)
+                                          ChoiceChip(
+                                            key: ValueKey(
+                                              'new-session-backend-${backend.key}',
+                                            ),
+                                            avatar: BackendAvatar(
+                                              backendKey: backend.key,
+                                              size: 24,
+                                            ),
+                                            label: Text(backend.label),
+                                            selected:
+                                                _backend?.key == backend.key,
+                                            onSelected: _locked
+                                                ? null
+                                                : (selected) {
+                                                    if (!selected) return;
+                                                    HapticFeedback.selectionClick();
+                                                    setState(() {
+                                                      _backend = backend;
+                                                      _dirty = true;
+                                                    });
+                                                    unawaited(_loadModels());
+                                                  },
+                                          ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 20),
+                                    if (_backend?.modelFlag != null) ...[
+                                      ListTile(
+                                        key: const ValueKey(
+                                          'new-session-model-selector',
+                                        ),
+                                        contentPadding: EdgeInsets.zero,
+                                        title: const Text('Model'),
+                                        subtitle: Text(
+                                          _loadingModels
+                                              ? 'Loading models…'
+                                              : _custom
+                                              ? 'Custom model…'
+                                              : _models?.models
+                                                        .where(
+                                                          (m) => m.id == _model,
+                                                        )
+                                                        .firstOrNull
+                                                        ?.label ??
+                                                    'Backend default',
+                                        ),
+                                        trailing: const Icon(Icons.expand_more),
+                                        onTap: _locked || _loadingModels
+                                            ? null
+                                            : _chooseModel,
+                                      ),
+                                      if (_custom)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 12,
+                                          ),
+                                          child: TextFormField(
+                                            controller: _customModel,
+                                            focusNode: _modelFocus,
+                                            enabled: !_locked,
+                                            autocorrect: false,
+                                            decoration: const InputDecoration(
+                                              labelText: 'Model ID',
+                                            ),
+                                            onChanged: (_) =>
+                                                setState(() => _dirty = true),
+                                            validator: (value) =>
+                                                _custom &&
+                                                    (value?.trim().isEmpty ??
+                                                        true)
+                                                ? 'Enter a model ID.'
+                                                : null,
+                                          ),
+                                        ),
+                                      if (_modelError != null) ...[
+                                        Text(
+                                          _modelError!,
+                                          style: TextStyle(color: colors.error),
+                                        ),
+                                        TextButton(
+                                          onPressed: _locked
+                                              ? null
+                                              : _loadModels,
+                                          child: const Text('Reload models'),
+                                        ),
+                                      ],
+                                      if (_models?.warning != null)
+                                        Text(_models!.warning!),
+                                      const SizedBox(height: 20),
+                                    ],
+                                    if (_backend?.bypassLabel != null) ...[
+                                      SwitchListTile(
+                                        key: const ValueKey(
+                                          'new-session-bypass',
+                                        ),
+                                        contentPadding: EdgeInsets.zero,
+                                        value: _bypass,
+                                        title: Text(_backend!.bypassLabel!),
+                                        subtitle: const Text(
+                                          'Skip permission prompts. You can change this later in the session.',
+                                        ),
+                                        onChanged: _locked
+                                            ? null
+                                            : (value) => setState(() {
+                                                _bypass = value;
+                                                _dirty = true;
+                                              }),
+                                      ),
+                                      const SizedBox(height: 12),
+                                    ],
+                                    const SizedBox(height: 20),
+                                    if (_submitError != null)
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          bottom: 12,
+                                        ),
+                                        child: Semantics(
+                                          liveRegion: true,
+                                          child: Text(
+                                            _submitError!,
+                                            style: TextStyle(
+                                              color: colors.error,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
                                 ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (_backend != null && _loadError == null)
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: GlassSurface(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(
+                                '${_backend!.label} · ${_custom
+                                    ? _customModel.text
+                                    : _model.isEmpty
+                                    ? "Backend default"
+                                    : _model} · ${directoryName(_cwd.text)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                               FilledButton.icon(
                                 onPressed: _submitting ? null : _create,
                                 icon: _submitting

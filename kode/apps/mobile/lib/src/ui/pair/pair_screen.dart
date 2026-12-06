@@ -1,6 +1,7 @@
 // Centralized pairing: claim a one-time QR for a scoped mobile access token.
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_zxing/flutter_zxing.dart';
 import 'package:go_router/go_router.dart';
@@ -295,7 +296,31 @@ class _PairScreenState extends ConsumerState<PairScreen> {
               label: const Text('Sign in with a Kode account instead'),
             ),
             const SizedBox(height: 8),
-            _buildPermissionCard(colors),
+            TextButton.icon(
+              onPressed: _claiming
+                  ? null
+                  : () async {
+                      final data = await Clipboard.getData(
+                        Clipboard.kTextPlain,
+                      );
+                      if (!mounted) return;
+                      final invite = PairingInvite.tryParseUri(
+                        data?.text?.trim() ?? '',
+                      );
+                      setState(() {
+                        if (invite == null) {
+                          _error = 'Copy a Kode pairing link first.';
+                          return;
+                        }
+                        _serverCtrl.text = invite.serverUrl;
+                        _pairingIdCtrl.text = invite.pairingId;
+                        _secretCtrl.text = invite.secret;
+                        _error = null;
+                      });
+                    },
+              icon: const Icon(Icons.content_paste),
+              label: const Text('Paste link'),
+            ),
             const SizedBox(height: 20),
             Text(
               'Paste a Kode link or enter a pairing code',
@@ -306,50 +331,60 @@ class _PairScreenState extends ConsumerState<PairScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            _input(
-              label: 'Server URL or Kode link',
-              controller: _serverCtrl,
-              hint: 'https://sync.example.com',
-              keyboardType: TextInputType.url,
-              onChanged: (value) {
-                final invite = PairingInvite.tryParseUri(value.trim());
-                if (invite == null) return;
-                setState(() {
-                  _serverCtrl.text = invite.serverUrl;
-                  _pairingIdCtrl.text = invite.pairingId;
-                  _secretCtrl.text = invite.secret;
-                  _error = null;
-                });
-              },
-            ),
-            _input(
-              label: 'Pairing ID',
-              controller: _pairingIdCtrl,
-              hint: 'pair_…',
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: TextField(
-                controller: _secretCtrl,
-                obscureText: !_showSecret,
-                enableSuggestions: false,
-                autocorrect: false,
-                decoration: InputDecoration(
-                  labelText: 'One-time secret',
-                  hintText: 'kp_…',
-                  border: const OutlineInputBorder(),
-                  isDense: true,
-                  suffixIcon: IconButton(
-                    tooltip: _showSecret ? 'Hide secret' : 'Show secret',
-                    onPressed: () => setState(() => _showSecret = !_showSecret),
-                    icon: Icon(
-                      _showSecret ? Icons.visibility_off : Icons.visibility,
+            GlassSurface(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                children: [
+                  _input(
+                    label: 'Server URL or Kode link',
+                    controller: _serverCtrl,
+                    hint: 'https://sync.example.com',
+                    keyboardType: TextInputType.url,
+                    onChanged: (value) {
+                      final invite = PairingInvite.tryParseUri(value.trim());
+                      if (invite == null) return;
+                      setState(() {
+                        _serverCtrl.text = invite.serverUrl;
+                        _pairingIdCtrl.text = invite.pairingId;
+                        _secretCtrl.text = invite.secret;
+                        _error = null;
+                      });
+                    },
+                  ),
+                  _input(
+                    label: 'Pairing ID',
+                    controller: _pairingIdCtrl,
+                    hint: 'pair_…',
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: TextField(
+                      controller: _secretCtrl,
+                      obscureText: !_showSecret,
+                      enableSuggestions: false,
+                      autocorrect: false,
+                      decoration: InputDecoration(
+                        labelText: 'One-time secret',
+                        hintText: 'kp_…',
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                        suffixIcon: IconButton(
+                          tooltip: _showSecret ? 'Hide secret' : 'Show secret',
+                          onPressed: () =>
+                              setState(() => _showSecret = !_showSecret),
+                          icon: Icon(
+                            _showSecret
+                                ? Icons.visibility_off
+                                : Icons.visibility,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
-                ),
+                ],
               ),
             ),
-            if (_error != null) ...[
+            if (_error != null && !_scanning) ...[
               const SizedBox(height: 10),
               Container(
                 padding: const EdgeInsets.all(12),
@@ -384,6 +419,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
                   : const Icon(Icons.link, size: 18),
               label: Text(_claiming ? 'Pairing…' : 'Pair device'),
             ),
+            _buildPermissionCard(colors),
           ],
         ),
       ),
@@ -394,7 +430,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
     return GlassSurface(
       padding: const EdgeInsets.all(16),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
             'Scan a Kode QR code',
@@ -423,7 +459,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
   }
 
   Widget _buildPermissionCard(ColorScheme colors) {
-    return GlassSurface(
+    return Padding(
       padding: const EdgeInsets.all(12),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -495,31 +531,54 @@ class _PairScreenState extends ConsumerState<PairScreen> {
 
   Widget _buildScanner() {
     return SizedBox(
-      height: 340,
-      child: Stack(
-        children: [
-          ReaderWidget(
-            onScan: (result) {
-              if (!_scanning || _claiming) return;
-              final raw = result.text;
-              if (raw == null || raw.isEmpty) return;
-              if (!_handleQr(raw)) {
-                setState(
-                  () => _error = 'Scan a Kode pairing or sign-in QR code.',
-                );
-              }
-            },
-          ),
-          Positioned(
-            top: 8,
-            right: 8,
-            child: IconButton.filledTonal(
-              tooltip: 'Close scanner',
-              onPressed: () => setState(() => _scanning = false),
-              icon: const Icon(Icons.close),
+      height: 400,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(20),
+        child: Stack(
+          children: [
+            ReaderWidget(
+              onScan: (result) {
+                if (!_scanning || _claiming) return;
+                final raw = result.text;
+                if (raw == null || raw.isEmpty) return;
+                if (!_handleQr(raw)) {
+                  setState(
+                    () => _error = 'Scan a Kode pairing or sign-in QR code.',
+                  );
+                }
+              },
             ),
-          ),
-        ],
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 12,
+              child: GlassSurface(
+                padding: const EdgeInsets.all(8),
+                child: Column(
+                  children: [
+                    Text(
+                      _error ?? 'Align the Kode QR code inside the frame',
+                      textAlign: TextAlign.center,
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() => _scanning = false),
+                      child: const Text('Enter manually'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: IconButton.filledTonal(
+                tooltip: 'Close scanner',
+                onPressed: () => setState(() => _scanning = false),
+                icon: const Icon(Icons.close),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

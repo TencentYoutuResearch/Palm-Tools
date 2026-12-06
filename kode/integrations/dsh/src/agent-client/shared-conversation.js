@@ -107,15 +107,86 @@
       h('form', { className: 'kode-shared-composer', onSubmit: send }, h(Failure, { text: error }), h('label', { className: 'kode-field' }, '发送消息', h('textarea', { value: draft, rows: 3, disabled: busy, onChange: event => { const text = event.target.value; setDraft(text); sharedDrafts.set(`${host}:${session.id}`, text); requestId.current = null } })), h('div', null, h(Button, { type: 'button', onClick: interrupt }, '中断'), h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.trim() }, busy ? '正在发送…' : '发送'))),
     )
   }
+  const filePreviewTab = 'kode-file-preview'
+  function openConversationPreview(file) {
+    avatarContext.get('sidebarRight').openTab(filePreviewTab, { params: file })
+  }
+  function ConversationPreviewTab({ useTabInfo }) {
+    const file = useTabInfo().tab.navigation.params
+    if (!file?.path) return null
+    return h(ConversationFilePreview, { key: JSON.stringify([file.host, file.device, file.sessionId, file.path]), file })
+  }
+  function ConversationPreviewTitle({ useTabInfo }) {
+    return useTabInfo().tab.navigation.params?.path?.split(/[\\/]/).pop() || '文件预览'
+  }
+  function ConversationFilePreview({ file }) {
+    const [content, setContent] = useState(null), [error, setError] = useState('')
+    const ext = file.path.split('.').pop().toLowerCase()
+    const image = /^(png|jpe?g|gif|webp|bmp|avif)$/.test(ext)
+    const video = /^(mp4|webm|mov|m4v)$/.test(ext)
+    const source = '/api/file?' + new URLSearchParams({ path: file.path })
+    const [media, setMedia] = useState(null)
+    const url = file.device ? media : transport?.path(source, file.host) ?? source
+    useEffect(() => {
+      if (!file.device && (image || video)) return
+      let objectUrl
+      const controller = new AbortController()
+      void (async () => {
+        if (file.device) {
+          const chunks = []
+          let offset = 0, size
+          do {
+            const part = await kodeAccountFetch('/api/kode/devices', { action: 'file_preview', device_id: file.device,
+              session_id: file.sessionId, path: file.path, offset })
+            controller.signal.throwIfAborted()
+            size ??= part.size
+            if (!Number.isSafeInteger(size) || size < 0 || size > (image || video ? 50 : 4) * 1024 * 1024 ||
+              part.size !== size || part.offset !== offset) throw new Error('文件大小超限或内容已变更')
+            const bytes = Uint8Array.from(atob(part.data), char => char.charCodeAt(0))
+            chunks.push(bytes)
+            offset += bytes.length
+            if (offset > size || part.complete !== (offset === size) || (!bytes.length && offset < size)) throw new Error('文件分块不完整')
+          } while (offset < size)
+          const mime = { jpg: 'image/jpeg', mov: 'video/quicktime', m4v: 'video/mp4' }[ext] ?? (image ? 'image/' : video ? 'video/' : 'text/') + ext
+          const blob = new Blob(chunks, { type: mime })
+          if (image || video) { objectUrl = URL.createObjectURL(blob); setMedia(objectUrl) }
+          else { const text = await blob.text(); if (!controller.signal.aborted) setContent(text) }
+          return
+        }
+        const response = await fetchHost(source, { signal: controller.signal }, file.host)
+        if (!response.ok) throw new Error('读取失败（HTTP ' + response.status + '）')
+        if (Number(response.headers.get('content-length')) > 4 * 1024 * 1024) throw new Error('文件超过 4 MB 文本预览上限')
+        const text = await response.text()
+        if (!controller.signal.aborted) setContent(text)
+      })().catch(e => { if (!controller.signal.aborted) setError(e.message) })
+      return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl) }
+    }, [source, file.host, file.device, file.sessionId])
+    const style = { maxWidth: '100%', maxHeight: '70vh' }
+    const failed = () => setError('无法加载此文件，请检查文件路径和格式。')
+    return h('section', { 'aria-label': file.path, style: { height: '100%', overflow: 'auto', padding: '12px', boxSizing: 'border-box' } },
+      error ? h(Failure, { text: error }) : (image || video) && !url ? h('p', { role: 'status' }, '正在读取…') : image ? h('img', { src: url, alt: file.path, style, onError: failed })
+      : video ? h('video', { src: url, controls: true, style, onError: failed })
+      : content === null ? h('p', { role: 'status' }, '正在读取…')
+      : /^html?$/.test(ext) ? h('iframe', { sandbox: '', title: file.path, style: { width: '100%', height: '100%', border: 0 },
+          srcDoc: `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">${content}` })
+      : /^(md|markdown)$/.test(ext) ? h(MarkdownText, { text: content, labels: markdownLabels, omitHtml: true })
+      : h('pre', { style: { overflow: 'auto', maxHeight: '70vh' } }, content))
+  }
   function InlineFileChat({native,...props}) {
-    const openFile=React.useCallback((path,options)=>{
-      if(typeof path!=='string'||/^[a-z][a-z\d+.-]*:\/\//i.test(path))return props.openFile(path,options)
-      const match=/^(.*?)(?::([1-9]\d*)(?::[1-9]\d*)?|#L([1-9]\d*)(?:C[1-9]\d*|(?:-L?)[1-9]\d*)?)$/.exec(path)
-      const line=match&&Number(match[2]??match[3])
-      if(!match||!Number.isSafeInteger(line))return props.openFile(path,options)
-      return props.openFile(match[1],{...options,line:options?.line??line})
-    },[props.openFile])
     const target = useSyncExternalStore(sharedStore.subscribe, sharedStore.getSnapshot)
+    const openFile = React.useCallback(async (raw, options) => {
+      if (/^[a-z][a-z\d+.-]*:\/\//i.test(raw)) return props.openFile(raw, options)
+      const match = /^(.*?)(?::([1-9]\d*)(?::[1-9]\d*)?|#L([1-9]\d*)(?:C[1-9]\d*|(?:-L?)[1-9]\d*)?)$/.exec(raw)
+      const path = match?.[1] ?? raw
+      if (!target && (options?.line || match || !/\.(?:png|jpe?g|gif|webp|bmp|avif|mp4|webm|mov|m4v|html?|md|markdown|txt)$/i.test(path))) {
+        return props.openFile(path, match ? { ...options, line: options?.line ?? Number(match[2] ?? match[3]) } : options)
+      }
+      const base = target?.session.cwd ?? avatarContext?.sessions?.list.getSnapshot().byId[props.sessionId]?.cwd
+      const isAbsolute = /^(?:\/|[A-Za-z]:[\\/])/.test(path)
+      if (!isAbsolute && !base) return props.openFile(path, options)
+      const absolute = isAbsolute ? path : base.replace(/[\\/]+$/, '') + '/' + path
+      openConversationPreview({ path: absolute, host: target?.host ?? transport?.current ?? 'local' })
+    }, [target, props.sessionId, props.openFile])
     if (target?.kind === 'remote-device') return h(RemoteDeviceConversation, { key: `remote:${target.device.device_id}:${target.session.id}`, target })
-    return target ? h(SharedConversation, { key: `${target.host}:${target.session.id}`, target }) : h(native,{...props,openFile})
+    return target ? h(MarkdownDelegateProvider, { openFile }, h(SharedConversation, { key: `${target.host}:${target.session.id}`, target })) : h(native,{...props,openFile})
   }

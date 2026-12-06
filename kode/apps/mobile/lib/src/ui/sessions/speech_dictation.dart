@@ -91,10 +91,7 @@ class SpeechDictationController extends ChangeNotifier {
   final SplayTreeMap<int, String> _segments = SplayTreeMap<int, String>();
   final Map<int, String> _rebaseCutoffs = <int, String>{};
 
-  SpeechDictationController({
-    required this.engine,
-    required this.onTranscript,
-  });
+  SpeechDictationController({required this.engine, required this.onTranscript});
 
   bool get listening => _listening;
   bool get starting => _starting;
@@ -137,7 +134,7 @@ class SpeechDictationController extends ChangeNotifier {
   }
 
   Future<void> start(String currentText) async {
-    if (_disposed || _starting) return;
+    if (_disposed || _starting || _listening) return;
     final runGen = ++_generation;
     _starting = true;
     _error = null;
@@ -234,7 +231,7 @@ class SpeechDictationController extends ChangeNotifier {
   }
 
   void _handleSegment(int runGen, SpeechSegmentEvent event) {
-    if (_disposed || runGen != _generation || !_listening) return;
+    if (_disposed || runGen != _generation) return;
     final cleaned = _effectiveSegmentText(event.segmentId, event.text);
     if (cleaned.isEmpty) {
       if (!_segments.containsKey(event.segmentId)) return;
@@ -287,6 +284,7 @@ class SpeechDictationController extends ChangeNotifier {
 
   void _handleFailure(int runGen, SpeechDictationFailure failure) {
     if (_disposed || runGen != _generation) return;
+    _generation++;
     _starting = false;
     _listening = false;
     _soundLevel = 0;
@@ -296,7 +294,8 @@ class SpeechDictationController extends ChangeNotifier {
   }
 
   void _handleUnexpectedStop(int runGen) {
-    if (_disposed || runGen != _generation || !_listening) return;
+    if (_disposed || runGen != _generation) return;
+    _generation++;
     _starting = false;
     _listening = false;
     _soundLevel = 0;
@@ -336,10 +335,7 @@ class IosNativeSpeechEngine implements SpeechDictationEngine {
   VoidCallback? _onUnexpectedStop;
   bool _handlerInstalled = false;
 
-  IosNativeSpeechEngine({
-    this.channel = _defaultChannel,
-    this.fallbackFactory,
-  });
+  IosNativeSpeechEngine({this.channel = _defaultChannel, this.fallbackFactory});
 
   void _ensureHandler() {
     if (_handlerInstalled) return;
@@ -539,6 +535,8 @@ class PluginSpeechEngine implements SpeechDictationEngine {
   String _lastSegmentWords = '';
   int _consecutiveEmptyFailures = 0;
   Timer? _restartTimer;
+  Timer? _finalGraceTimer;
+  int _run = 0;
 
   ValueChanged<SpeechSegmentEvent>? _onSegment;
   ValueChanged<double>? _onSoundLevel;
@@ -578,7 +576,9 @@ class PluginSpeechEngine implements SpeechDictationEngine {
     required ValueChanged<SpeechDictationFailure> onFailure,
     required VoidCallback onUnexpectedStop,
   }) async {
+    final run = ++_run;
     final ok = await _ensureInitialized();
+    if (run != _run) return;
     if (!ok) {
       throw const SpeechDictationFailure(
         message: 'Microphone or speech access is off. Enable it in Settings.',
@@ -586,6 +586,9 @@ class PluginSpeechEngine implements SpeechDictationEngine {
       );
     }
     _restartTimer?.cancel();
+    // The plugin singleton only installs listeners on its first initialize.
+    _speech.statusListener = _handleStatus;
+    _speech.errorListener = _handleError;
     _localeId = localeId;
     _onSegment = onSegment;
     _onSoundLevel = onSoundLevel;
@@ -598,13 +601,19 @@ class PluginSpeechEngine implements SpeechDictationEngine {
 
   Future<void> _startNextSegment() async {
     if (!_active || _localeId == null) return;
+    _finalGraceTimer?.cancel();
+    _finalGraceTimer = null;
     _restarting = false;
+    final run = _run;
     _majorSegmentId++;
+    final segment = _majorSegmentId;
     _subSegmentIndex = 0;
     _lastSegmentWords = '';
     try {
       await _speech.listen(
-        onResult: _handleResult,
+        onResult: (result) {
+          if (run == _run && segment == _majorSegmentId) _handleResult(result);
+        },
         onSoundLevelChange: _handleSoundLevel,
         listenOptions: SpeechListenOptions(
           listenMode: ListenMode.dictation,
@@ -618,7 +627,7 @@ class PluginSpeechEngine implements SpeechDictationEngine {
         ),
       );
     } catch (_) {
-      if (!_active) return;
+      if (!_active || run != _run || segment != _majorSegmentId) return;
       _consecutiveEmptyFailures++;
       if (_consecutiveEmptyFailures >= 4) {
         _active = false;
@@ -679,6 +688,14 @@ class PluginSpeechEngine implements SpeechDictationEngine {
 
   void _handleStatus(String status) {
     if (!_active) return;
+    if (status == SpeechToText.notListeningStatus) {
+      // Some services never send done after the last partial. Give the
+      // plugin time to deliver its final correction before rolling over.
+      _finalGraceTimer ??= Timer(const Duration(milliseconds: 2200), () {
+        _finalGraceTimer = null;
+        _scheduleRestart();
+      });
+    }
     if (status == SpeechToText.doneStatus) {
       if (_lastSegmentWords.isNotEmpty) {
         _onSegment?.call(
@@ -724,9 +741,15 @@ class PluginSpeechEngine implements SpeechDictationEngine {
         msg.contains('invalidated');
 
     if (isSilenceOrRecoverable) {
-      if (msg.contains('no_match') || msg.contains('speech_timeout')) {
+      if (msg.contains('no_match') ||
+          msg.contains('speech_timeout') ||
+          msg.contains('busy')) {
         // User is simply pausing to think; keep listening indefinitely.
-        _scheduleRestart();
+        _scheduleRestart(
+          delay: msg.contains('busy')
+              ? const Duration(seconds: 1)
+              : restartDelay,
+        );
         return;
       }
       _consecutiveEmptyFailures++;
@@ -752,7 +775,10 @@ class PluginSpeechEngine implements SpeechDictationEngine {
   }
 
   void _scheduleRestart({Duration? delay}) {
+    _finalGraceTimer?.cancel();
+    _finalGraceTimer = null;
     if (!_active || _restarting) return;
+    final run = _run;
     _restarting = true;
     _restartTimer?.cancel();
     _restartTimer = Timer(delay ?? restartDelay, () async {
@@ -765,12 +791,15 @@ class PluginSpeechEngine implements SpeechDictationEngine {
           await _speech.stop();
         } catch (_) {}
       }
-      await _startNextSegment();
+      if (run == _run && _active) await _startNextSegment();
     });
   }
 
   @override
   Future<void> stop() async {
+    _run++;
+    _finalGraceTimer?.cancel();
+    _finalGraceTimer = null;
     _active = false;
     _restarting = false;
     _restartTimer?.cancel();
@@ -784,6 +813,9 @@ class PluginSpeechEngine implements SpeechDictationEngine {
 
   @override
   Future<void> cancel() async {
+    _run++;
+    _finalGraceTimer?.cancel();
+    _finalGraceTimer = null;
     _active = false;
     _restarting = false;
     _restartTimer?.cancel();
@@ -797,6 +829,8 @@ class PluginSpeechEngine implements SpeechDictationEngine {
 
   @override
   void dispose() {
+    _run++;
+    _finalGraceTimer?.cancel();
     _active = false;
     _restartTimer?.cancel();
   }

@@ -415,6 +415,9 @@ pub(crate) async fn create_runtime_session(
         "backend_key": dispatched_key,
         "cwd": cwd.to_string_lossy(),
     });
+    if runtime == "dsh" {
+        payload["publish_empty_session"] = json!(true);
+    }
     if let Some(resume) = resume_session_uuid.filter(|s| !s.trim().is_empty()) {
         payload["resume_session_uuid"] = json!(resume);
         payload["resume_session_id"] = json!(resume);

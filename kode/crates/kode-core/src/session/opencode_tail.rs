@@ -50,11 +50,15 @@ impl OpencodeSession {
 }
 
 pub fn db_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| db_path_in(&home))
+}
+
+pub fn db_path_in(home: &Path) -> PathBuf {
     let data = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| dirs::home_dir().map(|h| h.join(".local").join("share")))?;
-    Some(data.join("opencode").join("opencode.db"))
+        .unwrap_or_else(|| home.join(".local/share"));
+    data.join("opencode/opencode.db")
 }
 
 pub fn spawn(

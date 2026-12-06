@@ -159,6 +159,30 @@ pub trait BackendProfile: Send + Sync {
     }
 }
 
+/// History source for token-usage aggregation (CLI backends plus ACP-only agents
+/// like Antigravity whose transcripts live outside PTY session tailing).
+pub trait UsageSource: Send + Sync {
+    fn usage_key(&self) -> &'static str;
+    fn usage_roots(&self, home: &Path) -> Vec<PathBuf>;
+    fn usage_file_matches(&self, path: &Path) -> bool;
+    fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent>;
+}
+
+impl<T: BackendProfile> UsageSource for T {
+    fn usage_key(&self) -> &'static str {
+        BackendProfile::usage_key(self)
+    }
+    fn usage_roots(&self, home: &Path) -> Vec<PathBuf> {
+        BackendProfile::usage_roots(self, home)
+    }
+    fn usage_file_matches(&self, path: &Path) -> bool {
+        BackendProfile::usage_file_matches(self, path)
+    }
+    fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
+        BackendProfile::parse_usage_file(self, path, fallback_ms)
+    }
+}
+
 pub fn profile(kind: Backend) -> &'static dyn BackendProfile {
     match kind {
         Backend::Codebuddy => &CodebuddyProfile,
@@ -188,6 +212,25 @@ pub fn all_profiles() -> &'static [&'static dyn BackendProfile] {
         &KimiProfile,
     ];
     PROFILES
+}
+
+pub fn usage_sources() -> &'static [&'static dyn UsageSource] {
+    static SOURCES: &[&dyn UsageSource] = &[
+        &CodebuddyProfile,
+        &CLAUDE_PROFILE,
+        &TCLAUDE_PROFILE,
+        &CODEX_PROFILE,
+        &TCODEX_PROFILE,
+        &CursorProfile,
+        &OpencodeProfile,
+        &KimiProfile,
+        &AntigravityUsage,
+        &extra_usage::GeminiUsage,
+        &extra_usage::PiUsage,
+        &extra_usage::DroidUsage,
+        &extra_usage::KodeUsageLedger,
+    ];
+    SOURCES
 }
 
 pub fn hook_usage(event: &str, doc: &Value) -> Option<HookUsage> {
@@ -224,6 +267,9 @@ static TCODEX_PROFILE: CodexProfile = CodexProfile(Backend::Tcodex);
 struct CursorProfile;
 struct OpencodeProfile;
 struct KimiProfile;
+struct AntigravityUsage;
+#[path = "extra_usage.rs"]
+mod extra_usage;
 
 impl BackendProfile for CodebuddyProfile {
     fn kind(&self) -> Backend {
@@ -260,7 +306,7 @@ impl BackendProfile for CodebuddyProfile {
         vec![home.join(".codebuddy/projects")]
     }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
-        request_file_events(path, self.usage_key(), fallback_ms, parse_codebuddy_request)
+        request_file_events(path, BackendProfile::usage_key(self), fallback_ms, parse_codebuddy_request)
     }
 }
 
@@ -306,14 +352,14 @@ impl BackendProfile for ClaudeProfile {
         )
     }
     fn usage_roots(&self, home: &Path) -> Vec<PathBuf> {
-        vec![home.join(if self.0 == Backend::Tclaude {
-            ".tclaude/projects"
+        if self.0 == Backend::Tclaude {
+            vec![home.join(".tclaude/projects")]
         } else {
-            ".claude/projects"
-        })]
+            extra_usage::roots(home.join(".claude/projects"), "CLAUDE_CONFIG_DIR", "projects")
+        }
     }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
-        request_file_events(path, self.usage_key(), fallback_ms, parse_claude_request)
+        request_file_events(path, BackendProfile::usage_key(self), fallback_ms, parse_claude_request)
     }
 }
 
@@ -429,7 +475,7 @@ impl BackendProfile for CodexProfile {
         vec![codex_home.join("sessions")]
     }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
-        codex_file_events(path, self.usage_key(), fallback_ms)
+        codex_file_events(path, BackendProfile::usage_key(self), fallback_ms)
     }
 }
 
@@ -612,12 +658,14 @@ impl BackendProfile for OpencodeProfile {
             })
             .collect()
     }
-    // 用量统计读的是 usage 文件;opencode 的用量只在 SQLite 里,暂不进全局统计。
-    fn usage_roots(&self, _home: &Path) -> Vec<PathBuf> {
-        Vec::new()
+    fn usage_file_matches(&self, path: &Path) -> bool {
+        path.file_name().and_then(|s| s.to_str()) == Some("opencode.db")
     }
-    fn parse_usage_file(&self, _path: &Path, _fallback_ms: Option<i64>) -> Vec<UsageEvent> {
-        Vec::new()
+    fn usage_roots(&self, home: &Path) -> Vec<PathBuf> {
+        vec![opencode_tail::db_path_in(home)]
+    }
+    fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
+        extra_usage::opencode(path, fallback_ms)
     }
 }
 
@@ -700,7 +748,7 @@ impl BackendProfile for KimiProfile {
                 stats.apply_record(&rec);
                 let model = rec.get("model").and_then(Value::as_str)?.trim().to_string();
                 Some(UsageEvent {
-                    backend: self.usage_key().to_string(),
+                    backend: BackendProfile::usage_key(self).to_string(),
                     model,
                     timestamp_ms: rec.get("time").and_then(Value::as_i64).or(fallback_ms),
                     usage: UsageBucket {
@@ -713,6 +761,80 @@ impl BackendProfile for KimiProfile {
                 })
             })
             .collect()
+    }
+}
+
+impl UsageSource for AntigravityUsage {
+    fn usage_key(&self) -> &'static str {
+        "antigravity"
+    }
+
+    fn usage_roots(&self, home: &Path) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        if let Some(custom) = std::env::var_os("ANTIGRAVITY_CLI_HOME").filter(|v| !v.is_empty()) {
+            roots.push(PathBuf::from(custom).join("brain"));
+        }
+        for candidate in [
+            home.join(".gemini/antigravity-cli/brain"),
+            home.join(".gemini/antigravity/brain"),
+        ] {
+            if !roots.contains(&candidate) {
+                roots.push(candidate);
+            }
+        }
+        roots
+    }
+
+    fn usage_file_matches(&self, path: &Path) -> bool {
+        // Only count `transcript.jsonl`; `transcript_full.jsonl` duplicates the same turns.
+        path.file_name().and_then(|s| s.to_str()) == Some("transcript.jsonl")
+    }
+
+    fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
+        let mut events = Vec::new();
+        let mut last_model: Option<String> = None;
+        for_each_json_line(path, |value| {
+            if let Some(raw) = value.get("model").and_then(Value::as_str) {
+                let cleaned = clean_model(raw);
+                if !cleaned.is_empty() {
+                    last_model = Some(cleaned);
+                }
+            }
+            if value.get("input_tokens").is_none()
+                && value.get("output_tokens").is_none()
+                && value.get("cache_read_tokens").is_none()
+            {
+                return;
+            }
+            let cached = json_u64(value, "cache_read_tokens");
+            let fresh_input = json_u64(value, "input_tokens");
+            let input = fresh_input.saturating_add(cached);
+            let output = json_u64(value, "output_tokens");
+            let total = input.saturating_add(output);
+            if total == 0 {
+                return;
+            }
+            let model = value
+                .get("model")
+                .and_then(Value::as_str)
+                .map(clean_model)
+                .filter(|m| !m.is_empty())
+                .or_else(|| last_model.clone())
+                .unwrap_or_else(|| "antigravity".to_string());
+            events.push(UsageEvent {
+                backend: self.usage_key().to_string(),
+                model,
+                timestamp_ms: event_timestamp_ms(value).or(fallback_ms),
+                usage: UsageBucket {
+                    input,
+                    output,
+                    cached,
+                    total,
+                    requests: 1,
+                },
+            });
+        });
+        events
     }
 }
 
@@ -1494,6 +1616,16 @@ mod tests {
     }
 
     #[test]
+    fn claude_usage_respects_custom_projects() {
+        let home=Path::new("/tmp/example-home");
+        let old=std::env::var_os("CLAUDE_CONFIG_DIR");
+        std::env::set_var("CLAUDE_CONFIG_DIR","/tmp/example-claude");
+        let roots=profile_for_key("claude").unwrap().usage_roots(home);
+        match old {Some(v)=>std::env::set_var("CLAUDE_CONFIG_DIR",v),None=>std::env::remove_var("CLAUDE_CONFIG_DIR")}
+        assert_eq!(roots,vec![home.join(".claude/projects"),PathBuf::from("/tmp/example-claude/projects")]);
+    }
+
+    #[test]
     fn codex_usage_respects_custom_home_without_redirecting_tcodex() {
         let old_home = std::env::var_os("CODEX_HOME");
         std::env::set_var("CODEX_HOME", "/tmp/example-codex-home");
@@ -1621,7 +1753,7 @@ mod tests {
 "#,
         )
         .unwrap();
-        let events = CursorProfile.parse_usage_file(&path, None);
+        let events = BackendProfile::parse_usage_file(&CursorProfile, &path, None);
         fs::remove_file(&path).ok();
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].usage.total, 12);
@@ -1704,11 +1836,63 @@ mod tests {
         )
         .unwrap();
 
-        let events = TCODEX_PROFILE.parse_usage_file(&path, None);
+        let events = BackendProfile::parse_usage_file(&TCODEX_PROFILE, &path, None);
         fs::remove_file(&path).ok();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].backend, "tcodex");
         assert_eq!(events[0].model, "gpt-5.6-codex");
         assert_eq!(events[0].usage.total, 100);
+    }
+
+    #[test]
+    fn antigravity_usage_reads_transcript_jsonl_and_ignores_full_log() {
+        let root =
+            std::env::temp_dir().join(format!("kode-agy-usage-{}", uuid::Uuid::new_v4()));
+        let logs = root.join("brain/conv-1/.system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        let transcript = logs.join("transcript.jsonl");
+        let full = logs.join("transcript_full.jsonl");
+        fs::write(
+            &transcript,
+            concat!(
+                r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-06T12:17:31Z","model":"gemini-4-neon-high","input_tokens":100,"cache_read_tokens":40,"output_tokens":20}"#,
+                "\n",
+                r#"{"step_index":2,"source":"SYSTEM","type":"CHECKPOINT","created_at":"2026-12-06T12:18:00Z","input_tokens":10,"cache_read_tokens":50,"output_tokens":5}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        fs::write(&full, "{}\n").unwrap();
+
+        assert!(AntigravityUsage.usage_file_matches(&transcript));
+        assert!(!AntigravityUsage.usage_file_matches(&full));
+        assert!(usage_sources()
+            .iter()
+            .any(|source| source.usage_key() == "antigravity"));
+
+        let events = AntigravityUsage.parse_usage_file(&transcript, None);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].backend, "antigravity");
+        assert_eq!(events[0].model, "gemini-4-neon-high");
+        assert_eq!(
+            (
+                events[0].usage.input,
+                events[0].usage.output,
+                events[0].usage.cached,
+                events[0].usage.total
+            ),
+            (140, 20, 40, 160)
+        );
+        assert_eq!(events[1].model, "gemini-4-neon-high");
+        assert_eq!(
+            (
+                events[1].usage.input,
+                events[1].usage.output,
+                events[1].usage.cached,
+                events[1].usage.total
+            ),
+            (60, 5, 50, 65)
+        );
     }
 }

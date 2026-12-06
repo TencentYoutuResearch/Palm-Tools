@@ -23,7 +23,8 @@ import { registerSessionNotifications, registerNotificationSettings } from './se
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import { dismissHandler } from './review-dismiss.js'
 import { registerReviewStatusApi } from './review-status-api.js'
-import { registerModelUsageApi } from './model-usage-api.js'
+import { registerDshUsageRecorder } from './dsh-usage-recorder.js'
+import { registerModelUsageApi, registerModelQuotaApi } from './model-usage-api.js'
 import { installSessionCreator, sessionNamingPolicy } from './session-create.js'
 import { WeComBridge, registerWeComApi, wecomTools, runWeComTool } from './wecom-bridge.js'
 import { installWeComReplyStreams } from './wecom-reply-stream.js'
@@ -59,6 +60,7 @@ export async function apply(ctx, config = {}) {
   ctx.provide?.('kodeBackend', admin)
   const backend = await connectBackend(admin, runtimeConfig)
   ctx.effect(() => backend.close, 'kode.backend-lifetime')
+  ctx.effect(() => registerDshUsageRecorder(ctx), 'kode.dsh-usage-recorder')
   const node = backend.node
   if (runtimeConfig.publishWorkbenchConnection && runtimeConfig.sharedBackendState) {
     const path = runtimeConfig.workbenchConnectionFile ?? join(homedir(), process.platform === 'darwin' ? 'Library/Application Support/kode/workbench-connection.json' : '.config/kode/workbench-connection.json')
@@ -119,6 +121,7 @@ export async function apply(ctx, config = {}) {
     }), 'kode.review-dismiss'))
     webCtx.effect(() => registerReviewStatusApi(webCtx), 'kode.review-status-api')
     webCtx.effect(() => registerModelUsageApi(webCtx, admin), 'kode.model-usage-api')
+    webCtx.effect(() => registerModelQuotaApi(webCtx, admin), 'kode.model-quota-api')
     webCtx.effect(() => registerSessionNotifications(webCtx), 'kode.session-notifications')
     webCtx.effect(() => registerNotificationSettings(webCtx), 'kode.notification-settings')
     webCtx.effect(() => registerSharedSessionApi(webCtx, admin), 'kode.shared-session-api')

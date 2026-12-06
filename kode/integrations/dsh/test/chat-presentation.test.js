@@ -144,3 +144,15 @@ test('communication stays outside the completed process fold, in both directions
   assert.equal(node('tool-call', { root: { call: { name: 'ask_user_question' } } }).groupTree, 'turn')
   assert.equal(node('tool-call', { root: { name: 'exec_command' } }).groupTree, undefined)
 })
+
+test('partner replies route local file URLs through Markdown file links', () => {
+  const start = source.indexOf('function localMarkdownFileLinks')
+  const end = source.indexOf('const AssistantMarkdown =', start)
+  const scope = { react_jsx_runtime: { jsx: (_, props) => props.text }, _deepseek_ai_dsh_client_ui_primitives: {} }
+  vm.runInNewContext(source.slice(start, end), scope)
+  const example = '`[code](file:///tmp/code.html)`\n~~~md\n[example](file:///tmp/example.jpg)\n~~~'
+  const links = '[photo](file:///tmp/a%20b.jpg) [page](<file://localhost/tmp/my page.html>)'
+  const untouched = '[external](https://example.org) [network](file://server/share/p.jpg)'
+  assert.equal(scope.renderAssistantMarkdown([links, example, untouched].join('\n'), {}, null),
+    ['[photo](/tmp/a%20b.jpg) [page](</tmp/my page.html>)', example, untouched].join('\n'))
+})

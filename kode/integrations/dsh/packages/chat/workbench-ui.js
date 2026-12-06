@@ -70,6 +70,13 @@ function usageTableRows(snapshot) {
 }
 const usagePalette = ['#88e5b2', '#78b8ff', '#e6a58b', '#bdabff', '#f1cd78', '#ef96bd', '#63d5d1', '#d5b899']
 const usageDimensions = { backend: 'Agent', model: '模型', source: '设备' }
+function quotaResetLabel(at, now = Date.now()) {
+  if (!Number.isFinite(at)) return ''
+  if (at <= now) return '重置中'
+  const m = Math.floor((at-now)/60000)
+  return m < 1 ? '<1m' : m >= 1440 ? Math.floor(m/1440)+'d '+Math.floor(m%1440/60)+'h' : m >= 60 ? Math.floor(m/60)+'h '+m%60+'m' : m+'m'
+}
+const usageBackendNames = {codex:'Codex',tcodex:'TCodex',claude:'Claude',tclaude:'TClaude','claude-internal':'Claude Int',codebuddy:'CodeBuddy',antigravity:'Antigravity',agy:'Antigravity',cursor:'Cursor',dsh:'DSH',opencode:'OpenCode',gemini:'Gemini',kimi:'Kimi',pi:'Pi',amp:'Amp',copilot:'Copilot',grok:'Grok',kiro:'Kiro',droid:'Droid'}
 function usageGroupRows(rows, dimension) {
   const groups = new Map()
   for (const row of rows) {
@@ -82,7 +89,7 @@ function usageGroupRows(rows, dimension) {
 }
 function usageView(snapshot, period, dimension, selected, now = new Date(), startAt = null) {
   const names = new Map(dimension === 'source' ? (snapshot?.devices ?? []).map(device => [device.id, device.name]) : [])
-  const groups = usageGroupRows(snapshot?.rows ?? [], dimension).map((row, index) => ({ ...row, label: names.get(row.key) ?? row.key, color: usagePalette[index % usagePalette.length] }))
+  const groups = usageGroupRows(snapshot?.rows ?? [], dimension).map((row, index) => ({ ...row, label: names.get(row.key) ?? (dimension === "backend" ? usageBackendNames[row.key] : null) ?? row.key, color: usagePalette[index % usagePalette.length] }))
   const chosen = new Set(selected ?? groups.map(row => row.key)), rows = groups.filter(row => chosen.has(row.key))
   const totals = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0 }
   for (const row of rows) for (const field of Object.keys(totals)) totals[field] += row[field]
@@ -154,6 +161,13 @@ function KodeTokenIsland({ activity, appearance } = {}) {
   const [open, setOpen] = react.useState(false), [present, setPresent] = react.useState(false), [period, setPeriod] = react.useState(followRange ? 'today' : tokenPeriod)
   const [dimension, setDimension] = react.useState('backend'), [selected, setSelected] = react.useState(null)
   const [result, setResult] = react.useState(null), [error, setError] = react.useState(''), [loading, setLoading] = react.useState(false), [refresh, setRefresh] = react.useState(0)
+  const [quota, setQuota] = react.useState(null)
+  react.useEffect(() => {
+    if (!open) return
+    const controller = new AbortController()
+    fetch('/api/kode/model-quota?force=' + (refresh ? '1' : '0'), { credentials: 'same-origin', signal: controller.signal }).then(r=>r.ok?r.json():null).then(v=>{if (!controller.signal.aborted) setQuota(v)}).catch(()=>{})
+    return ()=>controller.abort()
+  }, [open, refresh])
   const root = react.useRef(null), trigger = react.useRef(null), panelId = react.useId()
   const [rangeInputs, setRangeInputs] = react.useState({ start: null, end: null }), [range, setRange] = react.useState(null)
   const [nativeWindow, setNativeWindow] = react.useState(null)
@@ -272,6 +286,7 @@ function KodeTokenIsland({ activity, appearance } = {}) {
       error ? h('p', { role: 'alert', className: 'kode-token-error' }, error, ' ', h('button', { type: 'button', onClick: () => setRefresh(value => value + 1) }, '重试')) : !snapshot ? h('p', { role: 'status' }, '正在读取 CLI 历史…') : h(react.Fragment, null,
         h('dl', { className: 'kode-token-totals' }, ...[['总计', 'total_tokens'], ['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens']].map(([label, key]) => h('div', { key }, h('dt', null, label), h('dd', { title: exact(totals?.[key]) }, usageNumber(totals?.[key]))))),
         ...(snapshot.warnings ?? []).map((warning, i) => h('p', { key: i, className: 'kode-token-error' }, warning)),
+        quota?.backends?.length > 0 && h('section', {style:{marginBottom:12}}, h('strong',null,'订阅额度'), ...quota.backends.map(q=>h('div',{key:q.source+q.backend,style:{padding:6,borderBottom:'1px solid #444'}},h('b',null,usageBackendNames[q.backend]??q.backend,' ',q.plan??'',' · ',q.status),...q.windows.map(w=>h('div',{key:w.id},h('span',null,w.label,' · ',Math.round(w.remaining_percent),'% 剩余 · ',quotaResetLabel(w.resets_at_ms)),h('progress',{max:100,value:Math.min(100,w.used_percent),style:{width:'100%'}})))))),
         h('div', { className: 'kode-token-dimensions', role: 'group', 'aria-label': '统计维度' }, ...Object.entries(usageDimensions).map(([id, label]) => h('button', { key: id, type: 'button', 'aria-pressed': dimension === id, onClick: () => { setDimension(id); setSelected(null) } }, label)), h('button', { type: 'button', className: 'kode-token-select-all', onClick: () => setSelected(null) }, '全选')),
         view.groups.length > 0 && h('div', { className: 'kode-token-filters', role: 'group', 'aria-label': `选择${dimensionLabel}，支持多选` }, ...view.groups.map(group => h('button', { key: group.key, type: 'button', 'aria-pressed': selected === null || selected.includes(group.key), onClick: () => toggle(group.key), title: `${group.label} · ${exact(group.total_tokens)} tokens` }, h('i', { style: { background: group.color }, 'aria-hidden': true }), h('span', null, group.label), h('strong', null, usageNumber(group.total_tokens))))),
         snapshot.timeline ? h('div', { className: 'kode-token-visuals' },

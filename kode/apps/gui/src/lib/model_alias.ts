@@ -187,6 +187,7 @@ export function contextWindow(model: string): number | null {
  *  tint:用于 compact 模式 tile 背景渐变(空字符串 = 无 tint,用默认色)。 */
 export function backendChip(key: string): { label: string; cls: string; tint: string } {
   const k = (key ?? '').toLowerCase()
+  if (k === 'dsh' || k === 'deepseek-harness') return { label: 'dsh', cls: 'chip-other', tint: '#5688E9' }
   if (k === 'codebuddy') return { label: 'codebuddy', cls: 'chip-codebuddy', tint: '#9FE870' }
   if (k === 'claude') return { label: 'claude', cls: 'chip-claude', tint: '#D97757' }
   if (k === 'claude-internal') return { label: 'claude-int', cls: 'chip-claude', tint: '#D97757' }
@@ -247,14 +248,24 @@ export function compactModelName(raw: string): string {
   // --- Gemini ---
   if (lower.startsWith('gemini')) {
     // gemini-3.1-pro → Gem 3.1p
-    const rest = lower.slice(7).replace(/^[-.]+/, '') // "3.1-pro"
-    const parts = rest.split('-')
-    const ver = parts[0] // "3.1"
-    const suffix = parts.length > 1 ? parts[parts.length - 1] : '' // "pro"
-    if (suffix && suffix !== ver) {
-      return `Gem ${ver}${suffix[0]}`
+    // gemini-4-neon-high → Gem 4 Neon-H
+    const rest = lower.slice(7).replace(/^[-.]+/, '') // "3.1-pro" or "4-neon-high"
+    const parts = rest.split('-').filter(Boolean)
+    const [ver = '', ...suffixes] = parts
+    if (!ver) return 'Gemini'
+    if (!/^\d/.test(ver)) {
+      return `Gem ${parts.map((part) => part === 'agy' ? 'AGY' : part[0].toUpperCase() + part.slice(1)).join(' ')}`
     }
-    return `Gem ${ver}`
+    const [family, ...variants] = suffixes
+    if (!family) return `Gem ${ver}`
+    if (family === 'pro' || family === 'flash') {
+      return `Gem ${ver}${family[0]}${variants.length ? ' ' + variants.join('-') : ''}`
+    }
+    const tier = variants.at(-1)
+    const hasTier = tier != null && ['high', 'medium', 'low'].includes(tier)
+    const name = [family, ...(hasTier ? variants.slice(0, -1) : variants)]
+      .map((part) => part[0].toUpperCase() + part.slice(1)).join(' ')
+    return `Gem ${ver} ${name}${hasTier ? '-' + tier[0].toUpperCase() : ''}`
   }
 
   // --- DeepSeek ---

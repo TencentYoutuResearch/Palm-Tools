@@ -48,3 +48,16 @@ export function registerModelUsageApi(ctx, backend) {
     }
   } })
 }
+
+
+export function registerModelQuotaApi(ctx, backend) {
+  return ctx.webServer.register({ kind: 'exact', path: '/api/kode/model-quota', handler: async (req, res, peer) => {
+    const send = (status, value) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)) }
+    const admission = admitHostRequest(ctx, req, peer)
+    if ('rejection' in admission || admission.peer.principal.kind !== 'owner') return send(403, { error: 'Host owner required' })
+    if (req.method !== 'GET') return send(405, { error: 'GET required' })
+    const force = new URL(req.url, 'http://localhost').searchParams.get('force') === '1' ? '1' : '0'
+    try { return send(200, await backend.call('/api/v1/messaging/model-quota?force=' + force)) }
+    catch { return send(503, { error: 'Subscription quota unavailable' }) }
+  } })
+}

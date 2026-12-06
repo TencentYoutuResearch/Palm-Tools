@@ -17,6 +17,7 @@ function pathFromFileUri(raw: string): string | null {
     const url = new URL(raw)
     if (url.protocol !== 'file:') return null
     let path = decodeURIComponent(url.pathname)
+    if (path.startsWith('/.file/id=')) return null // Finder reference URL needs native resolution.
     if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1)
     else if (url.hostname) path = `\\\\${url.hostname}${path.replace(/\//g, '\\')}`
     path = withoutWindowsVerbatimPrefix(path)

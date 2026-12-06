@@ -63,17 +63,20 @@ pub struct ModelUsageTimeBucket {
 pub struct ModelUsageDay {
     pub date: String,
     pub total_tokens: u64,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub by_backend: HashMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileFingerprint {
     len: u64,
     modified_ns: Option<u128>,
+    wal: Option<(u64, Option<u128>)>,
 }
 
 impl FileFingerprint {
     fn modified_ms(self) -> Option<i64> {
-        self.modified_ns
+        self.modified_ns.max(self.wal.and_then(|(_, modified)| modified))
             .map(|value| (value / 1_000_000).min(i64::MAX as u128) as i64)
     }
 }
@@ -162,6 +165,7 @@ pub fn collect_snapshot(
     let since_ms = since_override.or_else(|| period_start_ms(period));
     let history_since_ms = since_ms.unwrap_or(i64::MIN);
     let mut timeline: HashMap<String, UsageMap> = HashMap::new();
+    let mut daily_backend: HashMap<String, HashMap<String, u64>> = HashMap::new();
     let until_ms = until_override.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
     let file_since_ms = since_ms.map(|since| since.min(history_since_ms));
     let mut usage = UsageMap::new();
@@ -173,19 +177,18 @@ pub fn collect_snapshot(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-    for profile in backend::all_profiles() {
-        for root in profile.usage_roots(&home) {
+    for source in backend::usage_sources() {
+        for root in source.usage_roots(&home) {
             let mut files = Vec::new();
-            collect_jsonl_files(&root, 0, &mut files);
+            collect_usage_files(&root, 0, &mut files, *source);
             for path in files {
                 if considered_files >= MAX_HISTORY_FILES {
                     break;
                 }
-                if !profile.usage_file_matches(&path) {
+                if !seen_paths.insert(path.clone()) {
                     continue;
                 }
                 considered_files += 1;
-                seen_paths.insert(path.clone());
 
                 let Some(fingerprint) = file_fingerprint(&path) else {
                     continue;
@@ -195,7 +198,7 @@ pub fn collect_snapshot(
                 }
                 scanned_files += 1;
 
-                refresh_history_file(&mut history, &path, *profile, fingerprint);
+                refresh_history_file(&mut history, &path, *source, fingerprint);
                 if let Some(cached) = history.files.get(&path) {
                     for event in &cached.events {
                         if !event_in_range(event.timestamp_ms, since_ms, until_ms) {
@@ -205,6 +208,10 @@ pub fn collect_snapshot(
                             .timestamp_ms
                             .filter(|at| since_ms.is_none_or(|since| *at >= since))
                         {
+                            if let Some(day) = bucket_key(at, "month", timezone_offset_minutes) {
+                                let count = daily_backend.entry(day).or_default().entry(event.backend.clone()).or_default();
+                                *count = count.saturating_add(event.usage.total);
+                            }
                             if let Some(key) = bucket_key(at, period, timezone_offset_minutes) {
                                 add_usage(
                                     timeline.entry(key).or_default(),
@@ -250,7 +257,7 @@ pub fn collect_snapshot(
         snapshot.daily = (0..=(end - start).num_days().max(0)).map(|offset| {
             let date = (start + ChronoDuration::days(offset)).format("%Y-%m-%d").to_string();
             let total_tokens = daily.get(&date).copied().unwrap_or(0);
-            ModelUsageDay { date, total_tokens }
+            ModelUsageDay { by_backend: daily_backend.remove(&date).unwrap_or_default(), date, total_tokens }
         }).collect();
     }
     snapshot.until_ms = Some(until_ms);
@@ -265,10 +272,13 @@ pub fn collect_snapshot(
     Ok(snapshot)
 }
 
-fn collect_jsonl_files(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 8 || out.len() >= MAX_HISTORY_FILES || !root.is_dir() {
+fn collect_usage_files(root: &Path, depth: usize, out: &mut Vec<PathBuf>, source: &dyn backend::UsageSource) {
+    if depth > 8 || out.len() >= MAX_HISTORY_FILES {
         return;
     }
+    let Ok(meta) = fs::symlink_metadata(root) else { return };
+    if meta.is_symlink() { return; }
+    if meta.is_file() && source.usage_file_matches(root) { out.push(root.to_owned()); return; }
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
@@ -281,9 +291,9 @@ fn collect_jsonl_files(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             continue;
         }
         if file_type.is_dir() {
-            collect_jsonl_files(&path, depth + 1, out);
+            collect_usage_files(&path, depth + 1, out, source);
         } else if file_type.is_file()
-            && path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
+            && source.usage_file_matches(&path)
         {
             out.push(path);
         }
@@ -312,16 +322,21 @@ fn file_fingerprint(path: &Path) -> Option<FileFingerprint> {
     Some(FileFingerprint {
         len: metadata.len(),
         modified_ns,
+        wal: if path.extension().and_then(|s|s.to_str()) == Some("db") {
+            let mut wal = path.as_os_str().to_os_string();
+            wal.push("-wal");
+            fs::metadata(wal).ok().map(|m| (m.len(), m.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map(|d|d.as_nanos())))
+        } else { None },
     })
 }
 
 fn refresh_history_file(
     history: &mut HistoryCache,
     path: &Path,
-    profile: &dyn backend::BackendProfile,
+    source: &dyn backend::UsageSource,
     fingerprint: FileFingerprint,
 ) -> bool {
-    let backend = profile.usage_key();
+    let backend = source.usage_key();
     let unchanged = history
         .files
         .get(path)
@@ -330,7 +345,7 @@ fn refresh_history_file(
         return false;
     }
 
-    let events = profile.parse_usage_file(path, fingerprint.modified_ms());
+    let events = source.parse_usage_file(path, fingerprint.modified_ms());
     history.files.insert(
         path.to_path_buf(),
         CachedHistoryFile {
@@ -472,6 +487,7 @@ fn finish_snapshot(
             ModelUsageDay {
                 total_tokens: daily_usage.get(&key).copied().unwrap_or(0),
                 date: key,
+                by_backend: HashMap::new(),
             }
         })
         .collect();
@@ -489,6 +505,20 @@ fn finish_snapshot(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wal_changes_invalidate_file_fingerprint() {
+        let dir=tempfile::tempdir().unwrap();
+        let db=dir.path().join("opencode.db");
+        let wal=dir.path().join("opencode.db-wal");
+        std::fs::write(&db,b"db").unwrap();
+        let before=file_fingerprint(&db).unwrap();
+        std::fs::write(&wal,b"new").unwrap();
+        let after=file_fingerprint(&db).unwrap();
+        assert_ne!(before,after);
+        std::fs::write(&wal,b"newer").unwrap();
+        assert_ne!(after,file_fingerprint(&db).unwrap());
+    }
+
     use super::*;
 
     #[test]
@@ -575,7 +605,10 @@ mod tests {
 
         let mut history = HistoryCache::default();
         let first_fingerprint = file_fingerprint(&path).unwrap();
-        let profile = backend::profile_for_key("codebuddy").unwrap();
+        let profile = *backend::usage_sources()
+            .iter()
+            .find(|s| s.usage_key() == "codebuddy")
+            .unwrap();
         assert!(refresh_history_file(
             &mut history,
             &path,
@@ -660,5 +693,41 @@ mod tests {
         assert_eq!(daily.get("2026-10-21"), Some(&7));
         assert_eq!(usage[&("tclaude".into(), "test-model".into())].total, 7);
         assert!(normalize_period("yesterday").is_err());
+    }
+
+    #[test]
+    fn antigravity_usage_source_scans_transcript_and_ignores_full_log() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "kode-model-usage-agy-{}-{unique}",
+            std::process::id()
+        ));
+        let logs = root.join("brain/conv-1/.system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        let transcript = logs.join("transcript.jsonl");
+        let full = logs.join("transcript_full.jsonl");
+        fs::write(
+            &transcript,
+            r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-06T12:17:31Z","model":"gemini-4-hydrogen-high","input_tokens":200,"cache_read_tokens":50,"output_tokens":30}"#,
+        )
+        .unwrap();
+        fs::write(&full, "{}").unwrap();
+
+        let source = *backend::usage_sources()
+            .iter()
+            .find(|s| s.usage_key() == "antigravity")
+            .expect("antigravity usage source");
+        assert!(source.usage_file_matches(&transcript));
+        assert!(!source.usage_file_matches(&full));
+
+        let mut history = HistoryCache::default();
+        let fp = file_fingerprint(&transcript).unwrap();
+        assert!(refresh_history_file(&mut history, &transcript, source, fp));
+        assert_eq!(history.files[&transcript].events.len(), 1);
+        assert_eq!(history.files[&transcript].events[0].usage.total, 280);
+        let _ = fs::remove_dir_all(&root);
     }
 }

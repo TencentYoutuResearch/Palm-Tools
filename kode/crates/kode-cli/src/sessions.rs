@@ -112,9 +112,11 @@ pub fn encode_id(id: &str) -> String {
 
 pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
     match command {
-        Sessions::List => {
-            print_json(bridge.request(Method::GET, "/api/v1/sessions", None).await?)
-        }
+        Sessions::List => print_json(
+            bridge
+                .request(Method::GET, "/api/v1/sessions", None)
+                .await?,
+        ),
         Sessions::Get { id } => {
             let encoded = encode_id(&id);
             print_json(
@@ -163,7 +165,8 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
                 .await?;
             if wait && has_prompt {
                 let target = session_handle_from_dto(&created)?;
-                let turn = wait_for_turn(bridge, &target, 0, Duration::from_secs(timeout_secs)).await?;
+                let turn =
+                    wait_for_turn(bridge, &target, 0, Duration::from_secs(timeout_secs)).await?;
                 print_json(json!({
                     "session": created,
                     "turn": turn,
@@ -180,7 +183,7 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
         } => {
             let encoded = encode_id(&id);
             let initial_cursor = if wait {
-                current_history_cursor(bridge, &encoded).await.unwrap_or(0)
+                current_history_cursor(bridge, &encoded).await?
             } else {
                 0
             };
@@ -365,14 +368,29 @@ fn session_handle_from_dto(dto: &Value) -> Result<String> {
 }
 
 async fn current_history_cursor(bridge: &Bridge, encoded_id: &str) -> Result<u64> {
-    let history = bridge
-        .request(
-            Method::GET,
-            &format!("/api/v1/sessions/{encoded_id}/history?from=0&limit=1000"),
-            None,
-        )
-        .await?;
-    Ok(history["next_from"].as_u64().unwrap_or(0))
+    let mut cursor = 0;
+    loop {
+        let history = bridge
+            .request(
+                Method::GET,
+                &format!("/api/v1/sessions/{encoded_id}/history?from={cursor}&limit=1000"),
+                None,
+            )
+            .await?;
+        let events = history["events"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("missing history events"))?;
+        let next = history["next_from"]
+            .as_u64()
+            .ok_or_else(|| anyhow::anyhow!("missing history cursor"))?;
+        if events.is_empty() {
+            return Ok(cursor.max(next));
+        }
+        if next <= cursor {
+            bail!("history cursor did not advance");
+        }
+        cursor = next;
+    }
 }
 
 async fn wait_for_turn(
@@ -385,6 +403,7 @@ async fn wait_for_turn(
     let started = Instant::now();
     let mut saw_activity = false;
     let mut saw_turn_end = false;
+    let mut turn_error: Option<String> = None;
     let mut last_agent_reply: Option<String> = None;
     let mut pending_interaction: Option<Value> = None;
 
@@ -442,6 +461,14 @@ async fn wait_for_turn(
                     "session.turn_finished" => {
                         saw_activity = true;
                         saw_turn_end = true;
+                        if payload["status"] == "failed" {
+                            turn_error = Some(
+                                payload["summary"]
+                                    .as_str()
+                                    .unwrap_or("Agent turn failed")
+                                    .to_owned(),
+                            );
+                        }
                     }
                     "session.status" => {
                         if matches!(payload["status"].as_str(), Some("busy" | "working")) {
@@ -453,7 +480,15 @@ async fn wait_for_turn(
             }
         }
         if let Some(next) = history["next_from"].as_u64() {
+            let advanced = next > cursor;
             cursor = next.max(cursor);
+            if advanced
+                && history["events"]
+                    .as_array()
+                    .is_some_and(|events| events.len() >= 200)
+            {
+                continue;
+            }
         }
 
         if let Some(interaction) = pending_interaction.take() {
@@ -486,25 +521,8 @@ async fn wait_for_turn(
                 && last_agent_reply.is_some());
 
         if settled {
-            if last_agent_reply.is_none() {
-                if let Ok(tr) = bridge
-                    .request(
-                        Method::GET,
-                        &format!("/api/v1/sessions/{encoded}/transcript"),
-                        None,
-                    )
-                    .await
-                {
-                    last_agent_reply = tr["messages"]
-                        .as_array()
-                        .and_then(|msgs| {
-                            msgs.iter()
-                                .rev()
-                                .find(|m| m["role"] == "agent" && m["kind"] == "text")
-                        })
-                        .and_then(|m| m["text"].as_str())
-                        .map(str::to_owned);
-                }
+            if let Some(error) = turn_error {
+                bail!("session '{raw_id}' turn failed: {error}");
             }
             return Ok(json!({
                 "ok": true,
@@ -523,4 +541,45 @@ async fn wait_for_turn(
         "timed out after {}s waiting for session '{raw_id}' turn to settle",
         timeout.as_secs()
     )
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+    use axum::{extract::Query, routing::get, Json, Router};
+    use std::collections::HashMap;
+
+    #[tokio::test]
+    async fn baseline_pages_to_end_and_empty_turn_does_not_replay_old_reply() {
+        let app = Router::new()
+            .route("/api/v1/sessions/test/history", get(|Query(q): Query<HashMap<String, u64>>| async move {
+                let from = q["from"];
+                let limit = q["limit"];
+                let events: Vec<Value> = if limit == 1000 {
+                    (from.max(1)..=1250).take(1000).map(|ts| json!({"ts":ts,"type":"message","payload":{"role":"agent","text":"old"}})).collect()
+                } else {
+                    assert_eq!(from, 1251);
+                    vec![json!({"ts":1251,"type":"tool_use","payload":{"name":"read"}}),
+                         json!({"ts":1252,"type":"session.turn_finished","payload":{"status":"completed"}})]
+                };
+                let next = events.last().map(|e| e["ts"].as_u64().unwrap() + 1).unwrap_or(from);
+                Json(json!({"events":events,"next_from":next}))
+            }))
+            .route("/api/v1/sessions/test", get(|| async { Json(json!({"status":"idle","id":1})) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bridge = Bridge {
+            client: reqwest::Client::new(),
+            host: format!("http://{}", listener.local_addr().unwrap()),
+            token: Some("test-token".into()),
+        };
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cursor = current_history_cursor(&bridge, "test").await.unwrap();
+        assert_eq!(cursor, 1251);
+        let result = wait_for_turn(&bridge, "test", cursor, Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert!(result["reply"].is_null());
+        assert!(current_history_cursor(&bridge, "missing").await.is_err());
+        server.abort();
+    }
 }

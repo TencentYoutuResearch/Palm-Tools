@@ -14,6 +14,8 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
+import 'package:path_provider/path_provider.dart';
 import 'acp_form_card.dart';
 import 'session_model_sheet.dart';
 
@@ -127,6 +129,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   /// ListView 控制器,加载完历史 / 收到新事件时自动滚到底
   final _scrollCtrl = ScrollController();
   bool _showScrollToBottom = false;
+  bool _newMessages = false;
   bool _keepBottomPinnedForKeyboard = false;
   int _scrollRequestGeneration = 0;
   late final SessionUnreadCountNotifier _unreadCountNotifier;
@@ -349,10 +352,14 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     if (!_scrollCtrl.hasClients) return;
     final shouldShow = _scrollCtrl.position.extentAfter > _bottomThreshold;
     if (shouldShow == _showScrollToBottom || !mounted) return;
-    setState(() => _showScrollToBottom = shouldShow);
+    setState(() {
+      _showScrollToBottom = shouldShow;
+      if (!shouldShow) _newMessages = false;
+    });
   }
 
   void _jumpToLatestMessage() {
+    setState(() => _newMessages = false);
     _scrollToBottom();
   }
 
@@ -367,7 +374,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         // providers.dart 里的 SessionAttentionNotifier 监听并清除 — 那是 server
         // 在 PTY 屏幕检测到 prompt 真消失时发出的、唯一可信的"已回应"信号。
         if (mounted) {
-          setState(() => _ingest(env, live: true));
+          setState(() {
+            _ingest(env, live: true);
+            if (_showScrollToBottom && env.type == "message") {
+              _newMessages = true;
+            }
+          });
           // 仅当用户已在底部 ±60px 时自动跟随;否则保留滚动位置
           if (_scrollCtrl.hasClients) {
             final pos = _scrollCtrl.position;
@@ -829,6 +841,88 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     }
   }
 
+  Future<void> _sessionActions(String title, String? cwd, String status) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(title: Text(title), subtitle: Text(status)),
+            if (cwd != null && cwd.isNotEmpty)
+              ListTile(
+                title: Text(cwd),
+                trailing: const Icon(Icons.copy),
+                onTap: () => Navigator.pop(ctx, 'copy'),
+              ),
+            ListTile(
+              title: const Text('Rename session'),
+              onTap: () => Navigator.pop(ctx, 'rename'),
+            ),
+            ListTile(
+              title: const Text('Refresh history'),
+              onTap: () => Navigator.pop(ctx, 'refresh'),
+            ),
+            if (cwd != null && cwd.isNotEmpty)
+              ListTile(
+                title: const Text('New session in this folder'),
+                onTap: () => Navigator.pop(ctx, 'new'),
+              ),
+            ListTile(
+              title: const Text('Delete session'),
+              onTap: () => Navigator.pop(ctx, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    switch (action) {
+      case 'copy':
+        await Clipboard.setData(ClipboardData(text: cwd!));
+      case 'rename':
+        await _renameSession(title);
+      case 'refresh':
+        await _loadHistory();
+      case 'new':
+        context.push(
+          Uri(path: '/sessions/new', queryParameters: {'cwd': cwd!}).toString(),
+        );
+      case 'delete':
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Delete session?'),
+            content: const Text(
+              'This session will be stopped on the desktop. This cannot be undone.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Delete'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true || !mounted) return;
+        try {
+          await ref.read(sessionsProvider.notifier).delete(widget.sessionId);
+          if (mounted) context.go('/sessions');
+        } catch (e) {
+          if (mounted) {
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text('$e')));
+          }
+        }
+    }
+  }
+
   /// A child session opens as its own conversation, with its own pill.
   void _openChildSession(int id) {
     _dismissKeyboard();
@@ -870,6 +964,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       sessionAttentionProvider.select((m) => m[widget.sessionId]),
     );
 
+    final disconnected = ref.watch(eventStreamProvider).hasError;
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final relay = _RelayContext(
@@ -946,22 +1041,41 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                   ),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: _SessionHeaderTitle(
-                      session: summary,
-                      backendKey: backendKey,
-                      title: displayTitle,
-                      status: sessionStatus,
-                      cwd: cwd,
+                    child: InkWell(
+                      onTap: () =>
+                          _sessionActions(displayTitle, cwd, sessionStatus),
+                      child: _SessionHeaderTitle(
+                        session: summary,
+                        backendKey: backendKey,
+                        title: displayTitle,
+                        status: sessionStatus,
+                        cwd: cwd,
+                      ),
                     ),
                   ),
-                  IconButton(
-                    tooltip: 'Rename session',
-                    onPressed: () => _renameSession(displayTitle),
-                    icon: const Icon(Icons.edit_outlined, size: 19),
+                  GlassSurface(
+                    radius: 28,
+                    blur: true,
+                    floating: true,
+                    child: IconButton(
+                      tooltip: 'Session info and actions',
+                      onPressed: () =>
+                          _sessionActions(displayTitle, cwd, sessionStatus),
+                      icon: const Icon(Icons.more_horiz_rounded),
+                    ),
                   ),
                 ],
               ),
-              if (attentionKind != null) _AttentionBanner(kind: attentionKind),
+              if (disconnected)
+                const Padding(
+                  padding: EdgeInsets.all(4),
+                  child: Text("Reconnecting to desktop…"),
+                ),
+              if (attentionKind != null)
+                _AttentionBanner(
+                  kind: attentionKind,
+                  onTap: _jumpToLatestMessage,
+                ),
             ],
           ),
           aboveComposer: SessionSubagentsBar(
@@ -971,7 +1085,8 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               sessionList,
               fromHistory: subagentsFromEvents([
                 for (final item in _items)
-                  if (item.type == 'tool_use') (item.type, item.ts, item.payload),
+                  if (item.type == 'tool_use')
+                    (item.type, item.ts, item.payload),
               ]),
             ),
             onOpenSession: _openChildSession,
@@ -1001,7 +1116,13 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                   radius: 28,
                   blur: true,
                   floating: true,
-                  child: _ScrollToBottomButton(onPressed: _jumpToLatestMessage),
+                  child: _newMessages
+                      ? TextButton.icon(
+                          onPressed: _jumpToLatestMessage,
+                          icon: const Icon(Icons.arrow_downward),
+                          label: const Text("New messages"),
+                        )
+                      : _ScrollToBottomButton(onPressed: _jumpToLatestMessage),
                 )
               : null,
           transcriptBuilder: (padding) => !_historyLoaded && _items.isEmpty
@@ -1049,28 +1170,34 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                     }
                     return false;
                   },
-                  child: ListView.builder(
-                    key: const ValueKey('session-transcript'),
-                    controller: _scrollCtrl,
-                    keyboardDismissBehavior:
-                        ScrollViewKeyboardDismissBehavior.onDrag,
-                    padding: padding,
-                    itemCount: entries.length,
-                    // History/live events can insert before an active answer,
-                    // and discarding an outbound message shifts later rows.
-                    findChildIndexCallback: (key) =>
-                        key is ValueKey<String> ? entryIndex[key.value] : null,
-                    itemBuilder: (_, i) {
-                      return KeyedSubtree(
-                        key: ValueKey(entries[i].key),
-                        child: _buildEntry(
-                          entries[i],
-                          backendKey: backendKey,
-                          outboundMessages: queuedMessages,
-                          relay: relay,
-                        ),
-                      );
-                    },
+                  child: RefreshIndicator(
+                    onRefresh: _loadHistory,
+                    edgeOffset: padding.top,
+                    child: ListView.builder(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      key: const ValueKey('session-transcript'),
+                      controller: _scrollCtrl,
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: padding,
+                      itemCount: entries.length,
+                      // History/live events can insert before an active answer,
+                      // and discarding an outbound message shifts later rows.
+                      findChildIndexCallback: (key) => key is ValueKey<String>
+                          ? entryIndex[key.value]
+                          : null,
+                      itemBuilder: (_, i) {
+                        return KeyedSubtree(
+                          key: ValueKey(entries[i].key),
+                          child: _buildEntry(
+                            entries[i],
+                            backendKey: backendKey,
+                            outboundMessages: queuedMessages,
+                            relay: relay,
+                          ),
+                        );
+                      },
+                    ),
                   ),
                 ),
         ),
@@ -1129,6 +1256,56 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     }
   }
 
+  Future<void> _previewFile(String raw) async {
+    final id = widget.sessionId;
+    final api = ref.read(apiClientProvider);
+    if (api == null) return;
+    Directory? directory;
+    try {
+      var path = raw;
+      if (raw.startsWith('file:///')) {
+        path = Uri.parse(raw).toFilePath();
+      } else if (!RegExp(r'^[A-Za-z]:[\\/]').hasMatch(raw)) {
+        final uri = Uri.tryParse(raw);
+        if (uri == null || uri.hasScheme || uri.hasAuthority) return;
+        path = Uri.decodeComponent(raw.split('#').first);
+      }
+      final name = path.split(RegExp(r'[\\/]')).last;
+      if (name.isEmpty || name == '.' || name == '..') return;
+      directory = await (await getTemporaryDirectory()).createTemp(
+        'kode-preview-',
+      );
+      final copy = File('${directory.path}/$name');
+      final sink = copy.openWrite();
+      try {
+        await api.downloadPreview(id, path, sink);
+      } finally {
+        await sink.close();
+      }
+      final size = await copy.length();
+      if (mounted &&
+          widget.sessionId == id &&
+          identical(ref.read(apiClientProvider), api)) {
+        await openLocalAttachment(
+          context,
+          path: copy.path,
+          name: name,
+          size: size,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Preview unavailable: $e')));
+      }
+    } finally {
+      if (directory != null) {
+        await directory.delete(recursive: true).catchError((_) => directory!);
+      }
+    }
+  }
+
   Widget _buildItem(
     _Item item, {
     int? turnDurationMs,
@@ -1172,6 +1349,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               }).firstOrNull
             : null;
         return _MessageBubble(
+          openFile: _previewFile,
           role: role,
           text: text,
           images: SessionImageRef.listFrom(item.payload['images']),
@@ -1288,7 +1466,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       if (!expanded) ...[
-                        if (_listening) _voiceButton() else _attachButton(),
+                        _attachButton(),
                         const SizedBox(width: 7),
                       ],
                       Expanded(
@@ -1325,17 +1503,14 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                         ),
                       ),
                       if (!expanded) ...[
+                        _voiceButton(),
                         const SizedBox(width: 7),
                         _composerCommitButton(working, value.text),
                       ],
                     ],
                   ),
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 160),
-                    switchInCurve: Curves.easeOut,
-                    switchOutCurve: Curves.easeIn,
-                    transitionBuilder: (child, animation) =>
-                        FadeTransition(opacity: animation, child: child),
+                  KeyedSubtree(
+                    key: const ValueKey("composer-controls-slot"),
                     child: expanded
                         ? Padding(
                             key: const ValueKey('session-composer-controls'),
@@ -1645,11 +1820,7 @@ class _VoiceInputRail extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
-                          Icons.translate_rounded,
-                          size: 13,
-                          color: accent,
-                        ),
+                        Icon(Icons.translate_rounded, size: 13, color: accent),
                         const SizedBox(width: 4),
                         Text(
                           nextLanguageLabel,
@@ -1698,11 +1869,7 @@ class _VoiceActivityMeter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final clamped = level.clamp(0.0, 1.0);
-    final heights = <double>[
-      6 + clamped * 6,
-      9 + clamped * 9,
-      6 + clamped * 7,
-    ];
+    final heights = <double>[6 + clamped * 6, 9 + clamped * 9, 6 + clamped * 7];
     return SizedBox(
       width: 18,
       height: 18,
@@ -1748,8 +1915,8 @@ class _SessionHeaderTitle extends StatelessWidget {
     final botTagline = session?.botTagline?.trim();
     final headerTitle =
         (botLabel != null && botLabel.isNotEmpty && session?.botKind == 'main')
-            ? botLabel
-            : title;
+        ? botLabel
+        : title;
     final subtitle = (botTagline != null && botTagline.isNotEmpty)
         ? botTagline
         : cwd;
@@ -1799,7 +1966,7 @@ class _SessionHeaderTitle extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: colors.onSurfaceVariant,
-                            fontSize: 9.5,
+                            fontSize: 11.5,
                             fontFamily: 'Menlo',
                             fontWeight: FontWeight.w600,
                           ),
@@ -1844,6 +2011,7 @@ class _ScrollToBottomButton extends StatelessWidget {
 /// the agent's reply as full-width markdown with a quiet tail (time, turn
 /// duration, copy). No avatars or role labels.
 class _MessageBubble extends StatelessWidget {
+  final ValueChanged<String>? openFile;
   final String role;
   final String text;
   final List<SessionImageRef> images;
@@ -1855,6 +2023,7 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback? onDiscard;
 
   const _MessageBubble({
+    this.openFile,
     required this.role,
     required this.text,
     this.images = const [],
@@ -1880,7 +2049,7 @@ class _MessageBubble extends StatelessWidget {
         color: colors.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(10),
       ),
-      codeblockPadding: const EdgeInsets.all(10),
+      codeblockPadding: const EdgeInsets.all(14),
       blockquotePadding: const EdgeInsets.only(left: 10),
       blockquoteDecoration: BoxDecoration(
         border: Border(
@@ -1956,6 +2125,9 @@ class _MessageBubble extends StatelessWidget {
           if (text.isNotEmpty)
             MarkdownBody(
               data: normalizeMessageMarkdown(text),
+              onTapLink: (_, href, _) {
+                if (href != null) openFile?.call(href);
+              },
               selectable: true,
               styleSheet: _markdown(colors, identity.accent),
             ),
@@ -1968,14 +2140,7 @@ class _MessageBubble extends StatelessWidget {
             children: [
               if (tail.isNotEmpty) Text(tail, style: muted),
               if (text.isNotEmpty)
-                IconButton(
-                  tooltip: 'Copy reply',
-                  visualDensity: VisualDensity.compact,
-                  iconSize: 16,
-                  color: colors.onSurfaceVariant,
-                  icon: const Icon(Icons.copy_rounded),
-                  onPressed: () => Clipboard.setData(ClipboardData(text: text)),
-                ),
+                CopyFeedbackButton(text: text, tooltip: 'Copy reply'),
             ],
           ),
         ],
@@ -2025,6 +2190,9 @@ class _MessageBubble extends StatelessWidget {
                 ),
                 child: MarkdownBody(
                   data: normalizeMessageMarkdown(message.text),
+                  onTapLink: (_, href, _) {
+                    if (href != null) openFile?.call(href);
+                  },
                   selectable: true,
                   styleSheet: _markdown(colors, colors.primary),
                 ),
@@ -2035,7 +2203,10 @@ class _MessageBubble extends StatelessWidget {
               constraints: BoxConstraints(maxWidth: maxWidth),
               child: Padding(
                 padding: EdgeInsets.only(top: message.text.isEmpty ? 0 : 6),
-                child: MessageAttachments(attachments: message.attachments),
+                child: MessageAttachments(
+                  attachments: message.attachments,
+                  openRemote: openFile,
+                ),
               ),
             ),
           if (images.isNotEmpty)
@@ -2734,106 +2905,24 @@ class _ModeMenuItem extends StatelessWidget {
 /// 详情屏顶部 attention banner — 当前 session prompt 还卡着没解除时显示。
 /// 点 Submit 后 _submit / _respond 已乐观清掉,server scan_loop 兜底确认。
 /// 用户被引导滚到下面找 ask/plan 卡片回答。
-class _AttentionBanner extends StatefulWidget {
-  final String kind; // 'ask' | 'plan'
-  const _AttentionBanner({required this.kind});
+class _AttentionBanner extends StatelessWidget {
+  const _AttentionBanner({required this.kind, required this.onTap});
+  final String kind;
+  final VoidCallback onTap;
   @override
-  State<_AttentionBanner> createState() => _AttentionBannerState();
-}
-
-class _AttentionBannerState extends State<_AttentionBanner>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1100),
-    )..repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final isPlan = widget.kind == 'plan';
-    final color = KillLaColors.attention(widget.kind);
-    final reduce = MediaQuery.disableAnimationsOf(context);
-    final badge = Container(
-      width: 24,
-      height: 24,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(7),
-        border: Border.all(color: KillLaColors.borderStrong),
+  Widget build(BuildContext context) => GlassSurface(
+    radius: 20,
+    child: ListTile(
+      onTap: onTap,
+      leading: Icon(
+        Icons.notifications_active_outlined,
+        color: KillLaColors.attention(kind),
       ),
-      child: Text(
-        isPlan ? '!' : '?',
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 14,
-          fontWeight: FontWeight.w900,
-        ),
+      title: Text(
+        kind == 'plan' ? 'Plan awaiting decision' : 'Waiting for your response',
       ),
-    );
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.16),
-        border: Border(
-          top: BorderSide(color: color, width: 2),
-          bottom: BorderSide(color: color, width: 2),
-        ),
-      ),
-      child: Row(
-        children: [
-          if (reduce)
-            badge
-          else
-            ScaleTransition(
-              scale: Tween(
-                begin: 1.0,
-                end: 1.20,
-              ).chain(CurveTween(curve: Curves.easeInOut)).animate(_ctrl),
-              child: badge,
-            ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  isPlan
-                      ? 'PLAN AWAITING DECISION'
-                      : 'WAITING FOR YOUR RESPONSE',
-                  style: TextStyle(
-                    color: color,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 1.2,
-                  ),
-                ),
-                Text(
-                  isPlan
-                      ? 'Scroll down and Accept or Reject the plan to continue.'
-                      : 'Scroll down and answer the prompt to continue.',
-                  style: TextStyle(
-                    color: color.withValues(alpha: 0.85),
-                    fontSize: 11,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+      subtitle: const Text('Jump to the request'),
+      trailing: const Icon(Icons.arrow_downward),
+    ),
+  );
 }

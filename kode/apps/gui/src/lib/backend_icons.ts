@@ -6,6 +6,8 @@ export type BackendIconProfile = {
 }
 
 const ICONS: Record<string, Omit<BackendIconProfile, 'fallback'>> = {
+  dsh: { asset: null, tint: '#5688E9', monochrome: true },
+  'deepseek-harness': { asset: null, tint: '#5688E9', monochrome: true },
   codebuddy: { asset: 'codebuddy', tint: null, monochrome: false },
   tcodebuddy: { asset: 'codebuddy', tint: null, monochrome: false },
   claude: { asset: 'claudecode', tint: '#D97757', monochrome: false },

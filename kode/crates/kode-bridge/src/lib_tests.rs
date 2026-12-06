@@ -1108,3 +1108,25 @@ fn detect_mode_reads_claude_cycle_footers() {
         assert_eq!(detect_mode(footer), Some(mode), "{footer}");
     }
 }
+
+
+#[test]
+fn history_cursor_does_not_skip_same_millisecond_events_or_acp_revisions() {
+    let bus = BridgeBus::new();
+    let mut first = EventEnvelope::new(1, "message", json!({"source":"acp","id":"one","text":"partial"}));
+    first.ts = 100;
+    bus.emit(first.clone());
+    let mut tool = EventEnvelope::new(1, "tool_use", json!({"name":"read"}));
+    tool.ts = 100;
+    bus.emit(tool);
+    let page = bus.history_for(1, 0, 1);
+    assert_eq!(page[0].ts, 100);
+    let cursor = page[0].ts + 1;
+    first.payload["text"] = json!("final");
+    bus.emit(first);
+    let rest = bus.history_for(1, cursor, 10);
+    assert_eq!(rest.len(), 2);
+    assert_eq!(rest[0].r#type, "tool_use");
+    assert_eq!(rest[1].payload["text"], "final");
+    assert!(rest[0].ts < rest[1].ts);
+}

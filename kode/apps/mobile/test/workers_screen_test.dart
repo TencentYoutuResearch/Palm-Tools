@@ -72,6 +72,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.byType(RefreshIndicator), findsOneWidget);
     await tester.tap(find.text('Lab PC'));
     await tester.pumpAndSettle();
 

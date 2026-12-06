@@ -274,8 +274,7 @@ async fn main() -> Result<()> {
     }
 
     let Cli { host, command } = Cli::parse();
-    let bridge = Bridge::connect(host).await?;
-    match command {
+    let command = match command {
         Command::Headless {
             bind,
             relay,
@@ -291,7 +290,7 @@ async fn main() -> Result<()> {
                     default
                 }
             });
-            kode_bridge::run_headless(bind, |cloud, pairings, actual| async move {
+            return kode_bridge::run_headless(bind, |cloud, pairings, actual| async move {
                 if interactive || relay.is_some() {
                     let relay = cloud.relay_url(relay).map_err(anyhow::Error::msg)?;
                     if !cloud.signed_in(&relay) {
@@ -320,8 +319,13 @@ async fn main() -> Result<()> {
                 }
                 Ok(())
             })
-            .await
+            .await;
         }
+        command => command,
+    };
+    let bridge = Bridge::connect(host).await?;
+    match command {
+        Command::Headless { .. } => unreachable!(),
         Command::Login { relay, palm } => {
             let cloud = local_cloud();
             let relay = cloud.relay_url(relay).map_err(anyhow::Error::msg)?;

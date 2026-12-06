@@ -98,34 +98,40 @@ class _DisclosureHeader extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: onTap,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 36),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
-            child: Row(
-              children: [
-                Icon(icon, size: 16, color: iconColor ?? muted),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: PulseText(
-                    title,
-                    active: live,
-                    style: TextStyle(
-                      color: muted,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: colors.surfaceContainerHighest.withValues(alpha: .35),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 36),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+              child: Row(
+                children: [
+                  Icon(icon, size: 16, color: iconColor ?? muted),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: PulseText(
+                      title,
+                      active: live,
+                      style: TextStyle(
+                        color: muted,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 2),
-                Icon(
-                  open
-                      ? Icons.keyboard_arrow_up_rounded
-                      : Icons.keyboard_arrow_down_rounded,
-                  size: 18,
-                  color: muted,
-                ),
-              ],
+                  const SizedBox(width: 2),
+                  Icon(
+                    open
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 18,
+                    color: muted,
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -368,14 +374,7 @@ class _OutputBlockState extends State<OutputBlock> {
                   ),
                 ),
               ),
-              IconButton(
-                tooltip: 'Copy output',
-                visualDensity: VisualDensity.compact,
-                iconSize: 16,
-                icon: const Icon(Icons.copy_rounded),
-                onPressed: () =>
-                    Clipboard.setData(ClipboardData(text: widget.text)),
-              ),
+              CopyFeedbackButton(text: widget.text, tooltip: 'Copy output'),
             ],
           ),
           Padding(
@@ -544,4 +543,47 @@ class _RunningRowState extends State<RunningRow> {
       ),
     );
   }
+}
+
+class CopyFeedbackButton extends StatefulWidget {
+  const CopyFeedbackButton({
+    super.key,
+    required this.text,
+    required this.tooltip,
+  });
+  final String text;
+  final String tooltip;
+  @override
+  State<CopyFeedbackButton> createState() => _CopyFeedbackButtonState();
+}
+
+class _CopyFeedbackButtonState extends State<CopyFeedbackButton> {
+  Timer? _timer;
+  bool _copied = false;
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: _copied ? 'Copied' : widget.tooltip,
+    iconSize: 16,
+    visualDensity: VisualDensity.compact,
+    icon: Icon(
+      _copied ? Icons.check_rounded : Icons.copy_rounded,
+      color: _copied ? Colors.green : null,
+    ),
+    onPressed: () async {
+      await Clipboard.setData(ClipboardData(text: widget.text));
+      if (!mounted) return;
+      unawaited(HapticFeedback.lightImpact());
+      setState(() => _copied = true);
+      _timer?.cancel();
+      _timer = Timer(const Duration(milliseconds: 1500), () {
+        if (mounted) setState(() => _copied = false);
+      });
+    },
+  );
 }

@@ -35,11 +35,9 @@ final class SpeechBridge: NSObject {
 
   private var currentRequest: SFSpeechAudioBufferRecognitionRequest?
   private var currentTask: SFSpeechRecognitionTask?
-  private var retiringTasks: [Int: (SFSpeechAudioBufferRecognitionRequest, SFSpeechRecognitionTask)] = [:]
   private var segmentStates: [Int: SegmentState] = [:]
 
   private var maxDurationTimer: DispatchSourceTimer?
-  private var pauseRolloverTimer: DispatchSourceTimer?
   private var retryWorkItem: DispatchWorkItem?
 
   private var consecutiveImmediateFailures = 0
@@ -47,7 +45,6 @@ final class SpeechBridge: NSObject {
   private var interruptionObserver: NSObjectProtocol?
 
   private let maxSegmentDuration: TimeInterval = 46.0
-  private let pauseRolloverDelay: TimeInterval = 1.8
 
   private struct SegmentState {
     var subIndex: Int = 0
@@ -140,9 +137,12 @@ final class SpeechBridge: NSObject {
     contextualStrings: [String],
     result: @escaping FlutterResult
   ) {
+    sessionGeneration += 1
+    let generation = sessionGeneration
     ensurePermissions { [weak self] granted in
       DispatchQueue.main.async {
         guard let self else { return }
+        guard self.sessionGeneration == generation else { result(["ok": false, "errorCode": "cancelled"]); return }
         guard granted else {
           result([
             "ok": false,
@@ -288,9 +288,8 @@ final class SpeechBridge: NSObject {
 
   private func processAudioBuffer(_ buffer: AVAudioPCMBuffer) {
     requestLock.lock()
-    let activeReq = currentRequest
+    currentRequest?.append(buffer)
     requestLock.unlock()
-    activeReq?.append(buffer)
 
     let now = CFAbsoluteTimeGetCurrent()
     guard now - lastSoundEmitTimestamp >= 0.14 else { return }
@@ -316,7 +315,7 @@ final class SpeechBridge: NSObject {
     }
   }
 
-  private func startNextRecognitionSegment(generation: Int) {
+  private func startNextRecognitionSegment(generation: Int, drainPrevious: Bool = false) {
     guard sessionActive, generation == sessionGeneration, let speechRecognizer = recognizer else {
       return
     }
@@ -325,13 +324,7 @@ final class SpeechBridge: NSObject {
     retryWorkItem?.cancel()
     retryWorkItem = nil
 
-    // Retire the previous active segment cleanly so any trailing punctuation
-    // update can still arrive while new audio immediately flows into the new
-    // request.
     let prevMajorId = activeSegmentMajorId
-    let prevTask = currentTask
-    requestLock.lock()
-    let prevRequest = currentRequest
     let newRequest = SFSpeechAudioBufferRecognitionRequest()
     newRequest.shouldReportPartialResults = true
     newRequest.requiresOnDeviceRecognition = false
@@ -342,19 +335,20 @@ final class SpeechBridge: NSObject {
     if !contextualStrings.isEmpty {
       newRequest.contextualStrings = contextualStrings
     }
+    requestLock.lock()
+    let prevRequest = currentRequest
     currentRequest = newRequest
     requestLock.unlock()
 
-    if prevMajorId > 0, let prevRequest, let prevTask {
-      prevRequest.endAudio()
-      prevTask.finish()
-      retiringTasks[prevMajorId] = (prevRequest, prevTask)
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-        guard let self, let retired = self.retiringTasks.removeValue(forKey: prevMajorId) else {
-          return
-        }
-        retired.1.cancel()
-      }
+    // At the duration boundary, buffer incoming audio in the next request
+    // while the old task delivers its final words.
+    let previousTask = currentTask
+    prevRequest?.endAudio()
+    if drainPrevious {
+      previousTask?.finish()
+    } else {
+      previousTask?.cancel()
+      segmentStates.removeValue(forKey: prevMajorId)
     }
 
     majorSegmentId += 1
@@ -362,18 +356,29 @@ final class SpeechBridge: NSObject {
     activeSegmentMajorId = segmentMajor
     segmentStates[segmentMajor] = SegmentState()
 
-    let task = speechRecognizer.recognitionTask(with: newRequest) { [weak self] result, error in
-      DispatchQueue.main.async {
-        self?.handleRecognitionCallback(
-          generation: generation,
-          majorId: segmentMajor,
-          result: result,
-          error: error
-        )
+    let beginTask = { [weak self] in
+      guard let self, self.sessionActive, self.sessionGeneration == generation,
+        self.activeSegmentMajorId == segmentMajor else { return }
+      previousTask?.cancel()
+      self.segmentStates.removeValue(forKey: prevMajorId)
+      let task = speechRecognizer.recognitionTask(with: newRequest) { [weak self] result, error in
+        DispatchQueue.main.async {
+          self?.handleRecognitionCallback(
+            generation: generation,
+            majorId: segmentMajor,
+            result: result,
+            error: error
+          )
+        }
       }
+      self.currentTask = task
+      self.scheduleMaxDurationRollover(generation: generation, majorId: segmentMajor)
     }
-    currentTask = task
-    scheduleMaxDurationRollover(generation: generation, majorId: segmentMajor)
+    if drainPrevious {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: beginTask)
+    } else {
+      beginTask()
+    }
   }
 
   private func handleRecognitionCallback(
@@ -391,10 +396,7 @@ final class SpeechBridge: NSObject {
       let rawText = result.bestTranscription.formattedString
       let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
 
-      var hitUtteranceBoundary = result.isFinal
-      if #available(iOS 14.0, *), result.speechRecognitionMetadata != nil {
-        hitUtteranceBoundary = true
-      }
+      let hitUtteranceBoundary = result.isFinal
 
       if !trimmed.isEmpty {
         consecutiveImmediateFailures = 0
@@ -411,20 +413,15 @@ final class SpeechBridge: NSObject {
           state.lastText = ""
         }
 
-        let changed = (trimmed != state.lastText)
         state.lastText = trimmed
         let currentKey = state.segmentKey(for: majorId)
         emitSegment(segmentId: currentKey, text: trimmed, isFinal: hitUtteranceBoundary)
 
-        if isActiveSegment && !hitUtteranceBoundary && changed {
-          schedulePauseRollover(generation: generation, majorId: majorId)
-        }
       }
 
       if hitUtteranceBoundary {
         state.finalized = true
         segmentStates[majorId] = state
-        retiringTasks.removeValue(forKey: majorId)
         if isActiveSegment {
           startNextRecognitionSegment(generation: generation)
         }
@@ -444,7 +441,6 @@ final class SpeechBridge: NSObject {
         )
       }
       segmentStates[majorId] = state
-      retiringTasks.removeValue(forKey: majorId)
 
       guard isActiveSegment else { return }
       handleSegmentError(generation: generation, state: state, error: nsError)
@@ -486,7 +482,8 @@ final class SpeechBridge: NSObject {
     }
 
     consecutiveImmediateFailures += 1
-    if consecutiveImmediateFailures >= 6 {
+    let transient = [203, 216, 301, 1100, 1101, 1107].contains(code)
+    if consecutiveImmediateFailures >= 6 && !transient {
       teardownSession(cancelTasks: true)
       channel.invokeMethod(
         "onError",
@@ -499,7 +496,7 @@ final class SpeechBridge: NSObject {
       return
     }
 
-    let delay = min(0.25 * Double(consecutiveImmediateFailures), 1.0)
+    let delay = min(0.25 * Double(consecutiveImmediateFailures), 2.0)
     let work = DispatchWorkItem { [weak self] in
       self?.startNextRecognitionSegment(generation: generation)
     }
@@ -517,33 +514,15 @@ final class SpeechBridge: NSObject {
         generation == self.sessionGeneration,
         majorId == self.activeSegmentMajorId
       else { return }
-      self.startNextRecognitionSegment(generation: generation)
+      self.startNextRecognitionSegment(generation: generation, drainPrevious: true)
     }
     maxDurationTimer = timer
-    timer.resume()
-  }
-
-  private func schedulePauseRollover(generation: Int, majorId: Int) {
-    pauseRolloverTimer?.cancel()
-    let timer = DispatchSource.makeTimerSource(queue: .main)
-    timer.schedule(deadline: .now() + pauseRolloverDelay)
-    timer.setEventHandler { [weak self] in
-      guard let self,
-        self.sessionActive,
-        generation == self.sessionGeneration,
-        majorId == self.activeSegmentMajorId
-      else { return }
-      self.startNextRecognitionSegment(generation: generation)
-    }
-    pauseRolloverTimer = timer
     timer.resume()
   }
 
   private func cancelRolloverTimers() {
     maxDurationTimer?.cancel()
     maxDurationTimer = nil
-    pauseRolloverTimer?.cancel()
-    pauseRolloverTimer = nil
   }
 
   private func emitSegment(segmentId: Int, text: String, isFinal: Bool) {
@@ -585,20 +564,11 @@ final class SpeechBridge: NSObject {
     if cancelTasks {
       activeReq?.endAudio()
       currentTask?.cancel()
-      for (_, pair) in retiringTasks {
-        pair.0.endAudio()
-        pair.1.cancel()
-      }
     } else {
       activeReq?.endAudio()
       currentTask?.finish()
-      for (_, pair) in retiringTasks {
-        pair.0.endAudio()
-        pair.1.finish()
-      }
     }
     currentTask = nil
-    retiringTasks.removeAll()
     segmentStates.removeAll()
 
     if let engine = audioEngine {

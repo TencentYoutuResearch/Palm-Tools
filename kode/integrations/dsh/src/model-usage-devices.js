@@ -80,14 +80,22 @@ export async function collectDeviceUsage(backend, hosts, query, requireEnd, loca
     const tag = row => ({ ...row, source: id })
     for (const row of snapshot.rows ?? []) result.rows.push(tag(row))
     for (const field of totalFields) result.totals[field] += snapshot.totals?.[field] ?? 0
-    for (const day of snapshot.daily ?? []) daily.set(day.date, (daily.get(day.date) ?? 0) + day.total_tokens)
+    for (const day of snapshot.daily ?? []) {
+      const entry = daily.get(day.date) ?? { date: day.date, total_tokens: 0, by_backend: Object.create(null) }
+      entry.total_tokens += day.total_tokens
+      for (const [backend, count] of Object.entries(day.by_backend ?? {})) entry.by_backend[backend] = (entry.by_backend[backend] ?? 0) + count
+      daily.set(day.date, entry)
+    }
     for (const bucket of snapshot.timeline ?? []) {
       if (!timeline.has(bucket.date)) timeline.set(bucket.date, [])
       timeline.get(bucket.date).push(...bucket.rows.map(tag))
     }
   }
   result.totals.cost_usd = Number(result.totals.cost_usd.toFixed(6))
-  result.daily = [...daily.keys()].sort().map(date => ({ date, total_tokens: daily.get(date) }))
+  result.daily = [...daily.keys()].sort().map(date => {
+    const day = daily.get(date)
+    return Object.keys(day.by_backend).length ? { ...day, by_backend: { ...day.by_backend } } : { date, total_tokens: day.total_tokens }
+  })
   result.timeline = [...timeline.keys()].sort().map(date => ({ date, rows: timeline.get(date) }))
   return result
 }

@@ -75,7 +75,8 @@ final _routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/sessions', builder: (_, _) => const SessionsScreen()),
       GoRoute(
         path: '/sessions/new',
-        builder: (_, _) => const NewSessionScreen(),
+        builder: (_, state) =>
+            NewSessionScreen(initialCwd: state.uri.queryParameters['cwd']),
       ),
       GoRoute(
         path: '/sessions/:id',

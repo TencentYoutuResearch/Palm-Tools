@@ -37,6 +37,8 @@ void main() {
       ),
     );
 
+    expect(find.byType(RefreshIndicator), findsOneWidget);
+    expect(find.text('Paired devices'), findsOneWidget);
     expect(find.text('Office Mac'), findsOneWidget);
     expect(find.text('Home Mac'), findsOneWidget);
     expect(find.text('office.example.com · Current'), findsOneWidget);

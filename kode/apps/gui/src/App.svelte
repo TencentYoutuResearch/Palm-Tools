@@ -2903,7 +2903,7 @@
   </div>
 {/snippet}
 
-<svelte:window ondragend={() => { dragOver = false }} onmousemove={settleDragOver} onpointerdown={settleDragOver} onfocus={settleDragOver} onkeydown={onKey} oncontextmenu={onContextMenu} onmessage={onSpecOpsMessage} onclick={onGlobalClick} />
+<svelte:window ondragover={(event) => { if (hasExternalFileDrag([...(event.dataTransfer?.types ?? [])])) event.preventDefault() }} ondrop={(event) => { if (!event.defaultPrevented) onOverlayDrop(event) }} ondragend={() => { dragOver = false }} onmousemove={settleDragOver} onpointerdown={settleDragOver} onfocus={settleDragOver} onkeydown={onKey} oncontextmenu={onContextMenu} onmessage={onSpecOpsMessage} onclick={onGlobalClick} />
 
 {#snippet modeSwitcher(variant: 'full' | 'icon', placement: 'below' | 'right')}
   <ModeSwitcher

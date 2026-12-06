@@ -49,3 +49,6 @@ kode/apps/build/
 
 # 图标 / 资源换肤时 tauri-icon 留的旧版本备份,长期留在仓库无意义
 *.bak
+
+# Local pnpm package cache
+/.pnpm-store/

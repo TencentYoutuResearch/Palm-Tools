@@ -32,7 +32,7 @@ const SIMULATED_NOTCH_WIDTH: f64 = 185.0;
 const EXPANDED_WIDTH: f64 = 660.0;
 // 展开动画先使用足够大的画布，稳定后由前端按真实内容高度调用
 // `model_monitor_fit_height` 收紧，避免透明窗口继续拦截面板下方点击。
-const EXPANDED_HEIGHT: f64 = 720.0;
+const EXPANDED_HEIGHT: f64 = 760.0;
 const EXPANDED_MIN_HEIGHT: f64 = 120.0;
 #[cfg(target_os = "macos")]
 const FULLSCREEN_REFRESH_DELAYS_MS: [u64; 2] = [180, 720];
@@ -269,7 +269,9 @@ pub fn model_monitor_fit_height(window: WebviewWindow, height: f64) -> Result<()
     if !is_expanded_width(logical_width) {
         return Ok(());
     }
-    let fitted_height = fitted_expanded_height(height);
+    let max_display_height = (monitor.size().height as f64 / monitor.scale_factor() - 24.0)
+        .max(EXPANDED_MIN_HEIGHT);
+    let fitted_height = fitted_expanded_height(height).min(max_display_height);
     let logical_height = size.height as f64 / monitor.scale_factor();
     if (logical_height - fitted_height).abs() < 1.0 {
         return Ok(());

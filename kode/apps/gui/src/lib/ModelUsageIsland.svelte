@@ -7,15 +7,19 @@
   import type { UnlistenFn } from '@tauri-apps/api/event'
   import Icon from './Icon.svelte'
   import BackendIcon from './BackendIcon.svelte'
-  import { modelMonitorIpc, modelUsageIpc, type ModelMonitorLayout, type ModelUsagePeriod, type ModelUsageSnapshot } from './ipc'
+  import { modelMonitorIpc, modelUsageIpc, type ModelMonitorLayout, type ModelUsagePeriod, type ModelUsageSnapshot, type BackendQuotaSnapshot } from './ipc'
   import { compactModelName, formatTokens } from './model_alias'
+  import { createModelUsageHistory } from './model_usage_history'
+
+  type ModelUsageDay = ModelUsageSnapshot['daily'][number]
 
   const periods: { id: ModelUsagePeriod; label: string }[] = [
     { id: 'today', label: 'Today' },
     { id: 'month', label: 'Month' },
     { id: 'all', label: 'All time' },
   ]
-  const panelWindowGutter = 12
+  import { backendLabel, summarizeBackends, filterRowsAndTotals, buildHeatmapDays, quotaSeverity, formatResetCountdown, formatCompactReset, compactQuotaLabel, formatQuotaMeta, highestQuotaPressure, groupRowsByBackend } from './model_usage_view'
+  const panelWindowGutter = 14
   const panelOpenDurationMs = 360
   const panelCloseDurationMs = 300
 
@@ -30,6 +34,11 @@
   let period: ModelUsagePeriod = $state('today')
   let snapshot = $state<ModelUsageSnapshot | null>(null)
   let todaySnapshot = $state<ModelUsageSnapshot | null>(null)
+  let allDaily = $state<ModelUsageDay[] | null>(null)
+  const allHistory = createModelUsageHistory(
+    () => modelUsageIpc.snapshot('all'),
+    (full) => { allDaily = full.daily },
+  )
   let loading = $state(false)
   let error = $state<string | null>(null)
   let refreshTimer: number | null = null
@@ -54,21 +63,32 @@
   const compactVisible = $derived(startupPreview || monitorLayout.isNotched || revealed)
 
   let islandRoot = $state<HTMLDivElement>()
-  const maxTokens = $derived(Math.max(1, ...((snapshot?.rows ?? []).map((row) => row.total_tokens))))
-  const backendTotals = $derived.by(() => {
-    const totals = new Map<string, number>()
-    for (const row of snapshot?.rows ?? []) {
-      totals.set(row.backend, (totals.get(row.backend) ?? 0) + row.total_tokens)
-    }
-    return ['codex', 'tcodex', 'claude', 'tclaude', 'codebuddy', 'cursor']
-      .map((backend) => ({ backend, tokens: totals.get(backend) ?? 0 }))
-      .filter((item) => item.tokens > 0)
+  let byBackend = $state(true)
+  let selectedBackend = $state<string | null>(null)
+  let quotaSnapshot = $state<BackendQuotaSnapshot | null>(null)
+  let quotaLoading = $state(false)
+  let quotaNow = $state(Date.now())
+  const quotaPressure = $derived(highestQuotaPressure(quotaSnapshot))
+  async function refreshQuota(force = false) {
+    if (quotaLoading) return
+    quotaLoading = true
+    try { quotaSnapshot = await modelUsageIpc.quota(force); quotaNow = Date.now() } catch { /* Older bridge or unavailable quota. */ }
+    finally { quotaLoading = false }
+  }
+  const filtered = $derived(filterRowsAndTotals(snapshot?.rows ?? [], selectedBackend))
+  const groups = $derived(byBackend && !selectedBackend ? groupRowsByBackend(filtered.rows) : [{backend:"",rows:filtered.rows,total_tokens:filtered.totals.total_tokens,modelCount:filtered.rows.length,sharePct:100,requests:filtered.totals.requests}])
+  const maxTokens = $derived(Math.max(1, ...filtered.rows.map(row=>row.total_tokens)))
+  const backendTotals = $derived(summarizeBackends(snapshot?.rows ?? []))
+  const historyDaily = $derived.by(() => {
+    const source = period === 'all' ? (snapshot?.daily ?? []) : (allDaily ?? snapshot?.daily ?? [])
+    return source
   })
-  const heatMax = $derived(Math.max(1, ...((snapshot?.daily ?? []).map((day) => day.total_tokens))))
-  const trendDays = $derived((snapshot?.daily ?? []).slice(-30))
+  const heatmapDays = $derived(buildHeatmapDays(historyDaily, todaySnapshot?.daily.at(-1)?.date, selectedBackend))
+  const heatMax = $derived(Math.max(1, ...heatmapDays.map((day) => day.total_tokens)))
+  const trendDays = $derived(heatmapDays.slice(-30))
   const trendMax = $derived(Math.max(1, ...trendDays.map((day) => day.total_tokens)))
   const trendPoints = $derived.by(() => trendDays.map((day, index) => {
-    const x = trendDays.length <= 1 ? 0 : index / (trendDays.length - 1) * 300
+    const x = trendDays.length <= 1 ? 300 : index / (trendDays.length - 1) * 300
     const y = 48 - (day.total_tokens / trendMax * 42)
     return `${x.toFixed(1)},${y.toFixed(1)}`
   }).join(' '))
@@ -88,13 +108,20 @@
     })
   })
 
-  async function refresh(nextPeriod = period) {
+  function refreshHistory(force = false) {
+    if (allHistory.needsRefresh(force)) {
+      void allHistory.load().catch(() => {})
+    }
+  }
+
+  async function refresh(nextPeriod = period, forceHistory = false) {
     const sequence = ++refreshSequence
     loading = true
     error = null
     try {
-      const next = await modelUsageIpc.snapshot(nextPeriod)
+      const next = await (nextPeriod === 'all' ? allHistory.load() : modelUsageIpc.snapshot(nextPeriod))
       if (nextPeriod === 'today') todaySnapshot = next
+      if (nextPeriod !== 'all' && (forceHistory || open || panelMounted)) refreshHistory(forceHistory)
       if (sequence === refreshSequence) snapshot = next
     } catch (cause) {
       if (sequence === refreshSequence) error = String(cause)
@@ -144,6 +171,9 @@
       panelClosing = false
       panelMounted = true
       open = true
+      if (period === 'all') {
+        if (allHistory.needsRefresh()) void refresh('all')
+      } else refreshHistory()
       if (panelSettleTimer != null) window.clearTimeout(panelSettleTimer)
       // reduced-motion 下没有 animationend；fallback 同时避免未来 CSS 动画改名后
       // 原生窗口一直停留在 720px 的 staging 高度。
@@ -340,15 +370,7 @@
     }
   }
 
-  function backendLabel(backend: string): string {
-    if (backend === 'codebuddy') return 'CodeBuddy'
-    if (backend === 'claude') return 'Claude'
-    if (backend === 'tclaude') return 'TClaude'
-    if (backend === 'codex') return 'Codex'
-    if (backend === 'tcodex') return 'TCodex'
-    if (backend === 'cursor') return 'Cursor'
-    return backend
-  }
+
 
   function heatLevel(tokens: number): number {
     if (tokens <= 0) return 0
@@ -380,6 +402,7 @@
     // 刘海是硬件黑色，不跟随 app / system 的 light appearance。
     document.documentElement.dataset.theme = 'dark'
     void refresh('today')
+    void refreshQuota()
     // Rust 为每块显示器维护独立窗口并处理热插拔；前端只在挂载时读取一次本屏
     // 几何，避免周期性 reposition 和全屏 child-window 调整互相拉扯。
     void syncMonitorLayout()
@@ -390,7 +413,13 @@
       else onIslandLeave()
     }).then((unlisten) => { nativeHoverUnlisten = unlisten })
     refreshTimer = window.setInterval(() => {
+      quotaNow = Date.now()
+      void refreshQuota()
       if (period === 'today') void refresh('today')
+      else if ((open || panelMounted) && allHistory.needsRefresh()) {
+        if (period === 'all') void refresh('all')
+        else refreshHistory()
+      }
     }, 60_000)
     void getCurrentWindow().onFocusChanged(({ payload: focused }) => {
       if (!focused) dismiss()
@@ -430,7 +459,6 @@
     class="island-trigger"
     aria-label="Open model token monitor"
     aria-expanded={open}
-    title="Model token monitor"
     onclick={toggle}
     onfocus={() => { revealed = true }}
   >
@@ -439,7 +467,7 @@
     </span>
     <span class="notch-gap" aria-hidden="true"></span>
     <span class="trigger-side trigger-right">
-      <span><strong>{todaySnapshot ? formatTokens(todaySnapshot.totals.total_tokens) : '—'}</strong><small>TODAY</small></span>
+      <span><strong>{todaySnapshot ? formatTokens(todaySnapshot.totals.total_tokens) : '—'}</strong><small>TODAY {#if quotaPressure >= 80}<i title="Subscription quota pressure" style={`display:inline-block;width:5px;height:5px;border-radius:50%;background:${quotaPressure>=95?"#ea6262":"#e4a43b"}`}></i>{/if}</small></span>
     </span>
   </button>
 
@@ -452,26 +480,67 @@
       onanimationend={onPanelAnimationEnd}
     >
       <header class="panel-header">
-        <div>
-          <span class="eyebrow">LOCAL + REMOTE CLI USAGE</span>
+        <div class="header-title">
           <h2>Model traffic</h2>
+          <span class="eyebrow">LOCAL + REMOTE</span>
         </div>
-        <button class="refresh" type="button" title="Refresh usage" aria-label="Refresh usage" onclick={() => refresh()}>
-          <Icon name="refresh-cw" size={13} />
-        </button>
+        <div class="header-actions">
+          <div class="period-tabs" role="tablist" aria-label="Usage period">
+            {#each periods as item}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={period === item.id}
+                class:active={period === item.id}
+                onclick={() => selectPeriod(item.id)}
+              >{item.label}</button>
+            {/each}
+          </div>
+          <button class="refresh" type="button" title="Refresh usage" aria-label="Refresh usage" onclick={() => { void refresh(period, true); void refreshQuota(true) }}>
+            <Icon name="refresh-cw" size={12} />
+          </button>
+        </div>
       </header>
 
-      <div class="period-tabs" role="tablist" aria-label="Usage period">
-        {#each periods as item}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={period === item.id}
-            class:active={period === item.id}
-            onclick={() => selectPeriod(item.id)}
-          >{item.label}</button>
-        {/each}
-      </div>
+      {#if quotaLoading || (quotaSnapshot?.backends?.length ?? 0) > 0}
+        <section class="quota-section" aria-label="Subscription quotas">
+          {#if quotaLoading && !quotaSnapshot}
+            <div class="quota-empty">Checking subscriptions…</div>
+          {:else}
+            <div class="quota-grid">
+              {#each quotaSnapshot?.backends ?? [] as q (`${q.source}:${q.backend}`)}
+                {@const meta = formatQuotaMeta(q)}
+                <button
+                  class="quota-card"
+                  class:active={selectedBackend === q.backend}
+                  type="button"
+                  onclick={() => selectedBackend = selectedBackend === q.backend ? null : q.backend}
+                >
+                  <span class="quota-head">
+                    <span class="quota-brand"><BackendIcon backendKey={q.backend} size={13} /><strong>{backendLabel(q.backend)}</strong></span>
+                    {#if meta}<small class="quota-meta" title={meta}>{meta}</small>{/if}
+                  </span>
+                  <span class="quota-rows">
+                    {#each q.windows as w (w.id)}
+                      {@const compactReset = formatCompactReset(w.resets_at_ms, quotaNow, w.used_percent)}
+                      {@const fullReset = formatResetCountdown(w.resets_at_ms, quotaNow, w.used_percent)}
+                      <span
+                        class="quota-row"
+                        title={`${w.group ? w.group + ' · ' : ''}${w.label} · ${Math.round(w.remaining_percent)}% left${fullReset ? ' · resets ' + fullReset : ''}`}
+                      >
+                        <span class="quota-label">{compactQuotaLabel(q.backend, w.group, w.label)}</span>
+                        <span class="quota-track"><i class={quotaSeverity(w.used_percent)} style={`width:${Math.max(2, Math.min(100, w.remaining_percent))}%`}></i></span>
+                        <strong class={`quota-pct ${quotaSeverity(w.used_percent)}`}>{Math.round(w.remaining_percent)}%</strong>
+                        <small class="quota-reset">{compactReset}</small>
+                      </span>
+                    {/each}
+                  </span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {/if}
 
       {#if error}
         <div class="state-message error"><Icon name="alert-triangle" size={14} />{error}</div>
@@ -483,27 +552,28 @@
         {/each}
         <div class="totals">
           <div class="total-primary">
-            <span>Total tokens</span>
-            <strong>{formatTokens(snapshot.totals.total_tokens)}</strong>
+            <span>Total · {filtered.totals.requests} reqs</span>
+            <strong>{formatTokens(filtered.totals.total_tokens)}</strong>
           </div>
-          <div class="total-cell"><span>Input</span><strong>{formatTokens(snapshot.totals.input_tokens)}</strong></div>
-          <div class="total-cell"><span>Output</span><strong>{formatTokens(snapshot.totals.output_tokens)}</strong></div>
-          <div class="total-cell"><span>Cached</span><strong>{formatTokens(snapshot.totals.cached_tokens)}</strong></div>
+          <div class="total-cell"><span>Input</span><strong>{formatTokens(filtered.totals.input_tokens)}</strong></div>
+          <div class="total-cell"><span>Output</span><strong>{formatTokens(filtered.totals.output_tokens)}</strong></div>
+          <div class="total-cell"><span>Cached</span><strong>{formatTokens(filtered.totals.cached_tokens)}</strong></div>
         </div>
 
         <div class="cli-rail" aria-label="Usage by CLI">
+          <button class="cli-total" class:active={!selectedBackend} onclick={() => selectedBackend = null}>All · {backendTotals.length} · {formatTokens(snapshot.totals.total_tokens)}</button>
           {#each backendTotals as item (item.backend)}
-            <div class="cli-total">
+            <button class="cli-total" class:active={selectedBackend === item.backend} onclick={() => selectedBackend = selectedBackend === item.backend ? null : item.backend}>
               <BackendIcon backendKey={item.backend} size={14} />
               <span>{backendLabel(item.backend)}</span>
-              <strong>{formatTokens(item.tokens)}</strong>
-            </div>
+              <strong>{formatTokens(item.total_tokens)} · {item.sharePct.toFixed(0)}%</strong>
+            </button>
           {/each}
         </div>
 
         <div class="history-visuals">
           <section class="trend" aria-label="Token usage over the last 30 days">
-            <header><span>30-day curve</span><strong>{formatTokens(trendDays.reduce((sum, day) => sum + day.total_tokens, 0))}</strong></header>
+            <header><span>{selectedBackend ? backendLabel(selectedBackend) + " · " : ""}30-day curve</span><strong>{formatTokens(trendDays.reduce((sum, day) => sum + day.total_tokens, 0))}</strong></header>
             <svg viewBox="0 0 300 54" role="img" aria-label="Daily token usage curve">
               <line x1="0" y1="48" x2="300" y2="48"></line>
               <polygon points={`0,48 ${trendPoints} 300,48`}></polygon>
@@ -514,7 +584,7 @@
           <section class="heatmap" aria-label="Token usage heatmap over the last 12 weeks">
             <header><span>12-week heatmap</span><strong>Daily</strong></header>
             <div class="heat-grid">
-              {#each snapshot.daily as day (day.date)}
+              {#each heatmapDays as day (day.date)}
                 <span
                   class="heat-cell level-{heatLevel(day.total_tokens)}"
                   title={`${day.date} · ${formatTokens(day.total_tokens)} tokens`}
@@ -528,25 +598,27 @@
 
         <div class="model-heading">
           <span>CLI / model</span>
-          <span>{snapshot.rows.length} models</span>
+          <span>{filtered.rows.length} models <button class="view-mode" onclick={() => byBackend = !byBackend}>{byBackend ? "By Backend" : "Flat"}</button></span>
         </div>
         <div class="model-list" class:loading aria-busy={loading}>
-          {#each snapshot.rows as row (`${row.source}:${row.backend}:${row.model}`)}
+          {#each groups as group (group.backend)}
+          {#if group.backend}<button class="group-heading" onclick={() => selectedBackend = group.backend}><BackendIcon backendKey={group.backend} size={14}/>{backendLabel(group.backend)} · {group.modelCount} models · {group.sharePct.toFixed(0)}% <strong>{formatTokens(group.total_tokens)}</strong></button>{/if}
+          {#each group.rows as row (`${row.source}:${row.backend}:${row.model}`)}
             <div class="model-row">
-              <span class="backend-icon"><BackendIcon backendKey={row.backend} size={17} /></span>
+              <span class="backend-icon"><BackendIcon backendKey={row.backend} size={14} /></span>
               <span class="model-copy">
                 <span class="model-name" title={row.model}><strong>{compactModelName(row.model)}</strong><small>{backendLabel(row.backend)} · {row.source === 'local' ? 'This Mac' : row.source}</small></span>
                 <span class="usage-track"><i style={`width:${Math.max(2, row.total_tokens / maxTokens * 100)}%`}></i></span>
                 <span class="token-detail">
                   {formatTokens(row.input_tokens)} in · {formatTokens(row.output_tokens)} out
-                  {#if row.cached_tokens > 0} · {formatTokens(row.cached_tokens)} cached{/if}
+                  {#if row.cached_tokens > 0} · {formatTokens(row.cached_tokens)} cached{/if} · {row.requests} reqs
                 </span>
               </span>
-              <span class="row-total"><strong>{formatTokens(row.total_tokens)}</strong></span>
+              <span class="row-total"><strong>{formatTokens(row.total_tokens)}</strong><small>{group.total_tokens ? (100 * row.total_tokens / group.total_tokens).toFixed(0) : 0}%</small></span>
             </div>
-          {:else}
-            <div class="empty-state">No model usage found for this period.</div>
           {/each}
+          {/each}
+          {#if !filtered.rows.length}<div class="empty-state">No model usage found for this period. <button onclick={() => selectedBackend = null}>All</button></div>{/if}
         </div>
 
         <footer class="panel-footer">
@@ -594,71 +666,81 @@
   .notch-gap { width: var(--notch-width); height: 100%; }
   .usage-panel {
     pointer-events: auto;
+    box-sizing: border-box;
     --panel-closed-scale-x: .6; --panel-closed-scale-y: .06;
-    position: absolute; top: 0; left: 50%; width: 620px; transform: translateX(-50%);
-    padding: calc(var(--notch-height) + 14px) 16px 16px; border: 0 solid var(--bd-strong); border-width: 0 1px 1px; border-radius: 0 0 18px 18px;
+    position: absolute; top: 0; left: 50%; width: min(632px, calc(100vw - 24px)); max-height: calc(100vh - 14px);
+    display: flex; flex-direction: column;
+    transform: translateX(-50%);
+    padding: calc(var(--notch-height) + 10px) 14px 12px; border: 0 solid var(--bd-strong); border-width: 0 1px 1px; border-radius: 0 0 18px 18px;
     background: #000; box-shadow: 0 6px 14px rgba(0,0,0,.28);
     z-index: 2; transform-origin: 50% 0;
     animation: island-unfold 360ms cubic-bezier(.2,.78,.22,1) both;
     will-change: transform, opacity;
+    overflow: hidden;
   }
   .usage-panel.closing { pointer-events: none; animation: island-fold 300ms cubic-bezier(.45,0,.75,.2) both; }
-  .panel-header { display: flex; align-items: flex-start; justify-content: space-between; }
-  .eyebrow { display: block; margin-bottom: 3px; color: var(--fg-tertiary); font: 700 9px var(--font-mono); letter-spacing: .16em; }
-  .panel-header h2 { margin: 0; font-size: 16px; line-height: 1.2; letter-spacing: -.02em; }
-  .refresh { width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--fg-tertiary); cursor: pointer; }
+  .panel-header, .quota-section, .totals, .cli-rail, .history-visuals, .model-heading, .panel-footer { flex: 0 0 auto; }
+  .panel-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+  .header-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .header-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+  .eyebrow { color: var(--fg-tertiary); font: 700 8px var(--font-mono); letter-spacing: .12em; white-space: nowrap; }
+  .panel-header h2 { margin: 0; font-size: 14px; line-height: 1.2; letter-spacing: -.02em; }
+  .refresh { width: 24px; height: 24px; display: grid; place-items: center; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--fg-tertiary); cursor: pointer; }
   .refresh:hover { color: var(--fg-primary); background: var(--bg-hover); border-color: var(--bd-muted); }
 
-  .period-tabs { display: inline-flex; gap: 2px; margin: 13px 0 10px; padding: 2px; border: 1px solid var(--bd-muted); border-radius: 8px; background: var(--bg-base); }
-  .period-tabs button { padding: 4px 10px; border: 0; border-radius: 5px; background: transparent; color: var(--fg-tertiary); font: 10px var(--font-ui); cursor: pointer; }
+  .period-tabs { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--bd-muted); border-radius: 7px; background: var(--bg-base); }
+  .period-tabs button { padding: 3px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--fg-tertiary); font: 10px var(--font-ui); cursor: pointer; }
   .period-tabs button.active { background: var(--bg-elevated); color: var(--fg-primary); box-shadow: var(--sh-sm); }
 
-  .totals { display: grid; grid-template-columns: 1.35fr repeat(3, 1fr); border: 1px solid var(--bd-muted); border-radius: 11px; overflow: hidden; background: color-mix(in srgb, var(--bg-base) 64%, transparent); }
-  .total-primary, .total-cell { min-width: 0; padding: 9px 10px; border-right: 1px solid var(--bd-muted); }
+  .totals { display: grid; grid-template-columns: 1.35fr repeat(3, 1fr); border: 1px solid var(--bd-muted); border-radius: 9px; overflow: hidden; background: color-mix(in srgb, var(--bg-base) 64%, transparent); }
+  .total-primary, .total-cell { min-width: 0; padding: 6px 9px; border-right: 1px solid var(--bd-muted); }
   .total-cell:last-child { border-right: 0; }
-  .totals span { display: block; margin-bottom: 4px; color: var(--fg-tertiary); font: 9px var(--font-mono); }
-  .totals strong { font: 650 12px var(--font-mono); }
-  .total-primary strong { color: var(--st-tokens); font-size: 16px; letter-spacing: -.03em; }
+  .totals span { display: block; margin-bottom: 2px; color: var(--fg-tertiary); font: 8.5px var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .totals strong { font: 650 11px var(--font-mono); }
+  .total-primary strong { color: var(--st-tokens); font-size: 14px; letter-spacing: -.03em; }
 
-  .cli-rail { display: flex; align-items: center; gap: 6px; margin: 10px 0 12px; overflow-x: auto; }
-  .cli-total { flex: 1 0 120px; display: grid; grid-template-columns: 16px 1fr auto; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--bd-muted); border-radius: 8px; background: var(--bg-chip); }
-  .cli-total span { font-size: 10px; color: var(--fg-secondary); }
-  .cli-total strong { font: 600 10px var(--font-mono); color: var(--fg-primary); }
+  .cli-rail { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 7px 0 8px; }
+  .cli-total { flex: 0 1 auto; display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid var(--bd-muted); border-radius: 7px; background: var(--bg-chip); color: var(--fg-primary); font: 10px var(--font-ui); cursor: pointer; }
+  .cli-total:hover { border-color: var(--bd-strong); background: var(--bg-hover); }
+  .cli-total.active { border-color: var(--st-tokens); }
+  .cli-total span { font-size: 10px; color: var(--fg-secondary); white-space: nowrap; }
+  .cli-total strong { font: 600 9.5px var(--font-mono); color: var(--fg-primary); }
 
-  .history-visuals { display: grid; grid-template-columns: 1.12fr .88fr; gap: 12px; margin: 2px 0 14px; }
+  .history-visuals { display: grid; grid-template-columns: 1.12fr .88fr; gap: 10px; margin: 0 0 8px; }
   .history-visuals section { min-width: 0; }
   .history-visuals header, .history-visuals footer { display: flex; align-items: center; justify-content: space-between; color: var(--fg-tertiary); font: 8px var(--font-mono); }
-  .history-visuals header { margin-bottom: 5px; text-transform: uppercase; letter-spacing: .07em; }
+  .history-visuals header { margin-bottom: 3px; text-transform: uppercase; letter-spacing: .07em; }
   .history-visuals header strong { color: var(--fg-secondary); font-weight: 600; }
-  .history-visuals footer { margin-top: 4px; }
-  .trend svg { display: block; width: 100%; height: 58px; overflow: visible; }
+  .history-visuals footer { margin-top: 2px; }
+  .trend svg { display: block; width: 100%; height: 42px; overflow: visible; }
   .trend line { stroke: var(--bd-muted); stroke-width: 1; }
   .trend polygon { fill: color-mix(in srgb, var(--st-info) 10%, transparent); }
   .trend polyline { fill: none; stroke: var(--st-info); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
-  .heat-grid { height: 58px; display: grid; grid-template-rows: repeat(7, 6px); grid-auto-flow: column; grid-auto-columns: 6px; align-content: center; justify-content: space-between; gap: 2px; }
-  .heat-cell { display: block; border-radius: 1.5px; background: var(--bd-muted); }
+  .heat-grid { height: 42px; display: grid; grid-template-rows: repeat(7, 5px); grid-auto-flow: column; grid-auto-columns: 5px; align-content: center; justify-content: space-between; gap: 1px; }
+  .heat-cell { display: block; border-radius: 1px; background: var(--bd-muted); }
   .heat-cell.level-1 { background: color-mix(in srgb, var(--st-tokens) 24%, var(--bd-muted)); }
   .heat-cell.level-2 { background: color-mix(in srgb, var(--st-tokens) 45%, var(--bd-muted)); }
   .heat-cell.level-3 { background: color-mix(in srgb, var(--st-tokens) 68%, var(--bd-muted)); }
   .heat-cell.level-4 { background: var(--st-tokens); }
 
-  .model-heading { display: flex; justify-content: space-between; padding: 0 3px 6px; color: var(--fg-tertiary); font: 9px var(--font-mono); text-transform: uppercase; letter-spacing: .08em; }
-  .model-list { max-height: 290px; overflow-y: auto; border-top: 1px solid var(--bd-muted); transition: opacity var(--t-fast); }
+  .model-heading { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 4px; color: var(--fg-tertiary); font: 8.5px var(--font-mono); text-transform: uppercase; letter-spacing: .08em; }
+  .model-list { flex: 1 1 auto; min-height: 72px; max-height: 240px; overflow-y: auto; border-top: 1px solid var(--bd-muted); transition: opacity var(--t-fast); }
   .model-list.loading { opacity: .55; }
-  .model-row { display: grid; grid-template-columns: 28px minmax(0,1fr) auto; gap: 9px; align-items: center; min-height: 58px; padding: 8px 4px; border-bottom: 1px solid var(--bd-muted); }
-  .backend-icon { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; background: var(--bg-chip); }
-  .model-copy { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-  .model-name { min-width: 0; display: flex; align-items: baseline; gap: 7px; }
-  .model-name strong { min-width: 0; overflow: hidden; color: var(--fg-primary); font: 600 11px var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
-  .model-name small { min-width: 0; max-width: 44%; overflow: hidden; color: var(--fg-tertiary); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+  .model-row { display: grid; grid-template-columns: 22px minmax(0,1fr) auto; gap: 8px; align-items: center; min-height: 40px; padding: 5px 4px; border-bottom: 1px solid var(--bd-muted); }
+  .backend-icon { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 6px; background: var(--bg-chip); }
+  .model-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .model-name { min-width: 0; display: flex; align-items: baseline; gap: 6px; }
+  .model-name strong { min-width: 0; overflow: hidden; color: var(--fg-primary); font: 600 10.5px var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
+  .model-name small { min-width: 0; max-width: 44%; overflow: hidden; color: var(--fg-tertiary); font-size: 8.5px; text-overflow: ellipsis; white-space: nowrap; }
   .usage-track { height: 2px; overflow: hidden; border-radius: 2px; background: var(--bd-muted); }
   .usage-track i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--st-info), var(--st-tokens)); }
   .token-detail { overflow: hidden; color: var(--fg-tertiary); font: 8px var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
-  .row-total { display: flex; flex-direction: column; align-items: flex-end; }
-  .row-total strong { color: var(--fg-primary); font: 650 11px var(--font-mono); }
-  .empty-state, .state-message { min-height: 90px; display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--fg-tertiary); font-size: 11px; }
+  .row-total { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; }
+  .row-total strong { color: var(--fg-primary); font: 650 10.5px var(--font-mono); }
+  .row-total small { color: var(--fg-tertiary); font: 8px var(--font-mono); }
+  .empty-state, .state-message { min-height: 64px; display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--fg-tertiary); font-size: 11px; }
   .state-message.error { color: var(--st-err); }
-  .panel-footer { display: flex; justify-content: space-between; gap: 12px; padding-top: 10px; color: var(--fg-tertiary); font: 9px var(--font-mono); }
+  .panel-footer { display: flex; justify-content: space-between; gap: 12px; padding-top: 7px; color: var(--fg-tertiary); font: 8.5px var(--font-mono); }
 
   @keyframes island-unfold {
     0% {
@@ -684,4 +766,33 @@
     .usage-panel, .usage-panel.closing { animation: none; }
     .island-trigger { transition: none; }
   }
+  .quota-section { margin-bottom: 8px; }
+  .quota-empty { color: var(--fg-tertiary); font: 9.5px var(--font-mono); padding: 2px 2px 4px; }
+  .quota-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(176px, 1fr)); gap: 6px; align-items: stretch; }
+  .quota-card {
+    display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; gap: 5px;
+    min-width: 0; padding: 7px 8px; text-align: left; cursor: pointer;
+    border: 1px solid var(--bd-muted); border-radius: 9px; background: var(--bg-chip); color: var(--fg-primary);
+    transition: border-color var(--t-fast), background var(--t-fast);
+  }
+  .quota-card:hover { border-color: var(--bd-strong); background: var(--bg-hover); }
+  .quota-card.active { border-color: var(--st-tokens); }
+  .quota-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+  .quota-brand { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-size: 10.5px; }
+  .quota-brand strong { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .quota-meta { color: var(--fg-tertiary); font: 8.5px var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .quota-rows { display: flex; flex-direction: column; gap: 4px; }
+  .quota-row { display: grid; grid-template-columns: 50px minmax(24px, 1fr) 27px 32px; align-items: center; gap: 4px; min-width: 0; }
+  .quota-label { color: var(--fg-secondary); font: 9px/1 var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .quota-track { display: block; height: 4px; border-radius: 99px; background: var(--bd-muted); overflow: hidden; }
+  .quota-track i { display: block; height: 100%; border-radius: inherit; background: #48b789; }
+  .quota-track i.warn { background: #e4a43b; }
+  .quota-track i.crit { background: #ea6262; }
+  .quota-pct { text-align: right; font: 650 9px/1 var(--font-mono); color: var(--fg-primary); }
+  .quota-pct.warn { color: #e4a43b; }
+  .quota-pct.crit { color: #ea6262; }
+  .quota-reset { text-align: right; color: var(--fg-tertiary); font: 8px/1 var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .group-heading, .view-mode { background: var(--bg-chip); color: var(--fg-secondary); border: 1px solid var(--bd-muted); border-radius: 6px; cursor: pointer; padding: 3px 7px; font-size: 9px; }
+  .group-heading { display: flex; align-items: center; gap: 5px; width: 100%; margin-top: 3px; font-size: 9.5px; }
+  .group-heading strong { margin-left: auto; font-family: var(--font-mono); color: var(--fg-primary); }
 </style>

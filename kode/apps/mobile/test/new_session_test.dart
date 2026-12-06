@@ -118,6 +118,7 @@ Future<void> showSetup(
   WidgetTester tester,
   FakeSetupApi api, {
   bool dark = false,
+  String? group,
 }) async {
   final router = GoRouter(
     initialLocation: '/sessions',
@@ -125,7 +126,8 @@ Future<void> showSetup(
       GoRoute(path: '/sessions', builder: (_, _) => const SessionsScreen()),
       GoRoute(
         path: '/sessions/new',
-        builder: (_, _) => const NewSessionScreen(),
+        builder: (_, state) =>
+            NewSessionScreen(initialCwd: state.uri.queryParameters['cwd']),
       ),
       GoRoute(
         path: '/sessions/:id',
@@ -152,7 +154,9 @@ Future<void> showSetup(
     ),
   );
   await tester.pumpAndSettle();
-  await tester.tap(find.byTooltip('New session'));
+  await tester.tap(
+    find.byTooltip(group == null ? 'New session' : 'New session in $group'),
+  );
   await tester.pumpAndSettle();
 }
 
@@ -195,7 +199,11 @@ void main() {
           tokens: TokensDto(),
         ),
       ];
-    await showSetup(tester, api);
+    await showSetup(tester, api, group: "application");
+    expect(
+      tester.widget<TextFormField>(find.byType(TextFormField)).controller!.text,
+      "/workspace/clients/mobile/application",
+    );
     await tester.ensureVisible(find.byType(ProjectPathTile));
     await tester.tap(find.byType(ProjectPathTile));
     await tester.pumpAndSettle();
@@ -223,6 +231,11 @@ void main() {
       );
     }
     api.directoryFails = true;
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Filter folders'),
+      'proj',
+    );
+    await tester.pump();
     await tester.tap(find.text('project'));
     await tester.pumpAndSettle();
     expect(
@@ -245,7 +258,9 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final api = FakeSetupApi();
       await showSetup(tester, api);
-      await tester.tap(find.byType(DropdownButtonFormField<String>).at(1));
+      await tester.tap(
+        find.byKey(const ValueKey('new-session-model-selector')),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.text('codex model').last);
       await tester.pumpAndSettle();
@@ -265,33 +280,34 @@ void main() {
     },
   );
 
-  testWidgets('bypass launch option is sent only for backends that support it', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    final api = FakeSetupApi();
-    await showSetup(tester, api);
-    expect(find.text('Full access'), findsOneWidget);
-    await tester.ensureVisible(find.byKey(const ValueKey('new-session-bypass')));
-    await tester.tap(find.byKey(const ValueKey('new-session-bypass')));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Create session'));
-    await tester.tap(find.text('Create session'));
-    await tester.pumpAndSettle();
-    expect(api.calls.single, containsPair('permission', 'bypass'));
-    expect(tester.takeException(), isNull);
-  });
+  testWidgets(
+    'bypass launch option is sent only for backends that support it',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final api = FakeSetupApi();
+      await showSetup(tester, api);
+      expect(find.text('Full access'), findsOneWidget);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('new-session-bypass')),
+      );
+      await tester.tap(find.byKey(const ValueKey('new-session-bypass')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Create session'));
+      await tester.tap(find.text('Create session'));
+      await tester.pumpAndSettle();
+      expect(api.calls.single, containsPair('permission', 'bypass'));
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('backends without a bypass mode hide the launch option', (
     tester,
   ) async {
     final api = FakeSetupApi();
     await showSetup(tester, api);
-    await tester.tap(find.byType(DropdownButtonFormField<String>).first);
-    await tester.pumpAndSettle();
     await tester.tap(find.text('Claude').last);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('new-session-bypass')), findsNothing);
@@ -333,11 +349,7 @@ void main() {
     api.modelReplies['codex']!.complete(const ModelCatalogue([]));
     await showSetup(tester, api);
     api.modelReplies['claude'] = Completer<ModelCatalogue>();
-    await tester.tap(find.byType(DropdownButtonFormField<String>).first);
-    await tester.pumpAndSettle();
     await tester.tap(find.text('Claude').last);
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.byType(DropdownButtonFormField<String>).first);
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.text('Codex').last);
     await tester.pumpAndSettle();
@@ -345,7 +357,7 @@ void main() {
       const ModelCatalogue([ModelOption(id: 'stale', label: 'Stale model')]),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(DropdownButtonFormField<String>).at(1));
+    await tester.tap(find.byKey(const ValueKey('new-session-model-selector')));
     await tester.pumpAndSettle();
     expect(find.text('Stale model'), findsNothing);
     expect(find.text('Backend default'), findsWidgets);

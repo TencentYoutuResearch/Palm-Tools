@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { registerModelUsageApi } from '../src/model-usage-api.js'
+import { registerModelUsageApi, registerModelQuotaApi } from '../src/model-usage-api.js'
 import { BackendClient } from '../src/backend-client.js'
 function fixture(call, hosts) {
   let handler, owner = true
@@ -191,4 +191,12 @@ test('a Host that ignores the end boundary cannot display unbounded totals as a 
   const result = await api.request('?period=all&since_ms=100&until_ms=200')
   assert.equal(result.status, 503)
   assert.match(result.body.error, /更新并重启/)
+})
+
+
+test('quota endpoint requires owner and does not expose errors', async () => {
+  let handler, owner=false, calls=0
+  registerModelQuotaApi({ webServer:{register(route){handler=route.handler}},connection:{admit:()=>({peer:{principal:{kind:owner?'owner':'session'}}})}},{call:async path=>{calls++;assert.equal(path,'/api/v1/messaging/model-quota?force=1');return {backends:[]}}})
+  async function request(method='GET') {let status;await handler({method,url:'/api/kode/model-quota?force=1'},{writeHead(s){status=s},end(){}});return status}
+  assert.equal(await request(),403);owner=true;assert.equal(await request('POST'),405);assert.equal(await request(),200);assert.equal(calls,1)
 })

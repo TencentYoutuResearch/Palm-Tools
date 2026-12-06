@@ -362,6 +362,40 @@ class ApiClient {
     }
   }
 
+  Future<void> downloadPreview(int sessionId, String path, IOSink sink) async {
+    var offset = 0;
+    int? expectedSize;
+    while (true) {
+      final response = await _get(
+        '/api/v1/sessions/$sessionId/file-preview',
+        queryParameters: {'path': path, 'offset': offset},
+      );
+      _check(response);
+      final body = response.data;
+      if (body is! Map ||
+          body['size'] is! int ||
+          body['offset'] != offset ||
+          body['data'] is! String) {
+        throw const FormatException('Invalid file preview response.');
+      }
+      final size = body['size'] as int;
+      expectedSize ??= size;
+      if (size != expectedSize || size < 0 || size > maxAttachmentBytes) {
+        throw const FormatException(
+          'File size changed or exceeds the preview limit.',
+        );
+      }
+      final bytes = base64Decode(body['data'] as String);
+      offset += bytes.length;
+      if (offset > size || (body['complete'] == true) != (offset == size)) {
+        throw const FormatException('Incomplete file preview.');
+      }
+      sink.add(bytes);
+      if (offset == size) return;
+      if (bytes.isEmpty) throw const FormatException('Empty file chunk.');
+    }
+  }
+
   /// Reads a transcript image the desktop cached under [id] into [sink], in
   /// the chunks the desktop returns. Returns the image's MIME type.
   Future<String> downloadImage(

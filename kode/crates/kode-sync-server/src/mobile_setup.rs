@@ -104,6 +104,18 @@ pub(super) struct ImageQuery {
     offset: u64,
 }
 
+pub(super) async fn file_preview(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Path(id): Path<i64>, Query(query): Query<kode_relay_protocol::FilePreviewQuery>, headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let auth = worker_auth_from_headers(&state, &headers, "sessions.content.read")?;
+    let local_id: i64 = state.inner.db.lock().query_row(
+        "SELECT local_id FROM sessions WHERE id=?1 AND device_id=?2",
+        params![id, auth.worker_id], |row| row.get(0)
+    ).optional()?.ok_or_else(|| ApiError::NotFound(format!("session {id}")))?;
+    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, json!({"local_session_id":local_id,"path":query.path,"offset":query.offset})).await
+}
+
 /// One chunk of a transcript image the desktop cached for phones. The center
 /// keeps no copy; the id is the content id named by a session event.
 pub(super) async fn image(

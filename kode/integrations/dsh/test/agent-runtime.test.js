@@ -170,3 +170,41 @@ test('Claude title events synchronize cold sessions and live rename uses the exi
   assert.equal(adapter.probes.size, 0, 'cold renaming never launches a model or CLI')
   await adapter.close()
 })
+
+test('cold model discovery completes while skill discovery is still pending', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-cold-models-'))
+  const profiles = await new AgentProfiles(join(root, 'agents.json')).open([
+    { id: 'codex', name: 'Codex', type: 'codex', executable: process.execPath, args: [fixture] },
+  ])
+  const adapter = new AgentRuntimeAdapter({}, profiles)
+  const started = Promise.withResolvers(), release = Promise.withResolvers()
+  const queryStarted = Promise.withResolvers(), allowModels = Promise.withResolvers()
+  const modelQuery = t.mock.method(CodexSession.prototype, 'listModels', async () => {
+    queryStarted.resolve()
+    await allowModels.promise
+    return [{ id: 'fixture' }]
+  })
+  t.mock.method(CodexSession.prototype, 'listSkills', async () => {
+    started.resolve()
+    await release.promise
+    return { skills: [], errors: [] }
+  })
+  try {
+    const models = adapter.listModels(profileRoute('codex'))
+    await Promise.race([Promise.all([queryStarted.promise, started.promise]), new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('Cold queries did not overlap')), 2000))])
+    const concurrent = adapter.listModels(profileRoute('codex'))
+    allowModels.resolve()
+    const result = await Promise.race([models, new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('Model selection waited for skills')), 1000).unref())])
+    assert.ok(result.length > 0)
+    await concurrent
+    await adapter.listModels(profileRoute('codex'))
+    assert.equal(modelQuery.mock.callCount(), 1)
+  } finally {
+    allowModels.resolve()
+    release.resolve()
+    await adapter.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})

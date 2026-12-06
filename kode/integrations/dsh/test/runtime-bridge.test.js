@@ -6,7 +6,7 @@ import { RuntimeBridge, projectSessionEvent, permissionSnapshot } from '../src/r
 import { BackendClient } from '../src/backend-client.js'
 import { tmpdir } from 'node:os'
 
-test('intentional blank creation returns a durable routing identity without publishing a visible empty conversation', async () => {
+test('blank handoffs stay hidden while explicit mobile creations remain idle across publications', async () => {
   const agents = new Map(), rows = [], publications = []
   let creates = 0, allocations = 0
   const profile = { id: 'fixture', name: 'Fixture Claude', type: 'claude', defaultModel: 'fixture-model' }
@@ -39,6 +39,12 @@ test('intentional blank creation returns a durable routing identity without publ
   assert.equal(publications.flatMap(row => row.sessions).find(row => row.session_id === result.runtime_session_id).dto.status, 'exited')
   assert.deepEqual(await bridge.execute(command), result)
   assert.equal(creates, 1)
+  const mobile = await bridge.execute({ ...command, id: 'phone-create', payload: { ...command.payload, publish_empty_session: true } })
+  await bridge.publish()
+  const mobileRows = publications.flatMap(publication => publication?.sessions ?? []).filter(row => row.session_id === mobile.runtime_session_id)
+  assert.ok(mobileRows.length >= 2)
+  assert.ok(mobileRows.every(row => row.dto.status === 'idle'))
+
 })
 
 test('backend handoff to a blank Claude target creates and delivers exactly once through the real runtime bridge', { skip: !process.env.KODE_TEST_BACKEND_URL }, async () => {

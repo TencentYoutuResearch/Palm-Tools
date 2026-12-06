@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -84,6 +85,27 @@ class _FakeSpeechEngine implements SpeechDictationEngine {
   void dispose() {}
 }
 
+class _StatusSpeech extends Fake implements SpeechToText {
+  @override
+  SpeechStatusListener? statusListener;
+  @override
+  SpeechErrorListener? errorListener;
+  int starts = 0;
+  @override
+  bool get isListening => false;
+
+  @override
+  dynamic noSuchMethod(Invocation call) {
+    if (call.memberName == #initialize) return Future.value(true);
+    if (call.memberName == #listen) {
+      starts++;
+      return Future<void>.value();
+    }
+    if (call.memberName == #stop) return Future<void>.value();
+    return super.noSuchMethod(call);
+  }
+}
+
 class _FakeApiClient extends ApiClient {
   final sent = <String>[];
 
@@ -115,6 +137,32 @@ class _FakeApiClient extends ApiClient {
 }
 
 void main() {
+  testWidgets(
+    'plugin continues after notListening without a final result, until stopped',
+    (tester) async {
+      final speech = _StatusSpeech();
+      final engine = PluginSpeechEngine(speech: speech);
+      await engine.start(
+        localeId: 'zh-CN',
+        contextualStrings: [],
+        onSegment: (_) {},
+        onSoundLevel: (_) {},
+        onFailure: (_) => fail('unexpected failure'),
+        onUnexpectedStop: () => fail('unexpected stop'),
+      );
+      for (var round = 0; round < 3; round++) {
+        speech.statusListener!(SpeechToText.notListeningStatus);
+        await tester.pump(const Duration(seconds: 3));
+        expect(speech.starts, round + 2);
+      }
+      speech.statusListener!(SpeechToText.notListeningStatus);
+      await engine.stop();
+      await tester.pump(const Duration(seconds: 4));
+      expect(speech.starts, 4);
+      engine.dispose();
+    },
+  );
+
   group('SpeechDictationController', () {
     test(
       'preserves multi-segment dictation across pauses and out-of-order final punctuation',
@@ -297,9 +345,11 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Focus composer to reveal lower controls, then start voice input.
-        await tester.tap(find.byKey(const ValueKey('session-composer-input')));
-        await tester.pumpAndSettle();
+        // Voice is available directly in the collapsed composer.
+        expect(
+          find.byKey(const ValueKey("session-composer-voice")),
+          findsOneWidget,
+        );
         await tester.tap(find.byKey(const ValueKey('session-composer-voice')));
         await tester.pumpAndSettle();
 
@@ -310,7 +360,10 @@ void main() {
           tester.widget<TextField>(inputFinder).focusNode!.hasFocus,
           isFalse,
         );
-        expect(find.byKey(const ValueKey('session-voice-rail')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('session-voice-rail')),
+          findsOneWidget,
+        );
 
         // Stream a long multi-segment paragraph that wraps past 6 lines.
         for (var i = 1; i <= 10; i++) {
@@ -323,7 +376,9 @@ void main() {
           await tester.pump(const Duration(milliseconds: 32));
         }
 
-        final scrollCtrl = tester.widget<TextField>(inputFinder).scrollController!;
+        final scrollCtrl = tester
+            .widget<TextField>(inputFinder)
+            .scrollController!;
         expect(scrollCtrl.hasClients, isTrue);
         expect(scrollCtrl.position.maxScrollExtent, greaterThan(0));
         expect(
@@ -409,10 +464,9 @@ void main() {
         // Tapping Send stops dictation and dispatches the combined transcript.
         await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
         await tester.pumpAndSettle();
-        expect(
-          api.sent.map((entry) => entry.trimRight()).toList(),
-          ['先合入最新的分支：fix mobile voice input'],
-        );
+        expect(api.sent.map((entry) => entry.trimRight()).toList(), [
+          '先合入最新的分支：fix mobile voice input',
+        ]);
 
         // Simulate permission denial and verify the Settings shortcut.
         engine.failOnStart = const SpeechDictationFailure(

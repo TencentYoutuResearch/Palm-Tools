@@ -17,6 +17,29 @@ export function registerAgentApi(ctx, service) {
   const streams = new Set(), historyEditor = new HistoryEditor(ctx)
   const controller = () => { const value = ctx.get ? ctx.get('sessionController') : ctx.sessionController; if (!value) throw new Error('会话服务暂不可用，请稍后重试。'); return value }
   const { profiles, adapter } = service
+  // Reuse the filesystem lookup, never the session-specific profile or selection.
+  const executables = new Map()
+  const installedProfile = async (profile, cwd) => {
+    if (profile.type === 'dsh') return profile
+    const path = profile.env?.PATH ?? process.env.PATH ?? ''
+    const key = JSON.stringify([profile.executable, path, cwd ?? process.cwd()])
+    const cached = executables.get(key)
+    if (cached) {
+      const pathFound = await cached
+      if (pathFound && await findExecutable(pathFound)) return profile
+      if (executables.get(key) === cached) executables.delete(key)
+    }
+    const lookup = executables.get(key) ?? findExecutable(profile.executable, path, cwd)
+    executables.set(key, lookup)
+    let found
+    try {
+      found = await lookup
+      return found ? profile : null
+    } finally {
+      // A missing binary may be installed while the Host is running.
+      if (!found && executables.get(key) === lookup) executables.delete(key)
+    }
+  }
   const available = profile => service.hasRuntime ? service.hasRuntime(profile.type) : Object.hasOwn(service.types ?? AGENT_TYPES, profile.type)
   const positionOf = agent => ctx.sessionProjections.stateOf(agent.session, agent.isKodeNativeAgent ? 'kodeTurnBoundary' : 'turnBoundary')
   const selected = agent => {
@@ -134,8 +157,7 @@ export function registerAgentApi(ctx, service) {
     if (admitted.peer.principal.kind !== 'owner') { json(res, 403, { error: 'only the Host owner may configure executable Agents' }); return }
     try {
       if (req.method === 'GET') {
-        await profiles.reload?.()
-        const appearanceIndex = await service.appearance?.load()
+        const [, appearanceIndex] = await Promise.all([profiles.reload?.(), service.appearance?.load()])
         const query = new URL(req.url, 'http://localhost').searchParams
         const sessionId = query.get('session_id')
         const configurationOnly = query.get('configuration') === '1'
@@ -148,9 +170,8 @@ export function registerAgentApi(ctx, service) {
         const choosing = !configurationOnly && (!sessionId || canChangeAgent)
         const presented = (service.appearance?.profilesView() ?? profiles.list()).filter(available)
         const cwd = agent?.session.header?.cwd ?? storedRow?.cwd
-        const installed = choosing ? (await Promise.all(presented.map(async p =>
-          p.type === 'dsh' || await findExecutable(p.executable, p.env?.PATH, cwd) ? p : null
-        ))).filter(Boolean) : presented
+        if (query.get('refresh') === '1') executables.clear()
+        const installed = choosing ? (await Promise.all(presented.map(p => installedProfile(p, cwd)))).filter(Boolean) : presented
         const candidates = choosing ? installed : profiles.list()
         const inferred = candidates.find(p => profileRoute(p.id) === selection?.provider)
         const configuredDefault = candidates.find(p => p.id === profiles.defaultProfileId && available(p))

@@ -10,6 +10,7 @@ void main() {
       await tester.pumpWidget(
         const ProviderScope(child: MaterialApp(home: PairScreen())),
       );
+      expect(find.text('Paste link'), findsOneWidget);
       final fields = find.byType(TextField);
       await tester.ensureVisible(fields.first);
       await tester.enterText(

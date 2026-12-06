@@ -405,6 +405,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/v1/memory/pending/:id/review", post(mobile_setup::memory_review))
         .route("/api/v1/memory/search", get(mobile_setup::memory_search))
         .route("/api/v1/memory/recent", get(mobile_setup::memory_recent))
+        .route("/api/v1/sessions/:id/file-preview", get(mobile_setup::file_preview))
         .route("/api/v1/images/:id", get(mobile_setup::image))
         .route(
             "/api/v1/attachments",

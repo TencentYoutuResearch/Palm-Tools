@@ -25,6 +25,12 @@ pub enum Request {
         device_id: Option<String>,
         id: String,
     },
+    FilePreview {
+        device_id: String,
+        session_id: i64,
+        path: String,
+        offset: u64,
+    },
     Sessions {
         device_id: String,
     },
@@ -52,6 +58,11 @@ fn route(
     use reqwest::Method;
     Ok(match request {
         Request::Image { .. } => return Err("image requests use the chunk reader".into()),
+        Request::FilePreview { device_id, session_id, path, offset } => {
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("path", &path).append_pair("offset", &offset.to_string()).finish();
+            (Method::GET, format!("/api/v1/sessions/{session_id}/file-preview?{query}"), Some(device_id), None)
+        }
         Request::Devices => (Method::GET, "/api/v1/account/devices".into(), None, None),
         Request::Sessions { device_id } => (
             Method::GET,

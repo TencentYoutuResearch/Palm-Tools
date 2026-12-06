@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -74,25 +75,29 @@ List<_BotGroup> _buildBotGroups(List<SessionDto> sessions) {
     if (botId == null || botId.isEmpty) continue;
     buckets.putIfAbsent(botId, () => <SessionDto>[]).add(session);
   }
-  final groups = buckets.entries.map((entry) {
-    final sorted = [...entry.value]..sort((a, b) {
-      final aMain = a.botKind == 'main' ? 0 : 1;
-      final bMain = b.botKind == 'main' ? 0 : 1;
-      if (aMain != bMain) return aMain.compareTo(bMain);
-      return b.id.compareTo(a.id);
-    });
-    final primary = sorted.first;
-    return _BotGroup(
-      botId: entry.key,
-      name: (primary.botName?.trim().isNotEmpty ?? false)
-          ? primary.botName!.trim()
-          : (primary.title.trim().isNotEmpty ? primary.title.trim() : entry.key),
-      tagline: primary.botTagline?.trim(),
-      primary: primary,
-      sessions: sorted,
-    );
-  }).toList()
-    ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+  final groups =
+      buckets.entries.map((entry) {
+          final sorted = [...entry.value]
+            ..sort((a, b) {
+              final aMain = a.botKind == 'main' ? 0 : 1;
+              final bMain = b.botKind == 'main' ? 0 : 1;
+              if (aMain != bMain) return aMain.compareTo(bMain);
+              return b.id.compareTo(a.id);
+            });
+          final primary = sorted.first;
+          return _BotGroup(
+            botId: entry.key,
+            name: (primary.botName?.trim().isNotEmpty ?? false)
+                ? primary.botName!.trim()
+                : (primary.title.trim().isNotEmpty
+                      ? primary.title.trim()
+                      : entry.key),
+            tagline: primary.botTagline?.trim(),
+            primary: primary,
+            sessions: sorted,
+          );
+        }).toList()
+        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
   return groups;
 }
 
@@ -109,23 +114,24 @@ List<_SessionGroup> _buildGroups(List<SessionDto> sessions) {
     leafCounts[leaf] = (leafCounts[leaf] ?? 0) + 1;
   }
 
-  final groups = buckets.entries.map((entry) {
-    final sorted = [...entry.value]..sort((a, b) => b.id.compareTo(a.id));
-    final leaf = _pathLeaf(sorted.first.cwd);
-    final parent = _pathParent(sorted.first.cwd);
-    return _SessionGroup(
-      key: entry.key,
-      leaf: leaf,
-      parent: parent,
-      showParent: (leafCounts[leaf.toLowerCase()] ?? 0) > 1 && parent.isNotEmpty,
-      sessions: sorted,
-    );
-  }).toList()
-    ..sort((a, b) {
-      final cmp = a.leaf.toLowerCase().compareTo(b.leaf.toLowerCase());
-      if (cmp != 0) return cmp;
-      return a.parent.toLowerCase().compareTo(b.parent.toLowerCase());
-    });
+  final groups =
+      buckets.entries.map((entry) {
+        final sorted = [...entry.value]..sort((a, b) => b.id.compareTo(a.id));
+        final leaf = _pathLeaf(sorted.first.cwd);
+        final parent = _pathParent(sorted.first.cwd);
+        return _SessionGroup(
+          key: entry.key,
+          leaf: leaf,
+          parent: parent,
+          showParent:
+              (leafCounts[leaf.toLowerCase()] ?? 0) > 1 && parent.isNotEmpty,
+          sessions: sorted,
+        );
+      }).toList()..sort((a, b) {
+        final cmp = a.leaf.toLowerCase().compareTo(b.leaf.toLowerCase());
+        if (cmp != 0) return cmp;
+        return a.parent.toLowerCase().compareTo(b.parent.toLowerCase());
+      });
 
   return groups;
 }
@@ -143,6 +149,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
   bool _searching = false;
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
+  int _filter = 0;
 
   late final AppLifecycleListener _lifecycleListener;
 
@@ -180,7 +187,11 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
     final endpoint = ref.watch(endpointProvider);
     final wsState = ref.watch(eventStreamProvider);
     // 触发 attention notifier 启动监听 — 不读值这里,_SessionTile 自己 watch
-    ref.watch(sessionAttentionProvider);
+    final attention = ref.watch(sessionAttentionProvider);
+    final unread = ref.watch(sessionUnreadCountProvider);
+    bool needsAttention(SessionDto s) =>
+        attention.containsKey(s.id) || (unread[s.id] ?? 0) > 0;
+    final rows = sessions.valueOrNull ?? <SessionDto>[];
 
     final colors = Theme.of(context).colorScheme;
     final totalCount = sessions.valueOrNull?.length ?? 0;
@@ -251,7 +262,9 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
           if (totalCount > 3 || _searching)
             IconButton(
               tooltip: _searching ? 'Close search' : 'Search sessions',
-              icon: Icon(_searching ? Icons.close_rounded : Icons.search_rounded),
+              icon: Icon(
+                _searching ? Icons.close_rounded : Icons.search_rounded,
+              ),
               onPressed: () {
                 setState(() {
                   _searching = !_searching;
@@ -274,6 +287,29 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
       body: Column(
         children: [
           _ConnBanner(state: wsState),
+          if (rows.isNotEmpty)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: [
+                  for (final (i, label) in [
+                    'All',
+                    'Running (${rows.where((s) => s.status == "busy").length})',
+                    'Attention (${rows.where(needsAttention).length})',
+                  ].indexed)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(label),
+                        selected: _filter == i,
+                        onSelected: (_) => setState(() => _filter = i),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+
           if (_searching)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -300,7 +336,9 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                     vertical: 10,
                   ),
                   filled: true,
-                  fillColor: colors.surfaceContainerHighest.withValues(alpha: 0.45),
+                  fillColor: colors.surfaceContainerHighest.withValues(
+                    alpha: 0.45,
+                  ),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(14),
                     borderSide: BorderSide.none,
@@ -317,7 +355,16 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
               ),
               data: (list) {
                 if (list.isEmpty) return const _EmptyView();
-                final filtered = list.where(_matchesQuery).toList();
+                final filtered = list
+                    .where(
+                      (s) =>
+                          _matchesQuery(s) &&
+                          (_filter == 0 ||
+                              (_filter == 1
+                                  ? s.status == "busy"
+                                  : needsAttention(s))),
+                    )
+                    .toList();
                 if (filtered.isEmpty) {
                   return Center(
                     child: Text(
@@ -346,7 +393,9 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                     for (final s in rows) s.id,
                 };
                 final groups = _buildGroups(
-                  workspaceSessions.where((s) => !nested.contains(s.id)).toList(),
+                  workspaceSessions
+                      .where((s) => !nested.contains(s.id))
+                      .toList(),
                 );
 
                 if (!_groupsInitialized) {
@@ -365,10 +414,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
                     children: [
                       if (botGroups.isNotEmpty) ...[
-                        _SectionLabel(
-                          title: '伙伴',
-                          count: botGroups.length,
-                        ),
+                        _SectionLabel(title: '伙伴', count: botGroups.length),
                         const SizedBox(height: 8),
                         for (var i = 0; i < botGroups.length; i++) ...[
                           _BotSessionCard(bot: botGroups[i]),
@@ -529,7 +575,10 @@ class _BotSessionCard extends ConsumerWidget {
                           color: colors.onSurfaceVariant,
                         ),
                       ),
-                      trailing: const Icon(Icons.chevron_right_rounded, size: 18),
+                      trailing: const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                      ),
                       onTap: () {
                         Navigator.of(sheetCtx).pop();
                         _openSession(context, ref, row.id);
@@ -551,8 +600,10 @@ class _BotSessionCard extends ConsumerWidget {
     final attention = ref.watch(sessionAttentionProvider);
     final kind = attention[s.id];
     final unreadCount = ref.watch(
-      sessionUnreadCountProvider.select((counts) =>
-          bot.sessions.fold<int>(0, (sum, r) => sum + (counts[r.id] ?? 0))),
+      sessionUnreadCountProvider.select(
+        (counts) =>
+            bot.sessions.fold<int>(0, (sum, r) => sum + (counts[r.id] ?? 0)),
+      ),
     );
     final colors = Theme.of(context).colorScheme;
     final working = bot.sessions.any((row) => row.status == 'busy');
@@ -617,7 +668,9 @@ class _BotSessionCard extends ConsumerWidget {
                                       vertical: 2,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: colors.onSurface.withValues(alpha: 0.10),
+                                      color: colors.onSurface.withValues(
+                                        alpha: 0.10,
+                                      ),
                                       borderRadius: BorderRadius.circular(999),
                                     ),
                                     child: Text(
@@ -671,8 +724,9 @@ class _BotSessionCard extends ConsumerWidget {
       ),
     );
 
-    final wrapped =
-        kind == null ? content : _AttentionWrap(kind: kind, child: content);
+    final wrapped = kind == null
+        ? content
+        : _AttentionWrap(kind: kind, child: content);
     if (bot.sessions.length > 1) return wrapped;
     return Dismissible(
       key: ValueKey('bot-session-${s.id}'),
@@ -808,6 +862,17 @@ class _PathGroupCard extends StatelessWidget {
                         fontWeight: FontWeight.w500,
                       ),
                     ),
+                    if (group.key != '__unset__')
+                      IconButton(
+                        tooltip: 'New session in ${group.leaf}',
+                        icon: const Icon(Icons.add, size: 19),
+                        onPressed: () => context.push(
+                          Uri(
+                            path: '/sessions/new',
+                            queryParameters: {'cwd': group.key},
+                          ).toString(),
+                        ),
+                      ),
                     const SizedBox(width: 4),
                     Icon(
                       expanded
@@ -995,9 +1060,7 @@ void _handleDismissed(BuildContext context, WidgetRef ref, SessionDto s) {
       // Restoring on the same frame reuses the dismissed Dismissible.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         notifier.restore(s);
-        messenger.showSnackBar(
-          SnackBar(content: Text(_deleteFailure(error))),
-        );
+        messenger.showSnackBar(SnackBar(content: Text(_deleteFailure(error))));
       });
     }
   }());
@@ -1018,6 +1081,7 @@ class _SessionTile extends ConsumerWidget {
     final metaLine = _sessionMetaLine(s);
 
     final tile = InkWell(
+      onLongPress: () => _showSessionActions(context, ref, s),
       onTap: () {
         // Revalidate on return: the socket may have missed exits while away.
         final sessions = ref.read(sessionsProvider.notifier);
@@ -1098,6 +1162,92 @@ class _SessionTile extends ConsumerWidget {
       onDismissed: (_) => _handleDismissed(context, ref, s),
       child: row,
     );
+  }
+}
+
+Future<void> _showSessionActions(
+  BuildContext context,
+  WidgetRef ref,
+  SessionDto s,
+) async {
+  final action = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            title: const Text('Rename session'),
+            leading: const Icon(Icons.edit),
+            onTap: () => Navigator.pop(ctx, 'rename'),
+          ),
+          if (s.cwd?.isNotEmpty ?? false) ...[
+            ListTile(
+              title: const Text('New session in this folder'),
+              leading: const Icon(Icons.add),
+              onTap: () => Navigator.pop(ctx, 'new'),
+            ),
+            ListTile(
+              title: const Text('Copy working directory'),
+              leading: const Icon(Icons.copy),
+              onTap: () => Navigator.pop(ctx, 'copy'),
+            ),
+          ],
+          ListTile(
+            title: const Text('Delete session'),
+            leading: const Icon(Icons.delete_outline),
+            onTap: () => Navigator.pop(ctx, 'delete'),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (!context.mounted) return;
+  if (action == 'new') {
+    context.push(
+      Uri(path: '/sessions/new', queryParameters: {'cwd': s.cwd!}).toString(),
+    );
+  }
+  if (action == 'copy') {
+    await Clipboard.setData(ClipboardData(text: s.cwd!));
+    return;
+  }
+  if (action == 'delete' &&
+      await _confirmDelete(context, s) &&
+      context.mounted) {
+    _handleDismissed(context, ref, s);
+  }
+  if (action == 'rename') {
+    var name = s.title;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Rename session'),
+        content: TextFormField(initialValue: name, onChanged: (v) => name = v),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, name),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (result != null && result.trim().isNotEmpty && context.mounted) {
+      try {
+        await ref.read(sessionsProvider.notifier).rename(s.id, result.trim());
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('$e')));
+        }
+      }
+    }
   }
 }
 

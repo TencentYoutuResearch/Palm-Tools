@@ -20,6 +20,8 @@ class _DirectoryPickerScreenState extends State<DirectoryPickerScreen> {
   String? _error;
   bool _loading = false;
   bool _hidden = false;
+  String _filter = "";
+  final _filterCtrl = TextEditingController();
   int _generation = 0;
   String? _requestedPath;
 
@@ -33,6 +35,7 @@ class _DirectoryPickerScreenState extends State<DirectoryPickerScreen> {
   @override
   void dispose() {
     _path.dispose();
+    _filterCtrl.dispose();
     super.dispose();
   }
 
@@ -42,6 +45,8 @@ class _DirectoryPickerScreenState extends State<DirectoryPickerScreen> {
       _loading = true;
       _error = null;
       _requestedPath = path;
+      _filter = "";
+      _filterCtrl.clear();
       if (path != null) _path.text = path;
     });
     try {
@@ -66,6 +71,26 @@ class _DirectoryPickerScreenState extends State<DirectoryPickerScreen> {
         setState(() => _loading = false);
       }
     }
+  }
+
+  List<String> _ancestors(String path) {
+    final result = <String>[path];
+    final root = RegExp(r'^[A-Za-z]:[\\/]');
+    var current = path;
+    while (current.length > 1 &&
+        !(current.length == 3 && root.hasMatch(current))) {
+      final i = current.lastIndexOf(RegExp(r'[\\/]'));
+      if (i < 0) break;
+      final parent = i == 0
+          ? current.substring(0, 1)
+          : i == 2 && root.hasMatch(current)
+          ? current.substring(0, 3)
+          : current.substring(0, i);
+      if (parent == current) break;
+      result.add(parent);
+      current = parent;
+    }
+    return result.reversed.toList();
   }
 
   @override
@@ -145,6 +170,35 @@ class _DirectoryPickerScreenState extends State<DirectoryPickerScreen> {
                   ],
                 ),
               ),
+            if (listing != null) ...[
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final path in _ancestors(listing.path))
+                      TextButton(
+                        onPressed: _loading ? null : () => _load(path),
+                        child: Text(directoryName(path)),
+                      ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: TextField(
+                  controller: _filterCtrl,
+                  onChanged: (value) =>
+                      setState(() => _filter = value.toLowerCase()),
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: 'Filter folders',
+                    isDense: true,
+                  ),
+                ),
+              ),
+              if (_path.text.trim() != listing.path)
+                const Text('Open the edited path before selecting it.'),
+            ],
             SizedBox(
               height: 4,
               child: _loading ? const LinearProgressIndicator() : null,
@@ -192,7 +246,10 @@ class _DirectoryPickerScreenState extends State<DirectoryPickerScreen> {
                       ),
                     ),
                   if (_error == null)
-                    for (final entry in listing?.entries ?? <DirectoryOption>[])
+                    for (final entry
+                        in (listing?.entries ?? <DirectoryOption>[]).where(
+                          (entry) => entry.name.toLowerCase().contains(_filter),
+                        ))
                       ProjectPathTile(
                         path: entry.path,
                         title: entry.name,
@@ -204,39 +261,42 @@ class _DirectoryPickerScreenState extends State<DirectoryPickerScreen> {
             ),
             Padding(
               padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (listing != null) ...[
-                    Text(
-                      'Selected directory',
-                      style: Theme.of(context).textTheme.labelMedium,
-                    ),
-                    const SizedBox(height: 4),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 76),
-                      child: SingleChildScrollView(
-                        child: SelectableText(
-                          listing.path,
-                          style: Theme.of(context).textTheme.bodySmall,
+              child: GlassSurface(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (listing != null) ...[
+                      Text(
+                        'Selected directory',
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                      const SizedBox(height: 4),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 76),
+                        child: SingleChildScrollView(
+                          child: SelectableText(
+                            listing.path,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
                         ),
                       ),
+                      const SizedBox(height: 12),
+                    ],
+                    FilledButton.icon(
+                      onPressed:
+                          _loading ||
+                              _error != null ||
+                              listing == null ||
+                              _path.text.trim() != listing.path
+                          ? null
+                          : () => Navigator.of(context).pop(listing.path),
+                      icon: const Icon(Icons.check),
+                      label: const Text('Use this directory'),
                     ),
-                    const SizedBox(height: 12),
                   ],
-                  FilledButton.icon(
-                    onPressed:
-                        _loading ||
-                            _error != null ||
-                            listing == null ||
-                            _path.text.trim() != listing.path
-                        ? null
-                        : () => Navigator.of(context).pop(listing.path),
-                    icon: const Icon(Icons.check),
-                    label: const Text('Use this directory'),
-                  ),
-                ],
+                ),
               ),
             ),
           ],

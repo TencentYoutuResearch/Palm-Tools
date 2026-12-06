@@ -73,6 +73,26 @@ pub(crate) struct HistoryQuery {
     limit: Option<usize>,
 }
 
+pub(crate) async fn file_preview(
+    State(state): State<RelayState>,
+    Path(session_id): Path<i64>,
+    Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let (caller, device_id) = open(&state, &headers).await?;
+    let local_session_id = {
+        let tenant = caller.tenant.lock();
+        tenant
+            .devices
+            .get(&device_id)
+            .and_then(|device| device.sessions.live(session_id))
+            .map(|entry| entry.local_id)
+            .ok_or_else(|| ApiError::NotFound(format!("session {session_id}")))?
+    };
+    let payload = json!({"local_session_id":local_session_id,"path":query.path,"offset":query.offset});
+    Ok(response(request(&state,&caller,&device_id,kode_relay_protocol::SETUP_KIND_FILE_PREVIEW,payload).await?))
+}
+
 pub(crate) async fn history(
     State(state): State<RelayState>,
     Path(session_id): Path<i64>,

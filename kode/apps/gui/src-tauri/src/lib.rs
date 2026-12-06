@@ -287,6 +287,7 @@ pub fn run() {
             screenshot::copy_screenshot_crop,
             commands::list_sessions_for_cwd,
             model_usage::model_usage_snapshot,
+            model_usage::model_quota_snapshot,
             model_monitor::model_monitor_set_expanded,
             model_monitor::model_monitor_set_hit_size,
             model_monitor::model_monitor_fit_height,

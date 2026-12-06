@@ -65,6 +65,7 @@ struct Interaction {
 pub struct Client {
     ctx: Weak<Ctx>,
     local_id: SessionId,
+    backend_key: String,
     native_id: Mutex<String>,
     child: Mutex<Child>,
     writer: Mutex<ChildStdin>,
@@ -81,6 +82,36 @@ pub struct Client {
     /// Bypass selected on an agent without a bypass mode: Kode grants each
     /// permission request itself, so the agent never waits for approval.
     auto_approve: AtomicBool,
+}
+fn acp_usage_record(backend: &str, model: &str, response: &Value) -> Option<Value> {
+    let backend = backend.trim().to_lowercase();
+    if backend.is_empty() || matches!(backend.as_str(), "codebuddy"|"claude"|"claude-internal"|"tclaude"|"codex"|"tcodex"|"antigravity"|"agy"|"kimi"|"opencode"|"gemini"|"pi"|"cursor"|"droid") {return None;}
+    let u = response.get("usage")?;
+    let n = |keys: &[&str]| keys.iter().find_map(|key|u[*key].as_u64()).unwrap_or(0);
+    let cached = n(&["cachedReadTokens","cache_read_tokens","cacheReadTokens"]).saturating_add(n(&["cachedWriteTokens","cache_write_tokens","cacheWriteTokens"]));
+    let input = n(&["inputTokens","input_tokens"]).max(cached);
+    let output = n(&["outputTokens","output_tokens"]).saturating_add(n(&["thoughtTokens","reasoningTokens","reasoning_tokens"]));
+    let total = n(&["totalTokens","total_tokens"]).max(input.saturating_add(output));
+    (total>0).then(||json!({"backend":backend,"model":model,"timestamp":crate::now_ms(),"generation_id":uuid::Uuid::new_v4().to_string(),"input_tokens":input,"output_tokens":output,"cached_tokens":cached,"total_tokens":total}))
+}
+fn write_acp_usage(row: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = std::env::var_os("KODE_USAGE_DIR").filter(|p|!p.is_empty()).map(std::path::PathBuf::from).or_else(||dirs::home_dir().map(|h|h.join(".kode/usage"))).ok_or_else(||std::io::Error::new(std::io::ErrorKind::NotFound,"Usage directory unavailable"))?;
+    let backend = row["backend"].as_str().unwrap_or("unknown");
+    let file = backend.chars().map(|c|if c.is_ascii_alphanumeric() || c=='-' || c=='_' {c}else{'_'}).collect::<String>();
+    let mut builder=std::fs::DirBuilder::new();builder.recursive(true);
+    #[cfg(unix)] {use std::os::unix::fs::DirBuilderExt;builder.mode(0o700);}
+    builder.create(&dir)?;
+    let mut options=std::fs::OpenOptions::new();options.create(true).append(true);
+    #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+    options.open(dir.join(format!("{file}.jsonl")))?.write_all(format!("{row}\n").as_bytes())
+}
+#[cfg(test)]
+#[test]
+fn acp_usage_skips_native_backends() {
+    let response=json!({"usage":{"inputTokens":10,"outputTokens":5}});
+    assert!(acp_usage_record("codex","model",&response).is_none());
+    assert_eq!(acp_usage_record("amp","model",&response).unwrap()["total_tokens"],15);
 }
 fn is_bypass(mode: &str) -> bool {
     matches!(mode, "bypass" | "bypassPermissions")
@@ -144,6 +175,7 @@ impl Client {
         let client = Arc::new(Self {
             ctx: Arc::downgrade(&ctx),
             local_id: id,
+            backend_key: backend_key.to_owned(),
             native_id: Mutex::new(String::new()),
             child: Mutex::new(child),
             writer: Mutex::new(writer),
@@ -325,13 +357,29 @@ impl Client {
                 "session.attention_cleared",
                 json!({"reason":"acp_turn_finished"}),
             );
-            client.busy.store(false, Ordering::Release);
             if !client.closed.load(Ordering::Acquire) {
                 client.status(false);
             }
-            if let Err(error) = result {
-                client.emit("system", json!({"text":error}));
-            }
+            let (status, error) = match result {
+                Ok(response) => {
+                    let model = client.current_model().unwrap_or_else(|| client.backend_key.clone());
+                    if let Some(row) = acp_usage_record(&client.backend_key, &model, &response) {
+                        tokio::task::spawn_blocking(move || {
+                            if write_acp_usage(&row).is_err() { tracing::debug!("ACP usage ledger write failed"); }
+                        });
+                    }
+                    (if response["stopReason"] == "cancelled" { "cancelled" } else { "completed" }, None)
+                },
+                Err(error) => {
+                    client.emit("system", json!({"text":error}));
+                    ("failed", Some(error))
+                }
+            };
+            client.emit("session.turn_finished", json!({
+                "status": status, "summary": error, "duration_ms": null,
+                "turn_id": null, "lifecycle_applied": true
+            }));
+            client.busy.store(false, Ordering::Release);
         });
         Ok(())
     }
@@ -578,6 +626,14 @@ impl Client {
             }
         }
         match update["sessionUpdate"].as_str() {
+            Some("usage_update") => {
+                if let (Some(used), Some(size)) = (update["used"].as_u64(), update["size"].as_u64()) {
+                    if size > 0 {
+                        // Context occupancy is a latest sample, not cumulative billing tokens.
+                        self.emit("meta", json!({"context_pct": used as f64 * 100.0 / size as f64}));
+                    }
+                }
+            }
             Some("config_option_update") => self.apply_config_options(update),
             Some("current_mode_update") => {
                 if let Some(mode)=update["currentModeId"].as_str() {
@@ -665,7 +721,7 @@ impl Client {
         );
         drop(interactions);
         if method == "elicitation/create" {
-            self.emit("ask_user_question", json!({"source":"acp_form","question_id":token,"request_id":token,"question":params["message"],"agent":"CodeBuddy","requested_schema":params["requestedSchema"]}));
+            self.emit("ask_user_question", json!({"source":"acp_form","question_id":token,"request_id":token,"question":params["message"],"agent":self.backend_key,"requested_schema":params["requestedSchema"]}));
         } else if method == "session/request_permission" {
             let options = params["options"].as_array().unwrap().iter().map(|option| json!({"label":option["name"],"option_id":option["optionId"],"kind":option["kind"]})).collect::<Vec<_>>();
             self.emit("ask_user_question", json!({"source":"acp_permission","question_id":token,"request_id":token,"header":"Permission requested","question":params["toolCall"]["title"],"context":serde_json::to_string_pretty(&params["toolCall"]).unwrap_or_default(),"options":options}));
@@ -715,7 +771,7 @@ impl Client {
                 required.push(key.clone());
                 properties.insert(key, property);
             }
-            self.emit("ask_user_question", json!({"source":"acp_questions","question_id":token,"request_id":token,"question":"CodeBuddy needs your answers","agent":"CodeBuddy","requested_schema":{"type":"object","properties":properties,"required":required}}));
+            self.emit("ask_user_question", json!({"source":"acp_questions","question_id":token,"request_id":token,"question":"CodeBuddy needs your answers","agent":self.backend_key,"requested_schema":{"type":"object","properties":properties,"required":required}}));
         }
     }
 
@@ -1060,6 +1116,11 @@ for line in sys.stdin:
     if 'id' not in frame: continue
     if method=='initialize': result={'protocolVersion':1,'agentCapabilities':{}}
     elif method=='session/new': result={'sessionId':'native-test','configOptions':[option], 'models':{'currentModelId':'old'}}
+    elif method=='session/prompt':
+        if frame['params']['prompt'][0]['text']=='fail':
+            print(json.dumps({'jsonrpc':'2.0','id':frame['id'],'error':{'code':-32000,'message':'prompt failed'}}),flush=True)
+            continue
+        result={'stopReason':'end_turn'}
     elif method=='session/set_config_option':
         assert frame['params']['configId']=='provider-model'
         if frame['params']['value']!='unconfirmed': option['currentValue']=frame['params']['value']
@@ -1101,6 +1162,32 @@ for line in sys.stdin:
             ctx.sessions.lock().get(&991).unwrap().state.model,
             "external"
         );
+        let mut events = ctx.bus.subscribe();
+        for (used, size) in [(42, 100), (20, 100), (1, 0)] {
+            client.receive(json!({"method":"session/update","params":{"sessionId":"native-test","update":{"sessionUpdate":"usage_update","used":used,"size":size}}}));
+        }
+        for expected in [42.0, 20.0] {
+            let event = events.try_recv().unwrap();
+            assert_eq!(event.r#type, "meta");
+            assert_eq!(event.payload["context_pct"], expected);
+            assert!(event.payload["tokens"].is_null());
+        }
+        assert!(events.try_recv().is_err());
+        for (prompt, status) in [("empty", "completed"), ("fail", "failed")] {
+            client.prompt(prompt.into()).unwrap();
+            let completion = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let event = events.recv().await.unwrap();
+                    if event.r#type == "session.turn_finished" {
+                        break event;
+                    }
+                }
+            }).await.unwrap();
+            assert_eq!(completion.payload["status"], status);
+            while client.busy.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        }
         client.shutdown();
     }
 

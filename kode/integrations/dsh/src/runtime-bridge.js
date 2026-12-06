@@ -61,6 +61,9 @@ export function projectSessionEvent(event, messageId) {
   return []
 }
 
+// Explicit API creations are navigable before their first turn, including after restart.
+const isPublishedDraft = id => /^mobile-open-[0-9a-f]{64}$/.test(id)
+
 export class RuntimeBridge {
   constructor(ctx, backend, { runtime = 'dsh', intervalMs = 500 } = {}) {
     this.ctx = ctx; this.backend = backend; this.runtime = runtime; this.intervalMs = intervalMs
@@ -98,7 +101,7 @@ export class RuntimeBridge {
     // Empty composer placeholders are not saved conversations. Retire older
     // publications too, so another frontend cannot persist and reimport them.
     const archived = new Set(this.service('workspaceRegistry')?.archivedSessionIds ?? [])
-    const items = directory.items.filter(row => !row.blank && !archived.has(row.sessionId))
+    const items = directory.items.filter(row => (!row.blank || isPublishedDraft(row.sessionId)) && !archived.has(row.sessionId))
     if (!this.known) {
       const saved = await this.backend.call(PREFIX + 'sessions', undefined, this.stop.signal)
       this.known = new Map(saved.sessions.filter(row => row.runtime === this.runtime).map(row => [row.runtime_session_id, row]))
@@ -151,7 +154,7 @@ export class RuntimeBridge {
       if (unchanged || item.failed) continue
       this.coldStamps.delete(row.sessionId)
       const observed = agent ? { events: agent.session.snapshotEvents() } : item.observed
-      if (!agent && needsEmptySessionCheck(row) && setupOnlySession(observed)) {
+      if (!agent && !isPublishedDraft(row.sessionId) && needsEmptySessionCheck(row) && setupOnlySession(observed)) {
         const previous = this.known.get(row.sessionId)
         if (previous && previous.status !== 'exited') {
           const retired = { session_id: row.sessionId, dto: { ...previous, status: 'exited' }, events: [] }
@@ -332,7 +335,8 @@ export class RuntimeBridge {
       const workspace = await registry.resolveByPath(payload.cwd) ?? await registry.create(payload.cwd)
       // The backend request id also names the session. An uncertain creation is
       // inspected/reused, never replaced by a fresh CLI thread.
-      const sessionId = `mobile-${createHash('sha256').update(id).digest('hex')}`
+      const prefix = payload.publish_empty_session === true ? 'mobile-open' : 'mobile'
+      const sessionId = `${prefix}-${createHash('sha256').update(id).digest('hex')}`
       const existing = this.service('agents')?.get(sessionId) ?? (await controller.list({})).items.find(row => row.sessionId === sessionId)
       const created = existing ? { sessionId } : await controller.create({ sessionId, workspaceId: workspace.id, agentPreset: 'kode-native' })
       if (created.sessionId !== sessionId) throw new Error('Session identity changed during creation')
@@ -359,7 +363,8 @@ export class RuntimeBridge {
         if (!row) throw new Error('Created session is no longer available')
         // Reserve routing before the first prompt without exposing a blank
         // conversation. Normal content publication revives this retired DTO.
-        const dto = { ...this.projection(row, agent), status: 'exited' }
+        const dto = this.projection(row, agent)
+        if (!isPublishedDraft(created.sessionId)) dto.status = 'exited'
         const mapped = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [{ session_id: created.sessionId, dto, events: [] }] })
         publicId = mapped.sessions?.find(row => row.session_id === created.sessionId)?.id
         if (!Number.isSafeInteger(publicId) || publicId <= 0) throw new Error('Backend did not allocate the created session routing identity')

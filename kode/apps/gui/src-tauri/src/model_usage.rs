@@ -81,16 +81,28 @@ fn merge_remote(combined: &mut ModelUsageSnapshot, remote: ModelUsageSnapshot, s
             .into_iter()
             .map(|warning| format!("{source}: {warning}")),
     );
-    let days: HashMap<String, u64> = remote
-        .daily
-        .into_iter()
-        .map(|day| (day.date, day.total_tokens))
-        .collect();
-    for day in &mut combined.daily {
-        day.total_tokens = day
-            .total_tokens
-            .saturating_add(days.get(&day.date).copied().unwrap_or(0));
+    let mut days: HashMap<_, _> = combined.daily.drain(..).map(|day| (day.date.clone(), day)).collect();
+    for day in remote.daily {
+        let entry = days.entry(day.date.clone()).or_insert_with(|| model_usage::ModelUsageDay {
+            date: day.date.clone(), total_tokens: 0, by_backend: HashMap::new(),
+        });
+        entry.total_tokens = entry.total_tokens.saturating_add(day.total_tokens);
+        for (backend, count) in day.by_backend {
+            let total = entry.by_backend.entry(backend).or_default();
+            *total = total.saturating_add(count);
+        }
     }
+    combined.daily = days.into_values().collect();
+    combined.daily.sort_by(|a,b| a.date.cmp(&b.date));
+    let mut timeline: HashMap<_, _> = combined.timeline.drain(..).map(|bucket| (bucket.date.clone(), bucket)).collect();
+    for mut bucket in remote.timeline {
+        for row in &mut bucket.rows { row.source = source.into(); }
+        timeline.entry(bucket.date.clone()).or_insert_with(|| model_usage::ModelUsageTimeBucket {
+            date: bucket.date.clone(), rows: Vec::new(),
+        }).rows.extend(bucket.rows);
+    }
+    combined.timeline = timeline.into_values().collect();
+    combined.timeline.sort_by(|a,b| a.date.cmp(&b.date));
     for mut row in remote.rows {
         row.source = source.into();
         combined.rows.push(row);
@@ -132,6 +144,7 @@ mod tests {
             daily: vec![kode_bridge::model_usage::ModelUsageDay {
                 date: "2026-10-21".into(),
                 total_tokens: 4,
+                by_backend: HashMap::from([("tcodex".into(), 4)]),
             }],
             warnings: Vec::new(),
         };
@@ -149,10 +162,34 @@ mod tests {
             requests: 1,
         });
         remote.daily[0].total_tokens = 5;
+        remote.daily[0].by_backend.insert("tcodex".into(), 5);
+        remote.daily.push(model_usage::ModelUsageDay { date: "2026-10-20".into(), total_tokens: 2, by_backend: HashMap::from([("codex".into(), 2)]) });
+        remote.timeline.push(model_usage::ModelUsageTimeBucket { date: "2026-10-21T01:00".into(), rows: remote.rows.clone() });
         merge_remote(&mut local, remote, "server");
         assert_eq!(local.totals.total_tokens, 5);
         assert_eq!(local.rows[0].source, "server");
-        assert_eq!(local.daily[0].total_tokens, 9);
+        assert_eq!(local.daily[0].date, "2026-10-20");
+        assert_eq!(local.daily[1].total_tokens, 9);
+        assert_eq!(local.daily[1].by_backend["tcodex"], 9);
+        assert_eq!(local.timeline[0].rows[0].source, "server");
         assert_eq!(local.scanned_files, 3);
     }
+}
+
+
+#[tauri::command]
+pub async fn model_quota_snapshot(force: Option<bool>, state: State<'_, AppState>) -> Result<kode_bridge::quota_usage::BackendQuotaSnapshot, String> {
+    let force = force.unwrap_or(false);
+    let mut combined = kode_bridge::quota_usage::collect(force).await;
+    let remotes: Vec<_> = state.remote_transports.lock().iter().map(|(id,t)|(id.clone(),t.clone())).collect();
+    let mut seen = HashSet::new();
+    for (id, transport) in remotes {
+        if !seen.insert(transport.usage_host_key()) {continue;}
+        if let Ok(Ok(value)) = tokio::time::timeout(std::time::Duration::from_secs(10), transport.rest_get("/api/v1/model-quota", &[("force", if force {"1"}else{"0"})])).await {
+            if let Ok(snapshot) = serde_json::from_value::<kode_bridge::quota_usage::BackendQuotaSnapshot>(value) {
+                combined.backends.extend(snapshot.backends.into_iter().map(|mut q| {q.source=id.clone();q}));
+            }
+        }
+    }
+    Ok(combined)
 }

@@ -1,8 +1,12 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive_io.dart';
 import 'package:flutter/material.dart';
 import 'package:gal/gal.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:video_player/video_player.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../protocol/attachments.dart';
@@ -78,7 +82,12 @@ class AttachmentThumb extends StatelessWidget {
 class MessageAttachments extends StatefulWidget {
   final List<AttachmentReference> attachments;
 
-  const MessageAttachments({super.key, required this.attachments});
+  final ValueChanged<String>? openRemote;
+  const MessageAttachments({
+    super.key,
+    required this.attachments,
+    this.openRemote,
+  });
 
   @override
   State<MessageAttachments> createState() => _MessageAttachmentsState();
@@ -112,7 +121,9 @@ class _MessageAttachmentsState extends State<MessageAttachments> {
     for (final ref in widget.attachments) {
       final preview = _store.lookup(ref.path);
       void open() => preview == null
-          ? _showRemoteOnly(context, ref)
+          ? (widget.openRemote == null
+                ? _showRemoteOnly(context, ref)
+                : widget.openRemote!(ref.path))
           : openLocalAttachment(
               context,
               path: preview.localPath,
@@ -224,18 +235,37 @@ void _showRemoteOnly(BuildContext context, AttachmentReference ref) {
 
 /// Opens this phone's copy: images full screen, zip archives as a listing,
 /// anything else as a summary.
-void openLocalAttachment(
+Future<void> openLocalAttachment(
   BuildContext context, {
   required String path,
   required String name,
   required int size,
-}) {
+}) async {
   final kind = attachmentKindOf(name);
   if (kind == AttachmentKind.image) {
-    openImageViewer(context, path: path, name: name);
+    await openImageViewer(context, path: path, name: name);
     return;
   }
-  showModalBottomSheet<void>(
+  final ext = _extension(name);
+  if (kind == AttachmentKind.video ||
+      ['HTML', 'HTM', 'MD', 'MARKDOWN'].contains(ext)) {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: Text(name)),
+          body: SafeArea(
+            child: _ContentPreview(
+              path: path,
+              video: kind == AttachmentKind.video,
+              html: ext == 'HTML' || ext == 'HTM',
+            ),
+          ),
+        ),
+      ),
+    );
+    return;
+  }
+  await showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
@@ -263,6 +293,110 @@ void openLocalAttachment(
         ),
       ),
     ),
+  );
+}
+
+class _ContentPreview extends StatefulWidget {
+  final String path;
+  final bool video;
+  final bool html;
+  const _ContentPreview({
+    required this.path,
+    required this.video,
+    required this.html,
+  });
+
+  @override
+  State<_ContentPreview> createState() => _ContentPreviewState();
+}
+
+class _ContentPreviewState extends State<_ContentPreview> {
+  VideoPlayerController? _video;
+  WebViewController? _web;
+  late final Future<String> _ready = _load();
+
+  Future<String> _load() async {
+    final file = File(widget.path);
+    if (widget.video) {
+      final player = _video = VideoPlayerController.file(file);
+      await player.initialize();
+      return '';
+    }
+    if (await file.length() > 4 * 1024 * 1024) {
+      throw const FormatException('Document exceeds the 4 MB preview limit.');
+    }
+    final content = await file.readAsString();
+    if (widget.html && mounted) {
+      final web = _web = WebViewController();
+      await web.setJavaScriptMode(JavaScriptMode.disabled);
+      await web.setNavigationDelegate(
+        NavigationDelegate(
+          onNavigationRequest: (request) =>
+              request.url == 'about:blank' ||
+                  request.url == 'about:srcdoc' ||
+                  request.url.startsWith('data:text/html')
+              ? NavigationDecision.navigate
+              : NavigationDecision.prevent,
+        ),
+      );
+      final escaped = const HtmlEscape().convert(content);
+      await web.loadHtmlString(
+        """<meta name="viewport" content="width=device-width,initial-scale=1">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-src about:">
+        <iframe sandbox="" style="position:fixed;inset:0;width:100%;height:100%;border:0" srcdoc="$escaped"></iframe>""",
+      );
+    }
+    return content;
+  }
+
+  @override
+  void dispose() {
+    _video?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<String>(
+    future: _ready,
+    builder: (context, snapshot) {
+      if (snapshot.hasError) {
+        return Center(child: Text('Preview unavailable: ${snapshot.error}'));
+      }
+      if (!snapshot.hasData) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      final player = _video;
+      if (player != null) {
+        return ValueListenableBuilder<VideoPlayerValue>(
+          valueListenable: player,
+          builder: (_, value, child) => Column(
+            children: [
+              Expanded(
+                child: Center(
+                  child: AspectRatio(
+                    aspectRatio: value.aspectRatio,
+                    child: child,
+                  ),
+                ),
+              ),
+              VideoProgressIndicator(player, allowScrubbing: true),
+              IconButton(
+                tooltip: value.isPlaying ? 'Pause' : 'Play',
+                onPressed: value.isPlaying ? player.pause : player.play,
+                icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
+              ),
+            ],
+          ),
+          child: VideoPlayer(player),
+        );
+      }
+      if (_web != null) return WebViewWidget(controller: _web!);
+      return Markdown(
+        data: snapshot.data!,
+        selectable: true,
+        imageBuilder: (uri, title, alt) => Text(alt ?? uri.toString()),
+      );
+    },
   );
 }
 
@@ -388,12 +522,12 @@ class _ZipListingState extends State<_ZipListing> {
 }
 
 /// Opens [path] full screen with zoom, Save to Photos and Share.
-void openImageViewer(
+Future<void> openImageViewer(
   BuildContext context, {
   required String path,
   required String name,
 }) {
-  Navigator.of(context).push(
+  return Navigator.of(context).push(
     MaterialPageRoute<void>(
       fullscreenDialog: true,
       builder: (_) => ImageViewerScreen(path: path, name: name),

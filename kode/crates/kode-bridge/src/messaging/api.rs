@@ -79,6 +79,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/workbench/handoff", post(handoff))
         .route("/api/v1/messaging/workbench/handoff/skill", post(handoff_skill))
         .route("/api/v1/messaging/model-usage", get(model_usage))
+        .route("/api/v1/messaging/model-quota", get(model_quota))
         .route("/api/v1/messaging/integrations", get(integration_status).post(integration_configure))
         .route("/api/v1/messaging/worktrees", get(worktrees_scan))
         .route("/api/v1/messaging/worktrees/create", post(worktrees_create))
@@ -176,6 +177,10 @@ pub fn server_binary() -> (Option<String>, Option<u64>) {
         .clone()
 }
 // The standalone session server exposes the same collector as the full bridge.
+async fn model_quota(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<crate::quota_usage::QuotaQuery>) -> Response {
+    if let Err(error) = admin(&hub, &h) { return error.into_response(); }
+    crate::get_model_quota(Query(query)).await.into_response()
+}
 async fn model_usage(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<crate::model_usage::ModelUsageQuery>) -> Response {
     if let Err(error) = admin(&hub, &h) { return error.into_response(); }
     crate::get_model_usage(Query(query)).await.into_response()

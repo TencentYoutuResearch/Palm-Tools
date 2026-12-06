@@ -14,6 +14,8 @@ pub fn price_per_million(model: &str) -> Option<(f64, f64)> {
         .trim_start_matches("claude-")
         .to_ascii_lowercase();
 
+    let m = m.rsplit('/').next().unwrap_or(&m);
+
     // claude 系列(Anthropic 官方价 + codebuddy ID 双兼容)
     if m.contains("opus") {
         // Opus 系列基本价(2025-2026 通行)
@@ -25,6 +27,31 @@ pub fn price_per_million(model: &str) -> Option<(f64, f64)> {
     }
     if m.contains("haiku") {
         return Some((0.8, 4.0));
+    }
+
+    // Standard short-context API estimates, 2026-12:
+    // https://developers.openai.com/api/docs/pricing
+    if m.starts_with("gpt-6.2-astra") {
+        return Some((8.0, 40.0));
+    }
+    if m.starts_with("gpt-6-astra") {
+        return Some((10.0, 50.0));
+    }
+    if m.starts_with("gpt-6") && m.contains("sol") {
+        return Some((2.0, 10.0));
+    }
+    if m.starts_with("gpt-6-luna") {
+        return Some((0.1, 0.5));
+    }
+    // https://docs.x.ai/developers/pricing
+    if m.starts_with("grok-build") {
+        return Some((1.0, 2.0));
+    }
+    if m.starts_with("grok-4.20") || m.starts_with("grok-4.3") {
+        return Some((1.25, 2.5));
+    }
+    if m.starts_with("grok-4.5") || m.starts_with("grok-4.6") || m.starts_with("grok-4.7") {
+        return Some((2.0, 6.0));
     }
 
     // gpt 系列(OpenAI / codebuddy ioa 后缀都对应 gpt-5.x)
@@ -105,6 +132,17 @@ pub fn cost_usd(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_prefixes_and_new_text_models() {
+        assert_eq!(price_per_million("shared/gpt-6-astra"), Some((10., 50.)));
+        assert_eq!(price_per_million("openai/gpt-6.2-sol"), Some((2., 10.)));
+        assert_eq!(price_per_million("xai/grok-4.7"), Some((2., 6.)));
+        assert_eq!(
+            price_per_million("deepseek/deepseek-v4"),
+            price_per_million("deepseek-v4")
+        );
+    }
+
     use super::*;
 
     #[test]

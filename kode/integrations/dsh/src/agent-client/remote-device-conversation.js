@@ -713,7 +713,7 @@
           h(Button, { size: 'sm', variant: 'outline', onClick: () => selectAccountDevice(null) }, '切回此设备'),
         ),
       ),
-      h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' },
+      h(MarkdownDelegateProvider, { openFile: path => openConversationPreview({ path, device: device.device_id, sessionId: session.id }) }, h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' },
         h('div', { className: 'kode-remote-chat-column' },
           !transcript.length && h('p', { className: 'kode-config-note kode-remote-waiting' }, '等待远端会话消息…'),
           ...transcript.map(entry => {
@@ -728,7 +728,7 @@
             return renderRow(entry.row)
           }),
         ),
-      ),
+      )),
       h(SubagentsPill, {
         entries: subagentEntries({ childSessions: childSessionsOf(session, target.sessions), subagents: session.subagents ?? [] }),
         onOpenSession: id => {
