@@ -135,6 +135,40 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   late final SessionUnreadCountNotifier _unreadCountNotifier;
 
   ProviderSubscription<AsyncValue<Envelope>>? _wsSub;
+  final _pendingEvents = <Envelope>[];
+  Timer? _liveFlushTimer;
+  int _transcriptRevision = 0;
+  int _cachedRevision = -1;
+  bool? _cachedRunning;
+  List<TranscriptEntry> _cachedEntries = const [];
+  ChildIndexGetter? _cachedFindChildIndex;
+  List<String> _cachedIncomingTexts = const [];
+  Set<String> _cachedRelayAddresses = const {};
+  List<SubagentDto> _cachedHistorySubagents = const [];
+  final _markdownCache = MessageMarkdownCache();
+  bool _liveScrollScheduled = false;
+  bool _visible = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible =
+        TickerMode.valuesOf(context).enabled &&
+        (ModalRoute.isCurrentOf(context) ?? true);
+    if (_visible && !visible && _listening) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_visible && _listening) unawaited(_stopListening());
+      });
+    }
+    _visible = visible;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed && _listening) {
+      unawaited(_stopListening());
+    }
+  }
 
   void _dismissKeyboard() {
     _inputFocus.unfocus();
@@ -186,6 +220,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       // 注意:**不**在这里清 attention。用户只是点开屏幕看一眼,prompt 还卡着,
       // attention 应该继续提示。session.attention_cleared 事件由 server 推过来
       // (scan_loop 检测到 PTY 屏幕上 prompt 已经消失)时才清。
+      if (!mounted) return;
       _subscribeLive();
       await _loadHistory();
     });
@@ -207,6 +242,8 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _wsSub?.close();
+    _liveFlushTimer?.cancel();
+    _pendingEvents.clear();
     _dictation
       ..removeListener(_handleDictationChanged)
       ..dispose();
@@ -253,7 +290,8 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
 
   void _handleDictationChanged() {
     if (!mounted) return;
-    setState(() {});
+    // The composer already listens directly to dictation. Sound-level samples
+    // must not rebuild the whole transcript.
     _scrollComposerToLatest();
   }
 
@@ -298,6 +336,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         fromMs: 0,
         limit: 1000,
       );
+      if (!mounted) return;
       for (final env in events) {
         _ingest(env);
       }
@@ -369,27 +408,108 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       ev,
     ) {
       ev.whenData((env) {
-        if (env.sessionId != widget.sessionId) return;
-        // 注意:不在这里 clear attention。`session.attention_cleared` 事件由
-        // providers.dart 里的 SessionAttentionNotifier 监听并清除 — 那是 server
-        // 在 PTY 屏幕检测到 prompt 真消失时发出的、唯一可信的"已回应"信号。
-        if (mounted) {
-          setState(() {
-            _ingest(env, live: true);
-            if (_showScrollToBottom && env.type == "message") {
-              _newMessages = true;
-            }
-          });
-          // 仅当用户已在底部 ±60px 时自动跟随;否则保留滚动位置
-          if (_scrollCtrl.hasClients) {
-            final pos = _scrollCtrl.position;
-            if (pos.pixels >= pos.maxScrollExtent - 60) {
-              _scrollToBottom();
-            }
-          }
+        if (!mounted || env.sessionId != widget.sessionId) return;
+        // Only semantic events handled by the transcript reducer need a frame.
+        const immediate = {
+          'session.status',
+          'session.exited',
+          'session.mode_changed',
+          'session.turn_finished',
+          'ask_user_question',
+          'plan_proposed',
+          'interaction.resolved',
+        };
+        const batched = {
+          'message',
+          'tool_use',
+          'task_create',
+          'task_update',
+          'meta',
+        };
+        if (!immediate.contains(env.type) && !batched.contains(env.type)) {
+          return;
+        }
+        _pendingEvents.add(env);
+        if (immediate.contains(env.type) || env.payload['role'] == 'user') {
+          _flushLive();
+        } else {
+          _liveFlushTimer ??= Timer(
+            const Duration(milliseconds: 66),
+            _flushLive,
+          );
         }
       });
     });
+  }
+
+  void _flushLive() {
+    _liveFlushTimer?.cancel();
+    _liveFlushTimer = null;
+    if (!mounted || _pendingEvents.isEmpty) return;
+    final pinned =
+        _scrollCtrl.hasClients &&
+        _scrollCtrl.position.extentAfter <= _bottomThreshold;
+    final revision = _transcriptRevision;
+    final before = (
+      _meta['title'],
+      _meta['model'],
+      _meta['backend_key'],
+      _liveStatus,
+      _mode,
+    );
+    var message = false;
+    for (final env in _pendingEvents) {
+      final previous = _transcriptRevision;
+      _ingest(env, live: true);
+      if (env.type == 'message' && previous != _transcriptRevision) {
+        message = true;
+      }
+    }
+    _pendingEvents.clear();
+    final changed = revision != _transcriptRevision;
+    if (!changed &&
+        before ==
+            (
+              _meta['title'],
+              _meta['model'],
+              _meta['backend_key'],
+              _liveStatus,
+              _mode,
+            )) {
+      return;
+    }
+    setState(() {
+      if (_showScrollToBottom && message) _newMessages = true;
+    });
+    if ((changed || before.$4 != _liveStatus) &&
+        pinned &&
+        _visible &&
+        !_liveScrollScheduled) {
+      _liveScrollScheduled = true;
+      final request = _scrollRequestGeneration;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            !_visible ||
+            request != _scrollRequestGeneration ||
+            !_scrollCtrl.hasClients) {
+          _liveScrollScheduled = false;
+          return;
+        }
+        // Jump once after layout, then converge only if lazy list estimation
+        // moves the end again. A newer batch shares this in-flight request.
+        final followRequest = ++_scrollRequestGeneration;
+        final position = _scrollCtrl.position;
+        if (position.extentAfter > 1) {
+          _scrollCtrl.jumpTo(position.maxScrollExtent);
+        }
+        unawaited(
+          _convergeToBottom(
+            followRequest,
+            animate: false,
+          ).whenComplete(() => _liveScrollScheduled = false),
+        );
+      });
+    }
   }
 
   /// 把一条 envelope 吸收到本地状态。
@@ -440,11 +560,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           env.payload.forEach((k, v) {
             if (v != null) merged[k] = v;
           });
-          _items[existing] = _Item(
-            key: old.key,
-            type: old.type,
-            ts: old.ts,
-            payload: merged,
+          _replaceItem(
+            existing,
+            _Item(key: old.key, type: old.type, ts: old.ts, payload: merged),
           );
         } else {
           _upsert(
@@ -458,11 +576,14 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           final item = _items[i];
           if (item.payload['request_id'] == requestId ||
               item.payload['plan_id'] == requestId) {
-            _items[i] = _Item(
-              key: item.key,
-              type: item.type,
-              ts: item.ts,
-              payload: {...item.payload, 'resolved': true},
+            _replaceItem(
+              i,
+              _Item(
+                key: item.key,
+                type: item.type,
+                ts: item.ts,
+                payload: {...item.payload, 'resolved': true},
+              ),
             );
           }
         }
@@ -514,11 +635,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           if (env.payload['status'] != null) {
             merged['status'] = env.payload['status'];
           }
-          _items[at] = _Item(
-            key: old.key,
-            type: old.type,
-            ts: old.ts,
-            payload: merged,
+          _replaceItem(
+            at,
+            _Item(key: old.key, type: old.type, ts: old.ts, payload: merged),
           );
         } else {
           _upsert(
@@ -558,18 +677,36 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     }
   }
 
+  void _replaceItem(int index, _Item item) {
+    final old = _items[index];
+    if (old.key == item.key &&
+        old.type == item.type &&
+        old.ts == item.ts &&
+        protocolValuesEqual(old.payload, item.payload)) {
+      return;
+    }
+    _items[index] = item;
+    _transcriptRevision++;
+  }
+
   void _upsert(_Item item) {
     final at = _byKey[item.key];
     if (at != null) {
-      _items[at] = item;
+      _replaceItem(at, item);
     } else {
       // 按 ts 顺序插入(简单线性 — message 量级在百级)
       int i = _items.length;
       while (i > 0 && _items[i - 1].ts > item.ts) {
         i--;
       }
-      _items.insert(i, item);
-      _reindexItems();
+      if (i == _items.length) {
+        _byKey[item.key] = i;
+        _items.add(item);
+        _transcriptRevision++;
+      } else {
+        _items.insert(i, item);
+        _reindexItems();
+      }
     }
   }
 
@@ -614,6 +751,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   }
 
   void _reindexItems() {
+    _transcriptRevision++;
     _byKey.clear();
     for (var i = 0; i < _items.length; i++) {
       _byKey[_items[i].key] = i;
@@ -646,6 +784,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     final text = composeAttachmentMessage(typed, paths);
     if (text.isEmpty) return;
 
+    _flushLive();
     final outbound = ref
         .read(sessionMessageQueueProvider.notifier)
         .enqueue(sessionId: widget.sessionId, text: text);
@@ -936,15 +1075,17 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   Widget build(BuildContext context) {
     final metaModel = _meta['model'] as String? ?? '';
     final metaTitle = _meta['title'] as String? ?? '';
-    final sessionList =
-        ref.watch(sessionsProvider).valueOrNull ?? const <SessionDto>[];
-    SessionDto? summary;
-    for (final item in sessionList) {
-      if (item.id == widget.sessionId) {
-        summary = item;
-        break;
-      }
-    }
+    final related = ref
+        .watch(
+          sessionsProvider.select(
+            (value) => ChatSessionSelection(
+              value.valueOrNull ?? const [],
+              widget.sessionId,
+            ),
+          ),
+        )
+        .sessions;
+    final summary = related.where((s) => s.id == widget.sessionId).firstOrNull;
     final backendKey =
         summary?.backendKey ?? (_meta['backend_key'] as String?) ?? 'agent';
     final model = metaModel.isNotEmpty ? metaModel : summary?.model ?? '';
@@ -964,35 +1105,72 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       sessionAttentionProvider.select((m) => m[widget.sessionId]),
     );
 
-    final disconnected = ref.watch(eventStreamProvider).hasError;
+    final disconnected = ref.watch(
+      eventStreamProvider.select((value) => value.hasError),
+    );
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final relay = _RelayContext(
-      currentTitle: displayTitle,
-      sessions: sessionList,
-      incomingTexts: [
+    final running = sessionStatus == 'busy';
+    if (_cachedRevision != _transcriptRevision || _cachedRunning != running) {
+      _cachedRevision = _transcriptRevision;
+      _cachedRunning = running;
+      _cachedIncomingTexts = [
         for (final item in _items)
           if (item.type == 'message' && item.payload['relay'] is Map)
             item.payload['text'] as String? ?? '',
-      ],
+      ];
+      _cachedRelayAddresses = {
+        for (final item in _items)
+          if (item.payload['relay'] case final Map relay)
+            if (relay['from_session'] case final String address) address,
+        for (final item in _items)
+          if (item.payload['relay_tool'] case final Map relay)
+            if (relay['session_id'] case final String address) address,
+      };
+      _cachedEntries = buildTranscript([
+        for (final item in _items)
+          TurnInput(
+            key: item.key,
+            type: item.type,
+            ts: item.ts,
+            payload: item.payload,
+            hidden:
+                item.type == 'message' &&
+                item.payload['role'] == 'assistant' &&
+                isRelayEcho(
+                  item.payload['text'] as String? ?? '',
+                  _cachedIncomingTexts,
+                ),
+          ),
+      ], running: running);
+      final entryIndex = {
+        for (final (i, entry) in _cachedEntries.indexed) entry.key: i,
+      };
+      _cachedFindChildIndex = (key) =>
+          key is ValueKey<String> ? entryIndex[key.value] : null;
+      _cachedHistorySubagents = subagentsFromEvents([
+        for (final item in _items)
+          if (item.type == 'tool_use') (item.type, item.ts, item.payload),
+      ]);
+    }
+    // Only referenced collaborators' names can affect relay cards.
+    final addresses = _cachedRelayAddresses;
+    ref.watch(
+      sessionsProvider.select(
+        (value) => [
+          for (final address in addresses)
+            sessionNameFor(address, value.valueOrNull ?? const []),
+        ].join('\u0000'),
+      ),
     );
-    final entries = buildTranscript([
-      for (final item in _items)
-        TurnInput(
-          key: item.key,
-          type: item.type,
-          ts: item.ts,
-          payload: item.payload,
-          hidden:
-              item.type == 'message' &&
-              item.payload['role'] == 'assistant' &&
-              isRelayEcho(
-                item.payload['text'] as String? ?? '',
-                relay.incomingTexts,
-              ),
-        ),
-    ], running: sessionStatus == 'busy');
-    final entryIndex = {for (final (i, entry) in entries.indexed) entry.key: i};
+    final sessionList =
+        ref.read(sessionsProvider).valueOrNull ?? const <SessionDto>[];
+    final relay = _RelayContext(
+      currentTitle: displayTitle,
+      sessions: sessionList,
+      incomingTexts: _cachedIncomingTexts,
+    );
+    final entries = _cachedEntries;
 
     return GlassScaffold(
       resizeToAvoidBottomInset: false,
@@ -1021,7 +1199,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                 children: [
                   GlassSurface(
                     radius: 28,
-                    blur: true,
+                    blur: false,
                     floating: true,
                     subtle: true,
                     child: IconButton(
@@ -1055,7 +1233,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                   ),
                   GlassSurface(
                     radius: 28,
-                    blur: true,
+                    blur: false,
                     floating: true,
                     child: IconButton(
                       tooltip: 'Session info and actions',
@@ -1082,19 +1260,15 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
             items: subagentItemsFor(
               summary,
               widget.sessionId,
-              sessionList,
-              fromHistory: subagentsFromEvents([
-                for (final item in _items)
-                  if (item.type == 'tool_use')
-                    (item.type, item.ts, item.payload),
-              ]),
+              related,
+              fromHistory: _cachedHistorySubagents,
             ),
             onOpenSession: _openChildSession,
           ),
           composer: GlassSurface(
             key: const ValueKey('session-floating-composer'),
             radius: 32,
-            blur: true,
+            blur: false,
             floating: true,
             prominent: true,
             child: _buildInput(
@@ -1114,7 +1288,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           jumpToLatest: _showScrollToBottom
               ? GlassSurface(
                   radius: 28,
-                  blur: true,
+                  blur: false,
                   floating: true,
                   child: _newMessages
                       ? TextButton.icon(
@@ -1183,9 +1357,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                       itemCount: entries.length,
                       // History/live events can insert before an active answer,
                       // and discarding an outbound message shifts later rows.
-                      findChildIndexCallback: (key) => key is ValueKey<String>
-                          ? entryIndex[key.value]
-                          : null,
+                      findChildIndexCallback: _cachedFindChildIndex,
                       itemBuilder: (_, i) {
                         return KeyedSubtree(
                           key: ValueKey(entries[i].key),
@@ -1352,6 +1524,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           openFile: _previewFile,
           role: role,
           text: text,
+          markdownCache: _markdownCache,
           images: SessionImageRef.listFrom(item.payload['images']),
           backendKey: backendKey,
           turnDurationMs: turnDurationMs,
@@ -2012,6 +2185,7 @@ class _ScrollToBottomButton extends StatelessWidget {
 /// duration, copy). No avatars or role labels.
 class _MessageBubble extends StatelessWidget {
   final ValueChanged<String>? openFile;
+  final MessageMarkdownCache markdownCache;
   final String role;
   final String text;
   final List<SessionImageRef> images;
@@ -2024,6 +2198,7 @@ class _MessageBubble extends StatelessWidget {
 
   const _MessageBubble({
     this.openFile,
+    required this.markdownCache,
     required this.role,
     required this.text,
     this.images = const [],
@@ -2124,7 +2299,7 @@ class _MessageBubble extends StatelessWidget {
           // MarkdownBody(不是 Markdown):后者自带滚动容器,在 ListView 里会冲突。
           if (text.isNotEmpty)
             MarkdownBody(
-              data: normalizeMessageMarkdown(text),
+              data: markdownCache.normalize(text),
               onTapLink: (_, href, _) {
                 if (href != null) openFile?.call(href);
               },
@@ -2189,7 +2364,7 @@ class _MessageBubble extends StatelessWidget {
                   border: failed ? Border.all(color: colors.error) : null,
                 ),
                 child: MarkdownBody(
-                  data: normalizeMessageMarkdown(message.text),
+                  data: markdownCache.normalize(message.text),
                   onTapLink: (_, href, _) {
                     if (href != null) openFile?.call(href);
                   },

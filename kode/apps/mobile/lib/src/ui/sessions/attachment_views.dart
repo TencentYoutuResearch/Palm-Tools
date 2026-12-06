@@ -597,7 +597,16 @@ class ImageViewerScreen extends StatelessWidget {
       ),
       body: InteractiveViewer(
         maxScale: 6,
-        child: Center(child: Image.file(File(path))),
+        child: Center(
+          child: Image(
+            image: ResizeImage(
+              FileImage(File(path)),
+              width: 4096,
+              height: 4096,
+              policy: ResizeImagePolicy.fit,
+            ),
+          ),
+        ),
       ),
     );
   }

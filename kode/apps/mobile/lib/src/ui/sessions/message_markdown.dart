@@ -41,3 +41,31 @@ String normalizeMessageMarkdown(String source) {
 
   return lines.join('\n');
 }
+
+/// Bounded content-keyed cache; equal-length edits are distinct keys.
+/// Long streaming revisions cannot retain an unbounded history.
+class MessageMarkdownCache {
+  final _cache = <String, String>{};
+  static const _capacity = 128;
+  static const _characterBudget = 512000;
+  int _characters = 0;
+
+  String normalize(String source) {
+    if (source.length > 32000) return normalizeMessageMarkdown(source);
+    final cached = _cache.remove(source);
+    if (cached != null) {
+      _cache[source] = cached;
+      return cached;
+    }
+    final normalized = normalizeMessageMarkdown(source);
+    final size = source.length + normalized.length;
+    while (_cache.isNotEmpty &&
+        (_cache.length >= _capacity || _characters + size > _characterBudget)) {
+      final oldest = _cache.keys.first;
+      _characters -= oldest.length + _cache.remove(oldest)!.length;
+    }
+    _cache[source] = normalized;
+    _characters += size;
+    return normalized;
+  }
+}

@@ -2,6 +2,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/ui/sessions/message_markdown.dart';
 
 void main() {
+  test(
+    'bounded markdown cache hits unchanged content but invalidates equal-length edits',
+    () {
+      final cache = MessageMarkdownCache();
+      const text = '>>>> APPROVAL REQUEST START';
+      final first = cache.normalize(text);
+      expect(cache.normalize(text), same(first));
+      expect(
+        cache.normalize(
+          '>>>> APPROVAL REQUEST START'.replaceFirst('START', 'start'),
+        ),
+        first,
+      );
+      expect(
+        cache.normalize('>>>> APPROVAL REQUEST OTHER'),
+        '>>>> APPROVAL REQUEST OTHER',
+      );
+    },
+  );
+
   group('normalizeMessageMarkdown', () {
     test('flattens Codex protocol markers without changing their meaning', () {
       const input = '''>>>> TRANSCRIPT DELTA END

@@ -51,6 +51,47 @@ class _FakeApiClient extends ApiClient {
 }
 
 void main() {
+  test('identical retransmitted snapshots retain list and row identity', () {
+    final rows = [
+      _session(id: 7, title: 'same'),
+      _session(id: 8, title: 'other'),
+    ];
+    expect(
+      mergeSessionSnapshot(rows, _session(id: 7, title: 'same')),
+      same(rows),
+    );
+    final changed = mergeSessionSnapshot(rows, _session(id: 7, title: 'new'));
+    expect(changed[1], same(rows[1]));
+  });
+
+  test('chat and list selection ignore token-only and unrelated changes', () {
+    final rows = [
+      _session(id: 7, title: 'same'),
+      _session(id: 8, title: 'other'),
+    ];
+    final tokenUpdate = [
+      rows[0].copyWith(tokens: TokensDto(output: 10)),
+      rows[1],
+    ];
+    expect(ChatSessionSelection(rows, 7), ChatSessionSelection(tokenUpdate, 7));
+    expect(ChatSessionSelection(rows), ChatSessionSelection(tokenUpdate));
+    final otherUpdate = [rows[0], rows[1].copyWith(title: 'different')];
+    expect(ChatSessionSelection(rows, 7), ChatSessionSelection(otherUpdate, 7));
+    expect(
+      ChatSessionSelection(rows),
+      isNot(ChatSessionSelection(otherUpdate)),
+    );
+    final child = SessionDto.fromJson({
+      'id': 9,
+      'parent_session_id': 7,
+      'status': 'busy',
+    });
+    expect(
+      ChatSessionSelection([...rows, child], 7),
+      isNot(ChatSessionSelection(rows, 7)),
+    );
+  });
+
   test('authoritative snapshot replaces an empty cached title', () {
     final merged = mergeSessionSnapshot([
       _session(id: 7, title: ''),
@@ -258,6 +299,60 @@ void main() {
 
     expect(container.read(sessionUnreadCountProvider), {7: 100});
   });
+
+  testWidgets(
+    'attention badge is static and nonvisual events do not rebuild the list',
+    (tester) async {
+      final api = _FakeApiClient([
+        [_session(id: 7, title: 'Waiting')],
+      ]);
+      final events = StreamController<Envelope>();
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(api),
+          eventStreamProvider.overrideWith((ref) => events.stream),
+        ],
+      );
+      addTearDown(events.close);
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: KillLaTheme.light(),
+            home: const SessionsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Envelope event(String type, Map<String, dynamic> payload) => Envelope(
+        protocolVersion: 'v1',
+        schemaVersion: 1,
+        sessionId: 7,
+        ts: 1,
+        type: type,
+        payload: payload,
+      );
+      events.add(event('ask_user_question', {'question_id': 'ask-1'}));
+      await tester.pumpAndSettle();
+      expect(find.text('Ask'), findsOneWidget);
+      expect(tester.binding.transientCallbackCount, 0);
+      final list = tester.widget<ListView>(find.byType(ListView).first);
+      final before = container.read(sessionsProvider).valueOrNull;
+      events.add(event('session.status', {'status': 'idle'}));
+      events.add(event('pty_bytes', {'bytes': 'ignored'}));
+      await tester.pump();
+      expect(container.read(sessionsProvider).valueOrNull, same(before));
+      expect(tester.widget<ListView>(find.byType(ListView).first), same(list));
+      events.add(event('meta', {'output_tokens': 123}));
+      await tester.pump();
+      expect(
+        container.read(sessionsProvider).valueOrNull!.single.tokens.output,
+        123,
+      );
+      expect(tester.widget<ListView>(find.byType(ListView).first), same(list));
+    },
+  );
 
   testWidgets('session row renders the capped 99+ unread badge', (
     tester,

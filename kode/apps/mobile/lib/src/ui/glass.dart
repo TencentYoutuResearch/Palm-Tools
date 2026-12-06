@@ -44,14 +44,18 @@ class GlassSurface extends StatelessWidget {
               ? [colors.surface, colors.surface]
               : [
                   colors.surface.withValues(
-                    alpha: subtle
+                    alpha: !blur && floating
+                        ? .95
+                        : subtle
                         ? .38
                         : (prominent
                               ? (dark ? .88 : .94)
                               : (floating ? .72 : (dark ? .88 : .82))),
                   ),
                   colors.surface.withValues(
-                    alpha: subtle
+                    alpha: !blur && floating
+                        ? .88
+                        : subtle
                         ? .24
                         : (prominent
                               ? (dark ? .72 : .84)
@@ -95,11 +99,13 @@ class GlassSurface extends StatelessWidget {
         borderRadius: BorderRadius.circular(radius),
         // Keep the same child hierarchy when accessibility settings change so
         // focused fields retain their state and platform input connection.
-        child: BackdropFilter(
-          enabled: blur && !solid,
-          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-          child: content,
-        ),
+        child: !blur
+            ? content
+            : BackdropFilter(
+                enabled: !solid,
+                filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                child: content,
+              ),
       ),
     );
   }
@@ -154,13 +160,7 @@ class GlassScaffold extends StatelessWidget {
       ),
       child: background == null
           ? scaffold
-          : Stack(
-              fit: StackFit.expand,
-              children: [
-                background!,
-                scaffold,
-              ],
-            ),
+          : Stack(fit: StackFit.expand, children: [background!, scaffold]),
     );
   }
 }

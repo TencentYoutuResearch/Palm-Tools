@@ -6,14 +6,13 @@
 // separate pills so child sessions and CLI subagents never conflate concepts or
 // counts.
 
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import '../../protocol/protocol.dart';
 import '../glass.dart';
+import 'visible_clock.dart';
 
 /// One row of the list: a child session or a CLI subagent.
 class SubagentItem {
@@ -188,9 +187,9 @@ class SessionSubagentsBar extends StatefulWidget {
   State<SessionSubagentsBar> createState() => _SessionSubagentsBarState();
 }
 
-class _SessionSubagentsBarState extends State<SessionSubagentsBar> {
+class _SessionSubagentsBarState extends State<SessionSubagentsBar>
+    with WidgetsBindingObserver, VisibleClock<SessionSubagentsBar> {
   bool _open = false;
-  Timer? _ticker;
 
   List<SubagentItem> get _sessionItems =>
       widget.items.where((item) => item.isSession).toList(growable: false);
@@ -198,38 +197,22 @@ class _SessionSubagentsBarState extends State<SessionSubagentsBar> {
       widget.items.where((item) => !item.isSession).toList(growable: false);
 
   @override
-  void didUpdateWidget(SessionSubagentsBar oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.items.isEmpty) _open = false;
-    _syncTicker();
-  }
+  bool get wantsClock => _open && widget.items.any((item) => item.active);
 
   @override
-  void dispose() {
-    _ticker?.cancel();
-    super.dispose();
-  }
-
-  void _syncTicker() {
-    final wanted = _open && widget.items.any((item) => item.active);
-    if (wanted && _ticker == null) {
-      _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted) setState(() {});
-      });
-    } else if (!wanted) {
-      _ticker?.cancel();
-      _ticker = null;
-    }
+  void didUpdateWidget(SessionSubagentsBar oldWidget) {
+    if (widget.items.isEmpty) _open = false;
+    super.didUpdateWidget(oldWidget);
   }
 
   void _toggle() {
     setState(() => _open = !_open);
-    _syncTicker();
+    syncClock();
   }
 
   void _choose(SubagentItem item) {
     setState(() => _open = false);
-    _syncTicker();
+    syncClock();
     final session = item.childSessionId;
     if (session != null) {
       widget.onOpenSession(session);
@@ -323,7 +306,7 @@ class _PillButton extends StatelessWidget {
       child: GlassSurface(
         key: pillKey,
         radius: 999,
-        blur: true,
+        blur: false,
         floating: true,
         child: InkWell(
           borderRadius: BorderRadius.circular(999),
@@ -400,7 +383,7 @@ class _SubagentsPanel extends StatelessWidget {
     return GlassSurface(
       key: panelKey,
       radius: 22,
-      blur: true,
+      blur: false,
       floating: true,
       prominent: true,
       child: ConstrainedBox(
@@ -506,7 +489,7 @@ class _SubagentRow extends StatelessWidget {
             SizedBox.square(
               dimension: 16,
               child: item.active
-                  ? CircularProgressIndicator(strokeWidth: 1.8, color: tone)
+                  ? Icon(Icons.circle, size: 9, color: tone)
                   : Icon(
                       item.status == 'failed'
                           ? Icons.error_outline_rounded
@@ -538,24 +521,11 @@ class SubagentDetailScreen extends StatefulWidget {
   State<SubagentDetailScreen> createState() => _SubagentDetailScreenState();
 }
 
-class _SubagentDetailScreenState extends State<SubagentDetailScreen> {
-  Timer? _ticker;
-
+class _SubagentDetailScreenState extends State<SubagentDetailScreen>
+    with WidgetsBindingObserver, VisibleClock<SubagentDetailScreen> {
   @override
-  void initState() {
-    super.initState();
-    if (widget.subagent.active && widget.subagent.startedAt != null) {
-      _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted) setState(() {});
-      });
-    }
-  }
-
-  @override
-  void dispose() {
-    _ticker?.cancel();
-    super.dispose();
-  }
+  bool get wantsClock =>
+      widget.subagent.active && widget.subagent.startedAt != null;
 
   @override
   Widget build(BuildContext context) {

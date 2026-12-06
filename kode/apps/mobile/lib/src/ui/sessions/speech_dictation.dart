@@ -194,6 +194,7 @@ class SpeechDictationController extends ChangeNotifier {
   Future<void> stop() async {
     if (_disposed) return;
     final wasActive = _listening || _starting;
+    if (!wasActive) return;
     _generation++;
     _starting = false;
     _listening = false;

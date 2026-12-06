@@ -282,8 +282,8 @@ final class SpeechBridge: NSObject {
     }
 
     engine.prepare()
-    try engine.start()
     audioEngine = engine
+    try engine.start()
   }
 
   private func processAudioBuffer(_ buffer: AVAudioPCMBuffer) {
@@ -473,17 +473,16 @@ final class SpeechBridge: NSObject {
     // transient recognizer reloads (203, 1101, 1107) are normal during long
     // continuous dictation.
     let elapsed = CFAbsoluteTimeGetCurrent() - state.startedAt
-    let isSilenceNoMatch = (code == 1110)
 
-    if isSilenceNoMatch || !state.lastText.isEmpty || elapsed >= 1.0 {
+    if !state.lastText.isEmpty || elapsed >= 1.0 {
       consecutiveImmediateFailures = 0
       startNextRecognitionSegment(generation: generation)
       return
     }
 
     consecutiveImmediateFailures += 1
-    let transient = [203, 216, 301, 1100, 1101, 1107].contains(code)
-    if consecutiveImmediateFailures >= 6 && !transient {
+    let transient = [203, 216, 301, 1100, 1101, 1107, 1110].contains(code)
+    if consecutiveImmediateFailures >= (transient ? 12 : 6) {
       teardownSession(cancelTasks: true)
       channel.invokeMethod(
         "onError",

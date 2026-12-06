@@ -183,9 +183,19 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final sessions = ref.watch(sessionsProvider);
+    final sessions = ref
+        .watch(
+          sessionsProvider.select(
+            (value) => value.whenData((rows) => ChatSessionSelection(rows)),
+          ),
+        )
+        .whenData((selection) => selection.sessions);
     final endpoint = ref.watch(endpointProvider);
-    final wsState = ref.watch(eventStreamProvider);
+    final wsError = ref.watch(
+      eventStreamProvider.select(
+        (state) => state.hasError ? state.error.toString() : null,
+      ),
+    );
     // 触发 attention notifier 启动监听 — 不读值这里,_SessionTile 自己 watch
     final attention = ref.watch(sessionAttentionProvider);
     final unread = ref.watch(sessionUnreadCountProvider);
@@ -219,7 +229,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                   height: 7,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: wsState.hasError
+                    color: wsError != null
                         ? KillLaColors.busy
                         : KillLaColors.accent,
                   ),
@@ -286,7 +296,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
       ),
       body: Column(
         children: [
-          _ConnBanner(state: wsState),
+          _ConnBanner(error: wsError),
           if (rows.isNotEmpty)
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
@@ -407,48 +417,77 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                   );
                 }
 
+                final rowBuilders = <(String, Widget Function())>[
+                  if (botGroups.isNotEmpty) ...[
+                    (
+                      'bots-label',
+                      () => _SectionLabel(title: '伙伴', count: botGroups.length),
+                    ),
+                    ('bots-gap', () => const SizedBox(height: 8)),
+                    for (var i = 0; i < botGroups.length; i++) ...[
+                      (
+                        'bot:${botGroups[i].botId}',
+                        () => _BotSessionCard(bot: botGroups[i]),
+                      ),
+                      if (i != botGroups.length - 1)
+                        (
+                          'bot-gap:${botGroups[i].botId}',
+                          () => const SizedBox(height: 8),
+                        ),
+                    ],
+                    if (groups.isNotEmpty)
+                      ('sections-gap', () => const SizedBox(height: 20)),
+                  ],
+                  if (groups.isNotEmpty) ...[
+                    if (botGroups.isNotEmpty) ...[
+                      (
+                        'workspace-label',
+                        () => _SectionLabel(
+                          title: '工作区',
+                          count: workspaceSessions.length,
+                        ),
+                      ),
+                      ('workspace-gap', () => const SizedBox(height: 8)),
+                    ],
+                    for (var i = 0; i < groups.length; i++) ...[
+                      (
+                        'group:${groups[i].key}',
+                        () => _PathGroupCard(
+                          group: groups[i],
+                          childrenByParent: childrenByParent,
+                          expanded: _expandedGroups.contains(groups[i].key),
+                          onToggle: () {
+                            setState(() {
+                              if (!_expandedGroups.add(groups[i].key)) {
+                                _expandedGroups.remove(groups[i].key);
+                              }
+                            });
+                          },
+                        ),
+                      ),
+                      if (i != groups.length - 1)
+                        (
+                          'group-gap:${groups[i].key}',
+                          () => const SizedBox(height: 12),
+                        ),
+                    ],
+                  ],
+                ];
+                final rowIndices = {
+                  for (final (index, row) in rowBuilders.indexed) row.$1: index,
+                };
                 return RefreshIndicator(
                   onRefresh: () =>
                       ref.read(sessionsProvider.notifier).refresh(),
-                  child: ListView(
+                  child: ListView.builder(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-                    children: [
-                      if (botGroups.isNotEmpty) ...[
-                        _SectionLabel(title: '伙伴', count: botGroups.length),
-                        const SizedBox(height: 8),
-                        for (var i = 0; i < botGroups.length; i++) ...[
-                          _BotSessionCard(bot: botGroups[i]),
-                          if (i != botGroups.length - 1)
-                            const SizedBox(height: 8),
-                        ],
-                        if (groups.isNotEmpty) const SizedBox(height: 20),
-                      ],
-                      if (groups.isNotEmpty) ...[
-                        if (botGroups.isNotEmpty) ...[
-                          _SectionLabel(
-                            title: '工作区',
-                            count: workspaceSessions.length,
-                          ),
-                          const SizedBox(height: 8),
-                        ],
-                        for (var i = 0; i < groups.length; i++) ...[
-                          _PathGroupCard(
-                            group: groups[i],
-                            childrenByParent: childrenByParent,
-                            expanded: _expandedGroups.contains(groups[i].key),
-                            onToggle: () {
-                              setState(() {
-                                if (!_expandedGroups.add(groups[i].key)) {
-                                  _expandedGroups.remove(groups[i].key);
-                                }
-                              });
-                            },
-                          ),
-                          if (i != groups.length - 1)
-                            const SizedBox(height: 12),
-                        ],
-                      ],
-                    ],
+                    itemCount: rowBuilders.length,
+                    findChildIndexCallback: (key) =>
+                        key is ValueKey<String> ? rowIndices[key.value] : null,
+                    itemBuilder: (_, index) {
+                      final (key, builder) = rowBuilders[index];
+                      return KeyedSubtree(key: ValueKey(key), child: builder());
+                    },
                   ),
                 );
               },
@@ -744,12 +783,12 @@ class _BotSessionCard extends ConsumerWidget {
 }
 
 class _ConnBanner extends StatelessWidget {
-  final AsyncValue<Envelope> state;
-  const _ConnBanner({required this.state});
+  final String? error;
+  const _ConnBanner({required this.error});
 
   @override
   Widget build(BuildContext context) {
-    final err = state.hasError ? '${state.error}' : null;
+    final err = error;
     if (err == null) return const SizedBox.shrink();
     return Container(
       width: double.infinity,
@@ -1355,123 +1394,44 @@ class _UnreadBadge extends StatelessWidget {
 }
 
 /// 整行柔和呼吸高亮:1.6s 周期,尊重 prefers-reduced-motion。
-class _AttentionWrap extends StatefulWidget {
-  final String kind; // 'ask' | 'plan'
+class _AttentionWrap extends StatelessWidget {
+  final String kind;
   final Widget child;
   const _AttentionWrap({required this.kind, required this.child});
-  @override
-  State<_AttentionWrap> createState() => _AttentionWrapState();
-}
-
-class _AttentionWrapState extends State<_AttentionWrap>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1600),
-    )..repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
-    final color = KillLaColors.attention(widget.kind);
-    final reduce = MediaQuery.disableAnimationsOf(context);
-    if (reduce) {
-      return Container(
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.08),
-          border: Border(left: BorderSide(color: color, width: 3)),
-        ),
-        child: widget.child,
-      );
-    }
-    return AnimatedBuilder(
-      animation: _ctrl,
-      builder: (_, child) {
-        final t = Curves.easeInOut.transform(_ctrl.value);
-        final bgAlpha = 0.06 + 0.09 * t;
-        final borderAlpha = 0.55 + 0.45 * t;
-        return Container(
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: bgAlpha),
-            border: Border(
-              left: BorderSide(
-                color: color.withValues(alpha: borderAlpha),
-                width: 3,
-              ),
-            ),
-          ),
-          child: child,
-        );
-      },
-      child: widget.child,
+    final color = KillLaColors.attention(kind);
+    return Container(
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        border: Border(left: BorderSide(color: color, width: 3)),
+      ),
+      child: child,
     );
   }
 }
 
-class _AttentionBadge extends StatefulWidget {
+class _AttentionBadge extends StatelessWidget {
   final String kind;
   const _AttentionBadge({required this.kind});
-  @override
-  State<_AttentionBadge> createState() => _AttentionBadgeState();
-}
-
-class _AttentionBadgeState extends State<_AttentionBadge>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1200),
-    )..repeat(reverse: true);
-  }
 
   @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final color = KillLaColors.attention(widget.kind);
-    final label = widget.kind == 'plan' ? 'Plan' : 'Ask';
-    final reduce = MediaQuery.disableAnimationsOf(context);
-    final pill = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(999),
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+    decoration: BoxDecoration(
+      color: KillLaColors.attention(kind),
+      borderRadius: BorderRadius.circular(999),
+    ),
+    child: Text(
+      kind == 'plan' ? 'Plan' : 'Ask',
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 10.5,
+        fontWeight: FontWeight.w700,
       ),
-      child: Text(
-        label,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 10.5,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
-    );
-    if (reduce) return pill;
-    return FadeTransition(
-      opacity: Tween(
-        begin: 0.78,
-        end: 1.0,
-      ).chain(CurveTween(curve: Curves.easeInOut)).animate(_ctrl),
-      child: pill,
-    );
-  }
+    ),
+  );
 }
 
 class _EmptyView extends StatelessWidget {

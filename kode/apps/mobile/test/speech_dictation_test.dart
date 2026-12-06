@@ -313,6 +313,63 @@ void main() {
 
   group('SessionDetailScreen voice input UI', () {
     testWidgets(
+      'dictation stops on inactive and covered routes without restarting',
+      (tester) async {
+        final engine = _FakeSpeechEngine();
+        final events = StreamController<Envelope>();
+        final container = ProviderContainer(
+          overrides: [
+            apiClientProvider.overrideWithValue(_FakeApiClient()),
+            eventStreamProvider.overrideWith((ref) => events.stream),
+            speechDictationEngineProvider.overrideWithValue(() => engine),
+          ],
+        );
+        addTearDown(events.close);
+        addTearDown(container.dispose);
+        final navigator = GlobalKey<NavigatorState>();
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              navigatorKey: navigator,
+              theme: KillLaTheme.light(),
+              home: const SessionDetailScreen(sessionId: 7),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final voice = find.byKey(const ValueKey('session-composer-voice'));
+        await tester.tap(voice);
+        await tester.pumpAndSettle();
+        expect(engine.startedLocales, hasLength(1));
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pump();
+        expect(engine.stopCount, 1);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(engine.startedLocales, hasLength(1));
+        await tester.tap(voice);
+        await tester.pumpAndSettle();
+        unawaited(
+          navigator.currentState!.push(
+            MaterialPageRoute<void>(
+              builder: (_) => const Scaffold(body: Text('Covered')),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(engine.stopCount, 2);
+        navigator.currentState!.pop();
+        await tester.pumpAndSettle();
+        expect(engine.startedLocales, hasLength(2));
+      },
+    );
+
+    testWidgets(
       'auto-scrolls unfocused multi-line composer to keep latest dictated text visible',
       (tester) async {
         tester.view.physicalSize = const Size(390, 844);

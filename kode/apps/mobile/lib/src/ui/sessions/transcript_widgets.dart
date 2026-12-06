@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import '../../storage/session_images.dart';
 import 'session_images_view.dart';
 import 'transcript_turns.dart';
+import 'visible_clock.dart';
 
 IconData activityIcon(ToolActivity activity) => switch (activity) {
   ToolActivity.read => Icons.description_outlined,
@@ -24,47 +25,16 @@ IconData activityIcon(ToolActivity activity) => switch (activity) {
   ToolActivity.tools => Icons.auto_awesome_outlined,
 };
 
-/// Text that pulses while [active], like dsh's TextShimmer. Static when the
-/// platform asks for reduced motion.
-class PulseText extends StatefulWidget {
+/// A static live label; status comes from semantic events, not a perpetual ticker.
+class PulseText extends StatelessWidget {
   final String text;
   final bool active;
   final TextStyle? style;
   const PulseText(this.text, {super.key, required this.active, this.style});
-  @override
-  State<PulseText> createState() => _PulseTextState();
-}
-
-class _PulseTextState extends State<PulseText>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1100),
-  );
 
   @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final animate = widget.active && !MediaQuery.disableAnimationsOf(context);
-    if (animate && !_ctrl.isAnimating) _ctrl.repeat(reverse: true);
-    if (!animate && _ctrl.isAnimating) _ctrl.stop();
-    final text = Text(
-      widget.text,
-      style: widget.style,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-    );
-    if (!animate) return text;
-    return FadeTransition(
-      opacity: Tween(begin: 0.45, end: 1.0).animate(_ctrl),
-      child: text,
-    );
-  }
+  Widget build(BuildContext context) =>
+      Text(text, style: style, maxLines: 1, overflow: TextOverflow.ellipsis);
 }
 
 /// A row header shared by groups and folds: icon, title, chevron.
@@ -487,23 +457,10 @@ class RunningRow extends StatefulWidget {
   State<RunningRow> createState() => _RunningRowState();
 }
 
-class _RunningRowState extends State<RunningRow> {
-  Timer? _timer;
-
+class _RunningRowState extends State<RunningRow>
+    with WidgetsBindingObserver, VisibleClock<RunningRow> {
   @override
-  void initState() {
-    super.initState();
-    _timer = Timer.periodic(
-      const Duration(seconds: 1),
-      (_) => mounted ? setState(() {}) : null,
-    );
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
+  bool get wantsClock => true;
 
   @override
   Widget build(BuildContext context) {
@@ -523,9 +480,8 @@ class _RunningRowState extends State<RunningRow> {
           children: [
             SizedBox.square(
               dimension: 14,
-              child: CircularProgressIndicator(
-                strokeWidth: 1.8,
-                color: colors.primary,
+              child: Center(
+                child: Icon(Icons.circle, size: 8, color: colors.primary),
               ),
             ),
             const SizedBox(width: 10),

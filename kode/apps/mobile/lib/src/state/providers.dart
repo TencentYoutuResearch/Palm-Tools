@@ -32,8 +32,7 @@ final accountStorageProvider = Provider<AccountStorage>(
   (ref) => AccountStorage(),
 );
 final accountClientProvider = Provider<AccountClient>(
-  (ref) =>
-      AccountClient(deviceId: InstallId.load, deviceName: DeviceName.load),
+  (ref) => AccountClient(deviceId: InstallId.load, deviceName: DeviceName.load),
 );
 
 /// Whether the app is in the foreground. Account-relay sockets close in the
@@ -336,10 +335,14 @@ class SessionAttentionNotifier extends Notifier<Map<int, String>> {
       ev.whenData((env) {
         switch (env.type) {
           case 'ask_user_question':
-            state = {...state, env.sessionId: 'ask'};
+            if (state[env.sessionId] != 'ask') {
+              state = {...state, env.sessionId: 'ask'};
+            }
             break;
           case 'plan_proposed':
-            state = {...state, env.sessionId: 'plan'};
+            if (state[env.sessionId] != 'plan') {
+              state = {...state, env.sessionId: 'plan'};
+            }
             break;
           case 'session.attention_cleared':
             // server 检测到 prompt 已解除 → 清掉对应 session 的 attention
@@ -395,6 +398,7 @@ class SessionUnreadCountNotifier extends Notifier<Map<int, int>> {
           return;
         }
         final current = state[envelope.sessionId] ?? 0;
+        if (current >= 100) return;
         state = {
           ...state,
           envelope.sessionId: current >= 99 ? 100 : current + 1,
@@ -471,6 +475,127 @@ final sessionsProvider =
       SessionsNotifier.new,
     );
 
+// Protocol payloads contain nested maps/lists. Compare values, not JSON
+// allocation identity, so retransmitted snapshots do not dirty subscribers.
+bool protocolValuesEqual(Object? a, Object? b) {
+  if (identical(a, b)) return true;
+  if (a is Map && b is Map) {
+    return a.length == b.length &&
+        a.keys.every(
+          (key) => b.containsKey(key) && protocolValuesEqual(a[key], b[key]),
+        );
+  }
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!protocolValuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return a == b;
+}
+
+Object _subagentFields(SubagentDto s) => (
+  s.id,
+  s.title,
+  s.status,
+  s.kind,
+  s.model,
+  s.startedAt,
+  s.updatedAt,
+  s.prompt,
+  s.output,
+  s.childSessionId,
+);
+
+Object _sessionFields(SessionDto s) => (
+  s.id,
+  s.backendKey,
+  s.title,
+  s.model,
+  s.status,
+  s.cwd,
+  s.sessionUuid,
+  s.runtimeBackendKey,
+  s.permissionMode,
+  s.botId,
+  s.botName,
+  s.botTagline,
+  s.botKind,
+  s.avatarId,
+  s.banner,
+  s.avatarImage,
+  s.backgroundImage,
+  s.bannerImage,
+  s.parentSessionId,
+  s.childKind,
+);
+
+bool sameSessionPresentation(SessionDto a, SessionDto b) =>
+    identical(a, b) ||
+    (_sessionFields(a) == _sessionFields(b) &&
+        protocolValuesEqual(a.permissionModes, b.permissionModes) &&
+        protocolValuesEqual(a.attention, b.attention) &&
+        protocolValuesEqual(
+          a.subagents.map(_subagentFields).toList(),
+          b.subagents.map(_subagentFields).toList(),
+        ));
+
+bool sameSessionSnapshot(SessionDto a, SessionDto b) =>
+    sameSessionPresentation(a, b) &&
+    (
+          a.tokens.input,
+          a.tokens.output,
+          a.tokens.cached,
+          a.tokens.total,
+          a.contextPct,
+          a.costUsd,
+        ) ==
+        (
+          b.tokens.input,
+          b.tokens.output,
+          b.tokens.cached,
+          b.tokens.total,
+          b.contextPct,
+          b.costUsd,
+        );
+
+List<SessionDto> _retainUnchangedSessions(
+  List<SessionDto> previous,
+  List<SessionDto> next,
+) {
+  final byId = {for (final s in previous) s.id: s};
+  final stable = [
+    for (final s in next)
+      if (byId[s.id] case final old?)
+        sameSessionSnapshot(old, s) ? old : s
+      else
+        s,
+  ];
+  return protocolValuesEqual(previous, stable) ? previous : stable;
+}
+
+/// A value-based selection of the current chat and its direct children.
+class ChatSessionSelection {
+  final List<SessionDto> sessions;
+  ChatSessionSelection(List<SessionDto> all, [int? id])
+    : sessions = [
+        for (final s in all)
+          if (id == null || s.id == id || s.parentSessionId == id) s,
+      ];
+
+  @override
+  bool operator ==(Object other) =>
+      other is ChatSessionSelection &&
+      sessions.length == other.sessions.length &&
+      sessions.asMap().entries.every(
+        (e) => sameSessionPresentation(e.value, other.sessions[e.key]),
+      );
+
+  @override
+  int get hashCode => Object.hashAll(sessions.map((s) => s.id));
+}
+
 /// Merge one authoritative full session snapshot without duplicating rows.
 /// `session.created` and `session.updated` intentionally share this reducer.
 ///
@@ -489,9 +614,14 @@ List<SessionDto> mergeSessionSnapshot(
           session.sessionUuid == uuid &&
           session.backendKey == incoming.backendKey);
   if (incoming.status == 'exited') {
+    if (!current.any((session) => session.id == incoming.id)) return current;
     return current
         .where((session) => session.id != incoming.id)
         .toList(growable: false);
+  }
+  final matching = current.where(same).toList(growable: false);
+  if (matching.length == 1 && sameSessionSnapshot(matching.single, incoming)) {
+    return current;
   }
   var replaced = false;
   final merged = <SessionDto>[];
@@ -504,11 +634,29 @@ List<SessionDto> mergeSessionSnapshot(
     }
   }
   if (!replaced) merged.add(incoming);
-  return merged;
+  return _retainUnchangedSessions(current, merged);
 }
 
 class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
   int _refreshGeneration = 0;
+
+  void _publish(List<SessionDto> next) {
+    if (!identical(state.valueOrNull, next)) state = AsyncData(next);
+  }
+
+  void _patchSession(int id, SessionDto Function(SessionDto) patch) {
+    final previous = state.valueOrNull;
+    if (previous == null) return;
+    final index = previous.indexWhere((session) => session.id == id);
+    if (index < 0) return;
+    final old = previous[index];
+    final next = patch(old);
+    if (next.status == 'exited') {
+      _publish([...previous]..removeAt(index));
+    } else if (!sameSessionSnapshot(old, next)) {
+      _publish([...previous]..[index] = next);
+    }
+  }
 
   @override
   Future<List<SessionDto>> build() async {
@@ -535,9 +683,7 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
                 ...env.payload,
                 'id': env.sessionId,
               });
-              state = AsyncData(
-                mergeSessionSnapshot(state.value ?? const [], s),
-              );
+              _publish(mergeSessionSnapshot(state.value ?? const [], s));
             } catch (_) {}
             break;
           case 'connection.hello':
@@ -547,56 +693,36 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
             await refresh(showLoading: false);
             break;
           case 'session.exited':
-            final sid = env.sessionId;
-            state = AsyncData(
-              (state.value ?? const [])
-                  .where((session) => session.id != sid)
-                  .toList(growable: false),
-            );
+            removeLocal(env.sessionId);
             break;
           case 'session.status':
-            final sid = env.sessionId;
             final status = env.payload['status'] as String?;
             if (status == null) break;
-            state = AsyncData(
-              (state.value ?? const [])
-                  .map(
-                    (session) => session.id == sid
-                        ? session.copyWith(status: status)
-                        : session,
-                  )
-                  .where((session) => session.status != 'exited')
-                  .toList(growable: false),
+            _patchSession(
+              env.sessionId,
+              (session) => session.status == status
+                  ? session
+                  : session.copyWith(status: status),
             );
             break;
           case 'meta':
-            // 简化:meta 会更新 model/title/tokens,只 patch 不重建
-            final sid = env.sessionId;
-            state = AsyncData(
-              (state.value ?? const [])
-                  .map((s) {
-                    if (s.id != sid) return s;
-                    final p = env.payload;
-                    return s.copyWith(
-                      title: (p['title'] as String?) ?? s.title,
-                      model: (p['model'] as String?) ?? s.model,
-                      tokens: TokensDto(
-                        input:
-                            (p['input_tokens'] as num?)?.toInt() ??
-                            s.tokens.input,
-                        output:
-                            (p['output_tokens'] as num?)?.toInt() ??
-                            s.tokens.output,
-                        cached:
-                            (p['cached_tokens'] as num?)?.toInt() ??
-                            s.tokens.cached,
-                        total: (p['tokens'] as num?)?.toInt() ?? s.tokens.total,
-                      ),
-                      contextPct: (p['context_pct'] as num?)?.toDouble(),
-                      costUsd: (p['cost_usd'] as num?)?.toDouble(),
-                    );
-                  })
-                  .toList(growable: false),
+            final p = env.payload;
+            _patchSession(
+              env.sessionId,
+              (s) => s.copyWith(
+                title: (p['title'] as String?) ?? s.title,
+                model: (p['model'] as String?) ?? s.model,
+                tokens: TokensDto(
+                  input: (p['input_tokens'] as num?)?.toInt() ?? s.tokens.input,
+                  output:
+                      (p['output_tokens'] as num?)?.toInt() ?? s.tokens.output,
+                  cached:
+                      (p['cached_tokens'] as num?)?.toInt() ?? s.tokens.cached,
+                  total: (p['tokens'] as num?)?.toInt() ?? s.tokens.total,
+                ),
+                contextPct: (p['context_pct'] as num?)?.toDouble(),
+                costUsd: (p['cost_usd'] as num?)?.toDouble(),
+              ),
             );
             break;
         }
@@ -618,7 +744,14 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
     if (showLoading || previous == null) state = const AsyncLoading();
     try {
       final sessions = await api.listSessions();
-      if (generation == _refreshGeneration) state = AsyncData(sessions);
+      if (generation == _refreshGeneration) {
+        final stable = previous == null
+            ? sessions
+            : _retainUnchangedSessions(previous, sessions);
+        if (showLoading || !identical(state.valueOrNull, stable)) {
+          state = AsyncData(stable);
+        }
+      }
     } catch (e, st) {
       if (generation != _refreshGeneration) return;
       if (showLoading || previous == null) {
@@ -653,7 +786,11 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
     if (current == null) return;
     state = AsyncData(
       current
-          .map((session) => session.id == id ? session.copyWith(title: normalized) : session)
+          .map(
+            (session) => session.id == id
+                ? session.copyWith(title: normalized)
+                : session,
+          )
           .toList(growable: false),
     );
   }

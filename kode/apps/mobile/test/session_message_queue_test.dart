@@ -115,6 +115,117 @@ Future<void> _pumpFrames(WidgetTester tester, [int count = 24]) async {
 }
 
 void main() {
+  testWidgets(
+    'live chat ignores unrelated and PTY events, batches in order, caches grouping',
+    (tester) async {
+      final api = _FakeApiClient()..history = [_assistantMessageEvent(1)];
+      final events = StreamController<Envelope>();
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(api),
+          eventStreamProvider.overrideWith((ref) => events.stream),
+        ],
+      );
+      addTearDown(events.close);
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: KillLaTheme.light(),
+            home: const SessionDetailScreen(sessionId: 7),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final transcript = find.byKey(const ValueKey('session-transcript'));
+      ListView list() => tester.widget<ListView>(transcript);
+      SliverChildBuilderDelegate delegate() =>
+          list().childrenDelegate as SliverChildBuilderDelegate;
+      Envelope event(
+        int id,
+        int ts,
+        String type,
+        Map<String, dynamic> payload,
+      ) => Envelope(
+        protocolVersion: 'v1',
+        schemaVersion: 1,
+        sessionId: id,
+        ts: ts,
+        type: type,
+        payload: payload,
+      );
+      events.add(event(7, 1, 'session.status', {'status': 'busy'}));
+      await tester.pumpAndSettle();
+      final initial = list();
+      events.add(
+        event(99, 2, 'message', {
+          'id': 'other',
+          'role': 'assistant',
+          'text': 'other',
+        }),
+      );
+      events.add(event(7, 3, 'pty_bytes', {'bytes': 'ignored'}));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(list(), same(initial));
+      expect(find.byType(BackdropFilter), findsNothing);
+
+      events.add(_assistantMessageEvent(2));
+      events.add(_assistantMessageEvent(3));
+      events.add(_assistantMessageEvent(4));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(list(), same(initial));
+      await tester.pump(const Duration(milliseconds: 16));
+      await _pumpFrames(tester, 4);
+      expect(delegate().childCount, 5);
+      expect(delegate().findIndexByKey(const ValueKey('m-assistant-2')), 1);
+      expect(delegate().findIndexByKey(const ValueKey('m-assistant-3')), 2);
+      final afterBatch = list();
+      events.add(_assistantMessageEvent(4));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 66));
+      expect(list(), same(afterBatch));
+
+      final lookup = delegate().findChildIndexCallback;
+      await tester.tap(find.byKey(const ValueKey('session-composer-input')));
+      await tester.pumpAndSettle();
+      expect(delegate().findChildIndexCallback, same(lookup));
+      // Running status has no continuous progress animation.
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(tester.binding.transientCallbackCount, 0);
+
+      // Same-id streaming snapshots are applied in arrival order; an
+      // authoritative turn finish flushes the pending batch before 66 ms.
+      for (var i = 0; i < 30; i++) {
+        events.add(
+          event(7, 5 + i, 'message', {
+            'id': 'streamed',
+            'role': 'assistant',
+            'streaming': true,
+            'text': 'Streaming revision $i',
+          }),
+        );
+      }
+      events.add(
+        event(7, 35, 'message', {
+          'id': 'streamed',
+          'role': 'assistant',
+          'streaming': false,
+          'text': 'Stream final answer',
+        }),
+      );
+      events.add(event(7, 36, 'session.turn_finished', {}));
+      await tester.pump();
+      await _pumpFrames(tester, 3);
+      expect(delegate().findIndexByKey(const ValueKey('m-streamed')), 4);
+      expect(find.textContaining('Stream final answer'), findsOneWidget);
+      expect(find.textContaining('Streaming revision'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('resolved approval stays submitted after history replay', (
     tester,
   ) async {
