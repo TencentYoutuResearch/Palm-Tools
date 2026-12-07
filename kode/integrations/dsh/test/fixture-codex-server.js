@@ -11,7 +11,8 @@ const input = readline.createInterface({ input: process.stdin })
 input.on('line', line => { void receive(JSON.parse(line)).catch(error => send({ id: null, error: { message: error.message } })) })
 async function receive(message) {
   const { id, method, params } = message
-  if (process.env.KODE_FIXTURE_RPC_LOG && method) await appendFile(process.env.KODE_FIXTURE_RPC_LOG, JSON.stringify({ method, params, label: process.env.KODE_FIXTURE_AGENT_LABEL, hostCredentialPresent: Boolean(process.env.KODE_BRIDGE_TOKEN || process.env.KODE_MESSAGING_ADMIN_TOKEN_FILE || process.env.KODE_SESSION_ID) }) + '\n')
+  const record = data => appendFile(process.env.KODE_FIXTURE_RPC_LOG, JSON.stringify({ ...data, label: process.env.KODE_FIXTURE_AGENT_LABEL, hostCredentialPresent: Boolean(process.env.KODE_BRIDGE_TOKEN || process.env.KODE_MESSAGING_ADMIN_TOKEN_FILE || process.env.KODE_SESSION_ID) }) + '\n')
+  if (process.env.KODE_FIXTURE_RPC_LOG && method) await record({ method, params })
   if (method === 'initialize') return result(id, { userAgent: 'fixture' })
   if (method === 'initialized') return
   if (method === 'model/list') return result(id, { data: [{ id: 'fixture', model: 'fixture', displayName: 'Fixture', supportedReasoningEfforts:[{reasoningEffort:'medium',description:'Balanced'},{reasoningEffort:'high',description:'Deep'}],defaultReasoningEffort:'medium',serviceTiers:[{id:'priority',name:'Fast',description:'2x speed'}],additionalSpeedTiers:['fast'],defaultServiceTier:null }], nextCursor: null })
@@ -156,11 +157,15 @@ async function receive(message) {
     const target = text.match(/KODE_TEST_SEND ([A-Za-z0-9_.:-]+)\/([A-Za-z0-9_.:-]+)/)
     if (text.includes('TOOL') || target) {
       dynamic.set('tool-1', complete)
-      const action = target ? { tool: 'kode_sessions_send', arguments: { node_id: target[1], session_id: target[2], content: 'KODE_TEST_REQUEST Confirm this native Codex message.', idempotency_key: 'native-fixture-' + createHash('sha256').update(text).digest('hex').slice(0, 32) } } : { tool: 'kode_sessions_list', arguments: {} }
+      const action = text.includes('BROWSER_TOOL') ? { tool: 'kode_browser', arguments: { action: 'screenshot' } }
+        : target ? { tool: 'kode_sessions_send', arguments: { node_id: target[1], session_id: target[2], content: 'KODE_TEST_REQUEST Confirm this native Codex message.', idempotency_key: 'native-fixture-' + createHash('sha256').update(text).digest('hex').slice(0, 32) } } : { tool: 'kode_sessions_list', arguments: {} }
       return send({ id: 'tool-1', method: 'item/tool/call', params: { threadId, turnId, callId: 'call-1', ...action } })
     }
     complete(); return
   }
-  if (dynamic.has(id)) { dynamic.get(id)(); dynamic.delete(id); return }
+  if (dynamic.has(id)) {
+    if (process.env.KODE_FIXTURE_RPC_LOG) await record({ method: 'tool/response', result: message.result, error: message.error })
+    dynamic.get(id)(); dynamic.delete(id); return
+  }
   if (id !== undefined) send({ id, error: { code: -32601, message: 'unknown fixture method' } })
 }

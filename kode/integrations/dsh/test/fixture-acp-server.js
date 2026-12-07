@@ -106,7 +106,8 @@ app.onRequest('session/prompt', async ({ params, client, signal }) => {
   }
   const target = text.match(/KODE_TEST_SEND ([A-Za-z0-9_.:-]+)\/([A-Za-z0-9_.:-]+)/)
   if (text.includes('TOOL') || target) {
-    const action = target ? { name: 'kode_sessions_send', arguments: { node_id: target[1], session_id: target[2], content: 'KODE_TEST_REQUEST Confirm this native ACP message.', idempotency_key: 'native-acp-fixture-' + createHash('sha256').update(text).digest('hex').slice(0, 32) } } : { name: 'kode_sessions_list', arguments: {} }
+    const action = text.includes('BROWSER_TOOL') ? { name: 'kode_browser', arguments: { action: 'screenshot' } }
+      : target ? { name: 'kode_sessions_send', arguments: { node_id: target[1], session_id: target[2], content: 'KODE_TEST_REQUEST Confirm this native ACP message.', idempotency_key: 'native-acp-fixture-' + createHash('sha256').update(text).digest('hex').slice(0, 32) } } : { name: 'kode_sessions_list', arguments: {} }
     const result = await clients.get('kode').callTool(action)
     await record('tool-result', result)
   }

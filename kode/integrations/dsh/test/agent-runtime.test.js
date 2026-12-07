@@ -9,6 +9,41 @@ import { AgentRuntimeAdapter, profileRoute } from '../src/agent-runtime.js'
 import { CodexSession } from '../src/codex-session.js'
 const fixture = fileURLToPath(new URL('./fixture-codex-server.js', import.meta.url))
 const consume = async stream => { const chunks = []; for await (const chunk of stream) chunks.push(chunk); return chunks }
+test('native browser screenshots reach Codex as images and persist as attachment references', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-dsh-native-')), log = join(root, 'wire.jsonl')
+  const profiles = await new AgentProfiles(join(root, 'agents.json')).open([
+    { id: 'codex', name: 'Codex', type: 'codex', executable: process.execPath, args: [fixture], env: { KODE_FIXTURE_RPC_LOG: log } },
+  ])
+  const attachment = { attachmentId: 'fixture-screenshot', mediaType: 'image/png', bytes: 4, width: 1, height: 1 }
+  const events = [], data = Uint8Array.of(137, 80, 78, 71)
+  const attachments = { async readImage(ref, signal) { assert.equal(ref, attachment); assert.equal(signal.aborted, false); return { ref, data } } }
+  const agent = {
+    id: 'browser-session', session: { header: { cwd: root }, append: (type, value) => events.push({ type, value }) },
+    ctx: {
+      parallel: async () => {}, get: name => name === 'attachments' ? attachments : undefined,
+      tools: { async execute({ name, arguments: args }) {
+        assert.equal(name, 'kode_browser'); assert.deepEqual(args, { action: 'screenshot' })
+        return { content: [{ type: 'text', text: 'Current tab' }, { type: 'image', attachment }], isError: false }
+      } },
+    },
+  }
+  const ctx = { agents: { get: () => agent }, sessionProjections: { stateOf: () => ({ lastTurn: 1, lastStepBoundary: { kind: 'start' } }) } }
+  const adapter = new AgentRuntimeAdapter(ctx, profiles, { recordNative: () => {} })
+  try {
+    await consume(adapter.stream({ sessionId: agent.id, provider: profileRoute('codex'), model: 'fixture',
+      messages: [{ role: 'user', id: 'input', source: { kind: 'human' }, content: [{ type: 'text', text: 'BROWSER_TOOL' }] }],
+      tools: [{ name: 'kode_browser', description: 'Operate the sidebar browser', parameters: { type: 'object' } }],
+      signal: AbortSignal.timeout(5000),
+    }))
+    const records = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+    assert.deepEqual(records.find(row => row.method === 'tool/response').result, { success: true, contentItems: [
+      { type: 'inputText', text: 'Current tab' }, { type: 'inputImage', imageUrl: 'data:image/png;base64,iVBORw==' },
+    ] })
+    const content = events.find(row => row.type === 'tool/result').value.message.content
+    assert.deepEqual(content[1], { type: 'image', attachment })
+    assert.ok(!JSON.stringify(events).includes('iVBORw=='))
+  } finally { await adapter.close(); await rm(root, { recursive: true, force: true }) }
+})
 for (const batch of [false, true]) test(`dsh runtime forwards ${batch ? '0.2.2 batch' : 'legacy single'} tools, persists native identity and refuses input replay`, async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-dsh-native-')), log = join(root, 'wire.jsonl')
   const profiles = await new AgentProfiles(join(root, 'agents.json')).open(['codex', 'tcodex'].map(id => ({ id, name: id, type: 'codex', executable: process.execPath, args: [fixture], env: { KODE_FIXTURE_AGENT_LABEL: id, KODE_FIXTURE_RPC_LOG: log } })))

@@ -9,6 +9,17 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 
+function mcpContent(items) {
+  return items.flatMap(item => {
+    if (item.type === 'inputText') return [{ type: 'text', text: item.text }]
+    if (item.type === 'inputImage') {
+      const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/.exec(item.imageUrl)
+      if (match) return [{ type: 'image', mimeType: match[1], data: match[2] }]
+    }
+    return []
+  })
+}
+
 export async function createToolProxy(tools, execute) {
   const token = randomBytes(32).toString('hex'), root = await mkdtemp(join(tmpdir(), 'kode-agent-tools-'))
   const tokenFile = join(root, 'token')
@@ -28,7 +39,7 @@ export async function createToolProxy(tools, execute) {
     protocol.setRequestHandler(CallToolRequestSchema, async request => {
       if (!tools.some(t => t.name === request.params.name)) throw new Error('unadvertised Agent tool')
       const result = await execute(request.params.name, request.params.arguments ?? {})
-      return { isError: !result.success, content: result.contentItems.filter(c => c.type === 'inputText').map(c => ({ type: 'text', text: c.text })) }
+      return { isError: !result.success, content: mcpContent(result.contentItems) }
     })
     try { await protocol.connect(transport); await transport.handleRequest(req, res) }
     catch { if (!res.headersSent) res.writeHead(500); res.end(); close() }

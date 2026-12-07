@@ -30,6 +30,8 @@ import { WeComBridge, registerWeComApi, wecomTools, runWeComTool } from './wecom
 import { installWeComReplyStreams } from './wecom-reply-stream.js'
 import { TapdBridge, registerTapdApi, tapdTools, runTapdTool } from './tapd-bridge.js'
 import { botTools, draftOutbound, sessionBot, taskAssignment } from './bot-tools.js'
+import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-agent-broker.js'
+import { registerBrowserAgentTools } from './browser-agent-tools.js'
 
 export const name = 'kode'
 export const inject = ['agents', 'tools', 'sessions']
@@ -90,6 +92,9 @@ export async function apply(ctx, config = {}) {
   let tokens = Object.create(null)
   try { tokens = Object.assign(Object.create(null), JSON.parse(await readFile(stateFile, 'utf8'))) } catch (e) { if (e.code !== 'ENOENT') throw e }
   const active = new Map()
+  const browserAgent = createBrowserAgentBroker()
+  ctx.effect(() => () => browserAgent.close(), 'kode.browser-agent-lifetime')
+  ctx.inject?.(['webServer', 'connection'], scope => scope.effect(() => registerBrowserAgentApi(scope, browserAgent), 'kode.browser-agent-api'))
   const installing = new Map()
   const stop = new AbortController()
   let wakeTask
@@ -380,6 +385,7 @@ export async function apply(ctx, config = {}) {
       })
     }
     for (const [name, description, parameters, execute] of botTools(admin, agent)) add(name, description, parameters, execute)
+    entry.tools.push(...registerBrowserAgentTools(agent, browserAgent))
     entry.task = pump(entry)
     entry.controlTask = entry.inputCancellation ? pumpCancellation(entry) : Promise.resolve()
   }

@@ -31,6 +31,10 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
   }
   try {
     await apply(ctx, { url, tokenFile, stateFile: join(root, 'state.json'), pollMs: 20, resumeInactive: false })
+    const browser = tools.get('kode_browser')
+    assert.equal(browser.parameters.properties.action.type, 'string')
+    await assert.rejects(browser.execute({ action: 'snapshot' }, { agent }), /在 DSH 前台打开当前会话/)
+    await assert.rejects(browser.execute({ action: 'snapshot' }, { agent: {} }), /another conversation/)
     const admin = new BackendClient(url, (await readFile(tokenFile, 'utf8')).trim())
     const creationSchema = tools.get('kode_sessions_create').parameters
     assert.equal(creationSchema.properties.model.type, 'string')

@@ -21,12 +21,348 @@ var __copyProps = (to, from, except, desc) => {
 };
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// packages/browser/page-source.js
-var page_source_exports = {};
-__export(page_source_exports, {
-  createBrowserPage: () => createBrowserPage
+// packages/browser/client-provider.js
+var client_provider_exports = {};
+__export(client_provider_exports, {
+  createBrowserPage: () => createBrowserPage,
+  installSidebarBrowserAgent: () => installSidebarBrowserAgent
 });
-module.exports = __toCommonJS(page_source_exports);
+module.exports = __toCommonJS(client_provider_exports);
+
+// packages/browser/agent-page-dom.js
+function pageOperation({ action, expected, ref, snapshotId, text, direction }) {
+  const url = location.href;
+  const documentId = performance.timeOrigin;
+  if (expected && (url !== expected.url || expected.documentId !== void 0 && documentId !== expected.documentId)) return { changed: true };
+  const clean = (value, limit) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, limit);
+  const selector = "a[href], button, input:not([type=hidden]), select, textarea, summary, [contenteditable=true], [role=button], [role=link], [role=checkbox], [role=menuitem], [role=tab], [role=textbox]";
+  const visible = (element2) => element2.getClientRects().length && getComputedStyle(element2).visibility === "visible" && !element2.closest("[inert], [aria-hidden=true]");
+  const controls = () => {
+    const root = document.body ?? document.documentElement;
+    if (!root) return [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    const elements = [];
+    for (let visited = 0; visited < 1e4 && elements.length < 100; visited++) {
+      const element2 = walker.nextNode();
+      if (!element2) break;
+      if (element2.matches(selector) && visible(element2)) elements.push(element2);
+    }
+    return elements;
+  };
+  const identity = (element2) => {
+    const role = clean(element2.getAttribute("role") || element2.localName, 30);
+    const label = clean(element2.getAttribute("aria-label") || [...element2.labels ?? []].map((item) => item.textContent).join(" ") || element2.innerText || element2.getAttribute("placeholder") || element2.getAttribute("title") || element2.getAttribute("name"), 140);
+    const identity2 = [role, label, element2.id, element2.getAttribute("name"), element2.getAttribute("type"), element2.getAttribute("href")].map((value) => clean(value, 240)).join("\n");
+    return { role, label, identity: identity2 };
+  };
+  const registry = Symbol.for("kode.sidebar.browser.snapshot");
+  if (action === "snapshot") {
+    const elements = controls();
+    Object.defineProperty(window, registry, { value: { snapshotId, targets: elements.map((element2) => new WeakRef(element2)) }, configurable: true });
+    return {
+      title: clean(document.title, 300),
+      text: document.body?.innerText?.slice(0, 14e3) ?? "",
+      url,
+      documentId,
+      elements: elements.map(identity)
+    };
+  }
+  if (action === "scroll") {
+    const amount = Math.round(innerHeight * 0.8);
+    window.scrollBy(0, direction === "up" ? -amount : amount);
+    return { ok: true };
+  }
+  if (action === "press") return { ok: true };
+  const snapshot = window[registry];
+  const element = ref ? snapshot?.snapshotId === ref.snapshotId ? snapshot.targets[ref.index]?.deref() : void 0 : document.activeElement;
+  if (!(element instanceof HTMLElement) || !element.isConnected || ref && (!visible(element) || identity(element).identity !== ref.identity)) return { changed: true };
+  if (element.matches(":disabled, [aria-disabled=true]")) return { error: "The browser control is disabled." };
+  if (action === "click") {
+    if (!ref || element.matches("input[type=file]")) return { error: "The selected browser control cannot be clicked." };
+    element.scrollIntoView({ block: "nearest", inline: "nearest" });
+    element.focus({ preventScroll: true });
+    element.click();
+    return { ok: true };
+  }
+  if (!element.matches("textarea:not([readonly]), input:not([readonly]):is([type=text],[type=password],[type=email],[type=search],[type=url],[type=tel],[type=number],:not([type])), [contenteditable=true]")) {
+    return { error: "Select an editable browser control before typing." };
+  }
+  element.focus();
+  if (!document.execCommand("insertText", false, text)) return { error: "The browser control did not accept the text." };
+  return { ok: true };
+}
+
+// packages/browser/agent-page.js
+var endpoint = "/api/kode/browser-agent";
+var captureLimit = Math.ceil(4 * 1024 * 1024 / 3) * 4;
+var keyCodes = {
+  Enter: "Enter",
+  Escape: "Escape",
+  Tab: "Tab",
+  Backspace: "Backspace",
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right"
+};
+function wait(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+async function until(read, signal) {
+  while (!signal.aborted) {
+    const value = read();
+    if (value) return value;
+    await wait(60, signal);
+  }
+  signal.throwIfAborted();
+}
+function pageUrl(element) {
+  const url = element.getURL();
+  if (!URL.canParse(url) || !["http:", "https:"].includes(new URL(url).protocol)) throw new Error("Open an HTTP(S) page in the sidebar browser first.");
+  return url;
+}
+function activeTab(sidebar, sessionId) {
+  if (sidebar.commandTarget(null)?.sessionId !== sessionId) throw new Error("The sidebar is no longer showing this session.");
+  return sidebar.active();
+}
+function guestFor(page) {
+  const { frame } = page;
+  if (frame.agent) {
+    return {
+      key: page,
+      live: () => frame.agentReady,
+      loading: () => frame.getSnapshot().loading,
+      url: () => frame.getSnapshot().target?.url,
+      evaluate: (input) => frame.agent("page", { input }),
+      screenshot: (expected) => frame.agent("screenshot", { expected }),
+      press: (keyCode, phase, expected) => frame.agent("key", { keyCode, phase, expected })
+    };
+  }
+  const element = frame.element;
+  if (!frame.ready || !element?.isConnected) return;
+  return {
+    key: element,
+    live: () => frame.element === element && element.isConnected,
+    loading: () => element.isLoading(),
+    url: () => pageUrl(element),
+    evaluate: (input) => element.executeJavaScript(`(${pageOperation.toString()})(${JSON.stringify(input)})`, false),
+    async screenshot() {
+      const image = await element.capturePage();
+      const prefix = "data:image/png;base64,", uri = image.toDataURL();
+      return { data: uri.startsWith(prefix) ? uri.slice(prefix.length) : "", mimeType: "image/png" };
+    },
+    press: (keyCode, phase) => element.sendInputEvent({ type: phase, keyCode })
+  };
+}
+async function runCommand(sidebar, pages, selection, command) {
+  const { request, expiresAt } = command;
+  if (!request || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error("The browser request expired.");
+  const signal = AbortSignal.any([selection.signal, AbortSignal.timeout(Math.max(1, Math.min(12e3, expiresAt - Date.now())))]);
+  const selected = activeTab(sidebar, selection.sessionId);
+  let tabId = selected?.id;
+  if (selection.tabId !== tabId) {
+    selection.tabId = tabId;
+    selection.snapshot = void 0;
+  }
+  const current = () => {
+    signal.throwIfAborted();
+    const active = activeTab(sidebar, selection.sessionId);
+    if (tabId && active?.id !== tabId) {
+      selection.snapshot = void 0;
+      throw new Error("The selected sidebar browser tab changed. Take a new snapshot.");
+    }
+    return active;
+  };
+  const boundPage = () => {
+    const entry = pages.get(selection.sessionId)?.get(tabId);
+    return entry?.host === selection.host ? entry.page : void 0;
+  };
+  if (request.action === "navigate") {
+    const raw = typeof request.url === "string" && request.url.length <= 8192 && URL.canParse(request.url) ? new URL(request.url) : void 0;
+    if (!raw || !["http:", "https:"].includes(raw.protocol) || raw.username || raw.password) throw new Error("Enter an HTTP(S) address without embedded credentials.");
+    const target = selection.parseAddress(raw.href, location.origin);
+    if (!target.ok) throw new Error("This address is unavailable in the sidebar browser.");
+    if (selected?.kind !== "browser") {
+      sidebar.openTab("browser", { params: { url: target.target.url } });
+      tabId = void 0;
+      const opened = await until(() => {
+        const tab = current();
+        return tab?.kind === "browser" ? tab : void 0;
+      }, signal);
+      selection.tabId = tabId = opened.id;
+      if (!sidebar.isExpanded()) sidebar.toggleExpanded();
+    } else {
+      if (!sidebar.isExpanded()) sidebar.toggleExpanded();
+      const page2 = await until(() => {
+        current();
+        return boundPage();
+      }, signal);
+      page2.frame.loadUrl(target.target);
+    }
+    selection.snapshot = void 0;
+    return until(() => {
+      current();
+      const page2 = boundPage();
+      const state = page2?.frame.getSnapshot();
+      if (state?.error) throw new Error("The sidebar browser could not load the page.");
+      if (page2 && state?.address === "observed" && !state.loading && guestFor(page2)?.live()) return { url: state.target.url, title: state.target.title };
+    }, signal);
+  }
+  if (!["snapshot", "click", "type", "press", "scroll", "screenshot"].includes(request.action)) throw new Error("Unknown sidebar browser request.");
+  if (selected?.kind !== "browser" || !sidebar.isExpanded()) throw new Error("Open the sidebar browser in this session first.");
+  signal.throwIfAborted();
+  const page = boundPage();
+  const guest = page && guestFor(page);
+  if (!guest?.live() || guest.loading()) throw new Error("The sidebar browser is still loading.");
+  const url = guest.url();
+  if (!url) throw new Error("Open an HTTP(S) page in the sidebar browser first.");
+  const assertPage = () => {
+    current();
+    if (!sidebar.isExpanded() || boundPage() !== page || !guest.live() || guest.url() !== url) {
+      throw new Error("The sidebar browser page changed.");
+    }
+  };
+  if (request.action === "screenshot") {
+    const { changed, data, mimeType } = await guest.screenshot({ url });
+    assertPage();
+    if (changed) throw new Error("The sidebar browser page changed.");
+    if (typeof data !== "string" || !data || data.length > captureLimit || mimeType !== "image/png") throw new Error("The sidebar screenshot was empty or too large.");
+    return { data, mimeType };
+  }
+  const snapshot = selection.snapshot;
+  const reference = snapshot?.refs.get(request.ref);
+  if (request.action === "click" && (!reference || snapshot.guest !== guest.key || snapshot.url !== url)) throw new Error("Take a new sidebar browser snapshot before using this control.");
+  if (request.action === "type" && (typeof request.text !== "string" || !request.text || request.text.length > 16384)) throw new Error("A browser text value of at most 16,384 characters is required.");
+  if (request.action === "scroll" && !["up", "down"].includes(request.direction)) throw new Error("Choose up or down to scroll the sidebar browser.");
+  if (request.action === "press" && !Object.hasOwn(keyCodes, request.key)) throw new Error("The sidebar browser does not support this key.");
+  const expected = reference ? { url, documentId: snapshot.documentId } : { url };
+  const snapshotId = request.action === "snapshot" ? crypto.randomUUID() : void 0;
+  const args = { action: request.action, expected, ref: reference, snapshotId, text: request.text, direction: request.direction };
+  const result = await guest.evaluate(args);
+  if (request.action === "click") current();
+  else assertPage();
+  if (result?.changed) throw new Error("The browser control changed. Take a new snapshot.");
+  if (result?.error) throw new Error(result.error);
+  if (request.action === "snapshot") {
+    if (result?.url !== url || !Number.isFinite(result.documentId) || !Array.isArray(result.elements)) throw new Error("The sidebar browser page changed.");
+    const refs = /* @__PURE__ */ new Map();
+    const elements = result.elements.map(({ identity, label, role }, index) => {
+      const ref = crypto.randomUUID();
+      refs.set(ref, { index, identity, snapshotId });
+      return { ref, label, role };
+    });
+    selection.snapshot = { refs, documentId: result.documentId, url, guest: guest.key };
+    return { url, title: result.title, text: result.text, elements };
+  }
+  if (request.action === "press") {
+    const keyCode = keyCodes[request.key];
+    const pressed = await guest.press(keyCode, "keyDown", expected);
+    if (pressed?.changed) throw new Error("The sidebar browser page changed.");
+    if (guest.live()) await guest.press(keyCode, "keyUp", expected);
+  }
+  return { ok: true };
+}
+async function send(selection, action, data, signal) {
+  const fetchPage = selection.transport ? (url, init) => selection.transport.fetch(url, init, selection.host) : fetch;
+  const response = await fetchPage(endpoint, {
+    method: "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: { "content-type": "application/json", "x-kode-browser-agent": "1" },
+    body: JSON.stringify({ action, sessionId: selection.sessionId, clientId: selection.clientId, ...data }),
+    signal,
+    keepalive: action === "release"
+  });
+  if (!response.ok) throw Object.assign(new Error("The sidebar browser connection is unavailable."), { status: response.status });
+  return action === "poll" ? response.json() : void 0;
+}
+async function listen(sidebar, pages, selection) {
+  const { signal } = selection;
+  while (!signal.aborted) {
+    try {
+      const { command } = await send(selection, "poll", {}, AbortSignal.any([signal, AbortSignal.timeout(3e4)]));
+      if (signal.aborted) return;
+      if (!command || typeof command.id !== "string") continue;
+      let completed;
+      try {
+        completed = { result: await runCommand(sidebar, pages, selection, command) };
+      } catch (error) {
+        completed = { error: typeof error?.message === "string" ? error.message.slice(0, 400) : "The sidebar browser operation did not complete." };
+      }
+      if (!signal.aborted) await send(selection, "result", { id: command.id, ...completed }, AbortSignal.any([signal, AbortSignal.timeout(12e3)]));
+    } catch (error) {
+      await wait([403, 404].includes(error.status) ? 3e4 : 1800, signal);
+    }
+  }
+}
+function installSidebarBrowserAgent(ctx, parseAddress) {
+  const pages = /* @__PURE__ */ new Map();
+  let activeTransport;
+  ctx.inject(["uiSession", "kodeTransport"], (scope) => scope.effect(() => {
+    const { kodeTransport: transport } = scope;
+    const current = scope.uiSession?.adapter?.current;
+    if (!current || !transport) return;
+    activeTransport = transport;
+    let selection;
+    const clear = () => {
+      const active = selection;
+      selection = void 0;
+      if (!active) return;
+      active.controller.abort();
+      void send(active, "release", {}, AbortSignal.timeout(5e3)).catch(() => {
+      });
+    };
+    const sync = () => {
+      const host = transport.current;
+      const browserVisible = document.visibilityState === "visible" && !transport.getSnapshot().switching;
+      const sessionId = browserVisible ? current.getSnapshot().key : void 0;
+      if (sessionId && selection?.sessionId === sessionId && selection.host === host) return;
+      clear();
+      if (!sessionId) return;
+      const controller = new AbortController();
+      selection = { controller, signal: controller.signal, clientId: crypto.randomUUID(), sessionId, host, transport, parseAddress };
+      void listen(ctx.sidebarRight, pages, selection);
+    };
+    const stopSession = current.subscribe(sync);
+    const stopHost = transport.subscribe(sync);
+    document.addEventListener("visibilitychange", sync);
+    sync();
+    return () => {
+      stopSession();
+      stopHost();
+      document.removeEventListener("visibilitychange", sync);
+      clear();
+      if (activeTransport === transport) activeTransport = void 0;
+    };
+  }, "kode.browser-agent"));
+  return (sessionId, { tabId, signal }, page) => {
+    if (!tabId || !signal || signal.aborted) return page;
+    let tabs = pages.get(sessionId);
+    if (!tabs) pages.set(sessionId, tabs = /* @__PURE__ */ new Map());
+    const entry = { page, host: activeTransport?.current ?? "local" };
+    tabs.set(tabId, entry);
+    signal.addEventListener("abort", () => {
+      if (tabs.get(tabId) !== entry) return;
+      tabs.delete(tabId);
+      if (!tabs.size) pages.delete(sessionId);
+    }, { once: true });
+    return page;
+  };
+}
+
+// packages/browser/page-source.js
 function createBrowserPage(options) {
   const id = crypto.randomUUID(), listeners = /* @__PURE__ */ new Set();
   let snapshot = { target: void 0, address: "empty", loading: false, canGoBack: false, canGoForward: false, error: void 0, sandboxEnabled: void 0 };
@@ -201,6 +537,13 @@ function createBrowserPage(options) {
   }, 2e4);
   const frame = {
     getSnapshot: () => snapshot,
+    get agentReady() {
+      return ready && !disposed && Boolean(root);
+    },
+    agent(kind, data) {
+      if (!frame.agentReady) throw new Error("The sidebar browser page is unavailable.");
+      return api("agent", { kind, ...data });
+    },
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -834,7 +1177,7 @@ var module = { exports: {} };
 				this.options = options;
 				this.actions = options.actions;
 				this.checkpoint = options.initial;
-				this.page = options.createPage({
+				this.page = options.createPage({ tabId: options.tabId, signal: options.signal,
 					initial: options.initial,
 					persist: (state) => {
 						if (this.disposed) return;
@@ -2035,9 +2378,10 @@ var module = { exports: {} };
 					}
 				}, BrowserBody)), "ui-sidebar-browser.body");
 			};
-			if (desktop === void 0) installFrames(ctx, () => kodeBrowserPage.createBrowserPage);
+			const registerAgentPage = kodeBrowserPage.installSidebarBrowserAgent(ctx, parseBrowserAddress);
+			if (desktop === void 0) installFrames(ctx, sessionId => options => registerAgentPage(sessionId, options, kodeBrowserPage.createBrowserPage(options)));
 			else ctx.inject(["workspaces"], (scope) => {
-				installFrames(scope, (sessionId) => (options) => createElectronPage(options, desktop, (signal) => browserWorkspace(scope.workspaces.list, sessionId, signal)));
+				installFrames(scope, (sessionId) => (options) => registerAgentPage(sessionId, options, createElectronPage(options, desktop, (signal) => browserWorkspace(scope.workspaces.list, sessionId, signal))));
 			});
 			ctx.effect(() => ctx.slots.inject("sidebar.right.pane.tab.title", () => ctx.slots.register({
 				name: "sidebar.right.pane.tab.title",

@@ -10,7 +10,7 @@ import { agentDefaults, builtinProfiles } from './agent-defaults.js'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import { z } from 'zod'
 import { BackendAgentProfiles } from './backend-state.js'
-import { nativeToolDescriptor, executeNativeTool } from './native-tools.js'
+import { nativeToolDescriptor, executeNativeTool, nativeToolContent } from './native-tools.js'
 import { mountNativeCommands } from './native-commands.js'
 import { humanInput, terminalOnlyCommands } from './native-commands.js'
 import { pendingShellContext } from './native-shell.js'
@@ -238,9 +238,11 @@ export class AgentRuntimeAdapter {
         nativeCalls.add(callId)
         const result = await executeNativeTool(agent.ctx.tools, { callId, name: request.tool, arguments: request.arguments, agent, signal })
         signal.throwIfAborted()
+        const attachments = agent.ctx.get?.('attachments') ?? this.ctx.get?.('attachments')
+        const contentItems = await nativeToolContent(result.content, attachments, signal)
         this.logResult(agent, callId, result.content, result.isError)
         nativeCalls.delete(callId)
-        return { success: !result.isError, contentItems: result.content.filter(c => c.type === 'text').map(c => ({ type: 'inputText', text: c.text })) }
+        return { success: !result.isError, contentItems }
       },
       approve: async (method, request, signal) => {
         const callId = callIdentity(request.turnId, request.itemId)
