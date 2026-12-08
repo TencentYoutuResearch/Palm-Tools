@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "Kode",
-    "description": "Agent profiles, session messaging, partner bots and local/SSH workspace management for DeepSeek Harness."
+    "description": "Agent profiles, session messaging, partner bots and local/SSH workspace management for DeepSeek Harness.",
+    "detail": "README.md"
   }
 }

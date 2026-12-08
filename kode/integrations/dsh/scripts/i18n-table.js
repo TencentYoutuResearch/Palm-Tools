@@ -103,8 +103,33 @@ export function isUiCopy(text) {
     && !/^[\s,.:;·—\-]+$/.test(text)
 }
 
-function coverage(table, entries) {
+/** Display-only fields of the partner template catalog; persona, instructions,
+ * cron, glyph and Host data are deliberately not UI copy. */
+export async function templateDisplayTexts() {
+  const catalog = JSON.parse(await readFile(new URL('../assets/bot-templates.json', import.meta.url), 'utf8'))
+  const rows = []
+  for (const template of catalog.templates ?? []) {
+    for (const [field, value] of [['name', template.name], ['tagline', template.tagline]]) {
+      if (typeof value === 'string' && value.trim() && /[一-鿿]/u.test(value)) rows.push({ field: `templates.${field}`, text: value })
+    }
+    for (const skill of template.skills ?? []) {
+      for (const [field, value] of [['name', skill?.name], ['description', skill?.description]]) {
+        if (typeof value === 'string' && value.trim() && /[一-鿿]/u.test(value)) rows.push({ field: `templates.skills.${field}`, text: value })
+      }
+    }
+  }
+  for (const routine of catalog.routines ?? []) {
+    for (const field of ['name', 'when', 'summary']) {
+      const value = routine?.[field]
+      if (typeof value === 'string' && value.trim() && /[一-鿿]/u.test(value)) rows.push({ field: `routines.${field}`, text: value })
+    }
+  }
+  return rows
+}
+
+function coverage(table, entries, assets = []) {
   const keys = new Set(Object.keys(table.messages))
+  const missingAssets = assets.filter(row => !keys.has(row.text))
   const remaining = new Map(), excluded = new Map()
   for (const entry of entries) {
     if (keys.has(entry.text)) continue
@@ -113,7 +138,7 @@ function coverage(table, entries) {
     rows.push(entry)
     bucket.set(entry.text, rows)
   }
-  return { remaining, excluded, keys }
+  return { remaining, excluded, keys, assets, missingAssets }
 }
 
 function cell(text) {
@@ -167,6 +192,14 @@ function coverageDoc(table, data) {
   }
   const files = byFile(data.remaining), excludedFiles = byFile(data.excluded)
   const occurrences = map => [...map.values()].reduce((n, rows) => n + rows.length, 0)
+  const templates = [...data.excluded].filter(([text]) => text.includes('${'))
+  const templateKeys = [...data.keys].filter(key => key.includes('{'))
+  const templateFiles = new Map()
+  for (const [text, rows] of templates) for (const row of rows) {
+    const entries = templateFiles.get(row.file) ?? []
+    entries.push(text)
+    templateFiles.set(row.file, entries)
+  }
   const lines = [
     '# Client UI 文案本地化走查',
     '',
@@ -174,9 +207,11 @@ function coverageDoc(table, data) {
     '中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时',
     '由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。',
     '',
-    `- 字典收录源文案：**${data.keys.size}** 条`,
+    `- 字典收录源文案：**${data.keys.size}** 条（其中带占位符的模板 key ${templateKeys.length} 条）`,
     `- 尚未收录的 UI 文案：**${data.remaining.size}** 条（出现 ${occurrences(files)} 次）`,
     `- 需人工判断的中文字符串：**${data.excluded.size}** 条（出现 ${occurrences(excludedFiles)} 次）`,
+    `- 其中仍是模板串（\`\${…}\`）：**${templates.length}** 条（出现 ${[...templateFiles.values()].reduce((n, rows) => n + rows.length, 0)} 次）`,
+    `- 伙伴模板资产展示文案：**${data.assets.length}** 条（未入字典 ${data.missingAssets.length} 条）`,
     '',
     '## 收录规则',
     '',
@@ -201,10 +236,24 @@ function coverageDoc(table, data) {
     }
     lines.push('')
   }
-  lines.push('## 需人工判断的中文字符串', '', '| 文件 | 行 | 文本 |', '| --- | --- | --- |')
+  lines.push('', '## 模板串（需占位字典行）', '',
+    '带 `${…}` 的组合串不会被 `h` 精确命中；把中文原文抽成 `kodeT(\'…{name}…\', params)` 的',
+    '占位 key 并写进 `messages.json` 才会翻译。`npm run i18n:check` 会校验源码里每个',
+    '`kodeT` key 都有字典行。下表是仍未接入的模板串，按文件统计（完整文本见上一节）。',
+    '', '| 文件 | 未接入 | 示例 |', '| --- | --- | --- |')
+  for (const [file, texts] of [...templateFiles].sort((a, b) => b[1].length - a[1].length)) {
+    lines.push(`| ${file} | ${texts.length} | ${[...new Set(texts)].slice(0, 2).map(text => cell(text.slice(0, 60))).join(' / ')} |`)
+  }
+  lines.push('', '## 需人工判断的中文字符串', '', '| 文件 | 行 | 文本 |', '| --- | --- | --- |')
   for (const [text, rows] of [...data.excluded].sort()) {
     for (const row of rows) lines.push(`| ${row.file} | ${row.line} | ${cell(text)} |`)
   }
+  lines.push('', '## 伙伴模板资产', '',
+    '`assets/bot-templates.json` 的 `name` / `tagline` / `skills[].description` / `routines[].name`',
+    '是卡片与下拉里的展示文案，收录在同一张字典里；`persona`、`instructions`、`cron`、',
+    '`glyph` 与 Host 数据不是界面文案。`i18n:check` 会拒绝新增模板时漏配翻译。',
+    '', '| 字段 | 文案 | 状态 |', '| --- | --- | --- |')
+  for (const row of data.assets) lines.push(`| ${row.field} | ${cell(row.text)} | ${data.keys.has(row.text) ? '已收录' : '**未收录**'} |`)
   lines.push('', '## 不属于 Client 字典的文案（走查边界）', '',
     '以下文案不经过 `h` / `kodeT`，因此不随界面语言切换；改动它们属于独立的协议或',
     'Host 侧本地化工作，不应塞进 `messages.json`。',
@@ -227,7 +276,7 @@ if (import.meta.main) {
   const command = process.argv[2] ?? 'check'
   const table = await readTable()
   const entries = command === 'dictionaries' ? [] : await scanChinese()
-  const data = coverage(table, entries)
+  const data = coverage(table, entries, await templateDisplayTexts())
   const problems = check(table)
   if (command === 'check') {
     // The readable artifacts are generated; a stale table is as wrong as a
@@ -238,6 +287,15 @@ if (import.meta.main) {
     ]) {
       const actual = await readFile(path, 'utf8').catch(() => null)
       if (actual !== expected) problems.push(`${fileURLToPath(path)} is stale; run ${regenerate}`)
+    }
+    for (const row of data.missingAssets) problems.push(`assets/bot-templates.json ${row.field}: "${row.text}" has no dictionary row`)
+    // Every explicit kodeT key must have a row, otherwise it silently falls
+    // back to the Chinese source string instead of translating.
+    for (const file of clientFiles) {
+      const source = await readFile(new URL(`../${file}`, import.meta.url), 'utf8')
+      for (const match of source.matchAll(/\bkodeT\('([^']+)'/g)) {
+        if (!(match[1] in table.messages)) problems.push(`${file}: kodeT("${match[1]}") has no dictionary row`)
+      }
     }
     if (problems.length) { for (const problem of problems) console.error(`i18n: ${problem}`); process.exitCode = 1 }
     else console.log(`i18n: ${Object.keys(table.messages).length} rows, ${table.$languages.length} languages, ${data.remaining.size} unmigrated, no problems`)

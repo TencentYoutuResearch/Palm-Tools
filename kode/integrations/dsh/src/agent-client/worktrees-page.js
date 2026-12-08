@@ -42,9 +42,9 @@
   }
   function worktreeSkipLabel(reason) {
     const code = String(reason ?? '')
-    if (code === 'ignored_files') return '含未追踪或被忽略的文件'
-    if (code.startsWith('not_merged:')) return '尚未合入默认分支'
-    return WORKTREE_SKIP_REASONS[code] ?? '未满足安全清理条件'
+    if (code === 'ignored_files') return kodeT('含未追踪或被忽略的文件')
+    if (code.startsWith('not_merged:')) return kodeT('尚未合入默认分支')
+    return kodeT(WORKTREE_SKIP_REASONS[code] ?? '未满足安全清理条件')
   }
   function summarizeWorktreeSkips(skipped) {
     const counts = new Map()
@@ -52,7 +52,7 @@
       const label = worktreeSkipLabel(row?.reason)
       counts.set(label, (counts.get(label) ?? 0) + 1)
     }
-    return [...counts].map(([label, count]) => `${label} ${count} 个`).join('，')
+    return [...counts].map(([label, count]) => kodeT('{label} {n} 个', { label, n: count })).join('，')
   }
   // Settled worktrees a cleanup pass held back for nothing but ignored files.
   function countIgnoredSkips(skipped) {
@@ -65,11 +65,11 @@
     const skipped = Array.isArray(res?.skipped) ? res.skipped : []
     const done = removed + pruned
     let summary
-    if (discardIgnored && done > 0) summary = `已强制清理 ${done} 个已同步的工作树（连同其中被忽略的文件）`
-    else if (done > 0) summary = `已清理 ${done} 个已同步或失效的工作树`
+    if (discardIgnored && done > 0) summary = kodeT('已强制清理 {n} 个已同步的工作树（连同其中被忽略的文件）', { n: done })
+    else if (done > 0) summary = kodeT('已清理 {n} 个已同步或失效的工作树', { n: done })
     else if (discardIgnored) summary = '当前没有被忽略文件拦下的可清理工作树'
     else summary = '当前没有满足安全自动清理条件的工作树'
-    return skipped.length > 0 ? `${summary}；跳过 ${skipped.length} 个：${summarizeWorktreeSkips(skipped)}` : summary
+    return skipped.length > 0 ? kodeT('{summary}；跳过 {n} 个：{reasons}', { summary, n: skipped.length, reasons: summarizeWorktreeSkips(skipped) }) : summary
   }
   function describeWorktreeOverview(wt) {
     if (!wt) {
@@ -124,26 +124,26 @@
     if ((wt.ahead_of_base ?? 0) > 0) {
       const ahead = wt.ahead_of_base
       const base = wt.base_branch || '默认分支'
-      const dirtyText = wt.dirty ? ` · ${wt.dirty_count > 0 ? `${wt.dirty_count} 处未提交` : '含未提交改动'}` : ''
+      const dirtyText = wt.dirty ? ` · ${wt.dirty_count > 0 ? kodeT('{n} 处未提交', { n: wt.dirty_count }) : kodeT('含未提交改动')}` : ''
       return {
         key: 'ahead',
-        label: `未合入 +${ahead}`,
+        label: kodeT('未合入 +{n}', { n: ahead }),
         tone: 'info',
         dot: online ? 'running' : 'info',
         sidebarHint: online ? '运行中' : `+${ahead}`,
-        detail: `领先 ${base} ${ahead} 个提交${dirtyText}`,
+        detail: kodeT('领先 {base} {n} 个提交', { base, n: ahead }) + dirtyText,
         priority: 0,
       }
     }
     if (wt.dirty) {
-      const countLabel = wt.dirty_count > 0 ? `未提交 ${wt.dirty_count}` : '未提交改动'
+      const countLabel = wt.dirty_count > 0 ? kodeT('未提交 {n}', { n: wt.dirty_count }) : '未提交改动'
       return {
         key: 'dirty',
         label: countLabel,
         tone: 'warning',
         dot: online ? 'running' : 'warning',
         sidebarHint: online ? '运行中' : '有改动',
-        detail: wt.dirty_count > 0 ? `工作区有 ${wt.dirty_count} 个未提交文件` : '工作区有未提交改动',
+        detail: wt.dirty_count > 0 ? kodeT('工作区有 {n} 个未提交文件', { n: wt.dirty_count }) : '工作区有未提交改动',
         priority: 0,
       }
     }
@@ -175,7 +175,7 @@
       tone: 'neutral',
       dot: 'idle',
       sidebarHint: '',
-      detail: `基于 ${wt.base_branch || '默认分支'}，暂无新增提交`,
+      detail: kodeT('基于 {base}，暂无新增提交', { base: wt.base_branch || '默认分支' }),
       priority: 2,
     }
   }
@@ -285,7 +285,7 @@
         className: 'kode-wt-nest-footer',
         onClick: event => { event.stopPropagation(); openWorktreesManagement() },
       },
-        h('span', { className: 'kode-wt-nest-footer-label' }, driftedOnlyCount > 0 ? `${driftedOnlyCount} 个主目录待同步` : '暂无独立 Worktree'),
+        h('span', { className: 'kode-wt-nest-footer-label' }, driftedOnlyCount > 0 ? kodeT('{n} 个主目录待同步', { n: driftedOnlyCount }) : '暂无独立 Worktree'),
         h('span', { className: 'kode-wt-nest-footer-link' }, '管理')),
       ...withWorktrees.map(item => {
         const open = isRepoExpanded(item)
@@ -322,7 +322,7 @@
                   type: 'button',
                   className: 'kode-wt-nest-item',
                   title: tooltip,
-                  'aria-label': targetSessionId ? `打开会话 ${branch}` : `查看 Worktree ${branch}`,
+                  'aria-label': targetSessionId ? kodeT('打开会话 {name}', { name: branch }) : kodeT('查看 Worktree {name}', { name: branch }),
                   onClick: event => {
                     event.stopPropagation()
                     if (targetSessionId) void openSession?.(targetSessionId)
@@ -338,7 +338,7 @@
                 type: 'button',
                 className: 'kode-wt-nest-more',
                 onClick: event => { event.stopPropagation(); openWorktreesManagement(item.repo.primary_path) },
-              }, `查看全部 ${item.nonPrimary.length} 个分支…`))))
+              }, kodeT('查看全部 {n} 个分支…', { n: item.nonPrimary.length })))))
       }),
       withWorktrees.length > 0 && h('button', {
         type: 'button',
@@ -348,8 +348,8 @@
         h('span', { className: 'kode-wt-nest-footer-label' },
           (totalCleanable > 0 || driftedOnlyCount > 0)
             ? [
-                totalCleanable > 0 ? `${totalCleanable} 项可清理` : '',
-                driftedOnlyCount > 0 ? `${driftedOnlyCount} 个主目录偏离` : '',
+                totalCleanable > 0 ? kodeT('{n} 项可清理', { n: totalCleanable }) : '',
+                driftedOnlyCount > 0 ? kodeT('{n} 个主目录偏离', { n: driftedOnlyCount }) : '',
               ].filter(Boolean).join(' · ')
             : '管理全部 Worktree'),
         h('span', { className: 'kode-wt-nest-footer-link' }, (totalCleanable > 0 || driftedOnlyCount > 0) ? '去处理' : '打开')))
@@ -402,10 +402,10 @@
     const badge = totalWorktrees > 0
       ? h('span', {
           className: `kode-wt-nav-badge${attentionCount > 0 ? ' is-attention' : ''}`,
-          title: attentionCount > 0 ? `${totalWorktrees} 个 Worktree，其中 ${attentionCount} 项待同步或可清理` : `共 ${totalWorktrees} 个独立 Worktree`,
+          title: attentionCount > 0 ? kodeT('{n} 个 Worktree，其中 {m} 项待同步或可清理', { n: totalWorktrees, m: attentionCount }) : kodeT('共 {n} 个独立 Worktree', { n: totalWorktrees }),
         }, totalWorktrees > 99 ? '99+' : String(totalWorktrees))
       : (attentionCount > 0
-        ? h('span', { className: 'kode-wt-nav-badge is-attention', title: `${attentionCount} 个项目主目录待同步` }, String(attentionCount))
+        ? h('span', { className: 'kode-wt-nav-badge is-attention', title: kodeT('{n} 个项目主目录待同步', { n: attentionCount }) }, String(attentionCount))
         : null)
     if (!wide) return badge
     return h('span', { ref: anchor, className: 'kode-worktrees-trailing' },
@@ -431,10 +431,10 @@
   function ForceCleanupBar({ count, busy, onCancel, onConfirm }) {
     return h('div', { className: 'kode-wt-confirm-bar' },
       h('span', { className: 'kode-wt-confirm-text' },
-        `${count} 个已同步的工作树因含有被忽略的文件（如 node_modules、target 等构建产物）未清理。强制清理会连同这些文件一并删除，不影响未提交或未推送的工作。确认强制清理？`),
+        kodeT('{n} 个已同步的工作树因含有被忽略的文件（如 node_modules、target 等构建产物）未清理。强制清理会连同这些文件一并删除，不影响未提交或未推送的工作。确认强制清理？', { n: count })),
       h('div', { className: 'kode-wt-confirm-actions' },
         h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: onCancel }, '取消'),
-        h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: busy, onClick: onConfirm }, busy ? '清理中…' : `强制清理 (${count})`)))
+        h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: busy, onClick: onConfirm }, busy ? '清理中…' : kodeT('强制清理 ({n})', { n: count }))))
   }
   function WorktreeRepositorySection({
     model,
@@ -475,7 +475,7 @@
             setError(res.reason || '主目录暂未满足快进同步条件。')
           }
         } else {
-          setNotice(`主目录已同步至 ${expectedBranch}`)
+          setNotice(kodeT('主目录已同步至 {branch}', { branch: expectedBranch }))
         }
       } catch (err) {
         if (err?.conflicting_dirty_files?.length) {
@@ -518,9 +518,9 @@
         const skipped = Array.isArray(res?.skipped) ? res.skipped.find(row => normWorktreePath(row.path) === normWorktreePath(wt.path)) : null
         if (skipped && !force) {
           setConfirmDiscardPath(wt.path)
-          setError(`安全移除未通过：${worktreeSkipLabel(skipped.reason)}，确认无误可强制删除。`)
+          setError(kodeT('安全移除未通过：{reason}，确认无误可强制删除。', { reason: worktreeSkipLabel(skipped.reason) }))
         } else {
-          setNotice(`已移除分支工作树 ${worktreeBranchLabel(wt)}`)
+          setNotice(kodeT('已移除分支工作树 {name}', { name: worktreeBranchLabel(wt) }))
         }
       } catch (err) {
         setError(err.message || '移除工作树失败。')
@@ -533,15 +533,15 @@
     if (nonPrimary.length === 0) {
       return h('section', {
         className: `kode-wt-repo-card is-primary-only${highlighted ? ' is-highlighted' : ''}`,
-        'aria-label': `${title} 主目录分支状态`,
+        'aria-label': kodeT('{name} 主目录分支状态', { name: title }),
       },
         h('div', { className: 'kode-wt-repo-head' },
           h('div', { className: 'kode-wt-repo-identity' },
             h(IconFolderCloseRegular, { size: 16, className: 'kode-wt-repo-icon', 'aria-hidden': true }),
             h('strong', { className: 'kode-wt-repo-title' }, title),
             h('span', { className: 'kode-wt-repo-path', title: repo.primary_path }, shortenWorktreePath(repo.primary_path)),
-            drifted && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, `主目录偏离 ${expectedBranch}`),
-            unsyncedCount > 0 && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, `待同步 ${unsyncedCount}`)),
+            drifted && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, kodeT('主目录偏离 {branch}', { branch: expectedBranch })),
+            unsyncedCount > 0 && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, kodeT('待同步 {n}', { n: unsyncedCount }))),
           h('div', { className: 'kode-wt-repo-actions' },
             workspace && onCreateWorktree && h(Button, {
               size: 'sm',
@@ -558,7 +558,7 @@
         h('p', { className: 'kode-wt-primary-explain' },
           '该项目当前没有独立的分支 Worktree；主目录检出在 ',
           h('code', null, primaryBranch),
-          `（默认分支为 ${expectedBranch}）。如需切回默认分支并快进更新，可点击「同步主目录」。`),
+          kodeT('（默认分支为 {branch}）。如需切回默认分支并快进更新，可点击「同步主目录」。', { branch: expectedBranch })),
         notice && h('p', { role: 'status', className: 'kode-saved kode-wt-inline-notice' }, notice),
         h(WorktreeDirtyConflictNotice, { conflict }),
         error && h('p', { className: 'kode-error kode-worktree-error', role: 'alert' }, error))
@@ -566,7 +566,7 @@
 
     return h('section', {
       className: `kode-wt-repo-card${highlighted ? ' is-highlighted' : ''}`,
-      'aria-label': `${title} Worktree 状态`,
+      'aria-label': kodeT('{name} Worktree 状态', { name: title }),
     },
       h('div', { className: 'kode-wt-repo-head' },
         h('button', {
@@ -579,12 +579,12 @@
           h(expanded && typeof IconFolderOpenRegular !== 'undefined' ? IconFolderOpenRegular : IconFolderCloseRegular, { size: 16, className: 'kode-wt-repo-icon', 'aria-hidden': true }),
           h('strong', { className: 'kode-wt-repo-title' }, title),
           h('span', { className: 'kode-wt-repo-path', title: repo.primary_path }, shortenWorktreePath(repo.primary_path)),
-          h('span', { className: 'kode-wt-repo-count' }, `${rows.length === nonPrimary.length ? nonPrimary.length : `${rows.length}/${nonPrimary.length}`} 个分支`)),
+          h('span', { className: 'kode-wt-repo-count' }, kodeT('{n} 个分支', { n: rows.length === nonPrimary.length ? nonPrimary.length : `${rows.length}/${nonPrimary.length}` }))),
         h('div', { className: 'kode-wt-repo-meta' },
           drifted
-            ? h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning', title: `主目录当前分支：${primaryBranch}` }, `主目录偏离 ${expectedBranch}（当前 ${primaryBranch}）`)
-            : h('span', { className: 'kode-wt-primary-tag', title: `主目录当前分支：${primaryBranch}` }, `主目录: ${primaryBranch}`),
-          unsyncedCount > 0 && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, `待同步 ${unsyncedCount}`)),
+            ? h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning', title: kodeT('主目录当前分支：{branch}', { branch: primaryBranch }) }, kodeT('主目录偏离 {branch}（当前 {current}）', { branch: expectedBranch, current: primaryBranch }))
+            : h('span', { className: 'kode-wt-primary-tag', title: kodeT('主目录当前分支：{branch}', { branch: primaryBranch }) }, kodeT('主目录: {branch}', { branch: primaryBranch })),
+          unsyncedCount > 0 && h('span', { className: 'kode-worktree-pill', 'data-tone': 'warning' }, kodeT('待同步 {n}', { n: unsyncedCount }))),
         h('div', { className: 'kode-wt-repo-actions' },
           workspace && onCreateWorktree && h(Button, {
             size: 'sm',
@@ -657,14 +657,14 @@
               targetSessionId && h(Button, {
                 size: 'sm',
                 variant: 'outline',
-                'aria-label': `打开会话 ${branchLabel}`,
+                'aria-label': kodeT('打开会话 {name}', { name: branchLabel }),
                 onClick: () => void openSession?.(targetSessionId),
               }, '打开会话'),
               !isOnline && (wt.cleanable || wt.prunable) && h(Button, {
                 size: 'sm',
                 variant: 'ghost',
                 disabled: Boolean(busyAction),
-                'aria-label': `移除 ${branchLabel}`,
+                'aria-label': kodeT('移除 {name}', { name: branchLabel }),
                 onClick: () => void removeSingleWorktree(wt, false),
               }, isRowBusy ? '移除中…' : '移除'),
               !isOnline && !wt.cleanable && !wt.prunable && !isConfirming && h(Button, {
@@ -673,17 +673,17 @@
                 className: 'kode-wt-discard-trigger',
                 disabled: Boolean(busyAction),
                 title: '强制删除该工作树',
-                'aria-label': `删除 ${branchLabel}`,
+                'aria-label': kodeT('删除 {name}', { name: branchLabel }),
                 onClick: () => setConfirmDiscardPath(wt.path),
               }, typeof IconTrashOutlineRegular !== 'undefined' ? h(IconTrashOutlineRegular, { size: 14 }) : '删除')),
 
             isConfirming && h('div', { className: 'kode-wt-confirm-bar' },
               h('span', { className: 'kode-wt-confirm-text' },
                 wt.dirty
-                  ? `该工作树有未提交改动，强制删除后不可恢复，确认删除 ${branchLabel}？`
+                  ? kodeT('该工作树有未提交改动，强制删除后不可恢复，确认删除 {name}？', { name: branchLabel })
                   : wt.cleanable
-                    ? `该工作树已合入并同步，但含有被忽略的文件，强制删除会连同这些文件一并删除，确认删除 ${branchLabel}？`
-                    : `该分支尚未合入默认分支，确认强制移除工作树 ${branchLabel}？`),
+                    ? kodeT('该工作树已合入并同步，但含有被忽略的文件，强制删除会连同这些文件一并删除，确认删除 {name}？', { name: branchLabel })
+                    : kodeT('该分支尚未合入默认分支，确认强制移除工作树 {name}？', { name: branchLabel })),
               h('div', { className: 'kode-wt-confirm-actions' },
                 h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busyAction), onClick: () => setConfirmDiscardPath(null) }, '取消'),
                 h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: Boolean(busyAction), onClick: () => void removeSingleWorktree(wt, true) }, isRowBusy ? '删除中…' : '确认强制删除'))))
@@ -793,13 +793,13 @@
         h('div', { className: 'kode-memory-toolbar kode-wt-toolbar' },
           h('nav', { className: 'kode-settings-nav', 'aria-label': 'Worktree 视图切换' },
             h('button', { type: 'button', 'aria-current': tab === 'all' ? 'page' : undefined, onClick: () => setTab('all') },
-              loaded ? `全部 (${totalWorktrees})` : '全部 (—)'),
+              loaded ? kodeT('全部 ({n})', { n: totalWorktrees }) : '全部 (—)'),
             h('button', { type: 'button', 'aria-current': tab === 'active' ? 'page' : undefined, onClick: () => setTab('active') },
-              loaded ? `进行中 (${activeTotal})` : '进行中 (—)'),
+              loaded ? kodeT('进行中 ({n})', { n: activeTotal }) : '进行中 (—)'),
             h('button', { type: 'button', 'aria-current': tab === 'cleanable' ? 'page' : undefined, onClick: () => setTab('cleanable') },
-              loaded ? `可清理 (${cleanableTotal})` : '可清理 (—)'),
+              loaded ? kodeT('可清理 ({n})', { n: cleanableTotal }) : '可清理 (—)'),
             h('button', { type: 'button', 'aria-current': tab === 'primary' ? 'page' : undefined, onClick: () => setTab('primary') },
-              loaded ? `主目录状态 (${primaryAttentionModels.length})` : '主目录状态 (—)'),
+              loaded ? kodeT('主目录状态 ({n})', { n: primaryAttentionModels.length }) : '主目录状态 (—)'),
             h('button', { type: 'button', 'aria-current': tab === 'settings' ? 'page' : undefined, onClick: () => setTab('settings') }, '设置')),
 
           h('div', { className: 'kode-memory-header-actions kode-wt-header-actions' },
@@ -819,7 +819,7 @@
               variant: 'outline',
               disabled: batchBusy || loading,
               onClick: () => void cleanupAllCleanable(),
-            }, batchBusy ? '正在清理…' : `一键清理 (${cleanableTotal})`),
+            }, batchBusy ? '正在清理…' : kodeT('一键清理 ({n})', { n: cleanableTotal })),
             h(Button, {
               type: 'button',
               variant: 'outline',

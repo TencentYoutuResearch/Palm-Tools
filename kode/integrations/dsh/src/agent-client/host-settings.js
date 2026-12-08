@@ -141,7 +141,7 @@
           settings.error ? h(IconWarningOutlineRegular, { size: 14, className: 'kode-service-error-icon', 'aria-hidden': true })
             : settings.data ? h(IconCheckOutlineRegular, { size: 14, className: 'kode-service-connected-icon', 'aria-hidden': true }) : h(IconLoadingOutlineRegular, { size: 14, className: 'kode-spin', 'aria-hidden': true }),
           h('strong', null, settings.error ? '服务连接异常' : settings.data ? '服务已连接' : '正在检查服务状态…'),
-          !settings.error && version && h(SettingsTag, { tone: 'version', 'aria-label': `Kode 服务版本 ${version}` }, `kode v${version}`)) }),
+          !settings.error && version && h(SettingsTag, { tone: 'version', 'aria-label': kodeT('Kode 服务版本 {version}', { version }) }, `kode v${version}`)) }),
         h(Failure, { text: settings.error })))
   }
   function IntegrationSettingsBody({ host, hubHost, hosts, slots, sessions }) {
@@ -184,7 +184,7 @@
   function MemoryApprovalRow() {
     const pending = useMemorySummary().data?.stats?.pending ?? 0
     return h('div', { className: 'kode-integration-row' },
-      h('span', null, h('strong', null, '记忆审批', pending > 0 && h(SettingsTag, { tone: 'warning' }, `${pending} 条待审`))),
+      h('span', null, h('strong', null, '记忆审批', pending > 0 && h(SettingsTag, { tone: 'warning' }, kodeT('{n} 条待审', { n: pending })))),
       h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => openMemoryPage?.() }, '打开审批'))
   }
   // The effective rule is always visible; editing is a separate state so 保存/恢复默认 never sit beside a read-only view.
@@ -200,7 +200,7 @@
       setSaved(false)
       if (await update({ action: 'configure', settings: { session_naming_prompt: text } })) { finish(); setSaved(true) }
     }
-    const note = `用于 Agent 创建的会话 · 最多 ${maxWords} 词`
+    const note = kodeT('用于 Agent 创建的会话 · 最多 {n} 词', { n: maxWords })
     if (!editing) return h('div', { className: 'kode-session-naming' },
       h('div', { className: 'kode-session-naming-head' },
         h('span', { className: 'kode-session-naming-title' }, h('strong', { id: 'kode-session-naming-label' }, '自定义会话命名规则'),
@@ -255,7 +255,7 @@
     const ttlValue = String(ttlNumber)
     const ttlOptions = WORKTREE_TTL_CHOICES.some(item => item.value === ttlValue)
       ? WORKTREE_TTL_CHOICES
-      : [...WORKTREE_TTL_CHOICES, { value: ttlValue, label: `${ttlValue} 小时` }]
+      : [...WORKTREE_TTL_CHOICES, { value: ttlValue, label: kodeT('{n} 小时', { n: ttlValue }) }]
     const saveRoot = async nextValue => {
       setSaved(false)
       if (await update({ action: 'configure', settings: { worktree_root_dir: nextValue } })) {
@@ -360,7 +360,7 @@
     const expiry = Number.isFinite(expiresAt) ? new Date(expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
     return h('div', { className: 'kode-pairing-result' },
       h('div', { className: 'kode-pairing-head' }, h('strong', null, '扫码配对'),
-        h(SettingsTag, null, expiry ? `一次性 · 至 ${expiry}` : '一次性')),
+        h(SettingsTag, null, expiry ? kodeT('一次性 · 至 {time}', { time: expiry }) : '一次性')),
       pairing.qr_data_url && !imageFailed
         ? h('figure', { className: 'kode-pairing-qr' },
           h('img', { src: pairing.qr_data_url, alt: 'Kode 手机 App 一次性配对二维码', width: 280, height: 280, onError: () => setImageFailed(true) }))

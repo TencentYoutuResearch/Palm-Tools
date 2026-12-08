@@ -137,11 +137,11 @@
         ui: { kind: 'action', run: session => freshSession(session) },
       }), 'kode.new-session-command')
       if (typeof commands.register === 'function') scope.effect(() => commands.register({
-        name: 'clear', description: () => '清空此会话的上下文，保留会话和设置', icon: IconRefreshOutlineRegular, available: () => Boolean(scope.get('uiWorkspace')),
+        name: 'clear', description: () => kodeT('清空此会话的上下文，保留会话和设置'), icon: IconRefreshOutlineRegular, available: () => Boolean(scope.get('uiWorkspace')),
         ui: { kind: 'action', run: clearSession },
       }), 'kode.clear-session-command')
       if (typeof commands.register === 'function') scope.effect(() => commands.register({
-        name: 'fork', description: () => '从当前对话拉出新分支', icon: IconPlusOutlineRegular,
+        name: 'fork', description: () => kodeT('从当前对话拉出新分支'), icon: IconPlusOutlineRegular,
         available: session => Boolean(scope.sessions?.fork && scope.get('uiWorkspace') && !scope.sessions.list.getSnapshot().byId[session.sessionId]?.blank),
         ui: { kind: 'action', run: session => {
           const binding = scope.sessions.binding(session.sessionId)

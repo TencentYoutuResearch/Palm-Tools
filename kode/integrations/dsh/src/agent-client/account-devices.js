@@ -174,8 +174,8 @@
     const dshSignedIn = dshAccount?.view?.status === 'credential-stored'
     const dshProfile = dshAccount?.details?.profile
     const dshLabel = dshProfile?.status === 'ready'
-      ? (dshProfile.value?.name || dshProfile.value?.contact || '已登录')
-      : (dshSignedIn ? '已登录' : '未登录')
+      ? (dshProfile.value?.name || dshProfile.value?.contact || kodeT('已登录'))
+      : (dshSignedIn ? kodeT('已登录') : kodeT('未登录'))
 
     useEffect(() => {
       updateDshSecondaryBridge({
@@ -204,10 +204,10 @@
     }
 
     const items = [
-      { id: 'kode-account', label: signedIn ? `Kode 账号 · ${displayName}` : '登录 Kode 账号', icon: h(IconUsersOutlineRegular, { size: 14 }) },
-      ...(signedIn ? [{ id: 'kode-devices', label: onlineOthers > 0 ? `多设备切换（${onlineOthers} 台在线）` : '多设备切换', icon: h(RemoteComputerIcon, { size: 14 }) }] : []),
+      { id: 'kode-account', label: signedIn ? kodeT('Kode 账号 · {name}', { name: displayName }) : '登录 Kode 账号', icon: h(IconUsersOutlineRegular, { size: 14 }) },
+      ...(signedIn ? [{ id: 'kode-devices', label: onlineOthers > 0 ? kodeT('多设备切换（{n} 台在线）', { n: onlineOthers }) : kodeT('多设备切换'), icon: h(RemoteComputerIcon, { size: 14 }) }] : []),
       { id: 'kode-mobile', label: '手机与同步', icon: h(IconGlobeOutlineRegular, { size: 14 }) },
-      { id: 'dsh-secondary', label: `DSH 账号（二级管理 · ${dshSignedIn ? dshLabel : '未登录'}）`, icon: h(IconApiOutlineRegular, { size: 14 }) },
+      { id: 'dsh-secondary', label: kodeT('DSH 账号（二级管理 · {status}）', { status: dshSignedIn ? dshLabel : kodeT('未登录') }), icon: h(IconApiOutlineRegular, { size: 14 }) },
       { id: 'kode-settings', label: 'Kode 设置', icon: h(IconAgentPresetOutlineRegular, { size: 14 }) },
       ...(signedIn ? [{ id: 'kode-signout', label: signingOut ? '正在退出…' : '退出 Kode 账号', icon: h(IconCloseOutlineRegular, { size: 14 }), disabled: signingOut }] : []),
     ]
@@ -236,7 +236,7 @@
           className: 'kode-account-trigger',
           'data-collapsed': !wide,
           'data-signed-in': signedIn,
-          'aria-label': signedIn ? `Kode 账号：${displayName}` : '登录 Kode 账号',
+          'aria-label': signedIn ? kodeT('Kode 账号：{name}', { name: displayName }) : '登录 Kode 账号',
           'aria-haspopup': 'menu',
           'aria-expanded': menuOpen,
           onClick: () => setMenuOpen(v => !v),
@@ -250,7 +250,7 @@
           wide && h('span', { className: 'kode-account-copy' },
             h('span', { className: 'kode-account-name' }, signedIn ? displayName : '登录 Kode 账号'),
             h('span', { className: 'kode-account-sub' }, signedIn
-              ? `${syncInfo.text}${onlineOthers > 0 ? ` · ${onlineOthers} 台设备在线` : ''}`
+              ? kodeT(syncInfo.text) + (onlineOthers > 0 ? ' · ' + kodeT('{n} 台设备在线', { n: onlineOthers }) : '')
               : '跨设备同步与远程切换'),
           ),
         ),
@@ -267,7 +267,7 @@
           h('div', { className: 'kode-secondary-row' },
             h('div', null,
               h('strong', null, 'DeepSeek Harness 账号'),
-              h('p', { className: 'kode-config-note' }, dshSignedIn ? `已登录：${dshLabel}` : '当前未登录 DSH 原生账号')),
+              h('p', { className: 'kode-config-note' }, dshSignedIn ? kodeT('已登录：{name}', { name: dshLabel }) : '当前未登录 DSH 原生账号')),
             h('div', { className: 'kode-secondary-actions' },
               typeof props.openSettings === 'function' && h(Button, {
                 size: 'sm', variant: 'outline',
@@ -518,7 +518,7 @@
         h(AccountRow, { title: '邮箱' },
           h('input', { type: 'email', className: 'kode-account-input', 'aria-label': '邮箱', value: email, placeholder: 'name@example.com', disabled: busy, onChange: e => setEmail(e.target.value) }),
           h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || !email.trim() || !relayUrl.trim(), onClick: () => void sendCode() }, codeSent ? '重新发送' : '发送验证码')),
-        codeSent && h(AccountRow, { title: '验证码', note: failure ? '' : `已发送到 ${email.trim()}`, error: failure },
+        codeSent && h(AccountRow, { title: '验证码', note: failure ? '' : kodeT('已发送到 {name}', { name: email.trim() }), error: failure },
           h('input', { className: 'kode-account-input kode-account-code', 'aria-label': '验证码', inputMode: 'numeric', autoComplete: 'one-time-code', value: code, placeholder: '6 位验证码', disabled: busy, onChange: e => setCode(e.target.value) }),
           h(Button, { type: 'submit', size: 'sm', variant: 'primary', disabled: busy || !code.trim() }, busy ? '登录中…' : '登录'))),
       method !== 'email' && (qrFlow && qrFlow.kind !== 'bind'
@@ -698,12 +698,12 @@
 
     if (otherDevices.length === 0 && !activeRemote) return null
 
-    const label = activeRemote ? activeRemote.name : (selfDevice?.name ? `此设备 · ${selfDevice.name}` : '此设备')
+    const label = activeRemote ? activeRemote.name : (selfDevice?.name ? kodeT('此设备 · {name}', { name: selfDevice.name }) : kodeT('此设备'))
     const menuItems = [
-      { id: '__local__', label: selfDevice?.name ? `此设备 · ${selfDevice.name}` : '此设备', icon: h('span', { className: 'kode-account-dot kode-dot-online' }) },
+      { id: '__local__', label: selfDevice?.name ? kodeT('此设备 · {name}', { name: selfDevice.name }) : kodeT('此设备'), icon: h('span', { className: 'kode-account-dot kode-dot-online' }) },
       ...otherDevices.map(d => ({
         id: d.device_id,
-        label: `${d.name || d.device_id}${d.online ? '' : '（离线）'}`,
+        label: d.online ? d.name || d.device_id : kodeT('{name}（离线）', { name: d.name || d.device_id }),
         icon: h('span', { className: `kode-account-dot kode-dot-${d.online ? 'online' : 'off'}` }),
       })),
     ]
@@ -728,8 +728,8 @@
         anchor: h('button', {
           type: 'button',
           className: 'kode-device-switcher-btn',
-          title: activeRemote ? `正在查看远端设备：${activeRemote.name}` : '切换 Kode 账号下的其他设备',
-          'aria-label': `切换设备，当前：${label}`,
+          title: activeRemote ? kodeT('正在查看远端设备：{name}', { name: activeRemote.name }) : '切换 Kode 账号下的其他设备',
+          'aria-label': kodeT('切换设备，当前：{name}', { name: label }),
           'aria-haspopup': 'menu',
           'aria-expanded': open,
           onClick: () => setOpen(v => !v),
@@ -919,7 +919,7 @@
       h('div', { className: 'kode-remote-empty-card' },
         h('div', { className: 'kode-remote-device-banner-title' },
           h('span', { className: `kode-account-dot kode-dot-${device.online ? 'online' : 'off'}` }),
-          h('strong', null, `正在查看远端设备：${device.name || device.device_id}`),
+          h('strong', null, kodeT('正在查看远端设备：{name}', { name: device.name || device.device_id })),
         ),
         h('p', { className: 'kode-config-note' }, device.online
           ? '请从左侧边栏选择该设备上的伙伴或工作区会话，即可实时查看历史并继续对话。'

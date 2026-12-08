@@ -85,3 +85,16 @@ test('Claude Task and Agent calls become standard child records with prompt, mod
   assert.deepEqual({ model: records[0].model, prompt: records[0].prompt, output: records[0].output, started: records[0].started_at, updated: records[0].updated_at }, { model: 'sonnet', prompt: 'Why?', output: 'Because.', started: 1000, updated: 4000 })
   assert.equal(sessionSubagents(events)[2].status, 'failed', 'an unfinished call of a stopped session is not shown as running')
 })
+
+test('child projection anchors each child at the turn/start seq of its first observation', async () => {
+  const { nativeSubagentsProjection, standardSubagent } = await import('../src/native-subagents.js')
+  assert.equal(nativeSubagentsProjection.stateVersion, 3)
+  let state = nativeSubagentsProjection.apply({}, { type: 'plugin:kode/subagent-update', seq: 12, data: { id: 'a', status: 'running', at: 1000 } })
+  state = nativeSubagentsProjection.apply(state, { type: 'plugin:kode/subagent-update', seq: 40, data: { id: 'a', status: 'completed', at: 2000 } })
+  assert.equal(state.a.startSeq, 12, 'the first observation names the owning turn')
+  assert.equal(state.a.seq, 40)
+  assert.equal(state.a.startedAt, 1000)
+  assert.equal(state.a.updatedAt, 2000)
+  assert.equal(standardSubagent(state.a).start_seq, 12)
+  assert.equal(standardSubagent({ id: 'legacy', status: 'idle', output: '' }).start_seq, undefined)
+})

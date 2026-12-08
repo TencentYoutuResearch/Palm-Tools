@@ -1125,21 +1125,32 @@ showing Kode-owned Chinese copy in every language:
   prints the remaining candidates; `npm run build:client` refuses an invalid table.
 
 At runtime `src/agent-client/locale.js` owns the namespace: `installKodeLocale(ctx)` registers
-one owned effect per language and binds `kodeT`; the shared `h` wrapper translates only
-display-shaped strings (`children`, `title`, `aria-label`, `placeholder`, `label`, `alt`) that
-are exact dictionary keys, so protocol values, `data-` attributes and user content stay
-verbatim. Slot outlets already re-render on locale revisions through the DSH renderer;
-portals can subscribe with `useKodeLocale()`. New copy should call `kodeT('中文')` (or be
-registered with `locale: 'kode'` to receive the `t` seat) rather than hardcode a string.
+one owned effect per language and binds `kodeT`; the shared `h` wrapper translates display
+props consumed directly by DSH primitives (`children`, `title`, `aria-label`, `label`,
+`closeLabel`, `description`, `text`, …), the display fields of `options`/`items`/`footer`/`rows`
+data, and exact dictionary keys in composed copy. Protocol values, `data-` attributes and user
+content stay verbatim: unknown strings are returned unchanged. Slot outlets already re-render
+on locale revisions through the DSH renderer; portals can subscribe with `useKodeLocale()`.
+Registry labels are render-time thunks (`label: () => kodeT('…')`) so a language switch
+recomputes them. New copy should call `kodeT('中文')` (or be registered with `locale: 'kode'`
+to receive the `t` seat) rather than hardcode a string.
+
+All eight built-in languages have complete dictionaries (coverage matrix in `TABLE.md`).
+Composed strings with `{name}` placeholders use `kodeT(key, params)` with placeholder rows in
+the same table; the Chinese template text stays the key so the identity fallback is readable.
+`i18n:check` rejects unbalanced placeholders, stale `TABLE.md`/`COVERAGE.md`, and any `kodeT`
+call whose key is missing from the table. `COVERAGE.md` counts the remaining `${…}` templates
+per file so they can be migrated incrementally.
 
 The walk also removed a language-coupled selector: `styles.js` used
 `nav[aria-label="会话层级"]` to align the session header, which stopped matching as soon as
 the official `session.hierarchy` copy was translated. Both rules now key off the adjacent
 `[data-slot="conversation.session.header.actions"]` structure.
 
-Known boundaries, all tracked in `locale/table/COVERAGE.md` rather than silently rewritten: registry-held
-text (`label: () => '…'`) reads its translation once at registration; composed strings with
-`{name}` or template interpolation need explicit `kodeT` calls; Host-side command/tool
-descriptions, bot and WeCom templates, and API errors are not GUI dictionary copy; and the
-pinned upstream Chat bundle only ships `zh`/`en` dictionaries, so its Kode-added keys fall
-back to English in the other six locales.
+Known boundaries, all tracked in `locale/table/COVERAGE.md` rather than silently rewritten:
+remaining template literals and `${…}` fragments need placeholder rows plus explicit
+`kodeT` calls; Host-side command/tool descriptions, bot and WeCom templates, connector/extension
+catalog text and API errors are not GUI dictionary copy; the pinned upstream Chat bundle only
+ships `zh`/`en` dictionaries, so its Kode-added keys fall back to English in the other six
+locales; and `packages/chat/workbench-ui.js` (the token island injected into that bundle) is a
+separate Client combo that still needs its own `ctx.locale.bind('kode')` wiring.

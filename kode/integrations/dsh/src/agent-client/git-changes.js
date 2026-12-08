@@ -666,13 +666,13 @@
         kind: GIT_TAB_ID,
         multiple: false,
         priority: 'builtin',
-        title: () => 'Git 变更',
+        title: () => kodeT('Git 变更'),
         guide: [{
           id: 'open',
           commandId: 'kode.gitChanges.open',
           order: 25,
-          title: () => 'Git 变更',
-          description: () => '查看工作区 Git Graph、变更树、Diff 与暂存区',
+          title: () => kodeT('Git 变更'),
+          description: () => kodeT('查看工作区 Git Graph、变更树、Diff 与暂存区'),
           icon: GuideArtworkGit,
         }],
       }), 'kode-git-changes-tab')
@@ -680,7 +680,7 @@
         if (!sc.shortcuts || !sc.sidebarRight) return
         sc.effect(() => sc.shortcuts.register({
           id: 'kode.gitChanges.open',
-          label: () => 'Git 变更',
+          label: () => kodeT('Git 变更'),
           aliases: ['git', 'git graph', 'git changes', 'source control', '变更'],
           defaults: {
             'desktop:macos': { code: 'KeyG', modifiers: ['primary', 'shift'] },

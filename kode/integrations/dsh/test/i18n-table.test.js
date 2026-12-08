@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
-import { check, dictionaries, readTable } from '../scripts/i18n-table.js'
+import { check, dictionaries, readTable, templateDisplayTexts } from '../scripts/i18n-table.js'
 
 const table = await readTable()
 const source = await readAgentClientSource()
@@ -92,6 +92,9 @@ test('rendered display copy follows the active locale while protocol values stay
   const locale = localeRuntime(kodeDictionaries)
   installKodeLocale({ locale, effect: callback => callback() })
   const render = () => ({
+    modal: h('Modal', { closeLabel: '关闭', description: '已有会话不受影响。' }),
+    select: h('SelectField', { options: [{ value: 'today', label: '今日 Token' }, { value: 'month', label: '本月 Token' }] }),
+    menu: h('Menu', { items: [{ id: 'kode-settings', label: 'Kode 设置' }], submenuBackLabel: '模型与参数' }),
     button: h('button', { title: '取消', 'data-action': '取消' }, '保存', ['复制', '关闭']),
     nested: h('div', { children: '编辑' }),
     aria: h('div', { 'aria-label': '刷新', placeholder: '查找会话' }),
@@ -103,6 +106,9 @@ test('rendered display copy follows the active locale while protocol values stay
   assert.deepEqual(chinese.button.props, { title: '取消', 'data-action': '取消' })
   assert.equal(chinese.nested.props.children, '编辑')
   assert.equal(chinese.t, '复制')
+  assert.equal(chinese.modal.props.closeLabel, '关闭')
+  assert.equal(chinese.select.props.options[0].label, '今日 Token')
+  assert.equal(chinese.menu.props.items[0].label, 'Kode 设置')
   const before = useKodeLocale()
   locale.setActive('en')
   const english = render()
@@ -116,6 +122,26 @@ test('rendered display copy follows the active locale while protocol values stay
   assert.equal(english.t, table.messages['复制'].en)
   assert.ok(useKodeLocale() > before, 'the hook observes locale revisions')
   assert.equal(h('span', {}, '未收录的文案').children[0], '未收录的文案')
+  const modal = english.modal
+  assert.equal(modal.props.closeLabel, table.messages['关闭'].en)
+  assert.equal(modal.props.description, table.messages['已有会话不受影响。'].en)
+  assert.equal(english.select.props.options[0].label, table.messages['今日 Token'].en)
+  assert.equal(english.select.props.options[0].value, 'today', 'option ids are protocol values')
+  assert.equal(english.menu.props.items[0].label, table.messages['Kode 设置'].en)
+  assert.equal(english.menu.props.items[0].id, 'kode-settings')
+  assert.equal(english.menu.props.submenuBackLabel, table.messages['模型与参数'].en)
+})
+
+test('partner template display copy is part of the same language table', async () => {
+  const assets = await templateDisplayTexts()
+  assert.ok(assets.length >= 27, 'template names, taglines, skill descriptions and routine names are walked')
+  for (const row of assets) {
+    assert.ok(table.messages[row.text], `${row.field} "${row.text}" is missing`)
+    assert.ok(table.messages[row.text].en)
+  }
+  assert.equal(table.messages['代码审查员'].en, 'Code Reviewer')
+  assert.equal(table.messages['每日站会'].en, 'Daily standup')
+  assert.doesNotMatch(JSON.stringify(assets), /persona|instructions|cron|glyph/, 'LLM prompts and protocol fields stay out of the UI table')
 })
 
 test('the package ships localized plugin metadata for every declared language', async () => {
@@ -127,4 +153,9 @@ test('the package ships localized plugin metadata for every declared language', 
     const meta = JSON.parse(await readFile(new URL(`../locale/${language}.json`, import.meta.url), 'utf8'))
     assert.ok(meta.meta.title && meta.meta.description, `${language} needs a title and description`)
   }
+  const zh = JSON.parse(await readFile(new URL('../locale/zh.json', import.meta.url), 'utf8'))
+  assert.equal(zh.meta.detail, 'locale/table/DETAIL.zh.md')
+  assert.match(await readFile(new URL(`../${zh.meta.detail}`, import.meta.url), 'utf8'), /界面语言/)
+  const en = JSON.parse(await readFile(new URL('../locale/en.json', import.meta.url), 'utf8'))
+  assert.equal(en.meta.detail, 'README.md')
 })

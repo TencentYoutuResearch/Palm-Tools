@@ -114,7 +114,7 @@
     read.promise = (async () => {
       try {
         const response = await fetch(`/api/kode/project-hosts?view=directory&current=${encodeURIComponent(host)}`, { credentials: 'same-origin', cache: 'no-store' })
-        if (!response.ok) throw new Error('会话目录暂不可用')
+        if (!response.ok) throw new Error(kodeT('会话目录暂不可用'))
         const value = await parseHostJson(response)
         if (workspacePending === read) workspaceSnapshot = { ...value, settledHost: host, error: '' }
       } catch (error) {
@@ -222,8 +222,8 @@
       }
     }
     const state = preferredAvatarState(...Object.keys(counts).filter(key => counts[key])) ?? 'idle'
-    const label = [counts.awaiting ? `${counts.awaiting} 个会话等待操作` : '', counts.done ? `${counts.done} 个会话完成未读` : '', counts.ongoing ? `${counts.ongoing} 个会话正在运行` : ''].filter(Boolean).join(' · ') || '所有会话空闲'
-    return { state, counts, label: `全局：${label}` }
+    const label = [counts.awaiting ? kodeT('{n} 个会话等待操作', { n: counts.awaiting }) : '', counts.done ? kodeT('{n} 个会话完成未读', { n: counts.done }) : '', counts.ongoing ? kodeT('{n} 个会话正在运行', { n: counts.ongoing }) : ''].filter(Boolean).join(' · ') || kodeT('所有会话空闲')
+    return { state, counts, label: kodeT('全局：{label}', { label }) }
   }
   function createGlobalActivityStore() {
     let snapshot = { state: 'idle', counts: { ongoing: 0, done: 0, awaiting: 0 }, label: '全局：所有会话空闲' }
@@ -328,7 +328,7 @@
       ...targets.filter(item => rows[item.id]?.agent).map((item, index) => createPortal(
         h('span', { className: 'kode-status-avatar-overlay', 'aria-hidden': true }, h('span', { className: 'kode-status-avatar-body', 'data-status': item.state }, h(AgentAvatar, { profile: rows[item.id].agent, size: 20, status: item.state === 'ongoing' ? 'running' : item.state === 'awaiting' ? 'awaiting' : 'done' }))), item.seat, `${item.id}:${index}`)),
       ...workspaceTargets.map(item => {
-        const label = [item.awaiting ? `${item.awaiting} 个会话等待审核` : '', item.done ? `${item.done} 个会话已完成` : '', item.ongoing ? `${item.ongoing} 个会话进行中` : ''].filter(Boolean).join(' · ')
+        const label = [item.awaiting ? kodeT('{n} 个会话等待审核', { n: item.awaiting }) : '', item.done ? kodeT('{n} 个会话已完成', { n: item.done }) : '', item.ongoing ? kodeT('{n} 个会话进行中', { n: item.ongoing }) : ''].filter(Boolean).join(' · ')
         return createPortal(h('span', { className: 'kode-workspace-status', 'data-status': preferredAvatarState(item.ongoing ? 'ongoing' : undefined, item.done ? 'done' : undefined, item.awaiting ? 'awaiting' : undefined), role: 'img', 'aria-label': label, title: label }), item.seat, `workspace:${item.id}`)
       }))
   }
@@ -601,7 +601,7 @@
             historyNotice = '暂时无法同步全部原生历史，已打开现有会话。'
             historyWarning = true
           } else if (!imported.reloaded && imported.historyWindow?.truncated) {
-            historyNotice = `已加载最近 ${imported.historyWindow.count} 条消息`
+            historyNotice = kodeT('已加载最近 {n} 条消息', { n: imported.historyWindow.count })
           }
         }
         await switchHost(id, target)
@@ -763,7 +763,7 @@
     return h(React.Fragment, null,
       h(Modal, { open: open && !picking, title: '创建项目', closeLabel: '关闭', onClose: onCancel, className: 'kode-project-dialog', footer: h(React.Fragment, null, h(Button, { variant: 'outline', onClick: onCancel, disabled: busy }, '取消'), h(Button, { variant: 'primary', onClick: create, disabled: busy || ownerBusy || !path || hostId !== data.current }, busy ? '处理中…' : '创建项目')) },
         h('label', { className: 'kode-field' }, '项目名称', h('input', { value: name, placeholder: '项目名称（可选）', onChange: event => setName(event.target.value) })),
-        h('div', { className: 'kode-project-source' }, h(SelectField, { label: '源文件夹', value: hostId, options: [...data.hosts.map(row => ({ value: row.id, label: row.id === 'local' ? '在此电脑上添加文件夹' : `在 ${row.name} 上添加文件夹` })), { value: 'manage', label: '管理 SSH 主机…' }], onChange: value => { if (value === 'manage') { manageHosts() } else { setSelected(value); setPath(''); setError('') } }, disabled: busy }),
+        h('div', { className: 'kode-project-source' }, h(SelectField, { label: '源文件夹', value: hostId, options: [...data.hosts.map(row => ({ value: row.id, label: row.id === 'local' ? '在此电脑上添加文件夹' : kodeT('在 {name} 上添加文件夹', { name: row.name }) })), { value: 'manage', label: '管理 SSH 主机…' }], onChange: value => { if (value === 'manage') { manageHosts() } else { setSelected(value); setPath(''); setError('') } }, disabled: busy }),
           path && h('p', { className: 'kode-project-path' }, path), h(Button, { variant: 'outline', onClick: add, disabled: busy || ownerBusy || Boolean(loadError) }, h(IconFolderCloseRegular, { size: 16 }), path ? '更换文件夹' : hostId !== data.current ? '连接并选择文件夹' : '添加文件夹'),
           hostId !== 'local' && h(Button, { variant: 'ghost', onClick: manageHosts, disabled: busy }, '管理 SSH 主机')),
         h(Failure, { text: error || loadError })),
@@ -789,7 +789,7 @@
     const { data, error: loadError } = useProjectHosts(), [open, setOpen] = useState(false), [creating, setCreating] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
     const label = data.hosts.find(row => row.id === data.current)?.name ?? '选择主机'
     return h(React.Fragment, null, h(Menu, { open, onClose: () => setOpen(false), portal: true, selectedId: data.current, items: data.hosts.map(row => ({ id: row.id, label: row.name })), footer: [{ id: 'new', label: '创建项目…' }, { id: 'manage', label: '管理 SSH 主机…' }],
-      anchor: h('button', { type: 'button', className: 'kode-trigger kode-host-location', 'aria-label': `执行位置：${label}`, 'aria-haspopup': 'menu', 'aria-expanded': open, disabled: busy, onClick: () => setOpen(!open) }, busy ? h(StateDot, { state: 'ongoing', size: 16, className: 'kode-status-dot' }) : h(data.current === 'local' ? IconGlobeOutlineRegular : RemoteComputerIcon, { size: 14 }), h('span', { className: 'kode-control-label' }, busy ? '正在连接…' : label), h(IconChevronDownOutlineRegular, { size: 12 })),
+      anchor: h('button', { type: 'button', className: 'kode-trigger kode-host-location', 'aria-label': kodeT('执行位置：{label}', { label }), 'aria-haspopup': 'menu', 'aria-expanded': open, disabled: busy, onClick: () => setOpen(!open) }, busy ? h(StateDot, { state: 'ongoing', size: 16, className: 'kode-status-dot' }) : h(data.current === 'local' ? IconGlobeOutlineRegular : RemoteComputerIcon, { size: 14 }), h('span', { className: 'kode-control-label' }, busy ? '正在连接…' : label), h(IconChevronDownOutlineRegular, { size: 12 })),
       onSelect: async id => { setOpen(false); if (id === 'manage') { try { openSettings(slots, 'kode-ssh') } catch (error) { setError(error.message) } return } if (id === 'new') { setCreating(true); return } if (id === data.current) return; setBusy(true); setError(''); try { await switchHost(id) } catch (error) { setError(error.message) } finally { setBusy(false) } },
     }), h(Failure, { text: error || loadError }), h(ProjectFlow, { open: creating, slots, workspaces, onCancel: () => setCreating(false), onPicked: async path => { const workspace = await workspaces.create({ path }); await uiWorkspace?.openWorkspace(workspace.workspaceId); setCreating(false) } }))
   }
@@ -810,7 +810,7 @@
     return h('div', { className: 'kode-field' }, h('span', null, '起始分支'), h(Menu, {
       open: open && !disabled, onClose: () => setOpen(false), portal: true, minWidthFromAnchor: true, listClassName: 'kode-branch-popup',
       anchor: h('button', { type: 'button', className: 'kode-branch-trigger', disabled, 'aria-label': '选择起始分支', 'aria-haspopup': 'menu', 'aria-expanded': open && !disabled, onClick: () => { setQuery(''); setOpen(!open) } },
-        h('span', null, selected?.name ?? (info ? `当前提交 · ${info.branch || '分离的 HEAD'}` : '正在读取分支…')), h(IconChevronDownOutlineRegular, { size: 14 })),
+        h('span', null, selected?.name ?? (info ? kodeT('当前提交 · {branch}', { branch: info.branch || '分离的 HEAD' }) : '正在读取分支…')), h(IconChevronDownOutlineRegular, { size: 14 })),
     }, h('div', { className: 'kode-branch-search' }, h(IconSearchOutlineRegular, { size: 16, 'aria-hidden': true }), h('input', {
       type: 'search', autoFocus: true, value: query, placeholder: '搜索本地或远端分支…', 'aria-label': '搜索起始分支', spellCheck: false,
       onChange: event => setQuery(event.target.value), onKeyDown: event => { if (event.key === 'ArrowDown') { event.preventDefault(); event.stopPropagation(); event.currentTarget.closest('[role=menu]')?.querySelector('.kode-branch-option')?.focus() } },
@@ -930,11 +930,11 @@
         badges.push({ key: 'merged', label: '已合入', tone: 'success' })
       }
     } else if ((wt.ahead_of_base ?? 0) > 0) {
-      badges.push({ key: 'ahead', label: `未合入 +${wt.ahead_of_base}`, tone: 'info' })
+      badges.push({ key: 'ahead', label: kodeT('未合入 +{n}', { n: wt.ahead_of_base }), tone: 'info' })
     }
     if (wt.merge_policy === 'mr_only') badges.push({ key: 'mr-only', label: '只提 MR', tone: 'neutral' })
     if (wt.is_ephemeral_tmp || isEphemeralTmpPath(wt.path)) badges.push({ key: 'tmp', label: '/tmp 临时目录', tone: 'warning' })
-    if (panel && wt.dirty) badges.push({ key: 'dirty', label: wt.dirty_count > 0 ? `未提交 ${wt.dirty_count}` : '未提交改动', tone: 'warning' })
+    if (panel && wt.dirty) badges.push({ key: 'dirty', label: wt.dirty_count > 0 ? kodeT('未提交 {n}', { n: wt.dirty_count }) : '未提交改动', tone: 'warning' })
     return badges
   }
   const currentHost = () => transport?.current ?? 'local'
