@@ -5535,8 +5535,152 @@ function installHistoryEditStyle(ctx) {
   }, 'kode.history-edit-style')
 }
 
-/** Workbench status: the application-wide token island and legacy header jobs. */
+/** The same reader supplies the period summary and the optional daily history. */
+async function readIslandUsage(desktopRead, period, start, end, signal) {
+  if (desktopRead) return desktopRead(period, start, end)
+  const path = `/api/kode/model-usage?scope=devices&period=${period}&timezone_offset_minutes=${-new Date().getTimezoneOffset()}${start == null ? '' : `&since_ms=${start}`}${end == null ? '' : `&until_ms=${end}`}`
+  const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal })
+  if (response.status === 404) throw new Error('当前 Kode 服务尚未支持 token 统计，请更新后重试。')
+  const value = await response.json()
+  if (!response.ok) throw new Error(value.error ?? '读取 token 统计失败，请重试。')
+  return value
+}
+
+function islandDayKey(date) {
+  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-')
+}
+
+function islandHistoryStart(end) {
+  const first = new Date(end)
+  first.setHours(0, 0, 0, 0)
+  first.setDate(first.getDate() - 83)
+  return first.getTime()
+}
+
+function islandDailyValues(snapshot, start, dimension, selected) {
+  const timeline = new Map((snapshot.timeline ?? []).map(bucket => [bucket.date, bucket.rows]))
+  const daily = new Map((snapshot.daily ?? []).map(day => [day.date, day]))
+  const chosen = selected && new Set(selected)
+  const cursor = new Date(start)
+  const days = []
+  for (let index = 0; index < 84; index++) {
+    const date = islandDayKey(cursor)
+    const day = daily.get(date), rows = timeline.get(date) ?? []
+    let tokens = 0
+    if (!chosen && day) tokens = day.total_tokens
+    else if (chosen?.size !== 0) {
+      const sum = rows.reduce((n, row) => n + row.total_tokens, 0)
+      if (day && day.total_tokens !== sum) {
+        // Older hosts have daily totals but may lack one or more dimensions.
+        const byBackend = Object.entries(day.by_backend ?? {})
+        if (dimension !== 'backend' || byBackend.reduce((n, [, count]) => n + count, 0) !== day.total_tokens) return null
+        for (const [backend, count] of byBackend) if (chosen.has(backend)) tokens += count
+      } else {
+        for (const row of rows) if (!chosen || chosen.has(row[dimension] || '未知')) tokens += row.total_tokens
+      }
+    }
+    days.push({ date, tokens })
+    cursor.setDate(cursor.getDate() + 1)
+  }
+  return days
+}
+
+function islandDailyCharts(h, days, format) {
+  const recent = days.slice(-30)
+  const trendMax = Math.max(1, ...recent.map(day => day.tokens))
+  const points = recent.map((day, i) => `${(300*i/29).toFixed(1)},${(48-42*day.tokens/trendMax).toFixed(1)}`).join(' ')
+  const heatMax = Math.max(1, ...days.map(day => day.tokens))
+  const labels = list => h('div', { className: 'kode-token-chart-labels' }, h('span', null, list[0].date), h('span', null, list.at(-1).date))
+  return h('div', { className: 'kode-token-history-charts' },
+    h('section', { className: 'kode-token-trend' },
+      h('h3', null, '30 天趋势 · ', format(recent.reduce((sum, day) => sum + day.tokens, 0)), ' tokens'),
+      h('svg', { viewBox: '0 0 300 54', role: 'img', 'aria-label': '最近 30 天每日 token 用量' },
+        h('polygon', { points: '0,48 ' + points + ' 300,48' }), h('polyline', { points })),
+      labels(recent)),
+    h('section', null, h('h3', null, '12 周活跃度'),
+      h('div', { className: 'kode-token-days' }, ...days.map(day => {
+        const text = day.date + ' · ' + day.tokens.toLocaleString() + ' tokens'
+        return h('span', { key: day.date, 'data-level': Math.ceil(day.tokens / heatMax * 4), title: text, role: 'img', 'aria-label': text })
+      })), labels(days)))
+}
+
+function IslandHistory({ react, desktopRead, end, dimension, selected, refresh, format, active }) {
+  const h = react.createElement
+  const [expanded, setExpanded] = react.useState(false)
+  const [result, setResult] = react.useState(null)
+  const [retry, setRetry] = react.useState(0)
+  const start = islandHistoryStart(end ?? Date.now())
+  // Refresh rolling history every five minutes while visible. A fixed historic
+  // end needs a new scan only when the user changes it or explicitly refreshes.
+  const sampling = end == null ? Math.floor(Date.now() / 300000) : 0
+  react.useEffect(() => {
+    if (!active || !expanded) return
+    const controller = new AbortController()
+    readIslandUsage(desktopRead, 'month', Math.max(0, start), end, controller.signal).then(snapshot => {
+      if (!controller.signal.aborted) setResult({ start, end, snapshot })
+    }, error => {
+      if (!controller.signal.aborted) setResult({ start, end, error: String(error.message ?? error) })
+    })
+    return () => controller.abort()
+  }, [active, expanded, start, end, desktopRead, refresh, retry, sampling])
+  const current = result?.start === start && result.end === end ? result : null
+  const days = react.useMemo(() => expanded && current?.snapshot
+    ? islandDailyValues(current.snapshot, start, dimension, selected) : null,
+  [expanded, current, start, dimension, selected])
+  return h('details', { className: 'kode-token-disclosure', onToggle: e => setExpanded(e.currentTarget.open) },
+    h('summary', null, '历史趋势'), expanded && (
+      current?.error ? h('p', { className: 'kode-token-error', role: 'alert' }, current.error, ' ', h('button', { type: 'button', onClick: () => setRetry(value => value + 1) }, '重试'))
+        : !current ? h('p', { role: 'status' }, '正在读取历史用量…')
+          : h(react.Fragment, null, ...(current.snapshot.warnings ?? []).map((warning, i) => h('p', { key: i, className: 'kode-token-error' }, warning)),
+            days ? islandDailyCharts(h, days, format) : h('p', { role: 'status' }, '部分设备缺少所选维度的历史明细。'))))
+}
+
+function islandDetailGroups(raw, dimension, selected) {
+  const chosen = selected && new Set(selected)
+  const rows = raw.filter(row => !chosen || chosen.has(row[dimension] || '未知')).sort((a, b) => b.total_tokens - a.total_tokens)
+  const groups = new Map()
+  let total = 0
+  for (const row of rows) {
+    const backend = row.backend || '未知'
+    if (!groups.has(backend)) groups.set(backend, { backend, models: new Set(), requests: 0, tokens: 0, rows: [] })
+    const group = groups.get(backend)
+    group.models.add(row.model)
+    group.requests += row.requests ?? 0
+    group.tokens += row.total_tokens
+    group.rows.push(row)
+    total += row.total_tokens
+  }
+  return { rows, groups: [...groups.values()].sort((a, b) => b.tokens - a.tokens || a.backend.localeCompare(b.backend)), total }
+}
+
+function IslandRawDetails({ react, snapshot, selected, dimension, backendNames, format }) {
+  const h = react.createElement
+  const [expanded, setExpanded] = react.useState(false), [grouped, setGrouped] = react.useState(true)
+  const data = react.useMemo(() => expanded ? islandDetailGroups(snapshot.rows, dimension, selected) : null, [expanded, snapshot.rows, dimension, selected])
+  const sources = new Map((snapshot.devices ?? []).map(device => [device.id, device.name]))
+  const percent = (n, total) => (total ? Math.round(100*n/total) : 0) + '%'
+  const renderRow = (row, total) => h('tr', { key: JSON.stringify([row.backend, row.model, row.source]) },
+    h('th', { scope: 'row', title: row.model }, row.model || '未知模型', h('small', null, backendNames[row.backend] ?? row.backend, ' · ', sources.get(row.source) ?? (row.source === 'local' ? '此计算机' : row.source || '未知设备'))),
+    ...['input_tokens', 'output_tokens', 'cached_tokens', 'requests', 'total_tokens'].map(field =>
+      h('td', { key: field, title: row[field]?.toLocaleString() }, field === 'requests' ? (row[field] ?? 0).toLocaleString() : format(row[field]))),
+    h('td', null, percent(row.total_tokens, total)))
+  const table = data?.rows.length > 0 && h('div', { className: 'kode-token-table-scroll' },
+    h('table', null, h('thead', null, h('tr', null, ...['模型 / 设备', '输入', '输出', '缓存', '请求', 'Token 总计', grouped ? '组内占比' : '占比'].map(label => h('th', { key: label, scope: 'col' }, label)))),
+      ...(grouped ? data.groups.map(group => h('tbody', { key: group.backend },
+        h('tr', { className: 'kode-token-detail-group' }, h('th', { scope: 'rowgroup', colSpan: 7 }, backendNames[group.backend] ?? group.backend,
+          ` · ${group.models.size} 个模型 · ${group.requests.toLocaleString()} 次请求 · ${format(group.tokens)} tokens · ${percent(group.tokens, data.total)}`)),
+        ...group.rows.map(row => renderRow(row, group.tokens))))
+        : [h('tbody', { key: 'flat' }, ...data.rows.map(row => renderRow(row, data.total)))])))
+  return h('details', { className: 'kode-token-disclosure', onToggle: e => setExpanded(e.currentTarget.open) },
+    h('summary', null, '用量明细'), expanded && h(react.Fragment, null,
+      h('button', { type: 'button', className: 'kode-token-group-mode', 'aria-pressed': grouped, onClick: () => setGrouped(value => !value) }, '按 Agent 分组'),
+      table || h('p', { className: 'kode-token-empty' }, '当前筛选没有用量记录。'),
+      Number.isFinite(snapshot.scanned_files) && h('small', null, '已扫描 ', snapshot.scanned_files.toLocaleString(), ' 个历史文件')))
+}
+
+/** Shared by the DSH overlay and the Tauri monitor. */
 const defaultIslandAppearance = { tokenIsland: true, tokenPeriod: 'today' }
+const desktopIdleActivity = { state: 'idle', label: 'Kode 用量' }
 const idleIslandActivity = { state: 'idle', label: '全局：所有会话空闲' }
 
 // The native window has square corners; CSS owns only the two bottom corners.
@@ -5556,54 +5700,9 @@ html[data-kode-menu-camera=true] .kode-island-usage{grid-column:3;grid-row:1;ali
 html[data-kode-menu-camera=true] .kode-token-notch>svg{position:absolute;right:8px;top:calc(50% - 6px)}
 `
 
-function placeWorkbenchJobs(ctx) {
-  const actions = 'conversation.session.header.actions'
-  const targets = new Map()
-  const listeners = new Set()
-  const subscribe = listener => {
-    listeners.add(listener)
-    return () => listeners.delete(listener)
-  }
-  function JobsAnchor({ sessionId }) {
-    const ref = react.useCallback(node => {
-      if (node) targets.set(sessionId, node)
-      else targets.delete(sessionId)
-      for (const listener of listeners) listener()
-    }, [sessionId])
-    return react.createElement('div', { ref, 'data-kode-header-jobs': '' })
-  }
-  // Older hosts only have the job-list header seat. The modern DSH session
-  // panel owns its toggle, indicator, roster, and output streaming.
-  ctx.slots.inject(actions, () => ctx.slots.register({ name: actions, id: 'kode-header-jobs', order: -105 }, JobsAnchor))
-
-  ctx.slots.inject(actions, () => {
-    let entry, original, wrapper
-    const restore = () => { if (entry && entry.component === wrapper) entry.component = original }
-    const install = () => {
-      const next = ctx.slots.entries(actions).find(candidate => candidate.options.id === 'job-list')
-      if (next === entry) return
-      restore()
-      entry = next
-      if (!entry) return
-      const native = original = entry.component
-      wrapper = props => {
-        const target = react.useSyncExternalStore(subscribe, () => targets.get(props.sessionId))
-        const control = react.createElement(native, props)
-        return target ? react_dom.createPortal(control, target) : control
-      }
-      entry.component = wrapper
-    }
-    const unsubscribe = ctx.slots.subscribe(actions, install)
-    install()
-    return () => { unsubscribe(); restore() }
-  })
-}
 function usageNumber(value) {
   if (!Number.isFinite(value)) return '—'
   return new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
-}
-function usageTableRows(snapshot) {
-  return [...(snapshot?.rows ?? [])].sort((a, b) => b.total_tokens - a.total_tokens)
 }
 const usagePalette = ['#88e5b2', '#78b8ff', '#e6a58b', '#bdabff', '#f1cd78', '#ef96bd', '#63d5d1', '#d5b899']
 const usageDimensions = { backend: 'Agent', model: '模型', source: '设备' }
@@ -5619,8 +5718,8 @@ function usageGroupRows(rows, dimension) {
   for (const row of rows) {
     const key = row[dimension] || '未知'
     let group = groups.get(key)
-    if (!group) { group = { key, input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0 }; groups.set(key, group) }
-    for (const field of ['input_tokens', 'output_tokens', 'cached_tokens', 'total_tokens']) group[field] += row[field] ?? 0
+    if (!group) { group = { key, input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, requests: 0 }; groups.set(key, group) }
+    for (const field of ['input_tokens', 'output_tokens', 'cached_tokens', 'total_tokens', 'requests']) group[field] += row[field] ?? 0
   }
   return [...groups.values()].sort((a, b) => b.total_tokens - a.total_tokens || a.key.localeCompare(b.key))
 }
@@ -5628,7 +5727,7 @@ function usageView(snapshot, period, dimension, selected, now = new Date(), star
   const names = new Map(dimension === 'source' ? (snapshot?.devices ?? []).map(device => [device.id, device.name]) : [])
   const groups = usageGroupRows(snapshot?.rows ?? [], dimension).map((row, index) => ({ ...row, label: names.get(row.key) ?? (dimension === "backend" ? usageBackendNames[row.key] : null) ?? row.key, color: usagePalette[index % usagePalette.length] }))
   const chosen = new Set(selected ?? groups.map(row => row.key)), rows = groups.filter(row => chosen.has(row.key))
-  const totals = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0 }
+  const totals = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, requests: 0 }
   for (const row of rows) for (const field of Object.keys(totals)) totals[field] += row[field]
   const pad = n => String(n).padStart(2, '0'), dateKey = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
   const buckets = new Map((snapshot?.timeline ?? []).map(bucket => [bucket.date, usageGroupRows(bucket.rows, dimension)]))
@@ -5689,29 +5788,79 @@ function usageDefaultStart(snapshot, period, end) {
   if (period === 'month') start.setDate(1)
   return period === 'all' ? end : start.getTime()
 }
-function KodeTokenIsland({ activity, appearance } = {}) {
-  const h = react.createElement, { IconChevronDownOutlineRegular, IconCloseOutlineRegular } = _deepseek_ai_dsh_client_ui_primitives
+function renderQuota(h, snapshot, selectBackend) {
+  if (!snapshot?.backends?.length && !snapshot?.warnings?.length) return null
+  return h('section', { className: 'kode-quota', 'aria-label': '订阅额度' },
+    h('h3', null, '订阅额度'),
+    ...(snapshot.warnings ?? []).map(warning => h('p', { key: warning, className: 'kode-token-error' }, warning)),
+    ...snapshot.backends.map(account => {
+      const { backend, source, plan, credits, windows, status, method } = account
+      const creditUsage = credits?.used != null && credits?.limit != null ? `积分 ${credits.used} / ${credits.limit}` : ''
+      const balance = credits?.unlimited ? '不限额' : credits?.balance != null ? '余额 ' + credits.balance : ''
+      const meta = [plan, balance, creditUsage, source && source !== 'local' ? account.device_name ?? source : '', method === 'rollout_cache' ? '缓存' : '', status === 'ok' ? '' : status].filter(Boolean).join(' · ')
+      return h('div', { className: 'kode-quota-account', key: JSON.stringify([source, backend]) },
+        h('button', { type: 'button', onClick: () => selectBackend(backend), title: '查看该 Agent 用量' }, usageBackendNames[backend] ?? backend),
+        h('small', null, meta),
+        ...windows.map(w => {
+          const remaining = Math.max(0, Math.min(100, w.remaining_percent))
+          const reset = w.used_percent > 0 || w.resets_at_ms > Date.now() ? quotaResetLabel(w.resets_at_ms) : ''
+          const counts = w.used != null && w.limit != null ? ` · ${w.used} / ${w.limit}` : ''
+          return h('div', { className: 'kode-quota-window', key: w.id },
+            h('span', null, [w.group, w.label].filter(Boolean).join(' · ') + counts),
+            h('meter', { min: 0, max: 100, value: remaining, 'aria-label': w.label + '剩余额度', 'data-level': w.used_percent >= 85 ? 'critical' : w.used_percent >= 65 ? 'warning' : 'normal' }),
+            h('b', null, Math.round(remaining) + '% 剩余'),
+            h('small', null, reset === '重置中' ? reset : reset && reset + ' 重置'))
+        }),
+        account.message && h('small', { className: 'kode-quota-note' }, account.message))
+    }))
+}
+
+function renderUsageIsland(react, react_dom, icons, { activity, appearance, desktop } = {}) {
+  const h = react.createElement, { IconChevronDownOutlineRegular, IconCloseOutlineRegular } = icons
   const preferences = react.useSyncExternalStore(appearance?.subscribe ?? (() => () => {}), appearance?.getSnapshot ?? (() => defaultIslandAppearance))
   const enabled = preferences.tokenIsland, tokenPeriod = preferences.tokenPeriod ?? 'today'
   const followRange = tokenPeriod === 'follow'
-  const status = react.useSyncExternalStore(activity?.subscribe ?? (() => () => {}), activity?.getSnapshot ?? (() => idleIslandActivity))
-  const [open, setOpen] = react.useState(false), [present, setPresent] = react.useState(false), [period, setPeriod] = react.useState(followRange ? 'today' : tokenPeriod)
+  const status = react.useSyncExternalStore(activity?.subscribe ?? (() => () => {}), activity?.getSnapshot ?? (() => desktop ? desktopIdleActivity : idleIslandActivity))
+  const [webOpen, setWebOpen] = react.useState(false), [webPresent, setPresent] = react.useState(false)
+  const open = desktop?.open ?? webOpen, present = desktop?.present ?? webPresent
+  const setOpen = desktop?.setOpen ?? setWebOpen
+  const [period, setPeriod] = react.useState(followRange ? 'today' : tokenPeriod)
   const [dimension, setDimension] = react.useState('backend'), [selected, setSelected] = react.useState(null)
   const [result, setResult] = react.useState(null), [error, setError] = react.useState(''), [loading, setLoading] = react.useState(false), [refresh, setRefresh] = react.useState(0)
   const [quota, setQuota] = react.useState(null)
+  const lastQuotaRefresh = react.useRef(0)
+  const pressure = Math.max(0, ...(quota?.backends ?? []).flatMap(account => account.windows.map(w => w.used_percent)))
   react.useEffect(() => {
-    if (!open) return
+    if (!enabled || (!open && !desktop)) return
     const controller = new AbortController()
-    fetch('/api/kode/model-quota?force=' + (refresh ? '1' : '0'), { credentials: 'same-origin', signal: controller.signal }).then(r=>r.ok?r.json():null).then(v=>{if (!controller.signal.aborted) setQuota(v)}).catch(()=>{})
-    return ()=>controller.abort()
-  }, [open, refresh])
+    let pending = false
+    const load = async (force = false) => {
+      if (pending) return
+      pending = true
+      try {
+        const data = desktop
+          ? await desktop.readQuota(force)
+          : await fetch('/api/kode/model-quota?scope=devices&force=' + (force ? '1' : '0'), { credentials: 'same-origin', signal: controller.signal }).then(r => { if (!r.ok) throw new Error('Quota unavailable'); return r.json() })
+        if (!controller.signal.aborted) setQuota(data)
+      } catch {
+        if (!controller.signal.aborted) setQuota(previous => ({
+          ...previous, backends: previous?.backends ?? [], warnings: ['暂时无法更新订阅额度。'],
+        }))
+      }
+      finally { pending = false }
+    }
+    void load(refresh !== lastQuotaRefresh.current)
+    lastQuotaRefresh.current = refresh
+    const timer = setInterval(load, 60000)
+    return () => { controller.abort(); clearInterval(timer) }
+  }, [enabled, open, refresh])
   const root = react.useRef(null), trigger = react.useRef(null), panelId = react.useId()
   const [rangeInputs, setRangeInputs] = react.useState({ start: null, end: null }), [range, setRange] = react.useState(null)
   const [nativeWindow, setNativeWindow] = react.useState(null)
   react.useEffect(() => { if (followRange) return; setPeriod(tokenPeriod); setRange(null); setRangeInputs({ start: null, end: null }); setSelected(null) }, [tokenPeriod])
   react.useEffect(() => {
     if (!enabled) { setNativeWindow(null); setOpen(false); setPresent(false); return }
-    if (!globalThis.kodeDesktop?.island) return
+    if (desktop || !globalThis.kodeDesktop?.island) return
     const popup = window.open('about:blank', 'kode-token-island', 'popup,width=240,height=28')
     if (!popup) return
     try {
@@ -5727,6 +5876,7 @@ function KodeTokenIsland({ activity, appearance } = {}) {
   const tokenPeriodLabel = { today: '今日', month: '本月', all: '全部', custom: '所选范围' }[followRange ? period : tokenPeriod]
   const meter = result?.tokenPeriod === tokenPeriod && (!followRange || (result.period === period && result.range === range)) ? result.meter : null
   react.useEffect(() => {
+    if (desktop) return
     if (open) { setPresent(true); return }
     const timer = setTimeout(() => setPresent(false), 280)
     return () => clearTimeout(timer)
@@ -5735,19 +5885,12 @@ function KodeTokenIsland({ activity, appearance } = {}) {
     if (!enabled) return
     let alive = true, pending = false
     const controller = new AbortController()
-    const visible = () => !document.hidden || Boolean(nativeWindow && !nativeWindow.closed && !nativeWindow.document.hidden)
+    const visible = () => Boolean(desktop) || !document.hidden || Boolean(nativeWindow && !nativeWindow.closed && !nativeWindow.document.hidden)
     const load = async () => {
       if (pending || !visible()) return
       pending = true; setLoading(true); setError('')
       try {
-        const read = async (period, start, end) => {
-          const path = `/api/kode/model-usage?scope=devices&period=${period}&timezone_offset_minutes=${-new Date().getTimezoneOffset()}${start == null ? '' : `&since_ms=${start}`}${end == null ? '' : `&until_ms=${end}`}`
-          const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
-          if (response.status === 404) throw new Error('当前 Kode 服务尚未支持 token 统计，请更新后重试。')
-          const value = await response.json()
-          if (!response.ok) throw new Error(value.error ?? '读取 token 统计失败，请重试。')
-          return value
-        }
+        const read = (period, start, end) => readIslandUsage(desktop?.readUsage, period, start, end, controller.signal)
         const meterRequest = followRange ? read(bucketPeriod, range?.since, range?.until) : read(tokenPeriod)
         const snapshotRequest = open && !followRange && (period !== tokenPeriod || range) ? read(bucketPeriod, range?.since, range?.until) : meterRequest
         const [meterResult, snapshotResult] = await Promise.allSettled([meterRequest, snapshotRequest])
@@ -5763,7 +5906,7 @@ function KodeTokenIsland({ activity, appearance } = {}) {
       finally { pending = false; if (alive) setLoading(false) }
     }
     void load()
-    const timer = setInterval(load, 30000), wake = () => { void load() }
+    const timer = setInterval(load, desktop && !open ? 60000 : 30000), wake = () => { void load() }
     document.addEventListener('visibilitychange', wake)
     nativeWindow?.document.addEventListener('visibilitychange', wake)
     nativeWindow?.addEventListener('focus', wake)
@@ -5775,7 +5918,7 @@ function KodeTokenIsland({ activity, appearance } = {}) {
     }
   }, [enabled, tokenPeriod, period, bucketPeriod, range, open, refresh, nativeWindow])
   react.useEffect(() => {
-    if (!open) return
+    if (!open || desktop) return
     const dismiss = event => { if (!root.current?.contains(event.target)) setOpen(false) }
     document.addEventListener('pointerdown', dismiss)
     return () => document.removeEventListener('pointerdown', dismiss)
@@ -5809,21 +5952,24 @@ function KodeTokenIsland({ activity, appearance } = {}) {
   const content = h('div', { className: 'kode-token-rail', ref: root, onKeyDown: event => {
     if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus() }
   } },
-    h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'aria-expanded': open, 'aria-controls': panelId, onClick: () => setOpen(!open), title: `本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`, 'aria-label': `${status.label}；${tokenPeriodLabel} tokens：${usageNumber(meter?.totals?.total_tokens)}` },
+    h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'aria-expanded': open, 'aria-controls': panelId, onClick: () => setOpen(desktop ? true : !open), title: `本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`, 'aria-label': `${status.label}；${tokenPeriodLabel} tokens：${usageNumber(meter?.totals?.total_tokens)}` },
       h('span', { className: 'kode-island-host' }, h('i', { 'data-state': status.state, role: 'img', 'aria-label': status.label, title: status.label }), h('span', { className: 'kode-island-name' }, 'Kode')), h('span', { className: 'kode-island-usage' }, h('strong', null, usageNumber(meter?.totals?.total_tokens)), h('span', { className: 'kode-island-period-label' }, `${tokenPeriodLabel} tokens`)),
+      pressure >= 80 && h('i', { className: 'kode-quota-alert', 'data-critical': pressure >= 95, title: '最高订阅额度已用 ' + Math.round(pressure) + '%' }),
       h(IconChevronDownOutlineRegular, { size: 12, style: { transform: open ? 'rotate(180deg)' : undefined } })),
-    present && h('section', { id: panelId, className: 'kode-token-panel', 'data-open': open, inert: !open ? '' : undefined, 'aria-hidden': !open || undefined, 'aria-label': 'Token 用量', 'aria-busy': loading },
+    present && h('section', { id: panelId, ref: desktop?.panelRef, onAnimationEnd: desktop?.onPanelAnimationEnd, className: 'kode-token-panel', 'data-open': open, inert: !open ? '' : undefined, 'aria-hidden': !open || undefined, 'aria-label': 'Token 用量', 'aria-busy': loading },
       h('header', null, h('div', null, h('strong', null, 'Token 用量'), h('p', null, '本机和 SSH 设备')),
         h('button', { type: 'button', className: 'kode-token-close', 'aria-label': '收起 token 统计', onClick: () => { setOpen(false); trigger.current?.focus() } }, h(IconCloseOutlineRegular, { size: 16 }))),
+      h('button', { className: 'kode-token-refresh', type: 'button', disabled: loading, onClick: () => setRefresh(value => value + 1) }, '刷新'),
       h('div', { className: 'kode-token-periods', role: 'group', 'aria-label': '统计范围' }, ...[['today', '今天'], ['month', '本月'], ['all', '全部']].map(([id, label]) => h('button', { key: id, type: 'button', 'aria-pressed': period === id, onClick: () => { setPeriod(id); setRange(null); setRangeInputs({ start: null, end: null }); setSelected(null) } }, label))),
       h('div', { className: 'kode-token-start', role: 'group', 'aria-label': '统计时间范围' },
         ...[['start', '开始时间', startInput], ['end', '结束时间', endInput]].map(([edge, label, value]) => h('label', { key: edge }, label,
           h('input', { type: 'datetime-local', step: 1, value, onChange: event => changeRange(edge, event.target.value), 'aria-label': label, 'aria-invalid': !rangeValid || undefined }))),
         !rangeValid && h('span', { role: 'alert', className: 'kode-token-error' }, '开始时间不能晚于结束时间，结束时间不能晚于当前时间。')),
+      (!snapshot || error) && renderQuota(h, quota, backend => { setDimension('backend'); setSelected([backend]) }),
       error ? h('p', { role: 'alert', className: 'kode-token-error' }, error, ' ', h('button', { type: 'button', onClick: () => setRefresh(value => value + 1) }, '重试')) : !snapshot ? h('p', { role: 'status' }, '正在读取 CLI 历史…') : h(react.Fragment, null,
-        h('dl', { className: 'kode-token-totals' }, ...[['总计', 'total_tokens'], ['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens']].map(([label, key]) => h('div', { key }, h('dt', null, label), h('dd', { title: exact(totals?.[key]) }, usageNumber(totals?.[key]))))),
+        h('dl', { className: 'kode-token-totals' }, ...[['总计', 'total_tokens'], ['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens']].map(([label, key]) => h('div', { key }, h('dt', null, key === 'total_tokens' ? label + ' · ' + exact(totals.requests) + ' 次请求' : label), h('dd', { title: exact(totals?.[key]) }, usageNumber(totals?.[key]))))),
         ...(snapshot.warnings ?? []).map((warning, i) => h('p', { key: i, className: 'kode-token-error' }, warning)),
-        quota?.backends?.length > 0 && h('section', {style:{marginBottom:12}}, h('strong',null,'订阅额度'), ...quota.backends.map(q=>h('div',{key:q.source+q.backend,style:{padding:6,borderBottom:'1px solid #444'}},h('b',null,usageBackendNames[q.backend]??q.backend,' ',q.plan??'',' · ',q.status),...q.windows.map(w=>h('div',{key:w.id},h('span',null,w.label,' · ',Math.round(w.remaining_percent),'% 剩余 · ',quotaResetLabel(w.resets_at_ms)),h('progress',{max:100,value:Math.min(100,w.used_percent),style:{width:'100%'}})))))),
+        renderQuota(h, quota, backend => { setDimension('backend'); setSelected([backend]) }),
         h('div', { className: 'kode-token-dimensions', role: 'group', 'aria-label': '统计维度' }, ...Object.entries(usageDimensions).map(([id, label]) => h('button', { key: id, type: 'button', 'aria-pressed': dimension === id, onClick: () => { setDimension(id); setSelected(null) } }, label)), h('button', { type: 'button', className: 'kode-token-select-all', onClick: () => setSelected(null) }, '全选')),
         view.groups.length > 0 && h('div', { className: 'kode-token-filters', role: 'group', 'aria-label': `选择${dimensionLabel}，支持多选` }, ...view.groups.map(group => h('button', { key: group.key, type: 'button', 'aria-pressed': selected === null || selected.includes(group.key), onClick: () => toggle(group.key), title: `${group.label} · ${exact(group.total_tokens)} tokens` }, h('i', { style: { background: group.color }, 'aria-hidden': true }), h('span', null, group.label), h('strong', null, usageNumber(group.total_tokens))))),
         snapshot.timeline ? h('div', { className: 'kode-token-visuals' },
@@ -5837,11 +5983,60 @@ function KodeTokenIsland({ activity, appearance } = {}) {
               ...timeline.map((bucket, index) => h('rect', { key: bucket.key, x: Math.max(0, (index - .5) * 560 / Math.max(1, timeline.length - 1)), y: 0, width: timeline.length === 1 ? 560 : (index === 0 || index === timeline.length - 1 ? 280 : 560) / (timeline.length - 1), height: 112, tabIndex: 0, 'aria-label': `${bucket.key}，${exact(bucket.total)} tokens`, fill: 'transparent' }, h('title', null, `${bucket.key} · 合计 ${exact(bucket.total)} tokens\n${bucket.layers.map(layer => `${layer.label} ${exact(layer.value)}`).join('\n')}`)))),
             h('div', { className: 'kode-token-chart-labels' }, h('span', null, startLabel), h('span', null, endLabel))),
           h('section', { className: 'kode-token-heat' }, h('h3', null, `所选范围每${unit}活跃度`), h('div', { className: 'kode-token-activity', 'data-period': period }, ...timeline.map(bucket => h('span', { key: bucket.key, title: `${bucket.key} · ${exact(bucket.total)} tokens`, 'aria-label': `${bucket.key}: ${exact(bucket.total)} tokens`, 'data-level': bucket.total ? Math.max(1, Math.ceil(bucket.total / view.max * 4)) : 0 }, bucketPeriod === 'today' ? bucket.key.slice(11, 13) : bucketPeriod === 'month' ? bucket.key.slice(5) : bucket.key.slice(2)))))) : h('p', { className: 'kode-token-error', role: 'status' }, '此主机需更新 Kode 服务后才能显示分维度堆积统计。'),
+        h(IslandHistory, { react, desktopRead: desktop?.readUsage, end: range?.until ?? null, dimension, selected, refresh, format: usageNumber, active: open }),
+        h(IslandRawDetails, { react, snapshot, dimension, selected, backendNames: usageBackendNames, format: usageNumber }),
         rows.length === 0 ? h('p', { className: 'kode-token-empty' }, selected?.length === 0 ? `请选择要统计的${dimensionLabel}。` : '这个时间段暂无 CLI 用量记录。') : h('div', { className: 'kode-token-table-scroll' }, h('table', null,
-          h('thead', null, h('tr', null, ...[dimensionLabel, '输入', '输出', 'Token 总计'].map(label => h('th', { key: label, scope: 'col' }, label)))),
-          h('tbody', null, ...rows.map(row => h('tr', { key: row.key }, h('th', { scope: 'row' }, h('span', null, row.label)), ...['input_tokens', 'output_tokens', 'total_tokens'].map(key => h('td', { key, title: exact(row[key]) }, usageNumber(row[key]))))))))),
+          h('thead', null, h('tr', null, ...[dimensionLabel, '输入', '输出', '缓存', '请求', 'Token 总计'].map(label => h('th', { key: label, scope: 'col' }, label)))),
+          h('tbody', null, ...rows.map(row => h('tr', { key: row.key }, h('th', { scope: 'row' }, h('span', null, row.label), h('small', null, totals.total_tokens ? Math.round(row.total_tokens / totals.total_tokens * 100) + '%' : '0%')), ...['input_tokens', 'output_tokens', 'cached_tokens', 'requests', 'total_tokens'].map(key => h('td', { key, title: exact(row[key]) }, usageNumber(row[key]))))))))),
       h('footer', null, '每 30 秒更新 · CLI 历史统计，不等同于当前对话上下文占用')))
   return !enabled ? null : nativeWindow ? react_dom.createPortal(h(react.Fragment, null, h('style', { 'data-kode-native-island': '' }, (document.querySelector('[data-kode-workbench]')?.textContent ?? '') + nativeIslandStyle), content), nativeWindow.document.body) : content
+}
+
+const usageIslandStyle = ".kode-token-rail{--island-green:#88e5b2;--island-cyan:#78cef2;--island-text:#f5f5f7;--island-muted:#a4a8b0;--island-line:#292d32;position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:220;display:flex;justify-content:center;pointer-events:none;width:min(620px,calc(100vw - 24px));height:0;color-scheme:dark;-webkit-app-region:no-drag}\n.kode-token-notch{position:relative;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:18px;width:min(250px,calc(100vw - 152px));height:34px;padding:0 13px;border:0;border-radius:0 0 16px 16px;background:#050608;color:var(--island-text);font:inherit;font-size:11px;cursor:pointer;pointer-events:auto;box-shadow:0 3px 8px #0002;font-variant-numeric:tabular-nums;transition:height 180ms cubic-bezier(.2,.78,.22,1),background 120ms}\n.kode-island-host{display:flex;align-items:center;gap:6px;white-space:nowrap;color:#d7dbe2;font-weight:500}\n.kode-island-host i{width:6px;height:6px;border-radius:50%;background:#858c98}\n.kode-island-host i[data-state=ongoing]{background:#5b8def}\n.kode-island-host i[data-state=done]{background:#65c799}\n.kode-island-host i[data-state=awaiting]{background:#f0bd55}\n.kode-island-usage{display:flex;align-items:baseline;gap:6px;min-width:0;margin-left:auto;white-space:nowrap}\n.kode-island-usage strong{color:var(--island-green);font-size:13px;font-weight:650}\n.kode-island-usage>span{color:var(--island-muted);font-size:9px}\n.kode-token-notch>svg{color:var(--island-muted);flex-shrink:0}\n.kode-token-notch:hover{height:38px;background:#111418}\n.kode-token-notch:focus-visible,.kode-token-panel button:focus-visible{outline:2px solid var(--island-cyan);outline-offset:3px}\n.kode-token-panel{box-sizing:border-box;position:absolute;top:0;left:0;width:100%;max-height:calc(100dvh - 24px);overflow:auto;padding:52px 22px 18px;border:1px solid var(--island-line);border-top:0;border-radius:0 0 22px 22px;background:#090b0e;color:var(--island-text);box-shadow:0 12px 36px #0006;pointer-events:auto;font-size:13px;scrollbar-width:thin;scrollbar-color:#41464e transparent;transform-origin:50% 0;animation:kode-island-unfold 340ms cubic-bezier(.2,.78,.22,1) both;font-variant-numeric:tabular-nums}\n.kode-token-panel[data-open=false]{pointer-events:none;animation:kode-island-fold 280ms cubic-bezier(.45,0,.75,.2) both}\n.kode-token-panel::selection{background:#285248;color:#fff}\n.kode-token-panel header{display:flex;align-items:start;justify-content:space-between;gap:16px}\n.kode-token-panel header strong{font-size:17px;font-weight:600;letter-spacing:-.02em}\n.kode-token-panel header p{font-size:11px;color:var(--island-muted);margin:6px 0 0;overflow-wrap:anywhere}\n.kode-token-close{display:grid;place-items:center;width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:var(--island-muted);cursor:pointer}\n.kode-token-close:hover{color:var(--island-text);background:#1c2026}\n.kode-token-periods{display:inline-flex;gap:3px;margin:18px 0 14px;padding:3px;border:1px solid var(--island-line);border-radius:9px;background:#0e1115}\n.kode-token-periods button{padding:5px 13px;border:0;border-radius:6px;background:transparent;color:var(--island-muted);font:inherit;font-size:12px;cursor:pointer}\n.kode-token-periods button:hover{color:var(--island-text)}\n.kode-token-periods button[aria-pressed=true]{color:var(--island-text);background:#262b32;box-shadow:0 1px 3px #0004}\n.kode-token-totals{display:grid;grid-template-columns:1.3fr repeat(3,minmax(0,1fr));margin:0 0 14px;border:1px solid var(--island-line);border-radius:12px;background:#111419;overflow:hidden}\n.kode-token-totals>div{padding:12px 14px;border-right:1px solid var(--island-line);min-width:0}\n.kode-token-totals>div:last-child{border:0}\n.kode-token-totals dt{font-size:11px;color:var(--island-muted)}\n.kode-token-totals dd{margin:7px 0 0;font-size:17px;font-weight:550;white-space:nowrap}\n.kode-token-totals>div:first-child dd{color:var(--island-green);font-size:22px;font-weight:650;letter-spacing:-.03em}\n.kode-token-backends{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 18px}\n.kode-token-backends>span{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--island-line);border-radius:8px;background:#13171d;padding:6px 9px;font-size:11px}\n.kode-token-backends i{width:5px;height:5px;border-radius:50%;background:var(--island-cyan)}\n.kode-token-backends [data-backend=codex] i{background:#bdabff}\n.kode-token-backends [data-backend=claude] i{background:#e6a58b}\n.kode-token-backends [data-backend=codebuddy] i{background:#78b8ff}\n.kode-token-backends strong{font-weight:550;margin-left:5px}\n.kode-token-visuals{display:grid;grid-template-columns:1.15fr 1fr;gap:22px;margin-bottom:18px;padding:0 0 16px;border-bottom:1px solid var(--island-line)}\n.kode-token-visuals section{min-width:0}\n.kode-token-visuals h3{margin:0 0 10px;color:var(--island-muted);font-size:10px;font-weight:500}\n.kode-token-trend svg{display:block;width:100%;height:60px;overflow:visible}\n.kode-token-axis{stroke:var(--island-line);fill:none}\n.kode-token-trend polygon{fill:#78cef215}\n.kode-token-trend polyline{stroke:var(--island-cyan);stroke-width:1.5;fill:none;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}\n.kode-token-trend>div{display:flex;justify-content:space-between;margin-top:5px;font-size:9px;color:var(--island-muted)}\n.kode-token-days{display:grid;grid-template-rows:repeat(7,7px);grid-auto-flow:column;grid-auto-columns:7px;justify-content:space-between;gap:2px}\n.kode-token-days span{width:7px;height:7px;border-radius:2px;background:#20272b}\n.kode-token-days [data-level=\"1\"]{background:#254a3b}\n.kode-token-days [data-level=\"2\"]{background:#3e7c5c}\n.kode-token-days [data-level=\"3\"]{background:#62b885}\n.kode-token-days [data-level=\"4\"]{background:var(--island-green)}\n.kode-token-table-scroll{overflow-x:auto;max-height:260px;scrollbar-width:thin}\n.kode-token-panel table{width:100%;border-collapse:collapse;text-align:right;font-size:11px}\n.kode-token-panel th,.kode-token-panel td{padding:10px 6px;border-bottom:1px solid var(--island-line);white-space:nowrap;font-weight:400}\n.kode-token-panel th:first-child{text-align:left;max-width:225px;overflow:hidden;text-overflow:ellipsis;color:var(--island-text)}\n.kode-token-panel thead{position:sticky;top:0;background:#090b0e;color:var(--island-muted);font-size:10px}\n.kode-token-panel th small{display:block;margin-top:4px;color:var(--island-muted);font-size:10px}\n.kode-token-panel tbody td:last-child{color:var(--island-green);font-weight:550}\n.kode-token-model-note{font-size:10px;color:var(--island-muted);margin:10px 0 0}\n.kode-token-panel footer{padding-top:14px;font-size:10px;line-height:1.6;color:var(--island-muted)}\n.kode-token-empty{padding:20px 0;color:var(--island-muted)}\n.kode-token-error{color:#ffaaa6;line-height:1.6}\n.kode-token-error button{font:inherit;color:inherit;border:0;background:transparent;cursor:pointer;text-decoration:underline;text-underline-offset:3px}\n@keyframes kode-island-unfold{from{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}\n70%{opacity:1;transform:scale(1.008,1.012)}\nto{opacity:1;transform:scale(1)}\n}\n@keyframes kode-island-fold{from{opacity:1;transform:scale(1)}\nto{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}\n}\n@media(prefers-reduced-motion:reduce){.kode-token-panel,.kode-token-panel[data-open=false]{animation:none}\n.kode-token-notch{transition:none}\n}\n@media(max-width:480px){.kode-token-notch{width:200px;height:32px}\n.kode-token-panel{padding:48px 16px 16px}\n.kode-token-totals{grid-template-columns:repeat(2,minmax(0,1fr))}\n.kode-token-totals>div:nth-child(2){border-right:0}\n.kode-token-totals>div:nth-child(-n+2){border-bottom:1px solid var(--island-line)}\n.kode-token-visuals{grid-template-columns:1fr}\n.kode-token-days{grid-auto-columns:10px;grid-template-rows:repeat(7,10px);justify-content:start;gap:3px}\n.kode-token-days span{width:10px;height:10px}\n.kode-token-panel th:first-child{max-width:130px}\n}\n\n\n.kode-token-dimensions{display:flex;align-items:center;gap:4px;margin:4px 0 10px}\n.kode-token-dimensions button,.kode-token-filters button{font:inherit;font-size:12px;cursor:pointer;border:1px solid var(--island-line);border-radius:7px;background:#13171d;color:var(--island-muted);padding:6px 10px}\n.kode-token-dimensions button[aria-pressed=true]{color:var(--island-green);background:#1c3028;border-color:#486c59}\n.kode-token-dimensions .kode-token-select-all{margin-left:auto;border-color:transparent;background:transparent}\n.kode-token-filters{display:flex;flex-wrap:wrap;gap:6px;max-height:132px;overflow:auto;margin-bottom:18px;padding:2px}\n.kode-token-filters button{display:flex;align-items:center;gap:7px;max-width:100%;opacity:.5}\n.kode-token-filters button[aria-pressed=true]{color:var(--island-text);opacity:1;border-color:#555e6a}\n.kode-token-filters button:hover{background:#242b33;opacity:1}\n.kode-token-filters button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-token-filters i{width:8px;height:8px;border-radius:2px;flex-shrink:0}\n.kode-token-filters strong{font-size:11px;font-weight:500;color:var(--island-muted)}\n.kode-token-visuals{grid-template-columns:minmax(0,1fr);gap:18px}\n.kode-token-stack svg{display:block;width:100%;height:112px}\n.kode-token-stack svg{overflow:hidden}\n.kode-token-start{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;margin:12px 0 18px}\n.kode-token-start label{flex:1;min-width:0;display:grid;gap:5px;font-size:11px;color:var(--island-muted)}\n.kode-token-start input{width:100%;min-width:0;min-height:32px;border:1px solid #48515d;border-radius:7px;background:#171c23;color:var(--island-text);font:inherit;font-size:12px;padding:4px 8px}\n.kode-token-start button{cursor:pointer}\n.kode-token-start button:disabled{opacity:.45;cursor:default}\n.kode-token-start button[aria-pressed=true]{border-color:var(--island-green);color:var(--island-green)}\n.kode-token-start input:focus-visible,.kode-token-start button:focus-visible{outline:2px solid var(--island-cyan);outline-offset:2px}\n.kode-token-scale,.kode-token-chart-labels{display:flex;justify-content:space-between;color:var(--island-muted);font-size:10px;margin:4px 0}\n.kode-token-activity{display:flex;flex-wrap:wrap;gap:4px;max-height:100px;overflow:auto}\n.kode-token-activity span{display:grid;place-items:center;min-width:24px;height:22px;padding:0 3px;border-radius:4px;background:#20272b;color:var(--island-muted);font-size:9px;font-variant-numeric:tabular-nums}\n.kode-token-activity [data-level=\"1\"]{background:#254a3b;color:#d1f4df}\n.kode-token-activity [data-level=\"2\"]{background:#356348;color:#e0ffe9}\n.kode-token-activity [data-level=\"3\"]{background:#62b885;color:#07150d}\n.kode-token-activity [data-level=\"4\"]{background:var(--island-green);color:#07150d}\n\n.kode-token-refresh {\n  float: right; margin: 18px 0 14px; padding: 7px 12px;\n  border: 1px solid var(--island-line); border-radius: 8px; background: #13171d;\n  color: var(--island-muted); font: inherit; font-size: 12px; cursor: pointer;\n}\n.kode-token-refresh:disabled { opacity: .55; cursor: wait; }\n.kode-quota { margin: 16px 0 20px; }\n.kode-quota h3 { margin: 0 0 6px; font-size: 12px; line-height: 1.5; font-weight: 600; }\n.kode-quota-account {\n  display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 5px 8px;\n  padding: 8px 0; border-bottom: 1px solid var(--island-line);\n}\n.kode-quota-account > button {\n  justify-self: start; padding: 0; background: transparent; border: 0; cursor: pointer;\n  color: var(--island-text); font: inherit; font-size: 12px; font-weight: 600;\n}\n.kode-quota-account small { color: var(--island-muted); font-size: 10px; }\n.kode-quota-window {\n  grid-column: 1 / -1; display: grid; align-items: center; gap: 10px;\n  grid-template-columns: minmax(75px, 1fr) minmax(40px, 2fr) 66px minmax(62px, 1fr); font-size: 11px;\n}\n.kode-quota-window meter { width: 100%; height: 5px; appearance: none; background: #232830; border: 0; border-radius: 4px; }\n.kode-quota-window meter::-webkit-meter-bar { background: #232830; border: 0; height: 5px; }\n.kode-quota-window meter::-webkit-meter-optimum-value { background: var(--meter-color, var(--island-green)); }\n.kode-quota-window meter::-moz-meter-bar { background: var(--meter-color, var(--island-green)); }\n.kode-quota-window meter[data-level=\"warning\"] { --meter-color: #f1cd78; }\n.kode-quota-window meter[data-level=\"critical\"] { --meter-color: #ed998e; }\n.kode-quota-note { grid-column: 1 / -1; }\n.kode-quota-alert { position: absolute; top: 3px; right: 8px; width: 5px; height: 5px; border-radius: 50%; background: #f1cd78; }\n.kode-quota-alert[data-critical=true] { background: #ed998e; }\n\n.kode-token-disclosure { border-top: 1px solid var(--island-line); margin: 12px 0; font-size: 12px; }\n.kode-token-disclosure summary { padding: 10px 0; cursor: pointer; font-weight: 550; }\n.kode-token-disclosure summary:focus-visible { outline: 2px solid var(--island-cyan); }\n.kode-token-history-charts { display: grid; grid-template-columns: minmax(0,1.2fr) minmax(0,1fr); gap: 20px; align-items: end; }\n.kode-token-history-charts h3 { margin: 0 0 8px; color: var(--island-muted); font-size: 11px; font-weight: 500; }\n.kode-token-group-mode { border: 1px solid var(--island-line); border-radius: 6px; padding: 4px 8px; margin: 0 0 5px; font: inherit; background: transparent; color: var(--island-muted); cursor: pointer; }\n.kode-token-group-mode[aria-pressed=true] { background: #20272b; color: var(--island-text); }\n.kode-token-detail-group { background: #161b21; }\n.kode-token-disclosure>small { display: block; color: var(--island-muted); margin-top: 6px; }\n@media(max-width:420px) { .kode-token-history-charts { grid-template-columns: minmax(0,1fr); gap: 10px; } }\n"
+/** Chat host bindings for the shared usage island and legacy header jobs. */
+const KodeTokenIsland = (...args) => renderUsageIsland(react, react_dom, _deepseek_ai_dsh_client_ui_primitives, ...args)
+
+function placeWorkbenchJobs(ctx) {
+  const actions = 'conversation.session.header.actions'
+  const targets = new Map()
+  const listeners = new Set()
+  const subscribe = listener => {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  }
+  function JobsAnchor({ sessionId }) {
+    const ref = react.useCallback(node => {
+      if (node) targets.set(sessionId, node)
+      else targets.delete(sessionId)
+      for (const listener of listeners) listener()
+    }, [sessionId])
+    return react.createElement('div', { ref, 'data-kode-header-jobs': '' })
+  }
+  // Older hosts only have the job-list header seat. The modern DSH session
+  // panel owns its toggle, indicator, roster, and output streaming.
+  ctx.slots.inject(actions, () => ctx.slots.register({ name: actions, id: 'kode-header-jobs', order: -105 }, JobsAnchor))
+
+  ctx.slots.inject(actions, () => {
+    let entry, original, wrapper
+    const restore = () => { if (entry && entry.component === wrapper) entry.component = original }
+    const install = () => {
+      const next = ctx.slots.entries(actions).find(candidate => candidate.options.id === 'job-list')
+      if (next === entry) return
+      restore()
+      entry = next
+      if (!entry) return
+      const native = original = entry.component
+      wrapper = props => {
+        const target = react.useSyncExternalStore(subscribe, () => targets.get(props.sessionId))
+        const control = react.createElement(native, props)
+        return target ? react_dom.createPortal(control, target) : control
+      }
+      entry.component = wrapper
+    }
+    const unsubscribe = ctx.slots.subscribe(actions, install)
+    install()
+    return () => { unsubscribe(); restore() }
+  })
 }
 function installWorkbenchUi(ctx) {
   placeWorkbenchJobs(ctx)
@@ -5849,13 +6044,11 @@ function installWorkbenchUi(ctx) {
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.kodeWorkbench = ''
-    style.textContent = `.kode-token-rail{--island-green:#88e5b2;--island-cyan:#78cef2;--island-text:#f5f5f7;--island-muted:#a4a8b0;--island-line:#292d32;position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:220;display:flex;justify-content:center;pointer-events:none;width:min(620px,calc(100vw - 24px));height:0;color-scheme:dark;-webkit-app-region:no-drag}.kode-token-notch{position:relative;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:18px;width:min(250px,calc(100vw - 152px));height:34px;padding:0 13px;border:0;border-radius:0 0 16px 16px;background:#050608;color:var(--island-text);font:inherit;font-size:11px;cursor:pointer;pointer-events:auto;box-shadow:0 3px 8px #0002;font-variant-numeric:tabular-nums;transition:height 180ms cubic-bezier(.2,.78,.22,1),background 120ms}.kode-island-host{display:flex;align-items:center;gap:6px;white-space:nowrap;color:#d7dbe2;font-weight:500}.kode-island-host i{width:6px;height:6px;border-radius:50%;background:#858c98}.kode-island-host i[data-state=ongoing]{background:#5b8def}.kode-island-host i[data-state=done]{background:#65c799}.kode-island-host i[data-state=awaiting]{background:#f0bd55}.kode-island-usage{display:flex;align-items:baseline;gap:6px;min-width:0;margin-left:auto;white-space:nowrap}.kode-island-usage strong{color:var(--island-green);font-size:13px;font-weight:650}.kode-island-usage>span{color:var(--island-muted);font-size:9px}.kode-token-notch>svg{color:var(--island-muted);flex-shrink:0}.kode-token-notch:hover{height:38px;background:#111418}.kode-token-notch:focus-visible,.kode-token-panel button:focus-visible{outline:2px solid var(--island-cyan);outline-offset:3px}.kode-token-panel{box-sizing:border-box;position:absolute;top:0;left:0;width:100%;max-height:calc(100dvh - 24px);overflow:auto;padding:52px 22px 18px;border:1px solid var(--island-line);border-top:0;border-radius:0 0 22px 22px;background:#090b0e;color:var(--island-text);box-shadow:0 12px 36px #0006;pointer-events:auto;font-size:13px;scrollbar-width:thin;scrollbar-color:#41464e transparent;transform-origin:50% 0;animation:kode-island-unfold 340ms cubic-bezier(.2,.78,.22,1) both;font-variant-numeric:tabular-nums}.kode-token-panel[data-open=false]{pointer-events:none;animation:kode-island-fold 280ms cubic-bezier(.45,0,.75,.2) both}.kode-token-panel::selection{background:#285248;color:#fff}.kode-token-panel header{display:flex;align-items:start;justify-content:space-between;gap:16px}.kode-token-panel header strong{font-size:17px;font-weight:600;letter-spacing:-.02em}.kode-token-panel header p{font-size:11px;color:var(--island-muted);margin:6px 0 0;overflow-wrap:anywhere}.kode-token-close{display:grid;place-items:center;width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:var(--island-muted);cursor:pointer}.kode-token-close:hover{color:var(--island-text);background:#1c2026}.kode-token-periods{display:inline-flex;gap:3px;margin:18px 0 14px;padding:3px;border:1px solid var(--island-line);border-radius:9px;background:#0e1115}.kode-token-periods button{padding:5px 13px;border:0;border-radius:6px;background:transparent;color:var(--island-muted);font:inherit;font-size:12px;cursor:pointer}.kode-token-periods button:hover{color:var(--island-text)}.kode-token-periods button[aria-pressed=true]{color:var(--island-text);background:#262b32;box-shadow:0 1px 3px #0004}.kode-token-totals{display:grid;grid-template-columns:1.3fr repeat(3,minmax(0,1fr));margin:0 0 14px;border:1px solid var(--island-line);border-radius:12px;background:#111419;overflow:hidden}.kode-token-totals>div{padding:12px 14px;border-right:1px solid var(--island-line);min-width:0}.kode-token-totals>div:last-child{border:0}.kode-token-totals dt{font-size:11px;color:var(--island-muted)}.kode-token-totals dd{margin:7px 0 0;font-size:17px;font-weight:550;white-space:nowrap}.kode-token-totals>div:first-child dd{color:var(--island-green);font-size:22px;font-weight:650;letter-spacing:-.03em}.kode-token-backends{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 18px}.kode-token-backends>span{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--island-line);border-radius:8px;background:#13171d;padding:6px 9px;font-size:11px}.kode-token-backends i{width:5px;height:5px;border-radius:50%;background:var(--island-cyan)}.kode-token-backends [data-backend=codex] i{background:#bdabff}.kode-token-backends [data-backend=claude] i{background:#e6a58b}.kode-token-backends [data-backend=codebuddy] i{background:#78b8ff}.kode-token-backends strong{font-weight:550;margin-left:5px}.kode-token-visuals{display:grid;grid-template-columns:1.15fr 1fr;gap:22px;margin-bottom:18px;padding:0 0 16px;border-bottom:1px solid var(--island-line)}.kode-token-visuals section{min-width:0}.kode-token-visuals h3{margin:0 0 10px;color:var(--island-muted);font-size:10px;font-weight:500}.kode-token-trend svg{display:block;width:100%;height:60px;overflow:visible}.kode-token-axis{stroke:var(--island-line);fill:none}.kode-token-trend polygon{fill:#78cef215}.kode-token-trend polyline{stroke:var(--island-cyan);stroke-width:1.5;fill:none;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}.kode-token-trend>div{display:flex;justify-content:space-between;margin-top:5px;font-size:9px;color:var(--island-muted)}.kode-token-days{display:grid;grid-template-rows:repeat(7,7px);grid-auto-flow:column;grid-auto-columns:7px;justify-content:space-between;gap:2px}.kode-token-days span{width:7px;height:7px;border-radius:2px;background:#20272b}.kode-token-days [data-level="1"]{background:#254a3b}.kode-token-days [data-level="2"]{background:#3e7c5c}.kode-token-days [data-level="3"]{background:#62b885}.kode-token-days [data-level="4"]{background:var(--island-green)}.kode-token-table-scroll{overflow-x:auto;max-height:260px;scrollbar-width:thin}.kode-token-panel table{width:100%;border-collapse:collapse;text-align:right;font-size:11px}.kode-token-panel th,.kode-token-panel td{padding:10px 6px;border-bottom:1px solid var(--island-line);white-space:nowrap;font-weight:400}.kode-token-panel th:first-child{text-align:left;max-width:225px;overflow:hidden;text-overflow:ellipsis;color:var(--island-text)}.kode-token-panel thead{position:sticky;top:0;background:#090b0e;color:var(--island-muted);font-size:10px}.kode-token-panel th small{display:block;margin-top:4px;color:var(--island-muted);font-size:10px}.kode-token-panel tbody td:last-child{color:var(--island-green);font-weight:550}.kode-token-model-note{font-size:10px;color:var(--island-muted);margin:10px 0 0}.kode-token-panel footer{padding-top:14px;font-size:10px;line-height:1.6;color:var(--island-muted)}.kode-token-empty{padding:20px 0;color:var(--island-muted)}.kode-token-error{color:#ffaaa6;line-height:1.6}.kode-token-error button{font:inherit;color:inherit;border:0;background:transparent;cursor:pointer;text-decoration:underline;text-underline-offset:3px}.kode-background-tasks{box-sizing:border-box;display:flex;align-items:center;flex:none;min-width:0;width:calc(100% - var(--dsh-composer-side-clearance,16px) - var(--dsh-composer-side-clearance,16px));max-width:var(--dsh-composer-card-max-width,calc(var(--dsh-chat-content-width,748px) + 32px));margin:0 auto;padding:4px 0 8px}@keyframes kode-island-unfold{from{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}70%{opacity:1;transform:scale(1.008,1.012)}to{opacity:1;transform:scale(1)}}@keyframes kode-island-fold{from{opacity:1;transform:scale(1)}to{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}}@media(prefers-reduced-motion:reduce){.kode-token-panel,.kode-token-panel[data-open=false]{animation:none}.kode-token-notch{transition:none}}@media(max-width:480px){.kode-token-notch{width:200px;height:32px}.kode-token-panel{padding:48px 16px 16px}.kode-token-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.kode-token-totals>div:nth-child(2){border-right:0}.kode-token-totals>div:nth-child(-n+2){border-bottom:1px solid var(--island-line)}.kode-token-visuals{grid-template-columns:1fr}.kode-token-days{grid-auto-columns:10px;grid-template-rows:repeat(7,10px);justify-content:start;gap:3px}.kode-token-days span{width:10px;height:10px}.kode-token-panel th:first-child{max-width:130px}}
-`
-    style.textContent += `
+    style.textContent = usageIslandStyle + `
+.kode-background-tasks{box-sizing:border-box;display:flex;align-items:center;flex:none;min-width:0;width:calc(100% - var(--dsh-composer-side-clearance,16px) - var(--dsh-composer-side-clearance,16px));max-width:var(--dsh-composer-card-max-width,calc(var(--dsh-chat-content-width,748px) + 32px));margin:0 auto;padding:4px 0 8px}
 [data-kode-header-jobs]{display:contents}
 [data-chat-aside]{position:absolute;inset:0 0 auto;z-index:9;height:0;pointer-events:none;margin-inline-end:calc(-1 * var(--dsh-chat-end-inset,0px));transition:margin-inline-end var(--dsh-chat-end-reserve-transition,0s);--dsh-chat-aside-gutter:calc(var(--dsh-chat-end-inset,0px) + max(0px,(100% - var(--dsh-chat-end-inset,0px) - var(--dsh-chat-content-width,100%)) / 2))}
 [data-conversation-scroll] [data-chat-aside]{position:sticky}
-.kode-token-dimensions{display:flex;align-items:center;gap:4px;margin:4px 0 10px}.kode-token-dimensions button,.kode-token-filters button{font:inherit;font-size:12px;cursor:pointer;border:1px solid var(--island-line);border-radius:7px;background:#13171d;color:var(--island-muted);padding:6px 10px}.kode-token-dimensions button[aria-pressed=true]{color:var(--island-green);background:#1c3028;border-color:#486c59}.kode-token-dimensions .kode-token-select-all{margin-left:auto;border-color:transparent;background:transparent}.kode-token-filters{display:flex;flex-wrap:wrap;gap:6px;max-height:132px;overflow:auto;margin-bottom:18px;padding:2px}.kode-token-filters button{display:flex;align-items:center;gap:7px;max-width:100%;opacity:.5}.kode-token-filters button[aria-pressed=true]{color:var(--island-text);opacity:1;border-color:#555e6a}.kode-token-filters button:hover{background:#242b33;opacity:1}.kode-token-filters button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.kode-token-filters i{width:8px;height:8px;border-radius:2px;flex-shrink:0}.kode-token-filters strong{font-size:11px;font-weight:500;color:var(--island-muted)}.kode-token-visuals{grid-template-columns:minmax(0,1fr);gap:18px}.kode-token-stack svg{display:block;width:100%;height:112px}.kode-token-stack svg{overflow:hidden}.kode-token-start{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;margin:12px 0 18px}.kode-token-start label{flex:1;min-width:0;display:grid;gap:5px;font-size:11px;color:var(--island-muted)}.kode-token-start input{width:100%;min-width:0;min-height:32px;border:1px solid #48515d;border-radius:7px;background:#171c23;color:var(--island-text);font:inherit;font-size:12px;padding:4px 8px}.kode-token-start button{cursor:pointer}.kode-token-start button:disabled{opacity:.45;cursor:default}.kode-token-start button[aria-pressed=true]{border-color:var(--island-green);color:var(--island-green)}.kode-token-start input:focus-visible,.kode-token-start button:focus-visible{outline:2px solid var(--island-cyan);outline-offset:2px}.kode-token-scale,.kode-token-chart-labels{display:flex;justify-content:space-between;color:var(--island-muted);font-size:10px;margin:4px 0}.kode-token-activity{display:flex;flex-wrap:wrap;gap:4px;max-height:100px;overflow:auto}.kode-token-activity span{display:grid;place-items:center;min-width:24px;height:22px;padding:0 3px;border-radius:4px;background:#20272b;color:var(--island-muted);font-size:9px;font-variant-numeric:tabular-nums}.kode-token-activity [data-level="1"]{background:#254a3b;color:#d1f4df}.kode-token-activity [data-level="2"]{background:#356348;color:#e0ffe9}.kode-token-activity [data-level="3"]{background:#62b885;color:#07150d}.kode-token-activity [data-level="4"]{background:var(--island-green);color:#07150d}
 `
     document.head.append(style)
     return () => style.remove()

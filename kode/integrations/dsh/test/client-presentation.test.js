@@ -3068,7 +3068,7 @@ test('trimmed copy: plugin detail lists only declared content, one empty line, n
 })
 
 test('trimmed copy, second batch: explanations that restate the UI are gone; guidance shows only when it applies', () => {
-  const chat = readFileSync(new URL('../packages/chat/workbench-ui.js', import.meta.url), 'utf8'), built = readFileSync(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
+  const chat = readFileSync(new URL('../packages/chat/usage-island.js', import.meta.url), 'utf8'), built = readFileSync(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
   for (const text of [source, chat, built]) assert.doesNotMatch(text, /参考 Orca 连接器目录|实时汇聚所有伙伴|可点「配置创建」|验证码发送到此邮箱|memory_propose 后，提议|审批 Agent 提交的记忆提议|点击添加到监听列表|同步生成头像、会话背景和横幅|还没有自定义头像，可创建|SSH 会话也可使用此处|图表、活跃度与明细使用同一筛选|立刻以自然口吻|确认后它会立刻向你打招呼|语气风格决定|此电脑的本地工作台|可查看会话并对话|Kode 账号是当前工作台的主账号|仅用于 DeepSeek 内置模型与原生服务|二维码和链接仅可使用一次|主机信任记录|发送时/)
   // Pairing: the manual-link guidance appears once, only when the QR code is unavailable.
   assert.match(source, /pairing\.qr_error \|\| '二维码暂不可用。', '请将下方链接粘贴到手机 App 的手动配对页。'\)/)

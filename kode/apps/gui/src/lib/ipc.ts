@@ -248,8 +248,8 @@ export interface ModelUsageSnapshot {
 
 export const modelUsageIpc = {
   quota: (force = false) => invoke<BackendQuotaSnapshot>("model_quota_snapshot", { force }),
-  snapshot: (period: ModelUsagePeriod) =>
-    invoke<ModelUsageSnapshot>('model_usage_snapshot', { period }),
+  snapshot: (period: ModelUsagePeriod, sinceMs?: number, untilMs?: number) =>
+    invoke<ModelUsageSnapshot>('model_usage_snapshot', { period, sinceMs, untilMs }),
 }
 
 export interface ModelMonitorLayout {

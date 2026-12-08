@@ -371,8 +371,8 @@ export class ProjectHosts {
       await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
       origin = `http://127.0.0.1:${server.address().port}`
       const sockets = new Set(); server.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)) })
-      const portal = { origin, tickets, forward, upgrade, usage: async query => {
-        const response = await fetch(`${tunnel.url}/api/kode/model-usage?${query}`, { headers: { cookie }, redirect: 'error', signal: AbortSignal.timeout(12000) })
+      const portal = { origin, tickets, forward, upgrade, usage: async (query, metric = 'usage') => {
+        const response = await fetch(`${tunnel.url}/api/kode/model-${metric === 'quota' ? 'quota' : 'usage'}?${query}`, { headers: { cookie }, redirect: 'error', signal: AbortSignal.timeout(12000) })
         if (!response.ok) throw new Error('Remote usage unavailable')
         return response.json()
       }, importSession: async tab => {

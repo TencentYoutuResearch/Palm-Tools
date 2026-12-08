@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kode × Kode DSH 刘海方案设计稿（示例数据）</title>
+<!--
+  Kode × Kode DSH 菜单栏刘海 / 展开面板 三方案设计稿
+  · 单文件、离线可用，无外部资源
+  · 1px = 1pt（1x 实际尺寸）；菜单栏 37pt；刘海中心 132pt（容纳摄像头）；两侧黑色小翼各 132pt 贴顶
+  · 全部数值为示例数据，三方案共用同一组
+  · 真实交互仅限：点击刘海 / 方案按钮折叠展开、面板内分区折叠、顶部“全部展开 / 全部收起 / 适应宽度”
+-->
+<style>
+:root{
+  --ink0:#0A0C0E; --ink1:#101316; --ink2:#161A1E;
+  --line:rgba(255,255,255,.08); --line2:rgba(255,255,255,.14);
+  --t1:#E9EFF5; --t2:#9BA8B5; --t3:#6C7884;
+  --mint:#5FE3B1; --blue:#5BA8FF; --vio:#A98BFF; --amber:#E9BB6E;
+  --bar-h:37px; --cam-w:132px; --wing-w:132px; --wing-h:26px;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:#07090B;color:#D6DEE6;
+  font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased}
+.num{font-family:"SF Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+button{font:inherit}
+
+/* ── 页面骨架 ───────────────────────────── */
+.page{max-width:1480px;margin:0 auto;padding:20px 16px 40px}
+.page-head{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:flex-end;margin-bottom:18px}
+.page-head h1{margin:0 0 6px;font-size:17px;font-weight:600;letter-spacing:.2px;color:#EEF3F8}
+.page-note{margin:0;max-width:820px;font-size:12px;line-height:1.6;color:#8B97A3}
+.page-note strong{color:#C9D3DD;font-weight:600}
+.toolbar{display:flex;gap:8px;margin-left:auto}
+.tb{appearance:none;background:#11151A;border:1px solid #2A313A;color:#C4CED8;border-radius:7px;padding:5px 11px;font-size:12px;cursor:pointer}
+.tb:hover{border-color:#465161;color:#EEF3F8}
+.tb[aria-pressed="true"]{border-color:#5FE3B1;color:#5FE3B1}
+.tb.sm{padding:3px 9px;font-size:11px}
+
+.arts{display:flex;flex-wrap:wrap;gap:26px;align-items:flex-start;justify-content:center}
+.art{width:max(408px, calc(var(--w) + 2px));flex:0 0 auto;max-width:100%;background:#0C0F12;border:1px solid #222830;border-radius:14px;overflow:hidden}
+.art-head{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-bottom:1px solid #1C2228}
+.art-id{flex:0 0 26px;height:26px;border-radius:7px;background:#161B21;border:1px solid #2A313A;
+  display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600;color:#E9EFF5}
+.art-title{font-size:14px;font-weight:600;color:#EEF3F8;display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+.art-desc{margin-top:3px;font-size:11.5px;line-height:1.55;color:#8B97A3;max-width:430px}
+.pill{font-size:10px;font-weight:500;color:#0A0C0E;background:#5FE3B1;border-radius:4px;padding:1px 5px}
+.pill.ghost{background:transparent;color:#9BA8B5;border:1px solid #2F3740}
+.art-act{margin-left:auto;flex:0 0 auto}
+.art-spec{padding:7px 14px;font-size:10.5px;color:#6C7884;border-top:1px solid #1C2228;background:#0A0D0F}
+
+/* ── 桌面舞台 / 菜单栏 / 刘海 ─────────────── */
+.stage{overflow:hidden;background:
+  radial-gradient(120% 90% at 18% 0%,#C3CEDA 0%,rgba(195,206,218,0) 60%),
+  linear-gradient(135deg,#B4C0CC 0%,#98A7B6 46%,#7B8C9E 100%)}
+.device{position:relative;margin:0 auto;padding-bottom:54px;width:max(var(--w),calc(var(--cam-w) + var(--wing-w) * 2))}
+.menubar{height:var(--bar-h);background:rgba(255,255,255,.26);border-bottom:1px solid rgba(0,0,0,.16)}
+.notch{position:absolute;top:0;left:50%;transform:translateX(-50%);
+  width:calc(var(--cam-w) + var(--wing-w) * 2);height:var(--bar-h);
+  display:flex;align-items:flex-start;padding:0;margin:0;border:0;background:transparent;cursor:pointer}
+.notch:focus-visible{outline:2px solid #5FE3B1;outline-offset:2px}
+.wing{flex:1 1 var(--wing-w);height:var(--wing-h);background:#000;color:var(--t2);
+  display:flex;align-items:center;gap:5px;padding:0 10px;font-size:11px;white-space:nowrap;overflow:hidden}
+.wing.l{justify-content:flex-end;border-radius:0 0 0 9px}
+.wing.r{justify-content:flex-start;border-radius:0 0 9px 0}
+.wing .w-k{color:var(--t3)}
+.wing .w-n{color:var(--t1)}
+.cam{flex:0 0 var(--cam-w);height:var(--bar-h);background:#000;display:flex;align-items:center;justify-content:center}
+.lens{width:10px;height:10px;border-radius:50%;
+  background:radial-gradient(circle at 35% 35%,#2C3B4B,#090C10 72%);box-shadow:inset 0 0 0 1px #1B2026}
+.notch-hint{position:absolute;top:calc(var(--bar-h) + 12px);left:0;right:0;text-align:center;font-size:11px;color:rgba(10,12,14,.62);display:none}
+.art.is-collapsed .notch-hint{display:block}
+
+/* ── 面板 ───────────────────────────────── */
+.panel{position:relative;margin:0 auto;width:var(--w);background:var(--ink0);color:var(--t1);
+  border-radius:14px 14px 18px 18px;box-shadow:0 26px 64px rgba(0,0,0,.46),0 0 0 1px rgba(255,255,255,.06);overflow:hidden}
+.panel[hidden]{display:none}
+.p-head{display:flex;align-items:center;gap:8px;padding:10px 14px 9px;border-bottom:1px solid var(--line)}
+.p-title{font-size:13px;font-weight:600;letter-spacing:.2px}
+.badge{font-size:10px;color:var(--t2);border:1px solid var(--line2);border-radius:4px;padding:1px 5px;white-space:nowrap}
+.p-time{margin-left:auto;color:var(--t3);font-size:11px}
+.p-scroll{overflow-y:auto;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.18) transparent}
+.p-scroll::-webkit-scrollbar{width:8px}
+.p-scroll::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:4px}
+.art-a .p-scroll{max-height:560px}
+.art-b .p-scroll{max-height:540px}
+.art-c .p-scroll{max-height:640px}
+
+/* 通用数据组件 */
+.dot{width:6px;height:6px;border-radius:50%;flex:0 0 6px;display:inline-block}
+.c-mint{background:var(--mint)} .c-blue{background:var(--blue)} .c-vio{background:var(--vio)}
+.t-mint{color:var(--mint)} .t-blue{color:var(--blue)} .t-vio{color:var(--vio)} .t-amber{color:var(--amber)}
+.sw{width:8px;height:8px;border-radius:2px;display:inline-block;flex:0 0 8px}
+.in{background:var(--blue)} .out{background:var(--mint)} .cache{background:var(--vio)}
+.bar{display:block;height:4px;border-radius:2px;background:rgba(255,255,255,.09);overflow:hidden}
+.bar>i{display:block;height:100%;border-radius:2px}
+.stack{display:flex;height:6px;gap:1px;border-radius:3px;overflow:hidden}
+.stack>i{display:block;height:100%}
+.blk{padding:10px 14px 12px;border-bottom:1px solid var(--line)}
+.blk-h{display:flex;align-items:baseline;gap:8px;font-size:11px;letter-spacing:.3px;color:var(--t2);margin-bottom:7px}
+.blk-sub{margin-left:auto;color:var(--t3);font-size:10.5px;letter-spacing:0}
+.big{font-size:26px;font-weight:600;letter-spacing:-.2px;line-height:1.15;margin-bottom:8px}
+.legend{margin-top:8px;display:grid;gap:3px}
+.lg{display:grid;grid-template-columns:8px 34px 1fr auto;gap:8px;align-items:center;font-size:11.5px;color:var(--t2)}
+.lg .v{color:var(--t1);text-align:right}
+.lg .p{color:var(--t3);min-width:42px;text-align:right}
+.chip{font-size:10px;border:1px solid var(--line2);border-radius:4px;padding:0 4px;color:var(--t2);white-space:nowrap}
+.chip.on{color:var(--mint);border-color:rgba(95,227,177,.42)}
+.chip.q{color:var(--amber);border-color:rgba(233,187,110,.42)}
+.chip.off{color:var(--t3)}
+.r{display:grid;gap:8px;align-items:center;padding:3px 0;font-size:11.5px;color:var(--t2)}
+.r4{grid-template-columns:1fr auto 84px 74px}
+.r3{grid-template-columns:1fr auto 74px}
+.r .n{color:var(--t1)}
+.r .v{text-align:right;color:var(--t1)}
+.r .m{color:var(--t3)}
+.grp-h{display:flex;align-items:baseline;gap:8px;margin:8px 0 3px;font-size:10.5px;letter-spacing:.3px;color:var(--t3)}
+.grp-h:first-child{margin-top:2px}
+.grp-h .num{margin-left:auto;letter-spacing:0}
+
+/* 折叠分区 */
+.sec{border-bottom:1px solid var(--line)}
+.sec:last-child{border-bottom:0}
+.sec>summary{list-style:none;display:flex;align-items:center;gap:7px;padding:8px 14px;cursor:pointer;
+  font-size:11px;letter-spacing:.3px;color:var(--t2);user-select:none}
+.sec>summary::-webkit-details-marker{display:none}
+.sec>summary::before{content:"";width:0;height:0;flex:0 0 auto;
+  border-top:4px solid transparent;border-bottom:4px solid transparent;border-left:5px solid var(--t3);transition:transform .14s}
+.sec[open]>summary::before{transform:rotate(90deg)}
+.sec>summary:hover{color:var(--t1)}
+.sum-meta{margin-left:auto;color:var(--t3);font-size:10.5px;letter-spacing:0}
+.sec-body{padding:0 14px 12px}
+
+/* 趋势 */
+.trend{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;align-items:end;border-bottom:1px solid var(--line);padding-bottom:0}
+.tcol{display:flex;flex-direction:column;align-items:center;gap:3px}
+.tbar{height:72px;width:100%;display:flex;flex-direction:column;justify-content:flex-end;gap:1px}
+.tbar>i{display:block;width:100%;border-radius:1px}
+.tval{font-size:9px;color:var(--t3)}
+.tlab{font-size:10px;color:var(--t3);padding:4px 0 5px}
+.tcol.now .tlab{color:var(--t1)}
+.tcol.now .tval{color:var(--t2)}
+
+/* 活动 */
+.act{display:grid;grid-template-columns:38px 1fr;gap:8px;padding:3px 0;font-size:11.5px;color:var(--t2)}
+.act .t{color:var(--t3)}
+.act .x b{color:var(--t1);font-weight:500}
+
+/* A：明细紧凑列表 */
+.drow{padding:5px 0;border-top:1px solid var(--line)}
+.drow:first-child{border-top:0}
+.drow .l1{display:grid;grid-template-columns:38px 1fr auto;gap:8px;font-size:11.5px;color:var(--t2)}
+.drow .l1 .n{color:var(--t1)}
+.drow .l2{margin-left:46px;margin-top:1px;font-size:10.5px;color:var(--t3)}
+
+/* 订阅行（A） */
+.sub{padding:7px 0;border-top:1px solid var(--line)}
+.sub:first-of-type{border-top:0;padding-top:2px}
+.sub-h{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--t1)}
+.sub-plan{color:var(--t3);font-size:11px}
+.sub-bal{margin-left:auto;color:var(--t2);font-size:11px}
+.win{display:grid;grid-template-columns:22px 1fr 38px 92px;gap:8px;align-items:center;margin-top:5px;font-size:11px;color:var(--t2)}
+.win .wl{color:var(--t3)}
+.win .wp{text-align:right;color:var(--t1)}
+.win .wr{text-align:right;color:var(--t3);font-size:10.5px}
+
+/* B：额度卡 */
+.alert{display:flex;align-items:center;gap:8px;padding:7px 14px;border-bottom:1px solid var(--line);
+  font-size:11.5px;color:var(--t2);background:rgba(233,187,110,.06)}
+.alert .num{margin-left:auto;color:var(--amber);font-size:11px}
+.qcard{display:grid;grid-template-columns:52px 1fr;gap:12px;padding:11px 14px;border-bottom:1px solid var(--line)}
+.ring-wrap{display:flex;flex-direction:column;align-items:center;gap:3px}
+.ring{width:46px;height:46px;display:block}
+.ring-bg{fill:none;stroke:rgba(255,255,255,.1);stroke-width:4}
+.ring-fg{fill:none;stroke-width:4;stroke-linecap:round}
+.ring-t{font-size:11px;font-weight:600;fill:var(--t1);text-anchor:middle;font-family:"SF Mono",ui-monospace,Menlo,monospace}
+.ring-cap{font-size:9.5px;color:var(--t3)}
+.q-h{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--t1)}
+.q-plan{font-weight:400;font-size:11px;color:var(--t3)}
+.q-bal{margin-left:auto;font-size:13px;font-weight:600;color:var(--t1)}
+.q-row{display:grid;grid-template-columns:44px 1fr auto;gap:8px;align-items:center;margin-top:6px;font-size:11px;color:var(--t2)}
+.q-row .k{color:var(--t3)}
+.q-row .v{color:var(--t1);text-align:right}
+.q-row .r{color:var(--t3);text-align:right;font-size:10.5px}
+
+/* 摘要条（B / C） */
+.cells{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.cell{padding-left:9px;border-left:1px solid var(--line)}
+.cell:first-child{padding-left:0;border-left:0}
+.cell .k{display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--t3)}
+.cell .v{font-size:14px;font-weight:600;color:var(--t1);margin-top:1px}
+.spark{display:flex;align-items:flex-end;gap:3px;height:26px}
+.spark>i{display:block;flex:1 1 0;background:rgba(95,227,177,.72);border-radius:1px}
+.spark-cap{display:flex;justify-content:space-between;font-size:10px;color:var(--t3);margin-top:3px}
+
+/* C：迷你订阅 + 明细表 */
+.msubs{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+.msub{border:1px solid var(--line);border-radius:8px;padding:8px 9px}
+.msub .h{display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--t1)}
+.msub .h .num{margin-left:auto;font-size:11px;color:var(--t2)}
+.msub .p{font-size:10px;color:var(--t3);margin:1px 0 6px}
+.mrow{display:grid;grid-template-columns:18px 1fr 30px;gap:6px;align-items:center;font-size:10px;color:var(--t3);margin-top:4px}
+.mrow .num{text-align:right;color:var(--t1)}
+.mrow .rr{grid-column:1 / -1;font-size:9.5px;color:var(--t3);text-align:right;margin-top:-1px}
+.tbl-wrap{max-height:216px;overflow:auto;border:1px solid var(--line);border-radius:8px;
+  scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.18) transparent}
+.tbl-wrap::-webkit-scrollbar{width:8px;height:8px}
+.tbl-wrap::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:4px}
+table.tbl{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11px}
+.tbl th,.tbl td{padding:5px 6px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tbl thead th{position:sticky;top:0;background:var(--ink1);color:var(--t3);font-weight:500;
+  border-bottom:1px solid var(--line2);z-index:1}
+.tbl th.n,.tbl td.n{text-align:right}
+.tbl tbody td{color:var(--t2);border-bottom:1px solid var(--line)}
+.tbl tbody td.a{color:var(--t1)}
+.tbl tbody tr:hover td{background:var(--ink2)}
+.tbl tfoot td{position:sticky;bottom:0;background:var(--ink1);color:var(--t1);border-top:1px solid var(--line2);font-weight:600}
+.tbl .sw{margin-right:4px;vertical-align:-1px}
+.two{display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--line)}
+.two>div{padding:10px 14px 12px}
+.two>div+div{border-left:1px solid var(--line)}
+
+.foot{margin-top:22px;font-size:11.5px;line-height:1.7;color:#6C7884}
+.foot b{color:#9BA8B5;font-weight:500}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header class="page-head">
+    <div>
+      <h1>Kode × Kode DSH 刘海方案设计稿</h1>
+      <p class="page-note">
+        三款方案使用相同的示例数据。点击刘海可以收起或展开面板。
+      </p>
+    </div>
+    <div class="toolbar">
+      <button class="tb" id="expand-all" type="button">全部展开</button>
+      <button class="tb" id="collapse-all" type="button">全部收起</button>
+      <button class="tb" id="fit" type="button" aria-pressed="false">适应宽度</button>
+    </div>
+  </header>
+
+  <div class="arts">
+
+    <!-- ══════════════ 方案 A ══════════════ -->
+    <section class="art art-a" id="scheme-a" style="--w:360px">
+      <div class="art-head">
+        <div class="art-id">A</div>
+        <div>
+          <div class="art-title">DSH 经典 <span class="pill">优先落地</span> <span class="pill ghost">示例数据</span></div>
+          <div class="art-desc">沿用原 DSH 深墨黑面板与细分隔线：单列纵向分区，Token 总计 → 订阅额度 → 趋势 → Agent/模型/设备 → 活动 → 明细，信息密度均衡。</div>
+        </div>
+        <div class="art-act"><button class="tb sm art-toggle" type="button">收起面板</button></div>
+      </div>
+
+      <div class="stage">
+        <div class="device">
+          <div class="menubar"></div>
+          <button class="notch" type="button" aria-expanded="true" aria-controls="panel-a" aria-label="折叠或展开方案 A 面板">
+            <span class="wing l"><i class="dot c-mint"></i><span class="w-n">Kode</span><span class="w-k">·</span><span class="w-n">DSH</span></span>
+            <span class="cam"><i class="lens"></i></span>
+            <span class="wing r"><strong class="num w-n">2.8M</strong><span class="w-k">tokens</span></span>
+          </button>
+          <div class="notch-hint">已折叠 · 点击刘海展开</div>
+
+          <div class="panel" id="panel-a">
+            <div class="p-head">
+              <span class="p-title">Kode · DSH 用量</span>
+              <span class="badge">示例数据</span>
+              <span class="p-time num">10:42 更新</span>
+            </div>
+            <div class="p-scroll">
+
+              <section class="blk">
+                <div class="blk-h"><span>Token 总计</span><span class="blk-sub">近 7 天 · 12/02–12/08</span></div>
+                <div class="big num">2,846,120</div>
+                <div class="stack" role="img" aria-label="输入 56.7%，输出 14.7%，缓存读取 28.6%">
+                  <i class="in" style="width:56.66%"></i><i class="out" style="width:14.70%"></i><i class="cache" style="width:28.64%"></i>
+                </div>
+                <div class="legend">
+                  <div class="lg"><i class="sw in"></i><span>输入</span><span class="num v">1,612,480</span><span class="num p">56.7%</span></div>
+                  <div class="lg"><i class="sw out"></i><span>输出</span><span class="num v">418,350</span><span class="num p">14.7%</span></div>
+                  <div class="lg"><i class="sw cache"></i><span>缓存</span><span class="num v">815,290</span><span class="num p">28.6%</span></div>
+                </div>
+              </section>
+
+              <section class="blk">
+                <div class="blk-h"><span>CLI 订阅额度</span><span class="blk-sub">3 个订阅 · 5h / 周</span></div>
+
+                <div class="sub">
+                  <div class="sub-h"><i class="dot c-mint"></i><span>Codex</span><span class="sub-plan">Pro · 月付</span><span class="sub-bal num">余额 128.50 cr</span></div>
+                  <div class="win"><span class="wl">5h</span><span class="bar"><i class="c-mint" style="width:62%"></i></span><span class="num wp">62%</span><span class="num wr">重置 14:20</span></div>
+                  <div class="win"><span class="wl">周</span><span class="bar"><i class="c-mint" style="width:41%"></i></span><span class="num wp">41%</span><span class="num wr">重置 周一 09:00</span></div>
+                </div>
+
+                <div class="sub">
+                  <div class="sub-h"><i class="dot c-blue"></i><span>Claude</span><span class="sub-plan">Team · 席位 12/20</span><span class="sub-bal num">后付费</span></div>
+                  <div class="win"><span class="wl">5h</span><span class="bar"><i class="c-blue" style="width:88%"></i></span><span class="num wp">88%</span><span class="num wr">重置 16:05</span></div>
+                  <div class="win"><span class="wl">周</span><span class="bar"><i class="c-blue" style="width:67%"></i></span><span class="num wp">67%</span><span class="num wr">重置 周一 09:00</span></div>
+                </div>
+
+                <div class="sub">
+                  <div class="sub-h"><i class="dot c-vio"></i><span>CodeBuddy</span><span class="sub-plan">Lite · 月付</span><span class="sub-bal num">余额 36.20 cr</span></div>
+                  <div class="win"><span class="wl">5h</span><span class="bar"><i class="c-vio" style="width:12%"></i></span><span class="num wp">12%</span><span class="num wr">重置 11:40</span></div>
+                  <div class="win"><span class="wl">周</span><span class="bar"><i class="c-vio" style="width:9%"></i></span><span class="num wp">9%</span><span class="num wr">重置 周一 09:00</span></div>
+                </div>
+              </section>
+
+              <details class="sec" open>
+                <summary>趋势 · 每日 Token<span class="sum-meta num">7 天 · 2,846,120</span></summary>
+                <div class="sec-body">
+                  <div class="trend">
+                    <div class="tcol"><div class="tbar"><i class="in" style="height:25px"></i><i class="out" style="height:6px"></i><i class="cache" style="height:13px"></i></div><div class="tval num">310,400</div><div class="tlab num">12/02</div></div>
+                    <div class="tcol"><div class="tbar"><i class="in" style="height:34px"></i><i class="out" style="height:9px"></i><i class="cache" style="height:17px"></i></div><div class="tval num">428,900</div><div class="tlab num">12/03</div></div>
+                    <div class="tcol"><div class="tbar"><i class="in" style="height:41px"></i><i class="out" style="height:10px"></i><i class="cache" style="height:21px"></i></div><div class="tval num">512,300</div><div class="tlab num">12/04</div></div>
+                    <div class="tcol"><div class="tbar"><i class="in" style="height:30.5px"></i><i class="out" style="height:7.7px"></i><i class="cache" style="height:15.8px"></i></div><div class="tval num">386,700</div><div class="tlab num">12/05</div></div>
+                    <div class="tcol"><div class="tbar"><i class="in" style="height:35.9px"></i><i class="out" style="height:9px"></i><i class="cache" style="height:18.1px"></i></div><div class="tval num">447,200</div><div class="tlab num">12/06</div></div>
+                    <div class="tcol"><div class="tbar"><i class="in" style="height:32.3px"></i><i class="out" style="height:8.2px"></i><i class="cache" style="height:16.5px"></i></div><div class="tval num">402,600</div><div class="tlab num">12/07</div></div>
+                    <div class="tcol now"><div class="tbar"><i class="in" style="height:28px"></i><i class="out" style="height:8.6px"></i><i class="cache" style="height:13.4px"></i></div><div class="tval num">358,020</div><div class="tlab num">12/08</div></div>
+                  </div>
+                </div>
+              </details>
+
+              <details class="sec" open>
+                <summary>Agent / 模型 / 设备<span class="sum-meta num">2 运行中 · 3 台设备</span></summary>
+                <div class="sec-body">
+                  <div class="grp-h">Agent<span class="num">2 运行中 · 1 排队 · 1 空闲</span></div>
+                  <div class="r r4"><span class="n">缺陷定位 Agent</span><span class="chip on">运行中</span><span class="m">GPT-6</span><span class="num v">1,012,300</span></div>
+                  <div class="r r4"><span class="n">代码审查 Agent</span><span class="chip on">运行中</span><span class="m">Sonnet</span><span class="num v">812,400</span></div>
+                  <div class="r r4"><span class="n">回归验证 Agent</span><span class="chip q">排队</span><span class="m">Sonnet</span><span class="num v">384,440</span></div>
+                  <div class="r r4"><span class="n">索引构建 Agent</span><span class="chip off">空闲</span><span class="m">MiniMax M4</span><span class="num v">636,980</span></div>
+
+                  <div class="grp-h">模型<span class="num">近 7 天 Token</span></div>
+                  <div class="r r4"><span class="n">GPT-6</span><span class="bar" style="width:84px"><i class="c-blue" style="width:35.6%"></i></span><span class="m num">35.6%</span><span class="num v">1,012,300</span></div>
+                  <div class="r r4"><span class="n">Sonnet</span><span class="bar" style="width:84px"><i class="c-mint" style="width:42.1%"></i></span><span class="m num">42.1%</span><span class="num v">1,196,840</span></div>
+                  <div class="r r4"><span class="n">MiniMax M4</span><span class="bar" style="width:84px"><i class="c-vio" style="width:22.4%"></i></span><span class="m num">22.4%</span><span class="num v">636,980</span></div>
+
+                  <div class="grp-h">设备<span class="num">3 台</span></div>
+                  <div class="r r3"><span class="n">本机 · MacBook Pro 14</span><span class="chip on">在线</span><span class="num v">2 Agent</span></div>
+                  <div class="r r3"><span class="n">构建机 · mini-02</span><span class="chip on">在线</span><span class="num v">0 Agent</span></div>
+                  <div class="r r3"><span class="n">测试机 · pad-01</span><span class="chip off">离线</span><span class="num v">0 Agent</span></div>
+                </div>
+              </details>
+
+              <details class="sec">
+                <summary>活动<span class="sum-meta num">最近 5 条</span></summary>
+                <div class="sec-body">
+                  <div class="act"><span class="num t">10:42</span><span class="x"><b>缺陷定位 Agent</b> 完成 · 输出 38,210</span></div>
+                  <div class="act"><span class="num t">10:15</span><span class="x"><b>Claude</b> 5h 已用 88% · 触发提醒</span></div>
+                  <div class="act"><span class="num t">09:58</span><span class="x"><b>回归验证 Agent</b> 进入队列 · 设备 pad-01</span></div>
+                  <div class="act"><span class="num t">09:30</span><span class="x"><b>Codex</b> 周窗口 41% · 正常</span></div>
+                  <div class="act"><span class="num t">09:02</span><span class="x"><b>缓存读取</b> 815,290 · 占 28.6%</span></div>
+                </div>
+              </details>
+
+              <details class="sec">
+                <summary>明细<span class="sum-meta num">近 7 条 · 828,850 Token</span></summary>
+                <div class="sec-body">
+                  <div class="drow"><div class="l1"><span class="num">10:41</span><span class="n">缺陷定位 · GPT-6 · Claude</span><span class="num">¥2.86</span></div><div class="l2 num">输入 128,400 ／ 输出 38,210 ／ 缓存 41,300</div></div>
+                  <div class="drow"><div class="l1"><span class="num">10:33</span><span class="n">代码审查 · Sonnet · Codex</span><span class="num">¥0.74</span></div><div class="l2 num">输入 64,120 ／ 输出 12,480 ／ 缓存 22,900</div></div>
+                  <div class="drow"><div class="l1"><span class="num">10:20</span><span class="n">回归验证 · Sonnet · Claude</span><span class="num">¥0.41</span></div><div class="l2 num">输入 31,800 ／ 输出 9,120 ／ 缓存 8,400</div></div>
+                  <div class="drow"><div class="l1"><span class="num">10:06</span><span class="n">索引构建 · MiniMax M4 · Codex</span><span class="num">¥0.58</span></div><div class="l2 num">输入 96,500 ／ 输出 4,300 ／ 缓存 52,700</div></div>
+                  <div class="drow"><div class="l1"><span class="num">09:52</span><span class="n">缺陷定位 · GPT-6 · Claude</span><span class="num">¥3.32</span></div><div class="l2 num">输入 142,900 ／ 输出 44,600 ／ 缓存 61,200</div></div>
+                  <div class="drow"><div class="l1"><span class="num">09:41</span><span class="n">代码审查 · Sonnet · CodeBuddy</span><span class="num">¥0.22</span></div><div class="l2 num">输入 18,700 ／ 输出 6,240 ／ 缓存 5,100</div></div>
+                  <div class="drow"><div class="l1"><span class="num">09:27</span><span class="n">回归验证 · Sonnet · Codex</span><span class="num">¥0.31</span></div><div class="l2 num">输入 22,400 ／ 输出 7,880 ／ 缓存 9,600</div></div>
+                </div>
+              </details>
+
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="art-spec">面板 360pt · 面板最大高 560pt（内滚动）· 菜单栏 37pt · 刘海中心 132pt · 小翼 132pt × 2</div>
+    </section>
+
+    <!-- ══════════════ 方案 B ══════════════ -->
+    <section class="art art-b" id="scheme-b" style="--w:400px">
+      <div class="art-head">
+        <div class="art-id">B</div>
+        <div>
+          <div class="art-title">额度优先 <span class="pill ghost">示例数据</span></div>
+          <div class="art-desc">以“还能用多久”为第一视图：5h 环形额度 + 剩余时间 + 余额放大，Token 合计压缩为单行四格，趋势退化为迷你柱，Agent/活动/明细默认折叠。</div>
+        </div>
+        <div class="art-act"><button class="tb sm art-toggle" type="button">收起面板</button></div>
+      </div>
+
+      <div class="stage">
+        <div class="device">
+          <div class="menubar"></div>
+          <button class="notch" type="button" aria-expanded="true" aria-controls="panel-b" aria-label="折叠或展开方案 B 面板">
+            <span class="wing l"><i class="dot c-mint"></i><span class="w-n">Kode</span><span class="w-k">·</span><span class="w-n">DSH</span></span>
+            <span class="cam"><i class="lens"></i></span>
+            <span class="wing r"><span class="w-k">5h</span><i class="dot c-mint"></i><span class="num w-n">62</span><i class="dot c-blue"></i><span class="num w-n">88</span><i class="dot c-vio"></i><span class="num w-n">12</span></span>
+          </button>
+          <div class="notch-hint">已折叠 · 点击刘海展开</div>
+
+          <div class="panel" id="panel-b">
+            <div class="p-head">
+              <span class="p-title">Kode · DSH 额度</span>
+              <span class="badge">示例数据</span>
+              <span class="p-time num">10:42 更新</span>
+            </div>
+            <div class="p-scroll">
+
+              <div class="alert">
+                <i class="dot" style="background:var(--amber)"></i>
+                <span>Claude 5h 已用 88% · 即将触顶</span>
+                <span class="num">剩 5h 23m · 16:05 重置</span>
+              </div>
+
+              <div class="qcard">
+                <div class="ring-wrap">
+                  <svg class="ring" viewBox="0 0 44 44" role="img" aria-label="5h 已用 62%">
+                    <circle class="ring-bg" cx="22" cy="22" r="18"></circle>
+                    <circle class="ring-fg" cx="22" cy="22" r="18" stroke="#5FE3B1" stroke-dasharray="70.1 113.1" transform="rotate(-90 22 22)"></circle>
+                    <text class="ring-t" x="22" y="26">62%</text>
+                  </svg>
+                  <span class="ring-cap">5h 已用</span>
+                </div>
+                <div>
+                  <div class="q-h"><i class="dot c-mint"></i><span>Codex</span><span class="q-plan">Pro · 月付</span><span class="q-bal num">128.50 cr</span></div>
+                  <div class="q-row"><span class="k">5h 窗口</span><span class="v num">剩 3h 38m</span><span class="r num">14:20 重置</span></div>
+                  <div class="q-row"><span class="k">周窗口</span><span class="bar"><i class="c-mint" style="width:41%"></i></span><span class="r num">41% · 周一 09:00</span></div>
+                </div>
+              </div>
+
+              <div class="qcard">
+                <div class="ring-wrap">
+                  <svg class="ring" viewBox="0 0 44 44" role="img" aria-label="5h 已用 88%">
+                    <circle class="ring-bg" cx="22" cy="22" r="18"></circle>
+                    <circle class="ring-fg" cx="22" cy="22" r="18" stroke="#5BA8FF" stroke-dasharray="99.5 113.1" transform="rotate(-90 22 22)"></circle>
+                    <text class="ring-t" x="22" y="26">88%</text>
+                  </svg>
+                  <span class="ring-cap">5h 已用</span>
+                </div>
+                <div>
+                  <div class="q-h"><i class="dot c-blue"></i><span>Claude</span><span class="q-plan">Team · 席位 12/20</span><span class="q-bal num">¥0.00</span></div>
+                  <div class="q-row"><span class="k">5h 窗口</span><span class="v num">剩 5h 23m</span><span class="r num">16:05 重置</span></div>
+                  <div class="q-row"><span class="k">周窗口</span><span class="bar"><i class="c-blue" style="width:67%"></i></span><span class="r num">67% · 周一 09:00</span></div>
+                </div>
+              </div>
+
+              <div class="qcard">
+                <div class="ring-wrap">
+                  <svg class="ring" viewBox="0 0 44 44" role="img" aria-label="5h 已用 12%">
+                    <circle class="ring-bg" cx="22" cy="22" r="18"></circle>
+                    <circle class="ring-fg" cx="22" cy="22" r="18" stroke="#A98BFF" stroke-dasharray="13.6 113.1" transform="rotate(-90 22 22)"></circle>
+                    <text class="ring-t" x="22" y="26">12%</text>
+                  </svg>
+                  <span class="ring-cap">5h 已用</span>
+                </div>
+                <div>
+                  <div class="q-h"><i class="dot c-vio"></i><span>CodeBuddy</span><span class="q-plan">Lite · 月付</span><span class="q-bal num">36.20 cr</span></div>
+                  <div class="q-row"><span class="k">5h 窗口</span><span class="v num">剩 58m</span><span class="r num">11:40 重置</span></div>
+                  <div class="q-row"><span class="k">周窗口</span><span class="bar"><i class="c-vio" style="width:9%"></i></span><span class="r num">9% · 周一 09:00</span></div>
+                </div>
+              </div>
+
+              <section class="blk">
+                <div class="blk-h"><span>Token 合计</span><span class="blk-sub">近 7 天 · 输入 + 输出 + 缓存</span></div>
+                <div class="cells">
+                  <div class="cell"><div class="k">总计</div><div class="v num">2,846,120</div></div>
+                  <div class="cell"><div class="k"><i class="sw in"></i>输入</div><div class="v num">1,612,480</div></div>
+                  <div class="cell"><div class="k"><i class="sw out"></i>输出</div><div class="v num">418,350</div></div>
+                  <div class="cell"><div class="k"><i class="sw cache"></i>缓存</div><div class="v num">815,290</div></div>
+                </div>
+                <div class="stack" style="margin-top:9px" role="img" aria-label="输入 56.7%，输出 14.7%，缓存读取 28.6%">
+                  <i class="in" style="width:56.66%"></i><i class="out" style="width:14.70%"></i><i class="cache" style="width:28.64%"></i>
+                </div>
+                <div class="spark" style="margin-top:10px" role="img" aria-label="近 7 天每日 Token 趋势">
+                  <i style="height:16px"></i><i style="height:22px"></i><i style="height:26px"></i><i style="height:20px"></i><i style="height:23px"></i><i style="height:20px"></i><i style="height:18px"></i>
+                </div>
+                <div class="spark-cap"><span>12/02</span><span>12/08 今天</span></div>
+              </section>
+
+              <details class="sec">
+                <summary>Agent / 模型 / 设备<span class="sum-meta num">2 运行中 · 3 台设备</span></summary>
+                <div class="sec-body">
+                  <div class="grp-h">Agent<span class="num">2 运行中 · 1 排队 · 1 空闲</span></div>
+                  <div class="r r4"><span class="n">缺陷定位 Agent</span><span class="chip on">运行中</span><span class="m">GPT-6</span><span class="num v">1,012,300</span></div>
+                  <div class="r r4"><span class="n">代码审查 Agent</span><span class="chip on">运行中</span><span class="m">Sonnet</span><span class="num v">812,400</span></div>
+                  <div class="r r4"><span class="n">回归验证 Agent</span><span class="chip q">排队</span><span class="m">Sonnet</span><span class="num v">384,440</span></div>
+                  <div class="r r4"><span class="n">索引构建 Agent</span><span class="chip off">空闲</span><span class="m">MiniMax M4</span><span class="num v">636,980</span></div>
+                  <div class="grp-h">模型<span class="num">近 7 天 Token</span></div>
+                  <div class="r r4"><span class="n">GPT-6</span><span class="bar" style="width:84px"><i class="c-blue" style="width:35.6%"></i></span><span class="m num">35.6%</span><span class="num v">1,012,300</span></div>
+                  <div class="r r4"><span class="n">Sonnet</span><span class="bar" style="width:84px"><i class="c-mint" style="width:42.1%"></i></span><span class="m num">42.1%</span><span class="num v">1,196,840</span></div>
+                  <div class="r r4"><span class="n">MiniMax M4</span><span class="bar" style="width:84px"><i class="c-vio" style="width:22.4%"></i></span><span class="m num">22.4%</span><span class="num v">636,980</span></div>
+                  <div class="grp-h">设备<span class="num">3 台</span></div>
+                  <div class="r r3"><span class="n">本机 · MacBook Pro 14</span><span class="chip on">在线</span><span class="num v">2 Agent</span></div>
+                  <div class="r r3"><span class="n">构建机 · mini-02</span><span class="chip on">在线</span><span class="num v">0 Agent</span></div>
+                  <div class="r r3"><span class="n">测试机 · pad-01</span><span class="chip off">离线</span><span class="num v">0 Agent</span></div>
+                </div>
+              </details>
+
+              <details class="sec">
+                <summary>活动<span class="sum-meta num">最近 5 条</span></summary>
+                <div class="sec-body">
+                  <div class="act"><span class="num t">10:42</span><span class="x"><b>缺陷定位 Agent</b> 完成 · 输出 38,210</span></div>
+                  <div class="act"><span class="num t">10:15</span><span class="x"><b>Claude</b> 5h 已用 88% · 触发提醒</span></div>
+                  <div class="act"><span class="num t">09:58</span><span class="x"><b>回归验证 Agent</b> 进入队列 · 设备 pad-01</span></div>
+                  <div class="act"><span class="num t">09:30</span><span class="x"><b>Codex</b> 周窗口 41% · 正常</span></div>
+                  <div class="act"><span class="num t">09:02</span><span class="x"><b>缓存读取</b> 815,290 · 占 28.6%</span></div>
+                </div>
+              </details>
+
+              <details class="sec">
+                <summary>明细<span class="sum-meta num">近 7 条 · 828,850 Token</span></summary>
+                <div class="sec-body">
+                  <div class="drow"><div class="l1"><span class="num">10:41</span><span class="n">缺陷定位 · GPT-6 · Claude</span><span class="num">¥2.86</span></div><div class="l2 num">输入 128,400 ／ 输出 38,210 ／ 缓存 41,300</div></div>
+                  <div class="drow"><div class="l1"><span class="num">10:33</span><span class="n">代码审查 · Sonnet · Codex</span><span class="num">¥0.74</span></div><div class="l2 num">输入 64,120 ／ 输出 12,480 ／ 缓存 22,900</div></div>
+                  <div class="drow"><div class="l1"><span class="num">10:20</span><span class="n">回归验证 · Sonnet · Claude</span><span class="num">¥0.41</span></div><div class="l2 num">输入 31,800 ／ 输出 9,120 ／ 缓存 8,400</div></div>
+                  <div class="drow"><div class="l1"><span class="num">10:06</span><span class="n">索引构建 · MiniMax M4 · Codex</span><span class="num">¥0.58</span></div><div class="l2 num">输入 96,500 ／ 输出 4,300 ／ 缓存 52,700</div></div>
+                  <div class="drow"><div class="l1"><span class="num">09:52</span><span class="n">缺陷定位 · GPT-6 · Claude</span><span class="num">¥3.32</span></div><div class="l2 num">输入 142,900 ／ 输出 44,600 ／ 缓存 61,200</div></div>
+                  <div class="drow"><div class="l1"><span class="num">09:41</span><span class="n">代码审查 · Sonnet · CodeBuddy</span><span class="num">¥0.22</span></div><div class="l2 num">输入 18,700 ／ 输出 6,240 ／ 缓存 5,100</div></div>
+                  <div class="drow"><div class="l1"><span class="num">09:27</span><span class="n">回归验证 · Sonnet · Codex</span><span class="num">¥0.31</span></div><div class="l2 num">输入 22,400 ／ 输出 7,880 ／ 缓存 9,600</div></div>
+                </div>
+              </details>
+
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="art-spec">面板 400pt · 面板最大高 540pt（内滚动）· 菜单栏 37pt · 刘海中心 132pt · 小翼 132pt × 2</div>
+    </section>
+
+    <!-- ══════════════ 方案 C ══════════════ -->
+    <section class="art art-c" id="scheme-c" style="--w:520px">
+      <div class="art-head">
+        <div class="art-id">C</div>
+        <div>
+          <div class="art-title">明细优先 <span class="pill ghost">示例数据</span></div>
+          <div class="art-desc">以明细表为主视图（表头/合计行吸顶吸底、内滚动）：Token 摘要与三订阅额度压缩为顶部条，活动与 Agent/模型/设备并排为双栏，趋势默认折叠。</div>
+        </div>
+        <div class="art-act"><button class="tb sm art-toggle" type="button">收起面板</button></div>
+      </div>
+
+      <div class="stage">
+        <div class="device">
+          <div class="menubar"></div>
+          <button class="notch" type="button" aria-expanded="true" aria-controls="panel-c" aria-label="折叠或展开方案 C 面板">
+            <span class="wing l"><i class="dot c-mint"></i><span class="w-n">Kode</span><span class="w-k">·</span><span class="w-n">DSH</span></span>
+            <span class="cam"><i class="lens"></i></span>
+            <span class="wing r"><span class="w-k">5h</span><i class="dot c-mint"></i><span class="num w-n">62</span><i class="dot c-blue"></i><span class="num w-n">88</span><i class="dot c-vio"></i><span class="num w-n">12</span></span>
+          </button>
+          <div class="notch-hint">已折叠 · 点击刘海展开</div>
+
+          <div class="panel" id="panel-c">
+            <div class="p-head">
+              <span class="p-title">Kode · DSH 明细</span>
+              <span class="badge">示例数据</span>
+              <span class="p-time num">10:42 更新</span>
+            </div>
+            <div class="p-scroll">
+
+              <section class="blk">
+                <div class="blk-h"><span>Token 摘要</span><span class="blk-sub">近 7 天 · 输入 + 输出 + 缓存</span></div>
+                <div class="cells">
+                  <div class="cell"><div class="k">总计</div><div class="v num">2,846,120</div></div>
+                  <div class="cell"><div class="k"><i class="sw in"></i>输入 56.7%</div><div class="v num">1,612,480</div></div>
+                  <div class="cell"><div class="k"><i class="sw out"></i>输出 14.7%</div><div class="v num">418,350</div></div>
+                  <div class="cell"><div class="k"><i class="sw cache"></i>缓存 28.6%</div><div class="v num">815,290</div></div>
+                </div>
+                <div class="stack" style="margin-top:9px" role="img" aria-label="输入 56.7%，输出 14.7%，缓存读取 28.6%">
+                  <i class="in" style="width:56.66%"></i><i class="out" style="width:14.70%"></i><i class="cache" style="width:28.64%"></i>
+                </div>
+              </section>
+
+              <section class="blk">
+                <div class="blk-h"><span>订阅额度</span><span class="blk-sub">5h / 周 · 重置时间</span></div>
+                <div class="msubs">
+                  <div class="msub">
+                    <div class="h"><i class="dot c-mint"></i><span>Codex</span><span class="num">128.50 cr</span></div>
+                    <div class="p">Pro · 月付</div>
+                    <div class="mrow"><span>5h</span><span class="bar"><i class="c-mint" style="width:62%"></i></span><span class="num">62%</span></div>
+                    <div class="mrow"><span>周</span><span class="bar"><i class="c-mint" style="width:41%"></i></span><span class="num">41%</span></div>
+                    <div class="mrow"><span class="rr num">14:20 · 周一 09:00</span></div>
+                  </div>
+                  <div class="msub">
+                    <div class="h"><i class="dot c-blue"></i><span>Claude</span><span class="num">¥0.00</span></div>
+                    <div class="p">Team · 席位 12/20</div>
+                    <div class="mrow"><span>5h</span><span class="bar"><i class="c-blue" style="width:88%"></i></span><span class="num">88%</span></div>
+                    <div class="mrow"><span>周</span><span class="bar"><i class="c-blue" style="width:67%"></i></span><span class="num">67%</span></div>
+                    <div class="mrow"><span class="rr num">16:05 · 周一 09:00</span></div>
+                  </div>
+                  <div class="msub">
+                    <div class="h"><i class="dot c-vio"></i><span>CodeBuddy</span><span class="num">36.20 cr</span></div>
+                    <div class="p">Lite · 月付</div>
+                    <div class="mrow"><span>5h</span><span class="bar"><i class="c-vio" style="width:12%"></i></span><span class="num">12%</span></div>
+                    <div class="mrow"><span>周</span><span class="bar"><i class="c-vio" style="width:9%"></i></span><span class="num">9%</span></div>
+                    <div class="mrow"><span class="rr num">11:40 · 周一 09:00</span></div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="blk">
+                <div class="blk-h"><span>明细</span><span class="blk-sub">近 7 条 · 表内滚动</span></div>
+                <div class="tbl-wrap">
+                  <table class="tbl">
+                    <colgroup>
+                      <col style="width:9%"><col style="width:15%"><col style="width:15%"><col style="width:13%">
+                      <col style="width:13%"><col style="width:11%"><col style="width:13%"><col style="width:11%">
+                    </colgroup>
+                    <thead>
+                      <tr>
+                        <th>时间</th><th>Agent</th><th>模型</th><th>订阅</th>
+                        <th class="n"><i class="sw in"></i>输入</th>
+                        <th class="n"><i class="sw out"></i>输出</th>
+                        <th class="n"><i class="sw cache"></i>缓存</th>
+                        <th class="n">费用</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr><td class="num">10:41</td><td class="a">缺陷定位</td><td>GPT-6</td><td>Claude</td><td class="n num">128,400</td><td class="n num">38,210</td><td class="n num">41,300</td><td class="n num">¥2.86</td></tr>
+                      <tr><td class="num">10:33</td><td class="a">代码审查</td><td>Sonnet</td><td>Codex</td><td class="n num">64,120</td><td class="n num">12,480</td><td class="n num">22,900</td><td class="n num">¥0.74</td></tr>
+                      <tr><td class="num">10:20</td><td class="a">回归验证</td><td>Sonnet</td><td>Claude</td><td class="n num">31,800</td><td class="n num">9,120</td><td class="n num">8,400</td><td class="n num">¥0.41</td></tr>
+                      <tr><td class="num">10:06</td><td class="a">索引构建</td><td>MiniMax M4</td><td>Codex</td><td class="n num">96,500</td><td class="n num">4,300</td><td class="n num">52,700</td><td class="n num">¥0.58</td></tr>
+                      <tr><td class="num">09:52</td><td class="a">缺陷定位</td><td>GPT-6</td><td>Claude</td><td class="n num">142,900</td><td class="n num">44,600</td><td class="n num">61,200</td><td class="n num">¥3.32</td></tr>
+                      <tr><td class="num">09:41</td><td class="a">代码审查</td><td>Sonnet</td><td>CodeBuddy</td><td class="n num">18,700</td><td class="n num">6,240</td><td class="n num">5,100</td><td class="n num">¥0.22</td></tr>
+                      <tr><td class="num">09:27</td><td class="a">回归验证</td><td>Sonnet</td><td>Codex</td><td class="n num">22,400</td><td class="n num">7,880</td><td class="n num">9,600</td><td class="n num">¥0.31</td></tr>
+                    </tbody>
+                    <tfoot>
+                      <tr><td colspan="4">近 7 条合计</td><td class="n num">504,820</td><td class="n num">122,830</td><td class="n num">201,200</td><td class="n num">¥8.44</td></tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </section>
+
+              <div class="two">
+                <div>
+                  <div class="blk-h"><span>活动</span><span class="blk-sub">最近 5 条</span></div>
+                  <div class="act"><span class="num t">10:42</span><span class="x"><b>缺陷定位 Agent</b> 完成 · 输出 38,210</span></div>
+                  <div class="act"><span class="num t">10:15</span><span class="x"><b>Claude</b> 5h 已用 88% · 触发提醒</span></div>
+                  <div class="act"><span class="num t">09:58</span><span class="x"><b>回归验证 Agent</b> 进入队列 · pad-01</span></div>
+                  <div class="act"><span class="num t">09:30</span><span class="x"><b>Codex</b> 周窗口 41% · 正常</span></div>
+                  <div class="act"><span class="num t">09:02</span><span class="x"><b>缓存读取</b> 815,290 · 占 28.6%</span></div>
+                </div>
+                <div>
+                  <div class="blk-h"><span>Agent / 模型 / 设备</span><span class="blk-sub">2 运行中</span></div>
+                  <div class="grp-h">Agent<span class="num">近 7 天 Token</span></div>
+                  <div class="r r3"><span class="n">缺陷定位</span><span class="chip on">运行中</span><span class="num v">1,012,300</span></div>
+                  <div class="r r3"><span class="n">代码审查</span><span class="chip on">运行中</span><span class="num v">812,400</span></div>
+                  <div class="r r3"><span class="n">回归验证</span><span class="chip q">排队</span><span class="num v">384,440</span></div>
+                  <div class="r r3"><span class="n">索引构建</span><span class="chip off">空闲</span><span class="num v">636,980</span></div>
+                  <div class="grp-h">模型<span class="num">占比</span></div>
+                  <div class="r r3"><span class="n">GPT-6</span><span class="m num">35.6%</span><span class="num v">1,012,300</span></div>
+                  <div class="r r3"><span class="n">Sonnet</span><span class="m num">42.1%</span><span class="num v">1,196,840</span></div>
+                  <div class="r r3"><span class="n">MiniMax M4</span><span class="m num">22.4%</span><span class="num v">636,980</span></div>
+                  <div class="grp-h">设备<span class="num">3 台</span></div>
+                  <div class="r r3"><span class="n">本机 · MacBook Pro 14</span><span class="chip on">在线</span><span class="num v">2 Agent</span></div>
+                  <div class="r r3"><span class="n">构建机 · mini-02</span><span class="chip on">在线</span><span class="num v">0 Agent</span></div>
+                  <div class="r r3"><span class="n">测试机 · pad-01</span><span class="chip off">离线</span><span class="num v">0 Agent</span></div>
+                </div>
+              </div>
+
+              <details class="sec">
+                <summary>趋势 · 每日 Token<span class="sum-meta num">7 天 · 2,846,120</span></summary>
+                <div class="sec-body">
+                  <div class="trend">
+                    <div class="tcol"><div class="tbar"><i class="in" style="height:25px"></i><i class="out" style="height:6px"></i><i class="cache" style="height:13px"></i></div><div class="tval num">310,400</div><div class="tlab num">12/02</div></div>
+                    <div class="tcol"><div class="tbar"><i class="in" style="height:34px"></i><i class="out" style="height:9px"></i><i class="cache" style="height:17px"></i></div><div class="tval num">428,900</div><div class="tlab num">12/03</div></div>
+                    <div class="tcol"><div class="tbar"><i class="in" style="height:41px"></i><i class="out" style="height:10px"></i><i class="cache" style="height:21px"></i></div><div class="tval num">512,300</div><div class="tlab num">12/04</div></div>
+                    <div class="tcol"><div class="tbar"><i class="in" style="height:30.5px"></i><i class="out" style="height:7.7px"></i><i class="cache" style="height:15.8px"></i></div><div class="tval num">386,700</div><div class="tlab num">12/05</div></div>
+                    <div class="tcol"><div class="tbar"><i class="in" style="height:35.9px"></i><i class="out" style="height:9px"></i><i class="cache" style="height:18.1px"></i></div><div class="tval num">447,200</div><div class="tlab num">12/06</div></div>
+                    <div class="tcol"><div class="tbar"><i class="in" style="height:32.3px"></i><i class="out" style="height:8.2px"></i><i class="cache" style="height:16.5px"></i></div><div class="tval num">402,600</div><div class="tlab num">12/07</div></div>
+                    <div class="tcol now"><div class="tbar"><i class="in" style="height:28px"></i><i class="out" style="height:8.6px"></i><i class="cache" style="height:13.4px"></i></div><div class="tval num">358,020</div><div class="tlab num">12/08</div></div>
+                  </div>
+                </div>
+              </details>
+
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="art-spec">面板 520pt · 面板最大高 640pt（内滚动）· 明细表高 216pt（内滚动）· 菜单栏 37pt · 刘海中心 132pt · 小翼 132pt × 2</div>
+    </section>
+
+  </div>
+
+  <p class="foot">
+    <b>数据口径（示例）：</b>Token 总计 = 输入 + 输出 + 缓存读取；近 7 天每日合计 2,846,120；模型与 Agent 明细同源求和一致；时间基准 10:42，剩余时间按重置时刻推算。<br>
+    <b>三方案差异：</b>A 以 Token 总计领衔的单列分区；B 以 5h 环形额度与剩余时间领衔；C 以明细表领衔、摘要与额度压缩为顶部条。三者面板宽度 360 / 400 / 520pt，刘海与小翼几何一致。
+  </p>
+</div>
+
+<script>
+(function () {
+  var arts = Array.prototype.slice.call(document.querySelectorAll('.art'));
+  var fitBtn = document.getElementById('fit');
+  var fitOn = window.innerWidth < 520;
+  fitBtn.setAttribute('aria-pressed', String(fitOn));
+  fitBtn.textContent = fitOn ? '实际尺寸' : '适应宽度';
+
+  function setOpen(art, open) {
+    var panel = art.querySelector('.panel');
+    var notch = art.querySelector('.notch');
+    var btn = art.querySelector('.art-toggle');
+    panel.hidden = !open;
+    notch.setAttribute('aria-expanded', open ? 'true' : 'false');
+    art.classList.toggle('is-collapsed', !open);
+    if (btn) btn.textContent = open ? '收起面板' : '展开面板';
+    applyFit();
+  }
+
+  function applyFit() {
+    arts.forEach(function (art) {
+      var stage = art.querySelector('.stage');
+      var dev = art.querySelector('.device');
+      dev.style.transform = '';
+      dev.style.transformOrigin = '';
+      stage.style.height = '';
+      if (!fitOn) return;
+      var avail = stage.clientWidth;
+      var w = dev.offsetWidth;
+      if (avail < w) {
+        var s = avail / w;
+        dev.style.transformOrigin = 'top left';
+        dev.style.transform = 'scale(' + s.toFixed(4) + ')';
+        stage.style.height = Math.ceil(dev.offsetHeight * s) + 'px';
+      }
+    });
+  }
+
+  arts.forEach(function (art) {
+    art.querySelector('.notch').addEventListener('click', function () {
+      setOpen(art, art.querySelector('.panel').hidden);
+    });
+    art.querySelector('.art-toggle').addEventListener('click', function () {
+      setOpen(art, art.querySelector('.panel').hidden);
+    });
+    art.querySelectorAll('details').forEach(function (d) {
+      d.addEventListener('toggle', applyFit);
+    });
+  });
+
+  document.getElementById('expand-all').addEventListener('click', function () {
+    arts.forEach(function (a) { setOpen(a, true); });
+  });
+  document.getElementById('collapse-all').addEventListener('click', function () {
+    arts.forEach(function (a) { setOpen(a, false); });
+  });
+  fitBtn.addEventListener('click', function () {
+    fitOn = !fitOn;
+    fitBtn.setAttribute('aria-pressed', fitOn ? 'true' : 'false');
+    fitBtn.textContent = fitOn ? '实际尺寸' : '适应宽度';
+    applyFit();
+  });
+
+  window.addEventListener('resize', applyFit);
+  applyFit();
+})();
+</script>
+</body>
+</html>
