@@ -5,6 +5,7 @@
     }, host)
     const value = await parseHostJson(response)
     if (!response.ok) {
+      if (body?.action === 'handoff-pending' && value.error === 'Unknown operation') return { pending: [] }
       if (body?.action === 'handoff-skill' && value.error === 'Unknown operation') throw new Error('更新此主机的 Kode 插件后即可执行技能交接。')
       throw new Error(value.error || '操作失败，请重试。')
     }

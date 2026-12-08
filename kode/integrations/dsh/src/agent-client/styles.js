@@ -1014,6 +1014,12 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-settings-card:is(.kode-agent-list-card,.kode-hub-sources-card,.kode-ssh-hosts-card)>.kode-agent-rows>.kode-agent-row+.kode-agent-row{border-top:.5px solid var(--dsw-alias-border-l2)}
 .kode-settings-card>.kode-personalization{height:auto;overflow:visible}
 .kode-handoff-body .kode-field{margin-bottom:12px}
+.kode-handoff-mode{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+.kode-handoff-mode .kode-config-note{margin:0}
+.kode-handoff-mode .kode-segmented>button[aria-pressed=true]{background:var(--dsw-alias-bg-surface-l1,var(--dsw-alias-bg-module-platform));color:var(--dsw-alias-label-primary);box-shadow:0 1px 2px rgba(0,0,0,.2)}
+.kode-handoff-mode .kode-segmented>button:disabled{opacity:.55;cursor:default}
+.kode-handoff-pending{display:grid;gap:6px;margin-bottom:12px}
+.kode-handoff-pending-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .kode-handoff-model{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 12px}.kode-handoff-model>.kode-field:only-child{grid-column:1/-1}
 @media(max-width:480px){.kode-handoff-model{grid-template-columns:minmax(0,1fr)}}
 .kode-handoff-body>.kode-config-note{margin:0}

@@ -6,6 +6,7 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Arc, time::Duration};
 
 const FIRST_RUNTIME_ID: u64 = 1 << 40;
@@ -517,6 +518,8 @@ impl Registry {
         let mut body = json!({"runtime":runtime,"id":request_id,"session_id":session,"kind":kind,"payload":payload});
         let fingerprint = serde_json::to_string(&body)?;
         body["expires_at"] = json!(crate::now_ms() + 30000);
+        let dsh_creation = runtime == "dsh" && kind == "create_session";
+        let handoff_creation = dsh_creation && request_id.starts_with("handoff:") && request_id.ends_with(":create");
         {
             let guard = self.db.lock();
             let db = guard.as_ref().context("runtime unavailable")?;
@@ -534,21 +537,22 @@ impl Registry {
                 if status == "done" {
                     let raw = result.as_deref().context("missing runtime result")?;
                     let receipt: Value = serde_json::from_str(raw)?;
-                    let malformed = invalid_dsh_creation(runtime, kind, &receipt["value"]);
-                    let failed = receipt["error"].is_string() || malformed;
-                    if runtime == "dsh" && kind == "create_session" && failed {
+                    if dsh_creation && (receipt["error"].is_string() || incomplete_creation(&receipt["value"])) {
+                        if handoff_creation {
+                            if let Some(recovered) = recover_dsh_creation(db, request_id, &payload, &receipt)? {
+                                return Ok(recovered);
+                            }
+                        }
                         // Creation submits no task and dsh derives its session ID from
-                        // this request ID. Only a new Host boot can recover a partial
-                        // creation, including legacy empty receipts. Complete successful
-                        // receipts and all other commands never replay.
+                        // this request ID. Without a published reservation, only a new
+                        // Host boot may finish the incomplete creation.
                         let (boot, seen): (String, u64) = db.query_row("SELECT boot,seen FROM runtime_hosts WHERE runtime=?1", [runtime], |r| Ok((r.get(0)?, r.get(1)?)))?;
                         if boot == prior_boot || crate::now_ms().saturating_sub(seen) > 15000 {
-                            if malformed { bail!("Incomplete dsh creation receipt; update and reconnect the Host, then retry the same request identity") }
-                            return decode_result(raw);
+                            return decode_result(receipt, dsh_creation);
                         }
                         db.execute("UPDATE runtime_commands SET boot=?2,body=?3,status='queued',result=NULL WHERE id=?1", params![request_id, boot, serde_json::to_string(&body)?])?;
                     } else {
-                        return decode_result(raw);
+                        return decode_result(receipt, dsh_creation);
                     }
                 }
             } else {
@@ -592,9 +596,13 @@ impl Registry {
                     |r| r.get(0),
                 )?;
                 if let Some(result) = result {
-                    let value = decode_result(&result)?;
-                    if invalid_dsh_creation(runtime, kind, &value) { bail!("runtime did not return the created session identity; retry with the same request after updating the Host") }
-                    return Ok(value);
+                    let receipt = serde_json::from_str(&result)?;
+                    if handoff_creation {
+                        if let Some(recovered) = recover_dsh_creation(db, request_id, &payload, &receipt)? {
+                            return Ok(recovered);
+                        }
+                    }
+                    return decode_result(receipt, dsh_creation);
                 }
             }
             let now = tokio::time::Instant::now();
@@ -611,6 +619,21 @@ impl Registry {
     pub fn find(&self, runtime: &str, native: &str) -> Option<u64> {
         let guard = self.db.lock();
         guard.as_ref()?.query_row("SELECT id FROM runtime_sessions WHERE runtime=?1 AND native_id=?2", [runtime, native], |r| r.get(0)).optional().ok().flatten()
+    }
+
+    /// Whether a recovered target has activity unrelated to its first input.
+    pub(crate) fn recovered_handoff_in_use(&self, id: u64, input_id: &str) -> Result<bool> {
+        let guard = self.db.lock();
+        let db = guard.as_ref().context("runtime unavailable")?;
+        // An already queued handoff resumes through its original input receipt.
+        // Other activity belongs to the person who opened the recovered target.
+        Ok(db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM runtime_commands WHERE id=?2)
+                AND (EXISTS(SELECT 1 FROM runtime_sessions WHERE id=?1 AND json_extract(dto, '$.status')='busy')
+                  OR EXISTS(SELECT 1 FROM runtime_events WHERE session_id=?1 AND kind IN ('message','tool_use')))",
+            params![id, input_id],
+            |row| row.get(0),
+        )?)
     }
 
     /// Resolve a session across TUI (`gui`) and `dsh` by native id, CLI
@@ -980,17 +1003,64 @@ impl Registry {
         }
     }
 }
-fn invalid_dsh_creation(runtime: &str, kind: &str, value: &Value) -> bool {
-    runtime == "dsh" && kind == "create_session"
-        && (value["id"].as_u64().is_none_or(|id| id == 0)
-            || value["runtime_session_id"].as_str().is_none_or(|id| id.is_empty()))
+fn incomplete_creation(value: &Value) -> bool {
+    value["id"].as_u64().is_none_or(|id| id == 0)
+        || value["runtime_session_id"].as_str().is_none_or(str::is_empty)
 }
-fn decode_result(raw: &str) -> Result<Value> {
-    let value: Value = serde_json::from_str(raw)?;
-    if let Some(error) = value["error"].as_str() {
+
+fn recover_dsh_creation(
+    db: &Connection,
+    request_id: &str,
+    payload: &Value,
+    receipt: &Value,
+) -> Result<Option<Value>> {
+    let value = &receipt["value"];
+    if let Some(error) = receipt["error"].as_str() {
+        // Older Hosts could settle with a 413 from a full publish after the
+        // target was configured and flushed. Earlier creation errors still fail.
+        if error != "Kode backend returned invalid JSON (HTTP 413, /api/v1/messaging/runtime/publish)"
+            && error != "Backend did not allocate the created session routing identity"
+            && error != "Partial session already has activity; inspect it before retrying creation"
+        {
+            return Ok(None);
+        }
+    } else if !incomplete_creation(value) {
+        return Ok(None);
+    }
+    let prefix = if payload["publish_empty_session"] == true { "mobile-open" } else { "mobile" };
+    let native = format!("{prefix}-{:x}", Sha256::digest(request_id.as_bytes()));
+    if value["runtime_session_id"].as_str().is_some_and(|id| !id.is_empty() && id != native) {
+        return Ok(None);
+    }
+    let published: Option<(u64, String)> = db
+        .query_row(
+            "SELECT id,dto FROM runtime_sessions WHERE runtime='dsh' AND native_id=?1",
+            [&native],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((id, dto)) = published else { return Ok(None) };
+    let dto: Value = serde_json::from_str(&dto)?;
+    if value["id"].as_u64().is_some_and(|prior| prior != 0 && prior != id) {
+        return Ok(None);
+    }
+    if payload["cwd"].as_str().is_none_or(|cwd| dto["cwd"] != cwd)
+        || payload["backend_key"].as_str().is_none_or(|key| dto["runtime_backend_key"] != key)
+    {
+        bail!("The recovered DSH session no longer matches the requested workspace or Agent");
+    }
+    Ok(Some(json!({"id":id,"runtime_session_id":native,"recovered":true})))
+}
+
+fn decode_result(receipt: Value, dsh_creation: bool) -> Result<Value> {
+    if let Some(error) = receipt["error"].as_str() {
         bail!("{error}")
-    };
-    Ok(value["value"].clone())
+    }
+    let value = receipt["value"].clone();
+    if dsh_creation && incomplete_creation(&value) {
+        bail!("Incomplete dsh creation receipt; reconnect the Host and retry the same request identity")
+    }
+    Ok(value)
 }
 
 pub async fn command(

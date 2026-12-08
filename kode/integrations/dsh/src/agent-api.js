@@ -163,13 +163,14 @@ export function registerAgentApi(ctx, service) {
         const sessionId = query.get('session_id')
         const configurationOnly = query.get('configuration') === '1'
         const metadataOnly = query.get('metadata') === '1' && !configurationOnly && !query.has('skills')
+        const profilesOnly = query.get('profiles_only') === '1'
         const agent = sessionId ? ctx.agents.get(sessionId) : undefined
         const binding = sessionId ? profiles.binding(sessionId) : undefined
         const storedRow = sessionId && !agent ? await readNativeSessionSummary(ctx, sessionId) : undefined
         const stored = storedRow?.projections?.values?.modelSelection
         const selection = agent ? selected(agent) : stored?.pending ?? stored?.next ?? stored?.lastUsed ?? ctx.agentDefaultModel.currentSelection()
         const canChangeAgent = agent ? agent.status === 'idle' && !(positionOf(agent)?.lastTurn > 0) : storedRow?.blank === true
-        const choosing = !configurationOnly && (!sessionId || canChangeAgent)
+        const choosing = !profilesOnly && !configurationOnly && (!sessionId || canChangeAgent)
         const presented = (service.appearance?.profilesView() ?? profiles.list()).filter(available)
         const cwd = agent?.session.header?.cwd ?? storedRow?.cwd
         if (query.get('refresh') === '1') executables.clear()
@@ -191,7 +192,7 @@ export function registerAgentApi(ctx, service) {
         const modelHint = configurationOnly ? probeModel ?? defaultPreference?.model ?? profile?.defaultModel : selection?.provider === profileRoute(profile?.id) ? selection.model : undefined
         let models = [], modelError, defaultModelSelection
         const modelStarted = performance.now()
-        try { if (!metadataOnly && profile && available(profile)) models = await modelsFor(profile, catalog, modelHint) } catch (error) { modelError = error.message }
+        try { if (!metadataOnly && !profilesOnly && profile && available(profile)) models = await modelsFor(profile, catalog, modelHint) } catch (error) { modelError = error.message }
         const modelsMs = Math.round(performance.now()-modelStarted)
         if (modelsMs >= 250) ctx.logger?.info?.('[kode-startup] agent-directory model-discovery ms=%d total_ms=%d type=%s', modelsMs, Math.round(performance.now()-started), profile?.type ?? 'none')
         if (configurationOnly && !probeModel && profile && models.length) {
@@ -200,7 +201,7 @@ export function registerAgentApi(ctx, service) {
         }
         const policy = agent?.ctx?.get('sandboxPolicy')?.resolve({ session: agent.session })
         const visibleProfile = profile && (service.appearance?.profileView(profile, sessionId, appearanceIndex) ?? profile)
-        const skills = query.get('skills') === '1' && profile && available(profile) ? await adapter.listSkills(profileRoute(profile.id), profile, cwd) : undefined
+        const skills = !profilesOnly && query.get('skills') === '1' && profile && available(profile) ? await adapter.listSkills(profileRoute(profile.id), profile, cwd) : undefined
         const fastState = agent ? ctx.sessionProjections.stateOf(agent.session, 'kodeFast') : storedRow?.projections?.values?.kodeFast
         const selectedModel = models.find(row => row.id === selection?.model || row.aliases?.includes(selection?.model))
         const displaySelection = selectedModel ? { ...selection, model: selectedModel.id } : selection

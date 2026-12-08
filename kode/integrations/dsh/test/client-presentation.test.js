@@ -467,15 +467,15 @@ test('handoff excludes the current Agent and keeps the dialog outside the sessio
     currentProfile: { id: 'codex', name: 'Codex', type: 'codex' }, selectedProfileId: 'codex', supportedTypes: ['codex', 'claude'],
     profiles: [{ id: 'codex', name: 'Codex', type: 'codex' }, { id: 'claude', name: 'Claude', type: 'claude' }], selection: { provider: 'kode-agent-codex', model: 'fixture' }, models: [],
   }
+  let renderOverlay = true
   const c = client(undefined, { agentDirectory }, {}, {}, {
-    useState: value => [value === null ? { sessionId: 'native', host: 'local' } : value, () => {}],
+    useState: value => [renderOverlay ? { sessionId: 'native', host: 'local' } : value, () => {}],
   })
   const props = { sessionId: 'native', sessions: c.ctx.sessions, slots: c.ctx.slots }
-  const render = () => c.entryById('kode-handoff-dialog')(props)
-  const first = render()
-  first.type(first.props)
+  const dialog = c.entryById('kode-handoff-dialog')(props)
+  renderOverlay = false
+  dialog.type(dialog.props)
   await new Promise(resolve => setImmediate(resolve))
-  const dialog = render()
   const tree = dialog.type(dialog.props)
   const select = findNode(tree, node => node.props?.label === '目标 Agent')
   assert.deepEqual(Array.from(select.props.options, option => option.value), ['', 'claude'])
@@ -2707,28 +2707,39 @@ test('handoff picks the target Agent model and effort from its own defaults and 
     claude: { selectedProfileId: 'claude', defaultModelSelection: { model: 'opus' }, models: [{ id: 'opus', name: 'Opus' }, { id: 'sonnet', name: 'Sonnet', reasoningEfforts: [{ id: 'high' }] }] },
   }
   const state = [], refs = []
-  let at = 0, current = 'local'
+  let at = 0, current = 'local', identity = 0, previous = []
   const scope = {
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }), React: { Fragment: 'fragment', useMemo: fn => fn(), useCallback: fn => fn },
-    Modal: 'modal', Button: 'button', SelectField: 'select', StateDot: 'dot', Failure: 'failure', crypto: { randomUUID: () => 'request-1' },
+    Modal: 'modal', Button: 'button', SelectField: 'select', StateDot: 'dot', Failure: 'failure', AbortController, crypto: { randomUUID: () => 'request-' + ++identity },
     useState: initial => { const i = at++; if (!(i in state)) state[i] = initial; return [state[i], value => { state[i] = typeof value === 'function' ? value(state[i]) : value }] },
-    useRef: value => (refs[at] ??= { current: value }), useEffect: fn => fn(), useSyncExternalStore: (_subscribe, get) => get(),
-    useDirectory: () => ({ data: { currentProfile: { id: 'dsh' }, supportedTypes: ['codex', 'claude'], profiles: [{ id: 'dsh', type: 'dsh' }, { id: 'codex', name: 'Codex', type: 'codex' }, { id: 'claude', name: 'Claude', type: 'claude' }] } }),
-    directory: (_id, host, settings, profileId) => {
+    useRef: value => (refs[at++] ??= { current: value }), useEffect: fn => fn(), useSyncExternalStore: (_subscribe, get) => get(),
+    directory: (id, host, settings, profileId, profilesOnly) => {
+      if (id === 'source') {
+        assert.equal(profilesOnly, true)
+        return { subscribe: () => () => {}, load: async () => {}, getSnapshot: () => ({ data: { selectedProfileId: 'dsh', supportedTypes: ['codex', 'claude'], profiles: [{ id: 'dsh', type: 'dsh' }, { id: 'codex', name: 'Codex', type: 'codex' }, { id: 'claude', name: 'Claude', type: 'claude' }] } }) }
+      }
       assert.equal(`${host}:${settings}`, 'ssh:true')
       if (!stores.has(profileId)) stores.set(profileId, { subscribe: () => () => {}, getSnapshot: () => ({ data: targets[profileId], busy: false, error: '' }), load: async () => {} })
       return stores.get(profileId)
     },
-    hubCall: async (body, host) => { calls.push({ ...body, host }); return { sessionId: 'target-session' } },
+    hubCall: async (body, host) => {
+      if (body.action === 'handoff-pending') return { pending: previous }
+      calls.push({ ...body, host }); return { sessionId: 'target-session' }
+    },
     get transport() { return { current } }, switchHost: async (host, target) => { switched.push([host, { ...target }]) }, showShared() {},
   }
   vm.runInNewContext(source.slice(source.indexOf('  function handoffModelChoice'), source.indexOf('  function InterfaceSettingsBody')), scope)
   let closed = 0
   const render = () => { at = 0; return scope.HandoffDialog({ sessionId: 'source', sessions: {}, host: 'ssh', close: () => closed++ }) }
   const field = (tree, label) => findNode(tree, node => node.type === 'select' && node.props.label === label)
-  const submit = async tree => { tree.props.footer.children[1].props.onClick(); for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve)) }
+  const modeButton = (tree, label) => findNode(tree, node => node.type === 'button' && node.children[0] === label)
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  const submit = async tree => { assert.equal(tree.props.footer.children[1].props.disabled, false); tree.props.footer.children[1].props.onClick(); await flush() }
+  const reopen = async () => { state.length = refs.length = 0; render(); await flush(); return render() }
 
-  let tree = render()
+  let tree = await reopen()
+  assert.equal(modeButton(tree, '迁移').props['aria-pressed'], true)
+  assert.equal(modeButton(tree, '技能').props['aria-pressed'], false)
   assert.equal(field(tree, '模型'), undefined, 'models appear only after an Agent is chosen')
   field(tree, '目标 Agent').props.onChange('codex'); tree = render()
   assert.equal(field(tree, '模型').props.value, 'gpt-b', 'inherits the target default model')
@@ -2743,17 +2754,50 @@ test('handoff picks the target Agent model and effort from its own defaults and 
   field(tree, '目标 Agent').props.onChange('claude'); tree = render()
   assert.equal(field(tree, '模型').props.value, 'opus'); assert.equal(field(tree, '推理强度'), undefined, 'models without efforts hide the effort field')
   await submit(tree)
-  assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify({ action: 'handoff-skill', sessionId: 'source', profileId: 'claude', requestId: 'request-1', model: 'opus', host: 'ssh' }))
+  assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify({ action: 'handoff', sessionId: 'source', profileId: 'claude', requestId: 'request-1', model: 'opus', host: 'ssh' }))
   assert.equal(JSON.stringify(switched), '[["ssh",{"sessionId":"target-session"}]]', 'opens the target through the host navigation chain')
   assert.equal(closed, 1)
 
-  // A person who moved to another host while the handoff ran stays there.
+  tree = await reopen()
   field(tree, '目标 Agent').props.onChange('codex'); tree = render()
+  scope.hubCall = async body => {
+    if (body.action === 'handoff-pending') return { pending: previous }
+    calls.push(body); throw new Error('Try again')
+  }
+  await submit(tree); tree = render(); await flush(); tree = render()
+  const migration = calls.at(-1)
+  await submit(tree); tree = render(); await flush(); tree = render()
+  assert.deepEqual(calls.at(-1), migration)
+  // A person who moved to another host during handoff stays there. Once the
+  // operation succeeds, opening it again does not submit another handoff.
+  modeButton(tree, '技能').props.onClick(); tree = render()
+  assert.equal(modeButton(tree, '技能').props['aria-pressed'], true)
   scope.hubCall = async body => { calls.push(body); current = 'other'; return { sessionId: 'later' } }
   await submit(tree); tree = render()
-  assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify({ action: 'handoff-skill', sessionId: 'source', profileId: 'codex', requestId: 'request-1', model: 'gpt-b', reasoningEffort: 'high' }))
+  assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify({ action: 'handoff-skill', sessionId: 'source', profileId: 'codex', requestId: 'request-3', model: 'gpt-b', reasoningEffort: 'high' }))
   assert.equal(switched.length, 1); assert.equal(closed, 1)
   assert.equal(findNode(tree, node => node.type === 'failure').props.text, '交接已完成，请切回原主机查看目标会话。')
+  current = 'ssh'
+  const beforeOpen = calls.length
+  await submit(tree)
+  assert.equal(calls.length, beforeOpen)
+  assert.equal(switched.at(-1)[1].sessionId, 'later')
+
+  previous = [{ requestId: 'old-request', targetName: 'Claude' }]
+  scope.hubCall = async body => {
+    if (body.action === 'handoff-pending') return { pending: previous }
+    calls.push(body); return { sessionId: 'recovered', existingConversation: true }
+  }
+  tree = await reopen()
+  modeButton(tree, '继续交接').props.onClick()
+  await flush(); tree = render()
+  assert.deepEqual(plain(calls.at(-1)), { action: 'handoff-retry', sessionId: 'source', requestId: 'old-request' })
+  assert.equal(switched.length, 2, 'an already used target waits for an explicit open')
+  assert.equal(tree.props.footer.children[1].children[0], '打开会话')
+  const requests = calls.length
+  await submit(tree)
+  assert.equal(calls.length, requests)
+  assert.equal(switched.at(-1)[1].sessionId, 'recovered')
 })
 
 test('MCP login read-back merges a partial row and status reads cannot overwrite or spin', async () => {

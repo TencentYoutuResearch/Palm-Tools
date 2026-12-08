@@ -619,6 +619,23 @@ its existing administrator bearer; session-scoped agent credentials receive 403.
   operation is never automatically re-executed with another identity. Source
   history is preserved. Tools, hidden reasoning and peer-originated input are
   excluded; attachments are not transferred.
+- `POST /api/v1/messaging/workbench/handoff/history` accepts the same identity
+  fields and `history: {cwd, title, transcript, truncated}` for DSH to DSH
+  handoffs. The authenticated Host reads the source conversation without
+  resuming its Agent, then sends up to 48,000 UTF-8 bytes of recent user and
+  assistant text, reserving room for the latest user request. The target drafts
+  a brief and continues in the same workspace.
+  Both transcript routes share a request identity and keep the first snapshot
+  on retries. A legacy DSH creation receipt can be recovered from its published
+  session when the deterministic ID, workspace and Agent match. The response
+  includes `existingConversation: true` if that session already has activity
+  and did not need a new prompt.
+- `GET /api/v1/messaging/workbench/handoff/pending?source_session_id=…&cwd=…`
+  lists pending DSH handoff identities and target names for the source. `POST`
+  to `/api/v1/messaging/workbench/handoff/retry` with
+  `{source:{source_session_id,cwd},request_id}` retries the stored request using
+  the same target, model, context and input identity. The Host can do this
+  without starting the source Agent or reading its history again.
 - `POST /api/v1/messaging/workbench/handoff/skill` accepts the same fields
   and a required nonblank Markdown `brief` of up to 12,000 UTF-8 bytes.
   DSH runs the bundled handoff skill in the source session before calling this

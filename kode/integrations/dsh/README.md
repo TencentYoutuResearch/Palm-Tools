@@ -879,14 +879,15 @@ adapter and holds no independent extension configuration.
   Outside Kode, the portable skill directories and installed Codex plugins are
   available normally; the other native plugin launch arguments apply in Kode.
   Existing processes may require a new session to discover changed packages.
-- **交接** in the DSH conversation panel runs the bundled `kode-handoff` skill
-  in the current Agent, inspired by [Matt Pocock's handoff](https://github.com/mattpocock/skills/blob/main/skills/productivity/handoff/SKILL.md).
-  The source Agent drafts a Markdown brief covering the task, decisions, progress
-  and next actions. Once the brief is ready, the backend sends it as the first
-  message of a new conversation with the chosen Agent on the same Host and workspace.
-  The brief is capped at 12,000 UTF-8 bytes. The source must be idle to start.
-  Retrying reuses the same source brief and target delivery. GUI and older callers
-  still use the bounded readable transcript route.
+- **交接** in the DSH conversation panel opens a new conversation on the same
+  Host and workspace. **迁移** is the default. The target Agent reads recent
+  saved text, writes a short brief, and continues the task even if the source
+  CLI is unavailable. **技能** runs the bundled `kode-handoff` skill in the
+  source conversation. The source Agent must be idle and prepares a Markdown
+  brief of up to 12,000 UTF-8 bytes for the target. Both modes preserve the
+  source conversation and reuse the same target and prompt on retry. Reopen
+  the dialog and choose **继续交接** to retry a staged request, or **打开会话**
+  if recovery finds that its target already has a conversation.
 
 Extension releases are kept while older runtime processes may still reference
 those snapshots. Native plugin packages must provide manifests compatible with

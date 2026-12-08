@@ -77,6 +77,9 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/workbench/agent-versions", post(agent_versions))
         .route("/api/v1/messaging/workbench/agent-hub", get(agent_hub).post(change_agent_hub))
         .route("/api/v1/messaging/workbench/handoff", post(handoff))
+        .route("/api/v1/messaging/workbench/handoff/history", post(handoff_history))
+        .route("/api/v1/messaging/workbench/handoff/pending", get(handoff_pending))
+        .route("/api/v1/messaging/workbench/handoff/retry", post(handoff_retry))
         .route("/api/v1/messaging/workbench/handoff/skill", post(handoff_skill))
         .route("/api/v1/messaging/model-usage", get(model_usage))
         .route("/api/v1/messaging/model-quota", get(model_quota))
@@ -1230,10 +1233,40 @@ async fn handoff(
     Json(input): Json<super::handoff::Request>,
 ) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
-    if input.brief.is_some() {
-        return Err(Error(StatusCode::BAD_REQUEST, "use the skill handoff endpoint for a brief".into()));
+    if input.brief.is_some() || input.history.is_some() {
+        return Err(Error(StatusCode::BAD_REQUEST, "use the handoff endpoint for prepared context".into()));
     }
     Ok(Json(super::handoff::execute(hub, input).await?))
+}
+
+async fn handoff_history(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Json(input): Json<super::handoff::Request>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    if input.history.is_none() || input.brief.is_some() {
+        return Err(Error(StatusCode::BAD_REQUEST, "handoff history required".into()));
+    }
+    Ok(Json(super::handoff::execute(hub, input).await?))
+}
+
+async fn handoff_pending(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Query(source): Query<super::handoff::Source>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(super::handoff::pending(&hub, source)?))
+}
+
+async fn handoff_retry(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Json(input): Json<super::handoff::Retry>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(super::handoff::retry(hub, input).await?))
 }
 
 async fn handoff_skill(
@@ -1242,7 +1275,7 @@ async fn handoff_skill(
     Json(input): Json<super::handoff::Request>,
 ) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
-    if input.brief.is_none() {
+    if input.brief.is_none() || input.history.is_some() {
         return Err(Error(StatusCode::BAD_REQUEST, "handoff brief required".into()));
     }
     Ok(Json(super::handoff::execute(hub, input).await?))

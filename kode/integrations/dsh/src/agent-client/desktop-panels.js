@@ -69,9 +69,22 @@
     return { models, model, efforts, effort }
   }
   function HandoffDialog({ sessionId, sessions, host, close }) {
-    const { data, error: directoryError } = useDirectory(sessionId, sessions, host)
+    const sourceStore = directory(sessionId, host, false, undefined, true)
+    const { data, error: directoryError } = useSyncExternalStore(sourceStore.subscribe, sourceStore.getSnapshot)
+    useEffect(() => { void sourceStore.load() }, [sourceStore])
+    const [mode, setMode] = useState('handoff')
     const [target, setTarget] = useState(''), [picked, setPicked] = useState({}), [busy, setBusy] = useState(false), [error, setError] = useState('')
-    const requestId = useRef(null)
+    const [pending, setPending] = useState(null), [completed, setCompleted] = useState(null)
+    const request = useRef(null), submitting = useRef(false)
+    useEffect(() => {
+      if (pending !== null) return
+      const stop = new AbortController()
+      void hubCall({ action: 'handoff-pending', sessionId }, host, undefined, stop.signal).then(
+        data => { if (!stop.signal.aborted) setPending({ rows: data.pending ?? [] }) },
+        error => { if (!stop.signal.aborted) setPending({ error: error.message }) },
+      )
+      return () => stop.abort()
+    }, [pending, host, sessionId])
     const current = data?.currentProfile?.id ?? data?.selectedProfileId
     const profiles = (data?.profiles ?? []).filter(profile => profile.id !== current && data?.supportedTypes?.includes(profile.type))
     const store = target ? directory(undefined, host, true, target) : null
@@ -83,14 +96,31 @@
     const targetData = targetState.data && (targetState.data.selectedProfileId ?? target) === target ? targetState.data : undefined
     const { models, model, efforts, effort } = handoffModelChoice(targetData, picked)
     const loadingModels = Boolean(target && !targetData && !targetState.error)
-    const choose = patch => { setPicked(previous => ({ ...previous, ...patch })); requestId.current = null }
-    const submit = async () => {
+    const choose = patch => { setPicked(previous => ({ ...previous, ...patch })); request.current = null }
+    const changeMode = next => {
+      if (mode === next) return
+      setMode(next)
+      setError('')
+      request.current = null
+    }
+    const submit = async pendingId => {
+      if (submitting.current) return
+      submitting.current = true
       setBusy(true); setError('')
-      const onScreen = transport?.current ?? 'local'
+      let result = completed
       try {
-        requestId.current ??= crypto.randomUUID()
-        const result = await hubCall({ action: 'handoff-skill', sessionId, profileId: target, requestId: requestId.current,
-          ...(model ? { model: model.id } : {}), ...(model && effort ? { reasoningEffort: effort } : {}) }, host)
+        const onScreen = transport?.current ?? 'local'
+        if (!result) {
+          if (pendingId) {
+            result = await hubCall({ action: 'handoff-retry', sessionId, requestId: pendingId }, host)
+          } else {
+            request.current ??= { action: mode, sessionId, profileId: target, requestId: crypto.randomUUID(),
+              ...(model ? { model: model.id } : {}), ...(model && effort ? { reasoningEffort: effort } : {}) }
+            result = await hubCall(request.current, host)
+          }
+          setCompleted(result)
+          if (result.existingConversation) return
+        }
         // If the person moved to another host while the handoff ran, leave them there.
         if ((transport?.current ?? 'local') !== onScreen) throw new Error('交接已完成，请切回原主机查看目标会话。')
         // Otherwise open the target on the host that ran the handoff through the transport's cold-session
@@ -99,27 +129,44 @@
         if (transport) await switchHost(host, { sessionId: result.sessionId })
         else { await sessions.refresh(); await avatarContext.get('uiWorkspace').openSession(result.sessionId) }
         close()
-      } catch (error) { setError(error.message) } finally { setBusy(false) }
+      } catch (error) {
+        setError(error.message)
+        if (!result) setPending(null)
+      } finally { submitting.current = false; setBusy(false) }
     }
     return h(Modal, { open: true, title: '用其他 Agent 继续', className: 'kode-handoff-dialog', closeLabel: '关闭', onClose: () => { if (!busy) close() },
-        description: '当前 Agent 会用交接技能整理目标、进度和待办，目标 Agent 将在同一工作区根据交接稿继续。',
+        description: completed?.existingConversation ? '目标会话已有对话，可以打开查看。' : completed ? '交接已完成，可以打开目标会话。' : undefined,
         footer: h(React.Fragment, null, h(Button, { variant: 'outline', disabled: busy, onClick: close }, '取消'),
-          h(Button, { disabled: busy || !target || loadingModels, variant: 'primary', onClick: () => void submit() },
-            busy ? h(React.Fragment, null, h(StateDot, { state: 'ongoing', size: 16, className: 'kode-status-dot' }), '正在交接…') : '开始交接')) },
+          h(Button, { disabled: busy || (!completed && (!pending?.rows || !target || loadingModels)), variant: 'primary', onClick: () => void submit() },
+            busy ? h(React.Fragment, null, h(StateDot, { state: 'ongoing', size: 16, className: 'kode-status-dot' }), '正在交接…') : completed ? '打开会话' : '开始交接')) },
         h('div', { className: 'kode-handoff-body', 'aria-busy': busy },
-          h(SelectField, { label: '目标 Agent', value: target, disabled: busy || !profiles.length, options: [{ value: '', label: profiles.length ? '选择 Agent' : data ? '暂无可交接的 Agent' : '正在读取 Agent…' }, ...profiles.map(profile => ({ value: profile.id, label: profile.name }))],
-            onChange: value => { if (value === target) return; setTarget(value); setPicked({}); requestId.current = null } }),
-          // A new target invalidates the previous model choices: keep the fields' place, block them, and say so.
-          target && (loadingModels
-            ? h('div', { className: 'kode-handoff-model kode-loading-overlay', 'aria-busy': true },
-              h(SelectField, { label: '模型', value: '', disabled: true, options: [{ value: '', label: '—' }], onChange() {} }),
-              h(SelectField, { label: '推理强度', value: '', disabled: true, options: [{ value: '', label: '—' }], onChange() {} }),
-              h('div', { className: 'kode-loading-cover', role: 'status' }, h(IconLoadingOutlineRegular, { size: 16, className: 'kode-spin', 'aria-hidden': true }), h('span', null, '正在读取此 Agent 的模型…')))
-            : models.length > 0 && h('div', { className: 'kode-handoff-model' },
-              h(SelectField, { label: '模型', value: model?.id ?? '', disabled: busy, options: models.map(row => ({ value: row.id, label: (row.name ?? row.id) + (row.id === targetData?.defaultModelSelection?.model ? '（默认）' : '') })),
-                onChange: id => choose({ model: id, reasoningEffort: undefined }) }),
-              efforts.length > 0 && h(SelectField, { label: '推理强度', value: effort ?? '', disabled: busy || efforts.length < 2, options: efforts.map(row => ({ value: row.id, label: row.name ?? row.id })),
-                onChange: id => choose({ model: model.id, reasoningEffort: id }) }))),
-          target && !loadingModels && !models.length && !targetState.error && h('p', { className: 'kode-config-note' }, '此 Agent 未公布可选模型，将使用它的默认模型。'),
-          h(Failure, { text: error || directoryError || (target && (targetState.error || targetData?.modelError)) })))
+          !completed && pending?.rows?.length > 0 && h('div', { className: 'kode-handoff-pending', 'aria-label': '未完成的交接' },
+            ...pending.rows.map(row => h('div', { className: 'kode-handoff-pending-row', key: row.requestId },
+              h('span', null, '待恢复：' + (row.targetName || '目标 Agent')),
+              h(Button, { variant: 'outline', size: 'sm', disabled: busy, onClick: () => void submit(row.requestId) }, '继续交接')))),
+          !completed && pending?.error && h('div', { className: 'kode-handoff-pending-row' },
+            h(Failure, { text: pending.error }), h(Button, { variant: 'outline', size: 'sm', onClick: () => setPending(null) }, '重试')),
+          !completed && h('div', { className: 'kode-handoff-mode' },
+            h('div', { className: 'kode-segmented', role: 'group', 'aria-label': '交接方式' },
+              ...[['handoff', '迁移'], ['handoff-skill', '技能']].map(([value, label]) =>
+                h('button', { key: value, type: 'button', 'aria-pressed': mode === value, disabled: busy, onClick: () => changeMode(value) }, label))),
+            h('p', { className: 'kode-config-note' }, mode === 'handoff'
+              ? '目标 Agent 读取已保存的对话，整理后接手。'
+              : '当前 Agent 先运行交接技能，目标 Agent 根据交接稿继续。')),
+          !completed && h(React.Fragment, null,
+            h(SelectField, { label: '目标 Agent', value: target, disabled: busy || !profiles.length, options: [{ value: '', label: profiles.length ? '选择 Agent' : data ? '暂无可交接的 Agent' : '正在读取 Agent…' }, ...profiles.map(profile => ({ value: profile.id, label: profile.name }))],
+              onChange: value => { if (value === target) return; setTarget(value); setPicked({}); request.current = null } }),
+            // A new target invalidates the previous model choices: keep the fields' place, block them, and say so.
+            target && (loadingModels
+              ? h('div', { className: 'kode-handoff-model kode-loading-overlay', 'aria-busy': true },
+                h(SelectField, { label: '模型', value: '', disabled: true, options: [{ value: '', label: '—' }], onChange() {} }),
+                h(SelectField, { label: '推理强度', value: '', disabled: true, options: [{ value: '', label: '—' }], onChange() {} }),
+                h('div', { className: 'kode-loading-cover', role: 'status' }, h(IconLoadingOutlineRegular, { size: 16, className: 'kode-spin', 'aria-hidden': true }), h('span', null, '正在读取此 Agent 的模型…')))
+              : models.length > 0 && h('div', { className: 'kode-handoff-model' },
+                h(SelectField, { label: '模型', value: model?.id ?? '', disabled: busy, options: models.map(row => ({ value: row.id, label: (row.name ?? row.id) + (row.id === targetData?.defaultModelSelection?.model ? '（默认）' : '') })),
+                  onChange: id => choose({ model: id, reasoningEffort: undefined }) }),
+                efforts.length > 0 && h(SelectField, { label: '推理强度', value: effort ?? '', disabled: busy || efforts.length < 2, options: efforts.map(row => ({ value: row.id, label: row.name ?? row.id })),
+                  onChange: id => choose({ model: model.id, reasoningEffort: id }) }))),
+            target && !loadingModels && !models.length && !targetState.error && h('p', { className: 'kode-config-note' }, '此 Agent 未公布可选模型，将使用它的默认模型。')),
+          h(Failure, { text: error || (!completed && (directoryError || (target && (targetState.error || targetData?.modelError)))) })))
   }

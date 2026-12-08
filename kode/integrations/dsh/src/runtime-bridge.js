@@ -158,6 +158,9 @@ export function projectSessionEvent(event, messageId) {
 
 // Explicit API creations are navigable before their first turn, including after restart.
 const isPublishedDraft = id => /^mobile-open-[0-9a-f]{64}$/.test(id)
+const hasConversationActivity = agent => agent.status === 'running' || agent.inbox?.hasPending
+  || agent.inbox?.nextTurn?.length || agent.inbox?.nextStep?.length
+  || agent.session.snapshotEvents?.().some(event => ['turn/start', 'user/message', 'assistant/message', 'request/header'].includes(event.type))
 
 export class RuntimeBridge {
   constructor(ctx, backend, { runtime = 'dsh', intervalMs = 500, idlePublishIntervalMs } = {}) {
@@ -677,7 +680,7 @@ export class RuntimeBridge {
       if (created.sessionId !== sessionId) throw new Error('Session identity changed during creation')
       const { agent: resolved, error } = await controller.resolveAgent(sessionId)
       if (error) throw new Error(error.message)
-      if (resolved.status === 'running' || resolved.session.snapshotEvents?.().some(event => ['turn/start', 'user/message', 'request/header'].includes(event.type))) throw new Error('Partial session already has activity; inspect it before retrying creation')
+      if (hasConversationActivity(resolved)) throw new Error('Partial session already has activity; inspect it before retrying creation')
       let agent = resolved
       if (typeof agent.selectModel !== 'function') {
         const factory = this.service('kodeNativeFactory')
@@ -751,6 +754,23 @@ export class RuntimeBridge {
     }
     if (kind === 'input') {
       if (typeof payload.text !== 'string' || !payload.text.trim()) throw new Error('Message must contain text')
+      if (payload.only_if_blank === true) {
+        if (this.service('workspaceRegistry')?.archivedSessionIds?.includes(sessionId)) throw new Error('The recovered DSH session is archived')
+        const { agent, error } = await controller.resolveAgent(sessionId)
+        if (error) throw new Error(error.message)
+        const acceptedEarlier = agent.session.snapshotEvents().some(event => event.type === 'user/message'
+          ? event.data.source?.rpcId === id
+          : event.type === 'agent/inbox/spliced' && event.data.inserted.some(message => message.source?.rpcId === id))
+        if (!acceptedEarlier) {
+          if (hasConversationActivity(agent)) return { accepted: false, existing_conversation: true }
+          // Queue synchronously after checking activity, before another input
+          // can arrive during ordinary asynchronous prompt admission.
+          agent.followup({ id, role: 'user', source: { kind: 'user', rpcId: id }, content: [{ type: 'text', text: payload.text }] })
+        }
+        await agent.ctx.sessions.flush(agent.session)
+        this.coldStamps.delete(sessionId)
+        return { accepted: true }
+      }
       const accepted = await this.prompt(sessionId, id, payload)
       this.coldStamps.delete(sessionId)
       return accepted
