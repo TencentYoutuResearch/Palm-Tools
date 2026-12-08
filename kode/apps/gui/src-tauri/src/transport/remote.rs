@@ -315,6 +315,17 @@ impl RemoteTransport {
     }
 
     pub async fn rest_post(&self, path: &str, body: Value) -> Result<Value, RestError> {
+        self.rest_update(reqwest::Method::POST, path, body).await
+    }
+
+    pub async fn rename_session(&self, id: SessionId, title: &str) -> Result<(), String> {
+        let server_id = self.server_id_for(id).ok_or_else(|| format!("unmapped remote session {id}"))?;
+        self.rest_update(reqwest::Method::PATCH, &format!("/api/v1/sessions/{server_id}"), serde_json::json!({"title":title}))
+            .await.map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    async fn rest_update(&self, method: reqwest::Method, path: &str, body: Value) -> Result<Value, RestError> {
         let base = self.ensure_tunnel().await.map_err(|e| RestError {
             status: None,
             message: format!("ssh tunnel: {e}"),
@@ -322,14 +333,14 @@ impl RemoteTransport {
         let url = RemoteConfig::rest_url_for(&base, path);
         let resp = self
             .http
-            .post(&url)
+            .request(method, &url)
             .bearer_auth(&self.cfg.token)
             .json(&body)
             .send()
             .await
             .map_err(|e| RestError {
                 status: None,
-                message: format!("rest_post {path}: {e}"),
+                message: format!("update {path}: {e}"),
             })?;
         let status = resp.status();
         if !status.is_success() {
@@ -743,6 +754,7 @@ impl RemoteTransport {
                 let _ = self.core_tx.send(CoreEvent::JsonlMeta {
                     id: local_id,
                     model,
+                    native_title: env.payload["native_title"] == true || env.payload["title_pinned"] == true,
                     title,
                     session_uuid,
                     tokens_reset,
@@ -867,6 +879,10 @@ impl SessionTransport for RemoteTransport {
                 "cwd".into(),
                 Value::String(c.to_string_lossy().into_owned()),
             );
+        }
+        if let Some(rule) = &spec.naming_prompt {
+            body.insert("naming_prompt".into(), Value::String(rule.clone()));
+            body.insert("transport".into(), Value::String("pty".into()));
         }
         if let Some(s) = spec.resume_session_uuid.as_ref() {
             body.insert("resume_session_uuid".into(), Value::String(s.clone()));
@@ -1171,6 +1187,7 @@ mod tests {
         let t = RemoteTransport::new(cfg, tx, alloc);
         let err = t
             .spawn(SpawnSpec {
+                naming_prompt: None,
                 backend_key: "echo".into(),
                 cols: 80,
                 rows: 24,

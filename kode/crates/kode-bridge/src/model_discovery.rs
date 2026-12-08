@@ -24,7 +24,7 @@ use tokio::time::{timeout, Duration};
 
 const MODEL_CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 
-fn cli_command(program: &str) -> Command {
+pub(crate) fn cli_command(program: &str) -> Command {
     let resolved = kode_core::pty::resolve_spawn_command(program);
     #[cfg(windows)]
     if matches!(
@@ -211,7 +211,7 @@ async fn read_json_for_id(
         Err("backend exited before responding".into())
     })
     .await
-    .map_err(|_| "model discovery timed out".to_string())?
+    .map_err(|_| "backend request timed out".to_string())?
 }
 
 fn parse_codex_models(result: &Value) -> Vec<DiscoveredModel> {
@@ -246,12 +246,12 @@ fn parse_codex_models(result: &Value) -> Vec<DiscoveredModel> {
         .collect()
 }
 
-async fn discover_codex(
-    backend: &str,
-    command: &str,
-    args: &[String],
-) -> Result<ModelDiscoveryResult, String> {
-    let mut child = cli_command(command)
+async fn open_codex(
+    command: &str, args: &[String], cwd: Option<&std::path::Path>,
+) -> Result<(Child, tokio::io::Lines<BufReader<tokio::process::ChildStdout>>), String> {
+    let mut cmd = cli_command(command);
+    if let Some(directory) = cwd { cmd.current_dir(directory); }
+    let mut child = cmd
         .args(args)
         .args(["app-server", "--stdio"])
         .stdin(Stdio::piped())
@@ -265,6 +265,25 @@ async fn discover_codex(
     write_line(&mut child, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"kode","title":"Kode","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}})).await?;
     let _ = read_json_for_id(&mut lines, 1).await?;
     write_line(&mut child, json!({"jsonrpc":"2.0","method":"initialized"})).await?;
+    Ok((child, lines))
+}
+
+pub(crate) async fn rename_codex(
+    config: &BackendConfig, cwd: &std::path::Path, session_id: &str, title: &str,
+) -> Result<(), String> {
+    let (mut child, mut lines) = open_codex(&config.command, &config.args, Some(cwd)).await?;
+    write_line(&mut child, json!({"id":2,"method":"thread/name/set","params":{"threadId":session_id,"name":title}})).await?;
+    read_json_for_id(&mut lines, 2).await?;
+    let _ = child.kill().await;
+    Ok(())
+}
+
+async fn discover_codex(
+    backend: &str,
+    command: &str,
+    args: &[String],
+) -> Result<ModelDiscoveryResult, String> {
+    let (mut child, mut lines) = open_codex(command, args, None).await?;
     let mut request_id = 2_i64;
     let mut cursor: Option<String> = None;
     let mut models = Vec::new();

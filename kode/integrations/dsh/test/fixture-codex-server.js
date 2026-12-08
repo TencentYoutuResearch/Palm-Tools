@@ -30,6 +30,7 @@ async function receive(message) {
     }
     return
   }
+  if (method === 'thread/sample') return result(id, { sourceTurnId: params.expectedTurnId, text: 'Bug-Workspace Selection' })
   if (method === 'thread/name/set') return result(id,{})
   if (method === 'thread/resume' && archived) return send({id,error:{code:-32600,message:`session ${params.threadId} is archived. Run codex unarchive ${params.threadId} to unarchive it first.`}})
   if (method === 'thread/fork' && archived) return send({id,error:{code:-32600,message:`session ${params.threadId} is archived. Run codex unarchive ${params.threadId} to unarchive it first.`}})

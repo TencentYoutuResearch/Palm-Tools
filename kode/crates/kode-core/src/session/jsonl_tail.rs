@@ -477,6 +477,7 @@ struct TailState {
     expected_session_uuid: Option<String>,
     /// claude 后端没有 ai-title;若已用第一条 user message 设过 fallback,标记之
     title_fallback_used: bool,
+    title_is_custom: bool,
 }
 
 impl TailState {
@@ -495,6 +496,7 @@ impl TailState {
             last_session_uuid: None,
             expected_session_uuid: None,
             title_fallback_used: false,
+            title_is_custom: false,
         }
     }
 }
@@ -719,6 +721,7 @@ async fn run_with_replay_policy(
                                 .send(CoreEvent::JsonlMeta {
                                     id,
                                     model: None,
+                                    native_title: true,
                                     title: Some(title),
                                     session_uuid: None,
                                     tokens_reset: false,
@@ -755,6 +758,7 @@ async fn run_with_replay_policy(
                             let _ = evt_tx.send(CoreEvent::JsonlMeta {
                                 id,
                                 model: None,
+                                native_title: false,
                                 title: None,
                                 session_uuid: Some(session_uuid),
                                 tokens_reset: true,
@@ -795,6 +799,7 @@ async fn run_with_replay_policy(
                             let _ = evt_tx.send(CoreEvent::JsonlMeta {
                                 id,
                                 model: None,
+                                native_title: false,
                                 title: None,
                                 session_uuid: Some(target_uuid.clone()),
                                 tokens_reset: true,
@@ -893,6 +898,7 @@ async fn run_with_replay_policy(
                         let _ = evt_tx.send(CoreEvent::JsonlMeta {
                             id,
                             model: None,
+                            native_title: false,
                             title: None,
                             session_uuid: Some(target_uuid.to_string()),
                             tokens_reset: true,
@@ -983,6 +989,7 @@ async fn run_with_replay_policy(
             .send(CoreEvent::JsonlMeta {
                 id,
                 model: upd.new_model,
+                native_title: (state.title_is_custom || state.codex_name.is_some()) && (caught_up || line_start >= replay_boundary),
                 title: upd.new_title,
                 session_uuid: upd.new_session_uuid,
                 tokens_reset: upd.tokens_reset,
@@ -1045,6 +1052,8 @@ struct CbEntry {
     session_id: Option<String>,
     #[serde(rename = "aiTitle")]
     ai_title: Option<String>,
+    #[serde(rename = "customTitle")]
+    custom_title: Option<String>,
     #[serde(rename = "providerData")]
     provider_data: Option<CbProviderData>,
     /// content 可能是 string 或 [{type:"input_text",text:"..."}]
@@ -1091,6 +1100,17 @@ struct CbInputDetail {
     cached_tokens: Option<u64>,
 }
 
+fn apply_custom_title(state: &mut TailState, upd: &mut LineUpdate, title: Option<String>) {
+    if let Some(title) = title.filter(|s| !s.trim().is_empty()) {
+        state.title_is_custom = true;
+        state.title_fallback_used = true;
+        if state.last_title.as_ref() != Some(&title) {
+            upd.new_title = Some(title.clone());
+            state.last_title = Some(title);
+        }
+    }
+}
+
 fn parse_codebuddy_line(line: &str, state: &mut TailState) -> LineUpdate {
     let mut upd = LineUpdate::default();
     let entry: CbEntry = match serde_json::from_str(line) {
@@ -1127,7 +1147,11 @@ fn parse_codebuddy_line(line: &str, state: &mut TailState) -> LineUpdate {
         }
     }
 
-    if entry.r#type.as_deref() == Some("ai-title") {
+    if entry.r#type.as_deref() == Some("custom-title") {
+        apply_custom_title(state, &mut upd, entry.custom_title);
+        return upd;
+    }
+    if entry.r#type.as_deref() == Some("ai-title") && !state.title_is_custom {
         if let Some(t) = entry.ai_title {
             if state.last_title.as_deref() != Some(&t) {
                 upd.new_title = Some(t.clone());
@@ -1337,6 +1361,8 @@ struct ClEntry {
     r#type: Option<String>,
     #[serde(rename = "aiTitle")]
     ai_title: Option<String>,
+    #[serde(rename = "customTitle")]
+    custom_title: Option<String>,
     message: Option<ClMessage>,
 }
 
@@ -1365,7 +1391,11 @@ fn parse_claude_line(line: &str, state: &mut TailState) -> LineUpdate {
     };
 
     let ty = entry.r#type.as_deref();
-    if ty == Some("ai-title") {
+    if ty == Some("custom-title") {
+        apply_custom_title(state, &mut upd, entry.custom_title);
+        return upd;
+    }
+    if ty == Some("ai-title") && !state.title_is_custom {
         if let Some(title) = entry.ai_title.filter(|title| !title.trim().is_empty()) {
             let title: String = title.trim().chars().take(60).collect();
             if state.last_title.as_deref() != Some(&title) {
@@ -2176,6 +2206,22 @@ mod tests {
         let user2 = r#"{"type":"message","role":"user","content":[{"type":"input_text","text":"second user prompt"}]}"#;
         let upd = parse_codebuddy_line(user2, &mut state);
         assert!(upd.new_title.is_none());
+    }
+
+    #[test]
+    fn native_rename_wins_over_late_generated_titles_and_tracks_subsequent_renames() {
+        let parsers: [fn(&str, &mut TailState) -> LineUpdate; 2] =
+            [parse_codebuddy_line, parse_claude_line];
+        for parse in parsers {
+            let mut state = TailState::new();
+            let renamed = parse(r#"{"type":"custom-title","customTitle":"Workspace fixes"}"#, &mut state);
+            assert_eq!(renamed.new_title.as_deref(), Some("Workspace fixes"));
+            assert!(state.title_is_custom);
+            let delayed = parse(r#"{"type":"ai-title","aiTitle":"Provisional title"}"#, &mut state);
+            assert!(delayed.new_title.is_none());
+            let latest = parse(r#"{"type":"custom-title","customTitle":"Startup fixes"}"#, &mut state);
+            assert_eq!(latest.new_title.as_deref(), Some("Startup fixes"));
+        }
     }
 
     #[test]

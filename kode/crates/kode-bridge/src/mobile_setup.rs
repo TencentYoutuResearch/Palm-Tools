@@ -312,6 +312,7 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
             let Json(mut dto) = create_session(
                 Extension(ctx.clone()),
                 Json(CreateSessionReq {
+                    naming_prompt: None,
                     transport: None,
                     backend_key: req.backend_key,
                     cols: None,

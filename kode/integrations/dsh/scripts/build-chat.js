@@ -1,10 +1,32 @@
 /** Reuse official contiguous process groups; adapt native Agent tool classification only. */
 import { createRequire } from 'node:module'
-import { readFile, writeFile, copyFile } from 'node:fs/promises'
+import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { readWorkbenchUi } from './read-workbench-ui.js'
 import { dirname, join } from 'node:path'
-const resolve = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-web-app/package.json')).resolve
-const upstream = process.env.KODE_CHAT_UPSTREAM_CLIENT ?? resolve('@deepseek-ai/dsh-client-ui-chat/client')
-let source = await readFile(upstream, 'utf8')
+// The runtime uses the installed DSH release. The checked-in chat adapter is
+// regenerated from its own pinned MIT source, whose peer versions may differ.
+const chatPackage = '@deepseek-ai/dsh-client-ui-chat'
+const pinnedVersion = '0.2.1-rc.5'
+async function readUpstream() {
+  const resolve = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-web-app/package.json')).resolve
+  const manifest = JSON.parse(await readFile(resolve(chatPackage + '/package.json'), 'utf8'))
+  const client = process.env.KODE_CHAT_UPSTREAM_CLIENT ?? (manifest.version === pinnedVersion ? resolve(chatPackage + '/client') : null)
+  if (client) return {
+    source: await readFile(client, 'utf8'),
+    license: await readFile(join(dirname(dirname(client)), 'LICENSE'), 'utf8'),
+  }
+  const dir = await mkdtemp(join(tmpdir(), 'kode-chat-upstream-'))
+  try {
+    const packed = execFileSync('npm', ['pack', chatPackage + '@' + pinnedVersion, '--json', '--prefer-offline', '--ignore-scripts', '--pack-destination', dir], { encoding: 'utf8' })
+    const archive = join(dir, JSON.parse(packed)[0].filename)
+    const extract = file => execFileSync('tar', ['-xOf', archive, 'package/' + file], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
+    return { source: extract('lib/client.js'), license: extract('LICENSE') }
+  } finally { await rm(dir, { recursive: true, force: true }) }
+}
+const upstream = await readUpstream()
+let source = upstream.source
 function replace(from, to) { if (!source.includes(from)) throw new Error(`Pinned Chat contract changed: ${from}`); source = source.replace(from, to) }
 replace('id: "@deepseek-ai/dsh-client-ui-chat",','id: "@kode/dsh-chat",')
 // Imported relay messages have no live inbox claim, so remain Context nodes.
@@ -17,7 +39,7 @@ replace('groupTree: options.groupTree,', `groupTree: (kind === "context" || kind
 replace('className: MessageItem_module_css_default.bubble,', 'className: MessageItem_module_css_default.bubble, "data-kode-user-bubble": true,')
 // Keep history editing separate from the generated renderer and preserve its native bubble/actions.
 const historyEdit = await readFile(new URL('../packages/chat/history-edit.js', import.meta.url), 'utf8')
-const workbenchUi = await readFile(new URL('../packages/chat/workbench-ui.js', import.meta.url), 'utf8')
+const workbenchUi = await readWorkbenchUi()
 replace('function UserStyleBubble(', historyEdit + '\n' + workbenchUi + '\nfunction UserStyleBubble(')
 // History stays append-only. Render the active transcript and hide replaced
 // ranges from the native turn navigator and process groups.
@@ -283,4 +305,4 @@ replace("rendered.push((0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_pri
 replace('"conversation.chat.message.images": {', '"conversation.chat.markdown.fence": { kind: "keyed", scope: "session" },\n\t\t\t\t\t"conversation.chat.message.images": {')
 source = source.replace(/\/\/# sourceMappingURL=.*$/m, '').replace(/^[ \t]+$/gm, '').trimEnd() + '\n'
 await writeFile(new URL('../packages/chat/client.js', import.meta.url), '// Generated from dsh-client-ui-chat 0.2.1-rc.5 (MIT); run npm run build:chat.\n' + source)
-await copyFile(join(dirname(dirname(upstream)), 'LICENSE'), new URL('../packages/chat/LICENSE.upstream', import.meta.url))
+await writeFile(new URL('../packages/chat/LICENSE.upstream', import.meta.url), upstream.license)

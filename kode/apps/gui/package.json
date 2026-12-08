@@ -43,6 +43,7 @@
     "highlight.js": "^11.11.1",
     "marked": "^18.0.5",
     "mermaid": "^12.1.0",
+    "preact": "^10.29.8",
     "qrcode": "^1.5.4"
   },
   "devDependencies": {

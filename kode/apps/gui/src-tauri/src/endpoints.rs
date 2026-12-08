@@ -874,7 +874,7 @@ use crate::workspace::{
 
 /// 从 `state.remote_transports` 拿具类型 `Arc<RemoteTransport>`。
 /// endpoint 不在 map(已删除 / 未注册 / 是 local)→ Err。
-fn lookup_remote_transport(
+pub(crate) fn lookup_remote_transport(
     state: &State<'_, AppState>,
     id: &str,
 ) -> Result<Arc<RemoteTransport>, String> {

@@ -62,6 +62,7 @@ pub struct HookUsage {
 
 #[derive(Debug, Clone)]
 pub struct ListedSession {
+    pub native_title: bool,
     pub session_id: String,
     pub title: Option<String>,
     pub model: Option<String>,
@@ -98,9 +99,6 @@ pub trait BackendProfile: Send + Sync {
     }
     fn supports_append_system_prompt(&self) -> bool {
         false
-    }
-    fn persist_title_to_transcript(&self) -> bool {
-        true
     }
     fn resume_style(&self) -> ResumeStyle {
         ResumeStyle::Flag
@@ -380,9 +378,6 @@ impl BackendProfile for CodexProfile {
             "codex"
         }
     }
-    fn persist_title_to_transcript(&self) -> bool {
-        false
-    }
     fn resume_style(&self) -> ResumeStyle {
         ResumeStyle::Subcommand
     }
@@ -490,6 +485,7 @@ fn codex_sessions_from_db(
         .into_iter()
         .filter(|row| row.rollout_path.is_file() && same_session_path(&row.cwd, cwd))
         .map(|row| ListedSession {
+            native_title: row.name.as_deref().is_some_and(|s| !s.trim().is_empty()),
             session_id: row.id,
             title: row
                 .name
@@ -531,9 +527,6 @@ impl BackendProfile for CursorProfile {
     fn usage_key(&self) -> &'static str {
         "cursor"
     }
-    fn persist_title_to_transcript(&self) -> bool {
-        false
-    }
     fn spawn_tail(&self, req: MetaTailRequest) {
         if let Some(path) = req
             .resume_session_id
@@ -555,6 +548,7 @@ impl BackendProfile for CursorProfile {
         cursor_tail::list_cursor_chats(cwd)
             .into_iter()
             .map(|chat| ListedSession {
+                native_title: chat.native_title,
                 session_id: chat.session_id,
                 title: chat.title,
                 model: None,
@@ -625,9 +619,6 @@ impl BackendProfile for OpencodeProfile {
     fn usage_key(&self) -> &'static str {
         "opencode"
     }
-    fn persist_title_to_transcript(&self) -> bool {
-        false
-    }
     fn resume_style(&self) -> ResumeStyle {
         ResumeStyle::SessionFlag
     }
@@ -650,6 +641,7 @@ impl BackendProfile for OpencodeProfile {
         opencode_tail::list_sessions(&db, cwd)
             .into_iter()
             .map(|s| ListedSession {
+                native_title: s.title.is_some(),
                 total_tokens: Some(s.total_tokens()).filter(|t| *t > 0),
                 session_id: s.session_id,
                 title: s.title,
@@ -675,9 +667,6 @@ impl BackendProfile for KimiProfile {
     }
     fn usage_key(&self) -> &'static str {
         "kimi"
-    }
-    fn persist_title_to_transcript(&self) -> bool {
-        false
     }
     fn resume_style(&self) -> ResumeStyle {
         ResumeStyle::SessionFlag
@@ -720,6 +709,7 @@ impl BackendProfile for KimiProfile {
             .map(|s| {
                 let stats = kimi_tail::read_wire_stats(&s.wire);
                 ListedSession {
+                    native_title: s.title.is_some(),
                     total_tokens: Some(stats.total_tokens()).filter(|t| *t > 0),
                     model: stats.model,
                     session_id: s.session_id,
@@ -878,6 +868,7 @@ impl SessionCandidate {
         let snap = transcript_snapshot(&self.path);
         ListedSession {
             session_id: self.session_id,
+            native_title: title_override.is_some() || snap.native_title,
             title: title_override.or(snap.title),
             model: snap.model,
             total_tokens: snap.total_tokens,
@@ -975,6 +966,7 @@ fn collect_codex_candidates(dir: &Path, cwd: &Path, out: &mut Vec<SessionCandida
 
 #[derive(Debug, Clone, Default)]
 pub struct TranscriptSnapshot {
+    pub native_title: bool,
     pub title: Option<String>,
     pub model: Option<String>,
     pub total_tokens: Option<u64>,
@@ -982,8 +974,10 @@ pub struct TranscriptSnapshot {
 
 pub fn transcript_snapshot(path: &Path) -> TranscriptSnapshot {
     if path.file_name().and_then(|s| s.to_str()) == Some("meta.json") {
+        let meta = cursor_tail::read_cursor_meta_file(path);
         return TranscriptSnapshot {
-            title: cursor_tail::read_cursor_meta_file(path).and_then(|meta| meta.title),
+            native_title: meta.as_ref().is_some_and(|m| m.native_title),
+            title: meta.and_then(|m| m.title),
             ..TranscriptSnapshot::default()
         };
     }
@@ -991,12 +985,16 @@ pub fn transcript_snapshot(path: &Path) -> TranscriptSnapshot {
         return TranscriptSnapshot::default();
     };
     let mut title = None;
+    let mut title_is_custom = false;
     let mut model = None;
     let mut total_tokens = 0_u64;
     let mut saw_tokens = false;
     for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if let Some(t) = extract_title_from_line(&line) {
-            title = Some(t);
+        if let Some((t, custom)) = extract_title_from_line(&line) {
+            if custom || !title_is_custom {
+                title = Some(t);
+                title_is_custom = custom;
+            }
         } else if title.is_none() {
             title = extract_user_title_from_line(&line).or_else(|| extract_codex_user_title(&line));
         }
@@ -1031,6 +1029,7 @@ pub fn transcript_snapshot(path: &Path) -> TranscriptSnapshot {
         }
     }
     TranscriptSnapshot {
+        native_title: title_is_custom,
         title,
         model,
         total_tokens: saw_tokens.then_some(total_tokens),
@@ -1065,13 +1064,14 @@ fn extract_model_from_value(v: &Value) -> Option<String> {
     None
 }
 
-fn extract_title_from_line(line: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(line).ok()?;
-    if v.get("type").and_then(Value::as_str) == Some("ai-title") {
-        v.get("aiTitle").and_then(Value::as_str).map(String::from)
-    } else {
-        None
-    }
+fn extract_title_from_line(line: &str) -> Option<(String, bool)> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    let (key, custom) = match value["type"].as_str()? {
+        "custom-title" => ("customTitle", true),
+        "ai-title" => ("aiTitle", false),
+        _ => return None,
+    };
+    Some((value[key].as_str()?.to_owned(), custom))
 }
 
 fn extract_user_title_from_line(line: &str) -> Option<String> {
@@ -1528,7 +1528,6 @@ mod tests {
         let kimi = profile_for_key("kimi").unwrap();
         assert_eq!(kimi.resume_style(), ResumeStyle::SessionFlag);
         assert!(!kimi.supports_session_id_flag());
-        assert!(!kimi.persist_title_to_transcript());
         assert!(profile_for_key("foo").is_none());
         assert_eq!(all_profiles().len(), 8);
     }

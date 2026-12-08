@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
-const source = await readFile(new URL('../packages/chat/workbench-ui.js', import.meta.url), 'utf8')
+import { readWorkbenchUi } from '../scripts/read-workbench-ui.js'
+const source = await readWorkbenchUi()
 const headerActions = 'conversation.session.header.actions'
 test('legacy jobs keep their bindings by the avatar while the native session panel keeps its own toggle', () => {
   const entries = new Map(), subscribers = new Map(), cleanups = [], registrations = []

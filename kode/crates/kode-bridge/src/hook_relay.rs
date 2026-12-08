@@ -406,6 +406,7 @@ fn process_hook_json_inner(
             let _ = core_tx.send(CoreEvent::JsonlMeta {
                 id: session_id,
                 model: Some(model),
+                native_title: false,
                 title: None,
                 session_uuid: None,
                 tokens_reset: false,
@@ -441,6 +442,7 @@ fn process_hook_json_inner(
                     let _ = tx.send(CoreEvent::JsonlMeta {
                         id: session_id,
                         model: None,
+                        native_title: false,
                         title: None,
                         session_uuid: None,
                         tokens_reset: true,
@@ -580,6 +582,7 @@ fn emit_hook_token_update(
         let _ = core_tx.send(CoreEvent::JsonlMeta {
             id: session_id,
             model: usage.model.clone(),
+            native_title: false,
             title: None,
             session_uuid: usage.conversation_id.clone(),
             tokens_reset: false,

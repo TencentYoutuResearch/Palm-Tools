@@ -852,10 +852,19 @@ fn parse_codex_event_msg(id: SessionId, v: &Value) -> Vec<EventEnvelope> {
     )]
 }
 
+/// Match CLI commands such as /model and /foo:bar, while retaining absolute
+/// paths at the beginning of a user's question.
+pub(crate) fn is_slash_command(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix('/') else { return false };
+    let Some(token) = rest.split_whitespace().next() else { return false };
+    rest.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && token.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_:-".contains(&c))
+}
+
 fn is_codex_control_message(role: &str, s: &str) -> bool {
     role == "user"
         && (s.starts_with('<')
-            || s.starts_with('/')
+            || is_slash_command(s)
             || s.starts_with("C-b")
             || s.starts_with("# AGENTS.md instructions")
             || s.starts_with("<environment_context>")
@@ -1878,6 +1887,13 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].r#type, "session.turn_finished");
         assert_eq!(events[0].payload["status"], "completed");
+    }
+
+    #[test]
+    fn codex_path_prefixed_task_reaches_the_transcript() {
+        let line = r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/tmp/app fix the workspace picker"}]}}"#;
+        assert_eq!(parse_line(19, Backend::Codex, line)[0].payload["text"], "/tmp/app fix the workspace picker");
+        assert!(is_codex_control_message("user", "/model gpt"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { admitHostRequest } from './host-admission.js'
-import { collectDeviceUsage } from './model-usage-devices.js'
+import { collectDeviceQuota, collectDeviceUsage } from './model-usage-devices.js'
 
 /** Owner-only access to CLI history on this host or across connected devices.
  * Keep credentials server-side and coalesce scans from multiple open chat views. */
@@ -56,8 +56,15 @@ export function registerModelQuotaApi(ctx, backend) {
     const admission = admitHostRequest(ctx, req, peer)
     if ('rejection' in admission || admission.peer.principal.kind !== 'owner') return send(403, { error: 'Host owner required' })
     if (req.method !== 'GET') return send(405, { error: 'GET required' })
-    const force = new URL(req.url, 'http://localhost').searchParams.get('force') === '1' ? '1' : '0'
-    try { return send(200, await backend.call('/api/v1/messaging/model-quota?force=' + force)) }
+    const params = new URL(req.url, 'http://localhost').searchParams
+    const force = params.get('force') === '1' ? '1' : '0'
+    try {
+      const local = backend.call('/api/v1/messaging/model-quota?force=' + force)
+      const quota = params.get('scope') === 'devices'
+        ? collectDeviceQuota(backend, ctx.get?.('kodeProjectHosts'), force, local)
+        : local
+      return send(200, await quota)
+    }
     catch { return send(503, { error: 'Subscription quota unavailable' }) }
   } })
 }

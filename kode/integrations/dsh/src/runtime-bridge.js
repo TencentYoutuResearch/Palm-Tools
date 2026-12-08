@@ -745,6 +745,10 @@ export class RuntimeBridge {
       return { id: this.ids.get(result.sessionId) ?? null, runtime_session_id: result.sessionId }
     }
     if (!sessionId) throw new Error('Session identity required')
+    if (kind === 'rename') {
+      await controller.rename({ sessionId, title: payload.title })
+      return { accepted: true }
+    }
     if (kind === 'input') {
       if (typeof payload.text !== 'string' || !payload.text.trim()) throw new Error('Message must contain text')
       const accepted = await this.prompt(sessionId, id, payload)

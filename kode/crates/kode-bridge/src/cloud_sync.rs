@@ -3149,20 +3149,10 @@ pub async fn execute_local_command(
                 .get("title")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|title| !title.is_empty() && title.len() <= 200)
+                .filter(|title| !title.is_empty() && title.chars().count() <= 200)
                 .ok_or("rename command requires a 1-200 character title")?;
-            let mut sessions = ctx.sessions.lock();
-            let session = sessions
-                .get_mut(&id)
-                .ok_or_else(|| format!("no session {id}"))?;
-            session.state.title = title.to_string();
-            session.state.title_pinned = true;
-            drop(sessions);
-            ctx.bus.emit(crate::EventEnvelope::new(
-                id,
-                "meta",
-                json!({ "title": title }),
-            ));
+            crate::messaging::native_title::pin(ctx, id, title).map_err(|e| e.to_string())?;
+            crate::messaging::native_title::flush(&ctx.sessions, id).await.map_err(|e| e.to_string())?;
             Ok(())
         }
         "answer" if payload.get("response").is_some() => {
