@@ -66,9 +66,10 @@ async function startService(argv, logPath, env) {
   } finally { await log.close() }
 }
 async function sharedBackend(state, upgrade = false, recovering = false) {
-  const binary = join(staging, 'bin/kode-session-server')
+  const binary = join(staging, 'bin/kode')
+  await chmod(binary, 0o700)
   const output = await new Promise((resolve, reject) => {
-    const child = spawn(binary, ['--bootstrap-workbench', '--local-node', request.localNode, '--link-token', request.linkToken, ...(upgrade ? ['--upgrade'] : [])], { stdio: ['ignore', 'pipe', 'pipe'], signal: recovering ? undefined : stop.signal })
+    const child = spawn(binary, ['--kode-workbench-server', '--bootstrap-workbench', '--local-node', request.localNode, '--link-token', request.linkToken, ...(upgrade ? ['--upgrade'] : [])], { stdio: ['ignore', 'pipe', 'pipe'], signal: recovering ? undefined : stop.signal })
     let stdout = '', stderr = ''
     children.add(child)
     child.stdout.on('data', chunk => { stdout += chunk })
@@ -101,7 +102,7 @@ async function start(state, recovering = false) {
   const modules = join(profile, 'node_modules')
   // This link belongs exclusively to the managed profile, never to a user's existing dsh home.
   await rm(modules, { force: true }); await symlink(runtime, modules, 'dir')
-  const patch = [{ id: 'kode', config: { url: `http://127.0.0.1:${state.backendPort}`, tokenFile: connection.token_file, serverConfig: connection.server_config, serverCommand: connection.server_command, serverArgs: connection.server_args ?? [], sshTunnelCommand: join(bin, 'kode-ssh-tunnel'), sharedBackendState: true, publishWorkbenchConnection: false, stateFile: join(data, 'owners.json'), agentProfilesFile: join(data, 'agents.json'), projectHostsFile: join(data, 'ssh-hosts.json') } }, { id: 'directory-picker', disabled: true }, { insert: [{ id: 'kode-directory-browse-host', name: '@deepseek-ai/dsh-host-directory-picker-browse' }] }]
+  const patch = [{ id: 'kode', config: { url: `http://127.0.0.1:${state.backendPort}`, tokenFile: connection.token_file, serverConfig: connection.server_config, serverCommand: connection.server_command, serverArgs: connection.server_args ?? [], sshTunnelCommand: join(bin, 'kode'), sshTunnelArgs: ['--kode-ssh-tunnel'], sharedBackendState: true, publishWorkbenchConnection: false, stateFile: join(data, 'owners.json'), agentProfilesFile: join(data, 'agents.json'), projectHostsFile: join(data, 'ssh-hosts.json') } }, { id: 'directory-picker', disabled: true }, { insert: [{ id: 'kode-directory-browse-host', name: '@deepseek-ai/dsh-host-directory-picker-browse' }] }]
   await save(join(data, 'kode.patch.yml'), patch)
   const env = { ...process.env, DSH_HOME: dshHome, DSH_TELEMETRY_DISABLED: '1', PATH: `${dirname(process.execPath)}:${bin}:${process.env.PATH}` }
   for (const key of Object.keys(env)) if (key.startsWith('KODE_')) delete env[key]
@@ -147,11 +148,17 @@ try {
     }
     const release = join(base, 'releases', request.revision)
     await mkdir(release, { recursive: true, mode: 0o700 }); await cp(join(staging, 'plugin'), join(release, 'plugin'), { recursive: true }); await cp(join(staging, 'bin'), join(release, 'bin'), { recursive: true })
-    for (const name of ['kode-session-server', 'kode-ssh-tunnel']) await chmod(join(release, 'bin', name), 0o700)
-    await save(join(release, 'package.json'), { name: 'kode-managed-dsh-host', private: true, dependencies: { '@deepseek-ai/dsh': request.dshVersion, '@kode/dsh': 'file:./plugin' }, allowScripts: { [`@deepseek-ai/dsh-subprocess-local@${request.dshVersion}`]: true, 'node-pty@1.2.0-beta.15': true, 'koffi@3.1.1': true, 'protobufjs@7.6.6': true } })
+    await chmod(join(release, 'bin', 'kode'), 0o700)
+    const pluginPkg = JSON.parse(await readFile(join(release, 'plugin', 'package.json'), 'utf8'))
+    const pinnedPeers = Object.fromEntries(
+      Object.keys(pluginPkg.peerDependencies ?? {})
+        .filter(name => name.startsWith('@deepseek-ai/dsh-'))
+        .map(name => [name, request.dshVersion]),
+    )
+    await save(join(release, 'package.json'), { name: 'kode-managed-dsh-host', private: true, dependencies: { '@deepseek-ai/dsh': request.dshVersion, ...pinnedPeers, '@kode/dsh': 'file:./plugin' }, overrides: pinnedPeers, allowScripts: { [`@deepseek-ai/dsh-subprocess-local@${request.dshVersion}`]: true, 'node-pty@1.2.0-beta.15': true, 'koffi@3.1.1': true, 'protobufjs@7.6.6': true } })
     await installDependencies(release)
     stop.signal.throwIfAborted()
-    if (previous) {
+    if (previous && alive(previous.webPid)) {
       // Installation can take minutes. Recheck immediately before stopping the
       // old service so a conversation started during dependency setup survives.
       const listing = await web(previous, '/api/session/list', { type: 'client-request', rpcId: randomUUID(), method: 'session/list', payload: { args: { _request: {} } } })

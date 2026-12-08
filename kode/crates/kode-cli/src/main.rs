@@ -14,12 +14,33 @@ struct Cli {
     /// Local Kode host URL for management and session commands.
     #[arg(long, global = true)]
     host: Option<String>,
+    /// Target node ID or display name for session commands.
+    #[arg(long, global = true)]
+    node: Option<String>,
+    /// Reach a bridge over SSH using KODE_TOKEN as its bearer token.
+    #[arg(long, global = true, conflicts_with = "host")]
+    ssh: Option<String>,
+    #[arg(long, global = true, default_value_t = 22)]
+    ssh_port: u16,
+    /// Remote bridge port: 47870 for `kode headless` (default), 9870 for a GUI-deployed bridge.
+    #[arg(long, global = true, default_value_t = 47870)]
+    remote_port: u16,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run the standalone sync server.
+    #[command(name = "sync-server")]
+    SyncServer {
+        #[arg(long)]
+        bind: Option<SocketAddr>,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        #[arg(long)]
+        public_url: Option<String>,
+    },
     #[command(visible_aliases = ["serve", "up"])]
     Headless {
         #[arg(long)]
@@ -50,6 +71,10 @@ enum Command {
         direct: Option<String>,
     },
     Status,
+    Nodes {
+        #[command(subcommand)]
+        command: NodesCommand,
+    },
     Sessions {
         #[command(subcommand)]
         command: sessions::Sessions,
@@ -57,6 +82,16 @@ enum Command {
     Memory {
         #[command(subcommand)]
         command: Memory,
+    },
+}
+
+#[derive(Subcommand)]
+enum NodesCommand {
+    List,
+    /// List available agent backends on a node (defaults to --node or local host).
+    Backends {
+        #[arg(id = "target", value_name = "NODE")]
+        node: Option<String>,
     },
 }
 
@@ -83,13 +118,28 @@ enum Memory {
 }
 
 pub(crate) struct Bridge {
+    node: Option<String>,
+    _ssh_tunnel: Option<kode_bridge::messaging::SshTunnel>,
     client: reqwest::Client,
     host: String,
     token: Option<String>,
 }
 
 impl Bridge {
-    async fn connect(explicit_host: Option<String>) -> Result<Self> {
+    pub(crate) fn sessions_base(&self) -> String {
+        self.node.as_ref().map_or_else(
+            || "/api/v1/sessions".into(),
+            |node| format!("/api/v1/nodes/{}/sessions", sessions::encode_id(node)),
+        )
+    }
+
+    async fn connect(
+        explicit_host: Option<String>,
+        node: Option<String>,
+        ssh: Option<String>,
+        ssh_port: u16,
+        remote_port: u16,
+    ) -> Result<Self> {
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -108,6 +158,27 @@ impl Bridge {
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
 
+        let node = node.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        if let Some(host) = ssh {
+            let token = env_token
+                .ok_or_else(|| anyhow!("set KODE_TOKEN to the remote bridge bearer token"))?;
+            let tunnel = kode_bridge::messaging::SshTunnel::start_with_config_port(
+                &kode_bridge::messaging::SshConfig {
+                    host,
+                    port: ssh_port,
+                    remote_port,
+                    config_file: None,
+                },
+            )
+            .await?;
+            return Ok(Self {
+                host: tunnel.url.clone(),
+                _ssh_tunnel: Some(tunnel),
+                client,
+                node,
+                token: Some(token),
+            });
+        }
         if let Some(raw_host) = explicit {
             let host = kode_bridge::cloud_sync::normalize_server_url(&raw_host)
                 .map_err(anyhow::Error::msg)?;
@@ -116,6 +187,8 @@ impl Bridge {
                 .flatten()
                 .and_then(|(origin, wb_token, _)| (origin == host).then_some(wb_token));
             return Ok(Self {
+                node,
+                _ssh_tunnel: None,
                 client,
                 host,
                 token: env_token.or(matched_wb_token),
@@ -126,6 +199,8 @@ impl Bridge {
             kode_bridge::host_discovery::discover_workbench_bridge().await
         {
             return Ok(Self {
+                node,
+                _ssh_tunnel: None,
                 client,
                 host: origin,
                 token: env_token.or(Some(wb_token)),
@@ -141,6 +216,8 @@ impl Bridge {
         let host = kode_bridge::cloud_sync::normalize_server_url(&format!("http://{address}"))
             .map_err(anyhow::Error::msg)?;
         Ok(Self {
+            node,
+            _ssh_tunnel: None,
             client,
             host,
             token: env_token,
@@ -263,9 +340,47 @@ pub(crate) fn print_json(value: Value) -> Result<()> {
     Ok(())
 }
 
+fn detect_multicall(argv0: Option<&str>) -> Option<&'static str> {
+    let path = std::path::Path::new(argv0?);
+    let name = if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        path.file_stem()?
+    } else {
+        path.file_name()?
+    };
+    match name.to_str()? {
+        "kode-bridge" => Some("kode-bridge"),
+        "kode-session-server" => Some("kode-session-server"),
+        "kode-ssh-tunnel" => Some("kode-ssh-tunnel"),
+        "kode-session-mcp" => Some("kode-session-mcp"),
+        "kode-memory-mcp" => Some("kode-memory-mcp"),
+        "kode-sync-server" => Some("kode-sync-server"),
+        _ => None,
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    match detect_multicall(std::env::args().next().as_deref()) {
+        Some("kode-bridge") => return kode_bridge::run().await,
+        Some("kode-session-server") => {
+            return kode_bridge::messaging::server::run(std::env::args().skip(1)).await
+        }
+        Some("kode-ssh-tunnel") => {
+            return kode_bridge::messaging::run_stdio_tunnel(std::env::args().skip(1)).await
+        }
+        Some("kode-session-mcp") => return kode_bridge::session_mcp::run().await,
+        Some("kode-memory-mcp") => return kode_memory::mcp_server::run().await,
+        Some("kode-sync-server") => return kode_sync_server::run_from_env().await,
+        _ => {}
+    }
     match std::env::args().nth(1).as_deref() {
+        Some("--kode-memory-mcp") => return kode_memory::mcp_server::run().await,
+        Some("--kode-ssh-tunnel") => {
+            return kode_bridge::messaging::run_stdio_tunnel(std::env::args().skip(2)).await
+        }
         Some("--kode-session-mcp") => return kode_bridge::session_mcp::run().await,
         Some("--kode-workbench-server") => {
             return kode_bridge::messaging::server::run(std::env::args().skip(2)).await;
@@ -273,8 +388,19 @@ async fn main() -> Result<()> {
         _ => {}
     }
 
-    let Cli { host, command } = Cli::parse();
+    let Cli {
+        host,
+        node,
+        ssh,
+        ssh_port,
+        remote_port,
+        command,
+    } = Cli::parse();
     let command = match command {
+        Command::SyncServer { bind, database, public_url } => {
+            let (bind, database, url) = kode_sync_server::resolve_config(bind, database, public_url)?;
+            return kode_sync_server::run_server(bind, database, url).await;
+        }
         Command::Headless {
             bind,
             relay,
@@ -323,9 +449,9 @@ async fn main() -> Result<()> {
         }
         command => command,
     };
-    let bridge = Bridge::connect(host).await?;
+    let bridge = Bridge::connect(host, node, ssh, ssh_port, remote_port).await?;
     match command {
-        Command::Headless { .. } => unreachable!(),
+        Command::Headless { .. } | Command::SyncServer { .. } => unreachable!(),
         Command::Login { relay, palm } => {
             let cloud = local_cloud();
             let relay = cloud.relay_url(relay).map_err(anyhow::Error::msg)?;
@@ -380,6 +506,16 @@ async fn main() -> Result<()> {
                 Err(error) => return Err(error),
             };
             print_json(status)
+        }
+        Command::Nodes {
+            command: NodesCommand::List,
+        } => print_json(bridge.request(Method::GET, "/api/v1/nodes", None).await?),
+        Command::Nodes { command: NodesCommand::Backends { node } } => {
+            let path = node.as_ref().or(bridge.node.as_ref()).map_or_else(
+                || "/api/v1/backends".to_owned(),
+                |n| format!("/api/v1/nodes/{}/backends", sessions::encode_id(n)),
+            );
+            print_json(bridge.request(Method::GET, &path, None).await?)
         }
         Command::Sessions { command } => sessions::run(&bridge, command).await,
         Command::Memory { command } => {
@@ -436,6 +572,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn multi_node_flags_parse() {
+        let cli = Cli::try_parse_from(["kode", "nodes", "backends", "gpu-1"]).unwrap();
+        assert!(matches!(cli.command, Command::Nodes { command: NodesCommand::Backends { node: Some(n) } } if n == "gpu-1"));
+        for args in [
+            "kode nodes list",
+            "kode --node dev-box sessions list",
+            "kode --node dev-box sessions create codex --prompt hi",
+            "kode --ssh dev@host.example --remote-port 9870 sessions list",
+        ] {
+            let cli = Cli::try_parse_from(args.split_whitespace()).unwrap();
+            if args.contains("--node") {
+                assert_eq!(cli.node.as_deref(), Some("dev-box"));
+            }
+            if args.contains("--ssh") {
+                assert_eq!(cli.ssh.as_deref(), Some("dev@host.example"));
+                assert_eq!(cli.remote_port, 9870);
+            }
+        }
+    }
+
+    #[test]
     fn pair_uri_normalizes_origin_and_encodes_query() {
         let uri = pair_uri("https://sync.example.com/", "pair_1", "kp_secret").unwrap();
         assert_eq!(
@@ -448,7 +605,13 @@ mod tests {
     #[test]
     fn cli_accepts_headless_aliases_and_multi_turn_session_subcommands() {
         for args in [
-            vec!["kode", "headless", "--login", "--relay", "https://relay.example.com"],
+            vec![
+                "kode",
+                "headless",
+                "--login",
+                "--relay",
+                "https://relay.example.com",
+            ],
             vec!["kode", "serve", "--pair-direct"],
             vec!["kode", "up", "--pair-server", "https://sync.example.com"],
             vec!["kode", "pair", "--direct", "http://192.168.1.10:47870"],
@@ -475,11 +638,37 @@ mod tests {
                 "inspect repo",
                 "--wait",
             ],
-            vec!["kode", "sessions", "read", "session-abc123", "--limit", "20"],
-            vec!["kode", "sessions", "watch", "550e8400-e29b-41d4-a716-446655440000"],
+            vec![
+                "kode",
+                "sessions",
+                "read",
+                "session-abc123",
+                "--limit",
+                "20",
+            ],
+            vec![
+                "kode",
+                "sessions",
+                "watch",
+                "550e8400-e29b-41d4-a716-446655440000",
+            ],
             vec!["kode", "sessions", "interrupt", "1099511627777"],
-            vec!["kode", "sessions", "answer", "1099511627777", "--choice", "1", "--submit"],
-            vec!["kode", "sessions", "answer", "1099511627777", "--accept-plan"],
+            vec![
+                "kode",
+                "sessions",
+                "answer",
+                "1099511627777",
+                "--choice",
+                "1",
+                "--submit",
+            ],
+            vec![
+                "kode",
+                "sessions",
+                "answer",
+                "1099511627777",
+                "--accept-plan",
+            ],
             vec!["kode", "sessions", "get", "kode:runtime:gui:1099511627777"],
         ] {
             assert!(
@@ -509,14 +698,15 @@ mod tests {
             .route(
                 "/api/v1/host/status",
                 get(move |headers: HeaderMap| async move {
-                    let ok = headers
-                        .get("authorization")
-                        .and_then(|v| v.to_str().ok())
+                    let ok = headers.get("authorization").and_then(|v| v.to_str().ok())
                         == Some(&format!("Bearer {expected_token}"));
                     if ok {
                         (AxumStatus::OK, AxumJson(json!({ "server": "online" })))
                     } else {
-                        (AxumStatus::UNAUTHORIZED, AxumJson(json!({ "error": "unauthorized" })))
+                        (
+                            AxumStatus::UNAUTHORIZED,
+                            AxumJson(json!({ "error": "unauthorized" })),
+                        )
                     }
                 }),
             )
@@ -569,7 +759,7 @@ mod tests {
         std::env::remove_var("KODE_HOST");
         std::env::remove_var("KODE_TOKEN");
 
-        let bridge = Bridge::connect(None).await.unwrap();
+        let bridge = Bridge::connect(None, None, None, 22, 47870).await.unwrap();
         assert_eq!(bridge.host, origin);
         assert_eq!(bridge.token.as_deref(), Some(expected_token));
 
@@ -597,5 +787,59 @@ mod tests {
             None => std::env::remove_var("KODE_TOKEN"),
         }
         server.abort();
+    }
+}
+
+#[cfg(test)]
+mod multicall_tests {
+    use super::*;
+
+    #[test]
+    fn detects_only_legacy_names() {
+        for name in [
+            "kode-bridge",
+            "kode-session-server",
+            "kode-ssh-tunnel",
+            "kode-session-mcp",
+            "kode-memory-mcp",
+            "kode-sync-server",
+        ] {
+            for path in [
+                name.to_owned(),
+                format!("/usr/local/bin/{name}"),
+                format!("{name}.ExE"),
+            ] {
+                assert_eq!(detect_multicall(Some(&path)), Some(name));
+            }
+        }
+        for path in [None, Some("kode"), Some("kode-bridge.old")] {
+            assert_eq!(detect_multicall(path), None);
+        }
+    }
+
+    #[test]
+    fn parses_sync_server() {
+        let cli = Cli::try_parse_from([
+            "kode",
+            "sync-server",
+            "--bind",
+            "127.0.0.1:8787",
+            "--database",
+            "/tmp/sync.db",
+            "--public-url",
+            "https://sync.example.com",
+        ])
+        .unwrap();
+        let Command::SyncServer {
+            bind,
+            database,
+            public_url,
+        } = cli.command
+        else {
+            panic!("expected sync-server")
+        };
+        assert_eq!(bind, Some("127.0.0.1:8787".parse().unwrap()));
+        assert_eq!(database, Some("/tmp/sync.db".into()));
+        assert_eq!(public_url.as_deref(), Some("https://sync.example.com"));
     }
 }

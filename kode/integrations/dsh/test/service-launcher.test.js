@@ -24,7 +24,7 @@ test('dsh can start and stop its own backend without opening kode GUI', { skip: 
   const client = new BackendClient(`http://127.0.0.1:${port}`, (await readFile(tokenFile, 'utf8')).trim())
   let backend
   try {
-    backend = await connectBackend(client, { tokenFile, serverConfig: config, serverCommand: resolve(fileURLToPath(new URL('../../..', import.meta.url)), 'target/debug/kode-session-server') })
+    backend = await connectBackend(client, { tokenFile, serverConfig: config, serverCommand: resolve(fileURLToPath(new URL('../../..', import.meta.url)), 'target/debug/kode'), serverArgs: ['--kode-workbench-server'] })
     assert.equal(backend.node.node_id, 'owned'); await backend.close(); backend = null
     await assert.rejects(client.call('/api/v1/messaging/node'), TypeError)
   } finally { await backend?.close(); await rm(root, { recursive: true, force: true }) }
@@ -39,7 +39,7 @@ test('a shared backend survives the dsh frontend closing', { skip: !tokenFile },
   const client = new BackendClient(`http://127.0.0.1:${port}`, (await readFile(tokenFile, 'utf8')).trim())
   let backend
   try {
-    backend = await connectBackend(client, { sharedBackendState: true, tokenFile, serverConfig: config, serverCommand: resolve(fileURLToPath(new URL('../../..', import.meta.url)), 'target/debug/kode-session-server') })
+    backend = await connectBackend(client, { sharedBackendState: true, tokenFile, serverConfig: config, serverCommand: resolve(fileURLToPath(new URL('../../..', import.meta.url)), 'target/debug/kode'), serverArgs: ['--kode-workbench-server'] })
     assert.equal(backend.node.node_id, 'shared'); await backend.close()
     assert.equal((await client.call('/api/v1/messaging/node')).node_id, 'shared')
   } finally { if (backend?.servicePid) { process.kill(backend.servicePid, 'SIGINT'); await new Promise(resolve => setTimeout(resolve, 200)) }; await rm(root, { recursive: true, force: true }) }

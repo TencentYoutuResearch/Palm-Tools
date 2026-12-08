@@ -22,7 +22,7 @@ mod peers;
 pub mod model;
 mod ssh;
 pub use api::server_binary;
-pub use ssh::SshConfig;
+pub use ssh::{run_stdio_tunnel, SshConfig};
 pub use ssh::Tunnel as SshTunnel;
 mod store;
 mod session_catalog;
@@ -76,7 +76,7 @@ pub struct Hub {
     agent_updates: agent_updates::AgentUpdates,
     handoff_gate: tokio::sync::Mutex<()>,
     memory: Mutex<Option<Arc<crate::MemoryHandle>>>,
-    store: Arc<Store>,
+    pub(crate) store: Arc<Store>,
     config: Config,
     peers: Mutex<Vec<Peer>>,
     ctx: Weak<crate::Ctx>,
@@ -154,6 +154,7 @@ impl Hub {
         });
         agents::initialize(&hub)?;
         hub.extensions.restore(&hub)?;
+        *ctx.node_hub.lock() = Arc::downgrade(&hub);
         Ok(hub)
     }
     pub fn start(self: &Arc<Self>) {

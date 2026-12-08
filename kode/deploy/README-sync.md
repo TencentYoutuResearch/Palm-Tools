@@ -39,7 +39,7 @@ Then open Kode desktop's command palette, choose **Show Pairing QR…**, enter
 Release builds can embed a static Linux service bundle:
 
 ```bash
-bash deploy/build-sync-server.sh
+bash deploy/build-remote-memory-bridge.sh --musl
 ```
 
 In **Mobile sync relay**, choose **Deploy over SSH** and provide the SSH host,

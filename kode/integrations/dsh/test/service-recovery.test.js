@@ -114,7 +114,7 @@ test('only an idle CLI Web Host can prepare recovery; backend launch arguments r
   assert.equal(localRecoverySupported(ctx, ['/opt/node', '/opt/node_modules/@deepseek-ai/dsh/lib/bin.js', 'web']), true)
   assert.equal(localRecoverySupported(ctx, ['/opt/electron', '/opt/desktop-host/lib/index.js']), false)
   assert.throws(() => backendArguments({ url: 'https://server.example' }), /本机/)
-  assert.deepEqual(backendArguments({ url: 'http://127.0.0.1:49000', serverCommand: '/opt/kode-session-server', serverConfig: '/srv/config.json', tokenFile: '/srv/token' }), ['--config', '/srv/config.json', '--token-file', '/srv/token', '--bind', '127.0.0.1:49000'])
+  assert.deepEqual(backendArguments({ url: 'http://127.0.0.1:49000', serverCommand: '/opt/kode', serverArgs: ['--kode-workbench-server'], serverConfig: '/srv/config.json', tokenFile: '/srv/token' }), ['--kode-workbench-server', '--config', '/srv/config.json', '--token-file', '/srv/token', '--bind', '127.0.0.1:49000'])
   const argv = process.argv
   try {
     process.argv = ['/opt/node', '/opt/node_modules/@deepseek-ai/dsh/lib/bin.js', 'web']
@@ -125,7 +125,7 @@ test('only an idle CLI Web Host can prepare recovery; backend launch arguments r
 test('Desktop verifies the standalone listener and ignores externally owned sessions', async () => {
   const argv = ['/opt/electron', '/opt/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js'], versions = { electron: '1' }
   const ctx = { get: name => name === 'sessionController' ? { list: async () => ({ items: [] }) } : undefined }
-  const config = { url: 'http://127.0.0.1:47870', serverCommand: '/opt/kode-session-server', serverConfig: '/srv/config.json', tokenFile: '/srv/token', backendClient: { call: async path => {
+  const config = { url: 'http://127.0.0.1:47870', serverCommand: '/opt/kode', serverArgs: ['--kode-workbench-server'], serverConfig: '/srv/config.json', tokenFile: '/srv/token', backendClient: { call: async path => {
     assert.equal(path, '/api/v1/messaging/runtime/sessions')
     return { sessions: [{ status: 'busy', runtime_online: true }] }
   } } }

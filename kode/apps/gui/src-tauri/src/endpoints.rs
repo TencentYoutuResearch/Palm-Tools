@@ -589,7 +589,16 @@ pub async fn endpoint_get_remote_backends(
 pub async fn endpoint_discover_backend_models(
     id: String,
     backend_key: String,
+    state: State<'_, AppState>,
 ) -> Result<kode_bridge::model_discovery::ModelDiscoveryResult, String> {
+    if let Ok(transport) = lookup_remote_transport(&state, &id) {
+        let value = transport
+            .rest_get(&format!("/api/v1/backends/{backend_key}/models"), &[])
+            .await
+            .map_err(|e| format!("remote model discovery failed: {e}"))?;
+        return serde_json::from_value(value)
+            .map_err(|e| format!("invalid remote model catalogue: {e}"));
+    }
     let persisted = persistence::load();
     let ep = persisted
         .endpoints
@@ -643,8 +652,19 @@ pub async fn endpoint_fs_list(
     id: String,
     path: String,
     show_hidden: Option<bool>,
-    _state: State<'_, AppState>,
+    state: State<'_, AppState>,
 ) -> Result<RemoteFsListing, String> {
+    let mut query = vec![("path", path.as_str())];
+    if show_hidden.unwrap_or(false) {
+        query.push(("show_hidden", "true"));
+    }
+    if let Ok(transport) = lookup_remote_transport(&state, &id) {
+        let value = transport
+            .rest_get("/api/v1/fs/list", &query)
+            .await
+            .map_err(|e| format!("fs.list request: {e}"))?;
+        return Ok(remote_fs_listing(value, &path));
+    }
     let persisted = persistence::load();
     let ep = persisted
         .endpoints
@@ -682,13 +702,10 @@ pub async fn endpoint_fs_list(
         local
     };
 
-    let mut req = http
+    let req = http
         .get(format!("{base}/api/v1/fs/list"))
         .bearer_auth(&ep.token)
-        .query(&[("path", path.as_str())]);
-    if show_hidden.unwrap_or(false) {
-        req = req.query(&[("show_hidden", "true")]);
-    }
+        .query(&query);
     let resp = req
         .send()
         .await
@@ -702,11 +719,15 @@ pub async fn endpoint_fs_list(
         .json()
         .await
         .map_err(|e| format!("fs.list decode: {e}"))?;
-    Ok(RemoteFsListing {
+    Ok(remote_fs_listing(v, &path))
+}
+
+fn remote_fs_listing(v: serde_json::Value, path: &str) -> RemoteFsListing {
+    RemoteFsListing {
         path: v
             .get("path")
             .and_then(|x| x.as_str())
-            .unwrap_or(&path)
+            .unwrap_or(path)
             .to_string(),
         parent: v.get("parent").and_then(|x| x.as_str()).map(String::from),
         entries: v
@@ -721,7 +742,7 @@ pub async fn endpoint_fs_list(
                 Some(RemoteFsEntry { name, is_dir })
             })
             .collect(),
-    })
+    }
 }
 
 /// 列出远端 endpoint 上某个 cwd/backend 的历史 jsonl sessions。
@@ -734,10 +755,27 @@ pub async fn endpoint_list_sessions_for_cwd(
     cwd: String,
     offset: Option<usize>,
     limit: Option<usize>,
-    _state: State<'_, AppState>,
+    state: State<'_, AppState>,
 ) -> Result<crate::commands::SessionPage, String> {
     let offset = offset.unwrap_or(0);
     let limit = limit.unwrap_or(usize::MAX);
+    let (offset_param, limit_param) = (offset.to_string(), limit.to_string());
+    let query = [
+        ("backend_key", backend_key.as_str()),
+        ("cwd", cwd.as_str()),
+        ("offset", offset_param.as_str()),
+        ("limit", limit_param.as_str()),
+    ];
+    if let Ok(transport) = lookup_remote_transport(&state, &id) {
+        return match transport.rest_get("/api/v1/sessions/history", &query).await {
+            Ok(value) => session_page_from_response(value, offset, limit),
+            Err(err) if err.status.and_then(|s| reqwest::StatusCode::from_u16(s).ok())
+                .is_some_and(|s| session_history_unsupported(s, &err.message)) => {
+                Ok(crate::commands::SessionPage { sessions: Vec::new(), has_more: false })
+            }
+            Err(err) => Err(format!("session history request: {err}")),
+        };
+    }
     let persisted = persistence::load();
     let ep = persisted
         .endpoints
@@ -777,12 +815,7 @@ pub async fn endpoint_list_sessions_for_cwd(
     let resp = http
         .get(format!("{base}/api/v1/sessions/history"))
         .bearer_auth(&ep.token)
-        .query(&[
-            ("backend_key", backend_key.as_str()),
-            ("cwd", cwd.as_str()),
-            ("offset", offset.to_string().as_str()),
-            ("limit", limit.to_string().as_str()),
-        ])
+        .query(&query)
         .send()
         .await
         .map_err(|e| format!("session history request: {e}"))?;

@@ -47,19 +47,3 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 [dev-dependencies]
 kode-relay = { path = "../kode-relay" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-
-[[bin]]
-name = "kode-bridge"
-path = "src/main.rs"
-
-[[bin]]
-name = "kode-session-server"
-path = "src/messaging/main.rs"
-
-[[bin]]
-name = "kode-ssh-tunnel"
-path = "src/messaging/tunnel_main.rs"
-
-[[bin]]
-name = "kode-session-mcp"
-path = "src/messaging/mcp_main.rs"

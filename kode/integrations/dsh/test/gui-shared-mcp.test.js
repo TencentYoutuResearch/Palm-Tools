@@ -21,8 +21,8 @@ test('GUI session MCP bootstraps its own identity and uses backend communication
   const target = await admin.call('/api/v1/messaging/sessions', { session_id: `target-${randomUUID()}`, title: 'dsh recipient', runtime: 'dsh' })
   const descriptor = join(root, 'connection.json')
   await writeFile(descriptor, JSON.stringify({ url: process.env.KODE_TEST_BACKEND_URL, token_file: process.env.KODE_TEST_TOKEN_FILE }), { mode: 0o600 })
-  const binary = fileURLToPath(new URL('../../../target/debug/kode-session-mcp', import.meta.url))
-  const child = spawn(binary, [], { env: { ...process.env, KODE_HOST: '1', KODE_BACKEND_KEY: 'codex', KODE_SESSION_ID: String(nativeId), KODE_GUI_PROCESS_ID: String(processId), KODE_WORKBENCH_CONNECTION: descriptor }, stdio: ['pipe', 'pipe', 'inherit'] })
+  const binary = fileURLToPath(new URL('../../../target/debug/kode', import.meta.url))
+  const child = spawn(binary, ['--kode-session-mcp'], { env: { ...process.env, KODE_HOST: '1', KODE_BACKEND_KEY: 'codex', KODE_SESSION_ID: String(nativeId), KODE_GUI_PROCESS_ID: String(processId), KODE_WORKBENCH_CONNECTION: descriptor }, stdio: ['pipe', 'pipe', 'inherit'] })
   const lines = createInterface({ input: child.stdout }), pending = new Map(); let cursor = 0
   lines.on('line', line => { const response = JSON.parse(line); pending.get(response.id)?.(response); pending.delete(response.id) })
   const call = (method, params = {}) => new Promise((resolve, reject) => {

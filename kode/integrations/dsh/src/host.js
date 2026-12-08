@@ -105,6 +105,12 @@ export async function apply(ctx, config = {}) {
     return saving
   }
   function sessionTitle(agent) {
+    const projections = ctx.get?.('sessionProjections')
+    if (projections && agent.session) {
+      const projected = projections.stateOf(agent.session, 'title')
+      if (typeof projected === 'string' && projected) return projected
+      if (projected === null) return agent.session?.header?.title ?? '未命名会话'
+    }
     return ctx.get?.('sessionTitle')?.get(agent.session)?.title ?? agent.session?.header?.title ?? '未命名会话'
   }
   if (ctx.inject) ctx.inject(['webServer', 'connection'], async webCtx => {

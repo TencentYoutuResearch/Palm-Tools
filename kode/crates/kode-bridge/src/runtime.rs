@@ -29,6 +29,9 @@ pub const EVENT_KINDS: &[&str] = &[
 #[derive(Default)]
 pub struct Registry {
     db: Mutex<Option<Connection>>,
+    /// Cached `(id, dto)` rows from `runtime_sessions`, invalidated on write.
+    /// Always acquired after `db` to preserve lock ordering.
+    session_cache: Mutex<Option<Vec<(u64, Value)>>>,
     pub(crate) workbench_store: Mutex<std::sync::Weak<crate::messaging::Store>>,
     extra_admin_tokens: parking_lot::RwLock<Vec<String>>,
     lazy_memory: Mutex<Option<Arc<crate::MemoryHandle>>>,
@@ -133,6 +136,7 @@ impl Registry {
         }
         db.execute("UPDATE runtime_hosts SET seen=0", [])?;
         *guard = Some(db);
+        *self.session_cache.lock() = None;
         Ok(())
     }
 
@@ -147,23 +151,33 @@ impl Registry {
                 let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
                 rows.collect::<std::result::Result<_, _>>()?
             };
-            let mut stmt = db.prepare(
-                "SELECT id,dto FROM runtime_sessions WHERE runtime!='_reserved' ORDER BY id",
-            )?;
-            let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)))?
-                .map(|row| {
-                    let (id, dto) = row?;
-                    Ok((id, serde_json::from_str::<Value>(&dto)?))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let alive_owners = alive_pids(
-                &rows
-                    .iter()
-                    .filter(|(_, dto)| dto["runtime"] == "gui")
-                    .filter_map(|(_, dto)| dto["native_process_id"].as_u64())
-                    .collect::<Vec<_>>(),
-            );
+            let rows = {
+                let mut cache = self.session_cache.lock();
+                if let Some(cached) = cache.as_ref() {
+                    cached.clone()
+                } else {
+                    let mut stmt = db.prepare(
+                        "SELECT id,dto FROM runtime_sessions WHERE runtime!='_reserved' ORDER BY id",
+                    )?;
+                    let loaded = stmt
+                        .query_map([], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)))?
+                        .map(|row| {
+                            let (id, dto) = row?;
+                            Ok((id, serde_json::from_str::<Value>(&dto)?))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    *cache = Some(loaded.clone());
+                    loaded
+                }
+            };
+            let mut gui_pids: Vec<u64> = rows
+                .iter()
+                .filter(|(_, dto)| dto["runtime"] == "gui" && dto["status"] != "exited")
+                .filter_map(|(_, dto)| dto["native_process_id"].as_u64())
+                .collect();
+            gui_pids.sort_unstable();
+            gui_pids.dedup();
+            let alive_owners = alive_pids(&gui_pids);
             rows.into_iter().map(|(id, mut dto)| {
                 let online = dto["runtime"]
                     .as_str()
@@ -173,6 +187,7 @@ impl Registry {
                 let mut alive = online;
                 if dto["runtime"] == "gui" {
                     alive = online
+                        && dto["status"] != "exited"
                         && dto["native_process_id"]
                         .as_u64()
                         .is_some_and(|pid| alive_owners.contains(&pid));
@@ -225,6 +240,9 @@ impl Registry {
                 }
             }
             tx.commit()?;
+            if !emitted.is_empty() {
+                *self.session_cache.lock() = None;
+            }
         }
         for event in emitted { ctx.bus.emit(event); }
         Ok(())
@@ -372,6 +390,7 @@ impl Registry {
                 }
             }
             tx.execute("INSERT INTO runtime_hosts VALUES(?1,?2,?3) ON CONFLICT(runtime) DO UPDATE SET boot=excluded.boot,seen=excluded.seen",params![input.runtime,input.boot_id,crate::now_ms()])?;
+            let mut last_event_ts: Option<u64> = None;
             for session in input.sessions {
                 if !crate::messaging::model::valid_id(&session.session_id)
                     || !session.dto.is_object()
@@ -430,10 +449,18 @@ impl Registry {
                     {
                         bail!("invalid runtime event")
                     }
-                    let last: u64 =
-                        tx.query_row("SELECT COALESCE(MAX(ts),0) FROM runtime_events", [], |r| {
-                            r.get(0)
-                        })?;
+                    let last = match last_event_ts {
+                        Some(ts) => ts,
+                        None => {
+                            let ts: u64 = tx.query_row(
+                                "SELECT COALESCE(MAX(ts),0) FROM runtime_events",
+                                [],
+                                |r| r.get(0),
+                            )?;
+                            last_event_ts = Some(ts);
+                            ts
+                        }
+                    };
                     let timestamp = crate::now_ms().max(last + 1);
                     // Runtimes publish plain chat; clients read the same
                     // relay/report annotations as on transcript sessions.
@@ -442,6 +469,7 @@ impl Registry {
                     crate::session_subagents::annotate_report(&mut env);
                     let changed=tx.execute("INSERT OR IGNORE INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES(?1,?2,?3,?4,?5)",params![id,event.key,env.r#type,serde_json::to_string(&env.payload)?,timestamp])?;
                     if changed > 0 {
+                        last_event_ts = Some(timestamp);
                         env.ts = timestamp;
                         emitted.push(env);
                     }
@@ -449,6 +477,9 @@ impl Registry {
                 mapped.push(json!({"session_id":session.session_id,"id":id}));
             }
             tx.commit()?;
+            if !mapped.is_empty() {
+                *self.session_cache.lock() = None;
+            }
         }
         for event in emitted {
             ctx.bus.emit(event);

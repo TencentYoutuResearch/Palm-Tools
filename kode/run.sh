@@ -131,31 +131,6 @@ ensure_bundled_extensions() {
   cp -R "$ROOT_DIR/integrations/dsh/dist/kode-extension" "$target/kode-new-ui"
 }
 
-ensure_sync_server_bundle() {
-  local resource="$TAURI_DIR/resources/kode-sync-server-linux-musl.tar.gz"
-  if [ "${KODE_USE_PREBUILT_LINUX_BUNDLES:-0}" = "1" ]; then
-    validate_prebuilt_linux_bundle "$resource"
-    return 0
-  fi
-  local stale=0
-  if [ ! -s "$resource" ]; then
-    stale=1
-  elif find "$ROOT_DIR/crates/kode-sync-server" "$ROOT_DIR/Cargo.toml" "$ROOT_DIR/Cargo.lock" \
-      -type f -newer "$resource" -print -quit | grep -q .; then
-    stale=1
-  fi
-  if [ "$stale" -eq 1 ]; then
-    if ! command -v docker >/dev/null 2>&1; then
-      warn "没有找到 Docker,跳过刷新内置 Linux sync server。release 包仍会继续生成,但不会包含自动部署所需的最新 bundle。"
-      return 0
-    fi
-    info "构建并嵌入 x86_64 Linux sync server"
-    bash "$ROOT_DIR/deploy/build-sync-server.sh"
-  else
-    info "sync server 内置资源已是最新"
-  fi
-}
-
 ensure_remote_bridge_bundle() {
   local bridge_resource="$TAURI_DIR/resources/kode-remote-memory-bridge-linux-musl.tar.gz"
   if [ "${KODE_USE_PREBUILT_LINUX_BUNDLES:-0}" = "1" ]; then
@@ -165,20 +140,22 @@ ensure_remote_bridge_bundle() {
   local stale=0
   if [ ! -s "$bridge_resource" ]; then
     stale=1
-  elif find "$ROOT_DIR/crates/kode-bridge" "$ROOT_DIR/crates/kode-core" \
-      "$ROOT_DIR/crates/kode-memory" "$ROOT_DIR/Cargo.toml" "$ROOT_DIR/Cargo.lock" \
+  elif find "$ROOT_DIR/crates/kode-cli" "$ROOT_DIR/crates/kode-bridge" \
+      "$ROOT_DIR/crates/kode-core" "$ROOT_DIR/crates/kode-memory" \
+      "$ROOT_DIR/crates/kode-sync-server" "$ROOT_DIR/crates/kode-relay-protocol" \
+      "$ROOT_DIR/Cargo.toml" "$ROOT_DIR/Cargo.lock" \
       "$ROOT_DIR/deploy/build-remote-memory-bridge.sh" \
       "$ROOT_DIR/deploy/remote-memory-bridge-builder-musl.Dockerfile" \
       -type f -newer "$bridge_resource" -print -quit | grep -q .; then
     stale=1
   fi
   if [ "$stale" -eq 0 ]; then
-    info "远端 bridge 内置资源已是最新"
+    info "远端 kode Linux musl 内置资源已是最新"
     return 0
   fi
   command -v docker >/dev/null 2>&1 \
-    || error "缺少 Docker,无法构建 SSH 远端 bridge；安装 Docker 后重试"
-  info "构建并嵌入 x86_64 Linux remote bridge"
+    || error "缺少 Docker,无法构建 SSH 远端 kode musl 包；安装 Docker 后重试"
+  info "构建并嵌入 x86_64 Linux kode musl 包"
   bash "$ROOT_DIR/deploy/build-remote-memory-bridge.sh" --musl
 }
 
@@ -187,25 +164,13 @@ TAURI_RESOURCE_ARGS=()
 
 set_tauri_resource_args() {
   local bridge_resource="$TAURI_DIR/resources/kode-remote-memory-bridge-linux-musl.tar.gz"
-  local sync_resource="$TAURI_DIR/resources/kode-sync-server-linux-musl.tar.gz"
   TAURI_RESOURCE_ARGS=()
-  if [ -f "$bridge_resource" ] && [ -f "$sync_resource" ]; then
-    info "remote bridge 与 sync server 资源已存在,将打入 app"
+  if [ -f "$bridge_resource" ]; then
+    info "Linux kode musl 部署资源已存在,将打入 app"
   else
-    local resources='["resources/skills","resources/extensions"]'
-    if [ -f "$bridge_resource" ]; then
-      resources='["resources/skills","resources/extensions","resources/kode-remote-memory-bridge-linux-musl.tar.gz"]'
-    fi
-    if [ -f "$sync_resource" ]; then
-      if [ -f "$bridge_resource" ]; then
-        resources='["resources/skills","resources/extensions","resources/kode-remote-memory-bridge-linux-musl.tar.gz","resources/kode-sync-server-linux-musl.tar.gz"]'
-      else
-        resources='["resources/skills","resources/extensions","resources/kode-sync-server-linux-musl.tar.gz"]'
-      fi
-    fi
-    warn "部分 Linux 部署资源不存在,本次只打包现有资源"
+    warn "Linux kode musl 部署资源不存在,本次只打包 skills 与 extensions"
     # 数组 override 会替换 tauri.conf.json 的全部 resources,因此始终保留 skills 与 extensions。
-    TAURI_RESOURCE_ARGS=(--config "{\"bundle\":{\"resources\":$resources}}")
+    TAURI_RESOURCE_ARGS=(--config '{"bundle":{"resources":["resources/skills","resources/extensions"]}}')
   fi
 }
 
@@ -326,7 +291,6 @@ case "$CMD" in
     set_updater_signing_key
     ensure_node_modules
     validate_updater_signing_key
-    ensure_sync_server_bundle
     ensure_remote_bridge_bundle
     ensure_bundled_extensions
     APP_PATH="$ROOT_DIR/target/release/bundle/macos/kode.app"

@@ -1851,6 +1851,36 @@ async function apply(ctx) {
     return host === "local" ? url.pathname + url.search : `/api/kode/transport/${encodeURIComponent(host)}${url.pathname}${url.search}`;
   };
   const fetchHost = (input, init, host = current) => fetch(pathFor(input, host), { ...init, credentials: "same-origin" });
+  const installModuleGuard = (scope, modules) => {
+    const entries = modules?.entries;
+    if (!entries || typeof entries.sync !== "function") return;
+    const hadOwnSync = Object.hasOwn(entries, "sync");
+    const hadOwnReload = Object.hasOwn(entries, "reload");
+    const originalSync = entries.sync;
+    const originalReload = entries.reload;
+    scope.effect(() => {
+      entries.sync = function sync(graph) {
+        if (current !== "local") return Promise.resolve();
+        return originalSync.call(this, graph);
+      };
+      if (typeof originalReload === "function") {
+        entries.reload = function reload(id, rev) {
+          if (current !== "local") return Promise.resolve();
+          return originalReload.call(this, id, rev);
+        };
+      }
+      return () => {
+        if (hadOwnSync) entries.sync = originalSync;
+        else delete entries.sync;
+        if (typeof originalReload === "function") {
+          if (hadOwnReload) entries.reload = originalReload;
+          else delete entries.reload;
+        }
+      };
+    }, "kode.transport-module-guard");
+  };
+  if (typeof ctx.inject === "function") ctx.inject(["modules"], (scope) => installModuleGuard(scope, scope.modules));
+  else installModuleGuard(ctx, ctx.get?.("modules"));
   ctx.effect(() => {
     const previous = globalThis.__DSH_FILE_UPLOAD__;
     const hooks = { ...previous, fetch: (input, init) => {

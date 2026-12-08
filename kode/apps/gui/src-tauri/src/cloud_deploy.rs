@@ -1,13 +1,13 @@
 //! Self-service cloud sync deployment over SSH.
 //!
-//! The app ships a static Linux `kode-sync-server` archive and reuses the
+//! The app reuses the single static Linux `kode` archive (`bin/kode`) and the
 //! existing system ssh/scp path, so aliases, keys, and ssh-agent continue to
 //! work exactly like Remote Bridge deployment. Docker mode is self-contained:
 //! on an empty host it creates the Compose/Caddy package and starts the public
 //! HTTP(S) ingress; on a managed or legacy package it updates in place without
 //! removing the persistent data volume.
 
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -15,10 +15,9 @@ use uuid::Uuid;
 
 use crate::{
     cloud_sync::{normalize_server_url, CloudBackendSummary, CloudSyncManager},
-    deploy::{run_scp, run_ssh},
+    deploy::{resolve_local_tarball, run_scp, run_ssh},
 };
 
-const TARBALL_RESOURCE: &str = "resources/kode-sync-server-linux-musl.tar.gz";
 const REMOTE_TARBALL: &str = "/tmp/kode-sync-server-deploy.tar.gz";
 const REMOTE_INSTALL_DIR: &str = ".local/kode-sync-server";
 const DEFAULT_REMOTE_DOCKER_DIR: &str = "~/.local/kode-sync-docker";
@@ -119,7 +118,7 @@ pub async fn deploy_cloud_sync(
         docker_preflight_command(remote_dir, req.update_existing, req.reset_existing)
     } else {
         format!(
-            "set -e; arch=$(uname -m); case \"$arch\" in x86_64|amd64) ;; *) echo \"unsupported architecture: $arch (expected x86_64)\" >&2; exit 2 ;; esac; command -v tar >/dev/null; command -v curl >/dev/null; command -v nohup >/dev/null; command -v readlink >/dev/null; command -v sleep >/dev/null; install_dir=$HOME/{REMOTE_INSTALL_DIR}; if [ \"{}\" != 1 ] && [ \"{}\" != 1 ] && [ -e \"$install_dir/bin/kode-sync-server\" ]; then echo \"a standalone Kode sync installation already exists; choose Upgrade or enable clean install\" >&2; exit 2; fi",
+            "set -e; arch=$(uname -m); case \"$arch\" in x86_64|amd64) ;; *) echo \"unsupported architecture: $arch (expected x86_64)\" >&2; exit 2 ;; esac; command -v tar >/dev/null; command -v curl >/dev/null; command -v nohup >/dev/null; command -v readlink >/dev/null; command -v sleep >/dev/null; install_dir=$HOME/{REMOTE_INSTALL_DIR}; if [ \"{}\" != 1 ] && [ \"{}\" != 1 ] && {{ [ -e \"$install_dir/bin/kode\" ] || [ -e \"$install_dir/bin/kode-sync-server\" ]; }}; then echo \"a standalone Kode sync installation already exists; choose Upgrade or enable clean install\" >&2; exit 2; fi",
             u8::from(req.update_existing),
             u8::from(req.reset_existing),
         )
@@ -187,7 +186,7 @@ pub async fn deploy_cloud_sync(
         run_ssh(
         &ssh_host,
         req.ssh_port,
-        "install_dir=$HOME/.local/kode-sync-server; pid_file=$install_dir/sync-server.pid; if [ -f \"$pid_file\" ]; then pid=$(cat \"$pid_file\" 2>/dev/null || true); case \"$pid\" in ''|*[!0-9]*) ;; *) running=$(readlink -f \"/proc/$pid/exe\" 2>/dev/null || true); expected=$(readlink -f \"$install_dir/bin/kode-sync-server\" 2>/dev/null || true); if [ -n \"$expected\" ] && [ \"$running\" = \"$expected\" ]; then kill \"$pid\" 2>/dev/null || true; attempts=0; while kill -0 \"$pid\" 2>/dev/null && [ \"$attempts\" -lt 20 ]; do sleep 0.1; attempts=$((attempts + 1)); done; kill -9 \"$pid\" 2>/dev/null || true; fi ;; esac; rm -f \"$pid_file\"; fi; exit 0",
+        "install_dir=$HOME/.local/kode-sync-server; pid_file=$install_dir/sync-server.pid; if [ -f \"$pid_file\" ]; then pid=$(cat \"$pid_file\" 2>/dev/null || true); case \"$pid\" in ''|*[!0-9]*) ;; *) running=$(readlink -f \"/proc/$pid/exe\" 2>/dev/null || true); expected_kode=$(readlink -f \"$install_dir/bin/kode\" 2>/dev/null || true); expected_legacy=$(readlink -f \"$install_dir/bin/kode-sync-server\" 2>/dev/null || true); if { [ -n \"$expected_kode\" ] && [ \"$running\" = \"$expected_kode\" ]; } || { [ -n \"$expected_legacy\" ] && [ \"$running\" = \"$expected_legacy\" ]; }; then kill \"$pid\" 2>/dev/null || true; attempts=0; while kill -0 \"$pid\" 2>/dev/null && [ \"$attempts\" -lt 20 ]; do sleep 0.1; attempts=$((attempts + 1)); done; kill -9 \"$pid\" 2>/dev/null || true; fi ;; esac; rm -f \"$pid_file\"; fi; exit 0",
     )
     .map_err(|error| fail(&app, "StoppingOld", "stop failed", error))?;
         emit(&app, "StoppingOld", "done", "stopped (or none was running)");
@@ -203,9 +202,13 @@ pub async fn deploy_cloud_sync(
 
         emit(&app, "Extracting", "running", "installing service bundle");
         let extract = format!(
-            "mkdir -p ~/{REMOTE_INSTALL_DIR}/data && \
-         tar -xzf {REMOTE_TARBALL} -C ~/{REMOTE_INSTALL_DIR} && \
-         chmod +x ~/{REMOTE_INSTALL_DIR}/bin/kode-sync-server"
+            "set -e; mkdir -p \"$HOME/{REMOTE_INSTALL_DIR}/bin\" \"$HOME/{REMOTE_INSTALL_DIR}/data\"; \
+         stage=$(mktemp -d /tmp/kode-sync-extract.XXXXXX); trap 'rm -rf \"$stage\"' EXIT; \
+         tar -xzf {REMOTE_TARBALL} -C \"$stage\"; \
+         test -x \"$stage/bin/kode\"; \
+         install -m 0755 \"$stage/bin/kode\" \"$HOME/{REMOTE_INSTALL_DIR}/bin/kode.new\"; \
+         mv -f \"$HOME/{REMOTE_INSTALL_DIR}/bin/kode.new\" \"$HOME/{REMOTE_INSTALL_DIR}/bin/kode\"; \
+         rm -f \"$HOME/{REMOTE_INSTALL_DIR}/bin/kode-sync-server\""
         );
         run_ssh(&ssh_host, req.ssh_port, &extract)
             .map_err(|error| fail(&app, "Extracting", "extract failed", error))?;
@@ -220,7 +223,7 @@ pub async fn deploy_cloud_sync(
          KODE_SYNC_PUBLIC_URL={public_url} \
          KODE_SYNC_DEPLOYMENT_ID={deployment_id_env} \
          RUST_LOG=info,kode_sync_server=info \
-         $HOME/{dir}/bin/kode-sync-server \
+         $HOME/{dir}/bin/kode sync-server \
          > $HOME/{dir}/sync-server.log 2>&1 < /dev/null & \
          echo $! > $HOME/{dir}/sync-server.pid",
             port = req.remote_port,
@@ -385,39 +388,6 @@ pub async fn deploy_cloud_sync(
     Ok(CloudDeployResult { backend })
 }
 
-fn resolve_local_tarball() -> Result<String, String> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            let bundle_resource = exe_dir
-                .parent()
-                .map(|path| path.join("Resources").join(TARBALL_RESOURCE))
-                .unwrap_or_default();
-            for candidate in [exe_dir.join(TARBALL_RESOURCE), bundle_resource] {
-                if non_empty_file(&candidate) {
-                    return Ok(candidate.to_string_lossy().into_owned());
-                }
-            }
-        }
-    }
-    for candidate in [
-        "target/sync-server/kode-sync-server-x86_64-unknown-linux-musl.tar.gz",
-        "../target/sync-server/kode-sync-server-x86_64-unknown-linux-musl.tar.gz",
-    ] {
-        if non_empty_file(Path::new(candidate)) {
-            return Ok(candidate.into());
-        }
-    }
-    Err("sync server bundle is missing; build it with `bash deploy/build-sync-server.sh` before packaging the app".into())
-}
-
-fn non_empty_file(path: &Path) -> bool {
-    path.is_file()
-        && path
-            .metadata()
-            .map(|metadata| metadata.len() > 0)
-            .unwrap_or(false)
-}
-
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
@@ -446,11 +416,11 @@ fn docker_install_command(
     };
     let dockerfile = r#"FROM alpine:3.22
 RUN apk add --no-cache ca-certificates curl && install -d /data
-COPY bin/kode-sync-server /usr/local/bin/kode-sync-server
-RUN chmod 0755 /usr/local/bin/kode-sync-server
+COPY bin/kode /usr/local/bin/kode
+RUN chmod 0755 /usr/local/bin/kode
 EXPOSE 8787
 HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=6 CMD curl -fsS http://127.0.0.1:8787/healthz || exit 1
-ENTRYPOINT ["/usr/local/bin/kode-sync-server"]
+ENTRYPOINT ["/usr/local/bin/kode", "sync-server"]
 "#;
     let compose = r#"services:
   sync-server:
@@ -486,7 +456,7 @@ set -eu
 {}
 action=${{1:-up}}
 case "$action" in
-  verify) test -x bin/kode-sync-server; compose config -q ;;
+  verify) test -x bin/kode; compose config -q ;;
   up) compose up -d --build ;;
   status) compose ps ;;
   logs) compose logs --tail=200 -f ;;
@@ -500,7 +470,7 @@ esac
 
     let clean_install = reset_existing && !update_existing;
     Ok(format!(
-        "set -e; {}; deploy_dir={}; if [ \"{}\" = 1 ] && [ -d \"$deploy_dir\" ]; then if [ -f \"$deploy_dir/docker-compose.yml\" ]; then cd \"$deploy_dir\"; compose --env-file .env -f docker-compose.yml down -v --remove-orphans || true; fi; rm -rf \"$deploy_dir\"; fi; mkdir -p \"$deploy_dir/bin\"; stage=$(mktemp -d /tmp/kode-sync-update.XXXXXX); trap 'rm -rf \"$stage\"' EXIT; tar -xzf {} -C \"$stage\"; test -x \"$stage/bin/kode-sync-server\"; install -m 0755 \"$stage/bin/kode-sync-server\" \"$deploy_dir/bin/kode-sync-server.new\"; mv -f \"$deploy_dir/bin/kode-sync-server.new\" \"$deploy_dir/bin/kode-sync-server\"; if [ ! -f \"$deploy_dir/.kode-managed-deployment\" ] && [ -x \"$deploy_dir/deploy.sh\" ]; then cd \"$deploy_dir\"; sha256sum bin/kode-sync-server > SHA256SUMS; compose --env-file .env -f docker-compose.yml config -q; else mkdir -p \"$deploy_dir/data/sync\" \"$deploy_dir/data/caddy-data\" \"$deploy_dir/data/caddy-config\"; printf %s {} > \"$deploy_dir/Dockerfile\"; printf %s {} > \"$deploy_dir/docker-compose.yml\"; printf %s {} > \"$deploy_dir/Caddyfile\"; printf %s {} > \"$deploy_dir/.env\"; printf 'KODE_SYNC_UID=%s\\nKODE_SYNC_GID=%s\\n' \"$(id -u)\" \"$(id -g)\" >> \"$deploy_dir/.env\"; chmod 600 \"$deploy_dir/.env\"; printf %s {} > \"$deploy_dir/deploy.sh\"; chmod 0755 \"$deploy_dir/deploy.sh\"; : > \"$deploy_dir/.kode-managed-deployment\"; cd \"$deploy_dir\"; sha256sum bin/kode-sync-server > SHA256SUMS; ./deploy.sh verify; fi",
+        "set -e; {}; deploy_dir={}; if [ \"{}\" = 1 ] && [ -d \"$deploy_dir\" ]; then if [ -f \"$deploy_dir/docker-compose.yml\" ]; then cd \"$deploy_dir\"; compose --env-file .env -f docker-compose.yml down -v --remove-orphans || true; fi; rm -rf \"$deploy_dir\"; fi; mkdir -p \"$deploy_dir/bin\"; stage=$(mktemp -d /tmp/kode-sync-update.XXXXXX); trap 'rm -rf \"$stage\"' EXIT; tar -xzf {} -C \"$stage\"; test -x \"$stage/bin/kode\"; install -m 0755 \"$stage/bin/kode\" \"$deploy_dir/bin/kode.new\"; mv -f \"$deploy_dir/bin/kode.new\" \"$deploy_dir/bin/kode\"; rm -f \"$deploy_dir/bin/kode-sync-server\"; if [ ! -f \"$deploy_dir/.kode-managed-deployment\" ] && [ -x \"$deploy_dir/deploy.sh\" ]; then cd \"$deploy_dir\"; sha256sum bin/kode > SHA256SUMS; compose --env-file .env -f docker-compose.yml config -q; else mkdir -p \"$deploy_dir/data/sync\" \"$deploy_dir/data/caddy-data\" \"$deploy_dir/data/caddy-config\"; printf %s {} > \"$deploy_dir/Dockerfile\"; printf %s {} > \"$deploy_dir/docker-compose.yml\"; printf %s {} > \"$deploy_dir/Caddyfile\"; printf %s {} > \"$deploy_dir/.env\"; printf 'KODE_SYNC_UID=%s\\nKODE_SYNC_GID=%s\\n' \"$(id -u)\" \"$(id -g)\" >> \"$deploy_dir/.env\"; chmod 600 \"$deploy_dir/.env\"; printf %s {} > \"$deploy_dir/deploy.sh\"; chmod 0755 \"$deploy_dir/deploy.sh\"; : > \"$deploy_dir/.kode-managed-deployment\"; cd \"$deploy_dir\"; sha256sum bin/kode > SHA256SUMS; ./deploy.sh verify; fi",
         compose_shell_function(),
         remote_dir.shell_expr,
         u8::from(clean_install),
@@ -647,6 +617,9 @@ mod tests {
         assert!(command.contains("./data/sync:/data"));
         assert!(command.contains("./data/caddy-data:/data"));
         assert!(!command.contains("kode-sync-data:/data"));
+        assert!(command.contains("COPY bin/kode /usr/local/bin/kode"));
+        assert!(command.contains(r#"ENTRYPOINT ["/usr/local/bin/kode", "sync-server"]"#));
+        assert!(!command.contains("COPY bin/kode-sync-server"));
     }
 
     #[test]

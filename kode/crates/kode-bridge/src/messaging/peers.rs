@@ -32,7 +32,7 @@ pub(super) fn load(store: &Store, config: &Config) -> Result<Vec<Peer>> {
 }
 
 impl Hub {
-    pub(super) fn peers(&self) -> Vec<Peer> { self.peers.lock().clone() }
+    pub(crate) fn peers(&self) -> Vec<Peer> { self.peers.lock().clone() }
 
     pub(super) fn peer_allowed(&self, node: &str, token: &str) -> bool {
         self.peers.lock().iter().any(|p| p.node_id == node && crate::constant_eq(&p.link_token, token))

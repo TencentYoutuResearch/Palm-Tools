@@ -38,16 +38,16 @@ async function executable(path) {
   }
 }
 
-async function resolveBundledExecutable(name, {
+export async function resolveBundledKode({
   root = pluginRoot,
   platform = process.platform,
   arch = process.arch,
 } = {}) {
   const target = runtimePlatform(platform, arch)
   const candidates = [
-    join(root, 'assets', 'remote', target, name),
-    join(root, '..', '..', 'target', 'release', name),
-    join(root, '..', '..', 'target', 'debug', name),
+    join(root, 'assets', 'remote', target, 'kode'),
+    join(root, '..', '..', 'target', 'release', 'kode'),
+    join(root, '..', '..', 'target', 'debug', 'kode'),
   ]
   for (const candidate of candidates) {
     const found = await executable(candidate)
@@ -55,8 +55,8 @@ async function resolveBundledExecutable(name, {
   }
 }
 
-export const resolveBundledServer = options => resolveBundledExecutable('kode-session-server', options)
-export const resolveBundledSshTunnel = options => resolveBundledExecutable('kode-ssh-tunnel', options)
+export const resolveBundledServer = resolveBundledKode
+export const resolveBundledSshTunnel = resolveBundledKode
 
 async function ensurePrivateFile(path, content) {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
@@ -90,6 +90,7 @@ export async function prepareRuntimeConfig(config = {}, options = {}) {
     && !env.KODE_BRIDGE_TOKEN
   let tokenFile = config.tokenFile
   let serverConfig = config.serverConfig
+  let serverArgs = config.serverArgs
   let serverCommand = config.serverCommand
   let stateFile = config.stateFile
 
@@ -115,6 +116,7 @@ export async function prepareRuntimeConfig(config = {}, options = {}) {
         platform: options.platform,
         arch: options.arch,
       })
+      serverArgs ??= ['--kode-workbench-server']
     }
     if (!stateFile) stateFile = join(dataDirectory, 'owners.json')
   }
@@ -128,6 +130,7 @@ export async function prepareRuntimeConfig(config = {}, options = {}) {
     tokenFile,
     serverConfig,
     serverCommand,
+    serverArgs,
     stateFile,
   }
 }

@@ -181,7 +181,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       install()
       return () => { unsubscribe(); restore() }
     })
-      ctx.effect(() => { const timer = setInterval(() => { if (workspaceListeners.size) void refreshWorkspaceDirectory() }, 5000); return () => clearInterval(timer) }, 'kode.workspace-directory')
+      ctx.effect(() => { const timer = setInterval(() => { if (workspaceListeners.size && !document.hidden) void refreshWorkspaceDirectory() }, 5000); return () => clearInterval(timer) }, 'kode.workspace-directory')
       ctx.effect(() => { const timer = setInterval(() => { if (worktreeLedgerListeners.size && !document.hidden) void refreshWorktreeLedger() }, 15000); return () => clearInterval(timer) }, 'kode.worktree-ledger')
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-project-host-appearance' }, ProjectHostAppearance))
     // Optional glyph face. Font family and size remain entirely user settings.

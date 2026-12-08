@@ -2,8 +2,7 @@
 //!
 //! A signed-in desktop is also a viewer: it calls the relay's phone API
 //! (`account-relay-protocol.md` § Phone API) with the account token, exactly
-//! like the mobile app. Only the read/converse subset is exposed — no session
-//! creation, deletion, mode or model changes on a foreign desktop.
+//! like the mobile app, including session lifecycle operations.
 //!
 //! Every session call extends that desktop's viewing lease, so a remote
 //! desktop streams only while this one is looking at it.
@@ -40,7 +39,14 @@ pub enum Request {
         from: Option<u64>,
         limit: Option<u32>,
     },
-    /// `op` is one of `input`, `interrupt`, `answer`, `plan_response`.
+    CreateSession {
+        device_id: String,
+        body: Value,
+    },
+    DeleteSession {
+        device_id: String,
+        session_id: i64,
+    },
     Command {
         device_id: String,
         session_id: i64,
@@ -49,7 +55,14 @@ pub enum Request {
     },
 }
 
-const COMMAND_OPS: [&str; 4] = ["input", "interrupt", "answer", "plan_response"];
+const COMMAND_OPS: [&str; 6] = [
+    "input",
+    "interrupt",
+    "answer",
+    "plan_response",
+    "mode",
+    "model",
+];
 
 /// Relay method, path, target device and body for `request`.
 fn route(
@@ -58,12 +71,39 @@ fn route(
     use reqwest::Method;
     Ok(match request {
         Request::Image { .. } => return Err("image requests use the chunk reader".into()),
-        Request::FilePreview { device_id, session_id, path, offset } => {
+        Request::FilePreview {
+            device_id,
+            session_id,
+            path,
+            offset,
+        } => {
             let query = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("path", &path).append_pair("offset", &offset.to_string()).finish();
-            (Method::GET, format!("/api/v1/sessions/{session_id}/file-preview?{query}"), Some(device_id), None)
+                .append_pair("path", &path)
+                .append_pair("offset", &offset.to_string())
+                .finish();
+            (
+                Method::GET,
+                format!("/api/v1/sessions/{session_id}/file-preview?{query}"),
+                Some(device_id),
+                None,
+            )
         }
         Request::Devices => (Method::GET, "/api/v1/account/devices".into(), None, None),
+        Request::CreateSession { device_id, body } => (
+            Method::POST,
+            "/api/v1/sessions".into(),
+            Some(device_id),
+            Some(body),
+        ),
+        Request::DeleteSession {
+            device_id,
+            session_id,
+        } => (
+            Method::DELETE,
+            format!("/api/v1/sessions/{session_id}"),
+            Some(device_id),
+            None,
+        ),
         Request::Sessions { device_id } => (
             Method::GET,
             "/api/v1/sessions".into(),
@@ -112,34 +152,63 @@ pub async fn call(manager: &CloudSyncManager, request: Request) -> Result<Value,
     let devices = matches!(request, Request::Devices);
     let (method, path, device, body) = route(request)?;
     let (server_url, token, self_device_id) = manager.account_viewer().await?;
-    let mut builder = http()
-        .request(method.clone(), format!("{server_url}{path}"))
-        .bearer_auth(token)
-        .timeout(std::time::Duration::from_secs(30));
-    if let Some(device) = device {
-        builder = builder.header(DEVICE_HEADER, device);
-    }
-    if method == reqwest::Method::POST {
-        builder = builder
-            .header("Idempotency-Key", uuid::Uuid::new_v4().to_string())
-            .json(&body.unwrap_or_else(|| json!({})));
-    }
-    let response = builder
+    let response = relay_request(&server_url, &token, method, &path, device, body)
         .send()
         .await
         .map_err(|error| format!("cannot reach the account relay: {error}"))?;
     let status = response.status();
-    let mut value: Value = response.json().await.unwrap_or(Value::Null);
+    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+    let mut value = relay_value(status, &bytes)?;
+    if devices && value.is_object() {
+        value["self_device_id"] = json!(self_device_id);
+    }
+    Ok(value)
+}
+
+fn relay_value(status: reqwest::StatusCode, bytes: &[u8]) -> Result<Value, String> {
     if !status.is_success() {
+        let value: Value = serde_json::from_slice(bytes).unwrap_or_default();
         return Err(value["detail"]
             .as_str()
             .map(str::to_string)
             .unwrap_or_else(|| format!("account relay returned {status}")));
     }
-    if devices && value.is_object() {
-        value["self_device_id"] = json!(self_device_id);
+    if bytes.is_empty() {
+        Ok(json!({"ok": true}))
+    } else {
+        serde_json::from_slice(bytes).map_err(|e| e.to_string())
     }
-    Ok(value)
+}
+
+fn relay_request(
+    server_url: &str,
+    token: &str,
+    method: reqwest::Method,
+    path: &str,
+    device: Option<String>,
+    body: Option<Value>,
+) -> reqwest::RequestBuilder {
+    let mut builder = http()
+        .request(method.clone(), format!("{server_url}{path}"))
+        .bearer_auth(token)
+        .timeout(std::time::Duration::from_secs(30));
+    if let Some(device) = device {
+        builder = builder
+            .header(kode_relay_protocol::NODE_HEADER, &device)
+            .header(DEVICE_HEADER, device);
+    }
+    if matches!(method, reqwest::Method::POST | reqwest::Method::DELETE) {
+        let key = body
+            .as_ref()
+            .and_then(|b| b["idempotency_key"].as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        builder = builder.header("Idempotency-Key", key);
+    }
+    if let Some(body) = body {
+        builder = builder.json(&body);
+    }
+    builder
 }
 
 async fn image(
@@ -349,7 +418,15 @@ mod tests {
     }
 
     #[test]
-    fn only_the_converse_subset_reaches_the_relay() {
+    fn empty_success_is_acknowledged_but_errors_are_not() {
+        use reqwest::StatusCode;
+        assert_eq!(relay_value(StatusCode::NO_CONTENT, b"").unwrap(), json!({"ok":true}));
+        assert!(relay_value(StatusCode::NOT_FOUND, b"").is_err());
+        assert!(relay_value(StatusCode::OK, b"not-json").is_err());
+    }
+
+    #[test]
+    fn session_lifecycle_routes_and_headers() {
         let (_, path, device, _) =
             route(parse(json!({"action":"history","device_id":"d","session_id":7})).unwrap())
                 .unwrap();
@@ -360,7 +437,38 @@ mod tests {
             (method, path.as_str()),
             (reqwest::Method::POST, "/api/v1/sessions/7/input")
         );
-        for op in ["mode", "model", "../../bindings/current", ""] {
+        for (request, method, path) in [
+            (
+                json!({"action":"create_session","device_id":"d","body":{}}),
+                "POST",
+                "/api/v1/sessions",
+            ),
+            (
+                json!({"action":"delete_session","device_id":"d","session_id":7}),
+                "DELETE",
+                "/api/v1/sessions/7",
+            ),
+            (
+                json!({"action":"command","device_id":"d","session_id":7,"op":"mode","body":{}}),
+                "POST",
+                "/api/v1/sessions/7/mode",
+            ),
+            (
+                json!({"action":"command","device_id":"d","session_id":7,"op":"model","body":{}}),
+                "POST",
+                "/api/v1/sessions/7/model",
+            ),
+        ] {
+            let (m, p, d, b) = route(parse(request).unwrap()).unwrap();
+            let req = relay_request("https://relay.example", "token", m, &p, d, b)
+                .build()
+                .unwrap();
+            assert_eq!(req.url().path(), path);
+            assert_eq!(req.method().as_str(), method);
+            assert_eq!(req.headers()["X-Kode-Node-Id"], "d");
+            assert!(req.headers().contains_key("Idempotency-Key"));
+        }
+        for op in ["../../bindings/current", ""] {
             let request =
                 parse(json!({"action":"command","device_id":"d","session_id":7,"op":op,"body":{}}))
                     .unwrap();

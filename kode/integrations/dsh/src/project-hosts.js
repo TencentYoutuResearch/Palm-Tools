@@ -7,7 +7,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { once } from 'node:events'
 import { hostDirectory, hostOperation, registerHostDirectory, DIRECTORY_PATH } from './workspace-directory.js'
@@ -35,8 +35,8 @@ export function validateHost(input, previous) {
   if (!url.searchParams.get('token')) throw new Error('访问链接需要包含 token，请复制远端 dsh 输出的完整链接。')
   return { id: input.id || randomUUID(), name, host, port, remote_port: Number(url.port || 80), token: url.searchParams.get('token'), ...((input.configFile ?? previous?.config_file) ? { config_file: String(input.configFile ?? previous.config_file) } : {}), ...(!accessUrl && previous?.managed ? { managed: true, node_id: previous.node_id } : {}) }
 }
-export async function openKodeTunnel(command, host) {
-  const args = host.use_config_port ? ['--use-config-port'] : []
+export async function openKodeTunnel(command, host, tunnelArgs = []) {
+  const args = [...tunnelArgs, ...(host.use_config_port ? ['--use-config-port'] : [])]
   const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], shell: false })
   let errorText = ''
   child.stderr.on('data', chunk => { errorText = (errorText + chunk).slice(-2048) })
@@ -293,7 +293,7 @@ export class ProjectHosts {
         job.result = { id: record.id, name: record.name }; job.status = 'done'
       } catch (error) {
         job.status = job.controller.signal.aborted ? 'cancelled' : 'failed'
-        job.error = String(job.controller.signal.aborted ? '部署已取消；已下载的资源可在重试时复用。' : error.message).replace(/([?&]token=)[^\s&]+/g, '$1[redacted]').slice(0,800)
+        job.error = String(job.controller.signal.aborted ? '部署已取消；已下载的资源可在重试时复用。' : error.message).replace(/([?&]token=)[^\s&]+/g, '$1[redacted]').slice(-800)
         for (const [step, entry] of job.steps) if (entry.status === 'running') job.steps.set(step, { ...entry, status: 'failed' })
       } finally { notify() }
     })()
@@ -310,8 +310,10 @@ export class ProjectHosts {
     return this.hosts.slice()
   }
   async openTunnel(host) {
-    const command = this.config.sshTunnelCommand ?? await resolveBundledSshTunnel() ?? 'kode-ssh-tunnel'
-    return this.tunnel(command, host)
+    const envCommand = process.env.KODE_SSH_TUNNEL_COMMAND || undefined
+    const command = this.config.sshTunnelCommand ?? envCommand ?? await resolveBundledSshTunnel() ?? 'kode'
+    const args = this.config.sshTunnelArgs ?? ((basename(command) === 'kode' || command === envCommand) ? ['--kode-ssh-tunnel'] : [])
+    return args.length ? this.tunnel(command, host, args) : this.tunnel(command, host)
   }
   async createPortal(id) {
     const host = this.hosts.find(row => row.id === id)

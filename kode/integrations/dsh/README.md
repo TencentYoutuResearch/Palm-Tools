@@ -7,7 +7,7 @@ The integration declares `engines.dsh: "*"` and wildcard DSH peer dependencies, 
 ## Components
 
 - `crates/kode-bridge/src/messaging`: SQLite outbox/inbox, session identities, scoped credentials, delivery receipts, peer links, native ACP/PTY adapter.
-- `kode-session-server`: standalone communication service; no Tauri and no CLI settings/hook modifications.
+- `kode --kode-workbench-server`: standalone communication service; no Tauri and no CLI settings/hook modifications.
 - `@kode/dsh`: registers each active dsh session, installs agent-scoped tools, submits incoming messages as separate follow-up turns, flushes persistence before acknowledging acceptance.
 - `kode-sessions-mcp`: optional stdio MCP entry for other agents, including kode-managed CLI sessions.
 
@@ -28,7 +28,7 @@ For browser access, open the private URL printed by `dsh web` once in each brows
 From the `kode` project directory:
 
 ```sh
-cargo build -p kode-bridge --bin kode-session-server
+cargo build -p kode-cli --bin kode
 openssl rand -hex 32 > /path/to/admin.token
 chmod 600 /path/to/admin.token
 ```
@@ -44,7 +44,7 @@ Create a configuration (absolute database path recommended):
 ```
 
 ```sh
-./target/debug/kode-session-server \
+./target/debug/kode --kode-workbench-server \
   --config /path/to/messaging.json \
   --token-file /path/to/admin.token \
   --bind 127.0.0.1:47870
@@ -81,7 +81,7 @@ and ship the generated classic script at `lib/agent-client.js`.
 
 On first start the plugin creates private state under `~/.config/kode/dsh`, including
 the administrator token, backend configuration and owner-token state. The
-bundled `kode-session-server` is started only for a loopback HTTP URL. An existing
+bundled `kode --kode-workbench-server` is started only for a loopback HTTP URL. An existing
 authenticated backend is reused and left running when the plugin exits; a backend
 started by the plugin is stopped on exit. Set
 `KODE_DSH_HOME` to move this state, or provide `tokenFile`, `serverConfig`,
@@ -112,7 +112,8 @@ For one-command dsh startup, optionally add:
 
 ```yaml
     serverConfig: /path/to/messaging.json
-    serverCommand: /absolute/path/to/kode-session-server
+    serverCommand: /absolute/path/to/kode
+    serverArgs: [--kode-workbench-server]
 ```
 
 The plugin starts this executable only when its loopback backend is unavailable. It does not use a shell. It stops only a process it started itself; an existing backend is left running. Authentication errors never trigger a replacement process.
@@ -358,9 +359,9 @@ Validation: 36 integration-runner tests passed, followed by 6 focused client/nam
 
 ### SSH execution Hosts and settings (2026-10-26)
 
-The local plugin starts `kode-ssh-tunnel`, which reuses `kode-bridge::ssh::Tunnel` and its SSH config / known-host checks. An authenticated loopback portal forwards the complete remote dsh HTTP/WebSocket application. Agent execution, directory browsing, file preview, Git and PTY terminals therefore belong to the remote dsh Host. Kode does not reimplement these services. Switching Hosts selects a different dsh session store; it does not migrate an existing conversation.
+The local plugin starts `kode --kode-ssh-tunnel`, which reuses `kode-bridge::ssh::Tunnel` and its SSH config / known-host checks. An authenticated loopback portal forwards the complete remote dsh HTTP/WebSocket application. Agent execution, directory browsing, file preview, Git and PTY terminals therefore belong to the remote dsh Host. Kode does not reimplement these services. Switching Hosts selects a different dsh session store; it does not migrate an existing conversation.
 
-Build the helper with `cargo build -p kode-bridge --bin kode-ssh-tunnel`, then put it on PATH or set the Kode Host plugin’s `sshTunnelCommand` to its absolute path. Install the same pinned dsh and Kode plugin on the remote machine, apply `cordis.remote.patch.yml` in addition to the bundle, and start `dsh web --no-open` bound to loopback. For manual installations (automatic deployment is documented below), In Create Project → Add SSH Host, provide the SSH config alias, port, and complete loopback access URL printed by the remote dsh. Profiles are saved mode 0600; remote tokens stay server-side. The browser receives a single-use portal ticket and a separate HttpOnly cookie. Closing the owning dsh Host closes its portals and tunnels.
+Build the helper with `cargo build -p kode-cli --bin kode`, then put it on PATH or set the Kode Host plugin’s `sshTunnelCommand` to its absolute path. Install the same pinned dsh and Kode plugin on the remote machine, apply `cordis.remote.patch.yml` in addition to the bundle, and start `dsh web --no-open` bound to loopback. For manual installations (automatic deployment is documented below), In Create Project → Add SSH Host, provide the SSH config alias, port, and complete loopback access URL printed by the remote dsh. Profiles are saved mode 0600; remote tokens stay server-side. The browser receives a single-use portal ticket and a separate HttpOnly cookie. Closing the owning dsh Host closes its portals and tunnels.
 
 Settings → Agent contains custom Agent CRUD, including multiple instances of the same type and default avatar selection. The composer's Custom Agent action opens this section. The official Models section and settings navigation remain intact; DeepSeek Harness's model-settings button opens that native section through the shared `openSection` action. The composer retains per-conversation Agent/model controls and dsh work-mode selection. Kode does not wrap or reorder the official settings shell.
 
@@ -414,7 +415,7 @@ loopback, checks authentication and pairs the two messaging nodes. A live progre
 dialog exposes each step, errors, cancellation and retry. The existing-access-URL
 path remains available for manually administered Hosts.
 
-GUI and DSH deployment invoke `kode-session-server --bootstrap-workbench` to
+GUI and DSH deployment invoke `kode --kode-workbench-server --bootstrap-workbench` to
 reuse the host's canonical `kode/workbench-connection.json` service. The Kode
 service owns workspace, Agent and session catalog state. DSH Host supplies the
 execution adapter and its official runtime. An existing managed DSH database is
@@ -453,7 +454,7 @@ Other supported artifact targets are `aarch64-unknown-linux-musl`,
 `aarch64-apple-darwin` and `x86_64-apple-darwin`. Linux cross-builds on macOS use
 the existing Kode Docker build image. The deployment checks artifact availability
 before upload; `remoteArtifactsDirectory` can supply an externally packaged tree
-of `<platform>-<arch>/{kode-session-server,kode-ssh-tunnel}`. Same-platform source
+of `<platform>-<arch>/kode`. Same-platform source
 checkouts can also use local compiled binaries.
 
 ### Desktop parity audit (2026-10-28)
@@ -669,7 +670,7 @@ Saved native tabs can be pinned, renamed, archived, and restored through canonic
 
 SSH forwarding retains the saved tab's native backend/thread identity when applying these metadata operations on its owning Host. Foreign conversations without project membership remain under that Host in the sidebar instead of leaking into this computer's ungrouped sessions. Opening saved history resolves stable profile IDs and desktop backend aliases before unique legacy display names; an explicit missing or ambiguous Agent is never replaced with another configuration.
 
-Packaged Desktop installations resolve their bundled `kode-ssh-tunnel` by absolute path before falling back to PATH. An explicit `sshTunnelCommand` still takes precedence.
+Packaged Desktop installations resolve the bundled `kode` executable by absolute path before falling back to PATH. An explicit `sshTunnelCommand` still takes precedence.
 
 Explicit runtime creation reserves a backend routing ID before the target receives its first prompt. Its empty DTO remains retired until content is published, so this does not reintroduce blank catalog entries. Creation returns both that numeric ID and the native runtime session ID. Legacy empty creation receipts can recover after a new Host boot using the same request ID and deterministic session identity; complete receipts and input submissions are never replayed.
 

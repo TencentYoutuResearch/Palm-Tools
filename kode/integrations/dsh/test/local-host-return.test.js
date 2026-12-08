@@ -7,7 +7,7 @@ import * as navigation from '../packages/transport/navigation.js'
 const source = (await readFile(new URL('../packages/transport/client-source.js', import.meta.url), 'utf8'))
   .replace(/^import .*$/gm, '').replace('export const', 'const').replace('export async function', 'async function')
 
-async function fixture({ warm = false, archived = false, catalogError, uploadCarrier } = {}) {
+async function fixture({ warm = false, archived = false, catalogError, uploadCarrier, modules } = {}) {
   const calls = [], uploads = [], listeners = new Set(), disposers = []
   let upload
   const read = Promise.withResolvers(), handshake = Promise.withResolvers()
@@ -26,6 +26,7 @@ async function fixture({ warm = false, archived = false, catalogError, uploadCar
     sessions: catalog, layout: { beginNavigation() {} },
     workspaces: { list: { getSnapshot: () => ({ items: [{ workspaceId: 'home' }], archivedSessionIds: archived ? ['draft'] : [] }) } },
     uiWorkspace: { clearMain() {}, openSession(id) { calls.push('open ' + id) }, openWorkspace(id) { calls.push('workspace ' + id) } },
+    ...(modules && { modules }),
   }
   const ctx = {
     connection: {
@@ -250,4 +251,29 @@ test('the active Host routes uploads through an existing desktop carrier and res
     assert.equal(f.uploads.length, 0)
   } finally { f.dispose() }
   assert.equal(f.uploadHook(), carrier)
+})
+
+test('remote Host switches ignore remote client-hmr module graph sync and reload until back on local', async () => {
+  const calls = []
+  const entries = {
+    sync(graph) { calls.push(['sync', graph]); return Promise.resolve('synced') },
+    reload(id, rev) { calls.push(['reload', id, rev]); return Promise.resolve('reloaded') },
+  }
+  const f = await fixture({ modules: { entries } })
+  f.clearSelection()
+  try {
+    await entries.sync({ rev: 'local-1' })
+    await entries.reload('@deepseek-ai/dsh-api-gateway', 'local-rev')
+    assert.deepEqual(calls, [['sync', { rev: 'local-1' }], ['reload', '@deepseek-ai/dsh-api-gateway', 'local-rev']])
+
+    await f.goToSsh()
+    await entries.sync({ rev: 'remote-1' })
+    await entries.reload('@deepseek-ai/dsh-api-gateway', 'remote-rev')
+    assert.equal(calls.length, 2, 'remote Host module sync and reload must be ignored')
+
+    f.handshake.resolve()
+    await f.transport.select('local')
+    await entries.sync({ rev: 'local-2' })
+    assert.equal(calls.length, 3, 'local module sync resumes after returning to local')
+  } finally { f.dispose() }
 })

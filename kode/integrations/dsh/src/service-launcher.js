@@ -1,5 +1,6 @@
 /** Optional owned backend. Existing bridges are connected to, never stopped or replaced. */
 import { spawn } from 'node:child_process'
+import { basename } from 'node:path'
 import { once } from 'node:events'
 
 export async function connectBackend(client, config) {
@@ -10,8 +11,9 @@ export async function connectBackend(client, config) {
   const url = new URL(client.url)
   if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) throw new Error('automatic backend startup requires a loopback HTTP URL')
   if (!config.tokenFile) throw new Error('automatic backend startup requires tokenFile')
-  const child = spawn(config.serverCommand ?? 'kode-session-server', [
-    ...(config.serverArgs ?? []),
+  const cmd = config.serverCommand ?? 'kode'
+  const child = spawn(cmd, [
+    ...(config.serverArgs ?? (basename(cmd) === 'kode' ? ['--kode-workbench-server'] : [])),
     '--config', config.serverConfig, '--token-file', config.tokenFile,
     '--bind', `${url.hostname}:${url.port || '80'}`,
   ], { stdio: config.sharedBackendState ? 'ignore' : ['ignore', 'ignore', 'pipe'], detached: Boolean(config.sharedBackendState), shell: false })

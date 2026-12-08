@@ -107,7 +107,7 @@ fn save(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 fn stable_binary(root: &Path, source: &Path, replace: bool) -> Result<PathBuf> {
     let binary = root.join(format!(
-        "bin/kode-session-server{}",
+        "bin/kode{}",
         std::env::consts::EXE_SUFFIX
     ));
     std::fs::create_dir_all(binary.parent().unwrap())?;
@@ -202,6 +202,7 @@ async fn ensure(
             bail!("legacy DSH backend identity changed")
         }
         connection.server_command = Some(stable_binary(root, executable, false)?);
+        connection.server_args = vec!["--kode-workbench-server".into()];
         save(connection_file, &serde_json::to_vec(&connection)?)?;
         if upgrade {
             node = upgrade_service(
@@ -245,7 +246,7 @@ async fn ensure(
         token_file,
         server_config: Some(server_config),
         server_command: Some(stable_binary(root, executable, false)?),
-        server_args: vec![],
+        server_args: vec!["--kode-workbench-server".into()],
         owner: None,
     };
     save(connection_file, &serde_json::to_vec(&connection)?)?;
@@ -306,7 +307,7 @@ async fn upgrade_service(
         executable,
         true,
     )?);
-    connection.server_args.clear();
+    connection.server_args = vec!["--kode-workbench-server".into()];
     save(connection_file, &serde_json::to_vec(connection)?)?;
     if !process
         .kill_with(sysinfo::Signal::Interrupt)
@@ -315,7 +316,15 @@ async fn upgrade_service(
         bail!("cannot stop the previous Kode service for upgrade")
     }
     for _ in 0..100 {
-        if connection.request(client, "node", None).await.is_err() {
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[process_id]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing(),
+        );
+        let exited = system
+            .process(process_id)
+            .is_none_or(|p| p.status() == sysinfo::ProcessStatus::Zombie);
+        if exited && connection.request(client, "node", None).await.is_err() {
             let restarted = start_or_connect(client, connection).await?;
             if restarted["node_id"] != node["node_id"] {
                 bail!("upgraded Kode service changed node identity")

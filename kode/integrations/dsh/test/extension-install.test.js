@@ -11,7 +11,7 @@ function fixture(saved, installed = true, fail = () => false) {
   const files = new Map([['/extension/vendor/kode-dsh.tgz', 'archive'], ['/data/plugin.stamp', saved]])
   if (installed) files.set('/home/profiles/kode/node_modules/@kode/dsh/package.json', '{}')
   const calls = []
-  const fn = compileFunction(`${body}; return ensurePlugin`, ['join', 'here', 'data', 'dshHome', 'PROFILE', 'dshVersion', 'existsSync', 'readFile', 'createHash', 'progress', 'log', 'mkdir', 'copyFile', 'run', 'writeFile', 'rename', 'rm', 'fail'])(
+  const fn = compileFunction(`${body}; return ensurePlugin`, ['join', 'here', 'data', 'dshHome', 'PROFILE', 'dshVersion', 'existsSync', 'readFile', 'createHash', 'progress', 'log', 'mkdir', 'copyFile', 'run', 'writeFile', 'rename', 'rm', 'fail', 'recoverStalePluginOperation'])(
     join, '/extension', '/data', '/home', 'kode', 'new', p => files.has(p), async p => files.get(p),
     () => ({ update: () => ({ digest: () => 'hash' }) }), () => {}, () => {}, async () => {}, async () => {},
     (_command, args) => {
@@ -20,7 +20,7 @@ function fixture(saved, installed = true, fail = () => false) {
       if (fail(mode)) throw new Error('install failed')
     },
     async (p, v) => files.set(p, v), async (a, b) => { files.set(b, files.get(a)); files.delete(a) },
-    async p => files.delete(p), message => { throw new Error(message) },
+    async p => files.delete(p), message => { throw new Error(message) }, async () => ({ recovered: false }),
   )
   return { fn, calls, files }
 }

@@ -4,12 +4,12 @@ import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
-import { deploymentHost, sshArgs, shellQuote, bootstrapScript, runProcess, deployRemote } from '../src/remote-deploy.js'
+import { binaryFor, deploymentHost, sshArgs, shellQuote, bootstrapScript, runProcess, deployRemote } from '../src/remote-deploy.js'
 import { ProjectHosts } from '../src/project-hosts.js'
 
-test('SSH deployment validates targets, retains host verification and quotes shell data', () => {
+test('SSH deployment validates targets, verifies host keys non-interactively and quotes shell data', () => {
   const host = deploymentHost({ name: 'Builder', host: 'user@builder.example', port: 2200, configFile: '/example/ssh.conf' })
-  assert.ok(sshArgs(host).includes('StrictHostKeyChecking=yes'))
+  assert.ok(sshArgs(host).includes('StrictHostKeyChecking=accept-new'))
   assert.ok(sshArgs(host).includes('BatchMode=yes'))
   assert.equal(sshArgs(host).at(-1), host.host)
   for (const value of ['-oProxyCommand=bad', 'bad\nhost', 'user host']) assert.throws(() => deploymentHost({ name: 'Bad', host: value }))
@@ -67,9 +67,9 @@ test('installed plugin deployment packages published files and pairs the shared 
   const root = await mkdtemp(join(tmpdir(), 'kode-published-deploy-'))
   const artifacts = join(root, 'linux-x64')
   await mkdir(artifacts)
-  for (const name of ['kode-session-server', 'kode-ssh-tunnel']) await writeFile(join(artifacts, name), 'fixture binary, never executed')
+  await writeFile(join(artifacts, 'kode'), 'fixture binary, never executed')
   const packed = [], paired = []
-  let stagedManifest, stagedClient
+  let stagedManifest, stagedClient, bootstrapRequest
   const config = {
     remoteArtifactsDirectory: root,
     backendClient: { async call(path, input) {
@@ -93,6 +93,10 @@ test('installed plugin deployment packages published files and pairs the shared 
       packed.push(args)
       await writeFile(args[1], 'fixture archive')
     }
+    if (typeof options.input === 'string' && options.input.includes('request.json')) {
+      const encoded = /'([A-Za-z0-9+/=]+)'\nexec /.exec(options.input)?.[1]
+      if (encoded) bootstrapRequest = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'))
+    }
     if (options.input && typeof options.input !== 'string') for await (const _chunk of options.input) {}
     if (options.onLine) options.onLine(JSON.stringify({ kind: 'ready', nodeId: 'remote-test', webPort: 47980, backendPort: 47870, token: 'private-web-token', linkToken: 'private-pairing-token-at-least-32-bytes' }))
     return command === 'ssh' && args.at(-1).includes('KODE_PLATFORM') ? 'KODE_PLATFORM=Linux:x86_64' : ''
@@ -100,6 +104,8 @@ test('installed plugin deployment packages published files and pairs the shared 
   try {
     const result = await deployRemote(deploymentHost({ name: 'Builder', host: 'builder.example' }), config, { run, progress() {} })
     assert.equal(result.node_id, 'remote-test')
+    const expectedDsh = JSON.parse(await readFile(new URL('../kode-extension/package.json', import.meta.url), 'utf8')).kodeNewUi.dsh
+    assert.equal(bootstrapRequest.dshVersion, expectedDsh)
     assert.equal(stagedManifest.dependencies['@kode/private-ui'], 'file:packages/private-ui')
     assert.equal(stagedManifest.bundledDependencies, undefined)
     const source = packed.find(args => args.includes('package.json'))
@@ -111,4 +117,41 @@ test('installed plugin deployment packages published files and pairs the shared 
     assert.equal(paired[0].ssh.remote_port, 47870)
     assert.equal(result.remote_port, 47980)
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('Linux x64 fallback extracts the unified kode from KODE_REMOTE_BRIDGE_BUNDLE', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-bridge-fallback-'))
+  const previous = process.env.KODE_REMOTE_BRIDGE_BUNDLE
+  t.after(async () => {
+    if (previous === undefined) delete process.env.KODE_REMOTE_BRIDGE_BUNDLE
+    else process.env.KODE_REMOTE_BRIDGE_BUNDLE = previous
+    await rm(root, { recursive: true, force: true })
+  })
+  const archive = join(root, 'bridge.tar.gz'), work = join(root, 'extract')
+  await mkdir(join(root, 'bin')); await mkdir(work)
+  await writeFile(join(root, 'bin/kode'), 'musl fixture')
+  process.env.KODE_REMOTE_BRIDGE_BUNDLE = archive
+  for (const entry of ['./bin/kode', 'bin/kode']) {
+    await runProcess('tar', ['-czf', archive, '-C', root, entry])
+    const path = await binaryFor('linux', 'x64', {}, work, runProcess, join(root, 'isolated/plugin'))
+    assert.equal(await readFile(path, 'utf8'), 'musl fixture')
+    await rm(path)
+  }
+})
+
+test('ProjectHosts.openTunnel falls back to KODE_SSH_TUNNEL_COMMAND with --kode-ssh-tunnel', async t => {
+  const previous = process.env.KODE_SSH_TUNNEL_COMMAND
+  t.after(() => {
+    if (previous === undefined) delete process.env.KODE_SSH_TUNNEL_COMMAND
+    else process.env.KODE_SSH_TUNNEL_COMMAND = previous
+  })
+  process.env.KODE_SSH_TUNNEL_COMMAND = '/Applications/kode.app/Contents/MacOS/kode-gui'
+  const seen = []
+  const manager = new ProjectHosts({}, {}, async (command, host, args) => {
+    seen.push({ command, host, args })
+    return { url: 'http://127.0.0.1:1', close() {} }
+  })
+  await manager.openTunnel({ host: 'builder.example' })
+  assert.deepEqual(seen[0].command, '/Applications/kode.app/Contents/MacOS/kode-gui')
+  assert.deepEqual(seen[0].args, ['--kode-ssh-tunnel'])
 })

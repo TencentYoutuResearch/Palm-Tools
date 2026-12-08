@@ -578,7 +578,7 @@ impl CloudSyncManager {
     ) -> Result<Value, String> {
         if !matches!(
             op,
-            "input" | "interrupt" | "answer" | "plan_response" | "delete" | "rename" | "model"
+            "input" | "interrupt" | "answer" | "plan_response" | "delete" | "rename" | "model" | "mode"
         ) {
             return Err(format!("unsupported Worker command: {op}"));
         }

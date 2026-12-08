@@ -7,7 +7,7 @@ import { prepareRuntimeConfig, runtimePlatform, resolveBundledSshTunnel } from '
 
 test('Desktop resolves the packaged SSH helper without relying on its PATH', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-bundle-tunnel-'))
-  const tunnel = join(root, 'assets', 'remote', 'darwin-arm64', 'kode-ssh-tunnel')
+  const tunnel = join(root, 'assets', 'remote', 'darwin-arm64', 'kode')
   const options = { root, platform: 'darwin', arch: 'arm64' }
   try {
     assert.equal(await resolveBundledSshTunnel(options), undefined)
@@ -23,7 +23,7 @@ test('Desktop resolves the packaged SSH helper without relying on its PATH', asy
 test('one-command startup provisions a private backend and bundled server', async () => {
   const home = await mkdtemp(join(tmpdir(), 'kode-bundle-home-'))
   const root = await mkdtemp(join(tmpdir(), 'kode-bundle-plugin-'))
-  const server = join(root, 'assets', 'remote', runtimePlatform('darwin', 'arm64'), 'kode-session-server')
+  const server = join(root, 'assets', 'remote', runtimePlatform('darwin', 'arm64'), 'kode')
   await mkdir(join(server, '..'), { recursive: true })
   await writeFile(server, '#!/bin/sh\n')
   await chmod(server, 0o755)
@@ -35,6 +35,7 @@ test('one-command startup provisions a private backend and bundled server', asyn
     assert.equal(config.tokenFile, join(directory, 'admin.token'))
     assert.equal(config.serverConfig, join(directory, 'messaging.json'))
     assert.equal(config.serverCommand, server)
+    assert.deepEqual(config.serverArgs, ['--kode-workbench-server'])
     assert.equal(config.stateFile, join(directory, 'owners.json'))
     assert.match((await readFile(config.tokenFile, 'utf8')).trim(), /^[a-f0-9]{64}$/)
     assert.equal((await stat(directory)).mode & 0o777, 0o700)

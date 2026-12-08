@@ -8,6 +8,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Selects the target node; authorization still comes from the caller's token.
+pub const NODE_HEADER: &str = "X-Kode-Node-Id";
+pub const LEGACY_NODE_HEADERS: [&str; 3] =
+    ["X-Kode-Device", "X-Kode-Device-Id", "X-Kode-Worker-Id"];
+
 /// Local ids at or above this floor belong to shared runtimes. They survive
 /// desktop restarts, so the center must not scope them by `boot_id`.
 pub const SHARED_RUNTIME_ID_FLOOR: u64 = 1 << 40;

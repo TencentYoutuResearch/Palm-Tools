@@ -79,7 +79,7 @@ test('avatar delivery is owner-only and cannot read files outside the configured
 test('session avatars persist in Kode session metadata without changing a bound Agent snapshot', { skip: !process.env.KODE_TEST_BACKEND_URL }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-avatar-backend-')), token = randomBytes(32).toString('hex')
   await writeFile(join(root, 'token'), token, { mode: 0o600 }); await writeFile(join(root, 'config.json'), JSON.stringify({ node_id: 'appearance-fixture', database: join(root, 'state.sqlite'), peers: [] }))
-  const backend = spawn(fileURLToPath(new URL('../../../target/debug/kode-session-server', import.meta.url)), ['--config', join(root, 'config.json'), '--token-file', join(root, 'token'), '--bind', '127.0.0.1:0'], { env: { ...process.env, KODE_GUI_STATE_PATH: join(root, 'gui-state.json') }, stdio: ['ignore', 'pipe', 'ignore'] })
+  const backend = spawn(fileURLToPath(new URL('../../../target/debug/kode', import.meta.url)), ['--kode-workbench-server', '--config', join(root, 'config.json'), '--token-file', join(root, 'token'), '--bind', '127.0.0.1:0'], { env: { ...process.env, KODE_GUI_STATE_PATH: join(root, 'gui-state.json') }, stdio: ['ignore', 'pipe', 'ignore'] })
   try {
     const address = await new Promise((resolve, reject) => {
       let text = ''; const timer = setTimeout(() => reject(new Error('backend startup timed out')), 10000)

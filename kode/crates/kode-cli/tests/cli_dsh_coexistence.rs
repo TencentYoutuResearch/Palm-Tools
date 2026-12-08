@@ -97,8 +97,9 @@ async fn workbench_server_exposes_unified_bridge_sessions_reload_and_discovery()
     let mem_dir = root.path().join("memory");
     std::fs::create_dir_all(&mem_dir).unwrap();
 
-    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_kode-session-server"));
-    cmd.args(["--bootstrap-workbench", "--connection-file"])
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_kode"));
+    cmd.arg("--kode-workbench-server")
+        .args(["--bootstrap-workbench", "--connection-file"])
         .arg(&conn_file)
         .arg("--legacy-deployment")
         .arg(root.path().join("legacy/deployment.json"))

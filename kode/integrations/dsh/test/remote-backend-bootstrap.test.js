@@ -12,7 +12,7 @@ const body = source.slice(source.indexOf('async function sharedBackend('), sourc
 test('rollback uses the uploaded Kode bootstrap and remains available after cancellation', async () => {
   const calls = [], children = new Set(), stop = new AbortController()
   stop.abort()
-  const connection = { token_file: '/fixture/shared/admin.token', server_command: '/fixture/shared/bin/kode-session-server' }
+  const connection = { token_file: '/fixture/shared/admin.token', server_command: '/fixture/shared/bin/kode' }
   const spawn = (binary, args, options) => {
     calls.push({ binary, args, signal: options.signal })
     const child = new EventEmitter()
@@ -23,14 +23,16 @@ test('rollback uses the uploaded Kode bootstrap and remains available after canc
     })
     return child
   }
-  const sharedBackend = compileFunction(`${body}; return sharedBackend`, ['spawn', 'join', 'staging', 'request', 'stop', 'children', 'readJson', 'readFile'])(
+  const chmods = []
+  const sharedBackend = compileFunction(`${body}; return sharedBackend`, ['spawn', 'join', 'staging', 'request', 'stop', 'children', 'readJson', 'readFile', 'chmod'])(
     spawn, join, '/fixture/upload', { localNode: 'desktop', linkToken: 'new-token' }, stop, children,
-    async () => connection, async () => 'administrator-token\n',
+    async () => connection, async () => 'administrator-token\n', async (path, mode) => { chmods.push({ path, mode }) },
   )
   const state = { release: '/fixture/old-release', backendPid: 42 }
   assert.equal(await sharedBackend(state, true, true), connection)
-  assert.equal(calls[0].binary, '/fixture/upload/bin/kode-session-server')
-  assert.ok(calls[0].args.includes('--upgrade'))
+  assert.deepEqual(chmods[0], { path: '/fixture/upload/bin/kode', mode: 0o700 })
+  assert.equal(calls[0].binary, '/fixture/upload/bin/kode')
+  assert.deepEqual(calls[0].args, ['--kode-workbench-server', '--bootstrap-workbench', '--local-node', 'desktop', '--link-token', 'new-token', '--upgrade'])
   assert.equal(calls[0].signal, undefined)
   assert.equal(state.nodeId, 'existing-node')
   assert.equal(state.backendPid, undefined)
