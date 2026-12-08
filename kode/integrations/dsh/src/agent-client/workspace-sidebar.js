@@ -663,7 +663,7 @@
     }).join('\n')
     const savedCss = [...merged.routes].filter(([id, route]) => route.id?.startsWith('saved:') && !(merged.sessions.byId[id]?.updatedAt > 0)).map(([id]) => {
       const selector = `[data-row-key=${cssString('session:'+id)}]>span:nth-child(3)`
-      return `${selector}{font-size:0;visibility:hidden}${selector}::after{content:"已保存";font-size:12px;visibility:visible}`
+      return `${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible}`
     }).join('\n')
     const waitingForTree = !firstPaint && !activeRemoteDevice && props.wide !== false
     return h('div', { className: 'kode-unified-workspaces', 'aria-busy': busy || waitingForTree, 'data-kode-tree-pending': waitingForTree || undefined, ref: treeRoot },

@@ -351,8 +351,8 @@ body[data-ds-dark-theme] .kode-agent-avatar[data-avatar-state=done]{--kode-avata
 .kode-agent-identity{max-width:200px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
 .kode-agent-identity>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 span:has(>[data-slot="conversation.session.header.lineage"])>span:first-child{max-width:100%;font-size:16px;font-weight:600;line-height:24px}
-nav[aria-label="会话层级"]{flex:1 1 auto;min-width:0}
-nav[aria-label="会话层级"]~div:has(>[data-slot="conversation.session.header.actions"]){margin-left:auto;padding-left:16px}
+nav:has(~div > [data-slot="conversation.session.header.actions"]){flex:1 1 auto;min-width:0}
+nav:has(~div > [data-slot="conversation.session.header.actions"])~div:has(>[data-slot="conversation.session.header.actions"]){margin-left:auto;padding-left:16px}
 .kode-agent-option>.kode-option{flex:1}
 .kode-option{display:flex;align-items:center;justify-content:space-between;gap:24px;min-width:200px}
 .kode-secondary{color:var(--dsw-alias-label-tertiary);font-size:12px}

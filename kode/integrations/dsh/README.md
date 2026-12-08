@@ -1079,8 +1079,67 @@ unload/re-enable cycles. Unknown revisions still return 404, and old requests
 never receive newer code. The jobs dock preserves the official entry's injected
 state hooks and localization, which are stored separately from its slot options.
 
+### A promoted conversation keeps a usable composer
+
+A blank conversation binds its default Agent on first open. Promoting it to a native Agent
+disposes and resumes that Session on the Host, which relays `api-session/removed` and then
+`api-session/added`. dsh alpha.3 flags the resident client Session `removed` on the first
+relay and never clears it on the second, so its composer stayed disabled while the right
+sidebar or any other reference kept the scope alive. Releasing and reopening the main view
+never repaired that (and, while a cordis identity guard compared two fresh proxies, left the
+page on the empty hero), so that reset is gone. The client now clears the flag when the
+selection answers `rebound`; both relays arrive before that answer. dsh's own `resync()`
+republishes the Session. A new project on an SSH Host therefore opens with a working
+composer and stays usable across Agent switches. Regression coverage lives in
+`test/agent-rebind-navigation.test.js`.
+
 ### 设置分类约定
 
 常规收纳会话恢复和通知；外观收纳状态/用量显示、头像与背景。Agent 配置、插件与集成、手机配对和同步、SSH 主机及服务分别保留独立页面，因为它们有完整的编辑或部署流程。小开关应归入这些稳定分类的页内分组，避免按功能持续新增导航项。常规默认打开，原通知/个性化入口继续映射到新分类。重启续接继续写入此计算机的服务配置；通知和刘海继续保存在当前设备，头像仍应用于当前会话，不因合并页面改变作用范围。
 
 Settings groups fill their content width, including nested avatar/background editors; only the settings page owns the overall width limit. Group boundaries own their divider, so the final preference row does not draw a second line.
+
+### Localization and the UI copy table
+
+The integration now participates in the three separate DSH localization contracts instead of
+showing Kode-owned Chinese copy in every language:
+
+- **Plugin metadata** — `locale/<language>.json` carries `meta.title` and `meta.description`
+  for all eight built-in DSH locales (`en`, `zh`, `ja`, `es`, `fr`, `de`, `ru`, `pt`).
+  `package.json` exports `./locale/*.json` and ships the directory in `files` and in the
+  platform bundle, so the Plugin Manager and package detail views resolve through
+  `ctx.locale.resolveText` instead of falling back to the npm package name.
+- **Client UI copy** — `locale/table/messages.json` is the single source of truth. Each row
+  is one Chinese source string (also the dictionary key), each column a language; the `zh`
+  column is the key itself and `en` is the required baseline. Sparse columns are valid: a
+  missing entry walks the DSH fallback chain to English, never shows a synthetic key.
+  `scripts/i18n-table.js` transposes the table into `ctx.locale.register('kode', …)`
+  dictionaries, which `scripts/build-agent-client.js` injects into the Client combo as
+  `/* @localeTable */`. Adding a language means adding a column (plus its label) and filling
+  as many rows as are available — no source-code changes.
+- **Readable artifacts** — `npm run i18n:table` regenerates `locale/table/TABLE.md`
+  (key × language matrix with per-language coverage), and `npm run i18n:report` regenerates
+  `locale/table/COVERAGE.md`, the walk-through of Chinese literals still outside the table.
+  `npm run i18n:check` fails on missing baselines, unbalanced `{name}` placeholders,
+  unlisted languages, empty strings, newlines, U+200B and U+FEFF. `npm run i18n:scan`
+  prints the remaining candidates; `npm run build:client` refuses an invalid table.
+
+At runtime `src/agent-client/locale.js` owns the namespace: `installKodeLocale(ctx)` registers
+one owned effect per language and binds `kodeT`; the shared `h` wrapper translates only
+display-shaped strings (`children`, `title`, `aria-label`, `placeholder`, `label`, `alt`) that
+are exact dictionary keys, so protocol values, `data-` attributes and user content stay
+verbatim. Slot outlets already re-render on locale revisions through the DSH renderer;
+portals can subscribe with `useKodeLocale()`. New copy should call `kodeT('中文')` (or be
+registered with `locale: 'kode'` to receive the `t` seat) rather than hardcode a string.
+
+The walk also removed a language-coupled selector: `styles.js` used
+`nav[aria-label="会话层级"]` to align the session header, which stopped matching as soon as
+the official `session.hierarchy` copy was translated. Both rules now key off the adjacent
+`[data-slot="conversation.session.header.actions"]` structure.
+
+Known boundaries, all tracked in `locale/table/COVERAGE.md` rather than silently rewritten: registry-held
+text (`label: () => '…'`) reads its translation once at registration; composed strings with
+`{name}` or template interpolation need explicit `kodeT` calls; Host-side command/tool
+descriptions, bot and WeCom templates, and API errors are not GUI dictionary copy; and the
+pinned upstream Chat bundle only ships `zh`/`en` dictionaries, so its Kode-added keys fall
+back to English in the other six locales.

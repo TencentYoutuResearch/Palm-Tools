@@ -118,18 +118,7 @@
           publish({ busy: true, error: '' })
           try {
             const result = await call(body, id, false, host)
-            if (result.rebound) {
-              const ui = avatarContext?.get('uiWorkspace')
-              if (ui && (transport?.current ?? 'local') === host) {
-                ui.clearMain()
-                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-                const selectedElsewhere = Object.values(avatarContext.sessions.list.getSnapshot().byId).some(row => row.id !== id && row.retainedBy?.mainView > 0)
-                if ((transport?.current ?? 'local') === host && avatarContext.get('uiWorkspace') === ui && !selectedElsewhere) {
-                  if (transport) await switchHost(host, { sessionId: id })
-                  else { await avatarContext.sessions.refresh(); await ui.openSession(id) }
-                }
-              }
-            }
+            if (result.rebound) await restoreReboundSession(id, host)
             await pending
             await store.load()
             if (['save', 'remove'].includes(body.action)) for (const other of stores.values()) if (other !== store) other.refreshIfObserved()
@@ -143,3 +132,15 @@
     return stores.get(key)
   }
   const catalogBlank = (sessions, id) => sessions.list.getSnapshot().byId[id]?.blank === true
+  // Promoting a Session's Agent disposes and resumes that Session on the Host, which relays its removal
+  // and its re-adding. dsh alpha.3 only flags the resident client Session `removed` and never clears the
+  // flag, so its composer stays disabled until every reference (the right sidebar holds one) is gone.
+  // Releasing and reopening the main view cannot repair that. Both relays arrive before the selection
+  // answers, so the flag is cleared here and dsh's own rebuild after an address replacement republishes it.
+  async function restoreReboundSession(id, host) {
+    if ((transport?.current ?? 'local') !== host) return
+    const session = avatarContext.sessions.binding?.(id)?.session
+    if (!session?.getSnapshot?.().removed) return
+    session.removed = false
+    await session.resync?.()
+  }

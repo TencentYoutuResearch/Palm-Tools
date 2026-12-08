@@ -44,7 +44,7 @@ await rm(destination, { recursive: true, force: true })
 await mkdir(destination, { recursive: true })
 const staging = await mkdtemp(join(tmpdir(), 'kode-dsh-bundle-'))
 const packageRoot = join(staging, 'package')
-const includedRoots = new Set(['assets', 'packages', 'scripts', 'src'])
+const includedRoots = new Set(['assets', 'locale', 'packages', 'scripts', 'src'])
 try {
   await cp(root, packageRoot, {
     recursive: true,

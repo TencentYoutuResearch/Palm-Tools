@@ -1,12 +1,14 @@
 // @include helpers.js
 window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
-  const React = require('react'), h = React.createElement
+  // @include locale.js
+  const React = require('react'), nativeCreateElement = React.createElement
+  const h = (type, props, ...children) => nativeCreateElement(type, kodeTextProps(props, children.length > 0), ...children.map(kodeText))
   const { createPortal } = require('react-dom')
   const { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } = React
   const CARD_SECTIONS = 'conversation.session.panel.section'
   const CARD_ENVIRONMENT = 'conversation.session.panel.environment.row'
   const { IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, MarkdownDelegateProvider, MarkdownText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconAgentPresetOutlineRegular, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconPersonalizationOutlineRegular, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconRefreshOutlineRegular, IconSettingsOutlineRegular, IconCheckCircleOutlineRegular, IconTrashOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
-  const markdownLabels = { code: { copyLabel: '复制', copiedLabel: '已复制', toolbarLabels: { codeLabel: '代码', wrapLabel: '自动换行', unwrapLabel: '取消自动换行' } }, footnotes: '脚注' }
+  const markdownLabels = { code: { copyLabel: kodeT('复制'), copiedLabel: kodeT('已复制'), toolbarLabels: { codeLabel: kodeT('代码'), wrapLabel: kodeT('自动换行'), unwrapLabel: kodeT('取消自动换行') } }, footnotes: kodeT('脚注') }
   // @include agent-directory.js
   // @include composer.js
   // @include session-appearance.js
@@ -39,7 +41,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include subagents-pill.js
   // @include remote-device-conversation.js
   // @include git-changes.js
-  return { inject: ['slots', 'sessions', 'remote', 'remote.agentPresets', 'kodeNotifications', 'uiSession', 'uiSession.sessionStatus'], apply(ctx) {
+  return { inject: ['slots', 'locale', 'sessions', 'remote', 'remote.agentPresets', 'kodeNotifications', 'uiSession', 'uiSession.sessionStatus'], apply(ctx) {
+    installKodeLocale(ctx)
     ctx.provide('kodeActivity', globalActivity)
     installGlobalActivitySubscriptions(ctx)
     avatarContext = ctx
@@ -105,7 +108,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     }, 'kode.connection-motion')
     ctx.inject(['sidebarRightTabs'], scope => {
       if (!scope.sidebarRightTabs) return
-      scope.effect(() => scope.sidebarRightTabs.register({ id: filePreviewTab, kind: filePreviewTab, multiple: false, priority: 'builtin', title: () => '文件预览' }), 'kode-file-preview-tab')
+      scope.effect(() => scope.sidebarRightTabs.register({ id: filePreviewTab, kind: filePreviewTab, multiple: false, priority: 'builtin', title: () => kodeT('文件预览') }), 'kode-file-preview-tab')
       scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({ name: 'sidebar.right.pane.tab', key: filePreviewTab }, ConversationPreviewTab)), 'kode-file-preview-body')
       scope.effect(() => scope.slots.inject('sidebar.right.pane.tab.title', () => scope.slots.register({ name: 'sidebar.right.pane.tab.title', key: filePreviewTab }, ConversationPreviewTitle)), 'kode-file-preview-title')
       scope.effect(() => scope.sidebarRightTabs.register({ id: 'kode-goal', kind: 'kode-goal', priority: 'builtin', title: () => 'Goal' }), 'kode-goal-tab')
@@ -212,13 +215,13 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, KodeBrandMark))
     ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark' }, SidebarBrandMark))
     ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name' }, KodeBrandName))
-    ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: 'agent-presets', order: 5, label: () => 'Kode 设置', inject: () => ({ sessions: ctx.sessions, slots: ctx.slots }) }, KodeSettings))
+    ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: 'agent-presets', order: 5, label: () => kodeT('Kode 设置'), inject: () => ({ sessions: ctx.sessions, slots: ctx.slots }) }, KodeSettings))
     ctx.inject(['layout'], scope => {
       if (!scope.layout?.selectPanel) return
       const KodeMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeSettings, { sessions: scope.sessions, slots: scope.slots, close: () => {} }))
       scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-settings' }, KodeMainPage))
       // Native panels can be pinned or moved to More using the sidebar's controls.
-      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-settings', order: 6, label: 'Kode 设置' }, () => h(IconAgentPresetOutlineRegular, { size: sidebarIconSize + 2 })))
+      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-settings', order: 6, label: kodeT('Kode 设置') }, () => h(IconAgentPresetOutlineRegular, { size: sidebarIconSize + 2 })))
       if (kodeEmbedded()) {
         const KodeMoreItems = ({ onDismiss }) => h(React.Fragment, null,
           h(MenuItemButton, { icon: glyph(TERMINAL_GLYPH), onSelect: () => { onDismiss?.(); scope.layout.selectPanel('kode-leave') } }, 'Kode 终端'),
@@ -248,8 +251,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-bots' }, props => h(BotsNavTrailing, { ...props, openSession: openBotSession })))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-memory' }, MemoryPendingBadge))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-worktrees' }, props => h(WorktreesNavTrailing, { ...props, openSession: openBotSession })))
-      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-bots', order: 5, label: '伙伴' }, BotsNavGlyph))
-      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-memory', order: 5.5, label: '共享记忆' }, MemoryNavIcon))
+      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-bots', order: 5, label: kodeT('伙伴') }, BotsNavGlyph))
+      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-memory', order: 5.5, label: kodeT('共享记忆') }, MemoryNavIcon))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-worktrees', order: 5.8, label: 'Worktree' }, WorktreesNavGlyph))
       if (kodeEmbedded()) {
         scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-leave' }, () => h(KodeLeavePage, { layout: scope.layout })))

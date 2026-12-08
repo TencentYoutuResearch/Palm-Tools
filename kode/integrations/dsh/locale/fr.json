@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Kode : sessions et intégrations",
+    "description": "Ajoute les profils d’Agent, la messagerie entre sessions, les partners et la gestion des espaces de travail locaux/SSH à DeepSeek Harness."
+  }
+}

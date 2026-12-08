@@ -1,0 +1,130 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import vm from 'node:vm'
+import { readFile } from 'node:fs/promises'
+import { readAgentClientSource } from '../scripts/build-agent-client.js'
+import { check, dictionaries, readTable } from '../scripts/i18n-table.js'
+
+const table = await readTable()
+const source = await readAgentClientSource()
+
+/** Minimal LocaleRuntime stand-in: the real one is provided by dsh-client-locale. */
+function localeRuntime(dicts) {
+  const registered = {}, listeners = new Set()
+  let active = 'zh', revision = 0
+  return {
+    register(ns, id, dict) { assert.equal(ns, 'kode'); registered[id] = dict; revision++; return () => { delete registered[id] } },
+    bind(ns) {
+      assert.equal(ns, 'kode')
+      return (key, params) => {
+        const template = registered[active]?.[key] ?? registered.en?.[key] ?? key
+        return params ? template.replace(/\{(\w+)\}/g, (match, name) => name in params ? String(params[name]) : match) : template
+      }
+    },
+    getSnapshot: () => ({ active, revision }),
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    setActive(id) { active = id; revision++; for (const fn of listeners) fn() },
+    registered,
+  }
+}
+
+/** Run the include file plus the h wrapper in a sandbox with a fake React. */
+function clientLocale() {
+  const start = source.indexOf('  const KODE_LOCALE_NS')
+  const after = source.indexOf('  const React = require')
+  const end = source.indexOf('\n', source.indexOf('\n', after) + 1)
+  assert.ok(start >= 0 && after > start)
+  const react = { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }) }
+  const scope = { React: react, require: () => react, useSyncExternalStore: (_subscribe, get) => get() }
+  vm.runInNewContext(source.slice(start, end) + '\nglobalThis.__kode = { installKodeLocale, h, kodeT, useKodeLocale, kodeDictionaries }', scope)
+  return scope.__kode
+}
+
+test('the copy table carries complete zh/en baselines and balanced placeholders', () => {
+  assert.deepEqual(check(table), [])
+  assert.equal(table.$namespace, 'kode')
+  assert.ok(table.$languages.includes('en') && table.$languages.includes('zh'))
+  const dicts = dictionaries(table)
+  assert.equal(dicts.zh['取消'], '取消', 'the source language is an identity dictionary')
+  for (const [language, dict] of Object.entries(dicts)) {
+    assert.ok(table.$languages.includes(language))
+    for (const [key, text] of Object.entries(dict)) {
+      assert.ok(key in dicts.zh, `${language}.${key} has no source text`)
+      assert.equal(typeof text, 'string')
+      assert.ok(!/​|﻿/.test(text))
+    }
+  }
+  assert.equal(Object.keys(dicts.en).length, Object.keys(table.messages).length, 'English covers every source string')
+})
+
+test('the checker rejects broken rows and unlisted languages', () => {
+  const broken = structuredClone(table)
+  broken.messages['取消'].en = ''
+  assert.match(check(broken).join('\n'), /missing the required en baseline/)
+  const missing = structuredClone(table)
+  delete missing.messages['取消'].en
+  assert.match(check(missing).join('\n'), /missing the required en baseline/)
+  const placeholders = structuredClone(table)
+  placeholders.messages['已处理 {name}'] = { en: 'Working for {other}' }
+  assert.match(check(placeholders).join('\n'), /changes placeholders/)
+  const unknown = structuredClone(table)
+  unknown.messages['取消'].it = 'Annulla'
+  assert.match(check(unknown).join('\n'), /unlisted language "it"/)
+  const invisible = structuredClone(table)
+  invisible.messages['取消'].en = 'Can​cel'
+  assert.match(check(invisible).join('\n'), /zero-width space or BOM/)
+})
+
+test('the build injects dictionaries and the Client registers them through ctx.locale', () => {
+  assert.match(source, /const kodeDictionaries = \{"zh":\{/)
+  assert.ok(!source.includes('/* @localeTable */ null'))
+  const { installKodeLocale, kodeDictionaries } = clientLocale()
+  const locale = localeRuntime(kodeDictionaries)
+  const effects = []
+  installKodeLocale({ locale, effect: (callback, name) => { effects.push(name); return callback() } })
+  assert.equal(locale.registered.zh['取消'], '取消')
+  assert.ok(effects.length >= 2, 'each language is registered as an owned effect')
+  assert.equal(locale.bind('kode')('取消'), '取消')
+})
+
+test('rendered display copy follows the active locale while protocol values stay verbatim', () => {
+  const { installKodeLocale, h, kodeT, useKodeLocale, kodeDictionaries } = clientLocale()
+  const locale = localeRuntime(kodeDictionaries)
+  installKodeLocale({ locale, effect: callback => callback() })
+  const render = () => ({
+    button: h('button', { title: '取消', 'data-action': '取消' }, '保存', ['复制', '关闭']),
+    nested: h('div', { children: '编辑' }),
+    aria: h('div', { 'aria-label': '刷新', placeholder: '查找会话' }),
+    t: kodeT('复制'),
+  })
+  const chinese = render()
+  assert.equal(chinese.button.children[0], '保存')
+  assert.equal(chinese.button.children[1][0], '复制')
+  assert.deepEqual(chinese.button.props, { title: '取消', 'data-action': '取消' })
+  assert.equal(chinese.nested.props.children, '编辑')
+  assert.equal(chinese.t, '复制')
+  const before = useKodeLocale()
+  locale.setActive('en')
+  const english = render()
+  assert.equal(english.button.children[0], table.messages['保存'].en)
+  assert.equal(english.button.props.title, table.messages['取消'].en)
+  assert.equal(english.button.props['data-action'], '取消', 'non-display props are never translated')
+  assert.equal(english.button.children[1][0], table.messages['复制'].en)
+  assert.equal(english.nested.props.children, table.messages['编辑'].en)
+  assert.equal(english.aria.props['aria-label'], table.messages['刷新'].en)
+  assert.equal(english.aria.props.placeholder, table.messages['查找会话'].en)
+  assert.equal(english.t, table.messages['复制'].en)
+  assert.ok(useKodeLocale() > before, 'the hook observes locale revisions')
+  assert.equal(h('span', {}, '未收录的文案').children[0], '未收录的文案')
+})
+
+test('the package ships localized plugin metadata for every declared language', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(manifest.exports['./locale/*.json'], './locale/*.json')
+  assert.ok(manifest.files.includes('locale/*.json'))
+  assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-locale'))
+  for (const language of table.$languages) {
+    const meta = JSON.parse(await readFile(new URL(`../locale/${language}.json`, import.meta.url), 'utf8'))
+    assert.ok(meta.meta.title && meta.meta.description, `${language} needs a title and description`)
+  }
+})
