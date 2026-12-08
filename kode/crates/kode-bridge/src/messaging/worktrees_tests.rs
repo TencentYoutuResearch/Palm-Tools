@@ -623,3 +623,117 @@ async fn parallel_multi_repo_scan_preserves_order_and_lifecycles() {
     assert_eq!(beta_wts[1]["path"], key(&beta_wt));
     assert_eq!(beta_wts[1]["lifecycle"], "active");
 }
+
+// ---- lifecycle governance (docs/arch/worktree-lifecycle.md) ----------------
+
+fn ledger(f: &Fixture) -> Value {
+    f.hub.store.document("worktree-ledger").unwrap()["value"].clone()
+}
+
+#[tokio::test]
+async fn failed_creation_rolls_back_checkout_branch_row_and_request() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    creation::FAIL_AFTER_ADD.store(true, std::sync::atomic::Ordering::SeqCst);
+    let failed = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/broken".into()), request_id: Some("req-broken".into()), purpose: Some("Broken".into()), ..Default::default() });
+    assert!(failed.is_err(), "the injected failure must surface: {failed:?}");
+    assert!(resolve(&repo, "refs/heads/feat/broken").is_none(), "the new branch was rolled back");
+    assert_eq!(sh(&repo, &["worktree", "list", "--porcelain"]).lines().filter(|l| l.starts_with("worktree ")).count(), 1);
+    let value = ledger(&f);
+    assert!(value["worktrees"].as_object().unwrap().is_empty(), "{value}");
+    assert!(value["requests"].get("req-broken").is_none(), "{value}");
+    let entries: Vec<_> = std::fs::read_dir(f.path("managed/app")).unwrap().flatten().collect();
+    assert!(entries.is_empty(), "no half-created checkout left behind: {entries:?}");
+
+    // The same request id can now create the worktree from scratch.
+    let created = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/broken".into()), request_id: Some("req-broken".into()), purpose: Some("Broken".into()), ..Default::default() }).unwrap();
+    let path = PathBuf::from(created["path"].as_str().unwrap());
+    let id = sh(&path, &["config", "--worktree", "--get", "kode.instanceId"]);
+    assert_eq!(id.len(), 36);
+    assert_eq!(ledger(&f)["requests"]["req-broken"]["instance_id"], id.as_str());
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["instance_id"], id.as_str());
+    assert_eq!(w["source"], Value::Null);
+    assert_eq!(w["removal"], Value::Null);
+    let again = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/other".into()), request_id: Some("req-broken".into()), ..Default::default() }).unwrap();
+    assert_eq!(again["path"], created["path"], "idempotent retry returns the same checkout");
+
+    // A reused path does not inherit the old row's identity.
+    std::fs::remove_dir_all(&path).unwrap();
+    sh(&repo, &["worktree", "prune"]);
+    sh(&repo, &["worktree", "add", "-q", "-b", "feat/reused", path.to_str().unwrap()]);
+    let mut stale = row(&ledger(&f), &key(&path)).unwrap();
+    stale.meta.task_id = Some("old-task".into());
+    stale.meta.instance_id = Some(id.clone());
+    update_ledger(&f.hub, |value| put_row(value, &key(&path), &stale)).unwrap();
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["is_kode_managed"], false, "{}", w);
+    assert_eq!(w["instance_id"], Value::Null);
+    assert_eq!(w["task_id"], Value::Null);
+    assert!(ledger(&f)["worktrees"].get(key(&path)).is_none(), "the stale row is dropped");
+    // The stale request record must not resolve to the new checkout.
+    let retried = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/after-reuse".into()), request_id: Some("req-broken".into()), ..Default::default() }).unwrap();
+    assert_ne!(retried["path"], created["path"]);
+}
+
+#[tokio::test]
+async fn leftover_creation_intent_is_rolled_back_by_maintain() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let scratch = f.path("managed/app/leftover");
+    sh(&repo, &["worktree", "add", "-q", "-b", "feat/leftover", scratch.to_str().unwrap()]);
+    let path_key = key(&scratch);
+    update_ledger(&f.hub, |value| {
+        put_row(value, &path_key, &Row {
+            meta: Meta { instance_id: Some(uuid::Uuid::new_v4().to_string()), ..Default::default() },
+            common_dir: Some(key(&repo.join(".git"))),
+            primary_path: Some(key(&repo)),
+            branch: Some("feat/leftover".into()),
+            state: Some("creating".into()),
+            branch_created: Some(true),
+            ..Default::default()
+        });
+    }).unwrap();
+    let pass = maintain(&f.hub, now()).unwrap();
+    assert_eq!(pass["recovered"]["attempted"], json!([path_key]), "{pass}");
+    assert!(!scratch.exists(), "the crashed creation's checkout is gone");
+    assert!(resolve(&repo, "refs/heads/feat/leftover").is_none());
+    assert!(ledger(&f)["worktrees"].get(path_key).is_none());
+}
+
+#[tokio::test]
+async fn rename_aside_crash_recovers_without_touching_a_reused_checkout() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/aside");
+    let path_key = key(&path);
+    let old_gitdir = std::fs::read_to_string(path.join(".git")).unwrap();
+    removal::FAIL_AFTER_RENAME.store(true, std::sync::atomic::Ordering::SeqCst);
+    let interrupted = cleanup(&f.hub, CleanupInput { worktree_path: Some(path_key.clone()), ..Default::default() }).unwrap();
+    assert!(interrupted["skipped"][0]["reason"].as_str().unwrap().starts_with("removal_failed"), "{interrupted}");
+    let intent = ledger(&f)["removals"][&path_key].clone();
+    let trash = PathBuf::from(intent["trash_path"].as_str().unwrap());
+    assert!(trash.is_dir(), "the checkout was moved aside: {intent}");
+    assert!(!path.exists());
+    assert_eq!(intent["failure"].is_object(), true);
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["removal"]["failed"], true, "{w}");
+    assert_eq!(w["removal"]["trash_path"], intent["trash_path"]);
+
+    // Someone recreates a different checkout at the very same path.
+    sh(&repo, &["worktree", "prune"]);
+    sh(&repo, &["worktree", "add", "-q", "-b", "feat/new-owner", path.to_str().unwrap()]);
+    let new_gitdir = std::fs::read_to_string(path.join(".git")).unwrap();
+    // Git reuses the same admin dir for the same path: identity, not gitdir,
+    // is what proves this is a different checkout.
+    assert_eq!(old_gitdir, new_gitdir);
+    assert!(!run(&path, &["config", "--worktree", "--get", "kode.instanceId"]).unwrap().ok());
+    let pass = maintain(&f.hub, now()).unwrap();
+    assert_eq!(pass["removal_finished"].as_array().unwrap().len(), 1, "{pass}");
+    assert!(!trash.exists(), "only the recorded trash is deleted");
+    assert!(path.is_dir(), "the new checkout is untouched");
+    assert_eq!(sh(&path, &["branch", "--show-current"]), "feat/new-owner");
+    assert!(ledger(&f)["removals"].get(&path_key).is_none());
+    assert!(resolve(&repo, "refs/heads/feat/aside").is_some(), "no branch deletion once the path is reused");
+    assert_eq!(f.worktree(&repo, &path)["removal"], Value::Null);
+}

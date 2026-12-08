@@ -16,7 +16,22 @@
 //! deleted. Removing a worktree with local changes (including ignored files)
 //! or unmerged work requires confirmation for that named worktree. Primary
 //! fast-forward sync does not overwrite local changes or ignored files.
+//!
+//! Creation and deletion are both transactional: intent rows go to the ledger
+//! before Git is touched, and a crash is recovered by the next `maintain`
+//! pass. The immutable `kode.instanceId` ties a ledger row to one checkout, so
+//! a reused directory never inherits the previous one's metadata. Deletion
+//! renames the checkout aside to `.kode-trash-<uuid>` before pruning its Git
+//! registration; only the recorded trash directory is ever deleted. See
+//! `docs/arch/worktree-lifecycle.md` for the lifecycle contract.
 use super::{integrations, model::{now, valid_id}, Hub};
+#[path = "worktrees/creation.rs"]
+mod creation;
+#[path = "worktrees/removal.rs"]
+mod removal;
+pub use creation::{create, CreateInput};
+use removal::Force;
+pub use removal::RemovalState;
 use anyhow::{bail, Context, Result};
 use kode_core::process::HideConsole;
 use serde::{Deserialize, Serialize};
@@ -33,6 +48,8 @@ const LEDGER: &str = "worktree-ledger";
 const MAX_DIRTY_FILES: usize = 50;
 const MAX_CANDIDATES: usize = 512;
 const MAX_REQUESTS: usize = 1000;
+/// Automatic retries of a removal whose checkout was already moved aside.
+const MAX_REMOVAL_RETRIES: u32 = 3;
 const SCAN_CONCURRENCY: usize = 8;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Background maintenance waits for startup traffic, then runs this often.
@@ -399,9 +416,18 @@ struct Meta {
     mr_url: Option<String>,
     mr_state: Option<String>,
     created_at: Option<u64>,
+    /// Immutable identity of this checkout; a reused path gets a new one.
+    instance_id: Option<String>,
+    parent_path: Option<String>,
+    parent_instance_id: Option<String>,
+    source: Option<String>,
+    comment: Option<String>,
+    status: Option<String>,
+    /// An existing local branch was reused: never delete it on cleanup.
+    preserve_branch: Option<bool>,
 }
 impl Meta {
-    fn pairs(&self) -> [(&'static str, Option<String>); 10] {
+    fn pairs(&self) -> [(&'static str, Option<String>); 17] {
         [
             ("baseBranch", self.base_branch.clone()),
             ("baseCommit", self.base_commit.clone()),
@@ -413,6 +439,13 @@ impl Meta {
             ("mrUrl", self.mr_url.clone()),
             ("mrState", self.mr_state.clone()),
             ("createdAt", self.created_at.map(|t| t.to_string())),
+            ("instanceId", self.instance_id.clone()),
+            ("parentPath", self.parent_path.clone()),
+            ("parentInstanceId", self.parent_instance_id.clone()),
+            ("source", self.source.clone()),
+            ("comment", self.comment.clone()),
+            ("status", self.status.clone()),
+            ("preserveBranch", self.preserve_branch.map(|b| b.to_string())),
         ]
     }
     fn from_config(text: &str) -> Self {
@@ -431,6 +464,13 @@ impl Meta {
                 "kode.mrurl" => meta.mr_url = value,
                 "kode.mrstate" => meta.mr_state = value,
                 "kode.createdat" => meta.created_at = value.and_then(|v| v.parse().ok()),
+                "kode.instanceid" => meta.instance_id = value,
+                "kode.parentpath" => meta.parent_path = value,
+                "kode.parentinstanceid" => meta.parent_instance_id = value,
+                "kode.source" => meta.source = value,
+                "kode.comment" => meta.comment = value,
+                "kode.status" => meta.status = value,
+                "kode.preservebranch" => meta.preserve_branch = value.and_then(|v| v.parse().ok()),
                 _ => {}
             }
         }
@@ -449,6 +489,13 @@ impl Meta {
             mr_url: self.mr_url.or_else(|| other.mr_url.clone()),
             mr_state: self.mr_state.or_else(|| other.mr_state.clone()),
             created_at: self.created_at.or(other.created_at),
+            instance_id: self.instance_id.or_else(|| other.instance_id.clone()),
+            parent_path: self.parent_path.or_else(|| other.parent_path.clone()),
+            parent_instance_id: self.parent_instance_id.or_else(|| other.parent_instance_id.clone()),
+            source: self.source.or_else(|| other.source.clone()),
+            comment: self.comment.or_else(|| other.comment.clone()),
+            status: self.status.or_else(|| other.status.clone()),
+            preserve_branch: self.preserve_branch.or(other.preserve_branch),
         }
     }
     fn is_empty(&self) -> bool {
@@ -472,6 +519,11 @@ struct Row {
     last_head: Option<String>,
     last_lifecycle: Option<String>,
     last_reminded_key: Option<String>,
+    /// `creating` / `create_failed`: an unfinished creation (§4 of the design).
+    state: Option<String>,
+    failure: Option<String>,
+    /// This creation made the branch, so rollback may delete it.
+    branch_created: Option<bool>,
 }
 
 fn read_ledger(hub: &Hub) -> Result<(u64, Value)> {
@@ -481,7 +533,7 @@ fn read_ledger(hub: &Hub) -> Result<(u64, Value)> {
     if !value.is_object() {
         value = json!({"version": 1});
     }
-    for table in ["worktrees", "repos", "requests"] {
+    for table in ["worktrees", "repos", "requests", "removals"] {
         if !value[table].is_object() {
             value[table] = json!({});
         }
@@ -508,6 +560,60 @@ fn put_row(ledger: &mut Value, path: &str, row: &Row) {
     ledger["worktrees"][path] = serde_json::to_value(row).unwrap_or_default();
 }
 
+/// A ledger row only belongs to a checkout while `kode.instanceId` on disk
+/// matches it. Old rows without an id are treated as legacy, not as reused.
+fn matching_row(ledger: &Value, path: &Path, worktree_config: bool) -> Row {
+    let stored = row(ledger, &key(path)).unwrap_or_default();
+    if stored.meta.instance_id.is_some() && read_config(path, worktree_config).instance_id != stored.meta.instance_id {
+        Row::default()
+    } else {
+        stored
+    }
+}
+
+/// One-time `instance_id` migration and stale-row invalidation before a scan
+/// merges ledger rows into `git worktree list` output.
+fn reconcile_identities(hub: &Hub, views: &[(View, RepoRefs)]) -> Result<()> {
+    let listed: HashMap<String, (PathBuf, bool)> = views
+        .iter()
+        .flat_map(|(view, _)| view.repo.listed.iter().map(move |entry| (key(&entry.path), (entry.path.clone(), view.repo.worktree_config))))
+        .collect();
+    update_ledger(hub, |ledger| {
+        let rows: Vec<(String, Row)> = ledger["worktrees"]
+            .as_object()
+            .into_iter()
+            .flat_map(|table| table.iter())
+            .filter_map(|(path, value)| serde_json::from_value::<Row>(value.clone()).ok().map(|row| (path.clone(), row)))
+            .collect();
+        for (path, stored) in rows {
+            let Some((on_disk, worktree_config)) = listed.get(&path) else { continue };
+            // A prunable checkout has no config to compare; the ledger is the
+            // only place its metadata survives until prune removes the row.
+            if !on_disk.is_dir() { continue; }
+            if let Some(id) = stored.meta.instance_id.as_deref() {
+                if read_config(on_disk, *worktree_config).instance_id.as_deref() != Some(id) {
+                    // The path was reused: discard the old row (and its intent).
+                    if let Some(rows) = ledger["worktrees"].as_object_mut() { rows.remove(&path); }
+                }
+                continue;
+            }
+            // Only Kode-managed rows get an id; external worktrees stay unmanaged.
+            let managed = !stored.meta.is_empty();
+            if !managed {
+                continue;
+            }
+            let mut meta = read_config(on_disk, *worktree_config).or(&stored.meta);
+            meta.instance_id = Some(uuid::Uuid::new_v4().to_string());
+            if write_config(on_disk, &meta).is_err() {
+                continue; // Retry on the next scan; never claim an id Git did not persist.
+            }
+            let mut current = row(ledger, &path).unwrap_or(stored);
+            current.meta = meta;
+            put_row(ledger, &path, &current);
+        }
+    })
+}
+
 fn read_config(dir: &Path, enabled: bool) -> Meta {
     // Without the extension `--worktree` reads the shared config, which
     // would give every worktree the same metadata.
@@ -519,12 +625,19 @@ fn read_config(dir: &Path, enabled: bool) -> Meta {
 
 fn write_config(dir: &Path, meta: &Meta) -> Result<()> {
     git(dir, &["config", "extensions.worktreeConfig", "true"])?;
-    for (name, value) in meta.pairs() {
+    // `--unset-all` is only worth a Git process when the key is actually set;
+    // scans and creations otherwise spawn one process per unset field.
+    let existing = read_config(dir, true);
+    for ((name, value), (_, before)) in meta.pairs().into_iter().zip(existing.pairs()) {
+        if value.is_none() && before.is_none() {
+            continue;
+        }
         let name = format!("kode.{name}");
         match value {
-            Some(value) => {
+            Some(value) if Some(&value) != before.as_ref() => {
                 git(dir, &["config", "--worktree", &name, &value])?;
             }
+            Some(_) => {}
             None => {
                 let _ = run(dir, &["config", "--worktree", "--unset-all", &name]);
             }
@@ -756,6 +869,16 @@ pub struct Worktree {
     pub updated_at: Option<u64>,
     pub cleanable: bool,
     pub orphan_attention: bool,
+    pub instance_id: Option<String>,
+    pub parent_path: Option<String>,
+    pub parent_instance_id: Option<String>,
+    pub children: Vec<String>,
+    pub source: Option<String>,
+    pub comment: Option<String>,
+    pub status: Option<String>,
+    pub preserve_branch: bool,
+    pub removal: Option<RemovalState>,
+    pub creation_state: Option<String>,
 }
 
 struct View {
@@ -971,6 +1094,7 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, ledg
     let path = key(&entry.path);
     let ledger_row = row(ledger, &path).unwrap_or_default();
     let meta = read_config(&entry.path, view.repo.worktree_config).or(&ledger_row.meta);
+    let removal = removal::state_for(ledger, &path);
     let prunable = entry.prunable.is_some() || !entry.path.is_dir();
     let dirty_count = if prunable || entry.bare {
         0
@@ -1070,7 +1194,9 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, ledg
         }
     }
     let settled = matches!(lifecycle, "synced" | "clean");
-    let is_kode_managed = entry.path.starts_with(&env.root) || !meta.is_empty();
+    // Identity, not location, decides management: a foreign checkout inside
+    // the managed root stays unmanaged until `adopt` gives it an instance_id.
+    let is_kode_managed = !meta.is_empty();
     Worktree {
         common_dir: key(&view.repo.common_dir),
         primary_path: key(&view.repo.primary_path),
@@ -1103,6 +1229,16 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, ledg
         updated_at: ledger_row.updated_at.or(meta.created_at),
         cleanable: !is_primary && !dirty && unpushed_count == 0 && !session_online && settled,
         orphan_attention: !is_primary && !session_online && merge_policy != "mr_only" && (dirty || !settled),
+        instance_id: meta.instance_id,
+        parent_path: meta.parent_path,
+        parent_instance_id: meta.parent_instance_id,
+        children: vec![],
+        source: meta.source,
+        comment: meta.comment,
+        status: meta.status,
+        preserve_branch: meta.preserve_branch.unwrap_or(false),
+        removal,
+        creation_state: ledger_row.state.filter(|s| s == "create_failed"),
         path,
     }
 }
@@ -1116,7 +1252,8 @@ fn record_seen(hub: &Hub, views: &mut [View]) -> Result<()> {
         let scanned: HashSet<String> = views.iter().map(|v| key(&v.repo.common_dir)).collect();
         let listed: HashSet<String> = views.iter().flat_map(|v| v.worktrees.iter().map(|w| w.path.clone())).collect();
         if let Some(rows) = ledger["worktrees"].as_object_mut() {
-            rows.retain(|path, row| listed.contains(path) || !row["common_dir"].as_str().is_some_and(|c| scanned.contains(c)));
+            // Unfinished creations are intent rows, not scanned checkouts.
+            rows.retain(|path, row| listed.contains(path) || row["state"].is_string() || !row["common_dir"].as_str().is_some_and(|c| scanned.contains(c)));
         }
         let mut stamps = HashMap::new();
         for view in views.iter() {
@@ -1164,6 +1301,8 @@ fn views(hub: &Hub, only: Option<&Path>) -> Result<Vec<View>> {
         }
     }
     let prepared: Vec<(View, RepoRefs)> = parallel_map(repos, |_, repo| prepare_view(repo, &ledger));
+    reconcile_identities(hub, &prepared)?;
+    let (_, ledger) = read_ledger(hub)?;
     let tasks: Vec<(usize, usize)> = prepared
         .iter()
         .enumerate()
@@ -1224,42 +1363,10 @@ pub fn scan(hub: &Hub, query: &ScanQuery) -> Result<Value> {
     }))
 }
 
-// ---- create and policy -----------------------------------------------------
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateInput {
-    pub repo_path: String,
-    pub branch: Option<String>,
-    pub base_ref: Option<String>,
-    pub merge_policy: Option<String>,
-    pub owner_session_id: Option<String>,
-    pub task_id: Option<String>,
-    pub purpose: Option<String>,
-    pub request_id: Option<String>,
-}
+// ---- session binding -------------------------------------------------------
 
 fn trimmed(value: &Option<String>) -> Option<String> {
     value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned)
-}
-
-fn check_policy(policy: &Option<String>) -> Result<Option<String>> {
-    match trimmed(policy) {
-        Some(policy) if !MERGE_POLICIES.contains(&policy.as_str()) => bail!("merge_policy must be sync_primary or mr_only"),
-        policy => Ok(policy),
-    }
-}
-
-fn created(view: &View, path: &Path) -> Result<Value> {
-    let worktree = view.find(path).context("worktree is not listed by git")?;
-    Ok(json!({
-        "worktree": worktree,
-        "path": worktree.path,
-        "branch": worktree.branch,
-        "base_branch": worktree.base_branch,
-        "base_commit": worktree.base_commit,
-        "repository": view.json(),
-    }))
 }
 
 /// Lock `path` for session `owner` (`kode:<owner>`), replacing a Kode lock.
@@ -1267,115 +1374,6 @@ fn lock_for(dir: &Path, path: &Path, owner: &str) -> Result<()> {
     let path_text = path.to_string_lossy();
     let _ = run(dir, &["worktree", "unlock", &path_text]);
     git(dir, &["worktree", "lock", "--reason", &format!("kode:{owner}"), &path_text]).map(|_| ())
-}
-
-/// `POST /api/v1/messaging/worktrees/create`.
-pub fn create(hub: &Hub, input: CreateInput) -> Result<Value> {
-    let merge_policy = check_policy(&input.merge_policy)?.unwrap_or_else(|| "sync_primary".into());
-    let request_id = trimmed(&input.request_id);
-    let owner = trimmed(&input.owner_session_id);
-    if request_id.as_deref().is_some_and(|id| !valid_id(id)) || owner.as_deref().is_some_and(|id| !valid_id(id)) {
-        bail!("request_id and owner_session_id must be valid ids");
-    }
-    let repo_path = PathBuf::from(input.repo_path.trim());
-    if !repo_path.is_absolute() || !repo_path.is_dir() {
-        bail!("repo_path must be an existing absolute directory");
-    }
-    if let Some(id) = &request_id {
-        let (_, ledger) = read_ledger(hub)?;
-        if let Some(path) = ledger["requests"][id]["path"].as_str().map(PathBuf::from).filter(|p| p.is_dir()) {
-            return created(&view_of(hub, &path)?, &path);
-        }
-    }
-    let repo = Repo::open(&repo_path)?;
-    let dir = repo.dir().to_path_buf();
-    let primary_branch = repo.listed.first().and_then(|l| l.branch.clone());
-    let fallback_branch = primary_branch.clone().unwrap_or_else(|| default_branch(&dir, None));
-    let base_ref = trimmed(&input.base_ref).unwrap_or_else(|| fallback_branch.clone());
-    let base_commit = resolve(&dir, &base_ref).with_context(|| format!("base_ref '{base_ref}' does not name a commit"))?;
-    let base_name = base_ref.strip_prefix("refs/heads/").unwrap_or(&base_ref);
-    let base_branch = if resolve(&dir, &format!("refs/heads/{base_name}")).is_some() {
-        base_name.to_owned()
-    } else if let Some(remote) = base_ref
-        .strip_prefix("origin/")
-        .or_else(|| {
-            base_ref
-                .strip_prefix("refs/remotes/")
-                .and_then(|rest| rest.split_once('/').map(|(_, branch)| branch))
-        })
-        .filter(|b| !b.is_empty() && *b != "HEAD")
-    {
-        remote.to_owned()
-    } else {
-        fallback_branch
-    };
-    let branch = match trimmed(&input.branch) {
-        Some(branch) => branch,
-        None => {
-            let topic = trimmed(&input.purpose).or_else(|| trimmed(&input.task_id)).unwrap_or_else(|| "worktree".into());
-            let suffix = uuid::Uuid::new_v4().simple().to_string();
-            format!("kode/{}-{}", slug(&topic.to_ascii_lowercase(), "worktree").chars().take(40).collect::<String>(), &suffix[..6])
-        }
-    };
-    valid_branch(&dir, &branch)?;
-    if repo.listed.iter().any(|l| l.branch.as_deref() == Some(branch.as_str())) {
-        bail!("branch '{branch}' is already checked out in another worktree");
-    }
-
-    let settings = integrations::settings(hub)?;
-    let parent = effective_root_dir(&settings).join(slug(&repo.primary_path.file_name().unwrap_or_default().to_string_lossy(), "repo"));
-    std::fs::create_dir_all(&parent).with_context(|| format!("cannot create {}", parent.display()))?;
-    // Real paths, so git, the ledger and later scans agree on the spelling.
-    let parent = normal(&parent);
-    let leaf = slug(&branch.replace('/', "-"), "worktree");
-    let path = (1..1000).map(|n| if n == 1 { parent.join(&leaf) } else { parent.join(format!("{leaf}-{n}")) }).find(|p| !p.exists()).context("no free worktree directory")?;
-    let path_text = path.to_string_lossy().into_owned();
-    let existing = resolve(&dir, &format!("refs/heads/{branch}"));
-    let base_commit = match &existing {
-        Some(tip) => {
-            git(&dir, &["worktree", "add", &path_text, &branch])?;
-            git_opt(&dir, &["merge-base", tip, &base_commit]).unwrap_or(base_commit)
-        }
-        None => {
-            git(&dir, &["worktree", "add", "-b", &branch, &path_text, &base_commit])?;
-            base_commit
-        }
-    };
-    let meta = Meta {
-        base_branch: Some(base_branch),
-        base_commit: Some(base_commit),
-        owner_session_id: owner.clone(),
-        task_id: trimmed(&input.task_id),
-        purpose: trimmed(&input.purpose),
-        merge_policy: Some(merge_policy),
-        created_at: Some(now()),
-        ..Default::default()
-    };
-    if let Err(error) = write_config(&path, &meta) {
-        tracing::warn!(%error, "worktree config not written; the ledger still records it");
-    }
-    if let Some(owner) = &owner {
-        lock_for(&dir, &path, owner)?;
-    }
-    let path_key = key(&path);
-    let common = key(&repo.common_dir);
-    let primary = key(&repo.primary_path);
-    update_ledger(hub, |ledger| {
-        let row = Row { meta: meta.clone(), common_dir: Some(common.clone()), primary_path: Some(primary.clone()), branch: Some(branch.clone()), updated_at: meta.created_at, ..Default::default() };
-        put_row(ledger, &path_key, &row);
-        ledger["repos"][&common]["primary_path"] = json!(primary);
-        if let Some(id) = &request_id {
-            ledger["requests"][id] = json!({"path": path_key, "at": now()});
-            if let Some(requests) = ledger["requests"].as_object_mut().filter(|r| r.len() > MAX_REQUESTS) {
-                let mut ages: Vec<(u64, String)> = requests.iter().map(|(k, v)| (v["at"].as_u64().unwrap_or(0), k.clone())).collect();
-                ages.sort();
-                for (_, id) in ages.into_iter().take(requests.len() - MAX_REQUESTS) {
-                    requests.remove(&id);
-                }
-            }
-        }
-    })?;
-    created(&view_of(hub, &path)?, &path)
 }
 
 /// Bind a worktree to the session working in it: config, ledger and lock.
@@ -1386,7 +1384,7 @@ pub fn bind_owner(hub: &Hub, path: &Path, session_id: &str) -> Result<()> {
     let repo = Repo::open(path)?;
     let path_key = key(path);
     let (_, ledger) = read_ledger(hub)?;
-    let mut current = row(&ledger, &path_key).unwrap_or_default();
+    let mut current = matching_row(&ledger, path, repo.worktree_config);
     current.meta = read_config(path, repo.worktree_config).or(&current.meta);
     current.meta.owner_session_id = Some(session_id.to_owned());
     write_config(path, &current.meta)?;
@@ -1421,7 +1419,7 @@ pub struct PolicyInput {
 
 /// `POST /api/v1/messaging/worktrees/policy`.
 pub fn policy(hub: &Hub, input: PolicyInput) -> Result<Value> {
-    let merge_policy = check_policy(&input.merge_policy)?;
+    let merge_policy = creation::check_policy(&input.merge_policy)?;
     let worktree = trimmed(&input.worktree_path).map(PathBuf::from);
     let anchor = worktree.clone().or_else(|| trimmed(&input.repo_path).map(PathBuf::from)).context("worktree_path or repo_path is required")?;
     if !anchor.is_absolute() {
@@ -1437,7 +1435,7 @@ pub fn policy(hub: &Hub, input: PolicyInput) -> Result<Value> {
         }
         let path_key = listed.path.clone();
         let (_, ledger) = read_ledger(hub)?;
-        let mut current = row(&ledger, &path_key).unwrap_or_default();
+        let mut current = matching_row(&ledger, path, view.repo.worktree_config);
         current.meta = read_config(path, view.repo.worktree_config).or(&current.meta);
         if let Some(policy) = merge_policy {
             current.meta.merge_policy = Some(policy);
@@ -1586,72 +1584,6 @@ fn prune(hub: &Hub, view: &View) -> Result<Vec<String>> {
     Ok(pruned)
 }
 
-/// How much a removal may throw away beyond the committed work.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Force {
-    /// What git's plain `worktree remove` accepts: no uncommitted or ignored file.
-    None,
-    /// Ignored files too; uncommitted and unpushed work still keeps the worktree.
-    Ignored,
-    /// Everything in it.
-    All,
-}
-
-/// Remove one worktree. `Err(reason)` leaves it untouched.
-fn remove(hub: &Hub, view: &View, worktree: &Worktree, force: Force) -> std::result::Result<Value, String> {
-    if worktree.is_primary {
-        return Err("primary".into());
-    }
-    if worktree.session_online {
-        return Err("session_online".into());
-    }
-    if !worktree.cleanable && force != Force::All {
-        return Err(if worktree.dirty { "dirty".into() } else if worktree.unpushed_count > 0 { "unpushed".into() } else { format!("not_merged:{}", worktree.lifecycle) });
-    }
-    // Git's own non-forced removal also ignores these paths. Check immediately
-    // before the first mutation, including unlocking, and keep the worktree
-    // if the check fails. Honor repo, per-worktree and global ignore rules.
-    if force == Force::None {
-        let ignored = git(
-            Path::new(&worktree.path),
-            &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory", "-z"],
-        )
-        .map_err(|error| format!("ignored_files_check_failed: {error}"))?;
-        if !ignored.is_empty() {
-            return Err("ignored_files".into());
-        }
-    }
-    let dir = view.repo.dir();
-    if worktree.locked {
-        let ours = worktree.lock_reason.as_deref().is_some_and(|r| r.starts_with("kode:"));
-        if !ours && force != Force::All {
-            return Err("locked".into());
-        }
-        let _ = run(dir, &["worktree", "unlock", &worktree.path]);
-    }
-    let mut args = vec!["worktree", "remove"];
-    if force == Force::All && worktree.dirty {
-        args.push("--force");
-    }
-    args.push(&worktree.path);
-    let removed = run(dir, &args).map_err(|e| e.to_string())?;
-    if !removed.ok() {
-        return Err(format!("remove_failed: {}", removed.stderr));
-    }
-    // Only a branch whose work provably lives on in the base goes with it.
-    let merged = matches!(worktree.lifecycle.as_str(), "merged" | "merged_pending_sync" | "synced" | "clean") && worktree.unpushed_count == 0;
-    let branch_deleted = match worktree.branch.as_deref() {
-        Some(branch) if merged && worktree.base_branch.as_deref() != Some(branch) && !view.worktrees.iter().any(|w| w.path != worktree.path && w.branch.as_deref() == Some(branch)) => git_ok(dir, &["branch", "-D", branch]),
-        _ => false,
-    };
-    let _ = update_ledger(hub, |ledger| {
-        if let Some(rows) = ledger["worktrees"].as_object_mut() {
-            rows.remove(&worktree.path);
-        }
-    });
-    Ok(json!({"path": worktree.path, "branch": worktree.branch, "branch_deleted": branch_deleted, "lifecycle": worktree.lifecycle}))
-}
-
 /// `POST /api/v1/messaging/worktrees/cleanup`.
 pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
     let single = trimmed(&input.worktree_path).map(PathBuf::from);
@@ -1693,7 +1625,7 @@ pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
             None => view.worktrees.iter().filter(|w| w.cleanable).collect(),
         };
         for worktree in chosen {
-            match remove(hub, &view, worktree, force) {
+            match removal::remove(hub, &view, worktree, force) {
                 Ok(done) => removed.push(done),
                 Err(reason) => skipped.push(json!({"path": worktree.path, "reason": reason})),
             }
@@ -1705,9 +1637,12 @@ pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
 /// One background pass: prune, then reclaim Kode-managed worktrees that are
 /// cleanable and unchanged for the configured TTL.
 pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
+    let recovered = creation::recover_creations(hub)?;
     let settings = integrations::settings(hub)?;
+    let root = normal(&effective_root_dir(&settings));
+    let removal = removal::maintain(hub, &root);
     if !settings.worktree_auto_prune && !settings.worktree_auto_cleanup {
-        return Ok(json!({"pruned": [], "removed": []}));
+        return Ok(json!({"pruned": [], "removed": [], "recovered": recovered, "removal_finished": removal["finished"], "removal_failed": removal["failed"]}));
     }
     let mut pruned = vec![];
     let mut removed = vec![];
@@ -1725,13 +1660,13 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
         }
         let view = if changed { view_of(hub, &dir)? } else { view };
         for worktree in view.worktrees.iter().filter(|w| w.cleanable && w.is_kode_managed && w.updated_at.is_some_and(|u| at.saturating_sub(u) >= ttl)) {
-            match remove(hub, &view, worktree, Force::None) {
+            match removal::remove(hub, &view, worktree, Force::None) {
                 Ok(done) => removed.push(done),
                 Err(reason) => tracing::debug!(path = %worktree.path, %reason, "worktree kept"),
             }
         }
     }
-    Ok(json!({"pruned": pruned, "removed": removed}))
+    Ok(json!({"pruned": pruned, "removed": removed, "recovered": recovered, "removal_finished": removal["finished"], "removal_failed": removal["failed"]}))
 }
 
 // ---- reminders and session wiring -------------------------------------------
@@ -1747,8 +1682,10 @@ pub(crate) fn idle_reminder(hub: &Hub, cwd: &Path) -> Option<(String, String)> {
         return None;
     }
     let reminder = format!("{}|{}|{}", worktree.path, worktree.head, worktree.lifecycle);
+    let disk_id = read_config(Path::new(&worktree.path), view.repo.worktree_config).instance_id;
     let fresh = update_ledger(hub, |ledger| {
         let mut current = row(ledger, &worktree.path).unwrap_or_default();
+        if current.meta.instance_id.is_some() && current.meta.instance_id != disk_id { return false; }
         if current.last_reminded_key.as_deref() == Some(&reminder) {
             return false;
         }
