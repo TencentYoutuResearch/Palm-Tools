@@ -1632,7 +1632,7 @@ async fn native_title_requires_admin_and_valid_native_identity() {
     let s = server("native-title", vec![]).await;
     let client = reqwest::Client::new();
     let url = format!("{}/api/v1/messaging/workbench/native-title", s.url);
-    let input = json!({"backend_key":"codex","session_id":"thread","cwd":std::env::temp_dir().join("project"),"title":"Renamed"});
+    let input = json!({"backend_key":"unknown-backend","session_id":"thread","cwd":std::env::temp_dir().join("project"),"title":"Renamed"});
     assert_eq!(client.post(&url).json(&input).send().await.unwrap().status(), 401);
     let result: Value = client.post(&url).bearer_auth("admin-test").json(&input).send().await.unwrap().json().await.unwrap();
     assert_eq!(result["supported"], false);

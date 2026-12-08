@@ -414,6 +414,7 @@ fn meta_event(
     Some(CoreEvent::JsonlMeta {
         id,
         model,
+        native_title: last.is_some(),
         title,
         session_uuid,
         tokens_reset: reset,

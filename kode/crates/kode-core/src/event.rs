@@ -16,6 +16,8 @@ pub enum CoreEvent {
         id: SessionId,
         model: Option<String>,
         title: Option<String>,
+        /// The CLI's durable name field, as opposed to a prompt-derived fallback.
+        native_title: bool,
         /// 子进程真实 session uuid。codebuddy `/clear` 会切到新 jsonl/session,
         /// 这里把新 uuid 带回 UI,避免持久化仍指向旧会话。
         session_uuid: Option<String>,

@@ -356,10 +356,6 @@ fn agent_catalog(hub: &Hub) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-pub(super) fn session_naming_prompt() -> &'static str {
-    "Use a specific 1-4 word noun-phrase title (e.g. 'Auth Token Refresh', 'TAPD Bug Triage', '订单超时排查'). Avoid generic placeholders like 'New Session' or 'Task'."
-}
-
 fn tool_definitions(has_bot: bool) -> Vec<Value> {
     let mut tools = vec![
         json!({"name":"kode_node_backends","description":"List available agent backends on a node.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1}},"required":["node_id"]}}),
@@ -599,7 +595,7 @@ pub(super) async fn catalog(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> 
     Ok(Json(json!({
         "workspaces": workspace_catalog(&hub),
         "agentConfigurations": agent_catalog(&hub),
-        "sessionNaming": session_naming_prompt(),
+        "sessionNaming": crate::session_naming::naming_rule(Some(&integrations::settings(&hub)?.session_naming_prompt)),
     })))
 }
 

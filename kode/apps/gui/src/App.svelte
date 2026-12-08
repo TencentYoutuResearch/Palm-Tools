@@ -1232,7 +1232,7 @@
     if (v) void renameTabAndSync(id, v)
     editingId = null
   }
-  /** 重命名 tab:乐观更新前端,本地会话再同步到后端(set_title → bus meta → 手机)。 */
+  /** 乐观更新标签，再把名称同步给会话所在主机。 */
   function renameTabAndSync(id: SessionId, title: string) {
     const tab = $tabs.find((t) => t.id === id)
     return applyTabRename(id, tab?.endpointId, title, { renameTab, setTitle: ipc.setTitle })
@@ -3285,6 +3285,7 @@
         onSubmit={async (opts) => {
           try {
             await newTab(opts.backendKey, {
+              autoName: !opts.resumeSessionId,
               cwd: opts.cwd,
               permissionMode: opts.permissionMode,
               model: opts.model,

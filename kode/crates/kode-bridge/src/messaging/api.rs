@@ -482,7 +482,7 @@ async fn workbench_native_title(
     Json(input): Json<NativeTitle>,
 ) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
-    if !valid_id(&input.session_id) || !std::path::Path::new(&input.cwd).is_absolute() {
+    if !valid_id(&input.session_id) || matches!(input.session_id.as_str(), "." | "..") || !std::path::Path::new(&input.cwd).is_absolute() {
         return Err(Error(StatusCode::BAD_REQUEST, "invalid saved session".into()));
     }
     let title = input.title.trim().to_owned();
@@ -490,21 +490,22 @@ async fn workbench_native_title(
         return Err(Error(StatusCode::BAD_REQUEST, "invalid session title".into()));
     }
     let catalog = super::agents::catalog(&hub)?;
-    let protocol = catalog.backends.get(&input.backend_key)
-        .map(|config| config.protocol_key(&input.backend_key)).unwrap_or(&input.backend_key);
-    use kode_core::session::jsonl_tail::{Backend, resolve_session_path};
-    let backend = Backend::from_backend_key(protocol);
-    if !matches!(backend, Some(Backend::Claude | Backend::Tclaude)) {
-        return Ok(Json(json!({"supported":false})));
-    }
-    let updated = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
-        let Some(path) = resolve_session_path(backend.unwrap(), std::path::Path::new(&input.cwd), &input.session_id) else {
-            return Ok(false);
-        };
-        let _guard = hub.gate.lock();
-        super::native_title::write_claude_title(&path, &input.session_id, &title)?;
-        Ok(true)
-    }).await.map_err(anyhow::Error::from)??;
+    let key = catalog.canonical_key(&input.backend_key);
+    let cwd = std::path::Path::new(&input.cwd);
+    use kode_core::session::jsonl_tail::Backend;
+    let updated = match super::agents::resolve(&catalog, key, Some(&input.session_id)) {
+        Ok(config) if Backend::from_backend_key(config.protocol_key(key)).is_some() =>
+            super::native_title::persist(&config, key, cwd, &input.session_id, &title).await?,
+        Err(_) if !catalog.backends.contains_key(key) => {
+            // Historical file-backed sessions can outlive their configured launch profile.
+            let Some(backend) = Backend::from_backend_key(key).filter(|b| !b.is_codex_family()) else {
+                return Ok(Json(json!({"supported":false})));
+            };
+            super::native_title::persist_metadata(backend, cwd, &input.session_id, &title).await?
+        }
+        Ok(_) => return Ok(Json(json!({"supported":false}))),
+        Err(error) => return Err(error.into()),
+    };
     Ok(Json(json!({"supported":true,"updated":updated})))
 }
 async fn own_session(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {

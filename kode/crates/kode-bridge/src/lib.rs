@@ -56,6 +56,7 @@ pub mod semantic;
 pub mod session_images;
 mod file_preview;
 pub mod session_mcp;
+pub mod session_naming;
 mod session_relay;
 mod session_subagents;
 pub mod worker_inventory;
@@ -753,6 +754,7 @@ pub fn spawn_event_router(ctx: Arc<Ctx>, mut rx: mpsc::UnboundedReceiver<CoreEve
                     id,
                     model,
                     title,
+                    native_title,
                     session_uuid,
                     tokens,
                     input_tokens,
@@ -762,12 +764,17 @@ pub fn spawn_event_router(ctx: Arc<Ctx>, mut rx: mpsc::UnboundedReceiver<CoreEve
                     context_pct,
                     ..
                 } => {
+                    let mut title = title;
                     let semantic_retarget = {
                         let mut sessions = ctx.sessions.lock();
                         if let Some(s) = sessions.get_mut(&id) {
                             if let Some(m) = &model {
                                 s.state.model = m.clone();
                             }
+                            if native_title && title.is_some() && s.state.pending_native_title.is_none() {
+                                s.task_naming = None;
+                            }
+                            if s.state.title_pinned && (!native_title || s.state.pending_native_title.is_some()) { title = None; }
                             if let Some(t) = &title {
                                 s.state.title = t.clone();
                             }
@@ -804,12 +811,14 @@ pub fn spawn_event_router(ctx: Arc<Ctx>, mut rx: mpsc::UnboundedReceiver<CoreEve
                     if let Some((backend, cwd, sid)) = semantic_retarget {
                         semantic::spawn(id, backend, cwd, sid, Arc::clone(&ctx.bus));
                     }
+                    messaging::native_title::retry_pending(&ctx.sessions, id);
                     ctx.bus.emit(EventEnvelope::new(
                         id,
                         "meta",
                         json!({
                             "model": model,
                             "title": title,
+                            "native_title": native_title,
                             "session_uuid": session_uuid,
                             "tokens": tokens,
                             "input_tokens": input_tokens,
@@ -846,6 +855,7 @@ pub fn spawn_event_router(ctx: Arc<Ctx>, mut rx: mpsc::UnboundedReceiver<CoreEve
 /// GUI 端的 `spawn_prompt_scan_loop`(state.rs)做同样的事 —— bridge 端需要
 /// 独立 tick,因为 GUI 端没有 bridge sessions 的引用。
 fn spawn_status_ticker(ctx: Arc<Ctx>) {
+    tokio::spawn(session_naming::observe(&ctx));
     spawn_turn_hold_from_bus(Arc::clone(&ctx));
     tokio::spawn(async move {
         tracing::info!("status ticker started (200ms interval)");
@@ -1058,7 +1068,9 @@ pub(crate) fn build_router_with_pairings(
         .route("/api/v1/sessions/history", get(list_sessions_history))
         .route(
             "/api/v1/sessions/:id",
-            get(hosted_sessions::get_session_route).delete(hosted_sessions::kill_session_route),
+            get(hosted_sessions::get_session_route)
+                .patch(hosted_sessions::rename_session_route)
+                .delete(hosted_sessions::kill_session_route),
         )
         .route(
             "/api/v1/sessions/:id/history",
@@ -1354,6 +1366,8 @@ fn session_to_dto(s: &Session) -> SessionDto {
 
 #[derive(Deserialize)]
 struct CreateSessionReq {
+    #[serde(default)]
+    naming_prompt: Option<String>,
     transport: Option<String>,
     backend_key: String,
     cols: Option<u16>,
@@ -1510,6 +1524,9 @@ async fn create_session(
         req.prompt.as_deref(),
     )
     .map_err(|e| ApiError::Internal(format!("spawn failed: {e}")))?;
+    if req.resume_session_uuid.is_none() && req.title.is_none() {
+        session.task_naming = req.naming_prompt.map(kode_core::session::TaskNaming::Waiting);
+    }
     let resume_meta = resume_meta_snapshot(
         backend.protocol_key(&req.backend_key),
         &cwd,

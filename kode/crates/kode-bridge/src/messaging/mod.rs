@@ -31,7 +31,7 @@ pub(crate) mod session_tree;
 pub use session_visibility::filter_visible_runtime_sessions;
 pub(crate) use session_visibility::project_ctx_sessions;
 mod transcript;
-mod native_title;
+pub mod native_title;
 pub mod workspaces;
 mod worktrees;
 pub mod server;
