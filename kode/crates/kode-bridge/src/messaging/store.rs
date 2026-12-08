@@ -90,6 +90,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS delivery_mirrors (message_id TEXT PRIMARY KEY, body TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS delivery_mirror_events (peer TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(peer,seq));
           CREATE TABLE IF NOT EXISTS runtime_delivery_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT NOT NULL, body TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS session_cursors (node_id TEXT NOT NULL, session_id TEXT NOT NULL, seen_seq INTEGER NOT NULL DEFAULT 0, noted_seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY(node_id,session_id));
           CREATE TABLE IF NOT EXISTS workbench_documents (key TEXT PRIMARY KEY, revision INTEGER NOT NULL, value TEXT NOT NULL);")?;
         db.execute(
             "INSERT OR IGNORE INTO identity VALUES ('node_id',?1)",
@@ -110,10 +111,17 @@ impl Store {
             changed: tokio::sync::watch::channel(0).0,
         };
         for mut m in store.open_messages()? {
-            if m.target.node_id == node_id && m.status == Status::Delivering {
-                m.status = Status::Uncertain;
-                m.detail = Some("bridge restarted during runtime submission".into());
-                store.save(&m)?;
+            if m.target.node_id == node_id {
+                if let kode_protocol::TransitionOutcome::Changed { to, detail, .. } =
+                    kode_protocol::transition_message(
+                        &m.status,
+                        kode_protocol::TransitionEvidence::BridgeRestarted,
+                    )
+                {
+                    m.status = to;
+                    m.detail = detail;
+                    store.save(&m)?;
+                }
             }
         }
         store.db.lock().execute("UPDATE sessions SET seen=0", [])?;
@@ -379,6 +387,115 @@ impl Store {
             });
         }
         Ok(events)
+    }
+
+    pub fn latest_event_seq(&self) -> Result<u64> {
+        Ok(self.db.lock().query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Reads the `news / seen / noted` three-cursor ledger for one session.
+    /// `news` is the highest event sequence touching `(node_id, session_id)`.
+    pub fn cursor_state(&self, node_id: &str, session_id: &str) -> Result<kode_protocol::CursorState> {
+        let db = self.db.lock();
+        let news: u64 = db.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM (
+                SELECT MAX(seq) AS seq FROM events WHERE json_extract(message,'$.source.node_id')=?1 AND json_extract(message,'$.source.session_id')=?2
+                UNION ALL
+                SELECT MAX(seq) AS seq FROM events WHERE json_extract(message,'$.target.node_id')=?1 AND json_extract(message,'$.target.session_id')=?2
+            )",
+            params![node_id, session_id],
+            |r| r.get(0),
+        )?;
+        let (seen, noted): (u64, u64) = db
+            .query_row(
+                "SELECT seen_seq, noted_seq FROM session_cursors WHERE node_id=?1 AND session_id=?2",
+                params![node_id, session_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or((0, 0));
+        Ok(kode_protocol::CursorState::new(
+            node_id, session_id, news, seen, noted,
+        ))
+    }
+
+    /// Monotonically advances `seen` and/or `noted` cursors for `(node_id, session_id)`.
+    pub fn advance_cursor(
+        &self,
+        node_id: &str,
+        session_id: &str,
+        seen: Option<u64>,
+        noted: Option<u64>,
+    ) -> Result<kode_protocol::CursorState> {
+        if !valid_id(node_id) || !valid_id(session_id) {
+            bail!("invalid cursor address")
+        }
+        {
+            let db = self.db.lock();
+            db.execute(
+                "INSERT INTO session_cursors(node_id,session_id,seen_seq,noted_seq,updated_at)
+                 VALUES (?1,?2,?3,?4,?5)
+                 ON CONFLICT(node_id,session_id) DO UPDATE SET
+                   seen_seq = MAX(session_cursors.seen_seq, excluded.seen_seq),
+                   noted_seq = MAX(session_cursors.noted_seq, excluded.noted_seq),
+                   updated_at = excluded.updated_at",
+                params![
+                    node_id,
+                    session_id,
+                    seen.unwrap_or(0),
+                    noted.unwrap_or(0),
+                    now()
+                ],
+            )?;
+        }
+        self.cursor_state(node_id, session_id)
+    }
+
+    /// Safe retention floor computed across every tracked session cursor (`min(seen, noted)`).
+    /// Returns `0` when any tracked session has unread/unnoted events at seq 0 or no cursors exist.
+    pub fn retention_floor(&self) -> Result<u64> {
+        let db = self.db.lock();
+        let latest: u64 =
+            db.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))?;
+        let mut q = db.prepare(
+            "SELECT node_id, session_id, seen_seq, noted_seq FROM session_cursors",
+        )?;
+        let cursors: Vec<kode_protocol::CursorState> = q
+            .query_map([], |r| {
+                Ok(kode_protocol::CursorState::new(
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    latest,
+                    r.get::<_, u64>(2)?,
+                    r.get::<_, u64>(3)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(kode_protocol::retention_cutoff(&cursors, latest))
+    }
+
+    /// Deletes at most `limit` terminal-message event rows strictly below [`Self::retention_floor`].
+    /// Unread or unnoted events are never deleted.
+    pub fn compact_events(&self, limit: usize) -> Result<u64> {
+        let floor = self.retention_floor()?;
+        if floor == 0 || limit == 0 {
+            return Ok(0);
+        }
+        let deleted = self.db.lock().execute(
+            "DELETE FROM events WHERE seq IN (
+                SELECT seq FROM events
+                WHERE seq <= ?1
+                  AND json_extract(message,'$.status') IN ('accepted','uncertain','rejected','expired')
+                ORDER BY seq
+                LIMIT ?2
+            )",
+            params![floor, limit as i64],
+        )?;
+        Ok(deleted as u64)
     }
 }
 

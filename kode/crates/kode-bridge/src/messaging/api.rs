@@ -123,6 +123,9 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/runtime/sessions", get(runtime_sessions))
         .route("/api/v1/messaging/runtime/history", get(runtime_history))
         .route("/api/v1/messaging/node", get(node))
+        .route("/api/v1/messaging/protocol/schema", get(protocol_schema))
+        .route("/api/v1/messaging/protocol/retention", get(protocol_retention))
+        .route("/api/v1/messaging/protocol/compact", post(protocol_compact))
         .route("/api/v1/messaging/workbench/peers", get(workbench_peers).post(add_peer))
         .route("/api/v1/messaging/workbench/peers/remove", post(remove_peer))
         .route("/api/v1/messaging/workbench/catalog", get(workbench_catalog))
@@ -147,6 +150,10 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/sessions/:id/offline", post(offline))
         .route("/api/v1/messaging/sessions/:id/claim", post(claim))
         .route("/api/v1/messaging/sessions/:id/pending", get(pending))
+        .route(
+            "/api/v1/messaging/sessions/:id/cursor",
+            get(session_cursor).post(advance_session_cursor),
+        )
         .route("/api/v1/messaging/messages", post(send))
         .route("/api/v1/messaging/messages/:id", get(message).post(settle))
         .route("/api/v1/messaging/events", get(events))
@@ -157,8 +164,106 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
 async fn node(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
     auth(&hub, &h)?;
     let (executable, built_at) = server_binary();
-    Ok(Json(json!({"node_id":hub.node_id(),"protocol_version":1,"delivery_tracking":true,"input_cancellation":true,"message_titles":true,"queued_messages":true,"managed_peers":true,
-        "pid":std::process::id(),"executable":executable,"built_at":built_at})))
+    let event_cursor = hub.store.latest_event_seq()?;
+    Ok(Json(json!({
+        "node_id": hub.node_id(),
+        "protocol_version": 1,
+        "protocol_generation": kode_protocol::PROTOCOL_GENERATION,
+        "delivery_tracking": true,
+        "input_cancellation": true,
+        "message_titles": true,
+        "queued_messages": true,
+        "managed_peers": true,
+        "stream_heartbeat": true,
+        "stream_missed": true,
+        "cursor_ledger": true,
+        "event_cursor": event_cursor,
+        "pid": std::process::id(),
+        "executable": executable,
+        "built_at": built_at
+    })))
+}
+
+async fn protocol_schema(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+) -> Result<Json<serde_json::Value>> {
+    auth(&hub, &h)?;
+    Ok(Json(kode_protocol::schema::protocol_schema()))
+}
+
+async fn protocol_retention(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(json!({
+        "latest_seq": hub.store.latest_event_seq()?,
+        "retention_floor": hub.store.retention_floor()?,
+    })))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct CompactRequest {
+    #[serde(default = "default_compact_limit")]
+    limit: usize,
+}
+
+fn default_compact_limit() -> usize {
+    500
+}
+
+async fn protocol_compact(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    body: Option<Json<CompactRequest>>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    let limit = body.map(|Json(r)| r.limit).unwrap_or_else(default_compact_limit).min(5000);
+    let compacted = hub.store.compact_events(limit)?;
+    Ok(Json(json!({
+        "compacted": compacted,
+        "retention_floor": hub.store.retention_floor()?,
+        "latest_seq": hub.store.latest_event_seq()?,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdvanceCursorRequest {
+    #[serde(default)]
+    seen: Option<u64>,
+    #[serde(default)]
+    noted: Option<u64>,
+}
+
+async fn session_cursor(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<kode_protocol::CursorState>> {
+    owner(&hub, &h, &id)?;
+    Ok(Json(hub.store.cursor_state(hub.node_id(), &id)?))
+}
+
+async fn advance_session_cursor(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<AdvanceCursorRequest>,
+) -> Result<Json<kode_protocol::CursorState>> {
+    owner(&hub, &h, &id)?;
+    if req.seen.is_none() && req.noted.is_none() {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "at least one of seen or noted is required".into(),
+        ));
+    }
+    Ok(Json(
+        hub.store
+            .advance_cursor(hub.node_id(), &id, req.seen, req.noted)?,
+    ))
 }
 /// Executable path and its modification time (Unix seconds), so a host app
 /// can replace a service started from an older build.
@@ -635,7 +740,8 @@ async fn events(
         let now = tokio::time::Instant::now();
         if !events.is_empty() || now >= deadline {
             let cursor = events.last().map_or(q.after, |e| e.seq);
-            return Ok(Json(json!({"events":events,"cursor":cursor})));
+            let latest_seq = hub.store.latest_event_seq()?;
+            return Ok(Json(json!({"events":events,"cursor":cursor,"latest_seq":latest_seq})));
         }
         let _ = tokio::time::timeout(deadline - now, changed.changed()).await;
     }

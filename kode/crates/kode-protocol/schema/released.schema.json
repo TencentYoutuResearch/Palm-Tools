@@ -1,0 +1,409 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Address": {
+      "additionalProperties": false,
+      "description": "Stable cross-node session address. Runtime numeric ids never cross node boundaries.",
+      "properties": {
+        "node_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "CancellationState": {
+      "description": "Durable input-scoped cancellation state.",
+      "enum": [
+        "requested",
+        "queued_removed",
+        "cancel_unconfirmed"
+      ],
+      "type": "string"
+    },
+    "CursorState": {
+      "description": "Three-cursor notification and retention ledger per `(node_id, session_id)`.\n\nModeled on `news / seen / noted` monotonic sequence arithmetic: - `news`: highest event sequence relevant to this session. - `seen`: highest event sequence acknowledged/viewed by a human or UI viewer. - `noted`: highest event sequence consumed/acted upon by an agent or parent orchestrator.\n\nUnread/unnoted counts are pure subtraction (`news - seen`, `news - noted`) with no separate boolean unread flags that can drift out of sync, and `retention_floor = min(seen, noted)` provides a safe lower bound for history compaction.",
+      "properties": {
+        "news": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "noted": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "retention_floor": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "seen": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "unnoted": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "unread": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "news",
+        "node_id",
+        "noted",
+        "retention_floor",
+        "seen",
+        "session_id",
+        "unnoted",
+        "unread"
+      ],
+      "type": "object"
+    },
+    "DeliveryPhase": {
+      "description": "Runtime input observation phase (distinct from message transport and task completion).",
+      "enum": [
+        "prepared",
+        "queued",
+        "consumed"
+      ],
+      "type": "string"
+    },
+    "HeartbeatPayload": {
+      "description": "Payload for `stream.heartbeat`: proves liveness and reveals the producer's current monotonic sequence so clients can detect silent gaps.",
+      "properties": {
+        "seq": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "ts": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "ts"
+      ],
+      "type": "object"
+    },
+    "MissedPayload": {
+      "description": "Payload for `stream.missed`: emitted instead of silently dropping events when a slow subscriber falls behind an in-memory broadcast channel.\n\nConsumers should reconcile state from `snapshot` (or refetch via REST), discard any subsequently queued events with `seq <= snapshot_seq`, and resume live streaming from `snapshot_seq`.",
+      "properties": {
+        "active_sessions": {
+          "items": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "missed_count": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "snapshot": true,
+        "snapshot_seq": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "missed_count",
+        "reason",
+        "snapshot_seq"
+      ],
+      "type": "object"
+    },
+    "ProtocolHello": {
+      "description": "Unified protocol handshake metadata returned by `hello` / `node` endpoints and `connection.hello` stream frames.",
+      "properties": {
+        "capabilities": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "event_cursor": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "features": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "node_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "protocol": {
+          "default": "kode.json/v1",
+          "type": "string"
+        },
+        "protocol_generation": {
+          "default": 1,
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "server_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "protocol_version"
+      ],
+      "type": "object"
+    },
+    "SessionLifecycle": {
+      "description": "Canonical cross-runtime session lifecycle vocabulary.\n\nUnifies GUI (`status`), dsh (`running`/`waiting`), relay, mobile, and extension projections so new extensions do not invent a fifth status set.",
+      "enum": [
+        "starting",
+        "idle",
+        "busy",
+        "awaiting",
+        "failed",
+        "exited"
+      ],
+      "type": "string"
+    },
+    "Status": {
+      "description": "Durable message lifecycle status.",
+      "enum": [
+        "queued",
+        "received",
+        "delivering",
+        "accepted",
+        "uncertain",
+        "rejected",
+        "expired"
+      ],
+      "type": "string"
+    },
+    "StreamControl": {
+      "description": "Typed control frames shared by all real-time JSON transports.",
+      "oneOf": [
+        {
+          "description": "Payload for `stream.heartbeat`: proves liveness and reveals the producer's current monotonic sequence so clients can detect silent gaps.",
+          "properties": {
+            "seq": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "ts": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": {
+              "enum": [
+                "stream.heartbeat"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "seq",
+            "ts",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Payload for `stream.missed`: emitted instead of silently dropping events when a slow subscriber falls behind an in-memory broadcast channel.\n\nConsumers should reconcile state from `snapshot` (or refetch via REST), discard any subsequently queued events with `seq <= snapshot_seq`, and resume live streaming from `snapshot_seq`.",
+          "properties": {
+            "active_sessions": {
+              "items": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "missed_count": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "snapshot": true,
+            "snapshot_seq": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": {
+              "enum": [
+                "stream.missed"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "missed_count",
+            "reason",
+            "snapshot_seq",
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StreamEnvelope_for_AnyValue": {
+      "description": "Unified JSON stream envelope suitable for WS, SSE, HTTP pages, and stdio NDJSON.",
+      "properties": {
+        "node_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "payload": true,
+        "protocol_version": {
+          "default": "v1",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": 1,
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ts": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "payload",
+        "seq",
+        "ts",
+        "type"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Root catalog bundling every public JSON protocol contract type so a single schema document covers Rust, TypeScript (`@kode/extension-sdk` / `dsh`), Dart (`apps/mobile`), and external extensions.",
+  "properties": {
+    "address": {
+      "$ref": "#/definitions/Address"
+    },
+    "cancellation_state": {
+      "$ref": "#/definitions/CancellationState"
+    },
+    "control": {
+      "$ref": "#/definitions/StreamControl"
+    },
+    "cursor_state": {
+      "$ref": "#/definitions/CursorState"
+    },
+    "delivery_phase": {
+      "$ref": "#/definitions/DeliveryPhase"
+    },
+    "envelope": {
+      "$ref": "#/definitions/StreamEnvelope_for_AnyValue"
+    },
+    "heartbeat": {
+      "$ref": "#/definitions/HeartbeatPayload"
+    },
+    "hello": {
+      "$ref": "#/definitions/ProtocolHello"
+    },
+    "message_status": {
+      "$ref": "#/definitions/Status"
+    },
+    "missed": {
+      "$ref": "#/definitions/MissedPayload"
+    },
+    "session_lifecycle": {
+      "$ref": "#/definitions/SessionLifecycle"
+    }
+  },
+  "required": [
+    "address",
+    "cancellation_state",
+    "control",
+    "cursor_state",
+    "delivery_phase",
+    "envelope",
+    "heartbeat",
+    "hello",
+    "message_status",
+    "missed",
+    "session_lifecycle"
+  ],
+  "title": "ProtocolCatalog",
+  "type": "object"
+}

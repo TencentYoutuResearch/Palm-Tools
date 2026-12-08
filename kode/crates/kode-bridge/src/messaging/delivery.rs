@@ -1,16 +1,10 @@
 //! Runtime input evidence is separate from message delivery and task completion.
 use super::{model::*, store::Store, Hub};
 use anyhow::{bail, Result};
+pub use kode_protocol::DeliveryPhase as Phase;
+use kode_protocol::{transition_message, TransitionEvidence, TransitionOutcome};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    Prepared,
-    Queued,
-    Consumed,
-}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Observation {
@@ -78,26 +72,30 @@ impl Store {
             observed_at: now(),
         };
         let body = serde_json::to_string(&record)?;
-        let rank = match record.phase {
-            Phase::Prepared => 0,
-            Phase::Queued => 1,
-            Phase::Consumed => 2,
-        };
+        let rank = record.phase.rank();
         tx.execute("INSERT INTO runtime_deliveries(message_id,session,phase,body) VALUES (?1,?2,?3,?4) ON CONFLICT(message_id) DO UPDATE SET phase=excluded.phase,body=excluded.body", params![message.id, record.session_id, rank, body])?;
         tx.execute(
             "INSERT INTO runtime_delivery_events(message_id,body) VALUES (?1,?2)",
             params![message.id, body],
         )?;
-        if record.phase != Phase::Prepared && message.status != Status::Accepted {
-            message.status = Status::Accepted;
-            message.detail =
-                Some("runtime input durably observed; task completion is not confirmed".into());
-            let body = serde_json::to_string(&message)?;
-            tx.execute(
-                "UPDATE messages SET body=?2 WHERE id=?1",
-                params![message.id, body],
-            )?;
-            tx.execute("INSERT INTO events(message) VALUES (?1)", [body])?;
+        match transition_message(
+            &message.status,
+            TransitionEvidence::RuntimeDeliveryObserved {
+                phase: record.phase,
+            },
+        ) {
+            TransitionOutcome::Changed { to, detail, .. } => {
+                message.status = to;
+                message.detail = detail;
+                let body = serde_json::to_string(&message)?;
+                tx.execute(
+                    "UPDATE messages SET body=?2 WHERE id=?1",
+                    params![message.id, body],
+                )?;
+                tx.execute("INSERT INTO events(message) VALUES (?1)", [body])?;
+            }
+            TransitionOutcome::Noop => {}
+            TransitionOutcome::Invalid { reason } => bail!("{reason}"),
         }
         tx.commit()?;
         Ok(record)

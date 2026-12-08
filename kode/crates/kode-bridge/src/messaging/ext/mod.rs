@@ -71,6 +71,9 @@ const FEATURES: &[&str] = &[
     "bot_watches",
     "bot_tasks",
     "bot_schedules",
+    kode_protocol::FEATURE_PROTOCOL_SCHEMA,
+    kode_protocol::FEATURE_STREAM_HEARTBEAT,
+    kode_protocol::FEATURE_STREAM_MISSED,
 ];
 const MAX_LABELS: usize = 16;
 const MAX_META_BYTES: usize = 16 * 1024;
@@ -221,6 +224,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
             delete(revoke),
         )
         .route("/api/ext/v1/hello", get(hello))
+        .route("/api/ext/v1/schema", get(schema))
         .route("/api/ext/v1/sessions", get(list).post(create))
         .route("/api/ext/v1/sessions/:id", get(read))
         .route("/api/ext/v1/sessions/:id/input", post(input))
@@ -305,6 +309,7 @@ async fn hello(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<Value>>
     let caller = caller(&hub, &h)?;
     Ok(Json(json!({
         "api_version": API_VERSION,
+        "protocol_generation": kode_protocol::PROTOCOL_GENERATION,
         "extension_id": caller.extension,
         "capabilities": caller.capabilities,
         "features": FEATURES,
@@ -313,6 +318,11 @@ async fn hello(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<Value>>
         "event_cursor": hub.ext.store.latest_seq(),
         "runtimes": {"gui": ctx(&hub)?.runtimes.available("gui")},
     })))
+}
+
+async fn schema(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<Value>> {
+    let _caller = caller(&hub, &h)?;
+    Ok(Json(kode_protocol::schema::protocol_schema()))
 }
 
 /// The user's bots as extensions see them: identity and limits, no persona.
@@ -787,10 +797,12 @@ async fn stream(
         .or(q.after)
         .unwrap_or_else(|| hub.ext.store.latest_seq());
     let rx = hub.ext.latest.subscribe();
-    let state = (hub, filter, after, rx, VecDeque::<store::Event>::new());
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
+    heartbeat.tick().await;
+    let state = (hub, filter, after, rx, VecDeque::<store::Event>::new(), heartbeat);
     let stream = futures_util::stream::unfold(
         state,
-        |(hub, filter, mut after, mut rx, mut buffer)| async move {
+        |(hub, filter, mut after, mut rx, mut buffer, mut heartbeat)| async move {
             loop {
                 if let Some(event) = buffer.pop_front() {
                     let sse = SseEvent::default()
@@ -798,7 +810,7 @@ async fn stream(
                         .event(event.kind.clone())
                         .json_data(&event)
                         .unwrap_or_else(|_| SseEvent::default().comment("unserializable event"));
-                    return Some((Ok(sse), (hub, filter, after, rx, buffer)));
+                    return Some((Ok(sse), (hub, filter, after, rx, buffer, heartbeat)));
                 }
                 if hub.ext.stopped.load(Ordering::Relaxed) {
                     return None;
@@ -820,7 +832,20 @@ async fn stream(
                 }
                 tokio::select! {
                     changed = rx.changed() => if changed.is_err() { return None },
-                    _ = hub.ext.wake.notified() => {}
+                    _ = hub.ext.wake.notified() => {},
+                    _ = heartbeat.tick() => {
+                        let seq = hub.ext.store.latest_seq();
+                        let hb = kode_protocol::HeartbeatPayload {
+                            seq,
+                            ts: crate::now_ms(),
+                        };
+                        let sse = SseEvent::default()
+                            .id(seq.to_string())
+                            .event(kode_protocol::STREAM_HEARTBEAT_EVENT)
+                            .json_data(&hb)
+                            .unwrap_or_else(|_| SseEvent::default().comment("heartbeat"));
+                        return Some((Ok(sse), (hub, filter, after, rx, buffer, heartbeat)));
+                    }
                 }
             }
         },

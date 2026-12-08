@@ -368,16 +368,18 @@ pub(crate) async fn ws_upgrade(
 
 async fn mobile_socket(socket: WebSocket, state: RelayState, caller: Caller, device_id: String) {
     // Subscribe before opening the gate so the desktop's snapshot is not missed.
-    let (mut events, online) = {
+    let (mut events, online, initial_seq) = {
         let mut tenant = caller.tenant.lock();
         let Some(device) = tenant.devices.get_mut(&device_id) else {
             return;
         };
         let events = device.bus.subscribe();
+        let seq = device.current_seq();
         device.ws_viewers += 1;
         device.apply_stream_gate(now_ms());
-        (events, device.agent.is_some())
+        (events, device.agent.is_some(), seq)
     };
+    let mut tracker = kode_protocol::StreamTracker::new(initial_seq);
     let (mut sink, mut source) = socket.split();
     let hello = CloudEnvelope::new(
         0,
@@ -387,6 +389,12 @@ async fn mobile_socket(socket: WebSocket, state: RelayState, caller: Caller, dev
             "device_id": device_id,
             "scopes": SCOPES,
             "desktop_online": online,
+            "protocol_generation": kode_protocol::PROTOCOL_GENERATION,
+            "protocol_features": [
+                kode_protocol::FEATURE_STREAM_HEARTBEAT,
+                kode_protocol::FEATURE_STREAM_MISSED,
+            ],
+            "event_seq": initial_seq,
         }),
         now_ms(),
     );
@@ -396,14 +404,49 @@ async fn mobile_socket(socket: WebSocket, state: RelayState, caller: Caller, dev
     };
     let mut reverify = tokio::time::interval(state.timings().reverify_interval);
     reverify.tick().await;
+    let mut heartbeat = tokio::time::interval(state.timings().heartbeat_interval);
+    heartbeat.tick().await;
     while alive {
         tokio::select! {
             event = events.recv() => match event {
                 Ok(event) => {
+                    if let Some(seq) = event.seq {
+                        if !tracker.should_deliver(seq) {
+                            continue;
+                        }
+                    }
                     let Ok(raw) = serde_json::to_string(&event) else { continue; };
                     alive = sink.send(Message::Text(raw)).await.is_ok();
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    let (snapshot_seq, sessions) = {
+                        let tenant = caller.tenant.lock();
+                        match tenant.devices.get(&device_id) {
+                            Some(device) => (device.current_seq(), device.sessions.live_dtos()),
+                            None => {
+                                alive = false;
+                                continue;
+                            }
+                        }
+                    };
+                    let missed = tracker.on_lagged(
+                        skipped,
+                        snapshot_seq,
+                        "broadcast_lagged",
+                        None,
+                        Some(json!({ "sessions": sessions })),
+                    );
+                    let mut env = CloudEnvelope::new(
+                        0,
+                        kode_protocol::STREAM_MISSED_EVENT,
+                        serde_json::to_value(missed).unwrap_or_else(|_| json!({})),
+                        now_ms(),
+                    );
+                    env.seq = Some(snapshot_seq);
+                    if let Ok(raw) = serde_json::to_string(&env) {
+                        alive = sink.send(Message::Text(raw)).await.is_ok();
+                    }
+                }
                 Err(broadcast::error::RecvError::Closed) => alive = false,
             },
             inbound = source.next() => {
@@ -418,6 +461,28 @@ async fn mobile_socket(socket: WebSocket, state: RelayState, caller: Caller, dev
                     Message::Ping(value) => { let _ = sink.send(Message::Pong(value)).await; }
                     Message::Close(_) => break,
                     _ => {}
+                }
+            }
+            _ = heartbeat.tick() => {
+                let current_seq = {
+                    let tenant = caller.tenant.lock();
+                    tenant
+                        .devices
+                        .get(&device_id)
+                        .map(|device| device.current_seq())
+                        .unwrap_or_else(|| tracker.last_seq())
+                };
+                let now = now_ms();
+                let payload = tracker.heartbeat(current_seq, now);
+                let mut env = CloudEnvelope::new(
+                    0,
+                    kode_protocol::STREAM_HEARTBEAT_EVENT,
+                    serde_json::to_value(payload).unwrap_or_else(|_| json!({})),
+                    now,
+                );
+                env.seq = Some(current_seq);
+                if let Ok(raw) = serde_json::to_string(&env) {
+                    alive = sink.send(Message::Text(raw)).await.is_ok();
                 }
             }
             _ = reverify.tick() => {

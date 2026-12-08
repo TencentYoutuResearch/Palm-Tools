@@ -1,16 +1,9 @@
 //! Durable input-scoped controls. A stop request is not a termination receipt.
 use super::{model::*, Hub};
 use anyhow::{bail, Result};
+pub use kode_protocol::CancellationState as State;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum State {
-    Requested,
-    QueuedRemoved,
-    CancelUnconfirmed,
-}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {

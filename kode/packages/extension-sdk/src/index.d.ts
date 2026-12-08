@@ -2,6 +2,45 @@ export class KodeApiError extends Error {
   status: number
 }
 
+export type SessionLifecycle = 'starting' | 'idle' | 'busy' | 'awaiting' | 'failed' | 'exited'
+
+export type MessageStatus =
+  | 'queued'
+  | 'received'
+  | 'delivering'
+  | 'accepted'
+  | 'uncertain'
+  | 'rejected'
+  | 'expired'
+
+export type DeliveryPhase = 'prepared' | 'queued' | 'consumed'
+
+export type CancellationState = 'requested' | 'queued_removed' | 'cancel_unconfirmed'
+
+export interface StreamHeartbeat {
+  seq: number
+  ts: number
+}
+
+export interface StreamMissed {
+  missed_count: number
+  snapshot_seq: number
+  reason: string
+  active_sessions?: number[]
+  snapshot?: unknown
+}
+
+export interface CursorState {
+  node_id: string
+  session_id: string
+  news: number
+  seen: number
+  noted: number
+  unread: number
+  unnoted: number
+  retention_floor: number
+}
+
 export interface ExtensionEvent {
   seq: number
   session_id: number
@@ -13,6 +52,8 @@ export interface ExtensionEvent {
     | 'session.awaiting'
     | 'session.awaiting_cleared'
     | 'session.exited'
+    | 'stream.heartbeat'
+    | 'stream.missed'
     | (string & {})
   payload: Record<string, unknown>
   ts: number
@@ -62,7 +103,8 @@ export interface CreateSessionOptions {
 
 export class KodeExtension {
   constructor(options?: { api?: string; token?: string; fetch?: typeof fetch })
-  hello(): Promise<{ api_version: number; extension_id: string; capabilities: string[]; features: string[]; node_id: string; event_cursor: number; runtimes: { gui: boolean } }>
+  hello(): Promise<{ api_version: number; protocol_generation?: number; extension_id: string; capabilities: string[]; features: string[]; node_id: string; event_cursor: number; runtimes: { gui: boolean } }>
+  schema(): Promise<Record<string, unknown>>
   listSessions(options?: { owner?: 'self' | 'any'; label?: string }): Promise<Session[]>
   getSession(id: number): Promise<Session>
   serveTools(handlers: Record<string, (args: Record<string, unknown>, session: { id: number; labels: string[]; meta: unknown; parent: number | null }) => unknown>, options?: { signal?: AbortSignal }): Promise<void>
@@ -74,7 +116,16 @@ export class KodeExtension {
   sendInput(id: number, text: string, options?: { idempotencyKey?: string }): Promise<{ accepted: true }>
   interrupt(id: number, options?: { idempotencyKey?: string }): Promise<{ accepted: true }>
   updateMeta(id: number, update: { labels?: string[]; meta?: unknown }): Promise<SessionOwnership>
-  events(options?: { kinds?: string[]; owner?: 'self' | 'any'; session?: number; after?: number; signal?: AbortSignal }): AsyncGenerator<ExtensionEvent>
+  events(options?: {
+    kinds?: string[]
+    owner?: 'self' | 'any'
+    session?: number
+    after?: number
+    signal?: AbortSignal
+    onHeartbeat?: (hb: StreamHeartbeat) => void
+    onMissed?: (missed: StreamMissed) => void
+    includeControl?: boolean
+  }): AsyncGenerator<ExtensionEvent>
 }
 
 export function parseSse(body: AsyncIterable<Uint8Array>): AsyncGenerator<{ id?: string; event?: string; data: string }>

@@ -57,6 +57,8 @@ pub const IMAGE_CHUNK_BYTES: usize = 1024 * 1024;
 pub struct CloudEnvelope {
     pub protocol_version: String,
     pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
     pub session_id: i64,
     pub ts: u64,
     #[serde(rename = "type")]
@@ -69,6 +71,7 @@ impl CloudEnvelope {
         Self {
             protocol_version: "v1".into(),
             schema_version: 1,
+            seq: None,
             session_id,
             ts,
             kind: kind.into(),

@@ -5,6 +5,7 @@
 //! that forgets a check still cannot name another account's device.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use kode_relay_protocol::{AgentSession, CloudEnvelope, ServerFrame, SHARED_RUNTIME_ID_FLOOR};
 use serde_json::{json, Value};
@@ -30,6 +31,7 @@ pub(crate) struct Device {
     pub(crate) boot_id: Option<String>,
     pub(crate) last_seen_ms: u64,
     pub(crate) bus: broadcast::Sender<CloudEnvelope>,
+    pub(crate) event_seq: AtomicU64,
     /// Open mobile WebSockets for this desktop.
     pub(crate) ws_viewers: usize,
     /// REST activity and recently closed sockets keep streaming until then.
@@ -71,6 +73,7 @@ impl Device {
             boot_id: None,
             last_seen_ms: now,
             bus: broadcast::channel(512).0,
+            event_seq: AtomicU64::new(0),
             ws_viewers: 0,
             lease_until_ms: 0,
             sync_enabled: false,
@@ -87,7 +90,13 @@ impl Device {
         self.ws_viewers > 0 || now < self.lease_until_ms
     }
 
-    pub(crate) fn publish(&self, envelope: CloudEnvelope) {
+    pub(crate) fn current_seq(&self) -> u64 {
+        self.event_seq.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn publish(&self, mut envelope: CloudEnvelope) {
+        let seq = self.event_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        envelope.seq = Some(seq);
         let _ = self.bus.send(envelope);
     }
 
@@ -255,6 +264,7 @@ impl SessionIndex {
         let mut envelope = CloudEnvelope {
             protocol_version: event.protocol_version,
             schema_version: event.schema_version,
+            seq: None,
             session_id: cloud_id,
             ts: event.ts,
             kind: event.kind,
@@ -300,6 +310,7 @@ impl SessionIndex {
                 let mut envelope = CloudEnvelope {
                     protocol_version: event.protocol_version,
                     schema_version: event.schema_version,
+                    seq: None,
                     session_id: cloud_id,
                     ts: event.ts,
                     kind: event.kind,

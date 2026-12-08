@@ -393,12 +393,21 @@ impl Hub {
         if !self.store.sessions()?.iter().any(|s| s.address == m.target) {
             bail!("unknown target session")
         }
-        m.status = if m.expires_at <= now() {
-            Status::Expired
-        } else {
-            Status::Received
-        };
-        m.detail = None;
+        match kode_protocol::transition_message(
+            &m.status,
+            kode_protocol::TransitionEvidence::InboundReceived {
+                expired: m.expires_at <= now(),
+            },
+        ) {
+            kode_protocol::TransitionOutcome::Changed { to, detail, .. } => {
+                m.status = to;
+                m.detail = detail;
+            }
+            kode_protocol::TransitionOutcome::Noop => {
+                m.detail = None;
+            }
+            kode_protocol::TransitionOutcome::Invalid { reason } => bail!("{reason}"),
+        }
         self.store.insert(m)
     }
     fn receipt(&self, peer: &str, id: &str, status: Status, detail: Option<String>) -> Result<()> {
@@ -413,23 +422,17 @@ impl Hub {
         {
             bail!("invalid receipt authority")
         }
-        if m.status.terminal()
-            && !(m.status == Status::Uncertain && status.terminal() && status != Status::Uncertain)
+        if let kode_protocol::TransitionOutcome::Changed { to, detail, .. } =
+            kode_protocol::transition_message(
+                &m.status,
+                kode_protocol::TransitionEvidence::PeerReceipt { status, detail },
+            )
         {
-            return Ok(());
+            m.status = to;
+            m.detail = detail;
+            self.store.save(&m)?;
         }
-        let rank = |s: &Status| match s {
-            Status::Queued => 0,
-            Status::Received => 1,
-            Status::Delivering => 2,
-            _ => 3,
-        };
-        if rank(&status) < rank(&m.status) || m.status == status {
-            return Ok(());
-        }
-        m.status = status;
-        m.detail = detail;
-        self.store.save(&m)
+        Ok(())
     }
     fn claim(&self, session: &str) -> Result<Vec<Message>> {
         self.claim_for_runtime(session, true)
@@ -444,21 +447,49 @@ impl Hub {
                 && m.status == Status::Received
             {
                 if m.expires_at <= now() {
-                    m.status = Status::Expired;
-                    self.store.save(&m)?;
+                    if let kode_protocol::TransitionOutcome::Changed { to, detail, .. } =
+                        kode_protocol::transition_message(
+                            &m.status,
+                            kode_protocol::TransitionEvidence::DeadlineElapsed {
+                                local_target: true,
+                                local_source: m.source.node_id == self.node_id(),
+                            },
+                        )
+                    {
+                        m.status = to;
+                        m.detail = detail;
+                        self.store.save(&m)?;
+                    }
                     continue;
                 }
                 if !m.interrupt && !queued_messages {
-                    m.status = Status::Rejected;
-                    m.detail = Some("Update the receiving runtime for non-interrupting delivery".into());
-                    self.store.save(&m)?;
+                    if let kode_protocol::TransitionOutcome::Changed { to, detail, .. } =
+                        kode_protocol::transition_message(
+                            &m.status,
+                            kode_protocol::TransitionEvidence::UnsupportedFeature {
+                                reason: "Update the receiving runtime for non-interrupting delivery"
+                                    .into(),
+                            },
+                        )
+                    {
+                        m.status = to;
+                        m.detail = detail;
+                        self.store.save(&m)?;
+                    }
                     continue;
                 }
                 // Persist before handing work to another process. No blind redelivery.
-                m.status = Status::Delivering;
-                self.store.save(&m)?;
-                pending.push(m);
-                break;
+                if let kode_protocol::TransitionOutcome::Changed { to, .. } =
+                    kode_protocol::transition_message(
+                        &m.status,
+                        kode_protocol::TransitionEvidence::Claimed,
+                    )
+                {
+                    m.status = to;
+                    self.store.save(&m)?;
+                    pending.push(m);
+                    break;
+                }
             }
         }
         Ok(pending)
@@ -477,24 +508,23 @@ impl Hub {
             .ok_or_else(|| anyhow::anyhow!("unknown message"))?;
         if m.target.node_id != self.node_id()
             || m.target.session_id != session
-            || !matches!(
-                status,
-                Status::Accepted | Status::Uncertain | Status::Rejected
-            )
             || detail.as_ref().is_some_and(|s| s.len() > 1024)
         {
             bail!("invalid settlement")
         }
-        if m.status == status {
-            return Ok(m);
+        match kode_protocol::transition_message(
+            &m.status,
+            kode_protocol::TransitionEvidence::Settled { status, detail },
+        ) {
+            kode_protocol::TransitionOutcome::Changed { to, detail, .. } => {
+                m.status = to;
+                m.detail = detail;
+                self.store.save(&m)?;
+                Ok(m)
+            }
+            kode_protocol::TransitionOutcome::Noop => Ok(m),
+            kode_protocol::TransitionOutcome::Invalid { reason } => bail!("{reason}"),
         }
-        if m.status != Status::Delivering {
-            bail!("message is not claimed")
-        }
-        m.status = status;
-        m.detail = detail;
-        self.store.save(&m)?;
-        Ok(m)
     }
     async fn tick(&self) -> Result<()> {
         let Some(ctx) = self.ctx.upgrade() else {
@@ -618,27 +648,30 @@ impl Hub {
             .map(|s| s.address.session_id)
             .collect();
         for mut m in self.store.open_messages()? {
-            if m.target.node_id == self.node_id()
-                && m.status == Status::Delivering
-                && !online.contains(&m.target.session_id)
-            {
-                m.status = Status::Uncertain;
-                m.detail = Some("runtime owner lease expired during submission".into());
-                self.store.save(&m)?;
+            if m.target.node_id == self.node_id() && !online.contains(&m.target.session_id) {
+                if let kode_protocol::TransitionOutcome::Changed { to, detail, .. } =
+                    kode_protocol::transition_message(
+                        &m.status,
+                        kode_protocol::TransitionEvidence::OwnerLeaseExpired,
+                    )
+                {
+                    m.status = to;
+                    m.detail = detail;
+                    self.store.save(&m)?;
+                }
             }
             if m.expires_at <= now() {
-                if m.target.node_id == self.node_id() && m.status == Status::Received {
-                    m.status = Status::Expired;
-                    self.store.save(&m)?;
-                } else if m.source.node_id == self.node_id()
-                    && m.target.node_id != self.node_id()
-                    && m.status == Status::Queued
+                if let kode_protocol::TransitionOutcome::Changed { to, detail, .. } =
+                    kode_protocol::transition_message(
+                        &m.status,
+                        kode_protocol::TransitionEvidence::DeadlineElapsed {
+                            local_target: m.target.node_id == self.node_id(),
+                            local_source: m.source.node_id == self.node_id(),
+                        },
+                    )
                 {
-                    m.status = Status::Uncertain;
-                    m.detail = Some(
-                        "deadline elapsed without a target receipt; delivery may have occurred"
-                            .into(),
-                    );
+                    m.status = to;
+                    m.detail = detail;
                     self.store.save(&m)?;
                 }
             }

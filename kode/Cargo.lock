@@ -2716,6 +2716,7 @@ dependencies = [
  "futures-util",
  "kode-core",
  "kode-memory",
+ "kode-protocol",
  "kode-relay",
  "kode-relay-protocol",
  "libc",
@@ -2855,6 +2856,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kode-protocol"
+version = "0.2.2-dev"
+dependencies = [
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kode-relay"
 version = "0.2.2-dev"
 dependencies = [
@@ -2863,6 +2873,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "jsonwebtoken",
+ "kode-protocol",
  "kode-relay-protocol",
  "parking_lot",
  "reqwest 0.12.28",

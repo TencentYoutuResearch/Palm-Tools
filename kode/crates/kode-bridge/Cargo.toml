@@ -9,6 +9,7 @@ toml_edit = "0.22"
 subtle = "2"
 kode-core = { path = "../kode-core" }
 kode-memory = { path = "../kode-memory" }
+kode-protocol = { path = "../kode-protocol" }
 kode-relay-protocol = { path = "../kode-relay-protocol" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs", "io-util", "process", "signal", "io-std"] }
 axum = { version = "0.7", features = ["ws", "macros"] }
