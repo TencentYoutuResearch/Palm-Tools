@@ -876,3 +876,93 @@ async fn set_records_checkpoints_and_adopt_manages_foreign_worktrees() {
     assert_eq!(removed["removed"][0]["branch_deleted"], false, "{removed}");
     assert!(resolve(&repo, "refs/heads/feat/foreign").is_some());
 }
+
+// ---- ratchet: only the bridge (or a whitelisted offline fallback) touches Git's worktree lifecycle
+
+/// Direct `git worktree add|remove|prune` outside the bridge would bypass the
+/// intent table and identity checks. See §8 of the lifecycle design.
+#[test]
+fn git_worktree_commands_only_live_in_the_bridge() {
+    const ALLOW: &[&str] = &[
+        "crates/kode-bridge/src/messaging/worktrees.rs",
+        "crates/kode-bridge/src/messaging/worktrees/",
+        // Offline fallbacks for DSH and SpecOps when no bridge is available.
+        "integrations/dsh/src/worktree-local.js",
+        "apps/specops/src/domain/worktree-local.ts",
+    ];
+    fn forbidden(line: &str) -> bool {
+        let text = line.to_ascii_lowercase();
+        for verb in ["add", "remove", "prune"] {
+            if text.contains(&format!("worktree {verb}")) {
+                return true;
+            }
+            if (text.contains("\"worktree\"") || text.contains("'worktree'"))
+                && (text.contains(&format!("\"{verb}\"")) || text.contains(&format!("'{verb}'")))
+            {
+                return true; // ['worktree', 'add', ...] argument arrays
+            }
+        }
+        false
+    }
+    fn excluded(relative: &str) -> bool {
+        let parts: Vec<&str> = relative.split('/').collect();
+        let name = parts.last().unwrap_or(&"");
+        if ALLOW.iter().any(|allowed| relative.starts_with(allowed)) {
+            return true;
+        }
+        if ["target", "node_modules", "dist", "public", "build", ".git", "test", "tests", "__tests__"].iter().any(|dir| parts.contains(dir)) {
+            return true;
+        }
+        name.ends_with("_tests.rs") || name.contains(".test.") || name.contains(".spec.") || name.starts_with("fixture-")
+    }
+    fn walk(dir: &Path, root: &Path, offenders: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, root, offenders);
+                continue;
+            }
+            let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            if !matches!(path.extension().and_then(|e| e.to_str()), Some("rs" | "ts" | "js" | "svelte")) || excluded(&relative) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            for (number, line) in text.lines().enumerate() {
+                if forbidden(line) {
+                    offenders.push(format!("{}:{}: {}", relative, number + 1, line.trim().chars().take(160).collect::<String>()));
+                }
+            }
+        }
+    }
+    let root = normal(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    let mut offenders = vec![];
+    for part in ["crates", "apps", "integrations"] {
+        walk(&root.join(part), &root, &mut offenders);
+    }
+    assert!(offenders.is_empty(), "git worktree lifecycle commands outside the bridge:\n{}", offenders.join("\n"));
+}
+
+#[tokio::test]
+async fn registered_managed_workspaces_are_folded_under_their_primary_project() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/registered");
+    let foreign = f.path("foreign");
+    sh(&repo, &["worktree", "add", "-q", "-b", "feat/foreign", foreign.to_str().unwrap()]);
+    let catalog = json!({"version":2,"tables":{"workspaces":{
+        "root":{"path":repo,"title":"app","sessionIds":[]},
+        "wt":{"path":path,"title":"registered worktree","sessionIds":[]},
+        "foreign":{"path":foreign,"title":"external","sessionIds":[]}
+    }},"global":{"initialized":true,"workspaceIds":["root","wt","foreign"],"archivedSessionIds":[],"pinnedSessionIds":[]}});
+    f.hub.store.save_document("workspaces", 0, catalog).unwrap();
+    let folded = fold_workspaces_once(&f.hub).unwrap();
+    assert_eq!(folded["folded"].as_array().unwrap().len(), 1, "{folded}");
+    assert_eq!(folded["folded"][0]["workspace_id"], "wt");
+    assert_eq!(folded["folded"][0]["parent"], "root");
+    let index = f.hub.store.document("session-index").unwrap();
+    assert_eq!(index["value"]["worktreeParents"]["wt"], "root");
+    assert_eq!(index["value"]["worktreeParents"]["foreign"], Value::Null, "external worktrees stay top-level");
+    assert_eq!(fold_workspaces_once(&f.hub).unwrap()["already_done"], true);
+    assert_eq!(ledger(&f)["migrations"]["worktree_workspaces"], true);
+}

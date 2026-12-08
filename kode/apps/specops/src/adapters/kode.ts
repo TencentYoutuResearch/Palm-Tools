@@ -175,6 +175,22 @@ export class KodeClient {
     })
   }
 
+  /** Bridge-owned worktree lifecycle (transactional create / intent-based remove). */
+  createWorktree(payload: Record<string, unknown>): Promise<{ path?: string; worktree?: { path?: string }; [key: string]: unknown }> {
+    return this.request('/api/v1/messaging/worktrees/create', { method: 'POST', body: JSON.stringify(payload) })
+  }
+
+  cleanupWorktree(payload: Record<string, unknown>): Promise<unknown> {
+    return this.request('/api/v1/messaging/worktrees/cleanup', { method: 'POST', body: JSON.stringify(payload) })
+  }
+
+  /** Null when SpecOps runs standalone (no bridge URL/token configured). */
+  static configured(): KodeClient | null {
+    const url = process.env.KODE_BRIDGE_URL
+    const token = process.env.KODE_BRIDGE_TOKEN
+    return url && token ? new KodeClient(url, token) : null
+  }
+
   getSession(id: number): Promise<KodeSession> {
     return this.request(`/api/v1/sessions/${id}`)
   }

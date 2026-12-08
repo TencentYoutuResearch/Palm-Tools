@@ -1653,11 +1653,15 @@ pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
 /// cleanable and unchanged for the configured TTL.
 pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
     let recovered = creation::recover_creations(hub)?;
+    let migration = fold_workspaces_once(hub).unwrap_or_else(|error| {
+        tracing::warn!(%error, "worktree workspace migration skipped");
+        json!({"folded": [], "error": error.to_string()})
+    });
     let settings = integrations::settings(hub)?;
     let root = normal(&effective_root_dir(&settings));
     let removal = removal::maintain(hub, &root);
     if !settings.worktree_auto_prune && !settings.worktree_auto_cleanup {
-        return Ok(json!({"pruned": [], "removed": [], "recovered": recovered, "removal_finished": removal["finished"], "removal_failed": removal["failed"]}));
+        return Ok(json!({"pruned": [], "removed": [], "recovered": recovered, "migration": migration["folded"], "removal_finished": removal["finished"], "removal_failed": removal["failed"]}));
     }
     let mut pruned = vec![];
     let mut removed = vec![];
@@ -1682,7 +1686,7 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
             }
         }
     }
-    Ok(json!({"pruned": pruned, "removed": removed, "recovered": recovered, "removal_finished": removal["finished"], "removal_failed": removal["failed"]}))
+    Ok(json!({"pruned": pruned, "removed": removed, "recovered": recovered, "migration": migration["folded"], "removal_finished": removal["finished"], "removal_failed": removal["failed"]}))
 }
 
 // ---- reminders and session wiring -------------------------------------------
@@ -1732,6 +1736,65 @@ pub(crate) fn managed_parent(hub: &Hub, cwd: &Path) -> Option<String> {
     let view = view_of(hub, &root).ok()?;
     let worktree = view.find(&root)?;
     (worktree.is_kode_managed && worktree.instance_id.is_some()).then(|| worktree.path.clone())
+}
+
+/// Fold workspace entries that point into Kode-managed worktrees under their
+/// primary project (G8). One-shot: a ledger flag makes `maintain` do it once,
+/// and the endpoint allows an explicit retry.
+pub fn fold_registered_workspaces(hub: &Hub) -> Result<Value> {
+    let (_, ledger) = read_ledger(hub)?;
+    let managed: HashMap<String, String> = ledger["worktrees"]
+        .as_object()
+        .into_iter()
+        .flat_map(|table| table.iter())
+        .filter(|(_, row)| row["instance_id"].is_string())
+        .filter_map(|(path, row)| row["primary_path"].as_str().map(|p| (path.clone(), p.to_owned())))
+        .collect();
+    if managed.is_empty() {
+        return Ok(json!({"folded": []}));
+    }
+    let workspaces = hub.store.document("workspaces")?;
+    let index = hub.store.document("session-index")?;
+    let mut value = index["value"].clone();
+    if !value.is_object() {
+        value = json!({"version": 1});
+    }
+    if !value["worktreeParents"].is_object() {
+        value["worktreeParents"] = json!({});
+    }
+    let mut folded = vec![];
+    for (id, row) in workspaces.pointer("/value/tables/workspaces").and_then(Value::as_object).into_iter().flat_map(|t| t.iter()) {
+        let Some(worktree) = row["path"].as_str().map(PathBuf::from) else { continue };
+        let Some(root) = linked_root(&worktree) else { continue };
+        let Some(primary) = managed.get(&key(&root)) else { continue };
+        let parent = workspaces
+            .pointer("/value/tables/workspaces")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|t| t.iter())
+            .find(|(other, row)| *other != id && row["path"].as_str().is_some_and(|p| normal(Path::new(p)) == Path::new(primary)))
+            .map(|(id, _)| id.clone());
+        let Some(parent) = parent else { continue };
+        if value["worktreeParents"][id] == json!(parent) {
+            continue;
+        }
+        value["worktreeParents"][id] = json!(parent);
+        folded.push(json!({"workspace_id": id, "parent": parent, "path": key(&root)}));
+    }
+    if !folded.is_empty() {
+        hub.store.save_document("session-index", index["revision"].as_u64().unwrap_or(0), value)?;
+    }
+    Ok(json!({"folded": folded}))
+}
+
+pub fn fold_workspaces_once(hub: &Hub) -> Result<Value> {
+    let (_, ledger) = read_ledger(hub)?;
+    if ledger["migrations"]["worktree_workspaces"] == true {
+        return Ok(json!({"folded": [], "already_done": true}));
+    }
+    let result = fold_registered_workspaces(hub)?;
+    update_ledger(hub, |ledger| ledger["migrations"]["worktree_workspaces"] = json!(true))?;
+    Ok(result)
 }
 
 /// Register a session-created worktree as a child workspace of the

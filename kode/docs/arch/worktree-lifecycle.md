@@ -127,13 +127,14 @@ MCP（`ext/session_tools.rs`，与 `kode_sessions_*` 同权限模型）：
 
 `kode_sessions_create` 注入给子会话的提示词补一句：完成阶段性工作后用 `kode_worktree_set` 更新 comment/status。补充：`kode_worktree_set` 工具只暴露 comment/status（reparenting 走 HTTP `set`）；`kode_worktree_cleanup` 暴露 `worktree` 单路径、`repo`、`confirm_discard`、`discard_ignored`、`include_descendants`、`prune_only`。
 
-强制（不变量 1）：在 `worktrees_tests.rs` 增加 ratchet 测试，扫描 `crates/`、`apps/`、`integrations/` 下的 `.rs/.ts/.js/.svelte` 源码（排除测试文件与 `worktrees*.rs`），出现 `worktree add|remove|prune`（含 `'worktree', 'add'` 这类参数数组写法）即失败。
+强制（不变量 1）：在 `worktrees_tests.rs` 增加 ratchet 测试，扫描 `crates/`、`apps/`、`integrations/` 下的 `.rs/.ts/.js/.svelte` 源码（排除测试文件与 `worktrees*.rs`），出现 `worktree add|remove|prune`（含 `'worktree', 'add'` 这类参数数组写法）即失败。补充：白名单是 `crates/kode-bridge/src/messaging/worktrees.rs` 与 `worktrees/*.rs` 子模块，以及两个离线 fallback 文件 `integrations/dsh/src/worktree-local.js`、`apps/specops/src/domain/worktree-local.ts`；`dist/`、`node_modules/`、`public/`、`target/` 与测试目录不扫描。
 
 ## 9. 调用方改造（G1）
 
-- **DSH**：`worktree-api.js` 的创建改为调用 `/api/v1/messaging/worktrees/create`（已有 `backendClient`），删除本地 `git worktree add` 与 `prune`；保留 inspect（只读）。`session-create.js` 传 `source: "dsh"`。
+- **DSH**：`worktree-api.js` 的创建改为调用 `/api/v1/messaging/worktrees/create`（已有 `backendClient`），删除本地 `git worktree add` 与 `prune`；保留 inspect（只读）。`session-create.js` 传 `source: "dsh"`。**设计修正**：DSH 的 404/离线回退与 `prune` 回退现有测试仍要覆盖，因此移到 `src/worktree-local.js` 并加入 ratchet 白名单（与 SpecOps 同策略），`worktree-api.js` 本身只剩 bridge 调用；`createWithFallback` 也显式传 `source: "dsh"`。
 - **SpecOps**：`run.ts` 的 add/remove 改走 `KodeClient`（`KODE_BRIDGE_URL`/`KODE_BRIDGE_TOKEN` 已存在）：创建传 `branch=specops/run-<id8>`、`base_ref=<baseCommit>`、`merge_policy=mr_only`、`source=specops`、`purpose=<run title>`；`cleanupRun` 改调 cleanup（单路径、`confirm_discard: true`）。`worktree_path` 采用 bridge 返回值，不再自己拼平台缓存路径。无 bridge 环境（独立运行/测试）保留现有本地 git 实现作为 fallback，放在单独文件并加入 ratchet 白名单。
 - **GUI 设置页**：`IntegrationSettings.svelte` 不变；扫描页（若有）显示新字段即可。
+- **workspace 折叠迁移**：`fold_registered_workspaces` 遍历 `workspaces` 表，对 `linked_root` 命中带 `instance_id` 的 Kode-managed worktree 的条目，按 ledger 的 `primary_path` 找到主项目 workspace，写 `session-index.worktreeParents[child] = parent`；一次性由 `maintain` 首轮触发（ledger 的 `migrations.worktree_workspaces` 标记），并提供 `POST /api/v1/messaging/worktrees/migrate-workspaces` 显式重试。找不到主项目 workspace 时跳过，绝不删除任何 workspace 条目。
 
 ## 10. 分期与验收
 

@@ -88,6 +88,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/worktrees/policy", post(worktrees_policy))
         .route("/api/v1/messaging/worktrees/sync-primary", post(worktrees_sync_primary))
         .route("/api/v1/messaging/worktrees/cleanup", post(worktrees_cleanup))
+        .route("/api/v1/messaging/worktrees/migrate-workspaces", post(worktrees_migrate_workspaces))
         .route("/api/v1/messaging/memory/tool", post(memory_tool))
         .route("/api/v1/messaging/memory/pending", get(memory_pending_list))
         .route("/api/v1/messaging/memory/pending/:id/review", post(memory_pending_review))
@@ -1057,6 +1058,9 @@ async fn worktrees_set(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): J
 }
 async fn worktrees_adopt(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::AdoptInput>) -> Result<Json<serde_json::Value>> {
     worktree_call(hub, &h, move |hub| super::worktrees::adopt(hub, input)).await
+}
+async fn worktrees_migrate_workspaces(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
+    worktree_call(hub, &h, |hub| super::worktrees::fold_registered_workspaces(hub)).await
 }
 async fn worktrees_policy(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::PolicyInput>) -> Result<Json<serde_json::Value>> {
     worktree_call(hub, &h, move |hub| super::worktrees::policy(hub, input)).await

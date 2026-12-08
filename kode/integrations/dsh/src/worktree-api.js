@@ -1,13 +1,12 @@
 import { admitHostRequest } from './host-admission.js'
 /** Owner-only creation of a fresh checkout; existing worktrees and uncommitted files are never moved. */
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, writeFile, rename, realpath } from 'node:fs/promises'
-import { basename, join, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { realpath } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { rememberWorktreeProject } from './worktree-projects.js'
-const execute = promisify(execFile)
+import { git, normalizeMergePolicy, prepareLocal, pruneLocal } from './worktree-local.js'
+
 export const DEFAULT_WORKTREE_ROOT = join(homedir(), '.local/share/kode/worktrees')
 export function expandWorktreeRoot(value, fallback = DEFAULT_WORKTREE_ROOT) {
   if (typeof value !== 'string' || !value.trim()) return fallback
@@ -16,21 +15,8 @@ export function expandWorktreeRoot(value, fallback = DEFAULT_WORKTREE_ROOT) {
   if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) return join(homedir(), trimmed.slice(2))
   return resolve(trimmed)
 }
-function normalizeMergePolicy(value) {
-  if (value === undefined || value === null || value === '' || value === 'sync_primary') return 'sync_primary'
-  if (value === 'mr_only') return 'mr_only'
-  throw new Error('无效的 worktree 合回策略。')
-}
 function isEphemeralTmpDir(path) {
   return /^(\/tmp\/|\/private\/tmp\/|\/var\/folders\/|\/private\/var\/folders\/)/.test(String(path ?? ''))
-}
-async function git(cwd, args) {
-  try { return (await execute('git', ['-C', cwd, ...args], { timeout: 60000, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout.trim() }
-  catch (error) { throw new Error(String(error.stderr || error.message).trim().slice(0,1500)) }
-}
-async function save(path, value) {
-  const tmp = `${path}.${randomUUID()}.tmp`
-  await writeFile(tmp, JSON.stringify(value, null, 2), { mode: 0o600 }); await rename(tmp, path)
 }
 async function readJsonBody(req, maxBytes = 16384) {
   let text = ''
@@ -110,6 +96,7 @@ export class WorktreeCreator {
           ...(requested ? { branch: requested } : {}),
           ...(input.baseRef ? { base_ref: input.baseRef } : {}),
           merge_policy: input.mergePolicy,
+          source: 'dsh',
           ...(input.ownerSessionId ?? input.owner_session_id ? { owner_session_id: input.ownerSessionId ?? input.owner_session_id } : {}),
           ...(input.taskId ?? input.task_id ? { task_id: input.taskId ?? input.task_id } : {}),
           ...(input.purpose ? { purpose: input.purpose } : {}),
@@ -134,35 +121,7 @@ export class WorktreeCreator {
     return this.prepare(path, input, key, identity)
   }
   async prepare(path, input, key, identity) {
-    const rootDir = await this.resolveRoot()
-    await mkdir(join(rootDir, '.requests'), { recursive: true, mode: 0o700 })
-    const recordPath = join(rootDir, '.requests', `${key}.json`)
-    let record
-    try { record = JSON.parse(await readFile(recordPath, 'utf8')) } catch (error) { if (error.code !== 'ENOENT') throw error }
-    if (record) {
-      if (record.identity !== identity) throw new Error('创建请求已用于另一个工作目录。')
-      if (record.status !== 'ready') throw new Error(`上次创建未完成，工作目录保留在 ${record.path}；请检查后重新创建。`)
-      const actual = await this.inspect(record.path)
-      if (actual.branch !== record.branch) throw new Error('已有 worktree 分支发生变化，请重新选择工作目录。')
-      return record.result
-    }
-    const info = await this.inspect(path), requested = String(input.branch ?? '').trim()
-    const isHead = input.baseRef === undefined || input.baseRef === 'HEAD'
-    const base = isHead ? { commit: info.commit, name: info.branch || null } : info.branches.find(row => row.ref === input.baseRef)
-    if (!base) throw new Error('起始分支已不存在，请重新选择。')
-    const baseBranch = base.name ?? (info.branch || null)
-    const mergePolicy = normalizeMergePolicy(input.mergePolicy ?? input.merge_policy)
-    const branch = requested || `kode/${basename(info.repository).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0,40) || 'work'}-${key.slice(0,8)}`
-    if (branch.length > 200 || branch.startsWith('-') || /[\x00-\x1f]/.test(branch)) throw new Error('请输入有效的 Git 分支名称。')
-    await git(info.repository, ['check-ref-format', '--branch', branch])
-    const destination = join(rootDir, `${basename(info.repository).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0,50) || 'work'}-${key.slice(0,12)}`)
-    record = { identity, status: 'creating', path: destination, branch, baseBranch, baseCommit: base.commit, mergePolicy, repository: info.repository }
-    await save(recordPath, record)
-    try {
-      await git(info.repository, ['worktree', 'add', '-b', branch, '--', destination, base.commit])
-      const result = { path: await realpath(destination), branch, baseBranch, baseCommit: base.commit, mergePolicy, repository: info.repository }
-      await save(recordPath, { ...record, status: 'ready', result }); return result
-    } catch (error) { await save(recordPath, { ...record, status: 'failed' }); throw error }
+    return prepareLocal(this, path, input, key, identity)
   }
   async inspectLedgerFallback({ workspaces = [], repo } = {}) {
     const effectiveRootDir = await this.resolveRoot()
@@ -377,7 +336,7 @@ export function registerWorktreeApi(ctx, config = {}) {
           if (action === 'prune' || (action === 'cleanup' && payload.prune_only)) {
             const registered = repoPath && (ctx.get('workspaceRegistry')?.list() ?? []).some(row => row.path === repoPath)
             if (registered) {
-              await git(repoPath, ['worktree', 'prune'])
+              await pruneLocal(repoPath)
               return send(200, { pruned: true, fallback: true })
             }
             return send(200, { pruned: false, fallback: true, supported: false })

@@ -328,7 +328,7 @@ async function titleFromDocument(workspace: string, relativePath: string, fallba
 /**
  * Best-effort commit of SpecOps documents (`.specops/changes/` and
  * `.specops/state/intakes/`) right after intake wrote them. Without this, the
- * `git worktree add HEAD` that launches the Run branch is based on a commit
+ * The linked checkout that launches the Run branch is based on a commit
  * that predates the docs — so the agent's worktree can't see proposal.md /
  * tasks.md and the Run has to inline them in the prompt instead.
  *
