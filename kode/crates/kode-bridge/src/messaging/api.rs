@@ -83,6 +83,8 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/integrations", get(integration_status).post(integration_configure))
         .route("/api/v1/messaging/worktrees", get(worktrees_scan))
         .route("/api/v1/messaging/worktrees/create", post(worktrees_create))
+        .route("/api/v1/messaging/worktrees/set", post(worktrees_set))
+        .route("/api/v1/messaging/worktrees/adopt", post(worktrees_adopt))
         .route("/api/v1/messaging/worktrees/policy", post(worktrees_policy))
         .route("/api/v1/messaging/worktrees/sync-primary", post(worktrees_sync_primary))
         .route("/api/v1/messaging/worktrees/cleanup", post(worktrees_cleanup))
@@ -1049,6 +1051,12 @@ async fn worktrees_scan(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query):
 }
 async fn worktrees_create(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::CreateInput>) -> Result<Json<serde_json::Value>> {
     worktree_call(hub, &h, move |hub| super::worktrees::create(hub, input)).await
+}
+async fn worktrees_set(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::SetInput>) -> Result<Json<serde_json::Value>> {
+    worktree_call(hub, &h, move |hub| super::worktrees::set(hub, input)).await
+}
+async fn worktrees_adopt(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::AdoptInput>) -> Result<Json<serde_json::Value>> {
+    worktree_call(hub, &h, move |hub| super::worktrees::adopt(hub, input)).await
 }
 async fn worktrees_policy(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::PolicyInput>) -> Result<Json<serde_json::Value>> {
     worktree_call(hub, &h, move |hub| super::worktrees::policy(hub, input)).await

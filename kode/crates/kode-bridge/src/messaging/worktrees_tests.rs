@@ -792,3 +792,87 @@ async fn materialize_budget_skips_oversized_entries() {
     assert_eq!(created["materialize"]["skipped"][0]["reason"], "budget");
     assert!(!path.join("huge.local").exists());
 }
+
+#[tokio::test]
+async fn lineage_guards_cleanup_and_cascades_children_first() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let parent = f.create(&repo, "feat/parent");
+    let child = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/child".into()), parent_path: Some(parent.to_string_lossy().into()), source: Some("mcp".into()), ..Default::default() }).unwrap();
+    let child = PathBuf::from(child["path"].as_str().unwrap());
+    let grandchild = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/grandchild".into()), parent_path: Some(child.to_string_lossy().into()), ..Default::default() }).unwrap();
+    let grandchild = PathBuf::from(grandchild["path"].as_str().unwrap());
+    assert_eq!(f.worktree(&repo, &parent)["children"], json!([key(&child)]));
+    assert_eq!(f.worktree(&repo, &child)["children"], json!([key(&grandchild)]));
+    assert_eq!(f.worktree(&repo, &child)["source"], "mcp");
+    assert_eq!(f.worktree(&repo, &child)["parent_path"], key(&parent));
+    let parent_id = f.worktree(&repo, &parent)["instance_id"].as_str().unwrap().to_owned();
+    assert_eq!(f.worktree(&repo, &child)["parent_instance_id"], parent_id.as_str());
+
+    // A parent with descendants is never reclaimed by the automatic pass.
+    let pass = maintain(&f.hub, now()).unwrap();
+    assert!(pass["removed"].as_array().unwrap().is_empty(), "{pass}");
+    let refused = cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&parent)), ..Default::default() }).unwrap();
+    assert_eq!(refused["skipped"][0]["reason"], "has_children", "{refused}");
+
+    let cascaded = cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&parent)), include_descendants: true, ..Default::default() }).unwrap();
+    let order: Vec<String> = cascaded["removed"].as_array().unwrap().iter().map(|r| r["path"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(order, vec![key(&grandchild), key(&child), key(&parent)], "{cascaded}");
+    assert!(!parent.exists() && !child.exists() && !grandchild.exists());
+}
+
+#[tokio::test]
+async fn broken_lineage_is_not_grouped_and_does_not_block_cleanup() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let parent = f.create(&repo, "feat/parent");
+    let child = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/child".into()), parent_path: Some(parent.to_string_lossy().into()), ..Default::default() }).unwrap();
+    let child = PathBuf::from(child["path"].as_str().unwrap());
+    // The parent path was reused: the stored parent id no longer matches.
+    let mut meta = read_config(&child, true);
+    meta.parent_instance_id = Some(uuid::Uuid::new_v4().to_string());
+    write_config(&child, &meta).unwrap();
+    let mut stored = row(&ledger(&f), &key(&child)).unwrap();
+    stored.meta = meta;
+    update_ledger(&f.hub, |value| put_row(value, &key(&child), &stored)).unwrap();
+    assert_eq!(f.worktree(&repo, &parent)["children"], json!([]));
+    assert_eq!(f.worktree(&repo, &child)["parent_path"], key(&parent));
+    let removed = cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&parent)), ..Default::default() }).unwrap();
+    assert_eq!(removed["removed"][0]["path"], key(&parent).as_str(), "{removed}");
+    assert!(child.exists(), "a broken link never cascades");
+}
+
+#[tokio::test]
+async fn set_records_checkpoints_and_adopt_manages_foreign_worktrees() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let foreign = f.path("foreign");
+    sh(&repo, &["worktree", "add", "-q", "-b", "feat/foreign", foreign.to_str().unwrap()]);
+    assert_eq!(f.worktree(&repo, &foreign)["is_kode_managed"], false);
+    let adopted = adopt(&f.hub, AdoptInput { worktree_path: foreign.to_string_lossy().into(), purpose: Some("Review".into()), merge_policy: Some("mr_only".into()) }).unwrap();
+    assert!(adopt(&f.hub, AdoptInput { worktree_path: foreign.to_string_lossy().into(), ..Default::default() }).is_err());
+    let w = &adopted["worktree"];
+    assert_eq!(w["is_kode_managed"], true);
+    assert_eq!(w["source"], "adopted");
+    assert_eq!(w["preserve_branch"], true);
+    assert_eq!(w["parent_path"], key(&repo));
+    assert_eq!(w["merge_policy"], "mr_only");
+    assert_eq!(w["instance_id"].as_str().unwrap().len(), 36);
+
+    let set_result = set(&f.hub, SetInput { worktree_path: foreign.to_string_lossy().into(), comment: Some("reviewed auth flow".into()), status: Some("in_review".into()), parent_path: None }).unwrap();
+    assert_eq!(set_result["worktree"]["comment"], "reviewed auth flow");
+    assert_eq!(set_result["worktree"]["status"], "in_review");
+    assert_eq!(sh(&foreign, &["config", "--worktree", "--get", "kode.status"]), "in_review");
+    assert!(set(&f.hub, SetInput { worktree_path: foreign.to_string_lossy().into(), comment: None, status: Some("yolo".into()), parent_path: None }).is_err());
+    assert!(set(&f.hub, SetInput { worktree_path: foreign.to_string_lossy().into(), comment: Some("x\n".repeat(501)), status: None, parent_path: None }).is_err());
+    // Only supplied fields change.
+    let status_only = set(&f.hub, SetInput { worktree_path: foreign.to_string_lossy().into(), comment: None, status: Some("done".into()), parent_path: None }).unwrap();
+    assert_eq!(status_only["worktree"]["comment"], "reviewed auth flow");
+    let cleared = set(&f.hub, SetInput { worktree_path: foreign.to_string_lossy().into(), comment: None, status: None, parent_path: Some(Value::Null) }).unwrap();
+    assert_eq!(cleared["worktree"]["parent_path"], Value::Null);
+
+    // Adopted branches are never deleted by cleanup.
+    let removed = cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&foreign)), ..Default::default() }).unwrap();
+    assert_eq!(removed["removed"][0]["branch_deleted"], false, "{removed}");
+    assert!(resolve(&repo, "refs/heads/feat/foreign").is_some());
+}

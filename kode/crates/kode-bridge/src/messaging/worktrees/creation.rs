@@ -21,6 +21,9 @@ pub struct CreateInput {
     pub task_id: Option<String>,
     pub purpose: Option<String>,
     pub request_id: Option<String>,
+    /// Parent checkout path; `"none"` means no lineage. Omitted = primary.
+    pub parent_path: Option<String>,
+    pub source: Option<String>,
 }
 
 pub(super) fn check_policy(policy: &Option<String>) -> Result<Option<String>> {
@@ -131,6 +134,11 @@ pub fn create(hub: &Hub, input: CreateInput) -> Result<Value> {
         bail!("branch '{branch}' is already checked out in another worktree");
     }
 
+    let source = trimmed(&input.source);
+    if source.as_deref().is_some_and(|s| !lineage::SOURCES.contains(&s)) {
+        bail!("source must be one of {}", lineage::SOURCES.join(", "));
+    }
+    let (parent_path, parent_instance_id) = lineage::resolve_parent(hub, &repo, input.parent_path.as_deref())?;
     let settings = integrations::settings(hub)?;
     let parent = effective_root_dir(&settings).join(slug(
         &repo
@@ -170,6 +178,9 @@ pub fn create(hub: &Hub, input: CreateInput) -> Result<Value> {
         merge_policy: Some(merge_policy.clone()),
         created_at: Some(created_at),
         instance_id: Some(instance_id.clone()),
+        parent_path: parent_path.clone(),
+        parent_instance_id: parent_instance_id.clone(),
+        source: source.clone(),
         preserve_branch: Some(!branch_created),
         ..Default::default()
     };

@@ -100,9 +100,9 @@ preserve_branch    bool     复用了已存在的本地分支时为 true，删�
 
 ## 7. 血缘、来源与状态（G6）
 
-- `CreateInput` 新增 `parent_path?`、`source?`；`kode_sessions_create` 的 worktree 选项新增 `parent: "current" | "none"`，默认：调用者 cwd 位于某个 Kode-managed worktree 内时取该 worktree 为父，否则父为主 checkout。
+- `CreateInput` 新增 `parent_path?`、`source?`；`kode_sessions_create` 的 worktree 选项新增 `parent: "current" | "none"`，默认：调用者 cwd 位于某个 Kode-managed worktree 内时取该 worktree 为父，否则父为主 checkout。补充：`parent_path` 省略＝主 checkout，`"none"`＝无血缘；父若是 linked worktree 必须有 `instance_id`，否则拒绝（无法判定断链）。`source` 不设默认值以免给旧数据凭空加来源；`kode_sessions_create` 传 `mcp`，`adopt` 写 `adopted`，`adopt` 还置 `preserve_branch=true`（分支不是 Kode 建的，绝不删）。
 - scan 计算 `children`；父的 `parent_instance_id` 不匹配时视为断链（不归组、不级联）。
-- 清理：`cleanup` 对带子孙的 worktree 默认拒绝（`skipped: has_children`），传 `include_descendants: true` 时先子后父逐个按 §5 删除；自动 TTL 清理永远跳过仍有子孙的父。
+- 清理：`cleanup` 对带子孙的 worktree 默认拒绝（`skipped: has_children`），传 `include_descendants: true` 时先子后父逐个按 §5 删除；自动 TTL 清理永远跳过仍有子孙的父。补充：级联用后序遍历并带路径去重/环保护，重复候选只删一次；`include_descendants` 对单路径与批量都可用，但 `confirm_discard` 仍只允许单路径。
 - `worktreeParents`（session-index）继续负责会话归组；新 worktree 不再注册为顶级 workspace（G8）：DSH/GUI 创建后只写 `worktreeParents`，并提供一次性迁移把已注册为 workspace 且 `linked_root` 命中 Kode-managed worktree 的条目折叠到其主项目下。
 
 新增 API：
@@ -111,6 +111,8 @@ preserve_branch    bool     复用了已存在的本地分支时为 true，删�
 POST /api/v1/messaging/worktrees/set     {worktree_path, comment?, status?, parent_path?|null}
 POST /api/v1/messaging/worktrees/adopt   {worktree_path, purpose?, merge_policy?}   外部 → 托管（写 instance_id、source=adopted）
 ```
+
+`set` 只改显式传入的字段；comment 必须是无控制字符的单行且 ≤500 字符，status 只允许 `todo|in_progress|in_review|done`；`parent_path: null` 或 `"none"` 清除血缘。主 checkout 不可 `set`/`adopt`。
 
 ## 8. Agent 工具（G7）与强制
 
@@ -123,7 +125,7 @@ MCP（`ext/session_tools.rs`，与 `kode_sessions_*` 同权限模型）：
 | `kode_worktree_set` | 写 comment/status（checkpoint 模式；工具描述里写明"先读再写，保留仍有效的人写内容"） |
 | `kode_worktree_cleanup` | 删除单个或可清理集合；破坏性参数（`confirm_discard`）仍只允许单个路径 |
 
-`kode_sessions_create` 注入给子会话的提示词补一句：完成阶段性工作后用 `kode_worktree_set` 更新 comment/status。
+`kode_sessions_create` 注入给子会话的提示词补一句：完成阶段性工作后用 `kode_worktree_set` 更新 comment/status。补充：`kode_worktree_set` 工具只暴露 comment/status（reparenting 走 HTTP `set`）；`kode_worktree_cleanup` 暴露 `worktree` 单路径、`repo`、`confirm_discard`、`discard_ignored`、`include_descendants`、`prune_only`。
 
 强制（不变量 1）：在 `worktrees_tests.rs` 增加 ratchet 测试，扫描 `crates/`、`apps/`、`integrations/` 下的 `.rs/.ts/.js/.svelte` 源码（排除测试文件与 `worktrees*.rs`），出现 `worktree add|remove|prune`（含 `'worktree', 'add'` 这类参数数组写法）即失败。
 

@@ -27,11 +27,14 @@
 use super::{integrations, model::{now, valid_id}, Hub};
 #[path = "worktrees/creation.rs"]
 mod creation;
+#[path = "worktrees/lineage.rs"]
+mod lineage;
 #[path = "worktrees/materialize.rs"]
 mod materialize;
 #[path = "worktrees/removal.rs"]
 mod removal;
 pub use creation::{create, CreateInput};
+pub use lineage::{adopt, set, AdoptInput, SetInput};
 use removal::Force;
 pub use removal::RemovalState;
 use anyhow::{bail, Context, Result};
@@ -347,6 +350,12 @@ fn normal(path: &Path) -> PathBuf {
 
 fn key(path: &Path) -> String {
     normal(path).to_string_lossy().into_owned()
+}
+
+/// Public spelling of a worktree path for tool callers (same normalization
+/// the ledger and `git worktree list` use).
+pub fn normalize_worktree_key(path: &str) -> String {
+    key(Path::new(path))
 }
 
 /// Where Kode creates worktrees: the configured directory (`~/` expands to
@@ -1319,6 +1328,7 @@ fn views(hub: &Hub, only: Option<&Path>) -> Result<Vec<View>> {
     for view in &mut views {
         view.primary.unsynced_merged_count = view.worktrees.iter().filter(|w| matches!(w.lifecycle.as_str(), "merged" | "merged_pending_sync")).count();
     }
+    lineage::compute_children(&mut views);
     record_seen(hub, &mut views)?;
     Ok(views)
 }
@@ -1558,6 +1568,9 @@ pub struct CleanupInput {
     /// Settled worktrees go together with their ignored files.
     #[serde(default)]
     pub discard_ignored: bool,
+    /// Remove descendants before their parent (§7 of the lifecycle design).
+    #[serde(default)]
+    pub include_descendants: bool,
 }
 
 /// `git worktree prune`; the paths it forgot. Git never prunes a locked
@@ -1624,7 +1637,9 @@ pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
             }
             None => view.worktrees.iter().filter(|w| w.cleanable).collect(),
         };
-        for worktree in chosen {
+        let (ordered, refused) = lineage::ordered_targets(chosen, &view.worktrees, input.include_descendants);
+        skipped.extend(refused);
+        for worktree in ordered {
             match removal::remove(hub, &view, worktree, force) {
                 Ok(done) => removed.push(done),
                 Err(reason) => skipped.push(json!({"path": worktree.path, "reason": reason})),
@@ -1659,7 +1674,8 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
             continue;
         }
         let view = if changed { view_of(hub, &dir)? } else { view };
-        for worktree in view.worktrees.iter().filter(|w| w.cleanable && w.is_kode_managed && w.updated_at.is_some_and(|u| at.saturating_sub(u) >= ttl)) {
+        // A parent with children is never reclaimed by the automatic pass.
+        for worktree in view.worktrees.iter().filter(|w| w.cleanable && w.children.is_empty() && w.is_kode_managed && w.updated_at.is_some_and(|u| at.saturating_sub(u) >= ttl)) {
             match removal::remove(hub, &view, worktree, Force::None) {
                 Ok(done) => removed.push(done),
                 Err(reason) => tracing::debug!(path = %worktree.path, %reason, "worktree kept"),
@@ -1707,6 +1723,15 @@ pub(crate) fn idle_reminder(hub: &Hub, cwd: &Path) -> Option<(String, String)> {
         _ => format!("分支比 `{base}` 多 {} 个提交，还没合回。完成后请合回 `{base}`（或提交 MR），同步主目录 `{}`，再清理这个 worktree。", worktree.ahead_of_base, worktree.primary_path),
     };
     Some((reminder, format!("【Worktree 提醒】当前会话在 worktree `{}`（分支 `{branch}`）里工作。{state}", worktree.path)))
+}
+
+/// The Kode-managed worktree containing `cwd`, if any. Used by
+/// `kode_sessions_create` to give a new subtask the caller's checkout as parent.
+pub(crate) fn managed_parent(hub: &Hub, cwd: &Path) -> Option<String> {
+    let root = linked_root(cwd)?;
+    let view = view_of(hub, &root).ok()?;
+    let worktree = view.find(&root)?;
+    (worktree.is_kode_managed && worktree.instance_id.is_some()).then(|| worktree.path.clone())
 }
 
 /// Register a session-created worktree as a child workspace of the
