@@ -21,23 +21,7 @@ export function permissionSnapshot(service, session, row) {
 }
 
 const PREFIX = '/api/v1/messaging/runtime/'
-const INITIAL_BATCH_MAX_BYTES = 2 * 1024 * 1024
-const COLD_INSPECT_CONCURRENCY = 8
 const textOf = content => (content ?? []).filter(part => part.type === 'text').map(part => part.text).join('\n')
-
-async function mapConcurrent(items, limit, worker) {
-  if (!items.length) return []
-  const results = new Array(items.length)
-  let next = 0
-  const run = async () => {
-    while (next < items.length) {
-      const index = next++
-      results[index] = await worker(items[index], index)
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
-  return results
-}
 
 export function projectSessionEvent(event, messageId) {
   const key = `log:${event.seq}`, data = event.data ?? {}
@@ -125,48 +109,66 @@ export class RuntimeBridge {
       const unchanged = Boolean(stamp && this.coldStamps.get(row.sessionId) === stamp && this.known.get(row.sessionId)?.status !== 'exited' && this.known.has(row.sessionId)
         && !this.extra.get(row.sessionId)?.length && !this.continued.get(row.sessionId)?.size
         && ![...this.pending.values()].some(request => request.sessionId === row.sessionId))
-      return { row, agent, stamp, unchanged, observed: null }
+      return { row, agent, stamp, unchanged }
     })
-    const cold = work.filter(entry => !entry.unchanged && !entry.agent)
-    if (cold.length) {
-      await mapConcurrent(cold, COLD_INSPECT_CONCURRENCY, async entry => {
-        this.stop.signal.throwIfAborted()
-        // One unreadable conversation must not hold back the whole directory
-        // (on the first pass that kept the runtime offline); retried next pass.
-        try { entry.observed = await inspect(entry.row.sessionId, this.stop.signal) }
-        catch (error) {
-          if (this.stop.signal.aborted) throw error
-          entry.failed = true
-          this.ctx.logger?.warn?.('Kode runtime: reading conversation %s failed: %s', entry.row.sessionId, error.message)
+    const inspectCold = async sessionId => {
+      this.stop.signal.throwIfAborted()
+      try { return await inspect(sessionId, this.stop.signal) }
+      catch (error) {
+        if (this.stop.signal.aborted) throw error
+        this.ctx.logger?.warn?.('Kode runtime: reading conversation %s failed: %s', sessionId, error.message)
+      }
+    }
+    const checkEmpty = ({ row, agent }) => !agent && !isPublishedDraft(row.sessionId) && needsEmptySessionCheck(row)
+    const retire = sessionId => {
+      const previous = this.known.get(sessionId)
+      if (previous && previous.status !== 'exited') {
+        return { session_id: sessionId, dto: { ...previous, status: 'exited' }, events: [] }
+      }
+    }
+    if (initial) {
+      // Make the directory visible atomically before reading histories. Only
+      // ambiguous composer rows require inspection for directory admission.
+      const firstSessions = [...exited]
+      for (const item of work) {
+        if (checkEmpty(item)) {
+          const observed = await inspectCold(item.row.sessionId)
+          if (!observed || setupOnlySession(observed)) {
+            item.skip = true
+            const retired = observed && retire(item.row.sessionId)
+            if (retired) firstSessions.push(retired)
+            continue
+          }
         }
-      })
+        firstSessions.push({ session_id: item.row.sessionId, dto: this.projection(item.row, item.agent), events: [] })
+      }
+      const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: firstSessions })
+      const returned = response?.sessions ?? []
+      for (const { session_id: id, dto } of firstSessions) this.known.set(id, dto)
+      for (const row of returned) {
+        const sessionId = row.session_id ?? (firstSessions.length === 1 ? firstSessions[0].session_id : undefined)
+        if (sessionId && row.id !== undefined) this.ids.set(sessionId, row.id)
+      }
+      this.initialPublishDone = true
     }
-    const stagedLive = []
-    const finalizeEntry = entry => {
-      this.known.set(entry.row.sessionId, entry.dto)
-      if (entry.stamp) this.coldStamps.set(entry.row.sessionId, entry.stamp)
-      if (entry.events.length) this.cursors.set(entry.row.sessionId, entry.events.at(-1).seq)
-      this.extra.set(entry.row.sessionId, (this.extra.get(entry.row.sessionId) ?? []).filter(event => !entry.extra.includes(event)))
-    }
+    // Finish and release each decoded history before opening the next. The
+    // directory above never stores event arrays or their projected payloads.
     for (const item of work) {
       this.stop.signal.throwIfAborted()
       const { row, agent, stamp, unchanged } = item
-      if (unchanged || item.failed) continue
+      if (unchanged || item.skip) continue
       this.coldStamps.delete(row.sessionId)
-      const observed = agent ? { events: agent.session.snapshotEvents() } : item.observed
-      if (!agent && !isPublishedDraft(row.sessionId) && needsEmptySessionCheck(row) && setupOnlySession(observed)) {
-        const previous = this.known.get(row.sessionId)
-        if (previous && previous.status !== 'exited') {
-          const retired = { session_id: row.sessionId, dto: { ...previous, status: 'exited' }, events: [] }
-          if (initial) exited.push(retired)
-          else {
-            await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [retired] })
-            this.known.set(row.sessionId, retired.dto)
-          }
+      const observed = agent ? { events: agent.session.snapshotEvents() } : await inspectCold(row.sessionId)
+      if (!observed) continue
+      if (checkEmpty(item) && setupOnlySession(observed)) {
+        const retired = retire(row.sessionId)
+        if (retired) {
+          await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [retired] })
+          this.known.set(row.sessionId, retired.dto)
         }
         continue
       }
-      const events = observed.events.filter(event => event.seq > (this.cursors.get(row.sessionId) ?? -1))
+      const cursor = this.cursors.get(row.sessionId) ?? -1
       const segments = new Map(), interactions = new Set()
       const projected = observed.events.flatMap(event => {
         let messageId
@@ -177,7 +179,7 @@ export class RuntimeBridge {
         if (event.type === 'plugin:kode/shared-interaction') {
           if (event.data.state === 'open') interactions.add(event.data.id); else interactions.delete(event.data.id)
         }
-        return event.seq > (this.cursors.get(row.sessionId) ?? -1) ? projectSessionEvent(event, messageId).filter(event => event.kind !== 'session.attention_cleared' || interactions.size === 0) : []
+        return event.seq > cursor ? projectSessionEvent(event, messageId).filter(event => event.kind !== 'session.attention_cleared' || interactions.size === 0) : []
       })
       const attachments = this.service('attachments')
       if (attachments) for (const event of projected) {
@@ -223,66 +225,17 @@ export class RuntimeBridge {
       const publication = [...projected, ...extra.filter(event => !committed.has(event.payload.id))]
       const isRunning = agent ? agent.status === 'running' : Boolean(row.running)
       const dto = { ...this.projection(row, agent), subagents: sessionSubagents(observed.events, { live: isRunning }) }
-      const entry = { row, dto, publication, stamp, events, extra }
-      if (initial) {
-        stagedLive.push(entry)
-      } else {
-        for (let offset = 0; offset < Math.max(1, publication.length); offset += 128) {
-          const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [{ session_id: row.sessionId, dto, events: publication.slice(offset, offset + 128) }] })
-          this.ids.set(row.sessionId, response.sessions[0].id)
-        }
-        finalizeEntry(entry)
+      for (let offset = 0; offset < Math.max(1, publication.length); offset += 128) {
+        const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [{ session_id: row.sessionId, dto, events: publication.slice(offset, offset + 128) }] })
+        if (response?.sessions?.[0]?.id !== undefined) this.ids.set(row.sessionId, response.sessions[0].id)
       }
+      this.known.set(row.sessionId, dto)
+      if (stamp) this.coldStamps.set(row.sessionId, stamp)
+      const last = observed.events.at(-1)
+      if (last?.seq > cursor) this.cursors.set(row.sessionId, last.seq)
+      this.extra.set(row.sessionId, (this.extra.get(row.sessionId) ?? []).filter(event => !extra.includes(event)))
     }
-    if (initial) {
-      // Register every live conversation DTO in the very first publication so
-      // `runtimes.dsh` only flips online once the full directory is visible to Kode.
-      const firstSessions = [...exited]
-      const overflow = []
-      let batchBytes = JSON.stringify(firstSessions).length
-      for (const entry of stagedLive) {
-        const firstSlice = entry.publication.slice(0, 128)
-        const approxBytes = JSON.stringify(entry.dto).length + JSON.stringify(firstSlice).length
-        if (batchBytes + approxBytes <= INITIAL_BATCH_MAX_BYTES || firstSessions.length === exited.length) {
-          firstSessions.push({ session_id: entry.row.sessionId, dto: entry.dto, events: firstSlice })
-          batchBytes += approxBytes
-          for (let offset = 128; offset < entry.publication.length; offset += 128) {
-            overflow.push({ entry, slice: entry.publication.slice(offset, offset + 128) })
-          }
-        } else {
-          firstSessions.push({ session_id: entry.row.sessionId, dto: entry.dto, events: [] })
-          for (let offset = 0; offset < Math.max(1, entry.publication.length); offset += 128) {
-            if (entry.publication.length) overflow.push({ entry, slice: entry.publication.slice(offset, offset + 128) })
-          }
-        }
-      }
-      if (firstSessions.length || !items.length) {
-        const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: firstSessions })
-        const returned = response?.sessions ?? []
-        const bySession = new Map(returned.filter(s => s?.session_id).map(s => [s.session_id, s.id]))
-        if (firstSessions.length === 1 && returned.length === 1 && returned[0]?.id !== undefined && !returned[0].session_id) {
-          bySession.set(firstSessions[0].session_id, returned[0].id)
-        }
-        for (const row of exited) this.known.set(row.session_id, row.dto)
-        // The directory is registered, so the runtime is online from here on;
-        // remaining history chunks follow (a failure there resumes next pass).
-        this.initialPublishDone = true
-        const pendingEntries = new Set(overflow.map(item => item.entry))
-        for (const entry of stagedLive) {
-          const allocated = bySession.get(entry.row.sessionId)
-          if (allocated !== undefined) this.ids.set(entry.row.sessionId, allocated)
-          if (!pendingEntries.has(entry)) finalizeEntry(entry)
-        }
-      }
-      for (let i = 0; i < overflow.length; i++) {
-        const { entry, slice } = overflow[i]
-        const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [{ session_id: entry.row.sessionId, dto: entry.dto, events: slice }] })
-        if (response?.sessions?.[0]?.id !== undefined) this.ids.set(entry.row.sessionId, response.sessions[0].id)
-        const hasMore = overflow.slice(i + 1).some(next => next.entry === entry)
-        if (!hasMore) finalizeEntry(entry)
-      }
-      this.initialPublishDone = true
-    } else if (!items.length) {
+    if (!initial && !items.length) {
       await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [] })
     }
     await this.syncOpenList(listed, archived)

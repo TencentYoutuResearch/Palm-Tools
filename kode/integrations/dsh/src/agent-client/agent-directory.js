@@ -1,6 +1,7 @@
   const API = '/api/kode/agents', stores = new Map()
   const startupRetryDelays = [250, 500, 1000, 2000, 4000, 8000]
   let stagedAgent, transport, avatarContext, requestNativeRename, routedRename
+  const currentHost = () => transport?.current ?? 'local'
   let openingSession = false
   const openingListeners = new Set()
   const sessionOpening = {

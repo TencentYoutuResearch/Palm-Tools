@@ -146,7 +146,7 @@ test('stream snapshots are bounded and a committed reply wins over buffered delt
   for (let index = 0; index < 100; index++) bridge.emit('one', { key: `stream:${index}`, kind: 'message', payload: { id: 'dsh:one:1:1:0', text: `Partial ${index}`, streaming: true } })
   assert.equal(bridge.extra.get('one').length, 1)
   await bridge.publish()
-  const projected = publications[0].sessions[0].events
+  const projected = publications.at(-1).sessions[0].events
   assert.equal(projected.length, 1); assert.equal(projected[0].payload.id, 'dsh:one:1:1:0')
   assert.equal(projected.at(-1).payload.text, 'Finished'); assert.equal(projected.at(-1).payload.streaming, false)
 })
@@ -540,17 +540,14 @@ test('Kode reports are queued with a report source instead of the user source', 
 })
 
 test('initial publishSnapshot registers all cold conversations atomically in the first publish call and updates open tabs on binding change', async () => {
-  let activeInspects = 0, peakInspects = 0
+  const historyOrder = []
   const bindings = {}
   const rows = ['s1', 's2', 's3', 's4'].map(sessionId => ({ sessionId, cwd: '/srv/project', title: sessionId, blank: false }))
   const services = {
     sessionController: {
       list: async () => ({ items: rows }),
       inspect: async id => {
-        activeInspects++
-        peakInspects = Math.max(peakInspects, activeInspects)
-        await new Promise(resolve => setTimeout(resolve, 20))
-        activeInspects--
+        historyOrder.push(`read ${id}`)
         return { events: [{ seq: 0, type: 'user/message', data: { id: `u-${id}`, content: [{ type: 'text', text: `hello ${id}` }] } }] }
       },
     },
@@ -568,14 +565,17 @@ test('initial publishSnapshot registers all cold conversations atomically in the
         return { revision, value: structuredClone(indexDoc) }
       }
       publications.push(body)
+      for (const { session_id, events } of body.sessions) {
+        if (events.length) historyOrder.push(`publish ${session_id}`)
+      }
       return { sessions: (body.sessions ?? []).map((s, i) => ({ session_id: s.session_id, id: 200 + i })) }
     },
   }
   const bridge = new RuntimeBridge({ get: key => services[key] }, backend)
   await bridge.publish()
-  assert.ok(peakInspects >= 2, 'cold sessions are inspected concurrently on startup')
-  assert.equal(publications.length, 1, 'initial snapshot publishes all sessions in a single atomic batch')
   assert.deepEqual(publications[0].sessions.map(s => s.session_id), ['s1', 's2', 's3', 's4'])
+  assert.ok(publications[0].sessions.every(session => session.events.length === 0))
+  assert.deepEqual(historyOrder, rows.flatMap(({ sessionId }) => [`read ${sessionId}`, `publish ${sessionId}`]))
 
   // A new conversation starts before its CLI thread / Agent profile binds, then binds on the next pass.
   rows.push({ sessionId: 's5', cwd: '/srv/project', title: 'New session', blank: false })
@@ -592,12 +592,16 @@ test('initial publishSnapshot registers all cold conversations atomically in the
 
 
 test('a failed first publication is retried before claiming, and one unreadable conversation does not block the directory', async () => {
-  const rows = ['ok', 'broken'].map(sessionId => ({ sessionId, cwd: '/srv/project', title: sessionId, blank: false }))
+  const rows = [
+    { sessionId: 'ok', cwd: '/srv/project', title: 'ok', blank: false },
+    { sessionId: 'broken', cwd: '/srv/project', title: 'broken', blank: false },
+    { sessionId: 'unknown-composer', cwd: '/srv/project', blank: false },
+  ]
   const services = {
     sessionController: {
       list: async () => ({ items: rows }),
       inspect: async id => {
-        if (id === 'broken') throw new Error('unreadable log')
+        if (id !== 'ok') throw new Error('unreadable log')
         return { events: [{ seq: 0, type: 'user/message', data: { id: `u-${id}`, content: [{ type: 'text', text: 'hi' }] } }] }
       },
     },
@@ -628,5 +632,6 @@ test('a failed first publication is retried before claiming, and one unreadable 
   await assert.rejects(bridge.tick(), /transient/)
   await bridge.tick()
   assert.equal(bridge.initialPublishDone, true, 'the next tick republishes instead of failing on claim forever')
-  assert.deepEqual(publications[0].sessions.map(s => s.session_id), ['ok'])
+  assert.deepEqual(publications[0].sessions.map(s => s.session_id), ['ok', 'broken'])
+  assert.deepEqual(publications.filter(body => body.sessions.some(session => session.events.length)).flatMap(body => body.sessions.map(session => session.session_id)), ['ok'])
 })
