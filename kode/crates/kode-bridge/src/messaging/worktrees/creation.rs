@@ -252,7 +252,9 @@ pub fn create(hub: &Hub, input: CreateInput) -> Result<Value> {
         )
         .unwrap_err());
     }
-    created(&view_of(hub, &path)?, &path)
+    let mut response = created(&view_of(hub, &path)?, &path)?;
+    response["materialize"] = materialize::materialize(&repo.primary_path, &path);
+    Ok(response)
 }
 
 /// Undo a creation. Returns `Err` with the original cause plus any leftover

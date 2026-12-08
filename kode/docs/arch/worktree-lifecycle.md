@@ -94,7 +94,7 @@ preserve_branch    bool     复用了已存在的本地分支时为 true，删�
 在 §4 第 5 步执行，读取**主 checkout** 的配置：
 
 - `.worktreeinclude`（仓库根，与 Orca / Claude Code 同格式）：每行一个字面相对路径，`#` 注释、空行忽略；glob/取反跳过并告警。仅当该路径存在且被 gitignore（`git check-ignore -q`）时**复制**到新 worktree。预算：合计 2 GiB / 50,000 个条目，超出的条目跳过并告警。macOS 优先 `clonefile`（APFS），失败退回普通复制。
-- `.kode/worktree.json` 的 `shared_directories: [..]`（≤100 条）：仅已存在且 gitignored 的目录，在新 worktree 创建**符号链接**指向主 checkout（Windows 先 junction）。适用于 `node_modules`、`.cache` 等可重建大目录。
+- `.kode/worktree.json` 的 `shared_directories: [..]`（≤100 条）：仅已存在且 gitignored 的目录，在新 worktree 创建**符号链接**指向主 checkout（Windows 先 junction）。适用于 `node_modules`、`.cache` 等可重建大目录。补充：还要求该相对路径在**新 worktree 侧**也被 gitignore，`node_modules/` 这种只忽略目录的模式不会忽略同名符号链接，此时跳过（`link_not_ignored`）以免把新 checkout 弄脏；链接不计入复制预算。
 - 物化失败不导致创建失败，结果放进返回值 `materialize: {copied:[], linked:[], skipped:[{path,reason}]}`。
 - 不在本期执行 setup 脚本（涉及命令信任，后续单独设计）。
 

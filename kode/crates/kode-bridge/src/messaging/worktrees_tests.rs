@@ -737,3 +737,58 @@ async fn rename_aside_crash_recovers_without_touching_a_reused_checkout() {
     assert!(resolve(&repo, "refs/heads/feat/aside").is_some(), "no branch deletion once the path is reused");
     assert_eq!(f.worktree(&repo, &path)["removal"], Value::Null);
 }
+
+#[tokio::test]
+async fn materialize_copies_ignored_files_and_links_shared_directories() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    write(&repo, ".gitignore", ".env\nnode_modules\n.cache\nhuge.local\n");
+    write(&repo, ".worktreeinclude", "# comment\n.env\nREADME.md\nmissing.local\n*.log\n!keep\n../escape\n");
+    write(&repo, ".kode/worktree.json", r#"{"shared_directories":["node_modules",".cache","README.md","missing_dir"]}"#);
+    commit_all(&repo, "materialize config");
+    write(&repo, ".env", "TOKEN=local\n");
+    std::fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
+    write(&repo, "node_modules/pkg/index.js", "dependency\n");
+    std::fs::create_dir_all(repo.join(".cache")).unwrap();
+    write(&repo, ".cache/data.bin", "cached\n");
+
+    let created = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/materialize".into()), ..Default::default() }).unwrap();
+    let path = PathBuf::from(created["path"].as_str().unwrap());
+    let report = &created["materialize"];
+    assert_eq!(report["copied"], json!([".env"]), "{report}");
+    assert_eq!(report["linked"], json!(["node_modules", ".cache"]), "{report}");
+    let skipped: Vec<(&str, &str)> = report["skipped"].as_array().unwrap().iter().map(|s| (s["path"].as_str().unwrap(), s["reason"].as_str().unwrap())).collect();
+    assert!(skipped.contains(&("README.md", "not_ignored")), "tracked files are never copied: {report}");
+    assert!(skipped.contains(&("missing.local", "missing")));
+    assert!(skipped.contains(&("*.log", "glob_or_negation")));
+    assert!(skipped.contains(&("!keep", "glob_or_negation")));
+    assert!(skipped.contains(&("../escape", "unsafe_path")));
+    assert!(skipped.contains(&("missing_dir", "missing_or_not_directory")));
+    assert_eq!(std::fs::read_to_string(path.join(".env")).unwrap(), "TOKEN=local\n");
+    assert!(!std::fs::symlink_metadata(path.join(".env")).unwrap().file_type().is_symlink());
+    assert!(std::fs::symlink_metadata(path.join("node_modules")).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read_link(path.join(".cache")).unwrap(), repo.join(".cache"));
+    assert_eq!(std::fs::read_to_string(path.join("node_modules/pkg/index.js")).unwrap(), "dependency\n");
+    assert_eq!(sh(&path, &["status", "--porcelain"]), "", "materialized ignored paths keep the checkout clean");
+    assert_eq!(f.worktree(&repo, &path)["cleanable"], true);
+}
+
+#[tokio::test]
+async fn materialize_budget_skips_oversized_entries() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    write(&repo, ".gitignore", "huge.local\n");
+    write(&repo, ".worktreeinclude", "huge.local\n");
+    commit_all(&repo, "materialize budget config");
+    let file = std::fs::File::create(repo.join("huge.local")).unwrap();
+    file.set_len(2 * 1024 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    assert!(materialize::measure(&repo.join("huge.local"), u64::MAX, 1).is_some());
+    assert!(materialize::measure(&repo, u64::MAX, 1).is_none(), "entry budget counts directories too");
+
+    let created = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/budget".into()), ..Default::default() }).unwrap();
+    let path = PathBuf::from(created["path"].as_str().unwrap());
+    assert_eq!(created["materialize"]["skipped"][0]["path"], "huge.local", "{}", created["materialize"]);
+    assert_eq!(created["materialize"]["skipped"][0]["reason"], "budget");
+    assert!(!path.join("huge.local").exists());
+}

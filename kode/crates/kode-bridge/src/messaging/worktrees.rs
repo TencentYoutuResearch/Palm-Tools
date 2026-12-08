@@ -27,6 +27,8 @@
 use super::{integrations, model::{now, valid_id}, Hub};
 #[path = "worktrees/creation.rs"]
 mod creation;
+#[path = "worktrees/materialize.rs"]
+mod materialize;
 #[path = "worktrees/removal.rs"]
 mod removal;
 pub use creation::{create, CreateInput};
@@ -936,7 +938,6 @@ impl View {
 }
 
 struct Env {
-    root: PathBuf,
     temps: Vec<PathBuf>,
     live: Live,
 }
@@ -1283,8 +1284,7 @@ fn record_seen(hub: &Hub, views: &mut [View]) -> Result<()> {
 }
 
 fn views(hub: &Hub, only: Option<&Path>) -> Result<Vec<View>> {
-    let settings = integrations::settings(hub)?;
-    let env = Env { root: normal(&effective_root_dir(&settings)), temps: temp_roots(), live: Live::collect(hub) };
+    let env = Env { temps: temp_roots(), live: Live::collect(hub) };
     let (_, ledger) = read_ledger(hub)?;
     let paths = match only {
         Some(path) => vec![repo_dir(hub, path)?],
