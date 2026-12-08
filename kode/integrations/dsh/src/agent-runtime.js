@@ -664,10 +664,19 @@ export class AgentRuntimeAdapter {
   }
   async renameSession(agent, title, signal) {
     const binding = this.profiles.binding(agent.id)
-    if (!binding?.threadId || !['codex', 'claude'].includes(binding.profile.protocol ?? binding.profile.type)) return false
+    const protocol = binding?.profile.protocol ?? binding?.profile.type
+    if (!binding?.threadId || !['codex', 'claude'].includes(protocol)) return false
     const live = this.live.get(agent.id)
-    if (live?.rename) { await live.rename(title, signal); return true }
-    if ((binding.profile.protocol ?? binding.profile.type) === 'claude') return false // Persisted titles are synchronized by the Kode backend.
+    if (live?.rename) {
+      try { await live.rename(title, signal); return true }
+      catch (error) {
+        // Older Claude ACPs lack the session-index extension. The host can
+        // still write Claude's persisted title beside the native transcript.
+        if (protocol === 'claude' && error.code === -32601) return false
+        throw error
+      }
+    }
+    if (protocol === 'claude') return false
     const runtime = await createNativeSession(await this.resolveProfile(binding.profile, agent), agent.session.header.cwd ?? process.cwd())
     this.probes.add(runtime)
     try { await runtime.initialize(signal); runtime.threadId = binding.threadId; await runtime.rename(title, signal); return true }

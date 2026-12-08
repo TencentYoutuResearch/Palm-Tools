@@ -165,6 +165,8 @@ test('Claude title events synchronize cold sessions and live rename uses the exi
   adapter.live.set('cold-session', { rename: async title => { renamed = title } })
   await adapter.renameSession({ id: 'cold-session' }, 'New native title')
   assert.equal(renamed, 'New native title')
+  adapter.live.set('cold-session', { rename: async () => { throw Object.assign(new Error('Method not found'), { code: -32601 }) } })
+  assert.equal(await adapter.renameSession({ id: 'cold-session' }, 'Persisted fallback'), false)
   adapter.live.clear()
   await adapter.renameSession({ id: 'cold-session' }, 'Cold title')
   assert.equal(adapter.probes.size, 0, 'cold renaming never launches a model or CLI')
