@@ -64,12 +64,6 @@
   let { backends, onSubmit, errorMessage = null, workspaceCwd, workspaceEndpoint }: Props = $props()
   const lastSelection = rememberedSelection()
 
-  function workspacePathFor(ep: EndpointId): string | undefined {
-    const target = workspaceEndpoint ?? ENDPOINT_LOCAL
-    return ep.kind === target.kind && (ep.kind === 'local' || (target.kind === 'remote' && ep.id === target.id))
-      ? workspaceCwd : undefined
-  }
-
   /// 单视图下拉的一个选项。value 是复合值:local 与 remote 会有同名 key
   /// (claude / codex 等),只用 b.key 会串台,所以带上 endpoint 维度。
   type BackendOption = {
@@ -113,10 +107,10 @@
   /// 复刻旧 list 阶段的三态可见性:无 workspace 全显示;本地 workspace 只本地;
   /// 远端 workspace 只该 endpoint(连 Local 都隐藏)。
   function includesLocal(): boolean {
-    return workspaceCwd === undefined || workspaceEndpoint?.kind !== 'remote'
+    return workspaceEndpoint?.kind !== 'remote'
   }
   function includesEndpoint(ep: EndpointSummary): boolean {
-    if (workspaceCwd === undefined) return true
+    if (!workspaceCwd && !workspaceEndpoint) return true
     return workspaceEndpoint?.kind === 'remote' && ep.id === workspaceEndpoint.id
   }
 
@@ -137,9 +131,10 @@
   let selectedOption = $derived(options.find((o) => o.value === selectedValue) ?? null)
   /// 只读 derived —— 所有写入都必须走 selectedValue,不要在别处赋值。
   let selected = $derived(selectedOption?.backend ?? null)
-  let selectedEndpoint = $derived(selectedOption?.endpoint ?? ENDPOINT_LOCAL)
+  let selectedEndpoint = $derived(selectedOption?.endpoint ?? workspaceEndpoint ?? ENDPOINT_LOCAL)
 
-  let cwd = $state('')
+  let editableCwd = $state('')
+  let cwd = $derived(workspaceCwd || editableCwd)
   /// 用户手动改过路径后,切换 backend 不再用记忆/默认覆盖它。
   let cwdTouched = $state(false)
   let bypass = $state(false)
@@ -319,6 +314,7 @@
   /// 按当前 bucket 拉 cwd 历史(top 5)。远端 bucket = endpoint_id;本地 = 'local'。
   /// 单视图下始终可拉,让路径候选在选 backend 之前就可用。
   $effect(() => {
+    if (workspaceCwd) return
     const bucket = currentBucket()
     workspaceError = ''
     let cancelled = false
@@ -326,7 +322,7 @@
     cwdHistoryIpc
       .get(bucket)
       .then((list) => {
-        if (!cancelled) { cwdHistory = list; if (!cwd && list.length === 1) cwd = list[0] }
+        if (!cancelled) { cwdHistory = list; if (!editableCwd && list.length === 1) editableCwd = list[0] }
       })
       .catch((error) => {
         if (!cancelled) { cwdHistory = []; workspaceError = String(error) }
@@ -378,7 +374,9 @@
     try {
       const cfg = await ipc.getPathsConfig()
       defaultCwd = cfg.session_cwd ?? ''
-      cwd = workspaceCwd ?? defaultCwd
+      if (!workspaceCwd && !cwdTouched && selectedEndpoint.kind === 'local' && (!selectedValue || !editableCwd)) {
+        editableCwd = defaultCwd
+      }
     } catch (e) {
       console.warn('getPathsConfig failed:', e)
     }
@@ -425,11 +423,9 @@
     }
     void probeModels(b, ep)
 
-    // An explicit workspace wins over everything; otherwise keep a path the user
-    // already typed, then fall back to the remembered / remote default.
-    cwd = workspacePathFor(ep) ?? (cwdTouched
-      ? cwd
-      : (previous?.cwd ?? option.defaultCwd ?? (ep.kind === 'local' ? defaultCwd : '')))
+    if (!workspaceCwd && !cwdTouched) {
+      editableCwd = previous?.cwd ?? option.defaultCwd ?? (ep.kind === 'local' ? defaultCwd : '')
+    }
   }
 
   async function submitOnce(opts: {
@@ -517,7 +513,8 @@
         title: 'Choose working directory',
       })
       if (typeof picked === 'string' && picked) {
-        cwd = picked
+        editableCwd = picked
+        cwdTouched = true
       }
     } catch (e) {
       console.warn('dialog open failed:', e)
@@ -571,7 +568,7 @@
         <span class="version">v0.2-dev</span>
       </div>
       <p class="hint">
-        Choose a backend and a working directory below, then start the session.
+        {workspaceCwd ? 'Choose a backend for this workspace.' : 'Choose a backend and a working directory below, then start the session.'}
       </p>
     </div>
 
@@ -632,27 +629,32 @@
       </div>
 
       <div class="field">
-        <label for="cwd-input">Working directory</label>
-        <div class="cwd-row">
-          <Combobox
-            id="cwd-input"
-            bind:value={cwd}
-            options={cwdHistory}
-            onchange={() => (cwdTouched = true)}
-            placeholder={selectedEndpoint.kind === 'remote'
-              ? '/home/dev/code (server-side absolute path)'
-              : (defaultCwd || '/absolute/path')}
-          />
-          <button class="btn ghost" onclick={browseCwd}>Browse…</button>
-        </div>
-        <p class="hint-line">
-          {#if selectedEndpoint.kind === 'remote'}
-            Select a Kode workspace on this server, or browse to register one.
-          {:else}
-            New session's cwd.
-          {/if}
-        </p>
-        {#if workspaceError}<p class="ep-msg ep-err" role="alert">{workspaceError}</p>{/if}
+        {#if workspaceCwd}
+          <label for="workspace-path">Workspace</label>
+          <output id="workspace-path" class="workspace-path">{workspaceCwd}</output>
+        {:else}
+          <label for="cwd-input">Working directory</label>
+          <div class="cwd-row">
+            <Combobox
+              id="cwd-input"
+              bind:value={editableCwd}
+              options={cwdHistory}
+              onchange={() => (cwdTouched = true)}
+              placeholder={selectedEndpoint.kind === 'remote'
+                ? '/home/dev/code (server-side absolute path)'
+                : (defaultCwd || '/absolute/path')}
+            />
+            <button class="btn ghost" onclick={browseCwd}>Browse…</button>
+          </div>
+          <p class="hint-line">
+            {#if selectedEndpoint.kind === 'remote'}
+              Select a Kode workspace on this server, or browse to register one.
+            {:else}
+              New session's cwd.
+            {/if}
+          </p>
+          {#if workspaceError}<p class="ep-msg ep-err" role="alert">{workspaceError}</p>{/if}
+        {/if}
       </div>
 
       <div class="field">
@@ -769,7 +771,7 @@
 
     <div class="footer">
       <span class="footer-text">
-        Configure backends in Settings → Backends · Default cwd: <code>{defaultCwd || '(none)'}</code>
+        Configure backends in Settings → Backends{#if !workspaceCwd} · Default cwd: <code>{defaultCwd || '(none)'}</code>{/if}
       </span>
     </div>
   </div>
@@ -780,7 +782,8 @@
     endpointId={selectedEndpoint.id}
     initialPath={cwd.trim() || '/'}
     onSubmit={(picked) => {
-      cwd = picked
+      editableCwd = picked
+      cwdTouched = true
       cwdPickerOpen = false
     }}
     onCancel={() => (cwdPickerOpen = false)}
@@ -1043,6 +1046,11 @@
     color: var(--fg-secondary);
     text-transform: uppercase;
     letter-spacing: 0;
+  }
+  .workspace-path {
+    font-family: var(--font-mono);
+    font-size: var(--fs-sm);
+    overflow-wrap: anywhere;
   }
   .cwd-row {
     display: flex;
