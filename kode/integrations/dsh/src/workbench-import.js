@@ -41,8 +41,11 @@ export function backendProfile(key, config) {
   return { id: `kode-${key}`, name: key, type, executable: config.command, args: config.args ?? [], ...(config.default_model ? { defaultModel: config.default_model } : {}) }
 }
 export async function importBackendProfiles(client, profiles) {
+  const document = new BackendDocument(client, 'session-index')
+  // A migrated shared registry needs no legacy catalog scan on every startup.
+  if (profiles.usesSharedRegistry && (await document.read())?.gui) return
   const catalog = await client.call('/api/v1/messaging/workbench/catalog')
-  const document = new BackendDocument(client, 'session-index'), state = await document.read() ?? { version: 1 }
+  const state = await document.read() ?? { version: 1 }
   if (!state.gui) { state.gui = { tabs: catalog.tabs ?? [], endpoints: catalog.endpoints ?? [], session_titles: catalog.session_titles ?? {} }; await document.write(state) }
   // The shared registry already contains both desktop and dsh definitions.
   // Reimporting its own projection would create duplicate configuration owners.

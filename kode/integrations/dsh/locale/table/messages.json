@@ -16167,6 +16167,240 @@
       "de": "Wird ausgelöst…",
       "ru": "Запуск…",
       "pt": "Disparando…"
+    },
+    "审": {
+      "en": "CR",
+      "ja": "審",
+      "es": "CR",
+      "fr": "CR",
+      "de": "CR",
+      "ru": "CR",
+      "pt": "CR"
+    },
+    "周": {
+      "en": "WR",
+      "ja": "週",
+      "es": "WR",
+      "fr": "WR",
+      "de": "WR",
+      "ru": "WR",
+      "pt": "WR"
+    },
+    "研": {
+      "en": "RS",
+      "ja": "調",
+      "es": "RS",
+      "fr": "RS",
+      "de": "RS",
+      "ru": "RS",
+      "pt": "RS"
+    },
+    "测": {
+      "en": "QA",
+      "ja": "試",
+      "es": "QA",
+      "fr": "QA",
+      "de": "QA",
+      "ru": "QA",
+      "pt": "QA"
+    },
+    "文": {
+      "en": "DW",
+      "ja": "文",
+      "es": "DW",
+      "fr": "DW",
+      "de": "DW",
+      "ru": "DW",
+      "pt": "DW"
+    },
+    "确定删除未跟踪文件「{path}」？此操作无法撤销。": {
+      "en": "Delete untracked file “{path}”? This cannot be undone.",
+      "ja": "未追跡ファイル「{path}」を削除しますか？この操作は取り消せません。",
+      "es": "¿Eliminar el archivo sin seguimiento «{path}»? No se puede deshacer.",
+      "fr": "Supprimer le fichier non suivi « {path} » ? Cette action est irréversible.",
+      "de": "Nicht verfolgte Datei „{path}“ löschen? Das lässt sich nicht rückgängig machen.",
+      "ru": "Удалить неотслеживаемый файл «{path}»? Это нельзя отменить.",
+      "pt": "Excluir o arquivo não rastreado “{path}”? Isso não pode ser desfeito."
+    },
+    "确定放弃「{path}」的未暂存修改？此操作无法撤销。": {
+      "en": "Discard unstaged changes in “{path}”? This cannot be undone.",
+      "ja": "「{path}」の未ステージの変更を破棄しますか？この操作は取り消せません。",
+      "es": "¿Descartar los cambios sin preparar de «{path}»? No se puede deshacer.",
+      "fr": "Abandonner les modifications non indexées de « {path} » ? Cette action est irréversible.",
+      "de": "Nicht bereitgestellte Änderungen in „{path}“ verwerfen? Das lässt sich nicht rückgängig machen.",
+      "ru": "Отменить непроиндексированные изменения в «{path}»? Это нельзя отменить.",
+      "pt": "Descartar alterações não preparadas em “{path}”? Isso não pode ser desfeito."
+    },
+    "筛选 {n} 个变更文件…": {
+      "en": "Filter {n} changed files…",
+      "ja": "{n} 件の変更ファイルを絞り込み…",
+      "es": "Filtrar {n} archivos modificados…",
+      "fr": "Filtrer {n} fichiers modifiés…",
+      "de": "{n} geänderte Dateien filtern…",
+      "ru": "Фильтр по {n} изменённым файлам…",
+      "pt": "Filtrar {n} arquivos alterados…"
+    },
+    "{n} 处变更": {
+      "en": "{n} changes",
+      "ja": "{n} 件の変更",
+      "es": "{n} cambios",
+      "fr": "{n} modifications",
+      "de": "{n} Änderungen",
+      "ru": "{n} изменений",
+      "pt": "{n} alterações"
+    },
+    "{branch} · 未提交改动": {
+      "en": "{branch} · Uncommitted changes",
+      "ja": "{branch} · 未コミットの変更",
+      "es": "{branch} · Cambios sin confirmar",
+      "fr": "{branch} · Modifications non validées",
+      "de": "{branch} · Nicht committete Änderungen",
+      "ru": "{branch} · Незакоммиченные изменения",
+      "pt": "{branch} · Alterações não commitadas"
+    },
+    "改动 {n} 个文件": {
+      "en": "{n} files changed",
+      "ja": "{n} 個のファイルを変更",
+      "es": "{n} archivos modificados",
+      "fr": "{n} fichiers modifiés",
+      "de": "{n} Dateien geändert",
+      "ru": "Изменено файлов: {n}",
+      "pt": "{n} arquivos alterados"
+    },
+    "{n} 条待审批记忆": {
+      "en": "{n} memories awaiting approval",
+      "ja": "{n} 件の承認待ち記憶",
+      "es": "{n} recuerdos pendientes de aprobación",
+      "fr": "{n} mémoires en attente d’approbation",
+      "de": "{n} Erinnerungen warten auf Freigabe",
+      "ru": "{n} воспоминаний на проверке",
+      "pt": "{n} memórias aguardando aprovação"
+    },
+    "，能量余额 {energy} / {max}": {
+      "en": ", energy balance {energy} / {max}",
+      "ja": "、エネルギー残高 {energy} / {max}",
+      "es": ", saldo de energía {energy} / {max}",
+      "fr": ", solde d’énergie {energy} / {max}",
+      "de": ", Energieguthaben {energy} / {max}",
+      "ru": ", баланс энергии {energy} / {max}",
+      "pt": ", saldo de energia {energy} / {max}"
+    },
+    "已批量批准 {n} 条提议": {
+      "en": "Approved {n} proposals in bulk",
+      "ja": "{n} 件の提案を一括承認",
+      "es": "Aprobadas {n} propuestas en lote",
+      "fr": "{n} propositions approuvées en lot",
+      "de": "{n} Vorschläge gesammelt freigegeben",
+      "ru": "Одобрено предложений пакетом: {n}",
+      "pt": "Aprovadas {n} propostas em lote"
+    },
+    "已批量拒绝 {n} 条提议": {
+      "en": "Rejected {n} proposals in bulk",
+      "ja": "{n} 件の提案を一括拒否",
+      "es": "Rechazadas {n} propuestas en lote",
+      "fr": "{n} propositions rejetées en lot",
+      "de": "{n} Vorschläge gesammelt abgelehnt",
+      "ru": "Отклонено предложений пакетом: {n}",
+      "pt": "Rejeitadas {n} propostas em lote"
+    },
+    "已完成 {done}/{total} 条：{error}": {
+      "en": "Completed {done}/{total}: {error}",
+      "ja": "{done}/{total} 件完了：{error}",
+      "es": "Completadas {done}/{total}: {error}",
+      "fr": "Terminé {done}/{total} : {error}",
+      "de": "{done}/{total} erledigt: {error}",
+      "ru": "Выполнено {done}/{total}: {error}",
+      "pt": "Concluídas {done}/{total}: {error}"
+    },
+    "待审批 ({n})": {
+      "en": "Awaiting approval ({n})",
+      "ja": "承認待ち ({n})",
+      "es": "Pendiente de aprobación ({n})",
+      "fr": "En attente d’approbation ({n})",
+      "de": "Wartet auf Freigabe ({n})",
+      "ru": "На проверке ({n})",
+      "pt": "Aguardando aprovação ({n})"
+    },
+    "已入库 ({n})": {
+      "en": "Stored ({n})",
+      "ja": "登録済み ({n})",
+      "es": "Almacenadas ({n})",
+      "fr": "Enregistrées ({n})",
+      "de": "Gespeichert ({n})",
+      "ru": "В базе ({n})",
+      "pt": "Armazenadas ({n})"
+    },
+    "全选 ({n})": {
+      "en": "Select all ({n})",
+      "ja": "すべて選択 ({n})",
+      "es": "Seleccionar todo ({n})",
+      "fr": "Tout sélectionner ({n})",
+      "de": "Alle auswählen ({n})",
+      "ru": "Выбрать всё ({n})",
+      "pt": "Selecionar tudo ({n})"
+    },
+    "批量批准 ({n})": {
+      "en": "Approve all ({n})",
+      "ja": "一括承認 ({n})",
+      "es": "Aprobar todo ({n})",
+      "fr": "Tout approuver ({n})",
+      "de": "Alle freigeben ({n})",
+      "ru": "Одобрить всё ({n})",
+      "pt": "Aprovar tudo ({n})"
+    },
+    "批量拒绝 ({n})": {
+      "en": "Reject all ({n})",
+      "ja": "一括拒否 ({n})",
+      "es": "Rechazar todo ({n})",
+      "fr": "Tout rejeter ({n})",
+      "de": "Alle ablehnen ({n})",
+      "ru": "Отклонить всё ({n})",
+      "pt": "Rejeitar tudo ({n})"
+    },
+    "批量拒绝 {n} 条提议的理由（可选）": {
+      "en": "Reason for rejecting {n} proposals (optional)",
+      "ja": "{n} 件の提案を拒否する理由（任意）",
+      "es": "Motivo para rechazar {n} propuestas (opcional)",
+      "fr": "Raison du rejet de {n} propositions (facultatif)",
+      "de": "Grund für das Ablehnen von {n} Vorschlägen (optional)",
+      "ru": "Причина отклонения {n} предложений (необязательно)",
+      "pt": "Motivo para rejeitar {n} propostas (opcional)"
+    },
+    "选择 {name}": {
+      "en": "Select {name}",
+      "ja": "{name} を選択",
+      "es": "Seleccionar {name}",
+      "fr": "Sélectionner {name}",
+      "de": "{name} auswählen",
+      "ru": "Выбрать {name}",
+      "pt": "Selecionar {name}"
+    },
+    "{author} · 能量 {energy}/{max} · 置信度 {confidence}": {
+      "en": "{author} · Energy {energy}/{max} · Confidence {confidence}",
+      "ja": "{author} · エネルギー {energy}/{max} · 信頼度 {confidence}",
+      "es": "{author} · Energía {energy}/{max} · Confianza {confidence}",
+      "fr": "{author} · Énergie {energy}/{max} · Confiance {confidence}",
+      "de": "{author} · Energie {energy}/{max} · Konfidenz {confidence}",
+      "ru": "{author} · Энергия {energy}/{max} · Уверенность {confidence}",
+      "pt": "{author} · Energia {energy}/{max} · Confiança {confidence}"
+    },
+    "将替代旧记忆：{name}": {
+      "en": "Will replace an older memory: {name}",
+      "ja": "古い記憶を置き換えます：{name}",
+      "es": "Reemplazará un recuerdo anterior: {name}",
+      "fr": "Remplacera une mémoire plus ancienne : {name}",
+      "de": "Ersetzt eine ältere Erinnerung: {name}",
+      "ru": "Заменит старое воспоминание: {name}",
+      "pt": "Substituirá uma memória antiga: {name}"
+    },
+    "{author} · 命中 {n} 次": {
+      "en": "{author} · Recalled {n} times",
+      "ja": "{author} · 参照 {n} 回",
+      "es": "{author} · Recuperada {n} veces",
+      "fr": "{author} · Rappelée {n} fois",
+      "de": "{author} · {n} Mal abgerufen",
+      "ru": "{author} · Найдена {n} раз",
+      "pt": "{author} · Recuperada {n} vezes"
     }
   }
 }

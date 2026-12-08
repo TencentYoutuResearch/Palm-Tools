@@ -104,12 +104,12 @@ export function isUiCopy(text) {
 }
 
 /** Display-only fields of the partner template catalog; persona, instructions,
- * cron, glyph and Host data are deliberately not UI copy. */
+ * cron and Host data are deliberately not UI copy. */
 export async function templateDisplayTexts() {
   const catalog = JSON.parse(await readFile(new URL('../assets/bot-templates.json', import.meta.url), 'utf8'))
   const rows = []
   for (const template of catalog.templates ?? []) {
-    for (const [field, value] of [['name', template.name], ['tagline', template.tagline]]) {
+    for (const [field, value] of [['name', template.name], ['tagline', template.tagline], ['glyph', template.glyph]]) {
       if (typeof value === 'string' && value.trim() && /[一-鿿]/u.test(value)) rows.push({ field: `templates.${field}`, text: value })
     }
     for (const skill of template.skills ?? []) {
@@ -249,9 +249,9 @@ function coverageDoc(table, data) {
     for (const row of rows) lines.push(`| ${row.file} | ${row.line} | ${cell(text)} |`)
   }
   lines.push('', '## 伙伴模板资产', '',
-    '`assets/bot-templates.json` 的 `name` / `tagline` / `skills[].description` / `routines[].name`',
-    '是卡片与下拉里的展示文案，收录在同一张字典里；`persona`、`instructions`、`cron`、',
-    '`glyph` 与 Host 数据不是界面文案。`i18n:check` 会拒绝新增模板时漏配翻译。',
+    '`assets/bot-templates.json` 的 `name` / `tagline` / `glyph` / `skills[].description` / `routines[].name`',
+    '是卡片、徽章与下拉里的展示文案，收录在同一张字典里（`glyph` 用短字母或汉字徽章）；',
+    '`persona`、`instructions`、`cron` 与 Host 数据不是界面文案。`i18n:check` 会拒绝新增模板时漏配翻译。',
     '', '| 字段 | 文案 | 状态 |', '| --- | --- | --- |')
   for (const row of data.assets) lines.push(`| ${row.field} | ${cell(row.text)} | ${data.keys.has(row.text) ? '已收录' : '**未收录**'} |`)
   lines.push('', '## 不属于 Client 字典的文案（走查边界）', '',

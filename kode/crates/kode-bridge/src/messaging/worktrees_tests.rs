@@ -598,8 +598,9 @@ async fn parallel_multi_repo_scan_preserves_order_and_lifecycles() {
 
     let catalog = json!({"version":2,"tables":{"workspaces":{
         "w1":{"path":alpha,"title":"alpha","sessionIds":[]},
-        "w2":{"path":beta,"title":"beta","sessionIds":[]}
-    }},"global":{"initialized":true,"workspaceIds":["w1","w2"],"archivedSessionIds":[],"pinnedSessionIds":[]}});
+        "w2":{"path":beta,"title":"beta","sessionIds":[]},
+        "w3":{"path":alpha_ahead,"title":"alpha linked checkout","sessionIds":[]}
+    }},"global":{"initialized":true,"workspaceIds":["w1","w2","w3"],"archivedSessionIds":[],"pinnedSessionIds":[]}});
     f.hub.store.save_document("workspaces", 0, catalog).unwrap();
 
     let result = scan(&f.hub, &ScanQuery::default()).unwrap();

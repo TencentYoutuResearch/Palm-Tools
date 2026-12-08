@@ -31,7 +31,7 @@ fn sanitized(row: &Value) -> Option<Value> {
     Some(result)
 }
 
-pub(super) fn local(hub: &Hub, offset: usize) -> Result<Value> {
+pub(super) fn local_all(hub: &Hub) -> Result<Vec<Value>> {
     let _gate = hub.gate.lock();
     let mut stored = hub.store.document("session-index")?;
     let agents = hub.store.document("agents")?;
@@ -40,10 +40,12 @@ pub(super) fn local(hub: &Hub, offset: usize) -> Result<Value> {
     // exit or a frontend closing a tab does not delete the saved conversation.
     let mut value = stored["value"].as_object().cloned().unwrap_or_default();
     let mut native = value.get("native_sessions").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut native_keys: HashSet<String> = native.iter().map(key).collect();
     for tab in value.get("gui").and_then(|gui| gui["tabs"].as_array()).into_iter().flatten().filter(|row| is_local(row)) {
-        let binding = bindings.and_then(|rows| rows.iter().find(|(_,b)| b["runtime"] != "pty" && b["threadId"] == tab["session_id"] && !b["threadId"].is_null()));
-        if !native.iter().any(|row| key(row) == key(tab)) {
+        if !native_keys.contains(&key(tab)) {
             if let Some(mut row) = sanitized(tab) {
+                let binding = bindings.and_then(|rows| rows.iter().find(|(_,b)| b["runtime"] != "pty" && b["threadId"] == tab["session_id"] && !b["threadId"].is_null()));
+                native_keys.insert(key(&row));
                 if let Some((id,_))=binding { row["dsh_session_id"] = json!(id); }
                 native.push(row);
             }
@@ -78,7 +80,13 @@ pub(super) fn local(hub: &Hub, offset: usize) -> Result<Value> {
             .map(|project| project["title"].clone()).unwrap_or(json!("未分组"));
         tabs.push(row);
     }
-    if tabs.len() > 4096 || offset > tabs.len() { bail!("invalid session catalog page") }
+    if tabs.len() > 4096 { bail!("invalid session catalog page") }
+    Ok(tabs)
+}
+
+pub(super) fn local(hub: &Hub, offset: usize) -> Result<Value> {
+    let tabs = local_all(hub)?;
+    if offset > tabs.len() { bail!("invalid session catalog page") }
     let mut page = Vec::new();
     let mut bytes = 0;
     for row in tabs.iter().skip(offset) {
@@ -141,7 +149,8 @@ async fn read_node(hub: &Arc<Hub>, node: &str) -> Result<Vec<Value>> {
     Ok(tabs)
 }
 pub(super) async fn federated(hub: Arc<Hub>) -> Result<Value> {
-    let mut tabs = read_node(&hub,"").await?;
+    let local_hub = hub.clone();
+    let mut tabs = tokio::task::spawn_blocking(move || local_all(&local_hub)).await??;
     let index = hub.store.document("session-index")?;
     let endpoints = index.pointer("/value/gui/endpoints").and_then(Value::as_array).cloned().unwrap_or_default();
     // Previously opened remote tabs remain available if a peer is offline.

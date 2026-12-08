@@ -704,8 +704,14 @@ struct Repo {
 }
 impl Repo {
     fn open(path: &Path) -> Result<Self> {
+        let common_dir = Self::common_dir(path)?;
+        Self::open_known(path, common_dir)
+    }
+    fn common_dir(path: &Path) -> Result<PathBuf> {
         let common = git(path, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-        let common_dir = normal(Path::new(common.trim()));
+        Ok(normal(Path::new(common.trim())))
+    }
+    fn open_known(path: &Path, common_dir: PathBuf) -> Result<Self> {
         let listed = parse_list(&git(path, &["worktree", "list", "--porcelain"])?);
         let primary_path = listed.first().map(|l| l.path.clone()).context("repository lists no worktree")?;
         let worktree_config = git_opt(path, &["config", "--bool", "--get", "extensions.worktreeConfig"]).as_deref() == Some("true");
@@ -1138,7 +1144,7 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, ledg
 
     let mut merge_evidence = None;
     let mut primary_synced = true;
-    let mut unpushed_count;
+    let unpushed_count;
     let lifecycle: &str;
     if is_primary {
         unpushed_count = view.primary.ahead_upstream;
@@ -1146,11 +1152,6 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, ledg
     } else {
         let start = meta.base_commit.clone().or(base_ref_oid);
         let unmodified = start.as_deref() == Some(head.as_str());
-        unpushed_count = match (&branch_upstream, &base_ref) {
-            (Some(up), _) => count(dir, &["rev-list", "--count", &format!("{up}..{head}")]),
-            (None, Some(base_ref)) => count(dir, &["rev-list", "--count", &head, "--not", "--remotes", base_ref]),
-            (None, None) => count(dir, &["rev-list", "--count", &head, "--not", "--remotes"]),
-        };
         if unmodified {
             // No commit of its own: nothing to merge, only uncommitted edits.
             unpushed_count = 0;
@@ -1193,12 +1194,20 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, ledg
                 } else {
                     "merged"
                 }
-            } else if mr.as_ref().is_some_and(|mr| matches!(mr.state.as_deref(), Some("opened" | "open" | "draft" | "locked"))) {
-                "mr_open"
-            } else if branch_upstream.is_some() && unpushed_count == 0 {
-                "pushed"
             } else {
-                "active"
+                // Only unresolved work needs the potentially expensive history walk.
+                unpushed_count = match (&branch_upstream, &base_ref) {
+                    (Some(up), _) => count(dir, &["rev-list", "--count", &format!("{up}..{head}")]),
+                    (None, Some(base_ref)) => count(dir, &["rev-list", "--count", &head, "--not", "--remotes", base_ref]),
+                    (None, None) => count(dir, &["rev-list", "--count", &head, "--not", "--remotes"]),
+                };
+                if mr.as_ref().is_some_and(|mr| matches!(mr.state.as_deref(), Some("opened" | "open" | "draft" | "locked"))) {
+                    "mr_open"
+                } else if branch_upstream.is_some() && unpushed_count == 0 {
+                    "pushed"
+                } else {
+                    "active"
+                }
             };
             merge_evidence = merge_evidence.or(primary_evidence);
         }
@@ -1293,22 +1302,49 @@ fn record_seen(hub: &Hub, views: &mut [View]) -> Result<()> {
 }
 
 fn views(hub: &Hub, only: Option<&Path>) -> Result<Vec<View>> {
+    let started = Instant::now();
     let env = Env { temps: temp_roots(), live: Live::collect(hub) };
     let (_, ledger) = read_ledger(hub)?;
     let paths = match only {
         Some(path) => vec![repo_dir(hub, path)?],
         None => candidates(hub, &ledger),
     };
-    let opened = parallel_map(paths, |_, path| Repo::open(&path));
-    let mut repos: Vec<Repo> = vec![];
-    for res in opened {
+    let candidate_count = paths.len();
+    // Resolve common dirs first: many historical session cwds are linked
+    // checkouts of the same repo. Listing all worktrees for each of them
+    // repeats identical Git subprocesses and filesystem traversal.
+    let identified = parallel_map(paths, |_, path| Repo::common_dir(&path).map(|common| (common, path)));
+    let mut groups: Vec<(PathBuf, Vec<PathBuf>)> = vec![];
+    for res in identified {
         match res {
-            Ok(repo) if !repos.iter().any(|r| r.common_dir == repo.common_dir) => repos.push(repo),
-            Ok(_) => {}
+            Ok((common, path)) => match groups.iter_mut().find(|(dir, _)| *dir == common) {
+                Some((_, paths)) => paths.push(path),
+                None => groups.push((common, vec![path])),
+            },
             Err(error) if only.is_some() => return Err(error),
             Err(_) => {}
         }
     }
+    let opened = parallel_map(groups, |_, (common, paths)| {
+        // A checkout may disappear during discovery; try another in the same repo.
+        let mut last_error = None;
+        for path in paths {
+            match Repo::open_known(&path, common.clone()) {
+                Ok(repo) => return Ok(repo),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("repository has no candidate checkout")))
+    });
+    let mut repos = vec![];
+    for res in opened {
+        match res {
+            Ok(repo) => repos.push(repo),
+            Err(error) if only.is_some() => return Err(error),
+            Err(_) => {}
+        }
+    }
+    let discovery_ms = started.elapsed().as_millis() as u64;
     let prepared: Vec<(View, RepoRefs)> = parallel_map(repos, |_, repo| prepare_view(repo, &ledger));
     reconcile_identities(hub, &prepared)?;
     let (_, ledger) = read_ledger(hub)?;
@@ -1317,6 +1353,8 @@ fn views(hub: &Hub, only: Option<&Path>) -> Result<Vec<View>> {
         .enumerate()
         .flat_map(|(ri, (view, _))| (0..view.repo.listed.len()).map(move |ei| (ri, ei)))
         .collect();
+    let worktree_count = tasks.len();
+    let preparation_ms = started.elapsed().as_millis() as u64 - discovery_ms;
     let described = parallel_map(tasks, |_, (ri, ei)| {
         let (view, refs) = &prepared[ri];
         (ri, describe(view, refs, &view.repo.listed[ei], ei == 0, &ledger, &env))
@@ -1330,6 +1368,10 @@ fn views(hub: &Hub, only: Option<&Path>) -> Result<Vec<View>> {
     }
     lineage::compute_children(&mut views);
     record_seen(hub, &mut views)?;
+    let total_ms = started.elapsed().as_millis() as u64;
+    if total_ms >= 1000 {
+        tracing::debug!(candidate_count, repositories = views.len(), worktree_count, discovery_ms, preparation_ms, total_ms, "worktree ledger scan timing");
+    }
     Ok(views)
 }
 

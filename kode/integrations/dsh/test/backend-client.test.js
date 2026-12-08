@@ -57,7 +57,7 @@ test('worktree ledger and sync endpoints receive an extended timeout budget', as
     await api.call('/api/v1/messaging/worktrees?repo=%2Ftmp%2Frepo')
     await api.call('/api/v1/messaging/worktrees/sync-primary', { repo_path: '/tmp/repo' })
     await api.call(path)
-    assert.deepEqual(seen, [45000, 45000, 45000, 15000])
+    assert.deepEqual(seen, [180000, 180000, 45000, 15000])
   } finally {
     AbortSignal.timeout = originalTimeout
   }

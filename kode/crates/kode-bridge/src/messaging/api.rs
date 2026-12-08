@@ -427,15 +427,14 @@ async fn workbench_catalog(
         if let Some(state) = state.as_object_mut() { for (key, value) in gui { state.insert(key.clone(), value.clone()); } }
     }
     let mut tabs=state["tabs"].as_array().cloned().unwrap_or_default();
-    let mut offset=0;
-    loop {
-        let page=super::workspaces::execute(hub.clone(),super::workspaces::Command::SessionCatalog{offset}).await?;
-        for tab in page["tabs"].as_array().into_iter().flatten() {
-            if let Some(index)=tabs.iter().position(|row|(row["endpoint_id"].is_null() || row["endpoint_id"]["kind"]=="local") && row["session_id"]==tab["session_id"] && row["backend_key"]==tab["backend_key"]) {
-                if let (Some(row),Some(native))=(tabs[index].as_object_mut(),tab.as_object()){row.extend(native.clone());}
-            } else {tabs.push(tab.clone());}
-        }
-        if let Some(next)=page["next_offset"].as_u64(){offset=next as usize}else{break}
+    // Local callers need the whole catalog. Rebuilding it for each 48 KiB
+    // peer page repeatedly read the same database and held the global gate.
+    let catalog_hub = hub.clone();
+    let native_tabs = tokio::task::spawn_blocking(move || super::session_catalog::local_all(&catalog_hub)).await.map_err(anyhow::Error::from)??;
+    for tab in native_tabs {
+        if let Some(index)=tabs.iter().position(|row|(row["endpoint_id"].is_null() || row["endpoint_id"]["kind"]=="local") && row["session_id"]==tab["session_id"] && row["backend_key"]==tab["backend_key"]) {
+            if let (Some(row),Some(native))=(tabs[index].as_object_mut(),tab.as_object()){row.extend(native.clone());}
+        } else {tabs.push(tab);}
     }
     let workspace_document=hub.store.document("workspaces")?;
     let archived=workspace_document.pointer("/value/global/archivedSessionIds").and_then(serde_json::Value::as_array);
@@ -750,30 +749,32 @@ async fn events(
     }
 }
 async fn runtime_publish(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(mut input): Json<crate::runtime::Publication>) -> Result<Json<serde_json::Value>> {
-    admin(&hub,&h)?; let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
-    let workspace_document = hub.store.document("workspaces")?;
-    enforce_archive_visibility(&mut input, &workspace_document["value"]);
-    let archived = workspace_document["value"]["global"]["archivedSessionIds"]
-        .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
-    ctx.runtimes.retire_archived(&ctx, &archived)?;
-    if input.runtime == "dsh" {
-        input = tokio::task::spawn_blocking(move || {
-            crate::session_images::project_dsh_images(&mut input);
-            input
-        }).await.map_err(|error| Error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    }
-    let runtime=input.runtime.clone();
-    let result=ctx.runtimes.publish(&ctx,input)?;
-    if runtime=="gui" {
-        for row in result["sessions"].as_array().into_iter().flatten() {
-            if let Some(id)=row["id"].as_u64() {
-                let snapshot=ctx.runtimes.snapshots().into_iter().find(|s|s["local_id"]==id).unwrap_or_default();
-                let sid=format!("kode:runtime:gui:{id}");
-                hub.store.register(RegisterRequest{session_id:sid.clone(),title:snapshot["dto"]["title"].as_str().unwrap_or("Kode session").into(),runtime:"kode".into(),owner_token:hub.store.db_token(&sid)?})?;
-                hub.native.lock().insert(sid,id);
+    admin(&hub,&h)?;
+    let result = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
+        let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
+        let workspace_document = hub.store.document("workspaces")?;
+        enforce_archive_visibility(&mut input, &workspace_document["value"]);
+        let archived = workspace_document["value"]["global"]["archivedSessionIds"]
+            .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
+        ctx.runtimes.retire_archived(&ctx, &archived)?;
+        if input.runtime == "dsh" { crate::session_images::project_dsh_images(&mut input); }
+        let runtime=input.runtime.clone();
+        let result=ctx.runtimes.publish(&ctx,input)?;
+        if runtime=="gui" && result["sessions"].as_array().is_some_and(|rows| !rows.is_empty()) {
+            // Snapshot the directory once, not once per published tab.
+            let snapshots: std::collections::HashMap<u64, serde_json::Value> = ctx.runtimes.snapshots().into_iter()
+                .filter_map(|snapshot| snapshot["local_id"].as_u64().map(|id| (id, snapshot))).collect();
+            for row in result["sessions"].as_array().into_iter().flatten() {
+                if let Some(id)=row["id"].as_u64() {
+                    let title=snapshots.get(&id).and_then(|snapshot| snapshot["dto"]["title"].as_str()).unwrap_or("Kode session");
+                    let sid=format!("kode:runtime:gui:{id}");
+                    hub.store.register(RegisterRequest{session_id:sid.clone(),title:title.into(),runtime:"kode".into(),owner_token:hub.store.db_token(&sid)?})?;
+                    hub.native.lock().insert(sid,id);
+                }
             }
         }
-    }
+        Ok(result)
+    }).await.map_err(anyhow::Error::from)??;
     Ok(Json(result))
 }
 

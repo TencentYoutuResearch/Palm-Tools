@@ -348,7 +348,7 @@
         const css = BOT_BANNER_PRESETS.find(row => row.id === template.banner)?.css
         return h('li', { key: template.id, className: 'kode-bot-template', style: css ? { '--kode-bot-scene': css } : undefined },
           h('div', { className: 'kode-bot-template-banner' }),
-          h('span', { className: 'kode-bot-template-glyph', 'aria-hidden': true }, template.glyph ?? template.name.slice(0, 1)),
+          h('span', { className: 'kode-bot-template-glyph', 'aria-hidden': true }, kodeT(template.glyph ?? template.name.slice(0, 1))),
           h('div', { className: 'kode-bot-template-body' },
             h('span', { className: 'kode-agent-name' }, template.name),
             h('span', { className: 'kode-secondary kode-bot-template-tagline' }, template.tagline),

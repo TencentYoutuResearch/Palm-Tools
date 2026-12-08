@@ -321,20 +321,24 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
   if (backend && typeof backend === 'object') STORES.set(backend, { connectorsStore, voiceStore })
   const view = async roster => {
     const registry = ctx.get('workspaceRegistry')
-    const sessions = (await ctx.get('sessionController')?.list({}))?.items ?? []
-    // Older Kode has no watches; bots still list their other sessions.
-    const watchData = await backend.call(WATCHES).catch(() => null)
-    if (watchData?.watches?.length) {
-      await connectorsStore.pruneOrphanWatches(watchData.watches).catch(() => {})
-    }
-    const runs = watchData?.runs ?? []
-    const resolvedRoster = roster ?? await backend.call(BOTS)
-    const botNames = new Map(resolvedRoster.bots.map(row => [row.id, row.name]))
-    const [rawConnectors, connectorEnv, voices] = await Promise.all([
-      connectorsStore.readAll().catch(() => []),
+    // Roster, history, watches and integration status are independent reads.
+    // Keep the connector read after pruning, which may update that document.
+    const connectorsRead = (async () => {
+      const watchData = await backend.call(WATCHES).catch(() => null)
+      if (watchData?.watches?.length) await connectorsStore.pruneOrphanWatches(watchData.watches).catch(() => {})
+      return { runs: watchData?.runs ?? [], rawConnectors: await connectorsStore.readAll().catch(() => []) }
+    })()
+    const [sessionPage, resolvedRoster, { runs, rawConnectors }, connectorEnv, voices, templates, routines] = await Promise.all([
+      ctx.get('sessionController')?.list({}),
+      roster ?? backend.call(BOTS),
+      connectorsRead,
       connectorsStore.environment().catch(() => null),
       voiceStore.readAll().catch(() => ({})),
+      botTemplates().catch(() => []),
+      botRoutines().catch(() => []),
     ])
+    const sessions = sessionPage?.items ?? []
+    const botNames = new Map(resolvedRoster.bots.map(row => [row.id, row.name]))
     const connectors = rawConnectors.map(row => connectorsStore.publicView(row, botNames.get(row.bot_id) ?? '伙伴'))
     return botsView(resolvedRoster, {
       runtime: ctx.get('kodeAgents'),
@@ -342,8 +346,8 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       archived: new Set(registry?.archivedSessionIds ?? []),
       workspaces: registry?.list() ?? [],
       runs,
-      templates: await botTemplates().catch(() => []),
-      routines: await botRoutines().catch(() => []),
+      templates,
+      routines,
       connectors,
       connectorCatalog: CONNECTOR_CATALOG,
       connectorEnv,

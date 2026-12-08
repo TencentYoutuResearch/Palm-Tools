@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1794 / 1794 | 100.0% |
-| en | English | 1794 / 1794 | 100.0% |
-| ja | 日本語 | 1794 / 1794 | 100.0% |
-| es | Español | 1794 / 1794 | 100.0% |
-| fr | Français | 1794 / 1794 | 100.0% |
-| de | Deutsch | 1794 / 1794 | 100.0% |
-| ru | Русский | 1794 / 1794 | 100.0% |
-| pt | Português (Brasil) | 1794 / 1794 | 100.0% |
+| zh | 中文 | 1820 / 1820 | 100.0% |
+| en | English | 1820 / 1820 | 100.0% |
+| ja | 日本語 | 1820 / 1820 | 100.0% |
+| es | Español | 1820 / 1820 | 100.0% |
+| fr | Français | 1820 / 1820 | 100.0% |
+| de | Deutsch | 1820 / 1820 | 100.0% |
+| ru | Русский | 1820 / 1820 | 100.0% |
+| pt | Português (Brasil) | 1820 / 1820 | 100.0% |
 
-源文案 1794 条；Client 源码中尚未收录的中文文案 0 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1820 条；Client 源码中尚未收录的中文文案 0 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -1822,3 +1822,29 @@
 | 官方 MCP 应用 · {n} | Official MCP apps · {n} | 公式 MCP アプリ · {n} | Apps MCP oficiales · {n} | Applications MCP officielles · {n} | Offizielle MCP-Apps · {n} | Официальные приложения MCP · {n} | Apps MCP oficiais · {n} |
 | 允许 | Allow | 許可 | Permitir | Autoriser | Erlauben | Разрешить | Permitir |
 | 触发中… | Triggering… | トリガー中… | Disparando… | Déclenchement… | Wird ausgelöst… | Запуск… | Disparando… |
+| 审 | CR | 審 | CR | CR | CR | CR | CR |
+| 周 | WR | 週 | WR | WR | WR | WR | WR |
+| 研 | RS | 調 | RS | RS | RS | RS | RS |
+| 测 | QA | 試 | QA | QA | QA | QA | QA |
+| 文 | DW | 文 | DW | DW | DW | DW | DW |
+| 确定删除未跟踪文件「{path}」？此操作无法撤销。 | Delete untracked file “{path}”? This cannot be undone. | 未追跡ファイル「{path}」を削除しますか？この操作は取り消せません。 | ¿Eliminar el archivo sin seguimiento «{path}»? No se puede deshacer. | Supprimer le fichier non suivi « {path} » ? Cette action est irréversible. | Nicht verfolgte Datei „{path}“ löschen? Das lässt sich nicht rückgängig machen. | Удалить неотслеживаемый файл «{path}»? Это нельзя отменить. | Excluir o arquivo não rastreado “{path}”? Isso não pode ser desfeito. |
+| 确定放弃「{path}」的未暂存修改？此操作无法撤销。 | Discard unstaged changes in “{path}”? This cannot be undone. | 「{path}」の未ステージの変更を破棄しますか？この操作は取り消せません。 | ¿Descartar los cambios sin preparar de «{path}»? No se puede deshacer. | Abandonner les modifications non indexées de « {path} » ? Cette action est irréversible. | Nicht bereitgestellte Änderungen in „{path}“ verwerfen? Das lässt sich nicht rückgängig machen. | Отменить непроиндексированные изменения в «{path}»? Это нельзя отменить. | Descartar alterações não preparadas em “{path}”? Isso não pode ser desfeito. |
+| 筛选 {n} 个变更文件… | Filter {n} changed files… | {n} 件の変更ファイルを絞り込み… | Filtrar {n} archivos modificados… | Filtrer {n} fichiers modifiés… | {n} geänderte Dateien filtern… | Фильтр по {n} изменённым файлам… | Filtrar {n} arquivos alterados… |
+| {n} 处变更 | {n} changes | {n} 件の変更 | {n} cambios | {n} modifications | {n} Änderungen | {n} изменений | {n} alterações |
+| {branch} · 未提交改动 | {branch} · Uncommitted changes | {branch} · 未コミットの変更 | {branch} · Cambios sin confirmar | {branch} · Modifications non validées | {branch} · Nicht committete Änderungen | {branch} · Незакоммиченные изменения | {branch} · Alterações não commitadas |
+| 改动 {n} 个文件 | {n} files changed | {n} 個のファイルを変更 | {n} archivos modificados | {n} fichiers modifiés | {n} Dateien geändert | Изменено файлов: {n} | {n} arquivos alterados |
+| {n} 条待审批记忆 | {n} memories awaiting approval | {n} 件の承認待ち記憶 | {n} recuerdos pendientes de aprobación | {n} mémoires en attente d’approbation | {n} Erinnerungen warten auf Freigabe | {n} воспоминаний на проверке | {n} memórias aguardando aprovação |
+| ，能量余额 {energy} / {max} | , energy balance {energy} / {max} | 、エネルギー残高 {energy} / {max} | , saldo de energía {energy} / {max} | , solde d’énergie {energy} / {max} | , Energieguthaben {energy} / {max} | , баланс энергии {energy} / {max} | , saldo de energia {energy} / {max} |
+| 已批量批准 {n} 条提议 | Approved {n} proposals in bulk | {n} 件の提案を一括承認 | Aprobadas {n} propuestas en lote | {n} propositions approuvées en lot | {n} Vorschläge gesammelt freigegeben | Одобрено предложений пакетом: {n} | Aprovadas {n} propostas em lote |
+| 已批量拒绝 {n} 条提议 | Rejected {n} proposals in bulk | {n} 件の提案を一括拒否 | Rechazadas {n} propuestas en lote | {n} propositions rejetées en lot | {n} Vorschläge gesammelt abgelehnt | Отклонено предложений пакетом: {n} | Rejeitadas {n} propostas em lote |
+| 已完成 {done}/{total} 条：{error} | Completed {done}/{total}: {error} | {done}/{total} 件完了：{error} | Completadas {done}/{total}: {error} | Terminé {done}/{total} : {error} | {done}/{total} erledigt: {error} | Выполнено {done}/{total}: {error} | Concluídas {done}/{total}: {error} |
+| 待审批 ({n}) | Awaiting approval ({n}) | 承認待ち ({n}) | Pendiente de aprobación ({n}) | En attente d’approbation ({n}) | Wartet auf Freigabe ({n}) | На проверке ({n}) | Aguardando aprovação ({n}) |
+| 已入库 ({n}) | Stored ({n}) | 登録済み ({n}) | Almacenadas ({n}) | Enregistrées ({n}) | Gespeichert ({n}) | В базе ({n}) | Armazenadas ({n}) |
+| 全选 ({n}) | Select all ({n}) | すべて選択 ({n}) | Seleccionar todo ({n}) | Tout sélectionner ({n}) | Alle auswählen ({n}) | Выбрать всё ({n}) | Selecionar tudo ({n}) |
+| 批量批准 ({n}) | Approve all ({n}) | 一括承認 ({n}) | Aprobar todo ({n}) | Tout approuver ({n}) | Alle freigeben ({n}) | Одобрить всё ({n}) | Aprovar tudo ({n}) |
+| 批量拒绝 ({n}) | Reject all ({n}) | 一括拒否 ({n}) | Rechazar todo ({n}) | Tout rejeter ({n}) | Alle ablehnen ({n}) | Отклонить всё ({n}) | Rejeitar tudo ({n}) |
+| 批量拒绝 {n} 条提议的理由（可选） | Reason for rejecting {n} proposals (optional) | {n} 件の提案を拒否する理由（任意） | Motivo para rechazar {n} propuestas (opcional) | Raison du rejet de {n} propositions (facultatif) | Grund für das Ablehnen von {n} Vorschlägen (optional) | Причина отклонения {n} предложений (необязательно) | Motivo para rejeitar {n} propostas (opcional) |
+| 选择 {name} | Select {name} | {name} を選択 | Seleccionar {name} | Sélectionner {name} | {name} auswählen | Выбрать {name} | Selecionar {name} |
+| {author} · 能量 {energy}/{max} · 置信度 {confidence} | {author} · Energy {energy}/{max} · Confidence {confidence} | {author} · エネルギー {energy}/{max} · 信頼度 {confidence} | {author} · Energía {energy}/{max} · Confianza {confidence} | {author} · Énergie {energy}/{max} · Confiance {confidence} | {author} · Energie {energy}/{max} · Konfidenz {confidence} | {author} · Энергия {energy}/{max} · Уверенность {confidence} | {author} · Energia {energy}/{max} · Confiança {confidence} |
+| 将替代旧记忆：{name} | Will replace an older memory: {name} | 古い記憶を置き換えます：{name} | Reemplazará un recuerdo anterior: {name} | Remplacera une mémoire plus ancienne : {name} | Ersetzt eine ältere Erinnerung: {name} | Заменит старое воспоминание: {name} | Substituirá uma memória antiga: {name} |
+| {author} · 命中 {n} 次 | {author} · Recalled {n} times | {author} · 参照 {n} 回 | {author} · Recuperada {n} veces | {author} · Rappelée {n} fois | {author} · {n} Mal abgerufen | {author} · Найдена {n} раз | {author} · Recuperada {n} vezes |

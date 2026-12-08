@@ -638,12 +638,14 @@ export async function installAgentRuntime(ctx, config) {
     apply: (state, event) => event.type === 'plugin:kode/agent-binding' ? event.data : state,
     wire: { viewSchema: bindingSchema, view: state => state },
   }), 'kode.agent-binding-projection')
-  const profiles = await (config.sharedBackendState && config.backendClient ? new BackendAgentProfiles(config.backendClient, config.agentProfilesFile) : new AgentProfiles(config.agentProfilesFile)).open(config.agentProfiles ?? [])
+  const [profiles, types] = await Promise.all([
+    (config.sharedBackendState && config.backendClient ? new BackendAgentProfiles(config.backendClient, config.agentProfilesFile) : new AgentProfiles(config.agentProfilesFile)).open(config.agentProfiles ?? []),
+    agentDefaults(),
+  ])
   if (config.sharedBackendState && config.backendClient) {
     const { importBackendProfiles } = await import('./workbench-import.js')
     await importBackendProfiles(config.backendClient, profiles)
   }
-  const types = await agentDefaults()
   await profiles.ensureBuiltins(builtinProfiles(types))
   const runtimes = new Map(Object.entries(types).filter(([key]) => key !== 'dsh'))
   const adapter = new AgentRuntimeAdapter(ctx, profiles, { onThread: async agent => {

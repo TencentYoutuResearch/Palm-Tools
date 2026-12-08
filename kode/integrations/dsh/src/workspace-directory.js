@@ -25,7 +25,11 @@ export async function hostDirectory(ctx, config = {}, indexRead) {
   const registry = ctx.get('workspaceRegistry')
   if (!registry) throw new Error('工作区服务尚未就绪。')
   const controller = sessionController(ctx)
-  const items = await classifyEmptySessions(controller, (await controller.list({})).items, ctx.get?.('sessionQuery'))
+  const client = config.backendClient
+  const [items, metadata] = await Promise.all([
+    Promise.resolve(controller.list({})).then(page => classifyEmptySessions(controller, page.items, ctx.get?.('sessionQuery'))),
+    client ? Promise.all([indexRead ?? new BackendDocument(client, 'session-index').read(), new BackendDocument(client, 'workspaces').read(), client.call('/api/v1/messaging/node')]) : null,
+  ])
   const runtime = ctx.get('kodeAgents'), profiles = runtime?.profiles
   const presentation = profile => { const view = runtime?.appearance?.profileView(profile) ?? profile; return { id: view.id, name: view.name, type: view.type, ...(view.avatar ? { avatar: view.avatar } : {}) } }
   const hiddenSessionIds = []
@@ -45,8 +49,7 @@ export async function hostDirectory(ctx, config = {}, indexRead) {
   const result = { archivedSessionIds: [...registry.archivedSessionIds], pinnedSessionIds: [...(registry.pinnedSessionIds ?? [])], hiddenSessionIds, sessions,
     workspaces: registry.list().map(w => ({ id: w.id, title: w.title, path: w.path, sessionIds: [...w.sessionIds], createdAt: w.createdAt, updatedAt: w.updatedAt })) }
   if (config.backendClient) {
-    const client = config.backendClient
-    const [index, workspaces, node] = await Promise.all([indexRead ?? new BackendDocument(client, 'session-index').read(), new BackendDocument(client, 'workspaces').read(), client.call('/api/v1/messaging/node')])
+    const [index, workspaces, node] = metadata
     for (const row of sessions) if (row.agent && runtime?.appearance) row.agent.avatar = runtime.appearance.avatarForSession(row.id, row.agent.type, index, row.agent.id)
     if (workspaces?.global) { result.archivedSessionIds = [...workspaces.global.archivedSessionIds]; result.pinnedSessionIds = [...(workspaces.global.pinnedSessionIds ?? [])] }
     const blankIds = new Set()

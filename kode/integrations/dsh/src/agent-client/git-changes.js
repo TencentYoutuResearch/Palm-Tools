@@ -252,7 +252,7 @@
                   type: 'button', className: 'kode-git-mini-btn is-danger', title: item.scope === 'untracked' ? '删除未跟踪文件' : '放弃更改', disabled: busy,
                   onClick: event => {
                     event.stopPropagation()
-                    const msg = item.scope === 'untracked' ? `确定删除未跟踪文件「${item.path}」？此操作无法撤销。` : `确定放弃「${item.path}」的未暂存修改？此操作无法撤销。`
+                    const msg = item.scope === 'untracked' ? kodeT('确定删除未跟踪文件「{path}」？此操作无法撤销。', { path: item.path }) : kodeT('确定放弃「{path}」的未暂存修改？此操作无法撤销。', { path: item.path })
                     if (confirm(msg)) void onAction({ action: 'discard', path: item.path, scope: item.scope })
                   },
                 }, '↩'))),
@@ -560,7 +560,7 @@
           h(IconSearchOutlineRegular, { size: 13, 'aria-hidden': true }),
           h('input', {
             type: 'search',
-            placeholder: panelTab === 'graph' ? '筛选文件、提交信息、分支或哈希…' : `筛选 ${totalCount} 个变更文件…`,
+            placeholder: panelTab === 'graph' ? '筛选文件、提交信息、分支或哈希…' : kodeT('筛选 {n} 个变更文件…', { n: totalCount }),
             value: query,
             onChange: event => setQuery(event.target.value),
           }))),
@@ -582,8 +582,8 @@
                     h('span', { className: 'kode-git-graph-content kode-git-working-card' },
                       h('span', { className: 'kode-git-graph-main' },
                         h('strong', null, 'Working tree'),
-                        h('span', { className: 'kode-git-count' }, `${totalCount} 处变更`)),
-                      h('span', { className: 'kode-git-graph-meta' }, `${git.branch ?? '游离 HEAD'} · 未提交改动`))),
+                        h('span', { className: 'kode-git-count' }, kodeT('{n} 处变更', { n: totalCount }))),
+                      h('span', { className: 'kode-git-graph-meta' }, kodeT('{branch} · 未提交改动', { branch: git.branch ?? kodeT('游离 HEAD') })))),
                   expandedKey === 'working' && h('div', { className: 'kode-git-expansion' },
                     h(ExpandedRail, { graph: graphRows[0] }),
                     h('div', { className: 'kode-git-expanded' }, workingSections))),
@@ -622,7 +622,7 @@
                             detail && !detail.error && h(React.Fragment, null,
                               detail.message && detail.message.trim() !== commit.subject.trim() && h('pre', { className: 'kode-git-commit-msg' }, detail.message),
                               h('div', { className: 'kode-git-commit-bar' },
-                                h('span', { className: 'kode-secondary' }, `改动 ${detail.files?.length ?? 0} 个文件`),
+                                h('span', { className: 'kode-secondary' }, kodeT('改动 {n} 个文件', { n: detail.files?.length ?? 0 })),
                                 h('button', {
                                   type: 'button', className: 'kode-git-mini-btn',
                                   onClick: () => setSelection({ scope: 'commit', commit: commit.hash, shortHash: commit.shortHash, subject: commit.subject }),

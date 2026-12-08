@@ -951,6 +951,7 @@
         loaded: false,
         pending: null,
         retryTimer: null,
+        retryCount: 0,
         stateSnapshot: { data: emptyWorktreeLedger, loaded: false, loading: false },
       }
       worktreeLedgers.set(host, entry)
@@ -969,10 +970,11 @@
   }
   function scheduleWorktreeLedgerRetry(host, entry) {
     if (entry.retryTimer || !worktreeLedgerListeners.size) return
+    const delay = Math.min(60000, 3000 * 2 ** Math.min(entry.retryCount++, 5))
     const timer = setTimeout(() => {
       entry.retryTimer = null
       if (worktreeLedgerListeners.size && !entry.loaded && !entry.pending) void refreshWorktreeLedger(host)
-    }, 3000)
+    }, delay)
     timer?.unref?.()
     entry.retryTimer = timer
   }
@@ -992,6 +994,7 @@
         const value = await response.json().catch(() => null)
         if (Array.isArray(value?.repositories)) {
           entry.loaded = true
+          entry.retryCount = 0
           entry.data = {
             effective_root_dir: value.effective_root_dir ?? '',
             settings: value.settings ?? {},
@@ -1023,7 +1026,7 @@
       useCallback(() => getWorktreeLedgerEntry(host).data, [host]))
     useEffect(() => {
       const entry = getWorktreeLedgerEntry(host)
-      if (!entry.loaded && !entry.pending) void refreshWorktreeLedger(host)
+      if (!entry.loaded && !entry.pending && !entry.retryTimer) void refreshWorktreeLedger(host)
     }, [host])
     return snapshot
   }
@@ -1033,7 +1036,7 @@
       useCallback(() => getWorktreeLedgerEntry(host).stateSnapshot, [host]))
     useEffect(() => {
       const entry = getWorktreeLedgerEntry(host)
-      if (!entry.loaded && !entry.pending) void refreshWorktreeLedger(host)
+      if (!entry.loaded && !entry.pending && !entry.retryTimer) void refreshWorktreeLedger(host)
     }, [host])
     return snapshot
   }

@@ -16,8 +16,9 @@ test('shared registry reloads desktop edits without rewriting them through legac
     desktop_ids: { stable: 'arbitrary-id' }, desktop_backends: {}, bindings: {},
     profiles: [{ id: 'stable', name: 'Desktop name', type: 'codex', executable: 'codex', args: ['--original'], env: {} }] }
   let revision = 1
+  let catalogReads = 0
   const client = { call: async (path, update) => {
-    if (path.endsWith('/catalog')) return { backends: {} }
+    if (path.endsWith('/catalog')) { catalogReads++; return { backends: {} } }
     if (path.endsWith('/session-index')) return { revision: 1, value: { gui: { tabs: [] } } }
     if (update) { assert.equal(update.expected_revision, revision); state = structuredClone(update.value); revision++ }
     return { revision, value: structuredClone(state) }
@@ -26,6 +27,7 @@ test('shared registry reloads desktop edits without rewriting them through legac
   state.profiles[0].name = 'Renamed in desktop'; state.profiles[0].args = ['--updated']; revision++
   await profiles.reload()
   await importBackendProfiles(client, profiles)
+  assert.equal(catalogReads, 0, 'migrated registry does not scan native session history during startup')
   assert.equal(profiles.list().length, 1)
   assert.equal(profiles.get('stable').name, 'Renamed in desktop')
   await profiles.bind('conversation', 'stable')

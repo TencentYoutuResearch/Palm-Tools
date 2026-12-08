@@ -141,7 +141,12 @@ test('partner template display copy is part of the same language table', async (
   }
   assert.equal(table.messages['代码审查员'].en, 'Code Reviewer')
   assert.equal(table.messages['每日站会'].en, 'Daily standup')
-  assert.doesNotMatch(JSON.stringify(assets), /persona|instructions|cron|glyph/, 'LLM prompts and protocol fields stay out of the UI table')
+  assert.doesNotMatch(JSON.stringify(assets), /persona|instructions|cron/, 'LLM prompts and protocol fields stay out of the UI table')
+  const glyphs = assets.filter(row => row.field === 'templates.glyph')
+  assert.equal(glyphs.length, 5, 'template monograms are display copy too')
+  for (const row of glyphs) assert.match(table.messages[row.text].en, /^[A-Z]{2}$/, `${row.text} has a Latin monogram`)
+  assert.equal(table.messages['审'].en, 'CR')
+  assert.equal(table.messages['审'].ja, '審')
 })
 
 test('the package ships localized plugin metadata for every declared language', async () => {
