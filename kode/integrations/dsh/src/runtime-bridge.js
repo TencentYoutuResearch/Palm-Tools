@@ -460,7 +460,9 @@ export class RuntimeBridge {
           batchBytes += firstChunk.bytes
           for (let c = 1; c < chunks.length; c++) overflow.push({ entry, slice: chunks[c].events })
         } else {
-          firstSessions.push({ session_id: entry.row.sessionId, dto: entry.dto, events: [] })
+          const empty = { session_id: entry.row.sessionId, dto: entry.dto, events: [] }
+          batchBytes += Buffer.byteLength(JSON.stringify(empty), 'utf8') + 1
+          firstSessions.push(empty)
           for (const chunk of chunks) if (chunk.events.length) overflow.push({ entry, slice: chunk.events })
         }
       }
@@ -575,7 +577,17 @@ export class RuntimeBridge {
         await controller.rename?.({ sessionId: agent.id, title: payload.title.trim().slice(0, 120) }).catch(() => {})
       }
       await agent.ctx.sessions.flush(agent.session)
-      await this.publish()
+      // The conversation is already durable here. A full-directory publish is
+      // best effort: the periodic publish retries it, and failing the command
+      // because an unrelated conversation's publication was rejected would
+      // report an error to the caller even though the session exists. The
+      // backend cannot replay a failed dsh creation on the same Host boot, so
+      // only the small reservation publish below is mandatory.
+      try { await this.publish() }
+      catch (error) {
+        if (this.stop.signal.aborted) throw error
+        this.ctx.logger?.warn?.('Kode runtime: publishing after create_session failed; the directory will be republished: %s', error.message)
+      }
       let publicId = this.ids.get(created.sessionId)
       if (!Number.isSafeInteger(publicId) || publicId <= 0) {
         const row = (await controller.list({})).items.find(row => row.sessionId === created.sessionId)
@@ -588,7 +600,9 @@ export class RuntimeBridge {
         publicId = mapped.sessions?.find(row => row.session_id === created.sessionId)?.id
         if (!Number.isSafeInteger(publicId) || publicId <= 0) throw new Error('Backend did not allocate the created session routing identity')
         this.ids.set(created.sessionId, publicId)
-        this.known.set(created.sessionId, dto)
+        // A failed directory publish may not have initialized `known`; the
+        // next publish then reloads it from the backend, including this DTO.
+        this.known?.set(created.sessionId, dto)
       }
       return { id: publicId, runtime_session_id: created.sessionId }
     }

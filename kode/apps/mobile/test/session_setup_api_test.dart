@@ -124,4 +124,69 @@ void main() {
       }
     },
   );
+
+  test('migration conflicts retry with the same idempotency key', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final createKeys = <String?>[], inputKeys = <String?>[];
+    final subscription = server.listen((req) async {
+      req.response.headers.contentType = ContentType.json;
+      var status = 200;
+      var body = <String, dynamic>{};
+      switch (req.uri.path) {
+        case '/api/v1/sessions':
+          createKeys.add(req.headers.value('Idempotency-Key'));
+          if (createKeys.length < 3) {
+            status = 409;
+            body = {
+              'error': 'conflict',
+              'detail': 'session is migrating between runtimes; retry shortly',
+            };
+          } else {
+            body = {
+              'id': 8,
+              'backend_key': 'custom',
+              'model': 'm1',
+              'cwd': '/workspace',
+            };
+          }
+        case '/api/v1/sessions/8/input':
+          inputKeys.add(req.headers.value('Idempotency-Key'));
+          if (inputKeys.length < 3) {
+            status = 409;
+            body = {
+              'error': 'conflict',
+              'detail': 'session is migrating between runtimes; retry shortly',
+            };
+          }
+      }
+      req.response.statusCode = status;
+      req.response.write(jsonEncode(body));
+      await req.response.close();
+    });
+    try {
+      final api = ApiClient(
+        Endpoint(
+          serverUrl: 'http://${server.address.host}:${server.port}',
+          token: 'test',
+          deviceId: 'desktop',
+          deviceName: 'Desktop',
+        ),
+      );
+      expect(
+        (await api.createSession(backendKey: 'custom', requestId: 'same-key')).id,
+        8,
+      );
+      expect(await api.sendInputText(8, 'first message'), isA<InputDispatchReceipt>());
+      expect(createKeys, ['same-key', 'same-key', 'same-key']);
+      expect(inputKeys.length, 3);
+      expect(
+        inputKeys.toSet().length,
+        1,
+        reason: 'the first message keeps its idempotency key',
+      );
+    } finally {
+      await subscription.cancel();
+      await server.close(force: true);
+    }
+  });
 }

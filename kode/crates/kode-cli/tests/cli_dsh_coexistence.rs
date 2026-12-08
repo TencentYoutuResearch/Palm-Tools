@@ -271,7 +271,9 @@ async fn view_mode_creates_directly_in_dsh_and_drives_multi_turn_commands() {
                 match kind {
                     "create_session" => {
                         current_sid = format!("mobile-{cmd_id}");
-                        // Mirror `runtime-bridge.js`: blank reservation starts with status="exited".
+                        // Mirror `runtime-bridge.js`: blank reservation starts with
+                        // status="exited" but already carries the runtime's own
+                        // session_uuid and native thread id.
                         let mapped = worker_ctx
                             .runtimes
                             .publish(
@@ -285,6 +287,8 @@ async fn view_mode_creates_directly_in_dsh_and_drives_multi_turn_commands() {
                                             "backend_key": cmd["payload"]["backend_key"],
                                             "title": cmd["payload"]["title"].as_str().unwrap_or("DSH Chat"),
                                             "status": "exited",
+                                            "session_uuid": current_sid,
+                                            "native_thread_id": format!("thread-{cmd_id}"),
                                             "cwd": cmd["payload"]["cwd"],
                                             "model": "claude-sonnet-4-5"
                                         },

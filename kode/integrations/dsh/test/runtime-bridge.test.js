@@ -196,6 +196,47 @@ test('permission changes preserve the deployment preset catalog and flush durabl
   assert.equal(flushed, 1)
 })
 
+// A rejected full-directory publish must not settle `create_session` with an
+// error: the conversation is durable already, and the backend cannot replay a
+// failed dsh creation on the same Host boot. The caller would see an
+// ApiException while the session shows up on the next publish pass.
+test('a rejected directory publication cannot fail a durable create_session', async () => {
+  const profile = { id: 'worker', name: 'Worker', type: 'codex', defaultModel: 'fixture-model' }
+  const rows = [], agents = new Map(), publications = [], warnings = []
+  const services = {
+    kodeAgents: {
+      profiles: { list: () => [profile], sharedState: { desktop_ids: {} }, bind: async () => {}, binding: () => ({ profile }) },
+      hasRuntime: () => true, recordBinding() {},
+      adapter: { listModels: async () => [{ id: 'fixture-model' }] },
+    },
+    agents: { get: id => agents.get(id) },
+    workspaceRegistry: { resolveByPath: async () => ({ id: 'workspace' }) },
+    sessionController: {
+      create: async ({ sessionId }) => {
+        agents.set(sessionId, { id: sessionId, status: 'idle', session: { snapshotEvents: () => [], header: { cwd: tmpdir() } }, selectModel() {}, ctx: { sessions: { flush: async () => {} } } })
+        rows.push({ sessionId, cwd: tmpdir(), blank: true })
+        return { sessionId }
+      },
+      resolveAgent: async id => ({ agent: agents.get(id) }),
+      list: async () => ({ items: rows }),
+    },
+  }
+  const backend = { call: async (path, body) => {
+    if (path.endsWith('/sessions')) return { sessions: [] }
+    publications.push(body)
+    return { sessions: body.sessions.map(row => ({ session_id: row.session_id, id: 101 })) }
+  } }
+  const bridge = new RuntimeBridge({ get: key => services[key], logger: { warn: (...args) => warnings.push(args) } }, backend)
+  bridge.publish = async () => { throw new Error('Kode backend returned invalid JSON (HTTP 413, /api/v1/messaging/runtime/publish)') }
+  const result = await bridge.execute({ id: 'phone-create', kind: 'create_session', payload: { cwd: tmpdir(), backend_key: 'dsh:worker', publish_empty_session: true } })
+  assert.equal(result.id, 101)
+  assert.equal(result.runtime_session_id, rows[0].sessionId)
+  assert.equal(publications.length, 1, 'only the small reservation publish is required')
+  assert.equal(publications[0].sessions.length, 1)
+  assert.equal(publications[0].sessions[0].dto.status, 'idle')
+  assert.ok(warnings.length >= 1, 'the failed directory publish is logged for the next pass')
+})
+
 test('mobile session creation applies the shared default model, effort and Fast', async () => {
   const profile = { id: 'worker', name: 'Worker', type: 'codex' }, selections = [], rows = [], probes = []
   const initial = Session.create('mobile-defaults'), session = Session.create('mobile-defaults', [], { ...initial.header, cwd: '/tmp' })

@@ -209,6 +209,12 @@ class ApiClient {
       await _gateway.ensureReady(refresh: true);
       resp = await send();
     }
+    for (var attempt = 0;
+        _isMigrationConflict(resp) && attempt < 7;
+        attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      resp = await send();
+    }
     _check(resp);
     if (resp.statusCode == 202) {
       throw ApiException(
@@ -257,11 +263,17 @@ class ApiClient {
   }
 
   Future<InputDispatchReceipt> sendInputText(int id, String text) async {
-    final resp = await _dio.post(
-      '/api/v1/sessions/$id/input',
-      data: {'text': text},
-      options: Options(headers: {'Idempotency-Key': _idempotencyKey()}),
-    );
+    final key = _idempotencyKey();
+    late Response<dynamic> resp;
+    for (var attempt = 0; ; attempt++) {
+      resp = await _dio.post(
+        '/api/v1/sessions/$id/input',
+        data: {'text': text},
+        options: Options(headers: {'Idempotency-Key': key}),
+      );
+      if (!_isMigrationConflict(resp) || attempt >= 7) break;
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
     _check(resp);
     final body = resp.data;
     if (body is Map) {
@@ -728,6 +740,18 @@ class ApiClient {
     );
     _check(resp);
     return resp.data['token'] as String;
+  }
+
+  /// A `tui <-> dsh` mode switch leaves a short window where the old session
+  /// id is still being forwarded to its successor. Match the CLI's bounded
+  /// 409 retry so a creation or first message in that window is not reported
+  /// as a definitive failure.
+  bool _isMigrationConflict(Response resp) {
+    if (resp.statusCode != 409) return false;
+    final body = resp.data;
+    if (body is! Map) return false;
+    final detail = body['detail'] as String? ?? body['error'] as String? ?? '';
+    return detail.contains('session is migrating between runtimes');
   }
 
   void _check(Response resp) {
