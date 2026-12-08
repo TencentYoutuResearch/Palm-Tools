@@ -1954,3 +1954,28 @@ async fn bridge_ws_emits_stream_missed_when_bus_lags() {
     assert!(missed["payload"]["snapshot_seq"].as_u64().unwrap() >= 400);
     task.abort();
 }
+
+#[tokio::test]
+async fn runtime_history_subscription_wakes_for_the_selected_session_and_returns_only_new_events() {
+    let s = server("runtime-history-subscription", vec![]).await;
+    let publish = |id: &str, key: &str| {
+        let publication = serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":"test","sessions":[{"session_id":id,"dto":{"status":"idle"},"events":[{"key":key,"kind":"message","payload":{"text":key}}]}]
+        })).unwrap();
+        s._ctx.runtimes.publish(&s._ctx, publication).unwrap()
+    };
+    let id = publish("selected", "first")["sessions"][0]["id"].as_u64().unwrap();
+    let cursor = s._ctx.runtimes.history(id, 0, 10).unwrap()[0].ts + 1;
+    let url = format!("{}/api/v1/messaging/runtime/history?id={id}&from={cursor}&wait_ms=2000", s.url);
+    let read = tokio::spawn(async move {
+        reqwest::Client::new().get(url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    publish("other", "unrelated");
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    assert!(!read.is_finished());
+    publish("selected", "second");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(1), read).await.unwrap().unwrap();
+    assert_eq!(result["events"].as_array().unwrap().len(), 1);
+    assert_eq!(result["events"][0]["payload"]["text"], "second");
+}

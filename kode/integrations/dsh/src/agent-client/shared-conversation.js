@@ -42,16 +42,20 @@
     useEffect(() => {
       if (nativePending) { setRows([]); return }
       const controller = new AbortController()
-      let timer
+      let timer, last = "", delay = 1500
       const refresh = async () => {
         try {
           const response = await fetchHost('/api/kode/shared-session?approvals=' + encodeURIComponent(sessionId), { credentials: 'same-origin', cache: 'no-store', signal: controller.signal }, host)
           if (response.ok) {
             const value = await parseHostJson(response)
-            if (!controller.signal.aborted) setRows(value.approvals ?? [])
+            if (!controller.signal.aborted) {
+              const next = value.approvals ?? [], fingerprint = JSON.stringify(next)
+              if (fingerprint !== last) { last = fingerprint; setRows(next) }
+              delay = next.length ? 1500 : Math.min(5000, delay * 2)
+            }
           }
         } catch {} finally {
-          if (!controller.signal.aborted) timer = setTimeout(refresh, 1500)
+          if (!controller.signal.aborted) timer = setTimeout(refresh, delay)
         }
       }
       void refresh()
@@ -69,21 +73,49 @@
   function SharedConversation({ target }) {
     const { session, host } = target
     const [events, setEvents] = useState([]), [draft, setDraft] = useState(() => sharedDrafts.get(`${host}:${session.id}`) ?? ''), [busy, setBusy] = useState(false), [error, setError] = useState('')
-    const requestId = React.useRef(null), scroll = React.useRef(null)
-    const request = async body => {
-      const response = await fetchHost(body ? '/api/kode/shared-session' : `/api/kode/shared-session?id=${session.id}`, { credentials: 'same-origin', cache: 'no-store', ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) }, host)
+    const requestId = React.useRef(null), scroll = React.useRef(null), wake = React.useRef(null)
+    const request = async (body, from = 0, signal, wait = 0) => {
+      const response = await fetchHost(body ? '/api/kode/shared-session' : `/api/kode/shared-session?id=${session.id}${from ? `&from=${from}` : ''}${wait ? `&wait_ms=${wait}` : ''}`, { credentials: 'same-origin', cache: 'no-store', signal, ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) }, host)
       const value = await parseHostJson(response)
       if (!response.ok) throw new Error(value.error ?? '会话连接暂不可用，请重试。')
       return value
     }
     useEffect(() => {
-      let alive = true, pending = false
-      const refresh = async () => { if (pending) return; pending = true; try { const value = await request(); if (alive) setEvents(value.events) } catch (error) { if (alive) setError(error.message) } finally { pending = false } }
-      void refresh(); const timer = setInterval(() => { void refresh() }, 500)
-      return () => { alive = false; clearInterval(timer) }
+      const stop = new AbortController()
+      let timer, pending = false, cursor = 0, delay = 500, requested = false, initialized = false
+      setEvents([])
+      const refresh = async () => {
+        if (pending || stop.signal.aborted) return
+        if (globalThis.document?.hidden) { timer = setTimeout(refresh, 8000); return }
+        pending = true; clearTimeout(timer)
+        try {
+          const started = Date.now()
+          const value = await request(undefined, cursor, stop.signal, initialized ? 10000 : 0)
+          if (stop.signal.aborted) return
+          initialized = true
+          // Runtime timestamps are durable strictly increasing cursors. Older
+          // Hosts may ignore from; do not append already delivered events.
+          const batch = (value.events ?? []).filter(event => event.ts >= cursor)
+          if (batch.length) {
+            cursor = Math.max(...batch.map(event => event.ts)) + 1
+            setEvents(previous => [...previous, ...batch].slice(-10000))
+          }
+          delay = batch.length || Date.now() - started >= 9000 ? 100 : Math.min(8000, delay * 2)
+          setError(previous => previous ? '' : previous)
+        } catch (error) { if (!stop.signal.aborted) { setError(error.message); delay = Math.min(8000, delay * 2) } }
+        finally {
+          pending = false
+          if (!stop.signal.aborted) { timer = setTimeout(refresh, requested ? 0 : delay); requested = false }
+        }
+      }
+      wake.current = () => { delay = 500; if (pending) requested = true; else void refresh() }
+      const onVisible = () => { if (!globalThis.document?.hidden) wake.current?.() }
+      globalThis.document?.addEventListener?.('visibilitychange', onVisible)
+      void refresh()
+      return () => { stop.abort(); clearTimeout(timer); wake.current = null; globalThis.document?.removeEventListener?.('visibilitychange', onVisible) }
     }, [host, session.id])
     const resolved = new Set(events.filter(event => event.type === 'interaction.resolved').map(event => event.payload.request_id))
-    const operate = (kind, payload, request_id) => request({ session_id: session.id, kind, payload, request_id })
+    const operate = async (kind, payload, request_id) => { const result = await request({ session_id: session.id, kind, payload, request_id }); wake.current?.(); return result }
     const rows = React.useMemo(() => {
       const merged = new Map()
       for (const event of events) {
@@ -94,8 +126,8 @@
       }
       return [...merged.values()]
     }, [events])
-    const send = async event => { event?.preventDefault(); if (busy || !draft.trim()) return; setBusy(true); setError(''); requestId.current ??= window.crypto?.randomUUID?.() ?? `web-${Date.now()}-${Math.random().toString(16).slice(2)}`; try { await request({ session_id: session.id, kind: 'input', payload: { text: draft }, request_id: requestId.current }); sharedDrafts.delete(`${host}:${session.id}`); setDraft(''); requestId.current = null } catch (error) { setError(error.message) } finally { setBusy(false) } }
-    const interrupt = async () => { setError(''); try { await request({ session_id: session.id, kind: 'interrupt', payload: {} }) } catch (error) { setError(error.message) } }
+    const send = async event => { event?.preventDefault(); if (busy || !draft.trim()) return; setBusy(true); setError(''); requestId.current ??= window.crypto?.randomUUID?.() ?? `web-${Date.now()}-${Math.random().toString(16).slice(2)}`; try { await request({ session_id: session.id, kind: 'input', payload: { text: draft }, request_id: requestId.current }); sharedDrafts.delete(`${host}:${session.id}`); setDraft(''); requestId.current = null; wake.current?.() } catch (error) { setError(error.message) } finally { setBusy(false) } }
+    const interrupt = async () => { setError(''); try { await request({ session_id: session.id, kind: 'interrupt', payload: {} }); wake.current?.() } catch (error) { setError(error.message) } }
     return h('section', { className: 'kode-shared-conversation', 'aria-label': session.title },
       h('header', null, h('div', null, h('strong', null, session.title), h('p', { className: 'kode-config-note' }, '由 Kode GUI 持有的会话')), h(Button, { onClick: () => showShared(null) }, '返回 dsh 会话')),
       h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' }, !rows.length && h('p', { className: 'kode-config-note' }, '等待会话消息…'), ...rows.map((event, index) => h('div', { className: 'kode-relay', key: `${event.type}:${event.payload.id ?? event.payload.tool_use_id ?? event.payload.question_id ?? index}` },

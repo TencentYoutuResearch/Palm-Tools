@@ -1,3 +1,4 @@
+import { readSessionList } from './session-list-read.js'
 import { admitHostRequest } from './host-admission.js'
 /** Read-only, owner-authenticated name directory; backend credentials stay on the Host. */
 export function registerMessagingApi(ctx, client, nodeId) {
@@ -117,7 +118,7 @@ export function sessionTreeLinks(value, { controllerItems = [], agents, profiles
 /** Backfill display names for previously registered, inactive sessions without resuming them. */
 export async function syncSessionTitles(controller, client, ownedIds, signal) {
   if (!controller.list) return
-  const { items } = await controller.list({}, signal)
+  const { items } = await readSessionList(controller, signal)
   for (const session of items) {
     signal?.throwIfAborted()
     const title = session.projections?.values?.title

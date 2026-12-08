@@ -94,3 +94,51 @@ test('classifyEmptySessions caches versioned cold rows and invalidates when upda
  await classifyEmptySessions({}, updated, query)
  assert.equal(reads, 3, 'updated row invalidates only its cache entry')
 })
+
+test('sidebar returns verified sessions while versioned cold blankness checks are pending', async () => {
+ const { hostDirectory } = await import('../src/workspace-directory.js')
+ let release, enter
+ const gate = new Promise(resolve => { release = resolve }), entered = new Promise(resolve => { enter = resolve })
+ const rows = [
+   { sessionId: 'visible', title: 'Ready', blank: false, updatedAt: 100, cwd: '/srv/example' },
+   { sessionId: 'draft', blank: false, updatedAt: 100, cwd: '/srv/example' },
+   { sessionId: 'real', blank: false, updatedAt: 100, cwd: '/srv/example' },
+ ]
+ let reads = 0
+ const services = { workspaceRegistry: {list: () => [], archivedSessionIds: []}, sessionController: {
+   list: async () => ({items:rows}), inspect: async id => { reads++; enter(); await gate; return {inheritedEventCount:0, events:[{type:id==='draft'?'permission/preset':'user/message'}]} }
+ } }
+ const ctx={get:key=>services[key]}
+ const first=await hostDirectory(ctx,{deferCold:true})
+ assert.deepEqual(first.sessions.map(row=>row.id),['visible'])
+ assert.equal(first.pendingSessionChecks,true)
+ assert.deepEqual(first.hiddenSessionIds,['draft','real'])
+ await entered
+ assert.equal(reads,1,'only one deferred log read is active')
+ release()
+ let next
+ for(let attempt=0;attempt<20;attempt++){
+   await new Promise(resolve=>setImmediate(resolve))
+   next=await hostDirectory(ctx,{deferCold:true})
+   if(!next.pendingSessionChecks)break
+ }
+ assert.equal(next.pendingSessionChecks,undefined)
+ assert.deepEqual(next.sessions.map(row=>row.id),['visible','real'])
+ assert.deepEqual(next.hiddenSessionIds,['draft'])
+ assert.equal(reads,2)
+})
+
+test('cold classification survives Cordis contextual query proxy replacement', async () => {
+ const { symbols } = await import('@deepseek-ai/cordis')
+ let count=0
+ const original={observeSession:async()=>{count++;return {inheritedEventCount:0,events:[{type:'user/message'}],[Symbol.dispose](){}}}}
+ const proxy=()=>({[symbols.original]:original,observeSession:(...args)=>original.observeSession(...args)})
+ const rows=[{sessionId:'cold-real',blank:false,updatedAt:100,cwd:'/srv/project'}]
+ const first=await classifyEmptySessions({},rows,proxy(),{deferCold:true})
+ assert.equal(first[0].pendingClassification,true)
+ await new Promise(resolve=>setImmediate(resolve))
+ const next=await classifyEmptySessions({},rows,proxy(),{deferCold:true})
+ assert.equal(next[0].pendingClassification,undefined)
+ assert.equal(next[0].blank,false)
+ assert.equal(count,1)
+})

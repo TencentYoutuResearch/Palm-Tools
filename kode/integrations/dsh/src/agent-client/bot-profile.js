@@ -137,9 +137,21 @@
     const collapsed = useBotsCollapsed()
     const { data, error } = useBots()
     const watches = useWatches().data
-    const statuses = useSessionStatuses()
-    const catalog = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list : undefined
-    const catalogById = useSyncExternalStore(catalog?.subscribe ?? (() => () => {}), catalog?.getSnapshot ?? (() => ({})))?.byId
+    const source = avatarContext?.get?.('uiSession')?.sessionStatus
+    const catalog = avatarContext?.sessions?.list
+    const readStatuses = () => source?.getSnapshot?.() ?? emptyAvatarStatuses
+    const readCatalog = () => catalog?.getSnapshot?.()?.byId
+    const subscribe = listener => {
+      const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
+      return () => { a?.(); b?.() }
+    }
+    // The sidebar badges only depend on unread/pending facts for the roster.
+    // Native list updates for unrelated sessions no longer rerender the nest.
+    useSyncExternalStore(subscribe, () => {
+      const statuses = readStatuses(), rows = readCatalog()
+      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botUnreadSessionIds(bot, statuses, rows), botPendingSessions(bot, statuses, rows)]))
+    })
+    const statuses = readStatuses(), catalogById = readCatalog()
     const totalUnseen = (data?.bots ?? []).reduce((sum, bot) => sum + botUnreadSessionIds(bot, statuses, catalogById).length, 0)
     const pending = (data?.bots ?? []).flatMap(bot => botPendingSessions(bot, statuses, catalogById))
     const pendingBadge = pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length })
@@ -206,16 +218,24 @@
   function botArtwork(library, bot) { return bot?.avatar ? library.avatars.find(row => row.id === bot.avatar || row.aliases?.includes(bot.avatar)) : undefined }
   function sceneUrl(path) { return path && (transport ? transport.path(path, 'local') : path) }
   function botOfSession(data, sessionId) { return sessionId ? data?.bots.find(bot => bot.main_session_id === sessionId || bot.sessions?.some(row => row.id === sessionId)) : undefined }
-  function botProfile(bot) { return { type: bot.agent_type ?? 'custom', avatar: bot.avatar ? { id: bot.avatar } : null } }
+  function botProfile(bot) { return { type: bot.agent_type ?? 'custom', avatar: bot.avatar ? { id: bot.avatar, url: `/api/kode/avatars/media?avatar=${encodeURIComponent(bot.avatar)}&state=idle` } : null } }
   function useBotAvatarStatus(bot) {
-    const statuses = useSessionStatuses()
-    const catalog = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list : undefined
-    const byId = useSyncExternalStore(catalog?.subscribe ?? (() => () => {}), catalog?.getSnapshot ?? (() => ({})))?.byId ?? {}
-    const ids = botSessionIds(bot, byId)
-    if (ids.some(id => statuses?.get?.(id)?.pendingInteraction)) return 'awaiting'
-    if (ids.some(id => (byId[id]?.running ?? statuses?.get?.(id)?.running) === true)) return 'running'
-    if (ids.some(id => { const status = statuses?.get?.(id); return status?.completionUnread && !status.running })) return 'done'
-    return 'idle'
+    const source = avatarContext?.get?.('uiSession')?.sessionStatus
+    const catalog = avatarContext?.sessions?.list
+    const subscribe = listener => {
+      const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
+      return () => { a?.(); b?.() }
+    }
+    // Snapshot is a primitive: unrelated session changes no longer rerender
+    // every partner's avatar or restart its animation.
+    return useSyncExternalStore(subscribe, () => {
+      const statuses = source?.getSnapshot?.(), byId = catalog?.getSnapshot?.()?.byId ?? {}
+      const ids = botSessionIds(bot, byId)
+      if (ids.some(id => statuses?.get?.(id)?.pendingInteraction)) return 'awaiting'
+      if (ids.some(id => (byId[id]?.running ?? statuses?.get?.(id)?.running) === true)) return 'running'
+      if (ids.some(id => { const status = statuses?.get?.(id); return status?.completionUnread && !status.running })) return 'done'
+      return 'idle'
+    })
   }
   function BotAvatar({ bot, size = 32, preview = false }) {
     const status = useBotAvatarStatus(bot)
@@ -275,13 +295,26 @@
     const library = useAvatarLibrary(Boolean(data?.bots?.some(bot => bot.avatar)))
     const [hovered, setHovered] = useState(null)
     const [hoverBusy, setHoverBusy] = useState(false)
-    const openTimer = useRef(null), closeTimer = useRef(null)
+    const openTimer = useRef(null), closeTimer = useRef(null), listRoot = useRef(null)
     const clearHoverTimers = () => {
       if (openTimer.current) { clearTimeout(openTimer.current); openTimer.current = null }
       if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null }
     }
     useEffect(() => () => clearHoverTimers(), [])
     useEffect(() => { if (collapsed) { clearHoverTimers(); setHovered(null) } }, [collapsed])
+    useEffect(() => {
+      if (collapsed || !data || !listRoot.current || typeof markDshStartup !== 'function') return
+      markDshStartup('partners-rendered', `count=${data.bots.length}`)
+      const root = listRoot.current
+      const check = () => {
+        const custom = [...(root.querySelectorAll?.('.kode-bot-row [data-avatar-artwork="gallery"]') ?? [])]
+        if (custom.length !== data.bots.filter(bot => bot.avatar).length) return
+        if (custom.every(node => { const img = node.querySelector('img'); return img?.complete && img.naturalWidth > 0 && img.src.includes('avatar=') })) markDshStartup('partner-avatars-loaded', `count=${custom.length}`)
+      }
+      root.addEventListener?.('load', check, true)
+      check()
+      return () => root.removeEventListener?.('load', check, true)
+    }, [collapsed, data, library.loaded])
     if (collapsed) return null
     if (!data) return h('div', { className: 'kode-bots-list' },
       error
@@ -339,7 +372,7 @@
       openBotsPage?.()
       window.dispatchEvent(new CustomEvent(eventName))
     }
-    return h('div', { className: 'kode-bots-list', onClick: event => event.stopPropagation() },
+    return h('div', { ref: listRoot, className: 'kode-bots-list', onClick: event => event.stopPropagation() },
       ...data.bots.map(bot => {
         const main = bot.main_session_id
         // Subtasks, watch runs and other sessions live in the session panel, not here.

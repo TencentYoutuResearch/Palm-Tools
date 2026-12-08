@@ -1071,9 +1071,9 @@ test('first workspace paint joins native and saved catalogs once, with a usable 
   presented = undefined
   assert.equal(paint(wait, wait, directory, 'ssh'), false)
   assert.equal(timer, undefined, 'the local directory cannot release a cold SSH view')
-  assert.equal(paint(wait, wait, directory), false)
-  timer()
-  assert.equal(presented, true, 'an available Kode directory survives a stalled native stream')
+  paint(wait, wait, directory)
+  assert.equal(presented, true, 'the authenticated Kode directory publishes immediately while the native stream hydrates')
+  assert.equal(timer, undefined)
   presented = undefined
   assert.equal(paint(loaded, loaded, { ...cold, settledHost: 'local', error: 'offline' }), true)
 })
@@ -3225,8 +3225,8 @@ test('parallel views share the Host list and an older directory response cannot 
   const remote = scope.refreshWorkspaceDirectory()
   assert.deepEqual(reads.map(x => x.url), [
     '/api/kode/project-hosts?current=local',
-    '/api/kode/project-hosts?view=directory&current=local',
-    '/api/kode/project-hosts?view=directory&current=ssh',
+    '/api/kode/project-hosts?view=directory&current=local&fast=1',
+    '/api/kode/project-hosts?view=directory&current=ssh&fast=1',
   ])
   reads[2].gate.resolve(response('ssh')); await remote
   reads[1].gate.resolve(response('local')); await local
@@ -3245,4 +3245,14 @@ test('runtime changes re-read the observed Agent directory and leave prior sessi
   assert.deepEqual(calls, ['two'])
   stop(); await first.load()
   assert.deepEqual(calls, ['two', 'one'])
+})
+
+test('visible animated avatars share one ticker and release it when the last avatar leaves', () => {
+  let tick, starts = 0, stops = 0, first = 0, second = 0
+  const scope = { setInterval(callback, delay) { assert.equal(delay, 180); tick = callback; starts++; return 1 }, clearInterval(id) { assert.equal(id, 1); stops++ } }
+  vm.runInNewContext(source.slice(source.indexOf('  const avatarAnimationListeners'), source.indexOf('  function AgentAvatar(')), scope)
+  const a = scope.subscribeAvatarAnimation(() => first++), b = scope.subscribeAvatarAnimation(() => second++)
+  assert.equal(starts, 1); tick(); assert.deepEqual([first, second], [1, 1])
+  a(); tick(); assert.deepEqual([first, second], [1, 2]); assert.equal(stops, 0)
+  b(); assert.equal(stops, 1)
 })

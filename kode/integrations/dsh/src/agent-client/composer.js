@@ -1,6 +1,20 @@
   /** ↑/↓ recall over the shipped composer keymap; an open trigger menu keeps the arrows. */
   function ComposerRecall({ native, ...props }) {
     const { keyboard } = props
+    useEffect(() => {
+      if (!props.sessionId || typeof markDshStartup !== 'function' || !globalThis.MutationObserver) return
+      const root = keyboard?.editor?.getRootElement?.()
+      if (!root) return
+      const check = () => {
+        if (root.isConnected && root.isContentEditable && !root.closest?.('[inert], [aria-disabled="true"]')) markDshStartup('composer-editable')
+      }
+      const observer = new MutationObserver(check)
+      observer.observe(root, { attributes: true, attributeFilter: ['contenteditable', 'aria-disabled'] })
+      const container = root.closest?.('.kode-conversation-body')
+      if (container) observer.observe(container, { attributes: true, attributeFilter: ['inert', 'aria-busy'] })
+      check()
+      return () => observer.disconnect()
+    }, [keyboard, props.sessionId])
     const nodes = props.useChat?.(snapshot => snapshot.nodes)
     const live = useRef()
     live.current = { nodes, sessionId: props.sessionId, inputActions: props.inputActions }

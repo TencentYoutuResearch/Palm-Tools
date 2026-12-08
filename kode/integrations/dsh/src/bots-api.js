@@ -1,3 +1,4 @@
+import { readSessionList } from './session-list-read.js'
 /**
  * Bots ("伙伴") in the dsh view. The roster lives in the Kode backend and is
  * shared with Kode GUI, extensions and phones; dsh runs a bot's conversation
@@ -319,7 +320,11 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     ...(storageDir ? { storageFile: join(storageDir, 'dsh-bot-voice.json') } : {}),
   })
   if (backend && typeof backend === 'object') STORES.set(backend, { connectorsStore, voiceStore })
+  let firstView = true
   const view = async roster => {
+    const started = performance.now(), trace = firstView
+    firstView = false
+    const timed = async (stage, operation) => { try { return await operation } finally { if (trace) ctx.logger?.info?.('[kode-startup] partners %s ms=%d', stage, Math.round(performance.now()-started)) } }
     const registry = ctx.get('workspaceRegistry')
     // Roster, history, watches and integration status are independent reads.
     // Keep the connector read after pruning, which may update that document.
@@ -329,11 +334,11 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       return { runs: watchData?.runs ?? [], rawConnectors: await connectorsStore.readAll().catch(() => []) }
     })()
     const [sessionPage, resolvedRoster, { runs, rawConnectors }, connectorEnv, voices, templates, routines] = await Promise.all([
-      ctx.get('sessionController')?.list({}),
-      roster ?? backend.call(BOTS),
-      connectorsRead,
-      connectorsStore.environment().catch(() => null),
-      voiceStore.readAll().catch(() => ({})),
+      timed('session-list', ctx.get('sessionController') ? readSessionList(ctx.get('sessionController')) : undefined),
+      timed('roster', roster ?? backend.call(BOTS)),
+      timed('connectors', connectorsRead),
+      timed('connector-environment', connectorsStore.environment().catch(() => null)),
+      timed('voices', voiceStore.readAll().catch(() => ({}))),
       botTemplates().catch(() => []),
       botRoutines().catch(() => []),
     ])

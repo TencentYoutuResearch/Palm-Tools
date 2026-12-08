@@ -1,3 +1,4 @@
+import { readSessionList } from './session-list-read.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
 import { freshImportIdentity, savedImportIdentity } from './saved-session-state.js'
 import { savedSessionProfile } from './saved-session-profile.js'
@@ -146,7 +147,7 @@ async function updateNativeTab(client, catalog, state, binding, { agent, title, 
 }
 /** Reconcile persisted native identities without starting or resuming any Agent. */
 export async function syncNativeTabs(controller, client, profiles, signal) {
-  const { items } = await controller.list({}, signal)
+  const { items } = await readSessionList(controller, signal)
   const workspaces = await new BackendDocument(client, 'workspaces').read()
   const archived = new Set(workspaces?.global?.archivedSessionIds ?? [])
   const canonical = new Map()

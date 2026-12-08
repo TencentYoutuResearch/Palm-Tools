@@ -141,16 +141,27 @@ test('sidebar directory shares the session index and probes transcripts only for
     throw new Error(path)
   } }
   const manager = new ProjectHosts(ctx, { backendClient })
-  await manager.directory()
+  await manager.directory('local', { deferCold: true })
   assert.equal(calls.filter(x => x.path.endsWith('/session-index')).length, 1)
   assert.ok(!calls.some(x => x.path.endsWith('/catalog')))
   calls.length = 0
   tabs = ['codex', 'blank', 'sidebar-extra'].map(session_id => ({
     backend_key: 'fixture', session_id, cwd: '/work/project', transport_kind: 'runtime',
   }))
-  const { hosts } = await manager.directory()
+  const first = await manager.directory('local', { deferCold: true })
+  assert.equal(first.hosts[0].pendingSessionChecks,true)
+  assert.ok(!first.hosts[0].sessions.some(row => row.nativeThreadId === 'sidebar-extra'), 'unverified aliases do not block the confirmed index')
+  let hosts, reads = 1
+  for (let attempt = 0; attempt < 20; attempt++) {
+    await new Promise(resolve => setImmediate(resolve))
+    ;({ hosts } = await manager.directory('local', { deferCold: true }))
+    reads++
+    if (!hosts[0].pendingSessionChecks) break
+  }
+  assert.equal(hosts[0].pendingSessionChecks,undefined)
   assert.ok(hosts[0].sessions.some(row => row.nativeThreadId === 'sidebar-extra'))
   assert.ok(!hosts[0].sessions.some(row => row.nativeThreadId === 'blank'))
   assert.deepEqual(calls.filter(x => x.path.endsWith('/transcript')).map(x => x.body.session_id), ['sidebar-extra'])
-  assert.equal(calls.filter(x => x.path.endsWith('/session-index')).length, 1)
+  assert.equal(calls.filter(x => x.path.endsWith('/session-index')).length, reads)
+  assert.ok(!calls.some(x => x.path.includes('/catalog')))
 })

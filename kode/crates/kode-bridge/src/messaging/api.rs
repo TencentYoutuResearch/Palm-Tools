@@ -852,6 +852,7 @@ async fn runtime_request(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input):
 struct RuntimeSessionsQuery {
     #[serde(default)]
     runtimes_only: Option<String>,
+    runtime: Option<String>,
 }
 async fn runtime_sessions(
     State(hub): State<Arc<Hub>>,
@@ -863,7 +864,7 @@ async fn runtime_sessions(
     if matches!(query.runtimes_only.as_deref(), Some("1" | "true")) {
         return Ok(Json(json!({"sessions": [], "runtimes": runtimes})));
     }
-    let mut result = json!({"sessions":ctx.runtimes.snapshots().into_iter().map(|s|s["dto"].clone()).collect::<Vec<_>>(),"runtimes":runtimes});
+    let mut result = json!({"sessions":ctx.runtimes.snapshots_for(query.runtime.as_deref()).into_iter().map(|mut s|s["dto"].take()).collect::<Vec<_>>(),"runtimes":runtimes});
     super::filter_visible_runtime_sessions(&mut result, &hub.store.document("workspaces")?);
     Ok(Json(result))
 }
@@ -902,10 +903,26 @@ async fn cloud_pair(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json
 }
 
 #[derive(Deserialize)]
-struct RuntimeHistory { id:u64, from:Option<u64>, limit:Option<usize> }
+struct RuntimeHistory { id:u64, from:Option<u64>, limit:Option<usize>, wait_ms:Option<u64> }
 async fn runtime_history(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<RuntimeHistory>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
-    Ok(Json(json!({"events":ctx.runtimes.history(query.id,query.from.unwrap_or(0),query.limit.unwrap_or(10000))?})))
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(query.wait_ms.unwrap_or(0).min(10_000));
+    // Subscribe before the durable read; broadcast is only a wake-up hint.
+    // A lagged subscriber rereads the cursor rather than dropping messages.
+    let mut wake = ctx.bus.subscribe();
+    loop {
+        let events = ctx.runtimes.history(query.id,query.from.unwrap_or(0),query.limit.unwrap_or(10000))?;
+        if !events.is_empty() || tokio::time::Instant::now() >= deadline {
+            return Ok(Json(json!({"events":events})));
+        }
+        loop {
+            match tokio::time::timeout_at(deadline, wake.recv()).await {
+                Ok(Ok(event)) if event.session_id != query.id => continue,
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => break,
+                _ => return Ok(Json(json!({"events":ctx.runtimes.history(query.id,query.from.unwrap_or(0),query.limit.unwrap_or(10000))?}))),
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]

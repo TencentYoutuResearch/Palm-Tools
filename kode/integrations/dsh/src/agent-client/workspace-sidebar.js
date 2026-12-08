@@ -103,20 +103,31 @@
       h(Failure, { text: error || loadError }),
       h(RemoteHostForm, { open: editing, initial, supportsDeployment: data.deploymentSupported, onClose: () => setEditing(false), onSaved: () => setEditing(false) }))
   }
-  let workspaceSnapshot = { current: 'local', hosts: [], error: '' }, workspacePending
+  let workspaceSnapshot = { current: 'local', hosts: [], error: '' }, workspacePending, workspaceRetry, workspaceRetryCount = 0
   const workspaceListeners = new Set()
   const workspaceDirectoryStore = { subscribe: fn => { workspaceListeners.add(fn); return () => workspaceListeners.delete(fn) }, getSnapshot: () => workspaceSnapshot }
   async function refreshWorkspaceDirectory() {
     const host = transport?.current ?? 'local'
     if (workspacePending?.host === host) return workspacePending.promise
+    if (workspaceRetry) { clearTimeout(workspaceRetry); workspaceRetry = undefined }
     const read = { host }
     workspacePending = read
     read.promise = (async () => {
       try {
-        const response = await fetch(`/api/kode/project-hosts?view=directory&current=${encodeURIComponent(host)}`, { credentials: 'same-origin', cache: 'no-store' })
+        const response = await fetch(`/api/kode/project-hosts?view=directory&current=${encodeURIComponent(host)}&fast=1`, { credentials: 'same-origin', cache: 'no-store' })
         if (!response.ok) throw new Error(kodeT('会话目录暂不可用'))
         const value = await parseHostJson(response)
-        if (workspacePending === read) workspaceSnapshot = { ...value, settledHost: host, error: '' }
+        if (workspacePending === read) {
+          workspaceSnapshot = { ...value, settledHost: host, error: '' }
+          if (host === 'local' && typeof markDshStartup === 'function') markDshStartup('session-directory-loaded')
+          if (value.hosts?.some(row => row.pendingSessionChecks)) {
+            const delay = Math.min(5000, 1000 * 2 ** Math.min(workspaceRetryCount++, 3))
+            workspaceRetry = setTimeout(() => { workspaceRetry = undefined; void refreshWorkspaceDirectory() }, delay)
+          } else {
+            workspaceRetryCount = 0
+            if (host === 'local' && typeof markDshStartup === 'function') markDshStartup('session-directory-complete')
+          }
+        }
       } catch (error) {
         if (workspacePending === read) workspaceSnapshot = { ...workspaceSnapshot, settledHost: host, error: error.message }
       } finally {
@@ -141,7 +152,7 @@
   function workspacePreferenceActions(actions, native, directory, hostId, savedKeys) {
     if (!actions?.retainAccountKeys) return actions
     return { ...actions, retainAccountKeys(renderedKeys) {
-      if (!hostId || directory.settledHost !== hostId || directory.current !== hostId || directory.error ||
+      if (directory.hosts.some(host => host.pendingSessionChecks) || !hostId || directory.settledHost !== hostId || directory.current !== hostId || directory.error ||
           native.phase !== 'ready' || native.state !== 'idle' || !directory.hosts.some(host => host.id === hostId)) return
       const saved = JSON.parse(savedKeys)
       if (!saved.length) return
@@ -358,7 +369,9 @@
     const directorySettled = directory.settledHost === host
     const ownDirectory = directorySettled && !directory.error && directory.current === host &&
       directory.hosts.some(row => row.id === host && row.status === 'online')
-    const ready = directorySettled && (nativeReady || workspaces.state === 'error')
+    // The owner-authenticated index is already usable while native catalog
+    // hydration continues. Do not hold first paint for the fallback timer.
+    const ready = ownDirectory || (directorySettled && (nativeReady || workspaces.state === 'error'))
     const [presented, setPresented] = useState(ready)
     useEffect(() => {
       if (presented) return
@@ -605,6 +618,7 @@
           }
         }
         await switchHost(id, target)
+        if (typeof markDshStartup === 'function') markDshStartup('session-opened')
         if (historyNotice) notify(historyNotice, historyWarning)
         if (target.resume || target.selection || imported?.reloaded) void refreshWorkspaceDirectory()
         return true

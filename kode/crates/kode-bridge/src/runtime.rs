@@ -141,11 +141,15 @@ impl Registry {
     }
 
     pub fn snapshots(&self) -> Vec<Value> {
+        self.snapshots_for(None)
+    }
+
+    pub fn snapshots_for(&self, runtime: Option<&str>) -> Vec<Value> {
         let guard = self.db.lock();
         let Some(db) = guard.as_ref() else {
             return vec![];
         };
-        let load = || -> Result<Vec<Value>> {
+        let load = || -> Result<(std::collections::HashMap<String, u64>, Vec<(u64, Value)>)> {
             let hosts: std::collections::HashMap<String, u64> = {
                 let mut statement = db.prepare("SELECT runtime,seen FROM runtime_hosts")?;
                 let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -154,7 +158,15 @@ impl Registry {
             let rows = {
                 let mut cache = self.session_cache.lock();
                 if let Some(cached) = cache.as_ref() {
-                    cached.clone()
+                    cached.iter().filter(|(_, dto)| runtime.is_none_or(|name| dto["runtime"] == name)).cloned().collect()
+                } else if let Some(name) = runtime {
+                    // A DSH startup needs only its own prior publication; do not
+                    // deserialize thousands of historical GUI rows to drop them.
+                    let mut stmt = db.prepare("SELECT id,dto FROM runtime_sessions WHERE runtime=?1 AND runtime!='_reserved' ORDER BY id")?;
+                    let loaded = stmt.query_map([name], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)))?
+                        .map(|row| { let (id, dto) = row?; Ok((id, serde_json::from_str::<Value>(&dto)?)) })
+                        .collect::<Result<Vec<_>>>()?;
+                    loaded
                 } else {
                     let mut stmt = db.prepare(
                         "SELECT id,dto FROM runtime_sessions WHERE runtime!='_reserved' ORDER BY id",
@@ -170,34 +182,38 @@ impl Registry {
                     loaded
                 }
             };
-            let mut gui_pids: Vec<u64> = rows
-                .iter()
-                .filter(|(_, dto)| dto["runtime"] == "gui" && dto["status"] != "exited")
-                .filter_map(|(_, dto)| dto["native_process_id"].as_u64())
-                .collect();
-            gui_pids.sort_unstable();
-            gui_pids.dedup();
-            let alive_owners = alive_pids(&gui_pids);
-            rows.into_iter().map(|(id, mut dto)| {
-                let online = dto["runtime"]
-                    .as_str()
-                    .and_then(|runtime| hosts.get(runtime))
-                    .is_some_and(|seen| crate::now_ms().saturating_sub(*seen) < 15000);
-                dto["runtime_online"] = json!(online);
-                let mut alive = online;
-                if dto["runtime"] == "gui" {
-                    alive = online
-                        && dto["status"] != "exited"
-                        && dto["native_process_id"]
-                        .as_u64()
-                        .is_some_and(|pid| alive_owners.contains(&pid));
-                }
-                dto["owner_alive"] = json!(alive);
-                Ok(json!({"local_id":id,"dto":dto}))
-            })
-            .collect()
+            Ok((hosts, rows))
         };
-        load().unwrap_or_default()
+        let Ok((hosts, rows)) = load() else { return vec![] };
+        // Process liveness checks and JSON projection do not need the DB lock.
+        // Keep publishes and other readers moving while a large directory is decorated.
+        drop(guard);
+        let mut gui_pids: Vec<u64> = rows
+            .iter()
+            .filter(|(_, dto)| dto["runtime"] == "gui" && dto["status"] != "exited")
+            .filter_map(|(_, dto)| dto["native_process_id"].as_u64())
+            .collect();
+        gui_pids.sort_unstable();
+        gui_pids.dedup();
+        let alive_owners = alive_pids(&gui_pids);
+        rows.into_iter().map(|(id, mut dto)| {
+            let online = dto["runtime"]
+                .as_str()
+                .and_then(|runtime| hosts.get(runtime))
+                .is_some_and(|seen| crate::now_ms().saturating_sub(*seen) < 15000);
+            dto["runtime_online"] = json!(online);
+            let mut alive = online;
+            if dto["runtime"] == "gui" {
+                alive = online
+                    && dto["status"] != "exited"
+                    && dto["native_process_id"]
+                    .as_u64()
+                    .is_some_and(|pid| alive_owners.contains(&pid));
+            }
+            dto["owner_alive"] = json!(alive);
+            json!({"local_id":id,"dto":dto})
+        })
+        .collect()
     }
 
     pub fn available(&self, runtime: &str) -> bool {
@@ -995,6 +1011,25 @@ mod tests {
     fn process_liveness_uses_a_real_pid_on_every_platform() {
         let me = std::process::id() as u64;
         assert_eq!(alive_pids(&[me, 0, u32::MAX as u64 + 1]), [me].into());
+    }
+
+    #[tokio::test]
+    async fn filtered_snapshot_reads_only_requested_runtime_before_and_after_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        ctx.runtimes.publish(&ctx, publication("boot")).unwrap();
+        let mut gui = publication("gui-boot");
+        gui.runtime = "gui".into();
+        ctx.runtimes.publish(&ctx, gui).unwrap();
+        let assert_dsh = || {
+            let rows = ctx.runtimes.snapshots_for(Some("dsh"));
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["dto"]["runtime"], "dsh");
+        };
+        assert_dsh(); // cold selective SQL read
+        assert_eq!(ctx.runtimes.snapshots().len(), 2);
+        assert_dsh(); // populated full cache
     }
 
     #[tokio::test]

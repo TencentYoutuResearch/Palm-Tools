@@ -149,9 +149,15 @@
     sessionTreeStore.pending = (async () => {
       try {
         const response = await fetchHost('/api/kode/session-tree', { credentials: 'same-origin', cache: 'no-store' })
-        if (response.ok) sessionTreeStore.links = (await parseHostJson(response)).links ?? []
+        if (response.ok) {
+          const links = (await parseHostJson(response)).links ?? []
+          if (JSON.stringify(links) !== JSON.stringify(sessionTreeStore.links)) {
+            sessionTreeStore.links = links
+            for (const fn of sessionTreeStore.listeners) fn()
+          }
+        }
       } catch {}
-      finally { sessionTreeStore.loaded = Date.now(); sessionTreeStore.pending = undefined; for (const fn of sessionTreeStore.listeners) fn() }
+      finally { sessionTreeStore.loaded = Date.now(); sessionTreeStore.pending = undefined }
     })()
     return sessionTreeStore.pending
   }
@@ -166,7 +172,7 @@
       const update = () => setLinks(sessionTreeStore.links)
       sessionTreeStore.listeners.add(update)
       void refreshSessionTree()
-      const timer = setInterval(() => void refreshSessionTree(), 3000)
+      const timer = setInterval(() => { if (!globalThis.document?.hidden) void refreshSessionTree() }, 15000)
       return () => { sessionTreeStore.listeners.delete(update); clearInterval(timer) }
     }, [sessionId])
     const catalogSize = Object.keys(listed?.byId ?? {}).length

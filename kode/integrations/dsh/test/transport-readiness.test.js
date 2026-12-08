@@ -1,3 +1,4 @@
+import { createModelCatalogReader } from '../packages/transport/model-catalog.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import{waitForSessionService}from'../packages/transport/readiness.js'
@@ -72,7 +73,7 @@ for (const [page, carrier, expected] of [
  class Socket { constructor(url) { this.url = new URL(url) } }
  let installed
  const ctx = {
-  AbortController, URL, waitForSessionService, installInterfacePreferences, installSessionNotifications() {},
+  AbortController, URL, createModelCatalogReader, waitForSessionService, installInterfacePreferences, installSessionNotifications() {},
   __DSH_TRANSPORT__: carrier,
   window: { location: new URL(page) }, WebSocket: Socket,
   fetch: async () => ({status:200, ok:true}),

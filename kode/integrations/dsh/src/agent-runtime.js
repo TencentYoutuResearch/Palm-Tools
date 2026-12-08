@@ -1,4 +1,5 @@
 import { requiresCliLogin } from './cli-access.js'
+import { CatalogDiscovery } from './catalog-discovery.js'
 import { isSessionClear } from './session-clear.js'
 import { asyncQuestion } from './codex-async-question.js'
 /** Native CLI protocols and model discovery; the Kode driver owns inbox scheduling and the shell renders canonical events. */
@@ -38,6 +39,7 @@ function codexFastCapability(model) {
 export class AgentRuntimeAdapter {
   constructor(ctx, profiles, { recordNative = (session, data) => appendPluginRecord(session, 'plugin:kode/native-event', data), resolveProfile = async profile => profile, onThread = async () => {} } = {}) {
     this.ctx = ctx; this.profiles = profiles; this.live = new Map(); this.busy = new Set(); this.catalogs = new Map(); this.positions = new WeakMap(); this.stop = new AbortController(); this.probes = new Set(); this.titleUpdates = new Map()
+    this.catalogDiscovery = new CatalogDiscovery()
     this.recordNative = recordNative
     this.resolveProfile = resolveProfile
     this.onThread = onThread
@@ -162,7 +164,13 @@ export class AgentRuntimeAdapter {
     return this.probeNativeHistory(profile, cwd, undefined, (session, request) => session.readHistory?.(threadId, request))
   }
   async listModels(provider, profile, modelHint) {
-    const { models } = await this.capabilities(provider, profile, process.cwd(), modelHint, false)
+    const discover = () => this.capabilities(provider, profile, process.cwd(), modelHint, false)
+    // DSH's global selector enumerates all installed routes at once. A selected
+    // Agent always bypasses the broad discovery queue and shares its probe.
+    // Already cached providers need no slot and cannot be delayed by cold ones.
+    const warm = !profile && !modelHint ? await this.warmModels(provider) : null
+    const { models } = warm ? { models: warm } : !profile && !modelHint
+      ? await this.catalogDiscovery.run(discover, this.stop.signal) : await discover()
     // The UI uses flat effort fields, while dsh validates the canonical ModelInfo.
     // Publish both from the same advertised capabilities; never invent support.
     return models.map(model => model.reasoning || !model.reasoningEfforts?.length ? model : {

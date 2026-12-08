@@ -236,3 +236,26 @@ test('one native probe serves every directory and commands are classified per di
     await rm(root, { recursive: true, force: true }); await rm(other, { recursive: true, force: true })
   }
 })
+
+test('selected Agent model discovery bypasses a saturated global catalog', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-catalog-priority-'))
+  const ids = ['one', 'two', 'three', 'four', 'selected']
+  const profiles = await new AgentProfiles(join(root, 'agents.json')).open(ids.map(id => ({ id, name: id, type: 'codex', executable: process.execPath, args: [fixture] })))
+  const adapter = new AgentRuntimeAdapter({}, profiles), gate = Promise.withResolvers()
+  const started = new Set(), saturated = Promise.withResolvers()
+  t.mock.method(CodexSession.prototype, 'listSkills', async () => ({ skills: [], errors: [] }))
+  t.mock.method(CodexSession.prototype, 'listModels', async function () {
+    started.add(this.profile.id)
+    if (started.size === 3) saturated.resolve()
+    if (this.profile.id !== 'selected') await gate.promise
+    return [{ id: 'fixture', displayName: this.profile.id }]
+  })
+  const broad = ids.slice(0,4).map(id => adapter.listModels(profileRoute(id)))
+  try {
+    await Promise.race([saturated.promise, new Promise((_, reject) => setTimeout(() => reject(new Error('catalog did not start')), 2000).unref())])
+    assert.equal(started.size, 3)
+    const selected = await adapter.listModels(profileRoute('selected'), profiles.get('selected'))
+    assert.equal(selected[0].name, 'selected')
+    assert.equal(started.has('four'), false)
+  } finally { gate.resolve(); await Promise.allSettled(broad); await adapter.close(); await rm(root, { recursive: true, force: true }) }
+})

@@ -1,3 +1,4 @@
+import { readSessionList } from './session-list-read.js'
 /** Persist execution intent, not the set of open tabs. Recovery runs once per Host boot. */
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
 import { dirname } from 'node:path'
@@ -111,7 +112,7 @@ export class RestartResume {
     signal.throwIfAborted()
     const { recentSince } = this.discovery
     const candidates = this.discovery.pending
-      ?? (await controller.list({}, signal)).items.filter(row => !row.blank).map(row => row.sessionId)
+      ?? (await readSessionList(controller, signal)).items.filter(row => !row.blank).map(row => row.sessionId)
     const pending = []
     for (const id of candidates) {
       await scheduler.yield()
