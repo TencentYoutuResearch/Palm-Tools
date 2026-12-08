@@ -107,21 +107,27 @@ pub enum Sessions {
 }
 
 pub fn encode_id(id: &str) -> String {
-    url::form_urlencoded::byte_serialize(id.trim().as_bytes()).collect()
+    url::form_urlencoded::byte_serialize(id.trim().as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
 }
 
 pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
     match command {
         Sessions::List => print_json(
             bridge
-                .request(Method::GET, "/api/v1/sessions", None)
+                .request(Method::GET, &bridge.sessions_base(), None)
                 .await?,
         ),
         Sessions::Get { id } => {
             let encoded = encode_id(&id);
             print_json(
                 bridge
-                    .request(Method::GET, &format!("/api/v1/sessions/{encoded}"), None)
+                    .request(
+                        Method::GET,
+                        &format!("{}/{encoded}", bridge.sessions_base()),
+                        None,
+                    )
                     .await?,
             )
         }
@@ -161,7 +167,7 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
                 body["prompt"] = json!(prompt);
             }
             let created = bridge
-                .request(Method::POST, "/api/v1/sessions", Some(body))
+                .request(Method::POST, &bridge.sessions_base(), Some(body))
                 .await?;
             if wait && has_prompt {
                 let target = session_handle_from_dto(&created)?;
@@ -190,7 +196,7 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
             let res = bridge
                 .request(
                     Method::POST,
-                    &format!("/api/v1/sessions/{encoded}/input"),
+                    &format!("{}/{encoded}/input", bridge.sessions_base()),
                     Some(json!({ "text": text })),
                 )
                 .await?;
@@ -212,7 +218,7 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
             let mut transcript = bridge
                 .request(
                     Method::GET,
-                    &format!("/api/v1/sessions/{encoded}/transcript"),
+                    &format!("{}/{encoded}/transcript", bridge.sessions_base()),
                     None,
                 )
                 .await?;
@@ -232,7 +238,10 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
                 let history = bridge
                     .request(
                         Method::GET,
-                        &format!("/api/v1/sessions/{encoded}/history?from={from}&limit=200"),
+                        &format!(
+                            "{}/{encoded}/history?from={from}&limit=200",
+                            bridge.sessions_base()
+                        ),
                         None,
                     )
                     .await?;
@@ -263,7 +272,7 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
                 bridge
                     .request(
                         Method::POST,
-                        &format!("/api/v1/sessions/{encoded}/interrupt"),
+                        &format!("{}/{encoded}/interrupt", bridge.sessions_base()),
                         Some(json!({})),
                     )
                     .await?,
@@ -288,7 +297,7 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
                     bridge
                         .request(
                             Method::POST,
-                            &format!("/api/v1/sessions/{encoded}/plan_response"),
+                            &format!("{}/{encoded}/plan_response", bridge.sessions_base()),
                             Some(body),
                         )
                         .await?,
@@ -309,7 +318,7 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
                 bridge
                     .request(
                         Method::POST,
-                        &format!("/api/v1/sessions/{encoded}/answer"),
+                        &format!("{}/{encoded}/answer", bridge.sessions_base()),
                         Some(body),
                     )
                     .await?,
@@ -321,7 +330,7 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
                 bridge
                     .request(
                         Method::POST,
-                        &format!("/api/v1/sessions/{encoded}/mode"),
+                        &format!("{}/{encoded}/mode", bridge.sessions_base()),
                         Some(json!({ "mode": mode })),
                     )
                     .await?,
@@ -333,7 +342,7 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
                 bridge
                     .request(
                         Method::POST,
-                        &format!("/api/v1/sessions/{encoded}/model"),
+                        &format!("{}/{encoded}/model", bridge.sessions_base()),
                         Some(json!({ "model": model })),
                     )
                     .await?,
@@ -343,7 +352,11 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
             let encoded = encode_id(&id);
             print_json(
                 bridge
-                    .request(Method::DELETE, &format!("/api/v1/sessions/{encoded}"), None)
+                    .request(
+                        Method::DELETE,
+                        &format!("{}/{encoded}", bridge.sessions_base()),
+                        None,
+                    )
                     .await?,
             )
         }
@@ -373,7 +386,10 @@ async fn current_history_cursor(bridge: &Bridge, encoded_id: &str) -> Result<u64
         let history = bridge
             .request(
                 Method::GET,
-                &format!("/api/v1/sessions/{encoded_id}/history?from={cursor}&limit=1000"),
+                &format!(
+                    "{}/{encoded_id}/history?from={cursor}&limit=1000",
+                    bridge.sessions_base()
+                ),
                 None,
             )
             .await?;
@@ -411,7 +427,10 @@ async fn wait_for_turn(
         let history = bridge
             .request(
                 Method::GET,
-                &format!("/api/v1/sessions/{encoded}/history?from={cursor}&limit=200"),
+                &format!(
+                    "{}/{encoded}/history?from={cursor}&limit=200",
+                    bridge.sessions_base()
+                ),
                 None,
             )
             .await?;
@@ -493,7 +512,11 @@ async fn wait_for_turn(
 
         if let Some(interaction) = pending_interaction.take() {
             let snap = bridge
-                .request(Method::GET, &format!("/api/v1/sessions/{encoded}"), None)
+                .request(
+                    Method::GET,
+                    &format!("{}/{encoded}", bridge.sessions_base()),
+                    None,
+                )
                 .await
                 .unwrap_or(Value::Null);
             return Ok(json!({
@@ -508,7 +531,11 @@ async fn wait_for_turn(
         }
 
         let snap = bridge
-            .request(Method::GET, &format!("/api/v1/sessions/{encoded}"), None)
+            .request(
+                Method::GET,
+                &format!("{}/{encoded}", bridge.sessions_base()),
+                None,
+            )
             .await?;
         let status = snap["status"].as_str().unwrap_or("idle");
         if matches!(status, "busy" | "working") {
@@ -550,6 +577,46 @@ mod wait_tests {
     use std::collections::HashMap;
 
     #[tokio::test]
+    async fn node_target_routes_list_and_input() {
+        let app = Router::new()
+            .route(
+                "/api/v1/nodes/dev-box/sessions",
+                get(|| async { Json(json!([])) }),
+            )
+            .route(
+                "/api/v1/nodes/dev-box/sessions/7/input",
+                axum::routing::post(|Json(b): Json<Value>| async move {
+                    assert_eq!(b["text"], "hi");
+                    Json(json!({}))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let bridge = Bridge {
+            node: Some("dev-box".into()),
+            _ssh_tunnel: None,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            host: format!("http://{}", listener.local_addr().unwrap()),
+            token: Some("test".into()),
+        };
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        run(&bridge, Sessions::List).await.unwrap();
+        run(
+            &bridge,
+            Sessions::Send {
+                id: "7".into(),
+                text: "hi".into(),
+                wait: false,
+                timeout_secs: 5,
+            },
+        )
+        .await
+        .unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn baseline_pages_to_end_and_empty_turn_does_not_replay_old_reply() {
         let app = Router::new()
             .route("/api/v1/sessions/test/history", get(|Query(q): Query<HashMap<String, u64>>| async move {
@@ -568,6 +635,8 @@ mod wait_tests {
             .route("/api/v1/sessions/test", get(|| async { Json(json!({"status":"idle","id":1})) }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bridge = Bridge {
+            node: None,
+            _ssh_tunnel: None,
             client: reqwest::Client::new(),
             host: format!("http://{}", listener.local_addr().unwrap()),
             token: Some("test-token".into()),

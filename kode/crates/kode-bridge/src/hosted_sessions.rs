@@ -669,15 +669,19 @@ fn backend_kind_from_dto(dto: &Value) -> Option<kode_core::session::jsonl_tail::
 }
 
 fn project_events_to_transcript(events: &[EventEnvelope]) -> Vec<Value> {
+    project_transcript(events.iter().map(|ev| (ev.r#type.as_str(), &ev.payload)))
+}
+
+pub(crate) fn project_transcript<'a>(events: impl Iterator<Item = (&'a str, &'a Value)>) -> Vec<Value> {
     let mut out = Vec::new();
-    for ev in events {
-        match ev.r#type.as_str() {
+    for (kind, payload) in events {
+        match kind {
             "message" => {
-                let role = match ev.payload["role"].as_str() {
+                let role = match payload["role"].as_str() {
                     Some("user") => "user",
                     _ => "agent",
                 };
-                if let Some(text) = ev.payload["text"].as_str().map(str::trim) {
+                if let Some(text) = payload["text"].as_str().map(str::trim) {
                     if !text.is_empty() {
                         out.push(json!({
                             "role": role,
@@ -688,15 +692,15 @@ fn project_events_to_transcript(events: &[EventEnvelope]) -> Vec<Value> {
                 }
             }
             "tool_use" => {
-                let tool = ev.payload["tool"]
+                let tool = payload["tool"]
                     .as_str()
-                    .or_else(|| ev.payload["name"].as_str())
+                    .or_else(|| payload["name"].as_str())
                     .unwrap_or("tool");
-                let call_id = ev.payload["tool_call_id"]
+                let call_id = payload["tool_call_id"]
                     .as_str()
-                    .or_else(|| ev.payload["id"].as_str())
+                    .or_else(|| payload["id"].as_str())
                     .unwrap_or("");
-                let summary = ev.payload["summary"].as_str().unwrap_or(tool);
+                let summary = payload["summary"].as_str().unwrap_or(tool);
                 out.push(json!({
                     "role": "agent",
                     "kind": "tool_use",
@@ -707,19 +711,19 @@ fn project_events_to_transcript(events: &[EventEnvelope]) -> Vec<Value> {
                 }));
             }
             "tool_result" => {
-                let tool = ev.payload["tool"]
+                let tool = payload["tool"]
                     .as_str()
-                    .or_else(|| ev.payload["name"].as_str())
+                    .or_else(|| payload["name"].as_str())
                     .unwrap_or("tool");
-                let call_id = ev.payload["tool_call_id"]
+                let call_id = payload["tool_call_id"]
                     .as_str()
-                    .or_else(|| ev.payload["id"].as_str())
+                    .or_else(|| payload["id"].as_str())
                     .unwrap_or("");
-                let preview = ev.payload["preview"]
+                let preview = payload["preview"]
                     .as_str()
-                    .or_else(|| ev.payload["output"].as_str())
+                    .or_else(|| payload["output"].as_str())
                     .unwrap_or("");
-                let status = ev.payload["status"].as_str().unwrap_or("ok");
+                let status = payload["status"].as_str().unwrap_or("ok");
                 out.push(json!({
                     "role": "agent",
                     "kind": "tool_result",

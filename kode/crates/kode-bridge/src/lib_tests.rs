@@ -615,6 +615,8 @@ async fn memory_recent_returns_approved_facts() {
         token: Arc::clone(&base.token),
         shells: Arc::clone(&base.shells),
         memory: Some(mem),
+        node_hub: Default::default(),
+        ssh_pool: base.ssh_pool.clone(),
         listen_addr: Arc::clone(&base.listen_addr),
         hook_relay_socket: None,
     });

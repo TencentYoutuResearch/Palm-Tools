@@ -52,7 +52,7 @@ pub(crate) async fn pair(
         let result = (|| -> Result<Value> {
             crate::deploy::run_scp(&host_owned, port, &tarball, &format!("{staging}/bundle.tar.gz")).map_err(anyhow::Error::msg)?;
             let script = format!(
-                "set -eu; tar -xzf {archive} -C {directory} ./bin/kode-session-server; {directory}/bin/kode-session-server --bootstrap-workbench --local-node {node} --link-token {token}{upgrade}",
+                "set -eu; tar -xzf {archive} -C {directory} ./bin/kode; {directory}/bin/kode --kode-workbench-server --bootstrap-workbench --local-node {node} --link-token {token}{upgrade}",
                 archive=quote(&format!("{staging}/bundle.tar.gz")), directory=quote(&staging),
                 node=quote(&node_owned), token=quote(&link_token), upgrade=if upgrade {" --upgrade"} else {""},
             );

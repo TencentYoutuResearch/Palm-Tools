@@ -414,6 +414,15 @@ impl ExtensionHost {
                 "KODE_WORKBENCH_CONNECTION".into(),
                 path.to_string_lossy().into_owned(),
             ));
+            if let Ok(bundle) = crate::deploy::resolve_local_tarball() {
+                env.push(("KODE_REMOTE_BRIDGE_BUNDLE".into(), bundle));
+            }
+            if let Ok(exe) = std::env::current_exe() {
+                env.push((
+                    "KODE_SSH_TUNNEL_COMMAND".into(),
+                    exe.to_string_lossy().into_owned(),
+                ));
+            }
         }
         let app = self.app.lock().clone();
         let extension = id.to_string();

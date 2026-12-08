@@ -306,6 +306,20 @@ async fn accounts_are_isolated_even_with_identical_device_ids() {
 }
 
 #[tokio::test]
+async fn node_header_routes_only_within_the_authenticated_tenant() {
+    let h = harness().await;
+    let _agent = h.agent(ALICE, "alice-desk").await;
+    for (token, expected) in [(ALICE_PHONE, 200), (BOB, 404)] {
+        let response = h.http.get(format!("{}/api/v1/sessions", h.base))
+            .bearer_auth(token)
+            .header(kode_relay_protocol::NODE_HEADER, "alice-desk")
+            .header(DEVICE_HEADER, "other")
+            .send().await.unwrap();
+        assert_eq!(response.status().as_u16(), expected);
+    }
+}
+
+#[tokio::test]
 async fn every_device_route_hides_foreign_devices() {
     let h = harness().await;
     let mut agent = h.agent(ALICE, "alice-desk").await;

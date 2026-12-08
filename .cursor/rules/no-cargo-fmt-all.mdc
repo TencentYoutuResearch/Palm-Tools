@@ -1,0 +1,10 @@
+---
+description: 禁止运行 cargo fmt --all（及 kode/run.sh fmt），避免大量未改动文件产生变更污染提交
+alwaysApply: true
+---
+
+# 禁止运行 `cargo fmt --all`
+
+- 在本工程中**不要**运行 `cargo fmt --all` 或 `kode/run.sh fmt`（其内部会执行 `cargo fmt --all`）。
+- **原因**：大量未改动的文件会因全量格式化产生变更，污染 `git diff`，导致无法正确提交本次变更。
+- **替代方式**：仅对本次实际修改过的单个文件执行 `rustfmt <file>`（或在提交前确认 `git diff` 只包含目标改动）。

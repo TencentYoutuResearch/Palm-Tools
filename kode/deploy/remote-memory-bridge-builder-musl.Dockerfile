@@ -8,8 +8,8 @@
 #
 # Then build:
 #   docker run --rm -v "$PWD:/work" -w /work kode-builder-musl \
-#     cargo build --release --target x86_64-unknown-linux-musl \
-#       -p kode-bridge -p kode-memory --bin kode-memory-mcp
+#     cargo build --release --locked --target x86_64-unknown-linux-musl \
+#       -p kode-cli --bin kode -p kode-memory --bin kode-memory
 ARG BASE_IMAGE=rust:1.89-alpine
 FROM ${BASE_IMAGE}
 

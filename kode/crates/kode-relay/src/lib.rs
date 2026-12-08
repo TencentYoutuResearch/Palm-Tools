@@ -446,7 +446,8 @@ pub(crate) fn valid_device_id(raw: &str) -> bool {
 
 pub(crate) fn device_from_headers(headers: &HeaderMap) -> Result<String, ApiError> {
     headers
-        .get(DEVICE_HEADER)
+        .get(kode_relay_protocol::NODE_HEADER)
+        .or_else(|| headers.get(DEVICE_HEADER))
         .or_else(|| headers.get("X-Kode-Device-Id"))
         .or_else(|| headers.get("X-Kode-Worker-Id"))
         .and_then(|value| value.to_str().ok())

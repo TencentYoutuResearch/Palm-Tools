@@ -111,6 +111,8 @@ jobs:
           KODE_RELEASE_BASE_URL="file://$PWD/release-assets/headless" \
             sh release-assets/headless/install.sh --install-dir "$smoke_bin"
           "$smoke_bin/kode" --version
+          "$smoke_bin/kode" nodes --help > /dev/null
+          "$smoke_bin/kode" sync-server --help > /dev/null
           "$smoke_bin/kode-memory" --version
           "$smoke_bin/kode-memory-mcp" --help > /dev/null
       - uses: actions/upload-artifact@v6
@@ -200,27 +202,20 @@ jobs:
           cp kode/target/remote-memory-bridge/kode-remote-memory-bridge-x86_64-unknown-linux-musl.tar.gz \
             release-assets/remote-bridge/kode-remote-memory-bridge-linux-musl.tar.gz
 
-      - name: Build musl sync server
-        working-directory: kode
-        run: bash deploy/build-sync-server.sh
-
-      - name: Collect sync server assets
+      - name: Verify Linux musl bundle contents
         run: |
           set -euo pipefail
-          mkdir -p release-assets/sync-server
-          cp kode/target/sync-server/kode-sync-server-x86_64-unknown-linux-musl.tar.gz \
-            release-assets/sync-server/kode-sync-server-x86_64-unknown-linux-musl.tar.gz
+          bridge_list="$(tar -tzf release-assets/remote-bridge/kode-remote-memory-bridge-x86_64-unknown-linux-musl.tar.gz | sed 's|^\./||')"
+          for entry in bin/kode bin/kode-memory install.sh setup-mcp.sh; do
+            printf '%s\n' "$bridge_list" | grep -Fxq "$entry" || { echo "error: remote bridge bundle missing $entry" >&2; exit 1; }
+          done
+          diff -u <(printf '%s\n' bin/kode bin/kode-memory) <(printf '%s\n' "$bridge_list" | grep '^bin/.' | sort)
+          tar -tvzf release-assets/remote-bridge/kode-remote-memory-bridge-x86_64-unknown-linux-musl.tar.gz | awk '/^l/ {bad=1} END {exit bad}'
 
       - uses: actions/upload-artifact@v6
         with:
           name: remote-memory-bridge
           path: release-assets/remote-bridge/*.tar.gz
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: sync-server
-          path: release-assets/sync-server/*.tar.gz
           if-no-files-found: error
 
   macos-app:
@@ -279,25 +274,12 @@ jobs:
           name: remote-memory-bridge
           path: release-assets/remote-bridge
 
-      - uses: actions/download-artifact@v6
-        with:
-          name: sync-server
-          path: release-assets/sync-server
-
       - name: Install remote bridge resource
         run: |
           set -euo pipefail
           mkdir -p kode/apps/gui/src-tauri/resources
           cp release-assets/remote-bridge/kode-remote-memory-bridge-linux-musl.tar.gz \
             kode/apps/gui/src-tauri/resources/kode-remote-memory-bridge-linux-musl.tar.gz
-
-      - name: Install sync server resource
-        # run.sh app 会校验该资源;macOS runner 没有 Docker,必须预置。
-        run: |
-          set -euo pipefail
-          mkdir -p kode/apps/gui/src-tauri/resources
-          cp release-assets/sync-server/kode-sync-server-x86_64-unknown-linux-musl.tar.gz \
-            kode/apps/gui/src-tauri/resources/kode-sync-server-linux-musl.tar.gz
 
       - name: Import Apple signing certificate
         if: env.APPLE_SIGNING_AVAILABLE == 'true'
@@ -600,11 +582,6 @@ jobs:
 
       - uses: actions/download-artifact@v6
         with:
-          name: sync-server
-          path: release-assets/sync-server
-
-      - uses: actions/download-artifact@v6
-        with:
           name: windows-app
           path: release-assets/windows
 
@@ -651,7 +628,6 @@ jobs:
             release-assets/windows/*
             release-assets/headless/*
             release-assets/remote-bridge/kode-remote-memory-bridge-x86_64-unknown-linux-musl.tar.gz
-            release-assets/sync-server/kode-sync-server-x86_64-unknown-linux-musl.tar.gz
           fail_on_unmatched_files: true
 
   publish-cli-backfill:

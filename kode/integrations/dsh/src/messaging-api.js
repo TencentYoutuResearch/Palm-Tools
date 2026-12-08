@@ -23,9 +23,13 @@ export function registerSessionTreeApi(ctx, client) {
     if (admitted.peer.principal.kind !== 'owner') return json(403, { error: 'Host owner required' })
     if (req.method !== 'GET') return json(405, { error: 'GET required' })
     try {
+      const document = await client.call('/api/v1/messaging/workbench/documents/session-tree')
+      const hasLinks = Object.values(document?.value?.links ?? {}).some(
+        row => typeof row?.parent === 'string' && ['helper', 'subtask', 'watch'].includes(row?.kind),
+      )
+      if (!hasLinks) return json(200, { links: [] })
       const controller = ctx.get?.('sessionController')
-      const [document, directory, runtimeSnapshot] = await Promise.all([
-        client.call('/api/v1/messaging/workbench/documents/session-tree'),
+      const [directory, runtimeSnapshot] = await Promise.all([
         controller?.list ? controller.list({}).catch(() => null) : Promise.resolve(null),
         client.call('/api/v1/messaging/runtime/sessions').catch(() => null),
       ])

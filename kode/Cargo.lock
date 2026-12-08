@@ -2752,12 +2752,15 @@ dependencies = [
  "clap",
  "kode-bridge",
  "kode-core",
+ "kode-memory",
+ "kode-sync-server",
  "qrcode",
  "reqwest 0.12.28",
  "serde_json",
  "tempfile",
  "tokio",
  "url",
+ "uuid",
 ]
 
 [[package]]

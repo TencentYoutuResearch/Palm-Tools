@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BackendClient } from '../../src/backend-client.js'
 const binary = fileURLToPath(
-  new URL('../../../../target/debug/kode-session-server', import.meta.url),
+  new URL('../../../../target/debug/kode', import.meta.url),
 )
 export async function isolatedHub(node) {
   const root = await mkdtemp(join(tmpdir(), 'kode-hub-fixture-'))
@@ -52,7 +52,7 @@ export async function isolatedHub(node) {
       throw new Error('Fixture Hub already running')
     child = spawn(
       binary,
-      ['--config', config, '--token-file', tokenFile, '--bind', bind],
+      ['--kode-workbench-server', '--config', config, '--token-file', tokenFile, '--bind', bind],
       {
         env: {
           ...process.env,

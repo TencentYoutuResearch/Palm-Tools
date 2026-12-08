@@ -31,6 +31,40 @@ export async function apply(ctx) {
     return host === 'local' ? url.pathname + url.search : `/api/kode/transport/${encodeURIComponent(host)}${url.pathname}${url.search}`
   }
   const fetchHost = (input, init, host = current) => fetch(pathFor(input, host), { ...init, credentials: 'same-origin' })
+  // Remote Hosts stream their own client-hmr pluginEvents graph with Host-local
+  // bundle revisions and plugin lists. Applying that graph on a browser page
+  // served by the local Host tries to reload remote revisions from local /plugins/
+  // (404) and tears down live client services (api-gateway, workspaces, sessions).
+  const installModuleGuard = (scope, modules) => {
+    const entries = modules?.entries
+    if (!entries || typeof entries.sync !== 'function') return
+    const hadOwnSync = Object.hasOwn(entries, 'sync')
+    const hadOwnReload = Object.hasOwn(entries, 'reload')
+    const originalSync = entries.sync
+    const originalReload = entries.reload
+    scope.effect(() => {
+      entries.sync = function sync(graph) {
+        if (current !== 'local') return Promise.resolve()
+        return originalSync.call(this, graph)
+      }
+      if (typeof originalReload === 'function') {
+        entries.reload = function reload(id, rev) {
+          if (current !== 'local') return Promise.resolve()
+          return originalReload.call(this, id, rev)
+        }
+      }
+      return () => {
+        if (hadOwnSync) entries.sync = originalSync
+        else delete entries.sync
+        if (typeof originalReload === 'function') {
+          if (hadOwnReload) entries.reload = originalReload
+          else delete entries.reload
+        }
+      }
+    }, 'kode.transport-module-guard')
+  }
+  if (typeof ctx.inject === 'function') ctx.inject(['modules'], scope => installModuleGuard(scope, scope.modules))
+  else installModuleGuard(ctx, ctx.get?.('modules'))
   // The DSH file upload service captures its binary fetch carrier when the connection starts.
   ctx.effect(() => {
     const previous = globalThis.__DSH_FILE_UPLOAD__

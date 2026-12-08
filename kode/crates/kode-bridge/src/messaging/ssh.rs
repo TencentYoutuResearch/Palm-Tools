@@ -2,6 +2,7 @@
 use anyhow::{bail, Result};
 use kode_core::process::HideConsole;
 use serde::{Deserialize, Serialize};
+use std::io::{BufRead, Write};
 use tokio::process::{Child, Command};
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +38,10 @@ pub struct Tunnel {
     pub url: String,
 }
 impl Tunnel {
+    pub fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     pub async fn start(config: &SshConfig) -> Result<Self> {
         Self::start_inner(config, false).await
     }
@@ -105,4 +110,31 @@ impl Tunnel {
         let _ = self.child.kill().await;
         let _ = self.child.wait().await;
     }
+}
+
+/// Serve an owned OpenSSH tunnel until stdin closes.
+pub async fn run_stdio_tunnel(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            if tx.blocking_send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let Some(line) = rx.recv().await else {
+        bail!("missing tunnel configuration")
+    };
+    let config: SshConfig = serde_json::from_str(&line?)?;
+    let mut tunnel = if args.any(|arg| arg == "--use-config-port") {
+        Tunnel::start_with_config_port(&config).await?
+    } else {
+        Tunnel::start(&config).await?
+    };
+    println!("{}", serde_json::json!({ "url": tunnel.url }));
+    std::io::stdout().flush()?;
+    // A parent crash closes stdin. No detached forwarding process survives it.
+    tokio::select! { _ = rx.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+    tunnel.close().await;
+    Ok(())
 }

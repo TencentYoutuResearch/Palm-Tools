@@ -199,7 +199,7 @@ flutter test
 
 - `./run.sh app` 会先删除固定 DMG 路径,避免打包失败后误装上一次遗留的旧 DMG。
 - `apps/gui/src-tauri/resources/kode-remote-memory-bridge-linux-musl.tar.gz` 不存在时,脚本会跳过该 resource 继续打包;需要带上远端 memory bridge 时先跑 `bash deploy/build-remote-memory-bridge.sh --musl`。
-- 自助 SSH 云同步部署依赖 `apps/gui/src-tauri/resources/kode-sync-server-linux-musl.tar.gz`;发布前先跑 `bash deploy/build-sync-server.sh`,把 x86_64 Linux 静态服务包嵌入 App。缺少该包时 GUI 仍可连接已有服务,但不能执行自动部署。
+- 自助 SSH 云同步与远端桥接部署统一复用 `apps/gui/src-tauri/resources/kode-remote-memory-bridge-linux-musl.tar.gz`（内含统一 `bin/kode`）；发布前先跑 `bash deploy/build-remote-memory-bridge.sh --musl`，把 x86_64 Linux 静态包嵌入 App。缺少该包时 GUI 仍可连接已有服务，但不能执行自动部署。
 - 没有 Developer ID 证书的机器会自动走 ad-hoc 签名,默认仍生成 DMG。显式设置 `KODE_FORCE_DMG=0` 可仅生成 .app。
 - `./run.sh app` 优先使用 `TAURI_SIGNING_PRIVATE_KEY`,未设置时自动读取 `.tauri/kode-updater.key`;加密私钥还需提供 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。缺少密钥会在编译前报错。
 - GitHub Release 的应用内更新包使用独立的 Tauri minisign 密钥。公钥固化在 `tauri.conf.json`;私钥只保存在本机忽略目录 `.tauri/kode-updater.key`,并必须备份到安全的密码管理器后配置为仓库 Secret `TAURI_SIGNING_PRIVATE_KEY`。若未来改用带密码的私钥,同时配置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。丢失私钥会导致已安装版本无法再接受更新。

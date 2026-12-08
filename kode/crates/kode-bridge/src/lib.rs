@@ -44,6 +44,8 @@ pub mod hook_relay;
 pub mod host_discovery;
 mod hosted_sessions;
 pub mod messaging;
+pub mod ssh_pool;
+pub mod node_directory;
 pub mod mobile_setup;
 pub mod model_usage;
 pub mod quota_usage;
@@ -76,6 +78,8 @@ pub struct Ctx {
     pub token: Arc<String>,
     pub shells: Arc<ShellManager>,
     pub memory: Option<Arc<MemoryHandle>>,
+    pub node_hub: Arc<Mutex<std::sync::Weak<messaging::Hub>>>,
+    pub ssh_pool: Arc<ssh_pool::SshTunnelPool>,
     pub listen_addr: Arc<Mutex<Option<SocketAddr>>>,
     /// HookRelay UDS 路径。None = relay 未启用,create_session 不注入 KODE_HOOK_SOCK。
     /// GUI 通过 AppState::new 把自己的 HookRelay socket 传进来;headless binary 在 run() 里创建。
@@ -441,6 +445,8 @@ where
         token: Arc::new(token),
         shells: Arc::new(ShellManager::new()),
         memory: MemoryHandle::open(),
+        node_hub: Default::default(),
+        ssh_pool: Default::default(),
         listen_addr: Arc::new(Mutex::new(None)),
         hook_relay_socket,
     });
@@ -648,6 +654,8 @@ pub fn build_runtime_ctx(config: Config, token: String) -> Arc<Ctx> {
         token: Arc::new(token),
         shells: Arc::new(ShellManager::new()),
         memory: None,
+        node_hub: Default::default(),
+        ssh_pool: Default::default(),
         listen_addr: Arc::new(Mutex::new(None)),
         hook_relay_socket: None,
     });
@@ -1023,7 +1031,7 @@ pub(crate) fn build_router_with_pairings(
     pairings: direct_pairing::DirectPairings,
     messaging: Router,
 ) -> Router {
-    let protected = Router::new()
+    let protected = node_directory::router(&ctx)
         .route("/api/v1/pairings", post(direct_pairing::create))
         .route("/api/v1/workers", get(direct_pairing::workers))
         .route(

@@ -67,3 +67,30 @@ test('host directory hides setup-only sessions with default model selections on 
  assert.deepEqual(result.sessions.map(row=>row.id).sort(),['projected','real'])
  assert.deepEqual(observations,[...placeholderIds,'real'])
 })
+
+test('classifyEmptySessions caches versioned cold rows and invalidates when updatedAt changes', async () => {
+ let reads = 0
+ const query = {
+  observeSession: async id => {
+   reads++
+   return {
+    inheritedEventCount: 0,
+    events: id === 'empty' ? [{ type: 'permission/preset' }] : [{ type: 'user/message' }],
+    [Symbol.dispose]() {},
+   }
+  },
+ }
+ const items = [
+  { sessionId: 'empty', blank: false, running: false, updatedAt: 100, cwd: '/tmp/a' },
+  { sessionId: 'real', blank: false, running: false, updatedAt: 100, cwd: '/tmp/a' },
+ ]
+ const first = await classifyEmptySessions({}, items, query)
+ assert.deepEqual(first.map(r => r.blank), [true, false])
+ assert.equal(reads, 2)
+ const second = await classifyEmptySessions({}, items, query)
+ assert.deepEqual(second.map(r => r.blank), [true, false])
+ assert.equal(reads, 2, 'unchanged rows must hit the empty-session cache')
+ const updated = [{ ...items[0], updatedAt: 101 }, items[1]]
+ await classifyEmptySessions({}, updated, query)
+ assert.equal(reads, 3, 'updated row invalidates only its cache entry')
+})

@@ -6,6 +6,7 @@
 
 use std::{
     collections::HashMap,
+    net::SocketAddr,
     path::PathBuf,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -32,6 +33,76 @@ use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 mod mobile_setup;
+
+pub async fn run_from_env() -> anyhow::Result<()> {
+    let (bind, database, url) = resolve_config(None, None, None)?;
+    run_server(bind, database, url).await
+}
+
+pub fn resolve_config(
+    bind: Option<SocketAddr>,
+    database: Option<PathBuf>,
+    public_url: Option<String>,
+) -> anyhow::Result<(SocketAddr, PathBuf, String)> {
+    let bind = match bind {
+        Some(bind) => bind,
+        None => std::env::var("KODE_SYNC_BIND")
+            .unwrap_or_else(|_| "0.0.0.0:8787".into())
+            .parse()?,
+    };
+    let database = database
+        .or_else(|| std::env::var_os("KODE_SYNC_DATABASE").map(PathBuf::from))
+        .unwrap_or_else(|| "/data/kode-sync.db".into());
+    let url = public_url
+        .or_else(|| std::env::var("KODE_SYNC_PUBLIC_URL").ok())
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}", bind.port()));
+    Ok((bind, database, url))
+}
+
+pub async fn run_server(
+    bind: SocketAddr,
+    database_path: PathBuf,
+    public_url: String,
+) -> anyhow::Result<()> {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new("info,kode_sync_server=debug")
+            }),
+        )
+        .try_init();
+
+    let state = ServerState::open(ServerConfig {
+        database_path,
+        public_url,
+    })?;
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    tracing::info!(%bind, "kode sync server listening");
+    axum::serve(listener, build_router(state))
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut signal) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            signal.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}
 
 const PAIRING_TTL_MS: u64 = 2 * 60 * 1000;
 const COMMAND_TTL_MS: u64 = 30 * 1000;
@@ -1738,7 +1809,9 @@ pub(crate) fn worker_auth_from_headers(
 ) -> Result<WorkerAuth, ApiError> {
     let auth = mobile_auth_from_headers(state, headers, scope)?;
     let selected = headers
-        .get(WORKER_HEADER)
+        .get(kode_relay_protocol::NODE_HEADER)
+        .or_else(|| headers.get(WORKER_HEADER))
+        .or_else(|| headers.get("x-kode-device"))
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -2439,6 +2512,38 @@ mod tests {
         })
         .unwrap();
         (dir, state)
+    }
+
+    #[test]
+    fn node_header_routes_to_the_same_sibling_as_worker_header() {
+        let (_dir, state) = state();
+        {
+            let db = state.inner.db.lock();
+            for worker in ["office", "home"] {
+                db.execute(
+                    "INSERT INTO devices(id,installation_id,name,token_hash,created_at,last_seen_at)
+                     VALUES(?1,?1,?1,?2,1,1)",
+                    params![worker, token_hash(worker)],
+                )
+                .unwrap();
+            }
+            db.execute(
+                "INSERT INTO bindings(id,device_id,mobile_name,token_hash,scopes_json,created_at)
+                 VALUES('b','office','phone',?1,?2,1)",
+                params![token_hash("phone"), serde_json::to_string(&DEFAULT_SCOPES).unwrap()],
+            )
+            .unwrap();
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer phone".parse().unwrap());
+        headers.insert(WORKER_HEADER, "home".parse().unwrap());
+        let target = |headers: &HeaderMap| {
+            worker_auth_from_headers(&state, headers, "sessions.read").unwrap().worker_id
+        };
+        assert_eq!(target(&headers), "home");
+        headers.insert(WORKER_HEADER, "office".parse().unwrap());
+        headers.insert(kode_relay_protocol::NODE_HEADER, "home".parse().unwrap());
+        assert_eq!(target(&headers), "home");
     }
 
     #[test]

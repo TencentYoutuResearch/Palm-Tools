@@ -738,9 +738,22 @@ async fn runtime_request(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input):
     if !ctx.runtimes.available(&input.runtime) { return Err(Error(StatusCode::SERVICE_UNAVAILABLE,format!("runtime {} is not running",input.runtime))) }
     Ok(Json(ctx.runtimes.request(&input.runtime,None,&input.kind,input.payload,&input.request_id).await?))
 }
-async fn runtime_sessions(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
+#[derive(Deserialize, Default)]
+struct RuntimeSessionsQuery {
+    #[serde(default)]
+    runtimes_only: Option<String>,
+}
+async fn runtime_sessions(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Query(query): Query<RuntimeSessionsQuery>,
+) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?; let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
-    let mut result = json!({"sessions":ctx.runtimes.snapshots().into_iter().map(|s|s["dto"].clone()).collect::<Vec<_>>(),"runtimes":{"gui":ctx.runtimes.available("gui"),"dsh":ctx.runtimes.available("dsh")}});
+    let runtimes = json!({"gui":ctx.runtimes.available("gui"),"dsh":ctx.runtimes.available("dsh")});
+    if matches!(query.runtimes_only.as_deref(), Some("1" | "true")) {
+        return Ok(Json(json!({"sessions": [], "runtimes": runtimes})));
+    }
+    let mut result = json!({"sessions":ctx.runtimes.snapshots().into_iter().map(|s|s["dto"].clone()).collect::<Vec<_>>(),"runtimes":runtimes});
     super::filter_visible_runtime_sessions(&mut result, &hub.store.document("workspaces")?);
     Ok(Json(result))
 }

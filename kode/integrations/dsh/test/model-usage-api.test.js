@@ -128,8 +128,8 @@ test('standalone server serves the real CLI collector through the authenticated 
     const endpoint = { id: 'build', display_name: 'Build', ssh_host: 'build.example', token: 'fixture-only' }
     await writeFile(join(root, 'gui.json'), JSON.stringify({ endpoints: [endpoint], tabs: [{ session_id: 'fixture' }] }))
     const project = fileURLToPath(new URL('../../../', import.meta.url))
-    const binary = join(process.env.CARGO_TARGET_DIR ?? join(project, 'target'), 'debug/kode-session-server')
-    child = spawn(binary, ['--config', join(root, 'config.json'), '--token-file', join(root, 'admin.token'), '--bind', '127.0.0.1:0'], {
+    const binary = join(process.env.CARGO_TARGET_DIR ?? join(project, 'target'), 'debug/kode')
+    child = spawn(binary, ['--kode-workbench-server', '--config', join(root, 'config.json'), '--token-file', join(root, 'admin.token'), '--bind', '127.0.0.1:0'], {
       env: { ...process.env, HOME: root, CODEX_HOME: join(root, 'codex'), XDG_CONFIG_HOME: join(root, 'config'), KODE_AGENT_HUB_HOME: join(root, 'agents'), KODE_GUI_STATE_PATH: join(root, 'gui.json'), KODE_CLOUD_SYNC_CONFIG: join(root, 'cloud.json'), KODE_MEMORY_ROOT: join(root, 'memory') }, stdio: ['ignore', 'pipe', 'ignore'] })
     const address = await new Promise((resolve, reject) => {
       let output = ''

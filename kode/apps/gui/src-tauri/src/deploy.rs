@@ -102,7 +102,7 @@ pub async fn deploy_remote_bridge(
     }
 
     // 3. 停旧服务
-    // 用 `[b]in/kode-bridge` 而非 `bin/kode-bridge` —— 字符类让 pkill 的 pattern
+    // 只停止新版 headless 或旧版 bridge，不匹配同目录的其他服务。字符类让 pkill 的 pattern
     // 字符串自身不匹配(经典技巧:`pkill -f 'bin/kode-bridge'` 会匹配到执行
     // 这条命令的 shell 自身,因为 shell 命令行里就含 "bin/kode-bridge" 子串,
     // 导致 ssh 连接被杀、返回非 0 → 误判部署失败)。
@@ -111,7 +111,7 @@ pub async fn deploy_remote_bridge(
     let stop = run_ssh(
         &ssh_host,
         req.ssh_port,
-        "pkill -f '[b]in/kode-bridge' 2>/dev/null; exit 0",
+        "pkill -f '[b]in/kode headless' 2>/dev/null; pkill -f '[b]in/kode-bridge' 2>/dev/null; exit 0",
     );
     match stop {
         Ok(_) => emit(&app, "StoppingOld", "done", "stopped (or none was running)"),
@@ -144,12 +144,13 @@ pub async fn deploy_remote_bridge(
     // 5. 起新服务(nohup 兜底,非 systemd)
     // 用 `bash -lc` 启动:加载用户登录 shell 环境(.bashrc/.profile/nvm/asdf/conda),
     // 让 bridge 进程的 PATH 包含 codebuddy/claude 等后端 CLI 的安装路径。
-    // 直接 `nohup kode-bridge &` 走 SSH 非交互 shell,PATH 只有 /usr/bin:/bin,
+    // 直接 `nohup kode headless &` 走 SSH 非交互 shell,PATH 只有 /usr/bin:/bin,
     // bridge spawn codebuddy 时会因找不到命令报 "spawn child failed"。
-    emit(&app, "StartingNew", "running", "nohup kode-bridge &");
+    emit(&app, "StartingNew", "running", "nohup kode headless &");
     let start_cmd = format!(
-        "bash -lc 'KODE_BRIDGE_BIND=127.0.0.1 KODE_BRIDGE_PORT={port} \
-         nohup ~/{REMOTE_INSTALL_DIR}/bin/kode-bridge \
+        "bash -lc '\
+         KODE_BRIDGE_BIND=127.0.0.1 KODE_BRIDGE_PORT={port} \
+         nohup ~/{REMOTE_INSTALL_DIR}/bin/kode headless \
          > ~/{REMOTE_INSTALL_DIR}/bridge.log 2>&1 &'",
         port = req.remote_port
     );

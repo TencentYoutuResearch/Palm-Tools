@@ -1,5 +1,5 @@
 /** Real Host/cloud/native-runtime acceptance test. No model or user configuration is used.
- * Build kode-session-server, kode-sync-server and kode-gui first. Requires installed dsh dependencies.
+ * Build kode and kode-gui first. Requires installed dsh dependencies.
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -54,14 +54,14 @@ async function send(session, text) {
 }
 try {
   await writeFile(tokenFile, adminToken, { mode: 0o600 })
-  const server = join(project, 'target/debug/kode-session-server'), configFile = join(root, 'backend.json')
+  const server = join(project, 'target/debug/kode'), configFile = join(root, 'backend.json')
   await writeFile(configFile, JSON.stringify({ node_id: 'mobile-validation', database: join(root, 'backend.sqlite'), peers: [] }))
-  await writeFile(env.KODE_WORKBENCH_CONNECTION, JSON.stringify({ url: backendUrl, token_file: tokenFile, server_command: server, server_config: configFile }), { mode: 0o600 })
+  await writeFile(env.KODE_WORKBENCH_CONNECTION, JSON.stringify({ url: backendUrl, token_file: tokenFile, server_command: server, server_args: ['--kode-workbench-server'], server_config: configFile }), { mode: 0o600 })
   const guiConfig = join(root, 'config.toml')
   await writeFile(guiConfig, 'default_backend = "codebuddy"\n')
   await writeFile(stateFile, JSON.stringify({ version: 1, tabs: [], config_path: guiConfig }))
-  await start('backend', server, ['--config', configFile, '--token-file', tokenFile, '--bind', `127.0.0.1:${backendPort}`])
-  await start('cloud', join(project, 'target/debug/kode-sync-server'), [], { KODE_SYNC_BIND: `127.0.0.1:${syncPort}`, KODE_SYNC_PUBLIC_URL: cloudUrl, KODE_SYNC_DATABASE: join(root, 'cloud.sqlite') })
+  await start('backend', server, ['--kode-workbench-server', '--config', configFile, '--token-file', tokenFile, '--bind', `127.0.0.1:${backendPort}`])
+  await start('cloud', server, ['sync-server'], { KODE_SYNC_BIND: `127.0.0.1:${syncPort}`, KODE_SYNC_PUBLIC_URL: cloudUrl, KODE_SYNC_DATABASE: join(root, 'cloud.sqlite') })
   await until(() => owner('node'), value => Boolean(value.node_id), 'backend ready')
   await owner('workbench/agents', { action: 'save', key: 'validation-gui', name: 'Validation GUI', config: { command: process.execPath, args: [join(plugin, 'test/fixture-acp-server.js')], protocol: 'codebuddy', default_model: 'fixture-fast', model_flag: '--model', enabled: true } })
   const desktop = await start('GUI', join(project, 'target/debug/kode-gui'), [])

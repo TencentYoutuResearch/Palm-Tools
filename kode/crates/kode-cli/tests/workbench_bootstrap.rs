@@ -19,8 +19,9 @@ impl Drop for Service {
     }
 }
 fn command(root: &Path) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_kode-session-server"));
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_kode"));
     command
+        .arg("--kode-workbench-server")
         .args(["--bootstrap-workbench", "--connection-file"])
         .arg(root.join("workbench-connection.json"))
         .arg("--legacy-deployment")
@@ -105,7 +106,7 @@ async fn adopts_legacy_dsh_database_and_restarts_from_stable_binary() {
     let release = legacy.join("release");
     std::fs::create_dir_all(release.join("bin")).unwrap();
     std::fs::copy(
-        env!("CARGO_BIN_EXE_kode-session-server"),
+        env!("CARGO_BIN_EXE_kode"),
         release.join(format!(
             "bin/kode-session-server{}",
             std::env::consts::EXE_SUFFIX

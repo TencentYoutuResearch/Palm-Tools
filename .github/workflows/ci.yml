@@ -31,13 +31,14 @@ jobs:
         with:
           workspaces: kode
       - run: cargo build --locked -p kode-cli -p kode-memory
-      - run: cargo test --locked -p kode-cli -p kode-bridge -p kode-relay -p kode-sync-server -p kode-memory -- --test-threads=1
+      - run: cargo test --locked -p kode-relay-protocol -p kode-cli -p kode-bridge -p kode-relay -p kode-sync-server -p kode-memory -- --test-threads=1
       - name: Test Unix CLI installer script
         if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
           python3 deploy/test_install_cli.py
+          bash deploy/test_prebuilt_bundles.sh
           os_s="$(uname -s)"
           arch_m="$(uname -m)"
           if [[ "$os_s" == "Darwin" ]]; then
@@ -59,6 +60,8 @@ jobs:
           )
           KODE_RELEASE_BASE_URL="file://$rel_dir" sh deploy/install-cli.sh --install-dir "$bin_dir"
           "$bin_dir/kode" --version
+          "$bin_dir/kode" nodes --help > /dev/null
+          "$bin_dir/kode" sync-server --help > /dev/null
       - name: Test Windows CLI installer script
         if: runner.os == 'Windows'
         shell: pwsh
@@ -76,6 +79,8 @@ jobs:
           $env:KODE_NO_MODIFY_PATH = '1'
           pwsh -NoProfile -File deploy/install-cli.ps1
           & (Join-Path $binDir 'kode.exe') --version
+          & (Join-Path $binDir 'kode.exe') nodes --help | Out-Null
+          & (Join-Path $binDir 'kode.exe') sync-server --help | Out-Null
 
   rust:
     runs-on: macos-15
@@ -119,6 +124,7 @@ jobs:
         # broken integration fails here rather than in the release job.
         run: |
           npm ci --ignore-scripts --omit=optional --no-audit --no-fund
+          npm test
           node scripts/build-kode-extension.js
         working-directory: kode/integrations/dsh
       - run: cargo test -- --test-threads=1

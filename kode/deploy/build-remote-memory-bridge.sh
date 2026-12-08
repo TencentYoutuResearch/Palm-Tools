@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Build a deployable remote bridge bundle:
-#   - kode-bridge: headless Rust bridge server for remote sessions
+#   - kode: unified single-binary CLI/bridge/workbench/tunnel/MCP/sync server
 #   - kode-memory: CLI used by remote memory review endpoints
-#   - kode-memory-mcp: stdio MCP server used by remote agents
 #
 # Usage:
 #   bash deploy/build-remote-memory-bridge.sh
@@ -47,10 +46,9 @@ build_native() {
   if [[ -z "$TARGET_TRIPLE" ]]; then
     TARGET_TRIPLE="$(rustc --print host-tuple)"
   fi
-  cargo build --release \
-    -p kode-bridge --bin kode-bridge --bin kode-session-server \
+  cargo build --release --locked \
+    -p kode-cli --bin kode \
     -p kode-memory --bin kode-memory \
-    -p kode-memory --bin kode-memory-mcp \
     --manifest-path "$ROOT/Cargo.toml"
 }
 
@@ -99,10 +97,9 @@ build_docker() {
     bash -lc '
       set -euo pipefail
       export PATH="/usr/local/cargo/bin:$PATH"
-      cargo build --release \
-        -p kode-bridge --bin kode-bridge --bin kode-session-server \
+      cargo build --release --locked \
+        -p kode-cli --bin kode \
         -p kode-memory --bin kode-memory \
-        -p kode-memory --bin kode-memory-mcp \
         --manifest-path /work/Cargo.toml
       chown -R '"$(id -u):$(id -g)"' /work/target
       chown -R '"$(id -u):$(id -g)"' /cargo-home
@@ -135,10 +132,9 @@ build_docker_musl() {
     sh -c '
       set -e
       export PATH="/usr/local/cargo/bin:$PATH"
-      cargo build --release --target '"$TARGET_TRIPLE"' \
-        -p kode-bridge --bin kode-bridge --bin kode-session-server \
+      cargo build --release --locked --target '"$TARGET_TRIPLE"' \
+        -p kode-cli --bin kode \
         -p kode-memory --bin kode-memory \
-        -p kode-memory --bin kode-memory-mcp \
         --manifest-path /work/Cargo.toml
       chown -R '"$(id -u):$(id -g)"' /work/target
       chown -R '"$(id -u):$(id -g)"' /cargo-home
@@ -153,10 +149,9 @@ make_bundle() {
   rm -rf "$STAGE"
   mkdir -p "$STAGE/bin"
 
-  cp "$target_dir/kode-bridge" "$STAGE/bin/kode-bridge"
-  cp "$target_dir/kode-session-server" "$STAGE/bin/kode-session-server"
+  cp "$target_dir/kode" "$STAGE/bin/kode"
   cp "$target_dir/kode-memory" "$STAGE/bin/kode-memory"
-  cp "$target_dir/kode-memory-mcp" "$STAGE/bin/kode-memory-mcp"
+  local alias
 
   cat > "$STAGE/README.md" <<'EOF'
 # kode remote memory bridge bundle
@@ -166,7 +161,7 @@ logged in. It runs the Rust bridge without the desktop GUI, and exposes:
 
 - remote terminal sessions over `/api/v1/*` and `/ws`
 - remote memory review endpoints over `/api/v1/memory/*`
-- `kode-memory-mcp` for the remote agent to propose facts
+- `kode --kode-memory-mcp` for the remote agent to propose facts
 
 ## Install
 
@@ -189,7 +184,7 @@ KODE_MEMORY_ROOT=/data/kode-memory ./install.sh
 KODE_BRIDGE_BIND=127.0.0.1 \
 KODE_BRIDGE_PORT=9870 \
 KODE_MEMORY_ROOT="$HOME/.kode-memory" \
-"$HOME/.local/kode-remote-memory-bridge/bin/kode-bridge"
+"$HOME/.local/kode-remote-memory-bridge/bin/kode" headless
 ```
 
 The bearer token is stored in `~/.kode/state.json` as `bridge_token`.
@@ -212,7 +207,7 @@ After=network.target
 Environment=KODE_BRIDGE_BIND=127.0.0.1
 Environment=KODE_BRIDGE_PORT=9870
 Environment=KODE_MEMORY_ROOT=%h/.kode-memory
-ExecStart=%h/.local/kode-remote-memory-bridge/bin/kode-bridge
+ExecStart=%h/.local/kode-remote-memory-bridge/bin/kode headless
 Restart=on-failure
 RestartSec=3
 
@@ -227,12 +222,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="$SCRIPT_DIR/bin"
-MCP_BIN="$BIN_DIR/kode-memory-mcp"
+KODE_BIN="$BIN_DIR/kode"
 MEMORY_ROOT="${KODE_MEMORY_ROOT:-$HOME/.kode-memory}"
 SERVER_NAME="${KODE_MEMORY_MCP_NAME:-memory}"
 
-if [[ ! -x "$MCP_BIN" ]]; then
-  echo "kode-memory-mcp not found or not executable: $MCP_BIN" >&2
+if [[ ! -x "$KODE_BIN" ]]; then
+  echo "kode not found or not executable: $KODE_BIN" >&2
   exit 1
 fi
 
@@ -255,9 +250,8 @@ run_cmd() {
 }
 
 if command -v codebuddy >/dev/null 2>&1; then
-  # codebuddy/commander.js: positional command must be before variadic -e.
   run_cmd codebuddy \
-    codebuddy mcp add -s user "$SERVER_NAME" "$MCP_BIN" -e "KODE_MEMORY_ROOT=$MEMORY_ROOT"
+    codebuddy mcp add -s user "$SERVER_NAME" -e "KODE_MEMORY_ROOT=$MEMORY_ROOT" -- "$KODE_BIN" --kode-memory-mcp
 else
   echo "- codebuddy not found; skipped"
 fi
@@ -265,7 +259,7 @@ fi
 for cli in claude claude-internal; do
   if command -v "$cli" >/dev/null 2>&1; then
     run_cmd "$cli" \
-      "$cli" mcp add -s user "$SERVER_NAME" -e "KODE_MEMORY_ROOT=$MEMORY_ROOT" -- "$MCP_BIN"
+      "$cli" mcp add -s user "$SERVER_NAME" -e "KODE_MEMORY_ROOT=$MEMORY_ROOT" -- "$KODE_BIN" --kode-memory-mcp
   else
     echo "- $cli not found; skipped"
   fi
@@ -273,7 +267,7 @@ done
 
 if command -v codex >/dev/null 2>&1; then
   run_cmd codex \
-    codex mcp add "$SERVER_NAME" --env "KODE_MEMORY_ROOT=$MEMORY_ROOT" -- "$MCP_BIN"
+    codex mcp add "$SERVER_NAME" --env "KODE_MEMORY_ROOT=$MEMORY_ROOT" -- "$KODE_BIN" --kode-memory-mcp
 else
   echo "- codex not found; skipped"
 fi
@@ -294,7 +288,7 @@ set -euo pipefail
 DEST="${DEST:-$HOME/.local/kode-remote-memory-bridge}"
 mkdir -p "$DEST"
 rm -rf "$DEST/bin"
-cp -R "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/bin" "$DEST/bin"
+cp -RP "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/bin" "$DEST/bin"
 cp "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/setup-mcp.sh" "$DEST/setup-mcp.sh"
 chmod +x "$DEST/setup-mcp.sh"
 echo "installed to $DEST"

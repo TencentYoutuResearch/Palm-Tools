@@ -23,15 +23,40 @@ export function sessionInspector(controller, query) {
     } finally { observation[Symbol.dispose]() }
   }
 }
+const emptySessionCache = new WeakMap()
+
+function emptyCheckStamp(row) {
+  if (row.updatedAt === undefined && row.projections?.asOfSeq === undefined) return null
+  return `${row.updatedAt ?? ''}:${row.projections?.asOfSeq ?? ''}:${row.formatStatus ?? ''}:${row.cwd ?? ''}`
+}
+
 export async function classifyEmptySessions(controller, items, query) {
   const inspect = sessionInspector(controller, query)
   if (!inspect) return items
+  const cacheOwner = query ?? controller
+  let cache = cacheOwner && typeof cacheOwner === 'object' ? emptySessionCache.get(cacheOwner) : undefined
+  if (!cache && cacheOwner && typeof cacheOwner === 'object') {
+    cache = new Map()
+    emptySessionCache.set(cacheOwner, cache)
+  }
   const result = []
   // Bound cold reads; never activate an Agent and never hide a failed read.
   for (let offset = 0; offset < items.length; offset += 4) result.push(...await Promise.all(items.slice(offset, offset + 4).map(async row => {
     if (!needsEmptySessionCheck(row)) return row
-    try { return setupOnlySession(await inspect(row.sessionId)) ? { ...row, blank: true } : row }
-    catch { return row }
+    const stamp = cache ? emptyCheckStamp(row) : null
+    if (stamp !== null) {
+      const cached = cache.get(row.sessionId)
+      if (cached && cached.stamp === stamp) return cached.blank ? { ...row, blank: true } : row
+    }
+    try {
+      const blank = setupOnlySession(await inspect(row.sessionId))
+      if (stamp !== null) cache.set(row.sessionId, { stamp, blank })
+      return blank ? { ...row, blank: true } : row
+    } catch { return row }
   })))
+  if (cache && cache.size > items.length * 2 + 64) {
+    const active = new Set(items.map(row => row.sessionId))
+    for (const id of cache.keys()) if (!active.has(id)) cache.delete(id)
+  }
   return result
 }

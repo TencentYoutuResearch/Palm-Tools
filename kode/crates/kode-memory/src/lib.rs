@@ -18,6 +18,7 @@ pub mod cursor_hook;
 pub mod fact;
 pub mod git_sync;
 pub mod hook_setup;
+pub mod mcp_server;
 pub mod metrics;
 mod process;
 pub mod prompt;

@@ -17,7 +17,7 @@ function localRecoveryMode(ctx, argv, config, versions) {
   if (!versions.electron || !/[/\\]@deepseek-ai[/\\]dsh-desktop-host[/\\]lib[/\\]index\.js$/.test(argv[1] ?? '')) return
   // Desktop does not own services started by the Kode application or custom supervisors.
   const command = config?.serverCommand ?? ''
-  if (!isAbsolute(command) || basename(command) !== 'kode-session-server' || !config?.backendClient) return
+  if (!isAbsolute(command) || !(basename(command) === 'kode' && Array.isArray(config.serverArgs) && config.serverArgs.includes('--kode-workbench-server')) || !config?.backendClient) return
   try { backendArguments(config); return 'desktop' } catch { /* no verifiable local launch configuration */ }
 }
 export function localRecoverySupported(ctx, argv = process.argv, config, versions = process.versions) {
@@ -80,7 +80,7 @@ export async function prepareLocalRecovery(ctx, config, { argv = process.argv, v
     cwd = backendOnly ? await backendCwd(backend.pid) : process.cwd()
   }
   catch { throw new Error('无法确认本机 Kode 服务的进程身份，未执行重启。请手动更新并重启该服务。') }
-  const command = mode === 'web' && basename(config.serverCommand) === 'kode-session-server' ? await resolveBundledServer() ?? config.serverCommand : config.serverCommand
+  const command = mode === 'web' && basename(config.serverCommand) === 'kode' && Array.isArray(config.serverArgs) && config.serverArgs.includes('--kode-workbench-server') ? await resolveBundledServer() ?? config.serverCommand : config.serverCommand
   await access(command, constants.X_OK)
   const root = await mkdtemp(join(tmpdir(), 'kode-service-recovery-'))
   const planFile = join(root, 'plan.json')

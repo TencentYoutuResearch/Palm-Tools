@@ -21,7 +21,90 @@ export function permissionSnapshot(service, session, row) {
 }
 
 const PREFIX = '/api/v1/messaging/runtime/'
+const PUBLISH_BATCH_MAX_BYTES = 2 * 1024 * 1024
+const PUBLISH_EVENT_MAX_BYTES = 1536 * 1024
+const PUBLISH_CHUNK_MAX_EVENTS = 128
+const TRUNCATED_SUFFIX = '\n...[truncated for sync]'
 const textOf = content => (content ?? []).filter(part => part.type === 'text').map(part => part.text).join('\n')
+
+function truncateUtf8(text, maxBytes) {
+  if (typeof text !== 'string') return ''
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
+  const suffixBytes = Buffer.byteLength(TRUNCATED_SUFFIX, 'utf8')
+  const budget = Math.max(0, maxBytes - suffixBytes)
+  const buf = Buffer.from(text, 'utf8')
+  let end = Math.min(buf.length, budget)
+  // Avoid splitting a multi-byte UTF-8 sequence.
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--
+  return buf.subarray(0, end).toString('utf8') + TRUNCATED_SUFFIX
+}
+
+function capEventForPublish(event) {
+  let bytes = Buffer.byteLength(JSON.stringify(event), 'utf8')
+  if (bytes <= PUBLISH_EVENT_MAX_BYTES) return { event, bytes }
+  const payload = { ...(event.payload ?? {}) }
+  if (Array.isArray(payload.content)) {
+    const contentBudget = Math.floor(PUBLISH_EVENT_MAX_BYTES / 3)
+    let used = 0
+    const nextContent = []
+    for (const part of payload.content) {
+      const partBytes = Buffer.byteLength(JSON.stringify(part), 'utf8')
+      if (used + partBytes <= contentBudget) {
+        nextContent.push(part)
+        used += partBytes
+      } else if (part?.type === 'text' && typeof part.text === 'string' && used < contentBudget) {
+        const remain = Math.max(256, contentBudget - used)
+        nextContent.push({ ...part, text: truncateUtf8(part.text, remain) })
+        used = contentBudget
+      }
+    }
+    payload.content = nextContent
+  }
+  const fieldBudget = Math.floor(PUBLISH_EVENT_MAX_BYTES / 2)
+  if (typeof payload.output === 'string' && Buffer.byteLength(payload.output, 'utf8') > fieldBudget) {
+    payload.output = truncateUtf8(payload.output, fieldBudget)
+  }
+  if (typeof payload.text === 'string' && Buffer.byteLength(payload.text, 'utf8') > fieldBudget) {
+    payload.text = truncateUtf8(payload.text, fieldBudget)
+  }
+  if (payload.input !== undefined && Buffer.byteLength(JSON.stringify(payload.input), 'utf8') > fieldBudget) {
+    payload.input = typeof payload.input === 'string'
+      ? truncateUtf8(payload.input, fieldBudget)
+      : { _truncated: true, preview: truncateUtf8(JSON.stringify(payload.input), 4096) }
+  }
+  let capped = { ...event, payload }
+  bytes = Buffer.byteLength(JSON.stringify(capped), 'utf8')
+  if (bytes > PUBLISH_EVENT_MAX_BYTES) {
+    const minimal = { ...(event.payload ?? {}) }
+    if (Array.isArray(minimal.content)) minimal.content = []
+    if (typeof minimal.output === 'string') minimal.output = truncateUtf8(minimal.output, 65536)
+    if (typeof minimal.text === 'string') minimal.text = truncateUtf8(minimal.text, 65536)
+    if (minimal.input !== undefined) minimal.input = typeof minimal.input === 'string' ? truncateUtf8(minimal.input, 8192) : { _truncated: true }
+    capped = { ...event, payload: minimal }
+    bytes = Buffer.byteLength(JSON.stringify(capped), 'utf8')
+  }
+  return { event: capped, bytes }
+}
+
+function chunkPublication(dtoBytes, publication) {
+  if (!publication.length) return [{ events: [], bytes: dtoBytes }]
+  const chunks = []
+  let current = []
+  let currentBytes = dtoBytes + 64
+  for (const raw of publication) {
+    const { event, bytes } = capEventForPublish(raw)
+    const nextBytes = currentBytes + bytes + 2
+    if (current.length && (current.length >= PUBLISH_CHUNK_MAX_EVENTS || nextBytes > PUBLISH_BATCH_MAX_BYTES)) {
+      chunks.push({ events: current, bytes: currentBytes })
+      current = []
+      currentBytes = dtoBytes + 64
+    }
+    current.push(event)
+    currentBytes += bytes + 2
+  }
+  if (current.length) chunks.push({ events: current, bytes: currentBytes })
+  return chunks
+}
 
 export function projectSessionEvent(event, messageId) {
   const key = `log:${event.seq}`, data = event.data ?? {}
@@ -49,10 +132,11 @@ export function projectSessionEvent(event, messageId) {
 const isPublishedDraft = id => /^mobile-open-[0-9a-f]{64}$/.test(id)
 
 export class RuntimeBridge {
-  constructor(ctx, backend, { runtime = 'dsh', intervalMs = 500 } = {}) {
+  constructor(ctx, backend, { runtime = 'dsh', intervalMs = 500, idlePublishIntervalMs } = {}) {
     this.ctx = ctx; this.backend = backend; this.runtime = runtime; this.intervalMs = intervalMs
-    this.bootId = randomUUID(); this.stop = new AbortController(); this.cursors = new Map(); this.ids = new Map(); this.pending = new Map(); this.extra = new Map(); this.results = new Map(); this.streams = new Map(); this.known = null; this.continued = new Map(); this.answeredContinued = new Set(); this.coldStamps = new Map()
-    this.longPoll = true; this.publishActive = null; this.publishQueued = null; this.initialPublishDone = false
+    this.idlePublishIntervalMs = idlePublishIntervalMs ?? Math.max(intervalMs, 5000)
+    this.bootId = randomUUID(); this.stop = new AbortController(); this.cursors = new Map(); this.ids = new Map(); this.pending = new Map(); this.extra = new Map(); this.results = new Map(); this.streams = new Map(); this.known = null; this.knownDtoJson = new Map(); this.liveState = new Map(); this.continued = new Map(); this.answeredContinued = new Set(); this.coldStamps = new Map(); this.setupOnlyStamps = new Map()
+    this.longPoll = true; this.publishActive = null; this.publishQueued = null; this.initialPublishDone = false; this.dirty = true; this.lastPublishAt = 0
   }
   service(name) { return this.ctx.get?.(name) ?? this.ctx[name] }
   call(name, body) { return this.backend.call(PREFIX + name, body, this.stop.signal) }
@@ -80,6 +164,8 @@ export class RuntimeBridge {
     return task.finally(() => { if (this.publishActive === task) this.publishActive = null })
   }
   async publishSnapshot() {
+    this.dirty = false
+    this.lastPublishAt = Date.now()
     const initial = !this.initialPublishDone
     const controller = this.service('sessionController'), directory = await controller.list({}, this.stop.signal)
     // Empty composer placeholders are not saved conversations. Retire older
@@ -91,93 +177,154 @@ export class RuntimeBridge {
       this.known = new Map(saved.sessions.filter(row => row.runtime === this.runtime).map(row => [row.runtime_session_id, row]))
     }
     const listed = new Set(items.map(row => row.sessionId))
+    for (const id of this.coldStamps.keys()) if (!listed.has(id)) this.coldStamps.delete(id)
+    for (const id of this.setupOnlyStamps.keys()) if (!listed.has(id)) this.setupOnlyStamps.delete(id)
     const exited = []
     for (const [sessionId, dto] of this.known) if (!listed.has(sessionId) && dto.status !== 'exited') {
       exited.push({ session_id: sessionId, dto: { ...dto, status: 'exited' }, events: [] })
     }
     if (!initial && exited.length) {
       await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: exited })
-      for (const row of exited) this.known.set(row.session_id, row.dto)
+      for (const row of exited) {
+        this.known.set(row.session_id, row.dto)
+        this.knownDtoJson.delete(row.session_id)
+        this.liveState.delete(row.session_id)
+      }
     }
     const inspect = sessionInspector(controller, this.service('sessionQuery'))
+    const pendingBySession = new Set([...this.pending.values()].map(request => request.sessionId))
     const work = items.map(row => {
       const agent = this.service('agents')?.get(row.sessionId)
       // An unloaded conversation changes only through its catalog row; skip
       // re-reading its whole log every pass while that row is unchanged.
       // A row that returns from the archive was published as exited; republish.
-      const stamp = agent ? null : JSON.stringify([row, this.service('kodeAgents')?.profiles.binding(row.sessionId) ?? null])
-      const unchanged = Boolean(stamp && this.coldStamps.get(row.sessionId) === stamp && this.known.get(row.sessionId)?.status !== 'exited' && this.known.has(row.sessionId)
-        && !this.extra.get(row.sessionId)?.length && !this.continued.get(row.sessionId)?.size
-        && ![...this.pending.values()].some(request => request.sessionId === row.sessionId))
-      return { row, agent, stamp, unchanged }
+      const binding = agent ? null : (this.service('kodeAgents')?.profiles.binding(row.sessionId) ?? null)
+      const desktopId = binding?.profile ? (this.service('kodeAgents')?.profiles.sharedState?.desktop_ids?.[binding.profile.id] ?? null) : null
+      const stamp = agent ? null : JSON.stringify([row, binding, desktopId])
+      let cachedStampHash = null
+      const getStampHash = () => (cachedStampHash ??= stamp ? createHash('sha256').update(stamp).digest('hex').slice(0, 16) : null)
+      const knownDto = this.known.get(row.sessionId)
+      const hasPendingInteraction = Boolean(
+        this.extra.get(row.sessionId)?.length
+        || this.continued.get(row.sessionId)?.size
+        || pendingBySession.has(row.sessionId)
+      )
+      if (
+        stamp
+        && !this.coldStamps.has(row.sessionId)
+        && knownDto
+        && knownDto.status !== 'exited'
+        && knownDto.cold_stamp
+        && knownDto.cold_stamp === getStampHash()
+        && !hasPendingInteraction
+      ) {
+        this.coldStamps.set(row.sessionId, stamp)
+        if (knownDto.id !== undefined) this.ids.set(row.sessionId, knownDto.id)
+        if (typeof knownDto.cold_cursor === 'number') this.cursors.set(row.sessionId, knownDto.cold_cursor)
+      }
+      const setupOnlyUnchanged = Boolean(
+        stamp
+        && this.setupOnlyStamps.get(row.sessionId) === stamp
+        && (!knownDto || knownDto.status === 'exited')
+        && !hasPendingInteraction
+      )
+      const unchanged = setupOnlyUnchanged || Boolean(
+        stamp
+        && this.coldStamps.get(row.sessionId) === stamp
+        && knownDto
+        && knownDto.status !== 'exited'
+        && !hasPendingInteraction
+      )
+      return { row, agent, stamp, getStampHash, unchanged, skip: false }
     })
-    const inspectCold = async sessionId => {
-      this.stop.signal.throwIfAborted()
-      try { return await inspect(sessionId, this.stop.signal) }
-      catch (error) {
-        if (this.stop.signal.aborted) throw error
-        this.ctx.logger?.warn?.('Kode runtime: reading conversation %s failed: %s', sessionId, error.message)
+    const needsSetupCheck = ({ row, agent }) => !agent && !isPublishedDraft(row.sessionId) && needsEmptySessionCheck(row)
+    const rememberSetupOnly = ({ row, stamp }) => {
+      if (stamp && (row.updatedAt !== undefined || row.projections?.asOfSeq !== undefined)) {
+        this.setupOnlyStamps.set(row.sessionId, stamp)
       }
     }
-    const checkEmpty = ({ row, agent }) => !agent && !isPublishedDraft(row.sessionId) && needsEmptySessionCheck(row)
-    const retire = sessionId => {
+    const retiredSession = sessionId => {
       const previous = this.known.get(sessionId)
       if (previous && previous.status !== 'exited') {
         return { session_id: sessionId, dto: { ...previous, status: 'exited' }, events: [] }
       }
     }
+    const readCold = async (item, consume) => {
+      this.stop.signal.throwIfAborted()
+      try {
+        return consume(await inspect(item.row.sessionId, this.stop.signal))
+      } catch (error) {
+        if (this.stop.signal.aborted) throw error
+        this.ctx.logger?.warn?.('Kode runtime: reading conversation %s failed: %s', item.row.sessionId, error.message)
+      }
+    }
     if (initial) {
-      // Make the directory visible atomically before reading histories. Only
-      // ambiguous composer rows require inspection for directory admission.
-      const firstSessions = [...exited]
+      // Register the directory atomically without staging historical events.
+      // Unchanged cold sessions already have their DTO and cursor in the store.
+      const sessions = [...exited]
       for (const item of work) {
-        if (checkEmpty(item)) {
-          const observed = await inspectCold(item.row.sessionId)
-          if (!observed || setupOnlySession(observed)) {
+        if (item.unchanged) continue
+        const { row, agent } = item
+        if (needsSetupCheck(item)) {
+          const setupOnly = await readCold(item, setupOnlySession)
+          if (setupOnly !== false) {
             item.skip = true
-            const retired = observed && retire(item.row.sessionId)
-            if (retired) firstSessions.push(retired)
+            if (setupOnly === true) {
+              const retired = retiredSession(row.sessionId)
+              if (retired) sessions.push(retired)
+              rememberSetupOnly(item)
+            }
             continue
           }
         }
-        firstSessions.push({ session_id: item.row.sessionId, dto: this.projection(item.row, item.agent), events: [] })
+        const previous = this.known.get(row.sessionId)
+        const dto = {
+          ...this.projection(row, agent),
+          ...(previous?.subagents ? { subagents: previous.subagents } : {}),
+        }
+        sessions.push({ session_id: row.sessionId, dto, events: [] })
       }
-      const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: firstSessions })
+      const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions })
       const returned = response?.sessions ?? []
-      for (const { session_id: id, dto } of firstSessions) this.known.set(id, dto)
-      for (const row of returned) {
-        const sessionId = row.session_id ?? (firstSessions.length === 1 ? firstSessions[0].session_id : undefined)
-        if (sessionId && row.id !== undefined) this.ids.set(sessionId, row.id)
+      for (const { session_id: sessionId, id } of returned) {
+        if (sessionId && id !== undefined) this.ids.set(sessionId, id)
       }
+      if (sessions.length === 1 && returned.length === 1 && !returned[0].session_id && returned[0].id !== undefined) {
+        this.ids.set(sessions[0].session_id, returned[0].id)
+      }
+      for (const session of sessions) this.known.set(session.session_id, session.dto)
       this.initialPublishDone = true
     }
-    // Finish and release each decoded history before opening the next. The
-    // directory above never stores event arrays or their projected payloads.
-    for (const item of work) {
-      this.stop.signal.throwIfAborted()
-      const { row, agent, stamp, unchanged } = item
-      if (unchanged || item.skip) continue
-      this.coldStamps.delete(row.sessionId)
-      const observed = agent ? { events: agent.session.snapshotEvents() } : await inspectCold(row.sessionId)
-      if (!observed) continue
-      if (checkEmpty(item) && setupOnlySession(observed)) {
-        const retired = retire(row.sessionId)
-        if (retired) {
-          await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [retired] })
-          this.known.set(row.sessionId, retired.dto)
-        }
-        continue
+    const prepareObserved = (item, observed) => {
+      const { row, agent, stamp } = item
+      if (needsSetupCheck(item) && setupOnlySession(observed)) {
+        return { setupOnly: true }
       }
       const cursor = this.cursors.get(row.sessionId) ?? -1
-      const segments = new Map(), interactions = new Set()
-      const projected = observed.events.flatMap(event => {
+      const allEvents = observed.events
+      const prev = agent ? this.liveState.get(row.sessionId) : undefined
+      const canIncrement = Boolean(
+        prev
+        && allEvents.length >= prev.count
+        && (prev.count === 0 || (allEvents[0]?.seq === prev.firstSeq && allEvents[prev.count - 1]?.seq === prev.lastSeq))
+      )
+      const scanEvents = canIncrement ? allEvents.slice(prev.count) : allEvents
+      let lastSeq = null
+      for (let i = scanEvents.length - 1; i >= 0; i--) {
+        if (scanEvents[i].seq > cursor) { lastSeq = scanEvents[i].seq; break }
+      }
+      const segments = canIncrement ? prev.segments : new Map()
+      const interactions = canIncrement ? prev.interactions : new Set()
+      const recovered = canIncrement ? prev.recovered : new Set()
+      const projected = scanEvents.flatMap(event => {
         let messageId
         if (event.type === 'assistant/message') {
           const group = `${event.data.turn}:${event.data.step}`, index = segments.get(group) ?? 0
           messageId = `dsh:${row.sessionId}:${group}:${index}`; segments.set(group, index + 1)
         }
         if (event.type === 'plugin:kode/shared-interaction') {
-          if (event.data.state === 'open') interactions.add(event.data.id); else interactions.delete(event.data.id)
+          if (event.data.state === 'open') { interactions.add(event.data.id); recovered.delete(event.data.id) }
+          else { interactions.delete(event.data.id); recovered.delete(event.data.id) }
         }
         return event.seq > cursor ? projectSessionEvent(event, messageId).filter(event => event.kind !== 'session.attention_cleared' || interactions.size === 0) : []
       })
@@ -190,10 +337,70 @@ export class RuntimeBridge {
           return path ? { type: 'image', path, mimeType: part.attachment.mediaType } : part
         })
       }
-      for (const id of interactions) if (!this.pending.has(id)) {
+      const unrecovered = []
+      for (const id of interactions) if (!this.pending.has(id) && !recovered.has(id)) {
+        unrecovered.push(id)
         projected.push({ key: `recovered:${id}`, kind: 'interaction.resolved', payload: { request_id: id } })
       }
-      if (interactions.size && [...interactions].every(id => !this.pending.has(id))) projected.push({ key: `recovered-clear:${[...interactions].sort().join(':')}`, kind: 'session.attention_cleared', payload: {} })
+      if (unrecovered.length && [...interactions].every(id => !this.pending.has(id))) projected.push({ key: `recovered-clear:${[...interactions].sort().join(':')}`, kind: 'session.attention_cleared', payload: {} })
+      for (const id of unrecovered) recovered.add(id)
+      const isRunning = agent ? agent.status === 'running' : Boolean(row.running)
+      const reuseSubagents = canIncrement
+        && prev.subagentsLive === isRunning
+        && !scanEvents.some(event => event.type === 'plugin:kode/subagent-update' || event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'session/clear')
+      const subagents = reuseSubagents ? prev.subagents : sessionSubagents(allEvents, { live: isRunning })
+      const nextLiveState = agent ? {
+        count: allEvents.length,
+        firstSeq: allEvents[0]?.seq ?? null,
+        lastSeq: allEvents.at(-1)?.seq ?? null,
+        segments,
+        interactions,
+        recovered,
+        subagents,
+        subagentsLive: isRunning,
+      } : undefined
+      const effectiveCursor = lastSeq ?? (cursor >= 0 ? cursor : null)
+      const settledCold = Boolean(
+        !agent
+        && stamp
+        && !isRunning
+        && interactions.size === 0
+        && subagents.every(sub => sub.status !== 'running')
+      )
+      return { setupOnly: false, projected, subagents, lastSeq, effectiveCursor, settledCold, nextLiveState }
+    }
+    const finalizeEntry = entry => {
+      this.known.set(entry.row.sessionId, entry.dto)
+      this.knownDtoJson.set(entry.row.sessionId, entry.dtoJson)
+      if (entry.stamp) this.coldStamps.set(entry.row.sessionId, entry.stamp)
+      if (entry.liveState) this.liveState.set(entry.row.sessionId, entry.liveState)
+      if (entry.lastSeq !== null) this.cursors.set(entry.row.sessionId, entry.lastSeq)
+      this.extra.set(entry.row.sessionId, (this.extra.get(entry.row.sessionId) ?? []).filter(event => !entry.extra.includes(event)))
+    }
+    let firstError = null
+    for (const item of work) {
+      this.stop.signal.throwIfAborted()
+      const { row, agent, stamp, getStampHash, unchanged, skip } = item
+      if (unchanged || skip) continue
+      this.coldStamps.delete(row.sessionId)
+      if (!agent) this.liveState.delete(row.sessionId)
+      // Finish a history before reading the next one, including its publication.
+      const prepared = agent
+        ? prepareObserved(item, { events: agent.session.snapshotEvents() })
+        : await readCold(item, observed => prepareObserved(item, observed))
+      if (!prepared) continue
+      if (prepared.setupOnly) {
+        const retired = retiredSession(row.sessionId)
+        if (retired) {
+          await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [retired] })
+          this.known.set(row.sessionId, retired.dto)
+          this.knownDtoJson.delete(row.sessionId)
+        }
+        rememberSetupOnly(item)
+        continue
+      }
+      this.setupOnlyStamps.delete(row.sessionId)
+      const { projected, subagents, lastSeq, effectiveCursor, settledCold, nextLiveState } = prepared
       const questions = agent ? this.service('userQuestions')?.continued?.(agent) ?? [] : (row.projections?.values?.userQuestions?.questions?.active ?? []).filter(question => question.state === 'continued')
       const activeContinued = new Set()
       for (const question of questions) {
@@ -223,21 +430,48 @@ export class RuntimeBridge {
       const extra = [...(this.extra.get(row.sessionId) ?? [])]
       const committed = new Set(projected.filter(event => event.kind === 'message' && event.payload.streaming === false).map(event => event.payload.id))
       const publication = [...projected, ...extra.filter(event => !committed.has(event.payload.id))]
-      const isRunning = agent ? agent.status === 'running' : Boolean(row.running)
-      const dto = { ...this.projection(row, agent), subagents: sessionSubagents(observed.events, { live: isRunning }) }
-      for (let offset = 0; offset < Math.max(1, publication.length); offset += 128) {
-        const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [{ session_id: row.sessionId, dto, events: publication.slice(offset, offset + 128) }] })
-        if (response?.sessions?.[0]?.id !== undefined) this.ids.set(row.sessionId, response.sessions[0].id)
+      const baseDto = { ...this.projection(row, agent), subagents }
+      const dto = {
+        ...baseDto,
+        ...(settledCold && activeContinued.size === 0 ? { cold_stamp: getStampHash(), ...(effectiveCursor !== null ? { cold_cursor: effectiveCursor } : {}) } : {}),
       }
-      this.known.set(row.sessionId, dto)
-      if (stamp) this.coldStamps.set(row.sessionId, stamp)
-      const last = observed.events.at(-1)
-      if (last?.seq > cursor) this.cursors.set(row.sessionId, last.seq)
-      this.extra.set(row.sessionId, (this.extra.get(row.sessionId) ?? []).filter(event => !extra.includes(event)))
+      const dtoJson = JSON.stringify(dto)
+      const dtoBytes = Buffer.byteLength(dtoJson, 'utf8')
+      const entry = { row, dto, dtoJson, stamp, lastSeq, extra, liveState: nextLiveState }
+      if (
+        agent
+        && !publication.length
+        && this.ids.has(row.sessionId)
+        && this.known.get(row.sessionId)?.status !== 'exited'
+        && this.knownDtoJson.get(row.sessionId) === dtoJson
+      ) {
+        finalizeEntry(entry)
+      } else {
+        try {
+          const chunks = chunkPublication(dtoBytes, publication)
+          for (const [index, chunk] of chunks.entries()) {
+            // Persist the cold checkpoint atomically with the final chunk so
+            // a fresh bridge retries any history left by a partial publish.
+            const session = { session_id: row.sessionId, dto: index === chunks.length - 1 ? dto : baseDto, events: chunk.events }
+            const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [session] })
+            const id = response?.sessions?.[0]?.id
+            if (id !== undefined) this.ids.set(row.sessionId, id)
+          }
+          finalizeEntry(entry)
+        } catch (error) {
+          this.liveState.delete(row.sessionId)
+          if (this.stop.signal.aborted) throw error
+          // Isolate one session's publish failure so other sessions still
+          // finalize and stamp instead of re-reading every cold log next pass.
+          firstError ??= error
+          this.ctx.logger?.warn?.('Kode runtime: publishing conversation %s failed: %s', row.sessionId, error.message)
+        }
+      }
     }
     if (!initial && !items.length) {
       await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [] })
     }
+    if (firstError) { this.dirty = true; throw firstError }
     await this.syncOpenList(listed, archived)
   }
   /** Conversations opened here (created, sent their first turn, unarchived)
@@ -406,7 +640,17 @@ export class RuntimeBridge {
     await agent.ctx.parallel?.('session/flush', agent.session)
     return { accepted: true }
   }
-  emit(sessionId, event) { const rows = this.extra.get(sessionId) ?? []; this.extra.set(sessionId, [...rows.filter(prior => !(event.payload.streaming && prior.payload.streaming && prior.payload.id === event.payload.id)), event]) }
+  emit(sessionId, event) { this.dirty = true; const rows = this.extra.get(sessionId) ?? []; this.extra.set(sessionId, [...rows.filter(prior => !(event.payload.streaming && prior.payload.streaming && prior.payload.id === event.payload.id)), event]) }
+  needsPublish() {
+    if (!this.initialPublishDone || this.dirty) return true
+    if (Date.now() - this.lastPublishAt >= this.idlePublishIntervalMs) return true
+    for (const rows of this.extra.values()) if (rows.length) return true
+    const agents = this.service('agents')
+    if (agents && typeof agents.values === 'function') {
+      for (const agent of agents.values()) if (agent?.status === 'running') return true
+    }
+    return false
+  }
   answer(sessionId, payload, kind) {
     const requestId = payload.request_id ?? payload.question_id ?? payload.plan_id
     const request = this.pending.get(requestId)
@@ -434,7 +678,7 @@ export class RuntimeBridge {
     // claim is rejected, so retry it each tick, not only while `known` is unset.
     if (!this.initialPublishDone) await this.publish()
     if (Date.now() - (this.lastPolicyCheck ?? 0) > 5000) {
-      const [cloud, directory] = await Promise.all([this.backend.call('/api/v1/messaging/cloud/status', undefined, this.stop.signal), this.backend.call(PREFIX + 'sessions', undefined, this.stop.signal)])
+      const [cloud, directory] = await Promise.all([this.backend.call('/api/v1/messaging/cloud/status', undefined, this.stop.signal), this.backend.call(PREFIX + 'sessions?runtimes_only=1', undefined, this.stop.signal)])
       this.mobileEnabled = cloud.sync_enabled === true && cloud.binding_count > 0; this.guiEnabled = directory.runtimes?.gui === true; this.lastPolicyCheck = Date.now()
     }
     // Commands first: Kode waits on them during mode switches and must not
@@ -487,7 +731,11 @@ export class RuntimeBridge {
         }
       }
     }
-    if (!commands.length || !lastPublished) await this.publish()
+    if (!commands.length) {
+      if (this.needsPublish()) await this.publish()
+    } else if (!lastPublished) {
+      await this.publish()
+    }
     return { hadCommands: commands.length > 0, elapsed: Date.now() - started }
   }
   start() {
@@ -511,7 +759,12 @@ export class RuntimeBridge {
 
 export function installRuntimeBridge(ctx, backend, options) {
   const bridge = new RuntimeBridge(ctx, backend, options)
+  const markDirty = () => { bridge.dirty = true }
+  for (const eventName of ['session/event', 'session/created', 'session/disposed', 'agent/status', 'agent/created', 'agent/disposed']) {
+    ctx.on(eventName, markDirty, { global: true })
+  }
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+    bridge.dirty = true
     if (frame.type === 'start') {
       const index = agent.session.snapshotEvents().filter(event => event.type === 'assistant/message' && event.data.turn === frame.turn && event.data.step === frame.step).length
       bridge.streams.set(frame.attemptId, { sessionId: agent.id, id: `dsh:${agent.id}:${frame.turn}:${frame.step}:${index}`, assembler: new BlockAssembler() })

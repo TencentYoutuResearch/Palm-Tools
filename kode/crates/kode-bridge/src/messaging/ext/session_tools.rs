@@ -362,6 +362,12 @@ pub(super) fn session_naming_prompt() -> &'static str {
 
 fn tool_definitions(has_bot: bool) -> Vec<Value> {
     let mut tools = vec![
+        json!({"name":"kode_node_backends","description":"List available agent backends on a node.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1}},"required":["node_id"]}}),
+        json!({"name":"kode_node_sessions_list","description":"List sessions on a node.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1}},"required":["node_id"]}}),
+        json!({"name":"kode_node_session_read","description":"Read the transcript of a node session.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1},"session_id":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":0}},"required":["node_id","session_id"]}}),
+        json!({"name":"kode_node_session_send","description":"Send text to a node session.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1},"session_id":{"type":"string","minLength":1},"text":{"type":"string","minLength":1}},"required":["node_id","session_id","text"]}}),
+        json!({"name":"kode_node_session_interrupt","description":"Interrupt a node session.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1},"session_id":{"type":"string","minLength":1}},"required":["node_id","session_id"]}}),
+        json!({"name":"kode_nodes_list","description":"List local, direct, SSH and cloud nodes available for session dispatch.","inputSchema":{"type":"object","properties":{}}}),
         json!({
             "name": "kode_sessions_create",
             "description": "Create and dispatch a worker session in a target project directory (in native TUI or DSH), optionally linking it to a bot task item and delivering its initial assignment.",
@@ -369,6 +375,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "Concise 1-4 word title describing the subtask"},
+                    "node_id": {"type":"string","description":"Optional target node ID or display name from kode_nodes_list for cross-device session dispatch (omit or 'local' for this machine)"},
                     "task": {"type": "string", "description": "Clear assignment, context, acceptance criteria, and expected deliverable"},
                     "idempotency_key": {"type": "string", "description": "Unique key for safe retry without spawning duplicate sessions"},
                     "workspace": {"type": "string", "description": "Target workspace id, title, or directory path (call kode_sessions_list to inspect workspaces)"},
@@ -559,6 +566,53 @@ pub(super) async fn call(
     };
 
     let result = match req.name.as_str() {
+        "kode_nodes_list" => json!({"nodes":crate::node_directory::list_public_nodes(&bridge_ctx, Some(&hub)).await}),
+        name @ ("kode_node_backends"
+        | "kode_node_sessions_list"
+        | "kode_node_session_read"
+        | "kode_node_session_send"
+        | "kode_node_session_interrupt") => {
+            use crate::node_directory::*;
+            let required = |key: &str| {
+                args[key]
+                    .as_str()
+                    .filter(|v| !v.trim().is_empty())
+                    .ok_or_else(|| bad(format!("{key} must be a non-empty string")))
+            };
+            let node = required("node_id")?.trim();
+            let sid = || {
+                required("session_id").and_then(|id| {
+                    if matches!(id, "." | "..") {
+                        Err(bad("invalid session id"))
+                    } else {
+                        Ok(id)
+                    }
+                })
+            };
+            let h = Some(&hub);
+            let (_, result) = match name {
+                "kode_node_backends" => list_node_backends(&bridge_ctx, h, node).await,
+                "kode_node_sessions_list" => list_node_sessions(&bridge_ctx, h, node).await,
+                "kode_node_session_read" => {
+                    let limit = args
+                        .get("limit")
+                        .filter(|v| !v.is_null())
+                        .map(|v| {
+                            v.as_u64()
+                                .and_then(|n| usize::try_from(n).ok())
+                                .ok_or_else(|| bad("limit must be a nonnegative integer"))
+                        })
+                        .transpose()?;
+                    read_node_session_transcript(&bridge_ctx, h, node, sid()?, limit).await
+                }
+                "kode_node_session_send" => {
+                    send_node_session_input(&bridge_ctx, h, node, sid()?, required("text")?).await
+                }
+                _ => interrupt_node_session(&bridge_ctx, h, node, sid()?).await,
+            }
+            .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
+            result
+        }
         "kode_sessions_create" => {
             exec_sessions_create(&hub, &bridge_ctx, &caller, bot.as_ref(), &args).await?
         }
@@ -752,6 +806,22 @@ fn resolve_permission_mode(
         .map_err(|e| forbidden(format!("permission escalation refused: {e}")))
 }
 
+fn cached_create(hub: &Hub, state_key: &str, fingerprint: &str) -> Result<Option<Value>> {
+    if let Some(saved) = hub.ext.store.state(state_key)? {
+        if saved["fingerprint"].as_str() != Some(fingerprint) {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "Idempotency key reused with different parameters".into(),
+            ));
+        }
+        if saved["status"] == "completed" {
+            return Ok(Some(saved["result"].clone()));
+        }
+    }
+
+    Ok(None)
+}
+
 async fn exec_sessions_create(
     hub: &Arc<Hub>,
     bridge_ctx: &Arc<crate::Ctx>,
@@ -769,6 +839,59 @@ async fn exec_sessions_create(
         return Err(bad(
             "idempotency_key must be 1-128 ASCII letters, digits, '.', '_', ':', or '-'",
         ));
+    }
+
+    let digest = store::digest(&format!("{}\n{idempotency_key}", caller.session_id));
+    let state_key = format!("session_create:{}", &digest[..48]);
+    if let Some(node) = args["node_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !matches!(*s, "local" | "self") && *s != hub.node_id())
+    {
+        let text = |key: &str| args[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let backend = text("agent")
+            .or(caller.backend_key.as_deref())
+            .unwrap_or("claude");
+        let mut payload = json!({"backend_key":backend,"title":title,"prompt":task_text,"idempotency_key":idempotency_key});
+        if text("permission_mode").is_some() || bot.is_some() || caller.permission_mode.is_some() {
+            payload["permission_mode"] = json!(resolve_permission_mode(
+                caller,
+                bot,
+                text("permission_mode")
+            )?);
+        }
+        if let Some(cwd) = [text("cwd"), text("workspace")]
+            .into_iter()
+            .flatten()
+            .find(|p| std::path::Path::new(p).is_absolute())
+        {
+            payload["cwd"] = json!(cwd);
+        }
+        if let Some(model) = text("model") {
+            payload["model"] = json!(model);
+        }
+        let fingerprint = store::digest(
+            &json!({"node_id":node,"parameters":payload,"cwd":text("cwd")}).to_string(),
+        );
+        // Serialize concurrent retries for the same caller/key without holding a store lock across I/O.
+        static LOCKS: [tokio::sync::Mutex<()>; 64] =
+            [const { tokio::sync::Mutex::const_new(()) }; 64];
+        let bucket =
+            u8::from_str_radix(&digest[..2], 16).expect("hex digest") as usize % LOCKS.len();
+        let _guard = LOCKS[bucket].lock().await;
+        if let Some(result) = cached_create(hub, &state_key, &fingerprint)? {
+            return Ok(result);
+        }
+        let (node, created) =
+            crate::node_directory::create_remote_session(bridge_ctx, Some(hub), node, payload)
+                .await
+                .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
+        let response = json!({"ok":true,"remote":true,"node_id":node.node_id,"transport":node.preferred_transport,"session":created});
+        hub.ext.store.set_state(
+            &state_key,
+            &json!({"fingerprint":fingerprint,"status":"completed","result":response}),
+        )?;
+        return Ok(response);
     }
 
     let requested_runtime = match args["runtime"].as_str().map(str::trim) {
@@ -830,22 +953,7 @@ async fn exec_sessions_create(
         "task_id": task_id,
         "worktree": worktree_options,
     })).unwrap_or_default());
-    let state_key = format!(
-        "session_create:{}",
-        &store::digest(&format!("{}\n{idempotency_key}", caller.session_id))[..48]
-    );
-    if let Some(saved) = hub.ext.store.state(&state_key)? {
-        if saved["fingerprint"].as_str() != Some(fingerprint.as_str()) {
-            return Err(Error(
-                StatusCode::CONFLICT,
-                "Idempotency key reused with different parameters".into(),
-            ));
-        }
-        if saved["status"] == "completed" {
-            return Ok(saved["result"].clone());
-        }
-    }
-
+    if let Some(result) = cached_create(hub, &state_key, &fingerprint)? { return Ok(result); }
     let rid = format!("st.{}", &store::digest(&state_key)[..40]);
     // The worktree is created first (idempotently, keyed like the session)
     // so the session starts inside it; its owner is bound once it exists.

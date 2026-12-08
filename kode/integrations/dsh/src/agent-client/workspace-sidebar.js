@@ -937,6 +937,7 @@
     if (panel && wt.dirty) badges.push({ key: 'dirty', label: wt.dirty_count > 0 ? `未提交 ${wt.dirty_count}` : '未提交改动', tone: 'warning' })
     return badges
   }
+  const currentHost = () => transport?.current ?? 'local'
   function fetchWorktreeEndpoint(url, init, host = currentHost()) {
     if (host && host !== 'local' && typeof transport?.fetch === 'function') return transport.fetch(url, init, host)
     if (typeof fetch === 'function') return fetch(url, init)

@@ -1,0 +1,713 @@
+//! Administrator-facing directory. Only NodeInfo can cross the listing boundary.
+use crate::{
+    cloud_sync::{self, BackendKind, CloudSyncManager},
+    messaging::{Hub, SshConfig},
+    remote_devices, Ctx,
+};
+use axum::{
+    extract::{OriginalUri, Path},
+    http::{Method, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Extension, Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct DirectTransportInfo {
+    pub url: String,
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SshTransportInfo {
+    pub host: String,
+    pub port: u16,
+    pub remote_port: u16,
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct CloudTransportInfo {
+    pub kind: String,
+    pub device_id: String,
+}
+#[derive(Default, Serialize, Deserialize, Clone, Debug)]
+pub struct NodeTransports {
+    pub local: bool,
+    pub direct: Option<DirectTransportInfo>,
+    pub ssh: Option<SshTransportInfo>,
+    pub cloud: Option<CloudTransportInfo>,
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct NodeInfo {
+    pub node_id: String,
+    pub display_name: String,
+    pub is_local: bool,
+    pub online: bool,
+    pub preferred_transport: String,
+    pub transports: NodeTransports,
+    pub sources: Vec<String>,
+}
+pub(crate) struct ResolvedNode {
+    info: NodeInfo,
+    direct: Option<(String, String)>,
+    ssh: Option<(SshConfig, String)>,
+    cloud_online: bool,
+    aliases: Vec<String>,
+}
+impl ResolvedNode {
+    fn new(id: &str, name: &str) -> Self {
+        Self {
+            info: NodeInfo {
+                node_id: id.into(),
+                display_name: name.into(),
+                is_local: false,
+                online: false,
+                preferred_transport: "offline".into(),
+                transports: Default::default(),
+                sources: vec![],
+            },
+            direct: None,
+            ssh: None,
+            cloud_online: false,
+            aliases: vec![],
+        }
+    }
+    fn source(&mut self, src: &str) {
+        if !self.info.sources.iter().any(|s| s == src) {
+            self.info.sources.push(src.into())
+        }
+    }
+}
+fn field<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or("").trim()
+}
+fn port(v: &Value, k: &str, default: u16) -> u16 {
+    v[k].as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|n| *n != 0)
+        .unwrap_or(default)
+}
+fn origin(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https" | "ws" | "wss")
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.origin().ascii_serialization())
+}
+fn target<'a>(
+    nodes: &'a mut Vec<ResolvedNode>,
+    id: &str,
+    name: &str,
+    ssh: Option<(&str, u16)>,
+) -> &'a mut ResolvedNode {
+    let index = nodes
+        .iter()
+        .position(|n| n.info.node_id == id || n.aliases.iter().any(|s| s == id))
+        .or_else(|| {
+            ssh.and_then(|(host, port)| {
+                nodes.iter().position(|n| {
+                    n.info
+                        .transports
+                        .ssh
+                        .as_ref()
+                        .is_some_and(|s| s.port == port && s.host.eq_ignore_ascii_case(host))
+                })
+            })
+        });
+    if let Some(i) = index {
+        if nodes[i].info.node_id != id {
+            nodes[i].aliases.push(id.into())
+        }
+        return &mut nodes[i];
+    }
+    nodes.push(ResolvedNode::new(
+        id,
+        if name.is_empty() { id } else { name },
+    ));
+    nodes.last_mut().unwrap()
+}
+pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec<ResolvedNode> {
+    let cloud = CloudSyncManager::new(ctx.clone());
+    let id = hub
+        .map(|h| h.node_id().to_owned())
+        .unwrap_or_else(|| cloud.installation_id());
+    let mut local = ResolvedNode::new(&id, &cloud_sync::host_name());
+    local.info.is_local = true;
+    local.info.transports.local = true;
+    local.source("local");
+    let mut nodes = vec![local];
+    let endpoints = if let Some(path) = crate::host_discovery::gui_state_path() {
+        tokio::fs::read(path)
+            .await
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v["endpoints"].as_array().cloned())
+    } else {
+        None
+    };
+    for e in endpoints
+        .or_else(|| {
+            hub?.store
+                .document("session-index")
+                .ok()?
+                .pointer("/value/gui/endpoints")?
+                .as_array()
+                .cloned()
+        })
+        .unwrap_or_default()
+    {
+        let id = if field(&e, "node_id").is_empty() {
+            field(&e, "id")
+        } else {
+            field(&e, "node_id")
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let host = field(&e, "ssh_host");
+        let p = port(&e, "ssh_port", 22);
+        let remote_port = port(&e, "ssh_remote_port", 9870);
+        let token = field(&e, "token");
+        let n = target(
+            &mut nodes,
+            id,
+            field(&e, "display_name"),
+            (!host.is_empty()).then_some((host, p)),
+        );
+        if !host.is_empty() {
+            n.info.transports.ssh = Some(SshTransportInfo {
+                host: host.into(),
+                port: p,
+                remote_port,
+            });
+            n.source("ssh_endpoint");
+            if !token.is_empty() {
+                n.ssh = Some((
+                    SshConfig {
+                        host: host.into(),
+                        port: p,
+                        remote_port,
+                        config_file: None,
+                    },
+                    token.into(),
+                ))
+            }
+        } else if let Some(url) = origin(field(&e, "base_url")).filter(|u| u.starts_with("http")) {
+            n.info.transports.direct = Some(DirectTransportInfo { url: url.clone() });
+            n.source("direct_endpoint");
+            if !token.is_empty() {
+                n.direct = Some((url, token.into()))
+            }
+        }
+    }
+    if let Some(hub) = hub {
+        for peer in hub.peers() {
+            let n = target(
+                &mut nodes,
+                &peer.node_id,
+                &peer.node_id,
+                peer.ssh.as_ref().map(|s| (s.host.as_str(), s.port)),
+            );
+            n.source("hub_peer");
+            if let Some(s) = peer.ssh {
+                n.info.transports.ssh.get_or_insert(SshTransportInfo {
+                    host: s.host,
+                    port: s.port,
+                    remote_port: s.remote_port,
+                });
+            }
+            if let Some(url) = peer.url.as_deref().and_then(origin) {
+                n.info
+                    .transports
+                    .direct
+                    .get_or_insert(DirectTransportInfo { url });
+            }
+        }
+    }
+    let status = cloud.status();
+    if let Some(b) = status.backends.iter().find(|b| b.active) {
+        let (kind, key, id_key) = match b.kind {
+            BackendKind::AccountRelay => ("account_relay", "devices", "device_id"),
+            BackendKind::SelfHosted => ("sync_server", "workers", "worker_id"),
+        };
+        let lookup = async {
+            match b.kind {
+                BackendKind::AccountRelay => {
+                    remote_devices::call(&cloud, remote_devices::Request::Devices).await
+                }
+                BackendKind::SelfHosted => cloud.list_workers().await,
+            }
+        };
+        if let Ok(Ok(v)) = tokio::time::timeout(Duration::from_secs(3), lookup).await {
+            for d in v[key].as_array().into_iter().flatten() {
+                let id = field(d, id_key);
+                if id.is_empty() {
+                    continue;
+                }
+                let n = if Some(id) == status.device_id.as_deref()
+                    || id == field(&v, "self_device_id")
+                {
+                    &mut nodes[0]
+                } else {
+                    target(&mut nodes, id, field(d, "name"), None)
+                };
+                n.cloud_online = d["online"] == true;
+                n.info.transports.cloud = Some(CloudTransportInfo {
+                    kind: kind.into(),
+                    device_id: id.into(),
+                });
+                n.source("cloud_worker")
+            }
+        }
+    }
+    for n in &mut nodes {
+        let transport = if n.info.is_local {
+            "local"
+        } else if n.direct.is_some() {
+            "direct"
+        } else if n.ssh.is_some() {
+            "ssh"
+        } else if n.cloud_online {
+            "cloud"
+        } else {
+            "offline"
+        };
+        n.info.online = transport != "offline";
+        n.info.preferred_transport = transport.into();
+    }
+    nodes
+}
+pub(crate) fn router(ctx: &Arc<Ctx>) -> Router {
+    let mut r = Router::new()
+        .route("/api/v1/nodes", get(list))
+        .route("/api/v1/nodes/:node/backends", get(proxy))
+        .route("/api/v1/nodes/:node/fs/list", get(proxy))
+        .route("/api/v1/nodes/:node/sessions", get(proxy).post(proxy))
+        .route(
+            "/api/v1/nodes/:node/sessions/:sid",
+            get(proxy).delete(proxy),
+        );
+    for op in [
+        "history",
+        "transcript",
+        "input",
+        "interrupt",
+        "answer",
+        "plan_response",
+        "mode",
+        "model",
+    ] {
+        r = r.route(
+            &format!("/api/v1/nodes/:node/sessions/:sid/{op}"),
+            if matches!(op, "history" | "transcript") {
+                get(proxy)
+            } else {
+                post(proxy)
+            },
+        );
+    }
+    r.layer(Extension(http_client()))
+        .layer(Extension(CloudSyncManager::new(ctx.clone())))
+}
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(60))
+        .build()
+        .expect("node session HTTP client")
+}
+pub(crate) async fn list_public_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec<NodeInfo> {
+    collect_nodes(ctx, hub)
+        .await
+        .into_iter()
+        .map(|n| n.info)
+        .collect()
+}
+fn lookup<'a>(nodes: &'a [ResolvedNode], name: &str) -> Option<&'a ResolvedNode> {
+    if matches!(name, "local" | "self") {
+        return nodes.first();
+    }
+    nodes
+        .iter()
+        .find(|n| n.info.node_id == name || n.aliases.iter().any(|a| a == name))
+        .or_else(|| nodes.iter().find(|n| n.info.display_name == name))
+}
+pub(crate) async fn create_remote_session(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+    node: &str,
+    body: Value,
+) -> Result<(NodeInfo, Value), String> {
+    node_json(
+        ctx,
+        hub,
+        node,
+        Method::POST,
+        "/api/v1/sessions",
+        None,
+        Some(body),
+    )
+    .await
+}
+async fn node_json(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+    node: &str,
+    method: Method,
+    path: &str,
+    sid: Option<&str>,
+    body: Option<Value>,
+) -> Result<(NodeInfo, Value), String> {
+    let nodes = collect_nodes(ctx, hub).await;
+    let n = lookup(&nodes, node).ok_or("unknown node")?;
+    let uri = path.parse().map_err(|_| "invalid node path")?;
+    let manager = CloudSyncManager::new(ctx.clone());
+    let (transport, res) = dispatch(ctx, &http_client(), &manager, n, sid, &uri, method, body)
+        .await
+        .map_err(|(_, msg)| msg)?;
+    if !res.status().is_success() {
+        return Err(format!("node endpoint returned {}", res.status()));
+    }
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut info = n.info.clone();
+    info.preferred_transport = transport.into();
+    Ok((
+        info,
+        if bytes.is_empty() {
+            json!({"ok":true})
+        } else {
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?
+        },
+    ))
+}
+fn session_path(sid: &str, op: &str) -> Result<String, String> {
+    if sid.trim().is_empty() || matches!(sid, "." | "..") {
+        return Err("invalid session id".into());
+    }
+    let id: String = url::form_urlencoded::byte_serialize(sid.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    Ok(format!("/api/v1/sessions/{id}/{op}"))
+}
+pub(crate) async fn list_node_backends(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+    node: &str,
+) -> Result<(NodeInfo, Value), String> {
+    node_json(ctx, hub, node, Method::GET, "/api/v1/backends", None, None).await
+}
+pub(crate) async fn list_node_sessions(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+    node: &str,
+) -> Result<(NodeInfo, Value), String> {
+    node_json(ctx, hub, node, Method::GET, "/api/v1/sessions", None, None).await
+}
+pub(crate) async fn read_node_session_transcript(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+    node: &str,
+    sid: &str,
+    limit: Option<usize>,
+) -> Result<(NodeInfo, Value), String> {
+    let (info, mut value) = node_json(
+        ctx,
+        hub,
+        node,
+        Method::GET,
+        &format!(
+            "{}{}",
+            session_path(sid, "transcript")?,
+            limit.map(|n| format!("?limit={n}")).unwrap_or_default()
+        ),
+        Some(sid),
+        None,
+    )
+    .await?;
+    if let (Some(limit), Some(messages)) = (limit, value["messages"].as_array_mut()) {
+        messages.drain(..messages.len().saturating_sub(limit));
+    }
+    Ok((info, value))
+}
+pub(crate) async fn send_node_session_input(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+    node: &str,
+    sid: &str,
+    text: &str,
+) -> Result<(NodeInfo, Value), String> {
+    node_json(
+        ctx,
+        hub,
+        node,
+        Method::POST,
+        &session_path(sid, "input")?,
+        Some(sid),
+        Some(json!({"text":text})),
+    )
+    .await
+}
+pub(crate) async fn interrupt_node_session(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+    node: &str,
+    sid: &str,
+) -> Result<(NodeInfo, Value), String> {
+    node_json(
+        ctx,
+        hub,
+        node,
+        Method::POST,
+        &session_path(sid, "interrupt")?,
+        Some(sid),
+        Some(json!({})),
+    )
+    .await
+}
+async fn directory(ctx: &Arc<Ctx>) -> Vec<ResolvedNode> {
+    let hub = ctx.node_hub.lock().upgrade();
+    collect_nodes(ctx, hub.as_ref()).await
+}
+async fn list(Extension(ctx): Extension<Arc<Ctx>>) -> Json<Value> {
+    let hub = ctx.node_hub.lock().upgrade();
+    Json(json!({"nodes":list_public_nodes(&ctx, hub.as_ref()).await}))
+}
+type Error = (StatusCode, String);
+fn bad_gateway(_: impl std::fmt::Display) -> Error {
+    (
+        StatusCode::BAD_GATEWAY,
+        "upstream bridge request failed".into(),
+    )
+}
+async fn proxy(
+    Extension(client): Extension<reqwest::Client>,
+    Extension(manager): Extension<CloudSyncManager>,
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(params): Path<HashMap<String, String>>,
+    OriginalUri(uri): OriginalUri,
+    method: Method,
+    body: Option<Json<Value>>,
+) -> Result<Response, Error> {
+    let nodes = directory(&ctx).await;
+    let name = &params["node"];
+    let n = lookup(&nodes, name).ok_or((StatusCode::NOT_FOUND, "unknown node".into()))?;
+    let sid = params.get("sid");
+    if sid.is_some_and(|s| s.trim().is_empty() || s == "." || s == "..") {
+        return Err((StatusCode::BAD_REQUEST, "invalid session id".into()));
+    }
+    let path = uri.path().splitn(6, '/').nth(5).unwrap_or("sessions");
+    let path = format!(
+        "/api/v1/{path}{}",
+        uri.query().map(|q| format!("?{q}")).unwrap_or_default()
+    );
+    let uri = path
+        .parse()
+        .map_err(|_| (StatusCode::BAD_REQUEST, "invalid node path".into()))?;
+    Ok(dispatch(
+        &ctx,
+        &client,
+        &manager,
+        n,
+        sid.map(String::as_str),
+        &uri,
+        method,
+        body.map(|b| b.0),
+    )
+    .await?
+    .1)
+}
+async fn dispatch(
+    ctx: &Arc<Ctx>,
+    client: &reqwest::Client,
+    manager: &CloudSyncManager,
+    n: &ResolvedNode,
+    sid: Option<&str>,
+    uri: &axum::http::Uri,
+    method: Method,
+    body: Option<Value>,
+) -> Result<(&'static str, Response), Error> {
+    let path = uri.to_string();
+    for &transport in if n.info.is_local {
+        &["local"][..]
+    } else {
+        &["direct", "ssh"][..]
+    } {
+        let endpoint = if transport == "local" {
+            let Some(mut addr) = *ctx.listen_addr.lock() else {
+                continue;
+            };
+            if addr.ip().is_unspecified() {
+                addr.set_ip(if addr.is_ipv4() {
+                    std::net::Ipv4Addr::LOCALHOST.into()
+                } else {
+                    std::net::Ipv6Addr::LOCALHOST.into()
+                })
+            }
+            Some((format!("http://{addr}"), ctx.token.as_str()))
+        } else if transport == "direct" {
+            n.direct
+                .as_ref()
+                .map(|(url, token)| (url.clone(), token.as_str()))
+        } else if let Some((cfg, token)) = &n.ssh {
+            ctx.ssh_pool
+                .acquire(cfg, true)
+                .await
+                .ok()
+                .map(|url| (url, token.as_str()))
+        } else {
+            None
+        };
+        if let Some((url, token)) = endpoint {
+            let mut req = client
+                .request(method.clone(), format!("{url}{path}"))
+                .bearer_auth(token);
+            if let Some(body) = &body {
+                req = req.json(body)
+            }
+            match req.send().await {
+                Ok(r) => return Ok((transport, response(r).await?)),
+                Err(e) if e.is_connect() => {}
+                Err(e) => return Err(bad_gateway(e)),
+            }
+        }
+    }
+    if matches!(uri.path(), "/api/v1/backends" | "/api/v1/fs/list") && n.cloud_online {
+        return Err((
+            StatusCode::NOT_IMPLEMENTED,
+            "node endpoint requires local, direct, or SSH transport".into(),
+        ));
+    }
+    let c = n
+        .info
+        .transports
+        .cloud
+        .as_ref()
+        .filter(|_| n.cloud_online)
+        .ok_or((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "node has no available session transport".into(),
+        ))?;
+    let id = &c.device_id;
+    let body = body.unwrap_or_else(|| json!({}));
+    // Cloud backends expose semantic history, not a native transcript endpoint.
+    if uri.path().ends_with("/transcript") {
+        let session_id = sid.and_then(|s| s.parse().ok()).ok_or((
+            StatusCode::BAD_REQUEST,
+            "cloud requires a numeric session id".into(),
+        ))?;
+        let history = if c.kind == "account_relay" {
+            remote_devices::call(
+                manager,
+                remote_devices::Request::History {
+                    device_id: id.clone(),
+                    session_id,
+                    from: Some(0),
+                    limit: Some(2000),
+                },
+            )
+            .await
+        } else {
+            manager
+                .worker_session_history(id, session_id, 0, 2000)
+                .await
+        }
+        .map_err(bad_gateway)?;
+        let events = history["events"]
+            .as_array()
+            .ok_or_else(|| bad_gateway("invalid history"))?;
+        let mut messages = crate::hosted_sessions::project_transcript(
+            events
+                .iter()
+                .filter_map(|ev| Some((ev["type"].as_str()?, &ev["payload"]))),
+        );
+        if let Some(limit) = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+            .find(|(k, _)| k == "limit")
+            .and_then(|(_, v)| v.parse::<usize>().ok())
+        {
+            messages.drain(..messages.len().saturating_sub(limit));
+        }
+        return Ok(("cloud", Json(json!({"messages":messages})).into_response()));
+    }
+    if c.kind == "account_relay" {
+        let (url, token, _) = manager.account_viewer().await.map_err(bad_gateway)?;
+        let mut req = client
+            .request(method.clone(), format!("{url}{path}"))
+            .bearer_auth(token)
+            .header(kode_relay_protocol::NODE_HEADER, id)
+            .header("X-Kode-Device", id);
+        if method != Method::GET {
+            let key = body["idempotency_key"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            req = req.header("Idempotency-Key", key).json(&body)
+        }
+        return Ok((
+            "cloud",
+            response(req.send().await.map_err(bad_gateway)?).await?,
+        ));
+    }
+    let value = if let Some(sid) = sid {
+        let sid = sid.parse::<i64>().map_err(|_| {
+            (
+                StatusCode::BAD_REQUEST,
+                "cloud worker requires numeric session id".into(),
+            )
+        })?;
+        let op = uri.path().rsplit('/').next().unwrap_or_default();
+        if op == "history" {
+            let q: HashMap<String, String> =
+                url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+                    .into_owned()
+                    .collect();
+            manager
+                .worker_session_history(
+                    id,
+                    sid,
+                    q.get("from").and_then(|v| v.parse().ok()).unwrap_or(0),
+                    q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(1000),
+                )
+                .await
+        } else if method == Method::GET {
+            let v = manager.worker_sessions(id).await.map_err(bad_gateway)?;
+            Ok(v["sessions"]
+                .as_array()
+                .or(v.as_array())
+                .and_then(|a| a.iter().find(|s| s["id"] == sid))
+                .cloned()
+                .ok_or((StatusCode::NOT_FOUND, "unknown session".into()))?)
+        } else {
+            manager
+                .worker_session_command(
+                    id,
+                    sid,
+                    if method == Method::DELETE {
+                        "delete"
+                    } else {
+                        op
+                    },
+                    body,
+                )
+                .await
+        }
+    } else if method == Method::GET {
+        manager.worker_sessions(id).await
+    } else {
+        manager.worker_create_session(id, body).await
+    };
+    Ok(("cloud", Json(value.map_err(bad_gateway)?).into_response()))
+}
+async fn response(r: reqwest::Response) -> Result<Response, Error> {
+    let status = r.status();
+    let mime = r.headers().get("content-type").cloned();
+    let mut out = (status, r.bytes().await.map_err(bad_gateway)?).into_response();
+    if let Some(mime) = mime {
+        out.headers_mut().insert("content-type", mime);
+    }
+    Ok(out)
+}
