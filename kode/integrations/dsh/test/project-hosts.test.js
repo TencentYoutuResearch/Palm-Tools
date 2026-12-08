@@ -61,6 +61,7 @@ test('SSH settings edits retain private credentials, persist changes, and protec
 })
 test('SSH portal isolates authentication, preserves streams, rejects CSRF, and closes owned tunnel', async t => {
   const upstreamRequests = []
+  let delegationReady = false
   const profile = { id: 'remote-codex', type: 'codex', name: 'Remote Codex' }
   const runtime = { profiles: { list: () => [profile] }, hasRuntime: () => true, adapter: { listSessions: async () => ({
     supported: true, sessions: [{ sessionId: 'remote-native', title: 'SSH work', cwd: '/srv/project' }],
@@ -74,7 +75,12 @@ test('SSH portal isolates authentication, preserves streams, rejects CSRF, and c
     if (req.url === '/?token=upstream-secret') { res.writeHead(303, { 'set-cookie': 'upstream=owner; HttpOnly', location: './' }); res.end(); return }
     if (new URL(req.url, 'http://localhost').pathname === NATIVE_SESSIONS_PATH) return nativeRoute.handler(req, res)
     if (req.headers.cookie !== 'upstream=owner') { res.writeHead(401); res.end(); return }
-    if (req.url === '/api/kode/project-hosts') { res.end('{}'); return }
+    if (req.url === '/api/kode/project-hosts') { res.end(JSON.stringify(delegationReady ? { delegationRolesSupported: true } : {})); return }
+    if (req.url === '/api/kode/session-create') {
+      let raw = ''; for await (const chunk of req) raw += chunk
+      upstreamRequests.at(-1).body = JSON.parse(raw)
+      res.end(JSON.stringify({ address: { node_id: 'remote', session_id: 'created' } })); return
+    }
     if (req.url === '/api/kode/model-usage?period=today') { res.end('{"period":"today","totals":{"total_tokens":10}}'); return }
     if (req.url === '/api/kode/host-directory') {
       let body=''; for await (const chunk of req) body+=chunk
@@ -91,6 +97,8 @@ test('SSH portal isolates authentication, preserves streams, rejects CSRF, and c
   t.after(() => manager.close())
   const [portal, same] = await Promise.all([manager.connect('build'), manager.connect('build')])
   assert.equal(portal, same); assert.equal(calls, 1)
+  await assert.rejects(portal.createSession({ role_id: 'review' }), /更新远端/)
+  assert.ok(!upstreamRequests.some(req => req.url === '/api/kode/session-create'))
   assert.deepEqual(await portal.usage(new URLSearchParams({ period: 'today' })), { period: 'today', totals: { total_tokens: 10 } })
   assert.equal(upstreamRequests.at(-1).cookie, 'upstream=owner')
   assert.equal((await fetch(portal.origin)).status, 401)
@@ -116,4 +124,11 @@ test('SSH portal isolates authentication, preserves streams, rejects CSRF, and c
   const forged = await fetch(portal.origin + NATIVE_SESSIONS_PATH, { method: 'POST', headers: { cookie, origin: portal.origin, 'content-type': 'application/json' }, body: JSON.stringify({ selection: 'not-listed' }) })
   assert.equal(forged.status, 400)
   await manager.disconnect('build'); assert.equal(closed, 1)
+  delegationReady = true
+  const upgraded = await manager.connect('build')
+  const delegated = { role_id: 'review', title: 'MR-Review', task: 'Review', idempotency_key: 'one', requester: 'local/agent',
+    delegationRoute: { id: 'review', profileId: 'remote-codex', model: 'chosen', reasoningEffort: 'high' } }
+  assert.deepEqual(await upgraded.createSession(delegated), { address: { node_id: 'remote', session_id: 'created' } })
+  assert.deepEqual(upstreamRequests.at(-1).body, delegated)
+  assert.equal(upstreamRequests.at(-1).cookie, 'upstream=owner')
 })

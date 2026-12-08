@@ -1902,7 +1902,7 @@ test('interface settings toggle the device service directly and report save fail
 test('settings group small preferences by task, preserve deep links, and keep deployment separate', () => {
  const scope = {}
  vm.runInNewContext(source.slice(source.indexOf('  const settingsSections ='), source.indexOf('  function KodeSettings(')) + '\nthis.categories = settingsSections', scope)
- assert.deepEqual(Array.from(scope.categories, row => row[1]), ['账号与设备', '常规', '外观', 'Agent', '插件与集成', '手机与同步', '主机与服务'])
+ assert.deepEqual(Array.from(scope.categories, row => row[1]), ['账号与设备', '常规', '外观', 'Agent', '会话委派', '插件与集成', '手机与同步', '主机与服务'])
  assert.equal(scope.resolveSettingsSection('account'), 'account')
  assert.equal(scope.resolveSettingsSection('devices'), 'account')
  assert.equal(scope.resolveSettingsSection('notifications'), 'general')

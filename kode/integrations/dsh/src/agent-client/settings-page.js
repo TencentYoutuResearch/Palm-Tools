@@ -53,7 +53,7 @@
       h(Failure, { text: error }))
   }
   // Broad task categories; small preferences belong in a section within a page.
-  const settingsSections = [['account', '账号与设备'], ['general', '常规'], ['appearance', '外观'], ['agents', 'Agent'], ['integrations', '插件与集成'], ['mobile', '手机与同步'], ['ssh', '主机与服务']]
+  const settingsSections = [['account', '账号与设备'], ['general', '常规'], ['appearance', '外观'], ['agents', 'Agent'], ['delegation', '会话委派'], ['integrations', '插件与集成'], ['mobile', '手机与同步'], ['ssh', '主机与服务']]
   const settingsSectionAliases = { notifications: 'general', worktrees: 'general', personalization: 'appearance', devices: 'account' }
   function resolveSettingsSection(section) {
     const id = settingsSectionAliases[section] ?? section
@@ -93,6 +93,7 @@
             h(SelectField, { label: '配置主机', showLabel: false, value: agentHost, options, onChange: setAgentHost }))),
         h(Failure, { text: error }),
         h(AgentSettingsBody, { key: agentHost, sessions, slots, settingsHost: agentHost })),
+      delegation: () => h(DelegationSettingsBody),
       integrations: () => h(IntegrationSettingsBody, { host: 'local', hubHost: agentHost, hosts: hosts.hosts, slots, sessions }),
       general: () => h('div', { className: 'kode-settings-general' },
         h('div', { className: 'kode-settings-group' }, h(SessionBehaviorSettings, { host: 'local', slots })),
@@ -229,6 +230,9 @@
       onClick: () => desktop ? state.openDesktop() : state.operate(profile.id, available) },
     state.pending === profile.id ? (available ? '更新中…' : '检查中…') : action)
   }
+  function SettingsAddButton({ children, disabled, onClick }) {
+    return h(Button, { variant: 'outline', className: 'kode-agent-add', disabled, onClick }, h(IconPlusOutlineRegular, { size: 16 }), children)
+  }
   function AgentSettingsBody({ sessions, slots, settingsHost }) {
     const store = directory(undefined, settingsHost, true)
     const { data, busy, error } = useSyncExternalStore(store.subscribe, store.getSnapshot)
@@ -308,7 +312,7 @@
               h(Button, { size: 'sm', variant: 'outline', disabled: busy, 'aria-label': `编辑 ${p.name}`, 'aria-expanded': editing && draft.id === p.id, onClick: () => editing && draft.id === p.id ? setEditing(false) : edit(p) }, editing && draft.id === p.id ? '收起' : '编辑'), updateButton(p), accessButton(p))),
           updateStatus(p), modelEditor(p), editing && draft.id === p.id && h('div', { className: 'kode-agent-editor' }, editor))),
       ))),
-      h(Button, { variant: 'outline', className: 'kode-agent-add', disabled: busy || !data, onClick: () => edit(newDraft(data?.types)) }, h(IconPlusOutlineRegular, { size: 16 }), '添加 Agent'),
+      h(SettingsAddButton, { disabled: busy || !data, onClick: () => edit(newDraft(data?.types)) }, '添加 Agent'),
       editing && !draft.id && h('div', { className: 'kode-agent-editor' }, editor),
       accessProfile && h(CliAuthorizationDialog, { key: `${accessTarget.host}:${accessTarget.profileId}`, target: accessTarget, profile: accessProfile, onClose: () => setAccessTarget(null), onUpdate: cliAccess.update }),
       h(Modal, { open: deleting, title: `删除 ${draft.name}？`, className: 'kode-confirm-dialog', closeLabel: '关闭', onClose: () => setDeleting(false), description: '已有会话不受影响。', footer: h(React.Fragment, null, h(Button, { variant: 'outline', onClick: () => setDeleting(false) }, '取消'), h(Button, { variant: 'primary', disabled: busy, onClick: () => { void store.operate({ action: 'remove', profileId: draft.id }).then(async result => { if (result) { if (data?.selection?.provider === `kode-agent-${draft.id}`) await saveDefaultAgent(settingsHost, null); await store.load(); setDeleting(false); setEditing(false); setSaved(false) } }).catch(error => setFormError(error.message)) } }, '删除配置')) }, h(Failure, { text: error })),

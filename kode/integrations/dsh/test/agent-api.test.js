@@ -104,6 +104,11 @@ test('Agent configuration API admits only the dsh owner and preserves identity w
         { id: 'selected-model', ...(hint === 'selected-model' ? { reasoningEfforts: [{ id: 'high' }], defaultReasoningEffort: 'high' } : {}) },
       ]
     }
+    const modelProbe = await directory(`?configuration=1&profile_id=${two.profile.id}&model_hint=selected-model`)
+    assert.equal(acpHints.at(-1), 'selected-model')
+    assert.deepEqual(modelProbe.models.find(row => row.id === 'selected-model').reasoningEfforts, [{id:'high'}])
+    assert.equal(modelProbe.modelError, undefined)
+    acpHints.length = 0
     assert.equal((await request({action:'set-default-model',profileId:two.profile.id,model:'selected-model',reasoningEffort:'high'})).status,200)
     const acpConfiguration = await (await fetch(endpoint+`?configuration=1&profile_id=${two.profile.id}`,{headers:{'x-test-role':'owner'}})).json()
     assert.equal(acpConfiguration.modelError,undefined)

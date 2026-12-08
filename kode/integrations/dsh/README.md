@@ -536,6 +536,13 @@ permission policy (remote admission never grants full access), and submits the
 task as a durable peer message. The new helper can return its result to the
 requesting conversation. A persisted creation key prevents duplicate sessions
 or task replay; an uncertain submission requires inspecting the saved session.
+In Kode 设置 → 会话委派, add a responsibility, choose a built-in or custom
+Agent, and either follow its defaults or select a model and reasoning effort.
+The requesting model can read the enabled responsibilities in `delegationRoles`
+from `kode_sessions_list` and pass the matching `role_id` to
+`kode_sessions_create`. A role is resolved against the execution Host when
+the helper is created. Disabling it removes it from future choices.
+
 The optional `model` field selects an exact model advertised by that Agent (for
 example `agent: "CodeBuddy", model: "deepseek-v4.1-flash"`). The Host validates
 it before creating a session and returns the resolved `model`; unsupported models

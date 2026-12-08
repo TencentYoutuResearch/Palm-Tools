@@ -92,7 +92,7 @@ export class ProjectHosts {
     }
     return Promise.all([view('此计算机', 'local', nodes.local_node_id), ...this.hosts.map(host => view(host.name, 'ssh', nodes.hosts.find(node => normalize(node.ssh_host) === normalize(host.host))?.node_id))])
   }
-  view(current = 'local') { return { current, localRecoverySupported: localRecoverySupported(this.ctx, undefined, this.config), deploymentSupported: Boolean(this.config.backendClient), hosts: [{ id: 'local', name: '此计算机' }, ...this.hosts.map(({ id, name, host, port }) => ({ id, name, host, port, connected: this.portals.has(id) }))] } }
+  view(current = 'local') { return { current, delegationRolesSupported: true, localRecoverySupported: localRecoverySupported(this.ctx, undefined, this.config), deploymentSupported: Boolean(this.config.backendClient), hosts: [{ id: 'local', name: '此计算机' }, ...this.hosts.map(({ id, name, host, port }) => ({ id, name, host, port, connected: this.portals.has(id) }))] } }
   save() {
     this.saving = this.saving.then(async () => {
       if (this.document) { await this.document.write(this.hosts); return }
@@ -320,6 +320,7 @@ export class ProjectHosts {
       if (login.status !== 303 || !cookie) throw new Error('远端 dsh 认证失败，服务重启后请更新访问链接。')
       const capability = await fetch(`${tunnel.url}${PATH}`, { headers: { cookie }, signal: AbortSignal.timeout(10000) })
       if (!capability.ok) throw new Error('远端 dsh 需要安装同版本 @kode/dsh 插件，请先完成远端配置。')
+      const remoteView = await capability.json().catch(() => ({}))
       const upstream = new URL(tunnel.url), secret = randomBytes(32).toString('hex'), tickets = new Map()
       const cookieName = `kode_portal_${id.replace(/[^a-zA-Z0-9]/g, '')}`
       let origin
@@ -379,6 +380,7 @@ export class ProjectHosts {
         const response = await fetch(`${tunnel.url}/api/kode/session-import`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(tab), signal: AbortSignal.timeout(60000) })
         const value = await response.json(); if (!response.ok) throw new Error(value.error ?? 'Cannot import saved session'); return value
       }, createSession: async (input, signal) => {
+        if ((input.role_id || input.reasoning_effort) && remoteView?.delegationRolesSupported !== true) throw new Error('请先更新远端 Kode 插件，以支持按职责编排或指定推理强度。')
         const response = await fetch(`${tunnel.url}/api/kode/session-create`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(input), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000) })
         const value = await response.json(); if (!response.ok) throw new Error(value.error ?? 'Remote session creation failed'); return value
       }, operation: async input => {
@@ -419,7 +421,8 @@ export async function registerProjectHosts(ctx, config) {
     try {
       let body = ''; for await (const part of req) { body += part; if (Buffer.byteLength(body) > 65536) throw new Error('Request too large') }
       const creator = ctx.get('kodeSessionCreator'); if (!creator) throw new Error('Session creator unavailable')
-      json(res, 200, await creator.create(JSON.parse(body)))
+      const { delegationRoute, ...input } = JSON.parse(body)
+      json(res, 200, await creator.create(input, undefined, delegationRoute))
     } catch (error) { json(res, 400, { error: error.message }) }
   } }), 'kode.session-create-api')
   ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api/kode/transport', handler: async (req, res, peer) => {

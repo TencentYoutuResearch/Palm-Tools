@@ -51,6 +51,8 @@ pub struct DiscoveredModel {
     pub description: Option<String>,
     #[serde(default)]
     pub is_default: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -225,6 +227,9 @@ fn parse_codex_models(result: &Value) -> Vec<DiscoveredModel> {
                 .as_str()?
                 .to_string();
             Some(DiscoveredModel {
+                reasoning_efforts: m["supportedReasoningEfforts"].as_array().into_iter().flatten()
+                    .filter_map(|option| option["reasoningEffort"].as_str())
+                    .map(str::to_owned).collect(),
                 label: m
                     .get("displayName")
                     .and_then(Value::as_str)
@@ -315,6 +320,7 @@ fn parse_codebuddy_models(result: &Value) -> Vec<DiscoveredModel> {
                 .as_str()?
                 .to_string();
             Some(DiscoveredModel {
+                reasoning_efforts: Vec::new(),
                 label: m
                     .get("name")
                     .and_then(Value::as_str)
@@ -406,9 +412,15 @@ async fn discover_claude(backend: &str, command: &str) -> Result<ModelDiscoveryR
             ),
         });
     }
+    let efforts: Vec<String> = help.lines()
+        .find(|line| line.trim_start().starts_with("--effort "))
+        .into_iter().flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|word| matches!(*word, "low" | "medium" | "high" | "xhigh" | "max"))
+        .map(str::to_owned).collect();
     let models = ["default", "sonnet", "opus", "haiku"]
         .into_iter()
         .map(|id| DiscoveredModel {
+            reasoning_efforts: efforts.clone(),
             id: id.into(),
             label: id.into(),
             description: None,
@@ -535,6 +547,7 @@ fn parse_tclaude_models(text: &str) -> Vec<DiscoveredModel> {
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.:/[]".contains(&b))
         })
         .map(|id| DiscoveredModel {
+            reasoning_efforts: Vec::new(),
             id: id.into(),
             label: id.into(),
             description: None,
@@ -561,6 +574,7 @@ fn parse_cursor_models(text: &str) -> Vec<DiscoveredModel> {
                 .find_map(|suffix| label.strip_suffix(suffix))
                 .unwrap_or(label);
             Some(DiscoveredModel {
+                reasoning_efforts: Vec::new(),
                 id: id.into(),
                 label: label.into(),
                 description: None,
@@ -619,6 +633,7 @@ fn parse_antigravity_models(text: &str) -> Vec<DiscoveredModel> {
                 return None;
             }
             Some(DiscoveredModel {
+                reasoning_efforts: Vec::new(),
                 id: id.into(),
                 label: if label.is_empty() {
                     id.into()
@@ -790,6 +805,7 @@ printf '{"id":2,"result":{"data":[{"id":"%s","isDefault":true}]}}\n' "$KODE_MODE
         assert_eq!(
             models,
             vec![DiscoveredModel {
+                reasoning_efforts: Vec::new(),
                 id: "gpt-5.4".into(),
                 label: "GPT-5.4".into(),
                 description: Some("Fast".into()),

@@ -1,0 +1,208 @@
+  function DelegationRoleEditor({ role, profiles, busy, isNew, onSave, onRemove, onCancel }) {
+    const [draft, setDraft] = useState(() => ({
+      profileId: role.profileId || '',
+      name: role.name || '',
+      description: role.description || '',
+      model: role.model || '',
+      reasoningEffort: role.reasoningEffort || '',
+    }))
+    const store = directory(undefined, 'local', true, draft.profileId, draft.model || undefined)
+    const [confirm, setConfirm] = useState(false)
+    useEffect(() => { if (draft.profileId) void store.load() }, [store, draft.profileId])
+    const snap = useSyncExternalStore(store.subscribe, store.getSnapshot)
+    const data = snap.data || {}
+    const list = profiles || []
+    const models = (data.models || []).filter((m) => m && m.id !== 'default')
+    const current = models.find((m) => m.id === draft.model)
+    const efforts = (current && current.reasoningEfforts) || []
+    const loading = Boolean(draft.profileId && !snap.data && !snap.error)
+    const modelError = data.modelError || snap.error || null
+    const missingProfile = !!draft.profileId && !list.some((p) => p.id === draft.profileId)
+    const missingModel = !!draft.model && !current && !loading && !modelError
+    const missingEffort = !!draft.reasoningEffort && !efforts.some((e) => e.id === draft.reasoningEffort) && !loading && !modelError
+    const showEffort = !!draft.model && (efforts.length > 0 || !!draft.reasoningEffort)
+    const set = (patch) => setDraft((d) => Object.assign({}, d, patch))
+    const keep = (opts, value, text) => (value && !opts.some((o) => o.value === value) ? opts.concat([{ value, label: text }]) : opts)
+    const profileOptions = keep(list.map((p) => ({ value: p.id, label: p.name || p.id })), draft.profileId, draft.profileId + '（不可用）')
+    const modelOptions = keep([{ value: '', label: '跟随 Agent 默认' }].concat(models.map((m) => ({ value: m.id, label: m.displayName || m.name || m.id }))), draft.model, draft.model + '（不可用）')
+    const effortOptions = keep([{ value: '', label: '默认' }].concat(efforts.map((e) => ({ value: e.id, label: e.name || e.label || e.id }))), draft.reasoningEffort, draft.reasoningEffort + '（不可用）')
+    const canSave = !busy && !!draft.name.trim() && !!draft.description.trim() && !!draft.profileId && !missingProfile && (!draft.model || (!loading && !modelError && !missingModel && !missingEffort))
+    const submit = (e) => {
+      e.preventDefault()
+      const out = { id: role.id, enabled: role.enabled, profileId: draft.profileId, name: draft.name.trim(), description: draft.description.trim() }
+      if (draft.model) out.model = draft.model
+      if (draft.reasoningEffort) out.reasoningEffort = draft.reasoningEffort
+      if (canSave) void onSave(out)
+    }
+    const warn = []
+    if (modelError) warn.push(String(modelError))
+    if (missingProfile) warn.push('绑定的 Agent 已移除，请重新选择。')
+    if (missingModel) warn.push('此 Agent 已不提供所选模型。')
+    if (missingEffort) warn.push('当前推理强度不可用。')
+    return h('div', { className: 'kode-agent-editor' },
+      h('form', { className: 'kode-config-form', onSubmit: submit },
+        h('label', { className: 'kode-field' },
+          h('span', null, '职责名称'),
+          h('input', { type: 'text', autoFocus: true, value: draft.name, maxLength: 80, required: true, disabled: busy, 'aria-label': '职责名称', onChange: (e) => set({ name: e.target.value }) })),
+        h('label', { className: 'kode-field' },
+          h('span', null, '职责描述'),
+          h('textarea', { value: draft.description, maxLength: 1000, rows: 3, required: true, disabled: busy, 'aria-label': '职责描述', onChange: (e) => set({ description: e.target.value }) })),
+        h(SelectField, { label: 'Agent', value: draft.profileId, options: profileOptions, disabled: busy, onChange: (v) => set({ profileId: v, model: '', reasoningEffort: '' }) }),
+        h(SelectField, { label: '模型', value: draft.model, options: modelOptions, disabled: busy || loading, onChange: (v) => set({ model: v, reasoningEffort: '' }) }),
+        showEffort ? h(SelectField, { label: '推理强度', value: draft.reasoningEffort, options: effortOptions, disabled: busy, onChange: (v) => set({ reasoningEffort: v }) }) : null,
+        warn.length ? h('div', { className: 'kode-field', role: 'alert' },
+          h('span', null, warn.join('')),
+          modelError ? h(Button, { variant: 'outline', type: 'button', disabled: busy || loading, onClick: () => store.load(true) }, '重试') : null) : null,
+        h('div', { className: 'kode-settings-footer' },
+          !isNew ? (confirm
+            ? h(React.Fragment, null,
+              h(Button, { variant: 'outline', type: 'button', disabled: busy, onClick: () => onRemove(role) }, '确认删除'),
+              h(Button, { variant: 'outline', type: 'button', disabled: busy, onClick: () => setConfirm(false) }, '取消删除'))
+            : h(Button, { variant: 'outline', className: 'kode-delete', type: 'button', disabled: busy, onClick: () => setConfirm(true) }, '删除')) : null,
+          h(Button, { variant: 'outline', type: 'button', disabled: busy, onClick: onCancel }, '取消'),
+          h(Button, { variant: 'primary', type: 'submit', disabled: !canSave }, '保存职责'))))
+  }
+  function DelegationRoleToggle({ label, checked, disabled, onChange }) {
+    return h('label', { className: 'kode-package-toggle' },
+      h('input', { type: 'checkbox', role: 'switch', 'aria-label': label, checked, disabled, onChange: e => onChange(e.target.checked) }))
+  }
+  function DelegationSettingsBody() {
+    const reg = directory(undefined, 'local', true)
+    const snap = useSyncExternalStore(reg.subscribe, reg.getSnapshot)
+    const profiles = (snap.data && snap.data.profiles) || []
+    const [st, setSt] = useState({ roles: [], loading: true, error: '', stale: false, busy: false })
+    const [editing, setEditing] = useState(null)
+    const [draft, setDraft] = useState(null)
+    const guard = useRef(false)
+    const rev = useRef(null)
+    const active = useRef(null)
+
+    const apply = (d) => {
+      if (!Number.isSafeInteger(d?.revision) || !Array.isArray(d.roles)) throw new Error('职责配置读取失败，请重试。')
+      rev.current = d.revision
+      setSt((s) => ({ ...s, roles: d.roles || [], loading: false, error: '', stale: false }))
+    }
+
+    const load = async () => {
+      const ticket = active.current
+      rev.current = null
+      setEditing(null)
+      setDraft(null)
+      setSt((s) => ({ ...s, loading: true, error: '', stale: false }))
+      try {
+        const res = await fetchHost('/api/kode/delegation-roles', { method: 'GET', credentials: 'same-origin', cache: 'no-store', signal: ticket.signal }, 'local')
+        const result = await parseHostJson(res)
+        if (ticket.signal.aborted) return
+        if (!res.ok) throw new Error(result?.error || '读取职责失败，请重试。')
+        apply(result)
+      } catch (e) {
+        if (ticket.signal.aborted) return
+        setSt((s) => ({ ...s, loading: false, error: String((e && e.message) || e) }))
+      }
+    }
+
+    useEffect(() => {
+      const controller = new AbortController()
+      active.current = controller
+      void reg.load()
+      void load()
+      return () => controller.abort()
+    }, [reg])
+
+    const save = async (next) => {
+      if (guard.current || st.stale || st.loading || rev.current === null || !active.current || active.current.signal.aborted) return false
+      const ticket = active.current
+      guard.current = true
+      setSt((s) => ({ ...s, busy: true, error: '' }))
+      try {
+        const res = await fetchHost('/api/kode/delegation-roles', {
+          method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: ticket.signal,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ expectedRevision: rev.current, roles: next }),
+        }, 'local')
+        const result = await parseHostJson(res)
+        if (ticket.signal.aborted) return false
+        if (res.status === 409) {
+          setSt((s) => ({ ...s, stale: true }))
+          return false
+        }
+        if (!res.ok) throw new Error(result?.error || '保存职责失败，请重试。')
+        apply(result)
+        return true
+      } catch (e) {
+        if (ticket.signal.aborted) return false
+        setSt((s) => ({ ...s, error: String((e && e.message) || e) }))
+        return false
+      } finally {
+        guard.current = false
+        if (!ticket.signal.aborted) setSt((s) => ({ ...s, busy: false }))
+      }
+    }
+
+    const upsert = async (role) => {
+      const has = st.roles.some(r => r.id === role.id)
+      const ok = await save(has ? st.roles.map(r => r.id === role.id ? { ...role, enabled: r.enabled } : r) : [...st.roles, role])
+      if (ok) { setEditing(null); setDraft(null); }
+      return ok
+    }
+    const remove = async (id) => {
+      const ok = await save(st.roles.filter((r) => r.id !== id))
+      if (ok) setEditing(null)
+      return ok
+    }
+
+    const { roles, loading, error, stale, busy } = st
+    const blocked = busy || stale || rev.current === null
+    const cliName = (id) => {
+      const p = profiles.find((x) => x.id === id)
+      return p ? p.name || p.id : id || '未指定 CLI'
+    }
+
+    const row = role => {
+      const editingRole = editing === role.id
+      const profileMissing = snap.data && !profiles.some(profile => profile.id === role.profileId)
+      // Reuse a completed editor scan; opening the tab must not start every CLI.
+      const scanned = role.model && directory(undefined, 'local', true, role.profileId, role.model).getSnapshot().data
+      const model = scanned?.models?.find(item => item.id === role.model)
+      const modelMissing = scanned && !scanned.modelError && (!model || (role.reasoningEffort && !model.reasoningEfforts?.some(item => item.id === role.reasoningEffort)))
+      return h('li', { key: role.id, className: 'kode-agent-row' },
+        h('div', { className: 'kode-agent-row-head' },
+          h('div', { className: 'kode-agent-version-identity kode-delegation-identity' },
+            h('strong', { className: 'kode-agent-name' }, role.name),
+            h('span', { className: 'kode-config-note' }, role.description),
+            h('span', { className: 'kode-agent-version-line' },
+              h(SettingsTag, null, 'CLI · ' + cliName(role.profileId)),
+              h(SettingsTag, { tone: 'version' }, '模型 · ' + (role.model || '跟随默认')),
+              role.reasoningEffort && h(SettingsTag, null, '推理强度 · ' + role.reasoningEffort),
+              (profileMissing || modelMissing) && h(SettingsTag, { tone: 'warning' }, '需修复'))),
+          h('div', { className: 'kode-agent-row-actions' },
+            h(DelegationRoleToggle, { label: '启用' + role.name, checked: role.enabled, disabled: blocked,
+              onChange: enabled => save(roles.map(item => item.id === role.id ? { ...item, enabled } : item)) }),
+            h(Button, { size: 'sm', variant: 'outline', 'aria-label': (editingRole ? '收起' : '编辑') + role.name,
+              'aria-expanded': editingRole, disabled: blocked,
+              onClick: () => { setDraft(null); setEditing(editingRole ? null : role.id) } }, editingRole ? '收起' : '编辑'))),
+        editingRole && h(DelegationRoleEditor, {
+          key: role.id, role, profiles, busy: blocked, isNew: false,
+          onSave: upsert, onRemove: () => remove(role.id), onCancel: () => setEditing(null),
+        }))
+    }
+    return h('section', { className: 'kode-agent-settings', 'aria-label': '会话委派' },
+      h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconAgentPresetOutlineRegular }, '委派职责'),
+        loading ? h(SkeletonRows, { label: '正在读取职责', rows: 2 }) : h(React.Fragment, null,
+          (error || stale || snap.error) && h(React.Fragment, null,
+            h(Failure, { text: stale ? '职责配置已更新，请重新加载后编辑。' : error || snap.error }),
+            h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => { void reg.load(true); void load() } }, '重新加载')),
+          rev.current !== null && h('div', { className: 'kode-settings-card kode-agent-list-card' },
+            roles.length ? h('ul', { className: 'kode-agent-rows' }, roles.map(row))
+              : h('p', { className: 'kode-config-note' }, '暂无委派职责')))),
+      h(SettingsAddButton, {
+        disabled: loading || blocked || !!draft || !profiles.length || roles.length >= 64,
+        onClick: () => { setEditing(null); setDraft({ id: crypto.randomUUID(), name: '', description: '', profileId: profiles[0]?.id || '', enabled: true }) },
+      }, '添加职责'),
+      draft && h('div', { className: 'kode-settings-group' },
+        h('div', { className: 'kode-agent-row-head' }, h('strong', { className: 'kode-agent-version-identity' }, '新职责'),
+          h(DelegationRoleToggle, { label: '启用新职责', checked: draft.enabled, disabled: blocked,
+            onChange: enabled => setDraft(value => ({ ...value, enabled })) })),
+        h(DelegationRoleEditor, { key: draft.id, role: draft, profiles, busy: blocked, isNew: true,
+          onSave: upsert, onCancel: () => setDraft(null) })))
+  }

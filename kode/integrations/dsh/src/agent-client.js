@@ -30,6 +30,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include tapd-settings.js
   // @include memory-page.js
   // @include desktop-panels.js
+  // @include delegation-settings.js
   // @include settings-page.js
   // @include agent-appearance-and-model.js
   // @include workspace-sidebar.js

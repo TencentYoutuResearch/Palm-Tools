@@ -184,13 +184,17 @@ export function registerAgentApi(ctx, service) {
         const catalog = { groups: [] }
         if (query.get('refresh') === '1' && profile) adapter.invalidateModels?.(profileRoute(profile.id))
         const defaultPreference = configurationOnly && profile ? profiles.defaultModelFor?.(profile.id) : undefined
-        const modelHint = configurationOnly ? defaultPreference?.model ?? profile?.defaultModel : selection?.provider === profileRoute(profile?.id) ? selection.model : undefined
+        // ACP may only advertise effort options for the probed model. This
+        // read targets a profile independently of its saved default selection.
+        const probeModel = requestedProfileId ? query.get('model_hint') : null
+        if (probeModel !== null && (!probeModel.trim() || [...probeModel].length > 256 || /[\p{Cc}]/u.test(probeModel))) throw new Error('无效的模型标识。')
+        const modelHint = configurationOnly ? probeModel ?? defaultPreference?.model ?? profile?.defaultModel : selection?.provider === profileRoute(profile?.id) ? selection.model : undefined
         let models = [], modelError, defaultModelSelection
         const modelStarted = performance.now()
         try { if (!metadataOnly && profile && available(profile)) models = await modelsFor(profile, catalog, modelHint) } catch (error) { modelError = error.message }
         const modelsMs = Math.round(performance.now()-modelStarted)
         if (modelsMs >= 250) ctx.logger?.info?.('[kode-startup] agent-directory model-discovery ms=%d total_ms=%d type=%s', modelsMs, Math.round(performance.now()-started), profile?.type ?? 'none')
-        if (configurationOnly && profile && models.length) {
+        if (configurationOnly && !probeModel && profile && models.length) {
           try { defaultModelSelection = resolveDefaultSelection(models, defaultPreference, profile.defaultModel) }
           catch (error) { modelError = error.message }
         }

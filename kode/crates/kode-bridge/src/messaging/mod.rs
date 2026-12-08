@@ -16,6 +16,7 @@ mod extension_targets;
 mod handoff;
 mod integrations;
 pub mod agents;
+mod delegation_roles;
 mod codebuddy_registry;
 mod link;
 mod peers;

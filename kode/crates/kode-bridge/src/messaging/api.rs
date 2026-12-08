@@ -314,6 +314,7 @@ fn document_key(key: &str) -> Result<()> {
     if !matches!(
         key,
         "agents"
+            | super::delegation_roles::KEY
             | "ssh-hosts"
             | "session-index"
             | "session-tree"
@@ -338,6 +339,7 @@ async fn workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path(key)
 struct DocumentUpdate { expected_revision: u64, value: serde_json::Value }
 async fn save_workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path(key): Path<String>, Json(update): Json<DocumentUpdate>) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?; document_key(&key)?;
+    if key == super::delegation_roles::KEY { super::delegation_roles::validate(&update.value)?; }
     if key == "workspaces" { super::workspaces::validate(&update.value)?; }
     if key == "agents" {
         return Ok(Json(tokio::task::spawn_blocking(move || { let _gate=hub.gate.lock(); super::agents::save(&hub,update.expected_revision,update.value) }).await.map_err(anyhow::Error::from)??));

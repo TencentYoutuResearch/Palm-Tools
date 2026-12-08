@@ -9,6 +9,11 @@ export function resolveAdvertisedModel(models, requested) {
   throw new Error(matches.length ? '模型名称对应多个选项，请选择完整模型标识。' : '此 Agent 未公布该模型，请从模型列表重新选择。')
 }
 
+export function creationModelPreference(defaults, model, reasoningEffort) {
+  const preference = model === undefined ? defaults : { model }
+  return reasoningEffort === undefined ? preference : { ...preference, reasoningEffort }
+}
+
 /** Resolve one advertised new-session default, including both Fast transports. */
 export function resolveDefaultSelection(models, preference, fallbackModel) {
   const requested = preference?.model ?? fallbackModel ?? models.find(row => row.isDefault)?.id ?? models[0]?.id

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 test('blank handoffs stay hidden while explicit mobile creations remain idle across publications', async () => {
   const agents = new Map(), rows = [], publications = []
   let creates = 0, allocations = 0
-  const profile = { id: 'fixture', name: 'Fixture Claude', type: 'claude', defaultModel: 'fixture-model' }
+  const profile = { id: 'fixture', name: 'Fixture Claude', type: 'claude', executable: process.execPath, defaultModel: 'fixture-model' }
   const services = {
     agents: { get: id => agents.get(id) },
     workspaceRegistry: { resolveByPath: async () => ({ id: 'fixture-workspace' }) },
@@ -32,6 +32,15 @@ test('blank handoffs stay hidden while explicit mobile creations remain idle acr
   } }
   const bridge = new RuntimeBridge({ get: key => services[key] }, backend)
   const command = { id: 'handoff:fixture:create', kind: 'create_session', payload: { cwd: tmpdir(), backend_key: 'dsh:fixture' } }
+  assert.equal((await bridge.execute({ kind: 'backends' })).capabilities.delegationSelection, true)
+  for (const [override, error] of [
+    [{ backend_key: 'claude' }, /configuration unavailable/],
+    [{ model: 'missing' }, /no longer advertised/],
+    [{ reasoning_effort: 'invalid' }, /推理强度/],
+  ]) {
+    await assert.rejects(bridge.execute({ ...command, payload: { ...command.payload, strict_selection: true, ...override } }), error)
+  }
+  assert.equal(creates, 0)
   await assert.rejects(bridge.execute(command), /did not allocate.*identity/)
   const result = await bridge.execute(command)
   assert.equal(result.id, 101)

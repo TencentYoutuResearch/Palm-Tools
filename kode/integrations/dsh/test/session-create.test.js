@@ -1,14 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { installSessionCreator } from '../src/session-create.js'
+import { installSessionCreator, roleCatalogSummary } from '../src/session-create.js'
 import { backendProfile } from '../src/workbench-import.js'
 import { Session } from '@deepseek-ai/dsh-session'
 function fixture() {
   let state = null, revision = 0, creator, starts = 0
   const selections = [], createdIds = []
-  const permissions = [], client = { call: async (_path, update) => { if (!update) return { value: state && structuredClone(state), revision }; assert.equal(update.expected_revision, revision); state = structuredClone(update.value); return { value: state, revision: ++revision } } }
-  const binding = {}, profile = { id: 'worker', name: '远端代码助手', type: 'codex' }
+  const permissions = [], roles = []
+  const client = { call: async (path, update) => {
+    if (path.endsWith('/delegation-roles')) return { revision: 1, value: { version: 1, roles: structuredClone(roles) } }
+    if (!update) return { value: state && structuredClone(state), revision }
+    assert.equal(update.expected_revision, revision)
+    state = structuredClone(update.value)
+    return { value: state, revision: ++revision }
+  } }
+  const binding = {}, profile = { id: 'worker', name: '远端代码助手', type: 'codex', executable: process.execPath }
   const agent = { id: '', session: { header: { cwd: '/example/project' } },selectModel(value){ selections.push(value) }, followup: () => { starts++ }, ctx: { sessions: { flush: async () => {} } } }
   const services = {
     agents: { get: id => createdIds.includes(id) ? agent : undefined },
@@ -18,7 +25,7 @@ function fixture() {
     permissionPresets: { set: (_session, mode) => permissions.push(mode) },
   }
   installSessionCreator({ get: name => services[name], provide: (_name,value) => creator=value, effect() {} },client,'host.example')
-  return { create: (...args) => creator.create(...args), starts: () => starts, permissions, services, agent, selections, createdIds, state: () => structuredClone(state), seed: value => { state = structuredClone(value) } }
+  return { creator, roles, create: (...args) => creator.create(...args), starts: () => starts, permissions, services, agent, selections, createdIds, state: () => structuredClone(state), seed: value => { state = structuredClone(value) } }
 }
 test('creation retries share one durable identity and submit the task once', async () => {
   const h=fixture(), input={title:'问题排查',task:'请帮我检查环境',idempotency_key:'create-one'}
@@ -262,4 +269,69 @@ test('worktree option creates a managed worktree, binds session ownership and gr
   assert.equal(worktreeCalls.length, 1)
   // Changing worktree options with the same idempotency_key is rejected.
   await assert.rejects(creator.create({ ...input, worktree: { branch: 'feat/other' } }, readOnlySource()), /different task/)
+})
+
+
+test('delegation uses advertised roles and stable profile IDs, and retries preserve the selected route', async () => {
+  const h = fixture(), source = readOnlySource(), profile = h.services.kodeAgents.profiles.list()[0]
+  profile.env = { TOKEN: 'private' }
+  const role = { id: 'review', name: '代码评审', description: '审查代码改动', profileId: profile.id, model: 'real-model', reasoningEffort: 'high', enabled: true }
+  h.roles.push(role, { ...role, id: 'off', enabled: false }, { ...role, id: 'deleted', profileId: 'old-agent' })
+  h.services.kodeAgents.adapter.listModels = async () => [{ id: 'real-model', reasoningEfforts: [{ id: 'high' }] }]
+  const rows = await h.creator.catalog()
+  assert.deepEqual(rows.map(r => r.id), ['review'])
+  assert.equal(rows[0].agent, profile.name)
+  const hint = roleCatalogSummary(rows)
+  assert.match(hint, /代码评审/)
+  assert.doesNotMatch(hint, /private/)
+  const input = { title: 'MR-Review', task: '检查变更', idempotency_key: 'logical-task', role_id: 'review' }
+  let fail = true
+  h.services.sessionController.rename = async () => { if (fail) { fail = false; throw Error('retry rename') } }
+  await assert.rejects(h.create(input, source), /retry rename/)
+  role.enabled = false
+  profile.name = 'renamed'
+  const created = await h.create(input, source)
+  assert.equal(created.agent, 'renamed')
+  assert.equal(created.profile_id, profile.id)
+  assert.equal(created.model, 'real-model')
+  assert.equal(created.reasoning_effort, 'high')
+  assert.deepEqual(await h.create(input, source), created)
+  assert.deepEqual(await h.creator.catalog(), [])
+  assert.equal(h.createdIds.length, 1)
+  await assert.rejects(h.create({ ...input, idempotency_key: 'new' }, source), /role unavailable/i)
+  assert.throws(() => h.create({ ...input, agent: 'override' }, source), /role_id alone/)
+})
+
+test('delegation rejects missing models, unsupported efforts and conflicting explicit parameters before launch', async () => {
+  const h = fixture(), source = readOnlySource(), input = { title: 'Bug-Trace', task: 'inspect', idempotency_key: 'invalid' }
+  const role = { id: 'broken', name: '修复', description: '调查错误', profileId: 'worker', model: 'missing', enabled: true }
+  h.roles.push(role)
+  await assert.rejects(h.create({ ...input, role_id: role.id }, source), /no longer advertised/)
+  await assert.rejects(h.create({ ...input, idempotency_key: 'effort', model: 'real-model', reasoning_effort: 'unsupported' }, source), /未公布该推理强度/)
+  assert.throws(() => h.create({ ...input, reasoning_effort: 'high' }, source), /requires an explicit model/)
+  assert.equal(h.createdIds.length, 0)
+})
+
+test('SSH delegation takes the originating role, validates the target and pins the route on retry', async () => {
+  const origin = fixture(), target = fixture()
+  const role = { id: 'ops', name: '构建', description: '构建目标', profileId: 'worker', model: 'real-model', enabled: true }
+  origin.roles.push(role)
+  target.roles.push({ ...role, model: 'wrong-origin' })
+  const input = { title: 'Feat-Build', task: 'build', idempotency_key: 'remote-one', role_id: 'ops' }
+  const route = await origin.creator.roleForRemote(input, 'source', 'build-host')
+  assert.deepEqual(route, { id: 'ops', profileId: 'worker', model: 'real-model' })
+  role.enabled = false
+  assert.deepEqual(await origin.creator.roleForRemote(input, 'source', 'build-host'), route)
+  await assert.rejects(origin.creator.roleForRemote(input, 'source', 'different-host'), /different role or Host/)
+  await assert.rejects(origin.create({ ...input, requester: 'source' }), /different Host/)
+  const request = { ...input, requester: 'origin/source', permission: 'read-only' }
+  const result = await target.create(request, undefined, route)
+  assert.equal(result.model, 'real-model')
+  assert.equal(result.status, 'ready')
+  assert.equal(result.profile_id, 'worker')
+  assert.deepEqual(target.permissions, ['read-only'])
+  await assert.rejects(target.create({ ...request, idempotency_key: 'other' }, undefined, { ...route, profileId: 'no-such-target' }), /Agent configuration unavailable/)
+  target.services.kodeAgents.profiles.list()[0].executable = '/nonexistent/fake-role-cli'
+  await assert.rejects(target.create({ ...request, idempotency_key: 'absent-cli' }, undefined, route), /执行主机未找到/)
+  assert.equal(target.createdIds.length, 1)
 })

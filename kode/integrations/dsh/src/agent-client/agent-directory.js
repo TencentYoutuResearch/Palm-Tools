@@ -63,8 +63,8 @@
     return fetch(url, options)
   }
   const switchHost = (id, target) => { if (!transport) throw new Error('Kode 主机传输插件尚未就绪。'); return transport.select(id, target) }
-  async function call(body, sessionId, refresh = false, host, configurationOnly = false, profileId, metadataOnly = false) {
-    const response = await fetchHost(body ? API : `${API}?session_id=${encodeURIComponent(sessionId ?? '')}${refresh ? '&refresh=1' : ''}${configurationOnly ? '&configuration=1' : ''}${profileId ? `&profile_id=${encodeURIComponent(profileId)}` : ''}${metadataOnly ? '&metadata=1' : ''}`, {
+  async function call(body, sessionId, refresh = false, host, configurationOnly = false, profileId, modelHint, metadataOnly = false) {
+    const response = await fetchHost(body ? API : `${API}?session_id=${encodeURIComponent(sessionId ?? '')}${refresh ? '&refresh=1' : ''}${configurationOnly ? '&configuration=1' : ''}${profileId ? `&profile_id=${encodeURIComponent(profileId)}` : ''}${modelHint ? `&model_hint=${encodeURIComponent(modelHint)}` : ''}${metadataOnly ? '&metadata=1' : ''}`, {
       credentials: 'same-origin', cache: 'no-store', method: body ? 'POST' : 'GET',
       ...(body ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
     }, host)
@@ -87,8 +87,8 @@
   async function saveDefaultAgent(host, profile) {
     return call({ action: 'set-default', profileId: profile?.id ?? null }, undefined, false, host)
   }
-  function directory(id, host = transport?.current ?? 'local', configurationOnly = false, profileId) {
-    const key = `${host}:${configurationOnly ? `settings:${profileId ?? ''}` : id ?? ''}`
+  function directory(id, host = transport?.current ?? 'local', configurationOnly = false, profileId, modelHint) {
+    const key = `${host}:${configurationOnly ? `settings:${profileId ?? ''}` : id ?? ''}${modelHint ? `/model/${encodeURIComponent(modelHint)}` : ''}`
     if (!stores.has(key)) {
       let snapshot = { data: undefined, busy: false, error: '' }, pending, revision = 0
       const listeners = new Set(), publish = patch => { snapshot = { ...snapshot, ...patch }; for (const fn of listeners) fn() }
@@ -104,7 +104,7 @@
                 // The home picker and existing conversations can display Agent
                 // metadata while a cold CLI model probe runs independently.
                 if (!configurationOnly && !refresh && !snapshot.data) {
-                  const metadata = await call(undefined, id, false, host, false, undefined, true)
+                  const metadata = await call(undefined, id, false, host, false, undefined, undefined, true)
                   if (ticket === revision && metadata.modelsPending) {
                     publish({ data: metadata, error: '' })
                     if (typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-metadata-loaded' : 'default-agent-metadata-loaded')
@@ -114,7 +114,7 @@
                     break
                   }
                 }
-                const data = await call(undefined, id, refresh, host, configurationOnly, profileId)
+                const data = await call(undefined, id, refresh, host, configurationOnly, profileId, modelHint)
                 if (ticket === revision) { publish({ data, error: '' }); if (!configurationOnly && typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-model-loaded' : 'default-agent-model-loaded') }
                 break
               } catch (error) {

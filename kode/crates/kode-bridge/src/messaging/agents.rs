@@ -249,6 +249,25 @@ pub(super) fn catalog(hub: &Hub) -> Result<Catalog> {
     Ok(catalog)
 }
 
+/// Resolve an exact active profile ID. desktop_ids retains old IDs after
+/// deletion, so the mapping by itself cannot establish a current identity.
+pub(super) fn desktop_profile_key(hub: &Hub, id: &str) -> Result<String> {
+    let value = hub.store.document("agents")?["value"].take();
+    let catalog = catalog_value(&value)?;
+    let persisted = value["profiles"].as_array().into_iter().flatten().any(|p| p["id"] == id);
+    let key = if persisted {
+        catalog.ids.get(id).map(String::as_str)
+    } else {
+        // DSH synthesizes these built-ins before saving its first Agent document.
+        id.strip_prefix("builtin-").filter(|k| matches!(*k, "claude" | "codex" | "cursor" | "codebuddy" | "antigravity"))
+    }.with_context(|| format!("delegation Agent profile '{id}' is unavailable in the desktop runtime"))?;
+    let key = catalog.canonical_key(key);
+    if !catalog.backends.get(key).is_some_and(BackendConfig::is_enabled) {
+        bail!("delegation Agent profile '{id}' is not enabled in the desktop runtime")
+    }
+    Ok(key.to_owned())
+}
+
 fn catalog_value(value: &Value) -> Result<Catalog> {
     let mut backends: HashMap<String, BackendConfig> =
         serde_json::from_value(value["desktop_backends"].clone())?;
