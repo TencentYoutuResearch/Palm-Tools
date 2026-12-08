@@ -25,6 +25,9 @@ const PUBLISH_BATCH_MAX_BYTES = 2 * 1024 * 1024
 const PUBLISH_EVENT_MAX_BYTES = 1536 * 1024
 const PUBLISH_CHUNK_MAX_EVENTS = 128
 const COLD_INSPECT_CONCURRENCY = 4
+/** How long a creation may wait for a cold model catalog before going ahead
+ *  with the requested model and letting the probe finish in the background. */
+const CREATE_MODEL_WAIT_MS = 1500
 const TRUNCATED_SUFFIX = '\n...[truncated for sync]'
 const textOf = content => (content ?? []).filter(part => part.type === 'text').map(part => part.text).join('\n')
 
@@ -549,9 +552,31 @@ export class RuntimeBridge {
       const preference = payload.model
         ? { model: payload.model, reasoningEffort: payload.reasoning_effort }
         : runtime.profiles.defaultModelFor?.(profile.id)
-      const models = await runtime.adapter.listModels(provider, profile, preference?.model ?? profile.defaultModel)
-      const selection = resolveDefaultSelection(models, preference, profile.defaultModel), model = selection.model
-      const selectedModel = models.find(row => row.id === model), route = { provider, model, ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}) }
+      const hint = preference?.model ?? profile.defaultModel
+      // Creating a conversation must not wait for a cold native CLI probe.
+      // Reuse a catalog this Host already read; otherwise give the probe a short
+      // window (it usually answers at once from a warm Host), then continue with
+      // the requested/default model as a provisional route and let the probe
+      // finish in the background. The first turn resolves the advertised model
+      // and fails there if it is unknown.
+      let models = (await runtime.adapter.warmModels?.(provider, profile, hint)) ?? null
+      if (!models && hint) {
+        const pending = Promise.resolve(runtime.adapter.listModels?.(provider, profile, hint))
+        pending.catch(error => { this.ctx.logger?.warn?.('Kode runtime: warming the model catalog after create_session failed: %s', error.message) })
+        models = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => resolve(null), CREATE_MODEL_WAIT_MS).unref?.() ?? setTimeout(() => resolve(null), CREATE_MODEL_WAIT_MS)
+          pending.then(value => { clearTimeout(timer); resolve(value) }, error => { clearTimeout(timer); reject(error) })
+        })
+      } else if (!models) {
+        // Neither the caller nor the profile names a model: the probe is the
+        // only way to know what this Agent advertises.
+        models = await runtime.adapter.listModels(provider, profile, undefined)
+      }
+      const selection = models ? resolveDefaultSelection(models, preference, profile.defaultModel) : null
+      const selectedModel = selection ? models.find(row => row.id === selection.model) : undefined
+      const route = selection
+        ? { provider, model: selection.model, ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}) }
+        : { provider, model: hint, ...(preference?.reasoningEffort ? { reasoningEffort: preference.reasoningEffort } : {}) }
       const registry = this.service('workspaceRegistry')
       const workspace = await registry.resolveByPath(payload.cwd) ?? await registry.create(payload.cwd)
       // The backend request id also names the session. An uncertain creation is
@@ -571,23 +596,12 @@ export class RuntimeBridge {
         agent = await factory.promote(agent, route)
       }
       agent.selectModel(route)
-      if (selection.fast !== undefined && selectedModel.fastCapability.transport !== 'model-variant') appendFastPreference(agent.session, route, selection.fast, selectedModel.fastCapability.tier)
+      if (selection?.fast !== undefined && selectedModel?.fastCapability?.transport !== 'model-variant') appendFastPreference(agent.session, route, selection.fast, selectedModel.fastCapability.tier)
       await runtime.profiles.bind(agent.id, profile.id); runtime.recordBinding(agent, profile)
       if (typeof payload.title === 'string' && payload.title.trim()) {
         await controller.rename?.({ sessionId: agent.id, title: payload.title.trim().slice(0, 120) }).catch(() => {})
       }
       await agent.ctx.sessions.flush(agent.session)
-      // The conversation is already durable here. A full-directory publish is
-      // best effort: the periodic publish retries it, and failing the command
-      // because an unrelated conversation's publication was rejected would
-      // report an error to the caller even though the session exists. The
-      // backend cannot replay a failed dsh creation on the same Host boot, so
-      // only the small reservation publish below is mandatory.
-      try { await this.publish() }
-      catch (error) {
-        if (this.stop.signal.aborted) throw error
-        this.ctx.logger?.warn?.('Kode runtime: publishing after create_session failed; the directory will be republished: %s', error.message)
-      }
       let publicId = this.ids.get(created.sessionId)
       if (!Number.isSafeInteger(publicId) || publicId <= 0) {
         const row = (await controller.list({})).items.find(row => row.sessionId === created.sessionId)
@@ -604,6 +618,14 @@ export class RuntimeBridge {
         // next publish then reloads it from the backend, including this DTO.
         this.known?.set(created.sessionId, dto)
       }
+      // Refresh the directory in the background. The conversation is durable
+      // and routable already; a full pass over a large history must not make
+      // the caller wait, and the periodic publish retries it if it fails.
+      this.dirty = true
+      void this.publish().catch(error => {
+        if (this.stop.signal.aborted) return
+        this.ctx.logger?.warn?.('Kode runtime: publishing after create_session failed; the directory will be republished: %s', error.message)
+      })
       return { id: publicId, runtime_session_id: created.sessionId }
     }
     if (kind === 'bot_run') {

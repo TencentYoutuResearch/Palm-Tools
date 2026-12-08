@@ -208,3 +208,31 @@ test('cold model discovery completes while skill discovery is still pending', as
     await rm(root, { recursive: true, force: true })
   }
 })
+
+// Creating a conversation used to spawn a second native CLI purely because the
+// catalog was keyed by directory: the creation probe ran in one cwd and the
+// command mount probed the session cwd. One configuration now has one probe.
+test('one native probe serves every directory and commands are classified per directory', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-shared-catalog-')), other = await mkdtemp(join(tmpdir(), 'kode-shared-catalog-b-'))
+  const profiles = await new AgentProfiles(join(root, 'agents.json')).open([
+    { id: 'codex', name: 'Codex', type: 'codex', executable: process.execPath, args: [fixture] },
+    { id: 'codex-b', name: 'Codex B', type: 'codex', executable: process.execPath, args: [fixture] },
+  ])
+  const adapter = new AgentRuntimeAdapter({}, profiles)
+  const modelQuery = t.mock.method(CodexSession.prototype, 'listModels', async () => ([{ id: 'fixture' }]))
+  t.mock.method(CodexSession.prototype, 'listSkills', async () => ({ skills: [], errors: [] }))
+  try {
+    const first = await adapter.capabilities(profileRoute('codex'), profiles.get('codex'), root, 'fixture')
+    const second = await adapter.capabilities(profileRoute('codex'), profiles.get('codex'), other, 'fixture')
+    assert.equal(modelQuery.mock.callCount(), 1, 'a different directory must reuse the same probe')
+    assert.deepEqual(first.models, second.models)
+    const warm = await adapter.warmModels(profileRoute('codex'), profiles.get('codex'), 'fixture')
+    assert.equal(warm.length, first.models.length, 'a warm catalog is returned without probing')
+    // Codex ignores the model hint: one handshake advertises every model.
+    assert.equal((await adapter.warmModels(profileRoute('codex'), profiles.get('codex'), 'other-hint')).length, warm.length)
+    assert.equal(await adapter.warmModels(profileRoute('codex-b'), profiles.get('codex-b'), 'fixture'), null, 'a configuration never probed has no warm catalog')
+  } finally {
+    await adapter.close()
+    await rm(root, { recursive: true, force: true }); await rm(other, { recursive: true, force: true })
+  }
+})

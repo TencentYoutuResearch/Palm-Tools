@@ -95,7 +95,10 @@ export class BackendAgentProfiles extends AgentProfiles {
   update(operation) {
     const task = this.chain.then(async () => {
       await this.reload()
-      const state = { ...structuredClone(this.sharedState), version: 1, modelDefaults: structuredClone(this.modelDefaults), profiles: this.list(), bindings: structuredClone(this.bindings) }
+      // Shallow spread of the shared fields; the three collections are replaced
+      // by the private copies below, so this document is cloned once per write
+      // instead of twice.
+      const state = { ...this.sharedState, version: 1, modelDefaults: structuredClone(this.modelDefaults), profiles: this.list(), bindings: structuredClone(this.bindings) }
       const result = operation(state)
       this.adopt(await this.document.write(state))
       return structuredClone(result)

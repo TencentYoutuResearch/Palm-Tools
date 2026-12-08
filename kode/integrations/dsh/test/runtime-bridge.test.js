@@ -842,3 +842,50 @@ test('versioned setup-only cold sessions are cached across passes until updatedA
   await bridge.publish()
   assert.equal(reads, 2)
 })
+
+// Creating a conversation used to wait for a cold native CLI probe (up to its
+// 45s timeout) and then for a full-directory publish over every history. Both
+// belong off the caller's path: the requested model is a provisional route and
+// the directory refreshes in the background.
+test('create_session does not wait for a cold model probe or a full directory publish', async () => {
+  const profile = { id: 'worker', name: 'Worker', type: 'codex', defaultModel: 'slow-model' }
+  const rows = [], agents = [], selections = []
+  const services = {
+    kodeAgents: {
+      profiles: { list: () => [profile], sharedState: { desktop_ids: {} }, bind: async () => {}, binding: () => ({ profile }) },
+      hasRuntime: () => true, recordBinding() {},
+      adapter: {
+        warmModels: async () => null,
+        // A cold probe that never settles: creation must not await it.
+        listModels: () => new Promise(() => {}),
+      },
+    },
+    agents: { get: id => agents.find(agent => agent.id === id) },
+    workspaceRegistry: { resolveByPath: async () => ({ id: 'workspace' }) },
+    sessionController: {
+      create: async ({ sessionId }) => {
+        const agent = { id: sessionId, status: 'idle', session: { snapshotEvents: () => [], header: { cwd: tmpdir() }, append() {} }, selectModel: route => selections.push(route), ctx: { sessions: { flush: async () => {} } } }
+        agents.push(agent); rows.push({ sessionId, cwd: tmpdir(), blank: true })
+        return { sessionId }
+      },
+      resolveAgent: async id => ({ agent: agents.find(agent => agent.id === id) }),
+      list: async () => ({ items: rows }),
+    },
+  }
+  let publishes = 0
+  const backend = { call: async (path, body) => {
+    if (path.endsWith('/sessions')) return { sessions: [] }
+    publishes++
+    return { sessions: body.sessions.map(row => ({ session_id: row.session_id, id: 100 })) }
+  } }
+  const bridge = new RuntimeBridge({ get: key => services[key], logger: { warn() {} } }, backend)
+  // A directory pass that never finishes must not hold the command open.
+  bridge.publish = () => new Promise(() => {})
+  const started = Date.now()
+  const result = await bridge.execute({ id: 'cold-create', kind: 'create_session', payload: { backend_key: 'dsh:worker', cwd: tmpdir() } })
+  const elapsed = Date.now() - started
+  assert.equal(result.id, 100)
+  assert.ok(elapsed < 4000, `creation waited ${elapsed}ms for a cold probe`)
+  assert.deepEqual(selections, [{ provider: 'kode-agent-worker', model: 'slow-model' }], 'the requested model is the provisional route')
+  assert.equal(publishes, 1, 'only the routing reservation is on the caller path')
+})
