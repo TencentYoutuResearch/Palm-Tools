@@ -37,6 +37,7 @@ export class CodexSession {
         }
         return
       }
+      if (this.threadId && message.params?.threadId === this.threadId && message.method === 'thread/name/updated') this.handlers.title?.(message.params.threadName)
       for (const child of codexSubagents(message.params?.item)) this.observeSubagent(child)
       if (message.method === 'thread/goal/updated' || message.method === 'thread/goal/cleared') this.handlers.goal?.(message.method.endsWith('/cleared') ? null : message.params.goal)
       if (message.method === 'thread/goal/cleared' || message.method === 'thread/goal/updated' && message.params.goal.status !== 'active') this.goalStopped = true
@@ -290,6 +291,11 @@ export class CodexSession {
     catch (error) { if (error.rpcCode === -32601) this.steeringUnsupported = true; throw error }
     if (result.turnId !== expectedTurnId) throw new Error('原生插入结果的轮次不匹配，投递状态不确定。')
     return result
+  }
+  async sampleTitle(expectedTurnId, instruction) {
+    const { text } = await this.rpc.request('thread/sample', { threadId: this.threadId, expectedTurnId,
+      prompt: `${instruction} Return only the title text.`, disableMcp: true }, { signal: this.lifetime.signal, timeoutMs: 45000 })
+    return text
   }
   async rename(name, signal) { await this.initialize(signal); await this.rpc.request('thread/name/set', { threadId: this.threadId, name }, { signal }) }
   async listSkills(signal) {

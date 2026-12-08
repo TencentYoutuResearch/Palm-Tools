@@ -16,6 +16,13 @@ if (process.argv.includes('--input-format')) {
   await new Promise(resolve => lines.on('close', resolve))
   process.exit(0)
 }
+if (process.argv.includes('--print')) {
+  const args = process.argv.slice(2)
+  const input = await Array.fromAsync(process.stdin)
+  if (!input.join('').startsWith('SUGGEST_NAME') || !args.includes('--no-session-persistence') || args[args.indexOf('--tools') + 1] !== '' || !args[args.indexOf('--system-prompt') + 1].includes('workspace naming convention')) process.exit(1)
+  process.stdout.write('Bug-Workspace Selection')
+  process.exit(0)
+}
 const app = agent({ name: 'kode-acp-fixture' })
 let sessionId = 'same-native-session'
 const clients = new Map(), pending = new Map()
@@ -85,6 +92,11 @@ app.onRequest('session/prompt', async ({ params, client, signal }) => {
   const waiting = text.includes('WAIT') ? new Promise(resolve => { pending.set(params.sessionId, resolve); signal.addEventListener('abort', () => resolve(), { once: true }) }) : undefined
   if (process.env.KODE_ACP_PROMPT_LOG_DELAY) await new Promise(resolve => setTimeout(resolve, Number(process.env.KODE_ACP_PROMPT_LOG_DELAY)))
   await record('session/prompt', params)
+  if (text === 'NATIVE_TITLE') {
+    await client.notify('session/update', { sessionId, update: { sessionUpdate: 'session_info_update', title: text } })
+    await client.notify('session/update', { sessionId, update: { sessionUpdate: 'session_info_update', title: 'Workspace Selection' } })
+  }
+  if (text === 'ACP_SUGGEST') await clients.get('kode').callTool({ name: 'kode_name_session', arguments: { title: 'Bug-Workspace Selection' } })
   if (params.sessionId === process.env.KODE_ACP_OVERSIZED_HISTORY_SESSION) throw RequestError.internalError({}, 'Prompt is too long')
   if (text.includes('NATIVE_SUBAGENTS')) {
     const notify = update => client.notify('session/update', { sessionId, update })

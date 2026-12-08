@@ -25,6 +25,7 @@ import { dismissHandler } from './review-dismiss.js'
 import { registerReviewStatusApi } from './review-status-api.js'
 import { registerDshUsageRecorder } from './dsh-usage-recorder.js'
 import { registerModelUsageApi, registerModelQuotaApi } from './model-usage-api.js'
+import { installHarnessTitles } from './harness-session-title.js'
 import { installSessionCreator, sessionNamingPolicy } from './session-create.js'
 import { WeComBridge, registerWeComApi, wecomTools, runWeComTool } from './wecom-bridge.js'
 import { installWeComReplyStreams } from './wecom-reply-stream.js'
@@ -58,6 +59,7 @@ export async function apply(ctx, config = {}) {
   if (!token) throw new Error('kode requires tokenFile or KODE_BRIDGE_TOKEN on the dsh Host')
   const admin = new BackendClient(runtimeConfig.url, token)
   ctx.provide?.('kodeBackend', admin)
+  ctx.inject?.(['llm', 'sessionTitle', 'agents'], scope => scope.effect(() => installHarnessTitles(scope, admin), 'kode.harness-session-titles'))
   const backend = await connectBackend(admin, runtimeConfig)
   ctx.effect(() => backend.close, 'kode.backend-lifetime')
   ctx.effect(() => registerDshUsageRecorder(ctx), 'kode.dsh-usage-recorder')

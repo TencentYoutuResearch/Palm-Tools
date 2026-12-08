@@ -1,6 +1,6 @@
 import { readSessionList } from './session-list-read.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
-import { freshImportIdentity, savedImportIdentity } from './saved-session-state.js'
+import { freshImportIdentity, savedImportIdentity, syncOpenSessionTitle } from './saved-session-state.js'
 import { savedSessionProfile } from './saved-session-profile.js'
 /** Kode saved CLI sessions: import display history once, retain the original native thread. */
 import { BackendDocument } from './backend-state.js'
@@ -66,10 +66,10 @@ export async function importBackendProfiles(client, profiles) {
   }
   return catalog
 }
-export async function saveNativeTab(client, profiles, agent, title, { renameNative } = {}) {
+export async function saveNativeTab(client, profiles, agent, title, { renameNative, syncNativeTitle } = {}) {
   const binding = profiles.binding(agent.id)
   if (!binding?.threadId || binding.profile.type === 'dsh') return
-  return saveNativeTabs(client, profiles, [{ agent, title, renameNative, binding }])
+  return saveNativeTabs(client, profiles, [{ agent, title, renameNative, syncNativeTitle, binding }])
 }
 
 async function saveNativeTabs(client, profiles, entries, signal) {
@@ -102,11 +102,12 @@ async function saveNativeTabs(client, profiles, entries, signal) {
       }
     }
     if (failed) throw failed
-    return
+    return entries.every(entry => !entry.titlePending)
   }
 }
 
-async function updateNativeTab(client, catalog, state, binding, { agent, title, renameNative }) {
+async function updateNativeTab(client, catalog, state, binding, entry) {
+  const { agent, title, renameNative, syncNativeTitle } = entry
   const profile = binding.profile
   const named = profile.id.startsWith('kode-') ? profile.id.slice(5) : profile.name
   const matches = Object.keys(catalog.backends ?? {}).filter(key => catalog.backends[key].command === profile.executable)
@@ -122,10 +123,16 @@ async function updateNativeTab(client, catalog, state, binding, { agent, title, 
   const model=agent.session.requestHeader()?.config?.model
   const updatedAt = agent.updatedAt ?? agent.session.snapshotEvents?.().at(-1)?.time ?? saved?.updated_at ?? state.native_sessions[index]?.updated_at
   const row = { ...(Number.isFinite(updatedAt) && updatedAt > 0 ? { updated_at: updatedAt } : {}), backend_key: backend, agent_id: profile.id, title: title?.trim() || saved?.title || state.native_sessions[index]?.title || '未命名会话', title_pinned: true, cwd: agent.session.header.cwd, session_id: binding.threadId, dsh_session_id: agent.id, ...(model?{model}:{}), transport_kind: 'pty', endpoint_id: null }
-  if (profile.type === 'claude' && row.title !== '未命名会话' && (state.native_sessions[index]?.session_id !== binding.threadId || state.native_sessions[index]?.native_title !== row.title)) {
-    await renameNative?.(row.title)
-    const result = await client.call('/api/v1/messaging/workbench/native-title', { backend_key: backend, session_id: binding.threadId, cwd: row.cwd, title: row.title })
-    if (result.updated) row.native_title = row.title
+  const protocol = profile.protocol ?? profile.type
+  if ((syncNativeTitle ?? protocol === 'claude') && title?.trim() && row.title !== '未命名会话' && (state.native_sessions[index]?.session_id !== binding.threadId || state.native_sessions[index]?.native_title !== row.title)) {
+    // A bound app-server knows its exact profile and native thread, including custom Codex homes.
+    const renamed = await renameNative?.(row.title)
+    if (protocol === 'codex' && renamed) row.native_title = row.title
+    else {
+      const result = await client.call('/api/v1/messaging/workbench/native-title', { backend_key: backend, session_id: binding.threadId, cwd: row.cwd, title: row.title })
+      if (result.updated) row.native_title = row.title
+      entry.titlePending = result.supported === true && !result.updated
+    }
   }
   const pendingAvatars = state.presentation?.sessionAvatars
   let consumedAvatar = false
@@ -137,9 +144,10 @@ async function updateNativeTab(client, catalog, state, binding, { agent, title, 
       consumedAvatar = true
     }
   }
+  const openTitleChanged = syncNativeTitle && syncOpenSessionTitle(state, row)
   const previous = state.native_sessions[index]
   const staleCopies = replaced.length > 0 && state.native_sessions.some(isReplaced)
-  if (previous && !consumedAvatar && !staleCopies && Object.keys(row).every(key => previous[key] === row[key])) return false
+  if (previous && !openTitleChanged && !consumedAvatar && !staleCopies && Object.keys(row).every(key => previous[key] === row[key])) return false
   if (previous) state.native_sessions[index] = { ...previous, ...row }
   else state.native_sessions.push(row)
   if (staleCopies) state.native_sessions = state.native_sessions.filter(tab => !isReplaced(tab))

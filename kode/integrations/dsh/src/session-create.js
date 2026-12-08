@@ -31,6 +31,14 @@ export function sessionNamingPolicy(settings) {
   return { prompt: settings?.session_naming_prompt?.trim() || defaultTitlePrompt, maxWords: maxTitleWords }
 }
 
+export function shortenGeneratedTitle(title) {
+  const words = Array.from(titleWords.segment(title)).filter(segment => segment.isWordLike)
+  if (!words.length) return ''
+  if (words.length <= maxTitleWords) return title
+  const last = words[maxTitleWords - 1]
+  return title.slice(0, last.index + last.segment.length)
+}
+
 function validateAgentTitle(title) {
   const count = Array.from(titleWords.segment(title)).filter(segment => segment.isWordLike).length
   if (count < 1 || count > maxTitleWords || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(title)) {

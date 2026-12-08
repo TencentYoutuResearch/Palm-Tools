@@ -1979,7 +1979,7 @@ test('session naming shows the effective rule, edits it in place, saves and rest
   let view = render()
   assert.equal(findNode(view, node => node.type === 'pre').children[0], defaultPrompt)
   assert.match(visibleText(view), /自定义会话命名规则/); assert.doesNotMatch(visibleText(view), /Agent 会话命名/)
-  assert.match(visibleText(view), /默认/); assert.match(visibleText(view), /用于 Agent 创建的会话 · 最多 4 词/)
+  assert.match(visibleText(view), /默认/); assert.match(visibleText(view), /用于新会话的 AI 命名 · 最多 4 词/)
   assert.equal(findNode(view, node => node.type === 'textarea'), undefined)
   // Edit state starts from the effective rule; unchanged text cannot be saved.
   button(view, '编辑规则').props.onClick()

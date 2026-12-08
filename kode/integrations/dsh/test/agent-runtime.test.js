@@ -259,3 +259,25 @@ test('selected Agent model discovery bypasses a saturated global catalog', async
     assert.equal(started.has('four'), false)
   } finally { gate.resolve(); await Promise.allSettled(broad); await adapter.close(); await rm(root, { recursive: true, force: true }) }
 })
+
+test('native title sync skips prompt fallbacks and retries a pre-binding rename after the first native turn', async () => {
+  const received = [], binding = { profile: { id: 'team-codex', type: 'codex' } }
+  let listener
+  const ctx = { on: (_, callback) => { listener = callback }, logger: { warn: assert.fail } }
+  const adapter = new AgentRuntimeAdapter(ctx, { binding: () => binding }, {
+    onThread: async (_, title) => { received.push(title); return true },
+  })
+  const session = { id: 'dsh-id' }
+  const update = (title, kind) => listener(session, { type: 'session/title', data: { title, source: { kind } } })
+  update('Initial prompt', 'fallback')
+  update('User selected', 'user')
+  assert.deepEqual(received, [])
+  binding.threadId = 'native-id'
+  listener(session, { type: 'turn/end' })
+  await adapter.titleUpdates.get(session.id)
+  update('Generated title', 'provider')
+  await adapter.titleUpdates.get(session.id)
+  listener(session, { type: 'turn/end' })
+  await adapter.titleUpdates.get(session.id)
+  assert.deepEqual(received, ['User selected', 'Generated title'])
+})
