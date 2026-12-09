@@ -217,6 +217,33 @@ async fn archived_legacy_gui_tabs_need_no_adapter_and_are_restorable_without_los
     assert_eq!(s.hub.store.document("session-index").unwrap()["value"]["gui"]["tabs"].as_array().unwrap().len(),1);
 }
 
+/// Registration happens inside `runtime_publish`; the restart regression must
+/// go through HTTP so it also covers `store.register` / `kode:runtime:gui`.
+#[tokio::test]
+async fn gui_restart_reuses_runtime_principal_without_duplicate_registration() {
+    let s = server("gui-restart", vec![]).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/runtime/publish", s.url);
+    let publish = |pid: u64, aliases: Vec<&str>| {
+        let dto = json!({"status":"idle","backend_key":"codex","session_uuid":"uuid-restart","title":"Commit Code","native_runtime_id":1,"native_process_id":pid,"cwd":"/tmp/example"});
+        json!({"runtime":"gui","boot_id":"gui-test","sessions":[{
+            "session_id":"gui:codex:uuid-restart","aliases":aliases,"dto":dto,"events":[]
+        }]})
+    };
+    let first: Value = client.post(&url).bearer_auth("admin-test")
+        .json(&publish(111, vec!["gui:111:1"]))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let second: Value = client.post(&url).bearer_auth("admin-test")
+        .json(&publish(222, vec!["gui:222:2"]))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(first["sessions"][0]["id"], second["sessions"][0]["id"]);
+    let principals: Vec<_> = s.hub.store.sessions().unwrap().into_iter()
+        .filter(|row| row.address.session_id.starts_with("kode:runtime:gui:"))
+        .collect();
+    assert_eq!(principals.len(), 1, "one principal for one restored tab");
+    assert_eq!(s._ctx.runtimes.snapshots().len(), 1);
+}
+
 #[tokio::test]
 async fn runtime_directory_applies_archive_without_losing_history_or_identity() {
     let s = server("runtime-archive", vec![]).await;

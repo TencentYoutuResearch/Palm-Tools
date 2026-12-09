@@ -1493,7 +1493,7 @@ async fn create_session(
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("/"));
     if std::env::var("KODE_GUI_RUNTIME").as_deref() == Ok("1") {
-        session_mcp::reserve_gui_session(id, &req.backend_key, &cwd, req.model.as_deref())
+        session_mcp::reserve_gui_session(id, &req.backend_key, &cwd, req.model.as_deref(), req.resume_session_uuid.as_deref())
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     }
