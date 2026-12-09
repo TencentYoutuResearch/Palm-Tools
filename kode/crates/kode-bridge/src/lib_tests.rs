@@ -1249,6 +1249,7 @@ fn peer_link_token_rest_whitelist_is_path_scoped() {
         "/api/v1/fs/list",
         "/api/v1/worker/inventory",
         "/api/v1/workspaces",
+        "/api/v1/shells/1/snapshot",
     ] {
         assert!(peer_path_allowed(path), "allow {path}");
     }

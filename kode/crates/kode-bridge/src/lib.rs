@@ -1337,6 +1337,7 @@ fn peer_path_allowed(path: &str) -> bool {
         "/api/v1/memory",
         "/api/v1/model-usage",
         "/api/v1/model-quota",
+        "/api/v1/shells",
     ]
     .iter()
     .any(|base| {

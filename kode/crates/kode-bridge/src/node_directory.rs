@@ -346,7 +346,13 @@ pub(crate) fn router(ctx: &Arc<Ctx>) -> Router {
         .route(
             "/api/v1/nodes/:node/sessions/:sid",
             get(proxy).delete(proxy),
-        );
+        )
+        // Remote shell PTY (GUI's RemoteTransport) uses the same proxy surface.
+        .route("/api/v1/nodes/:node/shells", axum::routing::any(proxy))
+        .route("/api/v1/nodes/:node/shells/:id", axum::routing::any(proxy))
+        .route("/api/v1/nodes/:node/shells/:id/input", axum::routing::any(proxy))
+        .route("/api/v1/nodes/:node/shells/:id/resize", axum::routing::any(proxy))
+        .route("/api/v1/nodes/:node/shells/:id/snapshot", axum::routing::any(proxy));
     for op in [
         "history",
         "transcript",
