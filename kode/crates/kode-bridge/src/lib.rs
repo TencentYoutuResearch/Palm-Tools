@@ -725,10 +725,11 @@ pub fn build_runtime_ctx(config: Config, token: String) -> Arc<Ctx> {
         bus: Arc::new(BridgeBus::new()),
         token: Arc::new(token),
         shells: Arc::new(ShellManager::new()),
-        // The unified workbench service is also the remote memory service:
-        // open the vault eagerly so memory.pending events and host/status
-        // counts work exactly as they did on the legacy headless bridge.
-        memory: MemoryHandle::open(),
+        // The unified workbench service is also the remote memory service.
+        // Open the vault lazily (effective_memory) so a service that nobody
+        // queries never emits memory events; the watcher and host/status both
+        // observe the same opened handle once a memory request arrives.
+        memory: None,
         node_hub: Default::default(),
         ssh_pool: Default::default(),
         hosts: Default::default(),
@@ -1062,9 +1063,6 @@ fn spawn_turn_hold_from_bus(ctx: Arc<Ctx>) {
 /// 远端 memory MCP 写入 pending 后,无头 bridge 需要主动把 pending 数推给 GUI。
 /// GUI 通过 `memory.pending` 事件更新状态栏 badge,再用 HTTP API 拉取/审核详情。
 fn spawn_memory_pending_watcher(ctx: Arc<Ctx>) {
-    let Some(mem) = ctx.memory.clone() else {
-        return;
-    };
     tokio::spawn(async move {
         tracing::info!("memory pending watcher started (1500ms interval)");
         let mut last: Option<usize> = None;
@@ -1072,6 +1070,11 @@ fn spawn_memory_pending_watcher(ctx: Arc<Ctx>) {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
+            // Follow the lazily opened vault instead of forcing it open at
+            // startup: both headless and workbench services share this path.
+            let Some(mem) = ctx.active_memory_if_open() else {
+                continue;
+            };
             let count = {
                 let store = mem.store.lock().await;
                 match store.count_pending() {
@@ -1230,7 +1233,7 @@ async fn host_status(
 ) -> Json<Value> {
     let cloud = cloud_sync::CloudSyncManager::new(ctx.clone()).status();
     let sessions = hosted_sessions::active_session_count(&ctx);
-    let mem_handle = ctx.active_memory_if_open();
+    let mem_handle = ctx.effective_memory();
     let memory = memory_counts(&mem_handle).await;
     Json(
         json!({"server":"online","cloud":cloud,"active_sessions":sessions,

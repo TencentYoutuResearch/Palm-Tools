@@ -1272,3 +1272,17 @@ fn peer_link_token_rest_whitelist_is_path_scoped() {
         assert!(!peer_path_allowed(path), "block {path}");
     }
 }
+
+#[tokio::test]
+async fn workbench_ctx_serves_memory_counts_without_eager_vault_open() {
+    let ctx = build_test_ctx(Config::default(), "memory-parity-token".into());
+    assert!(ctx.memory.is_none(), "the unified service opens the vault lazily");
+    let Json(status) = crate::host_status(
+        axum::Extension(ctx.clone()),
+        axum::Extension(crate::direct_pairing::DirectPairings::default()),
+    )
+    .await;
+    assert!(status["memory"].is_object(), "host/status reports memory counts");
+    assert!(status["memory"]["pending"].is_number() || status["memory"]["pending"].is_null());
+    assert!(ctx.active_memory_if_open().is_some(), "watcher observes the opened handle");
+}
