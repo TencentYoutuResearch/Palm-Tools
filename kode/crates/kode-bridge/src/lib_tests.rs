@@ -1237,3 +1237,33 @@ async fn history_route_reports_seq_cursors_and_accepts_after_seq() {
     assert_eq!(incremental["cursor_seq"], inc.last().unwrap()["seq"]);
     task.abort();
 }
+
+#[test]
+fn peer_link_token_rest_whitelist_is_path_scoped() {
+    for path in [
+        "/api/v1/sessions",
+        "/api/v1/sessions/42/input",
+        "/api/v1/backends",
+        "/api/v1/backends/codex/models",
+        "/api/v1/fs/list",
+        "/api/v1/worker/inventory",
+        "/api/v1/workspaces",
+    ] {
+        assert!(peer_path_allowed(path), "allow {path}");
+    }
+    for path in [
+        "/api/v1/nodes",
+        "/api/v1/nodes/remote/sessions",
+        "/api/v1/messaging/workbench/peers",
+        "/api/v1/messaging/workbench/documents/ssh-hosts",
+        "/api/v1/host/reload",
+        "/api/v1/host/status",
+        "/api/v1/fs/edit",
+        "/api/v1/sessions-ish",
+        "/api/v1/backends-extra",
+        "/api/v1/workspaces/and-more",
+        "/ws",
+    ] {
+        assert!(!peer_path_allowed(path), "block {path}");
+    }
+}

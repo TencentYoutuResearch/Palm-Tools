@@ -1294,8 +1294,42 @@ async fn auth_layer(
     };
     match provided {
         Some(p) if ctx.is_admin_token(&p) => Ok(next.run(req).await),
+        Some(p) if peer_link_allowed(&ctx, &req, &p) => Ok(next.run(req).await),
         _ => Err(ApiError::Unauthorized),
     }
+}
+
+/// A paired node's link token is not an admin token: it only opens the REST
+/// surface that `node_directory::dispatch` proxies. Messaging, workbench
+/// documents and host control stay admin/session-token only.
+fn peer_path_allowed(path: &str) -> bool {
+    if matches!(
+        path,
+        "/api/v1/fs/list" | "/api/v1/worker/inventory" | "/api/v1/workspaces"
+    ) {
+        return true;
+    }
+    ["/api/v1/sessions", "/api/v1/backends"]
+        .iter()
+        .any(|base| {
+            path == *base || path.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
+        })
+}
+fn peer_link_allowed(ctx: &Arc<Ctx>, req: &Request<axum::body::Body>, token: &str) -> bool {
+    if !peer_path_allowed(req.uri().path()) {
+        return false;
+    }
+    let Some(node) = req
+        .headers()
+        .get("x-kode-node")
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    ctx.node_hub
+        .lock()
+        .upgrade()
+        .is_some_and(|hub| hub.peer_allowed(node, token))
 }
 
 fn bearer(v: Option<&header::HeaderValue>) -> Option<String> {

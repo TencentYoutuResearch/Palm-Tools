@@ -211,18 +211,19 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
                 peer.ssh.as_ref().map(|s| (s.host.as_str(), s.port)),
             );
             n.source("hub_peer");
-            if let Some(s) = peer.ssh {
-                n.info.transports.ssh.get_or_insert(SshTransportInfo {
-                    host: s.host,
+            // Hub peers are the live directory: their transport and link token
+            // override the (possibly stale) GUI endpoint credentials.
+            if let Some(s) = &peer.ssh {
+                n.info.transports.ssh = Some(SshTransportInfo {
+                    host: s.host.clone(),
                     port: s.port,
                     remote_port: s.remote_port,
                 });
+                n.ssh = Some((s.clone(), peer.link_token.clone()));
             }
             if let Some(url) = peer.url.as_deref().and_then(origin) {
-                n.info
-                    .transports
-                    .direct
-                    .get_or_insert(DirectTransportInfo { url });
+                n.info.transports.direct = Some(DirectTransportInfo { url: url.clone() });
+                n.direct = Some((url, peer.link_token.clone()));
             }
         }
     }
@@ -921,6 +922,11 @@ async fn dispatch(
     body: Option<Value>,
 ) -> Result<(&'static str, Response), Error> {
     let path = uri.to_string();
+    let calling_node = ctx
+        .node_hub
+        .lock()
+        .upgrade()
+        .map(|hub| hub.node_id().to_owned());
     for &transport in if n.info.is_local {
         &["local"][..]
     } else {
@@ -955,6 +961,9 @@ async fn dispatch(
             let mut req = client
                 .request(method.clone(), format!("{url}{path}"))
                 .bearer_auth(token);
+            if let Some(node) = &calling_node {
+                req = req.header("x-kode-node", node);
+            }
             if let Some(body) = &body {
                 req = req.json(body)
             }
