@@ -12,7 +12,7 @@ const en = JSON.parse(readFileSync(new URL('../../../packages/kode-i18n/locales/
 const zhCN = JSON.parse(readFileSync(new URL('../../../packages/kode-i18n/locales/zh-CN.json', import.meta.url), 'utf8'))
 
 const FIELDS: [string, number, number, number][] = [
-  ['session_idle_minutes', 1, 1440, 1440],
+  ['session_idle_minutes', 1, 10080, 1440],
   ['session_archive_retention_days', 1, 3650, 30],
   ['session_max_children', 1, 64, 10],
   ['session_recent_days', 1, 3650, 7],

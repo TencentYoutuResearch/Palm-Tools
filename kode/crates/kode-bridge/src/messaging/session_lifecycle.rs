@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// Workbench document holding lifecycle state (revision-CAS via `Store`).
 pub const DOCUMENT: &str = "session-lifecycle";
 pub const DEFAULT_IDLE_MINUTES: u64 = 24 * 60;
+pub const MAX_IDLE_MINUTES: u64 = 7 * 24 * 60;
 pub const DEFAULT_ARCHIVE_RETENTION_DAYS: u64 = 30;
 pub const DEFAULT_MAX_CHILDREN: usize = 10;
 pub const DEFAULT_RECENT_DAYS: u64 = 7;
@@ -62,8 +63,8 @@ impl Policy {
         self.recent_days.saturating_mul(DAY_MS)
     }
     pub fn validate(&self) -> Result<()> {
-        if !(1..=1440).contains(&self.idle_minutes) {
-            bail!("session_idle_minutes must be between 1 and 1440");
+        if !(1..=MAX_IDLE_MINUTES).contains(&self.idle_minutes) {
+            bail!("session_idle_minutes must be between 1 and {MAX_IDLE_MINUTES}");
         }
         if !(1..=3650).contains(&self.archive_retention_days) {
             bail!("session_archive_retention_days must be between 1 and 3650");

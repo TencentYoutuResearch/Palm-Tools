@@ -119,7 +119,7 @@ test('general settings edit all five lifecycle fields with bounded defaults', ()
   const inputs = nodes.filter(item => item.type === 'input')
   assert.deepEqual(inputs.map(input => [input.props.type, input.props.value, input.props.min, input.props.max]), [
     ['checkbox', undefined, undefined, undefined],
-    ['number', 1440, 1, 1440],
+    ['number', 1440, 1, 10080],
     ['number', 30, 1, 3650],
     ['number', 10, 1, 64],
     ['number', 7, 1, 3650],

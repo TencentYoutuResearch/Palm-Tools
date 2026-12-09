@@ -226,7 +226,7 @@
   // Mirrors kode-bridge's session_lifecycle::Policy::validate: the service
   // rejects values outside these bounds, so never send them from the UI.
   const SESSION_LIFECYCLE_FIELDS = [
-    { key: 'session_idle_minutes', label: '空闲释放时长', unit: '分钟', note: '空闲超过此时长后停止 Agent 进程，保留会话记录。', min: 1, max: 1440, fallback: 1440 },
+    { key: 'session_idle_minutes', label: '空闲释放时长', unit: '分钟', note: '空闲超过此时长后停止 Agent 进程，保留会话记录。', min: 1, max: 10080, fallback: 1440 },
     { key: 'session_archive_retention_days', label: '归档保留期', unit: '天', note: '超过保留期后仍需显式执行清理才会删除记录。', min: 1, max: 3650, fallback: 30 },
     { key: 'session_max_children', label: '并发子会话上限', unit: '个', note: '达到上限后新的子任务进入队列。', min: 1, max: 64, fallback: 10 },
     { key: 'session_recent_days', label: '最近会话窗口', unit: '天', note: '默认列表只显示在线和该窗口内的会话。', min: 1, max: 3650, fallback: 7 },

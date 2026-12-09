@@ -40,7 +40,7 @@ GUI、dsh 与远端节点共用 `crates/kode-bridge/src/messaging/session_lifecy
 | 字段 | 默认值 | 含义 |
 | --- | --- | --- |
 | `session_lifecycle_enabled` | `true` | 总开关；关闭后不做任何自动回收，只读树仍可用 |
-| `session_idle_minutes` | `1440`（1 天） | 空闲停进程，单位分钟（1..1440） |
+| `session_idle_minutes` | `1440`（1 天） | 空闲停进程，单位分钟（1..10080，最长 7 天） |
 | `session_archive_retention_days` | `30` | 归档保留期，到期后才可 purge（1..3650） |
 | `session_max_children` | `10` | 每个父会话/bot 同时在线子会话数（1..64） |
 | `session_recent_days` | `7` | 列表「最近」窗口（1..3650） |
