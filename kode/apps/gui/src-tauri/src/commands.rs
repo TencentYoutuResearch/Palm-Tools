@@ -859,7 +859,7 @@ pub async fn spawn_session(
         let id = state.protocol_ctx.alloc_id();
         let cwd = cwd_path.as_deref().ok_or("Working directory is required")?;
         crate::workbench_state::connection().await.map_err(|e|e.to_string())?;
-        kode_bridge::session_mcp::reserve_gui_session(id,&backend_key,cwd,model.as_deref()).await.map_err(|e|e.to_string())?;
+        kode_bridge::session_mcp::reserve_gui_session(id,&backend_key,cwd,model.as_deref(),resume_session_id.as_deref()).await.map_err(|e|e.to_string())?;
         backend.args = kode_core::session::inject_kode_memory_prompt(
             &backend.args,
             backend.protocol_key(&backend_key),

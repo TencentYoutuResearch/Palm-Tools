@@ -618,6 +618,21 @@ async fn run_queued(hub: &Arc<Hub>, task: &TaskRecord, now: u64) {
         tracing::debug!(task = %task.id, "queued task has no dispatch request");
         return;
     }
+    // A child queued by the lifecycle concurrency cap stays queued until the
+    // parent has a free slot; the existing retry tick still owns the retry.
+    if task.payload["dispatch"]["reason"] == "session_lifecycle_max_children" {
+        let parent = task.payload["dispatch"]["parent_session_id"].as_str().unwrap_or_default();
+        if !parent.is_empty() {
+            let (_, admission) = crate::messaging::session_lifecycle::admission_for_parent(hub, parent);
+            if admission == crate::messaging::session_lifecycle::Admission::Queue {
+                let patch = json!({"attempts": attempts.saturating_add(1), "next_retry_at": retry_at(now, attempts)});
+                if let Err(e) = patch_dispatch(hub, task, patch, None, None) {
+                    tracing::debug!(error = %e, "lifecycle queue deferral not recorded");
+                }
+                return;
+            }
+        }
+    }
     let constraints: DispatchConstraints = serde_json::from_value(task.payload["dispatch"]["constraints"].clone()).unwrap_or_default();
     match dispatch(hub, Some(&task.id), &constraints, &request, false).await {
         Ok(result) if result["state"] == TaskDispatchState::Dispatched.as_str() => {

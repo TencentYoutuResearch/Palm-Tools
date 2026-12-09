@@ -50,6 +50,11 @@ pub async fn integration_action(action: String, payload: Option<Value>) -> Resul
             json!({"settings":call("/integrations",None).await?,"cloud":call("/cloud/status",None).await?}),
         ),
         "configure" => call("/integrations", Some(payload.ok_or("Missing settings")?)).await,
+        // Shared lifecycle policy (GET = dry-run inventory/tree, POST = apply).
+        "session_lifecycle" => call("/session-lifecycle", None).await,
+        "session_lifecycle_prune" => {
+            call("/session-lifecycle", Some(payload.ok_or("Missing prune request")?)).await
+        }
         _ => Err("Unsupported integration action".into()),
     }
 }
@@ -62,6 +67,21 @@ pub async fn list_bots() -> Result<Value, String> {
 #[tauri::command]
 pub async fn mutate_bots(change: Value) -> Result<Value, String> {
     call("/workbench/bots", Some(change)).await
+}
+
+/// Stable publication identity for a GUI tab. Restored tabs resume the same
+/// CLI thread, so their backend + `session_uuid` is a durable native id; the
+/// process-local key is kept as an alias to adopt an MCP reservation row.
+fn publish_identity(dto: &Value, id: u64) -> (String, Vec<String>) {
+    let legacy = format!("gui:{}:{id}", std::process::id());
+    let stable = dto["session_uuid"]
+        .as_str()
+        .zip(dto["backend_key"].as_str())
+        .and_then(|(uuid, backend)| kode_bridge::runtime::stable_gui_key(backend, uuid));
+    match stable {
+        Some(key) => (key, vec![legacy]),
+        None => (legacy, Vec::new()),
+    }
 }
 
 fn event_key(event: &kode_bridge::EventEnvelope) -> String {
@@ -142,7 +162,7 @@ async fn publish(
         ));
         dto["native_runtime_id"] = json!(id);
         dto["native_process_id"] = json!(std::process::id());
-        let key = format!("gui:{}:{id}", std::process::id());
+        let (key, aliases) = publish_identity(&dto, id);
         native.insert(key.clone(), id);
         let events: Vec<_> = ctx
             .bus
@@ -157,7 +177,7 @@ async fn publish(
             .collect();
         for offset in (0..events.len().max(1)).step_by(128) {
             let chunk = &events[offset..events.len().min(offset + 128)];
-            let value=call("/runtime/publish",Some(json!({"runtime":"gui","boot_id":boot,"sessions":[{"session_id":key,"dto":dto,"events":chunk}]}))).await?;
+            let value=call("/runtime/publish",Some(json!({"runtime":"gui","boot_id":boot,"sessions":[{"session_id":key,"aliases":aliases,"dto":dto,"events":chunk}]}))).await?;
             for event in chunk {
                 seen.insert(event["key"].as_str().unwrap_or_default().into());
             }

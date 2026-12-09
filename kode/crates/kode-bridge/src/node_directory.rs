@@ -434,7 +434,7 @@ pub(crate) async fn create_remote_session(
     )
     .await
 }
-async fn node_json(
+pub(crate) async fn node_json(
     ctx: &Arc<Ctx>,
     hub: Option<&Arc<Hub>>,
     node: &str,

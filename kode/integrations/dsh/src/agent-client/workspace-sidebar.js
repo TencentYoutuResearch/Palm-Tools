@@ -134,6 +134,7 @@
         if (workspacePending === read) {
           workspacePending = undefined
           for (const listener of workspaceListeners) listener()
+          void refreshSessionLifecycle(host)
         }
       }
     })()
@@ -143,6 +144,44 @@
     // The shared catalog subscription loads on startup, membership changes and polling.
     return useSyncExternalStore(workspaceDirectoryStore.subscribe, workspaceDirectoryStore.getSnapshot)
   }
+  // The shared lifecycle view is host-scoped and read-only here; on older or
+  // unreachable services the sidebar keeps its ordinary catalog untouched.
+  let lifecycleSnapshot = { tree: null, settledHost: null, error: '' }, lifecyclePending
+  const lifecycleListeners = new Set()
+  async function refreshSessionLifecycle(host = transport?.current ?? 'local') {
+    if (lifecyclePending?.host === host) return lifecyclePending.promise
+    const read = { host }
+    lifecyclePending = read
+    read.promise = (async () => {
+      let changed = false
+      try {
+        const response = await fetchHost('/api/kode/session-lifecycle', { credentials: 'same-origin', cache: 'no-store' }, host)
+        const value = await parseHostJson(response)
+        if (!response.ok) throw new Error(value.error ?? '会话生命周期暂不可用')
+        const tree = value.tree ?? null
+        if (lifecyclePending === read) {
+          changed = lifecycleSnapshot.settledHost !== host || lifecycleSnapshot.error || JSON.stringify(lifecycleSnapshot.tree) !== JSON.stringify(tree)
+          if (changed) lifecycleSnapshot = { ...value, tree, settledHost: host, error: '' }
+        }
+      } catch (error) {
+        if (lifecyclePending === read) {
+          changed = lifecycleSnapshot.tree !== null || lifecycleSnapshot.settledHost !== host
+          lifecycleSnapshot = { tree: null, settledHost: host, error: error.message }
+        }
+      } finally {
+        if (lifecyclePending === read) {
+          lifecyclePending = undefined
+          if (changed) for (const listener of lifecycleListeners) listener()
+        }
+      }
+    })()
+    return read.promise
+  }
+  const lifecycleStore = {
+    subscribe: fn => { lifecycleListeners.add(fn); void refreshSessionLifecycle(); return () => lifecycleListeners.delete(fn) },
+    getSnapshot: () => lifecycleSnapshot,
+  }
+  function useSessionLifecycle() { return useSyncExternalStore(lifecycleStore.subscribe, lifecycleStore.getSnapshot) }
   const foreignId = (hostId, id) => `kode-host:${encodeURIComponent(hostId)}/${encodeURIComponent(id)}`
   function workspacePreferenceKeys(state) {
     // The native store publishes new maps even for a no-op prune. Subscribe
@@ -389,6 +428,7 @@
   function FederatedWorkspaceBrowser({ native, slots, ...props }) {
     const treeRoot = React.useRef(null)
     const data = useWorkspaceDirectory(), [error, setError] = useState(''), [notice, setNotice] = useState(null), [busy, setBusy] = useState(false), [resumeTarget, setResumeTarget] = useState(null), [resumeQuery, setResumeQuery] = useState('')
+    const lifecycle = useSessionLifecycle()
     const noticeSequence = React.useRef(0)
     const notify = (text, warning = false) => setNotice({ text, warning, id: ++noticeSequence.current })
     useEffect(() => { if (data.error) notify(data.error, true) }, [data.error])
@@ -547,6 +587,14 @@
         }))
       return { memberRows, sessions: { ...source, ids: [...ids].filter(id => !botSessions.has(id)), byId }, workspaces: { ...workspaceSource, items: populated, archivedSessionIds: [...archivedSessionIds], pinnedSessionIds }, routes, remoteRows }
     }, [source, nativeSessions, workspaceSource, data, archivedFilter, bots.data, rememberHost, currentHost, priorSessionIds, ownsNativeCatalog])
+    const lifecycleTree = lifecycle.settledHost === currentHost && !lifecycle.error ? lifecycle.tree : null
+    const decorated = React.useMemo(() => applyLifecycleTree(merged.sessions, lifecycleTree), [merged.sessions, lifecycleTree])
+    // The archived column is an extra group, not an archived-filter override:
+    // the native store still owns its own archive state and menu actions.
+    const lifecycleWorkspaces = React.useMemo(() => ({
+      ...merged.workspaces,
+      items: decorated.archivedGroup ? [...merged.workspaces.items, decorated.archivedGroup] : merged.workspaces.items,
+    }), [merged.workspaces, decorated])
     useEffect(() => {
       previousMembers.current = rememberHost ? { host: rememberHost, rows: merged.memberRows } : null
     }, [rememberHost, merged])
@@ -679,17 +727,22 @@
       const selector = `[data-row-key=${cssString('session:'+id)}]>span:nth-child(3)`
       return `${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible}`
     }).join('\n')
+    const foldedCss = decorated.foldedChildren.map(row => `[data-row-key=${cssString('session:'+row.id)}]{display:none}`).join('\n')
+    const foldedByParent = new Map()
+    for (const row of decorated.foldedChildren) foldedByParent.set(row.parent_session_id, (foldedByParent.get(row.parent_session_id) ?? 0) + 1)
+    const parentCss = [...foldedByParent].map(([id, count]) =>
+      `[data-row-key=${cssString('session:'+id)}]>span:nth-child(3)::after{content:${cssString(kodeT('· {n} 个子会话', { n: count }))};font-size:10px;color:var(--dsw-alias-label-tertiary);margin-left:6px}`).join('\n')
     const waitingForTree = !firstPaint && !activeRemoteDevice && props.wide !== false
     return h('div', { className: 'kode-unified-workspaces', 'aria-busy': busy || waitingForTree, 'data-kode-tree-pending': waitingForTree || undefined, ref: treeRoot },
       waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
       !activeRemoteDevice && h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
         archivedSessionIds: merged.workspaces.archivedSessionIds }),
-      !activeRemoteDevice && h('style', null, remoteCss + savedCss),
+      !activeRemoteDevice && h('style', null, remoteCss + savedCss + foldedCss + parentCss),
       notice && h(Toast, { key: notice.id, text: notice.text, icon: notice.warning ? h(IconWarningOutlineRegular) : undefined,
         onDone: () => setNotice(current => current?.id === notice.id ? null : current) }),
       activeRemoteDevice
         ? h(RemoteDeviceSidebar, { device: activeRemoteDevice, wide: props.wide !== false })
-        : h(native, { ...props, actions: workspaceActions, useSessions: selector => selector(merged.sessions), useWorkspaces: selector => selector(merged.workspaces), open, renderSlot, requestSessionRename: requestRename,
+        : h(native, { ...props, actions: workspaceActions, useSessions: selector => selector(decorated.sessions), useWorkspaces: selector => selector(lifecycleWorkspaces), open, renderSlot, requestSessionRename: requestRename,
         startSession: (id, options) => {
           const route = merged.routes.get(id)
           if (route?.placeholder) return void navigate(route.hostId, { create: true })

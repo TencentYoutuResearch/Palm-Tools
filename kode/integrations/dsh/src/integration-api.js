@@ -4,20 +4,45 @@ import { sessionNamingPolicy } from './session-create.js'
 
 /** Host-owner UI proxy. Browser clients never receive backend credentials. */
 export function registerIntegrationApi(ctx, backend) {
-  return ctx.webServer.register({ kind: 'exact', path: '/api/kode/integrations', handler: async (req, res, peer) => {
-    const send = (status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
+  const send = (res, status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
+  const owner = (req, peer) => {
     const admitted = admitHostRequest(ctx, req, peer)
-    if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') return send(403, { error: 'Host owner required' })
+    return !('rejection' in admitted) && admitted.peer.principal.kind === 'owner'
+  }
+  const failed = (res, error) => {
+    if (error.status === 404) return send(res, 503, { code: 'KODE_SERVICE_UPDATE_REQUIRED', error: '所选主机的 Kode 服务版本较旧，需要更新并重启。' })
+    return send(res, 400, { error: error.message })
+  }
+  // The backend owns the lifecycle state machine; this route only relays the read-only
+  // view and an allowlisted preview/apply request. `purge` is never inferred.
+  const disposeSessionLifecycle = ctx.webServer.register({ kind: 'exact', path: '/api/kode/session-lifecycle', handler: async (req, res, peer) => {
+    if (!owner(req, peer)) return send(res, 403, { error: 'Host owner required' })
+    try {
+      if (req.method === 'GET') return send(res, 200, await backend.call('/api/v1/messaging/session-lifecycle'))
+      if (req.method !== 'POST') return send(res, 405, { error: 'GET or POST required' })
+      let body = ''
+      for await (const chunk of req) { body += chunk; if (body.length > 8192) return send(res, 413, { error: 'Request too large' }) }
+      const input = JSON.parse(body || '{}')
+      if (!input || typeof input !== 'object' || Array.isArray(input)) return send(res, 400, { error: 'Invalid lifecycle request' })
+      const payload = { apply: input.apply === true, purge: input.purge === true }
+      if (typeof input.node === 'string' && input.node.trim()) payload.node = input.node.trim()
+      return send(res, 200, await backend.call('/api/v1/messaging/session-lifecycle', payload))
+    } catch (error) {
+      return failed(res, error)
+    }
+  } })
+  const disposeIntegrations = ctx.webServer.register({ kind: 'exact', path: '/api/kode/integrations', handler: async (req, res, peer) => {
+    if (!owner(req, peer)) return send(res, 403, { error: 'Host owner required' })
     try {
       if (req.method === 'GET') {
         // The built-in naming rule lives in this Host; show it so the settings page can display and edit it.
         const { prompt: defaultPrompt, maxWords } = sessionNamingPolicy()
         const { kode_version: kodeVersion, ...settings } = await backend.call('/api/v1/messaging/integrations')
-        return send(200, { settings, kodeVersion, cloud: await backend.call('/api/v1/messaging/cloud/status'), sessionNaming: { defaultPrompt, maxWords } })
+        return send(res, 200, { settings, kodeVersion, cloud: await backend.call('/api/v1/messaging/cloud/status'), sessionNaming: { defaultPrompt, maxWords } })
       }
-      if (req.method !== 'POST') return send(405, { error: 'GET or POST required' })
+      if (req.method !== 'POST') return send(res, 405, { error: 'GET or POST required' })
       let body = ''
-      for await (const chunk of req) { body += chunk; if (body.length > 8192) return send(413, { error: 'Request too large' }) }
+      for await (const chunk of req) { body += chunk; if (body.length > 8192) return send(res, 413, { error: 'Request too large' }) }
       const input = JSON.parse(body)
       if (input.action === 'pair') {
         const pairing = await backend.call('/api/v1/messaging/cloud/pair', { server_url: input.server_url })
@@ -28,15 +53,15 @@ export function registerIntegrationApi(ctx, backend) {
           // The invite is already valid. Keep manual pairing available if rendering fails.
           pairing.qr_error = '二维码生成失败，请使用下方配对链接，或重新生成。'
         }
-        return send(200, { pairing })
+        return send(res, 200, { pairing })
       }
-      if (input.action !== 'configure') return send(400, { error: 'Unknown integration action' })
-      return send(200, { settings: await backend.call('/api/v1/messaging/integrations', input.settings) })
+      if (input.action !== 'configure') return send(res, 400, { error: 'Unknown integration action' })
+      return send(res, 200, { settings: await backend.call('/api/v1/messaging/integrations', input.settings) })
     } catch (error) {
-      if (error.status === 404) return send(503, { code: 'KODE_SERVICE_UPDATE_REQUIRED', error: '所选主机的 Kode 服务版本较旧，需要更新并重启。' })
-      return send(400, { error: error.message })
+      return failed(res, error)
     }
   } })
+  return () => { disposeIntegrations?.(); disposeSessionLifecycle?.() }
 }
 
 export const memoryTools = [

@@ -1106,6 +1106,56 @@ async fn exec_sessions_create(
         }
     }
 
+    // Per-parent (or bot) concurrency cap. The queued envelope has exactly the
+    // shape `kode_dispatch_task` writes, so the existing bot task board and
+    // `scheduler::tick` retry it — no second scheduler is introduced.
+    let (policy, admission) = crate::messaging::session_lifecycle::admission_for_parent(hub, &caller.session_id);
+    if admission == crate::messaging::session_lifecycle::Admission::Queue {
+        let trace_id = tasks::new_trace_id();
+        let request = json!({
+            "title": title,
+            "task": task_text,
+            "backend": backend_key,
+            "workspace": cwd_str,
+            "permission_mode": permission_mode,
+            "idempotency_key": idempotency_key,
+            "trace_id": trace_id,
+        });
+        let envelope = json!({
+            "state": "queued",
+            "reason": "session_lifecycle_max_children",
+            "attempts": 1,
+            "next_retry_at": crate::now_ms().saturating_add(60_000),
+            "constraints": {},
+            "request": request,
+            "decision": {"reasons": ["父会话在线子会话已达并发上限"]},
+            "trace_id": trace_id,
+            "parent_session_id": caller.session_id,
+            "max_children": policy.max_children,
+        });
+        let mut result = json!({
+            "status": "queued",
+            "reason": "session_lifecycle_max_children",
+            "dispatch": envelope,
+            "retry_via": "kode_dispatch_task",
+            "max_children": policy.max_children,
+        });
+        if let Some(bot_owner) = bot {
+            let record = super::tasks::upsert(hub, super::tasks::Input {
+                bot: Some(bot_owner.id.clone()),
+                title: Some(title.clone()),
+                detail: Some(task_text.into()),
+                status: Some("waiting".into()),
+                reason: Some("父会话并发上限，等待现有调度队列".into()),
+                payload: Some(json!({"dispatch": envelope, "trace_id": trace_id})),
+                trace_id: Some(trace_id),
+                ..Default::default()
+            })?;
+            result["task_id"] = json!(record.id);
+        }
+        return Ok(result);
+    }
+
     let fingerprint = store::digest(&serde_json::to_string(&json!({
         "title": title,
         "task": task_text,

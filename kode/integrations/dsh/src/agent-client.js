@@ -32,6 +32,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include desktop-panels.js
   // @include settings-page.js
   // @include agent-appearance-and-model.js
+  // @include session-lifecycle-tree.js
   // @include workspace-sidebar.js
   // @include worktrees-page.js
   // @include input-presentation.js
