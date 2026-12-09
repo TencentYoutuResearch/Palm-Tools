@@ -67,17 +67,33 @@ function islandDailyCharts(h, days, format) {
       })), labels(days)))
 }
 
-export function IslandHistory({ react, desktopRead, end, dimension, selected, refresh, format, active }) {
+function islandPeriodDots(h, timeline, max, exact, chartTime, period) {
+  if (!timeline.length) return h('p', { className: 'kode-token-empty' }, '这个时间段暂无 CLI 用量记录。')
+  const labels = h('div', { className: 'kode-token-chart-labels' },
+    h('span', null, chartTime(timeline[0].key)), h('span', null, chartTime(timeline.at(-1).key)))
+  return h('div', { className: 'kode-token-period-chart' },
+    h('div', { className: 'kode-token-period-days', 'data-period': period, role: 'group', 'aria-label': '所选范围历史点阵' },
+      ...timeline.map(bucket => {
+        const text = `${bucket.key} · ${exact(bucket.total)} tokens`
+        return h('span', { key: bucket.key, title: text, role: 'img', 'aria-label': text,
+          'data-level': bucket.total ? Math.max(1, Math.ceil(bucket.total / max * 4)) : 0 })
+      })),
+    labels)
+}
+
+export function IslandHistory({ react, desktopRead, end, dimension, selected, refresh, format, active,
+  period = 'today', timeline = null, viewMax = 1, exact = format, chartTime = String }) {
   const h = react.createElement
-  const [expanded, setExpanded] = react.useState(false)
+  const rolling = period === 'today'
+  const [expanded, setExpanded] = react.useState(!rolling)
   const [result, setResult] = react.useState(null)
   const [retry, setRetry] = react.useState(0)
   const start = islandHistoryStart(end ?? Date.now())
   // Refresh rolling history every five minutes while visible. A fixed historic
   // end needs a new scan only when the user changes it or explicitly refreshes.
-  const sampling = end == null ? Math.floor(Date.now() / 300000) : 0
+  const sampling = rolling && end == null ? Math.floor(Date.now() / 300000) : 0
   react.useEffect(() => {
-    if (!active || !expanded) return
+    if (!rolling || !active || !expanded) return
     const controller = new AbortController()
     readIslandUsage(desktopRead, 'month', Math.max(0, start), end, controller.signal).then(snapshot => {
       if (!controller.signal.aborted) setResult({ start, end, snapshot })
@@ -85,17 +101,21 @@ export function IslandHistory({ react, desktopRead, end, dimension, selected, re
       if (!controller.signal.aborted) setResult({ start, end, error: String(error.message ?? error) })
     })
     return () => controller.abort()
-  }, [active, expanded, start, end, desktopRead, refresh, retry, sampling])
-  const current = result?.start === start && result.end === end ? result : null
-  const days = react.useMemo(() => expanded && current?.snapshot
+  }, [rolling, active, expanded, start, end, desktopRead, refresh, retry, sampling])
+  const current = rolling && result?.start === start && result.end === end ? result : null
+  const days = react.useMemo(() => rolling && expanded && current?.snapshot
     ? islandDailyValues(current.snapshot, start, dimension, selected) : null,
-  [expanded, current, start, dimension, selected])
-  return h('details', { className: 'kode-token-disclosure', onToggle: e => setExpanded(e.currentTarget.open) },
-    h('summary', null, '历史趋势'), expanded && (
+  [rolling, expanded, current, start, dimension, selected])
+  const periodContent = expanded && islandPeriodDots(h, timeline ?? [], viewMax, exact, chartTime, period)
+  return h('details', { className: 'kode-token-disclosure' + (rolling ? '' : ' kode-token-period-history'), 'data-period': period,
+    open: expanded, onToggle: e => setExpanded(e.currentTarget.open) },
+    h('summary', null, '历史趋势', !rolling && h('small', null, `${timeline?.length ?? 0} 个${period === 'month' ? '日' : '月'}点`)),
+    rolling ? expanded && (
       current?.error ? h('p', { className: 'kode-token-error', role: 'alert' }, current.error, ' ', h('button', { type: 'button', onClick: () => setRetry(value => value + 1) }, '重试'))
         : !current ? h('p', { role: 'status' }, '正在读取历史用量…')
           : h(react.Fragment, null, ...(current.snapshot.warnings ?? []).map((warning, i) => h('p', { key: i, className: 'kode-token-error' }, warning)),
-            days ? islandDailyCharts(h, days, format) : h('p', { role: 'status' }, '部分设备缺少所选维度的历史明细。'))))
+            days ? islandDailyCharts(h, days, format) : h('p', { role: 'status' }, '部分设备缺少所选维度的历史明细。')))
+      : periodContent)
 }
 
 export function islandDetailGroups(raw, dimension, selected) {

@@ -156,3 +156,73 @@ to{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}
 .kode-token-detail-group { background: #161b21; }
 .kode-token-disclosure>small { display: block; color: var(--island-muted); margin-top: 6px; }
 @media(max-width:280px){.kode-token-panel{padding-inline:8px}.kode-token-periods button,.kode-token-range-toggle{padding-inline:5px}}
+
+/* The collapsed DSH reading follows the GUI's compact track + percentage idiom. */
+.kode-island-quota{display:inline-flex;align-items:center;gap:4px;color:var(--island-green);white-space:nowrap}
+.kode-island-quota>i{display:block;width:18px;height:3px;border-radius:3px;background:#272d33;overflow:hidden}
+.kode-island-quota>i::before{content:"";display:block;width:var(--quota-remaining);height:100%;border-radius:inherit;background:currentColor}
+.kode-island-quota>strong{color:currentColor;font-size:10px;font-weight:650}
+.kode-island-quota[data-level=warning]{color:#f1cd78}
+.kode-island-quota[data-level=critical]{color:#ed998e}
+
+/* DSH's original panel, scoped away from the current compact Tauri monitor. */
+.kode-token-rail[data-dsh=true]{width:min(620px,calc(100vw - 24px))}
+.kode-token-rail[data-dsh=true] .kode-token-notch{width:min(250px,calc(100vw - 24px))}
+.kode-token-rail[data-dsh=true] .kode-token-panel{left:0;translate:none;width:100%;max-height:calc(100dvh - 24px);padding:52px 22px 18px;font-size:13px;line-height:normal}
+.kode-token-rail[data-dsh=true] .kode-token-panel header{align-items:start;gap:16px;padding-bottom:0;border-bottom:0}
+.kode-token-rail[data-dsh=true] .kode-token-panel header strong{font-size:17px;font-weight:600;letter-spacing:-.02em}
+.kode-token-rail[data-dsh=true] .kode-token-panel header p{font-size:11px;color:var(--island-muted);margin:6px 0 0;overflow-wrap:anywhere}
+.kode-token-rail[data-dsh=true] .kode-token-close{width:30px;height:30px;border-radius:8px}
+.kode-token-rail[data-dsh=true] .kode-token-toolbar{margin:0}
+.kode-token-rail[data-dsh=true] .kode-token-periods{gap:3px;margin:18px 0 14px;padding:3px;border-radius:9px}
+.kode-token-rail[data-dsh=true] .kode-token-periods button,.kode-token-rail[data-dsh=true] .kode-token-refresh{padding:5px 13px;font-size:12px}
+.kode-token-rail[data-dsh=true] .kode-token-periods button{border-radius:6px}
+.kode-token-rail[data-dsh=true] .kode-token-periods button[aria-pressed=true]{box-shadow:0 1px 3px #0004}
+.kode-token-rail[data-dsh=true] .kode-token-totals{grid-template-columns:1.3fr repeat(3,minmax(0,1fr));margin:0 0 14px;border:1px solid var(--island-line);border-radius:12px;background:#111419;overflow:hidden}
+.kode-token-rail[data-dsh=true] .kode-token-totals>div{padding:12px 14px;border:0;border-right:1px solid var(--island-line);min-width:0}
+.kode-token-rail[data-dsh=true] .kode-token-totals>div:last-child{border-right:0}
+.kode-token-rail[data-dsh=true] .kode-token-totals dt{font-size:11px;color:var(--island-muted)}
+.kode-token-rail[data-dsh=true] .kode-token-totals dt::before{display:none}
+.kode-token-rail[data-dsh=true] .kode-token-totals dd{margin:7px 0 0;font-size:17px;font-weight:550;white-space:nowrap}
+.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child{display:block;margin:0;padding:12px 14px;border-right:1px solid var(--island-line)}
+.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child dd{margin:7px 0 0;color:var(--island-green);font-size:22px;font-weight:650;letter-spacing:-.03em}
+.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child dt{white-space:normal}
+.kode-token-rail[data-dsh=true] .kode-quota{padding:8px 0;margin:4px 0 14px}
+.kode-token-rail[data-dsh=true] .kode-island-section-head h3{font-size:12px}
+.kode-token-rail[data-dsh=true] .kode-quota-table th,.kode-token-rail[data-dsh=true] .kode-quota-table td{padding:6px 5px}
+.kode-token-rail[data-dsh=true] .kode-quota-account th>div{padding:2px 0}
+.kode-token-rail[data-dsh=true] .kode-quota-reading strong{font-size:12px}
+.kode-token-rail[data-dsh=true] .kode-quota-bar{max-width:none;height:4px}
+.kode-token-rail[data-dsh=true] .kode-token-visuals{gap:18px;margin-bottom:18px;padding:0 0 16px}
+.kode-token-rail[data-dsh=true] .kode-token-stack{padding:0 0 12px}
+.kode-token-rail[data-dsh=true] .kode-token-stack svg{height:112px}
+.kode-token-rail[data-dsh=true] .kode-token-dimensions{gap:4px;margin:4px 0 10px}
+.kode-token-rail[data-dsh=true] .kode-token-dimensions button,.kode-token-rail[data-dsh=true] .kode-token-filters button{font-size:12px;border-radius:7px;padding:6px 10px}
+.kode-token-rail[data-dsh=true] .kode-token-filters{gap:6px;max-height:132px;margin-bottom:18px;padding:2px}
+.kode-token-rail[data-dsh=true] .kode-token-start{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;margin:12px 0 18px}
+.kode-token-rail[data-dsh=true] .kode-token-start label{flex:1;min-width:0;gap:5px;font-size:11px}
+.kode-token-rail[data-dsh=true] .kode-token-start input{min-height:32px;border-radius:7px;font-size:12px;padding:4px 8px}
+.kode-token-rail[data-dsh=true] .kode-token-start .kode-token-error{width:100%}
+.kode-token-rail[data-dsh=true] th,.kode-token-rail[data-dsh=true] td{padding:10px 6px}
+.kode-token-rail[data-dsh=true] th small{margin-top:4px}
+.kode-token-rail[data-dsh=true] .kode-token-disclosure{border-top:1px solid var(--island-line);border-bottom:0;margin:12px 0;padding:0 0 2px;font-size:12px}
+.kode-token-rail[data-dsh=true] .kode-token-disclosure summary{padding:10px 0}
+.kode-token-rail[data-dsh=true] .kode-token-history-charts{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:20px}
+.kode-token-rail[data-dsh=true] .kode-token-panel footer{padding-top:14px}
+.kode-token-rail[data-dsh=true] .kode-token-empty{padding:12px 0}
+.kode-token-period-chart{width:fit-content;min-width:min(160px,100%);max-width:100%;margin:0 auto}
+.kode-token-period-days{display:grid;grid-template-rows:repeat(7,10px);grid-auto-flow:column;grid-auto-columns:10px;justify-content:center;gap:5px;align-items:center;overflow-x:auto;padding:6px 1px;scrollbar-width:thin}
+.kode-token-period-days[data-period=all]{grid-template-rows:repeat(3,10px)}
+.kode-token-period-days span{display:block;justify-self:center;width:10px;height:10px;border-radius:3px;background:#20272b}
+.kode-token-period-days [data-level="1"]{background:#254a3b}
+.kode-token-period-days [data-level="2"]{background:#3e7c5c}
+.kode-token-period-days [data-level="3"]{background:#62b885}
+.kode-token-period-days [data-level="4"]{background:var(--island-green)}
+.kode-token-period-history>small{display:block;color:var(--island-muted);margin-top:6px}
+@media(max-width:480px){
+  .kode-token-rail[data-dsh=true] .kode-token-panel{padding:48px 16px 16px}
+  .kode-token-rail[data-dsh=true] .kode-token-totals{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .kode-token-rail[data-dsh=true] .kode-token-totals>div:nth-child(2){border-right:0}
+  .kode-token-rail[data-dsh=true] .kode-token-totals>div:nth-child(-n+2){border-bottom:1px solid var(--island-line)}
+  .kode-token-rail[data-dsh=true] .kode-token-history-charts{grid-template-columns:minmax(0,1fr);gap:10px}
+}

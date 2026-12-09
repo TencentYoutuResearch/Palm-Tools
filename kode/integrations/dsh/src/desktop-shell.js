@@ -39,15 +39,15 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
     try {
       // AppKit may move/resize a panel during a Space or application switch.
       // Only renderer IPC may change expansion state; native bounds are output.
-      const size = requestedSizes.get(child) ?? { width: 240, height: 28 }
+      const size = requestedSizes.get(child) ?? { width: 250, height: 28 }
       const display = screen.getDisplayMatching(parent.getBounds())
       const menuHeight = display.workArea.y - display.bounds.y
       const cutout = cutouts.get(display.id)
       const camera = !!cutout || (display.internal && menuHeight >= 30)
       const gap = cutout ? cutout.right - cutout.left : 200
-      const leftWing = 24, rightWing = 96, collapsed = size.height <= 40
+      const leftWing = 24, rightWing = 128, collapsed = size.height <= 40
       const center = display.bounds.x + (cutout ? (cutout.left + cutout.right) / 2 : display.bounds.width / 2)
-      const width = collapsed ? (camera ? leftWing + gap + rightWing : 240) : size.width
+      const width = collapsed ? (camera ? leftWing + gap + rightWing : 250) : size.width
       const desiredX = collapsed && camera ? center - gap / 2 - leftWing : center - width / 2
       const x = Math.round(Math.max(display.bounds.x, Math.min(desiredX, display.bounds.x + display.bounds.width - width)))
       const height = collapsed ? (cutout?.height ?? Math.max(22, Math.min(28, menuHeight || 28))) : Math.min(size.height, display.workArea.height)
@@ -122,13 +122,13 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
   ipcMain.on('kode-desktop:island-size', (event, size) => {
     const parent = owner(event), child = parent && islands.get(parent)
     if (!child || !Number.isFinite(size?.width) || !Number.isFinite(size?.height)) return
-    requestedSizes.set(child, { width: Math.max(240, Math.min(680, Math.round(size.width))), height: Math.max(28, Math.min(900, Math.round(size.height))) })
+    requestedSizes.set(child, { width: Math.max(250, Math.min(680, Math.round(size.width))), height: Math.max(28, Math.min(900, Math.round(size.height))) })
     refresh()
   })
   return {
     windowOpen(parent, { url, frameName }) {
       if (process.platform !== 'darwin' || frameName !== 'kode-token-island' || url !== 'about:blank' || !parent.webContents.getURL().startsWith('dsh-app://app/')) return null
-      return { action: 'allow', overrideBrowserWindowOptions: { type: 'panel', enableLargerThanScreen: true, width: 240, height: 28, show: false, frame: false, roundedCorners: false, transparent: true, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, hasShadow: false, webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true } } }
+      return { action: 'allow', overrideBrowserWindowOptions: { type: 'panel', enableLargerThanScreen: true, width: 250, height: 28, show: false, frame: false, roundedCorners: false, transparent: true, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, hasShadow: false, webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true } } }
     },
     childCreated(parent, child, details) {
       if (details.frameName !== 'kode-token-island') return

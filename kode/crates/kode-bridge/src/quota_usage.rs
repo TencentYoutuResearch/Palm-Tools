@@ -150,6 +150,7 @@ fn codex_parse(backend: &str, v: &Value) -> Option<BackendQuota> {
             let label = match mins {
                 Some(300) => "5h Session".into(),
                 Some(10080) => "Weekly".into(),
+                Some(43200) => "Monthly".into(),
                 Some(n) => format!("{n}m"),
                 None => key.into(),
             };
@@ -772,6 +773,18 @@ mod tests {
         assert_eq!(q.windows.len(), 1);
         assert_eq!(q.windows[0].remaining_percent, 20.);
         assert_eq!(q.windows[0].resets_at_ms, Some(1800000000000));
+    }
+    #[test]
+    fn codex_monthly_window_is_a_real_quota_reading() {
+        let q = codex_parse(
+            "codex",
+            &json!({"rateLimits":{"planType":"free"},"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":1,"windowDurationMins":43200,"resetsAt":1799311751}}}}),
+        )
+        .unwrap();
+        assert_eq!(q.windows.len(), 1);
+        assert_eq!(q.windows[0].label, "Monthly");
+        assert_eq!(q.windows[0].window_minutes, Some(43200));
+        assert_eq!(q.windows[0].remaining_percent, 99.);
     }
     #[test]
     fn agy_exhausted_default() {
