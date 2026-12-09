@@ -5377,6 +5377,18 @@
       "pt": "Sessão concluiu um turno",
       "ru": "Ход сессии завершён"
     },
+    "自动清理会话": {
+      "en": "Automatically archive delegated sessions",
+      "ja": "委任したセッションの自動アーカイブ"
+    },
+    "更新 Kode 服务后即可设置。": {
+      "en": "Update the Kode service to change this setting.",
+      "ja": "設定を変更するには Kode サービスを更新してください。"
+    },
+    "协作任务完成且本会话处理过回报后，自动归档空闲的协作会话。置顶会话会保留，归档后可从侧栏恢复。": {
+      "en": "Archive idle helper sessions after their work is complete and this conversation has processed their report. Pinned sessions stay visible. Restore archived sessions from the sidebar.",
+      "ja": "委任した作業の完了報告をこの会話が処理した後、待機中のセッションをアーカイブします。ピン留めしたセッションは対象外です。サイドバーから復元できます。"
+    },
     "会话行为": {
       "en": "Session behavior",
       "de": "Session-Verhalten",

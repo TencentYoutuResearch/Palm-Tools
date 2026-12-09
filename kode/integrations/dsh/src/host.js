@@ -21,6 +21,7 @@ import { installNativeStartupBarrier } from './native-startup.js'
 import { registerSessionReadiness } from './host-admission.js'
 import { reapOrphanAgentGroups } from './managed-agent-process.js'
 import { registerSessionNotifications, registerNotificationSettings } from './session-notifications.js'
+import { installSessionCleanup } from './session-archive.js'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import { dismissHandler } from './review-dismiss.js'
 import { registerReviewStatusApi } from './review-status-api.js'
@@ -101,6 +102,7 @@ export async function apply(ctx, config = {}) {
   const browserAgent = createBrowserAgentBroker()
   ctx.effect(() => () => browserAgent.close(), 'kode.browser-agent-lifetime')
   ctx.inject?.(['webServer', 'connection'], scope => scope.effect(() => registerBrowserAgentApi(scope, browserAgent), 'kode.browser-agent-api'))
+  if (node.session_archive === true) ctx.effect(() => installSessionCleanup(ctx, admin, id => active.get(id)), 'kode.session-cleanup')
   const installing = new Map()
   const stop = new AbortController()
   let wakeTask
@@ -203,7 +205,7 @@ export async function apply(ctx, config = {}) {
       await client.call(`${PREFIX}sessions/${encodeURIComponent(agent.id)}/offline`, {})
       return
     }
-    const entry = { agent, client, registration, stop: new AbortController(), task: undefined, tools: [], receipts: [], readReplies: new Set(), queuedReplies: new Map(), unansweredInbound: new Map(), delegatedTo: new Map(), activeWaits: 0, title: registration.session.title, titleRetryAt: 0 }
+    const entry = { agent, client, registration, stop: new AbortController(), task: undefined, tools: [], receipts: [], readReplies: new Set(), cleanupReads: new Map(), cleanupReadOffsets: new Map(), queuedReplies: new Map(), unansweredInbound: new Map(), delegatedTo: new Map(), activeWaits: 0, title: registration.session.title, titleRetryAt: 0 }
     if (node.delivery_tracking) entry.delivery = createDeliveryTracker(agent, client)
     entry.inputCancellation = node.input_cancellation === true
     active.set(agent.id, entry)
@@ -321,7 +323,9 @@ export async function apply(ctx, config = {}) {
       }
       const linked = Boolean(args.task_id) && created.address.node_id === node.node_id
       if (linked) await admin.call(`${PREFIX}workbench/bot-tasks`, { action: 'upsert', task: { id: args.task_id, session: { runtime: 'dsh', session_id: created.address.session_id } } }, signal)
-      const assignment = await client.call(`${PREFIX}messages`, {
+      const assignmentClient = node.session_archive === true ? admin : client
+      const assignment = await assignmentClient.call(`${PREFIX}messages`, {
+        ...(node.session_archive === true ? { source: String(agent.id), managed_assignment: true } : {}),
         target: created.address, content: linked ? taskAssignment(args.task, args.task_id) : args.task, in_reply_to: null,
         idempotency_key: `create:${createHash('sha256').update(args.idempotency_key).digest('hex')}`,
         ...(node.message_titles === true ? { title: sessionAssignmentTitle(created.title) } : {}),
@@ -347,6 +351,9 @@ export async function apply(ctx, config = {}) {
       }
       return { ...created, status: 'assigned', assignment }
     })
+    if (node.session_archive === true) add('kode_sessions_archive', 'Archive an idle conversation and preserve its history so it can be restored from the sidebar. Use only when the user asks to archive that conversation. Discover its exact address with kode_sessions_list. You cannot archive yourself or stop active work with this tool.', {
+      node_id: { type: 'string', required: true }, session_id: { type: 'string', required: true },
+    }, (args, signal) => client.call(`${PREFIX}session-archive`, args, signal))
     if (entry.inputCancellation) add('kode_sessions_cancel_input', 'Request cancellation of your own message with a runtime input binding. Queue removal is distinct from stopping execution. Active/shared/unsupported execution may remain cancel_unconfirmed. Remote cancellation requires negotiated peer support; queued offline requests remain pending.', {
       message_id: { type: 'string', required: true },
     }, (args, signal) => client.call(`${PREFIX}messages/${encodeURIComponent(args.message_id)}/cancellation`, {}, signal))
@@ -364,7 +371,7 @@ export async function apply(ctx, config = {}) {
       in_reply_to: { type: 'string' },
       ...(node.message_titles === true ? { title: messageTitleParameter } : {}),
     }
-    add('kode_sessions_send', (node.message_titles === true ? 'Write a concise title and put the description in content. ' : '') + 'Ask a named peer for help or send a requested result. Discover the peer from the session list first. A receipt confirms delivery only. For long tasks, ask the peer to send the result and end your turn when your own work is done. Its reply wakes your idle session. Reply with in_reply_to when answering a request; do not send acknowledgement-only replies or answer a completed reply again.', params, async (args, signal) => {
+    add('kode_sessions_send', (node.message_titles === true ? 'Write a concise title and put the description in content. ' : '') + 'Ask a named peer for help or send a requested result. Discover the peer from the session list first. A receipt confirms delivery only. For long tasks, ask the peer to send the result and end your turn when your own work is done. Its reply wakes your idle session. Reply with in_reply_to when answering a request. Start a final completion report with “状态：完成” or “Status: complete”; omit that line from progress, blockers, and questions. Do not send acknowledgement-only replies or answer a completed reply again.', params, async (args, signal) => {
       const peerKey = `${args.node_id}/${args.session_id}`
       const inbound = entry.unansweredInbound.get(peerKey)
       const inReplyTo = args.in_reply_to ?? inbound?.id ?? null
@@ -381,6 +388,13 @@ export async function apply(ctx, config = {}) {
       if (inReplyTo && inbound) entry.unansweredInbound.delete(peerKey)
       return { message }
     })
+    const recordCleanupRead = id => {
+      if (node.session_archive !== true) return
+      const seq = (agent.session.seq ?? (agent.session.snapshotEvents?.().at(-1)?.seq ?? -1) + 1) - 1
+      if (entry.cleanupReads.has(id)) return
+      entry.cleanupReads.set(id, seq)
+      if (entry.cleanupReads.size > 512) entry.cleanupReads.delete(entry.cleanupReads.keys().next().value)
+    }
     const readEvents = async (after, signal) => {
       const cursor = Math.max(0, after ?? 0)
       const result = eventPage(await client.call(`${PREFIX}events?after=${cursor}`, undefined, signal), cursor)
@@ -388,6 +402,7 @@ export async function apply(ctx, config = {}) {
         const message = event.message
         if (message?.content_truncated || !message?.in_reply_to || message.target?.node_id !== node.node_id || message.target.session_id !== agent.id) continue
         entry.readReplies.add(message.id)
+        recordCleanupRead(message.id)
         const queued = entry.queuedReplies.get(message.id)
         if (queued) { agent.inbox?.remove(queued); entry.queuedReplies.delete(message.id) }
       }
@@ -395,7 +410,23 @@ export async function apply(ctx, config = {}) {
     }
     add('kode_sessions_message_read', 'Read a complete persisted message in bounded pages. Only this session’s messages are visible. Offsets count Unicode code points; follow next until null. Reading a preview does not prove the full message was consumed.', {
       message_id: { type: 'string', required: true }, offset: { type: 'integer' },
-    }, async (args, signal) => messagePage(await client.call(`${PREFIX}messages/${encodeURIComponent(args.message_id)}`, undefined, signal), args.offset ?? 0))
+    }, async (args, signal) => {
+      const message = await client.call(`${PREFIX}messages/${encodeURIComponent(args.message_id)}`, undefined, signal)
+      const page = messagePage(message, args.offset ?? 0)
+      if (node.session_archive === true && message.in_reply_to && message.target?.node_id === node.node_id && message.target.session_id === agent.id) {
+        const previous = entry.cleanupReadOffsets.get(message.id) ?? 0
+        if (page.offset <= previous && (page.next ?? page.content_length) >= previous) {
+          if (page.next === null) {
+            entry.cleanupReadOffsets.delete(message.id)
+            recordCleanupRead(message.id)
+          } else {
+            entry.cleanupReadOffsets.set(message.id, page.next)
+            if (entry.cleanupReadOffsets.size > 512) entry.cleanupReadOffsets.delete(entry.cleanupReadOffsets.keys().next().value)
+          }
+        }
+      }
+      return page
+    })
     add('kode_sessions_read', 'Read bounded message and receipt previews after a durable cursor. Follow cursor until empty. Use the continuation tool for truncated content.', { after: { type: 'integer' } }, async (args, signal) => readEvents(args.after, signal))
     add('kode_sessions_wait', 'Wait once for an imminent message or receipt (1–30 seconds, default 15). For longer work, ask the peer to send the result, continue independent work, then end your turn. The incoming reply wakes an idle Kode session. Avoid repeated waits, including scripted polling loops.', { after: { type: 'integer', required: true }, timeout_seconds: { type: 'integer' } }, async (args, signal) => {
       const until = Date.now() + Math.max(1, Math.min(30, args.timeout_seconds ?? 15)) * 1000

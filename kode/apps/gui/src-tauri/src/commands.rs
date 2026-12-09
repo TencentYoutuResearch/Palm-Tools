@@ -1049,8 +1049,9 @@ pub fn write_input(
         };
     }
     {
-        let g = state.ctx.sessions.lock();
-        let s = g.get(&id).ok_or_else(|| format!("no session {id}"))?;
+        let mut g = state.ctx.sessions.lock();
+        let s = g.get_mut(&id).ok_or_else(|| format!("no session {id}"))?;
+        if !bytes.is_empty() { s.note_text_submission(); }
         crate::terminal_audit::record_input(id, &s.backend_key, &s.backend_protocol, &bytes);
         s.write_input(&bytes);
     }

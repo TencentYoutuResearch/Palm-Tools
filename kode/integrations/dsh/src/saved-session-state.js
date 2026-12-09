@@ -114,6 +114,11 @@ export async function savedSessionOperation(client, input) {
     let row = index.native_sessions.find(row => row.backend_key === backend_key && row.session_id === session_id && local(row))
     if (!row) { row = { ...tab }; index.native_sessions.push(row) }
     row.dsh_session_id = id
+    if (operation === 'unarchive-session' && !(index.gui?.tabs ?? []).some(open => openTabKey(open) === openTabKey(row))) {
+      // A terminal archive closes its open tab. Restore the saved reference
+      // so it appears in the sidebar without launching a CLI.
+      index.gui = { ...index.gui, tabs: [...(index.gui?.tabs ?? []), { ...row }] }
+    }
     if (operation === 'rename-session') {
       const title = String(input.args?.title ?? '').trim()
       if (!title || title.length > 512) throw new Error('会话名称不能为空，且不能超过 512 个字符。')

@@ -619,8 +619,25 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn has_open_session_task(&self, numeric_id: Option<u64>, session_key: &str) -> Result<bool> {
+        Ok(self.db.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_tasks WHERE closed IS NULL AND (session_id=?1 OR session_uuid=?2))",
+            params![numeric_id, session_key], |r| r.get(0),
+        )?)
+    }
+
     pub fn delete_task(&self, id: &str) -> Result<bool> {
         Ok(self.db.lock().execute("DELETE FROM bot_tasks WHERE id=?1", [id])? > 0)
+    }
+
+    pub fn last_session_lifecycle(&self, session: u64) -> Result<Option<(String, Value)>> {
+        let row: Option<(String, String)> = self.db.lock().query_row(
+            "SELECT kind,payload FROM ext_events WHERE session_id=?1
+             AND kind IN ('session.turn_started','session.turn_completed','session.awaiting','session.awaiting_cleared','session.exited')
+             ORDER BY seq DESC LIMIT 1",
+            [session], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
+        row.map(|(kind, payload)| Ok((kind, serde_json::from_str(&payload)?))).transpose()
     }
 
     /// Conversations whose latest lifecycle event is a question still open:

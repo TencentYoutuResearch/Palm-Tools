@@ -318,6 +318,10 @@ impl Client {
             json!({"status":if busy {"busy"} else {"idle"}}),
         );
     }
+    pub(crate) fn has_active_work(&self) -> bool {
+        self.busy.load(Ordering::Acquire) || !self.interactions.lock().is_empty()
+    }
+
     pub fn prompt(self: &Arc<Self>, text: String) -> Result<(), String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("ACP connection closed".into());

@@ -1143,6 +1143,7 @@ pub(crate) fn build_router_with_pairings(
             "/api/v1/sessions/:id/input",
             post(hosted_sessions::post_input_route),
         )
+        .route("/api/v1/sessions/:id/archive-idle", post(post_archive_idle))
         .route(
             "/api/v1/sessions/:id/interrupt",
             post(hosted_sessions::post_interrupt_route),
@@ -1767,6 +1768,50 @@ pub fn delete_session(ctx: &Ctx, id: SessionId) -> Result<(), String> {
     Ok(())
 }
 
+/// Close only an idle terminal with a resumable conversation. The same
+/// session lock protects input admission and the final idle check.
+pub fn archive_idle_terminal(ctx: &Ctx, id: SessionId, expected_thread: &str) -> Result<(), String> {
+    let session = {
+        let mut sessions = ctx.sessions.lock();
+        let current = sessions.get(&id).ok_or("Terminal session is unavailable")?;
+        if expected_thread.is_empty() || current.session_id.as_deref() != Some(expected_thread) {
+            return Err("The terminal's saved conversation changed or is unavailable".into());
+        }
+        if !matches!(current.state.status, CoreStatus::Idle | CoreStatus::Exited(_))
+            || ctx.acp.get(id).is_some_and(|client| client.has_active_work())
+            || current.has_recent_text_submission()
+            || pending_interaction(ctx, id).is_some()
+        {
+            return Err("The target terminal still has active work".into());
+        }
+        sessions.remove(&id).expect("session checked under the same lock")
+    };
+    ctx.acp.remove(id);
+    if let Some(pty) = &session.pty {
+        pty.kill();
+    }
+    ctx.bus.emit(EventEnvelope::new(
+        id,
+        "session.exited",
+        json!({"exit_code":null,"reason":"archived"}),
+    ));
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct IdleArchiveReq {
+    session_uuid: String,
+}
+
+async fn post_archive_idle(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(id): Path<SessionId>,
+    Json(req): Json<IdleArchiveReq>,
+) -> Result<StatusCode, ApiError> {
+    archive_idle_terminal(&ctx, id, &req.session_uuid).map_err(ApiError::BadRequest)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn kill_session(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(id): Path<SessionId>,
@@ -2148,7 +2193,15 @@ pub async fn submit_text_input(ctx: &Ctx, id: SessionId, text: &str) -> Result<(
             reason: Some("Resolve the pending question or plan before sending a message"),
         });
     }
-    if let Some(client) = ctx.acp.get(id) {
+    if let Some(client) = {
+        let mut sessions = ctx.sessions.lock();
+        let client = ctx.acp.get(id);
+        if client.is_some() {
+            let session = sessions.get_mut(&id).ok_or(TextInputError { session_id: id, reason: None })?;
+            session.note_text_submission();
+        }
+        client
+    } {
         return client.prompt(text.into()).map_err(|_| TextInputError {
             session_id: id,
             reason: Some("ACP input failed; refresh session state"),
@@ -2161,6 +2214,7 @@ pub async fn submit_text_input(ctx: &Ctx, id: SessionId, text: &str) -> Result<(
             session_id: id,
             reason: None,
         })?;
+        session.note_text_submission();
         session.mark_turn_start_fallback();
         if body.is_empty() {
             session.write_input(b"\r");
@@ -2256,10 +2310,11 @@ async fn post_input(
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(b64)
                 .map_err(|e| ApiError::BadRequest(format!("invalid base64: {e}")))?;
-            let sessions = ctx.sessions.lock();
+            let mut sessions = ctx.sessions.lock();
             let s = sessions
-                .get(&id)
+                .get_mut(&id)
                 .ok_or_else(|| ApiError::NotFound(format!("session {id}")))?;
+            s.note_text_submission();
             s.write_input(&bytes);
         }
         (None, Some(text)) => {

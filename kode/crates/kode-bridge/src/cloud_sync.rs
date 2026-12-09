@@ -3144,6 +3144,10 @@ pub async fn execute_local_command(
         },
         "interrupt" => crate::interrupt_session(ctx, id).map_err(|error| error.to_string()),
         "delete" => crate::delete_session(ctx, id),
+        "archive_terminal_session" => {
+            let thread = payload["session_uuid"].as_str().ok_or("Missing saved conversation identity")?;
+            crate::archive_idle_terminal(ctx, id, thread)
+        },
         "rename" => {
             let title = payload
                 .get("title")

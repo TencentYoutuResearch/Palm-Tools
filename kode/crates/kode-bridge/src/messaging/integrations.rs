@@ -14,6 +14,8 @@ pub struct Settings {
     #[serde(default = "enabled_by_default")]
     pub auto_resume_interrupted: bool,
     #[serde(default)]
+    pub auto_archive_delegated_sessions: bool,
+    #[serde(default)]
     pub session_naming_prompt: String,
     #[serde(default)]
     pub worktree_root_dir: String,
@@ -36,6 +38,7 @@ impl Default for Settings {
             messaging_enabled: true,
             memory_enabled: true,
             auto_resume_interrupted: true,
+            auto_archive_delegated_sessions: false,
             session_naming_prompt: String::new(),
             worktree_root_dir: String::new(),
             worktree_auto_cleanup: true,
@@ -65,6 +68,7 @@ pub struct Change {
     pub messaging_enabled: Option<bool>,
     pub memory_enabled: Option<bool>,
     pub auto_resume_interrupted: Option<bool>,
+    pub auto_archive_delegated_sessions: Option<bool>,
     pub session_naming_prompt: Option<String>,
     pub worktree_root_dir: Option<String>,
     pub worktree_auto_cleanup: Option<bool>,
@@ -82,6 +86,9 @@ pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
     }
     if let Some(enabled) = patch.auto_resume_interrupted {
         value.auto_resume_interrupted = enabled;
+    }
+    if let Some(enabled) = patch.auto_archive_delegated_sessions {
+        value.auto_archive_delegated_sessions = enabled;
     }
     if let Some(prompt) = patch.session_naming_prompt {
         let prompt = prompt.trim();

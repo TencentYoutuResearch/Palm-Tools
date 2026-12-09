@@ -1321,7 +1321,7 @@ async fn exec_sessions_create(
         caller.session_id,
     );
     let msg_key = format!("create-{}", &store::digest(&state_key)[..32]);
-    let message = hub.send(
+    let message = hub.send_assignment(
         &caller.session_id,
         SendRequest {
             source: Some(caller.session_id.clone()),

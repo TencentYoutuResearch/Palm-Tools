@@ -32,6 +32,7 @@ export class BackendClient {
       : /^\/api\/v1\/messaging\/workbench\/handoff(?:\/(?:history|skill|retry))?$/.test(path) ? 75000
       : path === '/api/v1/messaging/workbench/agent-versions' ? (body?.update_profile ? 3660000 : 45000)
       : path.startsWith('/api/v1/messaging/workbench/watches?after=') ? 40000
+      : body !== undefined && ['/api/v1/messaging/session-cleanup', '/api/v1/messaging/session-archive'].includes(path) ? 40000
       // A full ledger scan can outlive the usual timeout. Keep its single-flight
       // request alive rather than repeatedly starting scans on the Rust server.
       : body === undefined && path.split('?')[0] === '/api/v1/messaging/worktrees' ? 180000

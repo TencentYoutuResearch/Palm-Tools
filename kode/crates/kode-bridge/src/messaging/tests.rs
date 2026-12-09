@@ -1817,7 +1817,7 @@ async fn session_message_images_are_persisted_and_scoped_to_the_receiving_peer()
     let images = ext::session_tools::register_send_images(&sender.hub, "source", json!([file, file])).await
         .map_err(|error| error.1).unwrap();
     assert_eq!(images.len(), 1);
-    let message = sender.hub.send_with_images("source", request("image-receiver", "target", "gif"), images).unwrap();
+    let message = sender.hub.send_with_images("source", request("image-receiver", "target", "gif"), images, false).unwrap();
     let stored = sender.hub.store.get(&message.id).unwrap().unwrap();
     assert_eq!(stored.images, message.images);
     assert!(native_message_body(&stored).contains("[Kode image attachments:"));

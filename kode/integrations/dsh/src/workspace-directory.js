@@ -6,7 +6,7 @@ import { BackendDocument } from './backend-state.js'
 import { classifyEmptySessions } from './empty-session.js'
 import { savedSessionProfile } from './saved-session-profile.js'
 import { groupWorktreeProjects } from './worktree-projects.js'
-import { importedSessionId, savedSessionTime, openSavedTabs, savedDirectoryId, savedSessionOperation } from './saved-session-state.js'
+import { importedSessionId, savedSessionTime, openSavedTabs, localSavedTabs, savedDirectoryId, savedSessionOperation } from './saved-session-state.js'
 const sessionController = ctx => { const value = ctx.get ? ctx.get('sessionController') : ctx.sessionController; if (!value) throw new Error('会话服务暂不可用；工作区配置仍保留，请先恢复会话服务。'); return value }
 export const DIRECTORY_PATH = '/api/kode/host-directory'
 // A saved tab whose CLI never wrote a transcript (opened, never prompted) has
@@ -96,7 +96,14 @@ export async function hostDirectory(ctx, config = {}, indexRead) {
       || row.nativeThreadId === tab.session_id && (!tab.agent_id || row.agent?.id === tab.agent_id))
     // No transcript read is needed for a hidden placeholder or a native row
     // already present. Only saved aliases need to establish that history exists.
-    const candidates = openSavedTabs(index).filter(tab => !blankIds.has(tab.session_id) && !blankIds.has(tab.dsh_session_id)
+    const archivedIds = new Set(result.archivedSessionIds)
+    // A terminal can close its tab as part of archiving. Retain its native
+    // history in the archive view even when it is no longer in the open list.
+    const saved = new Map(openSavedTabs(index).map(tab => [`${tab.backend_key}:${tab.session_id}`, tab]))
+    for (const tab of localSavedTabs(index)) {
+      if (archivedIds.has(tab.dsh_session_id ?? importedSessionId(tab))) saved.set(`${tab.backend_key}:${tab.session_id}`, tab)
+    }
+    const candidates = [...saved.values()].filter(tab => !blankIds.has(tab.session_id) && !blankIds.has(tab.dsh_session_id)
       && !represented(tab, tab.dsh_session_id ?? importedSessionId(tab)))
     const present = config.deferCold ? candidates.map(tab => deferTranscript(client, tab)) : await Promise.all(candidates.map(tab => hasTranscript(client, tab)))
     const pendingTranscripts = present.filter(value => value === undefined).length

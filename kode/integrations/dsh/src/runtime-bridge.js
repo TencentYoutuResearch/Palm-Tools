@@ -1,3 +1,4 @@
+import { archiveDshSession } from './session-archive.js'
 import { readSessionList } from './session-list-read.js'
 import { requireProfileExecutable } from './agent-defaults.js'
 import { relayImages } from './message-pages.js'
@@ -791,6 +792,16 @@ export class RuntimeBridge {
       return accepted
     }
     if (kind === 'interrupt') return controller.cancel({ sessionId })
+    if (kind === 'archive_session') {
+      const result = await archiveDshSession(this.ctx, sessionId, payload, this.stop.signal)
+      if (result.archived) {
+        this.dirty = true
+        // The archived gate prevents a new turn; release only this idle executor.
+        try { await this.service('kodeNativeFactory')?.release?.(sessionId) }
+        catch (error) { this.ctx.logger?.warn?.('Archived session executor release failed: %s', error.message) }
+      }
+      return result
+    }
     if (kind === 'delete') {
       const binding = runtime?.profiles?.binding?.(sessionId)
       const cwd = binding?.profile?.type === 'cursor' && binding.threadId

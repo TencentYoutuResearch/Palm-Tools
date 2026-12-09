@@ -125,6 +125,7 @@ impl Client {
             .into_iter()
             .filter(|tool| {
                 if matches!(tool["name"].as_str(), Some("kode_sessions_cancel_input" | "kode_sessions_cancellation_status")) && capabilities["input_cancellation"] != true { return false; }
+                if tool["name"] == "kode_sessions_archive" && capabilities["session_archive"] != true { return false; }
 
                 if tool["name"]
                     .as_str()
@@ -188,6 +189,9 @@ impl Client {
                 }
                 self.call("messages", Some(body)).await
             },
+            "kode_sessions_archive" => self.call("session-archive", Some(json!({
+                "node_id":args["node_id"],"session_id":args["session_id"]
+            }))).await,
             "kode_sessions_delivery_status"|"kode_sessions_cancel_input"|"kode_sessions_cancellation_status"=>{
                 let id=args["message_id"].as_str().ok_or_else(||anyhow::anyhow!("Message ID required"))?;
                 if !crate::messaging::model::valid_id(id) { bail!("Invalid message ID") }
@@ -221,7 +225,7 @@ fn tool_definitions(message_titles: bool, queued_messages: bool) -> Vec<Value> {
         "idempotency_key":{"type":"string"},"in_reply_to":{"type":"string"},
         "images":{"type":"array","items":{"type":"string"},"description":"Local image paths relative to the sending session workspace."}
     });
-    let mut send_description = "Send a request or reply to another conversation. Delivery is not task completion. For long tasks, ask the peer to send the result and end your turn when your own work is done. Its reply wakes your idle session. Reuse idempotency_key only for a retry; reply with in_reply_to.".to_owned();
+    let mut send_description = "Send a request or reply to another conversation. Delivery is not task completion. For long tasks, ask the peer to send the result and end your turn when your own work is done. Its reply wakes your idle session. Reuse idempotency_key only for a retry; reply with in_reply_to. Start the final reply with “状态：完成” or “Status: complete” only when the requested work is finished.".to_owned();
     if queued_messages {
         send_properties["interrupt"] = json!({"type":"boolean","description":"Set false to queue until the recipient finishes its current turn. Defaults to true."});
     }
@@ -235,6 +239,7 @@ fn tool_definitions(message_titles: bool, queued_messages: bool) -> Vec<Value> {
     vec![
     definition("kode_sessions_list","Find local and SSH conversations by name, plus workspaces, enabled agents, delegationRoles, and sessionNaming policy for kode_sessions_create. Inspect matches before sending; never guess addresses.",json!({"query":{"type":"string"}}),&[]),
     definition("kode_sessions_send",&send_description,send_properties,&["node_id","session_id","content","idempotency_key"]),
+    definition("kode_sessions_archive","Archive an idle conversation and keep its history. Use only when the user asks. Use its exact address from kode_sessions_list. Cannot archive yourself or stop active work.",json!({"node_id":{"type":"string"},"session_id":{"type":"string"}}),&["node_id","session_id"]),
     definition("kode_sessions_message_read","Read authenticated full-message pages. Offset counts Unicode code points; follow next until null. A preview is not proof of consumption.",json!({"message_id":{"type":"string"},"offset":{"type":"integer","minimum":0}}),&["message_id"]),
     definition("kode_sessions_delivery_status","Read persisted input delivery evidence. Queued is not consumed; consumed is not task completion.",json!({"message_id":{"type":"string"}}),&["message_id"]),
     definition("kode_sessions_cancel_input","Request cancellation of your own message. Queue removal is not proof of stopping execution; the result may remain cancel_unconfirmed.",json!({"message_id":{"type":"string"}}),&["message_id"]),

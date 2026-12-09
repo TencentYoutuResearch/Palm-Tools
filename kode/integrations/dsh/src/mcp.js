@@ -25,7 +25,7 @@ const object = (properties, optional = {}) => ({ type: 'object', additionalPrope
 const tools = [
   { name: 'kode_sessions_list', description: 'Find local and SSH sessions by name or partial title. Inspect matches and disambiguate duplicate names, then send using the returned address; never guess an ID.', inputSchema: { type: 'object', additionalProperties: false, properties: { query: { type: 'string', description: 'Name or keywords from the user; omit to list all.' } } } },
   { name: 'kode_sessions_send',
-    description: (capabilities.message_titles === true ? 'Write a concise title and put the description in content. ' : '') + 'Send to an agent; delivery is not task completion. For long tasks, ask the peer to send the result and end your turn when your own work is done. Its reply wakes your idle session. Reuse idempotency_key only for a retry. Reply with in_reply_to.',
+    description: (capabilities.message_titles === true ? 'Write a concise title and put the description in content. ' : '') + 'Send to an agent; delivery is not task completion. For long tasks, ask the peer to send the result and end your turn when your own work is done. Its reply wakes your idle session. Reuse idempotency_key only for a retry. Reply with in_reply_to; start a final completion report with “状态：完成” or “Status: complete”.',
     inputSchema: object({
       node_id: { type: 'string' }, session_id: { type: 'string' }, content: { type: 'string' }, idempotency_key: { type: 'string' },
     }, {
@@ -40,6 +40,11 @@ const tools = [
     { name: 'kode_sessions_cancel_input', description: 'Request cancellation of your own message. Queue removal is distinct from stopping execution; a request may remain cancel_unconfirmed.', inputSchema: object({ message_id: { type: 'string' } }) },
     { name: 'kode_sessions_cancellation_status', description: 'Read the persisted cancellation result. A stop request does not prove termination.', inputSchema: object({ message_id: { type: 'string' } }) },
   ] : []),
+  ...(capabilities.session_archive === true ? [{
+    name: 'kode_sessions_archive',
+    description: 'Archive an idle conversation while keeping its history. Use only when the user asks to archive it. Use the exact address returned by kode_sessions_list. Cannot archive the calling session or stop active work.',
+    inputSchema: object({ node_id: { type: 'string' }, session_id: { type: 'string' } }),
+  }] : []),
   { name: 'kode_sessions_read', description: 'Read bounded message and receipt previews. Follow cursor until empty. Use the continuation tool for truncated content.', inputSchema: object({ after: { type: 'integer', minimum: 0 } }) },
   { name: 'kode_sessions_wait', description: 'Wait once for an imminent message or receipt (1–30 seconds, default 15). For longer work, ask the peer to send the result, continue independent work, then end your turn. The incoming reply wakes an idle Kode session. Avoid repeated waits, including scripted polling loops.', inputSchema: object({ after: { type: 'integer', minimum: 0 }, timeout_seconds: { type: 'integer', minimum: 1, maximum: 30 } }) },
 ]
@@ -51,6 +56,9 @@ async function execute(name, args, signal) {
     return client.call(`${prefix}messages/${encodeURIComponent(args.message_id)}/${suffix}`, name === 'kode_sessions_cancel_input' ? {} : undefined, signal)
   }
   if (name === 'kode_sessions_list') return searchSessions(await client.call(`${prefix}sessions`, undefined, signal), args.query)
+  if (name === 'kode_sessions_archive' && capabilities.session_archive === true) {
+    return client.call(prefix + 'session-archive', { node_id: args.node_id, session_id: args.session_id }, signal)
+  }
   if (name === 'kode_sessions_send') return client.call(`${prefix}messages`, {
     target: { node_id: args.node_id, session_id: args.session_id }, content: args.content,
         ...(args.images !== undefined ? { images: args.images } : {}),

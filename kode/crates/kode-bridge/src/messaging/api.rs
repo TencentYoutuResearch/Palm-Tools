@@ -28,11 +28,11 @@ impl From<anyhow::Error> for Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone)]
-enum Principal {
+pub(super) enum Principal {
     Admin,
     Session(String),
 }
-fn auth(hub: &Hub, headers: &HeaderMap) -> Result<Principal> {
+pub(super) fn auth(hub: &Hub, headers: &HeaderMap) -> Result<Principal> {
     let token = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -50,7 +50,7 @@ fn auth(hub: &Hub, headers: &HeaderMap) -> Result<Principal> {
         .map(Principal::Session)
         .ok_or_else(|| Error(StatusCode::UNAUTHORIZED, "unauthorized".into()))
 }
-fn admin(hub: &Hub, h: &HeaderMap) -> Result<()> {
+pub(super) fn admin(hub: &Hub, h: &HeaderMap) -> Result<()> {
     match auth(hub, h)? {
         Principal::Admin => Ok(()),
         _ => Err(Error(
@@ -157,6 +157,8 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/sessions/:id/title", post(update_title))
         .route("/api/v1/messaging/sessions/:id/offline", post(offline))
         .route("/api/v1/messaging/sessions/:id/claim", post(claim))
+        .route("/api/v1/messaging/session-archive", post(super::session_archive::archive))
+        .route("/api/v1/messaging/session-cleanup", get(super::session_archive::candidates).post(super::session_archive::cleanup))
         .route("/api/v1/messaging/sessions/:id/pending", get(pending))
         .route(
             "/api/v1/messaging/sessions/:id/cursor",
@@ -179,6 +181,7 @@ async fn node(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_js
         "protocol_generation": kode_protocol::PROTOCOL_GENERATION,
         "delivery_tracking": true,
         "input_cancellation": true,
+        "session_archive": true,
         "message_titles": true,
         "queued_messages": true,
         "managed_peers": true,
@@ -692,6 +695,14 @@ async fn send(
     Json(mut input): Json<serde_json::Value>,
 ) -> Result<Json<Message>> {
     let paths = input.as_object_mut().and_then(|object| object.remove("images"));
+    let managed = match input.as_object_mut().and_then(|object| object.remove("managed_assignment")) {
+        None => false,
+        Some(serde_json::Value::Bool(value)) => value,
+        _ => return Err(Error(StatusCode::BAD_REQUEST, "invalid managed assignment flag".into())),
+    };
+    if managed {
+        admin(&hub, &h)?;
+    }
     let req: SendRequest = serde_json::from_value(input)
         .map_err(|error| Error(StatusCode::BAD_REQUEST, error.to_string()))?;
     let source = match auth(&hub, &h)? {
@@ -714,7 +725,10 @@ async fn send(
             .map_err(|error| Error(error.0, error.1))?,
         None => vec![],
     };
-    Ok(Json(hub.send_with_images(&source, req, images)?))
+    if managed && req.in_reply_to.is_some() {
+        return Err(Error(StatusCode::BAD_REQUEST, "a managed assignment cannot be a reply".into()));
+    }
+    Ok(Json(hub.send_with_images(&source, req, images, managed)?))
 }
 async fn message(
     State(hub): State<Arc<Hub>>,

@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1820 / 1820 | 100.0% |
-| en | English | 1820 / 1820 | 100.0% |
-| ja | 日本語 | 1820 / 1820 | 100.0% |
-| es | Español | 1820 / 1820 | 100.0% |
-| fr | Français | 1820 / 1820 | 100.0% |
-| de | Deutsch | 1820 / 1820 | 100.0% |
-| ru | Русский | 1820 / 1820 | 100.0% |
-| pt | Português (Brasil) | 1820 / 1820 | 100.0% |
+| zh | 中文 | 1823 / 1823 | 100.0% |
+| en | English | 1823 / 1823 | 100.0% |
+| ja | 日本語 | 1823 / 1823 | 100.0% |
+| es | Español | 1820 / 1823 | 99.8% |
+| fr | Français | 1820 / 1823 | 99.8% |
+| de | Deutsch | 1820 / 1823 | 99.8% |
+| ru | Русский | 1820 / 1823 | 99.8% |
+| pt | Português (Brasil) | 1820 / 1823 | 99.8% |
 
-源文案 1820 条；Client 源码中尚未收录的中文文案 40 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1823 条；Client 源码中尚未收录的中文文案 40 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -623,6 +623,9 @@
 | 会话头像与背景 | Session avatar and background | セッションのアバターと背景 | Avatar y fondo de la sesión | Avatar et arrière-plan de la session | Session-Avatar und -Hintergrund | Аватар и фон сессии | Avatar e fundo da sessão |
 | 会话完成 | Session completed | セッション完了 | Sesión completada | Session terminée | Session abgeschlossen | Сессия завершена | Sessão concluída |
 | 会话完成一轮 | Session turn completed | セッションが 1 ターン完了 | Turno de la sesión completado | Tour de session terminé | Session hat einen Turn abgeschlossen | Ход сессии завершён | Sessão concluiu um turno |
+| 自动清理会话 | Automatically archive delegated sessions | 委任したセッションの自動アーカイブ | — | — | — | — | — |
+| 更新 Kode 服务后即可设置。 | Update the Kode service to change this setting. | 設定を変更するには Kode サービスを更新してください。 | — | — | — | — | — |
+| 协作任务完成且本会话处理过回报后，自动归档空闲的协作会话。置顶会话会保留，归档后可从侧栏恢复。 | Archive idle helper sessions after their work is complete and this conversation has processed their report. Pinned sessions stay visible. Restore archived sessions from the sidebar. | 委任した作業の完了報告をこの会話が処理した後、待機中のセッションをアーカイブします。ピン留めしたセッションは対象外です。サイドバーから復元できます。 | — | — | — | — | — |
 | 会话行为 | Session behavior | セッションの動作 | Comportamiento de la sesión | Comportement de la session | Session-Verhalten | Поведение сессии | Comportamento da sessão |
 | 会话在等人处理 | Session awaiting action | セッションが対応待ちです | Sesión a la espera de intervención | Session en attente d’une intervention | Session wartet auf Bearbeitung | Сессия ждёт действий | Sessão aguardando ação |
 | 伙伴读取失败，点击重试 | Failed to load partner, click to retry | パートナーの読み込みに失敗しました。クリックして再試行 | No se pudo cargar el compañero, haz clic para reintentar | Échec du chargement du partenaire, cliquez pour réessayer | Partner konnte nicht geladen werden, zum Wiederholen klicken | Не удалось загрузить партнёра, нажмите для повтора | Falha ao ler o parceiro, clique para tentar novamente |

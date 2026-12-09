@@ -232,7 +232,15 @@
         !data && h(LoadingStatus, { label: '正在读取会话配置' }),
         h('label', { className: 'kode-integration-row' },
           h('span', null, h('strong', null, '重启后自动续接'), h('span', { className: 'kode-config-note' }, '自动继续因重启或异常退出而中断的任务；已完成、主动停止和已归档的会话不续接。')),
-          h('input', { type: 'checkbox', role: 'switch', checked: data?.settings.auto_resume_interrupted ?? false, disabled: busy || !data, 'data-pending': !data || undefined, onChange: event => void update({ action: 'configure', settings: { auto_resume_interrupted: event.target.checked } }) }))) : null,
+          h('input', { type: 'checkbox', role: 'switch', checked: data?.settings.auto_resume_interrupted ?? false, disabled: busy || !data, 'data-pending': !data || undefined, onChange: event => void update({ action: 'configure', settings: { auto_resume_interrupted: event.target.checked } }) })),
+        h('label', { className: 'kode-integration-row' },
+          h('span', null, h('strong', null, '自动清理会话'), h('span', { className: 'kode-config-note' },
+            data && typeof data.settings.auto_archive_delegated_sessions !== 'boolean'
+              ? '更新 Kode 服务后即可设置。'
+              : '协作任务完成且本会话处理过回报后，自动归档空闲的协作会话。置顶会话会保留，归档后可从侧栏恢复。')),
+          h('input', { type: 'checkbox', role: 'switch', 'aria-label': '自动清理会话', checked: data?.settings.auto_archive_delegated_sessions === true,
+            disabled: busy || typeof data?.settings.auto_archive_delegated_sessions !== 'boolean', 'data-pending': !data || undefined,
+            onChange: event => void update({ action: 'configure', settings: { auto_archive_delegated_sessions: event.target.checked } }) }))) : null,
       h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots }))
   }
   const DEFAULT_WORKTREE_ROOT_PLACEHOLDER = '~/.local/share/kode/worktrees'

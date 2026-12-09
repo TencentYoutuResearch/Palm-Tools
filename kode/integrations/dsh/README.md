@@ -134,8 +134,11 @@ Then start `dsh web`. Open/resume a session and ask the model to use:
 | `kode_sessions_send` | Send content using an explicit target and a stable idempotency key |
 | `kode_sessions_read` | Read this session's communication events after a cursor |
 | `kode_sessions_wait` | Wait once for an imminent event (up to 30 seconds). For long tasks, ask the peer to reply, finish independent work, and end the current turn. Kode delivers the reply to the idle session. |
+| `kode_sessions_archive` | Archive an idle conversation by its listed address. Its history remains available from the sidebar. |
 
 A reply is another send with `in_reply_to` set to the original message ID. The backend checks both participants. Delivery acceptance does not mean task completion.
+
+In **Kode Settings → General → Session behavior**, enable **Automatically archive delegated sessions** to archive completed delegated conversations after the parent processes their result. A helper reports completion by replying with `in_reply_to` and starting its final report with `Status: complete` (or `状态：完成`). Kode checks for newer tasks, active work, queued input, and pinned conversations before archiving. Restore an archived session from the sidebar. This setting is off by default. For SSH, archive requires an up-to-date, paired execution Host.
 
 Incoming messages are attributed peer messages in the original dsh conversation. They queue a separate turn and do not answer pending approvals. On a Web Host with the native `sessionController`, the plugin automatically resumes a previously registered dsh session when it has pending messages. The native controller restores its recorded preset, model selection and persistence ownership; dsh's archive admission still controls whether it runs. Only session IDs already owned in this Host's token state file are eligible, never arbitrary sessions discovered on another Host. Set `resumeInactive: false` to require manual resume; Hosts without the controller retain queued messages until manual resume. The wakeup probe does not claim messages, so a failed resume leaves delivery pending.
 

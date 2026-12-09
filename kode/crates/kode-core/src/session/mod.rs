@@ -60,6 +60,7 @@ pub struct Session {
     /// Authoritative backend turn currently in flight. Matching IDs keep a
     /// delayed completion from an older turn from clearing a newer one.
     active_turn_id: Option<String>,
+    last_text_submission: Option<std::time::Instant>,
     /// Session UUID whose semantic lifecycle tail has already been started.
     /// This is separate from `session_id`: restored sessions know their UUID
     /// before any tail has been attached.
@@ -297,6 +298,7 @@ impl Session {
                 !backend::profile_for_key(protocol_key).is_some_and(|p| p.has_idle_animation()),
             ),
             active_turn_id: None,
+            last_text_submission: None,
             semantic_session_id: None,
             busy_recovery: std::sync::Mutex::default(),
             output_revision: 0,
@@ -346,6 +348,7 @@ impl Session {
             state,
             busy: BusyHeuristic::new(Duration::from_secs(60)),
             active_turn_id: None,
+            last_text_submission: None,
             semantic_session_id: None,
             busy_recovery: std::sync::Mutex::default(),
             output_revision: 0,
@@ -499,6 +502,16 @@ impl Session {
         if !lifecycle_is_authoritative {
             self.mark_turn_start();
         }
+    }
+
+    /// Keep an idle-only operation away from the gap between writing input
+    /// and the CLI publishing its first authoritative turn event.
+    pub fn note_text_submission(&mut self) {
+        self.last_text_submission = Some(std::time::Instant::now());
+    }
+
+    pub fn has_recent_text_submission(&self) -> bool {
+        self.last_text_submission.is_some_and(|sent| sent.elapsed() < Duration::from_secs(2))
     }
 
     pub fn mark_turn_start_with_id(&mut self, turn_id: Option<&str>) {
@@ -2007,6 +2020,7 @@ mod tests {
             busy: BusyHeuristic::new(Duration::from_secs(1))
                 .with_pty_activity_as_work(!profile.has_idle_animation()),
             active_turn_id: None,
+            last_text_submission: None,
             semantic_session_id: None,
             busy_recovery: std::sync::Mutex::default(),
             output_revision: 0,
@@ -2090,6 +2104,7 @@ mod tests {
             busy: BusyHeuristic::new(Duration::from_secs(1))
                 .with_pty_activity_as_work(!profile.has_idle_animation()),
             active_turn_id: None,
+            last_text_submission: None,
             semantic_session_id: None,
             busy_recovery: std::sync::Mutex::default(),
             output_revision: 0,
