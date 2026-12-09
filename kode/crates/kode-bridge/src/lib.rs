@@ -52,6 +52,7 @@ pub mod model_usage;
 pub mod quota_usage;
 pub mod net;
 pub mod remote_devices;
+pub mod remote_hosts;
 pub mod runtime;
 pub mod semantic;
 pub mod session_images;
