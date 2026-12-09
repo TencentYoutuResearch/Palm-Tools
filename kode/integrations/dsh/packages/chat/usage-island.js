@@ -86,15 +86,23 @@ function usageView(snapshot, period, dimension, selected, now = new Date(), star
   })
   return { groups, rows, totals, timeline, max: Math.max(1, ...timeline.map(bucket => bucket.total)) }
 }
-function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, range, rangeEnd, dimension, selected, rows, view) {
+function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, range, rangeEnd, dimension, selected, rows) {
   const pad = n => String(n).padStart(2, '0')
   const dayKey = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
   const parseLocalDay = text => {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(text ?? ''))
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(text ?? ''))
     return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null
   }
   const buildFromDailyTimeline = (timelineBuckets, startDate, endDate, futureAfter = null) => {
-    const map = new Map((timelineBuckets ?? []).map(bucket => [bucket.date, usageGroupRows(bucket.rows, dimension)]))
+    const rawByDay = new Map()
+    for (const bucket of timelineBuckets ?? []) {
+      const k = String(bucket?.date ?? '').slice(0, 10)
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) continue
+      const existing = rawByDay.get(k)
+      if (existing) existing.push(...(bucket.rows ?? []))
+      else rawByDay.set(k, [...(bucket.rows ?? [])])
+    }
+    const map = new Map([...rawByDay.entries()].map(([k, list]) => [k, usageGroupRows(list, dimension)]))
     const items = []
     const cursor = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate())
     const last = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate())
@@ -113,8 +121,8 @@ function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, range, r
     return { timeline: items, max }
   }
 
-  // 1. Preset "本月": always render the full calendar month (Day 1 .. last day of month),
-  //    marking days after today as future/empty slots.
+  // 1. Preset "本月": full calendar month (Day 1 .. last day of month) in week-column × weekday-row matrix,
+  //    marking unreached days after today as empty slots.
   if (period === 'month' && !range) {
     const nowDate = new Date(rangeEnd)
     const year = nowDate.getFullYear(), month = nowDate.getMonth()
@@ -123,69 +131,80 @@ function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, range, r
     const monthEnd = new Date(year, month + 1, 0)
     const { timeline, max } = buildFromDailyTimeline(snapshot?.timeline, monthStart, monthEnd, todayStr)
     const elapsedDays = Math.min(monthEnd.getDate(), nowDate.getDate())
+    const activeDays = timeline.filter(item => !item.future && item.total > 0).length
     return {
       period: 'month',
       timeline,
       max,
-      meta: `本月 ${timeline.length} 天（已过 ${elapsedDays} 天） · 峰值 ${usageNumber(max)}`,
+      meta: `本月 ${timeline.length} 天（已过 ${elapsedDays} 天 · 活跃 ${activeDays} 天） · 峰值 ${usageNumber(max)}`,
     }
   }
 
-  // 2. "全部" (or custom range > 120d where bucketPeriod === 'all'): always bucket by DAY!
+  // 2. "全部" (or custom range > 120d where bucketPeriod === 'all'): GitHub-style daily contribution calendar!
+  //    Preset "全部" always spans at least a full 52-week rolling year (53 week columns across 12 months),
+  //    extending earlier to Sunday if older usage exists.
   if (period === 'all' || bucketPeriod === 'all') {
-    const endDate = new Date(rangeEnd)
-    const endStr = dayKey(endDate)
+    const endRaw = new Date(rangeEnd)
+    const endDate = new Date(endRaw.getFullYear(), endRaw.getMonth(), endRaw.getDate())
+    const endWeekSunday = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate() - endDate.getDay())
+    const rollingYearStart = new Date(endWeekSunday.getFullYear(), endWeekSunday.getMonth(), endWeekSunday.getDate() - 52 * 7)
+    const resolveAllStart = earliestStr => {
+      if (range) return new Date(new Date(range.since).getFullYear(), new Date(range.since).getMonth(), new Date(range.since).getDate())
+      const earliest = parseLocalDay(earliestStr)
+      if (!earliest || earliest >= rollingYearStart) return rollingYearStart
+      return new Date(earliest.getFullYear(), earliest.getMonth(), earliest.getDate() - earliest.getDay())
+    }
+
     if (dailySnapshot?.timeline?.length) {
-      const firstActive = dailySnapshot.timeline
-        .map(b => b.date)
-        .sort()
-        .find(d => usageGroupRows(dailySnapshot.timeline.find(b => b.date === d)?.rows ?? [], dimension)
-          .some(r => rows.some(sel => sel.key === r.key) && r.total_tokens > 0))
-      const startStr = range ? dayKey(new Date(range.since)) : (firstActive ?? dailySnapshot.timeline[0].date)
-      const startDate = parseLocalDay(startStr) ?? endDate
+      const sortedDates = dailySnapshot.timeline.map(b => String(b.date ?? '').slice(0, 10)).filter(Boolean).sort()
+      const startDate = resolveAllStart(sortedDates[0])
       const { timeline, max } = buildFromDailyTimeline(dailySnapshot.timeline, startDate, endDate)
-      return { period: 'all', timeline, max, meta: `共 ${timeline.length} 天 · 峰值 ${usageNumber(max)}` }
+      const activeDays = timeline.filter(item => item.total > 0).length
+      const meta = range
+        ? `共 ${timeline.length} 天 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
+        : `近 ${Math.ceil(timeline.length / 7)} 周 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
+      return { period: 'all', timeline, max, meta }
     }
+
     const dailyList = snapshot?.daily ?? []
-    if (dailyList.length) {
-      const dailyMap = new Map(dailyList.map(day => [day.date, day]))
-      const dayTotalAndLayers = day => {
-        if (!day || selected?.length === 0) return { layers: [], total: 0 }
-        if (dimension === 'backend' && day.by_backend) {
-          const layers = rows.map(row => ({ key: row.key, label: row.label, color: row.color, value: day.by_backend[row.key] ?? 0 }))
-          const total = selected === null ? day.total_tokens : layers.reduce((sum, row) => sum + row.value, 0)
-          return { layers, total }
-        }
-        return { layers: [], total: selected === null ? day.total_tokens : 0 }
+    const dailyMap = new Map(dailyList.map(day => [day.date, day]))
+    const dayTotalAndLayers = day => {
+      if (!day || selected?.length === 0) return { layers: [], total: 0 }
+      if (dimension === 'backend' && day.by_backend) {
+        const layers = rows.map(row => ({ key: row.key, label: row.label, color: row.color, value: day.by_backend[row.key] ?? 0 }))
+        const total = selected === null ? day.total_tokens : layers.reduce((sum, row) => sum + row.value, 0)
+        return { layers, total }
       }
-      const firstPositive = dailyList.find(day => dayTotalAndLayers(day).total > 0)?.date
-      const startStr = range ? dayKey(new Date(range.since)) : (firstPositive ?? dailyList[0].date)
-      const startDate = parseLocalDay(startStr) ?? endDate
-      const items = []
-      const cursor = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate())
-      const last = parseLocalDay(endStr) ?? endDate
-      while (cursor <= last) {
-        const key = dayKey(cursor)
-        const { layers, total } = dayTotalAndLayers(dailyMap.get(key))
-        items.push({ key, layers, total, future: false })
-        cursor.setDate(cursor.getDate() + 1)
-      }
-      const max = Math.max(1, ...items.map(item => item.total))
-      return { period: 'all', timeline: items, max, meta: `共 ${items.length} 天 · 峰值 ${usageNumber(max)}` }
+      return { layers: [], total: selected === null ? day.total_tokens : 0 }
     }
-    return { period: 'all', timeline: [], max: 1, meta: `共 0 天 · 峰值 ${usageNumber(0)}` }
+    const firstRecorded = dailyList.find(day => dayTotalAndLayers(day).total > 0)?.date ?? dailyList[0]?.date
+    const startDate = resolveAllStart(firstRecorded)
+    const items = []
+    const cursor = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate())
+    while (cursor <= endDate) {
+      const key = dayKey(cursor)
+      const { layers, total } = dayTotalAndLayers(dailyMap.get(key))
+      items.push({ key, layers, total, future: false })
+      cursor.setDate(cursor.getDate() + 1)
+    }
+    const max = Math.max(1, ...items.map(item => item.total))
+    const activeDays = items.filter(item => item.total > 0).length
+    const meta = range
+      ? `共 ${items.length} 天 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
+      : `近 ${Math.ceil(items.length / 7)} 周 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
+    return { period: 'all', timeline: items, max, meta }
   }
 
-  // 3. Custom range <= 120d: daily for 2..120d ('month' bucketPeriod), hourly for <= 2d ('today' bucketPeriod)
-  if (bucketPeriod === 'month' && range) {
-    const { timeline, max } = buildFromDailyTimeline(snapshot?.timeline, new Date(range.since), new Date(range.until))
-    return { period: 'month', timeline, max, meta: `共 ${timeline.length} 天 · 峰值 ${usageNumber(max)}` }
-  }
+  // 3. Custom range <= 120d (both 2..120d daily and <= 2d hourly aggregated to calendar days):
+  const sinceDate = range ? new Date(range.since) : new Date(rangeEnd)
+  const untilDate = range ? new Date(range.until) : new Date(rangeEnd)
+  const { timeline, max } = buildFromDailyTimeline(snapshot?.timeline, sinceDate, untilDate)
+  const activeDays = timeline.filter(item => item.total > 0).length
   return {
-    period: bucketPeriod,
-    timeline: view.timeline,
-    max: view.max,
-    meta: `${view.timeline.length} 个小时点 · 峰值 ${usageNumber(view.max)}`,
+    period: 'custom',
+    timeline,
+    max,
+    meta: `共 ${timeline.length} 天 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`,
   }
 }
 

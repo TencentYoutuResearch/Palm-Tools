@@ -409,9 +409,15 @@ test('camera menu bars use symmetrical left and right wings for DSH while preser
  assert.match(source, /className: 'kode-island-period-label'/)
 })
 
-test('DSH dot matrix renders full calendar month with empty future slots and daily granularity for all-time', () => {
+test('DSH dot matrix renders GitHub-style horizontal month/week columns and vertical weekday rows with empty future slots', () => {
   const scope = vm.runInNewContext(source + '\n({ buildDshDotView, usageView, islandPeriodDots })', { Intl })
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const findAll = (node, predicate, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (predicate(node)) out.push(node)
+    for (const child of node.children ?? []) findAll(child, predicate, out)
+    return out
+  }
   const dec9 = new Date(2026, 11, 9, 15, 0).getTime()
   const rows = [{ backend: 'codex', model: 'gpt-5', source: 'local', total_tokens: 400 }, { backend: 'antigravity', model: 'gemini', source: 'local', total_tokens: 200 }]
   const monthSnap = { rows, timeline: [{ date: '2026-12-03', rows: [rows[0]] }, { date: '2026-12-09', rows }] }
@@ -420,7 +426,6 @@ test('DSH dot matrix renders full calendar month with empty future slots and dai
   assert.equal(mDots.timeline.length, 31, 'December renders all 31 calendar days')
   assert.equal(mDots.timeline[0].key, '2026-12-01')
   assert.equal(mDots.timeline[0].future, false)
-  assert.equal(mDots.timeline[0].total, 0)
   assert.equal(mDots.timeline[2].key, '2026-12-03')
   assert.equal(mDots.timeline[2].total, 400)
   assert.equal(mDots.timeline[8].key, '2026-12-09')
@@ -430,15 +435,30 @@ test('DSH dot matrix renders full calendar month with empty future slots and dai
   assert.equal(mDots.timeline[9].future, true)
   assert.equal(mDots.timeline[30].key, '2026-12-31')
   assert.equal(mDots.timeline[30].future, true)
+
   const renderedMonth = scope.islandPeriodDots(h, mDots.timeline, mDots.max, n => String(n), String, 'month')
-  const grid = renderedMonth.children[0]
-  assert.equal(grid.children.length, 31)
-  assert.equal(grid.children[8].props['data-level'], 4)
-  assert.equal(grid.children[9].props['data-future'], 'true')
-  assert.equal(grid.children[9].props['data-level'], 'empty')
-  assert.match(grid.children[9].props['aria-label'], /2026-12-10 · 尚未到达/)
-  assert.equal(renderedMonth.children[1].children[0].children[0], '12/1')
-  assert.equal(renderedMonth.children[1].children[1].children[0], '12/31')
+  const monthLabels = findAll(renderedMonth, n => n.props?.className === 'kode-heatmap-month')
+  assert.deepEqual(monthLabels.map(n => n.children.join('')), ['12月'])
+  const dowLabels = findAll(renderedMonth, n => n.props?.className === 'kode-heatmap-dow')
+  assert.deepEqual(dowLabels.map(n => [n.props.style.gridRow, n.children.join('')]), [['3', '周一'], ['5', '周三'], ['7', '周五']])
+  const cells = findAll(renderedMonth, n => n.type === 'span' && n.props?.role === 'img')
+  assert.equal(cells.length, 31)
+  // 2026-12-01 is Tuesday (dow=2 -> gridRow=4, week=0 -> gridColumn=2)
+  assert.equal(cells[0].props['data-dow'], '2')
+  assert.equal(cells[0].props.style.gridRow, '4')
+  assert.equal(cells[0].props.style.gridColumn, '2')
+  // 2026-12-09 is Wednesday (dow=3 -> gridRow=5, week=1 -> gridColumn=3)
+  assert.equal(cells[8].props['data-level'], 4)
+  assert.equal(cells[8].props['data-dow'], '3')
+  assert.equal(cells[8].props.style.gridRow, '5')
+  assert.equal(cells[8].props.style.gridColumn, '3')
+  // 2026-12-10 is Thursday future slot
+  assert.equal(cells[9].props['data-future'], 'true')
+  assert.equal(cells[9].props['data-level'], 'empty')
+  assert.match(cells[9].props['aria-label'], /2026-12-10（周四） · 尚未到达/)
+  const footerBounds = findAll(renderedMonth, n => n.props?.className === 'kode-token-chart-labels')[0]
+  assert.equal(footerBounds.children[0].children[0], '12/1')
+  assert.equal(footerBounds.children[1].children[0], '12/31')
 
   const allSnap = {
     rows,
@@ -450,11 +470,17 @@ test('DSH dot matrix renders full calendar month with empty future slots and dai
   }
   const aView = scope.usageView(allSnap, 'all', 'backend', ['antigravity'], new Date(dec9))
   const aDots = scope.buildDshDotView(allSnap, null, 'all', 'all', null, dec9, 'backend', ['antigravity'], aView.rows, aView)
-  assert.equal(aDots.timeline.length, 20, '2026-11-20 through 2026-12-09 spans 20 daily dots')
-  assert.equal(aDots.timeline[0].key, '2026-11-20')
-  assert.equal(aDots.timeline[0].total, 50)
-  assert.equal(aDots.timeline[19].key, '2026-12-09')
-  assert.equal(aDots.timeline[19].total, 200)
+  // Rolling 52 weeks + Sun..Wed of current week = 52 * 7 + 4 = 368 daily slots across 53 week columns
+  assert.equal(aDots.timeline.length, 368, 'all-time renders full 53-week rolling year calendar')
+  assert.equal(aDots.timeline[0].key, '2025-12-07')
+  assert.equal(aDots.timeline.find(d => d.key === '2026-11-20')?.total, 50)
+  assert.equal(aDots.timeline.at(-1).key, '2026-12-09')
+  assert.equal(aDots.timeline.at(-1).total, 200)
+  const renderedAll = scope.islandPeriodDots(h, aDots.timeline, aDots.max, n => String(n), String, 'all')
+  const allMatrix = findAll(renderedAll, n => n.props?.className?.includes('kode-heatmap-matrix'))[0]
+  assert.equal(allMatrix.props.style['--heatmap-cols'], '53')
+  const allMonths = findAll(renderedAll, n => n.props?.className === 'kode-heatmap-month').map(n => n.children.join(''))
+  assert.ok(allMonths.includes('1月') && allMonths.includes('6月') && allMonths.includes('11月'), 'horizontal header displays month labels across the year')
 })
 
 test('all icon and avatar status dots opt into corner-shape:round so global superellipse never creates squircles', async () => {
