@@ -10,10 +10,17 @@ import { parseGoalInput } from './codex-goal.js'
 import { readHandoffHistory } from './handoff-history.js'
 import { prepareHandoffBrief } from './handoff-skill.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
+import { createAgyMcpTerminal } from './agy-mcp-terminal.js'
 
 const HANDOFF_PATH = '/api/v1/messaging/workbench/handoff'
 const handoffActions = ['handoff', 'handoff-skill', 'handoff-pending', 'handoff-retry']
 const validRequestId = id => typeof id === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(id)
+const terminalActions = ['mcp-terminal-read', 'mcp-terminal-write', 'mcp-terminal-resize', 'mcp-terminal-close']
+const terminalAssets = {
+  js: ['@xterm/xterm', 'lib/xterm.mjs', 'text/javascript; charset=utf-8'],
+  fit: ['@xterm/addon-fit', 'lib/addon-fit.mjs', 'text/javascript; charset=utf-8'],
+  css: ['@xterm/xterm', 'css/xterm.css', 'text/css; charset=utf-8'],
+}
 
 async function harnessVersion() {
   const paths = []
@@ -37,6 +44,11 @@ export function goalSnapshot(session) {
 export function registerAgentHubApi(ctx, { hub, backend, service }) {
   const send = (res, code, value) => { res.statusCode = code; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
   const access = createCliAccess()
+  const terminal = createAgyMcpTerminal({ spawnTerminal: spec => {
+    const provider = ctx.get?.('subprocess')
+    if (!provider?.spawnTerminal) throw new Error('此主机没有可用的授权终端。请在该主机运行 agy，输入 /plugin 后完成登录。')
+    return provider.spawnTerminal(spec)
+  } })
   const unregister = ctx.webServer.register({ kind: 'exact', path: '/api/kode/agent-hub', handler: async (req, res, peer) => {
     const admitted = admitHostRequest(ctx, req, peer)
     if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') return send(res, 403, { error: 'Host owner required' })
@@ -51,6 +63,15 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
         res.setHeader('x-content-type-options', 'nosniff')
         return res.end(asset.body)
       }
+      if (req.method === 'GET' && query.has('terminal_asset')) {
+        const key = query.get('terminal_asset')
+        if (!Object.hasOwn(terminalAssets, key)) return send(res, 404, { error: 'Unknown asset' })
+        const [pkg, file, mime] = terminalAssets[key]
+        const root = dirname(createRequire(import.meta.url).resolve(pkg + '/package.json'))
+        const data = await readFile(join(root, file))
+        res.writeHead(200, { 'content-type': mime, 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' })
+        return res.end(data)
+      }
       if (req.method === 'GET' && !query.get('session_id')) return send(res, 200, await hub.read())
       let input
       if (req.method === 'POST') {
@@ -58,7 +79,8 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
         let body = ''
         for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 128 * 1024) return send(res, 413, { error: 'Request too large' }) }
         input = JSON.parse(body)
-        if (!input || typeof input !== 'object' || Array.isArray(input) || !['cli-access', 'cli-auth-status', 'cli-install', 'cli-login', 'cli-login-code', 'cli-cancel', 'mcp-status', 'mcp-login', 'power', 'save-source', 'sync-source', 'set-package-enabled', 'remove-source', 'goal', ...handoffActions, 'agent-versions', 'update-agent'].includes(input.action)) throw new Error('Unknown operation')
+        if (!input || typeof input !== 'object' || Array.isArray(input) || !['cli-access', 'cli-auth-status', 'cli-install', 'cli-login', 'cli-login-code', 'cli-cancel', 'mcp-status', 'mcp-login', ...terminalActions, 'power', 'save-source', 'sync-source', 'set-package-enabled', 'remove-source', 'goal', ...handoffActions, 'agent-versions', 'update-agent'].includes(input.action)) throw new Error('Unknown operation')
+        if (terminalActions.includes(input.action)) return send(res, 200, await terminal.action(input))
         if (input.action.startsWith('cli-')) {
           if (!['cli-cancel', 'cli-login-code'].includes(input.action)) await service.profiles.reload?.()
           const profile = service.profiles.list().find(row => row.id === input.profileId)
@@ -83,6 +105,12 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
         }
         if (['mcp-status', 'mcp-login', 'power', 'save-source', 'sync-source', 'set-package-enabled', 'remove-source'].includes(input.action)) {
           const value = await hub.change(input)
+          if (input.action === 'mcp-login' && value.interactive?.plugin) {
+            await service.profiles.reload?.()
+            const profile = service.profiles.list().find(row => row.id === input.profileId && row.type === 'antigravity')
+            if (!profile) throw new Error('Antigravity Agent 配置不存在。')
+            return send(res, 200, { interactive: { plugin: value.interactive.plugin, ...await terminal.open(profile) } })
+          }
           if (['sync-source', 'set-package-enabled', 'remove-source'].includes(input.action)) service.adapter.catalogs.clear()
           return send(res, 200, value)
         }
@@ -156,5 +184,5 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
       return send(res, 200, { supported: true, goal: goalSnapshot(agent.session) })
     } catch (error) { return send(res, error.status ?? 400, { error: error.message }) }
   } })
-  return () => { access.close(); unregister?.() }
+  return () => { access.close(); unregister?.(); return terminal.close() }
 }

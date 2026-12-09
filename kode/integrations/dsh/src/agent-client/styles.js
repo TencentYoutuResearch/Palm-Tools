@@ -1157,6 +1157,9 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-cli-access-dialog>:first-child{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
 .kode-cli-access-dialog>:first-child>:last-child:not(:first-child){min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding-bottom:2px}
 .kode-cli-access-dialog>:last-child:not(:first-child){flex:none;flex-wrap:wrap}
+.kode-agy-mcp-dialog{width:min(840px,100%);max-height:100%;overflow-y:auto}
+.kode-agy-mcp-terminal{box-sizing:border-box;height:min(416px,52dvh);min-height:130px;background:#14161b;border-radius:8px;padding:8px;overflow:hidden}
+.kode-agy-mcp-actions{display:flex;justify-content:flex-end;margin-top:12px}
 .kode-cli-access-target{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:center;gap:12px;margin-bottom:16px}
 .kode-cli-access-target>div{display:grid;gap:2px;min-width:0}
 .kode-cli-access-target span,.kode-cli-access-target small{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}

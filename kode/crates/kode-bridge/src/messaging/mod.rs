@@ -12,6 +12,7 @@ pub mod bot_prompt;
 mod agent_authority;
 mod agent_updates;
 mod extension_auth;
+mod extension_antigravity;
 mod extension_files;
 mod extension_targets;
 mod handoff;

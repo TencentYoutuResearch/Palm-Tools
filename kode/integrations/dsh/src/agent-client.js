@@ -18,6 +18,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include agent-controls.js
   // @include host-settings.js
   // @include integration-hub.js
+  // @include agy-mcp-terminal.js
   // @include cli-access-ui.js
   // @include goal.js
   // @include desktop-navigation.js

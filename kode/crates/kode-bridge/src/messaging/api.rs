@@ -1265,14 +1265,22 @@ async fn agent_hub(State(hub):State<Arc<Hub>>, h:HeaderMap, Query(query):Query<A
             ("x-content-type-options", "nosniff"),
         ], bytes).into_response())
     }
-    Ok(Json(tokio::task::spawn_blocking(move||hub.extensions.view(&hub)).await.map_err(anyhow::Error::from)??).into_response())
+    let agents = match super::agent_authority::node(&hub)? {
+        Some(_) => Some(super::agent_authority::document(&hub).await?),
+        None => None,
+    };
+    Ok(Json(tokio::task::spawn_blocking(move||hub.extensions.view_with_agents(&hub,agents.as_ref())).await.map_err(anyhow::Error::from)??).into_response())
 }
 async fn change_agent_hub(State(hub):State<Arc<Hub>>, h:HeaderMap, Json(input):Json<serde_json::Value>)->Result<Json<serde_json::Value>>{
     admin(&hub,&h)?;
     if matches!(input["action"].as_str(), Some("mcp-status" | "mcp-login")) {
         return Ok(Json(super::extension_auth::execute(&hub, &input).await?));
     }
-    Ok(Json(tokio::task::spawn_blocking(move||hub.extensions.change(&hub,input)).await.map_err(anyhow::Error::from)??))
+    let agents = match super::agent_authority::node(&hub)? {
+        Some(_) if input["action"] != "power" => Some(super::agent_authority::document(&hub).await?),
+        _ => None,
+    };
+    Ok(Json(tokio::task::spawn_blocking(move||hub.extensions.change_with_agents(&hub,input,agents.as_ref())).await.map_err(anyhow::Error::from)??))
 }
 async fn handoff(
     State(hub): State<Arc<Hub>>,

@@ -96,6 +96,9 @@
     const [error, setError] = useState(''), [busy, setBusy] = useState(false)
     const [mcpStatuses, setMcpStatuses] = useState({}), [mcpErrors, setMcpErrors] = useState({}), [mcpPending, setMcpPending] = useState({}), [mcpBulk, setMcpBulk] = useState({})
     const [draft, setDraft] = useState(null)
+    const [agyTerminal, setAgyTerminal] = useState(null)
+    const hubAlive = useRef(true)
+    useEffect(() => { hubAlive.current = true; return () => { hubAlive.current = false } }, [])
     const [previewId, setPreviewId] = useState(null), [previewPackagePath, setPreviewPackagePath] = useState(null)
     const store = directory(undefined, host, true)
     const { data: agents, error: agentError } = useSyncExternalStore(store.subscribe, store.getSnapshot)
@@ -160,6 +163,16 @@
       setMcpErrors(current => { const next = { ...current }; delete next[rowKey]; return next })
       try {
         const result = await hubCall({ action: 'mcp-login', id: source.id, profileId, packageKey: row.packageKey, name: row.name, partial: true }, host)
+        if (result.interactive?.id) {
+          if (!hubAlive.current) {
+            void hubCall({ action: 'mcp-terminal-close', terminalId: result.interactive.id }, host).catch(() => {})
+          } else {
+            setAgyTerminal({ ...result.interactive, host, name: row.name, profileId, source,
+              hostName: host === 'local' ? '此计算机' : hosts.find(row => row.id === host)?.name ?? host })
+          }
+          return null
+        }
+        if (result.interactive) throw new Error('更新目标主机的 Kode 插件后即可打开 agy 授权终端。')
         setMcpStatuses(current => ({ ...current, [statusKey]: { ...current[statusKey], rows: mergeMcpLoginRows(current[statusKey]?.rows, result), error: '' } }))
         return true
       } catch (error) {
@@ -318,7 +331,7 @@
       data && agents && !draft && !options.size && unavailable.length > 0 && h('p', { className: 'kode-config-note' }, targetHelp),
       (data && agents || !error && !agentError) && h(Button, { variant: 'outline', className: 'kode-agent-add', disabled: !data || !agents || busy || Boolean(draft) || !options.size, onClick: add }, h(IconPlusOutlineRegular, { size: 16 }), '添加来源'),
       draft && !draft.editing && form,
-      h(Modal, { open: Boolean(previewSource), title: previewSource?.id ?? '来源详情', className: 'kode-source-dialog', closeLabel: '关闭', onClose: () => setPreviewId(null) },
+      h(Modal, { open: Boolean(previewSource) && !agyTerminal, title: previewSource?.id ?? '来源详情', className: 'kode-source-dialog', closeLabel: '关闭', onClose: () => setPreviewId(null) },
         previewSource && h(Failure, { text: error }),
         previewSource && h(SourcePreview, {
           source: previewSource, packagePath: previewPackagePath, onPackageChange: setPreviewPackagePath, host, targetOptions: options,
@@ -327,7 +340,11 @@
           onAuthorizePackage: (source, packageKey) => authorizeMcp(source, previewProfiles, packageKey),
           mcpHostName: hosts.find(row => row.id === host)?.name ?? host,
           onRefreshMcp: readMcpStatus, onRetryMcp: loginMcp,
-        })))
+        })),
+      agyTerminal && h(AgyMcpTerminal, { key: agyTerminal.id, target: agyTerminal, onClose: () => {
+        setAgyTerminal(null)
+        void readMcpStatus(agyTerminal.source, agyTerminal.profileId)
+      } }))
   }
   function SourceLogo({ source, packageIndex = 0, host, name }) {
     const packages = Array.isArray(source.packages) ? source.packages : []
@@ -349,6 +366,7 @@
   function mcpTagState(row, state, host) {
     if (!row) return state?.busy ? 'reading' : state?.error ? 'read-failed' : 'unreported'
     if (row.status === 'authorized' || row.status === 'connected') return 'ok'
+    if (row.status === 'interactive') return 'interactive'
     if (row.status === 'login-required') return host === 'local' ? 'login' : 'manual'
     return row.status === 'not-required' || row.status === 'manual' ? row.status : 'unknown'
   }
@@ -357,6 +375,10 @@
     const name = profile.name, base = { className: 'kode-source-target-option kode-mcp-agent', 'data-status': tag }
     if (tag === 'ok') return h('span', { ...base, title: `${name}：${MCP_STATUS_LABELS[row.status]}` },
       h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true }), name, h('span', { className: 'kode-sr-only' }, `：${MCP_STATUS_LABELS[row.status]}`))
+    if (tag === 'interactive') return h('button', { ...base, type: 'button', disabled: pending, 'aria-busy': pending || undefined,
+      title: '在 agy 原生面板中查看授权状态或登录', 'aria-label': `${name}：在 agy 中授权 ${row.name}`, onClick: () => void onRetryMcp(source, profile.id, row) },
+    h(pending ? IconLoadingOutlineRegular : IconGlobeOutlineRegular, { size: 14, className: pending ? 'kode-spin' : undefined, 'aria-hidden': true }),
+    name, h('span', { className: 'kode-mcp-agent-action' }, pending ? '打开中…' : '在 agy 中授权'))
     if (tag === 'login') {
       const action = pending ? '登录中…' : failure ? '重试登录' : '登录'
       return h('button', { ...base, type: 'button', 'data-failed': Boolean(failure), disabled: pending, 'aria-busy': pending || undefined,
@@ -411,7 +433,7 @@
         bulk.running ? `正在登录 ${bulk.current ?? '…'}` : mcpBulkSummary(bulk.results ?? [])),
       names.length > 0 && h('ul', { className: 'kode-source-preview-list kode-mcp-list' }, ...names.map(name => {
         const spec = declared.find(item => item.name === name), own = pairs.filter(pair => pair.name === name)
-        const failures = own.filter(pair => pair.tag === 'login' && pair.failure)
+        const failures = own.filter(pair => ['login', 'interactive'].includes(pair.tag) && pair.failure)
         const readErrors = own.filter(pair => pair.tag === 'read-failed')
         return h('li', { key: name, className: 'kode-mcp-item' },
           h('div', { className: 'kode-mcp-item-head' }, h('strong', null, name), (spec?.description || spec?.type) && h('span', null, spec.description || spec.type)),

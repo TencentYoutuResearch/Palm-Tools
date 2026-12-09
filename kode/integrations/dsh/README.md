@@ -892,12 +892,27 @@ adapter and holds no independent extension configuration.
   add repeatable `--plugin-dir` arguments to subsequent Kode runtime launches.
   `.codex-plugin` packages use a generated local marketplace and the native
   `codex plugin` installer, including cleanup on source removal. Native hooks
-  and MCP definitions stay in their original package; they are not translated
-  between incompatible agent formats. Missing target manifests mean skill-only
-  synchronization. Each target's status and native installation errors are shown.
+  and MCP definitions stay in their original package for these targets. Missing
+  target manifests mean skill-only synchronization. Each target's status and native installation errors are shown.
   Outside Kode, the portable skill directories and installed Codex plugins are
   available normally; the other native plugin launch arguments apply in Kode.
   Existing processes may require a new session to discover changed packages.
+- For Antigravity, choose the execution Host in **Settings → Kode → Agent**
+  to sign in. Kode opens Google's sign-in page and sends the one-time code or
+  Antigravity callback URL to that Host's `agy`. It checks the CLI's account
+  usage response to confirm sign-in. The account and credentials stay on the
+  execution Host.
+- In **插件与集成**, select **Antigravity** as a source target and click
+  **更新并同步**. Kode calls `agy plugin install` for native Antigravity
+  packages and Claude packages that agy can convert. It preserves packages
+  installed by hand and links loose skills in `~/.gemini/config/skills`.
+  A synced HTTP MCP shows **在 agy 中授权**. The button opens agy's
+  `/plugin` UI on the selected Host. Expand the installed plugin, choose
+  **Sign in**, and follow the browser and terminal prompts. If prompted to
+  trust the directory, it is an empty directory created for that terminal.
+  Check completion in agy, whose headless plugin list does not report OAuth
+  status. If the Host cannot open the embedded terminal, run `agy` on that
+  Host and use `/plugin` there.
 - **交接** in the DSH conversation panel opens a new conversation on the same
   Host and workspace. **迁移** is the default. The target Agent reads recent
   saved text, writes a short brief, and continues the task even if the source

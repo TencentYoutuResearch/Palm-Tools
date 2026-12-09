@@ -1139,6 +1139,232 @@ async fn agent_hub_is_backend_owned_owner_only_and_shared_by_independent_clients
     assert!(second.post(&url).bearer_auth("admin-test").json(&json!({"action":"remove-source","id":"team"})).send().await.unwrap().status().is_success());
     assert!(!s.hub.extensions.home.join(".claude/skills/team--skills--example").exists());
 }
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires a recent Antigravity CLI on PATH; uses a disposable HOME"]
+async fn extension_antigravity_real_cli_syncs_native_and_claude_packages() {
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+
+    let executable = crate::backend_probe::which("agy").expect("install agy for this regression");
+    let s = server("agy-plugins", vec![]).await;
+    let home = s._root.path().join("agy-account");
+    fs::create_dir(&home).unwrap();
+    let cli = |args: &[&str]| {
+        let output = Command::new(&executable)
+            .args(args)
+            .env("HOME", &home)
+            .current_dir(s._root.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let installed =
+        || serde_json::from_slice::<Vec<Value>>(&cli(&["plugin", "list", "--json"])).unwrap();
+    let package = |name: &str, parent: &Path| {
+        let path = parent.join(name);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("plugin.json"),
+            json!({
+                "name":name,"version":"1.0.0","description":"Test plugin"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        path
+    };
+    let manual = package("fixture-manual", s._root.path());
+    cli(&["plugin", "install", manual.to_str().unwrap()]);
+
+    let agents = s.hub.store.document("agents").unwrap();
+    let mut config = agents["value"].clone();
+    config["profiles"].as_array_mut().unwrap().push(json!({
+        "id":"fixture-agy","name":"Antigravity test","type":"antigravity",
+        "executable":executable,"args":[],"env":{"HOME":home}
+    }));
+    super::agents::save(&s.hub, agents["revision"].as_u64().unwrap(), config).unwrap();
+
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/workbench/agent-hub", s.url);
+    let post = |payload: Value| {
+        client
+            .post(&url)
+            .bearer_auth("admin-test")
+            .json(&payload)
+            .send()
+    };
+    async fn success(response: reqwest::Response) -> Value {
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert!(status.is_success(), "{status}: {body}");
+        serde_json::from_str(&body).unwrap()
+    }
+    let view = success(
+        client
+            .get(&url)
+            .bearer_auth("admin-test")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let target = view["profileTargets"]["fixture-agy"].as_str().unwrap();
+    assert_eq!(
+        view["targets"][target],
+        json!(home.join(".gemini/config/skills"))
+    );
+    let origin = s._root.path().join("sources");
+    let native = package("fixture-native", &origin);
+    fs::write(
+        native.join("mcp_config.json"),
+        r#"{"mcpServers":{"remote-tool":{"serverUrl":"https://service.example/mcp"}}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(native.join("skills/inside")).unwrap();
+    fs::write(
+        native.join("skills/inside/SKILL.md"),
+        "---\nname: inside\ndescription: Test skill\n---\nTest",
+    )
+    .unwrap();
+    let claude = origin.join("claude");
+    fs::create_dir_all(claude.join(".claude-plugin")).unwrap();
+    fs::create_dir_all(claude.join("config")).unwrap();
+    fs::write(claude.join(".claude-plugin/plugin.json"), r#"{"name":"fixture-converted","version":"1.0.0","description":"Test conversion","mcpServers":"./config/tools.json"}"#).unwrap();
+    fs::write(claude.join("config/tools.json"), r#"{"mcpServers":{"external":{"type":"http","url":"https://service.example/converted"},"local-tool":{"command":"/bin/true"}}}"#).unwrap();
+    fs::create_dir_all(origin.join("loose")).unwrap();
+    fs::write(
+        origin.join("loose/SKILL.md"),
+        "---\nname: loose\ndescription: Test skill\n---\nTest",
+    )
+    .unwrap();
+
+    let source = |id, location: &Path, targets: Value| json!({"id":id,"kind":"local","location":location,"targets":targets});
+    success(post(json!({"action":"save-source","source":source("test-packages",&origin,json!([target]))})).await.unwrap()).await;
+    let sync = |id| json!({"action":"sync-source","id":id});
+    let synced = success(post(sync("test-packages")).await.unwrap()).await;
+    let record = &synced["sources"][0];
+    assert_eq!(record["nativeStatus"][target], "installed", "{record}");
+    assert!(record.get("antigravityInstalls").is_none());
+    let root = home.join(".gemini/config");
+    assert!(root.join("skills/test-packages--loose").is_symlink());
+    assert!(!root
+        .join("skills/test-packages--fixture-native--skills--inside")
+        .exists());
+    let rows = installed();
+    assert!(
+        rows.iter()
+            .any(|r| r["name"] == "fixture-native" && r["mcpServers"] == json!(["remote-tool"])),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|r| r["name"] == "fixture-converted"
+            && r["mcpServers"].as_array().is_some_and(
+                |v| v.contains(&json!("external")) && v.contains(&json!("local-tool"))
+            )),
+        "{rows:?}"
+    );
+
+    let status = || json!({"action":"mcp-status","id":"test-packages","profileId":"fixture-agy"});
+    let login = |name| json!({"action":"mcp-login","id":"test-packages","profileId":"fixture-agy","packageKey":"fixture-native","name":name});
+    let rows = success(post(status()).await.unwrap()).await;
+    assert!(
+        rows["rows"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"packageKey":"claude","name":"local-tool","status":"not-required"})),
+        "{rows}"
+    );
+    assert!(rows["rows"].as_array().unwrap().contains(&json!({
+        "packageKey":"claude","name":"external","status":"interactive","plugin":"fixture-converted"
+    })), "{rows}");
+    assert_eq!(
+        success(post(login("remote-tool")).await.unwrap()).await,
+        json!({"interactive":{"plugin":"fixture-native"}})
+    );
+    assert_eq!(post(login("wrong-name")).await.unwrap().status(), 400);
+
+    let toggle = |enabled| {
+        json!({
+            "action":"set-package-enabled","id":"test-packages","release":record["release"],"packageKey":"fixture-native","enabled":enabled
+        })
+    };
+    success(post(toggle(false)).await.unwrap()).await;
+    assert!(installed()
+        .iter()
+        .any(|row| row["name"] == "fixture-native" && row["enabled"] == false));
+    assert_eq!(post(login("remote-tool")).await.unwrap().status(), 400);
+    assert_eq!(
+        success(post(toggle(true)).await.unwrap()).await["sources"][0]["nativeStatus"][target],
+        "installed"
+    );
+    assert!(installed()
+        .iter()
+        .any(|row| row["name"] == "fixture-native" && row["enabled"] == true));
+    fs::write(
+        native.join("plugin.json"),
+        r#"{"name":"fixture-native","version":"1.1.0","description":"New release"}"#,
+    )
+    .unwrap();
+    success(post(sync("test-packages")).await.unwrap()).await;
+    assert!(installed()
+        .iter()
+        .any(|row| row["name"] == "fixture-native" && row["version"] == "1.1.0"));
+    let edited = success(
+        post(
+            json!({"action":"save-source","intent":"edit","expectedTargets":[target],
+        "source":source("test-packages",&origin,json!(["dsh"]))}),
+        )
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(edited["sources"][0]["syncedTargets"], json!([target]));
+    let removed_target = success(post(sync("test-packages")).await.unwrap()).await;
+    assert!(removed_target["sources"][0]["nativeStatus"]
+        .get(target)
+        .is_none());
+    assert!(!root.join("skills/test-packages--loose").exists());
+    assert!(!installed()
+        .iter()
+        .any(|r| r["name"] == "fixture-native" || r["name"] == "fixture-converted"));
+
+    let conflict = package("fixture-manual", &s._root.path().join("conflicting-source"));
+    success(
+        post(json!({"action":"save-source","source":source("conflict",&conflict,json!([target]))}))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let conflicted = success(post(sync("conflict")).await.unwrap()).await;
+    let source = conflicted["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "conflict")
+        .unwrap();
+    assert!(
+        source["nativeStatus"][target]
+            .as_str()
+            .unwrap()
+            .starts_with("failed:"),
+        "{source}"
+    );
+    success(
+        post(json!({"action":"remove-source","id":"conflict"}))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(installed().iter().any(|r| r["name"] == "fixture-manual"));
+}
+
 #[cfg(not(windows))]
 #[cfg(unix)]
 #[tokio::test]

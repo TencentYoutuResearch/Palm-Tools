@@ -648,7 +648,8 @@ test('plugin detail selection follows a stable package path when polling reorder
 })
 
 test('plugin toggles preserve source boundaries and sequence MCP login with retry', async () => {
-  const slots = [], requests = []
+  const slots = [], refs = [], requests = []
+  let refIndex = 0
   let index = 0, firstFailed = false, firstAuthorized = false
   const codex = { id: 'codex', name: 'Codex', type: 'codex', origin: 'builtin' }
   const agents = { profiles: [codex], configuredDefaultProfileId: 'codex' }
@@ -677,11 +678,11 @@ test('plugin toggles preserve source boundaries and sequence MCP login with retr
     },
     React: { Fragment: 'fragment' }, Button: 'button', Modal: 'modal', Failure: 'failure', SelectField: 'select',
     ...MCP_ICONS,
-    transport: null, h: (type, props, ...children) => ({ type, props, children }), useEffect() {}, AbortController, setTimeout: () => 0, clearTimeout() {}, useRef: (() => { let ref; return value => ref ??= { current: value } })(),
+    transport: null, h: (type, props, ...children) => ({ type, props, children }), useEffect() {}, AbortController, setTimeout: () => 0, clearTimeout() {}, useRef: value => refs[refIndex++] ??= { current: value },
     useState(initial) { const at = index++; if (slots[at] === undefined) slots[at] = initial; return [slots[at], value => { slots[at] = typeof value === 'function' ? value(slots[at]) : value }] },
   }
   vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'), source.indexOf('  function GoalBar')), scope)
-  const render = () => { index = 0; return scope.HubSettings({ host: 'local', sessions }) }
+  const render = () => { index = refIndex = 0; return scope.HubSettings({ host: 'local', sessions }) }
   render()
   slots[0] = {
     sources: [{ id: 'team', kind: 'git', location: 'https://example.test/team', targets: ['codex'], syncedTargets: ['codex'], nativeStatus: { codex: 'installed' }, updatedAt: 1, release: 'r1', packages: [
@@ -760,7 +761,8 @@ test('plugin toggles preserve source boundaries and sequence MCP login with retr
 })
 
 test('MCP rows reuse the Agent sync tags and one-click authorization logs in each pending pair once', async () => {
-  const slots = [], requests = []
+  const slots = [], refs = [], requests = []
+  let refIndex = 0
   let index = 0, release
   const codex = { id: 'codex', name: 'Codex', type: 'codex', origin: 'builtin' }, claude = { id: 'claude', name: 'Claude Code', type: 'claude', origin: 'builtin' }
   const agents = { profiles: [codex, claude], configuredDefaultProfileId: 'codex' }
@@ -788,11 +790,11 @@ test('MCP rows reuse the Agent sync tags and one-click authorization logs in eac
       throw new Error(`Unexpected action: ${body.action}`)
     },
     React: { Fragment: 'fragment' }, Button: 'button', Modal: 'modal', Failure: 'failure', SelectField: 'select', ...MCP_ICONS,
-    transport: null, h: (type, props, ...children) => ({ type, props, children }), useEffect() {}, AbortController, setTimeout: () => 0, clearTimeout() {}, useRef: (() => { let ref; return value => ref ??= { current: value } })(),
+    transport: null, h: (type, props, ...children) => ({ type, props, children }), useEffect() {}, AbortController, setTimeout: () => 0, clearTimeout() {}, useRef: value => refs[refIndex++] ??= { current: value },
     useState(initial) { const at = index++; if (slots[at] === undefined) slots[at] = typeof initial === 'function' ? initial() : initial; return [slots[at], value => { slots[at] = typeof value === 'function' ? value(slots[at]) : value }] },
   }
   vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'), source.indexOf('  function GoalBar')), scope)
-  const render = () => { index = 0; return scope.HubSettings({ host: 'local', sessions: { list: { getSnapshot: () => ({ byId: {} }) } } }) }
+  const render = () => { index = refIndex = 0; return scope.HubSettings({ host: 'local', sessions: { list: { getSnapshot: () => ({ byId: {} }) } } }) }
   render()
   slots[0] = {
     capabilities: { packageToggle: true },
