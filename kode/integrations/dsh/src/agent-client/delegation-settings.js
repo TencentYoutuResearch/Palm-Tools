@@ -165,16 +165,14 @@
       const scanned = role.model && directory(undefined, 'local', true, role.profileId, role.model).getSnapshot().data
       const model = scanned?.models?.find(item => item.id === role.model)
       const modelMissing = scanned && !scanned.modelError && (!model || (role.reasoningEffort && !model.reasoningEfforts?.some(item => item.id === role.reasoningEffort)))
+      const routeHint = [cliName(role.profileId), role.model, role.reasoningEffort].filter(Boolean).join(' · ')
       return h('li', { key: role.id, className: 'kode-agent-row' },
         h('div', { className: 'kode-agent-row-head' },
-          h('div', { className: 'kode-agent-version-identity kode-delegation-identity' },
-            h('strong', { className: 'kode-agent-name' }, role.name),
-            h('span', { className: 'kode-config-note' }, role.description),
-            h('span', { className: 'kode-agent-version-line' },
-              h(SettingsTag, null, 'CLI · ' + cliName(role.profileId)),
-              h(SettingsTag, { tone: 'version' }, '模型 · ' + (role.model || '跟随默认')),
-              role.reasoningEffort && h(SettingsTag, null, '推理强度 · ' + role.reasoningEffort),
-              (profileMissing || modelMissing) && h(SettingsTag, { tone: 'warning' }, '需修复'))),
+          h('div', { className: 'kode-agent-version-identity kode-delegation-identity', title: routeHint || undefined },
+            h('strong', { className: 'kode-agent-name' },
+              role.name,
+              (profileMissing || modelMissing) && h(SettingsTag, { tone: 'warning' }, '需修复')),
+            h('span', { className: 'kode-config-note' }, role.description)),
           h('div', { className: 'kode-agent-row-actions' },
             h(DelegationRoleToggle, { label: '启用' + role.name, checked: role.enabled, disabled: blocked,
               onChange: enabled => save(roles.map(item => item.id === role.id ? { ...item, enabled } : item)) }),
