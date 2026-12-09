@@ -9,6 +9,7 @@ use std::{collections::HashSet, path::Path, sync::Arc};
 #[serde(tag="action", rename_all="kebab-case", deny_unknown_fields)]
 pub enum Command {
     AgentConfiguration,
+    DelegationConfiguration { offset: Option<usize>, revision: Option<u64> },
     SessionCatalog { offset: usize },
     SessionImage { message_id: String, id: String, offset: u64 },
     ArchiveSession { source_session: String, session_id: String, completion: Option<super::session_archive::Completion> },
@@ -87,7 +88,7 @@ pub(super) fn local(hub: &Hub, command: Command) -> Result<Value> {
     simplify_paths(&mut value);
     let id=match command {
         Command::SessionCatalog { .. } => unreachable!(),
-        Command::AgentConfiguration => bail!("Agent configuration requires an authenticated execution node"),
+        Command::AgentConfiguration | Command::DelegationConfiguration { .. } => bail!("Agent configuration requires an authenticated execution node"),
         Command::SessionImage { .. } => bail!("session images require an authenticated peer"),
         Command::ArchiveSession { .. } => bail!("session archive requires an authenticated execution controller"),
         Command::List=>None,

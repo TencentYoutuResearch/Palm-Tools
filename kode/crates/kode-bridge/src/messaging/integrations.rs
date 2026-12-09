@@ -62,9 +62,19 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub(super) fn delegation_trigger(&self) -> &str {
-        let prompt = self.delegation_trigger_prompt.trim();
-        if prompt.is_empty() { DEFAULT_DELEGATION_TRIGGER_PROMPT } else { prompt }
+    pub(super) async fn delegation_policy(&self, hub: &Arc<Hub>) -> Result<(String, String)> {
+        let Some(controller) = super::agent_authority::node(hub)? else {
+            return Ok((self.delegation_trigger_prompt.clone(), DEFAULT_DELEGATION_TRIGGER_PROMPT.into()));
+        };
+        let response = super::agent_authority::request_delegation(hub, &controller, None, None).await?;
+        let prompt = response["prompt"].as_str().context("invalid delegation policy")?;
+        let default = response["default_prompt"].as_str().filter(|s| !s.is_empty()).context("invalid default delegation policy")?;
+        Ok((prompt.into(), default.into()))
+    }
+
+    pub(super) async fn delegation_trigger(&self, hub: &Arc<Hub>) -> Result<String> {
+        let (prompt, default) = self.delegation_policy(hub).await?;
+        Ok(if prompt.trim().is_empty() { default } else { prompt })
     }
 }
 
@@ -119,6 +129,7 @@ pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
         value.session_naming_prompt = prompt.to_owned();
     }
     if let Some(prompt) = patch.delegation_trigger_prompt {
+        super::agent_authority::require_local_owner(hub)?;
         let prompt = prompt.trim();
         if prompt.contains('\0') || prompt.chars().count() > 2000 {
             bail!("委派触发规则不能包含空字符，且须在 2000 字以内");

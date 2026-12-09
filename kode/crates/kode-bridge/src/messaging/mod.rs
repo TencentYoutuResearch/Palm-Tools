@@ -244,7 +244,7 @@ impl Hub {
         if node == self.node_id() || node.is_empty() { return workspaces::execute(self.clone(), command).await }
         if !self.peers().iter().any(|peer| peer.node_id == node) { bail!("unknown workspace execution node") }
         let timeout = std::time::Duration::from_secs(match command {
-            workspaces::Command::AgentConfiguration => 5,
+            workspaces::Command::AgentConfiguration | workspaces::Command::DelegationConfiguration { .. } => 5,
             workspaces::Command::ArchiveSession { .. } => 35,
             _ => 15,
         });

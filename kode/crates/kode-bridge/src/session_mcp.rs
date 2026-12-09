@@ -99,7 +99,7 @@ impl Client {
         Err(last.context("GUI session did not register")?)
     }
     async fn tools(&self) -> Result<Vec<Value>> {
-        let settings = self.call("integrations", None).await?;
+        let settings = self.call("integrations?delegation=false", None).await?;
         let capabilities = self.call("node", None).await?;
         // Tools extensions contribute to this session; an older backend has none.
         let contributed: Vec<Value> = self
@@ -171,7 +171,7 @@ impl Client {
                     if let Some(rows)=result["sessions"].as_array_mut(){rows.retain(|row|format!("{} {}",row["title"].as_str().unwrap_or_default(),row["address"]).to_lowercase().contains(&query));}
                 }
                 if let Ok(catalog)=self.call("session-tools/catalog",None).await {
-                    for key in ["workspaces","agentConfigurations","sessionNaming","delegationRoles","delegationTrigger"] {
+                    for key in ["workspaces","agentConfigurations","sessionNaming","delegationRoles","delegationRolesError","delegationTrigger"] {
                         if !catalog[key].is_null() { result[key]=catalog[key].clone(); }
                     }
                 }

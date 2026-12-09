@@ -215,7 +215,8 @@ export async function apply(ctx, config = {}) {
       execute: async (args, exec) => {
         if (exec.agent !== agent) throw new Error('foreign agent')
         if (!name.startsWith('kode_sessions_')) return execute(args, exec.signal)
-        const settings = await client.call(`${PREFIX}integrations`, undefined, exec.signal)
+        const endpoint = name === 'kode_sessions_list' ? 'integrations' : 'integrations?delegation=false'
+        const settings = await client.call(PREFIX + endpoint, undefined, exec.signal)
         if (!settings.messaging_enabled) throw new Error('会话通信已在 Kode 设置中关闭。')
         return execute(args, exec.signal, settings)
       },

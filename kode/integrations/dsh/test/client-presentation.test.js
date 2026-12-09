@@ -760,6 +760,38 @@ test('plugin toggles preserve source boundaries and sequence MCP login with retr
   assert.equal(manualRefresh[1], 'codex')
 })
 
+test('an enabled plugin exposes a selected Antigravity target while it still needs syncing', () => {
+  const scope = { ...SETTINGS_UI, ...MCP_ICONS, React: { Fragment: 'fragment' }, Button: 'button',
+    h: (type, props, ...children) => ({ type, props, children }) }
+  vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'), source.indexOf('  function GoalBar')), scope)
+  const agy = { id: 'agy', name: 'Antigravity', type: 'antigravity' }
+  const current = { path: 'kit', key: 'kit', enabled: true, mcp: [{ name: 'docs', type: 'http' }] }
+  const plugin = { id: 'team', targets: ['codex', 'antigravity'], syncedTargets: ['codex'], updatedAt: 1, packages: [current] }
+  const data = { profileTargets: { agy: 'antigravity' } }
+  let synced = 0, login = 0
+  const render = () => expand(scope.McpList({
+    source: plugin, current, packageKey: 'kit', host: 'local',
+    mcpProfiles: scope.sourceMcpProfiles(plugin, data, [agy]),
+    mcpStatuses: { ['team\0agy']: { rows: [{ packageKey: 'kit', name: 'docs', status: 'interactive' }] } },
+    onRetryMcp: () => login++, onSyncSource: () => synced++,
+  }))
+  let tree = render()
+  const status = (tree, expected) => findNode(tree, node => node.props?.['data-status'] === expected)
+  assert.match(visibleText(status(tree, 'pending-sync')), /Antigravity.*待同步/s)
+  assert.equal(status(tree, 'interactive'), undefined)
+  findNode(tree, node => node.type === 'button' && visibleText(node).trim() === '更新并同步').props.onClick()
+  assert.equal(synced, 1)
+  plugin.syncedTargets.push('antigravity')
+  plugin.nativeStatus = { antigravity: 'failed: CLI unavailable' }
+  assert.match(visibleText(status(render(), 'sync-failed')), /Antigravity.*同步失败/s)
+  plugin.nativeStatus.antigravity = 'installed'
+  tree = render()
+  status(tree, 'interactive').props.onClick()
+  assert.equal(login, 1)
+  current.enabled = false
+  assert.equal(status(render(), 'interactive'), undefined)
+})
+
 test('MCP rows reuse the Agent sync tags and one-click authorization logs in each pending pair once', async () => {
   const slots = [], refs = [], requests = []
   let refIndex = 0

@@ -342,6 +342,7 @@ async fn workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path(key)
         return Ok(Json(tokio::task::spawn_blocking(move || { let _gate = hub.gate.lock(); super::workspaces::ensure(&hub) }).await.map_err(anyhow::Error::from)??));
     }
     if key == "agents" { return Ok(Json(super::agent_authority::document(&hub).await?)); }
+    if key == super::delegation_roles::KEY { return Ok(Json(super::delegation_roles::document(&hub).await?)); }
     Ok(Json(hub.store.document(&key)?))
 }
 #[derive(Deserialize)]
@@ -349,7 +350,12 @@ async fn workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path(key)
 struct DocumentUpdate { expected_revision: u64, value: serde_json::Value }
 async fn save_workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path(key): Path<String>, Json(update): Json<DocumentUpdate>) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?; document_key(&key)?;
-    if key == super::delegation_roles::KEY { super::delegation_roles::validate(&update.value)?; }
+    if key == super::delegation_roles::KEY {
+        let _guard = hub.gate.lock();
+        super::agent_authority::require_local_owner(&hub)?;
+        super::delegation_roles::validate(&update.value)?;
+        return Ok(Json(hub.store.save_document(&key, update.expected_revision, update.value)?));
+    }
     if key == "workspaces" { super::workspaces::validate(&update.value)?; }
     if key == "agents" {
         return Ok(Json(tokio::task::spawn_blocking(move || { let _gate=hub.gate.lock(); super::agents::save(&hub,update.expected_revision,update.value) }).await.map_err(anyhow::Error::from)??));
@@ -1107,16 +1113,35 @@ struct IntegrationStatus {
     #[serde(flatten)]
     settings: super::integrations::Settings,
     kode_version: &'static str,
-    default_delegation_trigger_prompt: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_delegation_trigger_prompt: Option<String>,
 }
 
-async fn integration_status(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<IntegrationStatus>> {
+#[derive(Deserialize)]
+struct IntegrationQuery {
+    delegation: Option<bool>,
+}
+
+async fn integration_status(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<IntegrationQuery>) -> Result<Json<IntegrationStatus>> {
     auth(&hub, &h)?;
-    Ok(Json(IntegrationStatus {
-        settings: super::integrations::settings(&hub)?,
-        kode_version: env!("CARGO_PKG_VERSION"),
-        default_delegation_trigger_prompt: super::integrations::DEFAULT_DELEGATION_TRIGGER_PROMPT,
-    }))
+    let mut settings = super::integrations::settings(&hub)?;
+    let policy = if query.delegation == Some(false) {
+        None
+    } else {
+        match settings.delegation_policy(&hub).await {
+            Ok(policy) => Some(policy),
+            Err(error) => {
+                // Other integrations still work offline. Never use a worker's old rule.
+                tracing::debug!(%error, "delegation settings unavailable");
+                None
+            }
+        }
+    };
+    let (prompt, default_delegation_trigger_prompt) = policy
+        .map(|(prompt, default)| (prompt, Some(default)))
+        .unwrap_or_default();
+    settings.delegation_trigger_prompt = prompt;
+    Ok(Json(IntegrationStatus { settings, kode_version: env!("CARGO_PKG_VERSION"), default_delegation_trigger_prompt }))
 }
 // Git runs synchronously, so every worktree call leaves the async executor.
 async fn worktree_call(hub: Arc<Hub>, h: &HeaderMap, call: impl FnOnce(&Hub) -> anyhow::Result<serde_json::Value> + Send + 'static) -> Result<Json<serde_json::Value>> {
@@ -1148,7 +1173,12 @@ async fn worktrees_cleanup(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input
     worktree_call(hub, &h, move |hub| super::worktrees::cleanup(hub, input)).await
 }
 async fn integration_configure(State(hub): State<Arc<Hub>>, h: HeaderMap,Json(value):Json<super::integrations::Change>)->Result<Json<super::integrations::Settings>> {
-    admin(&hub,&h)?;Ok(Json(super::integrations::change(&hub,value)?))
+    admin(&hub,&h)?;
+    let mut settings = super::integrations::change(&hub,value)?;
+    if super::agent_authority::node(&hub)?.is_some() {
+        settings.delegation_trigger_prompt.clear();
+    }
+    Ok(Json(settings))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,12 +1,14 @@
 //! Owner-configured choices for agent-created sessions. The session-facing
 //! catalog excludes the Agent registry's private launch data.
-use super::{model::valid_id, Hub};
-use anyhow::{ensure, Result};
+use super::{agent_authority, model::valid_id, Hub};
+use anyhow::{Context, ensure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 pub(super) const KEY: &str = "delegation-roles";
+const MAX_ROLES: usize = 64;
+const PAGE_SIZE: usize = 16;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,7 +44,7 @@ pub(super) fn validate(value: &Value) -> Result<Vec<Role>> {
     let doc: Document = serde_json::from_value(value.clone())?;
     ensure!(doc.version == 1, "unsupported delegation roles version");
     ensure!(
-        doc.roles.len() <= 64,
+        doc.roles.len() <= MAX_ROLES,
         "at most 64 delegation roles are allowed"
     );
     let mut ids = HashSet::new();
@@ -71,8 +73,55 @@ pub(super) fn validate(value: &Value) -> Result<Vec<Role>> {
     Ok(doc.roles)
 }
 
-pub(super) fn enabled(hub: &Hub) -> Result<Vec<Role>> {
-    let value = hub.store.document(KEY)?["value"].take();
+// Page by revision so a large catalog fits in peer frames without mixing edits.
+pub(super) fn page(hub: &Hub, offset: usize, revision: Option<u64>) -> Result<Value> {
+    let document = hub.store.document(KEY)?;
+    let current = document["revision"].as_u64().context("missing delegation roles revision")?;
+    ensure!(
+        revision.map_or(offset == 0, |expected| expected == current),
+        "delegation roles changed while reading; try again"
+    );
+    let value = &document["value"];
+    if value.is_null() && offset == 0 {
+        return Ok(json!({"revision": current, "roles": null}));
+    }
+    let rows = value["roles"].as_array().context("invalid delegation roles")?;
+    ensure!(offset <= rows.len() && rows.len() <= MAX_ROLES, "invalid delegation roles page");
+    let end = (offset + PAGE_SIZE).min(rows.len());
+    Ok(json!({"revision": current, "roles": &rows[offset..end], "next": (end < rows.len()).then_some(end)}))
+}
+
+pub(super) async fn document(hub: &Arc<Hub>) -> Result<Value> {
+    let Some(controller) = agent_authority::node(hub)? else {
+        return hub.store.document(KEY);
+    };
+    let mut roles = Vec::new();
+    let mut revision = None;
+    loop {
+        let page = agent_authority::request_delegation(hub, &controller, Some(roles.len()), revision).await?;
+        let current = page["revision"].as_u64().context("missing delegation roles revision")?;
+        ensure!(revision.is_none_or(|expected| current == expected), "delegation roles changed while reading; try again");
+        if roles.is_empty() && page.get("roles").is_some_and(Value::is_null) {
+            return Ok(json!({"revision": current, "value": null}));
+        }
+        let rows = page["roles"].as_array().context("invalid delegation roles page")?;
+        ensure!(rows.len() <= PAGE_SIZE && roles.len() + rows.len() <= MAX_ROLES, "invalid delegation roles page length");
+        roles.extend(rows.iter().cloned());
+        if page["next"].is_null() {
+            let value = json!({"version": 1, "roles": roles});
+            validate(&value)?;
+            return Ok(json!({"revision": current, "value": value}));
+        }
+        ensure!(
+            !rows.is_empty() && page["next"].as_u64() == Some(roles.len() as u64) && roles.len() < MAX_ROLES,
+            "invalid delegation roles page cursor"
+        );
+        revision = Some(current);
+    }
+}
+
+pub(super) async fn enabled(hub: &Arc<Hub>) -> Result<Vec<Role>> {
+    let value = document(hub).await?["value"].take();
     if value.is_null() {
         return Ok(Vec::new());
     }
@@ -83,12 +132,12 @@ pub(super) fn enabled(hub: &Hub) -> Result<Vec<Role>> {
 }
 
 /// Match the DSH settings projection. Never return runtime paths, args, or env.
-pub(super) fn catalog(hub: &Hub) -> Result<Vec<Value>> {
-    let roles = enabled(hub)?;
+pub(super) async fn catalog(hub: &Arc<Hub>) -> Result<Vec<Value>> {
+    let roles = enabled(hub).await?;
     if roles.is_empty() {
         return Ok(Vec::new());
     }
-    let agents = hub.store.document("agents")?["value"].take();
+    let agents = agent_authority::document(hub).await?["value"].take();
     let profiles = agents["profiles"].as_array();
     let mut rows = Vec::new();
     for role in roles {

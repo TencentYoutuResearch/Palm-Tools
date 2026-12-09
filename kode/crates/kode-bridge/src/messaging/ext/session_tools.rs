@@ -587,7 +587,8 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
     let bridge_ctx = ctx(&hub)?;
     let has_bot = owner_bot(&hub, &bridge_ctx, &caller).is_some();
     let mut tools = tool_definitions(has_bot);
-    let roles = delegation_roles::catalog(&hub)?;
+    // The tool list stays available when the controlling Host is offline.
+    let roles = delegation_roles::catalog(&hub).await.unwrap_or_default();
     if !roles.is_empty() {
         if let Some(create) = tools.iter_mut().find(|tool| tool["name"] == "kode_sessions_create") {
             create["inputSchema"]["properties"]["role_id"]["description"] = json!(format!(
@@ -603,13 +604,27 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
 pub(super) async fn catalog(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Result<Json<Value>> {
     let _caller = resolve_caller(&hub, &headers, None)?;
     let settings = integrations::settings(&hub)?;
-    Ok(Json(json!({
+    let (agents, roles, prompt) = tokio::join!(
+        agent_catalog(&hub),
+        delegation_roles::catalog(&hub),
+        settings.delegation_trigger(&hub)
+    );
+    let mut value = json!({
         "workspaces": workspace_catalog(&hub),
-        "agentConfigurations": agent_catalog(&hub).await,
-        "delegationRoles": delegation_roles::catalog(&hub)?,
+        "agentConfigurations": agents,
         "sessionNaming": crate::session_naming::naming_rule(Some(&settings.session_naming_prompt)),
-        "delegationTrigger": { "prompt": settings.delegation_trigger() },
-    })))
+    });
+    match (roles, prompt) {
+        (Ok(roles), Ok(prompt)) => {
+            value["delegationRoles"] = json!(roles);
+            value["delegationTrigger"] = json!({ "prompt": prompt });
+        }
+        _ => {
+            value["delegationRoles"] = json!([]);
+            value["delegationRolesError"] = json!("Cannot read delegation settings from the controlling Kode backend; retry before selecting a role.");
+        }
+    }
+    Ok(Json(value))
 }
 
 /// `POST /api/v1/messaging/session-tools/call`: execute a session orchestration or bot tool.
@@ -1029,7 +1044,7 @@ async fn exec_sessions_create(
         let role = if let Some(snapshot) = pinned {
             serde_json::from_value::<delegation_roles::Role>(snapshot.clone()).map_err(anyhow::Error::from)?
         } else {
-            delegation_roles::enabled(hub)?.into_iter().find(|role| role.id == *id)
+            delegation_roles::enabled(hub).await?.into_iter().find(|role| role.id == *id)
                 .ok_or_else(|| bad("delegation role is disabled or no longer exists"))?
         };
         let mut model = role.model.clone();
