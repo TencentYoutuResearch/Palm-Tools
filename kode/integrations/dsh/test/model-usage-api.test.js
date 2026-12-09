@@ -220,3 +220,31 @@ test('a legacy device quota request only reads the local collector', async () =>
   assert.deepEqual(calls, ['/api/v1/messaging/model-quota?force=1'])
   assert.deepEqual(result, quota)
 })
+
+test('quota endpoint attaches custom DSH profile avatars without extra client requests', async () => {
+  const quota = { fetched_at_ms: 456, backends: [{ backend: 'codex', source: 'local', windows: [] }] }
+  let handler, result
+  const kodeAgents = {
+    appearance: {
+      profilesView: () => [
+        { id: 'builtin-codex', type: 'codex', name: '雪境机械犬', avatar: { id: 'gallery/husky', url: '/api/kode/avatars/media?avatar=gallery/husky' } },
+        { id: 'tcodex', type: 'codex', executable: 'tcodex', name: '极光赤狐', avatar: { id: 'gallery/fox', url: '/api/kode/avatars/media?avatar=gallery/fox' } },
+        { id: 'agy', type: 'antigravity', name: '极光机甲鸮', avatar: { id: 'gallery/owl', url: '/api/kode/avatars/media?avatar=gallery/owl' } },
+      ],
+    },
+  }
+  registerModelQuotaApi({
+    get: name => name === 'kodeAgents' ? kodeAgents : undefined,
+    webServer: { register(route) { handler = route.handler } },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+  }, { call: async () => quota })
+  await handler({ method: 'GET', url: '/api/kode/model-quota?force=0' }, {
+    writeHead: code => assert.equal(code, 200),
+    end: value => { result = JSON.parse(value) },
+  })
+  assert.deepEqual(result.avatars, {
+    codex: { id: 'gallery/husky', url: '/api/kode/avatars/media?avatar=gallery/husky', name: '雪境机械犬' },
+    tcodex: { id: 'gallery/fox', url: '/api/kode/avatars/media?avatar=gallery/fox', name: '极光赤狐' },
+    antigravity: { id: 'gallery/owl', url: '/api/kode/avatars/media?avatar=gallery/owl', name: '极光机甲鸮' },
+  })
+})

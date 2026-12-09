@@ -74,17 +74,20 @@ function islandPeriodDots(h, timeline, max, exact, chartTime, period) {
   return h('div', { className: 'kode-token-period-chart' },
     h('div', { className: 'kode-token-period-days', 'data-period': period, role: 'group', 'aria-label': '所选范围历史点阵' },
       ...timeline.map(bucket => {
-        const text = `${bucket.key} · ${exact(bucket.total)} tokens`
-        return h('span', { key: bucket.key, title: text, role: 'img', 'aria-label': text,
+        const summary = `${bucket.key} · ${exact(bucket.total)} tokens`
+        const layers = (bucket.layers ?? []).filter(layer => layer.value > 0).slice(0, 5)
+          .map(layer => `${layer.label}：${exact(layer.value)}`).join('\n')
+        const hud = layers ? `${summary}\n${layers}` : summary
+        return h('span', { key: bucket.key, title: hud, 'data-kode-hud': hud, role: 'img', 'aria-label': summary,
           'data-level': bucket.total ? Math.max(1, Math.ceil(bucket.total / max * 4)) : 0 })
       })),
     labels)
 }
 
 export function IslandHistory({ react, desktopRead, end, dimension, selected, refresh, format, active,
-  period = 'today', timeline = null, viewMax = 1, exact = format, chartTime = String }) {
+  period = 'today', timeline = null, viewMax = 1, exact = format, chartTime = String, inline = false }) {
   const h = react.createElement
-  const rolling = period === 'today'
+  const rolling = period === 'today' && !inline
   const [expanded, setExpanded] = react.useState(!rolling)
   const [result, setResult] = react.useState(null)
   const [retry, setRetry] = react.useState(0)
@@ -106,6 +109,10 @@ export function IslandHistory({ react, desktopRead, end, dimension, selected, re
   const days = react.useMemo(() => rolling && expanded && current?.snapshot
     ? islandDailyValues(current.snapshot, start, dimension, selected) : null,
   [rolling, expanded, current, start, dimension, selected])
+  if (inline) {
+    return h('div', { className: 'kode-token-period-inline', 'data-period': period },
+      islandPeriodDots(h, timeline ?? [], viewMax, exact, chartTime, period))
+  }
   const periodContent = expanded && islandPeriodDots(h, timeline ?? [], viewMax, exact, chartTime, period)
   return h('details', { className: 'kode-token-disclosure' + (rolling ? '' : ' kode-token-period-history'), 'data-period': period,
     open: expanded, onToggle: e => setExpanded(e.currentTarget.open) },
