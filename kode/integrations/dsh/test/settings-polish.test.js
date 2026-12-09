@@ -106,7 +106,7 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   vm.runInNewContext('setBotsCollapsed(false)', scope)
   const railExpandedList = scope.BotsNavTrailing({ wide: false })
   assert.equal(railExpandedList?.props?.className, 'kode-bot-badge')
-  assert.match(source, /\[data-sidebar-toggle\] \.kode-sidebar-brand-mark\{width:24px!important;height:24px!important;/)
+  assert.match(source, /\[data-sidebar-toggle\] \.kode-sidebar-brand-mark\{width:28px!important;height:28px!important;/)
   assert.match(source, /\[class\*="root"\]\[class\*="collapsed"\]:has\(\[data-sidebar-toggle\]\) \[class\*="panelEntry"\] \[class\*="panelRow"\]\{padding:0\}/)
   assert.match(source, /\[class\*="root"\]\[class\*="collapsed"\]:has\(\[data-sidebar-toggle\]\) \[class\*="scrollArea"\]\{[^}]*overflow-y:auto/)
 
