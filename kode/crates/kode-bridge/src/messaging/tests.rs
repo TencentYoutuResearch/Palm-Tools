@@ -266,7 +266,8 @@ async fn lifecycle_dry_run_is_read_only_and_apply_archives_without_purge() {
     let preview: Value = client.get(&url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(preview["plan"]["mode"], "dry_run");
     assert_eq!(preview["plan"]["counts"]["duplicate_gui"], 1);
-    assert_eq!(preview["policy"]["idle_minutes"], 30);
+    assert_eq!(preview["policy"]["idle_minutes"], 1440);
+    assert_eq!(preview["policy"]["max_children"], 10);
     assert!(preview["tree"]["roots"].as_array().unwrap().len() >= 1);
     assert!(s.hub.store.document("session-lifecycle").unwrap()["value"].is_null(), "GET must not write");
     let again: Value = client.post(&url).bearer_auth("admin-test").json(&json!({"apply":false}))

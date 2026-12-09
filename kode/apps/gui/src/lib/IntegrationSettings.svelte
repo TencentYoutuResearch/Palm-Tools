@@ -19,18 +19,18 @@
   type LifecycleField = { key: LifecycleNumberKey; min: number; max: number; fallback: number; label: string }
   /** Bounds and defaults mirror `session_lifecycle::Policy::validate` / `Settings::default`. */
   const LIFECYCLE_FIELDS: LifecycleField[] = [
-    { key: 'session_idle_minutes', min: 1, max: 1440, fallback: 30, label: 'idleMinutes' },
+    { key: 'session_idle_minutes', min: 1, max: 1440, fallback: 1440, label: 'idleMinutes' },
     { key: 'session_archive_retention_days', min: 1, max: 3650, fallback: 30, label: 'archiveRetentionDays' },
-    { key: 'session_max_children', min: 1, max: 64, fallback: 5, label: 'maxChildren' },
+    { key: 'session_max_children', min: 1, max: 64, fallback: 10, label: 'maxChildren' },
     { key: 'session_recent_days', min: 1, max: 3650, fallback: 7, label: 'recentDays' },
   ]
   let settings: Settings | null = $state(null)
   let rootDirDraft = $state('')
   let rootDirDirty = $state(false)
   let lifecycleDrafts: Record<LifecycleNumberKey, string> = $state({
-    session_idle_minutes: '30',
+    session_idle_minutes: '1440',
     session_archive_retention_days: '30',
-    session_max_children: '5',
+    session_max_children: '10',
     session_recent_days: '7',
   })
   let lifecycleDirty: Record<string, boolean> = $state({})

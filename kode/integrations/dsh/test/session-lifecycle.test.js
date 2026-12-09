@@ -119,9 +119,9 @@ test('general settings edit all five lifecycle fields with bounded defaults', ()
   const inputs = nodes.filter(item => item.type === 'input')
   assert.deepEqual(inputs.map(input => [input.props.type, input.props.value, input.props.min, input.props.max]), [
     ['checkbox', undefined, undefined, undefined],
-    ['number', 30, 1, 1440],
+    ['number', 1440, 1, 1440],
     ['number', 30, 1, 3650],
-    ['number', 5, 1, 64],
+    ['number', 10, 1, 64],
     ['number', 7, 1, 3650],
   ])
   assert.equal(inputs[0].props.checked, false)
@@ -140,7 +140,7 @@ test('general settings edit all five lifecycle fields with bounded defaults', ()
   const forms = nodes.filter(item => item.type === 'form')
   assert.equal(forms.length, 4)
   forms[0].props.onSubmit({ preventDefault() {} })
-  assert.deepEqual(JSON.parse(JSON.stringify([calls.at(-1)])), [{ action: 'configure', settings: { session_idle_minutes: 30 } }])
+  assert.deepEqual(JSON.parse(JSON.stringify([calls.at(-1)])), [{ action: 'configure', settings: { session_idle_minutes: 1440 } }])
 })
 
 // Host-owner proxy tests, in the same mock style as the integrations GET test.

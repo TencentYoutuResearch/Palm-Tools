@@ -14,9 +14,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Workbench document holding lifecycle state (revision-CAS via `Store`).
 pub const DOCUMENT: &str = "session-lifecycle";
-pub const DEFAULT_IDLE_MINUTES: u64 = 30;
+pub const DEFAULT_IDLE_MINUTES: u64 = 24 * 60;
 pub const DEFAULT_ARCHIVE_RETENTION_DAYS: u64 = 30;
-pub const DEFAULT_MAX_CHILDREN: usize = 5;
+pub const DEFAULT_MAX_CHILDREN: usize = 10;
 pub const DEFAULT_RECENT_DAYS: u64 = 7;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const MINUTE_MS: u64 = 60 * 1000;
@@ -618,8 +618,8 @@ mod tests {
     fn defaults_match_the_requested_policy() {
         let p = policy();
         assert!(p.enabled);
-        assert_eq!((p.idle_minutes, p.archive_retention_days, p.max_children, p.recent_days), (30, 30, 5, 7));
-        assert_eq!(p.idle_timeout_ms(), 30 * 60 * 1000);
+        assert_eq!((p.idle_minutes, p.archive_retention_days, p.max_children, p.recent_days), (1440, 30, 10, 7));
+        assert_eq!(p.idle_timeout_ms(), 24 * 60 * 60 * 1000);
         assert_eq!(p.archive_retention_ms(), 30 * DAY_MS);
         assert_eq!(p.recent_window_ms(), 7 * DAY_MS);
         p.validate().unwrap();
@@ -660,7 +660,7 @@ mod tests {
 
     #[test]
     fn idle_timeout_releases_process_but_keeps_transcript_and_resumes() {
-        let now = 1_000 + 31 * MINUTE_MS;
+        let now = 1_000 + (DEFAULT_IDLE_MINUTES + 1) * MINUTE_MS;
         let sessions = vec![session("a")];
         let planned = plan(&sessions, &policy(), now, Mode::Apply);
         assert!(planned.actions.iter().any(|a| a.kind == ActionKind::ReleaseProcess));
@@ -713,7 +713,7 @@ mod tests {
     fn concurrency_limit_queues_through_the_existing_dispatcher() {
         let parent = "parent";
         let mut sessions = vec![session("parent")];
-        for i in 0..5 {
+        for i in 0..DEFAULT_MAX_CHILDREN {
             let mut child = session(&format!("c{i}"));
             child.parent_id = Some(parent.into());
             sessions.push(child);
@@ -820,7 +820,7 @@ mod tests {
             session_id: id.into(), title: "child".into(), runtime: "kode".into(), owner_token: None,
         });
         let mut links = serde_json::Map::new();
-        for i in 0..5 {
+        for i in 0..DEFAULT_MAX_CHILDREN {
             let id = format!("child-{i}");
             register(&id).unwrap();
             links.insert(id, json!({"parent":"parent","kind":"subtask","title":"child"}));
@@ -830,7 +830,7 @@ mod tests {
         let doc = hub.store.document("session-tree").unwrap();
         hub.store.save_document("session-tree", doc["revision"].as_u64().unwrap(), json!({"version":1,"links":links})).unwrap();
         let (_, admission) = admission_for_parent(&hub, "parent");
-        assert_eq!(admission, Admission::Queue, "the sixth child queues");
+        assert_eq!(admission, Admission::Queue, "the eleventh child queues");
         assert_eq!(admission_for_parent(&hub, "other").1, Admission::Start);
         let doc = hub.store.document(DOCUMENT).unwrap();
         hub.store.save_document(DOCUMENT, doc["revision"].as_u64().unwrap(), states_to_value(&BTreeMap::from([

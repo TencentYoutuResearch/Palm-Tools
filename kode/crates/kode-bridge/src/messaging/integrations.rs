@@ -42,9 +42,9 @@ fn enabled_by_default() -> bool {
 fn default_worktree_cleanup_ttl_hours() -> u64 {
     72
 }
-fn default_idle_minutes() -> u64 { 30 }
+fn default_idle_minutes() -> u64 { 24 * 60 }
 fn default_archive_retention_days() -> u64 { 30 }
-fn default_max_children() -> u64 { 5 }
+fn default_max_children() -> u64 { 10 }
 fn default_recent_days() -> u64 { 7 }
 impl Default for Settings {
     fn default() -> Self {
@@ -760,7 +760,7 @@ mod tests {
         let policy = crate::messaging::session_lifecycle::Policy::from_settings(&def);
         assert_eq!(
             (policy.enabled, policy.idle_minutes, policy.archive_retention_days, policy.max_children, policy.recent_days),
-            (true, 30, 30, 5, 7)
+            (true, 1440, 30, 10, 7)
         );
         let legacy: Settings = serde_json::from_value(json!({
             "messaging_enabled": true, "memory_enabled": false
