@@ -19,7 +19,11 @@ impl Drop for Service {
     }
 }
 fn command(root: &Path) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_kode"));
+    command_from(root, Path::new(env!("CARGO_BIN_EXE_kode")))
+}
+
+fn command_from(root: &Path, binary: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(binary);
     command
         .arg("--kode-workbench-server")
         .args(["--bootstrap-workbench", "--connection-file"])
@@ -90,6 +94,95 @@ async fn concurrent_frontends_share_identity_process_and_pairing_token() {
     assert_eq!(node(root.path()).await["pid"], running["pid"]);
     assert!(root.path().join("workbench.sqlite").exists());
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_second_installer_keeps_the_same_running_binary_and_its_shell() {
+    use std::time::SystemTime;
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let staging = tempfile::tempdir().unwrap();
+    let stage = staging.path().to_owned();
+    let first = command(dir)
+        .current_dir(&stage)
+        .env("SHELL", "/bin/sh")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let running = node(dir).await;
+    let pid = running["pid"].as_u64().unwrap() as u32;
+    let _service = Service(pid);
+    staging.close().unwrap();
+    assert_eq!(
+        std::fs::read_link(format!("/proc/{pid}/cwd")).unwrap(),
+        dir.canonicalize().unwrap(),
+    );
+
+    let connection: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("workbench-connection.json")).unwrap())
+            .unwrap();
+    let token = std::fs::read_to_string(connection["token_file"].as_str().unwrap()).unwrap();
+    let origin = connection["url"].as_str().unwrap();
+    let client = reqwest::Client::new();
+    let shell: Value = client
+        .post(format!("{origin}/api/v1/shells"))
+        .bearer_auth(token.trim())
+        .json(&json!({"cwd":dir,"cols":80,"rows":24}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let shell_url = format!("{origin}/api/v1/shells/{}", shell["id"]);
+
+    let staged_binary = dir.join("another-upload");
+    std::fs::copy(env!("CARGO_BIN_EXE_kode"), &staged_binary).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&staged_binary)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new().set_modified(SystemTime::now() + Duration::from_secs(60)),
+        )
+        .unwrap();
+    let receipt = command_from(dir, &staged_binary)
+        .arg("--upgrade")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        receipt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&receipt.stderr)
+    );
+    assert_eq!(node(dir).await["pid"], running["pid"]);
+    client
+        .get(format!("{shell_url}/snapshot"))
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    client
+        .delete(shell_url)
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn adopts_legacy_dsh_database_and_restarts_from_stable_binary() {
     let root = tempfile::tempdir().unwrap();

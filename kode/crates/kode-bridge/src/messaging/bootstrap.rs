@@ -131,6 +131,25 @@ fn stable_binary(root: &Path, source: &Path, replace: bool) -> Result<PathBuf> {
     Ok(binary)
 }
 
+#[cfg(target_os = "linux")]
+fn runs_same_binary(node: &Value, source: &Path) -> bool {
+    use sha2::{Digest, Sha256};
+    fn fingerprint(path: &Path) -> std::io::Result<sha2::digest::Output<Sha256>> {
+        let mut hash = Sha256::new();
+        std::io::copy(&mut std::fs::File::open(path)?, &mut hash)?;
+        Ok(hash.finalize())
+    }
+    let Some(pid) = node["pid"].as_u64().filter(|pid| *pid > 1) else {
+        return false;
+    };
+    // Uploading the same archive via a second frontend can reset its mtime.
+    // /proc refers to the running image even if its on-disk path was replaced.
+    fingerprint(Path::new(&format!("/proc/{pid}/exe")))
+        .ok()
+        .zip(fingerprint(source).ok())
+        .is_some_and(|(running, supplied)| running == supplied)
+}
+
 /// Reuse the canonical service, or adopt the legacy DSH service with its exact
 /// database and node identity. Only an absent installation gets a new database.
 async fn ensure(
@@ -277,6 +296,10 @@ async fn upgrade_service(
             .zip(built_at)
             .is_some_and(|(running, supplied)| running >= supplied)
     {
+        return Ok(node.clone());
+    }
+    #[cfg(target_os = "linux")]
+    if node["agent_configuration_authority"] == true && runs_same_binary(node, executable) {
         return Ok(node.clone());
     }
     match connection
@@ -486,6 +509,13 @@ async fn start_or_connect(client: &reqwest::Client, connection: &Connection) -> 
     #[cfg(windows)]
     seal_stdio_inheritance();
     let mut command = Command::new(executable).hide_console();
+    // Installers run from staging directories that are removed afterwards.
+    // Keep the service in a persistent directory so its CLI probes can run.
+    if executable.is_absolute() && config.is_absolute() && connection.token_file.is_absolute() {
+        if let Some(directory) = config.parent() {
+            command.current_dir(directory);
+        }
+    }
     command
         .args(&connection.server_args)
         .args(["--config"])
