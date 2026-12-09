@@ -612,11 +612,12 @@ html[data-kode-embed] body{-webkit-user-select:none;user-select:none;cursor:defa
 .kode-brand-mark>*{position:absolute;inset:0;display:block;width:100%;height:100%}
 .kode-brand-ink{background:currentColor;-webkit-mask:var(--kode-brand-ink) center/contain no-repeat;mask:var(--kode-brand-ink) center/contain no-repeat}
 .kode-brand-mark>img{object-fit:contain;-webkit-user-drag:none}
-.kode-brand-name{display:inline-flex;align-items:center;box-sizing:border-box;height:24px;font-size:13px;font-weight:600;line-height:18px;transform:none;letter-spacing:-0.01em;white-space:nowrap;user-select:none;color:var(--dsw-alias-label-secondary,#A8AEA7);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Avenir Next",system-ui,sans-serif}
+.kode-brand-name{display:inline-flex;align-items:center;box-sizing:border-box;height:30px;font-size:13px;font-weight:600;line-height:18px;transform:none;letter-spacing:-0.01em;white-space:nowrap;user-select:none;color:var(--dsw-alias-label-secondary,#A8AEA7);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Avenir Next",system-ui,sans-serif}
 .kode-hero-brand-mark{display:inline-flex;align-items:center;justify-content:center;flex:none;color:var(--dsw-alias-label-primary,#EDEFEB);user-select:none}
 .kode-sidebar-brand-mark{display:inline-flex;align-items:center;gap:5px;margin-inline-start:0}
-[class*="brandIdentity"]:has(.kode-brand-name){gap:5px;height:26px}
-[class*="brandName"]:has(>.kode-brand-name){height:26px}
+[class*="brandIdentity"]:has(.kode-brand-name){gap:3px;height:32px}
+[class*="brandName"]:has(>.kode-brand-name){height:32px}
+html:not([data-windows-titlebar]) [class*="root"]:not([class*="collapsed"]):has(.kode-sidebar-brand-mark)>[class*="logoRow"]{box-sizing:border-box;height:auto;margin-inline:calc(var(--dsh-sidebar-paint-inset,0px) + 1px);margin-block-end:8px;padding:8px 0 10px;border-bottom:1px solid var(--dsw-alias-border-l3,rgba(127,127,127,0.16))}
 [data-sidebar-toggle] .kode-sidebar-brand-mark{width:28px!important;height:28px!important;margin-inline-start:0;border-radius:7px;background:url("/api/kode/avatars/media?type=kode&state=idle") center/30px 30px no-repeat}
 [data-sidebar-toggle] .kode-sidebar-brand-mark>*{display:none}
 html:not([data-windows-titlebar]) [class*="root"][class*="collapsed"]:has([data-sidebar-toggle]){padding:12px 10px 8px}
@@ -680,8 +681,10 @@ html[data-kode-platform=macos] :has(> [data-shell-overlay]) [data-slot=sidebar] 
 html[data-kode-platform=macos] :has(> [data-shell-overlay]) [data-slot=sidebar] > [class*="root"]:not([class*="collapsed"]) [class*="logoRow"][data-window-drag] {
   box-sizing:border-box;
   height:auto;
-  padding:var(--kode-macos-topbar-height) 2px 6px 8px;
-  margin-block-end:4px;
+  margin-inline:calc(var(--dsh-sidebar-paint-inset,0px) + 1px);
+  margin-block-end:8px;
+  padding:var(--kode-macos-topbar-height) 0 9px;
+  border-bottom:1px solid var(--dsw-alias-border-l3,rgba(127,127,127,0.16));
   gap:6px;
 }
 html[data-kode-platform=macos] [data-sidebar-collapsed]:not([data-sidebar-drawer]) [data-slot=sidebar] > [class*="root"][class*="collapsed"]:has([data-sidebar-toggle]) {
