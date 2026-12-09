@@ -128,6 +128,10 @@ pub struct RemoteBackendInfo {
     pub default_cwd: Option<String>,
     #[serde(default)]
     pub model_flag: Option<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub is_default: bool,
     /// 远端 server 报告的 enabled 状态。旧 server 不返回该字段 →
     /// `#[serde(default)]` 给 `false`,但前端语义是「缺失视为开启」,
     /// 因此前端读 `b.enabled !== false` 而不是直接 `b.enabled`。
@@ -542,46 +546,14 @@ pub async fn endpoint_get_remote_backends(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<RemoteBackendInfo>, String> {
-    // 从持久化读 token / base_url(transports map 里有 transport 但拿不到 token,
-    // 那是 transport 内部状态)。
-    let persisted = persistence::load();
-    let ep = persisted
-        .endpoints
-        .unwrap_or_default()
-        .into_iter()
-        .find(|e| e.id == id)
-        .ok_or_else(|| format!("endpoint '{id}' not found"))?;
-
-    // 必须先确认 transport 已注册 — 防止 endpoint_remove 后用户还在 chooser 里点
-    if !state
-        .transports
-        .lock()
-        .contains_key(&EndpointId::Remote { id: id.clone() })
-    {
-        return Err(format!("endpoint '{id}' is removed"));
+    let transport = lookup_remote_transport(&state, &id)?;
+    let value = transport.agent_directory("/api/v1/backends").await?;
+    let mut backends: Vec<RemoteBackendInfo> = serde_json::from_value(value["backends"].clone())
+        .map_err(|error| format!("invalid remote Agent catalogue: {error}"))?;
+    for backend in &mut backends {
+        backend.is_default = value["default_backend_key"].as_str() == Some(&backend.key);
     }
-
-    let is_ssh = !ep.ssh_host.trim().is_empty();
-    let result = endpoint_test_connection(
-        ep.base_url,
-        ep.token,
-        if is_ssh {
-            Some(ep.ssh_host.clone())
-        } else {
-            None
-        },
-        if is_ssh { Some(ep.ssh_port) } else { None },
-        if is_ssh {
-            Some(ep.ssh_remote_port)
-        } else {
-            None
-        },
-    )
-    .await;
-    if !result.ok {
-        return Err(format!("fetch backends: {}", result.detail));
-    }
-    Ok(result.backends)
+    Ok(backends)
 }
 
 /// Ask an updated remote bridge to probe the CLI installed on that machine.
@@ -592,8 +564,9 @@ pub async fn endpoint_discover_backend_models(
     state: State<'_, AppState>,
 ) -> Result<kode_bridge::model_discovery::ModelDiscoveryResult, String> {
     if let Ok(transport) = lookup_remote_transport(&state, &id) {
+        let key = url::form_urlencoded::byte_serialize(backend_key.as_bytes()).collect::<String>();
         let value = transport
-            .rest_get(&format!("/api/v1/backends/{backend_key}/models"), &[])
+            .agent_directory(&format!("/api/v1/backends/{key}/models"))
             .await
             .map_err(|e| format!("remote model discovery failed: {e}"))?;
         return serde_json::from_value(value)

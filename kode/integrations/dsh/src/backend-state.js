@@ -40,6 +40,7 @@ export class BackendDocument {
     try {
       const row = await this.client.call(`/api/v1/messaging/workbench/documents/${this.key}`)
       this.revision = row.revision ?? 0
+      this.authorityNodeId = row.authority_node_id
       this.usingFallback = false
       if (row.value == null && this.revision === 0 && this.migrateFallback) {
         const local = await this.readFallback().catch(() => null)
@@ -70,7 +71,13 @@ export class BackendDocument {
   }
 }
 export class BackendAgentProfiles extends AgentProfiles {
-  constructor(client, path) { super(path); this.document = new BackendDocument(client, 'agents'); this.usesSharedRegistry = true }
+  constructor(client, path) {
+    super(path); this.document = new BackendDocument(client, 'agents'); this.usesSharedRegistry = true
+    this.client = client
+  }
+  async readBindings() {
+    return this.client.call('/api/v1/messaging/workbench/agent-bindings')
+  }
   adopt(state) {
     if (state?.version !== 1 || !Array.isArray(state.profiles) || !state.bindings || typeof state.bindings !== 'object') throw new Error('Invalid Kode Agent document')
     this.defaultProfileId = state.defaultProfileId ?? null
@@ -79,6 +86,14 @@ export class BackendAgentProfiles extends AgentProfiles {
     this.profiles = state.profiles; this.bindings = Object.assign(Object.create(null), state.bindings)
   }
   async open(initial = []) {
+    const local = await this.readBindings().catch(error => { if (!isDocumentUnsupportedError(error)) throw error })
+    this.authorityNodeId = local?.authority_node_id ?? null
+    if (this.authorityNodeId) {
+      // The pairing link may still be coming up. Existing sessions can open
+      // using their local binding; the first new selection loads the registry.
+      this.adopt({ version: 1, profiles: [], bindings: local.value })
+      return this
+    }
     let state = await this.document.read()
     if (!state?.dsh_migrated) {
       // Import the former Host-owned file once. It remains available for rollback.
@@ -91,10 +106,64 @@ export class BackendAgentProfiles extends AgentProfiles {
     }
     this.adopt(state); return this
   }
-  async reload() { const state = await this.document.read(); if (state) this.adopt(state) }
-  update(operation) {
+  async reload() {
+    // A managed install can enroll the backend after the frontend's readiness
+    // check. Observe the owner on the document returned by the backend.
+    const state = await this.document.read().catch(async error => {
+      if (!this.authorityNodeId && this.usesSharedRegistry) {
+        const bindings = await this.readBindings().catch(() => null)
+        this.authorityNodeId = bindings?.authority_node_id ?? null
+      }
+      throw error
+    })
+    if (!state) return
+    this.authorityNodeId = this.document.authorityNodeId ?? null
+    const changed = JSON.stringify(this.profiles) !== JSON.stringify(state.profiles)
+    this.adopt(state)
+    if (changed) this.onProfilesChanged?.()
+  }
+  defaultLaunchProfile() {
+    const id = this.defaultProfileId ?? this.sharedState?.executionDefaultProfileId
+    return id ? this.list().find(profile => profile.id === id) : undefined
+  }
+  assertConfigurationOwner() {
+    if (this.authorityNodeId) throw new Error('Agent 配置由连接此主机的 Kode 后端管理，请在本机设置中修改。')
+  }
+  save(input) { this.assertConfigurationOwner(); return super.save(input) }
+  remove(id) { this.assertConfigurationOwner(); return super.remove(id) }
+  setDefaultProfile(id) { this.assertConfigurationOwner(); return super.setDefaultProfile(id) }
+  setDefaultModel(id, selection) { this.assertConfigurationOwner(); return super.setDefaultModel(id, selection) }
+  ensureBuiltins(profiles) { return this.authorityNodeId ? Promise.resolve() : super.ensureBuiltins(profiles) }
+  async updateBindings(operation) {
+    for (let attempt = 0; ; attempt++) {
+      const local = await this.readBindings()
+      this.authorityNodeId = local.authority_node_id ?? this.authorityNodeId
+      const state = { profiles: this.list(), bindings: Object.assign(Object.create(null), local.value) }
+      const result = operation(state)
+      for (const binding of Object.values(state.bindings)) {
+        binding.backendKey ??= this.sharedState?.desktop_ids?.[binding.profile.id]
+      }
+      let saved
+      try {
+        saved = await this.client.call('/api/v1/messaging/workbench/agent-bindings', { expected_revision: local.revision, value: state.bindings })
+      } catch (error) {
+        if (attempt < 3 && isDocumentConflictError(error)) continue
+        throw error
+      }
+      this.bindings = Object.assign(Object.create(null), saved.value)
+      return structuredClone(result)
+    }
+  }
+  update(operation, { bindingOnly = false } = {}) {
     const task = this.chain.then(async () => {
-      await this.reload()
+      if (!this.authorityNodeId) {
+        try { await this.reload() }
+        catch (error) { if (!this.authorityNodeId || !bindingOnly) throw error }
+      }
+      if (this.authorityNodeId) {
+        if (!bindingOnly) this.assertConfigurationOwner()
+        return this.updateBindings(operation)
+      }
       // Shallow spread of the shared fields; the three collections are replaced
       // by the private copies below, so this document is cloned once per write
       // instead of twice.

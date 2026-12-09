@@ -356,6 +356,7 @@ async fn mobile_text_input_submits_with_a_separate_carriage_return() {
     let session = create_session(
         axum::Extension(Arc::clone(&ctx)),
         axum::Json(CreateSessionReq {
+            agent_authority_node_id: None,
             naming_prompt: None,
             transport: Some("pty".to_string()),
             backend_key: "capture".to_string(),
@@ -701,6 +702,7 @@ async fn create_session_emits_session_created_on_bus() {
 
     // 模拟 SpecOps 通过 HTTP API 调用 create_session
     let req = CreateSessionReq {
+        agent_authority_node_id: None,
         naming_prompt: None,
         transport: Some("pty".to_string()),
         backend_key: "codebuddy".to_string(),
@@ -753,6 +755,7 @@ async fn focus_session_emits_focus_requested_on_bus() {
     let token = "test-token-focus-session".to_string();
     let ctx = build_test_ctx(config, token);
     let req = CreateSessionReq {
+        agent_authority_node_id: None,
         naming_prompt: None,
         transport: Some("pty".to_string()),
         backend_key: "codebuddy".to_string(),
@@ -970,6 +973,7 @@ async fn pty_permission_snapshot_lists_native_modes() {
         ("claude", None, vec!["Default", "Auto", "Accept edits", "Plan", "Bypass permissions"], "default"),
     ] {
         let req = CreateSessionReq {
+            agent_authority_node_id: None,
             naming_prompt: None,
             transport: Some("pty".into()),
             backend_key: key.into(),
@@ -1063,6 +1067,7 @@ async fn restore_matrix_spawns_representative_backends_with_correct_resume_args(
         ("opencode", "--session"),
     ] {
         let req = CreateSessionReq {
+            agent_authority_node_id: None,
             naming_prompt: None,
             transport: Some("pty".into()),
             backend_key: key.into(),

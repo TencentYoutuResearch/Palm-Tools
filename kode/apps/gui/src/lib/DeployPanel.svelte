@@ -1,13 +1,5 @@
 <script lang="ts">
-  /**
-   * 远端 Bridge 部署面板。
-   *
-   * 用户填 user@host + ssh_port + remote_port → 点 Deploy → 后端通过 SSH:
-   *   上传 tarball → 停旧服务 → 解压 → 起新服务 → 健康检查 → 取 token → 建/复用 endpoint
-   *
-   * 分步进度通过 `deploy-progress` event 实时推送,这里订阅显示。
-   * 成功后自动创建/复用 endpoint,用户可直接在 BackendChooser 选 Remote 用。
-   */
+  /** Deploy the same SSH workbench used by DSH and the terminal. */
   import { onMount, onDestroy } from 'svelte'
   import { listen, type UnlistenFn } from '@tauri-apps/api/event'
   import { deployIpc, endpointIpc, type DeployProgress, type DeployResult } from './ipc'
@@ -26,7 +18,6 @@
   let sshHost = $state('')           // user@host 或 ~/.ssh/config 别名
   let remoteName = $state('')
   let sshPort = $state('22')
-  let remotePort = $state('9870')
 
   // ssh_host 下拉候选:已配 endpoint 的 ssh_host 去重(非空)
   let sshHostOptions: string[] = $state([])
@@ -44,12 +35,7 @@
   }
 
   const STEP_KEYS = [
-    'Uploading',
-    'StoppingOld',
-    'Extracting',
-    'StartingNew',
-    'HealthCheck',
-    'FetchingToken',
+    'Pairing',
     'CreatingEndpoint',
     'Done',
   ] as const
@@ -129,7 +115,6 @@
         ssh_host: sshHost.trim(),
         display_name: remoteName.trim() || undefined,
         ssh_port: Number(sshPort) || 22,
-        remote_port: Number(remotePort) || 9870,
       })
       onDeployed?.(result)
     } catch (e) {
@@ -214,19 +199,6 @@
             disabled={deploying}
           />
         </div>
-        <div class="field">
-          <label for="deploy-remote-port">{tr('deploy.remotePort')}</label>
-          <input
-            id="deploy-remote-port"
-            type="text"
-            inputmode="numeric"
-            bind:value={remotePort}
-            placeholder="9870"
-            spellcheck="false"
-            autocomplete="off"
-            disabled={deploying}
-          />
-        </div>
       </div>
       <div class="actions">
         <button class="btn primary" onclick={deploy} disabled={!canDeploy}>
@@ -267,17 +239,7 @@
 
     <section class="section">
       <h3>{tr('deploy.notes.title')}</h3>
-      <p class="hint">
-        {tr('deploy.notes.flowStart')}
-        <code>~/.local/kode-remote-memory-bridge/</code>
-        {tr('deploy.notes.flowMiddle')}
-        <code>~/.kode/state.json</code>
-        {tr('deploy.notes.flowEnd')}
-      </p>
-      <p class="hint">
-        {tr('deploy.notes.requirementsBefore')} <code>tar</code> / <code>curl</code> / <code>nohup</code> / <code>pkill</code>
-        {tr('deploy.notes.requirementsAfter')}
-      </p>
+      <p class="hint">{tr('deploy.notes.sharedWorkbench')}</p>
     </section>
   </div>
 </div>

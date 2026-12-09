@@ -145,6 +145,9 @@ async fn incoming(
                 bail!("invalid workspace request")
             }
             let result = match command {
+                super::workspaces::Command::AgentConfiguration if delivery.agent_configuration => {
+                    super::agent_authority::serve(hub, peer)
+                }
                 super::workspaces::Command::SessionImage { message_id, id, offset } if delivery.session_images => {
                     hub.serve_peer_image(peer, &message_id, id, offset).await
                 }
@@ -241,6 +244,7 @@ const CANCEL_FEATURE: &str = "input_cancellation_v1";
 const DELIVERY_FEATURE: &str = "delivery_observations_v1";
 const QUEUED_MESSAGE_FEATURE: &str = "queued_message_v1";
 const MESSAGE_TITLE_FEATURE: &str = "message_title_v1";
+const AGENT_CONFIGURATION_FEATURE: &str = "agent_configuration_v1";
 const SESSION_IMAGE_FEATURE: &str = "session_images_v1";
 #[derive(Default)]
 struct DeliveryLink {
@@ -250,6 +254,7 @@ struct DeliveryLink {
     cancel_after: String,
     message_titles: bool,
     session_images: bool,
+    agent_configuration: bool,
     queued_messages: bool,
 }
 impl DeliveryLink {
@@ -257,6 +262,7 @@ impl DeliveryLink {
         self.enabled = features.iter().any(|feature| feature == DELIVERY_FEATURE);
         self.cancel_enabled = features.iter().any(|feature| feature == CANCEL_FEATURE);
         self.queued_messages = features.iter().any(|feature| feature == QUEUED_MESSAGE_FEATURE);
+        self.agent_configuration = features.iter().any(|feature| feature == AGENT_CONFIGURATION_FEATURE);
         self.session_images = features.iter().any(|feature| feature == SESSION_IMAGE_FEATURE);
         self.message_titles = features.iter().any(|feature| feature == MESSAGE_TITLE_FEATURE);
     }
@@ -268,6 +274,11 @@ impl DeliveryLink {
         sent: &mut HashMap<String, Status>,
     ) -> Result<Vec<Frame>> {
         let mut frames = frames(hub, peer, sent)?;
+        frames.retain(|frame| match frame {
+            Frame::WorkspaceRequest { command: super::workspaces::Command::AgentConfiguration, .. } => self.agent_configuration,
+            Frame::WorkspaceRequest { command: super::workspaces::Command::SessionImage { .. }, .. } => self.session_images,
+            _ => true,
+        });
         if !self.queued_messages {
             let mut supported = Vec::with_capacity(frames.len());
             for frame in frames {
@@ -326,7 +337,7 @@ impl DeliveryLink {
 }
 fn capabilities() -> Frame {
     Frame::Capabilities {
-        features: vec![DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into()],
+        features: vec![DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into(), AGENT_CONFIGURATION_FEATURE.into()],
     }
 }
 fn check_capabilities(text: &str) -> Result<Vec<String>> {
@@ -601,7 +612,7 @@ mod protocol_tests {
         .is_err());
         assert_eq!(
             check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap(),
-            [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE]
+            [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE]
         );
     }
     #[tokio::test]
@@ -806,7 +817,7 @@ mod protocol_tests {
                 let caps = ws.next().await.unwrap().unwrap().into_text().unwrap();
                 assert_eq!(
                     check_capabilities(&caps).unwrap(),
-                    [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE]
+                    [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE]
                 );
                 assert!(tokio::time::timeout(Duration::from_millis(50), ws.next())
                     .await

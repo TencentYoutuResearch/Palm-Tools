@@ -1,7 +1,7 @@
 /** Use the same CLI collector on every device, through its existing SSH connection. */
 const totalFields = ['input_tokens', 'output_tokens', 'cached_tokens', 'total_tokens', 'cost_usd']
 
-async function bridgeUsage(hosts, endpoint, query, metric) {
+async function bridgeUsage(hosts, endpoint, query) {
   const tunnel = await hosts.openTunnel({
     host: endpoint.ssh_host,
     port: endpoint.ssh_port || 22,
@@ -9,7 +9,7 @@ async function bridgeUsage(hosts, endpoint, query, metric) {
     use_config_port: true,
   })
   try {
-    const response = await fetch(`${tunnel.url}/api/v1/model-${metric}?${query}`, {
+    const response = await fetch(`${tunnel.url}/api/v1/model-usage?${query}`, {
       headers: { authorization: `Bearer ${endpoint.token}` },
       redirect: 'error',
       signal: AbortSignal.timeout(12000),
@@ -21,7 +21,7 @@ async function bridgeUsage(hosts, endpoint, query, metric) {
   }
 }
 
-async function remoteUsage(backend, hosts, query, requireEnd, metric = 'usage') {
+async function remoteUsage(backend, hosts, query, requireEnd) {
   const warnings = [], devices = new Map()
   if (!hosts) return { warnings, snapshots: [] }
   const [catalog, saved] = await Promise.allSettled([
@@ -36,7 +36,7 @@ async function remoteUsage(backend, hosts, query, requireEnd, metric = 'usage') 
     for (const endpoint of catalog.value.endpoints ?? []) {
       if (!endpoint.ssh_host || !endpoint.id || !endpoint.token) continue
       add(endpoint.ssh_host, endpoint.ssh_port, null, `endpoint:${endpoint.id}`, endpoint.display_name || endpoint.id,
-        () => bridgeUsage(hosts, endpoint, query, metric))
+        () => bridgeUsage(hosts, endpoint, query))
     }
   } else warnings.push('暂时无法读取 Kode 的 SSH 设备列表。')
   if (saved.status === 'fulfilled') {
@@ -46,7 +46,7 @@ async function remoteUsage(backend, hosts, query, requireEnd, metric = 'usage') 
     if (!requireEnd) hostQuery.delete('until_ms')
     for (const host of saved.value) {
       add(host.host, host.port, host.config_file, `ssh:${host.id}`, host.name,
-        async () => (await hosts.connect(host.id)).usage(hostQuery, metric))
+        async () => (await hosts.connect(host.id)).usage(hostQuery))
     }
   } else warnings.push('暂时无法读取 DSH 的 SSH 设备列表。')
 
@@ -54,15 +54,11 @@ async function remoteUsage(backend, hosts, query, requireEnd, metric = 'usage') 
     for (const read of readers) {
       try {
         const snapshot = await read()
-        if (metric === 'quota') {
-          if (Array.isArray(snapshot.backends)) return { id, name, snapshot }
-          continue
-        }
         if (snapshot.period === query.get('period') && Array.isArray(snapshot.rows) && snapshot.totals
           && (!requireEnd || snapshot.until_ms === Number(query.get('until_ms')))) return { id, name, snapshot }
       } catch { /* Another connection to the same SSH device may still work. */ }
     }
-    return { id, name, warning: `${name} 的${metric === 'quota' ? '订阅额度' : ' token 用量'}暂不可用。` }
+    return { id, name, warning: `${name} 的 token 用量暂不可用。` }
   }))
   return { warnings, snapshots }
 }
@@ -102,15 +98,4 @@ export async function collectDeviceUsage(backend, hosts, query, requireEnd, loca
   })
   result.timeline = [...timeline.keys()].sort().map(date => ({ date, rows: timeline.get(date) }))
   return result
-}
-
-export async function collectDeviceQuota(backend, hosts, force, localQuota) {
-  const query = new URLSearchParams({ force })
-  const [local, remote] = await Promise.all([localQuota, remoteUsage(backend, hosts, query, false, 'quota')])
-  const backends = [...local.backends], warnings = [...remote.warnings]
-  for (const { id, name, snapshot, warning } of remote.snapshots) {
-    if (warning) warnings.push(warning)
-    else backends.push(...snapshot.backends.map(account => ({ ...account, source: id, device_name: name })))
-  }
-  return { ...local, backends, warnings }
 }

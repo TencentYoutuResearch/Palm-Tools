@@ -374,8 +374,9 @@ test('workspace menu reads the bound native source and adopts the picked directo
 test('Agent list keeps editors collapsed until requested', () => {
   const c = client(undefined, { settingsSection: 'agents' }, { layout: { selectPanel() {} } }), render = c.entry('main', 'kode-settings')
   const wrapper = render(), panel = wrapper.children[0], tree = panel.type(panel.props)
-  assert.match(JSON.stringify(tree), /配置主机/)
-  const body = findNode(tree, child => child?.props?.settingsHost)?.type({ sessions: c.ctx.sessions, settingsHost: 'local' })
+  const settings = findNode(tree, child => child.type?.name === 'AgentSettingsBody')
+  const body = settings.type(settings.props)
+  assert.match(JSON.stringify(body), /本机 Kode 的 Agent 配置/)
   assert.match(JSON.stringify(body), /默认 Agent/); assert.match(JSON.stringify(body), /添加 Agent/)
   const defaultAgent = findNode(body, child => child?.props?.label === '默认 Agent')
   assert.equal(defaultAgent.props.showLabel, false)
@@ -383,7 +384,7 @@ test('Agent list keeps editors collapsed until requested', () => {
   assert.ok(heading, 'section titles go through the shared heading')
   assert.equal(heading.type(heading.props).type, 'h3', 'and still render a native h3')
   assert.equal(heading.props.icon, 'IconAgentPresetOutlineRegular', 'with the native Agent glyph')
-  assert.ok(findNode(body, child => child?.props?.className === 'kode-settings-scope' && child.children?.some(row => row?.props?.label === '默认 Agent')), 'default Agent uses the same framed scope as the configuration Host')
+  assert.ok(findNode(body, child => child?.props?.className === 'kode-settings-scope' && child.children?.some(row => row?.props?.label === '默认 Agent')), 'default Agent has a framed scope')
   assert.doesNotMatch(JSON.stringify(body), /kode-agent-form|type.:.password/)
 })
 
@@ -394,7 +395,7 @@ test('every Agent owns independent model, effort and Fast defaults while the def
     models: [{ id: 'fixture', name: 'Fixture', reasoningEfforts: [{ id: 'high', name: 'High' }, { id: 'medium', name: 'Medium' }], fastCapability: { transport: 'service-tier', defaultEnabled: false } }, { id: 'plain', name: 'Plain' }],
   }
   const c = client(undefined, { agentDirectory, settingsSection: 'agents' }, { layout: { selectPanel() {} } }), wrapper = c.entry('main', 'kode-settings')(), panel = wrapper.children[0], outer = panel.type(panel.props)
-  const component = findNode(outer, node => node?.props?.settingsHost).type, props = { sessions: c.ctx.sessions, settingsHost: 'local' }
+  const { type: component, props } = findNode(outer, node => node.type?.name === 'AgentSettingsBody')
   component(props); await new Promise(resolve => setImmediate(resolve))
   const body = component(props)
   assert.ok(findNode(body, node => node.props?.['aria-label'] === '设置 Codex 默认模型'))
@@ -405,7 +406,7 @@ test('every Agent owns independent model, effort and Fast defaults while the def
   }
   vm.runInNewContext(source.slice(source.indexOf('  function DefaultModelSettings'), source.indexOf('  function AgentSettingsBody')), scope)
   const modelPanel = scope.AgentModelDefaults({ profile: agentDirectory.profiles[0], settingsHost: 'ssh-test' }), settings = findNode(modelPanel, node => node.type === scope.DefaultModelSettings), tree = settings.type(settings.props)
-  assert.deepEqual(calls[0], [undefined, 'ssh-test', true, 'codex'])
+  assert.deepEqual(calls[0], [undefined, 'local', true, 'codex'])
   findNode(tree, node => node.props?.label === '默认模型').props.onChange('plain'); await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual({ ...calls.at(-1) }, { action: 'set-default-model', profileId: 'codex', model: 'plain' })
   findNode(tree, node => node.props?.label === '推理强度').props.onChange('medium'); await new Promise(resolve => setImmediate(resolve))
@@ -1395,25 +1396,46 @@ test('directory browsing keeps injected callbacks stable across unrelated rerend
   assert.equal(injected, 2)
 })
 
-test('remote Agent configuration and default writes stay on the selected Host without changing the active workspace', async () => {
- const calls=[],agents={profiles:[{id:'remote-codex',name:'Remote Codex',type:'codex',executable:'codex'}],types:{codex:{name:'Codex'}},selection:{provider:'kode-agent-remote-codex',model:'default'},configuredDefaultProfileId:'remote-codex'}
- const transport={current:'local',subscribe:()=>()=>{},path:url=>url,select:()=>{throw new Error('settings must not switch execution Host')},fetch:async(url,options,host)=>{calls.push({url,host,body:options?.body&&JSON.parse(options.body)});return{ok:true,json:async()=>url.includes('/settings/')?{result:{ok:true,value:{}}}:agents}}}
- const c=client(undefined,{settingsSection:'agents'}, {kodeTransport:transport,layout:{selectPanel(){}}})
- const wrapper=c.entry('main','kode-settings')(),panel=wrapper.children[0],outer=panel.type(panel.props)
- const component=findNode(outer,node=>node?.props?.settingsHost).type
- component({sessions:c.ctx.sessions,slots:c.ctx.slots,settingsHost:'ssh-test'})
- await new Promise(resolve=>setImmediate(resolve))
- const body=component({sessions:c.ctx.sessions,slots:c.ctx.slots,settingsHost:'ssh-test'})
- const selector=findNode(body,node=>node?.props?.label==='默认 Agent')
- assert.equal(selector.props.value,'remote-codex')
- selector.props.onChange('remote-codex')
- await new Promise(resolve=>setImmediate(resolve))
- const mutation=calls.find(row=>row.body?.action==='set-default')
- assert.equal(mutation.host,'ssh-test');assert.equal(mutation.url,'/api/kode/agents')
- assert.equal(mutation.body.profileId,'remote-codex')
- assert.ok(!calls.some(row=>row.url.includes('/settings/')))
- assert.ok(calls.some(row=>row.url.includes('configuration=1')&&row.host==='ssh-test'))
- assert.equal(transport.current,'local');assert.ok(!calls.some(row=>row.body?.action==='select'))
+test('CLI checks can switch to SSH while the Agent registry and defaults stay on this computer', async () => {
+  const calls = [], agents = {
+    profiles: [{ id: 'shared-codex', name: 'Shared Codex', type: 'codex', executable: 'codex' }],
+    types: { codex: { name: 'Codex' } }, configuredDefaultProfileId: 'shared-codex',
+  }
+  const transport = { current: 'local', subscribe: () => () => {}, path: url => url,
+    select() { throw new Error('settings must not switch execution Host') },
+    async fetch(url, options, host) {
+      calls.push({ url, host, body: options?.body && JSON.parse(options.body) })
+      return { ok: true, json: async () => agents }
+    },
+  }
+  let cliHost = 'local'
+  const c = client(undefined, { settingsSection: 'agents' }, { kodeTransport: transport, layout: { selectPanel() {} } }, {}, {
+    useState(value) {
+      const initial = typeof value === 'function' ? value() : value
+      if (initial === 'general') return ['agents', () => {}]
+      if (initial === 'local') return [cliHost, next => { cliHost = next }]
+      return [initial, () => {}]
+    },
+  })
+  const wrapper = c.entry('main', 'kode-settings')(), panel = wrapper.children[0], outer = panel.type(panel.props)
+  const { type: component, props } = findNode(outer, node => node.type?.name === 'AgentSettingsBody')
+  props.executionHosts = [{ id: 'local', name: 'This computer' }, { id: 'ssh-test', name: 'SSH fixture' }]
+  const render = () => component(props)
+  const cliSelector = body => findNode(body, node => node.props?.label === '检查 CLI 的主机')
+  cliSelector(render()).props.onChange('ssh-test')
+  await new Promise(resolve => setImmediate(resolve))
+  const body = render()
+  assert.equal(cliSelector(body).props.value, 'ssh-test')
+  const selector = findNode(body, node => node.props?.label === '默认 Agent')
+  assert.equal(selector.props.value, 'shared-codex')
+  selector.props.onChange('shared-codex')
+  await new Promise(resolve => setImmediate(resolve))
+  const registryCalls = calls.filter(row => row.url.split('?')[0] === '/api/kode/agents')
+  assert.ok(registryCalls.some(row => row.url.includes('configuration=1')))
+  assert.deepEqual(registryCalls.find(row => row.body?.action === 'set-default')?.body, { action: 'set-default', profileId: 'shared-codex' })
+  assert.ok(registryCalls.every(row => row.host === 'local'))
+  assert.ok(calls.some(row => row.host === 'ssh-test' && row.body?.action === 'cli-auth-status'))
+  assert.equal(transport.current, 'local')
 })
 
 test('file-change headings use file identities, never a unified-diff hunk', () => {

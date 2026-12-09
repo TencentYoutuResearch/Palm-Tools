@@ -416,7 +416,7 @@ export class AgentRuntimeAdapter {
     if (options.prepareStep) this.stepPreparers.set(agent.id, options.prepareStep)
     let runtime, profile, completed = false
     try {
-      profile = this.profile(options.provider)
+      profile = this.profiles.binding(agent.id)?.profile ?? this.profile(options.provider)
       options = await this.compatibleEffort(profile, options)
       let binding = await this.profiles.bind(agent.id, profile.id)
       // Repair a clear interrupted after the durable DSH event but before the CLI binding write.
@@ -715,7 +715,7 @@ export async function installAgentRuntime(ctx, config) {
   ])
   if (config.sharedBackendState && config.backendClient) {
     const { importBackendProfiles } = await import('./workbench-import.js')
-    await importBackendProfiles(config.backendClient, profiles)
+    if (!profiles.authorityNodeId) await importBackendProfiles(config.backendClient, profiles)
   }
   await profiles.ensureBuiltins(builtinProfiles(types))
   const runtimes = new Map(Object.entries(types).filter(([key]) => key !== 'dsh'))
@@ -747,6 +747,7 @@ export async function installAgentRuntime(ctx, config) {
     else if (routes().length) registration = ctx.llm.registerAdapter(routes(), adapter)
   }
   refresh()
+  if (profiles.usesSharedRegistry) profiles.onProfilesChanged = refresh
   const service = { profiles, adapter, refresh, commandOwners: new Map(), appearance: config.backendClient ? new SessionAppearance(config.backendClient, profiles, config) : undefined,
     get types() { return Object.fromEntries([...runtimes].map(([id, spec]) => [id, { name: spec.name, executable: spec.executable, available: spec.available }])) },
     hasRuntime: type => runtimes.has(type), driver: type => runtimes.get(type)?.driver,

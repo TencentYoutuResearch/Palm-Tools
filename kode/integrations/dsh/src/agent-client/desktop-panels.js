@@ -61,7 +61,7 @@
   // Model and effort start from that default; a choice survives only while the target still offers it.
   function handoffModelChoice(data, picked = {}) {
     const models = data?.models ?? [], fallback = data?.defaultModelSelection
-    const model = models.find(row => row.id === picked.model) ?? models.find(row => row.id === fallback?.model) ?? models[0]
+    const model = models.find(row => row.id === picked.model) ?? models.find(row => row.id === fallback?.model) ?? (data?.modelError ? undefined : models[0])
     const efforts = model?.reasoningEfforts ?? []
     const effortIds = efforts.map(row => row.id)
     const inherited = model?.id === fallback?.model ? fallback?.reasoningEffort : undefined
@@ -114,6 +114,7 @@
           if (pendingId) {
             result = await hubCall({ action: 'handoff-retry', sessionId, requestId: pendingId }, host)
           } else {
+            if (targetData?.modelError && !model) throw new Error(targetData.modelError)
             request.current ??= { action: mode, sessionId, profileId: target, requestId: crypto.randomUUID(),
               ...(model ? { model: model.id } : {}), ...(model && effort ? { reasoningEffort: effort } : {}) }
             result = await hubCall(request.current, host)
@@ -163,10 +164,10 @@
                 h(SelectField, { label: '推理强度', value: '', disabled: true, options: [{ value: '', label: '—' }], onChange() {} }),
                 h('div', { className: 'kode-loading-cover', role: 'status' }, h(IconLoadingOutlineRegular, { size: 16, className: 'kode-spin', 'aria-hidden': true }), h('span', null, '正在读取此 Agent 的模型…')))
               : models.length > 0 && h('div', { className: 'kode-handoff-model' },
-                h(SelectField, { label: '模型', value: model?.id ?? '', disabled: busy, options: models.map(row => ({ value: row.id, label: (row.name ?? row.id) + (row.id === targetData?.defaultModelSelection?.model ? '（默认）' : '') })),
+                h(SelectField, { label: '模型', value: model?.id ?? '', disabled: busy, options: [...(!model ? [{ value: '', label: '选择可用模型' }] : []), ...models.map(row => ({ value: row.id, label: (row.name ?? row.id) + (row.id === targetData?.defaultModelSelection?.model ? '（默认）' : '') }))],
                   onChange: id => choose({ model: id, reasoningEffort: undefined }) }),
                 efforts.length > 0 && h(SelectField, { label: '推理强度', value: effort ?? '', disabled: busy || efforts.length < 2, options: efforts.map(row => ({ value: row.id, label: row.name ?? row.id })),
                   onChange: id => choose({ model: model.id, reasoningEffort: id }) }))),
-            target && !loadingModels && !models.length && !targetState.error && h('p', { className: 'kode-config-note' }, '此 Agent 未公布可选模型，将使用它的默认模型。')),
+            target && !loadingModels && !models.length && !targetState.error && !targetData?.modelError && h('p', { className: 'kode-config-note' }, '此 Agent 未公布可选模型，将使用它的默认模型。')),
           h(Failure, { text: error || (!completed && (directoryError || (target && (targetState.error || targetData?.modelError)))) })))
   }

@@ -154,18 +154,27 @@ export function installSessionCreator(ctx, backend, nodeId) {
       if (record.stage === 'submitting') throw new Error('Session task submission outcome is uncertain; inspect the saved session before retrying')
       const runtime = ctx.get('kodeAgents')
       if (!runtime) throw new Error('Agent runtime is still starting; retry after Host initialization')
-      await runtime.profiles.reload?.()
+      let previousBinding = runtime.profiles.binding?.(record.sessionId)
+      if (!previousBinding) {
+        await runtime.profiles.reload?.()
+        previousBinding = runtime.profiles.binding?.(record.sessionId)
+      }
       const profiles = (runtime.appearance?.profilesView() ?? runtime.profiles.list()).filter(profile => runtime.hasRuntime(profile.type))
       const wanted = input.agent?.trim().toLocaleLowerCase()
       const sensitive = wanted && profiles.filter(profile => profile.id === input.agent || profile.name === input.agent)
       const exact = wanted && (sensitive.length ? sensitive : profiles.filter(profile => profile.name.toLocaleLowerCase() === wanted))
       const matches = wanted ? exact.length ? exact : profiles.filter(profile => profile.name.toLocaleLowerCase().includes(wanted)) : []
-      if (wanted && matches.length !== 1) throw new Error(`Agent configuration is ${matches.length ? 'ambiguous' : 'unavailable'}; available names: ${profiles.map(profile => profile.name).join(', ')}`)
-      const inherited = source && runtime.profiles.binding(source.id)?.profile
-      const profile = record.role ? profiles.find(row => row.id === record.role.profileId)
-        : matches[0] ?? (inherited && runtime.hasRuntime(inherited.type) ? inherited : profiles.find(profile => profile.id === runtime.profiles.defaultProfileId) ?? profiles.find(profile => profile.type === 'codex') ?? profiles[0])
+      if (!previousBinding && wanted && matches.length !== 1) throw new Error(`Agent configuration is ${matches.length ? 'ambiguous' : 'unavailable'}; available names: ${profiles.map(profile => profile.name).join(', ')}`)
+      const inherited = source && runtime.profiles.binding?.(source.id)?.profile
+      const configuredId = runtime.profiles.defaultProfileId
+      const defaultId = runtime.profiles.usesSharedRegistry ? runtime.profiles.defaultLaunchProfile()?.id : configuredId
+      const defaultProfile = defaultId ? runtime.profiles.get?.(defaultId) ?? profiles.find(profile => profile.id === defaultId)
+        : runtime.profiles.usesSharedRegistry ? undefined : profiles.find(profile => profile.type === 'codex') ?? profiles[0]
+      const profile = previousBinding?.profile ?? (record.role ? profiles.find(row => row.id === record.role.profileId)
+        : matches[0] ?? (runtime.profiles.usesSharedRegistry || configuredId ? defaultProfile
+          : inherited && runtime.hasRuntime(inherited.type) ? inherited : defaultProfile))
       if (record.role && !profile) throw new Error('Delegation role Agent configuration unavailable on this execution Host')
-      if (!profile) throw new Error('No installed Agent runtime is available')
+      if (!profile || !runtime.hasRuntime(profile.type)) throw new Error('The configured Agent is unavailable on this execution Host')
       let workspace
       const registry = ctx.get('workspaceRegistry')
       if (!registry) throw new Error('Kode workspace catalog is not ready')
@@ -194,7 +203,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
       if (mode === 'danger-full-access' && policy?.mode !== 'danger-full-access') throw new Error('New sessions cannot escalate the caller permission')
       if (policy?.mode === 'read-only' && mode !== 'read-only') throw new Error('New sessions cannot escalate the caller permission')
       const provider = profileRoute(profile.id)
-      if (record.role || effortRequest) await requireProfileExecutable(profile, workspace.path)
+      if (record.role || effortRequest || runtime.profiles.authorityNodeId) await requireProfileExecutable(profile, workspace.path)
       const requestedModel = record.role?.model ?? modelRequest
       const preference = record.selection ?? creationModelPreference(runtime.profiles.defaultModelFor?.(profile.id), requestedModel ?? record.model, record.role?.reasoningEffort ?? effortRequest)
       const modelHint = preference?.model ?? record.model ?? profile.defaultModel
@@ -262,7 +271,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
       }
       agent.selectModel(route)
       if (selection.fast !== undefined && selectedModel.fastCapability.transport !== 'model-variant') appendFastPreference(agent.session, route, selection.fast, selectedModel.fastCapability.tier)
-      await runtime.profiles.bind(agent.id, profile.id); runtime.recordBinding(agent, profile)
+      await runtime.profiles.bind(agent.id, profile.id, profile); runtime.recordBinding(agent, profile)
       await ctx.get('sessionController').rename({ sessionId: agent.id, title })
       const delegated = Boolean(source || input.requester)
       await update(state => { state.creations[key].stage = delegated ? 'ready' : 'submitting' })

@@ -41,6 +41,8 @@ pub struct Session {
     pub backend_key: String,
     pub backend_protocol: String,
     pub launch_config: BackendConfig,
+    /// Stable workbench profile identity, when launched from its Agent registry.
+    pub agent_profile_id: Option<String>,
     /// Permission mode the process was started with or last switched to.
     pub permission_mode: Option<String>,
     pub cwd: PathBuf,
@@ -282,6 +284,7 @@ impl Session {
             backend_key: backend_key.to_string(),
             backend_protocol: protocol_key.to_string(),
             launch_config,
+            agent_profile_id: None,
             permission_mode: permission_mode.map(str::to_string),
             cwd: cwd.to_path_buf(),
             command: backend.command.clone(),
@@ -321,6 +324,7 @@ impl Session {
             id,
             backend_key: backend_key.into(),
             backend_protocol: backend_key.into(),
+            agent_profile_id: None,
             launch_config: BackendConfig {
                 protocol: Some(backend_key.into()),
                 command: command.into(),
@@ -1990,6 +1994,7 @@ mod tests {
             id: 1,
             backend_key: key.into(),
             backend_protocol: key.into(),
+            agent_profile_id: None,
             launch_config: crate::config::Config::default().backends[key].clone(),
             permission_mode: None,
             cwd: PathBuf::from("/tmp"),
@@ -2072,6 +2077,7 @@ mod tests {
             id: 1,
             backend_key: "tcodex".into(),
             backend_protocol: "tcodex".into(),
+            agent_profile_id: None,
             launch_config: crate::config::Config::default().backends["tcodex"].clone(),
             permission_mode: None,
             cwd: PathBuf::from("/tmp"),

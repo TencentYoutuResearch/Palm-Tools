@@ -176,6 +176,8 @@ pub struct RemoteTransport {
     session_id_map: Arc<Mutex<HashMap<u64, SessionId>>>,
     /// local_id → server_id 反向映射,供 write/resize/kill REST 路由用。
     server_id_map: Arc<Mutex<HashMap<SessionId, u64>>>,
+    /// A deploy may replace the endpoint's server and session ID namespace.
+    deployment: tokio::sync::RwLock<()>,
     /// 本地 session ID 分配器 — 与 BridgeCtx::alloc_id() 共享同一计数器,
     /// 保证 Local + 所有 Remote endpoint 的 session id 在整个 GUI 进程里唯一。
     id_alloc: Arc<dyn Fn() -> SessionId + Send + Sync>,
@@ -211,6 +213,7 @@ impl RemoteTransport {
             last_event_ts_ms: Arc::new(Mutex::new(0)),
             session_id_map: Arc::new(Mutex::new(HashMap::new())),
             server_id_map: Arc::new(Mutex::new(HashMap::new())),
+            deployment: tokio::sync::RwLock::new(()),
             id_alloc,
             tunnel: Arc::new(Mutex::new(None)),
             self_weak: Mutex::new(Weak::new()),
@@ -221,6 +224,48 @@ impl RemoteTransport {
     /// 立即起 WS(直连立即起;SSH 懒加载到首次 spawn)。
     pub fn is_ssh_mode(&self) -> bool {
         self.cfg.ssh.is_some()
+    }
+
+    pub fn begin_deployment(&self) -> Result<tokio::sync::RwLockWriteGuard<'_, ()>, String> {
+        let guard = self.deployment.try_write().map_err(|_| "An SSH terminal is opening. Retry the upgrade when it has opened.")?;
+        if !self.server_id_map.lock().is_empty() {
+            return Err("Close the open terminal tabs for this SSH host before switching its backend.".into());
+        }
+        Ok(guard)
+    }
+
+    async fn require_agent_authority_at(&self, base: &str) -> Result<Option<String>, String> {
+        if !self.is_ssh_mode() {
+            return Ok(None);
+        }
+        let (client, document, token) = crate::workbench_state::connection().await.map_err(|e| e.to_string())?;
+        let origin = document.trim_end_matches("/workbench/documents/session-index");
+        let local: Value = client.get(format!("{origin}/node")).bearer_auth(token)
+            .send().await.map_err(|e| e.to_string())?
+            .error_for_status().map_err(|e| e.to_string())?
+            .json().await.map_err(|e| e.to_string())?;
+        let owner = local["node_id"].as_str().filter(|_| local["agent_configuration_authority"] == true)
+            .ok_or("Update the local Kode backend to manage SSH Agent settings")?;
+        let remote = self.http.get(RemoteConfig::rest_url_for(base, "/api/v1/messaging/workbench/agent-authority"))
+            .bearer_auth(&self.cfg.token).send().await.map_err(|e| e.to_string())?;
+        const PAIR: &str = "Update and pair this SSH host in Kode settings to use this computer’s Agent configuration";
+        let remote: Value = remote.error_for_status().map_err(|_| PAIR.to_owned())?
+            .json().await.map_err(|_| PAIR.to_owned())?;
+        if remote["node_id"].as_str() != Some(owner) {
+            return Err(PAIR.into());
+        }
+        Ok(Some(owner.to_owned()))
+    }
+
+    pub async fn agent_directory(&self, path: &str) -> Result<Value, String> {
+        let base = self.ensure_tunnel().await?;
+        self.require_agent_authority_at(&base).await?;
+        let response = self.http.get(RemoteConfig::rest_url_for(&base, path))
+            .bearer_auth(&self.cfg.token).send().await.map_err(|e| e.to_string())?;
+        if !response.status().is_success() {
+            return Err(response.text().await.unwrap_or_else(|e| e.to_string()));
+        }
+        response.json().await.map_err(|e| e.to_string())
     }
 
     /// local_id → server_id のルックアップ。write_input / resize / kill で使う。
@@ -357,6 +402,7 @@ impl RemoteTransport {
     }
 
     pub async fn shell_spawn(&self, cwd: String, cols: u16, rows: u16) -> Result<u32, String> {
+        let _deployment = self.deployment.try_read().map_err(|_| "Wait for the SSH backend upgrade before opening another terminal.")?;
         let base = self.ensure_tunnel().await?;
         let url = RemoteConfig::rest_url_for(&base, "/api/v1/shells");
         let resp = self
@@ -844,6 +890,9 @@ impl SessionTransport for RemoteTransport {
     }
 
     async fn spawn(&self, spec: SpawnSpec) -> Result<SpawnedSession, TransportError> {
+        let _deployment = self.deployment.try_read().map_err(|_| {
+            TransportError::BadRequest("This SSH backend is being upgraded. Retry when the upgrade finishes.".into())
+        })?;
         // 第一次调 spawn 才启 WS — 避免没用到远端时占资源。
         // 这里需要一个 Arc<Self> 引用,但 trait 方法只有 &self;改成在外部由
         // ensure_ws_started 包装(下面的 with_arc 模式需要 caller 持 Arc)。
@@ -862,6 +911,11 @@ impl SessionTransport for RemoteTransport {
         // The remote GUI currently renders a terminal. Do not silently create
         // an ACP connection whose input contract it cannot own.
         body.insert("transport".into(), Value::String("pty".into()));
+        if spec.resume_session_uuid.is_none() {
+            if let Some(owner) = self.require_agent_authority_at(&base).await.map_err(TransportError::BadRequest)? {
+                body.insert("agent_authority_node_id".into(), Value::String(owner));
+            }
+        }
         body.insert(
             "backend_key".into(),
             Value::String(spec.backend_key.clone()),

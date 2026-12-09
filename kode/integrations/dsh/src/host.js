@@ -50,7 +50,10 @@ const output = {
 export async function apply(ctx, config = {}) {
   ctx.inject?.(['clientModules'], scope => retainClientBatches(scope.clientModules))
   installNativeStartupBarrier(ctx)
-  ctx.inject?.(['webServer', 'connection'], scope => scope.effect(() => registerSessionReadiness(scope), 'kode.session-ready'))
+  ctx.inject?.(['webServer', 'connection'], scope => {
+    scope.effect(() => registerSessionReadiness(scope), 'kode.session-ready')
+    scope.effect(() => registerSessionReadiness(scope, { agents: true }), 'kode.agent-ready')
+  })
   void reapOrphanAgentGroups()
     .then(reaped => { if (reaped.length) ctx.logger?.info?.('[kode] reaped %d orphan ACP process groups', reaped.length) })
     .catch(error => ctx.logger?.warn?.('[kode] orphan ACP reap failed: %s', error.message))
@@ -141,7 +144,7 @@ export async function apply(ctx, config = {}) {
     if (wecom) webCtx.effect(() => registerWeComApi(webCtx, wecom), 'kode.wecom-api')
     if (tapd) webCtx.effect(() => registerTapdApi(webCtx, tapd), 'kode.tapd-api')
     const { registerProjectHosts } = await import('./project-hosts.js')
-    await registerProjectHosts(webCtx, { ...runtimeConfig, backendClient: admin })
+    await registerProjectHosts(webCtx, { ...runtimeConfig, backendClient: admin, backendNodeId: node.node_id })
     const { registerMessagingApi, registerSessionTreeApi, syncSessionTitles } = await import('./messaging-api.js')
     webCtx.effect(() => registerMessagingApi(webCtx, admin, node.node_id), 'kode.messaging-directory-api')
     webCtx.effect(() => registerSessionTreeApi(webCtx, admin), 'kode.session-tree-api')

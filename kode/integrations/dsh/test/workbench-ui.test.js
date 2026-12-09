@@ -100,6 +100,20 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   const transport = { get current() { return host } }
   const fetch = async (path, options) => {
     requests.push({ path, options })
+    if (path.startsWith('/api/kode/model-quota?')) {
+      assert.equal(path, '/api/kode/model-quota?force=0')
+      const quotaWindow = (group, label, id, window_minutes, remaining_percent, resets_at_ms) => ({
+        group, label, id, window_minutes, remaining_percent, used_percent: 100 - remaining_percent, resets_at_ms,
+      })
+      const local = { backend: 'antigravity', source: 'local', plan: 'Pro', windows: [
+        quotaWindow('Gemini Models', 'Weekly Limit Remaining', 'weekly', 10080, 80, 4102444800000),
+        quotaWindow('Gemini Models', 'Five Hour Limit Remaining', 'five-hour', 300, 52, 4102444800000),
+        quotaWindow('Claude and GPT models', 'Five Hour Limit Remaining', '3p-5h', 300, 100, 0),
+      ] }
+      const remote = { backend: 'codex', source: 'ssh:build', device_name: 'Build',
+        windows: [quotaWindow('Codex', '5h Session', '5h', 300, 0, 0)] }
+      return { ok: true, json: async () => ({ fetched_at_ms: Date.now(), backends: [local, remote], warnings: ['Build 的订阅额度暂不可用。'] }) }
+    }
     const remote = path.includes('since_ms=') ? 4800 : path.includes('period=all') ? 3600 : path.includes('period=month') ? 2400 : 1200
     const rows = [{ source: 'local', backend: 'codex', model: 'shared', total_tokens: 600 }, { source: 'ssh:build', backend: 'codex', model: 'shared', total_tokens: remote }]
     return { ok: true, json: async () => ({ totals: { total_tokens: 600 + remote }, devices: [{ id: 'local', name: '此计算机' }, { id: 'ssh:build', name: 'Build' }], rows, daily: [] }) }
@@ -142,6 +156,14 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   assert.ok(requests.length > beforePoll, 'native visibility resumes reads without foregrounding the owner')
   find(tree, node => node.props.className === 'kode-token-notch').props.onClick(); tree = render(); await settle(); tree = render()
   assert.ok(find(tree, node => node.props['aria-label'] === 'Token 用量'))
+  const quota = find(tree, node => node.props['aria-label'] === '本机订阅额度')
+  const gemini = find(quota, node => node.type === 'tr' && node.children[0]?.children?.includes('Gemini'))
+  assert.equal(gemini.children[1].children[0].children[0].children[0], '52%')
+  assert.equal(gemini.children[2].children[0].children[0].children[0], '80%')
+  const thirdParty = find(quota, node => node.type === 'tr' && node.children[0]?.children?.includes('Claude / GPT'))
+  assert.equal(find(thirdParty, node => node.props.title === '暂无重置时间').children[0], '—')
+  assert.equal(find(quota, node => node.children.includes('Build 的订阅额度暂不可用。') || node.children.includes('Codex')), undefined)
+  assert.equal(find(tree, node => node.props.className === 'kode-quota-alert'), undefined, 'excluded remote quota cannot trigger the notch alert')
   const device = () => find(tree, node => node.type === 'button' && node.children.includes('设备'))
   device().props.onClick(); tree = render()
   assert.equal(device().props['aria-pressed'], true)
@@ -161,6 +183,10 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   }
   const begin = () => find(tree, node => node.props['aria-label'] === '开始时间')
   const end = () => find(tree, node => node.props['aria-label'] === '结束时间')
+  const custom = () => find(tree, node => node.type === 'button' && node.children.includes('自定义区间'))
+  assert.equal(custom().props['aria-expanded'], false)
+  custom().props.onClick(); tree = render()
+  assert.equal(custom().props['aria-expanded'], true)
   assert.ok(begin().props.value); assert.ok(end().props.value)
   assert.equal(find(tree, node => node.type === 'button' && node.children.includes('从此时至今')), undefined)
   begin().props.onChange({ target: { value: '2026-01-12T08:23' } }); tree = render(); await settle(); tree = render()

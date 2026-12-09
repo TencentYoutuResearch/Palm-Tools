@@ -87,14 +87,12 @@
   }
 
   function remoteOption(ep: EndpointSummary, b: RemoteBackendInfo): BackendOption {
-    // RemoteBackendInfo → BackendInfo(model_catalog 用 b.key 查表;远端不知道
-    // default_model,留空让 chooser 给一个安全默认)。
     return {
       value: `remote:${ep.id}:${b.key}`,
       backend: {
         key: b.key,
         command: '(remote)',
-        default_model: null,
+        default_model: b.default_model ?? null,
         model_flag: b.model_flag ?? '--model',
       },
       endpoint: endpointRemote(ep.id),
@@ -349,6 +347,7 @@
         .map((ep) => endpointIpc.getRemoteBackends(ep.id).then((list) => ({ ep, list }))),
     )
     const collected: BackendOption[] = []
+    let configuredDefault: string | undefined
     for (const result of results) {
       if (result.status === 'rejected') {
         endpointError = String(result.reason)
@@ -356,7 +355,9 @@
       }
       const { ep, list } = result.value
       for (const b of list.filter((item) => item.enabled !== false)) {
-        collected.push(remoteOption(ep, b))
+        const option = remoteOption(ep, b)
+        if (workspaceEndpoint?.kind === 'remote' && b.is_default) configuredDefault = option.value
+        collected.push(option)
       }
     }
     remoteOptions = collected
@@ -367,6 +368,7 @@
       selectedValue = ''
       cwdPickerOpen = false
     }
+    if (!selectedValue && configuredDefault) selectOption(configuredDefault)
   }
 
   // 每次进入 chooser 都拉一次最新默认 cwd —— 用户可能在 PathsBanner 里改过
@@ -384,7 +386,7 @@
     // 不能让离线 SSH endpoint 的探测(十几秒)拖住本地 backend 的恢复。
     const restoreLast = () => {
       // Do not overwrite a selection made while the initial IPC requests were pending.
-      if (selectedValue !== '' || !lastSelection
+      if (selectedValue !== '' || !lastSelection || workspaceEndpoint?.kind === 'remote'
         || (workspaceEndpoint && !sameEndpoint(workspaceEndpoint, lastSelection.endpointId))) return
       const ep = lastSelection.endpointId
       const value = ep.kind === 'local'
@@ -417,7 +419,7 @@
     selectedModelValue = ''
     customModel = ''
     const previous = lastSelection && sameEndpoint(ep, lastSelection.endpointId) ? lastSelection : null
-    if (previous?.backendKey === b.key && previous.model) {
+    if (ep.kind === 'local' && previous?.backendKey === b.key && previous.model) {
       customModel = previous.model
       selectedModelValue = modelOptions.some((m) => m.value === previous.model) ? previous.model : '__custom__'
     }

@@ -7,6 +7,7 @@ import { historyEditProjection } from './history-edit.js'
 /** Cordis-owned Agent factory. Storage and lifecycle are independent of dsh's LLM loop. */
 import { interruptedTurnClosers } from '@deepseek-ai/dsh-session'
 import { NativeAgentDriver, boundaryProjection, inboxProjection } from './native-agent-driver.js'
+import { installInitialAgentSelection } from './agent-initial-selection.js'
 import { installQueueSteering } from './queue-steering.js'
 import { extractForkSource, inheritedSeenInputs, readParentEvents } from './session-fork.js'
 const selectedConfigFrom = events =>
@@ -326,6 +327,7 @@ export async function apply(ctx) {
     const controller = scope.sessionController
     // The async controller initializes its Agent helper after service publication.
     if (!controller.agents) await controller.ctx?.fiber.await?.()
+    scope.effect(() => installInitialAgentSelection(ctx.kodeAgents, controller), 'kode.initial-agent-selection')
     scope.effect(() => installObservedNativePreset(scope, controller), 'kode.native-observed-preset')
   })
   ctx.on('kode/runtime-removed', async type => {

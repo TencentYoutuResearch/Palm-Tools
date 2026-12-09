@@ -1390,6 +1390,14 @@
     "message": "Fetch auth token",
     "description": "Deployment step: fetching token"
   },
+  "deploy.step.Pairing": {
+    "message": "Pair with the shared Kode backend",
+    "description": "SSH deployment step for the shared workbench"
+  },
+  "deploy.notes.sharedWorkbench": {
+    "message": "Deploying reuses the remote Kode backend and connects it to this computer’s Agent settings.",
+    "description": "Explains remote backend reuse and Agent configuration ownership"
+  },
   "deploy.step.CreatingEndpoint": {
     "message": "Create endpoint",
     "description": "Deployment step: creating endpoint"

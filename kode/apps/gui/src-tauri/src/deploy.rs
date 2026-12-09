@@ -1,35 +1,17 @@
-//! 远端 Bridge 部署安装:通过 SSH 把打包进 app 的 musl tarball 推到远端机器,
-//! 停旧服务 → 解压 → 起新服务 → 健康检查 → 取回 token → 创建/复用 endpoint。
-//!
-//! 设计要点:
-//! - **调系统 ssh/scp 二进制**(非 russh):复用用户 `~/.ssh/config`、key、agent,
-//!   跟 `transport/ssh_tunnel.rs` 同模式,零额外配置。
-//! - **分步进度**:通过 `app.emit("deploy-progress", ...)` 推送 8 步进度,前端
-//!   `DeployPanel.svelte` 订阅显示。
-//! - **pkill + nohup 兜底**(非 systemd):跨发行版通用,不需 loginctl enable-linger。
-//! - **同 host 复用 endpoint**:部署前查 `ssh_host` 字段,有则更新 token + 重用 id,
-//!   避免重复部署堆积 endpoint。
-//! - **token 自动取回**:部署完 SSH `cat ~/.kode/state.json` 取 `bridge_token`,
-//!   用户全程不用手动复制。
+//! Deploy or upgrade the shared workbench over SSH and register the same
+//! authenticated endpoint for workspace discovery, model probing and PTY traffic.
 
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use kode_core::process::HideConsole;
 use tauri::{AppHandle, Emitter, State};
 
-use crate::endpoints::{register_transport, EndpointAddReq, EndpointSummary};
+use crate::endpoints::register_transport;
 use crate::persistence::{self, PersistedEndpoint};
 use crate::state::AppState;
 
 const TARBALL_RESOURCE: &str = "resources/kode-remote-memory-bridge-linux-musl.tar.gz";
-const REMOTE_TARBALL: &str = "/tmp/kode-rmb-deploy.tar.gz";
-const REMOTE_INSTALL_DIR: &str = ".local/kode-remote-memory-bridge";
-const REMOTE_STATE_JSON: &str = ".kode/state.json";
-const HEALTH_CHECK_RETRIES: u32 = 5;
-const HEALTH_CHECK_INTERVAL_MS: u64 = 1000;
-
 /// 前端 → 后端的部署请求。
 #[derive(Debug, Deserialize)]
 pub struct DeployReq {
@@ -41,15 +23,10 @@ pub struct DeployReq {
     /// SSH 服务端口(0 / 22 → 默认)
     #[serde(default = "default_ssh_port")]
     pub ssh_port: u16,
-    /// 远端 kode-bridge 监听端口(默认 9870)
-    #[serde(default = "default_remote_port")]
-    pub remote_port: u16,
 }
+
 fn default_ssh_port() -> u16 {
     22
-}
-fn default_remote_port() -> u16 {
-    9870
 }
 
 /// 后端 → 前端的部署结果。
@@ -57,8 +34,6 @@ fn default_remote_port() -> u16 {
 pub struct DeployResult {
     /// 创建/复用的 endpoint id
     pub endpoint_id: String,
-    /// 从远端 state.json 取回的 bridge_token(已自动填进 endpoint)
-    pub bridge_token: String,
     /// 本次部署是新建 endpoint 还是复用已有的
     pub endpoint_created: bool,
 }
@@ -86,153 +61,33 @@ pub async fn deploy_remote_bridge(
     }
     let display_name = req.display_name.trim().to_string();
 
-    // 1. 定位打包进 app 的 tarball。dev 模式下 resource_dir 可能找不到 ——
-    //    允许 fallback 到 target/ 编译产物(开发自测用)。
-    let local_tarball = resolve_local_tarball()?;
+    let active_transport = persistence::load().endpoints.unwrap_or_default().into_iter()
+        .find(|ep| matches_ssh(ep, &ssh_host, req.ssh_port))
+        .and_then(|ep| state.remote_transports.lock().get(&ep.id).cloned());
+    let _deployment = active_transport.as_ref().map(|transport| transport.begin_deployment()).transpose()?;
 
-    // 2. 上传
-    emit(&app, "Uploading", "running", &format!("scp → {ssh_host}"));
-    let upload = run_scp(&ssh_host, req.ssh_port, &local_tarball, REMOTE_TARBALL);
-    match upload {
-        Ok(_) => emit(&app, "Uploading", "done", "uploaded"),
-        Err(e) => {
-            emit(&app, "Uploading", "failed", &e);
-            return Err(format!("upload failed: {e}"));
-        }
-    }
-
-    // 3. 停旧服务
-    // 只停止新版 headless 或旧版 bridge，不匹配同目录的其他服务。字符类让 pkill 的 pattern
-    // 字符串自身不匹配(经典技巧:`pkill -f 'bin/kode-bridge'` 会匹配到执行
-    // 这条命令的 shell 自身,因为 shell 命令行里就含 "bin/kode-bridge" 子串,
-    // 导致 ssh 连接被杀、返回非 0 → 误判部署失败)。
-    // `; exit 0` 容忍 pkill 在无匹配进程时的 exit 1。
-    emit(&app, "StoppingOld", "running", "pkill kode-bridge");
-    let stop = run_ssh(
-        &ssh_host,
-        req.ssh_port,
-        "pkill -f '[b]in/kode headless' 2>/dev/null; pkill -f '[b]in/kode-bridge' 2>/dev/null; exit 0",
-    );
-    match stop {
-        Ok(_) => emit(&app, "StoppingOld", "done", "stopped (or none was running)"),
-        Err(e) => {
-            emit(&app, "StoppingOld", "failed", &e);
-            return Err(format!("stop failed: {e}"));
-        }
-    }
-
-    // 4. 解压
-    emit(
-        &app,
-        "Extracting",
-        "running",
-        &format!("tar -xzf → ~/{REMOTE_INSTALL_DIR}"),
-    );
-    let extract_cmd = format!(
-        "mkdir -p ~/{REMOTE_INSTALL_DIR} && \
-         tar -xzf {REMOTE_TARBALL} -C ~/{REMOTE_INSTALL_DIR} && \
-         chmod +x ~/{REMOTE_INSTALL_DIR}/bin/* 2>/dev/null || true"
-    );
-    match run_ssh(&ssh_host, req.ssh_port, &extract_cmd) {
-        Ok(_) => emit(&app, "Extracting", "done", "extracted"),
-        Err(e) => {
-            emit(&app, "Extracting", "failed", &e);
-            return Err(format!("extract failed: {e}"));
-        }
-    }
-
-    // 5. 起新服务(nohup 兜底,非 systemd)
-    // 用 `bash -lc` 启动:加载用户登录 shell 环境(.bashrc/.profile/nvm/asdf/conda),
-    // 让 bridge 进程的 PATH 包含 codebuddy/claude 等后端 CLI 的安装路径。
-    // 直接 `nohup kode headless &` 走 SSH 非交互 shell,PATH 只有 /usr/bin:/bin,
-    // bridge spawn codebuddy 时会因找不到命令报 "spawn child failed"。
-    emit(&app, "StartingNew", "running", "nohup kode headless &");
-    let start_cmd = format!(
-        "bash -lc '\
-         KODE_BRIDGE_BIND=127.0.0.1 KODE_BRIDGE_PORT={port} \
-         nohup ~/{REMOTE_INSTALL_DIR}/bin/kode headless \
-         > ~/{REMOTE_INSTALL_DIR}/bridge.log 2>&1 &'",
-        port = req.remote_port
-    );
-    match run_ssh(&ssh_host, req.ssh_port, &start_cmd) {
-        Ok(_) => emit(&app, "StartingNew", "done", "started"),
-        Err(e) => {
-            emit(&app, "StartingNew", "failed", &e);
-            return Err(format!("start failed: {e}"));
-        }
-    }
-
-    // 6. 健康检查(重试)
-    emit(
-        &app,
-        "HealthCheck",
-        "running",
-        &format!("curl /healthz ×{HEALTH_CHECK_RETRIES}"),
-    );
-    let health_cmd = format!(
-        "curl -sf --max-time 3 http://127.0.0.1:{port}/healthz",
-        port = req.remote_port
-    );
-    let mut last_err = String::new();
-    let mut healthy = false;
-    for attempt in 1..=HEALTH_CHECK_RETRIES {
-        match run_ssh(&ssh_host, req.ssh_port, &health_cmd) {
-            Ok(_) => {
-                healthy = true;
-                break;
-            }
-            Err(e) => {
-                last_err = e;
-                if attempt < HEALTH_CHECK_RETRIES {
-                    tokio::time::sleep(Duration::from_millis(HEALTH_CHECK_INTERVAL_MS)).await;
-                }
-            }
-        }
-    }
-    if healthy {
-        emit(&app, "HealthCheck", "done", "healthy");
-    } else {
-        let msg = format!("healthz not responding after {HEALTH_CHECK_RETRIES} tries: {last_err}");
-        emit(&app, "HealthCheck", "failed", &msg);
-        return Err(msg);
-    }
-
-    // 7. 取 token
-    emit(
-        &app,
-        "FetchingToken",
-        "running",
-        &format!("cat ~/{REMOTE_STATE_JSON}"),
-    );
-    let token_cmd = format!("cat ~/{REMOTE_STATE_JSON} 2>/dev/null || echo '{{}}'");
-    let state_json = match run_ssh(&ssh_host, req.ssh_port, &token_cmd) {
-        Ok(s) => s,
-        Err(e) => {
-            emit(&app, "FetchingToken", "failed", &e);
-            return Err(format!("fetch token failed: {e}"));
+    let (client, document_url, token) = crate::workbench_state::connection()
+        .await.map_err(|error| error.to_string())?;
+    let workbench = document_url.trim_end_matches("/documents/session-index");
+    emit(&app, "Pairing", "running", "Deploying the shared Kode backend over SSH");
+    let paired = match crate::remote_workbench::pair(&client, workbench, &token, &ssh_host, req.ssh_port, true).await {
+        Ok(paired) => paired,
+        Err(error) => {
+            emit(&app, "Pairing", "failed", &error.to_string());
+            return Err(error.to_string());
         }
     };
-    let bridge_token = match parse_bridge_token(&state_json) {
-        Some(t) if !t.is_empty() => t,
-        _ => {
-            let msg =
-                "bridge_token not found in remote state.json (bridge may not have initialized yet)";
-            emit(&app, "FetchingToken", "failed", msg);
-            return Err(msg.into());
-        }
-    };
-    emit(&app, "FetchingToken", "done", "token retrieved");
-
-    // 8. 创建/复用 endpoint
+    emit(&app, "Pairing", "done", "SSH backend paired");
+    let admin_token = paired.admin_token.ok_or("Paired backend returned no administrator token")?;
     emit(&app, "CreatingEndpoint", "running", "registering endpoint");
-    let base_url = format!("http://127.0.0.1:{}", req.remote_port);
+    let base_url = format!("http://127.0.0.1:{}", paired.port);
     let (endpoint_id, endpoint_created) = match upsert_endpoint(
         &state,
         &ssh_host,
         req.ssh_port,
-        req.remote_port,
+        paired.port,
         &base_url,
-        &bridge_token,
+        &admin_token,
         &display_name,
     ) {
         Ok(v) => v,
@@ -252,15 +107,9 @@ pub async fn deploy_remote_bridge(
         },
     );
 
-    let (client, document_url, token) = crate::workbench_state::connection().await.map_err(|error| error.to_string())?;
-    let base = document_url.trim_end_matches("/documents/session-index");
-    crate::remote_workbench::pair(&client, base, &token, &ssh_host, req.ssh_port, true)
-        .await.map_err(|error| format!("bridge installed, Kode backend pairing failed: {error}"))?;
-
     emit(&app, "Done", "done", "deployment complete");
     Ok(DeployResult {
         endpoint_id,
-        bridge_token,
         endpoint_created,
     })
 }
@@ -405,12 +254,6 @@ fn filter_ssh_noise(stderr: &str) -> String {
         .to_string()
 }
 
-/// 从 state.json 内容解析 `bridge_token` 字段(容忍 JSON 注释 / 空白)。
-fn parse_bridge_token(content: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(content.trim()).ok()?;
-    v.get("bridge_token")?.as_str().map(String::from)
-}
-
 /// 同 host 复用:有则更新 token + 重用 id,无则新建 + 注册 transport。
 /// 返回 (endpoint_id, created)。
 fn upsert_endpoint(
@@ -426,7 +269,7 @@ fn upsert_endpoint(
     let mut endpoints = persisted.endpoints.clone().unwrap_or_default();
 
     // 查同 ssh_host 的已有 endpoint
-    if let Some(existing) = endpoints.iter_mut().find(|e| e.ssh_host == ssh_host) {
+    if let Some(existing) = endpoints.iter_mut().find(|ep| matches_ssh(ep, ssh_host, ssh_port)) {
         existing.token = bridge_token.to_string();
         existing.base_url = base_url.to_string();
         existing.ssh_port = ssh_port;
@@ -500,43 +343,17 @@ fn emit(app: &AppHandle, step: &str, status: &str, message: &str) {
     );
 }
 
-// 让 EndpointSummary / EndpointAddReq 不产生 unused import 警告
-// (EndpointAddReq 当前未直接用,但保留以备未来扩展 —— 比如用户想自定义 id)。
-#[allow(dead_code)]
-fn _types_used(_: EndpointAddReq, _: EndpointSummary) {}
+fn normalize_ssh_port(port: u16) -> u16 {
+    if port == 0 { 22 } else { port }
+}
+
+fn matches_ssh(endpoint: &PersistedEndpoint, host: &str, port: u16) -> bool {
+    endpoint.ssh_host == host && normalize_ssh_port(endpoint.ssh_port) == normalize_ssh_port(port)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_bridge_token_from_state_json() {
-        let json = r#"{"bridge_token":"abc123def456","other":"x"}"#;
-        assert_eq!(parse_bridge_token(json), Some("abc123def456".into()));
-    }
-
-    #[test]
-    fn returns_none_when_no_bridge_token() {
-        let json = r#"{"other":"x"}"#;
-        assert_eq!(parse_bridge_token(json), None);
-    }
-
-    #[test]
-    fn returns_none_for_invalid_json() {
-        assert_eq!(parse_bridge_token("not json"), None);
-    }
-
-    #[test]
-    fn tolerates_whitespace_around_json() {
-        let json = "\n  {\"bridge_token\":\"tok\"}  \n";
-        assert_eq!(parse_bridge_token(json), Some("tok".into()));
-    }
-
-    #[test]
-    fn handles_empty_token() {
-        let json = r#"{"bridge_token":""}"#;
-        assert_eq!(parse_bridge_token(json), Some("".into()));
-    }
 
     // ── filter_ssh_noise ──
     // 托管 SSH 场景:stderr 混了 known_hosts 提示 + authz 横幅 + 真错误,

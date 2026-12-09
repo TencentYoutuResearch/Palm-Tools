@@ -260,7 +260,7 @@ pub async fn execute(hub: Arc<Hub>, request: Request) -> Result<Value> {
             if !std::path::Path::new(cwd).is_absolute() {
                 bail!("source workspace must be absolute")
             }
-            let agents = hub.store.document("agents")?;
+            let agents = super::agent_authority::document(&hub).await?;
             let profile = agents["value"]["profiles"]
                 .as_array()
                 .context("Agent registry unavailable")?

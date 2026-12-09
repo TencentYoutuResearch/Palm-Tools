@@ -37,23 +37,23 @@ test('service recovery navigation selects the failing Host without switching the
   const service = nodes(page).find(node => node.type === scope.SshSettings)
   assert.equal(service.props.host, 'worker')
   assert.equal(nodes(scope.SshSettings(service.props)).find(node => node.type === scope.HostServiceStatus).props.host, 'worker')
-  for (const [section, type, expectedHost] of [['agents', 'agents', 'worker'], ['integrations', scope.IntegrationSettingsBody, 'local'], ['mobile', scope.MobileSettingsBody, 'local']]) {
+  for (const [section, type, expectedHost] of [['agents', 'agents', undefined], ['integrations', scope.IntegrationSettingsBody, 'local'], ['mobile', scope.MobileSettingsBody, 'local']]) {
     scope.requestedServiceHost = 'worker'; scope.requestedSettingsSection = section
     const scoped = scope.KodeSettings({ slots })
     const body = nodes(scoped).find(node => node.type === type)
     assert.equal(body.props.host ?? body.props.settingsHost, expectedHost)
     const hostSelector = nodes(scoped).filter(node => node.type === 'select' && node.props.label === '配置主机')
-    assert.equal(hostSelector.length, section === 'agents' ? 1 : 0, 'only Agent settings expose a Host selector')
-    if (section === 'agents') assert.equal(hostSelector[0].props.value, 'worker')
+    assert.equal(hostSelector.length, 0, 'configuration has no Host selector')
+    if (section === 'agents') assert.equal(body.props.executionHosts[1].id, 'worker', 'SSH hosts are available for CLI checks')
     assert.equal(nodes(scoped).filter(node => node.type === 'section').length, 1, 'only the active settings panel mounts')
     const content = typeof body.type === 'function' ? nodes(body.type(body.props)) : nodes(scoped)
-    const groupHeading = { agents: '配置主机', integrations: '内置能力', mobile: '手机配对' }[section]
-    assert.ok(content.some(node => node.type === 'SettingsTitle' && node.children.includes(groupHeading)))
+    const groupHeading = { integrations: '内置能力', mobile: '手机配对' }[section]
+    if (groupHeading) assert.ok(content.some(node => node.type === 'SettingsTitle' && node.children.includes(groupHeading)))
   }
   assert.equal(scope.transport.current, 'local')
   assert.equal(scope.requestedServiceHost, undefined, 'consume the navigation target once')
   scope.requestedSettingsSection = 'agents'
-  assert.equal(nodes(scope.KodeSettings({ slots })).find(node => node.type === 'select').props.value, 'local')
+  assert.equal(nodes(scope.KodeSettings({ slots })).find(node => node.type === 'agents').props.host, undefined)
 })
 
 test('failed navigation cannot leave a stale service Host for a later settings visit', () => {

@@ -62,8 +62,18 @@ paths:
 
 GUI 与 DSH 的 SSH 部署统一调用 Kode 服务的 `--bootstrap-workbench` 入口，
 使用远端 `kode/workbench-connection.json` 发现服务并完成双向 peer 注册。
-既有 GUI endpoint 首次访问工作区时也执行该配对。
-`--upgrade` 在核验进程启动参数后升级共享服务，保留数据库路径和 node identity。
+既有 GUI endpoint 首次访问工作区时可配对浏览历史；升级后，新的终端会话也通过
+该共享后端启动。`--upgrade` 核验旧服务的进程身份，等活跃终端关闭后再切换，
+保留数据库、节点 ID 和监听端口。接管旧 `kode headless` 服务时也保留旧 endpoint 的访问凭据。
+
+安装时 `--agent-authority` 在执行节点记录已配对的控制端。节点自报
+`agent_configuration_authority: true`；管理员可读取 `/workbench/agent-authority`
+核对控制端的 node ID。已登记的执行节点不接受 Agent 配置写入。新会话通过协商的
+`agent_configuration_v1` peer 能力读取最新的 Agent ID、默认 Agent 和模型偏好。
+投影不含本机环境变量、会话绑定或本机 MCP 安装配置；远端按命令名查找本机安装的 CLI。
+控制端不可达时新会话报错；已有会话使用执行节点保存的绑定，不回读旧 Agent 配置。
+`/workbench/agent-bindings` 仅供管理员读取或更新执行节点自己的绑定，写入带期望版本。
+SSH GUI 创建终端会话时携带 `agent_authority_node_id`，不匹配时返回 409。
 
 `GET /api/v1/messaging/workbench/peers` 返回管理员可见的 `{"peers":[...]}`，
 包括重连所需的 peer 配置和 link token。仅管理员 bearer 可读取，普通会话凭据返回 403。

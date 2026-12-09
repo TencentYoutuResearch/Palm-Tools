@@ -168,6 +168,7 @@ export async function deployRemote(host, config, { signal, progress, run = runPr
     progress('connect', 'done', 'SSH 连接正常')
     const node = await config.backendClient.call('/api/v1/messaging/node')
     if (!node.managed_peers) throw new Error('请先更新本机 Kode 服务，以支持自动配对 SSH 主机。')
+    if (node.agent_configuration_authority !== true) throw new Error('请先更新本机 Kode 后端，再部署 SSH 执行主机。')
     progress('package', 'running', '准备与远端系统匹配的服务和插件')
     const bundle = join(local, 'bundle'); await mkdir(join(bundle, 'bin'), { recursive: true }); await mkdir(join(bundle, 'plugin'))
     await copyFile(await binaryFor(platform, arch, config, local, run), join(bundle, 'bin/kode'))

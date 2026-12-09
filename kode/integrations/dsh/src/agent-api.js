@@ -4,7 +4,7 @@ import { admitHostRequest } from './host-admission.js'
 /** Owner-only Agent configuration API over dsh's existing authenticated Web carrier. */
 import { registerSessionClear } from './session-clear.js'
 import { HistoryEditor } from './history-edit.js'
-import { findExecutable } from './agent-defaults.js'
+import { findExecutable, requireProfileExecutable } from './agent-defaults.js'
 import { AGENT_TYPES } from './agent-profiles.js'
 import { profileRoute } from './agent-runtime.js'
 import { SUPPORTED_AGENT_TYPES } from './native-session.js'
@@ -49,14 +49,27 @@ export function registerAgentApi(ctx, service) {
   const modelsFor = async (profile, catalog, modelHint) => profile
     ? (adapter.listModels ? await adapter.listModels(profileRoute(profile.id), profile, modelHint) : catalog.groups.find(g => g.id === profileRoute(profile.id))?.models ?? []).filter(m => m.id !== 'default' || m.fastCapability)
     : catalog.groups.filter(g => !g.id.startsWith('kode-agent-')).flatMap(g => g.models.map(m => ({ ...m, provider: g.id })))
-  async function selectConversation(input, { allowAgentSwitch = false, resetModel = false } = {}) {
+  const defaultProfile = () => {
+    if (profiles.usesSharedRegistry) return profiles.defaultLaunchProfile()
+    if (profiles.defaultProfileId) return profiles.list().find(profile => profile.id === profiles.defaultProfileId)
+  }
+  const selecting = new Map()
+  const withSelection = (id, operation) => {
+    const task = (selecting.get(id)?.catch(() => {}) ?? Promise.resolve()).then(operation)
+    selecting.set(id, task)
+    return task.finally(() => { if (selecting.get(id) === task) selecting.delete(id) })
+  }
+  const selectConversation = (input, options) => withSelection(input.sessionId, () => applyConversationSelection(input, options))
+  async function applyConversationSelection(input, { allowAgentSwitch = false, resetModel = false, initialDefault = false, configurationLoaded = false } = {}) {
     const found = await controller().resolveAgent(input.sessionId)
     if (found.error) throw new Error(found.error.message)
     let agent = found.agent
     const binding = profiles.binding(agent.id)
+    if (binding?.profile.id !== input.profileId && !configurationLoaded) await profiles.reload?.()
     const profile = binding?.profile.id === input.profileId ? binding.profile : profiles.get(input.profileId)
     if (!profile || !available(profile)) throw new Error('此 Agent 的执行插件已拔出。')
     if (!SUPPORTED_AGENT_TYPES.includes(profile.type)) throw new Error(`Persistent ${profile.type} adapter is not installed`)
+    if (profiles.authorityNodeId && binding?.profile.id !== profile.id) await requireProfileExecutable(profile, agent.session.header?.cwd)
     const currentProfileId = binding?.profile.id ?? profiles.list().find(p => profileRoute(p.id) === selected(agent)?.provider)?.id ?? profiles.list().find(p => p.type === 'dsh')?.id
     const switchAgent = currentProfileId !== profile.id
     const replacingDraft = switchAgent && !allowAgentSwitch
@@ -67,12 +80,12 @@ export function registerAgentApi(ctx, service) {
     let provider, model, reasoningEffort, selectedModel, fast, requestedFast
     {
       provider = profileRoute(profile.id)
-      const prior = selected(agent), inheritDefaults = input.model === undefined && (resetModel || !binding || currentProfileId !== profile.id || prior?.provider !== provider || !prior.model || prior.model === 'default')
+      const prior = initialDefault ? undefined : selected(agent), inheritDefaults = input.model === undefined && (resetModel || !binding || currentProfileId !== profile.id || prior?.provider !== provider || !prior.model || prior.model === 'default')
       const defaults = inheritDefaults ? profiles.defaultModelFor?.(profile.id) : undefined
       requestedFast = input.fast ?? defaults?.fast
       let models
       try {
-        models = await modelsFor(profile, { groups: [] }, input.model ?? (!resetModel && prior?.provider === provider ? prior.model : undefined))
+        models = await modelsFor(profile, { groups: [] }, input.model ?? (!resetModel && prior?.provider === provider ? prior.model : undefined) ?? defaults?.model ?? profile.defaultModel)
         if (!models.length) throw new Error('无法读取此 Agent 的模型，请检查可执行文件和登录状态后重试。')
       } catch (error) {
         if (await loginBlocksSelection(error, profile)) {
@@ -96,7 +109,7 @@ export function registerAgentApi(ctx, service) {
       const sameModel = !inheritDefaults && prior?.provider === provider && (prior.model === model || requestedFast !== undefined && prior.model === input.model)
       reasoningEffort = input.reasoningEffort ?? (sameModel ? prior.reasoningEffort : undefined) ?? defaults?.reasoningEffort ?? selectedModel.defaultReasoningEffort
       if (reasoningEffort && !efforts.some(row => row.id === reasoningEffort)) {
-        if (input.reasoningEffort) throw new Error('此模型未公布该推理强度，请重新选择。')
+        if (input.reasoningEffort || defaults?.reasoningEffort) throw new Error('此模型未公布该推理强度，请重新选择。')
         reasoningEffort = selectedModel.defaultReasoningEffort
       }
       fast = effectiveFast(ctx.sessionProjections.stateOf(agent.session, 'kodeFast'), { provider, model }, selectedModel)
@@ -125,12 +138,12 @@ export function registerAgentApi(ctx, service) {
       if (allowAgentSwitch && switchAgent) {
         if (adapter.hasContinuation?.(agent.id)) throw new Error('请先处理伙伴当前的待办交互，再切换 Agent。')
         await adapter.closeSession(agent.id)
-        await profiles.switchConversationProfile(agent.id, profile.id, currentProfileId)
+        await profiles.switchConversationProfile(agent.id, profile.id, currentProfileId, profile)
       }
+      await profiles.bind(agent.id, profile.id, profile)
       const selection = agent.selectModel(selectedRoute)
       if (typeof requestedFast === 'boolean' && selectedModel.fastCapability.transport !== 'model-variant') appendFastPreference(agent.session, selectedRoute, requestedFast, selectedModel.fastCapability.tier)
       fast = requestedFast ?? fast
-      await profiles.bind(agent.id, profile.id)
       service.recordBinding?.(agent, profile)
       await agent.ctx?.parallel?.('session/flush', agent.session)
       return { ...selection, ...(fast === undefined ? {} : { fast }), ...(rebound ? {rebound:true} : {}) }
@@ -138,6 +151,17 @@ export function registerAgentApi(ctx, service) {
     return allowAgentSwitch ? agent.runMaintenance(applySelection) : applySelection()
   }
   service.selectConversation = selectConversation
+  service.ensureInitialSelection = agent => withSelection(agent.id, async () => {
+    if (profiles.binding(agent.id) || positionOf(agent)?.lastTurn > 0 || agent.session.snapshotEvents?.().some(event => ['turn/start', 'request/header'].includes(event.type))) return
+    await profiles.reload?.()
+    if (profiles.binding(agent.id)) return
+    const profile = defaultProfile()
+    if (!profile) {
+      if (profiles.authorityNodeId || profiles.defaultProfileId) throw new Error('配置的默认 Agent 在此主机不可用。')
+      return
+    }
+    await applyConversationSelection({ sessionId: agent.id, profileId: profile.id }, { initialDefault: true, configurationLoaded: true })
+  })
   const disposeClear = registerSessionClear(ctx,service)
   const disposeUpdates = ctx.webServer.register({ kind: 'exact', path: `${PATH}/runtimes`, handler: (req, res, peer) => {
     const admitted = admitHostRequest(ctx, req, peer)
@@ -158,44 +182,57 @@ export function registerAgentApi(ctx, service) {
     try {
       if (req.method === 'GET') {
         const started = performance.now()
-        const [, appearanceIndex] = await Promise.all([profiles.reload?.(), service.appearance?.load()])
         const query = new URL(req.url, 'http://localhost').searchParams
         const sessionId = query.get('session_id')
+        const binding = sessionId ? profiles.binding(sessionId) : undefined
+        let configurationError
+        const [, appearanceIndex] = await Promise.all([profiles.reload?.().catch(error => {
+          if (!binding || !profiles.authorityNodeId) throw error
+          configurationError = error.message
+        }), service.appearance?.load()])
         const configurationOnly = query.get('configuration') === '1'
         const metadataOnly = query.get('metadata') === '1' && !configurationOnly && !query.has('skills')
         const profilesOnly = query.get('profiles_only') === '1'
         const agent = sessionId ? ctx.agents.get(sessionId) : undefined
-        const binding = sessionId ? profiles.binding(sessionId) : undefined
         const storedRow = sessionId && !agent ? await readNativeSessionSummary(ctx, sessionId) : undefined
         const stored = storedRow?.projections?.values?.modelSelection
-        const selection = agent ? selected(agent) : stored?.pending ?? stored?.next ?? stored?.lastUsed ?? ctx.agentDefaultModel.currentSelection()
+        const current = agent ? selected(agent) : stored?.pending ?? stored?.next ?? stored?.lastUsed ?? ctx.agentDefaultModel.currentSelection()
         const canChangeAgent = agent ? agent.status === 'idle' && !(positionOf(agent)?.lastTurn > 0) : storedRow?.blank === true
         const choosing = !profilesOnly && !configurationOnly && (!sessionId || canChangeAgent)
-        const presented = (service.appearance?.profilesView() ?? profiles.list()).filter(available)
+        const configured = defaultProfile()
+        const presented = (configurationError ? [binding.profile] : service.appearance?.profilesView() ?? profiles.list()).filter(available)
         const cwd = agent?.session.header?.cwd ?? storedRow?.cwd
         if (query.get('refresh') === '1') executables.clear()
         const installed = choosing ? (await Promise.all(presented.map(p => installedProfile(p, cwd)))).filter(Boolean) : presented
         const candidates = choosing ? installed : profiles.list()
-        const inferred = candidates.find(p => profileRoute(p.id) === selection?.provider)
-        const configuredDefault = candidates.find(p => p.id === profiles.defaultProfileId && available(p))
+        const inferred = candidates.find(p => profileRoute(p.id) === current?.provider)
+        const launchDefault = !configurationError && configured &&
+          (profiles.usesSharedRegistry || !choosing || installed.some(p => p.id === configured.id)) ? configured : undefined
+        const configuredDefault = launchDefault?.id === profiles.defaultProfileId ? launchDefault : undefined
         const requestedProfileId = configurationOnly && !sessionId ? query.get('profile_id') : null
         if (requestedProfileId && !profiles.list().some(profile => profile.id === requestedProfileId)) throw new Error('unknown Agent profile')
-        const selectedProfileId = binding?.profile.id ?? requestedProfileId ?? (!sessionId ? configuredDefault?.id : undefined) ?? inferred?.id ?? candidates.find(p => p.type === 'dsh')?.id ?? installed[0]?.id
+        const selectedProfileId = binding?.profile.id ?? requestedProfileId ?? (!sessionId || canChangeAgent ? launchDefault?.id : undefined) ?? inferred?.id ?? candidates.find(p => p.type === 'dsh')?.id ?? installed[0]?.id
         const profile = binding?.profile ?? profiles.list().find(p => p.id === selectedProfileId)
         const catalog = { groups: [] }
         if (query.get('refresh') === '1' && profile) adapter.invalidateModels?.(profileRoute(profile.id))
-        const defaultPreference = configurationOnly && profile ? profiles.defaultModelFor?.(profile.id) : undefined
+        const defaultPreference = !binding && profile ? profiles.defaultModelFor?.(profile.id) : undefined
         // ACP may only advertise effort options for the probed model. This
         // read targets a profile independently of its saved default selection.
         const probeModel = requestedProfileId ? query.get('model_hint') : null
         if (probeModel !== null && (!probeModel.trim() || [...probeModel].length > 256 || /[\p{Cc}]/u.test(probeModel))) throw new Error('无效的模型标识。')
-        const modelHint = configurationOnly ? probeModel ?? defaultPreference?.model ?? profile?.defaultModel : selection?.provider === profileRoute(profile?.id) ? selection.model : undefined
+        const modelHint = probeModel ?? (binding && current?.provider === profileRoute(profile?.id) ? current.model : defaultPreference?.model ?? profile?.defaultModel)
         let models = [], modelError, defaultModelSelection
         const modelStarted = performance.now()
-        try { if (!metadataOnly && !profilesOnly && profile && available(profile)) models = await modelsFor(profile, catalog, modelHint) } catch (error) { modelError = error.message }
+        try {
+          if (!profilesOnly && !metadataOnly && profile && available(profile)) {
+            if (profiles.authorityNodeId && !binding) await requireProfileExecutable(profile, cwd)
+            models = await modelsFor(profile, catalog, modelHint)
+          }
+        } catch (error) { modelError = error.message }
         const modelsMs = Math.round(performance.now()-modelStarted)
         if (modelsMs >= 250) ctx.logger?.info?.('[kode-startup] agent-directory model-discovery ms=%d total_ms=%d type=%s', modelsMs, Math.round(performance.now()-started), profile?.type ?? 'none')
-        if (configurationOnly && !probeModel && profile && models.length) {
+        if (!binding && profile && !available(profile)) modelError = '所选 Agent 的执行插件未安装。'
+        if (!binding && !profilesOnly && !probeModel && profile && models.length) {
           try { defaultModelSelection = resolveDefaultSelection(models, defaultPreference, profile.defaultModel) }
           catch (error) { modelError = error.message }
         }
@@ -203,11 +240,14 @@ export function registerAgentApi(ctx, service) {
         const visibleProfile = profile && (service.appearance?.profileView(profile, sessionId, appearanceIndex) ?? profile)
         const skills = !profilesOnly && query.get('skills') === '1' && profile && available(profile) ? await adapter.listSkills(profileRoute(profile.id), profile, cwd) : undefined
         const fastState = agent ? ctx.sessionProjections.stateOf(agent.session, 'kodeFast') : storedRow?.projections?.values?.kodeFast
+        const selection = !binding && canChangeAgent && launchDefault && defaultModelSelection
+          ? { provider: profileRoute(profile.id), model: defaultModelSelection.model, reasoningEffort: defaultModelSelection.reasoningEffort }
+          : current
         const selectedModel = models.find(row => row.id === selection?.model || row.aliases?.includes(selection?.model))
         const displaySelection = selectedModel ? { ...selection, model: selectedModel.id } : selection
         const fast = effectiveFast(fastState, selection, selectedModel)
-        json(res, 200, { types: service.types ?? AGENT_TYPES, profiles: installed, defaultProfileId: configuredDefault?.id ?? installed.find(p => p.type === 'codex')?.id ?? installed[0]?.id, configuredDefaultProfileId: configuredDefault?.id ?? null, currentProfile: profile && available(profile) ? visibleProfile : null, unavailableRuntime: Boolean(profile && !available(profile)), binding: binding ? { profileId: binding.profile.id, name: visibleProfile.name, type: binding.profile.type } : null,
-          selectedProfileId, selection: displaySelection, defaultModelSelection, catalog, models, modelError, ...(metadataOnly ? { modelsPending: true } : {}), ...(fast === undefined ? {} : { fast }), ...(skills ? { skills: skills.skills, skillErrors: skills.errors } : {}),
+        json(res, 200, { types: service.types ?? AGENT_TYPES, profiles: installed, defaultProfileId: launchDefault?.id ?? installed.find(p => p.type === 'codex')?.id ?? installed[0]?.id, configuredDefaultProfileId: configuredDefault?.id ?? null, backendDefaultProfileId: profiles.usesSharedRegistry ? launchDefault?.id : undefined, currentProfile: profile && available(profile) ? visibleProfile : null, unavailableRuntime: Boolean(profile && !available(profile)), binding: binding ? { profileId: binding.profile.id, name: visibleProfile.name, type: binding.profile.type } : null,
+          selectedProfileId, selection: displaySelection, defaultModelSelection, catalog, models, modelError, configurationError, authorityNodeId: profiles.authorityNodeId ?? null, ...(metadataOnly ? { modelsPending: true } : {}), ...(fast === undefined ? {} : { fast }), ...(skills ? { skills: skills.skills, skillErrors: skills.errors } : {}),
           canChangeAgent,
           workspace: agent?.session.header?.cwd, policy, supportedTypes: SUPPORTED_AGENT_TYPES })
         return
@@ -217,6 +257,10 @@ export function registerAgentApi(ctx, service) {
       let body = ''
       for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 128 * 1024) throw new Error('Agent configuration exceeds 128 KiB') }
       const input = JSON.parse(body)
+      if (['save', 'remove', 'set-default', 'set-default-model'].includes(input.action)) {
+        profiles.assertConfigurationOwner?.()
+        await profiles.reload?.()
+      }
       if (['edit-message-in-place', 'edit-message'].includes(input.action)) { json(res, 200, await historyEditor.edit(input)); return }
       if (input.action === 'set-default') {
         const id = input.profileId ?? null

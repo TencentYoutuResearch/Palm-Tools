@@ -9,6 +9,7 @@ mod extensions;
 pub mod ext;
 pub mod bots;
 pub mod bot_prompt;
+mod agent_authority;
 mod agent_updates;
 mod extension_auth;
 mod extension_files;
@@ -219,12 +220,19 @@ impl Hub {
     pub fn node_id(&self) -> &str {
         &self.config.node_id
     }
+    pub(crate) fn agent_authority(&self) -> Result<Option<String>> {
+        agent_authority::node(self)
+    }
+    pub(crate) async fn execution_agents(self: &Arc<Self>) -> Result<agents::Catalog> {
+        agents::execution_catalog(self).await
+    }
     pub fn router(self: &Arc<Self>) -> axum::Router {
         api::router(self.clone()).merge(ext::router(self.clone()))
     }
     async fn workspace(self: &Arc<Self>, node: &str, command: workspaces::Command) -> Result<serde_json::Value> {
         if node == self.node_id() || node.is_empty() { return workspaces::execute(self.clone(), command).await }
         if !self.peers().iter().any(|peer| peer.node_id == node) { bail!("unknown workspace execution node") }
+        let timeout = std::time::Duration::from_secs(if matches!(command, workspaces::Command::AgentConfiguration) { 5 } else { 15 });
         let id = uuid::Uuid::new_v4().to_string();
         let (send, receive) = tokio::sync::oneshot::channel();
         { let mut pending = self.workspace_pending.lock(); if pending.len() >= 32 { bail!("too many workspace requests") }; pending.insert(id.clone(), (node.into(), command, send)); }
@@ -232,7 +240,7 @@ impl Hub {
         struct Cleanup<'a>(&'a Hub, String);
         impl Drop for Cleanup<'_> { fn drop(&mut self) { self.0.workspace_pending.lock().remove(&self.1); } }
         let _cleanup = Cleanup(self,id.clone());
-        let response = tokio::time::timeout(std::time::Duration::from_secs(15), receive).await;
+        let response = tokio::time::timeout(timeout, receive).await;
         self.workspace_pending.lock().remove(&id);
         match response { Ok(Ok(Ok(value))) => Ok(value), Ok(Ok(Err(error))) => bail!(error), _ => bail!("workspace node is unavailable; no local directory fallback") }
     }
@@ -546,6 +554,7 @@ impl Hub {
                     s.backend_key.clone(),
                     s.pty.is_some(),
                     s.launch_config.clone(),
+                    s.agent_profile_id.clone(),
                     s.cwd.clone(),
                     s.state.model.clone(),
                 )
@@ -564,10 +573,10 @@ impl Hub {
             self.native.lock().remove(&old);
             self.store.offline(&old)?;
         }
-        for (id, title, uuid, status, backend_key, has_pty, config, cwd, model) in rows {
+        for (id, title, uuid, status, backend_key, has_pty, config, profile_id, cwd, model) in rows {
             if let Some(thread_id)=uuid.as_ref() {
                 let _gate=self.gate.lock();
-                agents::change(self,agents::Change::Bind{key:backend_key.clone(),thread_id:thread_id.clone(),config,cwd:cwd.to_string_lossy().into(),title:title.clone(),model:Some(model)})?;
+                agents::change(self,agents::Change::Bind{key:backend_key.clone(),profile_id,thread_id:thread_id.clone(),config,cwd:cwd.to_string_lossy().into(),title:title.clone(),model:Some(model)})?;
             }
             // A backend config key is an independent identity, even when two CLI
             // installations happen to expose the same native session UUID.

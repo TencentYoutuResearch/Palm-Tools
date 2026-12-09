@@ -853,6 +853,8 @@ export interface RemoteBackendInfo {
   supports_cwd: boolean
   default_cwd: string | null
   model_flag?: string | null
+  default_model?: string | null
+  is_default?: boolean
   /// 远端 server 报告的 enabled 状态。**旧 server 不返回该字段** →
   /// 前端语义「缺失视为开启」,因此读时用 `b.enabled !== false`。
   enabled?: boolean
@@ -969,13 +971,11 @@ export interface DeployReq {
   ssh_host: string
   display_name?: string
   ssh_port: number
-  remote_port: number
 }
 
 /// 后端 `deploy::DeployResult` 镜像。
 export interface DeployResult {
   endpoint_id: string
-  bridge_token: string
   endpoint_created: boolean
 }
 

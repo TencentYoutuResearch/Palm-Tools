@@ -132,3 +132,53 @@ test('SSH portal isolates authentication, preserves streams, rejects CSRF, and c
   assert.deepEqual(upstreamRequests.at(-1).body, delegated)
   assert.equal(upstreamRequests.at(-1).cookie, 'upstream=owner')
 })
+
+test('an unpaired SSH portal allows history and existing prompts but rejects new Agent launches', async t => {
+  const forwarded = []
+  let owner = null
+  const upstream = createServer(async (req, res) => {
+    if (req.url === '/?token=fixture-token') return res.writeHead(303, { 'set-cookie': 'fixture=owner', location: '/' }).end()
+    assert.equal(req.headers.cookie, 'fixture=owner')
+    if (req.url === '/api/kode/project-hosts') return res.end(JSON.stringify({ agentAuthorityNodeId: owner }))
+    const url = new URL(req.url, 'http://localhost')
+    if (url.pathname === NATIVE_SESSIONS_PATH) {
+      const sessionId = url.searchParams.get('summary')
+      return res.end(JSON.stringify({ summary: { sessionId, blank: sessionId !== 'existing' } }))
+    }
+    const body = req.method === 'POST' ? JSON.parse(Buffer.concat(await Array.fromAsync(req))) : undefined
+    forwarded.push({ path: url.pathname, body })
+    res.end(JSON.stringify({ ok: true }))
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(() => { upstream.closeAllConnections(); upstream.close() })
+  const manager = new ProjectHosts({}, { sharedBackendState: true, backendNodeId: 'desktop' },
+    async () => ({ url: `http://127.0.0.1:${upstream.address().port}`, close() {} }))
+  manager.hosts = [{ id: 'worker', host: 'worker.example', token: 'fixture-token' }]
+  t.after(() => manager.close())
+  async function connect() {
+    const portal = await manager.connect('worker')
+    portal.tickets.set('test-ticket', Date.now() + 10000)
+    const login = await fetch(`${portal.origin}/?kode_ticket=test-ticket`, { redirect: 'manual' })
+    const cookie = login.headers.getSetCookie()[0].split(';')[0]
+    return (path, body) => fetch(portal.origin + path, {
+      headers: { cookie, 'content-type': 'application/json' },
+      ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+    })
+  }
+  const call = await connect()
+  const prompt = sessionId => ({ type: 'client-request', method: 'session/prompt', rpcId: 'fixture', payload: { args: { request: { sessionId } } } })
+  assert.equal((await call('/api/kode/agents')).status, 409)
+  assert.equal((await call('/api/kode/agents', { action: 'set-default', profileId: 'retired' })).status, 409)
+  assert.equal((await call('/api/kode/session-create', { task: 'new' })).status, 409)
+  const refused = await (await call('/api/session/prompt', prompt('blank'))).json()
+  assert.equal(refused.result.error.code, 'gateway/bad-request')
+  assert.match(refused.result.error.message, /重新配对/)
+  assert.deepEqual(forwarded, [])
+  assert.equal((await call('/api/kode/agents?session_id=existing')).status, 200)
+  assert.deepEqual(await (await call('/api/session/prompt', prompt('existing'))).json(), { ok: true })
+  assert.deepEqual(forwarded.at(-1).body, prompt('existing'))
+  await manager.disconnect('worker')
+  owner = 'desktop'
+  const paired = await connect()
+  assert.deepEqual(await (await paired('/api/session/prompt', prompt('blank'))).json(), { ok: true })
+})

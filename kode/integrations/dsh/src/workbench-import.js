@@ -111,7 +111,7 @@ async function updateNativeTab(client, catalog, state, binding, entry) {
   const profile = binding.profile
   const named = profile.id.startsWith('kode-') ? profile.id.slice(5) : profile.name
   const matches = Object.keys(catalog.backends ?? {}).filter(key => catalog.backends[key].command === profile.executable)
-  const backend = catalog.agent_ids?.[profile.id]
+  const backend = binding.backendKey ?? catalog.agent_ids?.[profile.id]
     ?? Object.keys(catalog.backends ?? {}).find(key => key.toLocaleLowerCase() === named.toLocaleLowerCase())
     ?? (matches.length === 1 ? matches[0] : undefined)
   if (!backend) return

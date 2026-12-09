@@ -28,8 +28,8 @@
   let panelSettleTimer: number | null = null
   let panelCloseTimer: number | null = null
   let panelFitFrame: number | null = null
-  let panelHitWidth = $state(654)
-  let panelHitHeight = $state(708)
+  let panelHitWidth = $state(400)
+  let panelHitHeight = $state(666)
   let panelElement: HTMLElement | null = null
   let panelSettled = false
   let monitorLayout: ModelMonitorLayout = $state({ isNotched: false, notchWidth: 185, notchHeight: 32, menuBarHeight: 24 })
@@ -109,7 +109,7 @@
       open = true
       if (panelSettleTimer != null) window.clearTimeout(panelSettleTimer)
       // reduced-motion 下没有 animationend；fallback 同时避免未来 CSS 动画改名后
-      // 原生窗口一直停留在 720px 的 staging 高度。
+      // 原生窗口一直停留在预留的展开高度。
       panelSettleTimer = window.setTimeout(settlePanelWindow, panelOpenDurationMs + 40)
       return
     }
@@ -348,7 +348,6 @@
     width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent !important;
   }
   .model-island :global(.kode-token-panel) {
-    left: 50%; translate: -50% 0; width: min(620px, calc(100vw - 24px));
     max-height: calc(100dvh - 14px);
   }
   .model-island:not(.revealed) :global(.kode-token-notch:not(:focus-visible)) {

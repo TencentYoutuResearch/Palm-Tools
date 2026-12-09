@@ -190,18 +190,8 @@ mod tests {
 
 
 #[tauri::command]
-pub async fn model_quota_snapshot(force: Option<bool>, state: State<'_, AppState>) -> Result<kode_bridge::quota_usage::BackendQuotaSnapshot, String> {
-    let force = force.unwrap_or(false);
-    let mut combined = kode_bridge::quota_usage::collect(force).await;
-    let remotes: Vec<_> = state.remote_transports.lock().iter().map(|(id,t)|(id.clone(),t.clone())).collect();
-    let mut seen = HashSet::new();
-    for (id, transport) in remotes {
-        if !seen.insert(transport.usage_host_key()) {continue;}
-        if let Ok(Ok(value)) = tokio::time::timeout(std::time::Duration::from_secs(10), transport.rest_get("/api/v1/model-quota", &[("force", if force {"1"}else{"0"})])).await {
-            if let Ok(snapshot) = serde_json::from_value::<kode_bridge::quota_usage::BackendQuotaSnapshot>(value) {
-                combined.backends.extend(snapshot.backends.into_iter().map(|mut q| {q.source=id.clone();q}));
-            }
-        }
-    }
-    Ok(combined)
+pub async fn model_quota_snapshot(
+    force: Option<bool>,
+) -> Result<kode_bridge::quota_usage::BackendQuotaSnapshot, String> {
+    Ok(kode_bridge::quota_usage::collect(force.unwrap_or(false)).await)
 }

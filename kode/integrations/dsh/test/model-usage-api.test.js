@@ -201,26 +201,22 @@ test('quota endpoint requires owner and does not expose errors', async () => {
   assert.equal(await request(),403);owner=true;assert.equal(await request('POST'),405);assert.equal(await request(),200);assert.equal(calls,1)
 })
 
-test('device quota preserves per-window metadata and separates accounts across hosts', async () => {
-  const account = { backend: 'codex', source: 'local', plan: 'Pro', windows: [
-    { id: 'weekly', remaining_percent: 45, used: 55, limit: 100, resets_at_ms: 12345 },
+test('a legacy device quota request only reads the local collector', async () => {
+  const quota = { fetched_at_ms: 123, backends: [
+    { backend: 'codex', source: 'local', plan: 'Pro', windows: [
+      { id: 'weekly', remaining_percent: 45, used: 55, limit: 100, resets_at_ms: 12345 },
+    ] },
   ] }
-  const quota = { fetched_at_ms: 123, backends: [account] }
-  const hosts = {
-    usageHosts: async () => [{ id: 'test', name: 'Test host', host: 'test.example' }],
-    connect: async () => ({ usage: async (query, metric) => {
-      assert.equal(metric, 'quota')
-      assert.equal(query.toString(), 'force=1')
-      return quota
-    } }),
-  }
   let handler, result
+  const calls = []
   registerModelQuotaApi({
-    get: () => hosts, webServer: { register(route) { handler = route.handler } },
+    get: () => assert.fail('quota must not read the SSH host manager'),
+    webServer: { register(route) { handler = route.handler } },
     connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
-  }, { call: async path => path.includes('/catalog?') ? { endpoints: [] } : quota })
+  }, { call: async path => { calls.push(path); return quota } })
   await handler({ method: 'GET', url: '/api/kode/model-quota?force=1&scope=devices' }, {
     writeHead: code => assert.equal(code, 200), end: value => { result = JSON.parse(value) },
   })
-  assert.deepEqual(result.backends, [account, { ...account, source: 'ssh:test', device_name: 'Test host' }])
+  assert.deepEqual(calls, ['/api/v1/messaging/model-quota?force=1'])
+  assert.deepEqual(result, quota)
 })

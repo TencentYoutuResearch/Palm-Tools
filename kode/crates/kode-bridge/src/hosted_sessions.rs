@@ -400,12 +400,15 @@ pub(crate) async fn create_runtime_session(
         .strip_prefix("dsh:")
         .or_else(|| backend_key.strip_prefix("gui:"))
         .unwrap_or(backend_key);
-    let canonical = ctx
-        .agent_backends
-        .read()
-        .as_ref()
-        .map(|cat| cat.canonical_key(stripped).to_owned())
-        .unwrap_or_else(|| stripped.to_owned());
+    let managed = ctx.agent_authority().map_err(|error| ApiError::Internal(error.to_string()))?.is_some();
+    let canonical = if managed {
+        // A worker's pre-pairing aliases may point at unrelated Agent IDs.
+        stripped.to_owned()
+    } else {
+        ctx.agent_backends.read().as_ref()
+            .map(|cat| cat.canonical_key(stripped).to_owned())
+            .unwrap_or_else(|| stripped.to_owned())
+    };
     let dispatched_key = if backend_key.starts_with("dsh:") || backend_key.starts_with("gui:") {
         backend_key.to_owned()
     } else if runtime == "gui" {
@@ -521,6 +524,10 @@ pub(crate) async fn create_session_route(
     Extension(ctx): Extension<Arc<Ctx>>,
     Json(mut req): Json<CreateSessionReq>,
 ) -> Result<Json<Value>, ApiError> {
+    let authority = ctx.agent_authority().map_err(|error| ApiError::Internal(error.to_string()))?;
+    if req.agent_authority_node_id.as_ref().is_some_and(|expected| authority.as_ref() != Some(expected)) {
+        return Err(ApiError::Conflict("This SSH backend is not paired to the controlling Kode backend".into()));
+    }
     if req
         .runtime
         .as_deref()
@@ -528,12 +535,15 @@ pub(crate) async fn create_session_route(
     {
         req.headless = true;
     }
-    let target_runtime = select_target_runtime(
+    let target_runtime = if authority.is_some() && req.transport.as_deref() == Some("pty") {
+        // SSH terminals need this process to own the PTY and its byte stream.
+        None
+    } else { select_target_runtime(
         &ctx,
         req.runtime.as_deref(),
         &req.backend_key,
         req.headless,
-    )?;
+    )? };
 
     if let Some(runtime) = target_runtime {
         let cwd = req

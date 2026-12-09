@@ -176,7 +176,7 @@ export class RuntimeBridge {
     const binding = this.service('kodeAgents').profiles.binding(row.sessionId)
     const profile = binding?.profile
     const running = agent ? agent.status === 'running' : Boolean(row.running)
-    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title: row.projections?.values?.title ?? row.title ?? '未命名会话', model: selection.model ?? profile?.defaultModel ?? '', status: running ? 'busy' : 'idle', cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
+    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title: row.projections?.values?.title ?? row.title ?? '未命名会话', model: selection.model ?? profile?.defaultModel ?? '', status: running ? 'busy' : 'idle', cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
   }
   publish(options = {}) {
     if (this.publishActive) {
@@ -624,22 +624,31 @@ export class RuntimeBridge {
   async execute(command, { deferPublish = false } = {}) {
     const { id, session_id: sessionId, kind, payload } = command, controller = this.service('sessionController')
     const runtime = this.service('kodeAgents')
-    if (kind === 'backends') return { home: homedir(), capabilities: { delegationSelection: true }, backends: runtime.profiles.list().filter(profile => runtime.hasRuntime(profile.type)).map(profile => ({ key: `dsh:${profile.id}`, display_name: `${profile.name} · dsh`, enabled: true, model_flag: '--model' })) }
+    if (kind === 'backends') {
+      await runtime.profiles.reload?.()
+      return { home: homedir(), capabilities: { delegationSelection: true }, backends: runtime.profiles.list().filter(profile => runtime.hasRuntime(profile.type)).map(profile => ({ key: `dsh:${profile.id}`, display_name: `${profile.name} · dsh`, enabled: true, model_flag: '--model' })) }
+    }
     if (kind === 'models') {
+      await runtime.profiles.reload?.()
       const profile = runtime.profiles.list().find(profile => `dsh:${profile.id}` === payload.backend_key)
       if (!profile) throw new Error('Agent configuration unavailable')
       const models = await runtime.adapter.listModels(profileRoute(profile.id), profile)
       return { models: models.map(model => ({ id: model.id, label: model.name })), custom_allowed: true }
     }
     if (kind === 'create_session') {
-      if (payload.strict_selection) await runtime.profiles.reload?.()
+      await runtime.profiles.reload?.()
       const desktopIds = runtime.profiles.sharedState?.desktop_ids ?? {}
-      const profile = runtime.profiles.list().find(profile => `dsh:${profile.id}` === payload.backend_key && runtime.hasRuntime(profile.type))
-        ?? (!payload.strict_selection && runtime.profiles.list().find(profile => runtime.hasRuntime(profile.type) && (desktopIds[profile.id] === payload.backend_key || profile.type === payload.backend_key || profile.name === payload.backend_key)))
+      const defaultId = runtime.profiles.defaultProfileId ?? runtime.profiles.defaultLaunchProfile?.()?.id
+      const key = payload.backend_key || (defaultId ? `dsh:${defaultId}` : undefined)
+      const profiles = runtime.profiles.list().filter(profile => runtime.hasRuntime(profile.type))
+      const profile = profiles.find(profile => `dsh:${profile.id}` === key)
+        ?? (!payload.strict_selection && profiles.find(profile => desktopIds[profile.id] === key && Boolean(key)))
+        ?? (!payload.strict_selection && !runtime.profiles.authorityNodeId && profiles.find(profile => profile.type === key || profile.name === key))
+        ?? (!key && !runtime.profiles.authorityNodeId && profiles.find(profile => profile.type === 'codex'))
       if (!profile) throw new Error('Agent configuration unavailable')
       if (!isAbsolute(payload.cwd ?? '') || !(await stat(payload.cwd)).isDirectory()) throw new Error('Choose an existing absolute directory on the execution Host')
       const provider = profileRoute(profile.id)
-      if (payload.strict_selection) await requireProfileExecutable(profile, payload.cwd)
+      if (payload.strict_selection || runtime.profiles.authorityNodeId) await requireProfileExecutable(profile, payload.cwd)
       const preference = creationModelPreference(runtime.profiles.defaultModelFor?.(profile.id), payload.model ?? undefined, payload.reasoning_effort ?? undefined)
       const hint = preference?.model ?? profile.defaultModel
       // Creating a conversation must not wait for a cold native CLI probe.
@@ -649,7 +658,7 @@ export class RuntimeBridge {
       // finish in the background. The first turn resolves the advertised model
       // and fails there if it is unknown.
       let models = (await runtime.adapter.warmModels?.(provider, profile, hint)) ?? null
-      if (payload.strict_selection) {
+      if (payload.strict_selection || runtime.profiles.authorityNodeId) {
         models ??= await runtime.adapter.listModels(provider, profile, hint)
         if (payload.model && !models.some(row => row.id === payload.model)) throw new Error('The selected model is no longer advertised by this Agent on this Host')
       } else if (!models && hint) {
@@ -689,7 +698,7 @@ export class RuntimeBridge {
       }
       agent.selectModel(route)
       if (selection?.fast !== undefined && selectedModel?.fastCapability?.transport !== 'model-variant') appendFastPreference(agent.session, route, selection.fast, selectedModel.fastCapability.tier)
-      await runtime.profiles.bind(agent.id, profile.id); runtime.recordBinding(agent, profile)
+      await runtime.profiles.bind(agent.id, profile.id, profile); runtime.recordBinding(agent, profile)
       if (typeof payload.title === 'string' && payload.title.trim()) {
         await controller.rename?.({ sessionId: agent.id, title: payload.title.trim().slice(0, 120) }).catch(() => {})
       }

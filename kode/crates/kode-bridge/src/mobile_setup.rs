@@ -24,7 +24,7 @@ struct MobileCreate {
 }
 
 /// Build arguments only from the configured protocol and the target CLI's own catalogue.
-fn desktop_effort_args(protocol: &str, model: &model_discovery::DiscoveredModel, effort: &str) -> Result<Vec<String>, ApiError> {
+pub(crate) fn desktop_effort_args(protocol: &str, model: &model_discovery::DiscoveredModel, effort: &str) -> Result<Vec<String>, ApiError> {
     use kode_core::session::jsonl_tail::Backend;
     if !model.reasoning_efforts.iter().any(|value| value == effort)
         || effort.is_empty() || !effort.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -209,7 +209,7 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
         }
         "worker_inventory" => Ok(crate::worker_inventory::collect(ctx).await),
         "backends" => {
-            let Json(mut value) = list_backends(Extension(ctx.clone())).await;
+            let Json(mut value) = list_backends(Extension(ctx.clone())).await?;
             value["home"] = json!(dirs::home_dir().map(|path| path.to_string_lossy().into_owned()));
             for runtime in ["dsh","gui"].into_iter().filter(|runtime|ctx.runtimes.available(runtime)) {
                 let external=ctx.runtimes.request(runtime,None,"backends",json!({}),&uuid::Uuid::new_v4().to_string()).await.map_err(|e|ApiError::BadRequest(e.to_string()))?;
@@ -258,13 +258,11 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            let cfg = ctx
-                .backend_for_session(&req.backend_key, resume_uuid.as_deref())
-                .ok()
-                .filter(|cfg| cfg.is_enabled() && backend_probe::which(&cfg.command).is_some())
-                .ok_or_else(|| {
-                    ApiError::BadRequest("Backend is unavailable on this desktop".into())
-                })?;
+            let (_, cfg, _, _) = ctx.launch_backend(&req.backend_key, resume_uuid.as_deref()).await
+                .map_err(|error| ApiError::BadRequest(format!("Backend is unavailable on this desktop: {error}")))?;
+            if !cfg.is_enabled() || backend_probe::which(&cfg.command).is_none() {
+                return Err(ApiError::BadRequest("Backend is unavailable on this desktop".into()));
+            }
             if req.model.as_ref().is_some_and(|m| !m.trim().is_empty())
                 && cfg.model_flag.is_none() && cfg.acp.is_none()
             {
@@ -312,6 +310,7 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
             let Json(mut dto) = create_session(
                 Extension(ctx.clone()),
                 Json(CreateSessionReq {
+                    agent_authority_node_id: None,
                     naming_prompt: None,
                     transport: None,
                     backend_key: req.backend_key,

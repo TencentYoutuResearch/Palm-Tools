@@ -73,7 +73,7 @@ test('installed plugin deployment packages published files and pairs the shared 
   const config = {
     remoteArtifactsDirectory: root,
     backendClient: { async call(path, input) {
-      if (path.endsWith('/node')) return { node_id: 'desktop-test', managed_peers: true }
+      if (path.endsWith('/node')) return { node_id: 'desktop-test', managed_peers: true, agent_configuration_authority: true }
       paired.push(input)
     } },
   }

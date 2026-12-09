@@ -60,6 +60,7 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
         input = JSON.parse(body)
         if (!input || typeof input !== 'object' || Array.isArray(input) || !['cli-access', 'cli-auth-status', 'cli-install', 'cli-login', 'cli-login-code', 'cli-cancel', 'mcp-status', 'mcp-login', 'power', 'save-source', 'sync-source', 'set-package-enabled', 'remove-source', 'goal', ...handoffActions, 'agent-versions', 'update-agent'].includes(input.action)) throw new Error('Unknown operation')
         if (input.action.startsWith('cli-')) {
+          if (!['cli-cancel', 'cli-login-code'].includes(input.action)) await service.profiles.reload?.()
           const profile = service.profiles.list().find(row => row.id === input.profileId)
           if (!profile) throw new Error('Agent 配置不存在。')
           return send(res, 200, await access.run(profile, input.action, { remote: input.remote === true, jobId: input.jobId, code: input.code }))
@@ -104,6 +105,7 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
         if (!ctx.get('kodeRuntimeBridge')) throw new Error('会话同步服务尚未就绪，请稍后重试。')
         if (session.blank) throw new Error('源会话尚未开始对话。')
         if (!validRequestId(input.requestId)) throw new Error('交接请求标识无效。')
+        await service.profiles.reload?.()
         const profile = service.profiles.list().find(row => row.id === input.profileId)
         if (!profile || !service.hasRuntime(profile.type)) throw new Error('目标 Agent 不可用。')
         const request = {

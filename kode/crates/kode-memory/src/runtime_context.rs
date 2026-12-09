@@ -16,13 +16,16 @@ pub fn is_active(expected_backend: Option<&str>) -> bool {
 
 /// Return the actual backend only for a Kode-owned session in one of the families.
 pub fn active_backend_for(families: &[&str]) -> Option<String> {
-    active_backend_for_values(
-        std::env::var("KODE_HOST").ok().as_deref(),
-        std::env::var("KODE_SESSION_ID").ok().as_deref(),
-        std::env::var("KODE_BACKEND_KEY").ok().as_deref(),
-        families,
-    )
-    .map(str::to_owned)
+    let host = std::env::var("KODE_HOST").ok();
+    let session = std::env::var("KODE_SESSION_ID").ok();
+    let key = std::env::var("KODE_BACKEND_KEY").ok();
+    match std::env::var("KODE_BACKEND_PROTOCOL") {
+        Ok(protocol) => key.filter(|key| {
+            is_active_values(host.as_deref(), session.as_deref(), Some(key), None)
+                && families.iter().any(|family| backend_matches(family, &protocol))
+        }),
+        Err(_) => active_backend_for_values(host.as_deref(), session.as_deref(), key.as_deref(), families).map(str::to_owned),
+    }
 }
 
 pub(crate) fn active_backend_for_values<'a>(

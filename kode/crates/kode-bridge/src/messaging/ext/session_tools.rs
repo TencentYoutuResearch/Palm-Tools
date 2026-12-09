@@ -333,8 +333,8 @@ fn workspace_catalog(hub: &Hub) -> Vec<Value> {
         .collect()
 }
 
-fn agent_catalog(hub: &Hub) -> Vec<Value> {
-    agents::catalog(hub)
+async fn agent_catalog(hub: &Arc<Hub>) -> Vec<Value> {
+    agents::execution_catalog(hub).await
         .map(|c| {
             let names = c.names;
             let mut rows: Vec<Value> = c
@@ -604,7 +604,7 @@ pub(super) async fn catalog(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> 
     let _caller = resolve_caller(&hub, &headers, None)?;
     Ok(Json(json!({
         "workspaces": workspace_catalog(&hub),
-        "agentConfigurations": agent_catalog(&hub),
+        "agentConfigurations": agent_catalog(&hub).await,
         "delegationRoles": delegation_roles::catalog(&hub)?,
         "sessionNaming": crate::session_naming::naming_rule(Some(&integrations::settings(&hub)?.session_naming_prompt)),
     })))
@@ -771,20 +771,21 @@ fn resolve_target_cwd(
     dirs::home_dir().ok_or_else(|| bad("unable to determine working directory"))
 }
 
-fn resolve_backend_key(
-    hub: &Hub,
+async fn resolve_backend_key(
+    hub: &Arc<Hub>,
     bridge_ctx: &crate::Ctx,
     caller: &CallerCtx,
     bot: Option<&bots::Bot>,
     requested: Option<&str>,
 ) -> Result<String> {
-    let catalog = agents::catalog(hub)?;
+    let catalog = agents::execution_catalog(hub).await?;
+    let managed = hub.agent_authority()?.is_some();
     if let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) {
         let stripped = req
             .strip_prefix("gui:")
             .or_else(|| req.strip_prefix("dsh:"))
             .unwrap_or(req);
-        let canonical = catalog.canonical_key(stripped);
+        let canonical = catalog.canonical_key(catalog.ids.get(stripped).map(String::as_str).unwrap_or(stripped));
         if let Some((found_key, _)) = catalog.backends.iter().find(|(key, cfg)| {
             cfg.is_enabled()
                 && (*key == canonical
@@ -796,18 +797,22 @@ fn resolve_backend_key(
         }) {
             return Ok(found_key.clone());
         }
-        if bridge_ctx.config.backends.contains_key(stripped) {
+        if !managed && bridge_ctx.config.backends.contains_key(stripped) {
             return Ok(stripped.to_owned());
         }
         return Err(bad(format!("agent backend '{req}' is not enabled or available")));
     }
 
+    if let Some(key) = catalog.default_key().filter(|_| bot.is_none()) {
+        return Ok(catalog.canonical_key(key).to_owned());
+    }
     if let Some(bk) = bot
         .map(|b| b.backend_key.as_str())
         .filter(|s| !s.is_empty())
         .or(caller.backend_key.as_deref().filter(|s| !s.is_empty()))
     {
-        return Ok(catalog.canonical_key(bk).to_owned());
+        let key = catalog.canonical_key(bk);
+        if !managed || catalog.backends.contains_key(key) { return Ok(key.to_owned()); }
     }
 
     let mut keys: Vec<String> = catalog
@@ -954,9 +959,7 @@ async fn exec_sessions_create(
             return Err(bad("Cross-device node_id does not support role_id or reasoning_effort yet. In DSH, select a configured SSH Host with host to create a delegated session there."));
         }
         let text = |key: &str| args[key].as_str().map(str::trim).filter(|s| !s.is_empty());
-        let backend = text("agent")
-            .or(caller.backend_key.as_deref())
-            .unwrap_or("claude");
+        let backend = resolve_backend_key(hub, bridge_ctx, caller, bot, text("agent")).await?;
         let mut payload = json!({"backend_key":backend,"title":title,"prompt":task_text,"idempotency_key":idempotency_key});
         if text("permission_mode").is_some() || bot.is_some() || caller.permission_mode.is_some() {
             payload["permission_mode"] = json!(resolve_permission_mode(
@@ -1034,9 +1037,9 @@ async fn exec_sessions_create(
         } else if requested_runtime == "dsh" {
             format!("dsh:{}", role.profile_id)
         } else {
-            let key = agents::desktop_profile_key(hub, &role.profile_id)?;
+            let agents = crate::messaging::agent_authority::document(hub).await?;
+            let key = agents::desktop_profile_key(&agents["value"], &role.profile_id)?;
             if model.is_none() {
-                let agents = hub.store.document("agents")?;
                 let selection = &agents["value"]["modelDefaults"][&role.profile_id];
                 if selection["fast"] == true {
                     return Err(bad("The selected Agent uses Fast mode; choose the DSH runtime to inherit this default"));
@@ -1057,7 +1060,7 @@ async fn exec_sessions_create(
         profile_id = Some(role.profile_id);
         (key, model, effort)
     } else {
-        let key = resolve_backend_key(hub, bridge_ctx, caller, bot, args["agent"].as_str())?;
+        let key = resolve_backend_key(hub, bridge_ctx, caller, bot, args["agent"].as_str()).await?;
         (key, args["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
             explicit_effort.map(str::to_owned))
     };
@@ -1072,7 +1075,7 @@ async fn exec_sessions_create(
             return Err(bad("Update the DSH runtime on the target Host to use delegation roles or reasoning effort"));
         }
         if profile_id.is_none() {
-            let agents = hub.store.document("agents")?;
+            let agents = crate::messaging::agent_authority::document(hub).await?;
             let id = agents["value"]["profiles"].as_array().into_iter().flatten()
                 .filter_map(|p| p["id"].as_str()).find(|id| agents["value"]["desktop_ids"][id] == backend_key)
                 .ok_or_else(|| bad("The requested Agent has no matching DSH profile ID"))?;

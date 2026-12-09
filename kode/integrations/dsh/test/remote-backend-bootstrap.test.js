@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { compileFunction } from 'node:vm'
@@ -39,4 +40,39 @@ test('rollback uses the uploaded Kode bootstrap and remains available after canc
   assert.equal(children.size, 0)
   await sharedBackend(state)
   assert.equal(calls[1].signal, stop.signal)
+  assert.ok(calls[1].args.includes('--agent-authority'))
+})
+
+test('installer readiness accepts an authenticated legacy frontend without probing Agent settings', async t => {
+  const calls = []
+  let readiness = 404
+  let agents = 503
+  const upstream = createServer((req, res) => {
+    if (req.url === '/?token=fixture-web-token') {
+      res.writeHead(303, { 'set-cookie': 'fixture=owner', location: '/' }); res.end(); return
+    }
+    calls.push({ path: req.url, cookie: req.headers.cookie })
+    if (req.headers.cookie !== 'fixture=owner') { res.writeHead(401); res.end(); return }
+    if (req.url === '/api/kode/session-ready') res.writeHead(readiness).end()
+    else if (req.url === '/api/kode/agent-ready') res.writeHead(agents).end()
+    else if (req.url === '/api/kode/project-hosts') res.end('{"hosts":[]}')
+    else if (req.url === '/api/session/list') res.end('{"result":{"ok":true,"value":{"items":[]}}}')
+    else res.writeHead(503).end()
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(() => { upstream.closeAllConnections(); upstream.close() })
+  const readyWeb = compileFunction(`${source.slice(source.indexOf('async function web('), source.indexOf('async function healthy('))}; return readyWeb`, ['fetch', 'randomUUID'])(fetch, () => 'fixture-rpc')
+  const state = { webPort: upstream.address().port, token: 'fixture-web-token' }
+  await readyWeb(state)
+  assert.deepEqual(calls.map(row => row.path), ['/api/kode/session-ready', '/api/kode/project-hosts', '/api/session/list'])
+  assert.ok(calls.every(row => row.cookie === 'fixture=owner'))
+  calls.length = 0
+  await assert.rejects(readyWeb(state, true), { status: 503 })
+  agents = 204
+  await readyWeb(state, true)
+  assert.deepEqual(calls.map(row => row.path), ['/api/kode/agent-ready', '/api/kode/agent-ready'])
+  readiness = 503
+  calls.length = 0
+  await assert.rejects(readyWeb(state), { status: 503 })
+  assert.deepEqual(calls.map(row => row.path), ['/api/kode/session-ready'])
 })

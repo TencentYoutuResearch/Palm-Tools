@@ -85,7 +85,7 @@
     return value
   }
   async function saveDefaultAgent(host, profile) {
-    return call({ action: 'set-default', profileId: profile?.id ?? null }, undefined, false, host)
+    return directory(undefined, host, true).operate({ action: 'set-default', profileId: profile?.id ?? null })
   }
   function directory(id, host = transport?.current ?? 'local', configurationOnly = false, profileId, modelHint, profilesOnly = false) {
     if (modelHint === true) { profilesOnly = true; modelHint = undefined }
@@ -135,7 +135,7 @@
             if (result.rebound) await restoreReboundSession(id, host)
             await pending
             await store.load()
-            if (['save', 'remove'].includes(body.action)) for (const other of stores.values()) if (other !== store) other.refreshIfObserved()
+            if (['save', 'remove', 'set-default', 'set-default-model'].includes(body.action)) for (const other of stores.values()) if (other !== store) other.refreshIfObserved()
             return result
           } catch (error) { publish({ error: error.message }); throw error }
           finally { publish({ busy: false }) }
