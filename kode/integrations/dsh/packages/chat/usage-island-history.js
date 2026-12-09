@@ -67,13 +67,31 @@ function islandDailyCharts(h, days, format) {
       })), labels(days)))
 }
 
+function formatDotBoundLabel(key, period, fallbackChartTime) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?$/.exec(String(key ?? ''))
+  if (m) {
+    const [, y, mo, d, hh, mm] = m
+    if (hh != null) return `${hh}:${mm}`
+    return period === 'all' ? `${y}/${Number(mo)}/${Number(d)}` : `${Number(mo)}/${Number(d)}`
+  }
+  const ym = /^(\d{4})-(\d{2})$/.exec(String(key ?? ''))
+  if (ym) return `${ym[1]}/${Number(ym[2])}`
+  return fallbackChartTime ? fallbackChartTime(key) : String(key ?? '')
+}
+
 function islandPeriodDots(h, timeline, max, exact, chartTime, period) {
   if (!timeline.length) return h('p', { className: 'kode-token-empty' }, '这个时间段暂无 CLI 用量记录。')
   const labels = h('div', { className: 'kode-token-chart-labels' },
-    h('span', null, chartTime(timeline[0].key)), h('span', null, chartTime(timeline.at(-1).key)))
+    h('span', null, formatDotBoundLabel(timeline[0].key, period, chartTime)),
+    h('span', null, formatDotBoundLabel(timeline.at(-1).key, period, chartTime)))
   return h('div', { className: 'kode-token-period-chart' },
     h('div', { className: 'kode-token-period-days', 'data-period': period, role: 'group', 'aria-label': '所选范围历史点阵' },
       ...timeline.map(bucket => {
+        if (bucket.future) {
+          const summary = `${bucket.key} · 尚未到达`
+          return h('span', { key: bucket.key, title: summary, 'data-kode-hud': summary, role: 'img',
+            'aria-label': summary, 'data-future': 'true', 'data-level': 'empty' })
+        }
         const summary = `${bucket.key} · ${exact(bucket.total)} tokens`
         const layers = (bucket.layers ?? []).filter(layer => layer.value > 0).slice(0, 5)
           .map(layer => `${layer.label}：${exact(layer.value)}`).join('\n')

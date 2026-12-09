@@ -135,7 +135,11 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
       : path.includes('period=month')
         ? [{ date: month + '-01', rows }, { date: day, rows }]
         : [{ date: `${day}T${pad(end.getHours())}:00`, rows }]
-    return { ok: true, json: async () => ({ totals: { total_tokens: 600 + remote }, devices: [{ id: 'local', name: '此计算机' }, { id: 'ssh:build', name: 'Build' }], rows, daily: [], timeline }) }
+    const prevMonthPrefix = `${previous.getFullYear()}-${pad(previous.getMonth() + 1)}`
+    const daily = path.includes('period=all')
+      ? [{ date: `${prevMonthPrefix}-15`, total_tokens: 600, by_backend: { codex: 600 } }, { date: day, total_tokens: 600 + remote, by_backend: { codex: 600 + remote } }]
+      : []
+    return { ok: true, json: async () => ({ totals: { total_tokens: 600 + remote }, devices: [{ id: 'local', name: '此计算机' }, { id: 'ssh:build', name: 'Build' }], rows, daily, timeline }) }
   }
   const popups = [], resizes = []
   const scope = { kodeDesktop: { island: true, resizeIsland(size) { resizes.push(size) } }, window: { open() {
@@ -234,7 +238,9 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   assert.ok(requests.some(row => row.path.includes('period=month')))
   assert.equal(find(tree, node => node.type?.name === 'IslandHistory').props.period, 'month')
   assert.equal(find(tree, node => node.type?.name === 'IslandHistory').props.key, 'dsh-month-preset-present')
-  assert.ok(find(tree, node => node.type?.name === 'IslandHistory').props.timeline.length > 1)
+  const nowForMonth = new Date()
+  const expectedDaysInMonth = new Date(nowForMonth.getFullYear(), nowForMonth.getMonth() + 1, 0).getDate()
+  assert.equal(find(tree, node => node.type?.name === 'IslandHistory').props.timeline.length, expectedDaysInMonth, 'month dot matrix renders every day of the full calendar month')
   assert.equal(find(tree, node => node.props.className === 'kode-token-stack'), undefined, 'month defaults to the full-width dot matrix')
   find(tree, node => node.type === 'button' && node.children.includes('累积图')).props.onClick(); tree = render()
   assert.ok(find(tree, node => node.props.className === 'kode-token-stack'), 'month also supports toggling to the smooth stacked area chart')
@@ -248,7 +254,8 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
     if (label === '全部') {
       assert.equal(find(tree, node => node.type?.name === 'IslandHistory').props.period, 'all')
       assert.equal(find(tree, node => node.type?.name === 'IslandHistory').props.key, 'dsh-all-preset-present')
-      assert.equal(find(tree, node => node.type?.name === 'IslandHistory').props.timeline.length, 2)
+      assert.ok(find(tree, node => node.type?.name === 'IslandHistory').props.timeline.length >= 15, 'all-time dot matrix buckets by day rather than by month')
+      assert.match(find(tree, node => node.type?.name === 'IslandHistory').props.timeline[0].key, /^\d{4}-\d{2}-\d{2}$/)
       assert.ok(find(tree, node => node.type === 'button' && node.children.includes('累积图')), 'all period supports dual dot-matrix and stacked area switching')
     }
     assert.equal(find(tree, node => node.props.className === 'kode-token-activity'), undefined)
@@ -400,6 +407,54 @@ test('camera menu bars use symmetrical left and right wings for DSH while preser
  assert.match(source, /html\[data-kode-menu-camera=true\] \.kode-token-rail\[data-dsh=true\] \.kode-island-period-label\{display:block\}/)
  assert.match(source, /className: 'kode-island-name'/)
  assert.match(source, /className: 'kode-island-period-label'/)
+})
+
+test('DSH dot matrix renders full calendar month with empty future slots and daily granularity for all-time', () => {
+  const scope = vm.runInNewContext(source + '\n({ buildDshDotView, usageView, islandPeriodDots })', { Intl })
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const dec9 = new Date(2026, 11, 9, 15, 0).getTime()
+  const rows = [{ backend: 'codex', model: 'gpt-5', source: 'local', total_tokens: 400 }, { backend: 'antigravity', model: 'gemini', source: 'local', total_tokens: 200 }]
+  const monthSnap = { rows, timeline: [{ date: '2026-12-03', rows: [rows[0]] }, { date: '2026-12-09', rows }] }
+  const mView = scope.usageView(monthSnap, 'month', 'backend', null, new Date(dec9))
+  const mDots = scope.buildDshDotView(monthSnap, null, 'month', 'month', null, dec9, 'backend', null, mView.rows, mView)
+  assert.equal(mDots.timeline.length, 31, 'December renders all 31 calendar days')
+  assert.equal(mDots.timeline[0].key, '2026-12-01')
+  assert.equal(mDots.timeline[0].future, false)
+  assert.equal(mDots.timeline[0].total, 0)
+  assert.equal(mDots.timeline[2].key, '2026-12-03')
+  assert.equal(mDots.timeline[2].total, 400)
+  assert.equal(mDots.timeline[8].key, '2026-12-09')
+  assert.equal(mDots.timeline[8].future, false)
+  assert.equal(mDots.timeline[8].total, 600)
+  assert.equal(mDots.timeline[9].key, '2026-12-10')
+  assert.equal(mDots.timeline[9].future, true)
+  assert.equal(mDots.timeline[30].key, '2026-12-31')
+  assert.equal(mDots.timeline[30].future, true)
+  const renderedMonth = scope.islandPeriodDots(h, mDots.timeline, mDots.max, n => String(n), String, 'month')
+  const grid = renderedMonth.children[0]
+  assert.equal(grid.children.length, 31)
+  assert.equal(grid.children[8].props['data-level'], 4)
+  assert.equal(grid.children[9].props['data-future'], 'true')
+  assert.equal(grid.children[9].props['data-level'], 'empty')
+  assert.match(grid.children[9].props['aria-label'], /2026-12-10 · 尚未到达/)
+  assert.equal(renderedMonth.children[1].children[0].children[0], '12/1')
+  assert.equal(renderedMonth.children[1].children[1].children[0], '12/31')
+
+  const allSnap = {
+    rows,
+    timeline: [{ date: '2026-11', rows }, { date: '2026-12', rows }],
+    daily: [
+      { date: '2026-11-20', total_tokens: 150, by_backend: { codex: 100, antigravity: 50 } },
+      { date: '2026-12-09', total_tokens: 600, by_backend: { codex: 400, antigravity: 200 } },
+    ],
+  }
+  const aView = scope.usageView(allSnap, 'all', 'backend', ['antigravity'], new Date(dec9))
+  const aDots = scope.buildDshDotView(allSnap, null, 'all', 'all', null, dec9, 'backend', ['antigravity'], aView.rows, aView)
+  assert.equal(aDots.timeline.length, 20, '2026-11-20 through 2026-12-09 spans 20 daily dots')
+  assert.equal(aDots.timeline[0].key, '2026-11-20')
+  assert.equal(aDots.timeline[0].total, 50)
+  assert.equal(aDots.timeline[19].key, '2026-12-09')
+  assert.equal(aDots.timeline[19].total, 200)
 })
 
 test('all icon and avatar status dots opt into corner-shape:round so global superellipse never creates squircles', async () => {
