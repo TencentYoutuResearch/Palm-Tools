@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { compileFunction } from 'node:vm'
 
 const source = await readFile(new URL('../src/remote-install.mjs', import.meta.url), 'utf8')
-const body = source.slice(source.indexOf('async function sharedBackend('), source.indexOf('async function start(state'))
+const body = source.slice(source.indexOf('async function sharedBackend('), source.indexOf('async function pair('))
 
 test('rollback uses the uploaded Kode bootstrap and remains available after cancellation', async () => {
   const calls = [], children = new Set(), stop = new AbortController()
@@ -25,15 +25,17 @@ test('rollback uses the uploaded Kode bootstrap and remains available after canc
     return child
   }
   const chmods = []
-  const sharedBackend = compileFunction(`${body}; return sharedBackend`, ['spawn', 'join', 'staging', 'request', 'stop', 'children', 'readJson', 'readFile', 'chmod'])(
+  const rollbackAttached = new Error('stop after reconnecting the previous release')
+  const { start, sharedBackend } = compileFunction(`${body}; return { start, sharedBackend }`, ['spawn', 'join', 'staging', 'request', 'stop', 'children', 'readJson', 'readFile', 'chmod', 'data', 'mkdir'])(
     spawn, join, '/fixture/upload', { localNode: 'desktop', linkToken: 'new-token' }, stop, children,
     async () => connection, async () => 'administrator-token\n', async (path, mode) => { chmods.push({ path, mode }) },
+    '/fixture/data', async () => { throw rollbackAttached },
   )
   const state = { release: '/fixture/old-release', backendPid: 42 }
-  assert.equal(await sharedBackend(state, true, true), connection)
+  await assert.rejects(start(state, true), error => error === rollbackAttached)
   assert.deepEqual(chmods[0], { path: '/fixture/upload/bin/kode', mode: 0o700 })
   assert.equal(calls[0].binary, '/fixture/upload/bin/kode')
-  assert.deepEqual(calls[0].args, ['--kode-workbench-server', '--bootstrap-workbench', '--local-node', 'desktop', '--link-token', 'new-token', '--upgrade'])
+  assert.deepEqual(calls[0].args, ['--kode-workbench-server', '--bootstrap-workbench', '--local-node', 'desktop', '--link-token', 'new-token'])
   assert.equal(calls[0].signal, undefined)
   assert.equal(state.nodeId, 'existing-node')
   assert.equal(state.backendPid, undefined)

@@ -107,7 +107,8 @@ async function sharedBackend(state, upgrade = false, recovering = false, enroll 
 async function start(state, recovering = false) {
   // Start with existing bindings. Publish Agent ownership only after the new
   // frontend passes readiness, so a failed boot can restart the prior one.
-  const connection = await sharedBackend(state, true, recovering, false)
+  // Recovery must reconnect even if an active terminal prevented the upgrade.
+  const connection = await sharedBackend(state, !recovering, recovering, false)
   if (state.webPort === state.backendPort) state.webPort = await port()
   const dshHome = join(data, 'dsh'), profile = join(dshHome, 'profiles/web')
   const runtime = join(state.release, 'node_modules'), bin = join(state.release, 'bin')

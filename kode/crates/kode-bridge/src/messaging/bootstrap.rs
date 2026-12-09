@@ -328,13 +328,16 @@ async fn upgrade_service(
     let mut system = sysinfo::System::new();
     // Older bridges do not list their plain shells in /sessions. A local PTY
     // has a direct child. If another command is also active, let it finish.
+    // On Linux sysinfo also reports the service's own threads as children.
     system.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
         true,
         sysinfo::ProcessRefreshKind::nothing(),
     );
     if system.processes().values().any(|child| {
-        child.parent() == Some(process_id) && child.status() != sysinfo::ProcessStatus::Zombie
+        child.parent() == Some(process_id)
+            && child.thread_kind().is_none()
+            && child.status() != sysinfo::ProcessStatus::Zombie
     }) {
         bail!("The shared Kode backend has active terminal sessions or commands. Close them before upgrading.");
     }
