@@ -378,6 +378,9 @@ async fn main() -> Result<()> {
     }
     match std::env::args().nth(1).as_deref() {
         Some("--kode-memory-mcp") => return kode_memory::mcp_server::run().await,
+        // Used by the shared deployment job after --bootstrap-workbench so the
+        // unified service also installs the agents' memory_propose channel.
+        Some("--kode-setup-memory-mcp") => { kode_bridge::headless_mcp::register(); return Ok(()) }
         Some("--kode-ssh-tunnel") => {
             return kode_bridge::messaging::run_stdio_tunnel(std::env::args().skip(2)).await
         }
