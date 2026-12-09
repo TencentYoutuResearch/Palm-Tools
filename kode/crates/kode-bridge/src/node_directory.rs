@@ -1,7 +1,7 @@
 //! Administrator-facing directory. Only NodeInfo can cross the listing boundary.
 use crate::{
     backend_caps,
-    cloud_sync::{self, BackendKind, CloudSyncManager},
+    cloud_sync::{self, BackendKind, CloudSyncManager, CloudSyncStatus},
     messaging::{Hub, SshConfig},
     remote_devices, worker_inventory, Ctx,
 };
@@ -237,40 +237,55 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
         }
     }
     let status = cloud.status();
-    if let Some(b) = status.backends.iter().find(|b| b.active) {
-        let (kind, key, id_key) = match b.kind {
-            BackendKind::AccountRelay => ("account_relay", "devices", "device_id"),
-            BackendKind::SelfHosted => ("sync_server", "workers", "worker_id"),
-        };
-        let lookup = async {
-            match b.kind {
-                BackendKind::AccountRelay => {
-                    remote_devices::call(&cloud, remote_devices::Request::Devices).await
-                }
-                BackendKind::SelfHosted => cloud.list_workers().await,
-            }
-        };
-        if let Ok(Ok(v)) = tokio::time::timeout(Duration::from_secs(3), lookup).await {
-            for d in v[key].as_array().into_iter().flatten() {
-                let id = field(d, id_key);
-                if id.is_empty() {
-                    continue;
-                }
-                let n = if Some(id) == status.device_id.as_deref()
-                    || id == field(&v, "self_device_id")
-                {
-                    &mut nodes[0]
-                } else {
-                    target(&mut nodes, id, field(d, "name"), None)
-                };
-                n.cloud_online = d["online"] == true;
-                n.info.transports.cloud = Some(CloudTransportInfo {
-                    kind: kind.into(),
-                    device_id: id.into(),
-                });
-                n.source("cloud_worker")
-            }
+    // An account-level directory and the active backend's Worker catalog are
+    // independent: `account_viewer` reads the saved account backend, not the
+    // active one, so relay devices stay visible while a self-hosted sync
+    // server is active. Give each lookup its own 3s budget and run both at
+    // once so a slow relay cannot hide the Workers (or vice versa).
+    let (relay_signed_in, self_hosted_active) = cloud_directory_sources(&status);
+    let relay_devices = async {
+        if !relay_signed_in {
+            return None;
         }
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            remote_devices::call(&cloud, remote_devices::Request::Devices),
+        )
+        .await
+        {
+            Ok(Ok(v)) => Some(v),
+            _ => None,
+        }
+    };
+    let workers = async {
+        if !self_hosted_active {
+            return None;
+        }
+        match tokio::time::timeout(Duration::from_secs(3), cloud.list_workers()).await {
+            Ok(Ok(v)) => Some(v),
+            _ => None,
+        }
+    };
+    let (relay_devices, workers) = tokio::join!(relay_devices, workers);
+    if let Some(v) = relay_devices {
+        merge_cloud_nodes(
+            &mut nodes,
+            &status,
+            "account_relay",
+            "devices",
+            "device_id",
+            &v,
+        );
+    }
+    if let Some(v) = workers {
+        merge_cloud_nodes(
+            &mut nodes,
+            &status,
+            "sync_server",
+            "workers",
+            "worker_id",
+            &v,
+        );
     }
     for n in &mut nodes {
         let transport = if n.info.is_local {
@@ -289,6 +304,56 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
     }
     nodes
 }
+/// Which cloud directories to query. Relay devices only need a saved account
+/// session; Workers are exposed only by the active self-hosted backend.
+fn cloud_directory_sources(status: &CloudSyncStatus) -> (bool, bool) {
+    let relay_signed_in = status
+        .backends
+        .iter()
+        .any(|b| b.kind == BackendKind::AccountRelay && b.account_method.is_some());
+    let self_hosted_active = status
+        .backends
+        .iter()
+        .any(|b| b.active && b.kind == BackendKind::SelfHosted);
+    (relay_signed_in, self_hosted_active)
+}
+
+/// Fold one cloud directory into the node list. `transports.cloud` holds a
+/// single identity, so a remote node keeps the first one seen; the relay and
+/// Worker id spaces are disjoint and `target()` never merges them. Both self
+/// ids (relay `self_device_id`, sync-server `status.device_id`) belong to the
+/// local node at nodes[0], which may therefore carry either cloud identity.
+fn merge_cloud_nodes(
+    nodes: &mut Vec<ResolvedNode>,
+    status: &CloudSyncStatus,
+    kind: &str,
+    key: &str,
+    id_key: &str,
+    value: &Value,
+) {
+    for d in value[key].as_array().into_iter().flatten() {
+        let id = field(d, id_key);
+        if id.is_empty() {
+            continue;
+        }
+        let is_self =
+            Some(id) == status.device_id.as_deref() || id == field(value, "self_device_id");
+        let n = if is_self {
+            &mut nodes[0]
+        } else {
+            target(nodes, id, field(d, "name"), None)
+        };
+        n.cloud_online = d["online"] == true;
+        if n.info.transports.cloud.is_none() {
+            n.info.transports.cloud = Some(CloudTransportInfo {
+                kind: kind.into(),
+                device_id: id.into(),
+            });
+        }
+        n.source("cloud_worker");
+    }
+}
+
 pub(crate) fn router(ctx: &Arc<Ctx>) -> Router {
     let mut r = Router::new()
         .route("/api/v1/nodes", get(list))
@@ -1225,4 +1290,156 @@ async fn response(r: reqwest::Response) -> Result<Response, Error> {
         out.headers_mut().insert("content-type", mime);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(backends: Value, device_id: Option<&str>) -> CloudSyncStatus {
+        serde_json::from_value(json!({
+            "server_url": "https://sync.example",
+            "device_id": device_id,
+            "active_backend_id": "sync",
+            "backends": backends,
+            "state": "offline",
+            "connected": false,
+            "sync_enabled": false,
+            "binding_count": 0,
+            "last_error": Value::Null,
+        }))
+        .unwrap()
+    }
+
+    fn backend(kind: &str, active: bool, account: bool) -> Value {
+        let mut b = json!({
+            "id": kind,
+            "name": kind,
+            "server_url": "https://sync.example",
+            "ssh_host": Value::Null,
+            "ssh_port": Value::Null,
+            "remote_port": Value::Null,
+            "deployment_kind": Value::Null,
+            "remote_deploy_dir": Value::Null,
+            "managed": false,
+            "active": active,
+            "kind": kind,
+            "account_email": Value::Null,
+            "account_label": Value::Null,
+            "account_picture": Value::Null,
+        });
+        b["account_method"] = if account { json!("email") } else { Value::Null };
+        b
+    }
+
+    #[test]
+    fn cloud_sources_include_inactive_account_relay_and_active_self_hosted() {
+        let both = status(
+            json!([
+                backend("account_relay", false, true),
+                backend("self_hosted", true, false)
+            ]),
+            Some("worker-self"),
+        );
+        assert_eq!(cloud_directory_sources(&both), (true, true));
+
+        let relay_only = status(json!([backend("account_relay", true, true)]), None);
+        assert_eq!(cloud_directory_sources(&relay_only), (true, false));
+
+        // A legacy relay backend without a saved account session is not a viewer.
+        let no_account = status(json!([backend("account_relay", true, false)]), None);
+        assert_eq!(cloud_directory_sources(&no_account), (false, false));
+
+        let worker_only = status(
+            json!([backend("self_hosted", true, false)]),
+            Some("worker-self"),
+        );
+        assert_eq!(cloud_directory_sources(&worker_only), (false, true));
+    }
+
+    #[test]
+    fn cloud_directories_merge_both_kinds_and_keep_self_ids_on_the_local_node() {
+        let st = status(
+            json!([
+                backend("account_relay", false, true),
+                backend("self_hosted", true, false)
+            ]),
+            Some("worker-self"),
+        );
+        let mut nodes = vec![ResolvedNode::new("local-node", "Local")];
+        nodes[0].info.is_local = true;
+        merge_cloud_nodes(
+            &mut nodes,
+            &st,
+            "account_relay",
+            "devices",
+            "device_id",
+            &json!({
+                "self_device_id": "local-test",
+                "devices": [
+                    {"device_id": "local-test", "name": "Self", "online": true},
+                    {"device_id": "relay-laptop", "name": "Relay Laptop", "online": true},
+                    {"device_id": "relay-offline", "name": "Relay Offline", "online": false},
+                ]
+            }),
+        );
+        merge_cloud_nodes(
+            &mut nodes,
+            &st,
+            "sync_server",
+            "workers",
+            "worker_id",
+            &json!({"workers": [
+                {"worker_id": "worker-self", "name": "Self Worker", "online": true},
+                {"worker_id": "worker-a", "name": "Worker A", "online": true},
+            ]}),
+        );
+        assert_eq!(nodes.len(), 4);
+        assert_eq!(nodes[0].info.node_id, "local-node");
+        assert!(nodes[0].cloud_online);
+        assert_eq!(nodes[0].info.sources, vec!["cloud_worker"]);
+        assert_eq!(
+            nodes[1].info.transports.cloud.as_ref().unwrap().kind,
+            "account_relay"
+        );
+        assert_eq!(nodes[1].info.node_id, "relay-laptop");
+        assert_eq!(nodes[1].info.display_name, "Relay Laptop");
+        assert!(nodes[1].cloud_online);
+        assert_eq!(nodes[2].info.node_id, "relay-offline");
+        assert!(!nodes[2].cloud_online);
+        assert_eq!(
+            nodes[3].info.transports.cloud.as_ref().unwrap().kind,
+            "sync_server"
+        );
+        assert_eq!(nodes[3].info.node_id, "worker-a");
+        assert!(nodes[3].cloud_online);
+    }
+
+    #[test]
+    fn a_remote_node_keeps_the_first_cloud_identity() {
+        let st = status(json!([backend("self_hosted", true, false)]), None);
+        let mut nodes = vec![ResolvedNode::new("local-node", "Local")];
+        nodes[0].info.is_local = true;
+        merge_cloud_nodes(
+            &mut nodes,
+            &st,
+            "account_relay",
+            "devices",
+            "device_id",
+            &json!({"devices": [{"device_id": "shared", "online": true}]}),
+        );
+        merge_cloud_nodes(
+            &mut nodes,
+            &st,
+            "sync_server",
+            "workers",
+            "worker_id",
+            &json!({"workers": [{"worker_id": "shared", "online": true}]}),
+        );
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(
+            nodes[1].info.transports.cloud.as_ref().unwrap().kind,
+            "account_relay"
+        );
+    }
 }

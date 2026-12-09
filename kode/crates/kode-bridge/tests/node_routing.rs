@@ -816,3 +816,112 @@ async fn dispatch_non_401_errors_do_not_fall_back() {
         );
     }
 }
+
+/// A signed-in account relay contributes its devices even when the active
+/// backend is a self-hosted sync server; Workers from that active backend are
+/// merged in the same directory and both kinds can serve sessions.
+#[tokio::test]
+async fn inactive_account_relay_and_active_self_hosted_both_join_the_node_directory() {
+    let relay = serve(
+        Router::new()
+            .route(
+                "/api/v1/account/devices",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers["authorization"], "Bearer account-token");
+                    Json(json!({"devices": [
+                        {"device_id": "local-test", "name": "Local", "online": true},
+                        {"device_id": "relay-laptop", "name": "Relay Laptop", "online": true},
+                    ]}))
+                }),
+            )
+            .route(
+                "/api/v1/sessions",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers["authorization"], "Bearer account-token");
+                    assert_eq!(headers["x-kode-device"], "relay-laptop");
+                    Json(json!({"sessions": [{"id": 7}]}))
+                }),
+            ),
+    )
+    .await;
+    let sync = serve(
+        Router::new()
+            .route(
+                "/api/v1/workers",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers["authorization"], "Bearer device");
+                    Json(json!({"workers": [
+                        {"worker_id": "worker-self", "name": "Self Worker", "online": true},
+                        {"worker_id": "worker-a", "name": "Worker A", "online": true},
+                    ]}))
+                }),
+            )
+            .route(
+                "/api/v1/workers/worker-a/sessions",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers["authorization"], "Bearer monitor");
+                    assert_eq!(headers["x-kode-worker-id"], "worker-a");
+                    Json(json!({"sessions": [{"id": 17}]}))
+                }),
+            ),
+    )
+    .await;
+    let config = json!({
+        "installation_id": "local-test",
+        "active_backend_id": "sync",
+        "backends": [
+            {
+                "id": "acct", "name": "Account", "server_url": relay,
+                "kind": "account_relay",
+                "account": {
+                    "issuer": "https://id.example.com", "email": "a@example.com",
+                    "user_id": "alice", "access_token": "account-token",
+                    "refresh_token": "r", "relay": relay,
+                    "expires_at": 4102444800000u64,
+                }
+            },
+            {
+                "id": "sync", "name": "Sync", "server_url": sync,
+                "kind": "self_hosted", "device_id": "worker-self",
+                "device_token": "device", "monitor_token": "monitor",
+            }
+        ]
+    });
+    let f = Fixture::new("http://127.0.0.1:1", config).await;
+    let listing = f.call("GET", "", None).await;
+    let nodes = listing["nodes"].as_array().unwrap();
+    assert_eq!(nodes[0]["is_local"], true);
+    assert!(nodes[0]["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s == "cloud_worker"));
+    // The relay self id names the local node; the sync-server self id merges
+    // into it as well, so neither becomes a separate (false) remote node.
+    assert_eq!(nodes[0]["node_id"], "local-test");
+    assert!(!nodes[1..]
+        .iter()
+        .any(|n| n["node_id"] == "local-test" || n["node_id"] == "worker-self"));
+    let relay_node = nodes
+        .iter()
+        .find(|n| n["node_id"] == "relay-laptop")
+        .expect("relay device in node directory");
+    assert_eq!(relay_node["display_name"], "Relay Laptop");
+    assert_eq!(relay_node["transports"]["cloud"]["kind"], "account_relay");
+    assert_eq!(relay_node["preferred_transport"], "cloud");
+    let worker_node = nodes
+        .iter()
+        .find(|n| n["node_id"] == "worker-a")
+        .expect("self-hosted Worker in node directory");
+    assert_eq!(worker_node["display_name"], "Worker A");
+    assert_eq!(worker_node["transports"]["cloud"]["kind"], "sync_server");
+    assert_eq!(worker_node["preferred_transport"], "cloud");
+    assert_eq!(
+        f.call("GET", "/relay-laptop/sessions", None).await["sessions"][0]["id"],
+        7
+    );
+    assert_eq!(
+        f.call("GET", "/worker-a/sessions", None).await["sessions"][0]["id"],
+        17
+    );
+}
