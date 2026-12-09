@@ -1972,8 +1972,12 @@ test('Agent naming is grouped under conversation communication and missing suppo
  assert.equal(findNode(general, node => node.type?.name === 'SessionNamingSettings'), undefined)
 })
 
-test('session naming shows the effective rule, edits it in place, saves and restores the default', async () => {
-  const state = [], writes = [], defaultPrompt = 'Summarize the task as Intent-Detail.'
+for (const rule of [
+  { component: 'SessionNamingSettings', setting: 'session_naming_prompt', title: '自定义会话命名规则', defaultPrompt: 'Summarize the task as Intent-Detail.', custom: '评审时以 Review- 开头，使用中文细节', note: /用于新会话的 AI 命名 · 最多 4 词/ },
+  { component: 'DelegationTriggerSettings', setting: 'delegation_trigger_prompt', title: '委派触发规则', defaultPrompt: 'Delegate bug diagnosis.', custom: '功能验收交给 QA；简单追问当前回答。', note: /下一轮任务会使用新规则/ },
+]) test(`${rule.title} shows the effective rule, edits it in place, saves and restores the default`, async () => {
+  const { setting, title, defaultPrompt, custom, note } = rule
+  const state = [], writes = []
   let cursor = 0, prompt = ''
   const scope = { kodeT,
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
@@ -1985,20 +1989,30 @@ test('session naming shows the effective rule, edits it in place, saves and rest
     useRef: () => ({ current: null }), useEffect: () => {}, requestAnimationFrame: fn => fn(),
     Button: 'button', ...SETTINGS_UI,
   }
-  vm.runInNewContext(source.slice(source.indexOf('  function SessionNamingSettings('), source.indexOf('  function SessionBehaviorSettings(')), scope)
   const update = async input => {
     writes.push(JSON.parse(JSON.stringify(input)))
-    prompt = input.settings.session_naming_prompt
+    prompt = input.settings[setting]
     return { settings: input.settings }
   }
-  const render = () => { cursor = 0; return scope.SessionNamingSettings({ prompt, defaultPrompt, maxWords: 4, busy: false, update }) }
+  Object.assign(scope, { Failure: 'Failure', useIntegrationSettings: () => ({
+    data: { settings: { [setting]: prompt }, delegationTrigger: { defaultPrompt } }, busy: false, update,
+  }) })
+  vm.runInNewContext(source.slice(source.indexOf('  function SessionNamingSettings('), source.indexOf('  function SessionBehaviorSettings(')), scope)
+  vm.runInNewContext(source.slice(source.indexOf('  function DelegationTriggerSettings('), source.indexOf('  function DelegationSettingsBody(')), scope)
+  const render = () => {
+    cursor = 0
+    const view = scope[rule.component]({ prompt, defaultPrompt, maxWords: 4, busy: false, update })
+    const editor = findNode(view, node => node.type === scope.SessionRuleSettings)
+    assert.equal(editor.props.setting, setting)
+    return editor.type(editor.props)
+  }
   const button = (tree, label) => findNode(tree, node => node.type === 'button' && node.children.includes(label))
   const saveButton = tree => findNode(tree, node => node.type === 'button' && node.props.type === 'submit')
   // View state: the default rule is visible and marked as the default; nothing is editable yet.
   let view = render()
   assert.equal(findNode(view, node => node.type === 'pre').children[0], defaultPrompt)
-  assert.match(visibleText(view), /自定义会话命名规则/); assert.doesNotMatch(visibleText(view), /Agent 会话命名/)
-  assert.match(visibleText(view), /默认/); assert.match(visibleText(view), /用于新会话的 AI 命名 · 最多 4 词/)
+  assert.ok(visibleText(view).includes(title))
+  assert.match(visibleText(view), /默认/); assert.match(visibleText(view), note)
   assert.equal(findNode(view, node => node.type === 'textarea'), undefined)
   // Edit state starts from the effective rule; unchanged text cannot be saved.
   button(view, '编辑规则').props.onClick()
@@ -2007,13 +2021,12 @@ test('session naming shows the effective rule, edits it in place, saves and rest
   assert.equal(findNode(form, node => node.type === 'textarea').props.value, defaultPrompt)
   assert.equal(saveButton(form).props.disabled, true)
   assert.equal(button(form, '恢复默认'), undefined)
-  const custom = '评审时以 Review- 开头，使用中文细节'
   findNode(form, node => node.type === 'textarea').props.onChange({ target: { value: custom } })
   form = render()
   assert.equal(saveButton(form).props.disabled, false)
   form.props.onSubmit({ preventDefault() {} })
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(writes, [{ action: 'configure', settings: { session_naming_prompt: custom } }])
+  assert.deepEqual(writes, [{ action: 'configure', settings: { [setting]: custom } }])
   view = render()
   assert.notEqual(view.type, 'form')
   assert.match(visibleText(view), /已保存/); assert.match(visibleText(view), /自定义/)
@@ -2026,7 +2039,7 @@ test('session naming shows the effective rule, edits it in place, saves and rest
   button(render(), '编辑规则').props.onClick()
   button(render(), '恢复默认').props.onClick()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(writes.at(-1).settings.session_naming_prompt, '')
+  assert.equal(writes.at(-1).settings[setting], '')
   assert.equal(findNode(render(), node => node.type === 'pre').children[0], defaultPrompt)
 })
 

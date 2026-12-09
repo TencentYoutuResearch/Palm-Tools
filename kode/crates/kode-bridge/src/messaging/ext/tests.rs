@@ -782,6 +782,44 @@ async fn messages_to(s: &Server, target: &str, what: &str, ok: impl Fn(&crate::m
 }
 
 #[tokio::test]
+async fn delegation_trigger_settings_are_owner_editable_and_live_in_session_catalog() {
+    let s = server().await;
+    let http = reqwest::Client::new();
+    let root = format!("{}/api/v1/messaging", s.url);
+    let session = s.hub.store.register(crate::messaging::model::RegisterRequest {
+        session_id: "trigger-reader".into(), runtime: "external".into(),
+        title: "Policy reader".into(), owner_token: None,
+    }).unwrap();
+    // A pre-upgrade document has no trigger override.
+    s.hub.store.save_document("integrations", 0, json!({
+        "messaging_enabled": true, "memory_enabled": false,
+    })).unwrap();
+    let status = || http.get(format!("{root}/integrations")).bearer_auth(ADMIN);
+    let patch = |token: &str, prompt: &str| http.post(format!("{root}/integrations")).bearer_auth(token)
+        .json(&json!({"delegation_trigger_prompt": prompt}));
+    let catalog = || http.get(format!("{root}/session-tools/catalog")).bearer_auth(&session.owner_token);
+    let defaults: Value = status().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let default = defaults["default_delegation_trigger_prompt"].as_str().unwrap();
+    assert!(default.contains("分析这个 Bug"));
+    assert_eq!(defaults["delegation_trigger_prompt"], "");
+    assert_eq!(patch(&session.owner_token, "not an owner").send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN);
+    for invalid in ["bad\0prompt".to_owned(), "规".repeat(2001)] {
+        assert!(patch(ADMIN, &invalid).send().await.unwrap().status().is_client_error());
+    }
+    let initial: Value = catalog().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(initial["delegationTrigger"]["prompt"], default);
+    let custom = "先委派功能验证。\n简单追问直接回答。";
+    let updated: Value = patch(ADMIN, &format!("  {custom} ")).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(updated["delegation_trigger_prompt"], custom);
+    assert_eq!(updated["memory_enabled"], false);
+    let fresh: Value = catalog().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(fresh["delegationTrigger"]["prompt"], custom);
+    patch(ADMIN, "").send().await.unwrap().error_for_status().unwrap();
+    let restored: Value = catalog().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(restored["delegationTrigger"]["prompt"], default);
+}
+
+#[tokio::test]
 async fn delegation_role_catalog_and_creation_follow_an_exact_profile_and_survive_edits() {
     let s = server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));

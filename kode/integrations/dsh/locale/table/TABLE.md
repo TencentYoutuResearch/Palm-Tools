@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1823 / 1823 | 100.0% |
-| en | English | 1823 / 1823 | 100.0% |
-| ja | 日本語 | 1823 / 1823 | 100.0% |
-| es | Español | 1820 / 1823 | 99.8% |
-| fr | Français | 1820 / 1823 | 99.8% |
-| de | Deutsch | 1820 / 1823 | 99.8% |
-| ru | Русский | 1820 / 1823 | 99.8% |
-| pt | Português (Brasil) | 1820 / 1823 | 99.8% |
+| zh | 中文 | 1828 / 1828 | 100.0% |
+| en | English | 1828 / 1828 | 100.0% |
+| ja | 日本語 | 1828 / 1828 | 100.0% |
+| es | Español | 1820 / 1828 | 99.6% |
+| fr | Français | 1820 / 1828 | 99.6% |
+| de | Deutsch | 1820 / 1828 | 99.6% |
+| ru | Русский | 1820 / 1828 | 99.6% |
+| pt | Português (Brasil) | 1820 / 1828 | 99.6% |
 
-源文案 1823 条；Client 源码中尚未收录的中文文案 37 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1828 条；Client 源码中尚未收录的中文文案 37 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -625,6 +625,11 @@
 | 会话完成一轮 | Session turn completed | セッションが 1 ターン完了 | Turno de la sesión completado | Tour de session terminé | Session hat einen Turn abgeschlossen | Ход сессии завершён | Sessão concluiu um turno |
 | 自动清理会话 | Automatically archive delegated sessions | 委任したセッションの自動アーカイブ | — | — | — | — | — |
 | 更新 Kode 服务后即可设置。 | Update the Kode service to change this setting. | 設定を変更するには Kode サービスを更新してください。 | — | — | — | — | — |
+| 委派触发规则 | Delegation trigger rule | 委任の開始ルール | — | — | — | — | — |
+| 编辑委派触发规则 | Edit delegation trigger rule | 委任の開始ルールを編集 | — | — | — | — | — |
+| 正在读取委派触发规则 | Loading delegation trigger rule | 委任の開始ルールを読み込み中 | — | — | — | — | — |
+| 决定主会话何时按职责委派。保存后，下一轮任务会使用新规则。 | Controls when the main session delegates to a role. Saving applies the rule to the next task. | メインセッションが役割に作業を委任する条件を設定します。保存したルールは次のタスクから使われます。 | — | — | — | — | — |
+| 用自然语言说明何时委派，以及哪些情况由当前会话处理。 | Describe when to delegate and when the current session should handle the task itself. | 作業を委任する条件と、現在のセッションで対応する条件を自然言語で記述します。 | — | — | — | — | — |
 | 协作任务完成且本会话处理过回报后，自动归档空闲的协作会话。置顶会话会保留，归档后可从侧栏恢复。 | Archive idle helper sessions after their work is complete and this conversation has processed their report. Pinned sessions stay visible. Restore archived sessions from the sidebar. | 委任した作業の完了報告をこの会話が処理した後、待機中のセッションをアーカイブします。ピン留めしたセッションは対象外です。サイドバーから復元できます。 | — | — | — | — | — |
 | 会话行为 | Session behavior | セッションの動作 | Comportamiento de la sesión | Comportement de la session | Session-Verhalten | Поведение сессии | Comportamento da sessão |
 | 会话在等人处理 | Session awaiting action | セッションが対応待ちです | Sesión a la espera de intervención | Session en attente d’une intervention | Session wartet auf Bearbeitung | Сессия ждёт действий | Sessão aguardando ação |

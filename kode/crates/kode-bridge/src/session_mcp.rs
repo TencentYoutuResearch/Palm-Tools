@@ -171,7 +171,7 @@ impl Client {
                     if let Some(rows)=result["sessions"].as_array_mut(){rows.retain(|row|format!("{} {}",row["title"].as_str().unwrap_or_default(),row["address"]).to_lowercase().contains(&query));}
                 }
                 if let Ok(catalog)=self.call("session-tools/catalog",None).await {
-                    for key in ["workspaces","agentConfigurations","sessionNaming","delegationRoles"] {
+                    for key in ["workspaces","agentConfigurations","sessionNaming","delegationRoles","delegationTrigger"] {
                         if !catalog[key].is_null() { result[key]=catalog[key].clone(); }
                     }
                 }
@@ -237,7 +237,7 @@ fn tool_definitions(message_titles: bool, queued_messages: bool) -> Vec<Value> {
         });
     }
     vec![
-    definition("kode_sessions_list","Find local and SSH conversations by name, plus workspaces, enabled agents, delegationRoles, and sessionNaming policy for kode_sessions_create. Inspect matches before sending; never guess addresses.",json!({"query":{"type":"string"}}),&[]),
+    definition("kode_sessions_list","Find local and SSH conversations by name, plus workspaces, enabled agents, delegationRoles, and the current delegationTrigger and sessionNaming rules for kode_sessions_create. Inspect matches before sending; never guess addresses.",json!({"query":{"type":"string"}}),&[]),
     definition("kode_sessions_send",&send_description,send_properties,&["node_id","session_id","content","idempotency_key"]),
     definition("kode_sessions_archive","Archive an idle conversation and keep its history. Use only when the user asks. Use its exact address from kode_sessions_list. Cannot archive yourself or stop active work.",json!({"node_id":{"type":"string"},"session_id":{"type":"string"}}),&["node_id","session_id"]),
     definition("kode_sessions_message_read","Read authenticated full-message pages. Offset counts Unicode code points; follow next until null. A preview is not proof of consumption.",json!({"message_id":{"type":"string"},"offset":{"type":"integer","minimum":0}}),&["message_id"]),

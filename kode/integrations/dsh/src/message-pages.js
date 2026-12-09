@@ -145,7 +145,7 @@ export function relayInput(message, inputId) {
       ? 'This is a reply: summarize the conclusion, key changes, and any open questions directly for the user. Do not send another message unless it contains a necessary new question.'
       : isKodeNotice(message)
         ? 'This is a Kode notice (a watch, schedule or task update), not a peer conversation: handle it here and tell the user the outcome directly in this conversation. Do not answer it with kode_sessions_send.'
-        : `If the peer asked for work, complete it and return a concise summary using kode_sessions_send with in_reply_to=${message.id}${titleHint}. Start the final reply with “状态：完成” or “Status: complete” only when the requested work is finished. Do not use that marker for progress, blockers, or questions. Do not send acknowledgement-only messages.`
+        : `If the peer asked for work, complete it directly without delegating the same work again. Return a concise summary using kode_sessions_send with in_reply_to=${message.id}${titleHint}. Start the final reply with “状态：完成” or “Status: complete” only when the requested work is finished. Do not use that marker for progress, blockers, or questions. Do not send acknowledgement-only messages.`
     return {
       id: inputId,
       role: 'user',

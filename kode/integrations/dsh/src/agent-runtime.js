@@ -22,6 +22,7 @@ import { forkHistoryInput, isParentStillAtBoundary } from './session-fork.js'
 import { nativeInput } from './native-input.js'
 import { SessionAppearance } from './session-appearance.js'
 import { fastPreference, withModelVariantFast } from './model-fast.js'
+import { delegationTriggerInstruction, shouldReadDelegationTrigger } from './delegation-trigger.js'
 
 export { profileRoute } from './agent-profiles.js'
 export { nativeToolDescriptor } from './native-tools.js'
@@ -38,13 +39,13 @@ function codexFastCapability(model) {
   return { transport: 'service-tier', tier, standardTier: 'default', defaultEnabled: defaultTier === tier || defaultTier === 'fast' }
 }
 export class AgentRuntimeAdapter {
-  constructor(ctx, profiles, { recordNative = (session, data) => appendPluginRecord(session, 'plugin:kode/native-event', data), resolveProfile = async profile => profile, onThread = async () => {}, namingSettings = async () => undefined } = {}) {
+  constructor(ctx, profiles, { recordNative = (session, data) => appendPluginRecord(session, 'plugin:kode/native-event', data), resolveProfile = async profile => profile, onThread = async () => {}, integrationSettings = async () => undefined } = {}) {
     this.ctx = ctx; this.profiles = profiles; this.live = new Map(); this.busy = new Set(); this.catalogs = new Map(); this.positions = new WeakMap(); this.stop = new AbortController(); this.probes = new Set(); this.titleUpdates = new Map()
     this.catalogDiscovery = new CatalogDiscovery()
     this.recordNative = recordNative
     this.resolveProfile = resolveProfile
     this.onThread = onThread
-    this.namingSettings = namingSettings
+    this.integrationSettings = integrationSettings
     // Titles may arrive before a native thread has its first durable turn.
     const pendingTitles = new Map()
     ctx.on?.('session/event', (session, event) => {
@@ -454,10 +455,11 @@ export class AgentRuntimeAdapter {
       }
       const firstTitle = !command && !edit && firstTaskTitle(agent, messages, options)
       const codex = profile.type === 'codex' || profile.protocol === 'codex'
+      const useTriggerRule = !command && shouldReadDelegationTrigger(agent.session, messages, options.tools, options.nativeContinuation)
       let settings
-      if (firstTitle) {
-        try { settings = await this.namingSettings(AbortSignal.any([signal, AbortSignal.timeout(2500)])) }
-        catch (error) { signal.throwIfAborted(); this.ctx.logger?.warn('Session naming settings unavailable: %s', error.message) }
+      if (firstTitle || useTriggerRule) {
+        try { settings = await this.integrationSettings(AbortSignal.any([signal, AbortSignal.timeout(2500)])) }
+        catch (error) { signal.throwIfAborted(); this.ctx.logger?.warn('Kode integration settings unavailable: %s', error.message) }
       }
       // Claude publishes its generated title over ACP. Other ACPs without a
       // native generator can use the scoped metadata tool in the same turn.
@@ -495,6 +497,9 @@ export class AgentRuntimeAdapter {
         ? [] : pendingShellContext(agent.session, editState?.ranges)
       const attachments = (agent.ctx.get ? agent.ctx.get('attachments') : agent.ctx.attachments) ?? (this.ctx.get ? this.ctx.get('attachments') : this.ctx.attachments)
       const input = [...history, ...await nativeInput([...context, ...messages], { attachments, codex: profile.type === 'codex' || profile.protocol === 'codex', signal })]
+      const trigger = useTriggerRule && delegationTriggerInstruction(settings)
+      // Send through the native protocol only; the DSH transcript retains the original user message.
+      if (trigger) input.push({ type: 'text', text: trigger, ...(!codex ? { annotations: { audience: ['assistant'] } } : {}) })
       const explicitFast = options.fast ?? fastPreference(this.ctx.sessionProjections?.stateOf(agent.session, 'kodeFast'), options)
       if (requestTool && runtime.tools?.some(tool => tool.name === nameSessionTool.name)) {
         input.push({ type: 'text', annotations: { audience: ['assistant'] }, text: `[Kode session metadata] After analyzing this task, call ${nameSessionTool.name} once. ${namingInstruction(settings)} Continue the user's task normally.` })
@@ -722,7 +727,7 @@ export async function installAgentRuntime(ctx, config) {
   await profiles.ensureBuiltins(builtinProfiles(types))
   const runtimes = new Map(Object.entries(types).filter(([key]) => key !== 'dsh'))
   const adapter = new AgentRuntimeAdapter(ctx, profiles, {
-    namingSettings: signal => config.backendClient?.call('/api/v1/messaging/integrations', undefined, signal),
+    integrationSettings: signal => config.backendClient?.call('/api/v1/messaging/integrations', undefined, signal),
     onThread: async (agent, changedTitle) => {
       if (!config.sharedBackendState || !config.backendClient) {
         if (changedTitle) await adapter.renameSession(agent, changedTitle)

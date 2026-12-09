@@ -93,6 +93,18 @@ async function receive(message) {
       notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'answer', text: `${process.env.KODE_FIXTURE_AGENT_LABEL ?? 'fixture'}: ${text}` } })
       notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed' } })
     }
+    if (process.env.KODE_FIXTURE_DELEGATE === '1' && text === '分析这个 Bug'
+      && params.input.some(part => part.text?.startsWith('[Kode delegation rule for this turn]'))) {
+      const tool = (id, name, args) => send({ id, method: 'item/tool/call', params: { threadId, turnId, callId: id, tool: name, arguments: args } })
+      dynamic.set('delegation-directory', reply => {
+        const content = reply.result?.contentItems?.[0]?.text
+        const role = content && JSON.parse(content).delegationRoles.find(row => row.id === 'bug-analysis-fix')
+        if (!role) return complete()
+        dynamic.set('delegation-create', complete)
+        tool('delegation-create', 'kode_sessions_create', { role_id: role.id, title: 'Bug-Fixture Diagnosis', task: text, idempotency_key: 'fixture-bug-diagnosis' })
+      })
+      return tool('delegation-directory', 'kode_sessions_list', {})
+    }
     if (text === 'ASYNC_QUESTION') {
       const item = {type:'agentMessage',id:'call_q',text:'选择环境\n- 本机\n- 远端',delivery:'async',questions:[{title:'选择环境',options:['本机','远端']},{title:'补充说明',options:null}]}
       notify('item/started',{threadId,turnId,item})
@@ -166,7 +178,7 @@ async function receive(message) {
   }
   if (dynamic.has(id)) {
     if (process.env.KODE_FIXTURE_RPC_LOG) await record({ method: 'tool/response', result: message.result, error: message.error })
-    dynamic.get(id)(); dynamic.delete(id); return
+    dynamic.get(id)(message); dynamic.delete(id); return
   }
   if (id !== undefined) send({ id, error: { code: -32601, message: 'unknown fixture method' } })
 }

@@ -97,7 +97,7 @@ pub struct Hub {
 
 fn native_message_input(message: &Message) -> String {
     let hint = if message.in_reply_to.is_none() && !message.source.session_id.starts_with("kode:notice:") {
-        format!("\n\nIf this message assigns you work, reply with kode_sessions_send using in_reply_to={}. Start a final completion report with “状态：完成” or “Status: complete”.", message.id)
+        format!("\n\nIf this message assigns you work, complete it directly without delegating the same work again. Reply with kode_sessions_send using in_reply_to={}. Start a final completion report with “状态：完成” or “Status: complete”.", message.id)
     } else { String::new() };
     format!("[Session message {} from {}/{}]\n{}{hint}", message.id, message.source.node_id, message.source.session_id, native_message_body(message))
 }

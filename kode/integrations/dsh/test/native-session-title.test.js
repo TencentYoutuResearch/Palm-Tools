@@ -37,7 +37,7 @@ for (const [type, text, expected] of [
   const { agent, titles, message } = conversation(cwd, text)
   const adapter = new AgentRuntimeAdapter({ agents: { get: () => agent }, logger: console, sessionProjections: { stateOf: () => ({ lastTurn: 1, lastStepBoundary: { kind: 'start', step: 1 } }) } }, profiles, {
     recordNative() {}, resolveProfile: async profile => type === 'codex' ? profile : { ...profile, type: 'custom' },
-    namingSettings: async () => type === 'claude' ? {} : { session_naming_prompt: 'Use the workspace naming convention.' },
+    integrationSettings: async () => type === 'claude' ? {} : { session_naming_prompt: 'Use the workspace naming convention.' },
   })
   try {
     for await (const _chunk of adapter.stream({ provider: profileRoute(profile.id), model: type === 'codex' ? 'fixture' : 'fixture-fast', sessionId: agent.id, tools: [], messages: [message] })) {}

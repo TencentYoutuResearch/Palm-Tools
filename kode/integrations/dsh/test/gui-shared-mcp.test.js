@@ -33,6 +33,11 @@ test('GUI session MCP bootstraps its own identity and uses backend communication
     assert.equal((await call('initialize', { protocolVersion: '2024-11-05' })).result.serverInfo.name, 'kode-shared-services')
     const tools = (await call('tools/list')).result.tools.map(tool => tool.name)
     assert.ok(tools.includes('kode_sessions_send')); assert.ok(tools.includes('memory_search')); assert.ok(!tools.includes('memory_review'))
+    const settings = await admin.call('/api/v1/messaging/integrations')
+    const listed = await call('tools/call', { name: 'kode_sessions_list', arguments: {} })
+    assert.equal(listed.result.isError, undefined)
+    assert.equal(JSON.parse(listed.result.content[0].text).delegationTrigger.prompt,
+      settings.delegation_trigger_prompt || settings.default_delegation_trigger_prompt)
     const sent = await call('tools/call', { name: 'kode_sessions_send', arguments: { ...target.session.address, content: 'GUI to dsh', idempotency_key: randomUUID() } })
     assert.equal(sent.result.isError, undefined)
     assert.equal(JSON.parse(sent.result.content[0].text).source.session_id, `kode:runtime:gui:${publicId}`)

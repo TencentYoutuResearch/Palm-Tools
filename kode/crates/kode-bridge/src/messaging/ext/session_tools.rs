@@ -366,7 +366,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
         json!({"name":"kode_nodes_list","description":"List local, direct, SSH and cloud nodes available for session dispatch.","inputSchema":{"type":"object","properties":{}}}),
         json!({
             "name": "kode_sessions_create",
-            "description": "Create and dispatch a worker session in a target project directory (in native TUI or DSH), optionally linking it to a bot task item and delivering its initial assignment.",
+            "description": "Create and assign a worker session in a target project directory (TUI or DSH). Before starting a direct user task that could fit a role (for example, bug diagnosis), read the current delegationTrigger rule in kode_sessions_list. Follow it even if the user did not ask for a new session. Use role_id for a matching enabled role. Handle peer assignments and replies directly without dispatching the same work again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -599,14 +599,16 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
     Ok(Json(json!({ "tools": tools })))
 }
 
-/// `GET /api/v1/messaging/session-tools/catalog`: workspaces, enabled agents, and naming policy.
+/// `GET /api/v1/messaging/session-tools/catalog`: workspaces, enabled agents, and session policies.
 pub(super) async fn catalog(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Result<Json<Value>> {
     let _caller = resolve_caller(&hub, &headers, None)?;
+    let settings = integrations::settings(&hub)?;
     Ok(Json(json!({
         "workspaces": workspace_catalog(&hub),
         "agentConfigurations": agent_catalog(&hub).await,
         "delegationRoles": delegation_roles::catalog(&hub)?,
-        "sessionNaming": crate::session_naming::naming_rule(Some(&integrations::settings(&hub)?.session_naming_prompt)),
+        "sessionNaming": crate::session_naming::naming_rule(Some(&settings.session_naming_prompt)),
+        "delegationTrigger": { "prompt": settings.delegation_trigger() },
     })))
 }
 

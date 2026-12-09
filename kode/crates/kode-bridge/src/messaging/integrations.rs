@@ -6,6 +6,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+pub(super) const DEFAULT_DELEGATION_TRIGGER_PROMPT: &str = concat!(
+    "When a direct user task clearly matches an enabled delegation role, delegate the matching work before doing it yourself, even when the user does not ask for a new session. ",
+    "For example, “分析这个 Bug” (analyze this bug) or “修复这个 Bug” (fix this bug) should go to the bug analysis and repair role.\n\n",
+    "Read the enabled delegationRoles with kode_sessions_list and use kode_sessions_create with the matching role_id, context, and expected result. ",
+    "Do not duplicate work you already delegated. Follow up and summarize the result for the user; delivery alone does not mean completion.\n\n",
+    "Handle brief questions and clarifications yourself. Respect the user's explicit choices about delegation. ",
+    "If no role fits or dispatch fails, continue the task yourself and report any dispatch failure."
+);
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -17,6 +26,8 @@ pub struct Settings {
     pub auto_archive_delegated_sessions: bool,
     #[serde(default)]
     pub session_naming_prompt: String,
+    #[serde(default)]
+    pub delegation_trigger_prompt: String,
     #[serde(default)]
     pub worktree_root_dir: String,
     #[serde(default = "enabled_by_default")]
@@ -40,11 +51,19 @@ impl Default for Settings {
             auto_resume_interrupted: true,
             auto_archive_delegated_sessions: false,
             session_naming_prompt: String::new(),
+            delegation_trigger_prompt: String::new(),
             worktree_root_dir: String::new(),
             worktree_auto_cleanup: true,
             worktree_cleanup_ttl_hours: default_worktree_cleanup_ttl_hours(),
             worktree_auto_prune: true,
         }
+    }
+}
+
+impl Settings {
+    pub(super) fn delegation_trigger(&self) -> &str {
+        let prompt = self.delegation_trigger_prompt.trim();
+        if prompt.is_empty() { DEFAULT_DELEGATION_TRIGGER_PROMPT } else { prompt }
     }
 }
 
@@ -70,6 +89,7 @@ pub struct Change {
     pub auto_resume_interrupted: Option<bool>,
     pub auto_archive_delegated_sessions: Option<bool>,
     pub session_naming_prompt: Option<String>,
+    pub delegation_trigger_prompt: Option<String>,
     pub worktree_root_dir: Option<String>,
     pub worktree_auto_cleanup: Option<bool>,
     pub worktree_cleanup_ttl_hours: Option<u64>,
@@ -96,6 +116,13 @@ pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
             bail!("会话命名提示词须在 2000 字以内");
         }
         value.session_naming_prompt = prompt.to_owned();
+    }
+    if let Some(prompt) = patch.delegation_trigger_prompt {
+        let prompt = prompt.trim();
+        if prompt.contains('\0') || prompt.chars().count() > 2000 {
+            bail!("委派触发规则不能包含空字符，且须在 2000 字以内");
+        }
+        value.delegation_trigger_prompt = prompt.to_owned();
     }
     if let Some(root_dir) = patch.worktree_root_dir {
         value.worktree_root_dir = validate_worktree_root_dir(&root_dir)?;

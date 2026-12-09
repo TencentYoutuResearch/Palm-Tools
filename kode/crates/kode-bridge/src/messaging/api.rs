@@ -1107,11 +1107,16 @@ struct IntegrationStatus {
     #[serde(flatten)]
     settings: super::integrations::Settings,
     kode_version: &'static str,
+    default_delegation_trigger_prompt: &'static str,
 }
 
 async fn integration_status(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<IntegrationStatus>> {
     auth(&hub, &h)?;
-    Ok(Json(IntegrationStatus { settings: super::integrations::settings(&hub)?, kode_version: env!("CARGO_PKG_VERSION") }))
+    Ok(Json(IntegrationStatus {
+        settings: super::integrations::settings(&hub)?,
+        kode_version: env!("CARGO_PKG_VERSION"),
+        default_delegation_trigger_prompt: super::integrations::DEFAULT_DELEGATION_TRIGGER_PROMPT,
+    }))
 }
 // Git runs synchronously, so every worktree call leaves the async executor.
 async fn worktree_call(hub: Arc<Hub>, h: &HeaderMap, call: impl FnOnce(&Hub) -> anyhow::Result<serde_json::Value> + Send + 'static) -> Result<Json<serde_json::Value>> {

@@ -187,8 +187,15 @@
       h('span', null, h('strong', null, '记忆审批', pending > 0 && h(SettingsTag, { tone: 'warning' }, kodeT('{n} 条待审', { n: pending })))),
       h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => openMemoryPage?.() }, '打开审批'))
   }
-  // The effective rule is always visible; editing is a separate state so 保存/恢复默认 never sit beside a read-only view.
-  function SessionNamingSettings({ prompt, defaultPrompt, maxWords = 4, busy, update }) {
+  function SessionNamingSettings({ maxWords = 4, ...props }) {
+    return h(SessionRuleSettings, { ...props, setting: 'session_naming_prompt', labelId: 'kode-session-naming-label',
+      title: '自定义会话命名规则', editTitle: '编辑自定义会话命名规则',
+      note: kodeT('用于新会话的 AI 命名 · 最多 {n} 词', { n: maxWords }),
+      editHint: '。用自然语言描述格式与示例；与默认相同即使用默认。',
+    })
+  }
+  // Editing is separate from the read-only view for both model-facing rules.
+  function SessionRuleSettings({ setting, labelId, title, editTitle, note, editHint, prompt, defaultPrompt, busy, update }) {
     const [draft, setDraft] = useState(null), [saved, setSaved] = useState(false), field = useRef(null), editButton = useRef(null)
     const custom = prompt.trim(), effective = custom || defaultPrompt || ''
     const editing = draft !== null, value = draft ?? effective
@@ -198,24 +205,23 @@
     const finish = () => { setDraft(null); requestAnimationFrame(() => editButton.current?.focus()) }
     const save = async text => {
       setSaved(false)
-      if (await update({ action: 'configure', settings: { session_naming_prompt: text } })) { finish(); setSaved(true) }
+      if (await update({ action: 'configure', settings: { [setting]: text } })) { finish(); setSaved(true) }
     }
-      const note = kodeT('用于新会话的 AI 命名 · 最多 {n} 词', { n: maxWords })
     if (!editing) return h('div', { className: 'kode-session-naming' },
       h('div', { className: 'kode-session-naming-head' },
-        h('span', { className: 'kode-session-naming-title' }, h('strong', { id: 'kode-session-naming-label' }, '自定义会话命名规则'),
+        h('span', { className: 'kode-session-naming-title' }, h('strong', { id: labelId }, title),
           h(SettingsTag, { tone: custom ? 'custom' : 'kind' }, custom ? '自定义' : '默认')),
         saved && h('span', { className: 'kode-saved', role: 'status' }, '已保存'),
         h(Button, { ref: editButton, size: 'sm', variant: 'outline', disabled: busy, onClick: () => { setSaved(false); setDraft(effective) } }, '编辑规则')),
       h('p', { className: 'kode-config-note' }, note),
-      effective ? h('pre', { className: 'kode-session-naming-rule', 'aria-labelledby': 'kode-session-naming-label', tabIndex: 0 }, effective)
+      effective ? h('pre', { className: 'kode-session-naming-rule', 'aria-labelledby': labelId, tabIndex: 0 }, effective)
         : h('p', { className: 'kode-config-note' }, '使用此主机 Kode 服务内置的默认规则。'))
     return h('form', { className: 'kode-session-naming', 'data-editing': '', onSubmit: event => { event.preventDefault(); if (dirty && !busy && value.trim()) void save(next) },
       onKeyDown: event => { if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); finish() } } },
       h('label', { className: 'kode-field' },
-        h('span', { className: 'kode-session-naming-title' }, h('strong', null, '编辑自定义会话命名规则'),
+        h('span', { className: 'kode-session-naming-title' }, h('strong', null, editTitle),
           h(SettingsTag, { tone: custom ? 'custom' : 'kind' }, custom ? '自定义' : '默认')),
-        h('span', { className: 'kode-config-note' }, note, '。用自然语言描述格式与示例；与默认相同即使用默认。'),
+        h('span', { className: 'kode-config-note' }, note, editHint),
         h('textarea', { ref: field, rows: Math.min(10, Math.max(4, value.split('\n').length + 1)), value, maxLength: 2000, disabled: busy, spellCheck: false,
           onChange: event => { setDraft(event.target.value); setSaved(false) } })),
       h('div', { className: 'kode-session-naming-actions' },
