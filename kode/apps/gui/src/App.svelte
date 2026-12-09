@@ -2963,7 +2963,7 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="sidebar-traffic" data-tauri-drag-region onmousedown={onTitlebarMouseDown}>
       <div class="brand-text">
-        <KodeBrandLockup height={19} />
+        <KodeBrandLockup height={24} />
       </div>
       <button
         class="icon-btn"
@@ -3875,9 +3875,9 @@
     height: 44px;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     /* The traffic lights start over the rail; leave room for the rest. */
-    padding: 0 8px 0 calc(78px - var(--rail-w));
+    padding: 0 6px 0 calc(76px - var(--rail-w));
     -webkit-app-region: drag;
     user-select: none;
     -webkit-user-select: none;
