@@ -248,3 +248,26 @@ test('quota endpoint attaches custom DSH profile avatars without extra client re
     antigravity: { id: 'gallery/owl', url: '/api/kode/avatars/media?avatar=gallery/owl', name: '极光机甲鸮' },
   })
 })
+
+test('quota endpoint coalesces concurrent non-forced reads and survives avatar lookup throws', async () => {
+  const quota = { fetched_at_ms: 789, backends: [{ backend: 'antigravity', source: 'local', windows: [] }] }
+  let handler, calls = 0, resolveBackend
+  registerModelQuotaApi({
+    get: () => { throw new Error('kodeAgents unavailable during boot') },
+    webServer: { register(route) { handler = route.handler } },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+  }, { call: () => { calls++; return new Promise(resolve => { resolveBackend = resolve }) } })
+  const responses = []
+  const req1 = handler({ method: 'GET', url: '/api/kode/model-quota?force=0' }, {
+    writeHead: code => responses.push(['s1', code]),
+    end: body => responses.push(['b1', JSON.parse(body)]),
+  })
+  const req2 = handler({ method: 'GET', url: '/api/kode/model-quota?force=0' }, {
+    writeHead: code => responses.push(['s2', code]),
+    end: body => responses.push(['b2', JSON.parse(body)]),
+  })
+  resolveBackend(quota)
+  await Promise.all([req1, req2])
+  assert.equal(calls, 1)
+  assert.deepEqual(responses, [['s1', 200], ['b1', quota], ['s2', 200], ['b2', quota]])
+})

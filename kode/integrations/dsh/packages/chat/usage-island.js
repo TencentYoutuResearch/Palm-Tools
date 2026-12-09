@@ -414,13 +414,13 @@ function renderPaceMeter(h, entry, now) {
       pacePct !== null && h('i', { className: 'kode-pace-tick', style: { left: pacePct + '%' }, title: '周期剩余时间 ' + pacePct + '%', 'aria-hidden': true })))
 }
 
-function renderDshQuotaN1(h, snapshot, failed, selectBackend, selectedBackend, usageRows, quotaTab, setQuotaTab) {
-  if (!snapshot && !failed) return null
+function renderDshQuotaN1(h, snapshot, failed, selectBackend, selectedBackend, usageRows, quotaTab, setQuotaTab, loading = false, onRetry = null) {
+  if (!snapshot && !failed && !loading) return null
   const accounts = (snapshot?.backends ?? []).map(account => {
     const name = usageBackendNames[account.backend] ?? account.backend
     return { ...account, name, groups: quotaGroups(account.windows, account.backend, name) }
   })
-  const missingBackends = !failed ? [...new Set(usageRows
+  const missingBackends = (!failed && !loading) ? [...new Set(usageRows
     .filter(row => !row.source || row.source === 'local')
     .map(row => row.backend)
     .filter(backend => ['codex', 'tcodex'].includes(backend) && !accounts.some(account => account.backend === backend)))] : []
@@ -430,8 +430,10 @@ function renderDshQuotaN1(h, snapshot, failed, selectBackend, selectedBackend, u
     ? quotaTab : accounts[0]?.backend ?? null
   const chosen = accounts.find(account => account.backend === validTab) ?? null
   return h('section', { className: 'kode-quota kode-quota-n1', 'aria-label': '本机订阅额度' },
-    failed && h('p', { className: 'kode-token-error', role: 'status' }, '暂时无法更新订阅额度。'),
-    !failed && !accounts.length && !missingBackends.length && h('p', { className: 'kode-quota-note' }, '暂无可读取的订阅额度。'),
+    !snapshot && loading && h('p', { className: 'kode-quota-note', role: 'status' }, '正在读取本机订阅额度…'),
+    failed && !snapshot && !loading && h('p', { className: 'kode-token-error', role: 'status' }, '暂时无法更新订阅额度。',
+      onRetry && ' ', onRetry && h('button', { type: 'button', onClick: onRetry }, '重试')),
+    !failed && !loading && !accounts.length && !missingBackends.length && h('p', { className: 'kode-quota-note' }, '暂无可读取的订阅额度。'),
     accounts.length > 0 && h('div', { className: 'kode-n1-tabs', role: 'tablist', 'aria-label': '本机订阅 CLI' },
       ...accounts.map(account => {
         const hud = formatAccountHud(account, now)
@@ -487,8 +489,8 @@ function renderDshQuotaN1(h, snapshot, failed, selectBackend, selectedBackend, u
       h('p', { key: 'missing:' + backend, className: 'kode-quota-note', 'data-quota-missing': backend }, quotaMissingMessage(backend))))
 }
 
-function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageRows = [], dsh = false, quotaTab = null, setQuotaTab = () => {}) {
-  if (dsh) return renderDshQuotaN1(h, snapshot, failed, selectBackend, selectedBackend, usageRows, quotaTab, setQuotaTab)
+function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageRows = [], dsh = false, quotaTab = null, setQuotaTab = () => {}, loading = false, onRetry = null) {
+  if (dsh) return renderDshQuotaN1(h, snapshot, failed, selectBackend, selectedBackend, usageRows, quotaTab, setQuotaTab, loading, onRetry)
   if (!snapshot && !failed) return null
   const accounts = (snapshot?.backends ?? []).map(account => {
     const name = usageBackendNames[account.backend] ?? account.backend
@@ -641,37 +643,56 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const [period, setPeriod] = react.useState(followRange ? 'today' : tokenPeriod)
   const [dimension, setDimension] = react.useState('backend'), [selected, setSelected] = react.useState(null)
   const [result, setResult] = react.useState(null), [error, setError] = react.useState(''), [loading, setLoading] = react.useState(false), [refresh, setRefresh] = react.useState(0)
-  const [quota, setQuota] = react.useState(null), [quotaFailed, setQuotaFailed] = react.useState(false)
+  const [quota, setQuota] = react.useState(null), [quotaFailed, setQuotaFailed] = react.useState(false), [quotaLoading, setQuotaLoading] = react.useState(false)
   const [quotaTab, setQuotaTab] = react.useState(null)
   const [chartModes, setChartModes] = react.useState({ month: 'dots', all: 'dots', custom: 'dots' })
   const [hudState, setHudState] = react.useState(null)
+  const quotaLoaderRef = react.useRef(null)
   const lastQuotaRefresh = react.useRef(0)
   const pressure = Math.max(0, ...(quota?.backends ?? []).flatMap(account => (account.windows ?? []).map(w => w.used_percent)))
   react.useEffect(() => {
-    if (!enabled) return
+    if (!enabled) { quotaLoaderRef.current = null; return }
     const controller = new AbortController()
-    let pending = false
-    const load = async (force = false) => {
-      if (pending) return
+    let pending = false, retryTimer = null
+    const load = async (force = false, attempt = 0) => {
+      if (pending || controller.signal.aborted) return
       pending = true
+      setQuotaLoading(true)
       try {
         const data = desktop
           ? await desktop.readQuota(force)
-          : await fetch('/api/kode/model-quota?force=' + (force ? '1' : '0'), { credentials: 'same-origin', signal: controller.signal }).then(r => { if (!r.ok) throw new Error('Quota unavailable'); return r.json() })
+          : await fetch('/api/kode/model-quota?force=' + (force ? '1' : '0'), { credentials: 'same-origin', cache: 'no-store', signal: controller.signal }).then(r => { if (!r.ok) throw new Error('Quota unavailable'); return r.json() })
         if (!controller.signal.aborted) {
-          setQuota({ ...data, backends: data.backends.filter(account => !account.source || account.source === 'local') })
+          setQuota({ ...data, backends: (data.backends ?? []).filter(account => !account.source || account.source === 'local') })
           setQuotaFailed(false)
         }
       } catch {
-        if (!controller.signal.aborted) setQuotaFailed(true)
+        if (!controller.signal.aborted) {
+          const delays = [400, 1200, 3000]
+          if (attempt < delays.length) {
+            retryTimer = setTimeout(() => { retryTimer = null; void load(force, attempt + 1) }, delays[attempt])
+          } else {
+            setQuotaFailed(true)
+          }
+        }
+      } finally {
+        pending = false
+        if (!controller.signal.aborted && !retryTimer) setQuotaLoading(false)
       }
-      finally { pending = false }
     }
-    void load(refresh !== lastQuotaRefresh.current)
+    quotaLoaderRef.current = load
+    void load(false)
+    const timer = setInterval(() => void load(false), 60000)
+    return () => { quotaLoaderRef.current = null; if (retryTimer) clearTimeout(retryTimer); controller.abort(); clearInterval(timer) }
+  }, [enabled])
+  react.useEffect(() => {
+    if (!enabled || refresh === lastQuotaRefresh.current) return
     lastQuotaRefresh.current = refresh
-    const timer = setInterval(load, 60000)
-    return () => { controller.abort(); clearInterval(timer) }
-  }, [enabled, open, refresh])
+    void quotaLoaderRef.current?.(true)
+  }, [enabled, refresh])
+  react.useEffect(() => {
+    if (enabled && open && quotaFailed && !quotaLoading) void quotaLoaderRef.current?.(false)
+  }, [enabled, open, quotaFailed, quotaLoading])
   const root = react.useRef(null), trigger = react.useRef(null), panelId = react.useId()
   const [showRange, setShowRange] = react.useState(false)
   const [rangeInputs, setRangeInputs] = react.useState({ start: null, end: null }), [range, setRange] = react.useState(null)
@@ -870,7 +891,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
         h('div', { className: 'kode-token-actions' },
           h('button', { className: 'kode-token-refresh', type: 'button', disabled: loading, onClick: () => setRefresh(value => value + 1) }, '刷新'),
           h('button', { type: 'button', className: 'kode-token-close', 'aria-label': '收起 token 统计', onClick: () => { setOpen(false); trigger.current?.focus() } }, h(IconCloseOutlineRegular, { size: 14 })))),
-      dsh && renderQuota(h, quota, quotaFailed, selectQuotaBackend, quotaBackend, snapshot?.rows ?? [], true, quotaTab, setQuotaTab),
+      dsh && renderQuota(h, quota, quotaFailed, selectQuotaBackend, quotaBackend, snapshot?.rows ?? [], true, quotaTab, setQuotaTab, quotaLoading, () => setRefresh(value => value + 1)),
       h('div', { className: 'kode-token-toolbar' },
         h('div', { className: 'kode-token-periods', role: 'group', 'aria-label': '统计范围' },
           ...[['today', '今天'], ['month', '本月'], ['all', '全部']].map(([id, label]) => h('button', {

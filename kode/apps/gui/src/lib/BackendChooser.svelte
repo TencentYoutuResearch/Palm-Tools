@@ -567,7 +567,7 @@
   <div class="card">
     <div class="header">
       <div class="brand-row">
-        <KodeBrandLockup height={22} />
+        <KodeBrandLockup height={28} />
       </div>
       <div class="title-row">
         <h1>New session</h1>

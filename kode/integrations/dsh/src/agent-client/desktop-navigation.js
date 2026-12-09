@@ -23,8 +23,8 @@
     h('span', { className: 'kode-brand-ink' }),
     h('img', { src: BRAND_LAYER('red'), alt: '', draggable: false }))
   }
-  const SIDEBAR_BRAND_HEIGHT = 18
-  const HARNESS_BADGE_HEIGHT = 14
+  const SIDEBAR_BRAND_HEIGHT = 24
+  const HARNESS_BADGE_HEIGHT = 18.5
   function KodeHarnessBadge(height = HARNESS_BADGE_HEIGHT) {
     return h('svg', {
       className: 'kode-harness-badge', viewBox: '431 14.5 321 97',
@@ -36,7 +36,7 @@
     return h('span', { className: 'kode-sidebar-brand-mark' },
       h(KodeBrandMark, { height: SIDEBAR_BRAND_HEIGHT }))
   }
-  function HeroBrandMark({ size = 34, height = Math.round(size * 126 / 136), className = '' }) {
+  function HeroBrandMark({ size = 34, height = Math.round(size * 1.12), className = '' }) {
     const badgeHeight = Math.round(height * 97 / 126 * 10) / 10
     const gap = Math.max(4, Math.round(height * 20.5 / 126))
     const width = Math.round(height * 824 / 252 + gap + badgeHeight * 321 / 97)

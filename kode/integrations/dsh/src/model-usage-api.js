@@ -51,29 +51,32 @@ export function registerModelUsageApi(ctx, backend) {
 
 
 function resolveLocalQuotaAvatars(ctx) {
-  let service = ctx.kodeAgents
-  if (!service && typeof ctx.get === 'function') {
-    try { service = ctx.get('kodeAgents') } catch { service = null }
-  }
-  const profiles = service?.appearance?.profilesView?.() ?? service?.profiles?.list?.() ?? []
-  const avatars = {}
-  for (const profile of profiles) {
-    if (!profile?.avatar?.url) continue
-    const id = String(profile.id ?? '').toLowerCase()
-    const exe = String(profile.executable ?? '').split(/[\\/]/).pop()?.replace(/\.(cmd|exe|sh|zsh|bash)$/i, '').toLowerCase() ?? ''
-    const key = (id === 'tcodex' || exe === 'tcodex') ? 'tcodex'
-      : (id === 'tclaude' || exe === 'tclaude') ? 'tclaude'
-        : (profile.type === 'agy' || profile.type === 'antigravity' || id === 'agy' || id === 'antigravity') ? 'antigravity'
-          : (profile.type || id)
-    if (!key) continue
-    if (!avatars[key] || (profile.avatar.id && !avatars[key].id)) {
-      avatars[key] = { id: profile.avatar.id ?? null, url: profile.avatar.url, name: profile.name || null }
+  try {
+    let service = typeof ctx?.get === 'function' ? ctx.get('kodeAgents') : null
+    if (!service) service = ctx?.kodeAgents ?? null
+    const profiles = service?.appearance?.profilesView?.() ?? service?.profiles?.list?.() ?? []
+    const avatars = {}
+    for (const profile of profiles) {
+      if (!profile?.avatar?.url) continue
+      const id = String(profile.id ?? '').toLowerCase()
+      const exe = String(profile.executable ?? '').split(/[\\/]/).pop()?.replace(/\.(cmd|exe|sh|zsh|bash)$/i, '').toLowerCase() ?? ''
+      const key = (id === 'tcodex' || exe === 'tcodex') ? 'tcodex'
+        : (id === 'tclaude' || exe === 'tclaude') ? 'tclaude'
+          : (profile.type === 'agy' || profile.type === 'antigravity' || id === 'agy' || id === 'antigravity') ? 'antigravity'
+            : (profile.type || id)
+      if (!key) continue
+      if (!avatars[key] || (profile.avatar.id && !avatars[key].id)) {
+        avatars[key] = { id: profile.avatar.id ?? null, url: profile.avatar.url, name: profile.name || null }
+      }
     }
+    return avatars
+  } catch {
+    return {}
   }
-  return avatars
 }
 
 export function registerModelQuotaApi(ctx, backend) {
+  let cached = null
   return ctx.webServer.register({ kind: 'exact', path: '/api/kode/model-quota', handler: async (req, res, peer) => {
     const send = (status, value) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)) }
     const admission = admitHostRequest(ctx, req, peer)
@@ -82,7 +85,18 @@ export function registerModelQuotaApi(ctx, backend) {
     const params = new URL(req.url, 'http://localhost').searchParams
     const force = params.get('force') === '1' ? '1' : '0'
     try {
-      const snapshot = await backend.call('/api/v1/messaging/model-quota?force=' + force)
+      let snapshot
+      if (force === '0' && cached && cached.expires > Date.now()) {
+        snapshot = await cached.promise
+      } else {
+        const entry = { expires: Infinity, promise: backend.call('/api/v1/messaging/model-quota?force=' + force) }
+        cached = entry
+        entry.promise.then(
+          () => { if (cached === entry) entry.expires = Date.now() + 10000 },
+          () => { if (cached === entry) cached = null },
+        )
+        snapshot = await entry.promise
+      }
       const avatars = resolveLocalQuotaAvatars(ctx)
       return send(200, Object.keys(avatars).length ? { ...snapshot, avatars } : snapshot)
     }

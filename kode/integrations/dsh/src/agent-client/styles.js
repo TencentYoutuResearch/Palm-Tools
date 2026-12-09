@@ -612,12 +612,12 @@ html[data-kode-embed] body{-webkit-user-select:none;user-select:none;cursor:defa
 .kode-brand-mark>*{position:absolute;inset:0;display:block;width:100%;height:100%}
 .kode-brand-ink{background:currentColor;-webkit-mask:var(--kode-brand-ink) center/contain no-repeat;mask:var(--kode-brand-ink) center/contain no-repeat}
 .kode-brand-mark>img{object-fit:contain;-webkit-user-drag:none}
-.kode-brand-name{display:inline-flex;align-items:center;box-sizing:border-box;height:18px;font-size:13px;font-weight:600;line-height:16px;transform:none;letter-spacing:-0.01em;white-space:nowrap;user-select:none;color:var(--dsw-alias-label-secondary,#A8AEA7);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Avenir Next",system-ui,sans-serif}
+.kode-brand-name{display:inline-flex;align-items:center;box-sizing:border-box;height:24px;font-size:13px;font-weight:600;line-height:18px;transform:none;letter-spacing:-0.01em;white-space:nowrap;user-select:none;color:var(--dsw-alias-label-secondary,#A8AEA7);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Avenir Next",system-ui,sans-serif}
 .kode-hero-brand-mark{display:inline-flex;align-items:center;justify-content:center;flex:none;color:var(--dsw-alias-label-primary,#EDEFEB);user-select:none}
 .kode-sidebar-brand-mark{display:inline-flex;align-items:center;gap:5px;margin-inline-start:0}
-[class*="brandIdentity"]:has(.kode-brand-name){gap:4px;height:20px}
-[class*="brandName"]:has(>.kode-brand-name){height:20px}
-[data-sidebar-toggle] .kode-sidebar-brand-mark{width:24px!important;height:24px!important;margin-inline-start:0;border-radius:6px;background:url("/api/kode/avatars/media?type=kode&state=idle") center/contain no-repeat}
+[class*="brandIdentity"]:has(.kode-brand-name){gap:5px;height:26px}
+[class*="brandName"]:has(>.kode-brand-name){height:26px}
+[data-sidebar-toggle] .kode-sidebar-brand-mark{width:28px!important;height:28px!important;margin-inline-start:0;border-radius:7px;background:url("/api/kode/avatars/media?type=kode&state=idle") center/30px 30px no-repeat}
 [data-sidebar-toggle] .kode-sidebar-brand-mark>*{display:none}
 html:not([data-windows-titlebar]) [class*="root"][class*="collapsed"]:has([data-sidebar-toggle]){padding:12px 10px 8px}
 html:not([data-windows-titlebar]) [class*="root"][class*="collapsed"]:has([data-sidebar-toggle]) [class*="logoRow"],
