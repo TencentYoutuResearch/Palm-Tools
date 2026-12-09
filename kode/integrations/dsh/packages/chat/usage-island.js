@@ -86,6 +86,109 @@ function usageView(snapshot, period, dimension, selected, now = new Date(), star
   })
   return { groups, rows, totals, timeline, max: Math.max(1, ...timeline.map(bucket => bucket.total)) }
 }
+function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, range, rangeEnd, dimension, selected, rows, view) {
+  const pad = n => String(n).padStart(2, '0')
+  const dayKey = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  const parseLocalDay = text => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(text ?? ''))
+    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null
+  }
+  const buildFromDailyTimeline = (timelineBuckets, startDate, endDate, futureAfter = null) => {
+    const map = new Map((timelineBuckets ?? []).map(bucket => [bucket.date, usageGroupRows(bucket.rows, dimension)]))
+    const items = []
+    const cursor = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate())
+    const last = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate())
+    while (cursor <= last) {
+      const key = dayKey(cursor)
+      if (futureAfter && key > futureAfter) {
+        items.push({ key, layers: [], total: 0, future: true })
+      } else {
+        const values = new Map((map.get(key) ?? []).map(row => [row.key, row.total_tokens]))
+        const layers = rows.map(row => ({ key: row.key, label: row.label, color: row.color, value: values.get(row.key) ?? 0 }))
+        items.push({ key, layers, total: layers.reduce((sum, row) => sum + row.value, 0), future: false })
+      }
+      cursor.setDate(cursor.getDate() + 1)
+    }
+    const max = Math.max(1, ...items.filter(item => !item.future).map(item => item.total))
+    return { timeline: items, max }
+  }
+
+  // 1. Preset "本月": always render the full calendar month (Day 1 .. last day of month),
+  //    marking days after today as future/empty slots.
+  if (period === 'month' && !range) {
+    const nowDate = new Date(rangeEnd)
+    const year = nowDate.getFullYear(), month = nowDate.getMonth()
+    const todayStr = dayKey(nowDate)
+    const monthStart = new Date(year, month, 1)
+    const monthEnd = new Date(year, month + 1, 0)
+    const { timeline, max } = buildFromDailyTimeline(snapshot?.timeline, monthStart, monthEnd, todayStr)
+    const elapsedDays = Math.min(monthEnd.getDate(), nowDate.getDate())
+    return {
+      period: 'month',
+      timeline,
+      max,
+      meta: `本月 ${timeline.length} 天（已过 ${elapsedDays} 天） · 峰值 ${usageNumber(max)}`,
+    }
+  }
+
+  // 2. "全部" (or custom range > 120d where bucketPeriod === 'all'): always bucket by DAY!
+  if (period === 'all' || bucketPeriod === 'all') {
+    const endDate = new Date(rangeEnd)
+    const endStr = dayKey(endDate)
+    if (dailySnapshot?.timeline?.length) {
+      const firstActive = dailySnapshot.timeline
+        .map(b => b.date)
+        .sort()
+        .find(d => usageGroupRows(dailySnapshot.timeline.find(b => b.date === d)?.rows ?? [], dimension)
+          .some(r => rows.some(sel => sel.key === r.key) && r.total_tokens > 0))
+      const startStr = range ? dayKey(new Date(range.since)) : (firstActive ?? dailySnapshot.timeline[0].date)
+      const startDate = parseLocalDay(startStr) ?? endDate
+      const { timeline, max } = buildFromDailyTimeline(dailySnapshot.timeline, startDate, endDate)
+      return { period: 'all', timeline, max, meta: `共 ${timeline.length} 天 · 峰值 ${usageNumber(max)}` }
+    }
+    const dailyList = snapshot?.daily ?? []
+    if (dailyList.length) {
+      const dailyMap = new Map(dailyList.map(day => [day.date, day]))
+      const dayTotalAndLayers = day => {
+        if (!day || selected?.length === 0) return { layers: [], total: 0 }
+        if (dimension === 'backend' && day.by_backend) {
+          const layers = rows.map(row => ({ key: row.key, label: row.label, color: row.color, value: day.by_backend[row.key] ?? 0 }))
+          const total = selected === null ? day.total_tokens : layers.reduce((sum, row) => sum + row.value, 0)
+          return { layers, total }
+        }
+        return { layers: [], total: selected === null ? day.total_tokens : 0 }
+      }
+      const firstPositive = dailyList.find(day => dayTotalAndLayers(day).total > 0)?.date
+      const startStr = range ? dayKey(new Date(range.since)) : (firstPositive ?? dailyList[0].date)
+      const startDate = parseLocalDay(startStr) ?? endDate
+      const items = []
+      const cursor = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate())
+      const last = parseLocalDay(endStr) ?? endDate
+      while (cursor <= last) {
+        const key = dayKey(cursor)
+        const { layers, total } = dayTotalAndLayers(dailyMap.get(key))
+        items.push({ key, layers, total, future: false })
+        cursor.setDate(cursor.getDate() + 1)
+      }
+      const max = Math.max(1, ...items.map(item => item.total))
+      return { period: 'all', timeline: items, max, meta: `共 ${items.length} 天 · 峰值 ${usageNumber(max)}` }
+    }
+    return { period: 'all', timeline: [], max: 1, meta: `共 0 天 · 峰值 ${usageNumber(0)}` }
+  }
+
+  // 3. Custom range <= 120d: daily for 2..120d ('month' bucketPeriod), hourly for <= 2d ('today' bucketPeriod)
+  if (bucketPeriod === 'month' && range) {
+    const { timeline, max } = buildFromDailyTimeline(snapshot?.timeline, new Date(range.since), new Date(range.until))
+    return { period: 'month', timeline, max, meta: `共 ${timeline.length} 天 · 峰值 ${usageNumber(max)}` }
+  }
+  return {
+    period: bucketPeriod,
+    timeline: view.timeline,
+    max: view.max,
+    meta: `${view.timeline.length} 个小时点 · 峰值 ${usageNumber(view.max)}`,
+  }
+}
+
 function usagePeriod(period, since, now = Date.now()) {
   if (period !== 'custom') return period
   const duration = now - since
@@ -646,6 +749,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const [quota, setQuota] = react.useState(null), [quotaFailed, setQuotaFailed] = react.useState(false), [quotaLoading, setQuotaLoading] = react.useState(false)
   const [quotaTab, setQuotaTab] = react.useState(null)
   const [chartModes, setChartModes] = react.useState({ month: 'dots', all: 'dots', custom: 'dots' })
+  const [allDailySnapshot, setAllDailySnapshot] = react.useState(null)
   const [hudState, setHudState] = react.useState(null)
   const quotaLoaderRef = react.useRef(null)
   const lastQuotaRefresh = react.useRef(0)
@@ -819,6 +923,30 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const dualVisualSupported = dsh && (period === 'month' || period === 'all' || period === 'custom')
   const activeVisualMode = dualVisualSupported ? (chartModes[period] ?? 'dots') : 'area'
   const setVisualMode = mode => setChartModes(prior => ({ ...prior, [period]: mode }))
+  const needsAllDailyBreakdown = Boolean(
+    dsh && enabled && open && activeVisualMode === 'dots' && (period === 'all' || bucketPeriod === 'all')
+    && snapshot && selected !== null && dimension !== 'backend' && (snapshot.daily?.length ?? 0) > 0,
+  )
+  const allDailyStartMs = (() => {
+    if (!needsAllDailyBreakdown) return null
+    if (range?.since != null) return range.since
+    const first = snapshot?.daily?.[0]?.date
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(first ?? ''))
+    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : null
+  })()
+  react.useEffect(() => {
+    if (!needsAllDailyBreakdown || allDailyStartMs === null) {
+      if (allDailySnapshot) setAllDailySnapshot(null)
+      return
+    }
+    const controller = new AbortController()
+    readIslandUsage(desktop?.readUsage, 'month', allDailyStartMs, range?.until ?? null, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setAllDailySnapshot(data) }, () => {})
+    return () => controller.abort()
+  }, [needsAllDailyBreakdown, allDailyStartMs, range?.until, refresh])
+  const dotView = dsh && activeVisualMode === 'dots' && snapshot
+    ? buildDshDotView(snapshot, needsAllDailyBreakdown ? allDailySnapshot : null, period, bucketPeriod, range, rangeEnd, dimension, selected, rows, view)
+    : null
   const dualModeToggle = dualVisualSupported && h('span', { className: 'kode-token-vis-switch', role: 'group', 'aria-label': '图表视图' },
     h('button', { type: 'button', 'aria-pressed': activeVisualMode === 'dots', onClick: () => setVisualMode('dots') }, '点阵'),
     h('button', { type: 'button', 'aria-pressed': activeVisualMode === 'area', onClick: () => setVisualMode('area') }, '累积图'))
@@ -926,11 +1054,11 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
         dsh && activeVisualMode === 'dots' && (snapshot.timeline
           ? h('section', { className: 'kode-token-visuals kode-token-dots-card' },
             h('div', { className: 'kode-island-section-head' },
-              h('span', { className: 'kode-token-chart-meta', title: rangeLabel }, `${timeline.length} 个${unit}点 · 峰值 ${usageNumber(view.max)}`),
+              h('span', { className: 'kode-token-chart-meta', title: rangeLabel }, dotView.meta),
               dualModeToggle),
-            h(IslandHistory, { key: `dsh-${bucketPeriod}-${range?.since ?? 'preset'}-${range?.until ?? 'present'}`, react, desktopRead: desktop?.readUsage,
+            h(IslandHistory, { key: `dsh-${dotView.period}-${range?.since ?? 'preset'}-${range?.until ?? 'present'}`, react, desktopRead: desktop?.readUsage,
               end: range?.until ?? null, dimension, selected, refresh, format: usageNumber, active: open,
-              period: bucketPeriod, timeline, viewMax: view.max, exact, chartTime, inline: true }))
+              period: dotView.period, timeline: dotView.timeline, viewMax: dotView.max, exact, chartTime, inline: true }))
           : h('p', { className: 'kode-token-error', role: 'status' }, '此主机需更新 Kode 服务后才能显示历史点阵。')),
         !dsh && renderUsageBreakdown(h, view.groups, rows, totals.total_tokens, dimension, selected, id => {
           setDimension(id)
