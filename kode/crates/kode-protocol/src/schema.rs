@@ -10,7 +10,10 @@
 use crate::envelope::{
     Address, HeartbeatPayload, MissedPayload, ProtocolHello, StreamControl, StreamEnvelope,
 };
-use crate::state::{CancellationState, CursorState, DeliveryPhase, SessionLifecycle, Status};
+use crate::state::{
+    BotTaskKind, BotTaskStatus, BotWatchRunStatus, CancellationState, CursorState, DeliveryPhase,
+    SessionLifecycle, Status,
+};
 use schemars::{schema_for, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,6 +39,14 @@ pub struct ProtocolCatalog {
     pub delivery_phase: DeliveryPhase,
     pub cancellation_state: CancellationState,
     pub cursor_state: CursorState,
+    /// Optional (additive) Bot domain vocabularies: older producers never send
+    /// them and older consumers ignore unknown fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_task_status: Option<BotTaskStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_task_kind: Option<BotTaskKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_watch_run_status: Option<BotWatchRunStatus>,
 }
 
 /// Generates the canonical JSON Schema document for the Kode JSON protocol stack.
@@ -251,6 +262,59 @@ mod tests {
                 report.join("\n")
             );
         }
+    }
+
+    #[test]
+    fn bot_domain_vocabularies_are_additive_and_catalog_serializes() {
+        use crate::envelope::{Address, HeartbeatPayload, MissedPayload, ProtocolHello, StreamControl, StreamEnvelope};
+        use crate::state::{BotTaskKind, BotTaskStatus, BotWatchRunStatus, CancellationState, CursorState, DeliveryPhase, SessionLifecycle, Status};
+        let released: Value = serde_json::from_str(RELEASED_SCHEMA_JSON).unwrap();
+        let current = protocol_schema();
+        let released_defs = released["definitions"].as_object().unwrap();
+        let defs = current["definitions"].as_object().unwrap();
+        for name in ["BotTaskStatus", "BotTaskKind", "BotWatchRunStatus"] {
+            assert!(!released_defs.contains_key(name), "{name} is a new definition");
+            assert!(defs.contains_key(name), "{name} must be exported in the schema");
+        }
+        let variants = |name: &str| -> Vec<String> {
+            defs[name]["enum"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect()
+        };
+        assert_eq!(variants("BotTaskStatus"), BotTaskStatus::ALL.iter().map(|s| s.as_str().to_owned()).collect::<Vec<_>>());
+        assert_eq!(variants("BotTaskKind"), BotTaskKind::ALL.iter().map(|k| k.as_str().to_owned()).collect::<Vec<_>>());
+        assert_eq!(variants("BotWatchRunStatus"), BotWatchRunStatus::ALL.iter().map(|s| s.as_str().to_owned()).collect::<Vec<_>>());
+        let required = current["required"].as_array().unwrap();
+        for name in ["bot_task_status", "bot_task_kind", "bot_watch_run_status"] {
+            assert!(!required.contains(&json!(name)), "{name} must stay optional");
+        }
+
+        let catalog = ProtocolCatalog {
+            hello: ProtocolHello::new(1),
+            envelope: StreamEnvelope::new(1, 2, "session.updated", Value::Null),
+            control: StreamControl::Heartbeat(HeartbeatPayload { seq: 1, ts: 2 }),
+            heartbeat: HeartbeatPayload { seq: 1, ts: 2 },
+            missed: MissedPayload { missed_count: 0, snapshot_seq: 1, reason: "retention_pruned".into(), active_sessions: None, snapshot: None },
+            address: Address { node_id: "local".into(), session_id: "s1".into() },
+            session_lifecycle: SessionLifecycle::Idle,
+            message_status: Status::Queued,
+            delivery_phase: DeliveryPhase::Prepared,
+            cancellation_state: CancellationState::Requested,
+            cursor_state: CursorState::new("local", "s1", 0, 0, 0),
+            bot_task_status: Some(BotTaskStatus::InProgress),
+            bot_task_kind: Some(BotTaskKind::Plan),
+            bot_watch_run_status: Some(BotWatchRunStatus::NeedsUser),
+        };
+        let value = serde_json::to_value(&catalog).unwrap();
+        assert_eq!(value["bot_task_status"], "in_progress");
+        assert_eq!(value["bot_task_kind"], "plan");
+        assert_eq!(value["bot_watch_run_status"], "needs_user");
+        let mut legacy = value.clone();
+        let obj = legacy.as_object_mut().unwrap();
+        obj.remove("bot_task_status");
+        obj.remove("bot_task_kind");
+        obj.remove("bot_watch_run_status");
+        let decoded: ProtocolCatalog = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.bot_task_status, None);
+        assert_eq!(decoded.bot_watch_run_status, None);
     }
 
     #[test]

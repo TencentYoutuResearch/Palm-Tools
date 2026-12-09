@@ -388,7 +388,7 @@ pub(super) fn complete(
         body = dto;
         state.publish(
             device_id,
-            CloudEnvelope::new(
+            cloud_event(
                 cloud_id,
                 if created {
                     "session.created"

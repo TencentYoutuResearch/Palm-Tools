@@ -466,10 +466,18 @@ class ApiClient {
     }
   }
 
-  Future<List<Envelope>> getHistory(int id, {int? fromMs, int? limit}) async {
+  /// `fromMs` 是旧版毫秒游标,`afterSeq` 是 kode.json/v1 的排他 seq 游标;
+  /// 两者可同时传,服务端会各自按语义过滤。
+  Future<List<Envelope>> getHistory(
+    int id, {
+    int? fromMs,
+    int? limit,
+    int? afterSeq,
+  }) async {
     final qp = <String, dynamic>{};
     if (fromMs != null) qp['from'] = fromMs;
     if (limit != null) qp['limit'] = limit;
+    if (afterSeq != null) qp['after_seq'] = afterSeq;
     final resp = await _get(
       '/api/v1/sessions/$id/history',
       queryParameters: qp.isEmpty ? null : qp,
@@ -800,6 +808,9 @@ String _idempotencyKey() {
 ///
 /// 协议 §5.2:WS 是只读的;手机端写入用 REST。本类只暴露 onEvent stream,
 /// 不支持发自定义消息(除了协议允许的可选 ping)。
+///
+/// kode.json/v1 的 seq 水位在 socket 入口统一处理:控制帧广播给下游,业务帧
+/// 按 `StreamTracker.shouldDeliver` 丢掉快照之前的过期帧。
 class WSClient {
   final Endpoint endpoint;
   late final GatewaySession _gateway = GatewaySession.forServer(
@@ -809,6 +820,9 @@ class WSClient {
   StreamSubscription? _sub;
   final _events = StreamController<Envelope>.broadcast();
   final _connState = StreamController<WSConnState>.broadcast();
+  final StreamTracker _tracker = StreamTracker();
+  DateTime? _lastHeartbeatAt;
+  int? _lastHeartbeatSeq;
   Timer? _reconnectTimer;
   Timer? _pingTimer;
   bool _disposed = false;
@@ -820,8 +834,56 @@ class WSClient {
   Stream<Envelope> get events => _events.stream;
   Stream<WSConnState> get connState => _connState.stream;
 
+  /// 当前 seq 水位与最近一次心跳,便于 UI/测试做静默 gap 对账。
+  StreamTracker get streamTracker => _tracker;
+  DateTime? get lastHeartbeatAt => _lastHeartbeatAt;
+  int? get lastHeartbeatSeq => _lastHeartbeatSeq;
+
   /// Inject one frame in tests. Production traffic only comes from the socket.
   void debugAddEvent(Envelope envelope) => _events.add(envelope);
+
+  /// Test-only injection that goes through the same control-frame handling as
+  /// a real socket frame (unlike [debugAddEvent], which bypasses filtering).
+  void debugHandleFrame(Map<String, dynamic> frame) => _handleFrame(frame);
+
+  /// 单帧解码后的统一入口:控制帧总是广播,业务帧按水位过滤。
+  void _handleFrame(Map<String, dynamic> j) {
+    // ping/pong 心跳:type:pong 自己消化,不抛
+    if (j['type'] == 'pong') return;
+    final env = Envelope.fromJson(j);
+    _connState.add(WSConnState.connected);
+    _backoff = const Duration(seconds: 1); // 健康收包就重置 backoff
+    switch (env.type) {
+      case 'connection.hello':
+        // 新 host 在 hello 里给出当前 seq 水位,旧别名为 event_seq。
+        // 每次新连接/服务端重启后 seq 可能归零,必须 reset 而非单调抬高。
+        final cursor = env.payload['event_cursor'] ?? env.payload['event_seq'];
+        _tracker.reset(cursor is num ? cursor.toInt() : 0);
+        _lastHeartbeatSeq = null;
+        _events.add(env);
+        break;
+      case 'stream.missed':
+        final missed = MissedPayload.fromJson(env.payload);
+        _tracker.onSnapshot(
+          missed.snapshotSeq > 0 ? missed.snapshotSeq : env.seq ?? 0,
+        );
+        // 控制帧必须送达下游,由 provider/正在看的会话做对账。
+        _events.add(env);
+        break;
+      case 'stream.heartbeat':
+        final heartbeat = HeartbeatPayload.fromJson(env.payload);
+        final seq = heartbeat.seq ?? env.seq;
+        if (seq != null) _tracker.observeSeq(seq);
+        _lastHeartbeatSeq = seq;
+        _lastHeartbeatAt = DateTime.now();
+        _events.add(env);
+        break;
+      default:
+        // seq == null 时 shouldDeliver 返回 true —— 旧服务端继续可用。
+        if (!_tracker.shouldDeliver(env.seq)) return;
+        _events.add(env);
+    }
+  }
 
   void connect() {
     unawaited(_connect());
@@ -855,11 +917,7 @@ class WSClient {
         if (raw is String) {
           try {
             final j = jsonDecode(raw) as Map<String, dynamic>;
-            // ping/pong 心跳:type:pong 自己消化,不抛
-            if (j['type'] == 'pong') return;
-            _events.add(Envelope.fromJson(j));
-            _connState.add(WSConnState.connected);
-            _backoff = const Duration(seconds: 1); // 健康收包就重置 backoff
+            _handleFrame(j);
           } catch (e) {
             // 不抛,只 log
             // ignore: avoid_print

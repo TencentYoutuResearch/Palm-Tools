@@ -640,6 +640,18 @@ List<SessionDto> mergeSessionSnapshot(
 class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
   int _refreshGeneration = 0;
 
+  /// Highest kode.json/v1 seq accounted for (hello cursor, snapshot or a
+  /// delivered event). Heartbeats only reconcile when the producer outruns it.
+  int? _streamWatermark;
+  int? _reconciledAtSeq;
+
+  void _observeSeq(int? seq) {
+    if (seq == null) return;
+    if (_streamWatermark == null || seq > _streamWatermark!) {
+      _streamWatermark = seq;
+    }
+  }
+
   void _publish(List<SessionDto> next) {
     if (!identical(state.valueOrNull, next)) state = AsyncData(next);
   }
@@ -673,6 +685,11 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
       ev,
     ) {
       ev.whenData((env) async {
+        if (env.type != 'connection.hello' &&
+            env.type != 'stream.missed' &&
+            env.type != 'stream.heartbeat') {
+          _observeSeq(env.seq);
+        }
         switch (env.type) {
           case 'session.created':
           case 'session.updated':
@@ -690,7 +707,50 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
             // The WS stream is incremental and can miss metadata while iOS is
             // suspended. Every fresh/reconnected socket revalidates the full
             // authoritative list while keeping stale content visible.
+            final cursor =
+                env.payload['event_cursor'] ?? env.payload['event_seq'];
+            _streamWatermark = cursor is num ? cursor.toInt() : null;
+            _reconciledAtSeq = null;
             await refresh(showLoading: false);
+            break;
+          case 'stream.missed':
+            // bus lag: the producer already raised its snapshot floor, so any
+            // queued old frame gets filtered by WSClient. Apply the attached
+            // session snapshot (or refetch when an older host sends none).
+            final missed = MissedPayload.fromJson(env.payload);
+            _observeSeq(missed.snapshotSeq > 0 ? missed.snapshotSeq : env.seq);
+            final sessions = missed.snapshotSessions;
+            if (sessions != null) {
+              final rows = <SessionDto>[];
+              for (final raw in sessions) {
+                if (raw is! Map) continue;
+                try {
+                  rows.add(SessionDto.fromJson(Map<String, dynamic>.from(raw)));
+                } catch (_) {}
+              }
+              _publish(
+                _retainUnchangedSessions(
+                  state.valueOrNull ?? const <SessionDto>[],
+                  rows,
+                ),
+              );
+            } else {
+              await refresh(showLoading: false);
+            }
+            break;
+          case 'stream.heartbeat':
+            // Every 15s heartbeat is NOT a full refresh. Only a silent gap
+            // (producer seq ahead of every seq we actually saw) triggers one
+            // reconciliation, once per watermark.
+            final heartbeat = HeartbeatPayload.fromJson(env.payload);
+            final seq = heartbeat.seq ?? env.seq;
+            if (seq != null &&
+                seq > (_streamWatermark ?? 0) &&
+                seq != _reconciledAtSeq) {
+              _reconciledAtSeq = seq;
+              _observeSeq(seq);
+              await refresh(showLoading: false);
+            }
             break;
           case 'session.exited':
             removeLocal(env.sessionId);

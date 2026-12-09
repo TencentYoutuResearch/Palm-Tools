@@ -911,6 +911,15 @@ fn spawn_prompt_scan_loop(
 ///   - `session.status`(scan_loop 同步的 starting/idle/busy/exited)→ 转发
 ///
 /// 注意:不要把 `tool_use` 等普通流量也广播进来 — 那会让 sidebar 一直在闪。
+
+/// GUI 内部重同步信号(kode.json/v1 `stream.missed` 的等价物):attention
+/// forwarder 的 broadcast ring 溢出时 emit 给前端,payload 为
+/// `{"missed_count": u64, "reason": "broadcast_lagged"}`。`missed_count` 是
+/// 被跳过的 bus 事件数,仅作诊断;前端可据此重拉 session / attention 状态,
+/// 不再因为静默丢弃而让 sidebar 一直停在旧状态。与 `Closed` 断开循环不同,
+/// Lagged 后继续消费后续事件。
+const STREAM_MISSED_EVENT: &str = "stream-missed";
+
 fn spawn_attention_forwarder(
     app: AppHandle,
     bus: Arc<crate::bridge::events::BridgeBus>,
@@ -1213,7 +1222,18 @@ fn spawn_attention_forwarder(
                         _ => continue,
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    // kode.json/v1:broadcast ring 溢出不再静默吞掉。
+                    tracing::warn!(target: "bridge_forwarder", skipped, "attention forwarder lagged behind bus; requesting resync");
+                    let _ = app.emit(
+                        STREAM_MISSED_EVENT,
+                        serde_json::json!({
+                            "missed_count": skipped,
+                            "reason": "broadcast_lagged",
+                        }),
+                    );
+                    continue;
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }

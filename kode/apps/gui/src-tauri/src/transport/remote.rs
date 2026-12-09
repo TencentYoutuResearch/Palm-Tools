@@ -47,11 +47,16 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
+use kode_bridge::EventEnvelope;
 use kode_core::{
     CoreEvent, EndpointId, SessionId, SessionTransport, SpawnSpec, SpawnedSession, TransportError,
 };
+use kode_protocol::{
+    HeartbeatPayload, MissedPayload, ProtocolHello, StreamTracker, CONNECTION_HELLO_EVENT,
+    STREAM_HEARTBEAT_EVENT,
+    STREAM_MISSED_EVENT,
+};
 use parking_lot::Mutex;
-use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::ipc::Channel;
 use tokio::sync::mpsc;
@@ -163,8 +168,22 @@ pub struct RemoteTransport {
     /// 用 `tauri::async_runtime::JoinHandle`(不是 `tokio::task::JoinHandle`)
     /// 以支持从 Tauri setup 钩子(macOS main thread,无 Tokio reactor)启动任务。
     ws_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
-    /// 重连追踪:断线时记最后一次见到的事件 ts(毫秒),重连后用 `?from=<ts>` 拉历史。
+    /// 重连追踪:断线时记最后一次见到的业务事件 ts(毫秒),重连后用 `?from=<ts>` 拉历史。
+    /// 控制帧(hello / heartbeat / missed)的 ts 是墙钟心跳,**不**推进这个游标。
     last_event_ts_ms: Arc<Mutex<u64>>,
+    /// kode.json/v1 语义序号水位:`should_deliver` 丢掉 `seq <= snapshot_floor` 的
+    /// 过期帧,`heartbeat` / `hello` / `on_snapshot` 推进 last_seq 供 `after_seq` 补拉。
+    /// PTY 字节帧不带 seq,完全不碰它(热路径隔离)。
+    stream_tracker: Arc<Mutex<StreamTracker>>,
+    /// `stream.missed` 请求的重同步标记;无 Tokio reactor 或拿不到 `Arc<Self>` 时
+    /// 由 ws_loop 在下一轮连接补拉,避免 handle_envelope 里直接 await。
+    resync_pending: Arc<Mutex<bool>>,
+    /// `stream.missed` 抬高 snapshot_floor 之前已经见过的最后语义序号。
+    /// 补拉必须从这个序号之后拉(而不是从 snapshot_seq 之后拉),才能把
+    /// `(prev_seq, snapshot_seq]` 区间里被 lag 吞掉的 per-session 事件找回来。
+    resync_after_seq: Arc<Mutex<Option<u64>>>,
+    /// 同一时刻只允许一个补拉任务在飞,防止 `stream.missed` 风暴打爆 REST。
+    resync_in_flight: Arc<Mutex<bool>>,
     /// **Session ID 命名空间隔离** — 解决 remote server_id 与本地 alloc_id() 碰撞:
     ///
     /// 本地 alloc_id() 从 1 开始递增;remote server 也从 1 开始 → spawn 第一个 local tab
@@ -209,6 +228,10 @@ impl RemoteTransport {
             core_tx,
             ws_task: Mutex::new(None),
             last_event_ts_ms: Arc::new(Mutex::new(0)),
+            stream_tracker: Arc::new(Mutex::new(StreamTracker::new(0))),
+            resync_pending: Arc::new(Mutex::new(false)),
+            resync_after_seq: Arc::new(Mutex::new(None)),
+            resync_in_flight: Arc::new(Mutex::new(false)),
             session_id_map: Arc::new(Mutex::new(HashMap::new())),
             server_id_map: Arc::new(Mutex::new(HashMap::new())),
             id_alloc,
@@ -554,15 +577,22 @@ impl RemoteTransport {
                 }
             }
 
-            // 重连前补 history(11.3.3):拉 last_ts 之后的事件,塞回 core_tx
+            // 重连前补 history(11.3.3):拉 last_ts 之后的事件,塞回 core_tx。
+            // v1 优先用 tracker 的 after_seq,旧 host 靠 from 降级。stream.missed
+            // 在连接仍活着时也会把这个标记置上,顺手在这里补一次。
             let from_ms = *self.last_event_ts_ms.lock();
-            if from_ms > 0 {
+            let missed_resync = std::mem::take(&mut *self.resync_pending.lock());
+            if from_ms > 0 || missed_resync {
                 if let Err(e) = self.fetch_history_since(from_ms).await {
                     tracing::warn!(
                         endpoint = %self.cfg.id,
                         error = %e,
                         "history backfill failed (will retry on next reconnect)"
                     );
+                    // 补拉失败:留着标记下轮再试
+                    if missed_resync {
+                        *self.resync_pending.lock() = true;
+                    }
                 }
             }
 
@@ -629,16 +659,54 @@ impl RemoteTransport {
                 return;
             }
         };
-        if env.ts > 0 {
+        // 控制帧的 ts 是墙钟心跳,不是业务事件游标;推进它会让旧 host 的
+        // `from` 补拉越过所有历史事件,所以只记业务帧的 ts。
+        if env.ts > 0 && !is_control_frame_type(&env.r#type) {
             let mut g = self.last_event_ts_ms.lock();
             if env.ts > *g {
                 *g = env.ts;
             }
         }
+        if env.seq.is_none()
+            && !is_control_frame_type(&env.r#type)
+            && !is_pty_frame(&env.r#type)
+        {
+            tracing::debug!(
+                legacy_fallback = "remote_stream.without_seq",
+                event_type = %env.r#type,
+                "legacy host frame without seq; delivered without seq dedup"
+            );
+        }
         self.handle_envelope(env);
     }
 
     fn handle_envelope(&self, env: EventEnvelope) {
+        // (1) kode.json/v1 控制帧(session_id=0)。必须在 session_id_map 的未知 sid
+        // 过滤与语义 seq 过滤**之前**处理,否则 hello / heartbeat / missed 全被丢掉。
+        if let Some(control) = classify_control_frame(&env) {
+            if self.apply_control_frame(control) {
+                self.schedule_resync();
+            }
+            return;
+        }
+        // (2) 语义序号去重:丢掉 seq <= snapshot_floor 的过期帧。
+        // PTY 字节帧无 seq 且不消耗语义水位(热路径隔离);旧 host 的 seq=null 直接放行。
+        if let Some(seq) = env.seq.filter(|_| !is_pty_frame(&env.r#type)) {
+            if !self.stream_tracker.lock().should_deliver(seq) {
+                tracing::debug!(
+                    seq,
+                    event_type = %env.r#type,
+                    "stale seq frame dropped (already covered by snapshot)"
+                );
+                return;
+            }
+        }
+
+        self.deliver_business_envelope(env);
+    }
+
+    /// 投递已通过控制帧/序号门控的业务事件(WS 实时流与 history 补拉共用)。
+    fn deliver_business_envelope(&self, env: EventEnvelope) {
         // memory.pending 是 endpoint 级事件,不属于某个 session,bridge 用 session_id=0。
         // 这里直接注入 endpoint_id 后转成本地 bus 事件,由 state forwarder 发给 WebView。
         if env.r#type == "memory.pending" {
@@ -792,14 +860,249 @@ impl RemoteTransport {
         }
     }
 
+    /// 应用控制帧对水位的影响。返回 true = 需要异步重同步一次(仅 `stream.missed`)。
+    fn apply_control_frame(&self, control: ControlFrame) -> bool {
+        match control {
+            ControlFrame::Hello {
+                event_cursor: Some(seq),
+            } => {
+                // 每次握手都重新以服务端的 latest_seq 为基线:<= 该游标的事件
+                // 已反映在连接快照里。旧 host 没有游标就不动 tracker。
+                *self.stream_tracker.lock() = StreamTracker::new(seq);
+                *self.resync_after_seq.lock() = None;
+                tracing::debug!(endpoint = %self.cfg.id, event_cursor = seq, "hello rebased stream cursor");
+                false
+            }
+            ControlFrame::Hello { event_cursor: None } => false,
+            ControlFrame::Heartbeat(Some(hb)) => {
+                // 只抬 last_seq(供 after_seq 补拉),不抬 snapshot_floor ——
+                // 心跳不是快照,不该吞掉尚未收到的业务帧。
+                let _ = self.stream_tracker.lock().heartbeat(hb.seq, hb.ts);
+                false
+            }
+            ControlFrame::Heartbeat(None) => false, // seq 为 null:忽略
+            ControlFrame::Missed {
+                snapshot_seq,
+                sessions,
+            } => {
+                // 先记下抬高 snapshot_floor 之前的已投递序号,让随后触发的
+                // fetch_history_since 从 prev_seq 之后补拉 (prev_seq, snapshot_seq]
+                // 区间里错过的 per-session 事件;实时 WS 侧仍以 snapshot_seq 为 floor
+                // 丢弃延迟旧帧。
+                let prev_seq = {
+                    let mut tracker = self.stream_tracker.lock();
+                    let prev = tracker.last_seq();
+                    tracker.on_snapshot(snapshot_seq);
+                    prev
+                };
+                {
+                    let mut after = self.resync_after_seq.lock();
+                    *after = Some(after.map_or(prev_seq, |existing| existing.min(prev_seq)));
+                }
+                // 服务端给的会话列表快照先回灌,随后 fetch_history_since 补事件。
+                self.inject_snapshot_sessions(&sessions);
+                tracing::warn!(
+                    endpoint = %self.cfg.id,
+                    prev_seq,
+                    snapshot_seq,
+                    "stream.missed: raising snapshot floor and scheduling resync"
+                );
+                true
+            }
+        }
+    }
+
+    /// `stream.missed` 附带的 live session 快照 → `session.created` bus 事件。
+    /// dto.id 是 server_id,必须翻成 GUI 命名空间里的 local_id;未知 server 跳过。
+    fn inject_snapshot_sessions(&self, sessions: &[Value]) {
+        for dto in sessions {
+            let Some(server_id) = dto.get("id").and_then(Value::as_u64) else {
+                continue;
+            };
+            let local_id = self.session_id_map.lock().get(&server_id).copied();
+            let Some(local_id) = local_id else {
+                continue;
+            };
+            let mut payload = dto.clone();
+            payload["id"] = json!(local_id);
+            let _ = self.core_tx.send(CoreEvent::BusEvent {
+                id: local_id,
+                event_type: "session.created".into(),
+                payload,
+            });
+        }
+    }
+
+    /// `stream.missed` 触发的异步重同步。不在 handle_envelope 里 await,
+    /// 没有 Tokio reactor / 没有 `Arc<Self>` 时退化成标记,由 ws_loop 补拉。
+    fn schedule_resync(&self) {
+        {
+            let mut in_flight = self.resync_in_flight.lock();
+            if *in_flight {
+                return;
+            }
+            *in_flight = true;
+        }
+        let Some(me) = self.self_weak.lock().upgrade() else {
+            *self.resync_in_flight.lock() = false;
+            *self.resync_pending.lock() = true;
+            return;
+        };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            *self.resync_in_flight.lock() = false;
+            *self.resync_pending.lock() = true;
+            return;
+        };
+        handle.spawn(async move {
+            let from_ms = *me.last_event_ts_ms.lock();
+            if let Err(e) = me.fetch_history_since(from_ms).await {
+                tracing::warn!(
+                    endpoint = %me.cfg.id,
+                    error = %e,
+                    "stream.missed resync failed (will retry on reconnect)"
+                );
+                *me.resync_pending.lock() = true;
+            }
+            *me.resync_in_flight.lock() = false;
+        });
+    }
+
+    /// 断线 / lag 之后补拉事件。新版 host 用 `after_seq`(tracker 的 last_seq)
+    /// 精确定位错过的语义帧;响应没有 `latest_seq` / `cursor_seq` 时判为旧 host,
+    /// 降级成只有 `from` 毫秒游标的请求。`events` 反序列化成共享 `EventEnvelope`
+    /// 再走 handle_envelope,复用同一套 seq 去重 + CoreEvent 转换。
     async fn fetch_history_since(&self, from_ms: u64) -> Result<(), String> {
-        // pty_bytes 不在 history(§5.3)。这里捞回的主要是 meta + session.exited,
-        // 用于断线期间错过的状态变化。
-        // 没有特定 session id —— 协议 history 是 per-session 的;断线期间多个 session
-        // 都可能产生事件。简化起见暂时遍历当前 session_id_map(目前为空,因为我们
-        // 还没在 spawn 时填它)。Phase 11.4 引入完整 namespace 后这里再改。
-        let _ = from_ms;
-        Ok(())
+        // 先拷一份 server id 快照,避免注入事件时重入 session_id_map 锁。
+        let server_ids: Vec<u64> = self.session_id_map.lock().keys().copied().collect();
+        let resync_after = self.resync_after_seq.lock().take();
+        let after_seq_num = resync_after.unwrap_or_else(|| self.stream_tracker.lock().last_seq());
+        let after_seq = after_seq_num.to_string();
+        let from = from_ms.to_string();
+        let limit = "1000";
+        let mut errors = Vec::new();
+        let mut max_cursor_seq: u64 = 0;
+
+        for id in server_ids {
+            let path = format!("/api/v1/sessions/{id}/history");
+            let response = match self
+                .rest_get(
+                    &path,
+                    &[
+                        ("from", from.as_str()),
+                        ("after_seq", after_seq.as_str()),
+                        ("limit", limit),
+                    ],
+                )
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    // 旧 host 可能拒绝未知 query / 404 该 endpoint;降级到 from-only。
+                    if e.status.is_some() {
+                        tracing::debug!(
+                            legacy_fallback = "remote_history.from_only",
+                            endpoint = %self.cfg.id,
+                            server_id = id,
+                            error = %e,
+                            "seq-aware history rejected; falling back to legacy from cursor"
+                        );
+                    }
+                    match self
+                        .rest_get(&path, &[("from", from.as_str()), ("limit", limit)])
+                        .await
+                    {
+                        Ok(v) => v,
+                        Err(e) => {
+                            errors.push(format!("history for session {id}: {e}"));
+                            continue;
+                        }
+                    }
+                }
+            };
+            // 新 host 会带 latest_seq / cursor_seq;两者都没有 = 旧 host,
+            // 它的 `after_seq` 无效,用 from-only 再取一次以免漏事件。
+            let seq_aware =
+                response.get("latest_seq").is_some() || response.get("cursor_seq").is_some();
+            let response = if seq_aware {
+                response
+            } else {
+                tracing::debug!(
+                    legacy_fallback = "remote_history.from_only",
+                    endpoint = %self.cfg.id,
+                    server_id = id,
+                    "host has no seq cursors; refetching history with legacy from cursor"
+                );
+                match self
+                    .rest_get(&path, &[("from", from.as_str()), ("limit", limit)])
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        errors.push(format!("legacy history for session {id}: {e}"));
+                        continue;
+                    }
+                }
+            };
+            let events = response
+                .get("events")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let has_events = !events.is_empty();
+            for raw in events {
+                let env: EventEnvelope = match serde_json::from_value(raw) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        tracing::debug!(error = %e, "history event decode failed");
+                        continue;
+                    }
+                };
+                // 补拉不处理控制帧 —— 它们不属于 history,也避免重入 resync 死循环。
+                if classify_control_frame(&env).is_some() {
+                    continue;
+                }
+                if seq_aware {
+                    // seq 补拉模式:只过滤 <= after_seq_num 的已投递事件,允许
+                    // (after_seq_num, snapshot_seq] 区间里因 lag 错过的事件补回。
+                    if let Some(seq) = env.seq.filter(|_| !is_pty_frame(&env.r#type)) {
+                        if seq <= after_seq_num {
+                            continue;
+                        }
+                        max_cursor_seq = max_cursor_seq.max(seq);
+                    }
+                } else if env.ts > 0 && env.ts < from_ms {
+                    continue; // 旧 host 去重:早于当前毫秒游标的帧已投递过
+                }
+                if env.ts > 0 {
+                    let mut g = self.last_event_ts_ms.lock();
+                    if env.ts > *g {
+                        *g = env.ts;
+                    }
+                }
+                self.deliver_business_envelope(env);
+            }
+            if seq_aware && has_events {
+                if let Some(cursor) = response.get("cursor_seq").and_then(Value::as_u64) {
+                    max_cursor_seq = max_cursor_seq.max(cursor);
+                }
+            }
+        }
+
+        // 所有会话补拉完成后再统一抬高 snapshot_floor,避免会话 A 的高序号
+        // 在循环中途把会话 B 较低序号的补拉事件误杀。
+        if max_cursor_seq > 0 {
+            self.stream_tracker.lock().on_snapshot(max_cursor_seq);
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            if let Some(prev) = resync_after {
+                let mut after = self.resync_after_seq.lock();
+                *after = Some(after.map_or(prev, |existing| existing.min(prev)));
+            }
+            Err(errors.join("; "))
+        }
     }
 }
 
@@ -811,16 +1114,88 @@ impl Drop for RemoteTransport {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct EventEnvelope {
-    #[allow(dead_code)]
-    protocol_version: Option<String>,
-    #[allow(dead_code)]
-    schema_version: Option<u32>,
-    session_id: u64,
-    ts: u64,
-    r#type: String,
-    payload: Value,
+/// `kode.json/v1` 控制帧类型:session_id=0,不属于任何 session,必须先于
+/// `session_id_map` 的未知 sid 过滤处理。
+fn is_control_frame_type(typ: &str) -> bool {
+    typ == CONNECTION_HELLO_EVENT || typ == STREAM_HEARTBEAT_EVENT || typ == STREAM_MISSED_EVENT
+}
+
+/// PTY 字节帧不占语义 seq,也不进 history(§5.3)。
+fn is_pty_frame(typ: &str) -> bool {
+    typ == "pty_bytes" || typ == "shell.pty_bytes"
+}
+
+/// 控制帧解析结果(纯函数,便于单测)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ControlFrame {
+    Hello {
+        event_cursor: Option<u64>,
+    },
+    /// None = seq 为 null(旧 host / 无效心跳),忽略水位更新。
+    Heartbeat(Option<HeartbeatPayload>),
+    Missed {
+        snapshot_seq: u64,
+        sessions: Vec<Value>,
+    },
+}
+
+fn classify_control_frame(env: &EventEnvelope) -> Option<ControlFrame> {
+    let typ = env.r#type.as_str();
+    if !is_control_frame_type(typ) {
+        return None;
+    }
+    match typ {
+        t if t == CONNECTION_HELLO_EVENT => Some(ControlFrame::Hello {
+            event_cursor: hello_cursor(&env.payload, env.seq),
+        }),
+        t if t == STREAM_HEARTBEAT_EVENT => {
+            // 新版 payload 用共享 HeartbeatPayload;旧版只有外层 env.seq。
+            let hb = serde_json::from_value::<HeartbeatPayload>(env.payload.clone())
+                .ok()
+                .or_else(|| {
+                    env.seq.map(|seq| HeartbeatPayload {
+                        seq,
+                        ts: env
+                            .payload
+                            .get("ts")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(env.ts),
+                    })
+                });
+            Some(ControlFrame::Heartbeat(hb))
+        }
+        t if t == STREAM_MISSED_EVENT => {
+            let missed: Option<MissedPayload> = serde_json::from_value(env.payload.clone()).ok();
+            let snapshot_seq = missed
+                .as_ref()
+                .map(|m| m.snapshot_seq)
+                .or_else(|| env.payload.get("snapshot_seq").and_then(Value::as_u64))
+                .or(env.seq)?;
+            let sessions = missed
+                .as_ref()
+                .and_then(|m| m.snapshot.as_ref())
+                .and_then(|s| s.get("sessions"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            Some(ControlFrame::Missed {
+                snapshot_seq,
+                sessions,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// hello 水位:canonical `event_cursor` ?? 旧版 `event_seq` ?? 外层 `seq`。
+fn hello_cursor(payload: &Value, env_seq: Option<u64>) -> Option<u64> {
+    serde_json::from_value::<ProtocolHello>(payload.clone())
+        .ok()
+        .map(|h| h.event_cursor)
+        .filter(|c| *c > 0)
+        .or_else(|| payload.get("event_cursor").and_then(Value::as_u64))
+        .or_else(|| payload.get("event_seq").and_then(Value::as_u64))
+        .or(env_seq)
 }
 
 #[async_trait]
@@ -1207,5 +1582,506 @@ mod tests {
                 id: "myhost".into()
             }
         );
+    }
+
+    // ---- kode.json/v1 wire:共享 EventEnvelope + 控制帧 + seq 补拉闭环 ----
+
+    fn frame(typ: &str, session_id: u64, ts: u64, seq: Option<u64>, payload: Value) -> Value {
+        let mut v = json!({
+            "session_id": session_id,
+            "ts": ts,
+            "type": typ,
+            "payload": payload,
+        });
+        if let Some(s) = seq {
+            v["seq"] = json!(s);
+        }
+        v
+    }
+
+    /// 不设 self_weak:模拟 ws_loop 之外的同步调用,重同步退化成标记。
+    fn test_transport(base_url: &str) -> (RemoteTransport, mpsc::UnboundedReceiver<CoreEvent>) {
+        let cfg = RemoteConfig {
+            id: "unit".into(),
+            base_url: base_url.into(),
+            token: "t".into(),
+            reconnect_backoff_secs: vec![1],
+            ssh: None,
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        let t = RemoteTransport::new(cfg, tx, Arc::new(|| 42u64));
+        // 模拟 spawn 成功后的 server_id → local_id 映射
+        t.session_id_map.lock().insert(7, 42);
+        (t, rx)
+    }
+
+    fn dispatch(t: &RemoteTransport, v: Value) {
+        t.dispatch_event_text(&v.to_string());
+    }
+
+    fn drain(rx: &mut mpsc::UnboundedReceiver<CoreEvent>) -> Vec<CoreEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    struct HistoryServer {
+        base: String,
+        queries: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl HistoryServer {
+        fn queries(&self) -> Vec<String> {
+            self.queries.lock().unwrap().clone()
+        }
+    }
+
+    /// 极简本地 HTTP server:所有请求返回同一个 JSON body,记录 request line。
+    async fn start_history_server(body: Value) -> HistoryServer {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let queries = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let q = queries.clone();
+        let body = serde_json::to_string(&body).unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let q = q.clone();
+                let body = body.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]);
+                    if let Some(line) = request.lines().next() {
+                        q.lock().unwrap().push(line.to_string());
+                    }
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        HistoryServer {
+            base: format!("http://{addr}"),
+            queries,
+        }
+    }
+
+    #[test]
+    fn shared_event_envelope_parses_seq_fields_and_legacy_json() {
+        let env: EventEnvelope = serde_json::from_value(json!({
+            "protocol_version": "v1",
+            "schema_version": 2,
+            "seq": 42,
+            "session_id": 7,
+            "ts": 1000,
+            "type": "meta",
+            "upstream_seq": 9,
+            "node_id": "node-a",
+            "payload": {"title": "x"},
+            "future_extension": {"nested": true},
+        }))
+        .unwrap();
+        assert_eq!(env.protocol_version, "v1"); // 具体类型,不是 Option
+        assert_eq!(env.schema_version, 2);
+        assert_eq!(env.seq, Some(42));
+        assert_eq!(env.upstream_seq, Some(9));
+        assert_eq!(env.node_id.as_deref(), Some("node-a"));
+        assert_eq!(env.r#type, "meta");
+        assert_eq!(env.to_stream_envelope().upstream_seq, Some(9));
+
+        // 旧 host:没有 seq / upstream_seq / node_id / protocol_version / schema_version
+        let legacy: EventEnvelope = serde_json::from_value(json!({
+            "session_id": 7,
+            "ts": 1,
+            "type": "pty_bytes",
+            "payload": {"bytes_b64": ""},
+        }))
+        .unwrap();
+        assert_eq!(legacy.protocol_version, "v1");
+        assert_eq!(legacy.schema_version, 1);
+        assert_eq!(legacy.seq, None);
+        assert_eq!(legacy.upstream_seq, None);
+        assert_eq!(legacy.node_id, None);
+        assert_eq!(legacy.to_stream_envelope().seq, 0); // PTY 不占语义 seq
+    }
+
+    #[test]
+    fn classify_control_frame_distinguishes_hello_heartbeat_missed() {
+        let parse = |v: Value| -> EventEnvelope { serde_json::from_value(v).unwrap() };
+        let hello = parse(frame(
+            "connection.hello",
+            0,
+            10,
+            Some(12),
+            json!({"event_cursor": 12, "event_seq": 10, "protocol_version": 1}),
+        ));
+        assert_eq!(
+            classify_control_frame(&hello),
+            Some(ControlFrame::Hello {
+                event_cursor: Some(12)
+            })
+        );
+        let legacy_hello = parse(frame(
+            "connection.hello",
+            0,
+            10,
+            None,
+            json!({"event_seq": 5, "protocol_generation": 1}),
+        ));
+        assert_eq!(
+            classify_control_frame(&legacy_hello),
+            Some(ControlFrame::Hello {
+                event_cursor: Some(5)
+            })
+        );
+        let hb = parse(frame(
+            STREAM_HEARTBEAT_EVENT,
+            0,
+            20,
+            Some(20),
+            json!({"seq": 20, "ts": 20}),
+        ));
+        assert_eq!(
+            classify_control_frame(&hb),
+            Some(ControlFrame::Heartbeat(Some(HeartbeatPayload {
+                seq: 20,
+                ts: 20
+            })))
+        );
+        let null_seq_hb = parse(frame(STREAM_HEARTBEAT_EVENT, 0, 20, None, json!({})));
+        assert_eq!(
+            classify_control_frame(&null_seq_hb),
+            Some(ControlFrame::Heartbeat(None))
+        );
+        let missed = parse(frame(
+            STREAM_MISSED_EVENT,
+            0,
+            30,
+            Some(30),
+            json!({
+                "missed_count": 3,
+                "snapshot_seq": 30,
+                "reason": "broadcast_lagged",
+                "snapshot": {"sessions": [{"id": 7, "title": "snapshot"}]},
+            }),
+        ));
+        match classify_control_frame(&missed) {
+            Some(ControlFrame::Missed {
+                snapshot_seq,
+                sessions,
+            }) => {
+                assert_eq!(snapshot_seq, 30);
+                assert_eq!(sessions.len(), 1);
+                assert_eq!(sessions[0]["id"], 7);
+            }
+            other => panic!("unexpected control frame: {other:?}"),
+        }
+        let business = parse(frame("meta", 7, 40, Some(31), json!({})));
+        assert_eq!(classify_control_frame(&business), None);
+    }
+
+    #[test]
+    fn control_frames_rebase_watermark_and_filter_stale_frames() {
+        let (t, mut rx) = test_transport("http://127.0.0.1:1");
+        dispatch(
+            &t,
+            frame(
+                "connection.hello",
+                0,
+                1,
+                Some(10),
+                json!({"event_cursor": 10, "event_seq": 10}),
+            ),
+        );
+        assert_eq!(t.stream_tracker.lock().last_seq(), 10);
+        assert!(drain(&mut rx).is_empty()); // 控制帧不进 core_tx
+
+        dispatch(
+            &t,
+            frame("meta", 7, 1000, Some(10), json!({"title": "stale"})),
+        );
+        assert!(drain(&mut rx).is_empty(), "seq <= floor must be dropped");
+        dispatch(
+            &t,
+            frame("meta", 7, 1000, Some(11), json!({"title": "fresh"})),
+        );
+        assert_eq!(t.stream_tracker.lock().last_seq(), 11);
+        assert_eq!(drain(&mut rx).len(), 1);
+
+        // heartbeat 抬 last_seq,但不抬 snapshot_floor,也不动毫秒游标
+        dispatch(
+            &t,
+            frame(
+                STREAM_HEARTBEAT_EVENT,
+                0,
+                999999,
+                Some(20),
+                json!({"seq": 20, "ts": 999999}),
+            ),
+        );
+        assert_eq!(t.stream_tracker.lock().last_seq(), 20);
+        assert_eq!(*t.last_event_ts_ms.lock(), 1000);
+
+        // stream.missed:抬 floor、回灌 session 快照、请求重同步(无 weak → 标记)
+        dispatch(
+            &t,
+            frame(
+                STREAM_MISSED_EVENT,
+                0,
+                9999999,
+                Some(30),
+                json!({
+                    "missed_count": 2,
+                    "snapshot_seq": 30,
+                    "reason": "broadcast_lagged",
+                    "snapshot": {"sessions": [{"id": 7, "title": "snapshot"}]},
+                }),
+            ),
+        );
+        assert_eq!(t.stream_tracker.lock().last_seq(), 30);
+        assert!(*t.resync_pending.lock());
+        let snapshot_events = drain(&mut rx);
+        assert_eq!(snapshot_events.len(), 1);
+        match &snapshot_events[0] {
+            CoreEvent::BusEvent {
+                id,
+                event_type,
+                payload,
+            } => {
+                assert_eq!(*id, 42);
+                assert_eq!(event_type, "session.created");
+                assert_eq!(payload["id"], 42); // server_id 已翻成 local_id
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        dispatch(
+            &t,
+            frame("meta", 7, 1001, Some(29), json!({"title": "old"})),
+        );
+        assert!(
+            drain(&mut rx).is_empty(),
+            "post-snapshot stale seq must be dropped"
+        );
+        dispatch(
+            &t,
+            frame("meta", 7, 1002, Some(31), json!({"title": "new"})),
+        );
+        assert_eq!(drain(&mut rx).len(), 1);
+
+        // PTY 字节热路径:无 seq 放行,即便带上伪造 seq 也不消耗语义水位
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"ok");
+        dispatch(
+            &t,
+            frame("pty_bytes", 7, 1003, None, json!({"bytes_b64": b64})),
+        );
+        dispatch(
+            &t,
+            frame("pty_bytes", 7, 1004, Some(1), json!({"bytes_b64": b64})),
+        );
+        assert_eq!(t.stream_tracker.lock().last_seq(), 31);
+        let pty = drain(&mut rx);
+        assert_eq!(pty.len(), 2);
+        assert!(matches!(pty[0], CoreEvent::PtyBytes { id: 42, .. }));
+        assert_eq!(*t.last_event_ts_ms.lock(), 1004);
+    }
+
+    #[tokio::test]
+    async fn fetch_history_since_uses_after_seq_and_dedupes_replayed_events() {
+        let env = frame("meta", 7, 2000, Some(31), json!({"title": "backfilled"}));
+        let server = start_history_server(json!({
+            "events": [env],
+            "next_from": 2001,
+            "latest_seq": 31,
+            "cursor_seq": 31,
+        }))
+        .await;
+        let (t, mut rx) = test_transport(&server.base);
+        dispatch(
+            &t,
+            frame(
+                "connection.hello",
+                0,
+                100,
+                Some(10),
+                json!({"event_cursor": 10}),
+            ),
+        );
+        t.fetch_history_since(1500)
+            .await
+            .expect("seq-aware backfill ok");
+        let q = server.queries();
+        assert_eq!(q.len(), 1, "seq-aware host needs no fallback: {q:?}");
+        assert!(q[0].contains("after_seq=10"), "got {q:?}");
+        assert!(q[0].contains("from=1500"), "got {q:?}");
+        assert!(q[0].contains("limit=1000"), "got {q:?}");
+        let events = drain(&mut rx);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0],
+            CoreEvent::JsonlMeta { id: 42, title: Some(title), .. }
+                if title == "backfilled"
+        ));
+        assert_eq!(t.stream_tracker.lock().last_seq(), 31);
+        assert_eq!(*t.last_event_ts_ms.lock(), 2000);
+
+        // 同一批 history 再补一次:seq 31 <= snapshot_floor → 不重复投递
+        t.fetch_history_since(2000)
+            .await
+            .expect("idempotent backfill ok");
+        assert!(drain(&mut rx).is_empty(), "replayed seq must be deduped");
+    }
+
+    #[tokio::test]
+    async fn fetch_history_since_falls_back_to_from_on_legacy_host() {
+        let legacy_env = frame("session.status", 7, 800, None, json!({"status": "idle"}));
+        let server = start_history_server(json!({
+            "events": [legacy_env],
+            "next_from": 801,
+        }))
+        .await;
+        let (t, mut rx) = test_transport(&server.base);
+        dispatch(
+            &t,
+            frame("connection.hello", 0, 100, None, json!({"event_seq": 10})),
+        );
+        assert_eq!(t.stream_tracker.lock().last_seq(), 10);
+        t.fetch_history_since(500)
+            .await
+            .expect("legacy backfill ok");
+        let q = server.queries();
+        assert_eq!(
+            q.len(),
+            2,
+            "legacy host should be re-queried with from-only: {q:?}"
+        );
+        assert!(q[0].contains("after_seq=10"), "got {q:?}");
+        assert!(!q[1].contains("after_seq"), "got {q:?}");
+        assert!(q[1].contains("from=500"), "got {q:?}");
+        let events = drain(&mut rx);
+        assert_eq!(events.len(), 1, "events must not be injected twice");
+        assert!(matches!(
+            &events[0],
+            CoreEvent::BusEvent { event_type, .. } if event_type == "session.status"
+        ));
+        assert_eq!(t.stream_tracker.lock().last_seq(), 10); // 旧 host 不消耗语义 seq
+        assert_eq!(*t.last_event_ts_ms.lock(), 800);
+    }
+
+    #[tokio::test]
+    async fn fetch_history_since_reports_rest_errors() {
+        let (t, _rx) = test_transport("http://127.0.0.1:1");
+        let err = t
+            .fetch_history_since(0)
+            .await
+            .expect_err("unreachable endpoint");
+        assert!(err.contains("history for session 7"), "got {err}");
+    }
+
+    #[tokio::test]
+    async fn stream_missed_schedules_fetch_history_since() {
+        use std::time::Duration;
+        // 既有落在 (prev_seq=10, snapshot_seq=40] 区间里被 lag 吞掉的事件(seq=25),
+        // 也有 snapshot 之后的事件(seq=41),两者都必须被补拉找回。
+        let server = start_history_server(json!({
+            "events": [
+                frame("meta", 7, 2900, Some(25), json!({"title": "missed-during-lag"})),
+                frame("meta", 7, 3000, Some(41), json!({"title": "resynced"})),
+            ],
+            "next_from": 3001,
+            "latest_seq": 41,
+            "cursor_seq": 41,
+        }))
+        .await;
+        let (t, mut rx) = test_transport(&server.base);
+        let t = Arc::new(t);
+        register_self_weak(&t); // 允许 schedule_resync 拿 Arc<Self> 并 spawn
+        assert!(!*t.resync_pending.lock());
+        dispatch(
+            &t,
+            frame("connection.hello", 0, 1000, None, json!({"event_seq": 10})),
+        );
+        dispatch(
+            &t,
+            frame(
+                STREAM_MISSED_EVENT,
+                0,
+                2999,
+                Some(40),
+                json!({"missed_count": 1, "snapshot_seq": 40, "reason": "broadcast_lagged"}),
+            ),
+        );
+        for _ in 0..40 {
+            if !server.queries().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let q = server.queries();
+        assert_eq!(q.len(), 1, "resync should trigger one history fetch: {q:?}");
+        assert!(
+            q[0].contains("after_seq=10"),
+            "resync must query from pre-missed seq=10, not snapshot_seq=40: {q:?}"
+        );
+        let mut received = Vec::new();
+        for _ in 0..40 {
+            received.extend(drain(&mut rx));
+            if received.len() >= 2 && !*t.resync_in_flight.lock() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            received.len(),
+            2,
+            "resync must recover both missed (seq=25) and newer (seq=41) events: {received:?}"
+        );
+        assert_eq!(t.stream_tracker.lock().last_seq(), 41);
+        assert!(!*t.resync_pending.lock());
+        assert!(!*t.resync_in_flight.lock());
+        // 补拉完成后,<= 41 的过期实时 WS 帧仍应被丢弃
+        dispatch(
+            &t,
+            frame("meta", 7, 3001, Some(39), json!({"title": "stale-live"})),
+        );
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    #[tokio::test]
+    async fn fetch_history_since_does_not_drop_lower_seq_sibling_session() {
+        let server = start_history_server(json!({
+            "events": [
+                frame("session.status", 7, 1500, Some(35), json!({"status": "idle"})),
+                frame("session.status", 8, 1400, Some(22), json!({"status": "running"})),
+            ],
+            "next_from": 1501,
+            "latest_seq": 35,
+            "cursor_seq": 35,
+        }))
+        .await;
+        let (t, mut rx) = test_transport(&server.base);
+        t.session_id_map.lock().insert(8, 2);
+        dispatch(
+            &t,
+            frame("connection.hello", 0, 1000, None, json!({"event_seq": 10})),
+        );
+        t.fetch_history_since(0).await.expect("multi-session backfill ok");
+        let events = drain(&mut rx);
+        // 两个会话都会请求一次 mock server,各收到 session 7 (seq=35) 和 session 8 (seq=22);
+        // 关键是 session 8 的低序号 seq=22 不能被前一个会话的 cursor_seq=35 提前抬高 floor 而误杀。
+        assert!(
+            events.iter().any(|e| matches!(e, CoreEvent::BusEvent { id: 2, .. })),
+            "lower-seq sibling session event must be delivered: {events:?}"
+        );
+        assert_eq!(t.stream_tracker.lock().last_seq(), 35);
     }
 }

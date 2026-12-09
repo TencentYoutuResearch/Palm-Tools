@@ -1416,7 +1416,7 @@ pub async fn acp_session_action(
         .ok_or("ACP session unavailable")?;
     match action.as_str() {
         "history" => Ok(
-            serde_json::to_value(state.protocol_ctx.bus.history_for(id, 0, 2000))
+            serde_json::to_value(state.protocol_ctx.bus.history_for(id, 0, 2000, None))
                 .map_err(|e| e.to_string())?,
         ),
         "input" => {

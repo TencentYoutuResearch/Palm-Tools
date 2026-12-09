@@ -174,30 +174,71 @@ fn resolve_memory_root() -> PathBuf {
         .join(".kode-memory")
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// Outbound bridge event. Also deserializable so relay/sync-server/GUI
+/// consumers can share the exact same wire shape instead of private structs.
+/// Unknown fields are intentionally ignored ("The API only grows").
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventEnvelope {
-    pub protocol_version: &'static str,
+    #[serde(default = "default_wire_protocol_version")]
+    pub protocol_version: String,
+    #[serde(default = "default_schema_version")]
     pub schema_version: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
     pub session_id: SessionId,
     pub ts: u64,
     #[serde(rename = "type")]
     pub r#type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
     pub payload: Value,
+}
+
+fn default_wire_protocol_version() -> String {
+    "v1".to_string()
+}
+
+fn default_schema_version() -> u32 {
+    1
 }
 
 impl EventEnvelope {
     pub fn new(session_id: SessionId, typ: impl Into<String>, payload: Value) -> Self {
         Self {
-            protocol_version: "v1",
+            protocol_version: default_wire_protocol_version(),
             schema_version: 1,
             seq: None,
             session_id,
             ts: now_ms(),
             r#type: typ.into(),
+            upstream_seq: None,
+            node_id: None,
             payload,
         }
+    }
+
+    /// Projects the bridge wire event into the canonical L1 stream envelope.
+    /// PTY byte frames carry no semantic `seq`; they stay out of the JSON
+    /// protocol sequence chain and are represented with `seq = 0` here.
+    pub fn to_stream_envelope(&self) -> kode_protocol::StreamEnvelope {
+        let mut env = kode_protocol::StreamEnvelope::new(
+            self.seq.unwrap_or(0),
+            self.ts,
+            self.r#type.clone(),
+            self.payload.clone(),
+        )
+        .with_session(self.session_id.to_string());
+        env.protocol_version = self.protocol_version.clone();
+        env.schema_version = self.schema_version;
+        if let Some(node_id) = &self.node_id {
+            env = env.with_node(node_id.clone());
+        }
+        if let Some(upstream_seq) = self.upstream_seq {
+            env = env.with_upstream_seq(upstream_seq);
+        }
+        env
     }
 }
 
@@ -310,13 +351,28 @@ impl BridgeBus {
         )
     }
 
-    pub fn history_for(&self, id: SessionId, from: u64, limit: usize) -> Vec<EventEnvelope> {
+    /// Retained events of a session. `from` is the legacy inclusive timestamp
+    /// cursor; `after_seq` is the exclusive semantic sequence cursor used by
+    /// `stream.seq_history` consumers to backfill exactly what a lagged stream
+    /// missed. Both cursors can be combined.
+    pub fn history_for(
+        &self,
+        id: SessionId,
+        from: u64,
+        limit: usize,
+        after_seq: Option<u64>,
+    ) -> Vec<EventEnvelope> {
         self.history
             .lock()
             .get(&id)
             .map(|v| {
                 v.iter()
                     .filter(|e| e.ts >= from)
+                    .filter(|e| match (after_seq, e.seq) {
+                        (Some(after), Some(seq)) => seq > after,
+                        (Some(_), None) => true, // PTY bytes carry no semantic seq
+                        (None, _) => true,
+                    })
                     .take(limit)
                     .cloned()
                     .collect()
@@ -1679,6 +1735,7 @@ async fn kill_session(
 #[derive(Deserialize)]
 struct HistoryQuery {
     from: Option<u64>,
+    after_seq: Option<u64>,
     limit: Option<usize>,
 }
 
@@ -1714,16 +1771,33 @@ async fn get_history(
     Query(q): Query<HistoryQuery>,
 ) -> Json<Value> {
     let from = q.from.unwrap_or(0);
+    let limit = q.limit.unwrap_or(200).min(1000);
+    if q.after_seq.is_none() {
+        tracing::debug!(
+            legacy_fallback = "history.timestamp_cursor",
+            session_id = id,
+            "history request without after_seq; using legacy from timestamp cursor"
+        );
+    }
+    // Runtime-backed sessions use timestamp cursors only, so an `after_seq`
+    // backfill falls back to the existing `from` behavior there.
     let events = if ctx.runtimes.contains(id) {
-        ctx.runtimes
-            .history(id, from, q.limit.unwrap_or(200).min(1000))
-            .unwrap_or_default()
+        ctx.runtimes.history(id, from, limit).unwrap_or_default()
     } else {
-        ctx.bus
-            .history_for(id, from, q.limit.unwrap_or(200).min(1000))
+        ctx.bus.history_for(id, from, limit, q.after_seq)
     };
     let next_from = events.last().map(|e| e.ts + 1).unwrap_or(from);
-    Json(json!({ "events": events, "next_from": next_from }))
+    let latest_seq = ctx.bus.latest_seq();
+    let cursor_seq = events
+        .last()
+        .and_then(|e| e.seq)
+        .unwrap_or_else(|| q.after_seq.unwrap_or(0));
+    Json(json!({
+        "events": events,
+        "next_from": next_from,
+        "latest_seq": latest_seq,
+        "cursor_seq": cursor_seq
+    }))
 }
 
 /// Structured conversation transcript for a session, read from the backend's
@@ -2265,7 +2339,7 @@ fn answer_input(choice_index: u32) -> Vec<u8> {
 /// from a stale mobile card or a delayed normal message.
 fn pending_interaction(ctx: &Ctx, id: SessionId) -> Option<EventEnvelope> {
     ctx.bus
-        .history_for(id, 0, usize::MAX)
+        .history_for(id, 0, usize::MAX, None)
         .into_iter()
         .rev()
         .find(|event| {
@@ -2363,7 +2437,7 @@ pub async fn submit_question_answer(
     }
     let question = ctx
         .bus
-        .history_for(id, 0, usize::MAX)
+        .history_for(id, 0, usize::MAX, None)
         .into_iter()
         .rev()
         .find(|event| {
@@ -2500,7 +2574,7 @@ pub fn submit_plan_response_for(
 ) -> Result<(), String> {
     let pending = ctx
         .bus
-        .history_for(id, 0, usize::MAX)
+        .history_for(id, 0, usize::MAX, None)
         .into_iter()
         .rev()
         .find(|event| {
@@ -4084,35 +4158,48 @@ async fn ws_session(ctx: Arc<Ctx>, mut socket: WebSocket) {
     let mut rx = ctx.bus.subscribe();
     let initial_seq = ctx.bus.latest_seq();
     let mut tracker = kode_protocol::StreamTracker::new(initial_seq);
-    let active: Vec<SessionId> = hosted_sessions::live_unified_snapshots(&ctx)
-        .into_iter()
+    let snapshots: Vec<Value> = hosted_sessions::live_unified_snapshots(&ctx);
+    let active: Vec<SessionId> = snapshots
+        .iter()
         .filter_map(|s| s["local_id"].as_u64())
         .collect();
+    let features = [
+        "resize",
+        "backends",
+        "fs.list",
+        "fs.preview",
+        "git.status",
+        "git.diff",
+        "sessions.history",
+        "pty_bytes",
+        "memory",
+        kode_protocol::FEATURE_STREAM_HEARTBEAT,
+        kode_protocol::FEATURE_STREAM_MISSED,
+        kode_protocol::FEATURE_SEQ_HISTORY,
+        kode_protocol::FEATURE_PROTOCOL_SCHEMA,
+        kode_protocol::FEATURE_CURSOR_LEDGER,
+    ];
+    let mut hello_meta = kode_protocol::ProtocolHello::new(1)
+        .with_server("rust-bridge", env!("CARGO_PKG_VERSION"))
+        .with_features(features)
+        .with_capabilities([
+            kode_protocol::FEATURE_STREAM_HEARTBEAT,
+            kode_protocol::FEATURE_STREAM_MISSED,
+            kode_protocol::FEATURE_SEQ_HISTORY,
+        ])
+        .with_event_cursor(initial_seq);
+    if let Some(node_id) = ctx.node_hub.lock().upgrade().map(|hub| hub.node_id().to_string()) {
+        hello_meta = hello_meta.with_node_id(node_id);
+    }
     let mut hello = EventEnvelope::new(
         0,
-        "connection.hello",
-        json!({
-            "server_kind": "rust-bridge",
-            "server_version": env!("CARGO_PKG_VERSION"),
-            "protocol_generation": kode_protocol::PROTOCOL_GENERATION,
+        kode_protocol::CONNECTION_HELLO_EVENT,
+        hello_meta.into_value_with(json!({
+            // Legacy aliases retained for older Mobile / desktop clients.
+            "protocol_features": features,
             "event_seq": initial_seq,
             "active_sessions": active,
-            "protocol_features": [
-                "resize",
-                "backends",
-                "fs.list",
-                "fs.preview",
-                "git.status",
-                "git.diff",
-                "sessions.history",
-                "pty_bytes",
-                "memory",
-                kode_protocol::FEATURE_STREAM_HEARTBEAT,
-                kode_protocol::FEATURE_STREAM_MISSED,
-                kode_protocol::FEATURE_PROTOCOL_SCHEMA,
-                kode_protocol::FEATURE_CURSOR_LEDGER
-            ],
-        }),
+        })),
     );
     hello.seq = Some(initial_seq);
     if !ws_send(&mut socket, &hello).await {
@@ -4140,16 +4227,21 @@ async fn ws_session(ctx: Arc<Ctx>, mut socket: WebSocket) {
                 }
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     let snapshot_seq = ctx.bus.latest_seq();
-                    let active: Vec<SessionId> = hosted_sessions::live_unified_snapshots(&ctx)
-                        .into_iter()
+                    let live_snapshots: Vec<Value> = hosted_sessions::live_unified_snapshots(&ctx);
+                    let active: Vec<SessionId> = live_snapshots
+                        .iter()
                         .filter_map(|s| s["local_id"].as_u64())
+                        .collect();
+                    let sessions: Vec<Value> = live_snapshots
+                        .into_iter()
+                        .map(|mut s| s["dto"].take())
                         .collect();
                     let missed = tracker.on_lagged(
                         skipped,
                         snapshot_seq,
                         "broadcast_lagged",
                         Some(active),
-                        None,
+                        Some(json!({ "sessions": sessions })),
                     );
                     let mut env = EventEnvelope::new(
                         0,

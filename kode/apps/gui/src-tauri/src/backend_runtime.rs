@@ -146,7 +146,7 @@ async fn publish(
         native.insert(key.clone(), id);
         let events: Vec<_> = ctx
             .bus
-            .history_for(id, 0, 1000)
+            .history_for(id, 0, 1000, None)
             .into_iter()
             .filter(|event| kode_bridge::runtime::EVENT_KINDS.contains(&event.r#type.as_str()))
             .filter_map(|event| {

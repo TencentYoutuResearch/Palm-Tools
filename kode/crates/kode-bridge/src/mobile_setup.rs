@@ -120,7 +120,7 @@ fn history(ctx: &Ctx, payload: &Value) -> (u16, Value) {
             }
         }
     } else {
-        ctx.bus.history_for(id, from, usize::MAX)
+        ctx.bus.history_for(id, from, usize::MAX, None)
     };
     let mut events: Vec<EventEnvelope> = events
         .into_iter()

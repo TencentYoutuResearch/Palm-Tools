@@ -14,6 +14,8 @@ paths:
 
 # kode 远程协议(v1)
 
+> **L1/L2 权威声明**：本文只规范各自 L3 业务端点与鉴权模型；所有 L1/L2 公共信封（`StreamEnvelope`/`upstream_seq`）、握手（`ProtocolHello`）、流控（`stream.heartbeat` / `stream.missed` / `StreamTracker`）与 `after_seq` 历史补拉，一律以 [`.specops/specs/json-protocol-stack.md`](./json-protocol-stack.md) 与 `crates/kode-protocol` 为唯一权威。本文不重复、不覆盖这些公共契约，也不删改原有业务细节。
+
 > **目标读者**:Rust 桥(`apps/gui/src-tauri/src/bridge/`)与 Go server(`kode-server-go`)的实现者,以及 Flutter App(`kode-mobile`)的调用方。
 >
 > **本文是契约**。两端独立实现、互为黑盒,但都按本文实现。**任何不一致都是 bug**。

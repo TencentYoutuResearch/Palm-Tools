@@ -274,6 +274,108 @@ pub fn transition_message(current: &Status, evidence: TransitionEvidence) -> Tra
     }
 }
 
+/// Bot task board status (`bot_task_update` and the workbench task view).
+///
+/// Shared with the extension API so Rust, TypeScript and Dart consumers do not
+/// invent their own spellings of the same six states.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BotTaskStatus {
+    Planned,
+    InProgress,
+    Waiting,
+    NeedsUser,
+    Done,
+    Cancelled,
+}
+
+impl BotTaskStatus {
+    pub const ALL: [Self; 6] = [
+        Self::Planned,
+        Self::InProgress,
+        Self::Waiting,
+        Self::NeedsUser,
+        Self::Done,
+        Self::Cancelled,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::InProgress => "in_progress",
+            Self::Waiting => "waiting",
+            Self::NeedsUser => "needs_user",
+            Self::Done => "done",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_str(raw: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|status| status.as_str() == raw)
+    }
+}
+
+/// What a bot task is tracking: work, a plan awaiting approval, or a drafted
+/// outbound message awaiting the user.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BotTaskKind {
+    Task,
+    Plan,
+    Outbound,
+}
+
+impl BotTaskKind {
+    pub const ALL: [Self; 3] = [Self::Task, Self::Plan, Self::Outbound];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Task => "task",
+            Self::Plan => "plan",
+            Self::Outbound => "outbound",
+        }
+    }
+
+    pub fn from_str(raw: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|kind| kind.as_str() == raw)
+    }
+}
+
+/// Lifecycle of one bot watch run, as shown in the workbench run feed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BotWatchRunStatus {
+    Starting,
+    Running,
+    NeedsUser,
+    Completed,
+    Failed,
+}
+
+impl BotWatchRunStatus {
+    pub const ALL: [Self; 5] = [
+        Self::Starting,
+        Self::Running,
+        Self::NeedsUser,
+        Self::Completed,
+        Self::Failed,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Running => "running",
+            Self::NeedsUser => "needs_user",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn from_str(raw: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|status| status.as_str() == raw)
+    }
+}
+
 /// Three-cursor notification and retention ledger per `(node_id, session_id)`.
 ///
 /// Modeled on `news / seen / noted` monotonic sequence arithmetic:
@@ -457,6 +559,35 @@ mod tests {
         let b = CursorState::new("local", "s2", 10, 9, 8);
         assert_eq!(retention_cutoff(&[a, b], 10), 4);
         assert_eq!(retention_cutoff(&[], 10), 0);
+    }
+
+    #[test]
+    fn bot_domain_enums_round_trip_their_wire_strings() {
+        use crate::state::{BotTaskKind, BotTaskStatus, BotWatchRunStatus};
+        assert_eq!(
+            BotTaskStatus::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+            ["planned", "in_progress", "waiting", "needs_user", "done", "cancelled"]
+        );
+        assert_eq!(
+            BotTaskKind::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+            ["task", "plan", "outbound"]
+        );
+        assert_eq!(
+            BotWatchRunStatus::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+            ["starting", "running", "needs_user", "completed", "failed"]
+        );
+        for status in BotTaskStatus::ALL {
+            assert_eq!(BotTaskStatus::from_str(status.as_str()), Some(status));
+            assert_eq!(serde_json::to_value(status).unwrap(), serde_json::json!(status.as_str()));
+            assert_eq!(serde_json::from_value::<BotTaskStatus>(serde_json::json!(status.as_str())).unwrap(), status);
+        }
+        for kind in BotTaskKind::ALL {
+            assert_eq!(BotTaskKind::from_str(kind.as_str()), Some(kind));
+        }
+        for status in BotWatchRunStatus::ALL {
+            assert_eq!(BotWatchRunStatus::from_str(status.as_str()), Some(status));
+        }
+        assert_eq!(BotTaskStatus::from_str("unknown"), None);
     }
 
     #[test]

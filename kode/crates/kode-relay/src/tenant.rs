@@ -261,10 +261,20 @@ impl SessionIndex {
             return None;
         }
         let cloud_id = self.cloud_id(boot_id, local_session_id)?;
+        if event.seq.is_none() {
+            tracing::debug!(
+                legacy_fallback = "agent_envelope.without_seq",
+                event_type = %event.kind,
+                "legacy desktop event without seq; upstream_seq omitted"
+            );
+        }
         let mut envelope = CloudEnvelope {
             protocol_version: event.protocol_version,
             schema_version: event.schema_version,
+            // `Device::publish` allocates the relay-local seq; keep the desktop
+            // BridgeBus cursor in `upstream_seq` so phones can reconcile it.
             seq: None,
+            upstream_seq: event.seq,
             session_id: cloud_id,
             ts: event.ts,
             kind: event.kind,
@@ -311,6 +321,7 @@ impl SessionIndex {
                     protocol_version: event.protocol_version,
                     schema_version: event.schema_version,
                     seq: None,
+                    upstream_seq: event.seq,
                     session_id: cloud_id,
                     ts: event.ts,
                     kind: event.kind,
@@ -380,10 +391,18 @@ mod tests {
         AgentEnvelope {
             protocol_version: "v1".into(),
             schema_version: 1,
+            seq: None,
             session_id: local,
             ts: 5,
             kind: kind.into(),
             payload,
+        }
+    }
+
+    fn event_with_seq(local: u64, kind: &str, payload: Value, seq: u64) -> AgentEnvelope {
+        AgentEnvelope {
+            seq: Some(seq),
+            ..event(local, kind, payload)
         }
     }
 
@@ -446,5 +465,84 @@ mod tests {
 
         index.translate("boot", 4, event(4, "session.exited", json!({})));
         assert!(index.live(id).is_none());
+    }
+
+    #[test]
+    fn desktop_seq_becomes_upstream_seq_and_relay_seq_stays_unassigned() {
+        let mut index = SessionIndex::default();
+        index.apply_snapshot("boot", vec![session(4, "old")], 1);
+        let id = index.cloud_id("boot", 4).unwrap();
+
+        let sequenced = index
+            .translate(
+                "boot",
+                4,
+                event_with_seq(4, "message", json!({"text": "hi"}), 91),
+            )
+            .unwrap();
+        assert_eq!(sequenced.upstream_seq, Some(91));
+        assert_eq!(sequenced.seq, None, "Device::publish assigns the relay seq");
+        assert_eq!(sequenced.session_id, id);
+
+        let legacy = index
+            .translate("boot", 4, event(4, "meta", json!({"model": "m1"})))
+            .unwrap();
+        assert_eq!(legacy.upstream_seq, None, "old agents omit seq");
+        assert_eq!(legacy.seq, None);
+        assert_eq!(index.live(id).unwrap().dto["model"], "m1");
+
+        // PTY byte frames stay off the phone wire even if they carry a seq.
+        let pty = event_with_seq(4, "pty_bytes", json!({}), 92);
+        assert!(index.translate("boot", 4, pty).is_none());
+        assert!(index
+            .translate("boot", 4, event(4, "shell.pty_bytes", json!({})))
+            .is_none());
+
+        let created = index
+            .translate(
+                "boot",
+                4,
+                event_with_seq(4, "session.created", json!({"id": 4, "title": "new"}), 93),
+            )
+            .unwrap();
+        assert_eq!(created.upstream_seq, Some(93));
+        assert_eq!(created.payload["id"], json!(id));
+        assert_eq!(index.live(id).unwrap().dto["title"], "new");
+        let updated = index
+            .translate(
+                "boot",
+                4,
+                event_with_seq(4, "session.updated", json!({"id": 999}), 94),
+            )
+            .unwrap();
+        assert_eq!(updated.upstream_seq, Some(94));
+        assert_eq!(updated.payload["id"], json!(id));
+        assert_eq!(index.live(id).unwrap().dto["id"], json!(id));
+    }
+
+    #[test]
+    fn history_pages_preserve_desktop_seq_without_touching_relay_seq() {
+        let mut index = SessionIndex::default();
+        index.apply_snapshot("boot", vec![session(4, "old")], 1);
+        let id = index.cloud_id("boot", 4).unwrap();
+        let events = index.translate_history(
+            id,
+            &[
+                json!({"session_id": 4, "ts": 1, "type": "message", "payload": {}, "seq": 95}),
+                json!({"session_id": 4, "ts": 2, "type": "message", "payload": {}}),
+                json!({"session_id": 4, "ts": 3, "type": "pty_bytes", "payload": {}, "seq": 96}),
+                json!({"session_id": 4, "ts": 4, "type": "session.status", "payload": {}}),
+                json!({"session_id": 4, "ts": 5, "type": "session.updated",
+                       "payload": {"id": 777}, "seq": 97}),
+            ],
+        );
+        assert_eq!(events.len(), 3, "PTY and session.status pages stay dropped");
+        assert!(events.iter().all(|event| event.seq.is_none()));
+        assert_eq!(events[0].upstream_seq, Some(95));
+        assert_eq!(events[1].upstream_seq, None);
+        assert_eq!(events[2].upstream_seq, Some(97));
+        assert_eq!(events[2].kind, "session.updated");
+        assert_eq!(events[2].payload["id"], json!(id));
+        assert!(events.iter().all(|event| event.session_id == id));
     }
 }

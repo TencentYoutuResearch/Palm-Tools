@@ -19,6 +19,7 @@ use super::{
     Error, Gateway, Result,
 };
 use chrono::{DateTime, Local, TimeZone};
+use kode_protocol::BotWatchRunStatus as RunStatus;
 use crate::messaging::Hub;
 use axum::{
     extract::{Query, State},
@@ -47,6 +48,12 @@ const START_PATIENCE: usize = 5;
 const CATCH_UP_MS: i64 = 12 * 3_600_000;
 /// How often stalled and late tasks, and held notifications, are looked at.
 const TASK_CHECK: Duration = Duration::from_secs(60);
+/// Wire spellings of the shared bot watch run lifecycle (store.rs stays untouched).
+const RUN_STARTING: &str = RunStatus::Starting.as_str();
+const RUN_RUNNING: &str = RunStatus::Running.as_str();
+const RUN_NEEDS_USER: &str = RunStatus::NeedsUser.as_str();
+const RUN_COMPLETED: &str = RunStatus::Completed.as_str();
+const RUN_FAILED: &str = RunStatus::Failed.as_str();
 
 /// Shared between the dispatcher and the API.
 pub struct Signals {
@@ -63,12 +70,26 @@ impl Default for Signals {
     }
 }
 impl Signals {
-    pub(super) fn changed(&self) {
-        self.revision.send_modify(|r| *r += 1);
+    /// Bump the viewer revision and publish a lightweight semantic event so
+    /// bridge consumers can tell that the board changed without polling.
+    pub(super) fn changed(&self, hub: &Hub) {
+        let mut revision = 0;
+        self.revision.send_modify(|r| {
+            *r += 1;
+            revision = *r;
+        });
+        // The revision sender's lock is released before touching the bus.
+        if let Some(ctx) = hub.ctx.upgrade() {
+            ctx.bus.emit(crate::EventEnvelope::new(
+                0,
+                "bot.board.updated",
+                json!({"revision": revision, "event_cursor": hub.ext.store.latest_seq()}),
+            ));
+        }
     }
-    fn reload(&self) {
+    fn reload(&self, hub: &Hub) {
         self.dirty.store(true, Ordering::Relaxed);
-        self.changed();
+        self.changed(hub);
         self.wake.notify_one();
     }
 }
@@ -249,7 +270,7 @@ fn recover(hub: &Hub, state: &mut Dispatcher) {
                 state.busy.entry(run.bot.clone()).or_default().push((workspace.into(), None));
             }
         } else if crate::now_ms().saturating_sub(run.started) > 120_000 {
-            let _ = hub.ext.store.finish_run(&run.id, "failed", "", Some("Kode 重启时这次运行没有在继续"));
+            let _ = hub.ext.store.finish_run(&run.id, RUN_FAILED, "", Some("Kode 重启时这次运行没有在继续"));
         }
     }
 }
@@ -370,25 +391,25 @@ fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, topic: &str, p
     let outcome = match topic {
         "session.turn_completed" if payload["outcome"] == "idle" => {
             let summary: String = payload["final_message"]["text"].as_str().unwrap_or_default().chars().take(SUMMARY_CHARS).collect();
-            let _ = store.finish_run(&run.id, "completed", &summary, None);
+            let _ = store.finish_run(&run.id, RUN_COMPLETED, &summary, None);
             if let Some(name) = report.filter(|_| !summary.trim().is_empty()) {
                 report_to_main(hub, run, &name, &summary);
             }
-            Some(("completed", summary))
+            Some((RUN_COMPLETED, summary))
         }
         "session.turn_completed" | "session.exited" => {
-            let _ = store.finish_run(&run.id, "failed", "", Some("运行会话提前结束了"));
-            Some(("failed", String::new()))
+            let _ = store.finish_run(&run.id, RUN_FAILED, "", Some("运行会话提前结束了"));
+            Some((RUN_FAILED, String::new()))
         }
         "session.awaiting" => {
-            let _ = store.set_run_status(&run.id, "needs_user");
-            notify(hub, run, "needs_user", payload["summary"].as_str().unwrap_or("伙伴需要你确认一下"), &policy);
-            hub.ext.watches.changed();
+            let _ = store.set_run_status(&run.id, RUN_NEEDS_USER);
+            notify(hub, run, RUN_NEEDS_USER, payload["summary"].as_str().unwrap_or("伙伴需要你确认一下"), &policy);
+            hub.ext.watches.changed(hub);
             return;
         }
         "session.awaiting_cleared" => {
-            let _ = store.set_run_status(&run.id, "running");
-            hub.ext.watches.changed();
+            let _ = store.set_run_status(&run.id, RUN_RUNNING);
+            hub.ext.watches.changed(hub);
             return;
         }
         _ => None,
@@ -396,7 +417,7 @@ fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, topic: &str, p
     if let Some((status, summary)) = outcome {
         state.settle(&run.bot, run.workspace.as_deref());
         notify(hub, run, status, &summary, &policy);
-        hub.ext.watches.changed();
+        hub.ext.watches.changed(hub);
         // A batch held back while this run worked may go now; in the main
         // conversation that is every watch of the bot.
         let main = in_main(hub, run);
@@ -426,7 +447,7 @@ fn report_to_main(hub: &Hub, run: &RunRecord, watch: &str, summary: &str) {
 fn notify(hub: &Hub, run: &RunRecord, status: &str, text: &str, policy: &str) {
     let wanted = match policy {
         "always" => true,
-        "attention" => status != "completed",
+        "attention" => status != RUN_COMPLETED,
         _ => false,
     };
     if !wanted {
@@ -434,8 +455,8 @@ fn notify(hub: &Hub, run: &RunRecord, status: &str, text: &str, policy: &str) {
     }
     let name = super::attention::bot_name(hub, &run.bot);
     let (title, severity) = match status {
-        "completed" => (format!("{name} 完成了一次关注任务"), "success"),
-        "needs_user" => (format!("{name} 在等你处理"), "warning"),
+        RUN_COMPLETED => (format!("{name} 完成了一次关注任务"), "success"),
+        RUN_NEEDS_USER => (format!("{name} 在等你处理"), "warning"),
         _ => (format!("{name} 的关注任务没有完成"), "error"),
     };
     super::attention::notify(hub, &run.bot, title, text, severity, run.session_id);
@@ -467,7 +488,7 @@ async fn fire(hub: &Arc<Hub>, state: &mut Dispatcher) {
             Ok(workspace) => state.busy.entry(bot).or_default().push((workspace, None)),
             Err(e) => tracing::warn!(error=%e, watch=%id, "bot watch run did not start"),
         }
-        hub.ext.watches.changed();
+        hub.ext.watches.changed(hub);
     }
 }
 
@@ -510,7 +531,7 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
         id: run_id.clone(),
         watch_id: watch.into(),
         bot: bot_id.into(),
-        status: "starting".into(),
+        status: RUN_STARTING.into(),
         trigger: json!({"events":events.iter().map(|(t, p)| json!({"topic":t,"summary":watch_spec::describe(t, p)})).collect::<Vec<_>>(),"dropped":dropped}),
         session_id: None,
         session_uuid: None,
@@ -530,7 +551,7 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
         Ok(prepared) => prepared,
         Err(e) => {
             store.insert_run(&run)?;
-            store.finish_run(&run_id, "failed", "", Some(&e.to_string()))?;
+            store.finish_run(&run_id, RUN_FAILED, "", Some(&e.to_string()))?;
             return Err(e);
         }
     };
@@ -575,7 +596,7 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
             Ok(workspace)
         }
         Err(e) => {
-            store.finish_run(&run_id, "failed", "", Some(&e.to_string()))?;
+            store.finish_run(&run_id, RUN_FAILED, "", Some(&e.to_string()))?;
             Err(e)
         }
     }
@@ -687,8 +708,8 @@ pub(super) async fn publish(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(req)
         return Err(Error(StatusCode::BAD_REQUEST, format!("payload must be an object under {MAX_PUBLISH_BYTES} bytes")));
     }
     let topic = format!("{}/{}", caller.extension, req.name);
-    hub.ext.append(0, &topic, payload)?;
-    Ok(Json(json!({"topic":topic})))
+    let event = hub.ext.append(0, &topic, payload)?;
+    Ok(Json(json!({"topic":topic,"seq":event.seq,"ts":event.ts})))
 }
 
 #[derive(Deserialize)]
@@ -718,8 +739,8 @@ pub(super) async fn workbench_publish(
     if !payload.is_object() || payload.to_string().len() > MAX_PUBLISH_BYTES {
         return Err(Error(StatusCode::BAD_REQUEST, format!("payload must be an object under {MAX_PUBLISH_BYTES} bytes")));
     }
-    hub.ext.append(0, &req.topic, payload)?;
-    Ok(Json(json!({"topic": req.topic})))
+    let event = hub.ext.append(0, &req.topic, payload)?;
+    Ok(Json(json!({"topic": req.topic,"seq":event.seq,"ts":event.ts})))
 }
 
 #[derive(Deserialize)]
@@ -753,6 +774,8 @@ pub(super) fn view(hub: &Hub, bot: Option<&str>) -> anyhow::Result<Value> {
         "tasks": super::tasks::view(hub, bot)?,
         "unseen": unseen,
         "topics": watch_spec::BUILTIN_TOPICS,
+        "protocol": kode_protocol::PROTOCOL_NAME,
+        "event_cursor": store.latest_seq(),
     }))
 }
 
@@ -832,11 +855,11 @@ pub(super) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
         }
         Change::Seen { bot } => {
             store.mark_runs_seen(&bot)?;
-            hub.ext.watches.changed();
+            hub.ext.watches.changed(hub);
             return Ok(view(hub, None)?);
         }
     }
-    hub.ext.watches.reload();
+    hub.ext.watches.reload(hub);
     let mut view = view(hub, None)?;
     if let Some(id) = saved {
         view["saved"] = json!(id);

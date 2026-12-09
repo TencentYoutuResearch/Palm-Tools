@@ -1868,6 +1868,15 @@ async fn protocol_schema_and_node_metadata_are_discoverable() {
         .unwrap();
     assert_eq!(node["protocol_version"], 1);
     assert_eq!(node["protocol_generation"], kode_protocol::PROTOCOL_GENERATION);
+    assert_eq!(node["protocol"], kode_protocol::PROTOCOL_NAME);
+    assert_eq!(node["server_kind"], "rust-bridge");
+    assert_eq!(node["node_id"], "schema-node");
+    assert!(node["event_cursor"].is_u64());
+    assert!(node["features"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(kode_protocol::FEATURE_SEQ_HISTORY)));
+    assert!(node["capabilities"].is_array());
     assert_eq!(node["stream_heartbeat"], true);
     assert_eq!(node["stream_missed"], true);
     assert_eq!(node["cursor_ledger"], true);
@@ -1921,6 +1930,15 @@ async fn bridge_ws_emits_stream_missed_when_bus_lags() {
     let hello: Value = serde_json::from_str(&hello_raw).unwrap();
     assert_eq!(hello["type"], "connection.hello");
     assert_eq!(hello["payload"]["protocol_generation"], kode_protocol::PROTOCOL_GENERATION);
+    assert_eq!(hello["payload"]["protocol"], kode_protocol::PROTOCOL_NAME);
+    assert_eq!(hello["payload"]["protocol_version"], 1);
+    assert_eq!(hello["payload"]["server_kind"], "rust-bridge");
+    assert!(hello["payload"]["event_cursor"].is_u64());
+    assert_eq!(hello["payload"]["event_seq"], hello["payload"]["event_cursor"]);
+    assert!(hello["payload"]["features"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(kode_protocol::FEATURE_SEQ_HISTORY)));
     let features = hello["payload"]["protocol_features"].as_array().unwrap();
     assert!(features.iter().any(|v| v == kode_protocol::FEATURE_STREAM_HEARTBEAT));
     assert!(features.iter().any(|v| v == kode_protocol::FEATURE_STREAM_MISSED));
@@ -1952,6 +1970,10 @@ async fn bridge_ws_emits_stream_missed_when_bus_lags() {
     let missed = missed_frame.expect("lagged bridge WS client must receive stream.missed");
     assert!(missed["payload"]["missed_count"].as_u64().unwrap() > 0);
     assert!(missed["payload"]["snapshot_seq"].as_u64().unwrap() >= 400);
+    assert!(
+        missed["payload"]["snapshot"]["sessions"].is_array(),
+        "stream.missed must carry a real session snapshot"
+    );
     task.abort();
 }
 

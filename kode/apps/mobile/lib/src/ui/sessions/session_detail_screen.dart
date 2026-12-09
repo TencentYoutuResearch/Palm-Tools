@@ -125,6 +125,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   bool _historyLoaded = false;
   String? _historyError;
   int _lastTs = 0;
+  bool _reloadingAfterMiss = false;
 
   /// ListView 控制器,加载完历史 / 收到新事件时自动滚到底
   final _scrollCtrl = ScrollController();
@@ -351,6 +352,19 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     }
   }
 
+  /// `stream.missed` 的 sessionId 是 0,必须在会话过滤前拦下:bus lag 可能吞掉
+  /// 正在看的会话的增量消息,靠一次历史补拉把它们找回来。只是重放历史,不动
+  /// `_pendingEvents` / `_flushLive` 的批处理时序。
+  Future<void> _reconcileAfterMissedStream() async {
+    if (_reloadingAfterMiss || !mounted) return;
+    _reloadingAfterMiss = true;
+    try {
+      await _loadHistory();
+    } finally {
+      _reloadingAfterMiss = false;
+    }
+  }
+
   void _scrollToBottom({bool animate = true}) {
     final request = ++_scrollRequestGeneration;
     unawaited(_convergeToBottom(request, animate: animate));
@@ -408,7 +422,13 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       ev,
     ) {
       ev.whenData((env) {
-        if (!mounted || env.sessionId != widget.sessionId) return;
+        if (!mounted) return;
+        // 控制帧 sessionId 为 0;在会话过滤之前处理,否则当前会话丢消息。
+        if (env.type == 'stream.missed') {
+          unawaited(_reconcileAfterMissedStream());
+          return;
+        }
+        if (env.sessionId != widget.sessionId) return;
         // Only semantic events handled by the transcript reducer need a frame.
         const immediate = {
           'session.status',

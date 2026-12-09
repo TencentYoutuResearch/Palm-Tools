@@ -242,5 +242,9 @@ fn handle_frame(
         AgentFrame::Ping => {
             let _ = tx.send(ServerFrame::Pong);
         }
+        AgentFrame::Heartbeat { .. } => {
+            // Optional desktop liveness watermark: last_seen_ms was refreshed
+            // above, and the mobile heartbeat is driven by StreamTracker.
+        }
     }
 }

@@ -20,10 +20,18 @@ export function registerSharedSessionApi(ctx, backend) {
         if (!Number.isSafeInteger(from) || from < 0) return send(400, { error: 'Invalid history cursor' })
         const wait = query.has('wait_ms') ? Number(query.get('wait_ms')) : 0
         if (!Number.isSafeInteger(wait) || wait < 0 || wait > 10000) return send(400, { error: 'Invalid history wait' })
+        // Newer Hosts replay by exclusive semantic seq; omit the parameter
+        // entirely so the legacy URL (and old Hosts) stay byte-for-byte intact.
+        const afterSeqRaw = query.get('after_seq')
+        let afterSeq
+        if (afterSeqRaw !== null) {
+          afterSeq = Number(afterSeqRaw)
+          if (!afterSeqRaw.trim() || !Number.isSafeInteger(afterSeq) || afterSeq < 0) return send(400, { error: 'Invalid history seq cursor' })
+        }
         const stop = new AbortController(), cancel = () => stop.abort()
         res.once('close', cancel)
         try {
-          const value = await backend.call(`/api/v1/messaging/runtime/history?id=${id}${from ? `&from=${from}` : ''}${wait ? `&wait_ms=${wait}` : ''}`, undefined, stop.signal)
+          const value = await backend.call(`/api/v1/messaging/runtime/history?id=${id}${from ? `&from=${from}` : ''}${wait ? `&wait_ms=${wait}` : ''}${afterSeq === undefined ? '' : `&after_seq=${afterSeq}`}`, undefined, stop.signal)
           if (!res.destroyed) return send(200, value)
         } finally { res.off('close', cancel) }
       }

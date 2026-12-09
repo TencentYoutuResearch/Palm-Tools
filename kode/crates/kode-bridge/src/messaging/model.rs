@@ -90,8 +90,11 @@ pub struct Event {
     pub seq: u64,
     pub message: Message,
 }
+/// Peer link frames are inbound events on an evolving wire: unknown fields
+/// are ignored so a newer node adding optional fields never breaks an older
+/// one. Strict `deny_unknown_fields` stays on command/addressing types above.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum Frame {
     DeliveryBatch { entries: Vec<super::delivery::DeliveryEvent> },
     DeliveryAck { through: u64 },
@@ -114,5 +117,11 @@ pub enum Frame {
         id: String,
         status: Status,
         detail: Option<String>,
+    },
+    /// Lightweight v2 keepalive driven by `kode_protocol::HeartbeatPayload`.
+    /// Negotiated via `stream.heartbeat`; v1 keeps resending the directory.
+    Heartbeat {
+        seq: u64,
+        ts: u64,
     },
 }

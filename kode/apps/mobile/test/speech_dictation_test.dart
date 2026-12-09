@@ -123,8 +123,12 @@ class _FakeApiClient extends ApiClient {
   Future<List<SessionDto>> listSessions() async => const [];
 
   @override
-  Future<List<Envelope>> getHistory(int id, {int? fromMs, int? limit}) async =>
-      const [];
+  Future<List<Envelope>> getHistory(
+    int id, {
+    int? fromMs,
+    int? limit,
+    int? afterSeq,
+  }) async => const [];
 
   @override
   Future<InputDispatchReceipt> sendInputText(int id, String text) async {

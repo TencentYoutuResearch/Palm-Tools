@@ -10,25 +10,39 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
+use kode_protocol::{BotTaskKind, BotTaskStatus};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub const STATUSES: &[&str] = &["planned", "in_progress", "waiting", "needs_user", "done", "cancelled"];
-const KINDS: &[&str] = &["task", "plan", "outbound"];
+/// Generated from the shared protocol enum so every runtime agrees on the wire.
+pub const STATUSES: &[&str] = &[
+    BotTaskStatus::Planned.as_str(),
+    BotTaskStatus::InProgress.as_str(),
+    BotTaskStatus::Waiting.as_str(),
+    BotTaskStatus::NeedsUser.as_str(),
+    BotTaskStatus::Done.as_str(),
+    BotTaskStatus::Cancelled.as_str(),
+];
+const KINDS: &[&str] = &[
+    BotTaskKind::Task.as_str(),
+    BotTaskKind::Plan.as_str(),
+    BotTaskKind::Outbound.as_str(),
+];
 /// No word from the conversation doing a task for this long raises it.
 pub const STALL_MS: u64 = 2 * 3_600_000;
 const RECENT_CLOSED_MS: u64 = 7 * 24 * 3_600_000;
 const MAX_OPEN: usize = 200;
 
 pub fn status_label(status: &str) -> &'static str {
-    match status {
-        "planned" => "计划中",
-        "in_progress" => "进行中",
-        "waiting" => "等待中",
-        "needs_user" => "待你处理",
-        "done" => "已完成",
-        _ => "已取消",
+    match BotTaskStatus::from_str(status) {
+        Some(BotTaskStatus::Planned) => "计划中",
+        Some(BotTaskStatus::InProgress) => "进行中",
+        Some(BotTaskStatus::Waiting) => "等待中",
+        Some(BotTaskStatus::NeedsUser) => "待你处理",
+        Some(BotTaskStatus::Done) => "已完成",
+        // Legacy default: cancelled (and unknown legacy labels).
+        Some(BotTaskStatus::Cancelled) | None => "已取消",
     }
 }
 
@@ -101,10 +115,10 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
             TaskRecord {
                 id: format!("task-{}", uuid::Uuid::new_v4().simple()),
                 bot: bot.id,
-                kind: "task".into(),
+                kind: BotTaskKind::Task.as_str().into(),
                 title: String::new(),
                 detail: String::new(),
-                status: "planned".into(),
+                status: BotTaskStatus::Planned.as_str().into(),
                 reason: String::new(),
                 payload: json!({}),
                 session_id: None,
@@ -185,8 +199,8 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
         }
         task.session_uuid = Some(session.session_id);
         task.last_activity = now;
-        if task.status == "planned" && input.status.is_none() {
-            task.status = "in_progress".into();
+        if task.status == BotTaskStatus::Planned.as_str() && input.status.is_none() {
+            task.status = BotTaskStatus::InProgress.as_str().into();
         }
     }
     let was = task.status.clone();
@@ -203,7 +217,9 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
     };
     task.updated = now;
     store.save_task(&task)?;
-    if task.status == "needs_user" && (was != "needs_user" || input.id.is_none()) {
+    if task.status == BotTaskStatus::NeedsUser.as_str()
+        && (was != BotTaskStatus::NeedsUser.as_str() || input.id.is_none())
+    {
         let what = match task.kind.as_str() {
             "plan" => "有个计划等你批准",
             "outbound" => "有条消息等你确认发送",
@@ -211,21 +227,21 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
         };
         attention::notify(hub, &task.bot, format!("{} {what}", attention::bot_name(hub, &task.bot)), &task.title, "warning", task.session_id);
     }
-    hub.ext.watches.changed();
+    hub.ext.watches.changed(hub);
     Ok(task)
 }
 
 fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord> {
     let store = &hub.ext.store;
     let mut task = store.task(id)?.ok_or_else(|| Error(StatusCode::NOT_FOUND, "这个任务已不存在".into()))?;
-    if task.status != "needs_user" {
+    if task.status != BotTaskStatus::NeedsUser.as_str() {
         return Err(bad("这件事已经处理过了"));
     }
     let note = note.trim().chars().take(2000).collect::<String>();
     let said = if note.is_empty() { String::new() } else { format!("用户说：{note}\n") };
     let now = crate::now_ms();
     let message = if approved {
-        if task.kind != "plan" {
+        if task.kind != BotTaskKind::Plan.as_str() {
             return Err(bad("只有计划可以在这里批准"));
         }
         let mut created = vec![];
@@ -238,7 +254,7 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
             let step = upsert(hub, Input { bot: Some(task.bot.clone()), title: Some(title.clone()), detail: Some(detail), ..Default::default() })?;
             created.push(format!("- {}（task_id={}）", title, step.id));
         }
-        task.status = "done".into();
+        task.status = BotTaskStatus::Done.as_str().into();
         task.reason = "已批准".into();
         format!(
             "【计划已批准 · {}】{said}任务板上已建好这些任务：\n{}\n请按顺序推进：需要别的会话做的，用 kode_sessions_create 派发并填上对应 task_id；随时用 bot_task_update 更新状态，完成后向用户汇报。",
@@ -246,16 +262,16 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
             created.join("\n")
         )
     } else {
-        task.status = "cancelled".into();
+        task.status = BotTaskStatus::Cancelled.as_str().into();
         task.reason = if note.is_empty() { "用户没有同意".into() } else { note.clone() };
-        let what = if task.kind == "outbound" { "你起草的消息没有发送" } else { "这个计划没有被批准" };
+        let what = if task.kind == BotTaskKind::Outbound.as_str() { "你起草的消息没有发送" } else { "这个计划没有被批准" };
         format!("【{what} · {}】{said}请按用户的意见调整；需要的话重新起草或重新提出计划。", task.title)
     };
     task.closed = Some(now);
     task.updated = now;
     store.save_task(&task)?;
     attention::post_to_main(hub, &task.bot, message, format!("task.{}.{}", task.id, task.status), None);
-    hub.ext.watches.changed();
+    hub.ext.watches.changed(hub);
     Ok(task)
 }
 
@@ -271,7 +287,7 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value) {
     }
     let title = hub.ctx.upgrade().and_then(|ctx| ctx.runtimes.snapshot(session)).and_then(|dto| dto["title"].as_str().map(str::to_owned)).unwrap_or_else(|| "执行会话".into());
     for mut task in tasks {
-        if task.kind != "task" {
+        if task.kind != BotTaskKind::Task.as_str() {
             continue;
         }
         let now = crate::now_ms();
@@ -279,13 +295,13 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value) {
         let said = |p: &Value| p["final_message"]["text"].as_str().unwrap_or_default().chars().take(1500).collect::<String>();
         let message = match topic {
             "session.awaiting" => {
-                task.status = "waiting".into();
+                task.status = BotTaskStatus::Waiting.as_str().into();
                 task.reason = format!("「{title}」在等人处理");
                 let asked = payload["summary"].as_str().unwrap_or_default();
                 Some(format!("【任务 · {}】执行它的会话「{title}」在等人处理：{asked}\n能直接回答的，用 kode_sessions_send 回复它；需要用户决定的，用 bot_task_update 把任务标为 needs_user 并说明，再告诉用户。", task.title))
             }
-            "session.awaiting_cleared" if task.status == "waiting" => {
-                task.status = "in_progress".into();
+            "session.awaiting_cleared" if task.status == BotTaskStatus::Waiting.as_str() => {
+                task.status = BotTaskStatus::InProgress.as_str().into();
                 task.reason.clear();
                 None
             }
@@ -295,7 +311,7 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value) {
                 said(payload)
             )),
             "session.exited" => {
-                task.status = "waiting".into();
+                task.status = BotTaskStatus::Waiting.as_str().into();
                 task.reason = format!("「{title}」已结束");
                 let last = store.last_final_message(session).ok().flatten().and_then(|m| m["text"].as_str().map(|t| t.chars().take(1500).collect::<String>())).unwrap_or_default();
                 Some(format!("【任务 · {}】执行它的会话「{title}」已经结束。{}\n请判断任务是否完成并更新状态；没完成的话重新派发或告诉用户。", task.title, if last.is_empty() { String::new() } else { format!("它最后说：\n{last}\n") }))
@@ -308,7 +324,7 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value) {
             attention::post_to_main(hub, &task.bot, message, format!("task.{}.{topic}.{now}", task.id), Some((session, task.session_uuid.clone())));
         }
     }
-    hub.ext.watches.changed();
+    hub.ext.watches.changed(hub);
 }
 
 /// Raise tasks that ran past their due time or whose conversation went quiet.
@@ -325,7 +341,7 @@ pub(super) fn check(hub: &Hub, now: u64) {
             .unwrap_or_default();
         crate::messaging::bot_prompt::build_session_aliases(&index, &snapshots)
     });
-    for mut task in tasks.into_iter().filter(|t| t.kind == "task") {
+    for mut task in tasks.into_iter().filter(|t| t.kind == BotTaskKind::Task.as_str()) {
         if task.session_id.is_none() {
             let found = task
                 .session_uuid
@@ -344,7 +360,7 @@ pub(super) fn check(hub: &Hub, now: u64) {
             }
         }
         let overdue = task.due.is_some_and(|due| due <= now && task.nudged < due);
-        let stalled = task.status == "in_progress" && task.session_id.is_some() && now.saturating_sub(task.last_activity) >= STALL_MS && now.saturating_sub(task.nudged) >= STALL_MS;
+        let stalled = task.status == BotTaskStatus::InProgress.as_str() && task.session_id.is_some() && now.saturating_sub(task.last_activity) >= STALL_MS && now.saturating_sub(task.nudged) >= STALL_MS;
         if !overdue && !stalled {
             continue;
         }
@@ -358,7 +374,7 @@ pub(super) fn check(hub: &Hub, now: u64) {
         let _ = store.save_task(&task);
         attention::post_to_main(hub, &task.bot, message, format!("task.{}.nudge.{now}", task.id), None);
         attention::notify(hub, &task.bot, format!("{}：{headline}", attention::bot_name(hub, &task.bot)), &task.title, "warning", task.session_id);
-        hub.ext.watches.changed();
+        hub.ext.watches.changed(hub);
     }
 }
 
@@ -386,7 +402,7 @@ pub(super) async fn change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(chang
             if !hub.ext.store.delete_task(&id)? {
                 return Err(Error(StatusCode::NOT_FOUND, "这个任务已不存在".into()));
             }
-            hub.ext.watches.changed();
+            hub.ext.watches.changed(&hub);
             return Ok(Json(json!({"deleted": id})));
         }
     };

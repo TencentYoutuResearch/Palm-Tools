@@ -1649,6 +1649,9 @@ impl CloudSyncManager {
         >::new();
         let mut sync_enabled = false;
         let mut snapshotted_session_ids = HashSet::new();
+        // Track the local bus' semantic cursor so a delayed event queued before
+        // a snapshot/history resync cannot be replayed out of order afterwards.
+        let mut tracker = kode_protocol::StreamTracker::new(self.inner.ctx.bus.latest_seq());
         let mut events = self.inner.ctx.bus.subscribe();
         let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1763,6 +1766,9 @@ impl CloudSyncManager {
                                     }));
                                 }
                                 ServerFrame::Pong => {}
+                                // Optional stream heartbeat (`stream.heartbeat`
+                                // capability); `ping`/`pong` remain frozen.
+                                ServerFrame::Heartbeat { .. } => {}
                             }
                         }
                         Message::Ping(value) => socket.send(Message::Pong(value)).await
@@ -1774,9 +1780,22 @@ impl CloudSyncManager {
                 event = events.recv(), if sync_enabled => {
                     match event {
                         Ok(event) if event.session_id == 0 && event.r#type == "memory.pending" => {
+                            if let Some(seq) = event.seq {
+                                if !tracker.should_deliver(seq) {
+                                    continue;
+                                }
+                            }
                             self.send_event(&mut socket, event).await?;
                         }
                         Ok(event) => {
+                            // Events queued before a snapshot/history resync
+                            // carry a stale semantic seq and must not replay
+                            // over the fresh state.
+                            if let Some(seq) = event.seq {
+                                if !tracker.should_deliver(seq) {
+                                    continue;
+                                }
+                            }
                             // A session may be created after the connection's initial hello.
                             // Refresh the snapshot before its first event so the center can
                             // allocate the cloud session id before persisting that event.
@@ -1793,6 +1812,7 @@ impl CloudSyncManager {
                             }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            tracker.on_snapshot(self.inner.ctx.bus.latest_seq());
                             snapshotted_session_ids =
                                 self.send_snapshot_and_history(&mut socket, kind).await?;
                         }
@@ -1891,7 +1911,7 @@ impl CloudSyncManager {
                     .history(*id, 0, 10000)
                     .map_err(|e| e.to_string())?
             } else {
-                self.inner.ctx.bus.history_for(*id, 0, 1000)
+                self.inner.ctx.bus.history_for(*id, 0, 1000, None)
             } {
                 self.send_event(socket, event).await?;
             }
@@ -3125,6 +3145,50 @@ mod tests {
         let config = manager.inner.config.lock().clone();
         manager.save_config(&config).unwrap();
         tokio::time::timeout(Duration::from_secs(1), changes.changed()).await.unwrap().unwrap();
+    }
+
+    /// The desktop `BridgeBus` semantic seq must survive the agent wire hop so
+    /// the center can publish it as `upstream_seq` to phones.
+    #[tokio::test]
+    async fn send_event_preserves_semantic_seq_for_agent_wire() {
+        struct Frames(Vec<Message>);
+        impl futures_util::Sink<Message> for Frames {
+            type Error = std::convert::Infallible;
+            fn poll_ready(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+            fn start_send(mut self: std::pin::Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+                self.0.push(item);
+                Ok(())
+            }
+            fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+            fn poll_close(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(kode_core::config::Config::default(), "seq-wire".into());
+        let manager = CloudSyncManager::with_config_path(ctx, dir.path().join("cloud-sync.json"));
+        let mut event = crate::EventEnvelope::new(7, "message", json!({"text": "hello"}));
+        event.seq = Some(91);
+        let mut frames = Frames(Vec::new());
+        manager.send_event(&mut frames, event.clone()).await.unwrap();
+        let frame: Value = serde_json::from_str(frames.0[0].to_text().unwrap()).unwrap();
+        assert_eq!(frame["type"], "event");
+        let agent: kode_relay_protocol::AgentEnvelope =
+            serde_json::from_value(frame["event"].clone()).unwrap();
+        assert_eq!(agent.seq, Some(91));
+        assert_eq!(agent.session_id, 7);
+        // Direct cross-check against the shared wire type.
+        let agent: kode_relay_protocol::AgentEnvelope =
+            serde_json::from_value(serde_json::to_value(&event).unwrap()).unwrap();
+        assert_eq!(agent.seq, Some(91));
+        // PTY bytes never leave the desktop and never consume a semantic seq.
+        let pty = crate::EventEnvelope::new(7, "pty_bytes", json!({}));
+        manager.send_event(&mut frames, pty).await.unwrap();
+        assert_eq!(frames.0.len(), 1);
     }
 }
 

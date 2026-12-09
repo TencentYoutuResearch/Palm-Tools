@@ -168,10 +168,19 @@ async fn node(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_js
     auth(&hub, &h)?;
     let (executable, built_at) = server_binary();
     let event_cursor = hub.store.latest_event_seq()?;
-    Ok(Json(json!({
-        "node_id": hub.node_id(),
-        "protocol_version": 1,
-        "protocol_generation": kode_protocol::PROTOCOL_GENERATION,
+    let hello = kode_protocol::ProtocolHello::new(1)
+        .with_node_id(hub.node_id())
+        .with_server("rust-bridge", env!("CARGO_PKG_VERSION"))
+        .with_features([
+            kode_protocol::FEATURE_STREAM_HEARTBEAT,
+            kode_protocol::FEATURE_STREAM_MISSED,
+            kode_protocol::FEATURE_SEQ_HISTORY,
+            kode_protocol::FEATURE_PROTOCOL_SCHEMA,
+            kode_protocol::FEATURE_CURSOR_LEDGER,
+        ])
+        .with_event_cursor(event_cursor);
+    Ok(Json(hello.into_value_with(json!({
+        // Legacy booleans and node metadata stay at the top level for old SDKs.
         "delivery_tracking": true,
         "input_cancellation": true,
         "message_titles": true,
@@ -180,11 +189,10 @@ async fn node(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_js
         "stream_heartbeat": true,
         "stream_missed": true,
         "cursor_ledger": true,
-        "event_cursor": event_cursor,
         "pid": std::process::id(),
         "executable": executable,
         "built_at": built_at
-    })))
+    }))))
 }
 
 async fn protocol_schema(

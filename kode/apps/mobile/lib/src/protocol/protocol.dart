@@ -22,6 +22,9 @@ String askQuestionGroupId(String questionId) {
 }
 
 /// envelope 外壳。所有 WS / /history 事件都套这个。
+///
+/// `seq` / `upstream_seq` / `node_id` 是 kode.json/v1 新增的可选字段。旧 host
+/// 不带这些字段,因此 Dart 侧全部可空 —— 缺 seq 的业务帧永远不过滤。
 class Envelope {
   final String protocolVersion;
   final int schemaVersion;
@@ -30,6 +33,15 @@ class Envelope {
   final String type;
   final Map<String, dynamic> payload;
 
+  /// Producer-side monotonic stream sequence (exclusive history cursor).
+  final int? seq;
+
+  /// Sequence assigned by the upstream hop when the frame was relayed.
+  final int? upstreamSeq;
+
+  /// Node that produced / forwarded this frame.
+  final String? nodeId;
+
   Envelope({
     required this.protocolVersion,
     required this.schemaVersion,
@@ -37,6 +49,9 @@ class Envelope {
     required this.ts,
     required this.type,
     required this.payload,
+    this.seq,
+    this.upstreamSeq,
+    this.nodeId,
   });
 
   factory Envelope.fromJson(Map<String, dynamic> j) => Envelope(
@@ -50,10 +65,120 @@ class Envelope {
         : (j['payload'] is String
               ? jsonDecode(j['payload'] as String) as Map<String, dynamic>
               : <String, dynamic>{}),
+    seq: _intOrNull(j['seq']),
+    upstreamSeq: _intOrNull(j['upstream_seq']),
+    nodeId: _stringOrNull(j['node_id']),
   );
 
   @override
   String toString() => 'Envelope($type sid=$sessionId ts=$ts)';
+}
+
+int? _intOrNull(Object? value) => value is num ? value.toInt() : null;
+
+String? _stringOrNull(Object? value) => value is String ? value : null;
+
+/// `stream.missed` 控制帧 payload。消费端用它抬高水位并做 REST/快照对账。
+///
+/// 对齐 Rust `MissedPayload`;老服务端或半截 JSON 缺字段时一律降级为默认值,
+/// 不让控制帧把 UI 打挂。
+class MissedPayload {
+  final int missedCount;
+  final int snapshotSeq;
+  final String reason;
+  final List<int>? activeSessions;
+
+  /// 通常是 `{"sessions": [...]}`;非 Map 直接忽略。
+  final Map<String, dynamic>? snapshot;
+
+  const MissedPayload({
+    this.missedCount = 0,
+    this.snapshotSeq = 0,
+    this.reason = '',
+    this.activeSessions,
+    this.snapshot,
+  });
+
+  factory MissedPayload.fromJson(Object? raw) {
+    if (raw is! Map) return const MissedPayload();
+    final j = raw;
+    return MissedPayload(
+      missedCount: _intOrNull(j['missed_count']) ?? 0,
+      snapshotSeq: _intOrNull(j['snapshot_seq']) ?? 0,
+      reason: _stringOrNull(j['reason']) ?? '',
+      activeSessions: j['active_sessions'] is List
+          ? [
+              for (final id in j['active_sessions'] as List)
+                if (id is num) id.toInt(),
+            ]
+          : null,
+      snapshot: j['snapshot'] is Map
+          ? Map<String, dynamic>.from(j['snapshot'] as Map)
+          : null,
+    );
+  }
+
+  /// `{"sessions": [...]}` 中的 session DTO 列表;缺失/畸形返回 null。
+  List<Object?>? get snapshotSessions {
+    final sessions = snapshot?['sessions'];
+    return sessions is List ? sessions : null;
+  }
+}
+
+/// `stream.heartbeat` 控制帧 payload:证明连接存活并暴露生产端当前水位。
+class HeartbeatPayload {
+  final int? seq;
+  final int? ts;
+
+  const HeartbeatPayload({this.seq, this.ts});
+
+  factory HeartbeatPayload.fromJson(Object? raw) {
+    if (raw is! Map) return const HeartbeatPayload();
+    return HeartbeatPayload(
+      seq: _intOrNull(raw['seq']),
+      ts: _intOrNull(raw['ts']),
+    );
+  }
+}
+
+/// 与 Rust `kode_protocol::StreamTracker` 对齐的消费端水位。
+///
+/// `shouldDeliver` 对 `seq <= snapshotFloor` 返回 false;seq 为 null 时返回 true
+/// (旧 host 没有 seq,不能误杀事件)。`onSnapshot` 单调抬高 floor 与 lastSeq。
+class StreamTracker {
+  int _lastSeq;
+  int _snapshotFloor;
+
+  StreamTracker([int initialSeq = 0])
+    : _lastSeq = initialSeq,
+      _snapshotFloor = initialSeq;
+
+  int get lastSeq => _lastSeq;
+  int get snapshotFloor => _snapshotFloor;
+
+  bool shouldDeliver(int? seq) {
+    if (seq == null) return true;
+    if (seq <= _snapshotFloor) return false;
+    if (seq > _lastSeq) _lastSeq = seq;
+    return true;
+  }
+
+  void onSnapshot(int snapshotSeq) {
+    if (snapshotSeq > _snapshotFloor) _snapshotFloor = snapshotSeq;
+    if (snapshotSeq > _lastSeq) _lastSeq = snapshotSeq;
+  }
+
+  /// 心跳只报告生产端水位,不是快照,不能抬高 floor。
+  void observeSeq(int seq) {
+    if (seq > _lastSeq) _lastSeq = seq;
+  }
+
+  /// 每次新 WS 连接 (`connection.hello`) 重置水位基线:服务端重启后内存
+  /// `AtomicU64` 序号会归零,若沿用旧连接的单调 floor 会误杀新连接的所有事件。
+  void reset([int initialSeq = 0]) {
+    _lastSeq = initialSeq;
+    _snapshotFloor = initialSeq;
+  }
 }
 
 /// `{ id, mime, size }` as carried in session DTOs, `message` or `tool_use` payloads.

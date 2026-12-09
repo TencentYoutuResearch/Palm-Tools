@@ -15,14 +15,17 @@ pub mod state;
 pub mod transport;
 
 pub use envelope::{
-    valid_id, valid_message_title, Address, HeartbeatPayload, MissedPayload, ProtocolHello,
-    StreamControl, StreamEnvelope, FEATURE_CURSOR_LEDGER, FEATURE_PROTOCOL_SCHEMA,
-    FEATURE_STREAM_HEARTBEAT, FEATURE_STREAM_MISSED, LEASE_MS, MAX_CONTENT_BYTES, MAX_PENDING,
+    merge_hello_into_value, valid_id, valid_message_title, Address, HeartbeatPayload,
+    MissedPayload, ProtocolHello, StreamControl, StreamEnvelope, CONNECTION_HELLO_EVENT,
+    FEATURE_CURSOR_LEDGER,
+    FEATURE_PROTOCOL_SCHEMA, FEATURE_SEQ_HISTORY, FEATURE_STREAM_HEARTBEAT, FEATURE_STREAM_MISSED,
+    LEASE_MS, MAX_CONTENT_BYTES, MAX_PENDING,
     MAX_TITLE_CHARS, PROTOCOL_GENERATION, PROTOCOL_NAME, STREAM_HEARTBEAT_EVENT,
     STREAM_MISSED_EVENT,
 };
 pub use state::{
-    retention_cutoff, transition_message, CancellationState, CursorState, DeliveryPhase,
-    SessionLifecycle, Status, TransitionEvidence, TransitionOutcome,
+    retention_cutoff, transition_message, BotTaskKind, BotTaskStatus, BotWatchRunStatus,
+    CancellationState, CursorState, DeliveryPhase, SessionLifecycle, Status, TransitionEvidence,
+    TransitionOutcome,
 };
 pub use transport::{decode_ndjson_line, encode_ndjson_line, StreamTracker, MAX_NDJSON_LINE_BYTES};

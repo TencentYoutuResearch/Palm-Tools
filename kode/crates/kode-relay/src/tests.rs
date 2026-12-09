@@ -1562,3 +1562,114 @@ async fn phone_socket_emits_stream_heartbeat_and_advertises_protocol_features() 
     assert!(hb["payload"]["seq"].is_u64());
     assert!(hb["payload"]["ts"].is_u64());
 }
+
+#[tokio::test]
+async fn phone_hello_advertises_canonical_handshake_and_legacy_aliases() {
+    use kode_protocol::{
+        FEATURE_SEQ_HISTORY, FEATURE_STREAM_HEARTBEAT, FEATURE_STREAM_MISSED, PROTOCOL_GENERATION,
+        PROTOCOL_NAME,
+    };
+
+    let h = harness().await;
+    let _agent = h.agent(ALICE, "desk").await;
+    // Advance the relay-local cursor before the phone subscribes so the
+    // advertised cursor and hello seq are observably non-zero.
+    {
+        let tenant = h.state.tenant_for("alice");
+        let tenant = tenant.lock();
+        let device = tenant.devices.get("desk").unwrap();
+        for i in 0..3u64 {
+            device.publish(kode_relay_protocol::CloudEnvelope::new(
+                0,
+                "message",
+                json!({ "text": format!("burst-{i}") }),
+                100 + i,
+            ));
+        }
+    }
+
+    let mut phone = h.connect("/ws?device_id=desk", ALICE_PHONE).await.unwrap();
+    let hello = next_json(&mut phone).await;
+    assert_eq!(hello["type"], "connection.hello");
+    let payload = &hello["payload"];
+    assert_eq!(payload["protocol"], PROTOCOL_NAME);
+    assert_eq!(payload["protocol_version"], 1);
+    assert_eq!(payload["protocol_generation"], PROTOCOL_GENERATION);
+    assert_eq!(payload["server_kind"], "kode-relay");
+    assert_eq!(payload["server_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(hello["seq"], 3);
+    assert_eq!(hello["seq"], payload["event_cursor"]);
+    let features = payload["features"].as_array().expect("features");
+    let capabilities = payload["capabilities"].as_array().expect("capabilities");
+    let legacy = payload["protocol_features"]
+        .as_array()
+        .expect("protocol_features");
+    for feature in [
+        FEATURE_STREAM_HEARTBEAT,
+        FEATURE_STREAM_MISSED,
+        FEATURE_SEQ_HISTORY,
+    ] {
+        assert!(
+            features.iter().any(|v| v == feature),
+            "missing feature {feature}"
+        );
+        assert!(
+            capabilities.iter().any(|v| v == feature),
+            "missing capability {feature}"
+        );
+        assert!(
+            legacy.iter().any(|v| v == feature),
+            "missing legacy feature {feature}"
+        );
+    }
+    // Old wire fields stay intact.
+    assert_eq!(payload["device_id"], "desk");
+    assert_eq!(payload["scopes"], json!(crate::mobile::SCOPES));
+    assert_eq!(payload["desktop_online"], true);
+    assert_eq!(payload["event_seq"], 3);
+}
+
+#[tokio::test]
+async fn desktop_event_seq_reaches_phone_as_upstream_seq() {
+    let h = harness().await;
+    let mut agent = h.agent(ALICE, "desk").await;
+    let mut phone = h.phone(ALICE_PHONE, "desk").await;
+    agent.expect_gate(true, json!([session(7, "build")])).await;
+    let created = next_json(&mut phone).await;
+    assert_eq!(created["type"], "session.created");
+    let cloud_id = created["session_id"].as_i64().unwrap();
+    let created_seq = created["seq"].as_u64().unwrap();
+
+    agent
+        .send(json!({
+            "type": "event",
+            "boot_id": "boot-1",
+            "local_session_id": 7,
+            "event": {"protocol_version": "v1", "schema_version": 1, "seq": 4242,
+                      "session_id": 7, "ts": 10, "type": "message", "payload": {"text": "sequenced"}}
+        }))
+        .await;
+    let delivered = next_json(&mut phone).await;
+    assert_eq!(delivered["type"], "message");
+    assert_eq!(delivered["payload"]["text"], "sequenced");
+    assert_eq!(delivered["session_id"], cloud_id);
+    assert_eq!(delivered["upstream_seq"], 4242);
+    let relay_seq = delivered["seq"].as_u64().expect("relay-local seq");
+    assert!(relay_seq > created_seq);
+    assert_ne!(relay_seq, 4242, "desktop seq must not become the relay seq");
+
+    // A legacy desktop event without `seq` still streams, with no upstream_seq.
+    agent
+        .send(json!({
+            "type": "event",
+            "boot_id": "boot-1",
+            "local_session_id": 7,
+            "event": {"session_id": 7, "ts": 11, "type": "message", "payload": {"text": "legacy"}}
+        }))
+        .await;
+    let legacy = next_json(&mut phone).await;
+    assert_eq!(legacy["type"], "message");
+    assert_eq!(legacy["payload"]["text"], "legacy");
+    assert!(legacy.get("upstream_seq").is_none());
+    assert!(legacy["seq"].as_u64().unwrap() > relay_seq);
+}

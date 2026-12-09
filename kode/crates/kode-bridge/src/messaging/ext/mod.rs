@@ -74,6 +74,7 @@ const FEATURES: &[&str] = &[
     kode_protocol::FEATURE_PROTOCOL_SCHEMA,
     kode_protocol::FEATURE_STREAM_HEARTBEAT,
     kode_protocol::FEATURE_STREAM_MISSED,
+    kode_protocol::FEATURE_SEQ_HISTORY,
 ];
 const MAX_LABELS: usize = 16;
 const MAX_META_BYTES: usize = 16 * 1024;
@@ -125,10 +126,10 @@ impl Gateway {
         self.watches.wake.notify_waiters();
     }
 
-    fn append(&self, session: u64, kind: &str, payload: Value) -> anyhow::Result<()> {
+    fn append(&self, session: u64, kind: &str, payload: Value) -> anyhow::Result<store::Event> {
         let event = self.store.append(session, kind, &payload)?;
         self.latest.send_replace(event.seq);
-        Ok(())
+        Ok(event)
     }
 }
 
@@ -307,17 +308,18 @@ async fn revoke(
 
 async fn hello(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<Value>> {
     let caller = caller(&hub, &h)?;
-    Ok(Json(json!({
-        "api_version": API_VERSION,
-        "protocol_generation": kode_protocol::PROTOCOL_GENERATION,
-        "extension_id": caller.extension,
-        "capabilities": caller.capabilities,
-        "features": FEATURES,
-        "node_id": hub.node_id(),
+    let hello = kode_protocol::ProtocolHello::new(API_VERSION)
+        .with_node_id(hub.node_id())
+        .with_server("rust-bridge", env!("CARGO_PKG_VERSION"))
+        .with_features(FEATURES.iter().copied())
+        .with_capabilities(caller.capabilities.clone())
         // Pass as `after` to follow events from here without a race.
-        "event_cursor": hub.ext.store.latest_seq(),
+        .with_event_cursor(hub.ext.store.latest_seq());
+    Ok(Json(hello.into_value_with(json!({
+        "api_version": API_VERSION,
+        "extension_id": caller.extension,
         "runtimes": {"gui": ctx(&hub)?.runtimes.available("gui")},
-    })))
+    }))))
 }
 
 async fn schema(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<Value>> {
@@ -780,6 +782,20 @@ async fn events(
     Ok(Json(json!({"events":events,"cursor":cursor})))
 }
 
+/// Builds the `stream.missed` control payload when a reconnect cursor points
+/// below the retained `ext_events` floor (events already pruned by retention).
+/// `snapshot_seq` is the exclusive floor still available for replay.
+fn retention_missed(after: u64, min_retained_seq: u64) -> Option<kode_protocol::MissedPayload> {
+    let snapshot_seq = min_retained_seq.saturating_sub(1);
+    (after > 0 && after < snapshot_seq).then(|| kode_protocol::MissedPayload {
+        missed_count: snapshot_seq - after,
+        snapshot_seq,
+        reason: "retention_pruned".into(),
+        active_sessions: None,
+        snapshot: None,
+    })
+}
+
 /// Replays from `after` (or `Last-Event-ID`) and then follows new events.
 /// Each event's SSE id is its cursor, so a reconnect resumes losslessly.
 async fn stream(
@@ -793,24 +809,48 @@ async fn stream(
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse().ok());
-    let after = resume
+    let mut after = resume
         .or(q.after)
         .unwrap_or_else(|| hub.ext.store.latest_seq());
+    let min_retained_seq = hub.ext.store.min_retained_seq();
+    let mut pending = VecDeque::<SseEvent>::new();
+    if let Some(missed) = retention_missed(after, min_retained_seq) {
+        after = missed.snapshot_seq;
+        let seq = missed.snapshot_seq;
+        pending.push_back(
+            SseEvent::default()
+                .id(seq.to_string())
+                .event(kode_protocol::STREAM_MISSED_EVENT)
+                .json_data(&missed)
+                .unwrap_or_else(|_| SseEvent::default().comment(kode_protocol::STREAM_MISSED_EVENT)),
+        );
+    }
     let rx = hub.ext.latest.subscribe();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
     heartbeat.tick().await;
-    let state = (hub, filter, after, rx, VecDeque::<store::Event>::new(), heartbeat);
+    let state = (
+        hub,
+        filter,
+        after,
+        rx,
+        VecDeque::<store::Event>::new(),
+        pending,
+        heartbeat,
+    );
     let stream = futures_util::stream::unfold(
         state,
-        |(hub, filter, mut after, mut rx, mut buffer, mut heartbeat)| async move {
+        |(hub, filter, mut after, mut rx, mut buffer, mut pending, mut heartbeat)| async move {
             loop {
+                if let Some(sse) = pending.pop_front() {
+                    return Some((Ok(sse), (hub, filter, after, rx, buffer, pending, heartbeat)));
+                }
                 if let Some(event) = buffer.pop_front() {
                     let sse = SseEvent::default()
                         .id(event.seq.to_string())
                         .event(event.kind.clone())
                         .json_data(&event)
                         .unwrap_or_else(|_| SseEvent::default().comment("unserializable event"));
-                    return Some((Ok(sse), (hub, filter, after, rx, buffer, heartbeat)));
+                    return Some((Ok(sse), (hub, filter, after, rx, buffer, pending, heartbeat)));
                 }
                 if hub.ext.stopped.load(Ordering::Relaxed) {
                     return None;
@@ -844,7 +884,7 @@ async fn stream(
                             .event(kode_protocol::STREAM_HEARTBEAT_EVENT)
                             .json_data(&hb)
                             .unwrap_or_else(|_| SseEvent::default().comment("heartbeat"));
-                        return Some((Ok(sse), (hub, filter, after, rx, buffer, heartbeat)));
+                        return Some((Ok(sse), (hub, filter, after, rx, buffer, pending, heartbeat)));
                     }
                 }
             }
