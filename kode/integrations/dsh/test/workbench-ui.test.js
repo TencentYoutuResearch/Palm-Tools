@@ -410,7 +410,7 @@ test('camera menu bars use symmetrical left and right wings for DSH while preser
 })
 
 test('DSH dot matrix renders GitHub-style horizontal month/week columns and vertical weekday rows with empty future slots', () => {
-  const scope = vm.runInNewContext(source + '\n({ buildDshDotView, usageView, islandPeriodDots })', { Intl })
+  const scope = vm.runInNewContext(source + '\n({ buildDshDotView, usageView, islandPeriodDots, usageIslandStyle })', { Intl })
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
   const findAll = (node, predicate, out = []) => {
     if (!node || typeof node !== 'object') return out
@@ -481,6 +481,11 @@ test('DSH dot matrix renders GitHub-style horizontal month/week columns and vert
   assert.equal(allMatrix.props.style['--heatmap-cols'], '53')
   const allMonths = findAll(renderedAll, n => n.props?.className === 'kode-heatmap-month').map(n => n.children.join(''))
   assert.ok(allMonths.includes('1月') && allMonths.includes('6月') && allMonths.includes('11月'), 'horizontal header displays month labels across the year')
+  // Guard against CSS specificity overriding [data-level="1..4"] or [data-future="true"] on .kode-heatmap-cell
+  assert.doesNotMatch(scope.usageIslandStyle, /\.kode-token-rail\[data-dsh=true\][^{]*\.kode-heatmap-cell\s*\{/)
+  assert.match(scope.usageIslandStyle, /\.kode-heatmap-cell\{[^}]*background:var\(--dot-bg,#161c24\)/)
+  assert.match(scope.usageIslandStyle, /\.kode-heatmap-cell\[data-level="1"\][^{]*\{--dot-bg:#1b5a42;background:#1b5a42\}/)
+  assert.match(scope.usageIslandStyle, /\.kode-heatmap-cell\[data-level="4"\][^{]*\{--dot-bg:var\(--island-green\);background:var\(--island-green\)\}/)
 })
 
 test('all icon and avatar status dots opt into corner-shape:round so global superellipse never creates squircles', async () => {

@@ -131,10 +131,34 @@ function formatDotBoundLabel(key, period, fallbackChartTime) {
   return fallbackChartTime ? fallbackChartTime(key) : String(key ?? '')
 }
 
+function computeHeatmapLevelFn(timeline, max) {
+  const positives = timeline
+    .filter(bucket => !bucket?.future && (bucket?.total ?? 0) > 0)
+    .map(bucket => bucket.total)
+    .sort((a, b) => a - b)
+  if (positives.length >= 8) {
+    const q1 = positives[Math.floor((positives.length - 1) * 0.25)]
+    const q2 = positives[Math.floor((positives.length - 1) * 0.50)]
+    const q3 = positives[Math.floor((positives.length - 1) * 0.75)]
+    if (q3 > q1) {
+      return value => {
+        if (!value || value <= 0) return 0
+        if (value <= q1) return 1
+        if (value <= q2) return 2
+        if (value <= q3) return 3
+        return 4
+      }
+    }
+  }
+  const denom = Math.max(1, max)
+  return value => (value && value > 0 ? Math.max(1, Math.min(4, Math.ceil(value / denom * 4))) : 0)
+}
+
 function islandPeriodDots(h, timeline, max, exact, chartTime, period) {
   if (!timeline.length) return h('p', { className: 'kode-token-empty' }, '这个时间段暂无 CLI 用量记录。')
   const isDaily = timeline.every(bucket => /^\d{4}-\d{2}-\d{2}$/.test(String(bucket?.key ?? '')))
   const calendar = isDaily ? buildHeatmapCalendar(timeline) : null
+  const levelOf = computeHeatmapLevelFn(timeline, max)
   if (!calendar) {
     const labels = h('div', { className: 'kode-token-chart-labels' },
       h('span', null, formatDotBoundLabel(timeline[0].key, period, chartTime)),
@@ -144,7 +168,7 @@ function islandPeriodDots(h, timeline, max, exact, chartTime, period) {
         ...timeline.map(bucket => {
           const summary = `${bucket.key} · ${exact(bucket.total)} tokens`
           return h('span', { key: bucket.key, title: summary, 'data-kode-hud': summary, role: 'img', 'aria-label': summary,
-            'data-level': bucket.total ? Math.max(1, Math.ceil(bucket.total / max * 4)) : 0 })
+            'data-level': levelOf(bucket.total) })
         })),
       labels)
   }
@@ -213,7 +237,7 @@ function islandPeriodDots(h, timeline, max, exact, chartTime, period) {
             'aria-label': summary,
             'data-dow': String(dow),
             'data-week': String(col),
-            'data-level': cell.total ? Math.max(1, Math.ceil(cell.total / max * 4)) : 0,
+            'data-level': levelOf(cell.total),
           })
         })))),
     h('div', { className: 'kode-heatmap-footer' },
