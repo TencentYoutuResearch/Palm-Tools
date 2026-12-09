@@ -163,3 +163,13 @@ test('editor chooses only the selected Agent’s advertised model and effort and
   view().find(n => n.type === 'form').props.onSubmit({ preventDefault() {} })
   assert.deepEqual(writes, [{ id: 'r', enabled: true, profileId: 'custom', name: '前端', description: '交互' }])
 })
+
+test('delegation role rows stay lightweight without CLI/model/effort pills and surface route hint on hover', async () => {
+  const m = harness()
+  m.render(); await settle()
+  let tree = m.render()
+  const tags = nodes(tree).filter(n => n.type === 'SettingsTag')
+  assert.equal(tags.length, 0, 'healthy role rows omit CLI, model, and effort tag pills')
+  const identity = nodes(tree).find(n => n.props?.className?.includes('kode-delegation-identity'))
+  assert.equal(identity.props.title, 'CodeBuddy')
+})

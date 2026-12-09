@@ -22,7 +22,7 @@
 | ru | Русский | 1820 / 1823 | 99.8% |
 | pt | Português (Brasil) | 1820 / 1823 | 99.8% |
 
-源文案 1823 条；Client 源码中尚未收录的中文文案 40 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1823 条；Client 源码中尚未收录的中文文案 37 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
