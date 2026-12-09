@@ -86,7 +86,7 @@ test('the sidebar places the device switcher before the native New Session actio
   }
 })
 
-test('Sidebar Harness renders the custom inverted HARNESS vector pill at native 18.5px height', () => {
+test('Sidebar Harness renders the custom outlined HARNESS vector capsule at native 14px height', () => {
   const brand = client().entry('sidebar.brand.name')
   const name = brand()
   assert.equal(name.props.className, 'kode-brand-name kode-brand-name-badge')
@@ -94,7 +94,7 @@ test('Sidebar Harness renders the custom inverted HARNESS vector pill at native 
   const badge = name.children[0]
   assert.equal(badge.type, 'svg')
   assert.equal(badge.props.className, 'kode-harness-badge')
-  assert.equal(JSON.stringify([badge.props.viewBox, badge.props.width, badge.props.height]), '["431 14.5 321 97",61.2,18.5]')
+  assert.equal(JSON.stringify([badge.props.viewBox, badge.props.width, badge.props.height]), '["645 60 351 104",47.3,14]')
   assert.equal(badge.children.length, 1)
   assert.equal(badge.children[0].type, 'path')
   assert.equal(badge.children[0].props.fill, 'currentColor')
@@ -896,7 +896,7 @@ test('Kode sidebar brand registers the Kode mark and name inside desktop embed',
   const mark = wordmark.type(wordmark.props)
   assert.equal(mark.type, 'span')
   assert.ok(mark.props.className.includes('kode-brand-mark'))
-  assert.deepEqual({ ...mark.props.style, '--kode-brand-ink': undefined }, { width: 78, height: 24, '--kode-brand-ink': undefined })
+  assert.deepEqual({ ...mark.props.style, '--kode-brand-ink': undefined }, { width: 84, height: 30, '--kode-brand-ink': undefined })
   assert.equal(mark.props.style['--kode-brand-ink'], 'url("/api/kode/avatars/media?type=brand-ink&state=idle")')
   assert.equal(mark.children[1].props.src, '/api/kode/avatars/media?type=brand-red&state=idle')
   const heroEntry = c.ctx.slots.entries('conversation.hero.brand.mark').find(row => row.options.name === 'conversation.hero.brand.mark')
@@ -904,10 +904,10 @@ test('Kode sidebar brand registers the Kode mark and name inside desktop embed',
   assert.equal(`${heroEl.props.role}:${heroEl.props['aria-label']}`, 'img:KODE. HARNESS')
   assert.ok(heroEl.props.className.includes('kode-hero-brand-mark'))
   assert.ok(heroEl.props.className.includes('native-hero-mark'))
-  assert.deepEqual([heroEl.props.style.width, heroEl.props.style.height, heroEl.props.style.gap], [227, 38, 6])
+  assert.deepEqual([heroEl.props.style.width, heroEl.props.style.height, heroEl.props.style.gap], [188, 42, 4])
   const heroMark = heroEl.children[0].type(heroEl.children[0].props)
   assert.equal(heroMark.children[1].props.src, mark.children[1].props.src)
-  assert.deepEqual([heroMark.props.style.width, heroMark.props.style.height], [124, 38])
+  assert.deepEqual([heroMark.props.style.width, heroMark.props.style.height], [118, 42])
   assert.equal(heroEl.children[1].props.className, 'kode-harness-badge')
   assert.doesNotMatch(source, /type=brand&state/)
 
@@ -923,7 +923,7 @@ test('Kode sidebar brand registers the Kode mark and name inside desktop embed',
   assert.doesNotMatch(source, /logoRow"\]:has\(\.kode-brand-name\)/)
   // macOS embed narrows the expanded sidebar, places the brand below the traffic lights, blends the top header into the sidebar chrome, rounds the content card below it, and keeps the collapsed rail at its 56px icon width.
   assert.match(source, /--kode-macos-topbar-height:38px;[\s\S]*--kode-macos-sidebar-trim:48px/)
-  assert.match(source, /html\[data-kode-platform=macos\][^{]*\[class\*="logoRow"\]\[data-window-drag\]\s*\{[^}]*padding:var\(--kode-macos-topbar-height\) 2px 6px 8px/)
+  assert.match(source, /html\[data-kode-platform=macos\][^{]*\[class\*="logoRow"\]\[data-window-drag\]\s*\{[^}]*padding:var\(--kode-macos-topbar-height\) 0 9px/)
   assert.match(source, /html\[data-kode-platform=macos\][^{]*\[data-phase\] header\[data-window-drag\]\s*\{[^}]*background:var\(--dsw-specific-sidebar-fill\)[^}]*border-bottom:0/)
   assert.match(source, /html\[data-kode-platform=macos\][^{]*\[data-sidebar-collapsed\]:not\(\[data-sidebar-drawer\]\) > \[class\$="_centerCol"\] \[data-phase\] header\[data-window-drag\][\s\S]*padding-inline-start:calc\(var\(--kode-traffic-lights-inset,78px\) - 56px \+ 10px\)/)
   assert.match(source, /\[data-phase\] > \[data-conversation-content\][\s\S]*border-radius:16px 0 0 16px/)

@@ -2963,7 +2963,7 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="sidebar-traffic" data-tauri-drag-region onmousedown={onTitlebarMouseDown}>
       <div class="brand-text">
-        <KodeBrandLockup height={24} />
+        <KodeBrandLockup height={28} />
       </div>
       <button
         class="icon-btn"
