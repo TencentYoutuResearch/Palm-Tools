@@ -544,13 +544,9 @@
         // after the last cursor. A full incremental page may have skipped
         // events, so it restarts from the tail instead.
         const from = cursorRef.current
-        const res = await kodeAccountFetch('/api/kode/devices', {
-          action: 'history',
-          device_id: device.device_id,
-          session_id: session.id,
-          from: from ? from + 1 : 0,
-          limit: REMOTE_HISTORY_PAGE,
-        })
+        const res = await kodeAccountFetch(
+          nodeApiPath(device, `sessions/${encodeURIComponent(session.id)}/history`)
+          + `?from=${from ? from + 1 : 0}&limit=${REMOTE_HISTORY_PAGE}`)
         const page = Array.isArray(res?.events) ? res.events : (Array.isArray(res) ? res : [])
         if (aliveRef.current) {
           const restart = !from || page.length >= REMOTE_HISTORY_PAGE
@@ -599,13 +595,7 @@
     }, [rows.length, sessionBusy])
 
     const operate = async (op, body) => {
-      const res = await kodeAccountFetch('/api/kode/devices', {
-        action: 'command',
-        device_id: device.device_id,
-        session_id: session.id,
-        op,
-        body,
-      })
+      const res = await kodeAccountFetch(nodeApiPath(device, `sessions/${encodeURIComponent(session.id)}/${op}`), body)
       void poll()
       return res
     }
@@ -693,10 +683,11 @@
       return null
     }
 
+    const previewDevice = relayDeviceId(device)
     const renderRow = row => {
       const body = renderRowBody(row)
-      const images = row.event.payload?.images
-      return images?.length ? h('div', { key: row.key }, body, h(SessionImages, { images, deviceId: device.device_id })) : body
+      const images = previewDevice ? row.event.payload?.images : null
+      return images?.length ? h('div', { key: row.key }, body, h(SessionImages, { images, deviceId: previewDevice })) : body
     }
 
     return h('section', { className: 'kode-shared-conversation kode-remote-conversation', 'aria-label': title },
@@ -713,7 +704,7 @@
           h(Button, { size: 'sm', variant: 'outline', onClick: () => selectAccountDevice(null) }, '切回此设备'),
         ),
       ),
-      h(MarkdownDelegateProvider, { openFile: path => openConversationPreview({ path, device: device.device_id, sessionId: session.id }) }, h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' },
+      h(MarkdownDelegateProvider, { openFile: path => { if (previewDevice) openConversationPreview({ path, device: previewDevice, sessionId: session.id }) } }, h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' },
         h('div', { className: 'kode-remote-chat-column' },
           !transcript.length && h('p', { className: 'kode-config-note kode-remote-waiting' }, '等待远端会话消息…'),
           ...transcript.map(entry => {

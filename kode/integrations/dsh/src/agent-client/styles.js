@@ -1277,6 +1277,9 @@ input[data-pending],[data-pending]>input{opacity:.55}
 [data-windows-titlebar] .kode-device-switcher[data-collapsed="true"]{display:none}
 .kode-device-switcher[data-remote="true"] .kode-device-switcher-btn{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#5b8def) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#5b8def) 10%,transparent)}
 .kode-device-switcher-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kode-device-switcher-item{display:flex;align-items:center;gap:8px;min-width:0}
+.kode-device-switcher-item>span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kode-device-transport-tag{flex:none;padding:1px 5px;border-radius:5px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-tertiary);font-size:10px;font-weight:500;white-space:nowrap}
 .kode-remote-device-sidebar{display:flex;flex-direction:column;gap:10px;padding:0 8px 16px}
 .kode-remote-device-banner{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:10px;background:var(--dsw-alias-bg-layer2);border:1px solid var(--dsw-alias-border-l2)}
 .kode-remote-device-banner-title{display:flex;align-items:center;gap:7px;font-size:13px}

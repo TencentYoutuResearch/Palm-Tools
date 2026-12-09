@@ -4,10 +4,10 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**1892** 条（其中带占位符的模板 key 204 条）
-- 尚未收录的 UI 文案：**0** 条（出现 0 次）
-- 需人工判断的中文字符串：**99** 条（出现 99 次）
-- 其中仍是模板串（`${…}`）：**96** 条（出现 96 次）
+- 字典收录源文案：**1896** 条（其中带占位符的模板 key 204 条）
+- 尚未收录的 UI 文案：**17** 条（出现 17 次）
+- 需人工判断的中文字符串：**121** 条（出现 122 次）
+- 其中仍是模板串（`${…}`）：**118** 条（出现 119 次）
 - 伙伴模板资产展示文案：**43** 条（未入字典 0 条）
 - SSH 部署进度/错误文案：**74** 条（未入字典 0 条）
 
@@ -22,8 +22,29 @@
 
 | 文件 | 未收录（独立 / 出现） |
 | --- | --- |
+| src/agent-client/mentions.js | 17 / 17 |
 
 ## 未收录文案
+
+### src/agent-client/mentions.js
+
+- `152` 更多会话
+- `307` 云端
+- `308` 本机
+- `327` 本地伙伴
+- `434` 更多远程会话
+- `449` 直接提及此远程机器（暂未发现伙伴或工作区）
+- `450` 远程机器当前离线 · 仍可直接提及以告知 Agent
+- `476` 远程伙伴
+- `496` 远程
+- `496` 机器
+- `504` 远程机器 · 按 Tab 展开伙伴与工作区
+- `535`  · 离线
+- `535`  · 在线
+- `572` @提及：伙伴 · 远程机器 · 文件 · 会话（输入 @ 快速选择）
+- `599` 提及
+- `636` 全部会话
+- `724` 远程会话
 
 
 ## 模板串（需占位字典行）
@@ -35,6 +56,7 @@
 | 文件 | 未接入 | 示例 |
 | --- | --- | --- |
 | src/agent-client/integration-hub.js | 24 | 读取超时：CLI 未在 ${MCP_STATUS_TIMEOUT / 1000} 秒内返回 MCP 状态 / ${unavailable.join('、')} 暂不可选。${targetHelp} |
+| src/agent-client/mentions.js | 23 | 更多匹配会话 (+${hiddenCount}) / 展开更多会话 (+${hiddenCount}) |
 | src/agent-client/remote-device-conversation.js | 17 | 命令第 ${n} 行 / 信号 ${value} |
 | src/agent-client/settings-page.js | 10 | : `已安装 ${current}` }, `v${current}`) : h( / : `可更新到 ${latest}` }, `↑ ${latest}`) : current && issue && h |
 | src/agent-client/cli-access-ui.js | 7 | 重试检查 ${profile.name} 登录状态 / ${intent === 'install' ? '安装' : '登录'} ${profile.name} |
@@ -59,14 +81,17 @@
 | --- | --- | --- |
 | src/agent-client/bots-page.js | 150 |  ${cronLabel(routine.cron)}${routine.wecom_chat_id ? kodeT(' · 同步到企微 {name}', { name: routine.wecom_chat_id }) : ''} |
 | src/agent-client/bots-page.js | 236 |  : ''}。你会通过看板管理任务，清晰简洁地向用户汇报进展，并在遇到重要决策或风险时主动询问用户。 |
+| src/agent-client/mentions.js | 534 |  ? (isRemote ? `远程伙伴 · ${data.node}` :  |
+| src/agent-client/mentions.js | 535 |  ? `远程机器 (${transportLabel(data.transport)}${data.online ===  |
 | src/agent-client/shared-conversation.js | 26 |  }, `可选：${(choices.length ? choices.map(choice => choice.label) : spec.items.oneOf.map(choice => choice.title ?? choice.const)).join( |
 | src/agent-client/wecom-settings.js | 116 |  }, `最近一次收到（${connection.last_mention.chat_type ===  |
-| src/agent-client/remote-device-conversation.js | 708 |  }, `远端设备：${device.name \|\| device.device_id}${session.model ? ` · ${session.model}` :  |
+| src/agent-client/remote-device-conversation.js | 699 |  }, `远端设备：${device.name \|\| device.device_id}${session.model ? ` · ${session.model}` :  |
 | src/agent-client/worktrees-page.js | 127 |  · ${wt.dirty_count > 0 ? kodeT('{n} 处未提交', { n: wt.dirty_count }) : kodeT('含未提交改动')} |
 | src/agent-client/remote-device-conversation.js | 427 | ${[labels[0], ...labels.slice(1).map(stripShared)].join('，')}${ranked.length > 3 ? '等' : ''} |
-| src/agent-client/remote-device-conversation.js | 652 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
+| src/agent-client/remote-device-conversation.js | 642 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
 | src/agent-client/session-appearance.js | 146 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
 | src/agent-client/agent-appearance-and-model.js | 180 | ${bot.name} · 伙伴（${base.name}） |
+| src/agent-client/mentions.js | 316 | ${botCount} 伙伴 |
 | src/agent-client/workspace-sidebar.js | 833 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
 | src/agent-client/subagents-pill.js | 119 | ${cliSubagentEntries.length} 个 Subagent |
 | src/agent-client/bots-page.js | 190 | ${data.default_bot === bot.id ? kodeT('默认伙伴 · ') : ''}${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })} |
@@ -81,14 +106,22 @@
 | src/agent-client/workspace-sidebar.js | 832 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
 | src/agent-client/cli-access-ui.js | 102 | ${intent === 'install' ? '安装' : '登录'} ${profile.name} |
 | src/agent-client/remote-device-conversation.js | 426 | ${labels[0]}并${stripShared(labels[1])} |
+| src/agent-client/mentions.js | 567 | ${localBotCount} 位伙伴 |
 | src/agent-client/integration-hub.js | 417 | ${name} 在各 Agent 的授权状态 |
 | src/agent-client/integration-hub.js | 374 | ${name}：${row.name} ${MCP_TAG_ACTIONS[tag]}，${reading ? '正在刷新状态' : hint} |
 | src/agent-client/integration-hub.js | 362 | ${name}：${row.name} ${pending ? '登录中' : failure ? '登录失败，重试登录' : '需要登录，点击登录'} |
 | src/agent-client/integration-hub.js | 367 | ${name}：状态读取失败，重试读取 |
 | src/agent-client/helpers.js | 83 | ${nav.entries[nav.index].source === 'draft' ? '已删除草稿' : '历史消息'} ${nav.index + 1}/${nav.entries.length} |
+| src/agent-client/mentions.js | 400 | ${node.name} · 远程伙伴 |
+| src/agent-client/mentions.js | 427 | ${node.name} · 远程会话 |
+| src/agent-client/mentions.js | 438 | ${node.name} · 远程会话 |
+| src/agent-client/mentions.js | 412 | ${node.name} · 远程工作区 |
+| src/agent-client/mentions.js | 452 | ${node.name} · 远程机器 |
+| src/agent-client/mentions.js | 568 | ${onlineNodeCount}/${nodeCount} 台远程机器 |
 | src/agent-client/integration-hub.js | 294 | ${packages.length} 个插件 |
 | src/agent-client/integration-hub.js | 420 | ${pair.profile.name} 状态读取失败：${pair.state.error} |
 | src/agent-client/integration-hub.js | 419 | ${pair.profile.name} 登录失败：${pair.failure} |
+| src/agent-client/mentions.js | 569 | ${remoteBotCount} 位远程伙伴 |
 | src/agent-client/wecom-settings.js | 121 | ${row.bot_id} · ${{ connected: '已连接', connecting: '连接中', disconnected: '已断开', error: '连接失败', delivery_error: '投递失败' }[row.phase] ?? '未连接'}${row.last_mention ?  |
 | src/agent-client/integration-hub.js | 383 | ${row.profile} 状态读取 |
 | src/agent-client/subagents-pill.js | 117 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 |
@@ -102,6 +135,7 @@
 | src/agent-client/remote-device-conversation.js | 428 | ${title} · ${items.length} 次调用 |
 | src/agent-client/integration-hub.js | 266 | ${unavailable.join('、')} 暂不可选。${targetHelp} |
 | src/agent-client/integration-hub.js | 372 | ${where} 报告了未识别的 ${row.name} 状态，点击刷新状态 |
+| src/agent-client/mentions.js | 317 | ${wsCount} 工作区 |
 | src/agent-client/cli-access-ui.js | 231 | ) ? `安装 ${profile.name} CLI` : `登录 ${profile.name}`, className:  |
 | src/agent-client/bot-connectors.js | 719 | , { action: 'connector_test', id: conn.id }, kodeT('已向「{name}」发送测试触发事件，请留意看板或主对话。', { name: bot.name })) }, busy ===  |
 | src/agent-client/agent-controls.js | 43 | : `dsh 模式：${label(roster.find(p => p.id === current))}`,  |
@@ -113,16 +147,20 @@
 | src/agent-client/integration-hub.js | 306 | : `编辑 ${source.id}`,  |
 | src/agent-client/settings-page.js | 252 | : `设置 ${profile.name} 默认模型`,  |
 | src/agent-client/agent-controls.js | 15 | : agent ? `Agent：${label}` : `模型：${label}`,  |
+| src/agent-client/mentions.js | 571 | @提及：伙伴 · 远程机器 · 文件 · 会话（${summaryParts.join('，')}；远程机器按 Tab 展开） |
 | src/agent-client/integration-hub.js | 407 | 一键授权 ${loginable.length} 项 |
 | src/agent-client/integration-hub.js | 385 | 一键授权完成：成功 ${ok.length} 项 |
 | src/agent-client/helpers.js | 95 | 主机返回了无效响应（HTTP ${response.status ?? '未知'}），请检查连接后重试。 |
+| src/agent-client/mentions.js | 542 | 伙伴: ${data.bots} |
 | src/agent-client/session-appearance.js | 132 | 伙伴使用的 Agent（${bot.backend_key}）在这台电脑的 dsh 里不可用 |
 | src/agent-client/wecom-settings.js | 119 | 伙伴绑定的机器人（${state.bots.length}） |
 | src/agent-client/bots-page.js | 236 | 你是「${cleanName}」${cleanTagline ?  |
 | src/agent-client/remote-device-conversation.js | 5 | 信号 ${value} |
+| src/agent-client/mentions.js | 436 | 共 ${node.session_count \|\| matchedSessions.length} 个会话 |
+| src/agent-client/mentions.js | 156 | 共 ${sessions.length} 个会话 · 按 Tab 或点击查看全部 |
 | src/agent-client/settings-page.js | 314 | 删除 ${draft.name}？ |
 | src/agent-client/settings-page.js | 214 | 到 ${outcome.to} |
-| src/agent-client/remote-device-conversation.js | 744 | 发送到 ${device.name \|\| device.device_id} |
+| src/agent-client/remote-device-conversation.js | 735 | 发送到 ${device.name \|\| device.device_id} |
 | src/agent-client/settings-page.js | 215 | 可更新到 ${outcome.latest} |
 | src/agent-client/remote-device-conversation.js | 4 | 命令第 ${n} 行 |
 | src/agent-client/cli-access-ui.js | 259 | 在 ${hostName} 上操作；完成后返回此处验证。 |
@@ -132,12 +170,16 @@
 | src/agent-client/host-settings.js | 118 | 将中断 ${warning.length} 个运行中的会话；已保存的对话和排队消息会保留。 |
 | src/agent-client/remote-device-conversation.js | 17 | 展开 ${n} 行 |
 | src/agent-client/remote-device-conversation.js | 16 | 展开剩余 ${n} 行 |
+| src/agent-client/mentions.js | 155 | 展开更多会话 (+${hiddenCount}) |
+| src/agent-client/mentions.js | 435 | 展开更多远程会话 (+${hidden}) |
+| src/agent-client/mentions.js | 543 | 工作区: ${data.workspaces} |
 | src/agent-client/tapd-settings.js | 76 | 已保存并通过 ${res.verified.channel === 'mcp' ? 'TAPD MCP' : 'TAPD OpenAPI'} 验证（可访问 ${res.verified.workspace_count ?? 0} 个项目） |
 | src/agent-client/remote-device-conversation.js | 403 | 已完成，用时 ${formatRemoteDuration(entry.durationMs)} |
 | src/agent-client/settings-page.js | 214 | 已更新${outcome.from ?  |
 | src/agent-client/wecom-settings.js | 48 | 已获取 ${(res.sessions ?? []).length} 个企微会话 |
 | src/agent-client/cli-access-ui.js | 232 | 授权目标：${targetDescription}。${host === 'local' ? '只会在此计算机执行。' : '不会改用此计算机执行。'}${target.sessionId ? '当前会话与输入草稿会保留。' : ''} |
 | src/agent-client/cli-access-ui.js | 255 | 授权码只提交到 ${hostName}，不会保存。它不是账号密码或访问令牌。 |
+| src/agent-client/mentions.js | 154 | 更多匹配会话 (+${hiddenCount}) |
 | src/agent-client/session-messaging.js | 87 | 未送达：${deliveryStatusLabels[status] ?? '通信未成功'} |
 | src/agent-client/wecom-settings.js | 58 | 检查完成：扫描 ${res.checked_chats ?? 0} 个会话，发现 ${res.published ?? 0} 条新消息 |
 | src/agent-client/integration-hub.js | 410 | 正在登录 ${bulk.current ?? '…'} |
@@ -152,7 +194,10 @@
 | src/agent-client/integration-hub.js | 372 | 请在 ${where} 配置中完成 ${row.name} 授权，完成后点击刷新状态 |
 | src/agent-client/integration-hub.js | 147 | 读取超时：CLI 未在 ${MCP_STATUS_TIMEOUT / 1000} 秒内返回 MCP 状态 |
 | src/agent-client/integration-hub.js | 386 | 跳过 ${skipped.length} 项（正在登录） |
-| src/agent-client/remote-device-conversation.js | 748 | 输入消息发送到 ${device.name \|\| device.device_id}…（Enter 发送，Shift+Enter 换行） |
+| src/agent-client/remote-device-conversation.js | 739 | 输入消息发送到 ${device.name \|\| device.device_id}…（Enter 发送，Shift+Enter 换行） |
+| src/agent-client/mentions.js | 324 | 远程 · ${bot.node_name} |
+| src/agent-client/mentions.js | 537 | 远程会话 · ${data.node} |
+| src/agent-client/mentions.js | 536 | 远程工作区 · ${data.node} |
 | src/agent-client/tapd-settings.js | 91 | 连接正常（${res.channel === 'mcp' ? 'MCP' : 'OpenAPI'}），共读取到 ${list.length} 个参与项目 |
 | src/agent-client/remote-device-conversation.js | 6 | 退出码 ${value} |
 | src/agent-client/cli-access-ui.js | 99 | 重试检查 ${profile.name} 登录状态 |

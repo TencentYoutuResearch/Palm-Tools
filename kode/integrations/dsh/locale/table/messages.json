@@ -17049,6 +17049,42 @@
       "de": "Node.js-Laufzeitumgebung prüfen",
       "ru": "Проверка среды выполнения Node.js",
       "pt": "Verificando o ambiente de execução do Node.js"
+    },
+    "同步服务": {
+      "en": "Sync server",
+      "ja": "同期サーバー",
+      "es": "Servidor de sincronización",
+      "fr": "Serveur de synchronisation",
+      "de": "Sync-Server",
+      "ru": "Сервер синхронизации",
+      "pt": "Servidor de sincronização"
+    },
+    "直连": {
+      "en": "Direct",
+      "ja": "直接接続",
+      "es": "Conexión directa",
+      "fr": "Connexion directe",
+      "de": "Direktverbindung",
+      "ru": "Прямое подключение",
+      "pt": "Conexão direta"
+    },
+    "切换其他节点与设备": {
+      "en": "Switch to another node or device",
+      "ja": "別のノード・デバイスに切り替え",
+      "es": "Cambiar a otro nodo o dispositivo",
+      "fr": "Basculer vers un autre nœud ou appareil",
+      "de": "Zu einem anderen Knoten oder Gerät wechseln",
+      "ru": "Переключиться на другой узел или устройство",
+      "pt": "Alternar para outro nó ou dispositivo"
+    },
+    "暂无其他节点，连接 SSH、直连或同步服务后即可切换": {
+      "en": "No other nodes yet; connect SSH, direct or a sync server to switch here",
+      "ja": "他のノードはありません。SSH・直接接続・同期サーバーを接続すると切り替えられます",
+      "es": "Aún no hay otros nodos; conecta SSH, directo o un servidor de sincronización para cambiar aquí",
+      "fr": "Aucun autre nœud ; connectez SSH, un accès direct ou un serveur de synchronisation pour basculer ici",
+      "de": "Noch keine anderen Knoten; verbinde SSH, Direktverbindung oder Sync-Server zum Wechseln",
+      "ru": "Других узлов пока нет; подключите SSH, прямое соединение или сервер синхронизации",
+      "pt": "Ainda não há outros nós; conecte SSH, direto ou um servidor de sincronização para alternar"
     }
   }
 }

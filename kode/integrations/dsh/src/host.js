@@ -117,6 +117,8 @@ export async function apply(ctx, config = {}) {
     webCtx.effect(() => registerIntegrationApi(webCtx, admin), 'kode.integration-api')
     const { registerAccountApi } = await import('./account-api.js')
     webCtx.effect(() => registerAccountApi(webCtx, admin), 'kode.account-api')
+    const { registerNodesApi } = await import('./nodes-api.js')
+    webCtx.effect(() => registerNodesApi(webCtx, admin), 'kode.nodes-api')
     const { registerMemoryApi } = await import('./memory-api.js')
     webCtx.effect(() => registerMemoryApi(webCtx, admin), 'kode.memory-api')
     webCtx.inject(['sessionProjections'], scope => scope.effect(() => scope.webServer.register({

@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1892 / 1892 | 100.0% |
-| en | English | 1892 / 1892 | 100.0% |
-| ja | 日本語 | 1892 / 1892 | 100.0% |
-| es | Español | 1892 / 1892 | 100.0% |
-| fr | Français | 1892 / 1892 | 100.0% |
-| de | Deutsch | 1892 / 1892 | 100.0% |
-| ru | Русский | 1892 / 1892 | 100.0% |
-| pt | Português (Brasil) | 1892 / 1892 | 100.0% |
+| zh | 中文 | 1896 / 1896 | 100.0% |
+| en | English | 1896 / 1896 | 100.0% |
+| ja | 日本語 | 1896 / 1896 | 100.0% |
+| es | Español | 1896 / 1896 | 100.0% |
+| fr | Français | 1896 / 1896 | 100.0% |
+| de | Deutsch | 1896 / 1896 | 100.0% |
+| ru | Русский | 1896 / 1896 | 100.0% |
+| pt | Português (Brasil) | 1896 / 1896 | 100.0% |
 
-源文案 1892 条；Client 源码中尚未收录的中文文案 0 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1896 条；Client 源码中尚未收录的中文文案 17 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -1920,3 +1920,7 @@
 | 配对本机和远端会话服务 | Pairing local and remote session services | ローカルとリモートのセッションサービスをペアリング中 | Emparejando los servicios de sesiones local y remoto | Appairage des services de session local et distant | Lokalen und entfernten Sitzungsdienst koppeln | Сопряжение локального и удалённого сервисов сессий | Pareando os serviços de sessão local e remoto |
 | 配置过长。 | Configuration is too long. | 設定が長すぎます。 | La configuración es demasiado larga. | La configuration est trop longue. | Konfiguration zu lang. | Конфигурация слишком длинная. | A configuração é muito longa. |
 | 检查 Node.js 运行环境 | Checking the Node.js runtime | Node.js 実行環境を確認中 | Comprobando el entorno de ejecución de Node.js | Vérification de l’environnement d’exécution Node.js | Node.js-Laufzeitumgebung prüfen | Проверка среды выполнения Node.js | Verificando o ambiente de execução do Node.js |
+| 同步服务 | Sync server | 同期サーバー | Servidor de sincronización | Serveur de synchronisation | Sync-Server | Сервер синхронизации | Servidor de sincronização |
+| 直连 | Direct | 直接接続 | Conexión directa | Connexion directe | Direktverbindung | Прямое подключение | Conexão direta |
+| 切换其他节点与设备 | Switch to another node or device | 別のノード・デバイスに切り替え | Cambiar a otro nodo o dispositivo | Basculer vers un autre nœud ou appareil | Zu einem anderen Knoten oder Gerät wechseln | Переключиться на другой узел или устройство | Alternar para outro nó ou dispositivo |
+| 暂无其他节点，连接 SSH、直连或同步服务后即可切换 | No other nodes yet; connect SSH, direct or a sync server to switch here | 他のノードはありません。SSH・直接接続・同期サーバーを接続すると切り替えられます | Aún no hay otros nodos; conecta SSH, directo o un servidor de sincronización para cambiar aquí | Aucun autre nœud ; connectez SSH, un accès direct ou un serveur de synchronisation pour basculer ici | Noch keine anderen Knoten; verbinde SSH, Direktverbindung oder Sync-Server zum Wechseln | Других узлов пока нет; подключите SSH, прямое соединение или сервер синхронизации | Ainda não há outros nós; conecte SSH, direto ou um servidor de sincronização para alternar |
