@@ -2,6 +2,7 @@
 import { writeFile, mkdtemp, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { sampleHarnessTitle } from './harness-session-title.js'
 import { stringifyEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 
 export const name = 'kode-dsh-conversation'
@@ -33,6 +34,16 @@ export async function apply(ctx, config = {}) {
       const path = join(root, `${++counter}.yml`)
       await writeFile(path, stringifyEntryYaml(patch), { mode: 0o600 })
       return { ...profile, type: 'custom', protocol: 'acp', executable: config.executable ?? process.execPath,
+        sampleHarnessTitle: (selectedModel, context, instruction, lifetime) => {
+          // DSH ACP encodes a model option as the JSON pair [provider, model].
+          let route = { provider: provider.id, model: model.id }
+          if (selectedModel && selectedModel !== 'default' && selectedModel !== model.id) {
+            const selected = JSON.parse(selectedModel)
+            if (!Array.isArray(selected) || selected.length !== 2 || !providers.some(row => row.id === selected[0]) || typeof selected[1] !== 'string' || !selected[1]) throw new Error('Unknown DSH title model route')
+            route = { provider: selected[0], model: selected[1] }
+          }
+          return sampleHarnessTitle(ctx.llm, route, context, instruction, lifetime)
+        },
         args: [...(config.args ?? [process.argv[1]]), '--profile', config.profile ?? 'acp', '--patch', path],
         env: { ...profile.env }, startupTimeoutMs: 60000, policyManagedByHost: true, fixedPolicy: { mode: policy?.mode ?? 'read-only', approval: approval ?? 'ask' } }
     },

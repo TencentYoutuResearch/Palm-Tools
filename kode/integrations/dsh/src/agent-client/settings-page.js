@@ -53,15 +53,15 @@
       h(Failure, { text: error }))
   }
   // Broad task categories; small preferences belong in a section within a page.
-  const settingsSections = [['account', '账号与设备'], ['general', '常规'], ['appearance', '外观'], ['agents', 'Agent'], ['integrations', '插件与集成'], ['mobile', '手机与同步'], ['ssh', '主机与服务']]
+  const settingsSections = [['account', '账号与设备'], ['general', '常规'], ['appearance', '外观'], ['agents', 'Agent'], ['delegation', '会话委派'], ['integrations', '插件与集成'], ['mobile', '手机与同步'], ['ssh', '主机与服务']]
   const settingsSectionAliases = { notifications: 'general', worktrees: 'general', personalization: 'appearance', devices: 'account' }
   function resolveSettingsSection(section) {
     const id = settingsSectionAliases[section] ?? section
     return settingsSections.some(([key]) => key === id) ? id : 'general'
   }
   function KodeSettings({ sessions, slots, close }) {
-    const { data: hosts, error } = useProjectHosts()
-    const [agentHost, setAgentHost] = useState(() => (requestedSettingsSection === 'agents' ? requestedServiceHost : undefined) ?? transport?.current ?? 'local')
+    const { data: hosts } = useProjectHosts()
+    const [hubHost, setHubHost] = useState(() => transport?.current ?? 'local')
     const [serviceHost, setServiceHost] = useState(() => requestedServiceHost ?? 'local')
     const [active, setActive] = useState(() => resolveSettingsSection(requestedSettingsSection))
     const [serviceBusy, setServiceBusy] = useState(false)
@@ -74,7 +74,7 @@
     const navigate = () => {
       if (requestedServiceHost && !serviceBusy) {
         setServiceHost(requestedServiceHost)
-        if (requestedSettingsSection === 'agents') setAgentHost(requestedServiceHost)
+        if (requestedSettingsSection === 'integrations') setHubHost(requestedServiceHost)
         requestedServiceHost = undefined
       }
       const section = requestedSettingsSection
@@ -82,18 +82,11 @@
       if (section) selectSection(section)
     }
     useEffect(() => { navigate(); window.addEventListener('kode-settings-navigate', navigate); return () => window.removeEventListener('kode-settings-navigate', navigate) }, [serviceBusy])
-    const options = hosts.hosts.map(row => ({ value: row.id, label: row.name }))
-    if (!options.some(row => row.value === agentHost)) options.push({ value: agentHost, label: '正在读取主机…' })
     const bodies = {
       account: () => h(AccountSettingsBody),
-      agents: () => h(React.Fragment, null,
-        h('div', { className: 'kode-settings-group' },
-          h(SettingsTitle, { icon: IconRemoteConnectionOutlineRegular }, '配置主机'),
-          h('div', { className: 'kode-settings-card kode-settings-card-padded kode-settings-scope' },
-            h(SelectField, { label: '配置主机', showLabel: false, value: agentHost, options, onChange: setAgentHost }))),
-        h(Failure, { text: error }),
-        h(AgentSettingsBody, { key: agentHost, sessions, slots, settingsHost: agentHost })),
-      integrations: () => h(IntegrationSettingsBody, { host: 'local', hubHost: agentHost, hosts: hosts.hosts, slots, sessions }),
+      agents: () => h(AgentSettingsBody, { sessions, slots, executionHosts: hosts.hosts }),
+      delegation: () => h(DelegationSettingsBody),
+      integrations: () => h(IntegrationSettingsBody, { host: 'local', hubHost, hosts: hosts.hosts, slots, sessions }),
       general: () => h('div', { className: 'kode-settings-general' },
         h('div', { className: 'kode-settings-group' }, h(SessionBehaviorSettings, { host: 'local', slots })),
         h('div', { className: 'kode-settings-group' }, h(NotificationSettingsBody)),
@@ -126,8 +119,8 @@
       selected?.fastCapability && h('div', { className: 'kode-default-fast' }, h('span', null, 'Fast'), h(FastSwitch, { checked: selection.fast, disabled, onChange: fast => save({ model: selection.model, reasoningEffort: selection.reasoningEffort, fast }) })),
       note && h('p', { className: 'kode-config-note' }, '仅用于新会话。'))
   }
-  function AgentModelDefaults({ profile, settingsHost, note }) {
-    const store = directory(undefined, settingsHost, true, profile.id), { data, busy, error } = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  function AgentModelDefaults({ profile, note }) {
+    const store = directory(undefined, 'local', true, profile.id), { data, busy, error } = useSyncExternalStore(store.subscribe, store.getSnapshot)
     useEffect(() => { void store.load() }, [store])
     const save = body => { void store.operate(body).catch(() => {}) }
     return h('div', { className: 'kode-agent-model-editor' },
@@ -229,29 +222,34 @@
       onClick: () => desktop ? state.openDesktop() : state.operate(profile.id, available) },
     state.pending === profile.id ? (available ? '更新中…' : '检查中…') : action)
   }
-  function AgentSettingsBody({ sessions, slots, settingsHost }) {
+  function SettingsAddButton({ children, disabled, onClick }) {
+    return h(Button, { variant: 'outline', className: 'kode-agent-add', disabled, onClick }, h(IconPlusOutlineRegular, { size: 16 }), children)
+  }
+  function AgentSettingsBody({ sessions, slots, executionHosts }) {
+    const settingsHost = 'local'
+    const [cliHost, setCliHost] = useState(() => transport?.current ?? 'local')
     const store = directory(undefined, settingsHost, true)
     const { data, busy, error } = useSyncExternalStore(store.subscribe, store.getSnapshot)
     useEffect(() => { void store.load() }, [store])
     const [draft, setDraft] = useState(() => newDraft()), [saved, setSaved] = useState(false), [formError, setFormError] = useState(''), [deleting, setDeleting] = useState(false), [editing, setEditing] = useState(false)
     const [defaultBusy, setDefaultBusy] = useState(false), [modelProfileId, setModelProfileId] = useState()
-    const versionState = useAgentVersions(data?.profiles ?? [], settingsHost)
-    const cliAccess = useCliAccessStates(data?.profiles ?? [], settingsHost)
+    const versionState = useAgentVersions(data?.profiles ?? [], cliHost)
+    const cliAccess = useCliAccessStates(data?.profiles ?? [], cliHost)
     const [accessTarget, setAccessTarget] = useState(null)
-    useEffect(() => setAccessTarget(null), [settingsHost])
-    const accessProfile = accessTarget?.host === settingsHost && data?.profiles.find(profile => profile.id === accessTarget.profileId)
+    useEffect(() => setAccessTarget(null), [cliHost])
+    const accessProfile = accessTarget?.host === cliHost && data?.profiles.find(profile => profile.id === accessTarget.profileId)
     const harness = data?.profiles?.find(profile => profile.type === 'dsh')
     const customProfiles = (data?.profiles ?? []).filter(p => p.origin !== 'builtin' && p.type !== 'dsh')
     const identity = (profile, type) => h(AgentVersionIdentity, { profile, state: versionState, type, access: profile.type === 'dsh' ? null : cliAccess.states[profile.id] })
     const updateButton = profile => h(AgentUpdateButton, { profile, state: versionState })
     const updateStatus = profile => h(AgentUpdateStatus, { profile, state: versionState })
-    const accessButton = profile => h(CliAccessRowAction, { profile, info: cliAccess.states[profile.id], onOpen: intent => setAccessTarget({ host: settingsHost, profileId: profile.id, intent }), onRetry: cliAccess.refresh })
+    const accessButton = profile => h(CliAccessRowAction, { profile, info: cliAccess.states[profile.id], onOpen: intent => setAccessTarget({ host: cliHost, profileId: profile.id, intent }), onRetry: cliAccess.refresh })
     const edit = profile => { setEditing(true); setSaved(false); setFormError(''); setDraft({ ...profile, argsText: JSON.stringify(profile.args ?? []), envText: JSON.stringify(profile.env ?? {}, null, 2) }) }
     const change = patch => { setSaved(false); setDraft(value => ({ ...value, ...patch })) }
     const field = (label, key, props = {}) => h('label', { className: 'kode-field' }, h('span', null, label), h('input', { value: draft[key] ?? '', onChange: e => change({ [key]: e.target.value }), ...props }))
     const modelButton = profile => h(Button, { size: 'sm', variant: 'outline', 'aria-label': `设置 ${profile.name} 默认模型`, 'aria-expanded': modelProfileId === profile.id, onClick: () => setModelProfileId(value => value === profile.id ? undefined : profile.id) }, '默认模型')
     // The Agent form already says edits apply to new sessions; while it is open the model editor does not repeat it.
-    const modelEditor = profile => modelProfileId === profile.id && h(AgentModelDefaults, { key: profile.id, profile, settingsHost, note: !editing })
+    const modelEditor = profile => modelProfileId === profile.id && h(AgentModelDefaults, { key: profile.id, profile, note: !editing })
     useEffect(() => { if (requestedProfile && data) { const profile = data.profiles.find(p => p.id === requestedProfile); if (profile) setDraft({ ...profile, argsText: JSON.stringify(profile.args ?? []), envText: JSON.stringify(profile.env ?? {}, null, 2) }); requestedProfile = undefined } }, [data])
     const editor = h(React.Fragment, null, h('form', { id: 'kode-agent-form', className: 'kode-config-form', onSubmit: e => {
           e.preventDefault(); setSaved(false); setFormError('')
@@ -274,9 +272,12 @@
         ),
       h('div', { className: 'kode-settings-footer' }, draft.id && customProfiles.some(p => p.id === draft.id) && h(Button, { variant: 'outline', className: 'kode-delete', disabled: busy, onClick: () => setDeleting(true) }, '删除配置'), h(Button, { variant: 'outline', disabled: busy, onClick: () => setEditing(false) }, '取消'), h(Button, { variant: 'primary', type: 'submit', form: 'kode-agent-form', disabled: busy }, busy ? '保存中…' : '保存配置')))
     return h('section', { className: 'kode-agent-settings', 'aria-label': 'Agent 设置' },
+      h('p', { className: 'kode-config-note' }, data?.authorityNodeId ? 'Agent 配置由连接此主机的 Kode 管理。' : '本机 Kode 的 Agent 配置用于本机和已配对的 SSH 主机。'),
+      executionHosts?.length > 1 && h('div', { className: 'kode-settings-card kode-settings-card-padded' },
+        h(SelectField, { label: '检查 CLI 的主机', value: cliHost, options: executionHosts.map(row => ({ value: row.id, label: row.name })), onChange: setCliHost })),
       h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconAgentPresetOutlineRegular }, '默认 Agent'),
         h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h('div', { className: 'kode-settings-scope' },
-          h(SelectField, { label: '默认 Agent', showLabel: false, value: data?.configuredDefaultProfileId ?? data?.profiles?.find(profile => `kode-agent-${profile.id}` === data?.selection?.provider)?.id ?? '', disabled: busy || defaultBusy || !data, options: [{ value: '', label: '自动选择' }, ...(data?.profiles ?? []).map(profile => ({ value: profile.id, label: profile.name }))], onChange: profileId => { setSaved(false); setFormError(''); setDefaultBusy(true); void saveDefaultAgent(settingsHost, profileId ? data.profiles.find(profile => profile.id === profileId) : null).then(async () => { await store.load(); setSaved(true) }).catch(error => setFormError(error.message)).finally(() => setDefaultBusy(false)) } })))),
+          h(SelectField, { label: '默认 Agent', showLabel: false, value: data?.configuredDefaultProfileId ?? '', disabled: busy || defaultBusy || !data || Boolean(data?.authorityNodeId), options: [{ value: '', label: '自动选择' }, ...(data?.profiles ?? []).map(profile => ({ value: profile.id, label: profile.name }))], onChange: profileId => { setSaved(false); setFormError(''); setDefaultBusy(true); void saveDefaultAgent(settingsHost, profileId ? data.profiles.find(profile => profile.id === profileId) : null).then(async () => { await store.load(); setSaved(true) }).catch(error => setFormError(error.message)).finally(() => setDefaultBusy(false)) } })))),
       error && h(Button, { variant: 'outline', onClick: () => store.load(), disabled: busy }, '重试连接'),
       saved && h('p', { className: 'kode-config-note', role: 'status' }, '已保存'),
       h(Failure, { text: !editing ? formError || error || versionState.error : '' }),
@@ -308,7 +309,7 @@
               h(Button, { size: 'sm', variant: 'outline', disabled: busy, 'aria-label': `编辑 ${p.name}`, 'aria-expanded': editing && draft.id === p.id, onClick: () => editing && draft.id === p.id ? setEditing(false) : edit(p) }, editing && draft.id === p.id ? '收起' : '编辑'), updateButton(p), accessButton(p))),
           updateStatus(p), modelEditor(p), editing && draft.id === p.id && h('div', { className: 'kode-agent-editor' }, editor))),
       ))),
-      h(Button, { variant: 'outline', className: 'kode-agent-add', disabled: busy || !data, onClick: () => edit(newDraft(data?.types)) }, h(IconPlusOutlineRegular, { size: 16 }), '添加 Agent'),
+      h(SettingsAddButton, { disabled: busy || !data || Boolean(data?.authorityNodeId), onClick: () => edit(newDraft(data?.types)) }, '添加 Agent'),
       editing && !draft.id && h('div', { className: 'kode-agent-editor' }, editor),
       accessProfile && h(CliAuthorizationDialog, { key: `${accessTarget.host}:${accessTarget.profileId}`, target: accessTarget, profile: accessProfile, onClose: () => setAccessTarget(null), onUpdate: cliAccess.update }),
       h(Modal, { open: deleting, title: `删除 ${draft.name}？`, className: 'kode-confirm-dialog', closeLabel: '关闭', onClose: () => setDeleting(false), description: '已有会话不受影响。', footer: h(React.Fragment, null, h(Button, { variant: 'outline', onClick: () => setDeleting(false) }, '取消'), h(Button, { variant: 'primary', disabled: busy, onClick: () => { void store.operate({ action: 'remove', profileId: draft.id }).then(async result => { if (result) { if (data?.selection?.provider === `kode-agent-${draft.id}`) await saveDefaultAgent(settingsHost, null); await store.load(); setDeleting(false); setEditing(false); setSaved(false) } }).catch(error => setFormError(error.message)) } }, '删除配置')) }, h(Failure, { text: error })),

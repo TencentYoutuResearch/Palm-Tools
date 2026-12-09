@@ -374,8 +374,9 @@ test('workspace menu reads the bound native source and adopts the picked directo
 test('Agent list keeps editors collapsed until requested', () => {
   const c = client(undefined, { settingsSection: 'agents' }, { layout: { selectPanel() {} } }), render = c.entry('main', 'kode-settings')
   const wrapper = render(), panel = wrapper.children[0], tree = panel.type(panel.props)
-  assert.match(JSON.stringify(tree), /配置主机/)
-  const body = findNode(tree, child => child?.props?.settingsHost)?.type({ sessions: c.ctx.sessions, settingsHost: 'local' })
+  const settings = findNode(tree, child => child.type?.name === 'AgentSettingsBody')
+  const body = settings.type(settings.props)
+  assert.match(JSON.stringify(body), /本机 Kode 的 Agent 配置/)
   assert.match(JSON.stringify(body), /默认 Agent/); assert.match(JSON.stringify(body), /添加 Agent/)
   const defaultAgent = findNode(body, child => child?.props?.label === '默认 Agent')
   assert.equal(defaultAgent.props.showLabel, false)
@@ -383,7 +384,7 @@ test('Agent list keeps editors collapsed until requested', () => {
   assert.ok(heading, 'section titles go through the shared heading')
   assert.equal(heading.type(heading.props).type, 'h3', 'and still render a native h3')
   assert.equal(heading.props.icon, 'IconAgentPresetOutlineRegular', 'with the native Agent glyph')
-  assert.ok(findNode(body, child => child?.props?.className === 'kode-settings-scope' && child.children?.some(row => row?.props?.label === '默认 Agent')), 'default Agent uses the same framed scope as the configuration Host')
+  assert.ok(findNode(body, child => child?.props?.className === 'kode-settings-scope' && child.children?.some(row => row?.props?.label === '默认 Agent')), 'default Agent has a framed scope')
   assert.doesNotMatch(JSON.stringify(body), /kode-agent-form|type.:.password/)
 })
 
@@ -394,7 +395,7 @@ test('every Agent owns independent model, effort and Fast defaults while the def
     models: [{ id: 'fixture', name: 'Fixture', reasoningEfforts: [{ id: 'high', name: 'High' }, { id: 'medium', name: 'Medium' }], fastCapability: { transport: 'service-tier', defaultEnabled: false } }, { id: 'plain', name: 'Plain' }],
   }
   const c = client(undefined, { agentDirectory, settingsSection: 'agents' }, { layout: { selectPanel() {} } }), wrapper = c.entry('main', 'kode-settings')(), panel = wrapper.children[0], outer = panel.type(panel.props)
-  const component = findNode(outer, node => node?.props?.settingsHost).type, props = { sessions: c.ctx.sessions, settingsHost: 'local' }
+  const { type: component, props } = findNode(outer, node => node.type?.name === 'AgentSettingsBody')
   component(props); await new Promise(resolve => setImmediate(resolve))
   const body = component(props)
   assert.ok(findNode(body, node => node.props?.['aria-label'] === '设置 Codex 默认模型'))
@@ -405,7 +406,7 @@ test('every Agent owns independent model, effort and Fast defaults while the def
   }
   vm.runInNewContext(source.slice(source.indexOf('  function DefaultModelSettings'), source.indexOf('  function AgentSettingsBody')), scope)
   const modelPanel = scope.AgentModelDefaults({ profile: agentDirectory.profiles[0], settingsHost: 'ssh-test' }), settings = findNode(modelPanel, node => node.type === scope.DefaultModelSettings), tree = settings.type(settings.props)
-  assert.deepEqual(calls[0], [undefined, 'ssh-test', true, 'codex'])
+  assert.deepEqual(calls[0], [undefined, 'local', true, 'codex'])
   findNode(tree, node => node.props?.label === '默认模型').props.onChange('plain'); await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual({ ...calls.at(-1) }, { action: 'set-default-model', profileId: 'codex', model: 'plain' })
   findNode(tree, node => node.props?.label === '推理强度').props.onChange('medium'); await new Promise(resolve => setImmediate(resolve))
@@ -467,15 +468,15 @@ test('handoff excludes the current Agent and keeps the dialog outside the sessio
     currentProfile: { id: 'codex', name: 'Codex', type: 'codex' }, selectedProfileId: 'codex', supportedTypes: ['codex', 'claude'],
     profiles: [{ id: 'codex', name: 'Codex', type: 'codex' }, { id: 'claude', name: 'Claude', type: 'claude' }], selection: { provider: 'kode-agent-codex', model: 'fixture' }, models: [],
   }
+  let renderOverlay = true
   const c = client(undefined, { agentDirectory }, {}, {}, {
-    useState: value => [value === null ? { sessionId: 'native', host: 'local' } : value, () => {}],
+    useState: value => [renderOverlay ? { sessionId: 'native', host: 'local' } : value, () => {}],
   })
   const props = { sessionId: 'native', sessions: c.ctx.sessions, slots: c.ctx.slots }
-  const render = () => c.entryById('kode-handoff-dialog')(props)
-  const first = render()
-  first.type(first.props)
+  const dialog = c.entryById('kode-handoff-dialog')(props)
+  renderOverlay = false
+  dialog.type(dialog.props)
   await new Promise(resolve => setImmediate(resolve))
-  const dialog = render()
   const tree = dialog.type(dialog.props)
   const select = findNode(tree, node => node.props?.label === '目标 Agent')
   assert.deepEqual(Array.from(select.props.options, option => option.value), ['', 'claude'])
@@ -1395,25 +1396,46 @@ test('directory browsing keeps injected callbacks stable across unrelated rerend
   assert.equal(injected, 2)
 })
 
-test('remote Agent configuration and default writes stay on the selected Host without changing the active workspace', async () => {
- const calls=[],agents={profiles:[{id:'remote-codex',name:'Remote Codex',type:'codex',executable:'codex'}],types:{codex:{name:'Codex'}},selection:{provider:'kode-agent-remote-codex',model:'default'},configuredDefaultProfileId:'remote-codex'}
- const transport={current:'local',subscribe:()=>()=>{},path:url=>url,select:()=>{throw new Error('settings must not switch execution Host')},fetch:async(url,options,host)=>{calls.push({url,host,body:options?.body&&JSON.parse(options.body)});return{ok:true,json:async()=>url.includes('/settings/')?{result:{ok:true,value:{}}}:agents}}}
- const c=client(undefined,{settingsSection:'agents'}, {kodeTransport:transport,layout:{selectPanel(){}}})
- const wrapper=c.entry('main','kode-settings')(),panel=wrapper.children[0],outer=panel.type(panel.props)
- const component=findNode(outer,node=>node?.props?.settingsHost).type
- component({sessions:c.ctx.sessions,slots:c.ctx.slots,settingsHost:'ssh-test'})
- await new Promise(resolve=>setImmediate(resolve))
- const body=component({sessions:c.ctx.sessions,slots:c.ctx.slots,settingsHost:'ssh-test'})
- const selector=findNode(body,node=>node?.props?.label==='默认 Agent')
- assert.equal(selector.props.value,'remote-codex')
- selector.props.onChange('remote-codex')
- await new Promise(resolve=>setImmediate(resolve))
- const mutation=calls.find(row=>row.body?.action==='set-default')
- assert.equal(mutation.host,'ssh-test');assert.equal(mutation.url,'/api/kode/agents')
- assert.equal(mutation.body.profileId,'remote-codex')
- assert.ok(!calls.some(row=>row.url.includes('/settings/')))
- assert.ok(calls.some(row=>row.url.includes('configuration=1')&&row.host==='ssh-test'))
- assert.equal(transport.current,'local');assert.ok(!calls.some(row=>row.body?.action==='select'))
+test('CLI checks can switch to SSH while the Agent registry and defaults stay on this computer', async () => {
+  const calls = [], agents = {
+    profiles: [{ id: 'shared-codex', name: 'Shared Codex', type: 'codex', executable: 'codex' }],
+    types: { codex: { name: 'Codex' } }, configuredDefaultProfileId: 'shared-codex',
+  }
+  const transport = { current: 'local', subscribe: () => () => {}, path: url => url,
+    select() { throw new Error('settings must not switch execution Host') },
+    async fetch(url, options, host) {
+      calls.push({ url, host, body: options?.body && JSON.parse(options.body) })
+      return { ok: true, json: async () => agents }
+    },
+  }
+  let cliHost = 'local'
+  const c = client(undefined, { settingsSection: 'agents' }, { kodeTransport: transport, layout: { selectPanel() {} } }, {}, {
+    useState(value) {
+      const initial = typeof value === 'function' ? value() : value
+      if (initial === 'general') return ['agents', () => {}]
+      if (initial === 'local') return [cliHost, next => { cliHost = next }]
+      return [initial, () => {}]
+    },
+  })
+  const wrapper = c.entry('main', 'kode-settings')(), panel = wrapper.children[0], outer = panel.type(panel.props)
+  const { type: component, props } = findNode(outer, node => node.type?.name === 'AgentSettingsBody')
+  props.executionHosts = [{ id: 'local', name: 'This computer' }, { id: 'ssh-test', name: 'SSH fixture' }]
+  const render = () => component(props)
+  const cliSelector = body => findNode(body, node => node.props?.label === '检查 CLI 的主机')
+  cliSelector(render()).props.onChange('ssh-test')
+  await new Promise(resolve => setImmediate(resolve))
+  const body = render()
+  assert.equal(cliSelector(body).props.value, 'ssh-test')
+  const selector = findNode(body, node => node.props?.label === '默认 Agent')
+  assert.equal(selector.props.value, 'shared-codex')
+  selector.props.onChange('shared-codex')
+  await new Promise(resolve => setImmediate(resolve))
+  const registryCalls = calls.filter(row => row.url.split('?')[0] === '/api/kode/agents')
+  assert.ok(registryCalls.some(row => row.url.includes('configuration=1')))
+  assert.deepEqual(registryCalls.find(row => row.body?.action === 'set-default')?.body, { action: 'set-default', profileId: 'shared-codex' })
+  assert.ok(registryCalls.every(row => row.host === 'local'))
+  assert.ok(calls.some(row => row.host === 'ssh-test' && row.body?.action === 'cli-auth-status'))
+  assert.equal(transport.current, 'local')
 })
 
 test('file-change headings use file identities, never a unified-diff hunk', () => {
@@ -1902,7 +1924,7 @@ test('interface settings toggle the device service directly and report save fail
 test('settings group small preferences by task, preserve deep links, and keep deployment separate', () => {
  const scope = {}
  vm.runInNewContext(source.slice(source.indexOf('  const settingsSections ='), source.indexOf('  function KodeSettings(')) + '\nthis.categories = settingsSections', scope)
- assert.deepEqual(Array.from(scope.categories, row => row[1]), ['账号与设备', '常规', '外观', 'Agent', '插件与集成', '手机与同步', '主机与服务'])
+ assert.deepEqual(Array.from(scope.categories, row => row[1]), ['账号与设备', '常规', '外观', 'Agent', '会话委派', '插件与集成', '手机与同步', '主机与服务'])
  assert.equal(scope.resolveSettingsSection('account'), 'account')
  assert.equal(scope.resolveSettingsSection('devices'), 'account')
  assert.equal(scope.resolveSettingsSection('notifications'), 'general')
@@ -1979,7 +2001,7 @@ test('session naming shows the effective rule, edits it in place, saves and rest
   let view = render()
   assert.equal(findNode(view, node => node.type === 'pre').children[0], defaultPrompt)
   assert.match(visibleText(view), /自定义会话命名规则/); assert.doesNotMatch(visibleText(view), /Agent 会话命名/)
-  assert.match(visibleText(view), /默认/); assert.match(visibleText(view), /用于 Agent 创建的会话 · 最多 4 词/)
+  assert.match(visibleText(view), /默认/); assert.match(visibleText(view), /用于新会话的 AI 命名 · 最多 4 词/)
   assert.equal(findNode(view, node => node.type === 'textarea'), undefined)
   // Edit state starts from the effective rule; unchanged text cannot be saved.
   button(view, '编辑规则').props.onClick()
@@ -2707,28 +2729,39 @@ test('handoff picks the target Agent model and effort from its own defaults and 
     claude: { selectedProfileId: 'claude', defaultModelSelection: { model: 'opus' }, models: [{ id: 'opus', name: 'Opus' }, { id: 'sonnet', name: 'Sonnet', reasoningEfforts: [{ id: 'high' }] }] },
   }
   const state = [], refs = []
-  let at = 0, current = 'local'
+  let at = 0, current = 'local', identity = 0, previous = []
   const scope = {
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }), React: { Fragment: 'fragment', useMemo: fn => fn(), useCallback: fn => fn },
-    Modal: 'modal', Button: 'button', SelectField: 'select', StateDot: 'dot', Failure: 'failure', crypto: { randomUUID: () => 'request-1' },
+    Modal: 'modal', Button: 'button', SelectField: 'select', StateDot: 'dot', Failure: 'failure', AbortController, crypto: { randomUUID: () => 'request-' + ++identity },
     useState: initial => { const i = at++; if (!(i in state)) state[i] = initial; return [state[i], value => { state[i] = typeof value === 'function' ? value(state[i]) : value }] },
-    useRef: value => (refs[at] ??= { current: value }), useEffect: fn => fn(), useSyncExternalStore: (_subscribe, get) => get(),
-    useDirectory: () => ({ data: { currentProfile: { id: 'dsh' }, supportedTypes: ['codex', 'claude'], profiles: [{ id: 'dsh', type: 'dsh' }, { id: 'codex', name: 'Codex', type: 'codex' }, { id: 'claude', name: 'Claude', type: 'claude' }] } }),
-    directory: (_id, host, settings, profileId) => {
+    useRef: value => (refs[at++] ??= { current: value }), useEffect: fn => fn(), useSyncExternalStore: (_subscribe, get) => get(),
+    directory: (id, host, settings, profileId, profilesOnly) => {
+      if (id === 'source') {
+        assert.equal(profilesOnly, true)
+        return { subscribe: () => () => {}, load: async () => {}, getSnapshot: () => ({ data: { selectedProfileId: 'dsh', supportedTypes: ['codex', 'claude'], profiles: [{ id: 'dsh', type: 'dsh' }, { id: 'codex', name: 'Codex', type: 'codex' }, { id: 'claude', name: 'Claude', type: 'claude' }] } }) }
+      }
       assert.equal(`${host}:${settings}`, 'ssh:true')
       if (!stores.has(profileId)) stores.set(profileId, { subscribe: () => () => {}, getSnapshot: () => ({ data: targets[profileId], busy: false, error: '' }), load: async () => {} })
       return stores.get(profileId)
     },
-    hubCall: async (body, host) => { calls.push({ ...body, host }); return { sessionId: 'target-session' } },
+    hubCall: async (body, host) => {
+      if (body.action === 'handoff-pending') return { pending: previous }
+      calls.push({ ...body, host }); return { sessionId: 'target-session' }
+    },
     get transport() { return { current } }, switchHost: async (host, target) => { switched.push([host, { ...target }]) }, showShared() {},
   }
   vm.runInNewContext(source.slice(source.indexOf('  function handoffModelChoice'), source.indexOf('  function InterfaceSettingsBody')), scope)
   let closed = 0
   const render = () => { at = 0; return scope.HandoffDialog({ sessionId: 'source', sessions: {}, host: 'ssh', close: () => closed++ }) }
   const field = (tree, label) => findNode(tree, node => node.type === 'select' && node.props.label === label)
-  const submit = async tree => { tree.props.footer.children[1].props.onClick(); for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve)) }
+  const modeButton = (tree, label) => findNode(tree, node => node.type === 'button' && node.children[0] === label)
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  const submit = async tree => { assert.equal(tree.props.footer.children[1].props.disabled, false); tree.props.footer.children[1].props.onClick(); await flush() }
+  const reopen = async () => { state.length = refs.length = 0; render(); await flush(); return render() }
 
-  let tree = render()
+  let tree = await reopen()
+  assert.equal(modeButton(tree, '迁移').props['aria-pressed'], true)
+  assert.equal(modeButton(tree, '技能').props['aria-pressed'], false)
   assert.equal(field(tree, '模型'), undefined, 'models appear only after an Agent is chosen')
   field(tree, '目标 Agent').props.onChange('codex'); tree = render()
   assert.equal(field(tree, '模型').props.value, 'gpt-b', 'inherits the target default model')
@@ -2743,17 +2776,50 @@ test('handoff picks the target Agent model and effort from its own defaults and 
   field(tree, '目标 Agent').props.onChange('claude'); tree = render()
   assert.equal(field(tree, '模型').props.value, 'opus'); assert.equal(field(tree, '推理强度'), undefined, 'models without efforts hide the effort field')
   await submit(tree)
-  assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify({ action: 'handoff-skill', sessionId: 'source', profileId: 'claude', requestId: 'request-1', model: 'opus', host: 'ssh' }))
+  assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify({ action: 'handoff', sessionId: 'source', profileId: 'claude', requestId: 'request-1', model: 'opus', host: 'ssh' }))
   assert.equal(JSON.stringify(switched), '[["ssh",{"sessionId":"target-session"}]]', 'opens the target through the host navigation chain')
   assert.equal(closed, 1)
 
-  // A person who moved to another host while the handoff ran stays there.
+  tree = await reopen()
   field(tree, '目标 Agent').props.onChange('codex'); tree = render()
+  scope.hubCall = async body => {
+    if (body.action === 'handoff-pending') return { pending: previous }
+    calls.push(body); throw new Error('Try again')
+  }
+  await submit(tree); tree = render(); await flush(); tree = render()
+  const migration = calls.at(-1)
+  await submit(tree); tree = render(); await flush(); tree = render()
+  assert.deepEqual(calls.at(-1), migration)
+  // A person who moved to another host during handoff stays there. Once the
+  // operation succeeds, opening it again does not submit another handoff.
+  modeButton(tree, '技能').props.onClick(); tree = render()
+  assert.equal(modeButton(tree, '技能').props['aria-pressed'], true)
   scope.hubCall = async body => { calls.push(body); current = 'other'; return { sessionId: 'later' } }
   await submit(tree); tree = render()
-  assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify({ action: 'handoff-skill', sessionId: 'source', profileId: 'codex', requestId: 'request-1', model: 'gpt-b', reasoningEffort: 'high' }))
+  assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify({ action: 'handoff-skill', sessionId: 'source', profileId: 'codex', requestId: 'request-3', model: 'gpt-b', reasoningEffort: 'high' }))
   assert.equal(switched.length, 1); assert.equal(closed, 1)
   assert.equal(findNode(tree, node => node.type === 'failure').props.text, '交接已完成，请切回原主机查看目标会话。')
+  current = 'ssh'
+  const beforeOpen = calls.length
+  await submit(tree)
+  assert.equal(calls.length, beforeOpen)
+  assert.equal(switched.at(-1)[1].sessionId, 'later')
+
+  previous = [{ requestId: 'old-request', targetName: 'Claude' }]
+  scope.hubCall = async body => {
+    if (body.action === 'handoff-pending') return { pending: previous }
+    calls.push(body); return { sessionId: 'recovered', existingConversation: true }
+  }
+  tree = await reopen()
+  modeButton(tree, '继续交接').props.onClick()
+  await flush(); tree = render()
+  assert.deepEqual(plain(calls.at(-1)), { action: 'handoff-retry', sessionId: 'source', requestId: 'old-request' })
+  assert.equal(switched.length, 2, 'an already used target waits for an explicit open')
+  assert.equal(tree.props.footer.children[1].children[0], '打开会话')
+  const requests = calls.length
+  await submit(tree)
+  assert.equal(calls.length, requests)
+  assert.equal(switched.at(-1)[1].sessionId, 'recovered')
 })
 
 test('MCP login read-back merges a partial row and status reads cannot overwrite or spin', async () => {
@@ -3068,7 +3134,7 @@ test('trimmed copy: plugin detail lists only declared content, one empty line, n
 })
 
 test('trimmed copy, second batch: explanations that restate the UI are gone; guidance shows only when it applies', () => {
-  const chat = readFileSync(new URL('../packages/chat/workbench-ui.js', import.meta.url), 'utf8'), built = readFileSync(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
+  const chat = readFileSync(new URL('../packages/chat/usage-island.js', import.meta.url), 'utf8'), built = readFileSync(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
   for (const text of [source, chat, built]) assert.doesNotMatch(text, /参考 Orca 连接器目录|实时汇聚所有伙伴|可点「配置创建」|验证码发送到此邮箱|memory_propose 后，提议|审批 Agent 提交的记忆提议|点击添加到监听列表|同步生成头像、会话背景和横幅|还没有自定义头像，可创建|SSH 会话也可使用此处|图表、活跃度与明细使用同一筛选|立刻以自然口吻|确认后它会立刻向你打招呼|语气风格决定|此电脑的本地工作台|可查看会话并对话|Kode 账号是当前工作台的主账号|仅用于 DeepSeek 内置模型与原生服务|二维码和链接仅可使用一次|主机信任记录|发送时/)
   // Pairing: the manual-link guidance appears once, only when the QR code is unavailable.
   assert.match(source, /pairing\.qr_error \|\| '二维码暂不可用。', '请将下方链接粘贴到手机 App 的手动配对页。'\)/)

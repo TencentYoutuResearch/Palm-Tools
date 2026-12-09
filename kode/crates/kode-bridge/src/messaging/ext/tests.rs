@@ -782,6 +782,69 @@ async fn messages_to(s: &Server, target: &str, what: &str, ok: impl Fn(&crate::m
 }
 
 #[tokio::test]
+async fn delegation_role_catalog_and_creation_follow_an_exact_profile_and_survive_edits() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let http = reqwest::Client::new();
+    let work = tempfile::tempdir().unwrap();
+    let root = format!("{}/api/v1/messaging", s.url);
+    let p = s.hub.store.register(crate::messaging::model::RegisterRequest {
+        session_id: "role-caller".into(), runtime: "dsh".into(),
+        title: "Caller".into(), owner_token: None,
+    }).unwrap();
+    let mut state = s.hub.store.document("agents").unwrap();
+    let conf = json!({"command":"test-cli","protocol":"codex","enabled":true,"args":[],"model_flag":"--model"});
+    let profile = json!({"id":"review-agent","type":"codex","name":"Reviewer","origin":"custom","env":{"PRIVATE":"never-publish"}});
+    state["value"]["profiles"].as_array_mut().unwrap().push(profile);
+    state["value"]["desktop_ids"]["review-agent"] = json!("custom-review");
+    state["value"]["desktop_backends"]["custom-review"] = conf;
+    s.hub.store.save_document("agents", state["revision"].as_u64().unwrap(), state["value"].clone()).unwrap();
+
+    let on = json!({"id":"review","name":"评审","description":"检查提交","profileId":"review-agent","model":"test-model","reasoningEffort":"high","enabled":true});
+    let off = json!({"id":"off","enabled":false,"name":"off","description":"paused","profileId":"review-agent"});
+    let removed = json!({"id":"removed","enabled":true,"name":"old","description":"deleted agent","profileId":"no-longer-exists"});
+    let document = format!("{root}/workbench/documents/delegation-roles");
+    let save = |rev, roles| http.post(&document).bearer_auth(ADMIN).json(&json!({
+        "expected_revision":rev, "value":{"version":1,"roles":roles},
+    }));
+    assert!(save(0, json!([on,on])).send().await.unwrap().status().is_client_error());
+    save(0, json!([on,off,removed])).send().await.unwrap().error_for_status().unwrap();
+    assert!(save(0, json!([])).send().await.unwrap().status().is_client_error());
+    assert!(http.get(&document).bearer_auth(&p.owner_token).send().await.unwrap().status().is_client_error());
+    let directory: Value = http.get(format!("{root}/session-tools/catalog")).bearer_auth(&p.owner_token)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let published = directory["delegationRoles"].as_array().unwrap();
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0]["agent"], "Reviewer");
+    assert_eq!(published[0]["reasoningEffort"], "high");
+    assert!(!directory.to_string().contains("never-publish"));
+    let args = json!({"title":"Review-Change","task":"Inspect changes","runtime":"tui","cwd":work.path(),
+        "idempotency_key":"one-review","role_id":"review"});
+    let create = |args: &Value| http.post(format!("{root}/session-tools/call")).bearer_auth(&p.owner_token)
+        .json(&json!({"name":"kode_sessions_create","arguments":args}));
+    let mut conflict = args.clone();
+    conflict["agent"] = json!("other");
+    assert!(create(&conflict).send().await.unwrap().status().is_client_error());
+    let result: Value = create(&args).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(result["profile_id"], "review-agent");
+    assert_eq!(result["reasoning_effort"], "high");
+    assert_eq!(result["role_id"], "review");
+    let first = recorded.lock().creates[0].clone();
+    assert_eq!(first["backend_key"], "custom-review");
+    assert_eq!(first["model"], "test-model");
+    assert_eq!(first["reasoning_effort"], "high");
+    assert_eq!(first["strict_selection"], true);
+    save(1, json!([])).send().await.unwrap().error_for_status().unwrap();
+    let retry: Value = create(&args).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(result, retry);
+    assert_eq!(recorded.lock().creates.len(), 1);
+    let mut new_job = args;
+    new_job["idempotency_key"] = json!("after-edit");
+    assert!(create(&new_job).send().await.unwrap().status().is_client_error());
+}
+
+#[tokio::test]
 async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     let s = server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));

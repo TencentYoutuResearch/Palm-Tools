@@ -22,17 +22,29 @@ async function port() { const s = createServer(); await new Promise((resolve, re
 async function backend(state, path, body) {
   const response = await fetch(`http://127.0.0.1:${state.backendPort}/api/v1/messaging/${path}`, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${state.adminToken}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(3000) })
   if (!response.ok) throw new Error('远端 Kode 服务健康检查失败。')
-  return response.json()
+  return response.status === 204 ? null : response.json()
 }
 async function web(state, path, body) {
   const login = await fetch(`http://127.0.0.1:${state.webPort}/?token=${encodeURIComponent(state.token)}`, { redirect: 'manual', signal: AbortSignal.timeout(3000) })
   const cookie = login.headers.getSetCookie().map(row => row.split(';')[0]).join('; ')
   if (login.status !== 303 || !cookie) throw new Error('远端 dsh 认证失败。')
   const response = await fetch(`http://127.0.0.1:${state.webPort}${path}`, { method: body ? 'POST' : 'GET', headers: { cookie, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(5000) })
-  if (!response.ok) throw new Error('远端 dsh 尚未就绪。')
-  return response.json()
+  if (!response.ok) throw Object.assign(new Error('远端 dsh 尚未就绪。'), { status: response.status })
+  return response.status === 204 ? null : response.json()
 }
-async function healthy(state) { if (!state?.token || !alive(state.webPid)) return false; try { const node = await backend(state, 'node'); await web(state, '/api/kode/agents'); return node.node_id === state.nodeId && node.managed_peers } catch { return false } }
+async function readyWeb(state, requireAgent = false) {
+  if (requireAgent) return web(state, '/api/kode/agent-ready')
+  try { await web(state, '/api/kode/session-ready') }
+  catch (error) {
+    if (error.status !== 404 && error.status !== 405) throw error
+    // Older releases may not implement readiness. Their directory and session
+    // APIs still prove the frontend has started, independently of Agent models.
+    await web(state, '/api/kode/project-hosts')
+    const listing = await web(state, '/api/session/list', { type: 'client-request', rpcId: randomUUID(), method: 'session/list', payload: { args: { _request: {} } } })
+    if (!listing.result?.ok || !Array.isArray(listing.result.value?.items)) throw new Error('远端 dsh 的会话服务尚未就绪。')
+  }
+}
+async function healthy(state, requireAgent = false) { if (!state?.token || !alive(state.webPid)) return false; try { const node = await backend(state, 'node'); await readyWeb(state, requireAgent); return node.node_id === state.nodeId && node.managed_peers } catch { return false } }
 async function waitFor(check, message, recovering = false) {
   for (let i = 0; i < 120; i++) { if (!recovering) stop.signal.throwIfAborted(); try { return await check() } catch {} await sleep(500) }
   throw new Error(message)
@@ -65,11 +77,11 @@ async function startService(argv, logPath, env) {
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) }); child.unref(); return child.pid
   } finally { await log.close() }
 }
-async function sharedBackend(state, upgrade = false, recovering = false) {
+async function sharedBackend(state, upgrade = false, recovering = false, enroll = !recovering) {
   const binary = join(staging, 'bin/kode')
   await chmod(binary, 0o700)
   const output = await new Promise((resolve, reject) => {
-    const child = spawn(binary, ['--kode-workbench-server', '--bootstrap-workbench', '--local-node', request.localNode, '--link-token', request.linkToken, ...(upgrade ? ['--upgrade'] : [])], { stdio: ['ignore', 'pipe', 'pipe'], signal: recovering ? undefined : stop.signal })
+    const child = spawn(binary, ['--kode-workbench-server', '--bootstrap-workbench', ...(enroll ? ['--agent-authority'] : []), '--local-node', request.localNode, '--link-token', request.linkToken, ...(upgrade ? ['--upgrade'] : [])], { stdio: ['ignore', 'pipe', 'pipe'], signal: recovering ? undefined : stop.signal })
     let stdout = '', stderr = ''
     children.add(child)
     child.stdout.on('data', chunk => { stdout += chunk })
@@ -93,7 +105,10 @@ async function sharedBackend(state, upgrade = false, recovering = false) {
   return connection
 }
 async function start(state, recovering = false) {
-  const connection = await sharedBackend(state, true, recovering)
+  // Start with existing bindings. Publish Agent ownership only after the new
+  // frontend passes readiness, so a failed boot can restart the prior one.
+  // Recovery must reconnect even if an active terminal prevented the upgrade.
+  const connection = await sharedBackend(state, !recovering, recovering, false)
   if (state.webPort === state.backendPort) state.webPort = await port()
   const dshHome = join(data, 'dsh'), profile = join(dshHome, 'profiles/web')
   const runtime = join(state.release, 'node_modules'), bin = join(state.release, 'bin')
@@ -114,7 +129,7 @@ async function start(state, recovering = false) {
     const match = /dsh web: (http:\/\/[^\s]+)/.exec(text)
     if (!match) throw new Error('Starting')
     state.token = new URL(match[1]).searchParams.get('token')
-    await web(state, '/api/kode/agents')
+    await readyWeb(state, !recovering)
   }, '远端 dsh 启动超时；请查看 ~/.local/share/kode/dsh-host/state/web.log。', recovering)
 }
 async function pair(state) {
@@ -138,7 +153,7 @@ let previous, next, replacing = false
 try {
   progress('runtime', 'done', 'Node.js 运行环境已就绪')
   previous = await readJson(stateFile)
-  if (previous?.revision === request.revision && await healthy(previous)) {
+  if (previous?.revision === request.revision && await healthy(previous, true)) {
     progress('dependencies', 'done', '复用已安装的服务'); progress('start', 'done', '远端服务正在运行'); progress('health', 'done', '健康检查通过'); await pair(previous)
   } else {
     if (previous && alive(previous.webPid)) {
@@ -170,7 +185,7 @@ try {
     delete next.webPid; delete next.backendPid
     progress('start', 'running', '连接共享 Kode 后端并启动 dsh'); await start(next); progress('start', 'done', '服务已启动')
     progress('health', 'running', '检查远端认证、插件和会话接口')
-    if (!await healthy(next)) throw new Error('远端服务健康检查失败。')
+    if (!await healthy(next, true)) throw new Error('远端服务健康检查失败。')
     progress('health', 'done', '远端服务已就绪'); await pair(next)
     for (const entry of await readdir(join(base, 'releases'), { withFileTypes: true })) {
       const path = join(base, 'releases', entry.name)

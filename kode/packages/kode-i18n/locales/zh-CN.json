@@ -514,6 +514,8 @@
   "deploy.step.StartingNew": { "message": "启动新服务" },
   "deploy.step.HealthCheck": { "message": "健康检查" },
   "deploy.step.FetchingToken": { "message": "获取鉴权 token" },
+  "deploy.step.Pairing": { "message": "部署并配对共享 Kode 后端" },
+  "deploy.notes.sharedWorkbench": { "message": "部署会复用远端 Kode 后端，并让它读取此计算机的 Agent 设置。" },
   "deploy.step.CreatingEndpoint": { "message": "创建 endpoint" },
   "deploy.step.Done": { "message": "完成" },
   "deploy.notes.title": { "message": "说明" },

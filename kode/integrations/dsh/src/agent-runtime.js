@@ -1,5 +1,6 @@
 import { requiresCliLogin } from './cli-access.js'
 import { CatalogDiscovery } from './catalog-discovery.js'
+import { firstTaskTitle, namingInstruction, nameSessionTool, sampleCliTitle } from './native-session-title.js'
 import { isSessionClear } from './session-clear.js'
 import { asyncQuestion } from './codex-async-question.js'
 /** Native CLI protocols and model discovery; the Kode driver owns inbox scheduling and the shell renders canonical events. */
@@ -37,17 +38,28 @@ function codexFastCapability(model) {
   return { transport: 'service-tier', tier, standardTier: 'default', defaultEnabled: defaultTier === tier || defaultTier === 'fast' }
 }
 export class AgentRuntimeAdapter {
-  constructor(ctx, profiles, { recordNative = (session, data) => appendPluginRecord(session, 'plugin:kode/native-event', data), resolveProfile = async profile => profile, onThread = async () => {} } = {}) {
+  constructor(ctx, profiles, { recordNative = (session, data) => appendPluginRecord(session, 'plugin:kode/native-event', data), resolveProfile = async profile => profile, onThread = async () => {}, namingSettings = async () => undefined } = {}) {
     this.ctx = ctx; this.profiles = profiles; this.live = new Map(); this.busy = new Set(); this.catalogs = new Map(); this.positions = new WeakMap(); this.stop = new AbortController(); this.probes = new Set(); this.titleUpdates = new Map()
     this.catalogDiscovery = new CatalogDiscovery()
     this.recordNative = recordNative
     this.resolveProfile = resolveProfile
     this.onThread = onThread
+    this.namingSettings = namingSettings
+    // Titles may arrive before a native thread has its first durable turn.
+    const pendingTitles = new Map()
     ctx.on?.('session/event', (session, event) => {
-      if (event.type === 'session/title' && this.profiles.binding(session.id)?.profile.type === 'claude') {
+      const binding = this.profiles.binding?.(session.id)
+      if (event.type === 'session/title' && binding && binding.profile.type !== 'dsh' && event.data.source?.kind !== 'fallback') {
+        pendingTitles.set(session.id, event.data.title)
+      }
+      if ((event.type === 'session/title' || event.type === 'turn/end') && binding?.threadId && pendingTitles.has(session.id)) {
+        const title = pendingTitles.get(session.id)
         const agent = this.ctx.agents?.get(session.id) ?? { id: session.id, session }
         const update = (this.titleUpdates.get(session.id) ?? Promise.resolve())
-          .then(() => this.onThread(agent))
+          .then(async () => {
+            if (pendingTitles.get(session.id) !== title) return
+            if (await this.onThread(agent, title) !== false && pendingTitles.get(session.id) === title) pendingTitles.delete(session.id)
+          })
           .catch(error => this.ctx.logger.warn('Native title synchronization failed: %s', error.message))
         this.titleUpdates.set(session.id, update)
         void update.then(() => { if (this.titleUpdates.get(session.id) === update) this.titleUpdates.delete(session.id) })
@@ -233,6 +245,10 @@ export class AgentRuntimeAdapter {
     const cwd = agent.session.header.cwd ?? process.cwd()
     const profile = { ...resolved, ...(autoCompact ? { autoCompactEnabled: autoCompact.data.enabled } : {}) }
     const handlers = {
+      title: title => {
+        if (this.live.get(agent.id) === runtime) void runtime.firstTaskTitle?.save(title)
+          .catch(error => this.ctx.logger?.warn('Native session title failed: %s', error.message))
+      },
       subagent: update => {
         const data = nativeSubagentRecord(update)
         if (!data) return
@@ -269,6 +285,10 @@ export class AgentRuntimeAdapter {
       collaborationMode: () => agent.session.snapshotEvents?.().findLast(event => event.type === 'plugin:kode/collaboration-mode')?.data.enabled,
       tool: async (request, signal) => {
         if (!tools.some(t => t.name === request.tool)) throw new Error('native Agent requested an unadvertised dsh tool')
+        if (request.tool === nameSessionTool.name) {
+          await runtime.firstTaskTitle?.save(request.arguments?.title, true)
+          return { success: true, contentItems: [{ type: 'inputText', text: 'Session title processed.' }] }
+        }
         const callId = callIdentity(request.turnId, request.callId)
         this.logCall(agent, callId, request.tool, request.arguments)
         nativeCalls.add(callId)
@@ -369,6 +389,7 @@ export class AgentRuntimeAdapter {
       runtime.close = async () => {
         try { await closeNative() }
         finally {
+          await runtime.titleGeneration
           if (childFlush) {
             clearTimeout(childFlush); childFlush = undefined
             await persistChildren()
@@ -397,7 +418,7 @@ export class AgentRuntimeAdapter {
     if (options.prepareStep) this.stepPreparers.set(agent.id, options.prepareStep)
     let runtime, profile, completed = false
     try {
-      profile = this.profile(options.provider)
+      profile = this.profiles.binding(agent.id)?.profile ?? this.profile(options.provider)
       options = await this.compatibleEffort(profile, options)
       let binding = await this.profiles.bind(agent.id, profile.id)
       // Repair a clear interrupted after the durable DSH event but before the CLI binding write.
@@ -431,7 +452,24 @@ export class AgentRuntimeAdapter {
           supersededThreads: [...new Set([...(binding.supersededThreads ?? []), binding.threadId])],
         })
       }
-      const tools = options.tools ?? []
+      const firstTitle = !command && !edit && firstTaskTitle(agent, messages, options)
+      const codex = profile.type === 'codex' || profile.protocol === 'codex'
+      let settings
+      if (firstTitle) {
+        try { settings = await this.namingSettings(AbortSignal.any([signal, AbortSignal.timeout(2500)])) }
+        catch (error) { signal.throwIfAborted(); this.ctx.logger?.warn('Session naming settings unavailable: %s', error.message) }
+      }
+      // Claude publishes its generated title over ACP. Other ACPs without a
+      // native generator can use the scoped metadata tool in the same turn.
+      const printTitle = profile.type === 'codebuddy' || profile.type === 'claude' && settings?.session_naming_prompt?.trim()
+      const metadataTool = !codex && !['claude', 'codebuddy', 'dsh'].includes(profile.type)
+      const requestTool = firstTitle && metadataTool
+      // A control command can open the ACP connection before the first task.
+      // Mount its metadata tool at open time; the writer is armed by human input.
+      const titles = metadataTool && agent.ctx.get?.('sessionTitle')
+      const mountTitleTool = titles && (firstTitle || !binding.threadId && !agent.session.header.parentSession
+        && !agent.session.header.title?.trim() && titles.get(agent.session)?.source.kind !== 'user')
+      const tools = mountTitleTool ? [...(options.tools ?? []), nameSessionTool] : options.tools ?? []
       runtime = this.live.get(agent.id)
       const autoCompactRevision = profile.type === 'claude' ? agent.session.snapshotEvents?.().findLast(event => event.type === 'plugin:kode/autocompact')?.seq ?? -1 : -1
       if (runtime && runtime.autoCompactRevision !== autoCompactRevision) { await runtime.close(); this.live.delete(agent.id); runtime = undefined }
@@ -442,6 +480,7 @@ export class AgentRuntimeAdapter {
         this.live.set(agent.id, runtime)
         binding = this.profiles.binding(agent.id) ?? binding
       }
+      if (firstTitle) runtime.firstTaskTitle = firstTitle
       const history = binding.agentSwitchBootstrap
         ? switchedAgentHistoryInput(agent.session, messages.map(message => message.id))
         : edit
@@ -457,7 +496,9 @@ export class AgentRuntimeAdapter {
       const attachments = (agent.ctx.get ? agent.ctx.get('attachments') : agent.ctx.attachments) ?? (this.ctx.get ? this.ctx.get('attachments') : this.ctx.attachments)
       const input = [...history, ...await nativeInput([...context, ...messages], { attachments, codex: profile.type === 'codex' || profile.protocol === 'codex', signal })]
       const explicitFast = options.fast ?? fastPreference(this.ctx.sessionProjections?.stateOf(agent.session, 'kodeFast'), options)
-      const codex = profile.type === 'codex' || profile.protocol === 'codex'
+      if (requestTool && runtime.tools?.some(tool => tool.name === nameSessionTool.name)) {
+        input.push({ type: 'text', annotations: { audience: ['assistant'] }, text: `[Kode session metadata] After analyzing this task, call ${nameSessionTool.name} once. ${namingInstruction(settings)} Continue the user's task normally.` })
+      }
       const fast = codex ? undefined : explicitFast
       const serviceTier = codex && explicitFast !== undefined ? explicitFast ? options.fastTier ?? 'fast' : 'default' : undefined
       const skillNames = messages.flatMap(message => [...(['user', 'human'].includes(message.source?.kind) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('\n') : '').matchAll(/(?:^|\s)\$([a-zA-Z][a-zA-Z0-9_:-]*)\b/g)].map(match => match[1]))
@@ -479,6 +520,19 @@ export class AgentRuntimeAdapter {
       }
       for await (const event of runtime.turn(input, { model: options.model, effort: options.reasoningEffort, fast, serviceTier, signal, command, skillNames, observe: options.nativeContinuation })) {
         const { method, params } = event
+        if (firstTitle && method === 'turn/completed' && params.turn?.status === 'completed' && firstTitle.accepts(true)) {
+          const instruction = namingInstruction(settings)
+          const context = [firstTitle.text.slice(0, 1400), text.trim().slice(0, 600)].filter(Boolean).join('\n')
+          const naming = runtime.sampleTitle?.(params.turn.id, instruction)
+            ?? (context && runtime.profile.sampleHarnessTitle ? Promise.resolve().then(() => runtime.profile.sampleHarnessTitle(options.model, context, instruction, runtime.lifetime.signal)) : undefined)
+            ?? (printTitle && context ? sampleCliTitle(binding.profile, agent.session.header.cwd, options.model, context, instruction, runtime.lifetime.signal) : undefined)
+          // A generic ACP may generate a native title without invoking Kode's
+          // metadata tool or announcing session_info_update. Read its own entry.
+          const suggestion = naming ?? (firstTitle.accepts() ? runtime.readCurrentTitle?.() : undefined)
+          runtime.titleGeneration = suggestion?.then(title => {
+            if (title && this.live.get(agent.id) === runtime) return firstTitle.save(title, Boolean(naming))
+          }).catch(error => { if (!runtime.lifetime.signal.aborted) this.ctx.logger?.warn('Session title generation failed: %s', error.message) })
+        }
         if (method === 'turn/started') options.onNativeTurnReady?.()
         const questions = codex && (method === 'item/started' || method === 'item/completed') && asyncQuestion(params.item)
         if (questions && !shownQuestions.has(params.item.id)) {
@@ -612,13 +666,22 @@ export class AgentRuntimeAdapter {
   }
   async renameSession(agent, title, signal) {
     const binding = this.profiles.binding(agent.id)
-    if (!binding?.threadId || !['codex', 'claude'].includes(binding.profile.type)) return
+    const protocol = binding?.profile.protocol ?? binding?.profile.type
+    if (!binding?.threadId || !['codex', 'claude'].includes(protocol)) return false
     const live = this.live.get(agent.id)
-    if (live?.rename) return live.rename(title, signal)
-    if (binding.profile.type === 'claude') return // Persisted titles are synchronized by the Kode backend.
+    if (live?.rename) {
+      try { await live.rename(title, signal); return true }
+      catch (error) {
+        // Older Claude ACPs lack the session-index extension. The host can
+        // still write Claude's persisted title beside the native transcript.
+        if (protocol === 'claude' && error.code === -32601) return false
+        throw error
+      }
+    }
+    if (protocol === 'claude') return false
     const runtime = await createNativeSession(await this.resolveProfile(binding.profile, agent), agent.session.header.cwd ?? process.cwd())
     this.probes.add(runtime)
-    try { await runtime.initialize(signal); runtime.threadId = binding.threadId; await runtime.rename(title, signal) }
+    try { await runtime.initialize(signal); runtime.threadId = binding.threadId; await runtime.rename(title, signal); return true }
     finally { this.probes.delete(runtime); await runtime.close() }
   }
   async closeType(type) { await Promise.all([...this.live.keys()].filter(id => this.profiles.binding(id)?.profile.type === type).map(id => this.closeSession(id))) }
@@ -654,17 +717,30 @@ export async function installAgentRuntime(ctx, config) {
   ])
   if (config.sharedBackendState && config.backendClient) {
     const { importBackendProfiles } = await import('./workbench-import.js')
-    await importBackendProfiles(config.backendClient, profiles)
+    if (!profiles.authorityNodeId) await importBackendProfiles(config.backendClient, profiles)
   }
   await profiles.ensureBuiltins(builtinProfiles(types))
   const runtimes = new Map(Object.entries(types).filter(([key]) => key !== 'dsh'))
-  const adapter = new AgentRuntimeAdapter(ctx, profiles, { onThread: async agent => {
-    if (config.sharedBackendState && config.backendClient) { const { saveNativeTab } = await import('./workbench-import.js'); await saveNativeTab(config.backendClient, profiles, agent, ctx.get('sessionTitle')?.get(agent.session)?.title ?? '未命名会话', { renameNative: title => adapter.renameSession(agent, title) }) }
-  }, resolveProfile: async (profile, agent) => {
-    const runtime = runtimes.get(profile.type)
-    if (!runtime) throw new Error('此 Agent 的执行插件已拔出。')
-    return runtime.nativeProfile ? runtime.nativeProfile(profile, agent) : profile
-  } })
+  const adapter = new AgentRuntimeAdapter(ctx, profiles, {
+    namingSettings: signal => config.backendClient?.call('/api/v1/messaging/integrations', undefined, signal),
+    onThread: async (agent, changedTitle) => {
+      if (!config.sharedBackendState || !config.backendClient) {
+        if (changedTitle) await adapter.renameSession(agent, changedTitle)
+        return
+      }
+      const { saveNativeTab } = await import('./workbench-import.js')
+      const title = changedTitle ?? ctx.get('sessionTitle')?.get(agent.session)?.title
+      return saveNativeTab(config.backendClient, profiles, agent, title, {
+        syncNativeTitle: Boolean(changedTitle),
+        renameNative: nativeTitle => adapter.renameSession(agent, nativeTitle),
+      })
+    },
+    resolveProfile: async (profile, agent) => {
+      const runtime = runtimes.get(profile.type)
+      if (!runtime) throw new Error('此 Agent 的执行插件已拔出。')
+      return runtime.nativeProfile ? runtime.nativeProfile(profile, agent) : profile
+    },
+  })
   const routes = () => [...new Set([...profiles.list(), ...Object.values(profiles.bindings).map(b => b.profile)].filter(p => runtimes.has(p.type)).map(p => profileRoute(p.id)))]
   let registration
   const refresh = () => {
@@ -673,6 +749,7 @@ export async function installAgentRuntime(ctx, config) {
     else if (routes().length) registration = ctx.llm.registerAdapter(routes(), adapter)
   }
   refresh()
+  if (profiles.usesSharedRegistry) profiles.onProfilesChanged = refresh
   const service = { profiles, adapter, refresh, commandOwners: new Map(), appearance: config.backendClient ? new SessionAppearance(config.backendClient, profiles, config) : undefined,
     get types() { return Object.fromEntries([...runtimes].map(([id, spec]) => [id, { name: spec.name, executable: spec.executable, available: spec.available }])) },
     hasRuntime: type => runtimes.has(type), driver: type => runtimes.get(type)?.driver,

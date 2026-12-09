@@ -19,6 +19,12 @@ export async function findExecutable(command, path = process.env.PATH ?? '', cwd
     }
   }
 }
+export async function requireProfileExecutable(profile, cwd) {
+  if (profile.type !== 'dsh' && !await findExecutable(profile.executable, profile.env?.PATH, cwd)) {
+    throw new Error(`所选执行主机未找到 ${profile.name} 的 CLI，请先在该主机安装或更新 Agent 配置。`)
+  }
+}
+
 export async function agentDefaults(path = process.env.PATH ?? '') {
   const types = structuredClone(AGENT_TYPES)
   await Promise.all(Object.entries({ codex: ['codex'], claude: ['claude'], codebuddy:['codebuddy'], cursor: ['agent', 'cursor-agent'], antigravity: ['agy'] }).map(async ([type, commands]) => {

@@ -166,7 +166,7 @@
       void (async () => {
         await store.load()
         let value = store.getSnapshot().data
-        if (alive && id && catalogBlank(sessions, id) && value?.defaultProfileId && !value.binding && value.canChangeAgent) {
+        if (alive && id && catalogBlank(sessions, id) && value?.defaultProfileId && !value.backendDefaultProfileId && !value.configuredDefaultProfileId && !value.authorityNodeId && !value.binding && value.canChangeAgent) {
           const selected = readModel()
           const fallback = value.profiles.find(p => p.id === value.configuredDefaultProfileId) ?? value.profiles.find(p => selected?.provider === 'kode-agent-' + p.id) ?? value.profiles.find(p => p.id === value.defaultProfileId)
           if (fallback) { await store.operate({ action: 'select', sessionId: id, profileId: fallback.id }); value = store.getSnapshot().data }

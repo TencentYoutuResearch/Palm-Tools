@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
-const source = await readFile(new URL('../packages/chat/workbench-ui.js', import.meta.url), 'utf8')
+import { readWorkbenchUi } from '../scripts/read-workbench-ui.js'
+const source = await readWorkbenchUi()
 const headerActions = 'conversation.session.header.actions'
 test('legacy jobs keep their bindings by the avatar while the native session panel keeps its own toggle', () => {
   const entries = new Map(), subscribers = new Map(), cleanups = [], registrations = []
@@ -99,12 +100,45 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   const transport = { get current() { return host } }
   const fetch = async (path, options) => {
     requests.push({ path, options })
+    if (path.startsWith('/api/kode/model-quota?')) {
+      assert.equal(path, '/api/kode/model-quota?force=0')
+      const quotaWindow = (group, label, id, window_minutes, remaining_percent, resets_at_ms) => ({
+        group, label, id, window_minutes, remaining_percent, used_percent: 100 - remaining_percent, resets_at_ms,
+      })
+      const local = { backend: 'antigravity', source: 'local', plan: 'Pro', windows: [
+        quotaWindow('Gemini Models', 'Weekly Limit Remaining', 'weekly', 10080, 80, 4102444800000),
+        quotaWindow('Gemini Models', 'Five Hour Limit Remaining', 'five-hour', 300, 52, 4102444800000),
+        quotaWindow('Claude and GPT models', 'Five Hour Limit Remaining', '3p-5h', 300, 100, 0),
+      ] }
+      const codex = { backend: 'codex', source: 'local', plan: 'ChatGPT', windows: [
+        quotaWindow('Codex', 'Monthly', 'monthly', 43200, 99, 4102444800000),
+      ] }
+      const remote = { backend: 'codex', source: 'ssh:build', device_name: 'Build',
+        windows: [quotaWindow('Codex', '5h Session', '5h', 300, 0, 0)] }
+      return { ok: true, json: async () => ({
+        fetched_at_ms: Date.now(),
+        avatars: {
+          antigravity: { id: 'gallery/owl', url: '/api/kode/avatars/media?avatar=gallery/owl', name: '极光机甲鸮' },
+        },
+        backends: [local, codex, remote],
+        warnings: ['Build 的订阅额度暂不可用。'],
+      }) }
+    }
     const remote = path.includes('since_ms=') ? 4800 : path.includes('period=all') ? 3600 : path.includes('period=month') ? 2400 : 1200
     const rows = [{ source: 'local', backend: 'codex', model: 'shared', total_tokens: 600 }, { source: 'ssh:build', backend: 'codex', model: 'shared', total_tokens: remote }]
-    return { ok: true, json: async () => ({ totals: { total_tokens: 600 + remote }, devices: [{ id: 'local', name: '此计算机' }, { id: 'ssh:build', name: 'Build' }], rows, daily: [] }) }
+    const until = Number(new URL(path, 'https://fixture.invalid').searchParams.get('until_ms')) || Date.now()
+    const end = new Date(until), pad = value => String(value).padStart(2, '0')
+    const day = `${end.getFullYear()}-${pad(end.getMonth() + 1)}-${pad(end.getDate())}`
+    const month = day.slice(0, 7), previous = new Date(end.getFullYear(), end.getMonth() - 1, 1)
+    const timeline = path.includes('period=all')
+      ? [{ date: `${previous.getFullYear()}-${pad(previous.getMonth() + 1)}`, rows }, { date: month, rows }]
+      : path.includes('period=month')
+        ? [{ date: month + '-01', rows }, { date: day, rows }]
+        : [{ date: `${day}T${pad(end.getHours())}:00`, rows }]
+    return { ok: true, json: async () => ({ totals: { total_tokens: 600 + remote }, devices: [{ id: 'local', name: '此计算机' }, { id: 'ssh:build', name: 'Build' }], rows, daily: [], timeline }) }
   }
-  const popups = []
-  const scope = { kodeDesktop: { island: true, resizeIsland() {} }, window: { open() {
+  const popups = [], resizes = []
+  const scope = { kodeDesktop: { island: true, resizeIsland(size) { resizes.push(size) } }, window: { open() {
     const popupListeners = new Map(), windowListeners = new Map()
     const popup = { listeners: popupListeners, addEventListener: (name, fn) => windowListeners.set(name, fn), removeEventListener: name => windowListeners.delete(name), closed: false, close() { this.closed = true }, screen: { availHeight: 1000 }, document: { hidden: false, addEventListener: (name, fn) => popupListeners.set(name, fn), removeEventListener: name => popupListeners.delete(name), createElement: () => ({}), head: { append() {} }, body: {} } }; popups.push(popup); return popup
   } }, react_dom: { createPortal: content => content }, react, context: { get: () => transport }, _deepseek_ai_dsh_client_ui_primitives: { IconChevronDownOutlineRegular: 'chevron', IconCloseOutlineRegular: 'close' },
@@ -115,13 +149,31 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   const settle = () => new Promise(resolve => setImmediate(resolve))
   const find = (node, predicate) => node && typeof node === 'object' ? predicate(node) ? node : (node.children ?? []).map(child => find(child, predicate)).find(Boolean) : undefined
   let tree = render(); await settle(); tree = render()
-  assert.match(find(tree, node => node.type === 'style' && Object.hasOwn(node.props, 'data-kode-native-island')).children.join(''), /margin:0/)
+  const nativeStyle = find(tree, node => node.type === 'style' && Object.hasOwn(node.props, 'data-kode-native-island')).children.join('')
+  assert.match(nativeStyle, /margin:0/)
+  assert.ok(nativeStyle.lastIndexOf('.kode-token-rail[data-dsh=true]{width:100%}') > nativeStyle.lastIndexOf('.kode-token-rail[data-dsh=true]{width:min(620px'), 'native expansion uses the full 640px window')
   assert.equal(find(tree, node => node.type === 'strong').children[0], '1.8K')
+  const hostWing = find(tree, node => node.props.className === 'kode-island-host')
+  const usageWing = find(tree, node => node.props.className === 'kode-island-usage')
+  const agyHalo = find(hostWing, node => node.props.className === 'kode-c2-halo' && node.props['data-backend'] === 'antigravity')
+  const codexHalo = find(usageWing, node => node.props.className === 'kode-c2-halo' && node.props['data-backend'] === 'codex')
+  assert.ok(agyHalo && codexHalo, 'C2 concentric halo avatars split symmetrically across left and right wings')
+  assert.equal(find(agyHalo, node => node.type === 'strong'), undefined, 'collapsed C2 halos use rings without inline text')
+  assert.equal(find(agyHalo, node => node.type === 'img').props.src, '/api/kode/avatars/media?avatar=gallery/owl', 'custom DSH gallery avatar is used inside C2 halo')
+  assert.match(agyHalo.props['aria-label'], /Antigravity · AGY · Gemini · 5h剩余 52%，AGY · Gemini · 周剩余 80%，AGY · Claude \/ GPT · 5h剩余 100%/)
+  const tokStack = find(usageWing, node => node.props.className === 'kode-island-token-stack')
+  assert.equal(tokStack.children[0].type, 'strong')
+  assert.equal(tokStack.children[1].props.className, 'kode-island-period-label')
+  assert.ok(requests.some(row => row.path === '/api/kode/model-quota?force=0'), 'collapsed DSH still loads the local quota')
+  assert.equal(resizes.at(-1).width, 250)
+  assert.equal(resizes.at(-1).wing, 116)
+  assert.equal(resizes.at(-1).height, 28)
   assert.equal(find(tree, node => node.type === 'i').props['data-state'], 'awaiting')
   activityState = { state: 'ongoing', label: '全局：1 个会话正在运行' }; tree = render()
   assert.equal(find(tree, node => node.type === 'i').props['data-state'], 'ongoing')
-  assert.ok(requests[0].path.startsWith('/api/kode/model-usage?scope=devices&'))
-  assert.ok(requests[0].options.signal)
+  const firstUsage = requests.find(row => row.path.startsWith('/api/kode/model-usage?scope=devices&'))
+  assert.ok(firstUsage)
+  assert.ok(firstUsage.options.signal)
   scope.document.hidden = true // The native island stays visible when the owner is backgrounded.
   for (const selectedPeriod of ['month', 'all', 'today']) {
     meterPeriod = selectedPeriod; tree = render()
@@ -141,6 +193,34 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   assert.ok(requests.length > beforePoll, 'native visibility resumes reads without foregrounding the owner')
   find(tree, node => node.props.className === 'kode-token-notch').props.onClick(); tree = render(); await settle(); tree = render()
   assert.ok(find(tree, node => node.props['aria-label'] === 'Token 用量'))
+  assert.equal(resizes.at(-1).width, 640)
+  assert.equal(resizes.at(-1).height, 820)
+  assert.equal(find(tree, node => node.props.className === 'kode-token-activity'), undefined, 'DSH has one history presentation')
+  assert.ok(find(tree, node => node.props.className === 'kode-token-stack'), 'today keeps its area chart')
+  assert.ok(find(tree, node => node.props.className === 'kode-dsh-filter-head'), 'Agent/Model/Device filters sit above visuals')
+  const tableDrawer = find(tree, node => node.props.className === 'kode-token-disclosure kode-token-table-drawer')
+  assert.ok(tableDrawer && !tableDrawer.props.open, 'breakdown table is demoted into a collapsed bottom pull-down drawer')
+  const quota = find(tree, node => node.props['aria-label'] === '本机订阅额度')
+  assert.equal(find(quota, node => node.type === 'svg'), undefined, 'internal N1 uses zero rings so outer C2 rings never repeat inside')
+  const agyTab = find(quota, node => node.props.role === 'tab' && find(node, c => c.children?.includes('Antigravity')))
+  const codexTab = find(quota, node => node.props.role === 'tab' && find(node, c => c.children?.includes('Codex')))
+  const allTab = find(quota, node => node.props.role === 'tab' && node.children?.includes('全部并排'))
+  assert.ok(agyTab && codexTab && allTab)
+  assert.equal(agyTab.props['aria-selected'], true)
+  const gem5h = find(quota, node => node.props.className === 'kode-pace-meter' && find(node, c => c.children?.includes('AGY · Gemini · 5h')))
+  const gemWeek = find(quota, node => node.props.className === 'kode-pace-meter' && find(node, c => c.children?.includes('AGY · Gemini · 周')))
+  const thirdParty = find(quota, node => node.props.className === 'kode-pace-meter' && find(node, c => c.children?.includes('AGY · Claude / GPT · 5h')))
+  assert.ok(find(gem5h, node => node.children?.includes('剩 52%')) && find(gem5h, node => node.props.className === 'kode-pace-tick'))
+  assert.ok(find(gemWeek, node => node.children?.includes('剩 80%')))
+  assert.equal(find(thirdParty, node => node.props.title === '暂无重置时间').children[0], '—')
+  codexTab.props.onClick(); tree = render()
+  const quotaCodex = find(tree, node => node.props['aria-label'] === '本机订阅额度')
+  assert.ok(find(quotaCodex, node => node.props.title === 'Monthly · 99% 剩余'), 'the real local Codex monthly window coexists with Antigravity')
+  allTab.props.onClick(); tree = render()
+  assert.ok(find(tree, node => node.props.className === 'kode-n1-all-grid'), 'all-side-by-side tab renders compact multi-CLI linear bars')
+  assert.equal(find(quota, node => node.props['data-quota-missing'] === 'codex'), undefined)
+  assert.equal(find(quota, node => node.children?.includes('Build 的订阅额度暂不可用。')), undefined, 'remote quota warnings stay out of the local quota')
+  assert.equal(find(tree, node => node.props.className === 'kode-quota-alert'), undefined, 'excluded remote quota cannot trigger the notch alert')
   const device = () => find(tree, node => node.type === 'button' && node.children.includes('设备'))
   device().props.onClick(); tree = render()
   assert.equal(device().props['aria-pressed'], true)
@@ -152,14 +232,31 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   assert.equal(find(tree, node => node.type === 'strong').children[0], '1.8K', 'the menu bar stays at the all-device total')
   find(tree, node => node.type === 'button' && node.children.includes('本月')).props.onClick(); tree = render(); await settle(); tree = render()
   assert.ok(requests.some(row => row.path.includes('period=month')))
+  assert.equal(find(tree, node => node.type?.name === 'IslandHistory').props.period, 'month')
+  assert.equal(find(tree, node => node.type?.name === 'IslandHistory').props.key, 'dsh-month-preset-present')
+  assert.ok(find(tree, node => node.type?.name === 'IslandHistory').props.timeline.length > 1)
+  assert.equal(find(tree, node => node.props.className === 'kode-token-stack'), undefined, 'month defaults to the full-width dot matrix')
+  find(tree, node => node.type === 'button' && node.children.includes('累积图')).props.onClick(); tree = render()
+  assert.ok(find(tree, node => node.props.className === 'kode-token-stack'), 'month also supports toggling to the smooth stacked area chart')
+  find(tree, node => node.type === 'button' && node.children.includes('点阵')).props.onClick(); tree = render()
+  assert.equal(find(tree, node => node.props.className === 'kode-token-activity'), undefined)
   for (const label of ['全部', '今天']) {
     find(tree, node => node.type === 'button' && node.children.includes(label)).props.onClick()
     tree = render(); await settle(); tree = render()
     assert.equal(find(tree, node => node.props.role === 'status' && node.children.includes('正在读取 CLI 历史…')), undefined)
     assert.ok(find(tree, node => node.props.className === 'kode-token-totals'), 'background period changes render the loaded totals')
+    if (label === '全部') {
+      assert.equal(find(tree, node => node.type?.name === 'IslandHistory').props.period, 'all')
+      assert.equal(find(tree, node => node.type?.name === 'IslandHistory').props.key, 'dsh-all-preset-present')
+      assert.equal(find(tree, node => node.type?.name === 'IslandHistory').props.timeline.length, 2)
+      assert.ok(find(tree, node => node.type === 'button' && node.children.includes('累积图')), 'all period supports dual dot-matrix and stacked area switching')
+    }
+    assert.equal(find(tree, node => node.props.className === 'kode-token-activity'), undefined)
+    assert.equal(Boolean(find(tree, node => node.props.className === 'kode-token-stack')), label === '今天')
   }
   const begin = () => find(tree, node => node.props['aria-label'] === '开始时间')
   const end = () => find(tree, node => node.props['aria-label'] === '结束时间')
+  assert.equal(find(tree, node => node.type === 'button' && node.children.includes('自定义区间')), undefined)
   assert.ok(begin().props.value); assert.ok(end().props.value)
   assert.equal(find(tree, node => node.type === 'button' && node.children.includes('从此时至今')), undefined)
   begin().props.onChange({ target: { value: '2026-01-12T08:23' } }); tree = render(); await settle(); tree = render()
@@ -214,6 +311,32 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   for (const value of state) value?.cleanup?.()
 })
 
+test('compact C2 quota halos clamp accessible readings and draw concentric rings without text', () => {
+  const render = vm.runInNewContext(source + '\nrenderCompactQuota', { Intl })
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const tree = render(h, { backends: [{ backend: 'codex', windows: [{ group: 'Codex', label: 'Monthly', window_minutes: 43200, remaining_percent: 104 }] }] })
+  const halo = tree.children[0]
+  assert.equal(halo.props['aria-label'], 'Codex · 月度剩余 100%')
+})
+
+test('DSH explains missing local Codex quota without deriving it from token usage', () => {
+  const render = vm.runInNewContext(source + '\nrenderQuota', { Intl })
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
+  const find = (node, predicate) => node && typeof node === 'object' ? predicate(node) ? node : (node.children ?? []).map(child => find(child, predicate)).find(Boolean) : undefined
+  const usageRows = [{ backend: 'codex', source: 'local', total_tokens: 987654321 },
+    { backend: 'tcodex', source: 'ssh:build', total_tokens: 500 }]
+  let tree = render(h, { backends: [] }, false, () => {}, undefined, usageRows, true)
+  const missing = find(tree, node => node.props['data-quota-missing'] === 'codex')
+  assert.match(missing.children[0], /本机额度接口未返回额度；请确认本机 CLI 已登录/)
+  assert.doesNotMatch(missing.children[0], /987|Token|tokens/)
+  assert.equal(find(tree, node => node.props['data-quota-missing'] === 'tcodex'), undefined, 'SSH history alone does not imply a missing local subscription')
+  tree = render(h, { backends: [{ backend: 'codex', source: 'local', status: 'stale' }] }, false, () => {}, undefined, usageRows, true)
+  assert.equal(find(tree, node => node.props['data-quota-missing'] === 'codex'), undefined)
+  assert.ok(find(tree, node => node.children.includes('Codex：本机额度接口未返回额度；请确认本机 CLI 已登录且当前账号支持额度查询。')))
+  const gui = render(h, { backends: [] }, false, () => {}, undefined, usageRows, false)
+  assert.equal(find(gui, node => node.props['data-quota-missing'] === 'codex'), undefined, 'the GUI keeps its current empty state')
+})
+
 test('token island is registered once on the application overlay rather than inside each session', async () => {
   const seats = [], entries = []
   const document = { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } }
@@ -264,14 +387,35 @@ test('stacked area boundaries add each selected series and support a single data
   const custom = scope.usageView({ rows, timeline: [{ date: '2026-11-06T10:00', rows }] }, 'today', 'backend', null, new Date(2026, 10, 6, 10, 30), since)
   assert.equal(custom.timeline[0].key, '2026-11-06T08:00'); assert.equal(custom.timeline[0].total, 0)
   assert.equal(custom.timeline.at(-1).total, 100)
+  const smooth = scope.usageAreaPaths(custom)
+  assert.match(smooth[0].line, / C/, 'multi-point timelines use monotone cubic Bezier curves for rounded stacked areas')
   assert.equal(scope.usagePeriod('custom', since, since + 3600000), 'today')
   assert.equal(scope.usagePeriod('custom', since, since + 7 * 86400000), 'month')
   assert.equal(scope.usagePeriod('custom', since, since + 200 * 86400000), 'all')
 })
 
-test('camera menu bars hide only text labels and keep compact geometry aligned with the native panel', () => {
+test('camera menu bars use symmetrical left and right wings for DSH while preserving Tauri GUI labels', () => {
  assert.match(source, /html\[data-kode-menu-camera=true\] \.kode-island-name,html\[data-kode-menu-camera=true\] \.kode-island-period-label\{display:none\}/)
- assert.match(source, /grid-template-columns:24px var\(--kode-camera-gap,200px\) 96px/)
+ assert.match(source, /grid-template-columns:var\(--kode-wing-width,116px\) var\(--kode-camera-gap,200px\) var\(--kode-wing-width,116px\)/)
+ assert.match(source, /html\[data-kode-menu-camera=true\] \.kode-token-rail\[data-dsh=true\] \.kode-island-period-label\{display:block\}/)
  assert.match(source, /className: 'kode-island-name'/)
  assert.match(source, /className: 'kode-island-period-label'/)
+})
+
+test('all icon and avatar status dots opt into corner-shape:round so global superellipse never creates squircles', async () => {
+  const client = await readAgentClientSource()
+  for (const selector of [
+    '\\[data-review-status\\]',
+    '\\.kode-relay-badge',
+    '\\[data-branch-dot\\]',
+    '\\.kode-workspace-status',
+    '\\.kode-account-device-icon>i',
+    '\\.kode-account-dot',
+    '\\.kode-wt-dot',
+    '\\.kode-session-bot-item-dot',
+    '\\.kode-bot-session-unread',
+    '\\.kode-bot-busy',
+  ]) {
+    assert.match(client, new RegExp(`${selector}\\{[^}]*border-radius:50%[^}]*corner-shape:round`), `${selector} must use circular corner-shape:round`)
+  }
 })

@@ -200,6 +200,8 @@ test('Claude title events synchronize cold sessions and live rename uses the exi
   adapter.live.set('cold-session', { rename: async title => { renamed = title } })
   await adapter.renameSession({ id: 'cold-session' }, 'New native title')
   assert.equal(renamed, 'New native title')
+  adapter.live.set('cold-session', { rename: async () => { throw Object.assign(new Error('Method not found'), { code: -32601 }) } })
+  assert.equal(await adapter.renameSession({ id: 'cold-session' }, 'Persisted fallback'), false)
   adapter.live.clear()
   await adapter.renameSession({ id: 'cold-session' }, 'Cold title')
   assert.equal(adapter.probes.size, 0, 'cold renaming never launches a model or CLI')
@@ -293,4 +295,26 @@ test('selected Agent model discovery bypasses a saturated global catalog', async
     assert.equal(selected[0].name, 'selected')
     assert.equal(started.has('four'), false)
   } finally { gate.resolve(); await Promise.allSettled(broad); await adapter.close(); await rm(root, { recursive: true, force: true }) }
+})
+
+test('native title sync skips prompt fallbacks and retries a pre-binding rename after the first native turn', async () => {
+  const received = [], binding = { profile: { id: 'team-codex', type: 'codex' } }
+  let listener
+  const ctx = { on: (_, callback) => { listener = callback }, logger: { warn: assert.fail } }
+  const adapter = new AgentRuntimeAdapter(ctx, { binding: () => binding }, {
+    onThread: async (_, title) => { received.push(title); return true },
+  })
+  const session = { id: 'dsh-id' }
+  const update = (title, kind) => listener(session, { type: 'session/title', data: { title, source: { kind } } })
+  update('Initial prompt', 'fallback')
+  update('User selected', 'user')
+  assert.deepEqual(received, [])
+  binding.threadId = 'native-id'
+  listener(session, { type: 'turn/end' })
+  await adapter.titleUpdates.get(session.id)
+  update('Generated title', 'provider')
+  await adapter.titleUpdates.get(session.id)
+  listener(session, { type: 'turn/end' })
+  await adapter.titleUpdates.get(session.id)
+  assert.deepEqual(received, ['User selected', 'Generated title'])
 })

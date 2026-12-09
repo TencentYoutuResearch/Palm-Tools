@@ -474,7 +474,7 @@ async fn workspace_node(
         return Ok((base, node.to_owned()));
     }
     let node = crate::remote_workbench::pair(client, &base, token, host, port, false).await?;
-    Ok((base, node))
+    Ok((base, node.node_id))
 }
 fn mapped_workspace_node<'a>(hosts: &'a Value, host: &str, port: u16) -> Option<&'a str> {
     hosts["hosts"].as_array()?.iter().find(|row| {

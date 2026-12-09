@@ -57,7 +57,8 @@ export class NativeSessionDirectory {
     const profiles = this.runtime().profiles
     const index = await new BackendDocument(this.backend, 'session-index').read()
     const saved = localSavedTabs(index, sessionId).find(tab => savedSessionProfile(profiles, tab)?.id === profile.id)
-    let backend = saved?.backend_key
+    const bound = Object.values(profiles.bindings ?? {}).find(row => row.threadId === sessionId && row.profile.id === profile.id)
+    let backend = saved?.backend_key ?? bound?.backendKey
     if (!backend) {
       // The workbench catalog enumerates every workspace and saved tab. Its
       // agent_ids come directly from this document's desktop_ids.

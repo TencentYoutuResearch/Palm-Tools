@@ -103,6 +103,7 @@ export class AgentProfiles {
     this.chain = task.catch(() => {})
     return task
   }
+  updateBinding(operation) { return this.update(operation, { bindingOnly: true }) }
   setDefaultProfile(id) {
     if (id !== null) this.get(id)
     return this.update(state => { state.defaultProfileId = id; return { defaultProfileId: id } })
@@ -132,6 +133,7 @@ export class AgentProfiles {
     if (!profile) throw new Error('此自定义 Agent 配置不存在或已删除。')
     if (profile.origin === 'builtin') throw new Error('内置 Agent 不能删除。')
     state.profiles = state.profiles.filter(p => p.id !== id)
+    if (state.defaultProfileId === id) state.defaultProfileId = null
     delete state.modelDefaults?.[id]
     return { removed: id }
   }) }
@@ -140,25 +142,25 @@ export class AgentProfiles {
     if (builtin.some(p => p.id !== `builtin-${p.type}` || p.type === 'custom')) throw new Error('invalid built-in Agent identity')
     state.profiles = [...builtin, ...state.profiles.filter(p => p.origin !== 'builtin' && !builtin.some(b => b.id === p.id))]
   }) }
-  bind(sessionId, profileId) {
-    return this.update(state => {
+  bind(sessionId, profileId, selectedProfile) {
+    return this.updateBinding(state => {
       const existing = Object.hasOwn(state.bindings, sessionId) ? state.bindings[sessionId] : undefined
       if (existing) {
         if (existing.profile.id !== profileId) throw new Error('start a new conversation to change its Agent configuration')
         return existing
       }
-      const profile = state.profiles.find(p => p.id === profileId)
+      const profile = selectedProfile?.id === profileId ? selectedProfile : state.profiles.find(p => p.id === profileId)
       if (!profile) throw new Error('unknown Agent profile')
       const binding = { profile, revision: profileRevision(profile), seenInputs: [] }
       Object.defineProperty(state.bindings, sessionId, { value: binding, enumerable: true, configurable: true, writable: true })
       return binding
     })
   }
-  switchConversationProfile(sessionId, profileId, previousProfileId) {
-    return this.update(state => {
+  switchConversationProfile(sessionId, profileId, previousProfileId, selectedProfile) {
+    return this.updateBinding(state => {
       const previous = Object.hasOwn(state.bindings, sessionId) ? state.bindings[sessionId] : undefined
       if (previous && previous.profile.id !== previousProfileId) throw new Error('会话 Agent 已变更，请重新保存。')
-      const profile = state.profiles.find(row => row.id === profileId)
+      const profile = selectedProfile?.id === profileId ? selectedProfile : state.profiles.find(row => row.id === profileId)
       if (!profile) throw new Error('unknown Agent profile')
       const supersededThreads = [...new Set([...(previous?.supersededThreads ?? []), previous?.threadId].filter(Boolean))]
       const binding = { profile, revision: profileRevision(profile), seenInputs: previous?.seenInputs ?? [], agentSwitchBootstrap: true, supersededThreads }
@@ -167,21 +169,21 @@ export class AgentProfiles {
     })
   }
   resetContext(sessionId, boundaryId) {
-    return this.update(state => {
+    return this.updateBinding(state => {
       const previous = state.bindings[sessionId]
       if (!previous || previous.clearBoundary === boundaryId) return previous ?? null
       const supersededThreads = [...new Set([...(previous.supersededThreads ?? []), previous.threadId].filter(Boolean))]
-      return state.bindings[sessionId] = { profile: previous.profile, revision: previous.revision, seenInputs: [], supersededThreads, clearBoundary: boundaryId }
+      return state.bindings[sessionId] = { profile: previous.profile, revision: previous.revision, ...(previous.backendKey ? { backendKey: previous.backendKey } : {}), seenInputs: [], supersededThreads, clearBoundary: boundaryId }
     })
   }
   patchBinding(sessionId, patch) {
-    return this.update(state => {
+    return this.updateBinding(state => {
       if (!Object.hasOwn(state.bindings, sessionId)) throw new Error('unknown Agent session binding')
       return Object.assign(state.bindings[sessionId], patch)
     })
   }
   bindNative(sessionId, profileId, threadId) {
-    return this.update(state => {
+    return this.updateBinding(state => {
       const existing = Object.hasOwn(state.bindings, sessionId) ? state.bindings[sessionId] : undefined
       if (existing) {
         if (existing.profile.id !== profileId || (existing.threadId && existing.threadId !== threadId)) throw new Error('native conversation identity changed')
@@ -191,7 +193,8 @@ export class AgentProfiles {
       const prior = Object.values(state.bindings).find(row => row.threadId === threadId && row.profile.id === profileId)
       const profile = prior?.profile ?? existing?.profile ?? state.profiles.find(row => row.id === profileId)
       if (!profile) throw new Error('unknown Agent profile')
-      const binding = { profile: structuredClone(profile), revision: profileRevision(profile), threadId, seenInputs: [] }
+      const backendKey = prior?.backendKey ?? existing?.backendKey
+      const binding = { profile: structuredClone(profile), revision: profileRevision(profile), ...(backendKey ? { backendKey } : {}), threadId, seenInputs: [] }
       Object.defineProperty(state.bindings, sessionId, { value: binding, enumerable: true, configurable: true, writable: true })
       return binding
     })
@@ -200,7 +203,7 @@ export class AgentProfiles {
     if (!profile) throw new Error('unknown Agent profile')
     const snapshot = structuredClone(profile)
     const inputs = [...new Set(seenInputs.filter(id => typeof id === 'string' && id))]
-    return this.update(state => {
+    return this.updateBinding(state => {
       const existing = Object.hasOwn(state.bindings, sessionId) ? state.bindings[sessionId] : undefined
       if (existing) {
         if (existing.profile.id !== snapshot.id) throw new Error('start a new conversation to change its Agent configuration')
@@ -221,7 +224,7 @@ export class AgentProfiles {
    *  native thread opened for it (a send whose turn never reached the dsh log)
    *  is then dropped with the binding instead of locking the draft to that Agent. */
   clearUnusedBinding(sessionId, { empty = false } = {}) {
-    return this.update(state => {
+    return this.updateBinding(state => {
       const binding = Object.hasOwn(state.bindings, sessionId) ? state.bindings[sessionId] : undefined
       if (binding && !empty && (binding.threadId || binding.seenInputs.length)) throw new Error('start a new conversation to change its Agent configuration')
       delete state.bindings[sessionId]

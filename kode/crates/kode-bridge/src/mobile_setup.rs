@@ -8,6 +8,9 @@ struct MobileCreate {
     backend_key: String,
     cwd: Option<String>,
     model: Option<String>,
+    reasoning_effort: Option<String>,
+    #[serde(default)]
+    strict_selection: bool,
     #[serde(default)]
     permission_mode: Option<String>,
     #[serde(default)]
@@ -18,6 +21,21 @@ struct MobileCreate {
     title: Option<String>,
     #[serde(default)]
     runtime: Option<String>,
+}
+
+/// Build arguments only from the configured protocol and the target CLI's own catalogue.
+pub(crate) fn desktop_effort_args(protocol: &str, model: &model_discovery::DiscoveredModel, effort: &str) -> Result<Vec<String>, ApiError> {
+    use kode_core::session::jsonl_tail::Backend;
+    if !model.reasoning_efforts.iter().any(|value| value == effort)
+        || effort.is_empty() || !effort.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(ApiError::BadRequest(format!("Model {} does not advertise reasoning effort {effort} on this desktop", model.id)));
+    }
+    match Backend::from_backend_key(protocol) {
+        Some(Backend::Codex | Backend::Tcodex) => Ok(vec!["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]),
+        Some(Backend::Claude) => Ok(vec!["--effort".into(), effort.into()]),
+        _ => Err(ApiError::BadRequest("This CLI cannot set reasoning effort in a terminal session; select the DSH runtime or use its default effort".into())),
+    }
 }
 
 pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) {
@@ -143,6 +161,9 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
     if matches!(kind,"models"|"create_session") {
         let runtime=payload["backend_key"].as_str().and_then(|key|key.split_once(':')).map(|(runtime,_)|runtime).filter(|runtime|matches!(*runtime,"dsh"|"gui"));
         if let Some(runtime)=runtime {
+            if kind == "create_session" && (payload.get("reasoning_effort").is_some() || payload["strict_selection"] == true) {
+                return Err(ApiError::BadRequest("Use the session tools endpoint for delegated runtime selection".into()));
+            }
             if kind == "create_session" {
                 let cwd = payload["cwd"]
                     .as_str()
@@ -188,7 +209,7 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
         }
         "worker_inventory" => Ok(crate::worker_inventory::collect(ctx).await),
         "backends" => {
-            let Json(mut value) = list_backends(Extension(ctx.clone())).await;
+            let Json(mut value) = list_backends(Extension(ctx.clone())).await?;
             value["home"] = json!(dirs::home_dir().map(|path| path.to_string_lossy().into_owned()));
             for runtime in ["dsh","gui"].into_iter().filter(|runtime|ctx.runtimes.available(runtime)) {
                 let external=ctx.runtimes.request(runtime,None,"backends",json!({}),&uuid::Uuid::new_v4().to_string()).await.map_err(|e|ApiError::BadRequest(e.to_string()))?;
@@ -237,19 +258,31 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            let cfg = ctx
-                .backend_for_session(&req.backend_key, resume_uuid.as_deref())
-                .ok()
-                .filter(|cfg| cfg.is_enabled() && backend_probe::which(&cfg.command).is_some())
-                .ok_or_else(|| {
-                    ApiError::BadRequest("Backend is unavailable on this desktop".into())
-                })?;
+            let (_, cfg, _, _) = ctx.launch_backend(&req.backend_key, resume_uuid.as_deref()).await
+                .map_err(|error| ApiError::BadRequest(format!("Backend is unavailable on this desktop: {error}")))?;
+            if !cfg.is_enabled() || backend_probe::which(&cfg.command).is_none() {
+                return Err(ApiError::BadRequest("Backend is unavailable on this desktop".into()));
+            }
             if req.model.as_ref().is_some_and(|m| !m.trim().is_empty())
                 && cfg.model_flag.is_none() && cfg.acp.is_none()
             {
                 return Err(ApiError::BadRequest(
                     "Backend does not support model selection".into(),
                 ));
+            }
+            let mut extra_args = None;
+            if req.strict_selection || req.reasoning_effort.is_some() {
+                if let Some(model) = &req.model {
+                    let advertised = model_discovery::discover_models_with_config_cached(&req.backend_key, &cfg, true)
+                        .await.map_err(ApiError::BadRequest)?;
+                    let selected = advertised.models.iter().find(|row| row.id == *model)
+                        .ok_or_else(|| ApiError::BadRequest(format!("Model {model} is not advertised by this Agent on this desktop")))?;
+                    if let Some(effort) = &req.reasoning_effort {
+                        extra_args = Some(desktop_effort_args(cfg.protocol_key(&req.backend_key), selected, effort)?);
+                    }
+                } else if req.reasoning_effort.is_some() {
+                    return Err(ApiError::BadRequest("reasoning_effort requires a model".into()));
+                }
             }
             let cwd = req
                 .cwd
@@ -277,6 +310,8 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
             let Json(mut dto) = create_session(
                 Extension(ctx.clone()),
                 Json(CreateSessionReq {
+                    agent_authority_node_id: None,
+                    naming_prompt: None,
                     transport: None,
                     backend_key: req.backend_key,
                     cols: None,
@@ -286,7 +321,7 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                     permission_mode: req.permission_mode,
                     model: req.model,
                     memory_context: None,
-                    extra_args: None,
+                    extra_args,
                     prompt: None,
                     headless: false,
                     runtime: req.runtime,
@@ -327,6 +362,60 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delegation_native_effort_uses_protocol_flags_and_only_advertised_levels() {
+        let model = model_discovery::DiscoveredModel {
+            id: "m".into(), label: "M".into(), description: None, is_default: true,
+            reasoning_efforts: vec!["high".into()],
+        };
+        assert_eq!(desktop_effort_args("tcodex", &model, "high").unwrap(), ["-c", "model_reasoning_effort=\"high\""]);
+        assert_eq!(desktop_effort_args("claude", &model, "high").unwrap(), ["--effort", "high"]);
+        assert!(desktop_effort_args("codex", &model, "max").is_err());
+        assert!(desktop_effort_args("codebuddy", &model, "high").is_err());
+        assert!(desktop_effort_args("codex", &model, "--help").is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delegation_native_spawn_receives_scanned_model_and_effort_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("codex-fixture");
+        std::fs::write(&cli, r#"#!/bin/sh
+if [ "$1" = --help ] || [ "$1" = --version ]; then exit 0; fi
+if [ "$1" = app-server ]; then
+  read -r initialize
+  echo '{"id":1,"result":{}}'
+  read -r initialized
+  read -r list
+  echo '{"id":2,"result":{"data":[{"id":"m","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}}'
+else
+  printf '%s\n' "$@" > "$(dirname "$0")/arguments"
+  while read -r cmd; do :; done
+fi
+"#).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut config = Config::default();
+        let cfg = config.backends.get_mut("codex").unwrap();
+        cfg.enabled = Some(true);
+        cfg.command = cli.to_str().unwrap().into();
+        cfg.args.clear();
+        let ctx = build_test_ctx(config, "test-delegation".into());
+        let input = json!({"backend_key":"codex","cwd":dir.path(),"model":"m","strict_selection":true,"reasoning_effort":"high"});
+        let (status, dto) = execute(ctx.clone(), "create_session", input).await;
+        assert_eq!(status, 200, "{dto}");
+        let mut argv = String::new();
+        for _ in 0..50 {
+            if let Ok(value) = std::fs::read_to_string(dir.path().join("arguments")) { argv = value; break }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        kill_session(Extension(ctx.clone()), Path(dto["id"].as_u64().unwrap())).await.unwrap();
+        assert!(argv.contains("--model\nm\n"), "{argv}");
+        assert!(argv.contains("-c\nmodel_reasoning_effort=\"high\"\n"), "{argv}");
+        let bad = json!({"backend_key":"codex","cwd":dir.path(),"model":"m","strict_selection":true,"reasoning_effort":"max"});
+        assert_eq!(execute(ctx, "create_session", bad).await.0, 400);
+    }
 
     #[tokio::test]
     async fn relay_history_returns_the_newest_semantic_window() {

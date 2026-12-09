@@ -22,7 +22,7 @@
 | ru | Русский | 1820 / 1820 | 100.0% |
 | pt | Português (Brasil) | 1820 / 1820 | 100.0% |
 
-源文案 1820 条；Client 源码中尚未收录的中文文案 0 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1820 条；Client 源码中尚未收录的中文文案 40 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -1591,7 +1591,7 @@
 | {n} 个主目录待同步 | {n} main directories awaiting sync | {n} 個のメインディレクトリが同期待ち | {n} directorios principales pendientes de sincronización | {n} répertoires principaux en attente de synchronisation | {n} Hauptverzeichnisse warten auf Synchronisierung | {n} основных каталогов ожидают синхронизации | {n} diretórios principais aguardando sincronização |
 | {n} 个主目录偏离 | {n} main directories diverged | {n} 個のメインディレクトリが乖離 | {n} directorios principales divergentes | {n} répertoires principaux divergents | {n} Hauptverzeichnisse abgewichen | {n} основных каталогов разошлись | {n} diretórios principais divergentes |
 | {n} 项可清理 | {n} items to clean | {n} 件をクリーンアップ可能 | {n} elementos para limpiar | {n} éléments à nettoyer | {n} Einträge zum Bereinigen | {n} элементов можно очистить | {n} itens para limpar |
-| 用于 Agent 创建的会话 · 最多 {n} 词 | For sessions created by Agent · up to {n} words | Agent が作成するセッション用 · 最大 {n} 語 | Para sesiones creadas por Agent · máximo {n} palabras | Pour les sessions créées par Agent · {n} mots maximum | Für von Agent erstellte Sitzungen · maximal {n} Wörter | Для сеансов, созданных Agent · не более {n} слов | Para sessões criadas pelo Agent · até {n} palavras |
+| 用于新会话的 AI 命名 · 最多 {n} 词 | AI naming for new sessions · up to {n} words | 新規セッションの AI 命名 · 最大 {n} 語 | Nombres con IA para sesiones nuevas · máximo {n} palabras | Nommage par IA des nouvelles sessions · {n} mots maximum | KI-Namen für neue Sitzungen · maximal {n} Wörter | Названия новых сеансов от ИИ · не более {n} слов | Nomes de novas sessões com IA · até {n} palavras |
 | 已自动复用本机全局配置（{source}），无需额外填写 | Reusing the machine-wide config ({source}); no additional input needed | コンピューターの共通設定（{source}）を自動で再利用しました。追加入力は不要です | Se reutiliza automáticamente la configuración global del equipo ({source}); no hace falta rellenar nada más | Configuration globale de la machine ({source}) réutilisée automatiquement ; aucune saisie supplémentaire | Computerglobale Konfiguration ({source}) wird automatisch wiederverwendet; keine weitere Eingabe nötig | Общая конфигурация компьютера ({source}) используется автоматически; заполнять больше ничего не нужно | Reutilizando automaticamente a configuração global da máquina ({source}); não é necessário preencher mais nada |
 | 已自动识别本机环境变量（{source}），无需额外填写 | Detected local environment variables ({source}); no additional input needed | ローカル環境変数（{source}）を自動検出しました。追加入力は不要です | Variables de entorno locales detectadas automáticamente ({source}); no hace falta rellenar nada más | Variables d’environnement locales détectées ({source}) ; aucune saisie supplémentaire | Lokale Umgebungsvariablen ({source}) automatisch erkannt; keine weitere Eingabe nötig | Локальные переменные окружения ({source}) определены автоматически; заполнять больше ничего не нужно | Variáveis de ambiente locais detectadas automaticamente ({source}); não é necessário preencher mais nada |
 | {name}（离线） | {name} (offline) | {name}（オフライン） | {name} (sin conexión) | {name} (hors ligne) | {name} (offline) | {name} (не в сети) | {name} (offline) |

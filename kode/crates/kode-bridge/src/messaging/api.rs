@@ -77,6 +77,9 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/workbench/agent-versions", post(agent_versions))
         .route("/api/v1/messaging/workbench/agent-hub", get(agent_hub).post(change_agent_hub))
         .route("/api/v1/messaging/workbench/handoff", post(handoff))
+        .route("/api/v1/messaging/workbench/handoff/history", post(handoff_history))
+        .route("/api/v1/messaging/workbench/handoff/pending", get(handoff_pending))
+        .route("/api/v1/messaging/workbench/handoff/retry", post(handoff_retry))
         .route("/api/v1/messaging/workbench/handoff/skill", post(handoff_skill))
         .route("/api/v1/messaging/model-usage", get(model_usage))
         .route("/api/v1/messaging/model-quota", get(model_quota))
@@ -132,6 +135,8 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/workbench/peers", get(workbench_peers).post(add_peer))
         .route("/api/v1/messaging/workbench/peers/remove", post(remove_peer))
         .route("/api/v1/messaging/workbench/catalog", get(workbench_catalog))
+        .route("/api/v1/messaging/workbench/agent-authority", get(agent_authority).post(set_agent_authority))
+        .route("/api/v1/messaging/workbench/agent-bindings", get(agent_bindings).post(save_agent_bindings).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)))
         .route("/api/v1/messaging/workbench/agents", get(agent_catalog).post(change_agent))
         .route("/api/v1/messaging/workbench/bots", get(bot_roster).post(change_bots))
         .route("/api/v1/messaging/workbench/sessions", get(workbench_sessions))
@@ -177,6 +182,7 @@ async fn node(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_js
         "message_titles": true,
         "queued_messages": true,
         "managed_peers": true,
+        "agent_configuration_authority": true,
         "stream_heartbeat": true,
         "stream_missed": true,
         "cursor_ledger": true,
@@ -314,6 +320,7 @@ fn document_key(key: &str) -> Result<()> {
     if !matches!(
         key,
         "agents"
+            | super::delegation_roles::KEY
             | "ssh-hosts"
             | "session-index"
             | "session-tree"
@@ -331,6 +338,7 @@ async fn workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path(key)
     if key == "workspaces" {
         return Ok(Json(tokio::task::spawn_blocking(move || { let _gate = hub.gate.lock(); super::workspaces::ensure(&hub) }).await.map_err(anyhow::Error::from)??));
     }
+    if key == "agents" { return Ok(Json(super::agent_authority::document(&hub).await?)); }
     Ok(Json(hub.store.document(&key)?))
 }
 #[derive(Deserialize)]
@@ -338,15 +346,36 @@ async fn workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path(key)
 struct DocumentUpdate { expected_revision: u64, value: serde_json::Value }
 async fn save_workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path(key): Path<String>, Json(update): Json<DocumentUpdate>) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?; document_key(&key)?;
+    if key == super::delegation_roles::KEY { super::delegation_roles::validate(&update.value)?; }
     if key == "workspaces" { super::workspaces::validate(&update.value)?; }
     if key == "agents" {
         return Ok(Json(tokio::task::spawn_blocking(move || { let _gate=hub.gate.lock(); super::agents::save(&hub,update.expected_revision,update.value) }).await.map_err(anyhow::Error::from)??));
     }
     Ok(Json(hub.store.save_document(&key, update.expected_revision, update.value)?))
 }
+async fn agent_authority(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(json!({"node_id":super::agent_authority::node(&hub)?})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentAuthority { node_id: String }
+async fn set_agent_authority(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<AgentAuthority>) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    super::agent_authority::enroll(&hub, &input.node_id)?;
+    Ok(Json(json!({"node_id":input.node_id})))
+}
+async fn agent_bindings(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(super::agent_authority::bindings(&hub)?))
+}
+async fn save_agent_bindings(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<DocumentUpdate>) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(super::agent_authority::save_bindings(&hub, input.expected_revision, input.value)?))
+}
 async fn agent_catalog(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<super::agents::Catalog>> {
     admin(&hub,&h)?;
-    Ok(Json(tokio::task::spawn_blocking(move ||super::agents::catalog(&hub)).await.map_err(anyhow::Error::from)??))
+    Ok(Json(super::agents::execution_catalog(&hub).await?))
 }
 async fn bot_roster(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
@@ -445,6 +474,8 @@ async fn workbench_catalog(
         !super::session_catalog::is_archived_local(tab, archived)
             && !id.is_some_and(|id|archived.is_some_and(|rows|rows.iter().any(|row|row.as_str()==Some(id))))
     });
+    // This catalog is for saved tabs and their historic backend keys. Agent
+    // selection has its own endpoint and requires the controlling node online.
     let agents = super::agents::catalog(&hub)?;
     let backends = serde_json::to_value(&agents.backends).map_err(anyhow::Error::from)?;
     Ok(Json(serde_json::json!({"node_id":hub.node_id(),"tabs":tabs,"endpoints":state.get("endpoints").cloned().unwrap_or(serde_json::json!([])),"session_titles":state.get("session_titles").cloned().unwrap_or(serde_json::json!({})),"backends":backends,"agent_ids":agents.ids})))
@@ -455,8 +486,15 @@ struct SavedTranscript { backend_key: String, session_id: String, cwd: String, l
 async fn workbench_transcript(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<SavedTranscript>) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
     if !valid_id(&input.session_id) || !std::path::Path::new(&input.cwd).is_absolute() { return Err(Error(StatusCode::BAD_REQUEST, "invalid saved session".into())); }
-    let catalog=super::agents::catalog(&hub)?;
-    let protocol=catalog.backends.get(&input.backend_key).map(|config|config.protocol_key(&input.backend_key)).unwrap_or(&input.backend_key);
+    let catalog = super::agents::catalog(&hub)?;
+    let bound = super::agents::bound_backend(&catalog, &input.backend_key, &input.session_id).transpose()?;
+    let mut config = bound.or_else(|| catalog.history_backend(&input.backend_key));
+    if config.is_none() && kode_core::session::jsonl_tail::Backend::from_backend_key(&input.backend_key).is_none() {
+        // An unbound CLI thread may have just been found through Agent discovery.
+        config = super::agents::execution_catalog(&hub).await.ok()
+            .and_then(|agents| agents.backends.get(agents.canonical_key(&input.backend_key)).cloned());
+    }
+    let protocol = config.as_ref().map(|config| config.protocol_key(&input.backend_key)).unwrap_or(&input.backend_key);
     let backend = kode_core::session::jsonl_tail::Backend::from_backend_key(protocol).ok_or_else(|| Error(StatusCode::BAD_REQUEST, "unsupported transcript format".into()))?;
     let messages = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
         let (limit,tail_bytes)=(input.limit.unwrap_or(80).clamp(1,1000),input.tail_bytes.unwrap_or(8*1024*1024).clamp(4096,64*1024*1024));
@@ -482,7 +520,7 @@ async fn workbench_native_title(
     Json(input): Json<NativeTitle>,
 ) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
-    if !valid_id(&input.session_id) || !std::path::Path::new(&input.cwd).is_absolute() {
+    if !valid_id(&input.session_id) || matches!(input.session_id.as_str(), "." | "..") || !std::path::Path::new(&input.cwd).is_absolute() {
         return Err(Error(StatusCode::BAD_REQUEST, "invalid saved session".into()));
     }
     let title = input.title.trim().to_owned();
@@ -490,21 +528,22 @@ async fn workbench_native_title(
         return Err(Error(StatusCode::BAD_REQUEST, "invalid session title".into()));
     }
     let catalog = super::agents::catalog(&hub)?;
-    let protocol = catalog.backends.get(&input.backend_key)
-        .map(|config| config.protocol_key(&input.backend_key)).unwrap_or(&input.backend_key);
-    use kode_core::session::jsonl_tail::{Backend, resolve_session_path};
-    let backend = Backend::from_backend_key(protocol);
-    if !matches!(backend, Some(Backend::Claude | Backend::Tclaude)) {
-        return Ok(Json(json!({"supported":false})));
-    }
-    let updated = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
-        let Some(path) = resolve_session_path(backend.unwrap(), std::path::Path::new(&input.cwd), &input.session_id) else {
-            return Ok(false);
-        };
-        let _guard = hub.gate.lock();
-        super::native_title::write_claude_title(&path, &input.session_id, &title)?;
-        Ok(true)
-    }).await.map_err(anyhow::Error::from)??;
+    let key = catalog.canonical_key(&input.backend_key);
+    let cwd = std::path::Path::new(&input.cwd);
+    use kode_core::session::jsonl_tail::Backend;
+    let updated = match super::agents::resolve(&catalog, key, Some(&input.session_id)) {
+        Ok(config) if Backend::from_backend_key(config.protocol_key(key)).is_some() =>
+            super::native_title::persist(&config, key, cwd, &input.session_id, &title).await?,
+        Err(_) if !catalog.backends.contains_key(key) => {
+            // Historical file-backed sessions can outlive their configured launch profile.
+            let Some(backend) = Backend::from_backend_key(key).filter(|b| !b.is_codex_family()) else {
+                return Ok(Json(json!({"supported":false})));
+            };
+            super::native_title::persist_metadata(backend, cwd, &input.session_id, &title).await?
+        }
+        Ok(_) => return Ok(Json(json!({"supported":false}))),
+        Err(error) => return Err(error.into()),
+    };
     Ok(Json(json!({"supported":true,"updated":updated})))
 }
 async fn own_session(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
@@ -1227,10 +1266,40 @@ async fn handoff(
     Json(input): Json<super::handoff::Request>,
 ) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
-    if input.brief.is_some() {
-        return Err(Error(StatusCode::BAD_REQUEST, "use the skill handoff endpoint for a brief".into()));
+    if input.brief.is_some() || input.history.is_some() {
+        return Err(Error(StatusCode::BAD_REQUEST, "use the handoff endpoint for prepared context".into()));
     }
     Ok(Json(super::handoff::execute(hub, input).await?))
+}
+
+async fn handoff_history(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Json(input): Json<super::handoff::Request>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    if input.history.is_none() || input.brief.is_some() {
+        return Err(Error(StatusCode::BAD_REQUEST, "handoff history required".into()));
+    }
+    Ok(Json(super::handoff::execute(hub, input).await?))
+}
+
+async fn handoff_pending(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Query(source): Query<super::handoff::Source>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(super::handoff::pending(&hub, source)?))
+}
+
+async fn handoff_retry(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Json(input): Json<super::handoff::Retry>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(super::handoff::retry(hub, input).await?))
 }
 
 async fn handoff_skill(
@@ -1239,7 +1308,7 @@ async fn handoff_skill(
     Json(input): Json<super::handoff::Request>,
 ) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
-    if input.brief.is_none() {
+    if input.brief.is_none() || input.history.is_some() {
         return Err(Error(StatusCode::BAD_REQUEST, "handoff brief required".into()));
     }
     Ok(Json(super::handoff::execute(hub, input).await?))

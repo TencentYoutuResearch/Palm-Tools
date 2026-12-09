@@ -168,11 +168,12 @@ export async function deployRemote(host, config, { signal, progress, run = runPr
     progress('connect', 'done', 'SSH 连接正常')
     const node = await config.backendClient.call('/api/v1/messaging/node')
     if (!node.managed_peers) throw new Error('请先更新本机 Kode 服务，以支持自动配对 SSH 主机。')
+    if (node.agent_configuration_authority !== true) throw new Error('请先更新本机 Kode 后端，再部署 SSH 执行主机。')
     progress('package', 'running', '准备与远端系统匹配的服务和插件')
     const bundle = join(local, 'bundle'); await mkdir(join(bundle, 'bin'), { recursive: true }); await mkdir(join(bundle, 'plugin'))
     await copyFile(await binaryFor(platform, arch, config, local, run), join(bundle, 'bin/kode'))
     const sourceArchive = join(local, 'plugin.tar.gz')
-    await run('tar', ['-czf', sourceArchive, ...tarCreateFlags, '--exclude=node_modules', '--exclude=assets/remote', '-C', pluginRoot, 'package.json', 'src', 'assets', 'packages', 'scripts/build-remote.js', 'scripts/build-agent-client.js', 'cordis.patch.yml', 'cordis.remote.patch.yml', 'README.md'], { signal, env: tarCreateEnv })
+    await run('tar', ['-czf', sourceArchive, ...tarCreateFlags, '--exclude=node_modules', '--exclude=assets/remote', '-C', pluginRoot, 'package.json', 'src', 'assets', 'locale', 'packages', 'scripts/build-remote.js', 'scripts/build-agent-client.js', 'scripts/i18n-table.js', 'cordis.patch.yml', 'cordis.remote.patch.yml', 'README.md'], { signal, env: tarCreateEnv })
     await run('tar', ['-xzf', sourceArchive, '-C', join(bundle, 'plugin')], { signal })
     await buildAgentClient(join(bundle, 'plugin/lib'))
     // Published npm bundles embed private UI dependencies. The SSH source tree

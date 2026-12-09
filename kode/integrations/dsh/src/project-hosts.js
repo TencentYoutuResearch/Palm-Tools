@@ -23,6 +23,8 @@ import { registerBrowserApi } from './browser-host.js'
 import { prepareLocalRecovery, localRecoverySupported } from './service-recovery.js'
 const PATH = '/api/kode/project-hosts'
 const json = (res, status, value) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)) }
+const AGENT_PAIRING_REQUIRED = '请更新并重新配对此 SSH 主机，以使用本机 Kode 的 Agent 配置。'
+const sessionRpc = new Set(['/api/session/create', '/api/session/prompt'])
 const equal = (a, b) => typeof a === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 export function validateHost(input, previous) {
   const host = String(input.host ?? '').trim(), name = String(input.name ?? '').trim(), port = Number(input.port || 22)
@@ -92,7 +94,7 @@ export class ProjectHosts {
     }
     return Promise.all([view('此计算机', 'local', nodes.local_node_id), ...this.hosts.map(host => view(host.name, 'ssh', nodes.hosts.find(node => normalize(node.ssh_host) === normalize(host.host))?.node_id))])
   }
-  view(current = 'local') { return { current, localRecoverySupported: localRecoverySupported(this.ctx, undefined, this.config), deploymentSupported: Boolean(this.config.backendClient), hosts: [{ id: 'local', name: '此计算机' }, ...this.hosts.map(({ id, name, host, port }) => ({ id, name, host, port, connected: this.portals.has(id) }))] } }
+  view(current = 'local') { return { current, delegationRolesSupported: true, localRecoverySupported: localRecoverySupported(this.ctx, undefined, this.config), deploymentSupported: Boolean(this.config.backendClient), agentAuthorityNodeId: this.ctx.get?.('kodeAgents')?.profiles?.authorityNodeId ?? null, hosts: [{ id: 'local', name: '此计算机' }, ...this.hosts.map(({ id, name, host, port }) => ({ id, name, host, port, connected: this.portals.has(id) }))] } }
   save() {
     this.saving = this.saving.then(async () => {
       if (this.document) { await this.document.write(this.hosts); return }
@@ -160,7 +162,16 @@ export class ProjectHosts {
       if (this.document) await this.load()
       if (req.method === 'GET') {
         if (query.has('deployment')) return this.deploymentResponse(req, res, query.get('deployment'), query.get('events') === '1')
-        return json(res, 200, query.get('view') === 'directory' ? await this.directory(current, { deferCold: query.get('fast') === '1' }) : this.view(current))
+        if (query.get('view') === 'directory') return json(res, 200, await this.directory(current, { deferCold: query.get('fast') === '1' }))
+        const view = this.view(current)
+        if (this.config.sharedBackendState && this.config.backendClient) {
+          // Enrollment can finish after the web process has started, before
+          // its first Agent directory reload has taken place.
+          const owner = await this.config.backendClient.call('/api/v1/messaging/workbench/agent-authority')
+            .catch(error => { if (error.status !== 404) throw error })
+          if (owner) view.agentAuthorityNodeId = owner.node_id
+        }
+        return json(res, 200, view)
       }
       if (req.method !== 'POST') return json(res, 405, { error: 'GET or POST required' })
       if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'JSON required' })
@@ -320,6 +331,12 @@ export class ProjectHosts {
       if (login.status !== 303 || !cookie) throw new Error('远端 dsh 认证失败，服务重启后请更新访问链接。')
       const capability = await fetch(`${tunnel.url}${PATH}`, { headers: { cookie }, signal: AbortSignal.timeout(10000) })
       if (!capability.ok) throw new Error('远端 dsh 需要安装同版本 @kode/dsh 插件，请先完成远端配置。')
+      const remoteView = await capability.json().catch(() => ({}))
+      const ownsRemoteConfiguration = () => {
+        if (!this.config.sharedBackendState) return true
+        const owner = this.ctx.get?.('kodeAgents')?.profiles?.authorityNodeId ?? this.config.backendNodeId
+        return Boolean(owner && remoteView.agentAuthorityNodeId === owner)
+      }
       const upstream = new URL(tunnel.url), secret = randomBytes(32).toString('hex'), tickets = new Map()
       const cookieName = `kode_portal_${id.replace(/[^a-zA-Z0-9]/g, '')}`
       let origin
@@ -336,13 +353,50 @@ export class ProjectHosts {
         return result
       }
       const gatewaySockets = new Set()
-      const forward = (req, res, path = req.url) => {
+      const forward = async (req, res, path = req.url) => {
+        let buffered
+        if (!ownsRemoteConfiguration()) {
+          const url = new URL(path, upstream)
+          const pathname = url.pathname
+          if (req.method === 'GET' && pathname === '/api/kode/agents' && !url.searchParams.get('session_id')) return json(res, 409, { error: AGENT_PAIRING_REQUIRED })
+          if (req.method === 'POST' && (sessionRpc.has(pathname) || ['/api/kode/session-create', '/api/kode/agent-hub', '/api/kode/agents'].includes(pathname))) {
+            if (pathname === '/api/kode/session-create') return json(res, 409, { error: AGENT_PAIRING_REQUIRED })
+            const parts = []
+            let size = 0, input
+            try {
+              for await (const part of req) { size += part.length; if (size > 2 * 1024 * 1024) throw new Error('请求过大'); parts.push(part) }
+              buffered = Buffer.concat(parts)
+              input = JSON.parse(buffered)
+            } catch (error) { return json(res, 400, { error: error.message }) }
+            if (sessionRpc.has(pathname)) {
+              let resumable = false
+              if (pathname === '/api/session/prompt') {
+                const id = input.payload?.args?.request?.sessionId ?? input.payload?.args?._request?.sessionId
+                if (typeof id === 'string' && id) {
+                  try {
+                    const response = await fetch(new URL(`/api/kode/native-sessions?summary=${encodeURIComponent(id)}`, upstream), { headers: { cookie }, signal: AbortSignal.timeout(3000) })
+                    if (response.ok) {
+                      const { summary } = await response.json()
+                      resumable = summary?.sessionId === id && summary.blank === false
+                    }
+                  } catch { /* a session must be known before admitting a legacy prompt */ }
+                }
+              }
+              if (!resumable) return json(res, 200, { type: 'server-response', rpcId: input.rpcId, result: { ok: false, error: { code: 'gateway/bad-request', message: AGENT_PAIRING_REQUIRED, details: {} } } })
+            } else {
+              const mutatesAgent = pathname === '/api/kode/agents' && ['save', 'remove', 'set-default', 'set-default-model', 'select'].includes(input.action)
+              const createsHandoff = pathname === '/api/kode/agent-hub' && ['handoff', 'handoff-skill', 'handoff-retry'].includes(input.action)
+              if (mutatesAgent || createsHandoff) return json(res, 409, { error: AGENT_PAIRING_REQUIRED })
+            }
+          }
+        }
         const request = httpRequest(new URL(path, upstream), { method: req.method, headers: headers(req) }, response => {
           const outgoing = { ...response.headers }; delete outgoing['set-cookie']
           res.writeHead(response.statusCode, outgoing); response.pipe(res); res.on('close', () => response.destroy())
         })
         request.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end('SSH 连接已断开，请重新连接。') })
-        req.on('aborted', () => request.destroy()); res.on('close', () => request.destroy()); req.pipe(request)
+        req.on('aborted', () => request.destroy()); res.on('close', () => request.destroy())
+        if (buffered) request.end(buffered); else req.pipe(request)
       }
       const upgrade = (req, socket, head, path = req.url) => {
         gatewaySockets.add(socket); socket.once('close', () => gatewaySockets.delete(socket))
@@ -362,7 +416,7 @@ export class ProjectHosts {
         }
         if (!admitted(req)) { res.writeHead(401); res.end('请从本机 dsh 重新连接此主机。'); return }
         if (url.pathname === PATH) { await this.handle(req, res, id); return }
-        forward(req, res)
+        await forward(req, res)
       })
       server.on('upgrade', (req, socket, head) => {
         if (!admitted(req)) { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return }
@@ -379,6 +433,8 @@ export class ProjectHosts {
         const response = await fetch(`${tunnel.url}/api/kode/session-import`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(tab), signal: AbortSignal.timeout(60000) })
         const value = await response.json(); if (!response.ok) throw new Error(value.error ?? 'Cannot import saved session'); return value
       }, createSession: async (input, signal) => {
+        if (!ownsRemoteConfiguration()) throw new Error(AGENT_PAIRING_REQUIRED)
+        if ((input.role_id || input.reasoning_effort) && remoteView?.delegationRolesSupported !== true) throw new Error('请先更新远端 Kode 插件，以支持按职责编排或指定推理强度。')
         const response = await fetch(`${tunnel.url}/api/kode/session-create`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(input), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000) })
         const value = await response.json(); if (!response.ok) throw new Error(value.error ?? 'Remote session creation failed'); return value
       }, operation: async input => {
@@ -419,14 +475,15 @@ export async function registerProjectHosts(ctx, config) {
     try {
       let body = ''; for await (const part of req) { body += part; if (Buffer.byteLength(body) > 65536) throw new Error('Request too large') }
       const creator = ctx.get('kodeSessionCreator'); if (!creator) throw new Error('Session creator unavailable')
-      json(res, 200, await creator.create(JSON.parse(body)))
+      const { delegationRoute, ...input } = JSON.parse(body)
+      json(res, 200, await creator.create(input, undefined, delegationRoute))
     } catch (error) { json(res, 400, { error: error.message }) }
   } }), 'kode.session-create-api')
   ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api/kode/transport', handler: async (req, res, peer) => {
     if (!owner(req, peer)) return json(res, 403, { error: 'Host owner required' })
     const match = /^\/api\/kode\/transport\/([^/]+)(\/api(?:\/|\?|$).*)$/.exec(req.url ?? '')
     if (!match) return json(res, 400, { error: 'Invalid Host API path' })
-    try { const portal = await manager.connect(decodeURIComponent(match[1])); portal.forward(req, res, match[2]) } catch (error) { json(res, 502, { error: error.message }) }
+    try { const portal = await manager.connect(decodeURIComponent(match[1])); await portal.forward(req, res, match[2]) } catch (error) { json(res, 502, { error: error.message }) }
   } }), 'kode.transport-http')
   ctx.effect(() => ctx.webServer.registerUpgrade({ path: '/api/kode/transport-ws', handler: async (req, socket, head, peer) => {
     if (!owner(req, peer)) { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return }

@@ -1,10 +1,17 @@
 //! SSH deployments share one workbench service with every frontend on the host.
-//! Bootstrap only stages the daemon binary; existing bridges and agents keep running.
+//! Discovery reuses the running bridge. Explicit upgrades preserve its store
+//! and wait for terminals to close before replacing the service.
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
 fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+pub(crate) struct PairedWorkbench {
+    pub node_id: String,
+    pub port: u16,
+    pub admin_token: Option<String>,
 }
 
 pub(crate) async fn pair(
@@ -14,7 +21,7 @@ pub(crate) async fn pair(
     host: &str,
     port: u16,
     upgrade: bool,
-) -> Result<String> {
+) -> Result<PairedWorkbench> {
     let port = if port == 0 { 22 } else { port };
     kode_bridge::messaging::SshConfig {
         host: host.to_owned(),
@@ -35,6 +42,8 @@ pub(crate) async fn pair(
         local["managed_peers"] == true,
         "update the local Kode backend before SSH pairing"
     );
+    anyhow::ensure!(!upgrade || local["agent_configuration_authority"] == true,
+        "update the local Kode backend before deploying SSH Agent configuration");
     let local_node = local["node_id"]
         .as_str()
         .context("local Kode backend identity missing")?;
@@ -52,9 +61,10 @@ pub(crate) async fn pair(
         let result = (|| -> Result<Value> {
             crate::deploy::run_scp(&host_owned, port, &tarball, &format!("{staging}/bundle.tar.gz")).map_err(anyhow::Error::msg)?;
             let script = format!(
-                "set -eu; tar -xzf {archive} -C {directory} ./bin/kode; {directory}/bin/kode --kode-workbench-server --bootstrap-workbench --local-node {node} --link-token {token}{upgrade}",
+                "set -eu; tar -xzf {archive} -C {directory} ./bin/kode; bash -lc 'exec \"$@\"' kode-bootstrap {directory}/bin/kode --kode-workbench-server --bootstrap-workbench --local-node {node} --link-token {token}{upgrade}",
                 archive=quote(&format!("{staging}/bundle.tar.gz")), directory=quote(&staging),
-                node=quote(&node_owned), token=quote(&link_token), upgrade=if upgrade {" --upgrade"} else {""},
+                node=quote(&node_owned), token=quote(&link_token),
+                upgrade=if upgrade {" --upgrade --agent-authority --report-admin-token"} else {""},
             );
             let output = crate::deploy::run_ssh(&host_owned, port, &script).map_err(anyhow::Error::msg)?;
             output.lines().rev().find_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -84,5 +94,7 @@ pub(crate) async fn pair(
         .send()
         .await?
         .error_for_status()?;
-    Ok(node.to_owned())
+    let admin_token = remote["admin_token"].as_str().filter(|token| token.len() >= 32).map(str::to_owned);
+    anyhow::ensure!(!upgrade || admin_token.is_some(), "remote Kode administrator token missing");
+    Ok(PairedWorkbench { node_id: node.into(), port: remote_port as u16, admin_token })
 }

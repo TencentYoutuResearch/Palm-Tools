@@ -200,7 +200,7 @@
       setSaved(false)
       if (await update({ action: 'configure', settings: { session_naming_prompt: text } })) { finish(); setSaved(true) }
     }
-    const note = kodeT('用于 Agent 创建的会话 · 最多 {n} 词', { n: maxWords })
+      const note = kodeT('用于新会话的 AI 命名 · 最多 {n} 词', { n: maxWords })
     if (!editing) return h('div', { className: 'kode-session-naming' },
       h('div', { className: 'kode-session-naming-head' },
         h('span', { className: 'kode-session-naming-title' }, h('strong', { id: 'kode-session-naming-label' }, '自定义会话命名规则'),

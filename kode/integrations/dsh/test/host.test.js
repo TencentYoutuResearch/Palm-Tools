@@ -18,6 +18,7 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
   let releaseRecovery
   let flushed = false
   let assignedAddress
+  let roles = [{ id: 'fixture-review', name: 'Review', description: 'Review changes', profileId: 'fixture', agent: 'Fixture' }]
   const id = `dsh-test-${randomUUID()}`
   const agent = { id, session: { header: { title: 'Implementation session' }, snapshotEvents: offset => events.filter(event => event.seq >= offset) }, followup: message => { received.push(message); events.push({ seq: events.length, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: received.length - 1, removedCount: 0, inserted: [message] } }) }, ctx: {
     tools: { register: tool => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
@@ -27,7 +28,7 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
   const ctx = { agents: { list: () => [agent], get: target => target === id ? agent : undefined },
     logger: { warn() {} }, on: (event, callback) => { listeners.set(event, callback) },
     effect: callback => { const dispose = callback(); disposers.push(dispose) }, inject() {},
-    get: name => name === 'kodeSessionCreator' ? { create: async ({ title }) => ({ title, address: assignedAddress }) } : undefined,
+    get: name => name === 'kodeSessionCreator' ? { catalog: async () => roles, create: async ({ title }) => ({ title, address: assignedAddress }) } : undefined,
   }
   try {
     await apply(ctx, { url, tokenFile, stateFile: join(root, 'state.json'), pollMs: 20, resumeInactive: false })
@@ -37,11 +38,16 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
     await assert.rejects(browser.execute({ action: 'snapshot' }, { agent: {} }), /another conversation/)
     const admin = new BackendClient(url, (await readFile(tokenFile, 'utf8')).trim())
     const creationSchema = tools.get('kode_sessions_create').parameters
+    assert.match(creationSchema.properties.role_id.description, /fixture-review/)
+    assert.equal(creationSchema.properties.reasoning_effort.type, 'string')
     assert.equal(creationSchema.properties.model.type, 'string')
     assert.ok(!creationSchema.required.includes('model'))
     assert.match(creationSchema.properties.title.description, /at most 4 words/)
     assert.match(creationSchema.properties.title.description, /kode_sessions_list/)
     const directory = await tools.get('kode_sessions_list').execute({}, { agent })
+    assert.deepEqual(directory.delegationRoles, roles)
+    roles = []
+    assert.deepEqual((await tools.get('kode_sessions_list').execute({}, { agent })).delegationRoles, [])
     const own = directory.sessions.find(s => s.address.session_id === id)
     assert.equal(own.runtime, 'dsh')
     assert.equal(own.title, 'Implementation session')

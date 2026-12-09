@@ -8,7 +8,8 @@ export function applySessionMetadata(tab: TabInfo, meta: SessionMeta): TabInfo {
   const sessionChanged = Boolean(meta.session_id && meta.session_id !== tab.sessionId)
   const next: TabInfo = {
     ...tab,
-    ...(meta.title && !tab.titlePinned ? { title: meta.title } : {}),
+    ...(meta.title && (!tab.titlePinned || meta.native_title || meta.title_pinned) ? { title: meta.title } : {}),
+    ...(meta.title_pinned ? { titlePinned: true } : {}),
     ...(meta.model ? { model: meta.model } : {}),
     ...(meta.session_id ? { sessionId: meta.session_id } : {}),
   }
@@ -54,12 +55,18 @@ export class SessionMetadataBuffer {
     if (invalidate) {
       for (const field of usageFields) delete merged[field]
       delete merged.title
+      delete merged.native_title
+      delete merged.title_pinned
       // Replay the invalidation even if a later DTO already carries this UUID.
       merged.tokens_reset = true
     }
     if (meta.session_id) merged.session_id = meta.session_id
     if (meta.model) merged.model = meta.model
-    if (meta.title) merged.title = meta.title
+    if (meta.title && (!merged.title_pinned || meta.title_pinned || meta.native_title)) {
+      merged.title = meta.title
+      merged.native_title = meta.native_title
+      if (meta.title_pinned) merged.title_pinned = true
+    }
     for (const field of usageFields) {
       if (meta[field] != null) merged[field] = meta[field]
     }

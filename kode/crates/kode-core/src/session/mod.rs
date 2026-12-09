@@ -28,11 +28,21 @@ use self::state::{SessionState, Status};
 
 pub type SessionId = u64;
 
+/// Only fresh, manually opened terminals are eligible for first-task naming.
+#[derive(Debug)]
+pub enum TaskNaming {
+    Waiting(String),
+    Sampling,
+}
+
 pub struct Session {
+    pub task_naming: Option<TaskNaming>,
     pub id: SessionId,
     pub backend_key: String,
     pub backend_protocol: String,
     pub launch_config: BackendConfig,
+    /// Stable workbench profile identity, when launched from its Agent registry.
+    pub agent_profile_id: Option<String>,
     /// Permission mode the process was started with or last switched to.
     pub permission_mode: Option<String>,
     pub cwd: PathBuf,
@@ -269,10 +279,12 @@ impl Session {
         }
 
         Ok(Self {
+            task_naming: None,
             id,
             backend_key: backend_key.to_string(),
             backend_protocol: protocol_key.to_string(),
             launch_config,
+            agent_profile_id: None,
             permission_mode: permission_mode.map(str::to_string),
             cwd: cwd.to_path_buf(),
             command: backend.command.clone(),
@@ -308,9 +320,11 @@ impl Session {
         let mut state = SessionState::new(format!("tab · {backend_key}"), model);
         state.status = Status::Idle;
         Self {
+            task_naming: None,
             id,
             backend_key: backend_key.into(),
             backend_protocol: backend_key.into(),
+            agent_profile_id: None,
             launch_config: BackendConfig {
                 protocol: Some(backend_key.into()),
                 command: command.into(),
@@ -461,6 +475,16 @@ impl Session {
     pub fn claim_semantic_session(&mut self, session_id: &str) -> bool {
         if self.semantic_session_id.as_deref() == Some(session_id) {
             return false;
+        }
+        // /resume and /clear can retarget this same CLI process. Its original
+        // naming capability must never rename the newly selected thread.
+        if self.semantic_session_id.is_some() {
+            self.task_naming = None;
+            if self.state.title_is_automatic {
+                self.state.title_is_automatic = false;
+                self.state.title_pinned = false;
+                self.state.pending_native_title = None;
+            }
         }
         self.semantic_session_id = Some(session_id.to_string());
         true
@@ -1966,9 +1990,11 @@ mod tests {
     fn assert_codex_idle_redraw_preserves_idle_and_unread(key: &str) {
         let profile = backend::profile_for_key(key).unwrap();
         let mut s = Session {
+            task_naming: None,
             id: 1,
             backend_key: key.into(),
             backend_protocol: key.into(),
+            agent_profile_id: None,
             launch_config: crate::config::Config::default().backends[key].clone(),
             permission_mode: None,
             cwd: PathBuf::from("/tmp"),
@@ -2047,9 +2073,11 @@ mod tests {
     fn tcodex_cancel_recovers_busy_from_running_footer() {
         let profile = backend::profile_for_key("tcodex").unwrap();
         let mut s = Session {
+            task_naming: None,
             id: 1,
             backend_key: "tcodex".into(),
             backend_protocol: "tcodex".into(),
+            agent_profile_id: None,
             launch_config: crate::config::Config::default().backends["tcodex"].clone(),
             permission_mode: None,
             cwd: PathBuf::from("/tmp"),

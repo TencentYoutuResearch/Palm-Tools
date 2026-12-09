@@ -1,6 +1,7 @@
 import { readSessionList } from './session-list-read.js'
+import { requireProfileExecutable } from './agent-defaults.js'
 import { relayImages } from './message-pages.js'
-import { resolveDefaultSelection } from './model-alias.js'
+import { creationModelPreference, resolveDefaultSelection } from './model-alias.js'
 import { appendFastPreference } from './model-fast.js'
 import { needsEmptySessionCheck, setupOnlySession, sessionInspector, noteEmptySessionCheck } from './empty-session.js'
 /** Project the existing dsh runtime into Kode. Never run a second Agent loop. */
@@ -157,6 +158,9 @@ export function projectSessionEvent(event, messageId) {
 
 // Explicit API creations are navigable before their first turn, including after restart.
 const isPublishedDraft = id => /^mobile-open-[0-9a-f]{64}$/.test(id)
+const hasConversationActivity = agent => agent.status === 'running' || agent.inbox?.hasPending
+  || agent.inbox?.nextTurn?.length || agent.inbox?.nextStep?.length
+  || agent.session.snapshotEvents?.().some(event => ['turn/start', 'user/message', 'assistant/message', 'request/header'].includes(event.type))
 
 export class RuntimeBridge {
   constructor(ctx, backend, { runtime = 'dsh', intervalMs = 500, idlePublishIntervalMs } = {}) {
@@ -172,7 +176,7 @@ export class RuntimeBridge {
     const binding = this.service('kodeAgents').profiles.binding(row.sessionId)
     const profile = binding?.profile
     const running = agent ? agent.status === 'running' : Boolean(row.running)
-    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title: row.projections?.values?.title ?? row.title ?? '未命名会话', model: selection.model ?? profile?.defaultModel ?? '', status: running ? 'busy' : 'idle', cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
+    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title: row.projections?.values?.title ?? row.title ?? '未命名会话', model: selection.model ?? profile?.defaultModel ?? '', status: running ? 'busy' : 'idle', cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
   }
   publish(options = {}) {
     if (this.publishActive) {
@@ -626,23 +630,32 @@ export class RuntimeBridge {
   async execute(command, { deferPublish = false } = {}) {
     const { id, session_id: sessionId, kind, payload } = command, controller = this.service('sessionController')
     const runtime = this.service('kodeAgents')
-    if (kind === 'backends') return { home: homedir(), backends: runtime.profiles.list().filter(profile => runtime.hasRuntime(profile.type)).map(profile => ({ key: `dsh:${profile.id}`, display_name: `${profile.name} · dsh`, enabled: true, model_flag: '--model' })) }
+    if (kind === 'backends') {
+      await runtime.profiles.reload?.()
+      return { home: homedir(), capabilities: { delegationSelection: true }, backends: runtime.profiles.list().filter(profile => runtime.hasRuntime(profile.type)).map(profile => ({ key: `dsh:${profile.id}`, display_name: `${profile.name} · dsh`, enabled: true, model_flag: '--model' })) }
+    }
     if (kind === 'models') {
+      await runtime.profiles.reload?.()
       const profile = runtime.profiles.list().find(profile => `dsh:${profile.id}` === payload.backend_key)
       if (!profile) throw new Error('Agent configuration unavailable')
       const models = await runtime.adapter.listModels(profileRoute(profile.id), profile)
       return { models: models.map(model => ({ id: model.id, label: model.name })), custom_allowed: true }
     }
     if (kind === 'create_session') {
+      await runtime.profiles.reload?.()
       const desktopIds = runtime.profiles.sharedState?.desktop_ids ?? {}
-      const profile = runtime.profiles.list().find(profile => `dsh:${profile.id}` === payload.backend_key && runtime.hasRuntime(profile.type))
-        ?? runtime.profiles.list().find(profile => runtime.hasRuntime(profile.type) && (desktopIds[profile.id] === payload.backend_key || profile.type === payload.backend_key || profile.name === payload.backend_key))
+      const defaultId = runtime.profiles.defaultProfileId ?? runtime.profiles.defaultLaunchProfile?.()?.id
+      const key = payload.backend_key || (defaultId ? `dsh:${defaultId}` : undefined)
+      const profiles = runtime.profiles.list().filter(profile => runtime.hasRuntime(profile.type))
+      const profile = profiles.find(profile => `dsh:${profile.id}` === key)
+        ?? (!payload.strict_selection && profiles.find(profile => desktopIds[profile.id] === key && Boolean(key)))
+        ?? (!payload.strict_selection && !runtime.profiles.authorityNodeId && profiles.find(profile => profile.type === key || profile.name === key))
+        ?? (!key && !runtime.profiles.authorityNodeId && profiles.find(profile => profile.type === 'codex'))
       if (!profile) throw new Error('Agent configuration unavailable')
       if (!isAbsolute(payload.cwd ?? '') || !(await stat(payload.cwd)).isDirectory()) throw new Error('Choose an existing absolute directory on the execution Host')
       const provider = profileRoute(profile.id)
-      const preference = payload.model
-        ? { model: payload.model, reasoningEffort: payload.reasoning_effort }
-        : runtime.profiles.defaultModelFor?.(profile.id)
+      if (payload.strict_selection || runtime.profiles.authorityNodeId) await requireProfileExecutable(profile, payload.cwd)
+      const preference = creationModelPreference(runtime.profiles.defaultModelFor?.(profile.id), payload.model ?? undefined, payload.reasoning_effort ?? undefined)
       const hint = preference?.model ?? profile.defaultModel
       // Creating a conversation must not wait for a cold native CLI probe.
       // Reuse a catalog this Host already read; otherwise give the probe a short
@@ -651,7 +664,10 @@ export class RuntimeBridge {
       // finish in the background. The first turn resolves the advertised model
       // and fails there if it is unknown.
       let models = (await runtime.adapter.warmModels?.(provider, profile, hint)) ?? null
-      if (!models && hint) {
+      if (payload.strict_selection || runtime.profiles.authorityNodeId) {
+        models ??= await runtime.adapter.listModels(provider, profile, hint)
+        if (payload.model && !models.some(row => row.id === payload.model)) throw new Error('The selected model is no longer advertised by this Agent on this Host')
+      } else if (!models && hint) {
         const pending = Promise.resolve(runtime.adapter.listModels?.(provider, profile, hint))
         pending.catch(error => { this.ctx.logger?.warn?.('Kode runtime: warming the model catalog after create_session failed: %s', error.message) })
         models = await new Promise((resolve, reject) => {
@@ -679,7 +695,7 @@ export class RuntimeBridge {
       if (created.sessionId !== sessionId) throw new Error('Session identity changed during creation')
       const { agent: resolved, error } = await controller.resolveAgent(sessionId)
       if (error) throw new Error(error.message)
-      if (resolved.status === 'running' || resolved.session.snapshotEvents?.().some(event => ['turn/start', 'user/message', 'request/header'].includes(event.type))) throw new Error('Partial session already has activity; inspect it before retrying creation')
+      if (hasConversationActivity(resolved)) throw new Error('Partial session already has activity; inspect it before retrying creation')
       let agent = resolved
       if (typeof agent.selectModel !== 'function') {
         const factory = this.service('kodeNativeFactory')
@@ -688,7 +704,7 @@ export class RuntimeBridge {
       }
       agent.selectModel(route)
       if (selection?.fast !== undefined && selectedModel?.fastCapability?.transport !== 'model-variant') appendFastPreference(agent.session, route, selection.fast, selectedModel.fastCapability.tier)
-      await runtime.profiles.bind(agent.id, profile.id); runtime.recordBinding(agent, profile)
+      await runtime.profiles.bind(agent.id, profile.id, profile); runtime.recordBinding(agent, profile)
       if (typeof payload.title === 'string' && payload.title.trim()) {
         await controller.rename?.({ sessionId: agent.id, title: payload.title.trim().slice(0, 120) }).catch(() => {})
       }
@@ -717,7 +733,8 @@ export class RuntimeBridge {
         if (this.stop.signal.aborted) return
         this.ctx.logger?.warn?.('Kode runtime: publishing after create_session failed; the directory will be republished: %s', error.message)
       })
-      return { id: publicId, runtime_session_id: created.sessionId }
+      return { id: publicId, runtime_session_id: created.sessionId,
+        ...(payload.strict_selection ? { profile_id: profile.id, model: route.model, ...(route.reasoningEffort ? { reasoning_effort: route.reasoningEffort } : {}) } : {}) }
     }
     if (kind === 'bot_run') {
       const { runBotForWatch } = await import('./bots-api.js')
@@ -746,8 +763,29 @@ export class RuntimeBridge {
       return { id: this.ids.get(result.sessionId) ?? null, runtime_session_id: result.sessionId }
     }
     if (!sessionId) throw new Error('Session identity required')
+    if (kind === 'rename') {
+      await controller.rename({ sessionId, title: payload.title })
+      return { accepted: true }
+    }
     if (kind === 'input') {
       if (typeof payload.text !== 'string' || !payload.text.trim()) throw new Error('Message must contain text')
+      if (payload.only_if_blank === true) {
+        if (this.service('workspaceRegistry')?.archivedSessionIds?.includes(sessionId)) throw new Error('The recovered DSH session is archived')
+        const { agent, error } = await controller.resolveAgent(sessionId)
+        if (error) throw new Error(error.message)
+        const acceptedEarlier = agent.session.snapshotEvents().some(event => event.type === 'user/message'
+          ? event.data.source?.rpcId === id
+          : event.type === 'agent/inbox/spliced' && event.data.inserted.some(message => message.source?.rpcId === id))
+        if (!acceptedEarlier) {
+          if (hasConversationActivity(agent)) return { accepted: false, existing_conversation: true }
+          // Queue synchronously after checking activity, before another input
+          // can arrive during ordinary asynchronous prompt admission.
+          agent.followup({ id, role: 'user', source: { kind: 'user', rpcId: id }, content: [{ type: 'text', text: payload.text }] })
+        }
+        await agent.ctx.sessions.flush(agent.session)
+        this.coldStamps.delete(sessionId)
+        return { accepted: true }
+      }
       const accepted = await this.prompt(sessionId, id, payload)
       this.coldStamps.delete(sessionId)
       return accepted

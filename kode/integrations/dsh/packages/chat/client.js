@@ -5535,8 +5535,179 @@ function installHistoryEditStyle(ctx) {
   }, 'kode.history-edit-style')
 }
 
-/** Workbench status: the application-wide token island and legacy header jobs. */
+/** The same reader supplies the period summary and the optional daily history. */
+async function readIslandUsage(desktopRead, period, start, end, signal) {
+  if (desktopRead) return desktopRead(period, start, end)
+  const path = `/api/kode/model-usage?scope=devices&period=${period}&timezone_offset_minutes=${-new Date().getTimezoneOffset()}${start == null ? '' : `&since_ms=${start}`}${end == null ? '' : `&until_ms=${end}`}`
+  const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal })
+  if (response.status === 404) throw new Error('当前 Kode 服务尚未支持 token 统计，请更新后重试。')
+  const value = await response.json()
+  if (!response.ok) throw new Error(value.error ?? '读取 token 统计失败，请重试。')
+  return value
+}
+
+function islandDayKey(date) {
+  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-')
+}
+
+function islandHistoryStart(end) {
+  const first = new Date(end)
+  first.setHours(0, 0, 0, 0)
+  first.setDate(first.getDate() - 83)
+  return first.getTime()
+}
+
+function islandDailyValues(snapshot, start, dimension, selected) {
+  const timeline = new Map((snapshot.timeline ?? []).map(bucket => [bucket.date, bucket.rows]))
+  const daily = new Map((snapshot.daily ?? []).map(day => [day.date, day]))
+  const chosen = selected && new Set(selected)
+  const cursor = new Date(start)
+  const days = []
+  for (let index = 0; index < 84; index++) {
+    const date = islandDayKey(cursor)
+    const day = daily.get(date), rows = timeline.get(date) ?? []
+    let tokens = 0
+    if (!chosen && day) tokens = day.total_tokens
+    else if (chosen?.size !== 0) {
+      const sum = rows.reduce((n, row) => n + row.total_tokens, 0)
+      if (day && day.total_tokens !== sum) {
+        // Older hosts have daily totals but may lack one or more dimensions.
+        const byBackend = Object.entries(day.by_backend ?? {})
+        if (dimension !== 'backend' || byBackend.reduce((n, [, count]) => n + count, 0) !== day.total_tokens) return null
+        for (const [backend, count] of byBackend) if (chosen.has(backend)) tokens += count
+      } else {
+        for (const row of rows) if (!chosen || chosen.has(row[dimension] || '未知')) tokens += row.total_tokens
+      }
+    }
+    days.push({ date, tokens })
+    cursor.setDate(cursor.getDate() + 1)
+  }
+  return days
+}
+
+function islandDailyCharts(h, days, format) {
+  const recent = days.slice(-30)
+  const trendMax = Math.max(1, ...recent.map(day => day.tokens))
+  const points = recent.map((day, i) => `${(300*i/29).toFixed(1)},${(48-42*day.tokens/trendMax).toFixed(1)}`).join(' ')
+  const heatMax = Math.max(1, ...days.map(day => day.tokens))
+  const labels = list => h('div', { className: 'kode-token-chart-labels' }, h('span', null, list[0].date), h('span', null, list.at(-1).date))
+  return h('div', { className: 'kode-token-history-charts' },
+    h('section', { className: 'kode-token-trend' },
+      h('h3', null, '30 天趋势 · ', format(recent.reduce((sum, day) => sum + day.tokens, 0)), ' tokens'),
+      h('svg', { viewBox: '0 0 300 54', role: 'img', 'aria-label': '最近 30 天每日 token 用量' },
+        h('polygon', { points: '0,48 ' + points + ' 300,48' }), h('polyline', { points })),
+      labels(recent)),
+    h('section', null, h('h3', null, '12 周活跃度'),
+      h('div', { className: 'kode-token-days' }, ...days.map(day => {
+        const text = day.date + ' · ' + day.tokens.toLocaleString() + ' tokens'
+        return h('span', { key: day.date, 'data-level': Math.ceil(day.tokens / heatMax * 4), title: text, role: 'img', 'aria-label': text })
+      })), labels(days)))
+}
+
+function islandPeriodDots(h, timeline, max, exact, chartTime, period) {
+  if (!timeline.length) return h('p', { className: 'kode-token-empty' }, '这个时间段暂无 CLI 用量记录。')
+  const labels = h('div', { className: 'kode-token-chart-labels' },
+    h('span', null, chartTime(timeline[0].key)), h('span', null, chartTime(timeline.at(-1).key)))
+  return h('div', { className: 'kode-token-period-chart' },
+    h('div', { className: 'kode-token-period-days', 'data-period': period, role: 'group', 'aria-label': '所选范围历史点阵' },
+      ...timeline.map(bucket => {
+        const summary = `${bucket.key} · ${exact(bucket.total)} tokens`
+        const layers = (bucket.layers ?? []).filter(layer => layer.value > 0).slice(0, 5)
+          .map(layer => `${layer.label}：${exact(layer.value)}`).join('\n')
+        const hud = layers ? `${summary}\n${layers}` : summary
+        return h('span', { key: bucket.key, title: hud, 'data-kode-hud': hud, role: 'img', 'aria-label': summary,
+          'data-level': bucket.total ? Math.max(1, Math.ceil(bucket.total / max * 4)) : 0 })
+      })),
+    labels)
+}
+
+function IslandHistory({ react, desktopRead, end, dimension, selected, refresh, format, active,
+  period = 'today', timeline = null, viewMax = 1, exact = format, chartTime = String, inline = false }) {
+  const h = react.createElement
+  const rolling = period === 'today' && !inline
+  const [expanded, setExpanded] = react.useState(!rolling)
+  const [result, setResult] = react.useState(null)
+  const [retry, setRetry] = react.useState(0)
+  const start = islandHistoryStart(end ?? Date.now())
+  // Refresh rolling history every five minutes while visible. A fixed historic
+  // end needs a new scan only when the user changes it or explicitly refreshes.
+  const sampling = rolling && end == null ? Math.floor(Date.now() / 300000) : 0
+  react.useEffect(() => {
+    if (!rolling || !active || !expanded) return
+    const controller = new AbortController()
+    readIslandUsage(desktopRead, 'month', Math.max(0, start), end, controller.signal).then(snapshot => {
+      if (!controller.signal.aborted) setResult({ start, end, snapshot })
+    }, error => {
+      if (!controller.signal.aborted) setResult({ start, end, error: String(error.message ?? error) })
+    })
+    return () => controller.abort()
+  }, [rolling, active, expanded, start, end, desktopRead, refresh, retry, sampling])
+  const current = rolling && result?.start === start && result.end === end ? result : null
+  const days = react.useMemo(() => rolling && expanded && current?.snapshot
+    ? islandDailyValues(current.snapshot, start, dimension, selected) : null,
+  [rolling, expanded, current, start, dimension, selected])
+  if (inline) {
+    return h('div', { className: 'kode-token-period-inline', 'data-period': period },
+      islandPeriodDots(h, timeline ?? [], viewMax, exact, chartTime, period))
+  }
+  const periodContent = expanded && islandPeriodDots(h, timeline ?? [], viewMax, exact, chartTime, period)
+  return h('details', { className: 'kode-token-disclosure' + (rolling ? '' : ' kode-token-period-history'), 'data-period': period,
+    open: expanded, onToggle: e => setExpanded(e.currentTarget.open) },
+    h('summary', null, '历史趋势', !rolling && h('small', null, `${timeline?.length ?? 0} 个${period === 'month' ? '日' : '月'}点`)),
+    rolling ? expanded && (
+      current?.error ? h('p', { className: 'kode-token-error', role: 'alert' }, current.error, ' ', h('button', { type: 'button', onClick: () => setRetry(value => value + 1) }, '重试'))
+        : !current ? h('p', { role: 'status' }, '正在读取历史用量…')
+          : h(react.Fragment, null, ...(current.snapshot.warnings ?? []).map((warning, i) => h('p', { key: i, className: 'kode-token-error' }, warning)),
+            days ? islandDailyCharts(h, days, format) : h('p', { role: 'status' }, '部分设备缺少所选维度的历史明细。')))
+      : periodContent)
+}
+
+function islandDetailGroups(raw, dimension, selected) {
+  const chosen = selected && new Set(selected)
+  const rows = raw.filter(row => !chosen || chosen.has(row[dimension] || '未知')).sort((a, b) => b.total_tokens - a.total_tokens)
+  const groups = new Map()
+  let total = 0
+  for (const row of rows) {
+    const backend = row.backend || '未知'
+    if (!groups.has(backend)) groups.set(backend, { backend, models: new Set(), requests: 0, tokens: 0, rows: [] })
+    const group = groups.get(backend)
+    group.models.add(row.model)
+    group.requests += row.requests ?? 0
+    group.tokens += row.total_tokens
+    group.rows.push(row)
+    total += row.total_tokens
+  }
+  return { rows, groups: [...groups.values()].sort((a, b) => b.tokens - a.tokens || a.backend.localeCompare(b.backend)), total }
+}
+
+function IslandRawDetails({ react, snapshot, selected, dimension, backendNames, format }) {
+  const h = react.createElement
+  const [expanded, setExpanded] = react.useState(false), [grouped, setGrouped] = react.useState(true)
+  const data = react.useMemo(() => expanded ? islandDetailGroups(snapshot.rows, dimension, selected) : null, [expanded, snapshot.rows, dimension, selected])
+  const sources = new Map((snapshot.devices ?? []).map(device => [device.id, device.name]))
+  const percent = (n, total) => (total ? Math.round(100*n/total) : 0) + '%'
+  const renderRow = (row, total) => h('tr', { key: JSON.stringify([row.backend, row.model, row.source]) },
+    h('th', { scope: 'row', title: row.model }, row.model || '未知模型', h('small', null, backendNames[row.backend] ?? row.backend, ' · ', sources.get(row.source) ?? (row.source === 'local' ? '此计算机' : row.source || '未知设备'))),
+    ...['input_tokens', 'output_tokens', 'cached_tokens', 'requests', 'total_tokens'].map(field =>
+      h('td', { key: field, title: row[field]?.toLocaleString() }, field === 'requests' ? (row[field] ?? 0).toLocaleString() : format(row[field]))),
+    h('td', null, percent(row.total_tokens, total)))
+  const table = data?.rows.length > 0 && h('div', { className: 'kode-token-table-scroll' },
+    h('table', null, h('thead', null, h('tr', null, ...['模型 / 设备', '输入', '输出', '缓存', '请求', 'Token 总计', grouped ? '组内占比' : '占比'].map(label => h('th', { key: label, scope: 'col' }, label)))),
+      ...(grouped ? data.groups.map(group => h('tbody', { key: group.backend },
+        h('tr', { className: 'kode-token-detail-group' }, h('th', { scope: 'rowgroup', colSpan: 7 }, backendNames[group.backend] ?? group.backend,
+          ` · ${group.models.size} 个模型 · ${group.requests.toLocaleString()} 次请求 · ${format(group.tokens)} tokens · ${percent(group.tokens, data.total)}`)),
+        ...group.rows.map(row => renderRow(row, group.tokens))))
+        : [h('tbody', { key: 'flat' }, ...data.rows.map(row => renderRow(row, data.total)))])))
+  return h('details', { className: 'kode-token-disclosure', onToggle: e => setExpanded(e.currentTarget.open) },
+    h('summary', null, '用量明细'), expanded && h(react.Fragment, null,
+      h('button', { type: 'button', className: 'kode-token-group-mode', 'aria-pressed': grouped, onClick: () => setGrouped(value => !value) }, '按 Agent 分组'),
+      table || h('p', { className: 'kode-token-empty' }, '当前筛选没有用量记录。'),
+      Number.isFinite(snapshot.scanned_files) && h('small', null, '已扫描 ', snapshot.scanned_files.toLocaleString(), ' 个历史文件')))
+}
+
+/** Shared by the DSH overlay and the Tauri monitor. */
 const defaultIslandAppearance = { tokenIsland: true, tokenPeriod: 'today' }
+const desktopIdleActivity = { state: 'idle', label: 'Kode 用量' }
 const idleIslandActivity = { state: 'idle', label: '全局：所有会话空闲' }
 
 // The native window has square corners; CSS owns only the two bottom corners.
@@ -5555,6 +5726,920 @@ html[data-kode-menu-camera=true] .kode-island-host{grid-column:1;grid-row:1;just
 html[data-kode-menu-camera=true] .kode-island-usage{grid-column:3;grid-row:1;align-items:center;justify-content:flex-start;height:100%;margin:0;padding:0 22px 0 8px}
 html[data-kode-menu-camera=true] .kode-token-notch>svg{position:absolute;right:8px;top:calc(50% - 6px)}
 `
+// DSH uses left-right symmetrical camera wings for C2 quota avatar halos
+// and stacks the micro period label underneath the token counter.
+// These overrides are deliberately not mounted in the Tauri monitor.
+const dshNativeIslandStyle = `
+.kode-token-rail[data-dsh=true]{width:100%}
+.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:250px;width:max-content;max-width:calc(100vw - 8px)}
+html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch:hover{grid-template-columns:var(--kode-wing-width,116px) var(--kode-camera-gap,200px) var(--kode-wing-width,116px);left:calc(var(--kode-camera-center,216px) - var(--kode-camera-gap,200px)/2 - var(--kode-wing-width,116px));width:calc(var(--kode-camera-gap,200px) + var(--kode-wing-width,116px)*2);min-width:0;max-width:none}
+html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-host{justify-content:flex-end;gap:5px;padding:0 9px}
+html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-usage{justify-content:flex-start;padding:0 20px 0 9px;gap:5px}
+html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-period-label{display:block}
+`
+
+function usageNumber(value) {
+  if (!Number.isFinite(value)) return '—'
+  return new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
+}
+const usagePalette = ['#88e5b2', '#78b8ff', '#e6a58b', '#bdabff', '#f1cd78', '#ef96bd', '#63d5d1', '#d5b899']
+const usageDimensions = { backend: 'Agent', model: '模型', source: '设备' }
+const usageBackendNames = {codex:'Codex',tcodex:'TCodex',claude:'Claude',tclaude:'TClaude','claude-internal':'Claude Int',codebuddy:'CodeBuddy',antigravity:'Antigravity',agy:'Antigravity',cursor:'Cursor',dsh:'DSH',opencode:'OpenCode',gemini:'Gemini',kimi:'Kimi',pi:'Pi',amp:'Amp',copilot:'Copilot',grok:'Grok',kiro:'Kiro',droid:'Droid'}
+const builtinAvatarTypes = {codex:'codex',tcodex:'codex',claude:'claude',tclaude:'claude','claude-internal':'claude',codebuddy:'codebuddy',antigravity:'antigravity',agy:'antigravity',cursor:'cursor',dsh:'dsh'}
+const usageBackendMonograms = {copilot:'CP',gemini:'GM',kimi:'KM',opencode:'OC',pi:'PI',amp:'AM',grok:'GK',kiro:'KR',droid:'DR'}
+
+function usageGroupRows(rows, dimension) {
+  const groups = new Map()
+  for (const row of rows) {
+    const key = row[dimension] || '未知'
+    let group = groups.get(key)
+    if (!group) { group = { key, input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, requests: 0 }; groups.set(key, group) }
+    for (const field of ['input_tokens', 'output_tokens', 'cached_tokens', 'total_tokens', 'requests']) group[field] += row[field] ?? 0
+  }
+  return [...groups.values()].sort((a, b) => b.total_tokens - a.total_tokens || a.key.localeCompare(b.key))
+}
+function usageView(snapshot, period, dimension, selected, now = new Date(), startAt = null) {
+  const names = new Map(dimension === 'source' ? (snapshot?.devices ?? []).map(device => [device.id, device.name]) : [])
+  const groups = usageGroupRows(snapshot?.rows ?? [], dimension).map((row, index) => ({ ...row, label: names.get(row.key) ?? (dimension === "backend" ? usageBackendNames[row.key] : null) ?? row.key, color: usagePalette[index % usagePalette.length] }))
+  const chosen = new Set(selected ?? groups.map(row => row.key)), rows = groups.filter(row => chosen.has(row.key))
+  const totals = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, requests: 0 }
+  for (const row of rows) for (const field of Object.keys(totals)) totals[field] += row[field]
+  const pad = n => String(n).padStart(2, '0'), dateKey = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  const buckets = new Map((snapshot?.timeline ?? []).map(bucket => [bucket.date, usageGroupRows(bucket.rows, dimension)]))
+  const keys = []
+  const firstRecord = [...buckets.keys()].sort().find(key => buckets.get(key).some(row => chosen.has(row.key) && row.total_tokens > 0))
+  const startDate = startAt === null ? null : new Date(startAt)
+  let first = firstRecord
+  if (startDate) {
+    first = dateKey(startDate)
+    if (period === 'today') first += `T${pad(startDate.getHours())}:00`
+    else if (period === 'all') first = first.slice(0, 7)
+  }
+  if (first) {
+    const parts = first.split(/[-T:]/).map(Number)
+    const cursor = new Date(parts[0], parts[1] - 1, parts[2] ?? 1, parts[3] ?? 0)
+    while (cursor <= now) {
+      keys.push(period === 'today' ? `${dateKey(cursor)}T${pad(cursor.getHours())}:00` : period === 'month' ? dateKey(cursor) : dateKey(cursor).slice(0, 7))
+      if (period === 'today') cursor.setHours(cursor.getHours() + 1)
+      else if (period === 'month') cursor.setDate(cursor.getDate() + 1)
+      else cursor.setMonth(cursor.getMonth() + 1)
+    }
+  }
+  const timeline = keys.map(key => {
+    const values = new Map((buckets.get(key) ?? []).map(row => [row.key, row.total_tokens]))
+    const layers = rows.map(row => ({ key: row.key, label: row.label, color: row.color, value: values.get(row.key) ?? 0 }))
+    return { key, layers, total: layers.reduce((sum, row) => sum + row.value, 0) }
+  })
+  return { groups, rows, totals, timeline, max: Math.max(1, ...timeline.map(bucket => bucket.total)) }
+}
+function usagePeriod(period, since, now = Date.now()) {
+  if (period !== 'custom') return period
+  const duration = now - since
+  return duration <= 2 * 86400000 ? 'today' : duration <= 120 * 86400000 ? 'month' : 'all'
+}
+function monotoneTangents(points) {
+  const n = points.length
+  if (n <= 1) return [0]
+  const slopes = []
+  for (let i = 0; i < n - 1; i++) {
+    const dx = points[i + 1][0] - points[i][0]
+    slopes.push(dx === 0 ? 0 : (points[i + 1][1] - points[i][1]) / dx)
+  }
+  const tangents = new Array(n)
+  tangents[0] = slopes[0]
+  tangents[n - 1] = slopes[n - 2]
+  for (let i = 1; i < n - 1; i++) {
+    tangents[i] = slopes[i - 1] * slopes[i] <= 0 ? 0 : (slopes[i - 1] + slopes[i]) / 2
+  }
+  for (let i = 0; i < n - 1; i++) {
+    if (slopes[i] === 0) {
+      tangents[i] = 0
+      tangents[i + 1] = 0
+    } else {
+      const a = tangents[i] / slopes[i], b = tangents[i + 1] / slopes[i], s = a * a + b * b
+      if (s > 9) {
+        const scale = 3 / Math.sqrt(s)
+        tangents[i] = scale * a * slopes[i]
+        tangents[i + 1] = scale * b * slopes[i]
+      }
+    }
+  }
+  return tangents
+}
+function usageAreaPaths(view) {
+  const { timeline, rows, max } = view
+  if (!timeline.length) return []
+  const base = timeline.map(() => 0)
+  return rows.map(row => {
+    const lower = [...base]
+    timeline.forEach((bucket, index) => { base[index] += bucket.layers.find(layer => layer.key === row.key)?.value ?? 0 })
+    if (timeline.length === 1) {
+      const yTop = (100 - base[0] / max * 88).toFixed(2)
+      const yLow = (100 - lower[0] / max * 88).toFixed(2)
+      const line = `M0.00 ${yTop} L560.00 ${yTop}`
+      const area = `${line} L560.00 ${yLow} L0.00 ${yLow} Z`
+      return { key: row.key, label: row.label, color: row.color, line, area }
+    }
+    const points = values => values.map((value, index) => [index * 560 / (values.length - 1), 100 - value / max * 88])
+    const upper = points(base), bottom = points(lower)
+    const mUp = monotoneTangents(upper), mLow = monotoneTangents(bottom)
+    let line = `M${upper[0][0].toFixed(2)} ${upper[0][1].toFixed(2)}`
+    for (let i = 0; i < upper.length - 1; i++) {
+      const dx = (upper[i + 1][0] - upper[i][0]) / 3
+      const cp1x = upper[i][0] + dx, cp1y = upper[i][1] + mUp[i] * dx
+      const cp2x = upper[i + 1][0] - dx, cp2y = upper[i + 1][1] - mUp[i + 1] * dx
+      line += ` C${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${upper[i + 1][0].toFixed(2)} ${upper[i + 1][1].toFixed(2)}`
+    }
+    let back = ` L${bottom[bottom.length - 1][0].toFixed(2)} ${bottom[bottom.length - 1][1].toFixed(2)}`
+    for (let i = bottom.length - 2; i >= 0; i--) {
+      const dx = (bottom[i + 1][0] - bottom[i][0]) / 3
+      const cp1x = bottom[i + 1][0] - dx, cp1y = bottom[i + 1][1] - mLow[i + 1] * dx
+      const cp2x = bottom[i][0] + dx, cp2y = bottom[i][1] + mLow[i] * dx
+      back += ` C${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${bottom[i][0].toFixed(2)} ${bottom[i][1].toFixed(2)}`
+    }
+    return { key: row.key, label: row.label, color: row.color, line, area: line + back + ' Z' }
+  })
+}
+function usageDateTime(value) {
+  const date = new Date(value), pad = n => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+function usageDefaultStart(snapshot, period, end) {
+  const first = (snapshot?.timeline ?? []).find(bucket => bucket.rows.some(row => row.total_tokens > 0))?.date
+  if (first) return new Date(first.length === 7 ? `${first}-01T00:00` : first.length === 10 ? `${first}T00:00` : first).getTime()
+  const start = new Date(end)
+  start.setHours(0, 0, 0, 0)
+  if (period === 'month') start.setDate(1)
+  return period === 'all' ? end : start.getTime()
+}
+const islandExactNumber = new Intl.NumberFormat()
+const islandClock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const quotaGroupNames = { 'gemini models': 'Gemini', 'claude and gpt models': 'Claude / GPT' }
+const quotaStatusNames = { stale: '数据待更新', rate_limited: '刷新受限' }
+const quotaStatusNotes = { 'Refresh unavailable': '暂时无法刷新额度。', 'Rate limited; retry in 5 minutes': '查询受限，5 分钟后可重试。' }
+
+function quotaGroups(windows = [], backend = '', name = '') {
+  const groups = new Map()
+  for (const window of windows) {
+    const groupName = (window.group || window.label?.match(/^(.+) · Weekly$/i)?.[1] || '').trim()
+    const key = [backend.toLowerCase(), name.toLowerCase()].includes(groupName.toLowerCase()) ? '' : groupName
+    if (!groups.has(key)) groups.set(key, { key, label: quotaGroupNames[key.toLowerCase()] ?? (key || '通用'), other: [] })
+    const group = groups.get(key)
+    const period = window.window_minutes === 300 ? 'short' : window.window_minutes === 10080 ? 'week' : null
+    if (period && !group[period]) group[period] = window
+    else group.other.push(window)
+  }
+  return [...groups.values()]
+}
+
+function quotaTone(remaining) {
+  if (!Number.isFinite(remaining)) return 'muted'
+  return remaining <= 15 ? 'critical' : remaining <= 35 ? 'warning' : 'normal'
+}
+
+function quotaRingStroke(remaining) {
+  const tone = quotaTone(remaining)
+  return tone === 'critical' ? '#ff5f57' : tone === 'warning' ? '#f4c152' : '#5fe3b1'
+}
+
+function formatQuotaReset(window, now = new Date()) {
+  const date = new Date(window?.resets_at_ms)
+  const hasReset = window?.resets_at_ms > 0 && Number.isFinite(date.getTime())
+  const resetTime = !hasReset ? '—' : date <= now ? '待刷新' : date.toDateString() === now.toDateString()
+    ? islandClock.format(date) : (date.getMonth() + 1) + '/' + date.getDate() + ' ' + islandClock.format(date)
+  const resetHint = hasReset ? '重置时间 ' + date.toLocaleString('zh-CN', { hour12: false }) : '暂无重置时间'
+  return { date, hasReset, resetTime, resetHint }
+}
+
+function quotaReading(h, window, now) {
+  if (!window) return h('span', { className: 'kode-quota-missing', 'aria-label': '无此额度窗口' }, '—')
+  const remaining = Math.max(0, Math.min(100, window.remaining_percent))
+  const percent = Math.round(remaining) + '%'
+  const { resetTime, resetHint } = formatQuotaReset(window, now)
+  const counts = window.used != null && window.limit != null ? ' · 已用 ' + window.used.toLocaleString() + ' / ' + window.limit.toLocaleString() : ''
+  return h('div', { className: 'kode-quota-reading', 'data-level': remaining <= 5 ? 'critical' : remaining <= 20 ? 'warning' : 'normal' },
+    h('strong', null, percent),
+    h('span', { className: 'kode-quota-reset', title: resetHint }, resetTime),
+    h('span', { className: 'kode-quota-bar', role: 'meter', 'aria-label': window.label || '订阅额度', 'aria-valuemin': 0, 'aria-valuemax': 100,
+      'aria-valuenow': remaining, 'aria-valuetext': percent + ' 剩余' + counts,
+      title: (window.label || '订阅额度') + ' · ' + percent + ' 剩余' + counts, style: { '--quota-remaining': remaining + '%' } }))
+}
+
+function renderBackendAvatar(h, backend, quotaSnapshot, size = 16, dotLevel = null) {
+  const key = String(backend ?? '').toLowerCase()
+  const custom = quotaSnapshot?.avatars?.[key] ?? (key === 'agy' ? quotaSnapshot?.avatars?.antigravity : null)
+  const builtin = builtinAvatarTypes[key]
+  const url = custom?.url ?? (builtin ? `/api/kode/avatars/media?type=${builtin}&state=idle` : null)
+  const isCustomGallery = Boolean(custom?.id)
+  const name = usageBackendNames[key] ?? backend ?? '?'
+  const monogram = usageBackendMonograms[key] ?? String(name).slice(0, 2).toUpperCase()
+  return h('span', { className: 'kode-cli-avatar', 'data-backend': key, 'data-custom': isCustomGallery ? 'true' : undefined,
+    style: { '--kode-av-size': size + 'px' }, 'aria-hidden': true },
+    h('span', { className: 'kode-cli-avatar-art' },
+      url ? h('img', { src: url, alt: '' }) : h('span', { className: 'kode-cli-avatar-monogram' }, monogram)),
+    dotLevel && h('i', { className: 'kode-cli-dot', 'data-level': dotLevel }))
+}
+
+function accountWindowEntries(account) {
+  const isAgy = account.backend === 'antigravity' || account.backend === 'agy'
+  const entries = []
+  for (const group of account.groups ?? []) {
+    const prefix = isAgy ? `AGY · ${group.label}` : group.key ? group.label : ''
+    if (group.short) entries.push({ key: `${group.key}:short`, shortLabel: isAgy ? `${group.label} 5h` : '5h', title: [prefix, '5h'].filter(Boolean).join(' · '), window: group.short })
+    if (group.week) entries.push({ key: `${group.key}:week`, shortLabel: isAgy ? `${group.label} 周` : '周', title: [prefix, '周'].filter(Boolean).join(' · '), window: group.week })
+    group.other.forEach((window, index) => {
+      const periodName = window.window_minutes === 43200 ? '月度' : (window.label || window.id || '订阅额度')
+      entries.push({ key: `${group.key}:other:${index}`, shortLabel: periodName, title: [prefix, periodName].filter(Boolean).join(' · '), window })
+    })
+  }
+  return entries
+}
+
+function accountMinRemaining(account) {
+  const values = (account?.windows ?? []).map(w => w.remaining_percent).filter(Number.isFinite)
+  return values.length ? Math.max(0, Math.min(100, Math.min(...values))) : null
+}
+
+function accountDotTone(account) {
+  if (account?.unauth) return 'muted'
+  const min = accountMinRemaining(account)
+  if (min === null) return account?.status ? 'warning' : 'muted'
+  if (min <= 15) return 'critical'
+  if (min <= 35 || account?.status === 'stale' || account?.status === 'rate_limited') return 'warning'
+  return 'normal'
+}
+
+function quotaMissingMessage(backend) {
+  const name = usageBackendNames[backend] ?? backend
+  return `${name}：本机额度接口未返回额度；请确认本机 CLI 已登录且当前账号支持额度查询。`
+}
+
+function formatAccountMeta(account) {
+  const { credits, status, method } = account
+  const balance = credits?.unlimited ? '不限额' : credits?.balance != null ? '余额 ' + credits.balance : ''
+  const creditUsage = credits?.used != null && credits?.limit != null ? '积分 ' + credits.used + ' / ' + credits.limit : ''
+  return [account.plan, balance, creditUsage, quotaStatusNames[status] ?? (method === 'rollout_cache' ? '缓存' : '')].filter(Boolean).join(' · ')
+}
+
+function formatAccountHud(account, now = new Date()) {
+  if (account.unauth) return `${account.name} · 未读取到额度\n${quotaMissingMessage(account.backend)}`
+  const head = [account.name, formatAccountMeta(account)].filter(Boolean).join(' · ')
+  const entries = accountWindowEntries(account)
+  if (!entries.length) {
+    const note = account.message ? (quotaStatusNotes[account.message] ?? account.message) : quotaMissingMessage(account.backend)
+    return `${head}\n${note}`
+  }
+  const lines = entries.map(({ title, window }) => {
+    const rem = Math.round(Math.max(0, Math.min(100, window.remaining_percent)))
+    const { hasReset, resetTime } = formatQuotaReset(window, now)
+    return `${title}：剩 ${rem}%${hasReset ? `（${resetTime} 重置）` : ''}`
+  })
+  return [head, ...lines].join('\n')
+}
+
+function buildQuotaHaloItems(snapshot, usageRows = []) {
+  const accounts = (snapshot?.backends ?? [])
+    .filter(account => !account.source || account.source === 'local')
+    .map(account => {
+      const name = usageBackendNames[account.backend] ?? account.backend
+      return { ...account, name, groups: quotaGroups(account.windows, account.backend, name) }
+    })
+  const missing = snapshot ? [...new Set(usageRows
+    .filter(row => !row.source || row.source === 'local')
+    .map(row => row.backend)
+    .filter(backend => ['codex', 'tcodex'].includes(backend) && !accounts.some(account => account.backend === backend)))]
+    .map(backend => ({ backend, name: usageBackendNames[backend] ?? backend, unauth: true, groups: [], windows: [] })) : []
+  return [...accounts, ...missing]
+}
+
+function compactQuota(snapshot) {
+  let reading = null
+  for (const account of snapshot?.backends ?? []) for (const window of account.windows ?? []) {
+    if (!Number.isFinite(window.remaining_percent)) continue
+    if (!reading || window.remaining_percent < reading.window.remaining_percent) reading = { account, window }
+  }
+  return reading
+}
+
+function renderC2HaloRingSvg(h, item, size = 23) {
+  const cx = size / 2, cy = size / 2, sw = 1.85
+  const rOut = (size - sw) / 2
+  const rIn = rOut - sw - 1.1
+  const track = '#272f3a'
+  const clampFrac = val => Math.max(0, Math.min(100, val)) / 100
+  if (item.unauth || !(item.windows ?? []).some(w => Number.isFinite(w.remaining_percent))) {
+    return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
+      h('circle', { cx, cy, r: (rOut - 0.3).toFixed(2), fill: 'none', stroke: '#58606d', strokeWidth: 1.6, strokeDasharray: '2.4 2.4' }))
+  }
+  const isAgy = item.backend === 'antigravity' || item.backend === 'agy'
+  if (isAgy && item.groups.length >= 2) {
+    const pickWindows = group => [group.short, group.week, ...group.other].filter(w => w && Number.isFinite(w.remaining_percent))
+    const rightWins = pickWindows(item.groups[0]), leftWins = pickWindows(item.groups[1])
+    const hasInner = rightWins.length > 1 || leftWins.length > 1
+    const semi = (key, r, rem, deg) => {
+      const half = Math.PI * r * 0.88, full = 2 * Math.PI * r
+      const len = (clampFrac(rem) * half).toFixed(2)
+      return [
+        h('circle', { key: key + ':t', cx, cy, r: r.toFixed(2), fill: 'none', stroke: track, strokeWidth: sw,
+          strokeDasharray: `${half.toFixed(2)} ${full.toFixed(2)}`, transform: `rotate(${deg} ${cx} ${cy})` }),
+        h('circle', { key: key + ':f', cx, cy, r: r.toFixed(2), fill: 'none', stroke: quotaRingStroke(rem), strokeWidth: sw,
+          strokeLinecap: 'round', strokeDasharray: `${len} ${full.toFixed(2)}`, transform: `rotate(${deg} ${cx} ${cy})` }),
+      ]
+    }
+    const rSingle = hasInner ? rOut : rOut - 0.4
+    return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
+      ...(rightWins[0] ? semi('ro', rSingle, rightWins[0].remaining_percent, -83) : []),
+      ...(leftWins[0] ? semi('lo', rSingle, leftWins[0].remaining_percent, 97) : []),
+      ...(hasInner && rightWins[1] ? semi('ri', rIn, rightWins[1].remaining_percent, -83) : []),
+      ...(hasInner && leftWins[1] ? semi('li', rIn, leftWins[1].remaining_percent, 97) : []))
+  }
+  const entries = accountWindowEntries(item).filter(entry => Number.isFinite(entry.window?.remaining_percent))
+  const ring = (key, r, rem, width = sw) => {
+    const full = (2 * Math.PI * r).toFixed(2)
+    const fill = (clampFrac(rem) * 2 * Math.PI * r).toFixed(2)
+    return [
+      h('circle', { key: key + ':t', cx, cy, r: r.toFixed(2), fill: 'none', stroke: track, strokeWidth: width }),
+      h('circle', { key: key + ':f', cx, cy, r: r.toFixed(2), fill: 'none', stroke: quotaRingStroke(rem), strokeWidth: width,
+        strokeLinecap: 'round', strokeDasharray: `${fill} ${full}`, transform: `rotate(-90 ${cx} ${cy})` }),
+    ]
+  }
+  if (entries.length <= 1) {
+    const rem = entries[0]?.window.remaining_percent ?? 0
+    return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
+      ...ring('single', rOut - 0.4, rem, 2.0))
+  }
+  return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
+    ...ring('outer', rOut, entries[0].window.remaining_percent, 1.85),
+    ...ring('inner', rIn, entries[1].window.remaining_percent, 1.65))
+}
+
+function renderC2QuotaHalo(h, item, snapshot, active = false, now = new Date()) {
+  const min = accountMinRemaining(item)
+  const tone = item.unauth ? 'muted' : quotaTone(min)
+  const hud = formatAccountHud(item, now)
+  const entries = accountWindowEntries(item).filter(e => Number.isFinite(e.window?.remaining_percent))
+  const ariaSummary = item.unauth
+    ? `${item.name} 暂无订阅额度`
+    : entries.map(e => `${e.title}剩余 ${Math.round(Math.max(0, Math.min(100, e.window.remaining_percent)))}%`).join('，')
+  const hasDoubleRing = !item.unauth && (((item.backend === 'antigravity' || item.backend === 'agy') && item.groups.some(g => [g.short, g.week, ...g.other].filter(Boolean).length > 1)) || entries.length >= 2)
+  return h('span', { key: item.backend, className: 'kode-c2-halo', 'data-backend': item.backend, 'data-level': tone,
+    'data-selected': active ? 'true' : undefined, 'data-kode-hud': hud, title: hud, role: 'img',
+    'aria-label': [item.name, ariaSummary].filter(Boolean).join(' · ') },
+    renderC2HaloRingSvg(h, item, 23),
+    renderBackendAvatar(h, item.backend, snapshot, hasDoubleRing ? 12 : 14))
+}
+
+function renderCompactQuota(h, snapshot, usageRows = [], activeBackend = null) {
+  const items = buildQuotaHaloItems(snapshot, usageRows)
+  if (!items.length) return null
+  const now = new Date()
+  return h('span', { className: 'kode-island-quota-halos', role: 'group', 'aria-label': '本机订阅额度概览' },
+    ...items.map(item => renderC2QuotaHalo(h, item, snapshot, activeBackend === item.backend, now)))
+}
+
+function renderPaceMeter(h, entry, now) {
+  const { key, title, window } = entry
+  const remaining = Math.max(0, Math.min(100, window.remaining_percent))
+  const percent = Math.round(remaining) + '%'
+  const tone = quotaTone(remaining)
+  const { date, hasReset, resetTime, resetHint } = formatQuotaReset(window, now)
+  const counts = window.used != null && window.limit != null ? ' · 已用 ' + window.used.toLocaleString() + ' / ' + window.limit.toLocaleString() : ''
+  const hasPace = hasReset && date > now && window.window_minutes > 0
+  const pacePct = hasPace ? Math.max(0, Math.min(100, Math.round((window.resets_at_ms - now.getTime()) / (window.window_minutes * 60000) * 100))) : null
+  const hud = `${title} · 剩 ${percent}${counts}\n${resetHint}${pacePct !== null ? `\n周期剩余时间基准：${pacePct}%` : ''}`
+  const meterTitle = (window.label || title) + ' · ' + percent + ' 剩余' + counts
+  return h('div', { key, className: 'kode-pace-meter', 'data-level': tone, 'data-kode-hud': hud, title: meterTitle },
+    h('div', { className: 'kode-pace-head' },
+      h('span', { className: 'kode-pace-label' }, title),
+      h('span', { className: 'kode-pace-meta' },
+        h('strong', { className: 'kode-pace-value' }, '剩 ' + percent),
+        h('span', { className: 'kode-pace-reset', title: resetHint }, resetTime))),
+    h('span', { className: 'kode-pace-track', role: 'meter', 'aria-label': title, 'aria-valuemin': 0, 'aria-valuemax': 100,
+      'aria-valuenow': remaining, 'aria-valuetext': percent + ' 剩余' + counts, title: meterTitle },
+      h('i', { className: 'kode-pace-fill', style: { width: remaining + '%' } }),
+      pacePct !== null && h('i', { className: 'kode-pace-tick', style: { left: pacePct + '%' }, title: '周期剩余时间 ' + pacePct + '%', 'aria-hidden': true })))
+}
+
+function renderDshQuotaN1(h, snapshot, failed, selectBackend, selectedBackend, usageRows, quotaTab, setQuotaTab) {
+  if (!snapshot && !failed) return null
+  const accounts = (snapshot?.backends ?? []).map(account => {
+    const name = usageBackendNames[account.backend] ?? account.backend
+    return { ...account, name, groups: quotaGroups(account.windows, account.backend, name) }
+  })
+  const missingBackends = !failed ? [...new Set(usageRows
+    .filter(row => !row.source || row.source === 'local')
+    .map(row => row.backend)
+    .filter(backend => ['codex', 'tcodex'].includes(backend) && !accounts.some(account => account.backend === backend)))] : []
+  const now = new Date()
+  const updatedText = snapshot?.fetched_at_ms > 0 ? islandClock.format(snapshot.fetched_at_ms) + ' 更新' : ''
+  const validTab = (quotaTab === 'all' && accounts.length > 1) || accounts.some(a => a.backend === quotaTab)
+    ? quotaTab : accounts[0]?.backend ?? null
+  const chosen = accounts.find(account => account.backend === validTab) ?? null
+  return h('section', { className: 'kode-quota kode-quota-n1', 'aria-label': '本机订阅额度' },
+    failed && h('p', { className: 'kode-token-error', role: 'status' }, '暂时无法更新订阅额度。'),
+    !failed && !accounts.length && !missingBackends.length && h('p', { className: 'kode-quota-note' }, '暂无可读取的订阅额度。'),
+    accounts.length > 0 && h('div', { className: 'kode-n1-tabs', role: 'tablist', 'aria-label': '本机订阅 CLI' },
+      ...accounts.map(account => {
+        const hud = formatAccountHud(account, now)
+        const isCurrent = validTab === account.backend
+        return h('button', { key: account.backend, type: 'button', role: 'tab', className: 'kode-n1-tab',
+          'aria-selected': isCurrent, 'data-filtered': selectedBackend === account.backend ? 'true' : undefined,
+          'data-kode-hud': hud, title: hud,
+          onClick: () => { setQuotaTab(account.backend); if (isCurrent) selectBackend(account.backend) } },
+          renderBackendAvatar(h, account.backend, snapshot, 16, accountDotTone(account)),
+          h('span', { className: 'kode-n1-tab-label' }, account.name))
+      }),
+      accounts.length > 1 && h('button', { key: 'all', type: 'button', role: 'tab', className: 'kode-n1-tab kode-n1-tab-all',
+        'aria-selected': validTab === 'all', title: updatedText || '并排查看全部本机订阅',
+        onClick: () => setQuotaTab('all') }, '全部并排')),
+    validTab === 'all' && accounts.length > 1 && h('div', { className: 'kode-n1-all-grid' },
+      ...accounts.map(account => {
+        const entries = accountWindowEntries(account)
+        const hud = formatAccountHud(account, now)
+        return h('button', { key: account.backend, type: 'button', className: 'kode-n1-mini-card',
+          'data-kode-hud': hud, title: hud, onClick: () => setQuotaTab(account.backend) },
+          h('div', { className: 'kode-n1-mini-head' },
+            renderBackendAvatar(h, account.backend, snapshot, 15, accountDotTone(account)),
+            h('strong', null, account.name),
+            account.plan && h('small', null, account.plan)),
+          entries.length > 0
+            ? entries.map(entry => {
+              const rem = Math.max(0, Math.min(100, entry.window.remaining_percent))
+              const tone = quotaTone(rem)
+              return h('div', { key: entry.key, className: 'kode-n1-mini-row', 'data-level': tone },
+                h('span', null, entry.shortLabel),
+                h('span', { className: 'kode-n1-mini-track' }, h('i', { style: { width: rem + '%' } })),
+                h('b', null, Math.round(rem) + '%'))
+            })
+            : h('span', { className: 'kode-quota-note' }, account.message ? (quotaStatusNotes[account.message] ?? account.message) : '无额度窗口'))
+      })),
+    chosen && validTab !== 'all' && h('div', { className: 'kode-n1-detail' },
+      h('div', { className: 'kode-n1-detail-bar' },
+        h('span', { className: 'kode-n1-account-meta' }, [chosen.name, formatAccountMeta(chosen), updatedText].filter(Boolean).join(' · ')),
+        h('button', { type: 'button', className: 'kode-n1-filter-btn', 'aria-pressed': selectedBackend === chosen.backend,
+          onClick: () => selectBackend(chosen.backend), title: '筛选 ' + chosen.name + ' 的 token 用量' },
+          selectedBackend === chosen.backend ? '已筛 ' + chosen.name : '筛选用量')),
+      (() => {
+        const entries = accountWindowEntries(chosen)
+        return h(
+          'div',
+          { className: 'kode-n1-meters' },
+          ...entries.map(entry => renderPaceMeter(h, entry, now)),
+          !entries.length && !chosen.message && h('p', { className: 'kode-quota-note' }, quotaMissingMessage(chosen.backend)),
+          chosen.message && h('p', { className: 'kode-quota-note' }, quotaStatusNotes[chosen.message] ?? chosen.message),
+        )
+      })()),
+    ...missingBackends.map(backend =>
+      h('p', { key: 'missing:' + backend, className: 'kode-quota-note', 'data-quota-missing': backend }, quotaMissingMessage(backend))))
+}
+
+function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageRows = [], dsh = false, quotaTab = null, setQuotaTab = () => {}) {
+  if (dsh) return renderDshQuotaN1(h, snapshot, failed, selectBackend, selectedBackend, usageRows, quotaTab, setQuotaTab)
+  if (!snapshot && !failed) return null
+  const accounts = (snapshot?.backends ?? []).map(account => {
+    const name = usageBackendNames[account.backend] ?? account.backend
+    return { ...account, name, groups: quotaGroups(account.windows, account.backend, name) }
+  })
+  const standardWindows = accounts.some(account => account.groups.some(group => group.short || group.week))
+  const meta = [
+    accounts.length ? accounts.length + ' 个订阅' : '',
+    snapshot?.fetched_at_ms > 0 ? islandClock.format(snapshot.fetched_at_ms) + ' 更新' : '',
+  ].filter(Boolean).join(' · ')
+  const now = new Date()
+  return h('section', { className: 'kode-quota', 'aria-label': '本机订阅额度' },
+    h('div', { className: 'kode-island-section-head' }, h('h3', null, '本机订阅额度'),
+      h('span', null, meta)),
+    failed && h('p', { className: 'kode-token-error', role: 'status' }, '暂时无法更新订阅额度。'),
+    !failed && !accounts.length && h('p', { className: 'kode-quota-note' }, '暂无可读取的订阅额度。'),
+    accounts.length > 0 && h('table', { className: 'kode-quota-table', 'aria-label': '各订阅剩余比例和重置时间' },
+      h('colgroup', null, h('col', { className: 'kode-quota-name-col' }), h('col'), h('col')),
+      h('thead', null, h('tr', null, h('th', { scope: 'col' }, standardWindows ? '剩余 / 重置' : '额度'),
+        ...(standardWindows ? ['5h', '周'].map(period => h('th', { key: period, scope: 'col' }, period)) : [h('th', { scope: 'col', colSpan: 2, key: 'remaining' }, '剩余 · 重置')]))),
+      ...accounts.map(({ backend, name, plan, credits, status, method, message, groups }) => {
+        const balance = credits?.unlimited ? '不限额' : credits?.balance != null ? '余额 ' + credits.balance : ''
+        const creditUsage = credits?.used != null && credits?.limit != null ? '积分 ' + credits.used + ' / ' + credits.limit : ''
+        const meta = [balance, creditUsage, quotaStatusNames[status] ?? (method === 'rollout_cache' ? '缓存' : '')].filter(Boolean).join(' · ')
+        return h('tbody', { key: backend },
+          h('tr', { className: 'kode-quota-account' }, h('th', { scope: 'rowgroup', colSpan: 3 },
+            h('div', null,
+              h('button', { type: 'button', onClick: () => selectBackend(backend), 'aria-pressed': selectedBackend === backend, title: '筛选 ' + name + ' 的 token 用量' }, name),
+              plan && h('small', { title: plan }, plan),
+              meta && h('small', { className: 'kode-quota-meta', title: meta }, meta)))),
+          ...groups.flatMap(({ key, label, short, week, other }) => [
+            (short || week) && h('tr', { key: key + ':standard' },
+              h('th', { scope: 'row', title: key || label }, label), h('td', null, quotaReading(h, short, now)), h('td', null, quotaReading(h, week, now))),
+            ...other.map((window, index) => {
+              const title = [key && label, window.label || window.id].filter(Boolean).join(' · ')
+              return h('tr', { key: key + ':other:' + index },
+                h('th', { scope: 'row', title }, title), h('td', { colSpan: 2 }, quotaReading(h, window, now)))
+            }),
+          ]),
+          message && h('tr', null, h('td', { colSpan: 3, className: 'kode-quota-note' }, quotaStatusNotes[message] ?? message)))
+      })))
+}
+
+function renderUsageSummary(h, totals, exact) {
+  const metrics = [['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens']]
+  return h('section', { className: 'kode-token-summary' },
+    h('div', { className: 'kode-island-section-head' },
+      h('h3', null, 'Token 总计'), h('span', null, '本机和 SSH 设备')),
+    h('dl', { className: 'kode-token-totals' },
+      h('div', { className: 'kode-token-total' },
+        h('dt', null, exact(totals.requests) + ' 次请求'),
+        h('dd', { title: exact(totals.total_tokens) }, exact(totals.total_tokens))),
+      ...metrics.map(([label, key]) => h('div', { key, 'data-metric': key },
+        h('dt', null, label), h('dd', { title: exact(totals[key]) }, usageNumber(totals[key]))))))
+}
+
+function renderDshUsageSummary(h, totals, exact) {
+  const hud = `精确 Token 统计（本机 + SSH）\n总计：${exact(totals.total_tokens)}（${exact(totals.requests)} 次请求）\n输入 ${exact(totals.input_tokens)} · 输出 ${exact(totals.output_tokens)} · 缓存 ${exact(totals.cached_tokens)}`
+  return h('dl', { className: 'kode-token-totals', 'data-kode-hud': hud },
+    ...[['总计', 'total_tokens'], ['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens']].map(([label, key]) =>
+      h('div', { key, 'data-metric': key },
+        h('dt', null, key === 'total_tokens' ? label + ' · ' + exact(totals.requests) + ' 次请求' : label),
+        h('dd', { title: exact(totals[key]) }, usageNumber(totals[key])))))
+}
+
+function renderDshTopFilters(h, groups, total, dimension, selected, selectDimension, toggle, exact, quotaSnapshot) {
+  const label = usageDimensions[dimension]
+  return h('div', { className: 'kode-dsh-filter-head' },
+    h('div', { className: 'kode-token-dimensions', role: 'group', 'aria-label': '统计维度' },
+      ...Object.entries(usageDimensions).map(([id, name]) => h('button', { key: id, type: 'button', 'aria-pressed': dimension === id, onClick: () => selectDimension(id) }, name)),
+      h('button', { type: 'button', className: 'kode-token-select-all', onClick: () => selectDimension(dimension) }, '全选')),
+    groups.length > 0 && h('div', { className: 'kode-token-filters', role: 'group', 'aria-label': '选择' + label + '，支持多选' },
+      ...groups.map(group => {
+        const share = total ? Math.round(group.total_tokens / total * 100) + '%' : '0%'
+        const hud = `${group.label} · 占比 ${share}\n总计 ${exact(group.total_tokens)} · 输入 ${exact(group.input_tokens)} · 输出 ${exact(group.output_tokens)} · 缓存 ${exact(group.cached_tokens)}`
+        return h('button', { key: group.key, type: 'button', 'aria-pressed': selected === null || selected.includes(group.key),
+          onClick: () => toggle(group.key), title: group.label + ' · ' + exact(group.total_tokens) + ' tokens', 'data-kode-hud': hud },
+          dimension === 'backend'
+            ? renderBackendAvatar(h, group.key, quotaSnapshot, 14)
+            : h('i', { style: { background: group.color }, 'aria-hidden': true }),
+          h('span', null, group.label),
+          h('strong', null, usageNumber(group.total_tokens)))
+      })))
+}
+
+function renderUsageTable(h, rows, total, dimension, selected, exact) {
+  const label = usageDimensions[dimension]
+  const columns = [['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens'], ['请求', 'requests'], ['总计', 'total_tokens']]
+  return rows.length ? h('div', { className: 'kode-token-table-scroll' }, h('table', null,
+    h('thead', null, h('tr', null, ...[label, ...columns.map(([name]) => name)].map(name => h('th', { key: name, scope: 'col' }, name)))),
+    h('tbody', null, ...rows.map(row => h('tr', { key: row.key },
+      h('th', { scope: 'row', title: row.label }, row.label, h('small', null, total ? Math.round(row.total_tokens / total * 100) + '%' : '0%')),
+      ...columns.map(([, key]) => h('td', { key, title: exact(row[key]) }, usageNumber(row[key]))))))))
+    : h('p', { className: 'kode-token-empty' }, selected?.length === 0 ? '请选择要统计的' + label + '。' : '这个时间段暂无 CLI 用量记录。')
+}
+
+function renderUsageBreakdown(h, groups, rows, total, dimension, selected, selectDimension, toggle, exact, collapsible = true) {
+  const label = usageDimensions[dimension]
+  const table = renderUsageTable(h, rows, total, dimension, selected, exact)
+  const dimensions = h('div', { className: 'kode-token-dimensions', role: 'group', 'aria-label': '统计维度' },
+    ...Object.entries(usageDimensions).map(([id, name]) => h('button', { key: id, type: 'button', 'aria-pressed': dimension === id, onClick: () => selectDimension(id) }, name)),
+    h('button', { type: 'button', className: 'kode-token-select-all', onClick: () => selectDimension(dimension) }, '全选'))
+  const filters = groups.length > 0 && h('div', { className: 'kode-token-filters', role: 'group', 'aria-label': '选择' + label + '，支持多选' },
+    ...groups.map(group => h('button', { key: group.key, type: 'button', 'aria-pressed': selected === null || selected.includes(group.key),
+      onClick: () => toggle(group.key), title: group.label + ' · ' + exact(group.total_tokens) + ' tokens' },
+      h('i', { style: { background: group.color }, 'aria-hidden': true }), h('span', null, group.label), h('strong', null, usageNumber(group.total_tokens)))))
+  if (!collapsible) return h('section', { className: 'kode-token-breakdown' }, dimensions, filters, table)
+  return h('details', { className: 'kode-token-disclosure' },
+    h('summary', null, 'Agent / 模型 / 设备', h('small', null, label + ' · ' + rows.length)),
+    dimensions, filters, table)
+}
+
+function renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, unit, startLabel, endLabel, chartTime, rangeStart, rangeEnd, exact, headerExtra = null) {
+  const { rows, timeline } = view
+  const paths = usageAreaPaths(view)
+  return h('section', { className: 'kode-token-stack' },
+    h('div', { className: 'kode-island-section-head' },
+      h('span', { className: 'kode-token-chart-meta', title: rangeLabel }, '峰值 ', usageNumber(view.max), ' · 按', unit),
+      headerExtra),
+    h('svg', { viewBox: '0 0 560 112', preserveAspectRatio: 'none', role: 'img', 'aria-label': `${rangeLabel}，按${dimensionLabel}堆积面积折线用量` },
+      h('defs', null, ...paths.map((layer, idx) => h('linearGradient', { key: layer.key, id: `${panelId}-grad-${idx}`, x1: '0', y1: '0', x2: '0', y2: '1' },
+        h('stop', { offset: '0%', stopColor: layer.color, stopOpacity: '0.52' }),
+        h('stop', { offset: '100%', stopColor: layer.color, stopOpacity: '0.09' })))),
+      ...[12, 56, 100].map(y => h('path', { key: y, d: `M0 ${y}H560`, className: 'kode-token-axis' })),
+      ...paths.flatMap((layer, idx) => [
+        h('path', { key: `${layer.key}:area`, d: layer.area, fill: `url(#${panelId}-grad-${idx})` }, h('title', null, layer.label)),
+        h('path', { key: `${layer.key}:line`, d: layer.line, fill: 'none', stroke: layer.color, strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', vectorEffect: 'non-scaling-stroke' }),
+      ]),
+      ...timeline.map((bucket, index) => {
+        const hud = `${bucket.key} · 合计 ${exact(bucket.total)} tokens\n${bucket.layers.filter(l => l.value > 0).map(layer => `${layer.label}：${exact(layer.value)}`).join('\n')}`
+        return h('rect', { key: bucket.key, x: Math.max(0, (index - .5) * 560 / Math.max(1, timeline.length - 1)), y: 0, width: timeline.length === 1 ? 560 : (index === 0 || index === timeline.length - 1 ? 280 : 560) / (timeline.length - 1), height: 112, tabIndex: 0, 'aria-label': `${bucket.key}，${exact(bucket.total)} tokens`, 'data-kode-hud': hud, fill: 'transparent' }, h('title', null, hud))
+      })),
+    h('div', { className: 'kode-token-chart-labels' }, h('span', { title: startLabel }, chartTime(rangeStart)), h('span', { title: endLabel }, chartTime(rangeEnd))),
+    rows.length > 0 && h('ul', { className: 'kode-token-chart-legend', 'aria-label': '用量趋势图例' },
+      ...rows.slice(0, 4).map(row => h('li', { key: row.key, title: row.label },
+        h('i', { 'aria-hidden': true, style: { background: row.color } }), h('span', null, row.label))),
+      rows.length > 4 && h('li', { title: rows.slice(4).map(row => row.label).join('、') }, '＋' + (rows.length - 4))))
+}
+
+function renderUsageIsland(react, react_dom, icons, { activity, appearance, desktop } = {}) {
+  const dsh = !desktop
+  const h = react.createElement, { IconChevronDownOutlineRegular, IconCloseOutlineRegular } = icons
+  const preferences = react.useSyncExternalStore(appearance?.subscribe ?? (() => () => {}), appearance?.getSnapshot ?? (() => defaultIslandAppearance))
+  const enabled = preferences.tokenIsland, tokenPeriod = preferences.tokenPeriod ?? 'today'
+  const followRange = tokenPeriod === 'follow'
+  const status = react.useSyncExternalStore(activity?.subscribe ?? (() => () => {}), activity?.getSnapshot ?? (() => desktop ? desktopIdleActivity : idleIslandActivity))
+  const [webOpen, setWebOpen] = react.useState(false), [webPresent, setPresent] = react.useState(false)
+  const open = desktop?.open ?? webOpen, present = desktop?.present ?? webPresent
+  const setOpen = desktop?.setOpen ?? setWebOpen
+  const [period, setPeriod] = react.useState(followRange ? 'today' : tokenPeriod)
+  const [dimension, setDimension] = react.useState('backend'), [selected, setSelected] = react.useState(null)
+  const [result, setResult] = react.useState(null), [error, setError] = react.useState(''), [loading, setLoading] = react.useState(false), [refresh, setRefresh] = react.useState(0)
+  const [quota, setQuota] = react.useState(null), [quotaFailed, setQuotaFailed] = react.useState(false)
+  const [quotaTab, setQuotaTab] = react.useState(null)
+  const [chartModes, setChartModes] = react.useState({ month: 'dots', all: 'dots', custom: 'dots' })
+  const [hudState, setHudState] = react.useState(null)
+  const lastQuotaRefresh = react.useRef(0)
+  const pressure = Math.max(0, ...(quota?.backends ?? []).flatMap(account => (account.windows ?? []).map(w => w.used_percent)))
+  react.useEffect(() => {
+    if (!enabled) return
+    const controller = new AbortController()
+    let pending = false
+    const load = async (force = false) => {
+      if (pending) return
+      pending = true
+      try {
+        const data = desktop
+          ? await desktop.readQuota(force)
+          : await fetch('/api/kode/model-quota?force=' + (force ? '1' : '0'), { credentials: 'same-origin', signal: controller.signal }).then(r => { if (!r.ok) throw new Error('Quota unavailable'); return r.json() })
+        if (!controller.signal.aborted) {
+          setQuota({ ...data, backends: data.backends.filter(account => !account.source || account.source === 'local') })
+          setQuotaFailed(false)
+        }
+      } catch {
+        if (!controller.signal.aborted) setQuotaFailed(true)
+      }
+      finally { pending = false }
+    }
+    void load(refresh !== lastQuotaRefresh.current)
+    lastQuotaRefresh.current = refresh
+    const timer = setInterval(load, 60000)
+    return () => { controller.abort(); clearInterval(timer) }
+  }, [enabled, open, refresh])
+  const root = react.useRef(null), trigger = react.useRef(null), panelId = react.useId()
+  const [showRange, setShowRange] = react.useState(false)
+  const [rangeInputs, setRangeInputs] = react.useState({ start: null, end: null }), [range, setRange] = react.useState(null)
+  const [nativeWindow, setNativeWindow] = react.useState(null)
+  react.useEffect(() => { if (followRange) return; setPeriod(tokenPeriod); setRange(null); setRangeInputs({ start: null, end: null }); setSelected(null) }, [tokenPeriod])
+  react.useEffect(() => {
+    if (!enabled) { setNativeWindow(null); setOpen(false); setPresent(false); return }
+    if (desktop || !globalThis.kodeDesktop?.island) return
+    const popup = window.open('about:blank', 'kode-token-island', 'popup,width=250,height=28')
+    if (!popup) return
+    try {
+      popup.document.title = 'Kode 用量'
+      setNativeWindow(popup)
+    } catch { popup.close(); return }
+    return () => popup.close()
+  }, [enabled])
+  const bucketPeriod = usagePeriod(period, range?.since, range?.until)
+  const tokenPeriodLabel = { today: '今日', month: '本月', all: '全部', custom: '所选范围' }[followRange ? period : tokenPeriod]
+  const meter = result?.tokenPeriod === tokenPeriod && (!followRange || (result.period === period && result.range === range)) ? result.meter : null
+  const snapshot = result?.period === period && result?.range === range ? result.snapshot : null
+  const haloItems = dsh ? buildQuotaHaloItems(quota, snapshot?.rows ?? meter?.rows ?? []) : []
+  const leftCount = Math.ceil(haloItems.length / 2)
+  const leftHalos = haloItems.slice(0, leftCount), rightHalos = haloItems.slice(leftCount)
+  const collapsedWidth = Math.max(250, 92 + haloItems.length * 27)
+  const collapsedWing = Math.max(116, 22 + leftHalos.length * 27, 74 + rightHalos.length * 27)
+  react.useEffect(() => {
+    if (enabled && nativeWindow) {
+      globalThis.kodeDesktop?.resizeIsland({
+        width: open ? 640 : collapsedWidth,
+        wing: collapsedWing,
+        height: open ? Math.min(820, nativeWindow.screen.availHeight - 32) : 28,
+      })
+    }
+  }, [enabled, nativeWindow, open, collapsedWidth, collapsedWing])
+  react.useEffect(() => {
+    if (desktop) return
+    if (open) { setPresent(true); return }
+    setHudState(null)
+    const timer = setTimeout(() => setPresent(false), 280)
+    return () => clearTimeout(timer)
+  }, [open])
+  react.useEffect(() => {
+    if (!enabled) return
+    let alive = true, pending = false
+    const controller = new AbortController()
+    const visible = () => Boolean(desktop) || !document.hidden || Boolean(nativeWindow && !nativeWindow.closed && !nativeWindow.document.hidden)
+    const load = async () => {
+      if (pending || !visible()) return
+      pending = true; setLoading(true); setError('')
+      try {
+        const read = (period, start, end) => readIslandUsage(desktop?.readUsage, period, start, end, controller.signal)
+        const meterRequest = followRange ? read(bucketPeriod, range?.since, range?.until) : read(tokenPeriod)
+        const snapshotRequest = open && !followRange && (period !== tokenPeriod || range) ? read(bucketPeriod, range?.since, range?.until) : meterRequest
+        const [meterResult, snapshotResult] = await Promise.allSettled([meterRequest, snapshotRequest])
+        if (alive) setResult(prior => ({
+          meter: meterResult.status === 'fulfilled' ? meterResult.value : prior?.tokenPeriod === tokenPeriod && !followRange ? prior.meter : null,
+          tokenPeriod,
+          snapshot: snapshotResult.status === 'fulfilled' ? snapshotResult.value : null,
+          range: open || followRange ? range : null,
+          period: open || followRange ? period : tokenPeriod,
+        }))
+        if (snapshotResult.status === 'rejected') throw snapshotResult.reason
+      } catch (error) { if (alive && !controller.signal.aborted) setError(error.message) }
+      finally { pending = false; if (alive) setLoading(false) }
+    }
+    void load()
+    const timer = setInterval(load, desktop && !open ? 60000 : 30000), wake = () => { void load() }
+    document.addEventListener('visibilitychange', wake)
+    nativeWindow?.document.addEventListener('visibilitychange', wake)
+    nativeWindow?.addEventListener('focus', wake)
+    return () => {
+      alive = false; controller.abort(); clearInterval(timer)
+      document.removeEventListener('visibilitychange', wake)
+      nativeWindow?.document.removeEventListener('visibilitychange', wake)
+      nativeWindow?.removeEventListener('focus', wake)
+    }
+  }, [enabled, tokenPeriod, period, bucketPeriod, range, open, refresh, nativeWindow])
+  react.useEffect(() => {
+    if (!open || desktop) return
+    const dismiss = event => { if (!root.current?.contains(event.target)) setOpen(false) }
+    document.addEventListener('pointerdown', dismiss)
+    return () => document.removeEventListener('pointerdown', dismiss)
+  }, [open])
+  const rangeEnd = range?.until ?? snapshot?.until_ms ?? Date.now()
+  const rangeStart = range?.since ?? usageDefaultStart(snapshot, bucketPeriod, rangeEnd)
+  const view = usageView(snapshot, bucketPeriod, dimension, selected, new Date(rangeEnd), rangeStart), { totals, rows, timeline } = view
+  const dimensionLabel = usageDimensions[dimension]
+  const unit = bucketPeriod === 'today' ? '小时' : bucketPeriod === 'month' ? '天' : '月'
+  const formatTime = value => new Date(value).toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  const startLabel = formatTime(rangeStart), endLabel = formatTime(rangeEnd)
+  const chartTime = value => {
+    const date = new Date(value)
+    if (bucketPeriod === 'today') return islandClock.format(date)
+    if (bucketPeriod === 'all') return date.getFullYear() + '/' + (date.getMonth() + 1)
+    return (date.getMonth() + 1) + '/' + date.getDate()
+  }
+  const rangeLabel = `${startLabel} — ${endLabel} · 按${unit}`
+  const startInput = rangeInputs.start ?? usageDateTime(rangeStart), endInput = rangeInputs.end ?? usageDateTime(rangeEnd)
+  const startValue = new Date(startInput).getTime(), endValue = new Date(endInput).getTime()
+  const rangeValid = Number.isFinite(startValue) && Number.isFinite(endValue) && startValue >= 0 && startValue <= endValue && endValue <= Date.now()
+  const changeRange = (edge, value) => {
+    const next = { start: startInput, end: endInput, [edge]: value }
+    setRangeInputs(next)
+    const since = new Date(next.start).getTime(), until = new Date(next.end).getTime()
+    if (Number.isFinite(since) && Number.isFinite(until) && since >= 0 && since <= until && until <= Date.now()) {
+      setRange({ since, until }); setPeriod('custom'); setShowRange(true)
+    }
+  }
+  const toggle = key => setSelected(prior => {
+    const next = new Set(prior ?? view.groups.map(row => row.key))
+    if (next.has(key)) next.delete(key); else next.add(key)
+    return [...next]
+  })
+  const exact = value => Number.isFinite(value) ? islandExactNumber.format(value) : '—'
+  const quotaBackend = dimension === 'backend' && selected?.length === 1 ? selected[0] : undefined
+  const selectQuotaBackend = backend => {
+    setDimension('backend')
+    setSelected(quotaBackend === backend ? null : [backend])
+  }
+  const compact = dsh ? compactQuota(quota) : null
+  const compactQuotaLabel = compact ? `；本机订阅最低剩余 ${Math.round(Math.max(0, Math.min(100, compact.window.remaining_percent)))}%` : ''
+  const now = new Date()
+  const activeHaloBackend = open ? (quotaTab && quotaTab !== 'all' ? quotaTab : quotaBackend) : quotaBackend
+  const dualVisualSupported = dsh && (period === 'month' || period === 'all' || period === 'custom')
+  const activeVisualMode = dualVisualSupported ? (chartModes[period] ?? 'dots') : 'area'
+  const setVisualMode = mode => setChartModes(prior => ({ ...prior, [period]: mode }))
+  const dualModeToggle = dualVisualSupported && h('span', { className: 'kode-token-vis-switch', role: 'group', 'aria-label': '图表视图' },
+    h('button', { type: 'button', 'aria-pressed': activeVisualMode === 'dots', onClick: () => setVisualMode('dots') }, '点阵'),
+    h('button', { type: 'button', 'aria-pressed': activeVisualMode === 'area', onClick: () => setVisualMode('area') }, '累积图'))
+  const infoHudText = [
+    '统计与额度说明',
+    '· 本机订阅：余量越用越少（>35% 绿，16%–35% 黄，≤15% 红）',
+    '· Token 用量：聚合本机与 SSH 设备 CLI 历史记录',
+    '· 每 30 秒自动刷新，不等同于当前对话上下文窗口占用',
+    ...(snapshot?.warnings ?? []).map(w => '· 提示：' + w),
+  ].join('\n')
+  const updateHud = event => {
+    if (!dsh) return
+    const target = event?.target?.closest?.('[data-kode-hud]')
+    if (!target) { if (hudState) setHudState(null); return }
+    const text = target.getAttribute('data-kode-hud')
+    if (!text) { if (hudState) setHudState(null); return }
+    const railRect = root.current?.getBoundingClientRect?.()
+    const targetRect = target.getBoundingClientRect?.()
+    if (!railRect || !targetRect) { setHudState({ text, left: 16, top: 44 }); return }
+    const left = Math.max(8, Math.min(railRect.width - 252, targetRect.left - railRect.left + targetRect.width / 2 - 122))
+    const top = targetRect.bottom - railRect.top + 7
+    setHudState({ text, left, top })
+  }
+  const onNotchClick = event => {
+    if (desktop) { setOpen(true); return }
+    const halo = event?.target?.closest?.('.kode-c2-halo')
+    const backend = halo?.getAttribute?.('data-backend')
+    if (backend) {
+      setQuotaTab(backend)
+      if (!open) setOpen(true)
+      return
+    }
+    setOpen(!open)
+  }
+  const desktopActivity = !dsh && h('details', { className: 'kode-token-heat kode-token-disclosure' },
+    h('summary', null, '活跃度'),
+    h('div', { className: 'kode-token-activity', 'data-period': period },
+      ...timeline.map(bucket => h('span', { key: bucket.key, title: `${bucket.key} · ${exact(bucket.total)} tokens`,
+        'aria-label': `${bucket.key}: ${exact(bucket.total)} tokens`,
+        'data-level': bucket.total ? Math.max(1, Math.ceil(bucket.total / view.max * 4)) : 0 },
+        bucketPeriod === 'today' ? bucket.key.slice(11, 13) : bucketPeriod === 'month' ? bucket.key.slice(5) : bucket.key.slice(2)))))
+  const tokenNotchHud = `${tokenPeriodLabel} Token 汇总（本机 + SSH）\n总计 ${exact(meter?.totals?.total_tokens)} tokens`
+  const content = h('div', { className: 'kode-token-rail', 'data-dsh': dsh ? 'true' : undefined, ref: root,
+    onPointerOver: dsh ? updateHud : undefined,
+    onPointerLeave: dsh ? () => setHudState(null) : undefined,
+    onKeyDown: event => {
+      if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus() }
+    } },
+    h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'aria-expanded': open, 'aria-controls': panelId,
+      onClick: onNotchClick,
+      title: `本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`,
+      'aria-label': `${status.label}；${tokenPeriodLabel} tokens：${usageNumber(meter?.totals?.total_tokens)}${compactQuotaLabel}` },
+      h('span', { className: 'kode-island-host' },
+        h('i', { 'data-state': status.state, role: 'img', 'aria-label': status.label, title: status.label }),
+        (!dsh || haloItems.length === 0) && h('span', { className: 'kode-island-name' }, 'Kode'),
+        ...(dsh ? leftHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now)) : [])),
+      h('span', { className: 'kode-island-usage' },
+        ...(dsh ? rightHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now)) : []),
+        dsh
+          ? h('span', { className: 'kode-island-token-stack', 'data-kode-hud': tokenNotchHud },
+            h('strong', null, usageNumber(meter?.totals?.total_tokens)),
+            h('span', { className: 'kode-island-period-label' }, tokenPeriodLabel))
+          : h(react.Fragment, null,
+            h('strong', null, usageNumber(meter?.totals?.total_tokens)),
+            h('span', { className: 'kode-island-period-label' }, `${tokenPeriodLabel} tokens`))),
+      desktop && pressure >= 80 && h('i', { className: 'kode-quota-alert', 'data-critical': pressure >= 95, title: '最高订阅额度已用 ' + Math.round(pressure) + '%' }),
+      h(IconChevronDownOutlineRegular, { size: 12, style: { transform: open ? 'rotate(180deg)' : undefined } })),
+    present && h('section', { id: panelId, ref: desktop?.panelRef, onAnimationEnd: desktop?.onPanelAnimationEnd, className: 'kode-token-panel', 'data-open': open, inert: !open ? '' : undefined, 'aria-hidden': !open || undefined, 'aria-label': 'Token 用量', 'aria-busy': loading },
+      !dsh && h('header', null, h('strong', null, 'Token 用量'),
+        h('div', { className: 'kode-token-actions' },
+          h('button', { className: 'kode-token-refresh', type: 'button', disabled: loading, onClick: () => setRefresh(value => value + 1) }, '刷新'),
+          h('button', { type: 'button', className: 'kode-token-close', 'aria-label': '收起 token 统计', onClick: () => { setOpen(false); trigger.current?.focus() } }, h(IconCloseOutlineRegular, { size: 14 })))),
+      dsh && renderQuota(h, quota, quotaFailed, selectQuotaBackend, quotaBackend, snapshot?.rows ?? [], true, quotaTab, setQuotaTab),
+      h('div', { className: 'kode-token-toolbar' },
+        h('div', { className: 'kode-token-periods', role: 'group', 'aria-label': '统计范围' },
+          ...[['today', '今天'], ['month', '本月'], ['all', '全部']].map(([id, label]) => h('button', {
+            key: id, type: 'button', 'aria-pressed': period === id,
+            onClick: () => { setPeriod(id); setRange(null); setRangeInputs({ start: null, end: null }); setSelected(null); setShowRange(false) },
+          }, label)),
+          dsh && h('button', {
+            key: 'custom', type: 'button', 'aria-pressed': period === 'custom' || showRange,
+            onClick: () => setShowRange(value => !value),
+          }, '自定义')),
+        dsh
+          ? h('div', { className: 'kode-token-actions' },
+            h('button', { type: 'button', className: 'kode-token-info-btn', 'aria-label': '统计说明', 'data-kode-hud': infoHudText, title: infoHudText }, 'ⓘ'),
+            h('button', { className: 'kode-token-refresh', type: 'button', disabled: loading, onClick: () => setRefresh(value => value + 1) }, '刷新'),
+            h('button', { type: 'button', className: 'kode-token-close', 'aria-label': '收起 token 统计', onClick: () => { setOpen(false); trigger.current?.focus() } }, h(IconCloseOutlineRegular, { size: 14 })))
+          : h('button', { type: 'button', className: 'kode-token-range-toggle', 'aria-expanded': showRange, 'aria-controls': panelId + '-range',
+            'data-custom': period === 'custom', title: rangeLabel, onClick: () => setShowRange(value => !value) }, '自定义区间')),
+      h('div', { id: panelId + '-range', className: 'kode-token-start', role: 'group', 'aria-label': '统计时间范围', hidden: dsh ? !(showRange || period === 'custom') : !showRange },
+        ...[['start', '开始时间', startInput], ['end', '结束时间', endInput]].map(([edge, label, value]) => h('label', { key: edge }, label,
+          h('input', { type: 'datetime-local', step: 1, value, onChange: event => changeRange(edge, event.target.value), 'aria-label': label, 'aria-invalid': !rangeValid || undefined }))),
+        !rangeValid && h('span', { role: 'alert', className: 'kode-token-error' }, '开始时间不能晚于结束时间，结束时间不能晚于当前时间。')),
+      snapshot && !error && (dsh ? renderDshUsageSummary(h, totals, exact) : renderUsageSummary(h, totals, exact)),
+      !dsh && renderQuota(h, quota, quotaFailed, selectQuotaBackend, quotaBackend, snapshot?.rows ?? [], false),
+      error ? h('p', { role: 'alert', className: 'kode-token-error' }, error, ' ', h('button', { type: 'button', onClick: () => setRefresh(value => value + 1) }, '重试')) : !snapshot ? h('p', { role: 'status' }, '正在读取 CLI 历史…') : h(react.Fragment, null,
+        dsh && renderDshTopFilters(h, view.groups, totals.total_tokens, dimension, selected, id => {
+          setDimension(id)
+          setSelected(null)
+        }, toggle, exact, quota),
+        (!dsh || activeVisualMode === 'area') && (snapshot.timeline ? h('div', { className: 'kode-token-visuals' },
+          renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, unit, startLabel, endLabel, chartTime, rangeStart, rangeEnd, exact, dualModeToggle),
+          desktopActivity) : h('p', { className: 'kode-token-error', role: 'status' }, '此主机需更新 Kode 服务后才能显示分维度堆积统计。')),
+        dsh && activeVisualMode === 'dots' && (snapshot.timeline
+          ? h('section', { className: 'kode-token-visuals kode-token-dots-card' },
+            h('div', { className: 'kode-island-section-head' },
+              h('span', { className: 'kode-token-chart-meta', title: rangeLabel }, `${timeline.length} 个${unit}点 · 峰值 ${usageNumber(view.max)}`),
+              dualModeToggle),
+            h(IslandHistory, { key: `dsh-${bucketPeriod}-${range?.since ?? 'preset'}-${range?.until ?? 'present'}`, react, desktopRead: desktop?.readUsage,
+              end: range?.until ?? null, dimension, selected, refresh, format: usageNumber, active: open,
+              period: bucketPeriod, timeline, viewMax: view.max, exact, chartTime, inline: true }))
+          : h('p', { className: 'kode-token-error', role: 'status' }, '此主机需更新 Kode 服务后才能显示历史点阵。')),
+        !dsh && renderUsageBreakdown(h, view.groups, rows, totals.total_tokens, dimension, selected, id => {
+          setDimension(id)
+          setSelected(null)
+        }, toggle, exact, true),
+        !dsh && h(IslandHistory, { react, desktopRead: desktop?.readUsage, end: range?.until ?? null, dimension, selected, refresh, format: usageNumber, active: open,
+          period: 'today', timeline: null, viewMax: view.max, exact, chartTime }),
+        !dsh && h(IslandRawDetails, { react, snapshot, dimension, selected, backendNames: usageBackendNames, format: usageNumber }),
+        dsh && h('details', { className: 'kode-token-disclosure kode-token-table-drawer' },
+          h('summary', null, '用量明细表', h('small', null, `${dimensionLabel} · ${rows.length} 项`)),
+          renderUsageTable(h, rows, totals.total_tokens, dimension, selected, exact),
+          h(IslandRawDetails, { react, snapshot, dimension, selected, backendNames: usageBackendNames, format: usageNumber })),
+        snapshot.warnings?.length > 0 && h('details', { className: 'kode-token-disclosure' },
+          h('summary', null, '统计状态', h('small', null, snapshot.warnings.length + ' 条提示')),
+          ...snapshot.warnings.map((warning, i) => h('p', { key: i, className: 'kode-token-error' }, warning)))),
+      !dsh && h('footer', null, '每 30 秒更新 · CLI 历史统计，不等同于当前对话上下文占用')),
+    dsh && hudState && h('div', { className: 'kode-island-hud', role: 'tooltip', style: { left: hudState.left + 'px', top: hudState.top + 'px' } },
+      ...hudState.text.split('\n').map((line, index) => h('div', { key: index, className: index === 0 ? 'kode-island-hud-title' : 'kode-island-hud-line' }, line))))
+  return !enabled ? null : nativeWindow ? react_dom.createPortal(h(react.Fragment, null, h('style', { 'data-kode-native-island': '' }, (document.querySelector('[data-kode-workbench]')?.textContent ?? '') + nativeIslandStyle + dshNativeIslandStyle), content), nativeWindow.document.body) : content
+}
+
+const usageIslandStyle = ".kode-token-rail{--island-green:#88e5b2;--island-cyan:#78cef2;--island-text:#f5f5f7;--island-muted:#a4a8b0;--island-line:#292d32;position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:220;display:flex;justify-content:center;pointer-events:none;width:min(400px,calc(100vw - 24px));height:0;color-scheme:dark;-webkit-app-region:no-drag}\n.kode-token-notch{position:relative;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:18px;width:min(250px,calc(100vw - 152px));height:34px;padding:0 13px;border:0;border-radius:0 0 16px 16px;background:#050608;color:var(--island-text);font:inherit;font-size:11px;cursor:pointer;pointer-events:auto;box-shadow:0 3px 8px #0002;font-variant-numeric:tabular-nums;transition:height 180ms cubic-bezier(.2,.78,.22,1),background 120ms}\n.kode-island-host{display:flex;align-items:center;gap:6px;white-space:nowrap;color:#d7dbe2;font-weight:500}\n.kode-island-host>i{width:6px;height:6px;border-radius:50%;corner-shape:round;flex-shrink:0;background:#858c98}\n.kode-island-host>i[data-state=ongoing]{background:#5b8def}\n.kode-island-host>i[data-state=done]{background:#65c799}\n.kode-island-host>i[data-state=awaiting]{background:#f0bd55}\n.kode-island-usage{display:flex;align-items:baseline;gap:6px;min-width:0;margin-left:auto;white-space:nowrap}\n.kode-island-usage strong{color:var(--island-green);font-size:13px;font-weight:650}\n.kode-island-usage>span{color:var(--island-muted);font-size:9px}\n.kode-token-notch>svg{color:var(--island-muted);flex-shrink:0}\n.kode-token-notch:hover{height:38px;background:#111418}\n.kode-token-notch:focus-visible,.kode-token-panel button:focus-visible{outline:2px solid var(--island-cyan);outline-offset:3px}\n.kode-token-panel{box-sizing:border-box;position:absolute;top:0;left:50%;translate:-50% 0;width:min(400px,100%);max-height:calc(100dvh - 24px);overflow:auto;padding:38px 14px 10px;border:1px solid var(--island-line);border-top:0;border-radius:0 0 22px 22px;background:#090b0e;color:var(--island-text);box-shadow:0 12px 36px #0006;pointer-events:auto;font-size:12px;line-height:1.4;scrollbar-width:thin;scrollbar-color:#41464e transparent;transform-origin:50% 0;animation:kode-island-unfold 340ms cubic-bezier(.2,.78,.22,1) both;font-variant-numeric:tabular-nums}\n.kode-token-panel[data-open=false]{pointer-events:none;animation:kode-island-fold 280ms cubic-bezier(.45,0,.75,.2) both}\n.kode-token-panel::selection{background:#285248;color:#fff}\n.kode-token-panel header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--island-line)}\n.kode-token-panel header>strong{font-size:13px;font-weight:650}\n.kode-token-actions{display:flex;align-items:center;gap:4px}\n.kode-token-close{display:grid;place-items:center;width:26px;height:24px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--island-muted);cursor:pointer}\n.kode-token-close:hover{color:var(--island-text);background:#1c2026}\n.kode-token-toolbar{display:flex;justify-content:space-between;align-items:center;gap:6px;margin:7px 0 10px}\n.kode-token-periods{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--island-line);border-radius:6px;background:#0e1115}\n.kode-token-periods button,.kode-token-range-toggle,.kode-token-refresh{padding:4px 8px;border:0;border-radius:4px;background:transparent;color:var(--island-muted);font:inherit;font-size:11px;line-height:1.3;white-space:nowrap;cursor:pointer}\n.kode-token-periods button:hover,.kode-token-range-toggle:hover,.kode-token-refresh:hover{color:var(--island-text)}\n.kode-token-periods button[aria-pressed=true]{color:var(--island-text);background:#262b32}\n.kode-token-range-toggle[data-custom=true],.kode-token-range-toggle[aria-expanded=true]{color:var(--island-green)}\n.kode-token-refresh:disabled{opacity:.55;cursor:wait}\n.kode-island-section-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 5px}\n.kode-island-section-head h3{margin:0;color:var(--island-text);font-weight:600;font-size:11px}\n.kode-island-section-head>span,.kode-token-chart-meta{color:var(--island-muted);font-size:10px}\n.kode-token-summary,.kode-quota,.kode-token-stack{padding:8px 0;border-bottom:1px solid var(--island-line)}\n.kode-token-summary{padding-top:0}\n.kode-token-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin:0}\n.kode-token-totals>div{min-width:0;padding-inline:8px;border-inline-start:1px solid var(--island-line)}\n.kode-token-totals>div:nth-child(-n+2){border:0;padding-inline-start:0}\n.kode-token-totals dt{color:var(--island-muted);font-size:10px}\n.kode-token-totals dd{margin:1px 0 0;font-size:13px;font-weight:600;white-space:nowrap}\n.kode-token-totals .kode-token-total{grid-column:1/-1;display:flex;align-items:baseline;justify-content:space-between;flex-direction:row-reverse;gap:6px;margin-bottom:6px;padding:0}\n.kode-token-total>dd{margin:0;color:var(--island-text);font-size:25px;font-weight:650;letter-spacing:-.025em;line-height:1.15}\n.kode-token-total>dt{white-space:nowrap}\n.kode-token-totals [data-metric] dt::before{content:\"\";display:inline-block;width:6px;height:6px;margin-inline-end:5px;border-radius:1px;background:var(--metric-color)}\n.kode-token-totals [data-metric=input_tokens]{--metric-color:var(--island-cyan)}\n.kode-token-totals [data-metric=output_tokens]{--metric-color:var(--island-green)}\n.kode-token-totals [data-metric=cached_tokens]{--metric-color:#bdabff}\n.kode-token-trend svg{display:block;width:100%;height:60px;overflow:visible}\n.kode-token-axis{stroke:var(--island-line);fill:none}\n.kode-token-trend polygon{fill:#78cef215}\n.kode-token-trend polyline{stroke:var(--island-cyan);stroke-width:1.5;fill:none;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}\n.kode-token-trend>div{display:flex;justify-content:space-between;margin-top:5px;font-size:9px;color:var(--island-muted)}\n.kode-token-days{display:grid;grid-template-rows:repeat(7,7px);grid-auto-flow:column;grid-auto-columns:7px;justify-content:space-between;gap:2px}\n.kode-token-days span{width:7px;height:7px;border-radius:2px;background:#20272b}\n.kode-token-days [data-level=\"1\"]{background:#254a3b}\n.kode-token-days [data-level=\"2\"]{background:#3e7c5c}\n.kode-token-days [data-level=\"3\"]{background:#62b885}\n.kode-token-days [data-level=\"4\"]{background:var(--island-green)}\n.kode-token-table-scroll{overflow-x:auto;max-height:260px;scrollbar-width:thin}\n.kode-token-panel table{width:100%;border-collapse:collapse;text-align:right;font-size:11px}\n.kode-token-panel th,.kode-token-panel td{padding:5px 3px;border-bottom:1px solid var(--island-line);white-space:nowrap;font-weight:400}\n.kode-token-panel th:first-child{text-align:left;max-width:225px;overflow:hidden;text-overflow:ellipsis;color:var(--island-text)}\n.kode-token-panel thead{position:sticky;top:0;background:#090b0e;color:var(--island-muted);font-size:10px}\n.kode-token-panel th small{display:block;margin-top:1px;color:var(--island-muted);font-size:10px}\n.kode-token-panel tbody td:last-child{color:var(--island-green);font-weight:550}\n.kode-token-model-note{font-size:10px;color:var(--island-muted);margin:10px 0 0}\n.kode-token-panel footer{padding-top:8px;font-size:10px;line-height:1.6;color:var(--island-muted)}\n.kode-token-empty{padding:3px 0;color:var(--island-muted)}\n.kode-token-error{color:#ffaaa6;line-height:1.6}\n.kode-token-error button{font:inherit;color:inherit;border:0;background:transparent;cursor:pointer;text-decoration:underline;text-underline-offset:3px}\n@keyframes kode-island-unfold{from{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}\n70%{opacity:1;transform:scale(1.008,1.012)}\nto{opacity:1;transform:scale(1)}\n}\n@keyframes kode-island-fold{from{opacity:1;transform:scale(1)}\nto{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}\n}\n@media(prefers-reduced-motion:reduce){.kode-token-panel,.kode-token-panel[data-open=false]{animation:none}\n.kode-token-notch{transition:none}\n}\n@media(max-width:480px){.kode-token-notch{width:200px;height:32px}\n.kode-token-panel{padding-inline:12px}\n.kode-token-days{justify-content:start;gap:3px}\n.kode-token-panel th:first-child{max-width:130px}\n}\n\n.kode-token-dimensions{display:flex;align-items:center;gap:4px;margin:0 0 5px}\n.kode-token-dimensions button,.kode-token-filters button{font:inherit;font-size:12px;cursor:pointer;border:1px solid var(--island-line);border-radius:5px;background:#13171d;color:var(--island-muted);padding:3px 7px}\n.kode-token-dimensions button[aria-pressed=true]{color:var(--island-green);background:#1c3028;border-color:#486c59}\n.kode-token-dimensions .kode-token-select-all{margin-left:auto;border-color:transparent;background:transparent}\n.kode-token-filters{display:flex;flex-wrap:wrap;gap:4px;max-height:104px;overflow:auto;margin-bottom:5px;padding:2px}\n.kode-token-filters button{display:flex;align-items:center;gap:6px;max-width:100%;opacity:.5}\n.kode-token-filters button[aria-pressed=true]{color:var(--island-text);opacity:1;border-color:#555e6a}\n.kode-token-filters button:hover{background:#242b33;opacity:1}\n.kode-token-filters button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-token-filters>button>i{width:8px;height:8px;border-radius:2px;flex-shrink:0}\n.kode-token-filters strong{font-size:11px;font-weight:500;color:var(--island-muted)}\n.kode-token-stack svg{display:block;width:100%;height:82px;overflow:hidden}\n.kode-token-start{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:5px;margin:0 0 8px}\n.kode-token-start[hidden]{display:none}\n.kode-token-start label{min-width:0;display:grid;gap:3px;font-size:10px;color:var(--island-muted)}\n.kode-token-start input{box-sizing:border-box;width:100%;min-width:0;min-height:26px;border:1px solid #48515d;border-radius:5px;background:#171c23;color:var(--island-text);font:inherit;font-size:11px;padding:3px 5px}\n.kode-token-start .kode-token-error{grid-column:1/-1}\n.kode-token-start input:focus-visible{outline:2px solid var(--island-cyan);outline-offset:2px}\n.kode-token-chart-labels{display:flex;justify-content:space-between;color:var(--island-muted);font-size:10px}\n.kode-token-chart-legend{display:flex;gap:8px;list-style:none;margin:4px 0 0;padding:0;color:var(--island-muted);font-size:10px}\n.kode-token-chart-legend li{display:flex;align-items:center;gap:4px;min-width:0}\n.kode-token-chart-legend li>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-token-chart-legend i{width:6px;height:6px;border-radius:1px;flex:none}\n.kode-token-activity{display:flex;flex-wrap:wrap;gap:4px;max-height:100px;overflow:auto}\n.kode-token-activity span{display:grid;place-items:center;min-width:24px;height:22px;padding:0 3px;border-radius:4px;background:#20272b;color:var(--island-muted);font-size:9px;font-variant-numeric:tabular-nums}\n.kode-token-activity [data-level=\"1\"]{background:#254a3b;color:#d1f4df}\n.kode-token-activity [data-level=\"2\"]{background:#356348;color:#e0ffe9}\n.kode-token-activity [data-level=\"3\"]{background:#62b885;color:#07150d}\n.kode-token-activity [data-level=\"4\"]{background:var(--island-green);color:#07150d}\n\n.kode-token-panel .kode-quota-table{table-layout:fixed;border-collapse:separate;border-spacing:0;text-align:left;font-size:11px}\n.kode-quota-name-col{width:29%}\n.kode-token-panel .kode-quota-table th,.kode-token-panel .kode-quota-table td{border:0;padding:3px 5px;vertical-align:middle}\n.kode-token-panel .kode-quota-table th:first-child{max-width:0;padding-inline-start:0}\n.kode-token-panel .kode-quota-table th[scope=row]{overflow:hidden;text-overflow:ellipsis;color:var(--island-muted)}\n.kode-token-panel .kode-quota-table thead{position:static;background:transparent;color:var(--island-muted);font-size:10px}\n.kode-token-panel .kode-quota-table thead th:first-child{color:var(--island-muted)}\n.kode-token-panel .kode-quota-table tbody td{font-weight:400}\n.kode-token-panel .kode-quota-table .kode-quota-account th{border-top:1px solid var(--island-line);padding:4px 0 1px;max-width:none}\n.kode-quota-account th>div{display:flex;align-items:baseline;gap:6px;min-width:0}\n.kode-quota-account button{padding:2px 0;border:0;background:transparent;color:inherit;font:inherit;font-weight:650;cursor:pointer;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-quota-account button:hover,.kode-quota-account button[aria-pressed=true]{color:var(--island-green)}\n.kode-token-panel .kode-quota-account small,.kode-quota-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-quota-meta{margin-inline-start:auto}\n.kode-quota-reading{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-areas:\"value reset\" \"bar bar\";align-items:baseline;column-gap:4px;row-gap:2px;line-height:1.1;--quota-color:var(--island-green)}\n.kode-quota-reading[data-level=warning]{--quota-color:#f1cd78}\n.kode-quota-reading[data-level=critical]{--quota-color:#ed998e}\n.kode-quota-reading strong{grid-area:value;color:var(--quota-color);font-size:11px;font-weight:650}\n.kode-quota-reset{grid-area:reset;justify-self:end;color:var(--island-muted);font-size:10px;white-space:nowrap}\n.kode-quota-bar{grid-area:bar;display:block;width:100%;max-width:160px;height:3px;border-radius:2px;background:#272d33;overflow:hidden}\n.kode-quota-bar::before{content:\"\";display:block;width:var(--quota-remaining);height:100%;border-radius:inherit;background:var(--quota-color)}\n.kode-token-panel .kode-quota-table .kode-quota-note,.kode-quota-note,.kode-quota-missing{color:var(--island-muted);font-size:10px}\n.kode-quota p{margin:4px 0}\n@media(max-width:350px){\n  .kode-quota-reset{justify-self:start}\n  .kode-quota-reading{grid-template-columns:minmax(0,1fr);grid-template-areas:\"value\" \"reset\" \"bar\"}\n}\n.kode-quota-alert{position:absolute;top:3px;right:8px;width:5px;height:5px;border-radius:50%;corner-shape:round;background:#f1cd78}\n.kode-quota-alert[data-critical=true]{background:#ed998e}\n\n.kode-token-disclosure{border-bottom:1px solid var(--island-line);padding:0 0 2px;font-size:11px}\n.kode-token-disclosure[open]{padding-bottom:7px}\n.kode-token-disclosure summary{padding:5px 0 4px;cursor:pointer;font-weight:550}\n.kode-token-disclosure summary::marker{color:var(--island-muted)}\n.kode-token-disclosure summary>small{float:inline-end;color:var(--island-muted);font-size:10px;font-weight:400}\n.kode-token-disclosure summary:focus-visible{outline:2px solid var(--island-cyan)}\n.kode-token-history-charts{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-items:end}\n.kode-token-history-charts h3{margin:0 0 8px;color:var(--island-muted);font-size:11px;font-weight:500}\n.kode-token-group-mode{border:1px solid var(--island-line);border-radius:6px;padding:4px 8px;margin:0 0 5px;font:inherit;background:transparent;color:var(--island-muted);cursor:pointer}\n.kode-token-group-mode[aria-pressed=true]{background:#20272b;color:var(--island-text)}\n.kode-token-detail-group{background:#161b21}\n.kode-token-disclosure>small{display:block;color:var(--island-muted);margin-top:6px}\n@media(max-width:280px){.kode-token-panel{padding-inline:8px}.kode-token-periods button,.kode-token-range-toggle{padding-inline:5px}}\n\n/* DSH Custom CLI Avatar + Unified Circular Status Dot + External C2 Concentric Halo */\n.kode-cli-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;width:var(--kode-av-size,16px);height:var(--kode-av-size,16px);border-radius:50%;corner-shape:round;flex-shrink:0;overflow:visible}\n.kode-cli-avatar-art{width:100%;height:100%;border-radius:50%;corner-shape:round;overflow:hidden;display:flex;align-items:center;justify-content:center;background:#171d26;box-shadow:inset 0 0 0 .5px #ffffff26}\n.kode-cli-avatar-art img{width:80%;height:80%;object-fit:contain;display:block}\n.kode-cli-avatar[data-custom=true] .kode-cli-avatar-art img{width:100%;height:100%;object-fit:cover}\n.kode-cli-avatar-monogram{font-size:8px;font-weight:700;color:#dce3ee;letter-spacing:-.02em;line-height:1}\n.kode-cli-dot{position:absolute;right:-2px;bottom:-2px;width:6.5px;height:6.5px;border-radius:50%;corner-shape:round;background:#5fe3b1;box-shadow:0 0 0 1.5px var(--kode-dot-seam,#10141b);z-index:2;pointer-events:none}\n.kode-cli-dot[data-level=warning]{background:#f4c152}\n.kode-cli-dot[data-level=critical]{background:#ff5f57}\n.kode-cli-dot[data-level=muted]{background:#6a7280}\n\n.kode-island-quota-halos{display:inline-flex;align-items:center;gap:5px}\n.kode-c2-halo{position:relative;display:inline-flex;align-items:center;justify-content:center;width:23px;height:23px;border-radius:50%;corner-shape:round;flex-shrink:0;transition:transform 130ms,box-shadow 130ms}\n.kode-c2-halo:hover{transform:scale(1.08)}\n.kode-c2-halo[data-selected=true]{box-shadow:0 0 0 1.5px #5fe3b1a6}\n.kode-c2-svg{display:block;overflow:visible}\n.kode-c2-halo>.kode-cli-avatar{position:absolute;inset:0;margin:auto}\n\n/* Stacked Token Readout: strong total on top, micro period label directly below */\n.kode-island-token-stack{display:inline-flex;flex-direction:column;align-items:flex-end;justify-content:center;line-height:1;gap:1.5px;flex-shrink:0}\n.kode-island-token-stack strong{color:var(--island-green);font-size:11.5px;font-weight:700;letter-spacing:-.02em}\n.kode-island-token-stack .kode-island-period-label{color:var(--island-muted);font-size:8px;font-weight:500;letter-spacing:.02em;line-height:1}\n\n/* DSH's high-density panel: C2 symmetrical notch + N1 avatar quota tabs + large 4-dim summary + top filters + smooth dual chart + pull-down table */\n.kode-token-rail[data-dsh=true]{width:min(580px,calc(100vw - 20px))}\n.kode-token-rail[data-dsh=true] .kode-token-notch{min-width:250px;width:max-content;max-width:calc(100vw - 20px);gap:6px;padding:0 11px}\n.kode-token-rail[data-dsh=true] .kode-island-host{gap:5px}\n.kode-token-rail[data-dsh=true] .kode-island-usage{align-items:center;gap:5px}\n.kode-token-rail[data-dsh=true] .kode-token-panel{left:0;translate:none;width:100%;max-height:calc(100dvh - 20px);padding:44px 16px 14px;font-size:12.5px;line-height:1.35}\n.kode-token-rail[data-dsh=true] .kode-token-toolbar{margin:0 0 8px;gap:6px}\n.kode-token-rail[data-dsh=true] .kode-token-periods{gap:2px;margin:0;padding:2px;border-radius:8px}\n.kode-token-rail[data-dsh=true] .kode-token-periods button,.kode-token-rail[data-dsh=true] .kode-token-refresh{padding:4px 10px;font-size:11.5px;border-radius:6px}\n.kode-token-rail[data-dsh=true] .kode-token-periods button[aria-pressed=true]{box-shadow:0 1px 3px #0004}\n.kode-token-info-btn{display:inline-grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--island-muted);font-size:13px;cursor:help}\n.kode-token-info-btn:hover{color:var(--island-text);background:#1c2026}\n.kode-token-rail[data-dsh=true] .kode-token-close{width:26px;height:26px;border-radius:7px}\n\n/* Internal N1: Custom Avatar Tabs + Depleting Linear Pacing Progress Bars (Zero Rings Inside!) */\n.kode-token-rail[data-dsh=true] .kode-quota-n1{padding:8px 10px;margin:0 0 10px;border:1px solid var(--island-line);border-radius:11px;background:#0e1218}\n.kode-n1-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding-bottom:7px;margin-bottom:7px;border-bottom:1px solid #1e242d}\n.kode-n1-tab{--kode-dot-seam:#121720;display:inline-flex;align-items:center;gap:6px;padding:3.5px 8px 3.5px 5px;border:1px solid transparent;border-radius:7px;background:#121720;color:var(--island-muted);font:inherit;font-size:11.5px;font-weight:550;cursor:pointer;transition:background 120ms,border-color 120ms,color 120ms}\n.kode-n1-tab:hover{color:var(--island-text);background:#18202c}\n.kode-n1-tab[aria-selected=true]{--kode-dot-seam:#182622;color:var(--island-text);background:#182622;border-color:#355949}\n.kode-n1-tab[data-filtered=true]{box-shadow:inset 0 0 0 1px #5fe3b166}\n.kode-n1-tab-all{margin-left:auto;padding-inline:8px;font-size:11px}\n.kode-n1-detail-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:10.5px;color:var(--island-muted)}\n.kode-n1-account-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-n1-filter-btn{padding:2px 7px;border:1px solid var(--island-line);border-radius:5px;background:#141a23;color:var(--island-muted);font:inherit;font-size:10.5px;white-space:nowrap;cursor:pointer}\n.kode-n1-filter-btn:hover{color:var(--island-text);border-color:#444e5c}\n.kode-n1-filter-btn[aria-pressed=true]{color:var(--island-green);background:#192c24;border-color:#3e6854}\n.kode-n1-meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:7px 12px}\n.kode-pace-meter{--pace-color:#5fe3b1;display:grid;gap:3.5px;min-width:0}\n.kode-pace-meter[data-level=warning]{--pace-color:#f4c152}\n.kode-pace-meter[data-level=critical]{--pace-color:#ff5f57}\n.kode-pace-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;font-size:11px}\n.kode-pace-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d6dce6;font-weight:550}\n.kode-pace-meta{display:inline-flex;align-items:baseline;gap:5px;flex-shrink:0}\n.kode-pace-value{color:var(--pace-color);font-size:11px;font-weight:700}\n.kode-pace-reset{color:var(--island-muted);font-size:10px}\n.kode-pace-track{position:relative;display:block;width:100%;height:5px;border-radius:999px;background:#222832;overflow:visible}\n.kode-pace-fill{display:block;height:100%;border-radius:999px;background:var(--pace-color);transition:width 180ms}\n.kode-pace-tick{position:absolute;top:-2px;bottom:-2px;width:1.5px;border-radius:1px;background:#ffffffd9;box-shadow:0 0 2px #000c;pointer-events:none}\n.kode-n1-all-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,168px),1fr));gap:6px}\n.kode-n1-mini-card{--kode-dot-seam:#141a22;display:grid;gap:4px;padding:7px 8px;border:1px solid #222934;border-radius:8px;background:#141a22;color:var(--island-text);font:inherit;text-align:left;cursor:pointer}\n.kode-n1-mini-card:hover{border-color:#3a4656;background:#18202a}\n.kode-n1-mini-head{display:flex;align-items:center;gap:5px;min-width:0;font-size:11px}\n.kode-n1-mini-head strong{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-n1-mini-head small{margin-left:auto;color:var(--island-muted);font-size:9.5px;white-space:nowrap}\n.kode-n1-mini-row{--pace-color:#5fe3b1;display:grid;grid-template-columns:minmax(32px,auto) minmax(0,1fr) auto;align-items:center;gap:5px;font-size:10px;color:var(--island-muted)}\n.kode-n1-mini-row[data-level=warning]{--pace-color:#f4c152}\n.kode-n1-mini-row[data-level=critical]{--pace-color:#ff5f57}\n.kode-n1-mini-row>span:first-child{max-width:64px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-n1-mini-track{display:block;height:3.5px;border-radius:999px;background:#242b36;overflow:hidden}\n.kode-n1-mini-track>i{display:block;height:100%;border-radius:inherit;background:var(--pace-color)}\n.kode-n1-mini-row>b{color:var(--pace-color);font-weight:650}\n\n/* Preserve Original Large 4-Dimension Token Summary Card */\n.kode-token-rail[data-dsh=true] .kode-token-totals{grid-template-columns:1.3fr repeat(3,minmax(0,1fr));margin:0 0 10px;border:1px solid var(--island-line);border-radius:11px;background:#111419;overflow:hidden}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div{padding:11px 13px;border:0;border-right:1px solid var(--island-line);min-width:0}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:last-child{border-right:0}\n.kode-token-rail[data-dsh=true] .kode-token-totals dt{font-size:11px;color:var(--island-muted)}\n.kode-token-rail[data-dsh=true] .kode-token-totals dt::before{display:none}\n.kode-token-rail[data-dsh=true] .kode-token-totals dd{margin:6px 0 0;font-size:17px;font-weight:550;white-space:nowrap}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child{display:block;margin:0;padding:11px 13px;border-right:1px solid var(--island-line)}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child dd{margin:6px 0 0;color:var(--island-green);font-size:22px;font-weight:650;letter-spacing:-.03em}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child dt{white-space:normal}\n\n/* Top-Placed DSH Filter Hierarchy: Agent / Model / Device -> Specific Chips */\n.kode-dsh-filter-head{margin:0 0 8px}\n.kode-token-rail[data-dsh=true] .kode-token-dimensions{gap:4px;margin:0 0 6px}\n.kode-token-rail[data-dsh=true] .kode-token-dimensions button,.kode-token-rail[data-dsh=true] .kode-token-filters button{font-size:11.5px;border-radius:6px;padding:4px 8px}\n.kode-token-rail[data-dsh=true] .kode-token-filters{gap:5px;max-height:94px;margin-bottom:0;padding:1px}\n\n/* Dual Visual Container: Smooth Rounded Stacked Area & Full-Width Dot Matrix */\n.kode-token-vis-switch{display:inline-flex;gap:1px;padding:1.5px;border:1px solid var(--island-line);border-radius:6px;background:#0d1015}\n.kode-token-vis-switch button{padding:2px 8px;border:0;border-radius:4.5px;background:transparent;color:var(--island-muted);font:inherit;font-size:10.5px;cursor:pointer}\n.kode-token-vis-switch button:hover{color:var(--island-text)}\n.kode-token-vis-switch button[aria-pressed=true]{color:var(--island-text);background:#252b34}\n.kode-token-rail[data-dsh=true] .kode-token-visuals{margin:0 0 8px;padding:8px 10px;border:1px solid var(--island-line);border-radius:10px;background:#0d1117}\n.kode-token-rail[data-dsh=true] .kode-token-stack{padding:0;border-bottom:0}\n.kode-token-rail[data-dsh=true] .kode-token-stack svg{height:98px}\n.kode-token-rail[data-dsh=true] .kode-token-start{display:flex;align-items:flex-end;flex-wrap:wrap;gap:6px;margin:0 0 10px}\n.kode-token-rail[data-dsh=true] .kode-token-start[hidden]{display:none}\n.kode-token-rail[data-dsh=true] .kode-token-start label{flex:1;min-width:0;gap:3px;font-size:10.5px}\n.kode-token-rail[data-dsh=true] .kode-token-start input{min-height:28px;border-radius:6px;font-size:11.5px;padding:3px 7px}\n.kode-token-rail[data-dsh=true] .kode-token-start .kode-token-error{width:100%}\n\n/* Full-Width Dot Matrix inside DSH (no cramped postage-stamp centering or side stats) */\n.kode-token-period-chart{width:fit-content;min-width:min(160px,100%);max-width:100%;margin:0 auto}\n.kode-token-rail[data-dsh=true] .kode-token-period-chart{width:100%;margin:0}\n.kode-token-period-days{display:grid;grid-template-rows:repeat(7,10px);grid-auto-flow:column;grid-auto-columns:10px;justify-content:center;gap:5px;align-items:center;overflow-x:auto;padding:6px 1px;scrollbar-width:thin}\n.kode-token-rail[data-dsh=true] .kode-token-period-days{grid-template-rows:none;grid-auto-flow:row;grid-template-columns:repeat(auto-fill,minmax(16px,1fr));gap:4px;padding:4px 0 6px}\n.kode-token-period-days[data-period=all]{grid-template-rows:repeat(3,10px)}\n.kode-token-rail[data-dsh=true] .kode-token-period-days[data-period=all]{grid-template-rows:none;grid-template-columns:repeat(auto-fill,minmax(22px,1fr))}\n.kode-token-period-days span{display:block;justify-self:center;width:10px;height:10px;border-radius:3px;background:#20272b}\n.kode-token-rail[data-dsh=true] .kode-token-period-days span{width:100%;height:14px;border-radius:3.5px}\n.kode-token-period-days [data-level=\"1\"]{background:#254a3b}\n.kode-token-period-days [data-level=\"2\"]{background:#3e7c5c}\n.kode-token-period-days [data-level=\"3\"]{background:#62b885}\n.kode-token-period-days [data-level=\"4\"]{background:var(--island-green)}\n.kode-token-period-history>small{display:block;color:var(--island-muted);margin-top:6px}\n\n/* Bottom Pull-Down Breakdown Table Drawer */\n.kode-token-rail[data-dsh=true] th,.kode-token-rail[data-dsh=true] td{padding:6px 5px}\n.kode-token-rail[data-dsh=true] th small{margin-top:2px}\n.kode-token-rail[data-dsh=true] .kode-token-disclosure{border-top:1px solid var(--island-line);border-bottom:0;margin:4px 0 0;padding:0;font-size:11.5px}\n.kode-token-rail[data-dsh=true] .kode-token-disclosure summary{padding:7px 2px}\n.kode-token-rail[data-dsh=true] .kode-token-table-drawer>.kode-token-disclosure{margin-top:6px}\n.kode-token-rail[data-dsh=true] .kode-token-empty{padding:8px 0}\n\n/* Floating Hover HUD Tooltip */\n.kode-island-hud{position:absolute;z-index:260;width:244px;max-width:calc(100% - 16px);padding:8px 10px;border:1px solid #353e4c;border-radius:9px;background:#0d1118f2;backdrop-filter:blur(10px);color:var(--island-text);box-shadow:0 10px 28px #0009;font-size:11px;line-height:1.45;pointer-events:none;font-variant-numeric:tabular-nums}\n.kode-island-hud-title{font-weight:650;color:#fff;margin-bottom:2px}\n.kode-island-hud-line{color:#b8c0cc}\n\n@media(max-width:480px){\n  .kode-token-rail[data-dsh=true] .kode-token-panel{padding:42px 12px 12px}\n  .kode-token-rail[data-dsh=true] .kode-token-totals{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .kode-token-rail[data-dsh=true] .kode-token-totals>div:nth-child(2){border-right:0}\n  .kode-token-rail[data-dsh=true] .kode-token-totals>div:nth-child(-n+2){border-bottom:1px solid var(--island-line)}\n  .kode-n1-meters{grid-template-columns:minmax(0,1fr)}\n}\n"
+/** Chat host bindings for the shared usage island and legacy header jobs. */
+const KodeTokenIsland = (...args) => renderUsageIsland(react, react_dom, _deepseek_ai_dsh_client_ui_primitives, ...args)
 
 function placeWorkbenchJobs(ctx) {
   const actions = 'conversation.session.header.actions'
@@ -5598,264 +6683,17 @@ function placeWorkbenchJobs(ctx) {
     return () => { unsubscribe(); restore() }
   })
 }
-function usageNumber(value) {
-  if (!Number.isFinite(value)) return '—'
-  return new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
-}
-function usageTableRows(snapshot) {
-  return [...(snapshot?.rows ?? [])].sort((a, b) => b.total_tokens - a.total_tokens)
-}
-const usagePalette = ['#88e5b2', '#78b8ff', '#e6a58b', '#bdabff', '#f1cd78', '#ef96bd', '#63d5d1', '#d5b899']
-const usageDimensions = { backend: 'Agent', model: '模型', source: '设备' }
-function quotaResetLabel(at, now = Date.now()) {
-  if (!Number.isFinite(at)) return ''
-  if (at <= now) return '重置中'
-  const m = Math.floor((at-now)/60000)
-  return m < 1 ? '<1m' : m >= 1440 ? Math.floor(m/1440)+'d '+Math.floor(m%1440/60)+'h' : m >= 60 ? Math.floor(m/60)+'h '+m%60+'m' : m+'m'
-}
-const usageBackendNames = {codex:'Codex',tcodex:'TCodex',claude:'Claude',tclaude:'TClaude','claude-internal':'Claude Int',codebuddy:'CodeBuddy',antigravity:'Antigravity',agy:'Antigravity',cursor:'Cursor',dsh:'DSH',opencode:'OpenCode',gemini:'Gemini',kimi:'Kimi',pi:'Pi',amp:'Amp',copilot:'Copilot',grok:'Grok',kiro:'Kiro',droid:'Droid'}
-function usageGroupRows(rows, dimension) {
-  const groups = new Map()
-  for (const row of rows) {
-    const key = row[dimension] || '未知'
-    let group = groups.get(key)
-    if (!group) { group = { key, input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0 }; groups.set(key, group) }
-    for (const field of ['input_tokens', 'output_tokens', 'cached_tokens', 'total_tokens']) group[field] += row[field] ?? 0
-  }
-  return [...groups.values()].sort((a, b) => b.total_tokens - a.total_tokens || a.key.localeCompare(b.key))
-}
-function usageView(snapshot, period, dimension, selected, now = new Date(), startAt = null) {
-  const names = new Map(dimension === 'source' ? (snapshot?.devices ?? []).map(device => [device.id, device.name]) : [])
-  const groups = usageGroupRows(snapshot?.rows ?? [], dimension).map((row, index) => ({ ...row, label: names.get(row.key) ?? (dimension === "backend" ? usageBackendNames[row.key] : null) ?? row.key, color: usagePalette[index % usagePalette.length] }))
-  const chosen = new Set(selected ?? groups.map(row => row.key)), rows = groups.filter(row => chosen.has(row.key))
-  const totals = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0 }
-  for (const row of rows) for (const field of Object.keys(totals)) totals[field] += row[field]
-  const pad = n => String(n).padStart(2, '0'), dateKey = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-  const buckets = new Map((snapshot?.timeline ?? []).map(bucket => [bucket.date, usageGroupRows(bucket.rows, dimension)]))
-  const keys = []
-  const firstRecord = [...buckets.keys()].sort().find(key => buckets.get(key).some(row => chosen.has(row.key) && row.total_tokens > 0))
-  const startDate = startAt === null ? null : new Date(startAt)
-  let first = firstRecord
-  if (startDate) {
-    first = dateKey(startDate)
-    if (period === 'today') first += `T${pad(startDate.getHours())}:00`
-    else if (period === 'all') first = first.slice(0, 7)
-  }
-  if (first) {
-    const parts = first.split(/[-T:]/).map(Number)
-    const cursor = new Date(parts[0], parts[1] - 1, parts[2] ?? 1, parts[3] ?? 0)
-    while (cursor <= now) {
-      keys.push(period === 'today' ? `${dateKey(cursor)}T${pad(cursor.getHours())}:00` : period === 'month' ? dateKey(cursor) : dateKey(cursor).slice(0, 7))
-      if (period === 'today') cursor.setHours(cursor.getHours() + 1)
-      else if (period === 'month') cursor.setDate(cursor.getDate() + 1)
-      else cursor.setMonth(cursor.getMonth() + 1)
-    }
-  }
-  const timeline = keys.map(key => {
-    const values = new Map((buckets.get(key) ?? []).map(row => [row.key, row.total_tokens]))
-    const layers = rows.map(row => ({ key: row.key, label: row.label, color: row.color, value: values.get(row.key) ?? 0 }))
-    return { key, layers, total: layers.reduce((sum, row) => sum + row.value, 0) }
-  })
-  return { groups, rows, totals, timeline, max: Math.max(1, ...timeline.map(bucket => bucket.total)) }
-}
-function usagePeriod(period, since, now = Date.now()) {
-  if (period !== 'custom') return period
-  const duration = now - since
-  return duration <= 2 * 86400000 ? 'today' : duration <= 120 * 86400000 ? 'month' : 'all'
-}
-function usageAreaPaths(view) {
-  const { timeline, rows, max } = view
-  if (!timeline.length) return []
-  const base = timeline.map(() => 0)
-  return rows.map(row => {
-    const lower = [...base]
-    timeline.forEach((bucket, index) => { base[index] += bucket.layers.find(layer => layer.key === row.key)?.value ?? 0 })
-    const points = values => values.length === 1 ? [[0, 100 - values[0] / max * 88], [560, 100 - values[0] / max * 88]] : values.map((value, index) => [index * 560 / (values.length - 1), 100 - value / max * 88])
-    const upper = points(base), bottom = points(lower).reverse()
-    const line = upper.map(([x, y], index) => `${index ? 'L' : 'M'}${x.toFixed(2)} ${y.toFixed(2)}`).join(' ')
-    const area = line + bottom.map(([x, y]) => ` L${x.toFixed(2)} ${y.toFixed(2)}`).join('') + ' Z'
-    return { key: row.key, label: row.label, color: row.color, line, area }
-  })
-}
-function usageDateTime(value) {
-  const date = new Date(value), pad = n => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-}
-function usageDefaultStart(snapshot, period, end) {
-  const first = (snapshot?.timeline ?? []).find(bucket => bucket.rows.some(row => row.total_tokens > 0))?.date
-  if (first) return new Date(first.length === 7 ? `${first}-01T00:00` : first.length === 10 ? `${first}T00:00` : first).getTime()
-  const start = new Date(end)
-  start.setHours(0, 0, 0, 0)
-  if (period === 'month') start.setDate(1)
-  return period === 'all' ? end : start.getTime()
-}
-function KodeTokenIsland({ activity, appearance } = {}) {
-  const h = react.createElement, { IconChevronDownOutlineRegular, IconCloseOutlineRegular } = _deepseek_ai_dsh_client_ui_primitives
-  const preferences = react.useSyncExternalStore(appearance?.subscribe ?? (() => () => {}), appearance?.getSnapshot ?? (() => defaultIslandAppearance))
-  const enabled = preferences.tokenIsland, tokenPeriod = preferences.tokenPeriod ?? 'today'
-  const followRange = tokenPeriod === 'follow'
-  const status = react.useSyncExternalStore(activity?.subscribe ?? (() => () => {}), activity?.getSnapshot ?? (() => idleIslandActivity))
-  const [open, setOpen] = react.useState(false), [present, setPresent] = react.useState(false), [period, setPeriod] = react.useState(followRange ? 'today' : tokenPeriod)
-  const [dimension, setDimension] = react.useState('backend'), [selected, setSelected] = react.useState(null)
-  const [result, setResult] = react.useState(null), [error, setError] = react.useState(''), [loading, setLoading] = react.useState(false), [refresh, setRefresh] = react.useState(0)
-  const [quota, setQuota] = react.useState(null)
-  react.useEffect(() => {
-    if (!open) return
-    const controller = new AbortController()
-    fetch('/api/kode/model-quota?force=' + (refresh ? '1' : '0'), { credentials: 'same-origin', signal: controller.signal }).then(r=>r.ok?r.json():null).then(v=>{if (!controller.signal.aborted) setQuota(v)}).catch(()=>{})
-    return ()=>controller.abort()
-  }, [open, refresh])
-  const root = react.useRef(null), trigger = react.useRef(null), panelId = react.useId()
-  const [rangeInputs, setRangeInputs] = react.useState({ start: null, end: null }), [range, setRange] = react.useState(null)
-  const [nativeWindow, setNativeWindow] = react.useState(null)
-  react.useEffect(() => { if (followRange) return; setPeriod(tokenPeriod); setRange(null); setRangeInputs({ start: null, end: null }); setSelected(null) }, [tokenPeriod])
-  react.useEffect(() => {
-    if (!enabled) { setNativeWindow(null); setOpen(false); setPresent(false); return }
-    if (!globalThis.kodeDesktop?.island) return
-    const popup = window.open('about:blank', 'kode-token-island', 'popup,width=240,height=28')
-    if (!popup) return
-    try {
-      popup.document.title = 'Kode 用量'
-      setNativeWindow(popup)
-    } catch { popup.close(); return }
-    return () => popup.close()
-  }, [enabled])
-  react.useEffect(() => {
-    if (enabled && nativeWindow) globalThis.kodeDesktop?.resizeIsland({ width: open ? 640 : 240, height: open ? Math.min(820, nativeWindow.screen.availHeight - 32) : 28 })
-  }, [enabled, nativeWindow, open])
-  const bucketPeriod = usagePeriod(period, range?.since, range?.until)
-  const tokenPeriodLabel = { today: '今日', month: '本月', all: '全部', custom: '所选范围' }[followRange ? period : tokenPeriod]
-  const meter = result?.tokenPeriod === tokenPeriod && (!followRange || (result.period === period && result.range === range)) ? result.meter : null
-  react.useEffect(() => {
-    if (open) { setPresent(true); return }
-    const timer = setTimeout(() => setPresent(false), 280)
-    return () => clearTimeout(timer)
-  }, [open])
-  react.useEffect(() => {
-    if (!enabled) return
-    let alive = true, pending = false
-    const controller = new AbortController()
-    const visible = () => !document.hidden || Boolean(nativeWindow && !nativeWindow.closed && !nativeWindow.document.hidden)
-    const load = async () => {
-      if (pending || !visible()) return
-      pending = true; setLoading(true); setError('')
-      try {
-        const read = async (period, start, end) => {
-          const path = `/api/kode/model-usage?scope=devices&period=${period}&timezone_offset_minutes=${-new Date().getTimezoneOffset()}${start == null ? '' : `&since_ms=${start}`}${end == null ? '' : `&until_ms=${end}`}`
-          const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
-          if (response.status === 404) throw new Error('当前 Kode 服务尚未支持 token 统计，请更新后重试。')
-          const value = await response.json()
-          if (!response.ok) throw new Error(value.error ?? '读取 token 统计失败，请重试。')
-          return value
-        }
-        const meterRequest = followRange ? read(bucketPeriod, range?.since, range?.until) : read(tokenPeriod)
-        const snapshotRequest = open && !followRange && (period !== tokenPeriod || range) ? read(bucketPeriod, range?.since, range?.until) : meterRequest
-        const [meterResult, snapshotResult] = await Promise.allSettled([meterRequest, snapshotRequest])
-        if (alive) setResult(prior => ({
-          meter: meterResult.status === 'fulfilled' ? meterResult.value : prior?.tokenPeriod === tokenPeriod && !followRange ? prior.meter : null,
-          tokenPeriod,
-          snapshot: snapshotResult.status === 'fulfilled' ? snapshotResult.value : null,
-          range: open || followRange ? range : null,
-          period: open || followRange ? period : tokenPeriod,
-        }))
-        if (snapshotResult.status === 'rejected') throw snapshotResult.reason
-      } catch (error) { if (alive && !controller.signal.aborted) setError(error.message) }
-      finally { pending = false; if (alive) setLoading(false) }
-    }
-    void load()
-    const timer = setInterval(load, 30000), wake = () => { void load() }
-    document.addEventListener('visibilitychange', wake)
-    nativeWindow?.document.addEventListener('visibilitychange', wake)
-    nativeWindow?.addEventListener('focus', wake)
-    return () => {
-      alive = false; controller.abort(); clearInterval(timer)
-      document.removeEventListener('visibilitychange', wake)
-      nativeWindow?.document.removeEventListener('visibilitychange', wake)
-      nativeWindow?.removeEventListener('focus', wake)
-    }
-  }, [enabled, tokenPeriod, period, bucketPeriod, range, open, refresh, nativeWindow])
-  react.useEffect(() => {
-    if (!open) return
-    const dismiss = event => { if (!root.current?.contains(event.target)) setOpen(false) }
-    document.addEventListener('pointerdown', dismiss)
-    return () => document.removeEventListener('pointerdown', dismiss)
-  }, [open])
-  const snapshot = result?.period === period && result?.range === range ? result.snapshot : null
-  const rangeEnd = range?.until ?? snapshot?.until_ms ?? Date.now()
-  const rangeStart = range?.since ?? usageDefaultStart(snapshot, bucketPeriod, rangeEnd)
-  const view = usageView(snapshot, bucketPeriod, dimension, selected, new Date(rangeEnd), rangeStart), { totals, rows, timeline } = view
-  const dimensionLabel = usageDimensions[dimension]
-  const unit = bucketPeriod === 'today' ? '小时' : bucketPeriod === 'month' ? '天' : '月'
-  const formatTime = value => new Date(value).toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
-  const startLabel = formatTime(rangeStart), endLabel = formatTime(rangeEnd)
-  const rangeLabel = `${startLabel} — ${endLabel} · 按${unit}`
-  const startInput = rangeInputs.start ?? usageDateTime(rangeStart), endInput = rangeInputs.end ?? usageDateTime(rangeEnd)
-  const startValue = new Date(startInput).getTime(), endValue = new Date(endInput).getTime()
-  const rangeValid = Number.isFinite(startValue) && Number.isFinite(endValue) && startValue >= 0 && startValue <= endValue && endValue <= Date.now()
-  const changeRange = (edge, value) => {
-    const next = { start: startInput, end: endInput, [edge]: value }
-    setRangeInputs(next)
-    const since = new Date(next.start).getTime(), until = new Date(next.end).getTime()
-    if (Number.isFinite(since) && Number.isFinite(until) && since >= 0 && since <= until && until <= Date.now()) {
-      setRange({ since, until }); setPeriod('custom')
-    }
-  }
-  const toggle = key => setSelected(prior => {
-    const next = new Set(prior ?? view.groups.map(row => row.key))
-    if (next.has(key)) next.delete(key); else next.add(key)
-    return [...next]
-  })
-  const exact = value => Number.isFinite(value) ? value.toLocaleString() : '—'
-  const content = h('div', { className: 'kode-token-rail', ref: root, onKeyDown: event => {
-    if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus() }
-  } },
-    h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'aria-expanded': open, 'aria-controls': panelId, onClick: () => setOpen(!open), title: `本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`, 'aria-label': `${status.label}；${tokenPeriodLabel} tokens：${usageNumber(meter?.totals?.total_tokens)}` },
-      h('span', { className: 'kode-island-host' }, h('i', { 'data-state': status.state, role: 'img', 'aria-label': status.label, title: status.label }), h('span', { className: 'kode-island-name' }, 'Kode')), h('span', { className: 'kode-island-usage' }, h('strong', null, usageNumber(meter?.totals?.total_tokens)), h('span', { className: 'kode-island-period-label' }, `${tokenPeriodLabel} tokens`)),
-      h(IconChevronDownOutlineRegular, { size: 12, style: { transform: open ? 'rotate(180deg)' : undefined } })),
-    present && h('section', { id: panelId, className: 'kode-token-panel', 'data-open': open, inert: !open ? '' : undefined, 'aria-hidden': !open || undefined, 'aria-label': 'Token 用量', 'aria-busy': loading },
-      h('header', null, h('div', null, h('strong', null, 'Token 用量'), h('p', null, '本机和 SSH 设备')),
-        h('button', { type: 'button', className: 'kode-token-close', 'aria-label': '收起 token 统计', onClick: () => { setOpen(false); trigger.current?.focus() } }, h(IconCloseOutlineRegular, { size: 16 }))),
-      h('div', { className: 'kode-token-periods', role: 'group', 'aria-label': '统计范围' }, ...[['today', '今天'], ['month', '本月'], ['all', '全部']].map(([id, label]) => h('button', { key: id, type: 'button', 'aria-pressed': period === id, onClick: () => { setPeriod(id); setRange(null); setRangeInputs({ start: null, end: null }); setSelected(null) } }, label))),
-      h('div', { className: 'kode-token-start', role: 'group', 'aria-label': '统计时间范围' },
-        ...[['start', '开始时间', startInput], ['end', '结束时间', endInput]].map(([edge, label, value]) => h('label', { key: edge }, label,
-          h('input', { type: 'datetime-local', step: 1, value, onChange: event => changeRange(edge, event.target.value), 'aria-label': label, 'aria-invalid': !rangeValid || undefined }))),
-        !rangeValid && h('span', { role: 'alert', className: 'kode-token-error' }, '开始时间不能晚于结束时间，结束时间不能晚于当前时间。')),
-      error ? h('p', { role: 'alert', className: 'kode-token-error' }, error, ' ', h('button', { type: 'button', onClick: () => setRefresh(value => value + 1) }, '重试')) : !snapshot ? h('p', { role: 'status' }, '正在读取 CLI 历史…') : h(react.Fragment, null,
-        h('dl', { className: 'kode-token-totals' }, ...[['总计', 'total_tokens'], ['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens']].map(([label, key]) => h('div', { key }, h('dt', null, label), h('dd', { title: exact(totals?.[key]) }, usageNumber(totals?.[key]))))),
-        ...(snapshot.warnings ?? []).map((warning, i) => h('p', { key: i, className: 'kode-token-error' }, warning)),
-        quota?.backends?.length > 0 && h('section', {style:{marginBottom:12}}, h('strong',null,'订阅额度'), ...quota.backends.map(q=>h('div',{key:q.source+q.backend,style:{padding:6,borderBottom:'1px solid #444'}},h('b',null,usageBackendNames[q.backend]??q.backend,' ',q.plan??'',' · ',q.status),...q.windows.map(w=>h('div',{key:w.id},h('span',null,w.label,' · ',Math.round(w.remaining_percent),'% 剩余 · ',quotaResetLabel(w.resets_at_ms)),h('progress',{max:100,value:Math.min(100,w.used_percent),style:{width:'100%'}})))))),
-        h('div', { className: 'kode-token-dimensions', role: 'group', 'aria-label': '统计维度' }, ...Object.entries(usageDimensions).map(([id, label]) => h('button', { key: id, type: 'button', 'aria-pressed': dimension === id, onClick: () => { setDimension(id); setSelected(null) } }, label)), h('button', { type: 'button', className: 'kode-token-select-all', onClick: () => setSelected(null) }, '全选')),
-        view.groups.length > 0 && h('div', { className: 'kode-token-filters', role: 'group', 'aria-label': `选择${dimensionLabel}，支持多选` }, ...view.groups.map(group => h('button', { key: group.key, type: 'button', 'aria-pressed': selected === null || selected.includes(group.key), onClick: () => toggle(group.key), title: `${group.label} · ${exact(group.total_tokens)} tokens` }, h('i', { style: { background: group.color }, 'aria-hidden': true }), h('span', null, group.label), h('strong', null, usageNumber(group.total_tokens))))),
-        snapshot.timeline ? h('div', { className: 'kode-token-visuals' },
-          h('section', { className: 'kode-token-stack' }, h('h3', null, rangeLabel), h('div', { className: 'kode-token-scale' }, h('span', null, usageNumber(view.max)), h('span', null, 'tokens')),
-            h('svg', { viewBox: '0 0 560 112', role: 'img', 'aria-label': `${rangeLabel}，按${dimensionLabel}堆积面积折线用量` },
-              ...[12, 56, 100].map(y => h('path', { key: y, d: `M0 ${y}H560`, className: 'kode-token-axis' })),
-              ...usageAreaPaths(view).flatMap(layer => [
-                h('path', { key: `${layer.key}:area`, d: layer.area, fill: layer.color, fillOpacity: .42 }, h('title', null, layer.label)),
-                h('path', { key: `${layer.key}:line`, d: layer.line, fill: 'none', stroke: layer.color, strokeWidth: 1.8, vectorEffect: 'non-scaling-stroke' }),
-              ]),
-              ...timeline.map((bucket, index) => h('rect', { key: bucket.key, x: Math.max(0, (index - .5) * 560 / Math.max(1, timeline.length - 1)), y: 0, width: timeline.length === 1 ? 560 : (index === 0 || index === timeline.length - 1 ? 280 : 560) / (timeline.length - 1), height: 112, tabIndex: 0, 'aria-label': `${bucket.key}，${exact(bucket.total)} tokens`, fill: 'transparent' }, h('title', null, `${bucket.key} · 合计 ${exact(bucket.total)} tokens\n${bucket.layers.map(layer => `${layer.label} ${exact(layer.value)}`).join('\n')}`)))),
-            h('div', { className: 'kode-token-chart-labels' }, h('span', null, startLabel), h('span', null, endLabel))),
-          h('section', { className: 'kode-token-heat' }, h('h3', null, `所选范围每${unit}活跃度`), h('div', { className: 'kode-token-activity', 'data-period': period }, ...timeline.map(bucket => h('span', { key: bucket.key, title: `${bucket.key} · ${exact(bucket.total)} tokens`, 'aria-label': `${bucket.key}: ${exact(bucket.total)} tokens`, 'data-level': bucket.total ? Math.max(1, Math.ceil(bucket.total / view.max * 4)) : 0 }, bucketPeriod === 'today' ? bucket.key.slice(11, 13) : bucketPeriod === 'month' ? bucket.key.slice(5) : bucket.key.slice(2)))))) : h('p', { className: 'kode-token-error', role: 'status' }, '此主机需更新 Kode 服务后才能显示分维度堆积统计。'),
-        rows.length === 0 ? h('p', { className: 'kode-token-empty' }, selected?.length === 0 ? `请选择要统计的${dimensionLabel}。` : '这个时间段暂无 CLI 用量记录。') : h('div', { className: 'kode-token-table-scroll' }, h('table', null,
-          h('thead', null, h('tr', null, ...[dimensionLabel, '输入', '输出', 'Token 总计'].map(label => h('th', { key: label, scope: 'col' }, label)))),
-          h('tbody', null, ...rows.map(row => h('tr', { key: row.key }, h('th', { scope: 'row' }, h('span', null, row.label)), ...['input_tokens', 'output_tokens', 'total_tokens'].map(key => h('td', { key, title: exact(row[key]) }, usageNumber(row[key]))))))))),
-      h('footer', null, '每 30 秒更新 · CLI 历史统计，不等同于当前对话上下文占用')))
-  return !enabled ? null : nativeWindow ? react_dom.createPortal(h(react.Fragment, null, h('style', { 'data-kode-native-island': '' }, (document.querySelector('[data-kode-workbench]')?.textContent ?? '') + nativeIslandStyle), content), nativeWindow.document.body) : content
-}
 function installWorkbenchUi(ctx) {
   placeWorkbenchJobs(ctx)
   ctx.inject(['kodeActivity', 'kodeInterface'], scope => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'kode-token-island', order: 10, inject: () => ({ activity: scope.get('kodeActivity'), appearance: scope.get('kodeInterface') }) }, KodeTokenIsland)))
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.kodeWorkbench = ''
-    style.textContent = `.kode-token-rail{--island-green:#88e5b2;--island-cyan:#78cef2;--island-text:#f5f5f7;--island-muted:#a4a8b0;--island-line:#292d32;position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:220;display:flex;justify-content:center;pointer-events:none;width:min(620px,calc(100vw - 24px));height:0;color-scheme:dark;-webkit-app-region:no-drag}.kode-token-notch{position:relative;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:18px;width:min(250px,calc(100vw - 152px));height:34px;padding:0 13px;border:0;border-radius:0 0 16px 16px;background:#050608;color:var(--island-text);font:inherit;font-size:11px;cursor:pointer;pointer-events:auto;box-shadow:0 3px 8px #0002;font-variant-numeric:tabular-nums;transition:height 180ms cubic-bezier(.2,.78,.22,1),background 120ms}.kode-island-host{display:flex;align-items:center;gap:6px;white-space:nowrap;color:#d7dbe2;font-weight:500}.kode-island-host i{width:6px;height:6px;border-radius:50%;background:#858c98}.kode-island-host i[data-state=ongoing]{background:#5b8def}.kode-island-host i[data-state=done]{background:#65c799}.kode-island-host i[data-state=awaiting]{background:#f0bd55}.kode-island-usage{display:flex;align-items:baseline;gap:6px;min-width:0;margin-left:auto;white-space:nowrap}.kode-island-usage strong{color:var(--island-green);font-size:13px;font-weight:650}.kode-island-usage>span{color:var(--island-muted);font-size:9px}.kode-token-notch>svg{color:var(--island-muted);flex-shrink:0}.kode-token-notch:hover{height:38px;background:#111418}.kode-token-notch:focus-visible,.kode-token-panel button:focus-visible{outline:2px solid var(--island-cyan);outline-offset:3px}.kode-token-panel{box-sizing:border-box;position:absolute;top:0;left:0;width:100%;max-height:calc(100dvh - 24px);overflow:auto;padding:52px 22px 18px;border:1px solid var(--island-line);border-top:0;border-radius:0 0 22px 22px;background:#090b0e;color:var(--island-text);box-shadow:0 12px 36px #0006;pointer-events:auto;font-size:13px;scrollbar-width:thin;scrollbar-color:#41464e transparent;transform-origin:50% 0;animation:kode-island-unfold 340ms cubic-bezier(.2,.78,.22,1) both;font-variant-numeric:tabular-nums}.kode-token-panel[data-open=false]{pointer-events:none;animation:kode-island-fold 280ms cubic-bezier(.45,0,.75,.2) both}.kode-token-panel::selection{background:#285248;color:#fff}.kode-token-panel header{display:flex;align-items:start;justify-content:space-between;gap:16px}.kode-token-panel header strong{font-size:17px;font-weight:600;letter-spacing:-.02em}.kode-token-panel header p{font-size:11px;color:var(--island-muted);margin:6px 0 0;overflow-wrap:anywhere}.kode-token-close{display:grid;place-items:center;width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:var(--island-muted);cursor:pointer}.kode-token-close:hover{color:var(--island-text);background:#1c2026}.kode-token-periods{display:inline-flex;gap:3px;margin:18px 0 14px;padding:3px;border:1px solid var(--island-line);border-radius:9px;background:#0e1115}.kode-token-periods button{padding:5px 13px;border:0;border-radius:6px;background:transparent;color:var(--island-muted);font:inherit;font-size:12px;cursor:pointer}.kode-token-periods button:hover{color:var(--island-text)}.kode-token-periods button[aria-pressed=true]{color:var(--island-text);background:#262b32;box-shadow:0 1px 3px #0004}.kode-token-totals{display:grid;grid-template-columns:1.3fr repeat(3,minmax(0,1fr));margin:0 0 14px;border:1px solid var(--island-line);border-radius:12px;background:#111419;overflow:hidden}.kode-token-totals>div{padding:12px 14px;border-right:1px solid var(--island-line);min-width:0}.kode-token-totals>div:last-child{border:0}.kode-token-totals dt{font-size:11px;color:var(--island-muted)}.kode-token-totals dd{margin:7px 0 0;font-size:17px;font-weight:550;white-space:nowrap}.kode-token-totals>div:first-child dd{color:var(--island-green);font-size:22px;font-weight:650;letter-spacing:-.03em}.kode-token-backends{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 18px}.kode-token-backends>span{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--island-line);border-radius:8px;background:#13171d;padding:6px 9px;font-size:11px}.kode-token-backends i{width:5px;height:5px;border-radius:50%;background:var(--island-cyan)}.kode-token-backends [data-backend=codex] i{background:#bdabff}.kode-token-backends [data-backend=claude] i{background:#e6a58b}.kode-token-backends [data-backend=codebuddy] i{background:#78b8ff}.kode-token-backends strong{font-weight:550;margin-left:5px}.kode-token-visuals{display:grid;grid-template-columns:1.15fr 1fr;gap:22px;margin-bottom:18px;padding:0 0 16px;border-bottom:1px solid var(--island-line)}.kode-token-visuals section{min-width:0}.kode-token-visuals h3{margin:0 0 10px;color:var(--island-muted);font-size:10px;font-weight:500}.kode-token-trend svg{display:block;width:100%;height:60px;overflow:visible}.kode-token-axis{stroke:var(--island-line);fill:none}.kode-token-trend polygon{fill:#78cef215}.kode-token-trend polyline{stroke:var(--island-cyan);stroke-width:1.5;fill:none;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}.kode-token-trend>div{display:flex;justify-content:space-between;margin-top:5px;font-size:9px;color:var(--island-muted)}.kode-token-days{display:grid;grid-template-rows:repeat(7,7px);grid-auto-flow:column;grid-auto-columns:7px;justify-content:space-between;gap:2px}.kode-token-days span{width:7px;height:7px;border-radius:2px;background:#20272b}.kode-token-days [data-level="1"]{background:#254a3b}.kode-token-days [data-level="2"]{background:#3e7c5c}.kode-token-days [data-level="3"]{background:#62b885}.kode-token-days [data-level="4"]{background:var(--island-green)}.kode-token-table-scroll{overflow-x:auto;max-height:260px;scrollbar-width:thin}.kode-token-panel table{width:100%;border-collapse:collapse;text-align:right;font-size:11px}.kode-token-panel th,.kode-token-panel td{padding:10px 6px;border-bottom:1px solid var(--island-line);white-space:nowrap;font-weight:400}.kode-token-panel th:first-child{text-align:left;max-width:225px;overflow:hidden;text-overflow:ellipsis;color:var(--island-text)}.kode-token-panel thead{position:sticky;top:0;background:#090b0e;color:var(--island-muted);font-size:10px}.kode-token-panel th small{display:block;margin-top:4px;color:var(--island-muted);font-size:10px}.kode-token-panel tbody td:last-child{color:var(--island-green);font-weight:550}.kode-token-model-note{font-size:10px;color:var(--island-muted);margin:10px 0 0}.kode-token-panel footer{padding-top:14px;font-size:10px;line-height:1.6;color:var(--island-muted)}.kode-token-empty{padding:20px 0;color:var(--island-muted)}.kode-token-error{color:#ffaaa6;line-height:1.6}.kode-token-error button{font:inherit;color:inherit;border:0;background:transparent;cursor:pointer;text-decoration:underline;text-underline-offset:3px}.kode-background-tasks{box-sizing:border-box;display:flex;align-items:center;flex:none;min-width:0;width:calc(100% - var(--dsh-composer-side-clearance,16px) - var(--dsh-composer-side-clearance,16px));max-width:var(--dsh-composer-card-max-width,calc(var(--dsh-chat-content-width,748px) + 32px));margin:0 auto;padding:4px 0 8px}@keyframes kode-island-unfold{from{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}70%{opacity:1;transform:scale(1.008,1.012)}to{opacity:1;transform:scale(1)}}@keyframes kode-island-fold{from{opacity:1;transform:scale(1)}to{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}}@media(prefers-reduced-motion:reduce){.kode-token-panel,.kode-token-panel[data-open=false]{animation:none}.kode-token-notch{transition:none}}@media(max-width:480px){.kode-token-notch{width:200px;height:32px}.kode-token-panel{padding:48px 16px 16px}.kode-token-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.kode-token-totals>div:nth-child(2){border-right:0}.kode-token-totals>div:nth-child(-n+2){border-bottom:1px solid var(--island-line)}.kode-token-visuals{grid-template-columns:1fr}.kode-token-days{grid-auto-columns:10px;grid-template-rows:repeat(7,10px);justify-content:start;gap:3px}.kode-token-days span{width:10px;height:10px}.kode-token-panel th:first-child{max-width:130px}}
-`
-    style.textContent += `
+    style.textContent = usageIslandStyle + `
+.kode-background-tasks{box-sizing:border-box;display:flex;align-items:center;flex:none;min-width:0;width:calc(100% - var(--dsh-composer-side-clearance,16px) - var(--dsh-composer-side-clearance,16px));max-width:var(--dsh-composer-card-max-width,calc(var(--dsh-chat-content-width,748px) + 32px));margin:0 auto;padding:4px 0 8px}
 [data-kode-header-jobs]{display:contents}
 [data-chat-aside]{position:absolute;inset:0 0 auto;z-index:9;height:0;pointer-events:none;margin-inline-end:calc(-1 * var(--dsh-chat-end-inset,0px));transition:margin-inline-end var(--dsh-chat-end-reserve-transition,0s);--dsh-chat-aside-gutter:calc(var(--dsh-chat-end-inset,0px) + max(0px,(100% - var(--dsh-chat-end-inset,0px) - var(--dsh-chat-content-width,100%)) / 2))}
 [data-conversation-scroll] [data-chat-aside]{position:sticky}
-.kode-token-dimensions{display:flex;align-items:center;gap:4px;margin:4px 0 10px}.kode-token-dimensions button,.kode-token-filters button{font:inherit;font-size:12px;cursor:pointer;border:1px solid var(--island-line);border-radius:7px;background:#13171d;color:var(--island-muted);padding:6px 10px}.kode-token-dimensions button[aria-pressed=true]{color:var(--island-green);background:#1c3028;border-color:#486c59}.kode-token-dimensions .kode-token-select-all{margin-left:auto;border-color:transparent;background:transparent}.kode-token-filters{display:flex;flex-wrap:wrap;gap:6px;max-height:132px;overflow:auto;margin-bottom:18px;padding:2px}.kode-token-filters button{display:flex;align-items:center;gap:7px;max-width:100%;opacity:.5}.kode-token-filters button[aria-pressed=true]{color:var(--island-text);opacity:1;border-color:#555e6a}.kode-token-filters button:hover{background:#242b33;opacity:1}.kode-token-filters button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.kode-token-filters i{width:8px;height:8px;border-radius:2px;flex-shrink:0}.kode-token-filters strong{font-size:11px;font-weight:500;color:var(--island-muted)}.kode-token-visuals{grid-template-columns:minmax(0,1fr);gap:18px}.kode-token-stack svg{display:block;width:100%;height:112px}.kode-token-stack svg{overflow:hidden}.kode-token-start{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;margin:12px 0 18px}.kode-token-start label{flex:1;min-width:0;display:grid;gap:5px;font-size:11px;color:var(--island-muted)}.kode-token-start input{width:100%;min-width:0;min-height:32px;border:1px solid #48515d;border-radius:7px;background:#171c23;color:var(--island-text);font:inherit;font-size:12px;padding:4px 8px}.kode-token-start button{cursor:pointer}.kode-token-start button:disabled{opacity:.45;cursor:default}.kode-token-start button[aria-pressed=true]{border-color:var(--island-green);color:var(--island-green)}.kode-token-start input:focus-visible,.kode-token-start button:focus-visible{outline:2px solid var(--island-cyan);outline-offset:2px}.kode-token-scale,.kode-token-chart-labels{display:flex;justify-content:space-between;color:var(--island-muted);font-size:10px;margin:4px 0}.kode-token-activity{display:flex;flex-wrap:wrap;gap:4px;max-height:100px;overflow:auto}.kode-token-activity span{display:grid;place-items:center;min-width:24px;height:22px;padding:0 3px;border-radius:4px;background:#20272b;color:var(--island-muted);font-size:9px;font-variant-numeric:tabular-nums}.kode-token-activity [data-level="1"]{background:#254a3b;color:#d1f4df}.kode-token-activity [data-level="2"]{background:#356348;color:#e0ffe9}.kode-token-activity [data-level="3"]{background:#62b885;color:#07150d}.kode-token-activity [data-level="4"]{background:var(--island-green);color:#07150d}
 `
     document.head.append(style)
     return () => style.remove()

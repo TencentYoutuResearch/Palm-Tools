@@ -1451,6 +1451,128 @@ async fn backend_handoff_skill_delivers_only_the_brief_and_rejects_conflicting_r
     backend_handoff_case("dsh", "dsh", Some("# Handoff brief\n\nFinish the small fixture.")).await;
 }
 
+#[tokio::test]
+async fn history_handoff_recovers_a_legacy_creation_receipt_without_replaying_work() {
+    use sha2::{Digest, Sha256};
+    use std::time::Duration;
+
+    let s = server_with_config("history-handoff", vec![], fixture_agent_config(&["codex"])).await;
+    let ctx = s._ctx.clone();
+    let config = s.hub.store.document("agents").unwrap();
+    let profile = config["value"]["profiles"].as_array().unwrap().iter()
+        .find(|profile| profile["type"] == "codex").unwrap();
+    let cwd = s._root.path();
+    let backend_key = format!("dsh:{}", profile["id"].as_str().unwrap());
+    let boot = "legacy-host";
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/workbench/handoff", s.url);
+    let send = |input: Value| {
+        let endpoint = if input.get("brief").is_some() { "skill" } else { "history" };
+        let request = client.post(format!("{url}/{endpoint}")).bearer_auth("admin-test").json(&input);
+        tokio::spawn(async move { request.send().await.unwrap() })
+    };
+    let source = json!({"source_session_id":"cold-source-without-backend-projection","cwd":cwd});
+    let list = || client.get(format!("{url}/pending")).bearer_auth("admin-test")
+        .query(&source).send();
+    let resume = |source: Value, request_id: &str| {
+        let request = client.post(format!("{url}/retry")).bearer_auth("admin-test")
+            .json(&json!({"source":source,"request_id":request_id}));
+        tokio::spawn(async move { request.send().await.unwrap() })
+    };
+    let publish = |sessions: Vec<Value>| {
+        ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": boot, "sessions": sessions
+        })).unwrap()).unwrap()
+    };
+    publish(vec![]);
+
+    for (request_id, existing) in [("recover-empty", false), ("recover-active", true)] {
+        let mut input = json!({
+            "source_session_id": "cold-source-without-backend-projection",
+            "source_runtime": "dsh", "profile_id": profile["id"],
+            "target_runtime": "dsh", "request_id": request_id,
+            "history": {"cwd": cwd, "title": "Cold source",
+                "transcript": "USER: Continue the saved task", "truncated": true}
+        });
+        if !existing {
+            let guest = register(&s, "history-guest").await;
+            assert_eq!(client.post(format!("{url}/history")).bearer_auth(&guest.owner_token).json(&input).send().await.unwrap().status(), 403);
+            assert_eq!(client.get(format!("{url}/pending")).bearer_auth(guest.owner_token).query(&source).send().await.unwrap().status(), 403);
+            let mut oversized = input.clone();
+            oversized["history"]["transcript"] = json!("界".repeat(16_001));
+            assert_eq!(send(oversized).await.unwrap().status(), 400);
+        } else {
+            input.as_object_mut().unwrap().remove("history");
+            input["source_cwd"] = json!(cwd);
+            input["brief"] = json!("The old Agent prepared this brief before it became unavailable.");
+        }
+        let request = send(input.clone());
+        let claimed = ctx.runtimes.claim_wait("dsh", boot, Duration::from_secs(3)).await.unwrap();
+        let create = &claimed["commands"][0];
+        let create_id = format!("handoff:{request_id}:create");
+        assert_eq!(create["id"], create_id);
+        assert_eq!(create["kind"], "create_session");
+        assert_eq!(create["payload"]["backend_key"], backend_key);
+        assert_eq!(create["payload"]["cwd"], json!(cwd));
+        let native = format!("mobile-{:x}", Sha256::digest(create_id.as_bytes()));
+
+        let receipt = if existing {
+            json!({"error": "Kode backend returned invalid JSON (HTTP 413, /api/v1/messaging/runtime/publish)"})
+        } else {
+            json!({"value": null})
+        };
+        ctx.runtimes.settle("dsh", boot, &create_id, receipt).unwrap();
+        let rejected = request.await.unwrap();
+        assert_eq!(rejected.status(), 400);
+        if !existing {
+            assert!(rejected.text().await.unwrap().contains("Incomplete dsh creation receipt"));
+        }
+
+        let events = if existing {
+            vec![json!({"key":"human","kind":"message","payload":{"id":"human","role":"user","text":"Already working here"}})]
+        } else {
+            Vec::new()
+        };
+        let target = publish(vec![json!({
+            "session_id":native, "dto":{"cwd":cwd,"backend_key":"Codex","runtime_backend_key":backend_key,
+            "status": if existing { "busy" } else { "exited" }}, "events":events
+        })]);
+        let target_id = &target["sessions"][0]["id"];
+
+        let pending: Value = list().await.unwrap().json().await.unwrap();
+        assert_eq!(pending, json!({"pending":[{"requestId":request_id,"targetName":profile["name"]}]}));
+        let mut different_source = source.clone();
+        different_source["source_session_id"] = json!("another-session");
+        assert_eq!(resume(different_source, request_id).await.unwrap().status(), 400);
+        // A reopened dialog can retry with just the original identity, even
+        // when the old Agent or its history can no longer be read.
+        let retry = resume(source.clone(), request_id);
+        if !existing {
+            let claimed = ctx.runtimes.claim_wait("dsh", boot, Duration::from_secs(3)).await.unwrap();
+            let command = &claimed["commands"][0];
+            assert_eq!(command["kind"], "input");
+            assert_eq!(command["session_id"], native);
+            assert_eq!(command["payload"]["only_if_blank"], true);
+            let text = command["payload"]["text"].as_str().unwrap();
+            assert!(text.contains("Continue the saved task"));
+            assert!(text.contains("Draft a short handoff brief") && text.contains("Earlier messages were omitted."));
+            ctx.runtimes.settle("dsh", boot, command["id"].as_str().unwrap(), json!({"value":{"accepted":true}})).unwrap();
+        }
+        let response = retry.await.unwrap();
+        assert!(response.status().is_success(), "{}", response.text().await.unwrap());
+        let result: Value = response.json().await.unwrap();
+        assert_eq!(result["sessionId"], native);
+        assert_eq!(&result["id"], target_id);
+        assert_eq!(result["existingConversation"] == true, existing);
+        if !existing {
+            input["history"]["transcript"] = json!("USER: A later message");
+        }
+        assert_eq!(send(input).await.unwrap().json::<Value>().await.unwrap(), result);
+        assert_eq!(list().await.unwrap().json::<Value>().await.unwrap(), json!({"pending":[]}));
+        assert!(ctx.runtimes.claim("dsh", boot).unwrap()["commands"].as_array().unwrap().is_empty());
+    }
+}
+
 async fn backend_handoff_case(source_runtime: &str, target_runtime: &str, brief: Option<&str>) {
     let s = server_with_config("handoff-test", vec![], fixture_agent_config(&["codex"])).await;
     let client = reqwest::Client::new();
@@ -1632,7 +1754,7 @@ async fn native_title_requires_admin_and_valid_native_identity() {
     let s = server("native-title", vec![]).await;
     let client = reqwest::Client::new();
     let url = format!("{}/api/v1/messaging/workbench/native-title", s.url);
-    let input = json!({"backend_key":"codex","session_id":"thread","cwd":std::env::temp_dir().join("project"),"title":"Renamed"});
+    let input = json!({"backend_key":"unknown-backend","session_id":"thread","cwd":std::env::temp_dir().join("project"),"title":"Renamed"});
     assert_eq!(client.post(&url).json(&input).send().await.unwrap().status(), 401);
     let result: Value = client.post(&url).bearer_auth("admin-test").json(&input).send().await.unwrap().json().await.unwrap();
     assert_eq!(result["supported"], false);

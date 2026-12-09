@@ -736,3 +736,18 @@ test('batch reconciliation retains earlier sessions when a later CLI title updat
   await assert.rejects(syncNativeTabs(controller, h.client, profiles), /native CLI unavailable/)
   assert.deepEqual(h.state().native_sessions.map(tab => tab.dsh_session_id), [ids[0]])
 })
+
+test('a Codex rename updates the native thread, open tab and desktop history override together', async () => {
+  const h = fixture()
+  const agent = { id: 'dsh-id', session: { header: { cwd: '/srv/project' }, requestHeader: () => ({}) } }
+  const document = await h.client.call('/api/v1/messaging/workbench/documents/session-index')
+  document.value.gui.tabs = [{ backend_key: 'tcodex', session_id: 'native-thread', title: 'Old name' }]
+  await h.client.call('/api/v1/messaging/workbench/documents/session-index', { expected_revision: document.revision, value: document.value })
+  const renamed = [], options = { syncNativeTitle: true, renameNative: async title => { renamed.push(title); return true } }
+  await saveNativeTab(h.client, h.profiles, agent, '新名字', options)
+  await saveNativeTab(h.client, h.profiles, agent, '新名字', options)
+  assert.deepEqual(renamed, ['新名字'])
+  assert.equal(h.state().native_sessions[0].native_title, '新名字')
+  assert.equal(h.state().gui.tabs[0].title, '新名字')
+  assert.equal(h.state().gui.session_titles['native-thread'], '新名字')
+})

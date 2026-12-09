@@ -7,7 +7,14 @@ import { dirname, join } from 'node:path'
 import { enqueueCommand } from './native-commands.js'
 import { selectedModel } from './native-commands.js'
 import { parseGoalInput } from './codex-goal.js'
+import { readHandoffHistory } from './handoff-history.js'
 import { prepareHandoffBrief } from './handoff-skill.js'
+import { readNativeSessionSummary } from './native-session-summary.js'
+
+const HANDOFF_PATH = '/api/v1/messaging/workbench/handoff'
+const handoffActions = ['handoff', 'handoff-skill', 'handoff-pending', 'handoff-retry']
+const validRequestId = id => typeof id === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(id)
+
 async function harnessVersion() {
   const paths = []
   if (process.resourcesPath) paths.push(join(process.resourcesPath, 'app.asar', 'package.json'))
@@ -51,8 +58,9 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
         let body = ''
         for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 128 * 1024) return send(res, 413, { error: 'Request too large' }) }
         input = JSON.parse(body)
-        if (!input || typeof input !== 'object' || Array.isArray(input) || !['cli-access', 'cli-auth-status', 'cli-install', 'cli-login', 'cli-login-code', 'cli-cancel', 'mcp-status', 'mcp-login', 'power', 'save-source', 'sync-source', 'set-package-enabled', 'remove-source', 'goal', 'handoff', 'handoff-skill', 'agent-versions', 'update-agent'].includes(input.action)) throw new Error('Unknown operation')
+        if (!input || typeof input !== 'object' || Array.isArray(input) || !['cli-access', 'cli-auth-status', 'cli-install', 'cli-login', 'cli-login-code', 'cli-cancel', 'mcp-status', 'mcp-login', 'power', 'save-source', 'sync-source', 'set-package-enabled', 'remove-source', 'goal', ...handoffActions, 'agent-versions', 'update-agent'].includes(input.action)) throw new Error('Unknown operation')
         if (input.action.startsWith('cli-')) {
+          if (!['cli-cancel', 'cli-login-code'].includes(input.action)) await service.profiles.reload?.()
           const profile = service.profiles.list().find(row => row.id === input.profileId)
           if (!profile) throw new Error('Agent 配置不存在。')
           return send(res, 200, await access.run(profile, input.action, { remote: input.remote === true, jobId: input.jobId, code: input.code }))
@@ -81,23 +89,33 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
       } else if (req.method !== 'GET') return send(res, 405, { error: 'GET or POST required' })
       const sessionId = input?.sessionId ?? query.get('session_id')
       const controller = ctx.get('sessionController')
-      const session = (await controller.list({})).items.find(row => row.sessionId === sessionId)
+      const session = typeof sessionId === 'string' ? await readNativeSessionSummary(ctx, sessionId) : undefined
       if (!session) throw new Error('会话不存在。')
-      if (['handoff', 'handoff-skill'].includes(input?.action)) {
-        const bridge = ctx.get('kodeRuntimeBridge')
-        if (!bridge) throw new Error('会话同步服务尚未就绪，请稍后重试。')
+      if (input?.action === 'handoff-pending') {
+        const query = new URLSearchParams({ source_session_id: sessionId, cwd: session.cwd })
+        try { return send(res, 200, await backend.call(`${HANDOFF_PATH}/pending?${query}`)) }
+        catch (error) { if (error.status !== 404) throw error; return send(res, 200, { pending: [] }) }
+      }
+      if (input?.action === 'handoff-retry') {
+        if (!validRequestId(input.requestId)) throw new Error('交接请求标识无效。')
+        const source = { source_session_id: sessionId, cwd: session.cwd }
+        return send(res, 200, await backend.call(`${HANDOFF_PATH}/retry`, { source, request_id: input.requestId }))
+      }
+      if (input?.action === 'handoff' || input?.action === 'handoff-skill') {
+        if (!ctx.get('kodeRuntimeBridge')) throw new Error('会话同步服务尚未就绪，请稍后重试。')
+        if (session.blank) throw new Error('源会话尚未开始对话。')
+        if (!validRequestId(input.requestId)) throw new Error('交接请求标识无效。')
+        await service.profiles.reload?.()
+        const profile = service.profiles.list().find(row => row.id === input.profileId)
+        if (!profile || !service.hasRuntime(profile.type)) throw new Error('目标 Agent 不可用。')
         const request = {
           source_session_id: sessionId, source_runtime: 'dsh', profile_id: input.profileId,
           target_runtime: 'dsh', request_id: input.requestId,
           ...(input.model !== undefined ? { model: input.model } : {}),
           ...(input.reasoningEffort !== undefined ? { reasoning_effort: input.reasoningEffort } : {}),
         }
-        let endpoint = '/api/v1/messaging/workbench/handoff'
+        let endpoint = HANDOFF_PATH
         if (input.action === 'handoff-skill') {
-          if (session.blank) throw new Error('源会话尚未开始对话。')
-          if (typeof input.requestId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(input.requestId)) throw new Error('交接请求标识无效。')
-          const profile = service.profiles.list().find(row => row.id === input.profileId)
-          if (!profile || !service.hasRuntime(profile.type)) throw new Error('目标 Agent 不可用。')
           const found = await controller.resolveAgent(sessionId)
           if (found.error) throw new Error(found.error.message)
           if (!found.agent) throw new Error('源会话不可用。')
@@ -107,7 +125,10 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
           request.source_cwd = found.agent.session.header?.cwd ?? session.cwd
           endpoint += '/skill'
         } else {
-          await bridge.publish()
+          request.history = await readHandoffHistory(ctx, controller, session)
+          // Older backend projections can still contain edited or cleared rows.
+          // Keep the filtered context even when a Host needs a service update.
+          endpoint += '/history'
         }
         return send(res, 200, await backend.call(endpoint, request))
       }
