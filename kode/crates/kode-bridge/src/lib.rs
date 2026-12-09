@@ -47,6 +47,7 @@ mod hosted_sessions;
 pub mod messaging;
 pub mod ssh_pool;
 pub mod node_directory;
+pub mod node_ws;
 pub mod mobile_setup;
 pub mod model_usage;
 pub mod quota_usage;
@@ -1111,7 +1112,11 @@ pub(crate) fn build_router_with_pairings(
     messaging: Router,
 ) -> Router {
     remote_hosts::migration::migrate_once(&ctx);
+    let jobs = remote_hosts::jobs::Jobs::new(Arc::clone(&ctx.hosts));
+    let ops = Arc::new(remote_hosts::api::Ops::default());
     let protected = node_directory::router(&ctx)
+        .merge(node_ws::router(Arc::clone(&ctx)))
+        .merge(remote_hosts::api::router(Arc::clone(&ctx), jobs, ops))
         .route("/api/v1/pairings", post(direct_pairing::create))
         .route("/api/v1/workers", get(direct_pairing::workers))
         .route(
@@ -1315,17 +1320,27 @@ async fn auth_layer(
 /// surface that `node_directory::dispatch` proxies. Messaging, workbench
 /// documents and host control stay admin/session-token only.
 fn peer_path_allowed(path: &str) -> bool {
-    if matches!(
-        path,
-        "/api/v1/fs/list" | "/api/v1/worker/inventory" | "/api/v1/workspaces"
-    ) {
+    // Peer link tokens open only the node-proxy surface. Host control
+    // (/api/v1/hosts*), messaging and workbench documents stay admin-only.
+    if matches!(path, "/ws") {
         return true;
     }
-    ["/api/v1/sessions", "/api/v1/backends"]
-        .iter()
-        .any(|base| {
-            path == *base || path.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
-        })
+    [
+        "/api/v1/sessions",
+        "/api/v1/backends",
+        "/api/v1/fs",
+        "/api/v1/git",
+        "/api/v1/images",
+        "/api/v1/memory",
+        "/api/v1/worker",
+        "/api/v1/workspaces",
+        "/api/v1/model-usage",
+        "/api/v1/model-quota",
+    ]
+    .iter()
+    .any(|base| {
+        path == *base || path.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 fn peer_link_allowed(ctx: &Arc<Ctx>, req: &Request<axum::body::Body>, token: &str) -> bool {
     if !peer_path_allowed(req.uri().path()) {

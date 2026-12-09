@@ -61,7 +61,7 @@ pub struct HostRecord {
     #[serde(default)]
     pub services: HostServices,
     /// Only kept for the 401 legacy-endpoint fallback; never returned by the API.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_admin_token: Option<String>,
 }
 
@@ -322,7 +322,7 @@ pub fn add_alias(host: &mut HostRecord, alias: &str) {
     host.aliases.push(alias.to_string());
 }
 
-fn stable_id(ssh: &SshTarget) -> String {
+pub fn stable_id(ssh: &SshTarget) -> String {
     let mut digest = Sha256::new();
     digest.update(format!("{}:{}", ssh.host, ssh.port).as_bytes());
     format!("ssh-{:x}", digest.finalize())[..20].to_string()

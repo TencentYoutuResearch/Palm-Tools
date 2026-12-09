@@ -378,6 +378,23 @@ fn http_client() -> reqwest::Client {
         .build()
         .expect("node session HTTP client")
 }
+/// Resolve the upstream WS endpoint for `node_ws`, using the same peer-first
+/// credential rules as the REST proxy.
+pub(crate) async fn ws_endpoint(ctx: &Arc<Ctx>, name: &str) -> Option<(String, String)> {
+    let hub = ctx.node_hub.lock().upgrade();
+    let nodes = collect_nodes(ctx, hub.as_ref()).await;
+    let n = lookup(&nodes, name)?;
+    if let Some(endpoint) = &n.direct {
+        return Some(endpoint.clone());
+    }
+    let (cfg, token) = n.ssh.as_ref()?;
+    ctx.ssh_pool
+        .acquire(cfg, true)
+        .await
+        .ok()
+        .map(|url| (url, token.clone()))
+}
+
 pub(crate) async fn list_public_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec<NodeInfo> {
     collect_nodes(ctx, hub)
         .await

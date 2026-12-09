@@ -107,7 +107,7 @@ fn native_message_body(message: &Message) -> std::borrow::Cow<'_, str> {
 
 impl Hub {
     /// Crate-internal peer controls used by the unified host registry/API.
-    pub(crate) fn managed_peers(&self) -> Vec<Peer> { self.peers() }
+    pub fn managed_peers(&self) -> Vec<Peer> { self.peers() }
     pub(crate) fn unregister_peer(&self, node: &str) -> Result<()> { self.remove_peer(node) }
     pub(crate) fn register_peer(self: &Arc<Self>, peer: Peer) -> Result<()> { self.add_peer(peer) }
 
