@@ -172,7 +172,7 @@ impl DeployExecutor for SshExecutor {
     ) -> Result<String> {
         let args = ssh::SshArgs::new(target)?;
         let staging = format!("/tmp/kode-workbench-{}.tar.gz", uuid::Uuid::new_v4());
-        ssh::upload_file(&args, &package.local_path, &staging, None, cancel)
+        ssh::upload_file(&args, &package.local_path, &staging, false, None, cancel)
             .await?
             .require_success()?;
         Ok(staging)
@@ -190,20 +190,7 @@ impl DeployExecutor for SshExecutor {
         let dir = format!("/tmp/kode-workbench-{}", uuid::Uuid::new_v4());
         let token = uuid::Uuid::new_v4().simple().to_string() + &uuid::Uuid::new_v4().simple().to_string();
         let local_node = if local_node.is_empty() { &self.local_node } else { local_node };
-        let quoted = |s: &str| ssh::shell_quote(s);
-        let command = format!(
-            "mkdir -p {} && tar -xzf {} -C {} ./bin/kode && chmod 700 {}/bin/kode && {}/bin/kode --kode-workbench-server --bootstrap-workbench --local-node {} --link-token {} {}; rc=$?; rm -rf {} {}; exit $rc",
-            quoted(&dir),
-            quoted(staging),
-            quoted(&dir),
-            dir,
-            dir,
-            quoted(local_node),
-            quoted(&token),
-            if upgrade { "--upgrade" } else { "" },
-            quoted(&dir),
-            quoted(staging),
-        );
+        let command = bootstrap_command(&dir, staging, local_node, &token, upgrade);
         let output = ssh::exec(&args, &command, None, None, cancel)
             .await?
             .require_success()?;
@@ -240,6 +227,26 @@ impl DeployExecutor for SshExecutor {
     }
 }
 
+/// Remote bootstrap command: install/upgrade the shared service, then refresh
+/// the agents' memory MCP registration (the legacy 9870 unit did both).
+fn bootstrap_command(dir: &str, staging: &str, local_node: &str, token: &str, upgrade: bool) -> String {
+    let quoted = |s: &str| ssh::shell_quote(s);
+    format!(
+        "mkdir -p {} && tar -xzf {} -C {} ./bin/kode && chmod 700 {}/bin/kode && {}/bin/kode --kode-workbench-server --bootstrap-workbench --local-node {} --link-token {} {} && {}/bin/kode --kode-setup-memory-mcp; rc=$?; rm -rf {} {}; exit $rc",
+        quoted(dir),
+        quoted(staging),
+        quoted(dir),
+        dir,
+        dir,
+        quoted(local_node),
+        quoted(token),
+        if upgrade { "--upgrade" } else { "" },
+        dir,
+        quoted(dir),
+        quoted(staging),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,6 +261,16 @@ mod tests {
             Platform { os: "Darwin".into(), arch: "arm64".into() }.target_triple(),
             "aarch64-apple-darwin"
         );
+    }
+
+    #[test]
+    fn bootstrap_command_installs_memory_mcp_and_upgrades_idempotently() {
+        let command = bootstrap_command("/tmp/stage", "/tmp/bundle.tar.gz", "local-node", "secret-token", true);
+        assert!(command.contains("--bootstrap-workbench"));
+        assert!(command.contains("--upgrade"));
+        assert!(command.contains("--kode-setup-memory-mcp"));
+        assert!(command.contains("rm -rf"));
+        assert!(!bootstrap_command("/tmp/stage", "/tmp/bundle.tar.gz", "local-node", "secret-token", false).contains("--upgrade"));
     }
 
     #[test]

@@ -165,6 +165,8 @@ pub struct UploadReq {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub op_id: Option<String>,
+    #[serde(default)]
+    pub recursive: bool,
 }
 
 #[derive(Deserialize)]
@@ -335,7 +337,7 @@ async fn upload_host(
     let _guard = OpGuard { ops, id: id.clone(), token: token.clone() };
     let out = match (req.local_path.as_ref(), decode_base64(req.content_base64.as_deref())?) {
         (Some(local), _) => {
-            ssh::upload_file(&args, std::path::Path::new(local), &req.remote_path, timeout(req.timeout_ms), &token).await
+            ssh::upload_file(&args, std::path::Path::new(local), &req.remote_path, req.recursive, timeout(req.timeout_ms), &token).await
         }
         (None, Some(data)) => {
             ssh::upload_bytes(&args, data, &req.remote_path, timeout(req.timeout_ms), &token).await

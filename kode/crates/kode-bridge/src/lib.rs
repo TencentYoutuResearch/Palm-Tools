@@ -42,6 +42,7 @@ pub mod backend_probe;
 pub mod backend_caps;
 pub mod cloud_sync;
 pub mod hook_relay;
+pub mod headless_mcp;
 pub mod host_discovery;
 mod hosted_sessions;
 pub mod messaging;
@@ -446,7 +447,6 @@ impl Ctx {
 }
 
 pub mod direct_pairing;
-mod headless_mcp;
 
 pub async fn run() -> anyhow::Result<()> {
     run_headless(bridge_bind(), |_, _, _| async { Ok(()) }).await
@@ -725,7 +725,10 @@ pub fn build_runtime_ctx(config: Config, token: String) -> Arc<Ctx> {
         bus: Arc::new(BridgeBus::new()),
         token: Arc::new(token),
         shells: Arc::new(ShellManager::new()),
-        memory: None,
+        // The unified workbench service is also the remote memory service:
+        // open the vault eagerly so memory.pending events and host/status
+        // counts work exactly as they did on the legacy headless bridge.
+        memory: MemoryHandle::open(),
         node_hub: Default::default(),
         ssh_pool: Default::default(),
         hosts: Default::default(),
@@ -1322,7 +1325,7 @@ async fn auth_layer(
 fn peer_path_allowed(path: &str) -> bool {
     // Peer link tokens open only the node-proxy surface. Host control
     // (/api/v1/hosts*), messaging and workbench documents stay admin-only.
-    if matches!(path, "/ws") {
+    if matches!(path, "/ws" | "/api/v1/workspaces" | "/api/v1/worker/inventory") {
         return true;
     }
     [
@@ -1332,8 +1335,6 @@ fn peer_path_allowed(path: &str) -> bool {
         "/api/v1/git",
         "/api/v1/images",
         "/api/v1/memory",
-        "/api/v1/worker",
-        "/api/v1/workspaces",
         "/api/v1/model-usage",
         "/api/v1/model-quota",
     ]

@@ -25,6 +25,7 @@ mod diagnostics;
 mod deploy;
 mod drag_paths;
 mod endpoints;
+mod hosts_client;
 mod extensions;
 mod memory;
 mod memory_mcp;
@@ -43,6 +44,8 @@ mod transport;
 mod workspace;
 mod workbench_state;
 mod remote_workbench;
+mod resources;
+mod ssh_bridge;
 mod shared_agents;
 
 // 集成测试入口(`tests/bridge_e2e.rs` 等)。生产代码请用 `run()` 启动。
@@ -365,6 +368,7 @@ pub fn run() {
             endpoints::endpoint_workspace_git_commit_file_diff,
             // 远端 Bridge 部署安装(SSH 推 tarball + 停旧 + 起新 + 取 token)
             deploy::deploy_remote_bridge,
+        deploy::cancel_remote_deploy,
             // Shell PTY(工作区终端面板)
             shell_pty::spawn_shell,
             shell_pty::write_shell,

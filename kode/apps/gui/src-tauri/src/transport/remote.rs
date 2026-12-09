@@ -60,7 +60,6 @@ use serde_json::{json, Value};
 use tauri::ipc::Channel;
 use tokio::sync::mpsc;
 
-use crate::transport::ssh_tunnel::SshTunnel;
 use tokio_tungstenite::tungstenite::protocol::Message as WsMessage;
 
 /// `RemoteTransport::rest_get` 的错误。`status` = `Some(code)` 表示 server 返回了
@@ -99,32 +98,27 @@ pub struct RemoteConfig {
     pub token: String,
     /// 重连退避序列(秒)。空 = 用默认 [1, 2, 5, 10, 30]
     pub reconnect_backoff_secs: Vec<u64>,
-    /// **Phase 11.7** SSH 隧道配置。`None` = 直连模式(行为完全不变)。
-    pub ssh: Option<SshSpec>,
-}
-
-/// SSH 隧道参数(见 `ssh_tunnel.rs`)。
-#[derive(Debug, Clone)]
-pub struct SshSpec {
-    /// `user@host` 或 `~/.ssh/config` 的 Host 别名
-    pub host: String,
-    /// SSH 服务端口(`ssh -p <ssh_port>`),默认 22。
-    /// 0 / 22 → 不加 -p;devcloud 等非标环境填实际端口(如 36000)。
-    pub ssh_port: u16,
-    /// 远端 server 监听端口(隧道 `-L local:127.0.0.1:<remote_port>`)
-    pub remote_port: u16,
+    /// `Some` = 走本机 bridge 的 `/api/v1/nodes/:node/...` 代理;凭据是本机
+    /// admin token,远端 link_token 只在 bridge 内部使用。`None` = 旧直连模式。
+    pub node: Option<String>,
 }
 
 impl RemoteConfig {
     fn usage_host_key(&self) -> String {
-        match &self.ssh {
-            Some(ssh) => format!("ssh:{}:{}:{}", ssh.host, ssh.ssh_port, ssh.remote_port),
+        match &self.node {
+            Some(node) => format!("node:{node}"),
             None => format!("url:{}", self.base_url.trim_end_matches('/')),
         }
     }
     /// 从给定 base url 拼 WS url。`base` 由 caller 解析(直连 = `base_url`;
     /// SSH 模式 = 隧道 rewrite 后的本地 url)。
     fn ws_url_for(&self, base: &str) -> String {
+        if base.contains("/api/v1/nodes/") {
+            return format!(
+                "{base}/ws?token={}",
+                url::form_urlencoded::byte_serialize(self.token.as_bytes()).collect::<String>()
+            );
+        }
         let base = base.strip_suffix('/').unwrap_or(base);
         let scheme = if base.starts_with("https://") {
             "wss://"
@@ -142,6 +136,12 @@ impl RemoteConfig {
 
     fn rest_url_for(base: &str, path: &str) -> String {
         let base = base.strip_suffix('/').unwrap_or(base);
+        if base.contains("/api/v1/nodes/") {
+            let tail = path
+                .strip_prefix("/api/v1/")
+                .unwrap_or_else(|| path.trim_start_matches('/'));
+            return format!("{base}/{tail}");
+        }
         format!("{base}{path}")
     }
 
@@ -303,9 +303,6 @@ pub struct RemoteTransport {
     /// 本地 session ID 分配器 — 与 BridgeCtx::alloc_id() 共享同一计数器,
     /// 保证 Local + 所有 Remote endpoint 的 session id 在整个 GUI 进程里唯一。
     id_alloc: Arc<dyn Fn() -> SessionId + Send + Sync>,
-    /// **Phase 11.7** SSH 隧道(懒加载)。直连模式恒为 `None`。
-    /// SSH 模式下首次 `ensure_tunnel()` 时起隧道并缓存;`Drop` 时 kill 子进程。
-    tunnel: Arc<Mutex<Option<SshTunnel>>>,
     /// 指向自身的 Weak,用于 SSH 懒加载模式下从 `&self` 方法(spawn)里启动
     /// 需要 `Arc<Self>` 的 WS 后台任务。`start_background_tasks` 注册时填。
     self_weak: Mutex<Weak<RemoteTransport>>,
@@ -334,15 +331,13 @@ impl RemoteTransport {
             session_id_map: Arc::new(Mutex::new(HashMap::new())),
             server_id_map: Arc::new(Mutex::new(HashMap::new())),
             id_alloc,
-            tunnel: Arc::new(Mutex::new(None)),
             self_weak: Mutex::new(Weak::new()),
         }
     }
 
-    /// 是否 SSH 隧道模式。`endpoints::register_transport` 用它决定要不要在注册时
-    /// 立即起 WS(直连立即起;SSH 懒加载到首次 spawn)。
-    pub fn is_ssh_mode(&self) -> bool {
-        self.cfg.ssh.is_some()
+    /// 节点代理模式:注册时不起 WS,推迟到首次 spawn(与旧懒加载行为一致)。
+    pub fn is_node_mode(&self) -> bool {
+        self.cfg.node.is_some()
     }
 
     /// local_id → server_id のルックアップ。write_input / resize / kill で使う。
@@ -350,50 +345,13 @@ impl RemoteTransport {
         self.server_id_map.lock().get(&local_id).copied()
     }
 
-    /// **懒加载隧道核心** —— 返回「真正用来连接」的 base url。
-    ///
-    /// - 直连模式(`cfg.ssh == None`):直接返回 `cfg.base_url`,零开销。
-    /// - SSH 模式:
-    ///   - 已有活隧道 → 复用,返回 `http://127.0.0.1:<local_port>`
-    ///   - 隧道不存在 / 已死 → (重)起隧道,缓存,返回新本地 url
-    ///
-    /// 起隧道是阻塞操作(spawn ssh + 轮询端口),放 `spawn_blocking` 里跑,
-    /// 不堵 async runtime。
-    ///
-    /// base url 的 host:port 被 rewrite 成本地端口,scheme 强制降为 `http`
-    /// —— 隧道内是明文回环,远端即便配了 https 我们也连本地 http 端口。
+    /// 返回请求用的 base:节点代理模式给本机 bridge 的 node 前缀,
+    /// 直连模式原样返回。GUI 不再持有 SSH 隧道或远端 admin token。
     async fn ensure_tunnel(&self) -> Result<String, String> {
-        let Some(ssh) = self.cfg.ssh.clone() else {
-            // 直连模式
-            return Ok(self.cfg.base_url.clone());
-        };
-
-        // 已有活隧道?复用。
-        {
-            let mut g = self.tunnel.lock();
-            if let Some(t) = g.as_mut() {
-                if t.is_alive() {
-                    return Ok(format!("http://127.0.0.1:{}", t.local_port));
-                }
-                // 死了 → drop 掉,下面重起
-                *g = None;
-            }
+        match &self.cfg.node {
+            Some(node) => Ok(crate::hosts_client::node_base(node)),
+            None => Ok(self.cfg.base_url.clone()),
         }
-
-        let remote_port = if ssh.remote_port == 0 {
-            9870
-        } else {
-            ssh.remote_port
-        };
-        let ssh_port = ssh.ssh_port; // 0 / 22 → 不加 -p
-        let host = ssh.host.clone();
-        let new_tunnel =
-            tokio::task::spawn_blocking(move || SshTunnel::spawn(&host, ssh_port, remote_port))
-                .await
-                .map_err(|e| format!("tunnel task join: {e}"))??;
-        let local_port = new_tunnel.local_port;
-        *self.tunnel.lock() = Some(new_tunnel);
-        Ok(format!("http://127.0.0.1:{local_port}"))
     }
 
     /// 通过 transport 的长连接隧道(ensure_tunnel)发 GET 请求到 bridge。
@@ -1593,7 +1551,7 @@ mod tests {
             base_url: "http://127.0.0.1:9870".into(),
             token: "abc".into(),
             reconnect_backoff_secs: vec![],
-            ssh: None,
+            node: None,
         };
         assert_eq!(
             cfg.ws_url_for(&cfg.base_url),
@@ -1605,7 +1563,7 @@ mod tests {
             base_url: "https://dev.tail.ts.net/".into(),
             token: "xyz".into(),
             reconnect_backoff_secs: vec![],
-            ssh: None,
+            node: None,
         };
         assert_eq!(
             cfg2.ws_url_for(&cfg2.base_url),
@@ -1621,7 +1579,7 @@ mod tests {
             // token 含 + / = 这种 base64 里常见的字符,原样塞 query 是错的
             token: "a+b/c=".into(),
             reconnect_backoff_secs: vec![],
-            ssh: None,
+            node: None,
         };
         let u = cfg.ws_url_for(&cfg.base_url);
         assert!(u.contains("token=a%2Bb%2Fc%3D"), "got {u}");
@@ -1642,7 +1600,7 @@ mod tests {
             base_url: "http://h:1".into(),
             token: "t".into(),
             reconnect_backoff_secs: vec![],
-            ssh: None,
+            node: None,
         };
         assert_eq!(cfg.backoff_secs(), vec![1, 2, 5, 10, 30]);
     }
@@ -1666,7 +1624,7 @@ mod tests {
             base_url: "http://127.0.0.1:1".into(),
             token: "t".into(),
             reconnect_backoff_secs: vec![1],
-            ssh: None,
+            node: None,
         };
         let (tx, _rx) = mpsc::unbounded_channel();
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -1698,7 +1656,7 @@ mod tests {
             base_url: "http://h:1".into(),
             token: "t".into(),
             reconnect_backoff_secs: vec![],
-            ssh: None,
+            node: None,
         };
         let (tx, _rx) = mpsc::unbounded_channel();
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -1735,7 +1693,7 @@ mod tests {
             base_url: base_url.into(),
             token: "t".into(),
             reconnect_backoff_secs: vec![1],
-            ssh: None,
+            node: None,
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let t = RemoteTransport::new(cfg, tx, Arc::new(|| 42u64));

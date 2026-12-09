@@ -57,6 +57,7 @@ pub fn spawn_bridge(ctx: Arc<kode_bridge::Ctx>, cfg: BridgeConfig) {
             Ok((listener, used_fallback)) => {
                 let actual = listener.local_addr().unwrap_or(cfg.bind);
                 *ctx.listen_addr.lock() = Some(actual);
+                crate::hosts_client::set_bridge_addr(actual);
                 if used_fallback {
                     tracing::warn!(requested = %cfg.bind, addr = %actual, "bridge port occupied; using fallback port");
                 }

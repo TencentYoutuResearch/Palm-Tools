@@ -1259,11 +1259,14 @@ fn peer_link_token_rest_whitelist_is_path_scoped() {
         "/api/v1/messaging/workbench/documents/ssh-hosts",
         "/api/v1/host/reload",
         "/api/v1/host/status",
-        "/api/v1/fs/edit",
         "/api/v1/sessions-ish",
         "/api/v1/backends-extra",
         "/api/v1/workspaces/and-more",
-        "/ws",
+        "/api/v1/hosts",
+        "/api/v1/hosts/deploy",
+        "/api/v1/hosts/remote/exec",
+        "/api/v1/hosts/remote/upload",
+        "/api/v1/hosts/ops/id/cancel",
     ] {
         assert!(!peer_path_allowed(path), "block {path}");
     }

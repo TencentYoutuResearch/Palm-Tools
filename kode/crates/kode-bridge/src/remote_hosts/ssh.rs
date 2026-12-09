@@ -149,11 +149,16 @@ impl SshArgs {
 
     /// `scp [options] <local> <host>:<remote>` without the program name.
     pub fn scp_args(&self, local: &Path, remote: &str) -> Vec<String> {
+        self.scp_args_with(&[], local, remote)
+    }
+
+    pub fn scp_args_with(&self, extra: &[&str], local: &Path, remote: &str) -> Vec<String> {
         let mut args = self
             .policy()
             .into_iter()
             .map(|a| if a == "-p" { "-P".into() } else { a })
             .collect::<Vec<_>>();
+        args.extend(extra.iter().map(|a| (*a).to_string()));
         args.push(local.to_string_lossy().into_owned());
         args.push(format!("{}:{}", self.target.host, remote));
         args
@@ -166,8 +171,12 @@ impl SshArgs {
     }
 
     pub fn scp_command(&self, local: &Path, remote: &str) -> Command {
+        self.scp_command_with(&[], local, remote)
+    }
+
+    pub fn scp_command_with(&self, extra: &[&str], local: &Path, remote: &str) -> Command {
         let mut command = Command::new("scp").hide_console();
-        command.args(self.scp_args(local, remote));
+        command.args(self.scp_args_with(extra, local, remote));
         command
     }
 }
@@ -342,14 +351,19 @@ pub async fn upload_file(
     args: &SshArgs,
     local: &Path,
     remote_path: &str,
+    recursive: bool,
     timeout: Option<Duration>,
     cancel: &CancelToken,
 ) -> Result<ExecOutput> {
-    if !local.is_file() {
+    if !recursive && !local.is_file() {
         bail!("local upload file is missing")
     }
+    if recursive && !local.exists() {
+        bail!("local upload path is missing")
+    }
+    let extra: &[&str] = if recursive { &["-O", "-r"] } else { &["-O"] };
     run_command(
-        args.scp_command(local, &format!("\"{}\"", shell_quote(remote_path))),
+        args.scp_command_with(extra, local, &format!("\"{}\"", shell_quote(remote_path))),
         None,
         timeout.unwrap_or(DEFAULT_TIMEOUT),
         cancel,
