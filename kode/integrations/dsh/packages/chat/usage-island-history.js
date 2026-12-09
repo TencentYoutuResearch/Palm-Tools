@@ -157,27 +157,84 @@ function computeHeatmapLevelFn(timeline, max) {
 function islandPeriodDots(h, timeline, max, exact, chartTime, period) {
   if (!timeline.length) return h('p', { className: 'kode-token-empty' }, '这个时间段暂无 CLI 用量记录。')
   const isDaily = timeline.every(bucket => /^\d{4}-\d{2}-\d{2}$/.test(String(bucket?.key ?? '')))
-  const calendar = isDaily ? buildHeatmapCalendar(timeline) : null
+  const useYearHeatmap = isDaily && (period === 'all' || period === 'quarter' || timeline.length > 90)
+  const calendar = useYearHeatmap ? buildHeatmapCalendar(timeline) : null
   const levelOf = computeHeatmapLevelFn(timeline, max)
-  if (!calendar) {
-    const labels = h('div', { className: 'kode-token-chart-labels' },
-      h('span', null, formatDotBoundLabel(timeline[0].key, period, chartTime)),
-      h('span', null, formatDotBoundLabel(timeline.at(-1).key, period, chartTime)))
-    return h('div', { className: 'kode-token-period-chart' },
-      h('div', { className: 'kode-token-period-days', 'data-period': period, role: 'group', 'aria-label': '所选范围历史点阵' },
-        ...timeline.map(bucket => {
-          const summary = `${bucket.key} · ${exact(bucket.total)} tokens`
-          return h('span', { key: bucket.key, title: summary, 'data-kode-hud': summary, role: 'img', 'aria-label': summary,
-            'data-level': levelOf(bucket.total) })
-        })),
-      labels)
-  }
-
-  const { weeks, monthMarkers } = calendar
-  const density = weeks.length <= 10 ? 'month' : weeks.length <= 28 ? 'medium' : 'year'
   const hasFuture = timeline.some(bucket => bucket.future)
   const startText = formatDotBoundLabel(timeline[0].key, period, chartTime)
   const endText = formatDotBoundLabel(timeline.at(-1).key, period, chartTime)
+
+  if (!calendar) {
+    if (!isDaily) {
+      const labels = h('div', { className: 'kode-token-chart-labels' },
+        h('span', null, startText),
+        h('span', null, endText))
+      return h('div', { className: 'kode-token-period-chart' },
+        h('div', { className: 'kode-token-period-days', 'data-period': period, role: 'group', 'aria-label': '所选范围历史点阵' },
+          ...timeline.map(bucket => {
+            const summary = `${bucket.key} · ${exact(bucket.total)} tokens`
+            return h('span', { key: bucket.key, title: summary, 'data-kode-hud': summary, role: 'img', 'aria-label': summary,
+              'data-level': levelOf(bucket.total) })
+          })),
+        labels)
+    }
+
+    const singleMonthRow = timeline.length >= 28 && timeline.length <= 31
+    return h('div', {
+      className: 'kode-token-period-chart kode-month-dots',
+      'data-period': period,
+      'data-single-row': singleMonthRow ? 'true' : undefined,
+    },
+      h('div', {
+        className: 'kode-token-period-days',
+        'data-period': period,
+        role: 'group',
+        'aria-label': '所选范围历史点阵',
+        style: singleMonthRow ? { '--month-days': String(timeline.length) } : undefined,
+      },
+        ...timeline.map(bucket => {
+          if (bucket.future) {
+            const summary = `${bucket.key} · 尚未到达`
+            return h('span', {
+              key: bucket.key,
+              className: 'kode-heatmap-cell',
+              title: summary,
+              'data-kode-hud': summary,
+              role: 'img',
+              'aria-label': summary,
+              'data-future': 'true',
+              'data-level': 'empty',
+            })
+          }
+          const summary = `${bucket.key} · ${exact(bucket.total)} tokens`
+          const layers = (bucket.layers ?? []).filter(layer => layer.value > 0).slice(0, 5)
+            .map(layer => `${layer.label}：${exact(layer.value)}`).join('\n')
+          const hud = layers ? `${summary}\n${layers}` : summary
+          return h('span', {
+            key: bucket.key,
+            className: 'kode-heatmap-cell',
+            title: hud,
+            'data-kode-hud': hud,
+            role: 'img',
+            'aria-label': summary,
+            'data-level': levelOf(bucket.total),
+          })
+        })),
+      h('div', { className: 'kode-heatmap-footer' },
+        h('div', { className: 'kode-token-chart-labels' },
+          h('span', null, startText),
+          h('span', null, endText)),
+        h('div', { className: 'kode-heatmap-legend', 'aria-hidden': true },
+          hasFuture && h('span', { className: 'kode-heatmap-legend-future' },
+            h('i', { 'data-future': 'true', 'data-level': 'empty' }),
+            '未到'),
+          h('span', null, '少'),
+          ...[0, 1, 2, 3, 4].map(lvl => h('i', { key: lvl, 'data-level': String(lvl) })),
+          h('span', null, '多'))))
+  }
+
+  const { weeks, monthMarkers } = calendar
+  const density = weeks.length <= 28 ? 'medium' : 'year'
 
   return h('div', { className: 'kode-token-period-chart kode-heatmap', 'data-period': period, 'data-density': density },
     h('div', { className: 'kode-heatmap-scroll' },
