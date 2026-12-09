@@ -65,7 +65,10 @@
   .count { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--acc); letter-spacing: 0.08em; }
   .track { height: 4px; margin: 12px 0; background: var(--bd-muted); border-radius: 3px; overflow: hidden; }
   .fill { height: 100%; background: repeating-linear-gradient(90deg, var(--acc) 0 18px, transparent 18px 21px); transition: width 180ms ease; }
-  .steps { height: min(180px, 30vh); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  /* Keep wheel, trackpad and keyboard scrolling, but never show the native
+     scrollbar (macOS can force an opaque track when scrollbars are always on). */
+  .steps { height: min(180px, 30vh); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+  .steps::-webkit-scrollbar { display: none; }
   .steps:focus-visible { outline: 2px solid var(--acc); outline-offset: 3px; border-radius: 4px; }
   .step { display: flex; gap: 10px; height: 36px; box-sizing: border-box; align-items: center; padding: 0 6px; font-size: var(--fs-sm); line-height: 1.5; overflow-wrap: anywhere; }
   .active { color: var(--fg-primary); background: linear-gradient(90deg, color-mix(in srgb, var(--acc) 10%, transparent), transparent); border-radius: 4px; }
@@ -77,7 +80,8 @@
   .history.faded::after { opacity: 1; }
   .marker { width: 16px; flex: 0 0 16px; text-align: center; }
   .active .marker { color: var(--acc); font-weight: 700; }
-  .detail { min-height: 36px; max-height: 64px; overflow-y: auto; overflow-wrap: anywhere; line-height: 1.5; margin: 0 0 8px; color: var(--fg-secondary); font-size: var(--fs-xs); }
+  .detail { min-height: 36px; max-height: 64px; overflow-y: auto; scrollbar-width: none; overflow-wrap: anywhere; line-height: 1.5; margin: 0 0 8px; color: var(--fg-secondary); font-size: var(--fs-xs); }
+  .detail::-webkit-scrollbar { display: none; }
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   @media (prefers-reduced-motion: reduce) { .fill { transition: none; } }
 </style>
