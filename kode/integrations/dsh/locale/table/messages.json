@@ -5397,9 +5397,9 @@
       "en": "Loading delegation trigger rule",
       "ja": "委任の開始ルールを読み込み中"
     },
-    "决定主会话何时按职责委派。保存后，下一轮任务会使用新规则。": {
-      "en": "Controls when the main session delegates to a role. Saving applies the rule to the next task.",
-      "ja": "メインセッションが役割に作業を委任する条件を設定します。保存したルールは次のタスクから使われます。"
+    "决定何时按职责委派。保存后，新任务和运行中插入的用户指令都会使用新规则。": {
+      "en": "Controls when to delegate to a role. The saved rule applies to new tasks and instructions you add while a task is running.",
+      "ja": "役割に作業を委任する条件を設定します。保存したルールは、新しいタスクと実行中に追加した指示に適用されます。"
     },
     "用自然语言说明何时委派，以及哪些情况由当前会话处理。": {
       "en": "Describe when to delegate and when the current session should handle the task itself.",

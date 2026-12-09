@@ -76,7 +76,7 @@
         typeof prompt === 'string' && typeof defaultPrompt === 'string'
           ? h(SessionRuleSettings, { setting: 'delegation_trigger_prompt', labelId: 'kode-delegation-trigger-label',
             title: '委派触发规则', editTitle: '编辑委派触发规则', prompt, defaultPrompt, busy, update,
-            note: '决定主会话何时按职责委派。保存后，下一轮任务会使用新规则。',
+            note: '决定何时按职责委派。保存后，新任务和运行中插入的用户指令都会使用新规则。',
             editHint: ' ' + kodeT('用自然语言说明何时委派，以及哪些情况由当前会话处理。'),
           })
           : h(React.Fragment, null,

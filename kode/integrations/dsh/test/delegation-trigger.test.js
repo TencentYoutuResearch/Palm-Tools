@@ -6,14 +6,16 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
+import { Session } from '@deepseek-ai/dsh-session'
 import { isolatedHub } from './support/isolated-hub.js'
 import { AgentProfiles, profileRoute } from '../src/agent-profiles.js'
 import { AgentRuntimeAdapter } from '../src/agent-runtime.js'
 import { apply } from '../src/host.js'
 import { registerIntegrationApi } from '../src/integration-api.js'
+import { relayInput } from '../src/message-pages.js'
 import { installSessionCreator } from '../src/session-create.js'
 
-for (const type of ['codex', 'custom']) test(`${type} reads saved delegation rules without reopening its CLI and does not reapply them to a peer assignment`, {
+for (const type of ['codex', 'antigravity']) test(`${type} reads saved delegation rules on user turns and steering without applying them to peer messages`, {
   skip: !process.env.KODE_TEST_BACKEND_URL, timeout: 25_000,
 }, async () => {
   const hub = await isolatedHub(`delegation-trigger-${type}`), log = join(hub.root, 'wire.jsonl')
@@ -34,10 +36,9 @@ for (const type of ['codex', 'custom']) test(`${type} reads saved delegation rul
     },
   })
   const makeAgent = (id, title) => {
-    const events = [], inbox = []
-    const agent = { id, inbox, events, tools: new Map(),
-      session: { header: { cwd: hub.root, title }, snapshotEvents: (offset = 0) => events.slice(offset),
-        append: (eventType, data) => events.push({ seq: events.length, type: eventType, data }) },
+    const inbox = []
+    const session = Session.create(id, [], { ...Session.create(id).header, cwd: hub.root, ...(title ? { title } : {}) })
+    const agent = { id, inbox, turn: 0, get events() { return session.snapshotEvents() }, tools: new Map(), session,
       followup(message) {
         agent.session.append('agent/inbox/spliced', { target: 'next-turn', start: inbox.length, removedCount: 0, inserted: [message] })
         inbox.push(message)
@@ -57,7 +58,7 @@ for (const type of ['codex', 'custom']) test(`${type} reads saved delegation rul
       return () => listeners.get(name).delete(listener)
     },
     get: key => services[key], provide: (key, value) => { services[key] = value },
-    logger: console, sessionProjections: { stateOf: () => ({ lastTurn: 1, lastStepBoundary: { kind: 'start', step: 1 } }) },
+    logger: console, sessionProjections: { stateOf: session => ({ lastTurn: agents.get(session.id).turn, lastStepBoundary: { kind: 'start', step: 1 } }) },
   }
   let adapter
   try {
@@ -65,7 +66,7 @@ for (const type of ['codex', 'custom']) test(`${type} reads saved delegation rul
     const model = type === 'codex' ? 'fixture' : 'fixture-fast'
     const profiles = await new AgentProfiles(join(hub.root, 'profiles.json')).open([{
       id: 'trigger-fixture', name: 'Fixture', type, executable: process.execPath, args: [fixture],
-      env: { KODE_FIXTURE_RPC_LOG: log, KODE_ACP_FIXTURE_LOG: log, KODE_FIXTURE_DELEGATE: '1' },
+      env: { KODE_FIXTURE_RPC_LOG: log, KODE_ACP_FIXTURE_LOG: log, KODE_FIXTURE_DELEGATE: '1', KODE_ACP_STEERING: '1' },
     }])
     adapter = new AgentRuntimeAdapter(ctx, profiles, {
       recordNative() {}, integrationSettings: signal => hub.client.call(integrations, undefined, signal),
@@ -83,11 +84,14 @@ for (const type of ['codex', 'custom']) test(`${type} reads saved delegation rul
         return { sessionId }
       },
       resolveAgent: async id => ({ agent: agents.get(id) }),
-      rename: async ({ sessionId, title }) => { agents.get(sessionId).session.header.title = title },
+      rename: async ({ sessionId, title }) => {
+        agents.get(sessionId).session.append('session/title', { title, messageSeqs: [], source: { kind: 'user' } })
+      },
     }
     await hub.client.call('/api/v1/messaging/workbench/documents/delegation-roles', {
       expected_revision: 0, value: { version: 1, roles: [
         { id: 'bug-analysis-fix', enabled: true, name: 'Bug 分析与修复', description: '分析或修复 Bug', profileId: 'trigger-fixture', model, reasoningEffort: 'high' },
+        { id: 'functional-qa', enabled: true, name: '功能验证（QA）', description: '独立验证功能', profileId: 'trigger-fixture', model, reasoningEffort: 'high' },
       ] },
     })
     installSessionCreator(ctx, hub.client, hub.node)
@@ -95,8 +99,19 @@ for (const type of ['codex', 'custom']) test(`${type} reads saved delegation rul
       pollMs: 20, agentRuntime: false, resumeInactive: false, wecomBridge: false, tapdBridge: false })
     const run = async (agent, message) => {
       const tools = [...agent.tools.values()].map(({ name, description, parameters }) => ({ name, description, parameters }))
+      const turn = ++agent.turn
+      const queued = agent.inbox.indexOf(message)
+      if (queued >= 0) {
+        agent.session.append('agent/inbox/spliced', { target: 'next-turn', start: queued, removedCount: 1, inserted: [] })
+        agent.inbox.splice(queued, 1)
+      }
+      agent.session.append('turn/start', { turn })
+      agent.session.append('step/start', { turn, step: 1 })
+      agent.session.append('user/message', message, { surfaceOp: 'append' })
       for await (const _chunk of adapter.stream({ sessionId: agent.id, provider: profileRoute('trigger-fixture'),
         model, signal: AbortSignal.timeout(8000), messages: [message], tools })) {}
+      agent.session.append('step/end', { turn, step: 1 })
+      agent.session.append('turn/end', { turn, reason: { kind: 'completed' } })
     }
     const human = (id, text) => ({ id, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] })
     await run(owner, human('first', '分析这个 Bug'))
@@ -158,6 +173,54 @@ for (const type of ['codex', 'custom']) test(`${type} reads saved delegation rul
       assert.doesNotMatch(input.at(-1).text, /analyze this bug/)
     }
     if (child) assert.equal(inputs[1].length, 1, 'a worker relay must contain no turn trigger')
+
+    const relay = (id, content) => relayInput({ id, content, source: { node_id: 'peer.example', session_id: 'reviewer' } }, id)
+    const currentRule = '功能验证交给适合的 Kode 会话，交接时附上测试用例。'
+    async function steerDuringAssignment(message, beforeSteer) {
+      const active = run(owner, relay('assignment-' + message.id, 'WAIT. 做完实现后把验证交回原会话。'))
+      try {
+        const until = Date.now() + 5000
+        while (!adapter.canSteer(owner.id)) {
+          assert.ok(Date.now() < until, 'the native turn must accept a new instruction')
+          await delay(10)
+        }
+        await beforeSteer?.()
+        const outcome = await adapter.steer(owner, message, AbortSignal.timeout(3000), {
+          admit: () => true, accepted: () => owner.session.append('user/message', message, { surfaceOp: 'append' }),
+        })
+        assert.equal(outcome.status, 'accepted', outcome.error?.message)
+      } finally { await active }
+    }
+
+    const correction = human('user-steering', '验证交给合适的 agent 去做，先准备测试用例。')
+    await steerDuringAssignment(correction, () => hub.client.call(integrations, { delegation_trigger_prompt: currentRule }))
+    await steerDuringAssignment(relay('peer-steering', '这里是原会话补充的验证范围。'))
+
+    const steers = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+      .filter(row => ['turn/steer', '_session/steering'].includes(row.method))
+      .map(row => row.params.input ?? row.params.prompt)
+    assert.equal(steers.length, 2)
+    assert.equal(steers[0][0].text, correction.content[0].text)
+    assert.ok(steers[0].at(-1).text.includes(currentRule), 'a user correction must get the current saved rule')
+    assert.match(steers[0].at(-1).text, /kode_sessions_create/)
+    assert.doesNotMatch(steers[0].at(-1).text, /功能验收先委派给 QA/)
+    assert.equal(steers[1].length, 1, 'a peer correction must not activate delegation')
+    assert.deepEqual(owner.events.find(event => event.type === 'user/message' && event.data.id === correction.id)?.data.content, correction.content)
+    if (type === 'antigravity') {
+      const result = owner.events.findLast(event => event.type === 'tool/result')
+      assert.equal(result?.data.message.isError, false, result?.data.message.content[0].text)
+      const created = JSON.parse(result.data.message.content[0].text)
+      assert.equal(created.role_id, 'functional-qa')
+      const qa = agents.get(created.address.session_id)
+      assert.deepEqual(qa?.selection, { provider: profileRoute('trigger-fixture'), model, reasoningEffort: 'high' })
+      const until = Date.now() + 5000
+      while (!qa.inbox.length) {
+        assert.ok(Date.now() < until, 'the QA session must receive the requested handoff')
+        await delay(20)
+      }
+      assert.equal(qa.inbox.length, 1)
+      assert.ok(qa.inbox[0].content[0].text.includes(correction.content[0].text))
+    }
   } finally {
     await adapter?.close()
     try { for (const dispose of cleanup.reverse()) await dispose?.() }

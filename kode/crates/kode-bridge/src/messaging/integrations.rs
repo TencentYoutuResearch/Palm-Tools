@@ -11,8 +11,9 @@ pub(super) const DEFAULT_DELEGATION_TRIGGER_PROMPT: &str = concat!(
     "For example, “分析这个 Bug” (analyze this bug) or “修复这个 Bug” (fix this bug) should go to the bug analysis and repair role.\n\n",
     "Read the enabled delegationRoles with kode_sessions_list and use kode_sessions_create with the matching role_id, context, and expected result. ",
     "Do not duplicate work you already delegated. Follow up and summarize the result for the user; delivery alone does not mean completion.\n\n",
+    "When the user assigns part of the work to a suitable Agent, such as independent feature verification, use a Kode session for that part. Prepare any requested tests, reproduction steps, or impact assessment before handing it over. ",
     "Handle brief questions and clarifications yourself. Respect the user's explicit choices about delegation. ",
-    "If no role fits or dispatch fails, continue the task yourself and report any dispatch failure."
+    "If no role fits or dispatch fails, report it and continue with work the user has not reserved for another Agent."
 );
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

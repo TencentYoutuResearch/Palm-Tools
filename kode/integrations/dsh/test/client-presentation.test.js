@@ -1974,7 +1974,7 @@ test('Agent naming is grouped under conversation communication and missing suppo
 
 for (const rule of [
   { component: 'SessionNamingSettings', setting: 'session_naming_prompt', title: '自定义会话命名规则', defaultPrompt: 'Summarize the task as Intent-Detail.', custom: '评审时以 Review- 开头，使用中文细节', note: /用于新会话的 AI 命名 · 最多 4 词/ },
-  { component: 'DelegationTriggerSettings', setting: 'delegation_trigger_prompt', title: '委派触发规则', defaultPrompt: 'Delegate bug diagnosis.', custom: '功能验收交给 QA；简单追问当前回答。', note: /下一轮任务会使用新规则/ },
+  { component: 'DelegationTriggerSettings', setting: 'delegation_trigger_prompt', title: '委派触发规则', defaultPrompt: 'Delegate bug diagnosis.', custom: '功能验收交给 QA；简单追问当前回答。', note: /新任务和运行中插入的用户指令都会使用新规则/ },
 ]) test(`${rule.title} shows the effective rule, edits it in place, saves and restores the default`, async () => {
   const { setting, title, defaultPrompt, custom, note } = rule
   const state = [], writes = []

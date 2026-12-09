@@ -22,7 +22,7 @@ import { forkHistoryInput, isParentStillAtBoundary } from './session-fork.js'
 import { nativeInput } from './native-input.js'
 import { SessionAppearance } from './session-appearance.js'
 import { fastPreference, withModelVariantFast } from './model-fast.js'
-import { delegationTriggerInstruction, shouldReadDelegationTrigger } from './delegation-trigger.js'
+import { delegationTriggerInput, shouldReadDelegationTrigger } from './delegation-trigger.js'
 
 export { profileRoute } from './agent-profiles.js'
 export { nativeToolDescriptor } from './native-tools.js'
@@ -398,6 +398,7 @@ export class AgentRuntimeAdapter {
         }
       }
       runtime.nativeCalls = nativeCalls
+      runtime.tools = tools
       runtime.autoCompactRevision = autoCompact?.seq ?? -1
       runtime.callIdentity = callIdentity
       return runtime
@@ -406,6 +407,10 @@ export class AgentRuntimeAdapter {
       if (childFlush) { clearTimeout(childFlush); await persistChildren() }
       throw error
     }
+  }
+  async readIntegrationSettings(signal) {
+    try { return await this.integrationSettings(AbortSignal.any([signal, AbortSignal.timeout(2500)])) }
+    catch (error) { signal.throwIfAborted(); this.ctx.logger?.warn('Kode integration settings unavailable: %s', error.message) }
   }
   async *stream(options) {
     this.stop.signal.throwIfAborted()
@@ -456,11 +461,7 @@ export class AgentRuntimeAdapter {
       const firstTitle = !command && !edit && firstTaskTitle(agent, messages, options)
       const codex = profile.type === 'codex' || profile.protocol === 'codex'
       const useTriggerRule = !command && shouldReadDelegationTrigger(agent.session, messages, options.tools, options.nativeContinuation)
-      let settings
-      if (firstTitle || useTriggerRule) {
-        try { settings = await this.integrationSettings(AbortSignal.any([signal, AbortSignal.timeout(2500)])) }
-        catch (error) { signal.throwIfAborted(); this.ctx.logger?.warn('Kode integration settings unavailable: %s', error.message) }
-      }
+      const settings = firstTitle || useTriggerRule ? await this.readIntegrationSettings(signal) : undefined
       // Claude publishes its generated title over ACP. Other ACPs without a
       // native generator can use the scoped metadata tool in the same turn.
       const printTitle = profile.type === 'codebuddy' || profile.type === 'claude' && settings?.session_naming_prompt?.trim()
@@ -497,9 +498,9 @@ export class AgentRuntimeAdapter {
         ? [] : pendingShellContext(agent.session, editState?.ranges)
       const attachments = (agent.ctx.get ? agent.ctx.get('attachments') : agent.ctx.attachments) ?? (this.ctx.get ? this.ctx.get('attachments') : this.ctx.attachments)
       const input = [...history, ...await nativeInput([...context, ...messages], { attachments, codex: profile.type === 'codex' || profile.protocol === 'codex', signal })]
-      const trigger = useTriggerRule && delegationTriggerInstruction(settings)
+      const trigger = useTriggerRule && delegationTriggerInput(settings, { codex })
       // Send through the native protocol only; the DSH transcript retains the original user message.
-      if (trigger) input.push({ type: 'text', text: trigger, ...(!codex ? { annotations: { audience: ['assistant'] } } : {}) })
+      if (trigger) input.push(trigger)
       const explicitFast = options.fast ?? fastPreference(this.ctx.sessionProjections?.stateOf(agent.session, 'kodeFast'), options)
       if (requestTool && runtime.tools?.some(tool => tool.name === nameSessionTool.name)) {
         input.push({ type: 'text', annotations: { audience: ['assistant'] }, text: `[Kode session metadata] After analyzing this task, call ${nameSessionTool.name} once. ${namingInstruction(settings)} Continue the user's task normally.` })
@@ -627,7 +628,11 @@ export class AgentRuntimeAdapter {
     if (!runtime?.canSteer?.()) return { status: 'not-ready' }
     const profile = this.profiles.binding(agent.id)?.profile
     const codex = profile?.type === 'codex' || profile?.protocol === 'codex'
-    let input = await nativeInput([message], { codex, signal, attachments: agent.ctx.get?.('attachments') ?? this.ctx.get?.('attachments') })
+    const input = await nativeInput([message], { codex, signal, attachments: agent.ctx.get?.('attachments') ?? this.ctx.get?.('attachments') })
+    if (shouldReadDelegationTrigger(agent.session, [message], runtime.tools)) {
+      const trigger = delegationTriggerInput(await this.readIntegrationSettings(signal), { codex, steering: true })
+      if (trigger) input.push(trigger)
+    }
     const text = ['user', 'human'].includes(message.source?.kind) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('\n') : ''
     const names = [...text.matchAll(/(?:^|\s)\$([a-zA-Z][a-zA-Z0-9_:-]*)\b/g)].map(match => match[1])
     if (codex && names.length) {

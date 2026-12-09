@@ -18,10 +18,16 @@ export function shouldReadDelegationTrigger(session, messages, tools, observing)
   })
 }
 
-export function delegationTriggerInstruction(settings) {
+export function delegationTriggerInput(settings, { codex, steering = false }) {
   const rule = settings?.messaging_enabled && delegationTriggerPolicy(settings)
   if (!rule) return undefined
-  return '[Kode delegation rule for this turn]\nApply the current rule below only to the direct user task in this turn. '
-    + 'Follow the user\'s explicit routing instructions. Handle peer assignments and replies directly; do not delegate the same work again.\n\n'
+  const scope = steering
+    ? 'Apply the current rule to the direct user message just added to this active turn.'
+    : 'Apply the current rule only to the direct user task in this turn.'
+  const text = '[Kode delegation rule for this turn]\n' + scope
+    + ' Follow the latest direct user routing instructions over earlier peer routing. '
+    + 'When the user explicitly asks to hand work to another session or a suitable Agent, use kode_sessions_list to find the match, then kode_sessions_create with role_id for a new session or kode_sessions_send for a named existing session. '
+    + 'A native CLI subagent does not fulfill a Kode handoff. Report any dispatch failure. Do not automatically re-delegate peer assignments or replies.\n\n'
     + rule.prompt
+  return { type: 'text', text, ...(!codex ? { annotations: { audience: ['assistant'] } } : {}) }
 }

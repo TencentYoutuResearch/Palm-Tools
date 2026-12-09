@@ -628,7 +628,7 @@
 | 委派触发规则 | Delegation trigger rule | 委任の開始ルール | — | — | — | — | — |
 | 编辑委派触发规则 | Edit delegation trigger rule | 委任の開始ルールを編集 | — | — | — | — | — |
 | 正在读取委派触发规则 | Loading delegation trigger rule | 委任の開始ルールを読み込み中 | — | — | — | — | — |
-| 决定主会话何时按职责委派。保存后，下一轮任务会使用新规则。 | Controls when the main session delegates to a role. Saving applies the rule to the next task. | メインセッションが役割に作業を委任する条件を設定します。保存したルールは次のタスクから使われます。 | — | — | — | — | — |
+| 决定何时按职责委派。保存后，新任务和运行中插入的用户指令都会使用新规则。 | Controls when to delegate to a role. The saved rule applies to new tasks and instructions you add while a task is running. | 役割に作業を委任する条件を設定します。保存したルールは、新しいタスクと実行中に追加した指示に適用されます。 | — | — | — | — | — |
 | 用自然语言说明何时委派，以及哪些情况由当前会话处理。 | Describe when to delegate and when the current session should handle the task itself. | 作業を委任する条件と、現在のセッションで対応する条件を自然言語で記述します。 | — | — | — | — | — |
 | 协作任务完成且本会话处理过回报后，自动归档空闲的协作会话。置顶会话会保留，归档后可从侧栏恢复。 | Archive idle helper sessions after their work is complete and this conversation has processed their report. Pinned sessions stay visible. Restore archived sessions from the sidebar. | 委任した作業の完了報告をこの会話が処理した後、待機中のセッションをアーカイブします。ピン留めしたセッションは対象外です。サイドバーから復元できます。 | — | — | — | — | — |
 | 会话行为 | Session behavior | セッションの動作 | Comportamiento de la sesión | Comportement de la session | Session-Verhalten | Поведение сессии | Comportamento da sessão |
