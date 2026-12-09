@@ -14089,14 +14089,14 @@
       "ru": "{n} элементов можно очистить",
       "pt": "{n} itens para limpar"
     },
-    "用于 Agent 创建的会话 · 最多 {n} 词": {
-      "en": "For sessions created by Agent · up to {n} words",
-      "ja": "Agent が作成するセッション用 · 最大 {n} 語",
-      "es": "Para sesiones creadas por Agent · máximo {n} palabras",
-      "fr": "Pour les sessions créées par Agent · {n} mots maximum",
-      "de": "Für von Agent erstellte Sitzungen · maximal {n} Wörter",
-      "ru": "Для сеансов, созданных Agent · не более {n} слов",
-      "pt": "Para sessões criadas pelo Agent · até {n} palavras"
+    "用于新会话的 AI 命名 · 最多 {n} 词": {
+      "en": "AI naming for new sessions · up to {n} words",
+      "ja": "新規セッションの AI 命名 · 最大 {n} 語",
+      "es": "Nombres con IA para sesiones nuevas · máximo {n} palabras",
+      "fr": "Nommage par IA des nouvelles sessions · {n} mots maximum",
+      "de": "KI-Namen für neue Sitzungen · maximal {n} Wörter",
+      "ru": "Названия новых сеансов от ИИ · не более {n} слов",
+      "pt": "Nomes de novas sessões com IA · até {n} palavras"
     },
     "已自动复用本机全局配置（{source}），无需额外填写": {
       "en": "Reusing the machine-wide config ({source}); no additional input needed",

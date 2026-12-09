@@ -173,7 +173,7 @@ export async function deployRemote(host, config, { signal, progress, run = runPr
     const bundle = join(local, 'bundle'); await mkdir(join(bundle, 'bin'), { recursive: true }); await mkdir(join(bundle, 'plugin'))
     await copyFile(await binaryFor(platform, arch, config, local, run), join(bundle, 'bin/kode'))
     const sourceArchive = join(local, 'plugin.tar.gz')
-    await run('tar', ['-czf', sourceArchive, ...tarCreateFlags, '--exclude=node_modules', '--exclude=assets/remote', '-C', pluginRoot, 'package.json', 'src', 'assets', 'packages', 'scripts/build-remote.js', 'scripts/build-agent-client.js', 'cordis.patch.yml', 'cordis.remote.patch.yml', 'README.md'], { signal, env: tarCreateEnv })
+    await run('tar', ['-czf', sourceArchive, ...tarCreateFlags, '--exclude=node_modules', '--exclude=assets/remote', '-C', pluginRoot, 'package.json', 'src', 'assets', 'locale', 'packages', 'scripts/build-remote.js', 'scripts/build-agent-client.js', 'scripts/i18n-table.js', 'cordis.patch.yml', 'cordis.remote.patch.yml', 'README.md'], { signal, env: tarCreateEnv })
     await run('tar', ['-xzf', sourceArchive, '-C', join(bundle, 'plugin')], { signal })
     await buildAgentClient(join(bundle, 'plugin/lib'))
     // Published npm bundles embed private UI dependencies. The SSH source tree

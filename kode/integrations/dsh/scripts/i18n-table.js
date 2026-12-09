@@ -232,7 +232,7 @@ function coverageDoc(table, data) {
   for (const [file, rows] of [...files].sort()) {
     lines.push(`### ${file}`, '')
     for (const row of [...new Map(rows.map(item => [item.text, item])).values()].sort((a, b) => a.line - b.line)) {
-      lines.push(`- \`${row.line}\` ${cell(row.text)}`)
+      lines.push(`- \`${row.line}\` ${cell(row.text).trimEnd()}`)
     }
     lines.push('')
   }

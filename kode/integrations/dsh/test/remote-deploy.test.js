@@ -78,20 +78,25 @@ test('installed plugin deployment packages published files and pairs the shared 
     } },
   }
   const run = async (command, args, options = {}) => {
-    if (command === 'tar' && args[0] === '-xzf') {
-      const plugin = args.at(-1)
-      await mkdir(join(plugin, 'packages/private-ui'), { recursive: true })
-      await writeFile(join(plugin, 'package.json'), JSON.stringify({ dependencies: { '@kode/private-ui': '0.1.0' }, bundledDependencies: ['@kode/private-ui'] }))
-      await writeFile(join(plugin, 'packages/private-ui/package.json'), JSON.stringify({ name: '@kode/private-ui', version: '0.1.0' }))
-    }
-    if (command === 'tar' && args[0] === '-czf') {
+    if (command === 'tar') {
       if (!args.includes('package.json')) {
-        const plugin = join(args[args.indexOf('-C') + 1], 'plugin')
+        const root = args[args.indexOf('-C') + 1]
+        const plugin = args[0] === '-xzf' ? root : join(root, 'plugin')
+        if (args[0] === '-xzf') {
+          await runProcess(command, args, options)
+          const manifest = JSON.parse(await readFile(join(plugin, 'package.json'), 'utf8'))
+          manifest.dependencies['@kode/dsh-chat'] = '0.1.0'
+          manifest.bundledDependencies = ['@kode/dsh-chat']
+          await writeFile(join(plugin, 'package.json'), JSON.stringify(manifest))
+          return ''
+        }
         stagedManifest = JSON.parse(await readFile(join(plugin, 'package.json'), 'utf8'))
         stagedClient = await readFile(join(plugin, 'lib/agent-client.js'), 'utf8')
+        assert.ok(JSON.parse(await readFile(join(plugin, 'locale/table/messages.json'), 'utf8')).messages)
+        assert.ok((await readFile(join(plugin, 'scripts/i18n-table.js'), 'utf8')).includes('readTable'))
       }
       packed.push(args)
-      await writeFile(args[1], 'fixture archive')
+      return runProcess(command, args, options)
     }
     if (typeof options.input === 'string' && options.input.includes('request.json')) {
       const encoded = /'([A-Za-z0-9+/=]+)'\nexec /.exec(options.input)?.[1]
@@ -106,7 +111,7 @@ test('installed plugin deployment packages published files and pairs the shared 
     assert.equal(result.node_id, 'remote-test')
     const expectedDsh = JSON.parse(await readFile(new URL('../kode-extension/package.json', import.meta.url), 'utf8')).kodeNewUi.dsh
     assert.equal(bootstrapRequest.dshVersion, expectedDsh)
-    assert.equal(stagedManifest.dependencies['@kode/private-ui'], 'file:packages/private-ui')
+    assert.equal(stagedManifest.dependencies['@kode/dsh-chat'], 'file:packages/chat')
     assert.equal(stagedManifest.bundledDependencies, undefined)
     const source = packed.find(args => args.includes('package.json'))
     assert.ok(source)
