@@ -292,11 +292,13 @@ test('DSH explains missing local Codex quota without deriving it from token usag
   const render = vm.runInNewContext(source + '\nrenderQuota', { Intl })
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
   const find = (node, predicate) => node && typeof node === 'object' ? predicate(node) ? node : (node.children ?? []).map(child => find(child, predicate)).find(Boolean) : undefined
-  const usageRows = [{ backend: 'codex', total_tokens: 987654321 }]
+  const usageRows = [{ backend: 'codex', source: 'local', total_tokens: 987654321 },
+    { backend: 'tcodex', source: 'ssh:build', total_tokens: 500 }]
   let tree = render(h, { backends: [] }, false, () => {}, undefined, usageRows, true)
   const missing = find(tree, node => node.props['data-quota-missing'] === 'codex')
   assert.match(missing.children[0], /本机额度接口未返回额度；请确认本机 CLI 已登录/)
   assert.doesNotMatch(missing.children[0], /987|Token|tokens/)
+  assert.equal(find(tree, node => node.props['data-quota-missing'] === 'tcodex'), undefined, 'SSH history alone does not imply a missing local subscription')
   tree = render(h, { backends: [{ backend: 'codex', source: 'local', status: 'stale' }] }, false, () => {}, undefined, usageRows, true)
   assert.equal(find(tree, node => node.props['data-quota-missing'] === 'codex'), undefined)
   assert.ok(find(tree, node => node.children.includes('Codex：本机额度接口未返回额度；请确认本机 CLI 已登录且当前账号支持额度查询。')))

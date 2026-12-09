@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::OnceLock,
     time::{Duration, Instant},
 };
@@ -254,12 +254,25 @@ async fn rpc_read(
     }
     None
 }
-async fn codex_probe(path: PathBuf, backend: &str) -> Option<BackendQuota> {
-    let mut c = command(path);
+fn codex_quota_home(home: &Path, backend: &str, inherited: Option<&Path>) -> PathBuf {
+    let tcodex_home = home.join(".tcodex");
     if backend == "tcodex" {
-        c.env("CODEX_HOME", dirs::home_dir()?.join(".tcodex"));
+        return tcodex_home;
     }
+    // A workbench started from TCodex can inherit its config directory.
+    // Don't read those credentials or cached windows as the Codex account.
+    inherited
+        .filter(|path| !path.as_os_str().is_empty() && *path != tcodex_home)
+        .filter(|path| {
+            !matches!((path.canonicalize(), tcodex_home.canonicalize()), (Ok(a), Ok(b)) if a == b)
+        })
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| home.join(".codex"))
+}
+async fn codex_probe(path: PathBuf, backend: &str, home: &Path) -> Option<BackendQuota> {
+    let mut c = command(path);
     let mut child = c
+        .env("CODEX_HOME", home)
         .arg("app-server")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -302,17 +315,8 @@ fn rollout_snapshot(backend: &str, event: &Value) -> Option<BackendQuota> {
     }
     Some(q)
 }
-fn rollout_cache(backend: &str) -> Option<BackendQuota> {
+fn rollout_cache(backend: &str, home: &Path) -> Option<BackendQuota> {
     use std::io::{Read, Seek, SeekFrom};
-    let home = dirs::home_dir()?;
-    let root = if backend == "tcodex" {
-        home.join(".tcodex")
-    } else {
-        std::env::var_os("CODEX_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".codex"))
-    };
     fn visit(
         dir: &std::path::Path,
         depth: usize,
@@ -346,7 +350,7 @@ fn rollout_cache(backend: &str) -> Option<BackendQuota> {
         }
     }
     let mut files = vec![];
-    visit(&root.join("sessions"), 0, &mut files);
+    visit(&home.join("sessions"), 0, &mut files);
     files.sort_unstable_by(|a, b| b.0.cmp(&a.0));
     for (_, path) in files.into_iter().take(12) {
         let Ok(mut file) = std::fs::File::open(path) else {
@@ -644,41 +648,46 @@ pub async fn collect(force: bool) -> BackendQuotaSnapshot {
             });
         }
     }
-    for backend in ["codex", "tcodex"] {
-        if backoff.contains_key(backend) {
-            continue;
-        }
-        let path = executable(backend).or_else(|| {
-            if backend == "tcodex" && dirs::home_dir().is_some_and(|h| h.join(".tcodex").is_dir()) {
-                executable("codex")
-            } else {
-                None
+    if let Some(home) = dirs::home_dir() {
+        let inherited = std::env::var_os("CODEX_HOME").map(PathBuf::from);
+        for backend in ["codex", "tcodex"] {
+            if backoff.contains_key(backend) {
+                continue;
             }
-        });
-        jobs.spawn(async move {
-            let live = match path {
-                Some(path) => {
-                    tokio::time::timeout(Duration::from_secs(7), codex_probe(path, backend))
-                        .await
-                        .ok()
-                        .flatten()
+            let quota_home = codex_quota_home(&home, backend, inherited.as_deref());
+            let path = executable(backend).or_else(|| {
+                if backend == "tcodex" && quota_home.is_dir() {
+                    executable("codex")
+                } else {
+                    None
                 }
-                None => None,
-            };
-            let result = if live.is_some() {
-                live
-            } else {
-                tokio::time::timeout(
-                    Duration::from_secs(1),
-                    tokio::task::spawn_blocking(move || rollout_cache(backend)),
-                )
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten()
-            };
-            (backend, result)
-        });
+            });
+            jobs.spawn(async move {
+                let live = match path {
+                    Some(path) => tokio::time::timeout(
+                        Duration::from_secs(7),
+                        codex_probe(path, backend, &quota_home),
+                    )
+                    .await
+                    .ok()
+                    .flatten(),
+                    None => None,
+                };
+                let result = if live.is_some() {
+                    live
+                } else {
+                    tokio::time::timeout(
+                        Duration::from_secs(1),
+                        tokio::task::spawn_blocking(move || rollout_cache(backend, &quota_home)),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+                };
+                (backend, result)
+            });
+        }
     }
     if let Some(path) = std::env::var_os("ANTIGRAVITY_CLI_PATH")
         .map(PathBuf::from)
@@ -762,6 +771,26 @@ pub async fn collect(force: bool) -> BackendQuotaSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn codex_quota_does_not_inherit_the_tcodex_account() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let tcodex = home.join(".tcodex");
+        let custom = home.join("custom-codex");
+        for inherited in [None, Some(Path::new("")), Some(tcodex.as_path())] {
+            assert_eq!(codex_quota_home(home, "codex", inherited), home.join(".codex"));
+        }
+        assert_eq!(codex_quota_home(home, "codex", Some(&custom)), custom);
+        assert_eq!(codex_quota_home(home, "tcodex", Some(&custom)), tcodex);
+
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(&tcodex).unwrap();
+            let alias = home.join("tcodex-alias");
+            std::os::unix::fs::symlink(&tcodex, &alias).unwrap();
+            assert_eq!(codex_quota_home(home, "codex", Some(&alias)), home.join(".codex"));
+        }
+    }
     #[test]
     fn codex_bucket_dedup() {
         let p = json!({"planType":"pro","primary":{"usedPercent":80,"windowDurationMins":300,"resetsAt":1800000000}});

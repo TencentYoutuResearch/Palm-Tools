@@ -195,7 +195,8 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
       h('span', null, meta)),
     failed && h('p', { className: 'kode-token-error', role: 'status' }, '暂时无法更新订阅额度。'),
     !failed && !accounts.length && h('p', { className: 'kode-quota-note' }, '暂无可读取的订阅额度。'),
-    dsh && !failed && [...new Set(usageRows.map(row => row.backend).filter(backend => ['codex', 'tcodex'].includes(backend) && !accounts.some(account => account.backend === backend)))].map(backend =>
+    dsh && !failed && [...new Set(usageRows.filter(row => !row.source || row.source === 'local')
+      .map(row => row.backend).filter(backend => ['codex', 'tcodex'].includes(backend) && !accounts.some(account => account.backend === backend)))].map(backend =>
       h('p', { key: 'missing:' + backend, className: 'kode-quota-note', 'data-quota-missing': backend }, quotaMissingMessage(backend))),
     accounts.length > 0 && h('table', { className: 'kode-quota-table', 'aria-label': '各订阅剩余比例和重置时间' },
       h('colgroup', null, h('col', { className: 'kode-quota-name-col' }), h('col'), h('col')),
