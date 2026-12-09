@@ -2,7 +2,7 @@ use axum::{
     extract::{Query, Request as AxumRequest},
     http::{HeaderMap, StatusCode},
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -496,6 +496,22 @@ fn mock_remote(seen: SeenHeaders) -> Router {
         )
         .layer(middleware::from_fn_with_state(seen, record_headers))
 }
+/// A not-yet-upgraded remote: peer credentials get `status`, the old GUI
+/// endpoint token still works.
+fn rejecting_remote(seen: SeenHeaders, status: StatusCode) -> Router {
+    Router::new()
+        .route(
+            "/api/v1/sessions",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                if headers["authorization"] == format!("Bearer {LINK_TOKEN}") {
+                    return (status, "peer credentials rejected").into_response();
+                }
+                assert_eq!(headers["authorization"], "Bearer endpoint-secret");
+                Json(json!({"id":42,"backend_key":body["backend_key"]})).into_response()
+            }),
+        )
+        .layer(middleware::from_fn_with_state(seen, record_headers))
+}
 struct PeerFixture {
     _env: EnvScope,
     url: String,
@@ -506,10 +522,17 @@ impl PeerFixture {
     /// Local bridge with a real hub (peers derive from the mock remote's URL),
     /// plus the GUI endpoint snapshot the old directory used to rely on.
     async fn new(endpoints: Value, peers_of: impl FnOnce(&str) -> Vec<Peer>) -> Self {
+        Self::with_remote(|_| endpoints, peers_of, mock_remote).await
+    }
+    async fn with_remote(
+        endpoints_of: impl FnOnce(&str) -> Value,
+        peers_of: impl FnOnce(&str) -> Vec<Peer>,
+        remote_of: impl FnOnce(SeenHeaders) -> Router,
+    ) -> Self {
         let mut env = EnvScope::new().await;
-        env.gui_state(endpoints);
         let seen = SeenHeaders::default();
-        let remote = serve(mock_remote(seen.clone())).await;
+        let remote = serve(remote_of(seen.clone())).await;
+        env.gui_state(endpoints_of(&remote));
         let ctx = kode_bridge::build_test_ctx(Default::default(), "admin".into());
         let hub = open_hub(&ctx, env._dir.path(), LOCAL_NODE, peers_of(&remote));
         let url = serve(kode_bridge::build_router(ctx.clone()).merge(hub.router())).await;
@@ -703,4 +726,93 @@ async fn hub_peer_overrides_ssh_endpoint_and_keeps_old_id() {
         StatusCode::NOT_FOUND
     );
     assert!(f.seen.lock().unwrap().is_empty(), "ssh peer never used the URL mock");
+}
+
+/// A 401 from an un-upgraded remote is retried once with the GUI endpoint
+/// credentials the hub peer displaced, so host upgrade order does not matter.
+#[tokio::test]
+async fn dispatch_401_retries_once_with_legacy_endpoint_token() {
+    let f = PeerFixture::with_remote(
+        |url| {
+            json!([{"id":REMOTE_NODE,"display_name":"Old endpoint","base_url":url,"token":"endpoint-secret"}])
+        },
+        |url| vec![peer(REMOTE_NODE, Some(url.into()), None)],
+        |seen| rejecting_remote(seen, StatusCode::UNAUTHORIZED),
+    )
+    .await;
+    let listing = f.nodes().await;
+    assert!(!listing.to_string().contains(LINK_TOKEN));
+    assert!(!listing.to_string().contains("endpoint-secret"));
+
+    let response = f
+        .call(
+            "POST",
+            &format!("/api/v1/nodes/{REMOTE_NODE}/sessions"),
+            Some(json!({"backend_key":"codex"})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let created: Value = response.json().await.unwrap();
+    assert_eq!(created["id"], 42);
+    assert_eq!(created["backend_key"], "codex");
+    assert_eq!(
+        *f.seen.lock().unwrap(),
+        vec![
+            (LOCAL_NODE.to_owned(), format!("Bearer {LINK_TOKEN}")),
+            (String::new(), "Bearer endpoint-secret".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn dispatch_401_without_legacy_credentials_is_not_retried() {
+    let f = PeerFixture::with_remote(
+        |_| json!([]),
+        |url| vec![peer(REMOTE_NODE, Some(url.into()), None)],
+        |seen| rejecting_remote(seen, StatusCode::UNAUTHORIZED),
+    )
+    .await;
+    assert_eq!(
+        f.call(
+            "POST",
+            &format!("/api/v1/nodes/{REMOTE_NODE}/sessions"),
+            Some(json!({"backend_key":"codex"})),
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        *f.seen.lock().unwrap(),
+        vec![(LOCAL_NODE.to_owned(), format!("Bearer {LINK_TOKEN}"))]
+    );
+}
+
+#[tokio::test]
+async fn dispatch_non_401_errors_do_not_fall_back() {
+    for status in [StatusCode::FORBIDDEN, StatusCode::INTERNAL_SERVER_ERROR] {
+        let f = PeerFixture::with_remote(
+            |url| {
+                json!([{"id":REMOTE_NODE,"display_name":"Old endpoint","base_url":url,"token":"endpoint-secret"}])
+            },
+            |url| vec![peer(REMOTE_NODE, Some(url.into()), None)],
+            |seen| rejecting_remote(seen, status),
+        )
+        .await;
+        assert_eq!(
+            f.call(
+                "POST",
+                &format!("/api/v1/nodes/{REMOTE_NODE}/sessions"),
+                Some(json!({"backend_key":"codex"})),
+            )
+            .await
+            .status(),
+            status
+        );
+        assert_eq!(
+            *f.seen.lock().unwrap(),
+            vec![(LOCAL_NODE.to_owned(), format!("Bearer {LINK_TOKEN}"))],
+            "no legacy retry on {status}"
+        );
+    }
 }

@@ -52,6 +52,10 @@ pub(crate) struct ResolvedNode {
     info: NodeInfo,
     direct: Option<(String, String)>,
     ssh: Option<(SshConfig, String)>,
+    /// GUI endpoint credentials displaced by a hub peer, kept only to retry a
+    /// 401 against a remote that has not upgraded to link-token auth yet.
+    legacy_direct: Option<(String, String)>,
+    legacy_ssh: Option<(SshConfig, String)>,
     cloud_online: bool,
     aliases: Vec<String>,
 }
@@ -69,6 +73,8 @@ impl ResolvedNode {
             },
             direct: None,
             ssh: None,
+            legacy_direct: None,
+            legacy_ssh: None,
             cloud_online: false,
             aliases: vec![],
         }
@@ -184,7 +190,7 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
             });
             n.source("ssh_endpoint");
             if !token.is_empty() {
-                n.ssh = Some((
+                let credential = (
                     SshConfig {
                         host: host.into(),
                         port: p,
@@ -192,13 +198,16 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
                         config_file: None,
                     },
                     token.into(),
-                ))
+                );
+                n.legacy_ssh = Some(credential.clone());
+                n.ssh = Some(credential);
             }
         } else if let Some(url) = origin(field(&e, "base_url")).filter(|u| u.starts_with("http")) {
             n.info.transports.direct = Some(DirectTransportInfo { url: url.clone() });
             n.source("direct_endpoint");
             if !token.is_empty() {
-                n.direct = Some((url, token.into()))
+                n.direct = Some((url, token.into()));
+                n.legacy_direct = n.direct.clone();
             }
         }
     }
@@ -911,6 +920,86 @@ async fn decorate_response(
     backend_caps::decorate_backends(&mut value);
     Ok((status, Json(value)).into_response())
 }
+async fn legacy_endpoint(
+    ctx: &Arc<Ctx>,
+    n: &ResolvedNode,
+    transport: &str,
+) -> Option<(String, String)> {
+    match transport {
+        "direct" => n.legacy_direct.clone(),
+        "ssh" => {
+            let (cfg, token) = n.legacy_ssh.as_ref()?;
+            ctx.ssh_pool
+                .acquire(cfg, true)
+                .await
+                .ok()
+                .map(|url| (url, token.clone()))
+        }
+        _ => None,
+    }
+}
+fn rest_request(
+    client: &reqwest::Client,
+    method: &Method,
+    path: &str,
+    url: &str,
+    token: &str,
+    calling_node: Option<&str>,
+    body: Option<&Value>,
+) -> reqwest::RequestBuilder {
+    let mut req = client
+        .request(method.clone(), format!("{url}{path}"))
+        .bearer_auth(token);
+    if let Some(node) = calling_node {
+        req = req.header("x-kode-node", node);
+    }
+    if let Some(body) = body {
+        req = req.json(body)
+    }
+    req
+}
+/// `Ok(None)` means the endpoint was unreachable, so dispatch tries the next
+/// transport. A 401 from an un-upgraded remote is retried once with the GUI
+/// endpoint credentials that the hub peer displaced.
+async fn send_node_request(
+    ctx: &Arc<Ctx>,
+    client: &reqwest::Client,
+    n: &ResolvedNode,
+    transport: &str,
+    method: &Method,
+    path: &str,
+    body: Option<&Value>,
+    url: &str,
+    token: &str,
+) -> Result<Option<Response>, Error> {
+    let calling_node = ctx
+        .node_hub
+        .lock()
+        .upgrade()
+        .map(|hub| hub.node_id().to_owned());
+    let first = match rest_request(client, method, path, url, token, calling_node.as_deref(), body)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) if e.is_connect() => return Ok(None),
+        Err(e) => return Err(bad_gateway(e)),
+    };
+    if first.status() != StatusCode::UNAUTHORIZED {
+        return Ok(Some(response(first).await?));
+    }
+    let Some((legacy_url, legacy_token)) = legacy_endpoint(ctx, n, transport).await else {
+        return Ok(Some(response(first).await?));
+    };
+    match rest_request(client, method, path, &legacy_url, &legacy_token, None, body)
+        .send()
+        .await
+    {
+        Ok(r) => Ok(Some(response(r).await?)),
+        Err(e) if e.is_connect() => Ok(Some(response(first).await?)),
+        Err(e) => Err(bad_gateway(e)),
+    }
+}
 async fn dispatch(
     ctx: &Arc<Ctx>,
     client: &reqwest::Client,
@@ -922,11 +1011,6 @@ async fn dispatch(
     body: Option<Value>,
 ) -> Result<(&'static str, Response), Error> {
     let path = uri.to_string();
-    let calling_node = ctx
-        .node_hub
-        .lock()
-        .upgrade()
-        .map(|hub| hub.node_id().to_owned());
     for &transport in if n.info.is_local {
         &["local"][..]
     } else {
@@ -958,19 +1042,20 @@ async fn dispatch(
             None
         };
         if let Some((url, token)) = endpoint {
-            let mut req = client
-                .request(method.clone(), format!("{url}{path}"))
-                .bearer_auth(token);
-            if let Some(node) = &calling_node {
-                req = req.header("x-kode-node", node);
-            }
-            if let Some(body) = &body {
-                req = req.json(body)
-            }
-            match req.send().await {
-                Ok(r) => return Ok((transport, response(r).await?)),
-                Err(e) if e.is_connect() => {}
-                Err(e) => return Err(bad_gateway(e)),
+            if let Some(res) = send_node_request(
+                ctx,
+                client,
+                n,
+                transport,
+                &method,
+                &path,
+                body.as_ref(),
+                &url,
+                token,
+            )
+            .await?
+            {
+                return Ok((transport, res));
             }
         }
     }
