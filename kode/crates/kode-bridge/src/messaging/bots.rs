@@ -12,6 +12,9 @@ const DOCUMENT: &str = "bots";
 const MAX_BOTS: usize = 64;
 const MAX_PERSONA_BYTES: usize = 16 * 1024;
 const MAX_SKILLS: usize = 32;
+const MAX_POLICIES: usize = 16;
+const MAX_POLICY_OPS: usize = 32;
+const MAX_POLICY_PATTERN_BYTES: usize = 512;
 
 /// Least to most permissive. A bot never runs above its ceiling.
 pub const PERMISSION_MODES: &[&str] = &["plan", "default", "acceptEdits", "bypassPermissions"];
@@ -54,6 +57,12 @@ pub struct Bot {
     /// contact entry opens. Set by the front end that runs it.
     #[serde(default)]
     pub main_session: Option<MainSession>,
+    /// Per-device x per-workspace policy rules; they only ever tighten the
+    /// global `permission_ceiling`. Stored with the identity so policy gate,
+    /// scheduler and Mobile read the same rules. Additive/defaulted so older
+    /// bot documents parse unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policies: Vec<kode_protocol::DevicePolicyRule>,
     #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
@@ -190,6 +199,8 @@ impl Bot {
     }
 
     /// What extensions may see: identity and limits, not the persona text.
+    /// `policies` is deliberately absent: the extension only receives the
+    /// already-evaluated ceiling/decision, never the rule table itself.
     pub fn public(&self, default: bool) -> Value {
         json!({
             "id": self.id, "name": self.name, "avatar": self.avatar, "banner": self.banner,
@@ -231,6 +242,7 @@ impl Bot {
         if self.outbound.as_deref().is_some_and(|mode| !["direct", "draft"].contains(&mode)) {
             bail!("outbound must be direct or draft")
         }
+        self.validate_policies()?;
         if self.skills.len() > MAX_SKILLS {
             bail!("at most {MAX_SKILLS} skills")
         }
@@ -243,6 +255,46 @@ impl Bot {
                 || skill.description.as_ref().is_some_and(|d| d.chars().count() > 1024)
             {
                 bail!("invalid skill {}", skill.slug)
+            }
+        }
+        Ok(())
+    }
+
+    /// Rules are declarative but still user input: keep every pattern, ceiling,
+    /// step-up hint and approval operation bounded before persisting a bot.
+    fn validate_policies(&self) -> Result<()> {
+        if self.policies.len() > MAX_POLICIES {
+            bail!("at most {MAX_POLICIES} device policies")
+        }
+        for rule in &self.policies {
+            if rule.node_pattern.len() > MAX_POLICY_PATTERN_BYTES
+                || rule.workspace_pattern.len() > MAX_POLICY_PATTERN_BYTES
+                || rule.node_pattern.chars().any(|c| c.is_control())
+                || rule.workspace_pattern.chars().any(|c| c.is_control())
+            {
+                bail!("policy node/workspace pattern is invalid or too long")
+            }
+            if rule
+                .permission_ceiling
+                .as_deref()
+                .is_some_and(|ceiling| !PERMISSION_MODES.contains(&ceiling))
+            {
+                bail!("policy permission_ceiling must be one of {}", PERMISSION_MODES.join(", "))
+            }
+            if let Some(step_up) = rule.step_up.as_deref() {
+                if step_up.trim().is_empty()
+                    || step_up.len() > 128
+                    || step_up.chars().any(|c| c.is_control())
+                {
+                    bail!("policy step_up must be nonempty and at most 128 UTF-8 bytes")
+                }
+            }
+            if rule.require_approval_ops.len() > MAX_POLICY_OPS
+                || rule.require_approval_ops.iter().any(|op| {
+                    op.trim().is_empty() || op.len() > 64 || op.chars().any(|c| c.is_control())
+                })
+            {
+                bail!("a policy has at most {MAX_POLICY_OPS} bounded approval operations")
             }
         }
         Ok(())
@@ -534,6 +586,49 @@ mod tests {
         apply(&mut roster, Change::Upsert { bot: kit.clone() }, 3).unwrap();
         kit.outbound = Some("yolo".into());
         assert!(apply(&mut Roster::default(), Change::Upsert { bot: kit }, 3).is_err());
+    }
+
+    #[test]
+    fn old_bot_documents_parse_without_policies() {
+        let old: Bot = serde_json::from_value(json!({"name":"Kit","backend_key":"claude"})).unwrap();
+        assert_eq!(old.policies, Vec::new());
+        let value = serde_json::to_value(&old).unwrap();
+        assert!(value.get("policies").is_none(), "older readers still see the old shape");
+        assert_eq!(serde_json::from_value::<Bot>(value).unwrap(), old);
+    }
+
+    #[test]
+    fn device_policies_round_trip_and_are_validated() {
+        let rule = json!({"node_pattern":"node-*","workspace_pattern":"/work/*","permission_ceiling":"plan","require_approval_ops":["handoff"],"step_up":"palmx"});
+        let mut kit = bot("Kit");
+        kit.policies = vec![serde_json::from_value(rule.clone()).unwrap()];
+        let value = serde_json::to_value(&kit).unwrap();
+        assert_eq!(value["policies"][0]["step_up"], "palmx");
+        assert_eq!(serde_json::from_value::<Bot>(value).unwrap(), kit);
+        let mut roster = Roster::default();
+        apply(&mut roster, Change::Upsert { bot: kit.clone() }, 1).unwrap();
+        assert_eq!(roster.bots[0].policies.len(), 1);
+        assert!(kit.public(false).get("policies").is_none(), "policy table stays internal");
+        for bad in [
+            json!({"permission_ceiling":"root"}),
+            json!({"step_up":""}),
+            json!({"step_up":"x".repeat(129)}),
+            json!({"require_approval_ops":vec!["op"; MAX_POLICY_OPS + 1]}),
+            json!({"require_approval_ops":[""]}),
+            json!({"workspace_pattern":"x".repeat(MAX_POLICY_PATTERN_BYTES + 1)}),
+            json!({"node_pattern":"node\nname"}),
+        ] {
+            let mut patched = rule.clone();
+            for (k, v) in bad.as_object().unwrap() {
+                patched[k] = v.clone();
+            }
+            let mut candidate = kit.clone();
+            candidate.policies = vec![serde_json::from_value(patched.clone()).unwrap()];
+            assert!(apply(&mut Roster::default(), Change::Upsert { bot: candidate }, 1).is_err(), "{bad}");
+        }
+        let mut many = kit.clone();
+        many.policies = vec![serde_json::from_value(rule).unwrap(); MAX_POLICIES + 1];
+        assert!(apply(&mut Roster::default(), Change::Upsert { bot: many }, 1).is_err());
     }
 
     #[test]

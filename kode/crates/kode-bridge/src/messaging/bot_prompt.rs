@@ -204,6 +204,12 @@ pub fn effective_prompt(hub: &Hub, bot: &Bot) -> String {
     effective_prompt_from_docs(bot, &voices, &connectors)
 }
 
+/// Short orientation for the unified orchestration tools; the authoritative
+/// schemas live in `ext/session_tools` / `ext/orchestration_tools`.
+pub fn orchestration_prompt() -> &'static str {
+    "跨端统一调度（可用时）：先用 kode_nodes_list 与 kode_node_inventory 看在线节点的资源、负载、CLI 能力与 ADB，再用 kode_node_workspaces 解析目标节点工作区的绝对 cwd；跨设备派单优先用 kode_dispatch_task（可声明 preferred_node/os/arch/backend/requires_adb/workspace/max_load_1m、depends_on 任务 DAG、queue_if_offline 离线排队），或直接 kode_sessions_create 传 node_id + task_id 绑定任务板。远端会话用 kode_node_session_respond（answer/plan_response）与 kode_node_session_control（mode/model）跟进；需要换设备或换 Backend 时用 kode_handoff（可带 include_git_context）。高危动作可能命中设备 × 仓库 × 动作策略，出现 needs_user 审批单时等用户批准后用原参数重试。每次派单与接力都会带上 trace_id，便于 kode_progress_snapshot 复盘。"
+}
+
 pub fn effective_prompt_from_docs(bot: &Bot, voices_doc: &Value, connectors_doc: &Value) -> String {
     let voice_entry = voices_doc
         .pointer(&format!("/value/voices/{}", bot.id))
@@ -214,6 +220,7 @@ pub fn effective_prompt_from_docs(bot: &Bot, voices_doc: &Value, connectors_doc:
         bot.persona_prompt(),
         tone_prompt(tone, tone_note),
         connectors_prompt(connectors_doc, &bot.id, &bot.name),
+        orchestration_prompt().to_owned(),
     ];
     parts
         .into_iter()
@@ -405,6 +412,10 @@ mod tests {
         assert!(prompt.contains("研发群（wecom）"));
         assert!(prompt.contains("wr_123"));
         assert!(!prompt.contains("Disabled"));
+        assert!(prompt.contains("kode_dispatch_task"));
+        assert!(prompt.contains("kode_node_inventory"));
+        assert!(prompt.contains("kode_handoff"));
+        assert!(prompt.contains("trace_id"));
     }
 
     #[test]

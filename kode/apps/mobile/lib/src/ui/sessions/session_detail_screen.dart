@@ -125,6 +125,11 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   bool _historyLoaded = false;
   String? _historyError;
   int _lastTs = 0;
+
+  /// 已消费到的最高 kode.json/v1 语义 seq;seen 游标只从这个水位推进,
+  /// 不新造毫秒时间戳路径。旧 host 无 seq 时保持 null,不推进。
+  int? _latestSeq;
+  int _advancedSeq = 0;
   bool _reloadingAfterMiss = false;
 
   /// ListView 控制器,加载完历史 / 收到新事件时自动滚到底
@@ -350,6 +355,29 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       // 历史加载完,自动 scroll 到底(看最新一条)
       _scrollToBottom(animate: false);
     }
+    // 打开会话:先读权威三游标账本,再用已消费的 seq 水位推进 seen。
+    unawaited(
+      ref
+          .read(sessionCursorProvider.notifier)
+          .load(widget.sessionId.toString()),
+    );
+    unawaited(_advanceSeen());
+  }
+
+  /// 用消费到的 highest seq 推进 seen(kode.json/v1 §3.4)。seq 缺失或已推进
+  /// 过时直接返回,绝不拿毫秒时间戳去凑游标。
+  Future<void> _advanceSeen() async {
+    final seq = _latestSeq;
+    if (seq == null || seq <= _advancedSeq) return;
+    _advancedSeq = seq;
+    try {
+      // 旧 host 无 cursor ledger(404 / 任意非 2xx):静默降级,不弹错、不破 UI。
+      await ref
+          .read(sessionCursorProvider.notifier)
+          .markSeen(widget.sessionId.toString(), seq);
+    } catch (_) {
+      // 同上:推进 seen 是后台动作,失败不能打断会话渲染。
+    }
   }
 
   /// `stream.missed` 的 sessionId 是 0,必须在会话过滤前拦下:bus lag 可能吞掉
@@ -501,6 +529,8 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     setState(() {
       if (_showScrollToBottom && message) _newMessages = true;
     });
+    // 消费到新消息后按最新语义 seq 推进 seen(内部 try/catch 静默降级)。
+    unawaited(_advanceSeen());
     if ((changed || before.$4 != _liveStatus) &&
         pinned &&
         _visible &&
@@ -535,6 +565,10 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   /// 把一条 envelope 吸收到本地状态。
   void _ingest(Envelope env, {bool live = false}) {
     _lastTs = env.ts > _lastTs ? env.ts : _lastTs;
+    final seq = env.seq;
+    if (seq != null && (_latestSeq == null || seq > _latestSeq!)) {
+      _latestSeq = seq;
+    }
     switch (env.type) {
       case 'meta':
         _meta = {

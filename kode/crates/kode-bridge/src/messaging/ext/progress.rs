@@ -1,7 +1,8 @@
 //! A read-only picture of recent work for bots that track progress: which
 //! conversations moved and what they concluded, who is waiting for someone,
-//! the Git commits in those folders, and the bots' open tasks.
-use super::{tasks, Result};
+//! the Git commits in those folders, and the bots' open tasks. `traces` is an
+//! additive per-task summary of the end-to-end dispatch chain.
+use super::{store::TaskRecord, tasks, Result};
 use crate::messaging::Hub;
 use axum::{
     extract::{Query, State},
@@ -77,6 +78,37 @@ async fn commits(folders: Vec<String>, since: u64) -> Vec<Value> {
     out
 }
 
+/// One task's end-to-end orchestration chain (task -> dispatch -> node ->
+/// backend). Additive and pure: a missing key stays `null` instead of guessing.
+fn task_trace(record: &TaskRecord) -> Value {
+    let dispatch = &record.payload["dispatch"];
+    let backend = ["backend", "agent", "backend_key"]
+        .iter()
+        .find_map(|key| dispatch["request"][*key].as_str())
+        .or_else(|| record.payload["backend"].as_str());
+    // The scheduler writes `decision.transport`; the handoff tool's additive
+    // task-board patch writes `dispatch.transport`. Accept both spellings.
+    let transport = dispatch["decision"]["transport"]
+        .as_str()
+        .or_else(|| dispatch["transport"].as_str());
+    let node_id = record.payload["session_node_id"]
+        .as_str()
+        .or_else(|| dispatch["decision"]["node_id"].as_str());
+    json!({
+        "trace_id": record.payload["trace_id"].as_str().filter(|s| !s.is_empty()),
+        "task_id": record.id,
+        "node_id": node_id,
+        "transport": transport,
+        "dispatch_state": dispatch["state"].as_str(),
+        "backend": backend,
+        "duration_ms": record.updated.saturating_sub(record.created),
+        "status": record.status,
+        "bot": record.bot,
+        "session_id": record.session_id,
+        "session_uuid": record.session_uuid,
+    })
+}
+
 pub(super) async fn snapshot(hub: &Hub, since: u64, workspace: Option<&str>, bot: Option<&str>) -> anyhow::Result<Value> {
     let now = crate::now_ms();
     let since = since.clamp(now.saturating_sub(14 * DAY_MS), now);
@@ -128,11 +160,15 @@ pub(super) async fn snapshot(hub: &Hub, since: u64, workspace: Option<&str>, bot
     let mut folders: Vec<String> = active.iter().filter_map(|row| row["cwd"].as_str().map(str::to_owned)).collect();
     folders.extend(workspace.map(str::to_owned));
     folders.dedup();
-    let open: Vec<Value> = tasks::view(hub, bot)?
+    let records: Vec<TaskRecord> = tasks::view(hub, bot)?
         .into_iter()
         .filter(|t| t.kind == "task")
+        .collect();
+    let open: Vec<Value> = records
+        .iter()
         .map(|t| json!({"id":t.id,"bot":t.bot,"title":t.title,"status":t.status,"status_label":tasks::status_label(&t.status),"reason":t.reason,"due":t.due,"session_id":t.session_id,"updated":t.updated,"closed":t.closed}))
         .collect();
+    let traces: Vec<Value> = records.iter().map(task_trace).collect();
     Ok(json!({
         "since": since,
         "now": now,
@@ -140,6 +176,7 @@ pub(super) async fn snapshot(hub: &Hub, since: u64, workspace: Option<&str>, bot
         "waiting_for_someone": waiting,
         "git": commits(folders, since).await,
         "tasks": open,
+        "traces": traces,
     }))
 }
 
@@ -147,4 +184,68 @@ pub(super) async fn progress(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q)
     super::admin(&hub, &h)?;
     let since = q.since.unwrap_or_else(|| crate::now_ms().saturating_sub(DAY_MS));
     Ok(Json(snapshot(&hub, since, q.workspace.as_deref(), q.bot.as_deref()).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(payload: Value) -> TaskRecord {
+        TaskRecord {
+            id: "task-1".into(),
+            bot: "bot_kit".into(),
+            kind: "task".into(),
+            title: "Ship the fixture".into(),
+            detail: String::new(),
+            status: "in_progress".into(),
+            reason: String::new(),
+            payload,
+            session_id: None,
+            session_uuid: None,
+            due: None,
+            nudged: 0,
+            last_activity: 0,
+            created: 1_000,
+            updated: 4_500,
+            closed: None,
+        }
+    }
+
+    #[test]
+    fn task_trace_summarizes_the_whole_dispatch_chain() {
+        let value = task_trace(&task(json!({
+            "trace_id": "trace-abc",
+            "session_node_id": "node-2",
+            "dispatch": {
+                "state": "dispatched",
+                "decision": {"transport": "cloud"},
+                "request": {"backend": "claude"},
+            },
+        })));
+        assert_eq!(value["trace_id"], "trace-abc");
+        assert_eq!(value["task_id"], "task-1");
+        assert_eq!(value["node_id"], "node-2");
+        assert_eq!(value["transport"], "cloud");
+        assert_eq!(value["dispatch_state"], "dispatched");
+        assert_eq!(value["backend"], "claude");
+        assert_eq!(value["duration_ms"], 3_500);
+        assert_eq!(value["status"], "in_progress");
+        assert_eq!(value["bot"], "bot_kit");
+    }
+
+    #[test]
+    fn legacy_tasks_have_a_trace_row_with_null_links() {
+        let value = task_trace(&task(json!({})));
+        assert!(value["trace_id"].is_null());
+        assert!(value["node_id"].is_null());
+        assert!(value["transport"].is_null());
+        assert!(value["dispatch_state"].is_null());
+        assert!(value["backend"].is_null());
+        assert_eq!(value["duration_ms"], 3_500);
+        let fallback = task_trace(&task(json!({"dispatch": {
+            "request": {"agent": "codex"}, "transport": "cloud",
+        }})));
+        assert_eq!(fallback["backend"], "codex");
+        assert_eq!(fallback["transport"], "cloud");
+    }
 }

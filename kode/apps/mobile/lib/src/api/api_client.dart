@@ -17,6 +17,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/io.dart';
 
 import '../protocol/attachments.dart';
+import '../protocol/bot_tasks.dart';
 import '../protocol/memory.dart';
 import '../protocol/protocol.dart';
 import '../protocol/session_setup.dart';
@@ -580,6 +581,71 @@ class ApiClient {
     return MemoryReviewResult.fromJson(response.data as Map<String, dynamic>);
   }
 
+  /// kode.json/v1 §3.4 三游标账本。旧 host 没有 cursor ledger → 404,
+  /// 调用点必须静默降级(不要换成毫秒时间戳游标)。
+  Future<CursorState> getSessionCursor(String sessionId) async {
+    final resp = await _get(
+      '/api/v1/messaging/sessions/${Uri.encodeComponent(sessionId)}/cursor',
+    );
+    _checkQuiet(resp);
+    return CursorState.fromJson(resp.data as Map<String, dynamic>);
+  }
+
+  /// body 只带非空字段:服务端 `AdvanceCursorRequest` 用 deny_unknown_fields。
+  Future<CursorState> advanceSessionCursor(
+    String sessionId, {
+    int? seen,
+    int? noted,
+  }) async {
+    final resp = await _dio.post(
+      '/api/v1/messaging/sessions/${Uri.encodeComponent(sessionId)}/cursor',
+      data: {'seen': ?seen, 'noted': ?noted},
+    );
+    _checkQuiet(resp);
+    return CursorState.fromJson(resp.data as Map<String, dynamic>);
+  }
+
+  /// 伙伴看版:`/api/v1/messaging/workbench/watches` 的完整视图,
+  /// `tasks` 是 TaskRecord 列表,revision / event_cursor 用于事件去重。
+  Future<BotBoard> getBotBoard() async {
+    final resp = await _get('/api/v1/messaging/workbench/watches');
+    _check(resp);
+    return BotBoard.fromJson(resp.data as Map<String, dynamic>);
+  }
+
+  /// 只取任务列表的轻量端点 `GET /api/v1/messaging/workbench/bot-tasks`。
+  Future<List<BotTask>> listBotTasks({String? bot}) async {
+    final resp = await _get(
+      '/api/v1/messaging/workbench/bot-tasks',
+      queryParameters: {if (bot != null && bot.isNotEmpty) 'bot': bot},
+    );
+    _check(resp);
+    return BotTask.listFrom(resp.data['tasks']).toList(growable: false);
+  }
+
+  /// POST `tasks::Change` tagged enum:批准计划 / 拒绝计划或起草消息。
+  /// `note` 为空时省略(服务端 `#[serde(default)] note: String` 不接受 null)。
+  Future<BotTask?> changeBotTask(
+    String id, {
+    required bool approve,
+    String? note,
+  }) async {
+    final noteText = note?.trim() ?? '';
+    final resp = await _dio.post(
+      '/api/v1/messaging/workbench/bot-tasks',
+      data: {
+        'action': approve ? 'approve' : 'reject',
+        'id': id,
+        if (noteText.isNotEmpty) 'note': noteText,
+      },
+    );
+    _check(resp);
+    final task = resp.data is Map ? resp.data['task'] : null;
+    return task is Map
+        ? BotTask.fromJson(Map<String, dynamic>.from(task))
+        : null;
+  }
+
   Future<Response<dynamic>> _get(
     String path, {
     Map<String, dynamic>? queryParameters,
@@ -760,6 +826,21 @@ class ApiClient {
     if (body is! Map) return false;
     final detail = body['detail'] as String? ?? body['error'] as String? ?? '';
     return detail.contains('session is migrating between runtimes');
+  }
+
+  /// 与 `_check` 相同的 ApiException,但不打日志:游标是可选的后台推进,
+  /// 旧 host 的 404 属于预期降级,不该在 stderr / UI 上制造噪音。
+  void _checkQuiet(Response resp) {
+    final code = resp.statusCode ?? 0;
+    if (code >= 200 && code < 300) return;
+    final body = resp.data;
+    final error = body is Map && body['error'] is String
+        ? body['error'] as String
+        : 'http_$code';
+    final detail = body is Map && body['detail'] is String
+        ? body['detail'] as String
+        : (body is Map ? '' : _plainErrorDetail(body));
+    throw ApiException(code, error, detail);
   }
 
   void _check(Response resp) {

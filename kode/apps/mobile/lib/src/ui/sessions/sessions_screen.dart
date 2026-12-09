@@ -199,8 +199,12 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
     // 触发 attention notifier 启动监听 — 不读值这里,_SessionTile 自己 watch
     final attention = ref.watch(sessionAttentionProvider);
     final unread = ref.watch(sessionUnreadCountProvider);
+    // kode.json/v1 三游标账本的未读态(news - seen),旧 host 为空表。
+    final ledgerUnread = ref.watch(sessionUnreadProvider);
     bool needsAttention(SessionDto s) =>
-        attention.containsKey(s.id) || (unread[s.id] ?? 0) > 0;
+        attention.containsKey(s.id) ||
+        (unread[s.id] ?? 0) > 0 ||
+        (ledgerUnread[s.id.toString()] ?? 0) > 0;
     final rows = sessions.valueOrNull ?? <SessionDto>[];
 
     final colors = Theme.of(context).colorScheme;
@@ -259,6 +263,14 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
           ),
         ),
         actions: [
+          IconButton(
+            key: const ValueKey('sessions-bot-tasks-button'),
+            tooltip: 'Bot tasks',
+            onPressed: endpoint == null
+                ? null
+                : () => context.push('/bots/tasks'),
+            icon: const Icon(Icons.checklist_rtl_outlined),
+          ),
           IconButton(
             key: const ValueKey('sessions-memory-button'),
             tooltip: 'Memory',

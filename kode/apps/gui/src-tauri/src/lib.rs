@@ -245,6 +245,8 @@ pub fn run() {
             cloud_sync::cloud_account_set_name,
             cloud_sync::cloud_account_devices,
             commands::fetch_remote_device_image,
+            commands::get_session_cursor,
+            commands::advance_session_cursor,
             palm_capture::palm_capture,
             cloud_sync::cloud_palm_sign_in,
             cloud_sync::cloud_palm_start,

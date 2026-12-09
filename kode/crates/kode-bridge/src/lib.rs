@@ -39,6 +39,7 @@ pub mod account;
 pub mod acp;
 pub mod attachments;
 pub mod backend_probe;
+pub mod backend_caps;
 pub mod cloud_sync;
 pub mod hook_relay;
 pub mod host_discovery;

@@ -24,8 +24,9 @@ pub use envelope::{
     STREAM_MISSED_EVENT,
 };
 pub use state::{
-    retention_cutoff, transition_message, BotTaskKind, BotTaskStatus, BotWatchRunStatus,
-    CancellationState, CursorState, DeliveryPhase, SessionLifecycle, Status, TransitionEvidence,
-    TransitionOutcome,
+    retention_cutoff, transition_message, BackendCapabilities, BotTaskKind, BotTaskStatus,
+    BotWatchRunStatus, CancellationState, CursorState, DeliveryPhase, DevicePolicyRule,
+    DispatchConstraints, SessionLifecycle, Status, TaskDispatchState, TaskSessionTarget,
+    TraceMeta, TransitionEvidence, TransitionOutcome,
 };
 pub use transport::{decode_ndjson_line, encode_ndjson_line, StreamTracker, MAX_NDJSON_LINE_BYTES};

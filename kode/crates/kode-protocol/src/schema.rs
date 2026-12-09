@@ -11,8 +11,9 @@ use crate::envelope::{
     Address, HeartbeatPayload, MissedPayload, ProtocolHello, StreamControl, StreamEnvelope,
 };
 use crate::state::{
-    BotTaskKind, BotTaskStatus, BotWatchRunStatus, CancellationState, CursorState, DeliveryPhase,
-    SessionLifecycle, Status,
+    BackendCapabilities, BotTaskKind, BotTaskStatus, BotWatchRunStatus, CancellationState,
+    CursorState, DeliveryPhase, DevicePolicyRule, DispatchConstraints, SessionLifecycle, Status,
+    TaskDispatchState, TaskSessionTarget, TraceMeta,
 };
 use schemars::{schema_for, JsonSchema};
 use serde::{Deserialize, Serialize};
@@ -47,6 +48,20 @@ pub struct ProtocolCatalog {
     pub bot_task_kind: Option<BotTaskKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_watch_run_status: Option<BotWatchRunStatus>,
+    /// Optional (additive) orchestration contracts: capabilities, dispatch,
+    /// device policies and trace identity. Old catalogs never send them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_capabilities: Option<BackendCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_session_target: Option<TaskSessionTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_constraints: Option<DispatchConstraints>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_dispatch_state: Option<TaskDispatchState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_policy_rule: Option<DevicePolicyRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_meta: Option<TraceMeta>,
 }
 
 /// Generates the canonical JSON Schema document for the Kode JSON protocol stack.
@@ -302,6 +317,12 @@ mod tests {
             bot_task_status: Some(BotTaskStatus::InProgress),
             bot_task_kind: Some(BotTaskKind::Plan),
             bot_watch_run_status: Some(BotWatchRunStatus::NeedsUser),
+            backend_capabilities: None,
+            task_session_target: None,
+            dispatch_constraints: None,
+            task_dispatch_state: None,
+            device_policy_rule: None,
+            trace_meta: None,
         };
         let value = serde_json::to_value(&catalog).unwrap();
         assert_eq!(value["bot_task_status"], "in_progress");
@@ -315,6 +336,71 @@ mod tests {
         let decoded: ProtocolCatalog = serde_json::from_value(legacy).unwrap();
         assert_eq!(decoded.bot_task_status, None);
         assert_eq!(decoded.bot_watch_run_status, None);
+    }
+
+    #[test]
+    fn orchestration_catalog_entries_are_additive_and_defaulted() {
+        let released: Value = serde_json::from_str(RELEASED_SCHEMA_JSON).unwrap();
+        let current = protocol_schema();
+        let released_defs = released["definitions"].as_object().unwrap();
+        let defs = current["definitions"].as_object().unwrap();
+        for name in [
+            "BackendCapabilities",
+            "TaskSessionTarget",
+            "DispatchConstraints",
+            "TaskDispatchState",
+            "DevicePolicyRule",
+            "TraceMeta",
+        ] {
+            assert!(!released_defs.contains_key(name), "{name} is a new definition");
+            assert!(defs.contains_key(name), "{name} must be exported in the schema");
+        }
+        assert_eq!(
+            defs["TaskDispatchState"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect::<Vec<_>>(),
+            TaskDispatchState::ALL
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+        );
+        let required = current["required"].as_array().unwrap();
+        for name in [
+            "backend_capabilities",
+            "task_session_target",
+            "dispatch_constraints",
+            "task_dispatch_state",
+            "device_policy_rule",
+            "trace_meta",
+            "bot_task_status",
+            "bot_task_kind",
+            "bot_watch_run_status",
+        ] {
+            assert!(!required.contains(&json!(name)), "{name} must stay optional");
+        }
+        // Payload-style catalog without any of the new keys still deserializes.
+        let legacy = json!({
+            "hello": {"protocol_version": 1},
+            "envelope": {"seq": 1, "ts": 2, "type": "session.updated", "payload": null},
+            "control": {"type": "stream.heartbeat", "seq": 1, "ts": 2},
+            "heartbeat": {"seq": 1, "ts": 2},
+            "missed": {"missed_count": 0, "snapshot_seq": 1, "reason": "broadcast_lagged"},
+            "address": {"node_id": "local", "session_id": "s1"},
+            "session_lifecycle": "idle",
+            "message_status": "queued",
+            "delivery_phase": "prepared",
+            "cancellation_state": "requested",
+            "cursor_state": {
+                "node_id": "local", "session_id": "s1", "news": 0, "seen": 0,
+                "noted": 0, "unread": 0, "unnoted": 0, "retention_floor": 0
+            }
+        });
+        let decoded: ProtocolCatalog = serde_json::from_value(legacy).unwrap();
+        assert!(decoded.backend_capabilities.is_none());
+        assert!(decoded.trace_meta.is_none());
     }
 
     #[test]

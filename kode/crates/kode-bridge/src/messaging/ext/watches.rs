@@ -154,6 +154,18 @@ pub fn spawn(hub: Arc<Hub>) {
                 state.checked = Some(Instant::now());
                 super::tasks::check(&hub, crate::now_ms());
                 super::attention::release_held(&hub);
+                // Declarative dispatch claims queued/DAG-blocked work; the
+                // remote watcher folds incremental `after_seq` history into
+                // the task board. Both ticks are bounded and self-logging.
+                if tokio::time::timeout(Duration::from_secs(30), async {
+                    super::scheduler::tick(&hub).await;
+                    super::remote_watch::tick(&hub).await;
+                })
+                .await
+                .is_err()
+                {
+                    tracing::debug!("bot orchestration tick timed out");
+                }
             }
             fire(&hub, &mut state).await;
             let clock = state.clocks.values().map(|(_, next)| (*next - Local::now()).to_std().unwrap_or_default()).min();

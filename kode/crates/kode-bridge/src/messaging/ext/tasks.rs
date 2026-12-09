@@ -47,10 +47,14 @@ pub fn status_label(status: &str) -> &'static str {
 }
 
 #[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub(super) struct SessionRef {
     pub(super) runtime: String,
     pub(super) session_id: String,
+    /// Remote node hosting this session; kept in `payload["session_node_id"]`
+    /// so the bot_tasks table and every old task row need zero migration.
+    #[serde(default)]
+    pub(super) node_id: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -69,6 +73,14 @@ pub(super) struct Input {
     pub(super) session: Option<SessionRef>,
     /// Drop the linked conversation.
     pub(super) unlink: bool,
+    /// DAG prerequisites (task ids). Stored in `payload["depends_on"]`.
+    #[serde(default)]
+    pub(super) depends_on: Option<Vec<String>>,
+    /// Inherit an existing trace instead of minting a new one.
+    #[serde(default)]
+    pub(super) trace_id: Option<String>,
+    #[serde(default)]
+    pub(super) parent_task_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -101,10 +113,177 @@ fn text(value: Option<String>, max: usize, what: &str) -> Result<Option<String>>
     }
 }
 
+const MAX_DEPENDENCIES: usize = 32;
+const MAX_PAYLOAD_BYTES: usize = 16 * 1024;
+
+/// Mints the end-to-end trace identity carried by every orchestration hop.
+pub(super) fn new_trace_id() -> String {
+    format!("trace-{}", uuid::Uuid::new_v4().simple())
+}
+
+pub(super) fn trace_id_for(task: &TaskRecord) -> Option<String> {
+    task.payload["trace_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+/// Merge additive keys into a task payload and persist them. Used by the
+/// scheduler, remote watcher and policy gate so no SQLite column changes.
+pub(super) fn patch_payload(hub: &Hub, id: &str, patch: Value) -> std::result::Result<(), String> {
+    let Some(patch) = patch.as_object() else {
+        return Err("payload patch must be an object".into());
+    };
+    let mut task = hub
+        .ext
+        .store
+        .task(id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "task no longer exists".to_string())?;
+    let obj = task
+        .payload
+        .as_object_mut()
+        .ok_or_else(|| "task payload is not an object".to_string())?;
+    for (key, value) in patch {
+        obj.insert(key.clone(), value.clone());
+    }
+    if task.payload.to_string().len() > MAX_PAYLOAD_BYTES {
+        return Err("task payload exceeds 16 KiB".into());
+    }
+    task.updated = crate::now_ms();
+    hub.ext
+        .store
+        .save_task(&task)
+        .map_err(|e| e.to_string())?;
+    hub.ext.watches.changed(hub);
+    Ok(())
+}
+
+/// `task id -> prerequisite ids`, read from the additive `payload["depends_on"]`.
+pub(super) fn dependency_graph(hub: &Hub) -> std::collections::BTreeMap<String, Vec<String>> {
+    view(hub, None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|task| {
+            let deps = task.payload["depends_on"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (task.id, deps)
+        })
+        .collect()
+}
+
+/// Rejects self/cyclic dependencies before they ever reach the scheduler.
+pub(super) fn validate_dependencies(
+    graph: &std::collections::BTreeMap<String, Vec<String>>,
+    task_id: &str,
+    deps: &[String],
+) -> std::result::Result<(), String> {
+    if deps.len() > MAX_DEPENDENCIES {
+        return Err(format!("depends_on 最多 {MAX_DEPENDENCIES} 项"));
+    }
+    if deps.iter().any(|d| d == task_id) {
+        return Err("任务不能依赖自己".into());
+    }
+    if deps.iter().any(|d| d.is_empty() || d.len() > 160) {
+        return Err("depends_on 里的任务 id 无效".into());
+    }
+    fn walks(
+        from: &str,
+        target: &str,
+        graph: &std::collections::BTreeMap<String, Vec<String>>,
+        seen: &mut std::collections::BTreeSet<String>,
+    ) -> bool {
+        if !seen.insert(from.to_owned()) {
+            return false;
+        }
+        graph
+            .get(from)
+            .is_some_and(|next| next.iter().any(|id| id == target || walks(id, target, graph, seen)))
+    }
+    if deps.iter().any(|dep| walks(dep, task_id, graph, &mut Default::default())) {
+        return Err("任务依赖成环了".into());
+    }
+    Ok(())
+}
+
+/// `Some(reason)` while a task is blocked; `None` once its DAG is satisfied.
+pub(super) fn dependency_gate(
+    hub: &Hub,
+    deps: &[String],
+) -> Option<String> {
+    if deps.is_empty() {
+        return None;
+    }
+    let all = view(hub, None).unwrap_or_default();
+    let status = |id: &str| {
+        all.iter()
+            .find(|t| t.id == id)
+            .map(|t| t.status.as_str())
+            .unwrap_or("missing")
+    };
+    if let Some(cancelled) = deps.iter().find(|id| status(id) == BotTaskStatus::Cancelled.as_str()) {
+        return Some(format!("前置任务 {cancelled} 已取消"));
+    }
+    let pending: Vec<&str> = deps
+        .iter()
+        .map(String::as_str)
+        .filter(|id| status(id) != BotTaskStatus::Done.as_str())
+        .collect();
+    (!pending.is_empty()).then(|| format!("等待前置任务完成：{}", pending.join(", ")))
+}
+
+/// Keep `payload["dispatch"]["state"]` in sync with the DAG gate. Never touches
+/// a queued/immediate dispatch request; the scheduler owns the retry loop.
+fn sync_dependency_state(hub: &Hub, task: &mut TaskRecord) {
+    let deps: Vec<String> = task.payload["depends_on"]
+        .as_array()
+        .map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    if deps.is_empty() {
+        return;
+    }
+    let state = task.payload["dispatch"]["state"].as_str().unwrap_or("");
+    match dependency_gate(hub, &deps) {
+        Some(reason) => {
+            task.payload["dispatch"]["state"] = json!(kode_protocol::TaskDispatchState::Blocked.as_str());
+            task.payload["dispatch"]["reason"] = json!(reason);
+        }
+        None if state == kode_protocol::TaskDispatchState::Blocked.as_str() => {
+            let queued = task.payload["dispatch"]["request"].is_object();
+            task.payload["dispatch"]["state"] = json!(if queued {
+                kode_protocol::TaskDispatchState::Queued.as_str()
+            } else {
+                kode_protocol::TaskDispatchState::Immediate.as_str()
+            });
+            if let Some(obj) = task.payload["dispatch"].as_object_mut() {
+                obj.remove("reason");
+            }
+        }
+        None => {}
+    }
+}
+
+/// Ensure a task has a stable trace id, inheriting one when explicitly given.
+fn ensure_trace(task: &mut TaskRecord, inherited: Option<&str>, parent: Option<&str>) {
+    if trace_id_for(task).is_none() {
+        task.payload["trace_id"] = json!(inherited.filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(new_trace_id));
+    }
+    if let Some(parent) = parent.filter(|s| !s.is_empty()) {
+        task.payload["parent_task_id"] = json!(parent);
+    }
+}
+
 pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
     let store = &hub.ext.store;
     let now = crate::now_ms();
-    let mut task = match &input.id {
+        let mut task = match &input.id {
         Some(id) => store.task(id)?.ok_or_else(|| Error(StatusCode::NOT_FOUND, "这个任务已不存在".into()))?,
         None => {
             let bot = input.bot.clone().ok_or_else(|| bad("新任务要指定伙伴"))?;
@@ -160,8 +339,21 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
         if let Some(runtime) = task.payload.get("session_runtime").cloned() {
             payload["session_runtime"] = runtime;
         }
+        // Orchestration state is additive and owned by the scheduler / watcher;
+        // a plain `bot_task_update` payload must never clobber it.
+        for key in ["session_node_id", "remote_cursor_seq", "trace_id", "parent_task_id", "depends_on", "dispatch", "pending_action", "step_up"] {
+            if let Some(value) = task.payload.get(key).cloned() {
+                payload[key] = value;
+            }
+        }
         task.payload = payload;
     }
+    if let Some(deps) = input.depends_on {
+        let deps: Vec<String> = deps.into_iter().map(|d| d.trim().to_owned()).filter(|d| !d.is_empty()).collect();
+        validate_dependencies(&dependency_graph(hub), &task.id, &deps).map_err(bad)?;
+        task.payload["depends_on"] = json!(deps);
+    }
+    ensure_trace(&mut task, input.trace_id.as_deref(), input.parent_task_id.as_deref());
     if let Some(due) = input.due {
         task.due = (due > 0).then_some(due);
     }
@@ -170,15 +362,26 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
         task.session_uuid = None;
         if let Some(payload) = task.payload.as_object_mut() {
             payload.remove("session_runtime");
+            payload.remove("session_node_id");
+            payload.remove("remote_cursor_seq");
         }
     }
     if let Some(session) = input.session {
         if !crate::messaging::model::valid_id(&session.runtime) || session.session_id.is_empty() || session.session_id.len() > 160 {
             return Err(bad("要关联的会话无效"));
         }
+        let remote = session
+            .node_id
+            .as_deref()
+            .filter(|node| !node.is_empty() && !matches!(*node, "local" | "self"));
         // A conversation created a moment ago may not be published yet; the
         // link is kept and resolved on the next check (across TUI <-> DSH aliases).
-        task.session_id = hub.ctx.upgrade().and_then(|ctx| {
+        // Remote sessions live on another node: keep the node id in the payload
+        // (no SQLite migration) and never resolve them against local runtimes.
+        task.session_id = if remote.is_some() {
+            None
+        } else {
+            hub.ctx.upgrade().and_then(|ctx| {
             let snapshots = ctx.runtimes.snapshots();
             let index = hub
                 .store
@@ -188,8 +391,14 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
             let aliases = crate::messaging::bot_prompt::build_session_aliases(&index, &snapshots);
             let expanded = crate::messaging::bot_prompt::expand_session_key(&session.session_id, &aliases);
             ctx.runtimes.resolve_any(&session.runtime, &session.session_id, &expanded)
-        });
+            })
+        };
         task.payload["session_runtime"] = json!(session.runtime);
+        if let Some(node) = remote {
+            task.payload["session_node_id"] = json!(node);
+        } else if let Some(payload) = task.payload.as_object_mut() {
+            payload.remove("session_node_id");
+        }
         // The conversation doing a board task works for the bot's main one.
         if let Some(main) = crate::messaging::bots::roster(hub).ok().and_then(|(_, roster)| roster.bots.into_iter().find(|b| b.id == task.bot)).and_then(|bot| bot.main_session) {
             crate::messaging::session_tree::link(
@@ -215,6 +424,7 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
         ("done" | "cancelled", None) => Some(now),
         _ => None,
     };
+    sync_dependency_state(hub, &mut task);
     task.updated = now;
     store.save_task(&task)?;
     if task.status == BotTaskStatus::NeedsUser.as_str()
@@ -240,7 +450,7 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
     let note = note.trim().chars().take(2000).collect::<String>();
     let said = if note.is_empty() { String::new() } else { format!("用户说：{note}\n") };
     let now = crate::now_ms();
-    let message = if approved {
+    let mut message = if approved {
         if task.kind != BotTaskKind::Plan.as_str() {
             return Err(bad("只有计划可以在这里批准"));
         }
@@ -251,7 +461,10 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
                 continue;
             }
             let detail: String = step["detail"].as_str().unwrap_or_default().chars().take(8000).collect();
-            let step = upsert(hub, Input { bot: Some(task.bot.clone()), title: Some(title.clone()), detail: Some(detail), ..Default::default() })?;
+            let depends_on: Option<Vec<String>> = step["depends_on"].as_array().map(|items| {
+                items.iter().filter_map(|v| v.as_str().map(str::to_owned)).take(MAX_DEPENDENCIES).collect()
+            });
+            let step = upsert(hub, Input { bot: Some(task.bot.clone()), title: Some(title.clone()), detail: Some(detail), depends_on, trace_id: trace_id_for(&task), parent_task_id: Some(task.id.clone()), ..Default::default() })?;
             created.push(format!("- {}（task_id={}）", title, step.id));
         }
         task.status = BotTaskStatus::Done.as_str().into();
@@ -265,8 +478,24 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
         task.status = BotTaskStatus::Cancelled.as_str().into();
         task.reason = if note.is_empty() { "用户没有同意".into() } else { note.clone() };
         let what = if task.kind == BotTaskKind::Outbound.as_str() { "你起草的消息没有发送" } else { "这个计划没有被批准" };
+        if task.payload["pending_action"].is_object() {
+            task.payload["pending_action"]["approved"] = json!(false);
+        }
         format!("【{what} · {}】{said}请按用户的意见调整；需要的话重新起草或重新提出计划。", task.title)
     };
+    // A policy step-up approval releases the exact recorded action (never a
+    // re-typed one); the bot re-issues the tool and the gate sees `approved`.
+    if approved && task.payload["pending_action"].is_object() {
+        task.payload["pending_action"]["approved"] = json!(true);
+        let op = task.payload["pending_action"]["op"].as_str().unwrap_or("操作");
+        let node = task.payload["pending_action"]["node_id"].as_str().unwrap_or("本机");
+        let step_up = task.payload["step_up"].as_str().filter(|s| !s.is_empty());
+        message.push_str(&format!(
+            "\n【分级审批已放行】{op}（节点：{node}）已获批准{}，请带上 approval_id={} 用原来的工具与参数重新发起；策略仍会按设备 × 仓库 × 动作收紧。",
+            step_up.map(|s| format!("，并完成 {s} 二次确认")).unwrap_or_default(),
+            task.id
+        ));
+    }
     task.closed = Some(now);
     task.updated = now;
     store.save_task(&task)?;
@@ -407,4 +636,56 @@ pub(super) async fn change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(chang
         }
     };
     Ok(Json(json!({"task": task})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn dependency_validation_rejects_cycles_and_self_edges() {
+        let mut graph = BTreeMap::new();
+        graph.insert("task-a".to_string(), vec!["task-b".to_string()]);
+        graph.insert("task-b".to_string(), vec![]);
+        graph.insert("task-c".to_string(), vec![]);
+        assert!(validate_dependencies(&graph, "task-c", &["task-a".into()]).is_ok());
+        assert!(validate_dependencies(&graph, "task-a", &["task-c".into()]).is_ok());
+        assert!(validate_dependencies(&graph, "task-a", &["task-a".into()]).is_err());
+        // task-c -> task-a -> task-b -> task-c closes the cycle.
+        graph.insert("task-b".to_string(), vec!["task-c".to_string()]);
+        assert!(validate_dependencies(&graph, "task-c", &["task-a".into()]).is_err());
+        assert!(validate_dependencies(&graph, "task-c", &vec!["x".into(); 33]).is_err());
+    }
+
+    #[test]
+    fn trace_identity_is_stable_and_inherited() {
+        let mut task = TaskRecord {
+            id: "task-x".into(),
+            bot: "default".into(),
+            kind: "task".into(),
+            title: "t".into(),
+            detail: String::new(),
+            status: "planned".into(),
+            reason: String::new(),
+            payload: json!({}),
+            session_id: None,
+            session_uuid: None,
+            due: None,
+            nudged: 0,
+            last_activity: 0,
+            created: 0,
+            updated: 0,
+            closed: None,
+        };
+        ensure_trace(&mut task, Some("trace-parent"), Some("task-parent"));
+        assert_eq!(trace_id_for(&task).as_deref(), Some("trace-parent"));
+        assert_eq!(task.payload["parent_task_id"], "task-parent");
+        let before = trace_id_for(&task);
+        ensure_trace(&mut task, None, None);
+        assert_eq!(trace_id_for(&task), before);
+        task.payload = json!({});
+        ensure_trace(&mut task, None, None);
+        assert!(trace_id_for(&task).unwrap().starts_with("trace-"));
+    }
 }

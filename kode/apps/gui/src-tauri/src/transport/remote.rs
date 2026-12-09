@@ -52,9 +52,8 @@ use kode_core::{
     CoreEvent, EndpointId, SessionId, SessionTransport, SpawnSpec, SpawnedSession, TransportError,
 };
 use kode_protocol::{
-    HeartbeatPayload, MissedPayload, ProtocolHello, StreamTracker, CONNECTION_HELLO_EVENT,
-    STREAM_HEARTBEAT_EVENT,
-    STREAM_MISSED_EVENT,
+    CursorState, HeartbeatPayload, MissedPayload, ProtocolHello, StreamTracker,
+    CONNECTION_HELLO_EVENT, STREAM_HEARTBEAT_EVENT, STREAM_MISSED_EVENT,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -155,6 +154,112 @@ impl RemoteConfig {
     }
 }
 
+/// P0.3 `news / seen / noted` ledger: the GUI's in-process bridge
+/// (`commands.rs`) and every `RemoteTransport` endpoint share one reqwest
+/// client + bearer token + legacy 404 fallback path.
+pub fn cursor_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        // 单条请求超时给 30s — 协议端点都很快,慢就是网烂,早失败比僵着好
+        .timeout(Duration::from_secs(30))
+        // connect 用更短的 — 失败后由重连 / 上层重试
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .expect("reqwest client should build")
+}
+
+/// Percent-encode one path segment; DSH / messaging session ids are strings.
+fn encode_path_segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Path of the bridge's three-cursor endpoint.
+pub fn cursor_path(session_id: &str) -> Result<String, RestError> {
+    if session_id.is_empty() || session_id.len() > 160 {
+        return Err(RestError {
+            status: None,
+            message: "session identity required".into(),
+        });
+    }
+    Ok(format!(
+        "/api/v1/messaging/sessions/{}/cursor",
+        encode_path_segment(session_id)
+    ))
+}
+
+/// POST body carries exactly the supplied seq cursors. Empty payloads are
+/// rejected locally (the bridge answers 400 for them too), and no clamping or
+/// deduplication happens here — monotonicity belongs to the ledger store.
+pub fn cursor_advance_body(seen: Option<u64>, noted: Option<u64>) -> Result<Value, RestError> {
+    if seen.is_none() && noted.is_none() {
+        return Err(RestError {
+            status: None,
+            message: "at least one of seen or noted is required".into(),
+        });
+    }
+    let mut body = serde_json::Map::new();
+    if let Some(seen) = seen {
+        body.insert("seen".into(), json!(seen));
+    }
+    if let Some(noted) = noted {
+        body.insert("noted".into(), json!(noted));
+    }
+    Ok(Value::Object(body))
+}
+
+/// `advance = None` → GET; `Some(body)` → POST. A 404 from an older bridge is
+/// a silent no-op (`Ok(None)`) plus a lightweight observation marker, so
+/// tab-switch / Agent cursor updates never block the UI.
+pub async fn request_session_cursor(
+    http: &reqwest::Client,
+    base_url: &str,
+    token: &str,
+    session_id: &str,
+    advance: Option<Value>,
+) -> Result<Option<CursorState>, RestError> {
+    let url = RemoteConfig::rest_url_for(base_url, &cursor_path(session_id)?);
+    let request = match &advance {
+        Some(body) => http.post(&url).bearer_auth(token).json(body),
+        None => http.get(&url).bearer_auth(token),
+    };
+    let resp = request.send().await.map_err(|e| RestError {
+        status: None,
+        message: format!("session cursor {session_id}: {e}"),
+    })?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        tracing::debug!(
+            legacy_fallback = "gui.cursor.unavailable",
+            session_id = %session_id,
+            "legacy bridge has no session cursor endpoint; skipping cursor update"
+        );
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(RestError {
+            status: Some(status.as_u16()),
+            message: resp.text().await.unwrap_or_default(),
+        });
+    }
+    let value = resp.json::<Value>().await.map_err(|e| RestError {
+        status: None,
+        message: format!("decode session cursor {session_id}: {e}"),
+    })?;
+    serde_json::from_value::<CursorState>(value)
+        .map(Some)
+        .map_err(|e| RestError {
+            status: None,
+            message: format!("decode session cursor {session_id}: {e}"),
+        })
+}
+
 /// `Arc<RemoteTransport>` 在 RemoteTransport drop 时关闭 WS 后台任务。
 /// 这样多个 spawn 命令共享同一个 transport 时,只在最后一个 Arc drop 后才停 WS。
 pub struct RemoteTransport {
@@ -215,13 +320,7 @@ impl RemoteTransport {
         core_tx: mpsc::UnboundedSender<CoreEvent>,
         id_alloc: Arc<dyn Fn() -> SessionId + Send + Sync>,
     ) -> Self {
-        let http = reqwest::Client::builder()
-            // 单条请求超时给 30s — 协议端点都很快,慢就是网烂,早失败比僵着好
-            .timeout(Duration::from_secs(30))
-            // connect 用更短的 — 失败后由重连 / 上层重试
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .expect("reqwest client should build");
+        let http = cursor_http_client();
         Self {
             cfg,
             http,
@@ -365,6 +464,36 @@ impl RemoteTransport {
         resp.json::<Value>().await.map_err(|e| RestError {
             status: None,
             message: format!("decode {path}: {e}"),
+        })
+    }
+
+    /// P0.3: read the `news / seen / noted` ledger on a remote endpoint.
+    /// Reuses this transport's long-lived SSH tunnel, reqwest client and token.
+    pub async fn get_session_cursor(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<CursorState>, RestError> {
+        let base = self.cursor_base().await?;
+        request_session_cursor(&self.http, &base, &self.cfg.token, session_id, None).await
+    }
+
+    /// P0.3: advance `seen` (GUI tab switch) and/or `noted` (Agent consumption).
+    /// The bridge enforces monotonic MAX; the consumer only forwards verbatim u64 seq.
+    pub async fn advance_session_cursor(
+        &self,
+        session_id: &str,
+        seen: Option<u64>,
+        noted: Option<u64>,
+    ) -> Result<Option<CursorState>, RestError> {
+        let body = cursor_advance_body(seen, noted)?;
+        let base = self.cursor_base().await?;
+        request_session_cursor(&self.http, &base, &self.cfg.token, session_id, Some(body)).await
+    }
+
+    async fn cursor_base(&self) -> Result<String, RestError> {
+        self.ensure_tunnel().await.map_err(|e| RestError {
+            status: None,
+            message: format!("ssh tunnel: {e}"),
         })
     }
 
@@ -2083,5 +2212,176 @@ mod tests {
             "lower-seq sibling session event must be delivered: {events:?}"
         );
         assert_eq!(t.stream_tracker.lock().last_seq(), 35);
+    }
+
+    // ---- P0.3 three-cursor ledger: offline REST fixture ----
+
+    fn cursor_state_fixture() -> Value {
+        json!({
+            "node_id": "node-1",
+            "session_id": "42",
+            "news": 12,
+            "seen": 7,
+            "noted": 5,
+            "unread": 5,
+            "unnoted": 7,
+            "retention_floor": 5,
+        })
+    }
+
+    #[derive(Debug, Clone)]
+    struct CursorRequest {
+        line: String,
+        auth: String,
+        body: String,
+    }
+
+    struct CursorServer {
+        base: String,
+        requests: Arc<std::sync::Mutex<Vec<CursorRequest>>>,
+    }
+
+    impl CursorServer {
+        fn requests(&self) -> Vec<CursorRequest> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    /// Minimal local HTTP server, same style as `start_history_server`, but
+    /// also records the bearer token and POST body with a configurable status.
+    async fn start_cursor_server(status: u16, body: Value) -> CursorServer {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(std::sync::Mutex::new(Vec::<CursorRequest>::new()));
+        let recorded = Arc::clone(&requests);
+        let payload = serde_json::to_string(&body).unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let recorded = Arc::clone(&recorded);
+                let payload = payload.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let (head, body) = request.split_once("\r\n\r\n").unwrap_or((request.as_str(), ""));
+                    recorded.lock().unwrap().push(CursorRequest {
+                        line: head.lines().next().unwrap_or("").to_string(),
+                        auth: head
+                            .lines()
+                            .find(|line| line.to_ascii_lowercase().starts_with("authorization:"))
+                            .unwrap_or("")
+                            .to_string(),
+                        body: body.to_string(),
+                    });
+                    let reason = if status == 200 { "OK" } else { "Not Found" };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        CursorServer {
+            base: format!("http://{addr}"),
+            requests,
+        }
+    }
+
+    #[test]
+    fn cursor_path_encodes_session_ids_and_rejects_empty_ones() {
+        assert_eq!(
+            cursor_path("42").unwrap(),
+            "/api/v1/messaging/sessions/42/cursor"
+        );
+        assert_eq!(
+            cursor_path("session/a b?x=1").unwrap(),
+            "/api/v1/messaging/sessions/session%2Fa%20b%3Fx%3D1/cursor"
+        );
+        assert!(cursor_path("").is_err());
+    }
+
+    #[test]
+    fn cursor_advance_body_forwards_seq_verbatim_and_requires_one_cursor() {
+        assert!(cursor_advance_body(None, None).is_err());
+        assert_eq!(
+            cursor_advance_body(Some(0), None).unwrap(),
+            json!({ "seen": 0 })
+        );
+        assert_eq!(
+            cursor_advance_body(None, Some(u64::from(u32::MAX) + 7)).unwrap(),
+            json!({ "noted": 4294967302u64 })
+        );
+        assert_eq!(
+            cursor_advance_body(Some(11), Some(9)).unwrap(),
+            json!({ "seen": 11, "noted": 9 })
+        );
+    }
+
+    #[tokio::test]
+    async fn session_cursor_get_and_post_share_auth_path_and_parse_state() {
+        let server = start_cursor_server(200, cursor_state_fixture()).await;
+        let (t, _rx) = test_transport(&server.base);
+
+        let read = t.get_session_cursor("42").await.unwrap().unwrap();
+        assert_eq!(read.news, 12);
+        assert_eq!(read.seen, 7);
+        assert_eq!(read.noted, 5);
+        assert_eq!(read.unread, 5);
+        assert_eq!(read.unnoted, 7);
+        assert_eq!(read.retention_floor, 5);
+
+        let advanced = t
+            .advance_session_cursor("42", Some(11), Some(9))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(advanced.seen, 7);
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].line,
+            "GET /api/v1/messaging/sessions/42/cursor HTTP/1.1"
+        );
+        assert_eq!(requests[0].body, "");
+        assert_eq!(
+            requests[1].line,
+            "POST /api/v1/messaging/sessions/42/cursor HTTP/1.1"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&requests[1].body).unwrap(),
+            json!({ "seen": 11, "noted": 9 })
+        );
+        for request in &requests {
+            assert!(
+                request.auth.to_ascii_lowercase().contains("bearer t"),
+                "cursor request must reuse the transport bearer token: {request:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn session_cursor_404_silently_degrades_and_other_errors_propagate() {
+        let legacy = start_cursor_server(404, json!({ "error": "missing" })).await;
+        let (t, _rx) = test_transport(&legacy.base);
+        assert!(t.get_session_cursor("42").await.unwrap().is_none());
+        assert!(t
+            .advance_session_cursor("42", Some(11), None)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(legacy.requests().len(), 2);
+
+        let broken = start_cursor_server(400, json!({ "error": "bad seq" })).await;
+        let (t, _rx) = test_transport(&broken.base);
+        let error = t.get_session_cursor("42").await.unwrap_err();
+        assert_eq!(error.status, Some(400));
+        assert!(error.message.contains("bad seq"));
     }
 }

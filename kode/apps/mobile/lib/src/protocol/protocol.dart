@@ -21,6 +21,13 @@ String askQuestionGroupId(String questionId) {
   return questionId.replaceFirst(RegExp(r'-\d+$'), '');
 }
 
+/// kode.json/v1 帧名 / feature 常量(对齐 crates/kode-protocol 的
+/// `CONNECTION_HELLO_EVENT` / `FEATURE_CURSOR_LEDGER` 与编排域事件名)。
+/// 新代码不手拼这些字面量。
+const connectionHelloEvent = 'connection.hello';
+const cursorLedgerFeature = 'cursor_ledger';
+const botBoardUpdatedEvent = 'bot.board.updated';
+
 /// envelope 外壳。所有 WS / /history 事件都套这个。
 ///
 /// `seq` / `upstream_seq` / `node_id` 是 kode.json/v1 新增的可选字段。旧 host
@@ -179,6 +186,58 @@ class StreamTracker {
     _lastSeq = initialSeq;
     _snapshotFloor = initialSeq;
   }
+}
+
+/// kode.json/v1 三游标账本状态 (Rust `kode_protocol::CursorState`)。
+///
+/// `news` 是触及该会话的最高语义 seq，`seen` / `noted` 单调推进；未读统一由
+/// `news - seen` 推导。服务端也发 `unread` / `unnoted` / `retention_floor`，
+/// 消费端不依赖它们，半截响应不会把 UI 带偏。旧 host 没有 ledger 时接口 404，
+/// 不要用毫秒时间戳伪造 seq 游标。
+class CursorState {
+  final String nodeId;
+  final String sessionId;
+  final int news;
+  final int seen;
+  final int noted;
+
+  const CursorState({
+    this.nodeId = '',
+    this.sessionId = '',
+    this.news = 0,
+    this.seen = 0,
+    this.noted = 0,
+  });
+
+  factory CursorState.fromJson(Map<String, dynamic> j) => CursorState(
+    nodeId: _stringOrNull(j['node_id']) ?? '',
+    sessionId: _stringOrNull(j['session_id']) ?? '',
+    news: _intOrNull(j['news']) ?? 0,
+    seen: _intOrNull(j['seen']) ?? 0,
+    noted: _intOrNull(j['noted']) ?? 0,
+  );
+
+  int get unread => news > seen ? news - seen : 0;
+  int get unnoted => news > noted ? news - noted : 0;
+  int get retentionFloor => seen < noted ? seen : noted;
+
+  CursorState copyWith({
+    String? nodeId,
+    String? sessionId,
+    int? news,
+    int? seen,
+    int? noted,
+  }) => CursorState(
+    nodeId: nodeId ?? this.nodeId,
+    sessionId: sessionId ?? this.sessionId,
+    news: news ?? this.news,
+    seen: seen ?? this.seen,
+    noted: noted ?? this.noted,
+  );
+
+  CursorState withNews(int seq) => seq > news ? copyWith(news: seq) : this;
+
+  CursorState advanceSeen(int seq) => seq > seen ? copyWith(seen: seq) : this;
 }
 
 /// `{ id, mime, size }` as carried in session DTOs, `message` or `tool_use` payloads.

@@ -1671,3 +1671,79 @@ async fn board_changes_emit_bot_board_updated_on_the_bus() {
     let reported = event.payload["event_cursor"].as_u64().expect("event_cursor");
     assert!(reported >= cursor && reported <= s.hub.ext.store.latest_seq(), "{reported}");
 }
+
+#[tokio::test]
+async fn unified_task_payload_keeps_remote_node_trace_and_dag_state() {
+    let s = server().await;
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+
+    let (status, first) = tasks(&s, json!({"action":"upsert","task":{"bot":kit_id,"title":"Prepare node"}})).await;
+    assert!(status.is_success(), "{first}");
+    let a = first["task"].clone();
+    let a_id = a["id"].as_str().unwrap().to_owned();
+    let trace = a["payload"]["trace_id"].as_str().unwrap().to_owned();
+    assert!(trace.starts_with("trace-"), "{a}");
+
+    // A remote session ref lives in the payload only: no SQLite migration,
+    // no local runtime resolution.
+    let (status, second) = tasks(&s, json!({
+        "action": "upsert",
+        "task": {
+            "bot": kit_id, "title": "Run on dev-box",
+            "depends_on": [a_id],
+            "trace_id": trace, "parent_task_id": a_id,
+            "session": {"runtime": "gui", "session_id": "42", "node_id": "dev-box"}
+        }
+    })).await;
+    assert!(status.is_success(), "{second}");
+    let b = second["task"].clone();
+    let b_id = b["id"].as_str().unwrap().to_owned();
+    assert_eq!(b["payload"]["session_node_id"], "dev-box");
+    assert_eq!(b["payload"]["trace_id"], trace);
+    assert_eq!(b["payload"]["parent_task_id"], a_id);
+    assert_eq!(b["payload"]["depends_on"], json!([a_id]));
+    assert_eq!(b["payload"]["dispatch"]["state"], "blocked", "{b}");
+    assert!(b["session_id"].is_null(), "a remote session is not resolved locally: {b}");
+
+    // Self edges are rejected before they reach the scheduler.
+    let (status, _) = tasks(&s, json!({"action":"upsert","task":{"id":a_id,"depends_on":[a_id]}})).await;
+    assert_eq!(status, 400);
+
+    let (_, done) = tasks(&s, json!({"action":"upsert","task":{"id":a_id,"status":"done"}})).await;
+    assert_eq!(done["task"]["status"], "done");
+    let (status, unblocked) = tasks(&s, json!({"action":"upsert","task":{"id":b_id,"detail":"ready"}})).await;
+    assert!(status.is_success(), "{unblocked}");
+    assert_eq!(unblocked["task"]["payload"]["dispatch"]["state"], "immediate", "{unblocked}");
+    // Plain payload updates must not erase orchestration state.
+    assert_eq!(unblocked["task"]["payload"]["session_node_id"], "dev-box");
+    assert_eq!(unblocked["task"]["payload"]["trace_id"], trace);
+}
+
+#[tokio::test]
+async fn step_up_approval_releases_exactly_the_recorded_action() {
+    let s = server().await;
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let pending = json!({"op":"kode_handoff","node_id":"dev-box","workspace":"/srv/kode","request":{"brief":"continue"}});
+    let (status, body) = tasks(&s, json!({
+        "action": "upsert",
+        "task": {"bot":kit_id,"kind":"plan","title":"需要二次确认","status":"needs_user",
+                 "payload":{"pending_action":pending,"step_up":"palmx"}}
+    })).await;
+    assert!(status.is_success(), "{body}");
+    let id = body["task"]["id"].as_str().unwrap().to_owned();
+    let (status, approved) = tasks(&s, json!({"action":"approve","id":id})).await;
+    assert!(status.is_success(), "{approved}");
+    assert_eq!(approved["task"]["payload"]["pending_action"]["approved"], true);
+    assert_eq!(approved["task"]["payload"]["pending_action"]["op"], "kode_handoff");
+
+    let (_, body) = tasks(&s, json!({
+        "action":"upsert",
+        "task":{"bot":kit_id,"kind":"plan","title":"拒绝一次","status":"needs_user",
+                "payload":{"pending_action":pending}}
+    })).await;
+    let id = body["task"]["id"].as_str().unwrap().to_owned();
+    let (_, rejected) = tasks(&s, json!({"action":"reject","id":id,"note":"先不动"})).await;
+    assert_eq!(rejected["task"]["payload"]["pending_action"]["approved"], false);
+}
