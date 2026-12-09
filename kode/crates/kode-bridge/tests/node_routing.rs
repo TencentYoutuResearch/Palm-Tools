@@ -619,7 +619,9 @@ async fn peer_link_token_only_opens_whitelisted_rest_paths() {
         ("GET", "/api/v1/messaging/workbench/peers"),
         ("GET", "/api/v1/messaging/workbench/documents/ssh-hosts"),
         ("GET", "/api/v1/messaging/workbench/catalog"),
-        ("GET", "/ws"),
+        ("GET", "/api/v1/hosts"),
+        ("POST", "/api/v1/hosts/deploy"),
+        ("POST", "/api/v1/hosts/dev-box/exec"),
     ] {
         let status = call(method, path, LINK_TOKEN, Some(LOCAL_NODE))
             .await
