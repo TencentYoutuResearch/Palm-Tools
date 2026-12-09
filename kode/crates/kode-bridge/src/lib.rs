@@ -82,6 +82,7 @@ pub struct Ctx {
     pub memory: Option<Arc<MemoryHandle>>,
     pub node_hub: Arc<Mutex<std::sync::Weak<messaging::Hub>>>,
     pub ssh_pool: Arc<ssh_pool::SshTunnelPool>,
+    pub hosts: Arc<remote_hosts::records::HostStore>,
     pub listen_addr: Arc<Mutex<Option<SocketAddr>>>,
     /// HookRelay UDS 路径。None = relay 未启用,create_session 不注入 KODE_HOOK_SOCK。
     /// GUI 通过 AppState::new 把自己的 HookRelay socket 传进来;headless binary 在 run() 里创建。
@@ -516,6 +517,7 @@ where
         memory: MemoryHandle::open(),
         node_hub: Default::default(),
         ssh_pool: Default::default(),
+        hosts: Default::default(),
         listen_addr: Arc::new(Mutex::new(None)),
         hook_relay_socket,
     });
@@ -725,6 +727,7 @@ pub fn build_runtime_ctx(config: Config, token: String) -> Arc<Ctx> {
         memory: None,
         node_hub: Default::default(),
         ssh_pool: Default::default(),
+        hosts: Default::default(),
         listen_addr: Arc::new(Mutex::new(None)),
         hook_relay_socket: None,
     });
@@ -737,6 +740,13 @@ pub fn build_runtime_ctx(config: Config, token: String) -> Arc<Ctx> {
 
 #[doc(hidden)]
 pub fn build_test_ctx(config: Config, token: String) -> Arc<Ctx> {
+    // Tests must never migrate into the user's real host registry.
+    if std::env::var_os(remote_hosts::records::HOSTS_PATH_ENV).is_none() {
+        let dir = tempfile::tempdir().expect("temporary host registry");
+        let path = dir.path().join("unified-hosts.json");
+        std::env::set_var(remote_hosts::records::HOSTS_PATH_ENV, &path);
+        std::mem::forget(dir);
+    }
     build_runtime_ctx(config, token)
 }
 
@@ -1100,6 +1110,7 @@ pub(crate) fn build_router_with_pairings(
     pairings: direct_pairing::DirectPairings,
     messaging: Router,
 ) -> Router {
+    remote_hosts::migration::migrate_once(&ctx);
     let protected = node_directory::router(&ctx)
         .route("/api/v1/pairings", post(direct_pairing::create))
         .route("/api/v1/workers", get(direct_pairing::workers))

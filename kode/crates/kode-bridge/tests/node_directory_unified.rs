@@ -43,6 +43,9 @@ impl Fixture {
         let guard = ENV.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let mut old = vec![];
+        let hosts_path = dir.path().join("unified-hosts.json");
+        old.push(("KODE_UNIFIED_HOSTS_PATH", std::env::var_os("KODE_UNIFIED_HOSTS_PATH")));
+        std::env::set_var("KODE_UNIFIED_HOSTS_PATH", &hosts_path);
         for (key, value) in [
             (
                 "KODE_GUI_STATE_PATH",

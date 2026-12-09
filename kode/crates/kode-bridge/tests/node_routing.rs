@@ -46,6 +46,9 @@ impl Fixture {
         let guard = ENV.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let mut old = vec![];
+        let hosts_path = dir.path().join("unified-hosts.json");
+        old.push(("KODE_UNIFIED_HOSTS_PATH", std::env::var_os("KODE_UNIFIED_HOSTS_PATH")));
+        std::env::set_var("KODE_UNIFIED_HOSTS_PATH", &hosts_path);
         for (key, value) in [
             (
                 "KODE_GUI_STATE_PATH",
@@ -435,6 +438,7 @@ impl EnvScope {
         set_env(&mut self.old, "KODE_GUI_STATE_PATH", path);
         let path = env_file(self._dir.path(), "cloud.json", &json!({}));
         set_env(&mut self.old, "KODE_CLOUD_SYNC_CONFIG", path);
+        set_env(&mut self.old, "KODE_UNIFIED_HOSTS_PATH", self._dir.path().join("unified-hosts.json").to_string_lossy().into_owned());
     }
 }
 impl Drop for EnvScope {
@@ -675,8 +679,8 @@ async fn hub_peer_link_token_dispatches_sessions() {
     assert_eq!(seen[0], (LOCAL_NODE.to_owned(), format!("Bearer {LINK_TOKEN}")));
 }
 
-/// A hub peer overrides the stale GUI endpoint's SSH credentials while
-/// `target()`'s (host, port) merge keeps the old endpoint id resolvable.
+/// A hub peer overrides the stale GUI endpoint's SSH credentials while the
+/// unified host registry keeps the old endpoint id resolvable as an alias.
 #[tokio::test]
 async fn hub_peer_overrides_ssh_endpoint_and_keeps_old_id() {
     let f = PeerFixture::new(
@@ -701,9 +705,10 @@ async fn hub_peer_overrides_ssh_endpoint_and_keeps_old_id() {
     let nodes = listing["nodes"].as_array().unwrap();
     assert_eq!(nodes.len(), 2, "ssh (host, port) merge kept one remote node");
     let remote = &nodes[1];
-    assert_eq!(remote["node_id"], "dev-box");
+    assert_eq!(remote["node_id"], REMOTE_NODE);
+    assert_eq!(remote["display_name"], "Development");
     let sources = remote["sources"].as_array().unwrap();
-    assert!(sources.iter().any(|s| s == "ssh_endpoint"));
+    assert!(sources.iter().any(|s| s == "unified_host"));
     assert!(sources.iter().any(|s| s == "hub_peer"));
     assert_eq!(remote["transports"]["ssh"]["remote_port"], 46767);
     assert_eq!(remote["preferred_transport"], "ssh");

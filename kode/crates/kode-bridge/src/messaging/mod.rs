@@ -106,6 +106,11 @@ fn native_message_body(message: &Message) -> std::borrow::Cow<'_, str> {
 }
 
 impl Hub {
+    /// Crate-internal peer controls used by the unified host registry/API.
+    pub(crate) fn managed_peers(&self) -> Vec<Peer> { self.peers() }
+    pub(crate) fn unregister_peer(&self, node: &str) -> Result<()> { self.remove_peer(node) }
+    pub(crate) fn register_peer(self: &Arc<Self>, peer: Peer) -> Result<()> { self.add_peer(peer) }
+
     pub fn open(config: Config, ctx: &Arc<crate::Ctx>) -> Result<Arc<Self>> {
         let home = std::env::var_os("KODE_AGENT_HUB_HOME").map(PathBuf::from).or_else(dirs::home_dir).ok_or_else(||anyhow::anyhow!("Host home unavailable"))?;
         Self::open_with_agent_home(config, ctx, home)

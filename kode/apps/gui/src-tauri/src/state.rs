@@ -174,6 +174,7 @@ impl AppState {
             memory: kode_bridge::MemoryHandle::open(),
             node_hub: Default::default(),
             ssh_pool: Default::default(),
+            hosts: Default::default(),
             listen_addr: Arc::clone(&ctx.listen_addr),
             hook_relay_socket: hook_relay_socket.clone(),
         });
