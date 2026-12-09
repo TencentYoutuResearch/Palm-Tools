@@ -3188,6 +3188,19 @@ struct FsEntry {
     modified_secs: Option<u64>,
 }
 
+/// Windows canonicalize() prefixes paths with `\\?\` (or `\\?\UNC\`). Keep
+/// those paths usable by the desktop/mobile pickers and readable to people.
+fn display_fs_path(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    }
+}
+
 async fn fs_list(Query(q): Query<FsListQuery>) -> Result<Json<Value>, ApiError> {
     let req_path = PathBuf::from(&q.path);
     if !req_path.is_absolute() {
@@ -3240,7 +3253,7 @@ async fn fs_list(Query(q): Query<FsListQuery>) -> Result<Json<Value>, ApiError> 
         entries.push(FsEntry {
             name,
             is_dir,
-            path: entry.path().to_string_lossy().into_owned(),
+            path: display_fs_path(&entry.path()),
             is_symlink: file_type.is_symlink(),
             size,
             modified_secs,
@@ -3254,9 +3267,9 @@ async fn fs_list(Query(q): Query<FsListQuery>) -> Result<Json<Value>, ApiError> 
     });
     let truncated = entries.len() > 160;
     entries.truncate(160);
-    let parent = canonical.parent().map(|p| p.to_string_lossy().to_string());
+    let parent = canonical.parent().map(display_fs_path);
     Ok(Json(json!({
-        "path": canonical.to_string_lossy(),
+        "path": display_fs_path(&canonical),
         "parent": parent,
         "entries": entries,
         "truncated": truncated,

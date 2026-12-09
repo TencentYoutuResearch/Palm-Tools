@@ -52,6 +52,8 @@
     | 'panel-bottom'
     | 'panel-right-open'
     | 'refresh-cw'
+    | 'arrow-up'
+    | 'arrow-right'
     | 'chevron-down'
     | 'chevron-right'
     | 'more-horizontal'
@@ -226,6 +228,10 @@
       '<path d="M21 3v5h-5"/>' +
       '<path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>' +
       '<path d="M8 16H3v5"/>',
+    // lucide:arrow-up
+    'arrow-up': '<line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>',
+    // lucide:arrow-right
+    'arrow-right': '<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>',
     // lucide:chevron-down
     'chevron-down': '<polyline points="6 9 12 15 18 9"/>',
     // lucide:chevron-right

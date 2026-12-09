@@ -104,6 +104,7 @@
   import { watchCloudStatus } from './lib/cloud_status_watch'
   import { shortModelName, compactModelName, modelAbbr, backendChip, formatTokens } from './lib/model_alias'
   import { groupMonitorSessions } from './lib/monitor_groups'
+  import { monitorRecentDirectories } from './lib/monitor_new_session'
   import { currentLocale, setLocaleModeFromString, setLocaleMode, t, type Params } from './lib/i18n'
   import {
     loadScreenshotSettings,
@@ -463,6 +464,7 @@
   ])
   let monitorSessions = $state<WorkerSessionDto[]>([])
   const monitorGroups = $derived(groupMonitorSessions(monitorSessions))
+  const monitorRecentCwds = $derived(monitorRecentDirectories(monitorSessions))
   const monitorGrouped = $derived(monitorGroups.length > 1)
   let monitorSessionsLoading = $state(false)
   let monitorNewOpen = $state(false)
@@ -3584,6 +3586,7 @@
   <MonitorNewSessionDialog
     workerId={monitorWorkerId}
     workerName={modeWorkers.find((worker) => worker.worker_id === monitorWorkerId)?.name ?? monitorWorkerId}
+    recentCwds={monitorRecentCwds}
     onClose={() => (monitorNewOpen = false)}
     onCreated={monitorSessionCreated}
   />

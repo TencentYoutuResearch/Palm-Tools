@@ -84,6 +84,16 @@ impl CloudSyncManager {
             .worker_models(worker_id, backend_key)
             .await
     }
+    pub async fn worker_directories(
+        &self,
+        worker_id: &str,
+        path: Option<String>,
+        show_hidden: bool,
+    ) -> Result<Value, String> {
+        kode_bridge::cloud_sync::CloudSyncManager::new(self.ctx.clone())
+            .worker_directories(worker_id, path.as_deref(), show_hidden)
+            .await
+    }
     pub async fn worker_attachments(
         &self,
         worker_id: &str,
@@ -282,6 +292,17 @@ pub async fn cloud_sync_worker_models(
     backend_key: String,
 ) -> Result<Value, String> {
     manager.worker_models(&worker_id, &backend_key).await
+}
+#[tauri::command]
+pub async fn cloud_sync_worker_directories(
+    manager: State<'_, CloudSyncManager>,
+    worker_id: String,
+    path: Option<String>,
+    show_hidden: bool,
+) -> Result<Value, String> {
+    manager
+        .worker_directories(&worker_id, path, show_hidden)
+        .await
 }
 #[tauri::command]
 pub async fn cloud_sync_worker_attachments(

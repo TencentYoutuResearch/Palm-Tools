@@ -520,11 +520,26 @@ export const ipc = {
     }),
   cloudSyncWorkerModels: (workerId: string, backendKey: string) =>
     invoke<ModelDiscoveryResult>('cloud_sync_worker_models', { workerId, backendKey }),
+  cloudSyncWorkerDirectories: (
+    workerId: string,
+    path: string | null,
+    showHidden: boolean = false,
+  ) =>
+    invoke<WorkerDirectoryListing>('cloud_sync_worker_directories', {
+      workerId,
+      path,
+      showHidden,
+    }),
   cloudSyncWorkerAttachments: (workerId: string, paths: string[]) =>
     invoke<string[]>('cloud_sync_worker_attachments', { workerId, paths }),
   cloudSyncWorkerCreateSession: (
     workerId: string,
-    body: { backend_key: string; cwd?: string; model?: string },
+    body: {
+      backend_key: string
+      cwd?: string
+      model?: string
+      permission_mode?: string
+    },
   ) => invoke<WorkerSessionDto>('cloud_sync_worker_create_session', { workerId, body }),
   cloudSyncDeploy: (req: CloudDeployReq) =>
     invoke<CloudDeployResult>('deploy_cloud_sync', { req }),
@@ -1142,6 +1157,21 @@ export interface WorkerBackendOption {
   key: string
   display_name: string
   enabled?: boolean
+  model_flag?: string | null
+  bypass_label?: string | null
+}
+
+export interface WorkerFsEntry {
+  name: string
+  path: string
+  is_dir: boolean
+}
+
+export interface WorkerDirectoryListing {
+  path: string
+  parent?: string | null
+  entries: WorkerFsEntry[]
+  truncated?: boolean
 }
 
 export interface WorkerInventoryAgent {
