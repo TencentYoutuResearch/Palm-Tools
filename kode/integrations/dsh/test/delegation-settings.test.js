@@ -164,12 +164,19 @@ test('editor chooses only the selected Agent’s advertised model and effort and
   assert.deepEqual(writes, [{ id: 'r', enabled: true, profileId: 'custom', name: '前端', description: '交互' }])
 })
 
-test('delegation role rows stay lightweight without CLI/model/effort pills and surface route hint on hover', async () => {
+test('delegation role rows render value-only tags for Agent, model, and effort without redundant field labels', async () => {
   const m = harness()
   m.render(); await settle()
   let tree = m.render()
-  const tags = nodes(tree).filter(n => n.type === 'SettingsTag')
-  assert.equal(tags.length, 0, 'healthy role rows omit CLI, model, and effort tag pills')
-  const identity = nodes(tree).find(n => n.props?.className?.includes('kode-delegation-identity'))
-  assert.equal(identity.props.title, 'CodeBuddy')
+  let tags = nodes(tree).filter(n => n.type === 'SettingsTag')
+  assert.deepEqual(tags.map(t => t.children[0]), ['CodeBuddy'])
+
+  nodes(tree).find(n => n.type === 'Button' && n.children.includes('编辑')).props.onClick()
+  tree = m.render()
+  const editor = nodes(tree).find(n => n.type === m.scope.DelegationRoleEditor)
+  await editor.props.onSave({ ...editor.props.role, profileId: 'custom', model: 'a', reasoningEffort: 'high' })
+  tree = m.render()
+  tags = nodes(tree).filter(n => n.type === 'SettingsTag')
+  assert.deepEqual(tags.map(t => t.children[0]), ['TCodex', 'a', 'high'])
+  for (const tag of tags) assert.doesNotMatch(String(tag.children[0]), /CLI|模型|推理强度/)
 })
