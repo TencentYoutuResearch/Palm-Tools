@@ -39,6 +39,7 @@
   import RemoteCwdPicker from './RemoteCwdPicker.svelte'
   import Combobox from './Combobox.svelte'
   import BackendIcon from './BackendIcon.svelte'
+  import KodeBrandLockup from './KodeBrandLockup.svelte'
   import { isAbsoluteSessionCwd } from './session_history_path'
 
   type Props = {
@@ -565,6 +566,9 @@
 <div class="root">
   <div class="card">
     <div class="header">
+      <div class="brand-row">
+        <KodeBrandLockup height={22} />
+      </div>
       <div class="title-row">
         <h1>New session</h1>
         <span class="version">v0.2-dev</span>
@@ -825,6 +829,11 @@
   .header {
     flex-shrink: 0;
     margin-bottom: var(--sp-4);
+  }
+  .brand-row {
+    display: flex;
+    align-items: center;
+    margin-bottom: 10px;
   }
   .setup-scroll {
     /* 内容自适应高度;剩余空间交给 .session-history 伸展,不留空白。 */
