@@ -40,12 +40,31 @@ fn bad(message: impl Into<String>) -> HostsError {
 fn missing(message: impl Into<String>) -> HostsError {
     HostsError(axum::http::StatusCode::NOT_FOUND, "not_found", message.into())
 }
+/// Never echo a link/dsh/admin token in progress or error output. Long opaque
+/// words and `token=`/`Bearer` values are replaced before they reach a client.
+fn redact(text: &str) -> String {
+    text.split_whitespace()
+        .map(|word| {
+            let opaque = word
+                .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                .len()
+                >= 32;
+            if opaque || word.starts_with("token=") || word.eq_ignore_ascii_case("bearer") {
+                "[redacted]".to_string()
+            } else {
+                word.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn internal(error: anyhow::Error) -> HostsError {
     // ssh::exec never logs argv/stdin; strip secrets from the process' own text.
     HostsError(
         axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         "internal",
-        error.to_string(),
+        redact(&error.to_string()),
     )
 }
 
@@ -421,4 +440,18 @@ async fn migrate(
     }
     store(&ctx).migrate(&input).map_err(internal)?;
     Ok(Json(json!({ "migration": ctx.hosts.document().migration })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_never_carry_tokens() {
+        let text = redact("bootstrap failed Bearer 0123456789abcdef0123456789abcdef for token=abcdef0123456789");
+        assert!(!text.contains("0123456789abcdef"));
+        assert!(!text.contains("abcdef0123456789"));
+        assert!(text.contains("[redacted]"));
+        assert!(text.contains("bootstrap"));
+    }
 }
