@@ -50,6 +50,11 @@ pub async fn integration_action(action: String, payload: Option<Value>) -> Resul
             json!({"settings":call("/integrations",None).await?,"cloud":call("/cloud/status",None).await?}),
         ),
         "configure" => call("/integrations", Some(payload.ok_or("Missing settings")?)).await,
+        // Shared lifecycle policy (GET = dry-run inventory/tree, POST = apply).
+        "session_lifecycle" => call("/session-lifecycle", None).await,
+        "session_lifecycle_prune" => {
+            call("/session-lifecycle", Some(payload.ok_or("Missing prune request")?)).await
+        }
         _ => Err("Unsupported integration action".into()),
     }
 }

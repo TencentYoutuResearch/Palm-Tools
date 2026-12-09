@@ -2372,7 +2372,7 @@ fn answer_input(choice_index: u32) -> Vec<u8> {
 
 /// Latest actionable interaction. A cleared interaction must not receive keys
 /// from a stale mobile card or a delayed normal message.
-fn pending_interaction(ctx: &Ctx, id: SessionId) -> Option<EventEnvelope> {
+pub(crate) fn pending_interaction(ctx: &Ctx, id: SessionId) -> Option<EventEnvelope> {
     ctx.bus
         .history_for(id, 0, usize::MAX, None)
         .into_iter()

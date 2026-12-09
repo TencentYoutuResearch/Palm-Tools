@@ -603,6 +603,22 @@ mod tests {
     }
 
     #[test]
+    fn sessions_prune_parses_dry_run_apply_purge_and_node() {
+        let dry = Cli::try_parse_from(["kode", "sessions", "prune", "--dry-run"]).unwrap();
+        let Command::Sessions { command: sessions::Sessions::Prune { dry_run, apply, purge, .. } } = dry.command else { panic!("expected prune") };
+        assert!(dry_run && !apply && !purge);
+        let default = Cli::try_parse_from(["kode", "sessions", "prune"]).unwrap();
+        let Command::Sessions { command: sessions::Sessions::Prune { apply, purge, .. } } = default.command else { panic!("expected prune") };
+        assert!(!apply && !purge, "default is a read-only dry-run");
+        let remote = Cli::try_parse_from(["kode", "--node", "dev-box", "sessions", "prune", "--apply", "--purge"]).unwrap();
+        assert_eq!(remote.node.as_deref(), Some("dev-box"));
+        let Command::Sessions { command: sessions::Sessions::Prune { apply, purge, .. } } = remote.command else { panic!("expected prune") };
+        assert!(apply && purge);
+        assert!(Cli::try_parse_from(["kode", "sessions", "prune", "--purge"]).is_err(), "purge requires apply");
+        assert!(Cli::try_parse_from(["kode", "sessions", "prune", "--dry-run", "--apply"]).is_err());
+    }
+
+    #[test]
     fn cli_accepts_headless_aliases_and_multi_turn_session_subcommands() {
         for args in [
             vec![

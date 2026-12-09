@@ -244,6 +244,75 @@ async fn gui_restart_reuses_runtime_principal_without_duplicate_registration() {
     assert_eq!(s._ctx.runtimes.snapshots().len(), 1);
 }
 
+/// The owner-side admin API must be read-only until an explicit apply, and the
+/// default apply archives without ever purging a record.
+#[tokio::test]
+async fn lifecycle_dry_run_is_read_only_and_apply_archives_without_purge() {
+    let s = server("lifecycle-api", vec![]).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/session-lifecycle", s.url);
+    let publish = |id: &str| serde_json::from_value::<crate::runtime::Publication>(json!({
+        "runtime":"gui","boot_id":"gui-test",
+        "sessions":[{"session_id":id,"dto":{"status":"idle","title":"Commit Code","backend_key":"codex","cwd":"/tmp/example","session_uuid":"uuid-shared","native_process_id":std::process::id(),"owner_alive":true},"events":[]}]
+    })).unwrap();
+    for id in ["gui:1:1", "gui:1:2"] {
+        let result = s._ctx.runtimes.publish(&s._ctx, publish(id)).unwrap();
+        let public = result["sessions"][0]["id"].as_u64().unwrap();
+        let sid = format!("kode:runtime:gui:{public}");
+        s.hub.store.register(super::model::RegisterRequest {
+            session_id: sid.clone(), title: "Commit Code".into(), runtime: "kode".into(), owner_token: None,
+        }).unwrap();
+    }
+    let preview: Value = client.get(&url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(preview["plan"]["mode"], "dry_run");
+    assert_eq!(preview["plan"]["counts"]["duplicate_gui"], 1);
+    assert_eq!(preview["policy"]["idle_minutes"], 30);
+    assert!(preview["tree"]["roots"].as_array().unwrap().len() >= 1);
+    assert!(s.hub.store.document("session-lifecycle").unwrap()["value"].is_null(), "GET must not write");
+    let again: Value = client.post(&url).bearer_auth("admin-test").json(&json!({"apply":false}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(again["plan"]["counts"], preview["plan"]["counts"]);
+    assert!(s.hub.store.document("session-lifecycle").unwrap()["value"].is_null(), "POST dry-run must not write");
+    let applied: Value = client.post(&url).bearer_auth("admin-test").json(&json!({"apply":true}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(applied["mode"], "apply");
+    assert_eq!(applied["written"], true);
+    assert!(applied["actions"].as_array().unwrap().iter().all(|a| a["kind"] != "purge"));
+    let doc = s.hub.store.document("session-lifecycle").unwrap();
+    let states = doc["value"]["sessions"].as_object().unwrap();
+    assert!(states.values().any(|row| row["state"] == "archived" && row["alias_of"].is_string()));
+    let archived = s.hub.store.document("workspaces").unwrap()["value"]["global"]["archivedSessionIds"].clone();
+    assert!(archived.as_array().unwrap().len() >= 1);
+}
+
+/// Explicit purge is the only path that removes a record past its retention.
+#[tokio::test]
+async fn lifecycle_purge_requires_an_explicit_flag() {
+    let s = server("lifecycle-purge", vec![]).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/session-lifecycle", s.url);
+    let doc = s.hub.store.document("session-lifecycle").unwrap();
+    s.hub.store.save_document("session-lifecycle", doc["revision"].as_u64().unwrap(), json!({
+        "version": 1,
+        "sessions": {"session-old": {"state": "archived", "state_changed_at": 1}}
+    })).unwrap();
+    s.hub.store.register(super::model::RegisterRequest {
+        session_id: "session-old".into(), title: "Old".into(), runtime: "dsh".into(), owner_token: None,
+    }).unwrap();
+    let preview: Value = client.get(&url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert!(preview["plan"]["counts"]["purge_eligible"].as_u64().unwrap_or(0) >= 1);
+    assert!(!preview["plan"]["actions"].as_array().unwrap().iter().any(|a| a["kind"] == "purge"));
+    let applied: Value = client.post(&url).bearer_auth("admin-test").json(&json!({"apply":true}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert!(!applied["actions"].as_array().unwrap().iter().any(|a| a["kind"] == "purge"));
+    assert_eq!(s.hub.store.document("session-lifecycle").unwrap()["value"]["sessions"]["session-old"]["state"], "archived");
+    let purged: Value = client.post(&url).bearer_auth("admin-test").json(&json!({"apply":true,"purge":true}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(purged["mode"], "purge");
+    assert!(purged["actions"].as_array().unwrap().iter().any(|a| a["kind"] == "purge"));
+    assert_eq!(s.hub.store.document("session-lifecycle").unwrap()["value"]["sessions"]["session-old"]["state"], "purged");
+}
+
 #[tokio::test]
 async fn runtime_directory_applies_archive_without_losing_history_or_identity() {
     let s = server("runtime-archive", vec![]).await;
