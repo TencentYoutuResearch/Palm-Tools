@@ -388,6 +388,10 @@ export class ProjectHosts {
         const response = await fetch(`${tunnel.url}${DIRECTORY_PATH}`, { headers: { cookie }, signal: AbortSignal.timeout(8000) })
         if (!response.ok) throw new Error('远端目录不可用，请更新 Kode 插件。')
         return response.json()
+      }, bots: async () => {
+        const response = await fetch(`${tunnel.url}/api/kode/bots`, { headers: { cookie }, signal: AbortSignal.timeout(3000) })
+        if (!response.ok) return { bots: [] }
+        return response.json()
       }, close: async () => { server.close(); for (const socket of [...sockets, ...gatewaySockets]) socket.destroy(); await tunnel.close() } }
       if (this.closed) { await portal.close(); throw new Error('Host is stopping') }
       this.portals.set(id, portal)

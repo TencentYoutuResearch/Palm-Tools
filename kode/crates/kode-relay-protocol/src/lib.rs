@@ -400,3 +400,13 @@ pub const SETUP_KIND_MEMORY_REVIEW: &str = "memory_review";
 pub const SETUP_KIND_MEMORY_SEARCH: &str = "memory_search";
 
 pub const SETUP_KIND_MEMORY_RECENT: &str = "memory_recent";
+
+pub const SETUP_KIND_BOT_WATCHES: &str = "bot_watches";
+
+pub const SETUP_KIND_BOT_TASKS_LIST: &str = "bot_tasks_list";
+
+pub const SETUP_KIND_BOT_TASKS_CHANGE: &str = "bot_tasks_change";
+
+pub const SETUP_KIND_SESSION_CURSOR_GET: &str = "session_cursor_get";
+
+pub const SETUP_KIND_SESSION_CURSOR_ADVANCE: &str = "session_cursor_advance";

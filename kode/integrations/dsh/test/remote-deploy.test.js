@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, mkdir, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { binaryFor, deploymentHost, sshArgs, shellQuote, bootstrapScript, runProcess, deployRemote } from '../src/remote-deploy.js'
 import { ProjectHosts } from '../src/project-hosts.js'
@@ -110,7 +111,10 @@ test('installed plugin deployment packages published files and pairs the shared 
     assert.equal(stagedManifest.bundledDependencies, undefined)
     const source = packed.find(args => args.includes('package.json'))
     assert.ok(source)
+    assert.ok(source.includes('locale'))
     assert.ok(source.includes('scripts/build-agent-client.js'))
+    assert.ok(source.includes('scripts/i18n-table.js'))
+    assert.ok(source.includes('scripts/repair-inbox-history.py'))
     assert.ok(!source.includes('package-lock.json'))
     assert.equal(stagedClient, await readAgentClientSource())
     assert.equal(paired[0].node_id, 'remote-test')
@@ -154,4 +158,38 @@ test('ProjectHosts.openTunnel falls back to KODE_SSH_TUNNEL_COMMAND with --kode-
   await manager.openTunnel({ host: 'builder.example' })
   assert.deepEqual(seen[0].command, '/Applications/kode.app/Contents/MacOS/kode-gui')
   assert.deepEqual(seen[0].args, ['--kode-ssh-tunnel'])
+})
+
+test('SSH deployment plugin archive can load project-hosts.js in isolation', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-deploy-archive-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const artifacts = join(root, 'linux-x64'), extracted = join(root, 'extracted')
+  await mkdir(artifacts); await mkdir(extracted)
+  await writeFile(join(artifacts, 'kode'), 'fixture binary, never executed')
+  let sourceArgs
+  const config = {
+    remoteArtifactsDirectory: root,
+    backendClient: { async call(path) { return path.endsWith('/node') ? { node_id: 'desktop-test', managed_peers: true } : {} } },
+  }
+  const run = async (command, args, options = {}) => {
+    if (command === 'tar' && args[0] === '-czf' && args.includes('package.json')) {
+      sourceArgs = args
+      return runProcess(command, args, options)
+    }
+    if (command === 'tar' && args[0] === '-xzf') return runProcess(command, args, options)
+    if (command === 'tar' && args[0] === '-czf') { await writeFile(args[1], 'fixture'); return '' }
+    if (options.input && typeof options.input !== 'string') for await (const _chunk of options.input) {}
+    if (options.onLine) options.onLine(JSON.stringify({ kind: 'ready', nodeId: 'remote-test', webPort: 47980, backendPort: 47870, token: 'private-web-token', linkToken: 'private-pairing-token-at-least-32-bytes' }))
+    return command === 'ssh' && args.at(-1).includes('KODE_PLATFORM') ? 'KODE_PLATFORM=Linux:x86_64' : ''
+  }
+  await deployRemote(deploymentHost({ name: 'Builder', host: 'builder.example' }), config, { run, progress() {} })
+  assert.ok(sourceArgs)
+  const archive = join(root, 'plugin.tar.gz')
+  const replay = sourceArgs.slice()
+  replay[1] = archive
+  await runProcess('tar', replay)
+  await runProcess('tar', ['-xzf', archive, '-C', extracted])
+  await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(extracted, 'node_modules'), 'dir')
+  const mod = await import(pathToFileURL(join(extracted, 'src/project-hosts.js')).href)
+  assert.equal(typeof mod.registerProjectHosts, 'function')
 })

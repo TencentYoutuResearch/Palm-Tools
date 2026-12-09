@@ -186,6 +186,64 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
             let query = serde_json::from_value(payload).map_err(decode)?;
             memory_recent(Extension(ctx), Query(query)).await.map(|Json(value)| value)
         }
+        kode_relay_protocol::SETUP_KIND_BOT_WATCHES => {
+            let hub = require_messaging_hub(&ctx)?;
+            let bot = payload["bot"].as_str().filter(|s| !s.is_empty());
+            crate::messaging::ext::watches::view(&hub, bot)
+                .map_err(|e| ApiError::Internal(e.to_string()))
+        }
+        kode_relay_protocol::SETUP_KIND_BOT_TASKS_LIST => {
+            let hub = require_messaging_hub(&ctx)?;
+            let bot = payload["bot"].as_str().filter(|s| !s.is_empty());
+            let tasks = crate::messaging::ext::tasks::view(&hub, bot)
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            Ok(json!({"tasks": tasks}))
+        }
+        kode_relay_protocol::SETUP_KIND_BOT_TASKS_CHANGE => {
+            let hub = require_messaging_hub(&ctx)?;
+            let change: crate::messaging::ext::tasks::Change =
+                serde_json::from_value(payload).map_err(decode)?;
+            crate::messaging::ext::tasks::apply_change(&hub, change).map_err(map_ext_error)
+        }
+        kode_relay_protocol::SETUP_KIND_SESSION_CURSOR_GET => {
+            let hub = require_messaging_hub(&ctx)?;
+            let session_id = payload["session_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::BadRequest("session_id is required".into()))?;
+            let state = hub
+                .store
+                .cursor_state(hub.node_id(), session_id)
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            serde_json::to_value(state).map_err(|e| ApiError::Internal(e.to_string()))
+        }
+        kode_relay_protocol::SETUP_KIND_SESSION_CURSOR_ADVANCE => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct AdvanceCursorBody {
+                #[serde(default)]
+                seen: Option<u64>,
+                #[serde(default)]
+                noted: Option<u64>,
+            }
+            let hub = require_messaging_hub(&ctx)?;
+            let session_id = payload["session_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::BadRequest("session_id is required".into()))?;
+            let req: AdvanceCursorBody =
+                serde_json::from_value(payload["body"].clone()).map_err(decode)?;
+            if req.seen.is_none() && req.noted.is_none() {
+                return Err(ApiError::BadRequest(
+                    "at least one of seen or noted is required".into(),
+                ));
+            }
+            let state = hub
+                .store
+                .advance_cursor(hub.node_id(), session_id, req.seen, req.noted)
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            serde_json::to_value(state).map_err(|e| ApiError::Internal(e.to_string()))
+        }
         "worker_inventory" => Ok(crate::worker_inventory::collect(ctx).await),
         "backends" => {
             let Json(mut value) = list_backends(Extension(ctx.clone())).await;
@@ -324,6 +382,24 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
     }
 }
 
+fn require_messaging_hub(ctx: &Ctx) -> Result<Arc<crate::messaging::Hub>, ApiError> {
+    ctx.node_hub
+        .lock()
+        .upgrade()
+        .ok_or_else(|| ApiError::ServiceUnavailable("Messaging hub is unavailable on this Host".into()))
+}
+
+fn map_ext_error(err: crate::messaging::ext::Error) -> ApiError {
+    match err.0 {
+        StatusCode::BAD_REQUEST => ApiError::BadRequest(err.1),
+        StatusCode::NOT_FOUND => ApiError::NotFound(err.1),
+        StatusCode::CONFLICT => ApiError::Conflict(err.1),
+        StatusCode::SERVICE_UNAVAILABLE => ApiError::ServiceUnavailable(err.1),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ApiError::Unauthorized,
+        _ => ApiError::Internal(err.1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,5 +507,92 @@ mod tests {
             Some("bypassPermissions")
         );
         kill_session(Extension(ctx), Path(id)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bot_tasks_and_cursors_execute_against_messaging_hub() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = build_test_ctx(Config::default(), "test-bot-tasks".into());
+        let hub = crate::messaging::Hub::open(
+            crate::messaging::Config {
+                node_id: "test-node".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        let roster = crate::messaging::bots::change(
+            &hub,
+            serde_json::from_value(json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).unwrap(),
+        )
+        .unwrap();
+        let bot_id = roster.default_bot.expect("default bot id");
+
+        let (status, board) = execute(
+            ctx.clone(),
+            kode_relay_protocol::SETUP_KIND_BOT_WATCHES,
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, 200, "{board}");
+        assert!(board["tasks"].is_array());
+        assert_eq!(board["protocol"], kode_protocol::PROTOCOL_NAME);
+
+        let (status, created) = execute(
+            ctx.clone(),
+            kode_relay_protocol::SETUP_KIND_BOT_TASKS_CHANGE,
+            json!({
+                "action": "upsert",
+                "task": {
+                    "bot": bot_id,
+                    "kind": "plan",
+                    "title": "Ship fix",
+                    "detail": "Verify mobile bot tasks",
+                    "status": "needs_user",
+                    "payload": {"steps": [{"title": "Deploy relay"}]}
+                }
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let task_id = created["task"]["id"].as_str().unwrap().to_string();
+
+        let (status, listed) = execute(
+            ctx.clone(),
+            kode_relay_protocol::SETUP_KIND_BOT_TASKS_LIST,
+            json!({"bot": bot_id}),
+        )
+        .await;
+        assert_eq!(status, 200, "{listed}");
+        assert_eq!(listed["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["tasks"][0]["id"], task_id);
+
+        let (status, approved) = execute(
+            ctx.clone(),
+            kode_relay_protocol::SETUP_KIND_BOT_TASKS_CHANGE,
+            json!({"action": "approve", "id": task_id, "note": "LGTM"}),
+        )
+        .await;
+        assert_eq!(status, 200, "{approved}");
+        assert_eq!(approved["task"]["status"], "done");
+
+        let (status, cursor) = execute(
+            ctx.clone(),
+            kode_relay_protocol::SETUP_KIND_SESSION_CURSOR_ADVANCE,
+            json!({"session_id": "sess-1", "body": {"seen": 12}}),
+        )
+        .await;
+        assert_eq!(status, 200, "{cursor}");
+        assert_eq!(cursor["seen"], 12);
+
+        let (status, fetched) = execute(
+            ctx,
+            kode_relay_protocol::SETUP_KIND_SESSION_CURSOR_GET,
+            json!({"session_id": "sess-1"}),
+        )
+        .await;
+        assert_eq!(status, 200, "{fetched}");
+        assert_eq!(fetched["seen"], 12);
     }
 }

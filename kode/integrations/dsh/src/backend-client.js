@@ -27,7 +27,7 @@ export class BackendClient {
     this.fetch = fetcher
   }
   async call(path, body, signal) {
-    if (!path.startsWith('/api/v1/messaging/')) throw new Error('unsupported backend path')
+    if (!path.startsWith('/api/v1/messaging/') && path !== '/api/v1/nodes' && !path.startsWith('/api/v1/nodes/')) throw new Error('unsupported backend path')
     const timeoutMs = path === '/api/v1/messaging/workbench/agent-hub' ? 600000
       : ['/api/v1/messaging/workbench/handoff', '/api/v1/messaging/workbench/handoff/skill'].includes(path) ? 75000
       : path === '/api/v1/messaging/workbench/agent-versions' ? (body?.update_profile ? 3660000 : 45000)

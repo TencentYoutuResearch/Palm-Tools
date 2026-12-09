@@ -1461,6 +1461,128 @@ async fn memory_review_tunnels_to_the_selected_device_and_updates_its_viewer() {
 }
 
 #[tokio::test]
+async fn bot_tasks_and_cursors_tunnel_to_the_selected_device_and_push_board_updates() {
+    let relay = harness().await;
+    let mut desktop = relay.agent(ALICE, "desk").await;
+    let mut phone = relay.phone(ALICE_PHONE, "desk").await;
+    desktop.expect_gate(true, json!([])).await;
+
+    // 1. GET /api/v1/messaging/workbench/watches
+    let base = relay.base.clone();
+    let client = relay.http.clone();
+    let watches = tokio::spawn(async move {
+        client
+            .get(format!("{base}/api/v1/messaging/workbench/watches"))
+            .bearer_auth(ALICE_PHONE)
+            .header("X-Kode-Device", "desk")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+    let req = desktop.frame().await;
+    assert_eq!(req["type"], "setup.request");
+    assert_eq!(req["kind"], "bot_watches");
+    desktop
+        .send(json!({
+            "type": "setup.result",
+            "request_id": req["request_id"],
+            "boot_id": "boot-1",
+            "status": 200,
+            "body": {"revision": 3, "tasks": [{"id": "t1", "status": "needs_user"}]}
+        }))
+        .await;
+    let board = watches.await.unwrap();
+    assert_eq!(board["revision"], 3);
+    assert_eq!(board["tasks"][0]["id"], "t1");
+
+    // 2. POST /api/v1/messaging/workbench/bot-tasks
+    let base = relay.base.clone();
+    let client = relay.http.clone();
+    let approve = tokio::spawn(async move {
+        client
+            .post(format!("{base}/api/v1/messaging/workbench/bot-tasks"))
+            .bearer_auth(ALICE_PHONE)
+            .header("X-Kode-Device", "desk")
+            .json(&json!({"action": "approve", "id": "t1"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+    let req = desktop.frame().await;
+    assert_eq!(req["kind"], "bot_tasks_change");
+    assert_eq!(req["payload"], json!({"action": "approve", "id": "t1"}));
+    desktop
+        .send(json!({
+            "type": "setup.result",
+            "request_id": req["request_id"],
+            "boot_id": "boot-1",
+            "status": 200,
+            "body": {"task": {"id": "t1", "status": "in_progress"}}
+        }))
+        .await;
+    assert_eq!(approve.await.unwrap()["task"]["status"], "in_progress");
+
+    // 3. POST /api/v1/messaging/sessions/:id/cursor
+    let base = relay.base.clone();
+    let client = relay.http.clone();
+    let cursor = tokio::spawn(async move {
+        client
+            .post(format!("{base}/api/v1/messaging/sessions/sess-1/cursor"))
+            .bearer_auth(ALICE_PHONE)
+            .header("X-Kode-Device", "desk")
+            .json(&json!({"seen": 42}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+    let req = desktop.frame().await;
+    assert_eq!(req["kind"], "session_cursor_advance");
+    assert_eq!(
+        req["payload"],
+        json!({"session_id": "sess-1", "body": {"seen": 42}})
+    );
+    desktop
+        .send(json!({
+            "type": "setup.result",
+            "request_id": req["request_id"],
+            "boot_id": "boot-1",
+            "status": 200,
+            "body": {"session_id": "sess-1", "latest_seq": 42, "seen": 42, "noted": 0}
+        }))
+        .await;
+    assert_eq!(cursor.await.unwrap()["seen"], 42);
+
+    // 4. bot.board.updated global event forwards to the phone socket.
+    desktop
+        .send(json!({
+            "type": "event",
+            "boot_id": "boot-1",
+            "local_session_id": 0,
+            "event": {"type": "bot.board.updated", "session_id": 0, "ts": 11, "payload": {"revision": 4}}
+        }))
+        .await;
+    let event = next_json(&mut phone).await;
+    assert_eq!(event["type"], "bot.board.updated");
+    assert_eq!(event["session_id"], 0);
+    assert_eq!(event["payload"]["revision"], 4);
+}
+
+#[tokio::test]
 async fn phone_socket_emits_stream_missed_with_snapshot_when_bus_lags() {
     let relay = harness().await;
     let mut agent = relay.agent(ALICE, "desk").await;

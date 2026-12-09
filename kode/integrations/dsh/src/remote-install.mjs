@@ -32,7 +32,7 @@ async function web(state, path, body) {
   if (!response.ok) throw new Error('远端 dsh 尚未就绪。')
   return response.json()
 }
-async function healthy(state) { if (!state?.token || !alive(state.webPid)) return false; try { const node = await backend(state, 'node'); await web(state, '/api/kode/agents'); return node.node_id === state.nodeId && node.managed_peers } catch { return false } }
+async function healthy(state, { requireProjectHosts = true } = {}) { if (!state?.token || !alive(state.webPid)) return false; try { const node = await backend(state, 'node'); await web(state, '/api/kode/agents'); if (requireProjectHosts) await web(state, '/api/kode/project-hosts'); return node.node_id === state.nodeId && node.managed_peers } catch { return false } }
 async function waitFor(check, message, recovering = false) {
   for (let i = 0; i < 120; i++) { if (!recovering) stop.signal.throwIfAborted(); try { return await check() } catch {} await sleep(500) }
   throw new Error(message)
@@ -115,6 +115,7 @@ async function start(state, recovering = false) {
     if (!match) throw new Error('Starting')
     state.token = new URL(match[1]).searchParams.get('token')
     await web(state, '/api/kode/agents')
+    await web(state, '/api/kode/project-hosts')
   }, '远端 dsh 启动超时；请查看 ~/.local/share/kode/dsh-host/state/web.log。', recovering)
 }
 async function pair(state) {
@@ -142,7 +143,7 @@ try {
     progress('dependencies', 'done', '复用已安装的服务'); progress('start', 'done', '远端服务正在运行'); progress('health', 'done', '健康检查通过'); await pair(previous)
   } else {
     if (previous && alive(previous.webPid)) {
-      if (!await healthy(previous)) throw new Error('已有远端服务状态异常，未覆盖；请检查其运行状态后重试。')
+      if (!await healthy(previous, { requireProjectHosts: false })) throw new Error('已有远端服务状态异常，未覆盖；请检查其运行状态后重试。')
       const listing = await web(previous, '/api/session/list', { type: 'client-request', rpcId: randomUUID(), method: 'session/list', payload: { args: { _request: {} } } })
       if (!listing.result?.ok || listing.result.value.items.some(row => row.running || Object.values(row.projections?.values?.inbox ?? {}).some(queue => Array.isArray(queue) && queue.length))) throw new Error('远端有运行中或排队的会话，请在其结束后重试。')
     }

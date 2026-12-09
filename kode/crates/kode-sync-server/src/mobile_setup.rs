@@ -464,3 +464,79 @@ pub(crate) struct MemoryRecent {
 pub(crate) struct MemoryReview {
     verdict: Value,
 }
+
+#[derive(Deserialize, serde::Serialize)]
+pub(crate) struct BotFilterQuery {
+    bot: Option<String>,
+}
+
+pub(crate) async fn bot_watches(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Query(query): Query<BotFilterQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    dispatch(
+        &state,
+        &headers,
+        kode_relay_protocol::SETUP_KIND_BOT_WATCHES,
+        json!(query),
+    )
+    .await
+}
+
+pub(crate) async fn bot_tasks_list(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Query(query): Query<BotFilterQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    dispatch(
+        &state,
+        &headers,
+        kode_relay_protocol::SETUP_KIND_BOT_TASKS_LIST,
+        json!(query),
+    )
+    .await
+}
+
+pub(crate) async fn bot_tasks_change(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    dispatch(
+        &state,
+        &headers,
+        kode_relay_protocol::SETUP_KIND_BOT_TASKS_CHANGE,
+        body,
+    )
+    .await
+}
+
+pub(crate) async fn session_cursor_get(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    dispatch(
+        &state,
+        &headers,
+        kode_relay_protocol::SETUP_KIND_SESSION_CURSOR_GET,
+        json!({"session_id": id}),
+    )
+    .await
+}
+
+pub(crate) async fn session_cursor_advance(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    dispatch(
+        &state,
+        &headers,
+        kode_relay_protocol::SETUP_KIND_SESSION_CURSOR_ADVANCE,
+        json!({"session_id": id, "body": body}),
+    )
+    .await
+}

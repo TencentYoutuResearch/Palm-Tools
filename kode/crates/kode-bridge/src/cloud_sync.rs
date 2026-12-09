@@ -1779,7 +1779,13 @@ impl CloudSyncManager {
                 }
                 event = events.recv(), if sync_enabled => {
                     match event {
-                        Ok(event) if event.session_id == 0 && event.r#type == "memory.pending" => {
+                        Ok(event)
+                            if event.session_id == 0
+                                && matches!(
+                                    event.r#type.as_str(),
+                                    "memory.pending" | "bot.board.updated"
+                                ) =>
+                        {
                             if let Some(seq) = event.seq {
                                 if !tracker.should_deliver(seq) {
                                     continue;

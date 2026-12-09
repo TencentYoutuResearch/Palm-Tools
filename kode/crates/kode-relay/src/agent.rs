@@ -192,9 +192,11 @@ fn handle_frame(
             if !device.sync_enabled {
                 return;
             }
-            if local_session_id == 0 && event.kind == "memory.pending" {
+            if local_session_id == 0
+                && matches!(event.kind.as_str(), "memory.pending" | "bot.board.updated")
+            {
                 if device.boot_id.as_deref() == Some(boot_id.as_str()) {
-                    device.publish(CloudEnvelope::new(0, "memory.pending", event.payload, now));
+                    device.publish(CloudEnvelope::new(0, event.kind, event.payload, now));
                 }
                 return;
             }

@@ -506,6 +506,18 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/v1/memory/pending/:id/review", post(mobile_setup::memory_review))
         .route("/api/v1/memory/search", get(mobile_setup::memory_search))
         .route("/api/v1/memory/recent", get(mobile_setup::memory_recent))
+        .route(
+            "/api/v1/messaging/workbench/watches",
+            get(mobile_setup::bot_watches),
+        )
+        .route(
+            "/api/v1/messaging/workbench/bot-tasks",
+            get(mobile_setup::bot_tasks_list).post(mobile_setup::bot_tasks_change),
+        )
+        .route(
+            "/api/v1/messaging/sessions/:id/cursor",
+            get(mobile_setup::session_cursor_get).post(mobile_setup::session_cursor_advance),
+        )
         .route("/api/v1/sessions/:id/file-preview", get(mobile_setup::file_preview))
         .route("/api/v1/images/:id", get(mobile_setup::image))
         .route(
@@ -1424,8 +1436,10 @@ fn handle_agent_frame(
             if !state.sync_enabled(device_id)? {
                 return Ok(());
             }
-            if local_session_id == 0 && event.kind == "memory.pending" {
-                let mut envelope = cloud_event(0, "memory.pending", event.payload);
+            if local_session_id == 0
+                && matches!(event.kind.as_str(), "memory.pending" | "bot.board.updated")
+            {
+                let mut envelope = cloud_event(0, &event.kind, event.payload);
                 envelope.upstream_seq = event.seq;
                 state.publish(device_id, envelope);
                 return Ok(());

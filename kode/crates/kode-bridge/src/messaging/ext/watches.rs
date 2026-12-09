@@ -770,7 +770,7 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q): Qu
     Ok(Json(view(&hub, q.bot.as_deref())?))
 }
 
-pub(super) fn view(hub: &Hub, bot: Option<&str>) -> anyhow::Result<Value> {
+pub(crate) fn view(hub: &Hub, bot: Option<&str>) -> anyhow::Result<Value> {
     let store = &hub.ext.store;
     let watches: Vec<Value> = store
         .watches()?

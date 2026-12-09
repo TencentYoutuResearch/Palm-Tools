@@ -17,9 +17,9 @@ mod remote_watch;
 mod policy;
 mod orchestration_tools;
 pub(super) mod session_tools;
-mod tasks;
+pub(crate) mod tasks;
 mod watch_spec;
-mod watches;
+pub(crate) mod watches;
 #[cfg(test)]
 mod tests;
 
@@ -137,7 +137,7 @@ impl Gateway {
     }
 }
 
-pub(super) struct Error(pub(super) StatusCode, pub(super) String);
+pub(crate) struct Error(pub(crate) StatusCode, pub(crate) String);
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         (self.0, Json(json!({"error":self.1}))).into_response()

@@ -4,11 +4,12 @@
 中带中文的字符串字面量（已排除注释），与 `messages.json` 对照。收进字典的文案在渲染时
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
-- 字典收录源文案：**1820** 条（其中带占位符的模板 key 204 条）
+- 字典收录源文案：**1892** 条（其中带占位符的模板 key 204 条）
 - 尚未收录的 UI 文案：**0** 条（出现 0 次）
 - 需人工判断的中文字符串：**99** 条（出现 99 次）
 - 其中仍是模板串（`${…}`）：**96** 条（出现 96 次）
 - 伙伴模板资产展示文案：**43** 条（未入字典 0 条）
+- SSH 部署进度/错误文案：**74** 条（未入字典 0 条）
 
 ## 收录规则
 
@@ -64,9 +65,9 @@
 | src/agent-client/worktrees-page.js | 127 |  · ${wt.dirty_count > 0 ? kodeT('{n} 处未提交', { n: wt.dirty_count }) : kodeT('含未提交改动')} |
 | src/agent-client/remote-device-conversation.js | 427 | ${[labels[0], ...labels.slice(1).map(stripShared)].join('，')}${ranked.length > 3 ? '等' : ''} |
 | src/agent-client/remote-device-conversation.js | 652 | ${att.kind === 'image' ? '图片' : '文件'} · ${att.name} |
-| src/agent-client/session-appearance.js | 137 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
+| src/agent-client/session-appearance.js | 146 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
 | src/agent-client/agent-appearance-and-model.js | 180 | ${bot.name} · 伙伴（${base.name}） |
-| src/agent-client/workspace-sidebar.js | 819 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
+| src/agent-client/workspace-sidebar.js | 833 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
 | src/agent-client/subagents-pill.js | 119 | ${cliSubagentEntries.length} 个 Subagent |
 | src/agent-client/bots-page.js | 190 | ${data.default_bot === bot.id ? kodeT('默认伙伴 · ') : ''}${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })} |
 | src/agent-client/remote-device-conversation.js | 178 | ${displayName} · 失败 |
@@ -77,7 +78,7 @@
 | src/agent-client/helpers.js | 128 | ${files[0]} 等 ${files.length} 个文件 |
 | src/agent-client/integration-hub.js | 371 | ${hostName ?? host ?? '本机'} 的 ${name} |
 | src/agent-client/cli-access-ui.js | 228 | ${hostName}（${host}） · SSH 主机 |
-| src/agent-client/workspace-sidebar.js | 818 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
+| src/agent-client/workspace-sidebar.js | 832 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
 | src/agent-client/cli-access-ui.js | 102 | ${intent === 'install' ? '安装' : '登录'} ${profile.name} |
 | src/agent-client/remote-device-conversation.js | 426 | ${labels[0]}并${stripShared(labels[1])} |
 | src/agent-client/integration-hub.js | 417 | ${name} 在各 Agent 的授权状态 |
@@ -94,7 +95,7 @@
 | src/agent-client/subagents-pill.js | 118 | ${runningSessions}/${sessionEntries.length} 子会话 |
 | src/agent-client/subagents-pill.js | 119 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
 | src/agent-client/agent-appearance-and-model.js | 65 | ${selected?.name ?? '默认图标'}的背景预览 |
-| src/agent-client/workspace-sidebar.js | 666 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
+| src/agent-client/workspace-sidebar.js | 680 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
 | src/agent-client/subagents-pill.js | 117 | ${sessionEntries.length} 个子会话 |
 | src/agent-client/subagents-pill.js | 118 | ${sessionEntries.length} 子会话 |
 | src/agent-client/agent-appearance-and-model.js | 100 | ${target?.profile?.name ?? 'Agent'} 默认外观 |
@@ -115,7 +116,7 @@
 | src/agent-client/integration-hub.js | 407 | 一键授权 ${loginable.length} 项 |
 | src/agent-client/integration-hub.js | 385 | 一键授权完成：成功 ${ok.length} 项 |
 | src/agent-client/helpers.js | 95 | 主机返回了无效响应（HTTP ${response.status ?? '未知'}），请检查连接后重试。 |
-| src/agent-client/session-appearance.js | 123 | 伙伴使用的 Agent（${bot.backend_key}）在这台电脑的 dsh 里不可用 |
+| src/agent-client/session-appearance.js | 132 | 伙伴使用的 Agent（${bot.backend_key}）在这台电脑的 dsh 里不可用 |
 | src/agent-client/wecom-settings.js | 119 | 伙伴绑定的机器人（${state.bots.length}） |
 | src/agent-client/bots-page.js | 236 | 你是「${cleanName}」${cleanTagline ?  |
 | src/agent-client/remote-device-conversation.js | 5 | 信号 ${value} |
@@ -207,6 +208,89 @@
 | routines.name | 卡点巡检 | 已收录 |
 | routines.when | 工作日 11:00–17:00 每两小时 | 已收录 |
 | routines.summary | 检查进行中的任务，卡住的主动跟进 | 已收录 |
+
+## SSH 部署进度与错误文案
+
+`src/remote-deploy.js` / `src/remote-install.mjs` / `src/project-hosts.js` 的进度 message 与错误
+字符串经事件流到 Client，作为 `job.steps[].message` / `error.message` 在 children 路径显示。
+Host 字符串保持原样（协议/日志/测试契约不变），只在字典里精确命中翻译；`i18n:check` 会拒绝漏配。
+
+| 文件 | 文案 | 状态 |
+| --- | --- | --- |
+| src/remote-deploy.js | 请输入主机名称和有效 SSH 地址。 | 已收录 |
+| src/remote-deploy.js | SSH 端口必须在 1–65535 之间。 | 已收录 |
+| src/remote-deploy.js | 无效 SSH 配置路径。 | 已收录 |
+| src/remote-deploy.js | 部署超时。 | 已收录 |
+| src/remote-deploy.js | 部署安装包中包含不支持的符号链接。 | 已收录 |
+| src/remote-deploy.js | 安装包校验失败。 | 已收录 |
+| src/remote-deploy.js | 远端需要 curl 下载 Node.js。 | 已收录 |
+| src/remote-deploy.js | Node.js 校验失败。 | 已收录 |
+| src/remote-deploy.js | 连接 SSH 并检查远端系统 | 已收录 |
+| src/remote-deploy.js | 无法识别远端系统；目前支持 Linux 和 macOS。 | 已收录 |
+| src/remote-deploy.js | SSH 连接正常 | 已收录 |
+| src/remote-deploy.js | 请先更新本机 Kode 服务，以支持自动配对 SSH 主机。 | 已收录 |
+| src/remote-deploy.js | 准备与远端系统匹配的服务和插件 | 已收录 |
+| src/remote-deploy.js | 安装包已准备 | 已收录 |
+| src/remote-deploy.js | 上传服务安装包 | 已收录 |
+| src/remote-deploy.js | 安装包上传完成 | 已收录 |
+| src/remote-deploy.js | 远端服务未返回有效的连接信息。 | 已收录 |
+| src/remote-deploy.js | 配对本机和远端会话服务 | 已收录 |
+| src/remote-deploy.js | 会话服务已配对 | 已收录 |
+| src/remote-deploy.js | 检查 Node.js 运行环境 | 已收录 |
+| src/remote-install.mjs | 部署已取消。 | 已收录 |
+| src/remote-install.mjs | 远端 Kode 服务健康检查失败。 | 已收录 |
+| src/remote-install.mjs | 远端 dsh 认证失败。 | 已收录 |
+| src/remote-install.mjs | 远端 dsh 尚未就绪。 | 已收录 |
+| src/remote-install.mjs | 远端进程身份不匹配，未停止该进程。 | 已收录 |
+| src/remote-install.mjs | 远端服务尚未结束，请稍后重试。 | 已收录 |
+| src/remote-install.mjs | 安装官方 dsh 和 Kode 插件依赖 | 已收录 |
+| src/remote-install.mjs | 依赖安装失败；详细信息保存在 ~/.local/share/kode/dsh-host/state/install.log。 | 已收录 |
+| src/remote-install.mjs | 运行依赖已安装 | 已收录 |
+| src/remote-install.mjs | 共享 Kode 后端连接配置缺失。 | 已收录 |
+| src/remote-install.mjs | 远端 dsh 启动超时；请查看 ~/.local/share/kode/dsh-host/state/web.log。 | 已收录 |
+| src/remote-install.mjs | 此主机已有部署任务，请稍后重试。 | 已收录 |
+| src/remote-install.mjs | Node.js 运行环境已就绪 | 已收录 |
+| src/remote-install.mjs | 复用已安装的服务 | 已收录 |
+| src/remote-install.mjs | 远端服务正在运行 | 已收录 |
+| src/remote-install.mjs | 健康检查通过 | 已收录 |
+| src/remote-install.mjs | 已有远端服务状态异常，未覆盖；请检查其运行状态后重试。 | 已收录 |
+| src/remote-install.mjs | 远端有运行中或排队的会话，请在其结束后重试。 | 已收录 |
+| src/remote-install.mjs | 远端会话已开始运行，安装包已准备，服务未重启；请在其结束后重试。 | 已收录 |
+| src/remote-install.mjs | 连接共享 Kode 后端并启动 dsh | 已收录 |
+| src/remote-install.mjs | 服务已启动 | 已收录 |
+| src/remote-install.mjs | 检查远端认证、插件和会话接口 | 已收录 |
+| src/remote-install.mjs | 远端服务健康检查失败。 | 已收录 |
+| src/remote-install.mjs | 远端服务已就绪 | 已收录 |
+| src/project-hosts.js | 请粘贴远端 dsh 输出的本机 HTTP 访问链接，连接只通过 SSH。 | 已收录 |
+| src/project-hosts.js | 访问链接需要包含 token，请复制远端 dsh 输出的完整链接。 | 已收录 |
+| src/project-hosts.js | SSH 连接超时，请检查 SSH 配置及远端 dsh。 | 已收录 |
+| src/project-hosts.js | 此计算机 | 已收录 |
+| src/project-hosts.js | 连接失败，点击重试 | 已收录 |
+| src/project-hosts.js | 已保存的会话 | 已收录 |
+| src/project-hosts.js | 找不到此次服务重启，请重新连接。 | 已收录 |
+| src/project-hosts.js | 配置过长。 | 已收录 |
+| src/project-hosts.js | 主机不存在，请刷新后重试。 | 已收录 |
+| src/project-hosts.js | 服务正在准备重启，请稍候。 | 已收录 |
+| src/project-hosts.js | 请求已取消，服务未重启。 | 已收录 |
+| src/project-hosts.js | 请返回此计算机后添加或部署 SSH 主机。 | 已收录 |
+| src/project-hosts.js | 部署任务不存在。 | 已收录 |
+| src/project-hosts.js | 历史会话不属于此主机，请刷新列表。 | 已收录 |
+| src/project-hosts.js | 请先切换到此计算机，再编辑当前主机。 | 已收录 |
+| src/project-hosts.js | 请先切换到此计算机，再移除当前主机。 | 已收录 |
+| src/project-hosts.js | 无效会话或项目。 | 已收录 |
+| src/project-hosts.js | 未知项目操作。 | 已收录 |
+| src/project-hosts.js | 部署任务不存在，请重新连接。 | 已收录 |
+| src/project-hosts.js | 已有多个主机正在部署，请稍后重试。 | 已收录 |
+| src/project-hosts.js | 保存主机并检查连接 | 已收录 |
+| src/project-hosts.js | 主机已连接，可以选择远端项目 | 已收录 |
+| src/project-hosts.js | 部署已取消；已下载的资源可在重试时复用。 | 已收录 |
+| src/project-hosts.js | 远端主机不存在。 | 已收录 |
+| src/project-hosts.js | 远端 dsh 认证失败，服务重启后请更新访问链接。 | 已收录 |
+| src/project-hosts.js | 远端 dsh 需要安装同版本 @kode/dsh 插件，请先完成远端配置。 | 已收录 |
+| src/project-hosts.js | SSH 连接已断开，请重新连接。 | 已收录 |
+| src/project-hosts.js | 请从本机 dsh 重新连接此主机。 | 已收录 |
+| src/project-hosts.js | 远端操作失败。 | 已收录 |
+| src/project-hosts.js | 远端目录不可用，请更新 Kode 插件。 | 已收录 |
 
 ## 不属于 Client 字典的文案（走查边界）
 

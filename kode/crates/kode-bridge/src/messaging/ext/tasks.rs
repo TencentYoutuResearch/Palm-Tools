@@ -48,7 +48,7 @@ pub fn status_label(status: &str) -> &'static str {
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
-pub(super) struct SessionRef {
+pub(crate) struct SessionRef {
     pub(super) runtime: String,
     pub(super) session_id: String,
     /// Remote node hosting this session; kept in `payload["session_node_id"]`
@@ -59,7 +59,7 @@ pub(super) struct SessionRef {
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
-pub(super) struct Input {
+pub(crate) struct Input {
     pub(super) id: Option<String>,
     pub(super) bot: Option<String>,
     pub(super) kind: Option<String>,
@@ -85,7 +85,7 @@ pub(super) struct Input {
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Change {
+pub(crate) enum Change {
     Upsert { task: Input },
     Delete { id: String },
     /// Approve a plan: its steps become tasks and the bot is told to start.
@@ -607,7 +607,7 @@ pub(super) fn check(hub: &Hub, now: u64) {
     }
 }
 
-pub(super) fn view(hub: &Hub, bot: Option<&str>) -> anyhow::Result<Vec<TaskRecord>> {
+pub(crate) fn view(hub: &Hub, bot: Option<&str>) -> anyhow::Result<Vec<TaskRecord>> {
     hub.ext.store.tasks(bot, crate::now_ms().saturating_sub(RECENT_CLOSED_MS))
 }
 
@@ -621,21 +621,25 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q): Qu
     Ok(Json(json!({"tasks": view(&hub, q.bot.as_deref())?})))
 }
 
-pub(super) async fn change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(change): Json<Change>) -> Result<Json<Value>> {
-    super::admin(&hub, &h)?;
+pub(crate) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
     let task = match change {
-        Change::Upsert { task } => upsert(&hub, task)?,
-        Change::Approve { id, note } => approve(&hub, &id, &note, true)?,
-        Change::Reject { id, note } => approve(&hub, &id, &note, false)?,
+        Change::Upsert { task } => upsert(hub, task)?,
+        Change::Approve { id, note } => approve(hub, &id, &note, true)?,
+        Change::Reject { id, note } => approve(hub, &id, &note, false)?,
         Change::Delete { id } => {
             if !hub.ext.store.delete_task(&id)? {
                 return Err(Error(StatusCode::NOT_FOUND, "这个任务已不存在".into()));
             }
-            hub.ext.watches.changed(&hub);
-            return Ok(Json(json!({"deleted": id})));
+            hub.ext.watches.changed(hub);
+            return Ok(json!({"deleted": id}));
         }
     };
-    Ok(Json(json!({"task": task})))
+    Ok(json!({"task": task}))
+}
+
+pub(super) async fn change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(change): Json<Change>) -> Result<Json<Value>> {
+    super::admin(&hub, &h)?;
+    Ok(Json(apply_change(&hub, change)?))
 }
 
 #[cfg(test)]
