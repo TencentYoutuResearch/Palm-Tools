@@ -1586,6 +1586,27 @@ mod tests {
     }
 
     #[test]
+    fn node_proxy_mode_rewrites_rest_and_ws_urls() {
+        let cfg = RemoteConfig {
+            id: "dev-box".into(),
+            base_url: "http://127.0.0.1:47870".into(),
+            token: "local-admin".into(),
+            reconnect_backoff_secs: vec![],
+            node: Some("dev-box".into()),
+        };
+        let base = crate::hosts_client::node_base("dev-box");
+        assert_eq!(
+            RemoteConfig::rest_url_for(&base, "/api/v1/fs/list"),
+            format!("{base}/fs/list")
+        );
+        assert_eq!(
+            RemoteConfig::rest_url_for(&base, "/api/v1/sessions/7/input"),
+            format!("{base}/sessions/7/input")
+        );
+        assert_eq!(cfg.ws_url_for(&base), format!("{base}/ws?token=local-admin"));
+    }
+
+    #[test]
     fn rest_url_strips_trailing_slash() {
         assert_eq!(
             RemoteConfig::rest_url_for("http://h:1/", "/api/v1/sessions"),
