@@ -12,6 +12,14 @@ fn endpoints_from_value(value: &Value) -> Vec<records::LegacyEndpoint> {
         .unwrap_or_default()
 }
 
+/// A stored legacy document. `Store::document` answers a missing key with
+/// revision 0, which must not count as "migrated with nothing in it": the
+/// desktop runs routers over different stores against the same registry.
+fn stored_document(hub: Option<&Arc<Hub>>, key: &str) -> Option<Value> {
+    let doc = hub?.store.document(key).ok()?;
+    (doc["revision"].as_u64().unwrap_or(0) > 0).then_some(doc)
+}
+
 fn read_gui_endpoints(hub: Option<&Arc<Hub>>) -> (bool, Vec<records::LegacyEndpoint>) {
     if let Some(path) = host_discovery::gui_state_path() {
         if let Ok(bytes) = std::fs::read(path) {
@@ -20,7 +28,7 @@ fn read_gui_endpoints(hub: Option<&Arc<Hub>>) -> (bool, Vec<records::LegacyEndpo
             }
         }
     }
-    if let Some(doc) = hub.and_then(|h| h.store.document(records::SESSION_INDEX_DOCUMENT).ok()) {
+    if let Some(doc) = stored_document(hub, records::SESSION_INDEX_DOCUMENT) {
         let value = doc
             .pointer("/value/gui")
             .cloned()
@@ -31,7 +39,7 @@ fn read_gui_endpoints(hub: Option<&Arc<Hub>>) -> (bool, Vec<records::LegacyEndpo
 }
 
 fn read_dsh_hosts(hub: Option<&Arc<Hub>>) -> (bool, Vec<records::LegacySshHost>) {
-    let Some(doc) = hub.and_then(|h| h.store.document(records::SSH_HOSTS_DOCUMENT).ok()) else {
+    let Some(doc) = stored_document(hub, records::SSH_HOSTS_DOCUMENT) else {
         return (false, Vec::new());
     };
     let hosts = doc["value"]

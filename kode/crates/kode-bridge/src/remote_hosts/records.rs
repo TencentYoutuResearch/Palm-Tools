@@ -5,17 +5,21 @@
 //! file; after migration the runtime never reads or writes the legacy docs.
 use crate::{messaging::Peer, remote_hosts::ssh::SshTarget};
 use anyhow::{Context as _, Result};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     io::Write,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 pub const HOSTS_PATH_ENV: &str = "KODE_UNIFIED_HOSTS_PATH";
 pub const SSH_HOSTS_DOCUMENT: &str = "ssh-hosts";
 pub const SESSION_INDEX_DOCUMENT: &str = "session-index";
+/// Version 1 could mark `dsh_ssh_hosts` done from a process whose store had no
+/// `ssh-hosts` document, so version 2 re-runs that (idempotent) merge once.
+pub const MIGRATION_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +28,8 @@ pub struct MigrationState {
     pub gui_endpoints: bool,
     #[serde(default)]
     pub dsh_ssh_hosts: bool,
+    #[serde(default)]
+    pub version: u32,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -166,20 +172,35 @@ pub fn default_hosts_path() -> PathBuf {
 }
 
 /// Serializable, 0600 and atomic (temp file + rename) host registry.
+///
+/// The desktop runs more than one bridge router against the same file, so the
+/// cached document is reloaded whenever the file changed on disk; otherwise a
+/// process would overwrite another's writes with its stale copy.
 pub struct HostStore {
     path: PathBuf,
     doc: Mutex<HostsDocument>,
+    stamp: Mutex<Option<(SystemTime, u64)>>,
 }
 
 impl Default for HostStore {
     fn default() -> Self {
         let path = default_hosts_path();
         let doc = load(&path).unwrap_or_default();
-        Self {
-            path,
-            doc: Mutex::new(doc),
-        }
+        Self::with(path, doc)
     }
+}
+
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+fn upgrade(mut doc: HostsDocument) -> HostsDocument {
+    if doc.migration.version < MIGRATION_VERSION {
+        doc.migration.dsh_ssh_hosts = false;
+        doc.migration.version = MIGRATION_VERSION;
+    }
+    doc
 }
 
 fn load(path: &Path) -> Result<HostsDocument> {
@@ -193,10 +214,30 @@ fn load(path: &Path) -> Result<HostsDocument> {
 
 impl HostStore {
     pub fn open(path: PathBuf) -> Result<Self> {
-        Ok(Self {
-            doc: Mutex::new(load(&path)?),
+        let doc = load(&path)?;
+        Ok(Self::with(path, doc))
+    }
+
+    fn with(path: PathBuf, doc: HostsDocument) -> Self {
+        Self {
+            stamp: Mutex::new(file_stamp(&path)),
+            doc: Mutex::new(upgrade(doc)),
             path,
-        })
+        }
+    }
+
+    /// The cached document, reloaded first if another process rewrote the file.
+    fn current(&self) -> MutexGuard<'_, HostsDocument> {
+        let mut doc = self.doc.lock();
+        let stamp = file_stamp(&self.path);
+        let mut seen = self.stamp.lock();
+        if stamp != *seen {
+            if let Ok(fresh) = load(&self.path) {
+                *doc = upgrade(fresh);
+            }
+            *seen = stamp;
+        }
+        doc
     }
 
     pub fn path(&self) -> &Path {
@@ -225,20 +266,20 @@ impl HostStore {
 
     fn write(&self, doc: &HostsDocument) -> Result<()> {
         self.persist(doc)?;
+        *self.stamp.lock() = file_stamp(&self.path);
         Ok(())
     }
 
     pub fn list(&self) -> Vec<HostRecord> {
-        self.doc.lock().hosts.clone()
+        self.current().hosts.clone()
     }
 
     pub fn document(&self) -> HostsDocument {
-        self.doc.lock().clone()
+        self.current().clone()
     }
 
     pub fn get(&self, id_or_alias: &str) -> Option<HostRecord> {
-        self.doc
-            .lock()
+        self.current()
             .hosts
             .iter()
             .find(|h| h.matches(id_or_alias))
@@ -249,7 +290,7 @@ impl HostStore {
         if !record.ssh.host.is_empty() {
             record.ssh.validate()?;
         }
-        let mut doc = self.doc.lock();
+        let mut doc = self.current();
         if let Some(existing) = doc.hosts.iter_mut().find(|h| h.node_id == record.node_id) {
             *existing = record;
         } else {
@@ -259,7 +300,7 @@ impl HostStore {
     }
 
     pub fn patch_services(&self, node_id: &str, services: HostServices) -> Result<Option<HostRecord>> {
-        let mut doc = self.doc.lock();
+        let mut doc = self.current();
         let Some(host) = doc.hosts.iter_mut().find(|h| h.node_id == node_id) else {
             return Ok(None);
         };
@@ -270,7 +311,7 @@ impl HostStore {
     }
 
     pub fn remove(&self, node_id: &str) -> Result<Option<HostRecord>> {
-        let mut doc = self.doc.lock();
+        let mut doc = self.current();
         let Some(index) = doc.hosts.iter().position(|h| h.node_id == node_id) else {
             return Ok(None);
         };
@@ -282,7 +323,7 @@ impl HostStore {
     /// Merge the three legacy truths once. Repeat calls are no-ops, and peers
     /// stay the live source for link tokens (they are never stored here).
     pub fn migrate(&self, input: &MigrationInput) -> Result<()> {
-        let mut doc = self.doc.lock();
+        let mut doc = self.current();
         let mut changed = false;
         if !doc.migration.gui_endpoints && input.gui_endpoints_ready {
             for endpoint in &input.gui_endpoints {
@@ -307,7 +348,7 @@ impl HostStore {
 
     /// Peers registered after migration (e.g. by a deploy job) also need a row.
     pub fn sync_peers(&self, peers: &[Peer]) -> Result<()> {
-        let mut doc = self.doc.lock();
+        let mut doc = self.current();
         if merge_peers(&mut doc, peers) {
             self.write(&doc)?;
         }
@@ -588,6 +629,41 @@ mod tests {
         store.migrate(&different).unwrap();
         assert_eq!(before, serde_json::to_value(store.document()).unwrap());
         assert_eq!(store.list().len(), 1);
+    }
+
+    #[test]
+    fn version_one_registry_reruns_the_dsh_merge_once() {
+        let (dir, store) = store();
+        let mut first = marx_cvm_input();
+        first.dsh_ssh_hosts.clear();
+        store.migrate(&first).unwrap();
+        // Simulate a registry written by version 1: dsh marked done, no version.
+        let path = dir.path().join("unified-hosts.json");
+        let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        raw["migration"] = json!({"gui_endpoints": true, "dsh_ssh_hosts": true});
+        std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+
+        let reopened = HostStore::open(path).unwrap();
+        let doc = reopened.document();
+        assert!(!doc.migration.dsh_ssh_hosts);
+        assert_eq!(doc.migration.version, MIGRATION_VERSION);
+        reopened.migrate(&marx_cvm_input()).unwrap();
+        let host = &reopened.list()[0];
+        assert_eq!(host.display_name, "marx-cvm");
+        assert_eq!(host.services.dsh_web.as_ref().unwrap().remote_port, 33995);
+        assert!(reopened.get("marx-cvm").is_some());
+        assert!(reopened.document().migration.dsh_ssh_hosts);
+    }
+
+    #[test]
+    fn stores_sharing_a_file_do_not_overwrite_each_other() {
+        let (dir, a) = store();
+        let b = HostStore::open(dir.path().join("unified-hosts.json")).unwrap();
+        a.upsert(HostRecord::new("ssh-a", ssh_target("a.example", 22, None))).unwrap();
+        // `b` loaded before the write; its next mutation must keep `ssh-a`.
+        b.upsert(HostRecord::new("ssh-b", ssh_target("b.example", 22, None))).unwrap();
+        let ids: Vec<String> = a.list().into_iter().map(|h| h.node_id).collect();
+        assert_eq!(ids, ["ssh-a", "ssh-b"]);
     }
 
     #[test]
