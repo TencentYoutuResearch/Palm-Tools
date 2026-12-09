@@ -36,6 +36,7 @@
   import { applyTabRename } from './lib/rename_sync'
   import ConfirmDialog from './lib/ConfirmDialog.svelte'
   import BackendChooser from './lib/BackendChooser.svelte'
+  import KodeBrandLockup from './lib/KodeBrandLockup.svelte'
   import PairingDialog from './lib/PairingDialog.svelte'
   import ActivityRail from './lib/ActivityRail.svelte'
   import type { Tab as SettingsTab } from './lib/SettingsPanel.svelte'
@@ -2962,8 +2963,7 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="sidebar-traffic" data-tauri-drag-region onmousedown={onTitlebarMouseDown}>
       <div class="brand-text">
-        <span class="brand-name">Kill la Code</span>
-        <span class="brand-sub">Don't write your code.</span>
+        <KodeBrandLockup height={19} />
       </div>
       <button
         class="icon-btn"
@@ -4022,36 +4022,15 @@
     user-select: none;
     -webkit-user-select: none;
   }
-  /* Kill la Code 文字:放在红绿灯右边、占中间弹性空间,把 + 推到最右 */
+  /* KODE. HARNESS 品牌标识:放在红绿灯右边、占中间弹性空间,把 + 推到最右 */
   .brand-text {
     flex: 1;
     min-width: 0;
     display: flex;
-    flex-direction: column;
-    gap: 1px;
-    line-height: 1.12;
-    -webkit-app-region: drag;
-    user-select: none;
-    -webkit-user-select: none;
-    cursor: default;
-  }
-  .brand-name {
-    font-size: 12.5px;
-    font-weight: var(--fw-semi);
-    color: var(--fg-primary);
-    letter-spacing: 0;
-    white-space: nowrap;
+    align-items: center;
     overflow: hidden;
-    text-overflow: ellipsis;
-    user-select: none;
-    -webkit-user-select: none;
-    cursor: default;
-  }
-  .brand-sub {
-    font-size: 10.5px;
-    color: var(--fg-tertiary);
-    letter-spacing: 0;
-    white-space: nowrap;
+    color: var(--fg-primary);
+    -webkit-app-region: drag;
     user-select: none;
     -webkit-user-select: none;
     cursor: default;

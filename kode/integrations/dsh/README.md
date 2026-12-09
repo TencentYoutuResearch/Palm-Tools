@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/kode-brand-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="../../docs/images/kode-brand-light.svg" />
+    <img src="../../docs/images/kode-brand-dark.svg" alt="KODE. HARNESS" width="380" />
+  </picture>
+</p>
+
 # kode sessions for dsh
 
 This integration adds **model-callable session communication** to DeepSeek Harness. It uses kode's Rust backend for durable local/SSH routing and dsh's original conversation, tool execution and inbox. It does not add a messaging page or replace kode's GUI.

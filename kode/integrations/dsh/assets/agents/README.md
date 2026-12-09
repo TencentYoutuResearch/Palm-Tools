@@ -5,6 +5,7 @@ uses the same monochrome mask treatment in the dsh frontend. Conversation
 avatars are loaded from the user's Kode avatar library and are not bundled here.
 
 `kode-wordmark-ink.png` and `kode-wordmark-red.png` split `kode-logo.png` into
-two transparent layers (681×280, black background removed): the white strokes
-become an alpha mask tinted with the theme's text ink, the red strokes keep the
-brand red. The sidebar and blank-session hero stack them.
+two transparent layers (824×252, `[KD Symbol] K>DE.` lockup): the theme-adaptive
+strokes become an alpha mask tinted with the theme's text ink, the crimson strokes
+keep `#F91E37`. The sidebar and blank-session hero stack them alongside the vector
+`HARNESS` badge.

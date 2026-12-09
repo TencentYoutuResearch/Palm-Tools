@@ -69,7 +69,9 @@ function visibleText(node) {
 }
 test('Standalone Desktop registers the Kode Harness sidebar wordmark', () => {
   const brand = client().entry('sidebar.brand.name')
-  assert.equal(visibleText(brand()).trim(), 'Harness')
+  const name = brand()
+  assert.equal(name.props.className, 'kode-brand-name kode-brand-name-badge')
+  assert.equal(`${name.props.role}:${name.props['aria-label']}`, 'img:Harness')
 })
 
 test('the sidebar places the device switcher before the native New Session action', () => {
@@ -84,33 +86,22 @@ test('the sidebar places the device switcher before the native New Session actio
   }
 })
 
-test('Sidebar Harness reuses only the native inverted badge from BrandWordmark at native 14px height', () => {
-  const el = (type, props = {}) => ({ type, props })
-  // Mirrors dsh-client-ui-primitives BrandWordmark: deepseek letters, the whale, then the badge plate and glyphs.
-  const plate = el('rect', { x: '129.348', y: '5.5', width: '52', height: '14', rx: '2', fill: 'currentColor' })
-  const glyphs = el('g', { clipPath: 'url(#dsh-wordmark-badge-clip)', children: [el('path', { d: 'M137 9', fill: 'var(--dsw-alias-label-primary-inverted)' })] })
-  const defs = el('defs', { children: [el('clipPath', { id: 'dsh-wordmark-badge-clip' })] })
-  const calls = []
-  const BrandWordmark = props => { calls.push(props); return el('svg', { viewBox: '26 0 156 24', width: 156, height: 24, 'aria-hidden': 'true', children: [el('path', { d: 'deepseek-d', fill: 'currentColor' }), el('g', { clipPath: 'url(#dsh-wordmark-whale-clip)' }), plate, glyphs, defs] }) }
-  const Children = { toArray: children => [children].flat(Infinity).filter(child => child != null && typeof child !== 'boolean') }
-  const cloneElement = (node, props, ...children) => ({ ...node, props: { ...node.props, ...props, children } })
-  const brand = client(undefined, {}, {}, {}, { Children, cloneElement, primitives: { BrandWordmark } }).entry('sidebar.brand.name')
+test('Sidebar Harness renders the custom inverted HARNESS vector pill at native 14px height', () => {
+  const brand = client().entry('sidebar.brand.name')
   const name = brand()
-  assert.equal(JSON.stringify(calls), '[{"includeMark":false}]')
   assert.equal(name.props.className, 'kode-brand-name kode-brand-name-badge')
   assert.equal(`${name.props.role}:${name.props['aria-label']}`, 'img:Harness')
   const badge = name.children[0]
+  assert.equal(badge.type, 'svg')
   assert.equal(badge.props.className, 'kode-harness-badge')
-  assert.equal(JSON.stringify([badge.props.viewBox, badge.props.width, badge.props.height]), '["129.348 5.5 52 14",52,14]')
-  assert.equal(badge.props.children.length, 3); [plate, glyphs, defs].forEach((part, index) => assert.equal(badge.props.children[index], part))
+  assert.equal(JSON.stringify([badge.props.viewBox, badge.props.width, badge.props.height]), '["431 14.5 321 97",46.3,14]')
+  assert.equal(badge.children.length, 1)
+  assert.equal(badge.children[0].type, 'path')
+  assert.equal(badge.children[0].props.fill, 'currentColor')
+  assert.equal(badge.children[0].props.fillRule, 'evenodd')
   assert.doesNotMatch(JSON.stringify(badge), /deepseek|whale/)
   assert.match(source, /\.kode-harness-badge\{display:block;flex:none;margin-inline:1px;overflow:hidden\}/)
   assert.match(source, /\.kode-brand-name-badge\{transform:none;color:var\(--dsw-alias-label-primary,#EDEFEB\)\}/)
-
-  const without = el('svg', { children: [el('path', { d: 'deepseek-d' })] })
-  const fallback = client(undefined, {}, {}, {}, { Children, cloneElement, primitives: { BrandWordmark: () => without } }).entry('sidebar.brand.name')()
-  assert.equal(fallback.props.className, 'kode-brand-name')
-  assert.equal(visibleText(fallback).trim(), 'Harness')
 })
 
 test('Agent selector loads the local directory when its route registers after the page', async () => {
@@ -900,21 +891,24 @@ test('Kode sidebar brand registers the Kode mark and name inside desktop embed',
   assert.ok(markEntry, 'sidebar.brand.mark must be registered when embedded in Kode')
   const markEl = markEntry.component({ size: 24 })
   assert.equal(markEl.props.className, 'kode-sidebar-brand-mark')
-  assert.equal(markEl.children[0].props.src, '/api/kode/avatars/media?type=kode&state=idle')
-  assert.deepEqual([markEl.children[0].props.width, markEl.children[0].props.height], [16, 16])
-  assert.equal(markEl.children[0].props.className, 'kode-sidebar-app-icon')
-  const wordmark = markEl.children[1]
+  assert.equal(markEl.children.length, 1)
+  const wordmark = markEl.children[0]
   const mark = wordmark.type(wordmark.props)
   assert.equal(mark.type, 'span')
   assert.ok(mark.props.className.includes('kode-brand-mark'))
-  assert.deepEqual({ ...mark.props.style, '--kode-brand-ink': undefined }, { width: 39, height: 16, '--kode-brand-ink': undefined })
+  assert.deepEqual({ ...mark.props.style, '--kode-brand-ink': undefined }, { width: 59, height: 18, '--kode-brand-ink': undefined })
   assert.equal(mark.props.style['--kode-brand-ink'], 'url("/api/kode/avatars/media?type=brand-ink&state=idle")')
   assert.equal(mark.children[1].props.src, '/api/kode/avatars/media?type=brand-red&state=idle')
   const heroEntry = c.ctx.slots.entries('conversation.hero.brand.mark').find(row => row.options.name === 'conversation.hero.brand.mark')
   const heroEl = heroEntry.component({ size: 34, className: 'native-hero-mark' })
-  assert.equal(heroEl.children[1].props.src, mark.children[1].props.src)
-  assert.deepEqual([heroEl.props.style.width, heroEl.props.style.height], [75, 31])
+  assert.equal(`${heroEl.props.role}:${heroEl.props['aria-label']}`, 'img:KODE. HARNESS')
+  assert.ok(heroEl.props.className.includes('kode-hero-brand-mark'))
   assert.ok(heroEl.props.className.includes('native-hero-mark'))
+  assert.deepEqual([heroEl.props.style.width, heroEl.props.style.height, heroEl.props.style.gap], [191, 32, 5])
+  const heroMark = heroEl.children[0].type(heroEl.children[0].props)
+  assert.equal(heroMark.children[1].props.src, mark.children[1].props.src)
+  assert.deepEqual([heroMark.props.style.width, heroMark.props.style.height], [105, 32])
+  assert.equal(heroEl.children[1].props.className, 'kode-harness-badge')
   assert.doesNotMatch(source, /type=brand&state/)
 
   const nameEntry = c.ctx.slots.entries('sidebar.brand.name').find(row => row.options.name === 'sidebar.brand.name')
@@ -922,7 +916,8 @@ test('Kode sidebar brand registers the Kode mark and name inside desktop embed',
   const nameEl = nameEntry.component()
   assert.equal(nameEl.type, 'span')
   assert.ok(nameEl.props.className.includes('kode-brand-name'))
-  assert.equal(visibleText(nameEl).trim(), 'Harness')
+  assert.equal(`${nameEl.props.role}:${nameEl.props['aria-label']}`, 'img:Harness')
+  assert.equal(nameEl.children[0].props.className, 'kode-harness-badge')
   assert.doesNotMatch(JSON.stringify(nameEl), /Kode|Powered by dsh/)
   assert.match(source, /kode-sidebar-brand-mark\{[^}]*gap:5px;margin-inline-start:0/)
   assert.doesNotMatch(source, /logoRow"\]:has\(\.kode-brand-name\)/)
