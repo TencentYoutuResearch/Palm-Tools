@@ -965,13 +965,11 @@ export interface DeployReq {
   ssh_host: string
   display_name?: string
   ssh_port: number
-  remote_port: number
 }
 
-/// 后端 `deploy::DeployResult` 镜像。
+/// 后端 `deploy::DeployResult` 镜像。远端 admin token 不下发给 GUI。
 export interface DeployResult {
   endpoint_id: string
-  bridge_token: string
   endpoint_created: boolean
 }
 

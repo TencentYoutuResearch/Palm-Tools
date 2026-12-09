@@ -88,12 +88,6 @@ impl ResolvedNode {
 fn field<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("").trim()
 }
-fn port(v: &Value, k: &str, default: u16) -> u16 {
-    v[k].as_u64()
-        .and_then(|n| u16::try_from(n).ok())
-        .filter(|n| *n != 0)
-        .unwrap_or(default)
-}
 fn origin(raw: &str) -> Option<String> {
     let url = url::Url::parse(raw).ok()?;
     (matches!(url.scheme(), "http" | "https" | "ws" | "wss")
@@ -144,79 +138,66 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
     local.info.transports.local = true;
     local.source("local");
     let mut nodes = vec![local];
-    let endpoints = if let Some(path) = crate::host_discovery::gui_state_path() {
-        tokio::fs::read(path)
-            .await
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| v["endpoints"].as_array().cloned())
-    } else {
-        None
-    };
-    for e in endpoints
-        .or_else(|| {
-            hub?.store
-                .document("session-index")
-                .ok()?
-                .pointer("/value/gui/endpoints")?
-                .as_array()
-                .cloned()
-        })
-        .unwrap_or_default()
-    {
-        let id = if field(&e, "node_id").is_empty() {
-            field(&e, "id")
-        } else {
-            field(&e, "node_id")
-        };
-        if id.is_empty() {
-            continue;
-        }
-        let host = field(&e, "ssh_host");
-        let p = port(&e, "ssh_port", 22);
-        let remote_port = port(&e, "ssh_remote_port", 9870);
-        let token = field(&e, "token");
+    // The unified host registry is the only display-name and alias source.
+    // Credentials stay split: peers own link tokens, the registry's
+    // `legacy_admin_token` is used exclusively by the 401 fallback below.
+    for h in ctx.hosts.list() {
         let n = target(
             &mut nodes,
-            id,
-            field(&e, "display_name"),
-            (!host.is_empty()).then_some((host, p)),
+            &h.node_id,
+            &h.display_name,
+            (!h.ssh.host.is_empty()).then_some((h.ssh.host.as_str(), h.ssh.port)),
         );
-        if !host.is_empty() {
+        for alias in &h.aliases {
+            if !n.aliases.iter().any(|a| a == alias) {
+                n.aliases.push(alias.clone());
+            }
+        }
+        if !h.ssh.host.is_empty() {
+            let remote_port = h.remote_port.unwrap_or(9870);
             n.info.transports.ssh = Some(SshTransportInfo {
-                host: host.into(),
-                port: p,
+                host: h.ssh.host.clone(),
+                port: h.ssh.port,
                 remote_port,
             });
-            n.source("ssh_endpoint");
-            if !token.is_empty() {
+            n.source("unified_host");
+            if let Some(token) = h.legacy_admin_token.filter(|t| !t.is_empty()) {
                 let credential = (
                     SshConfig {
-                        host: host.into(),
-                        port: p,
+                        host: h.ssh.host.clone(),
+                        port: h.ssh.port,
                         remote_port,
-                        config_file: None,
+                        config_file: h.ssh.config_file.clone(),
                     },
-                    token.into(),
+                    token,
                 );
-                n.legacy_ssh = Some(credential.clone());
-                n.ssh = Some(credential);
+                n.legacy_ssh = Some(credential);
             }
-        } else if let Some(url) = origin(field(&e, "base_url")).filter(|u| u.starts_with("http")) {
+        } else if let Some(url) = h
+            .direct_url
+            .as_deref()
+            .and_then(origin)
+            .filter(|u| u.starts_with("http"))
+        {
             n.info.transports.direct = Some(DirectTransportInfo { url: url.clone() });
-            n.source("direct_endpoint");
-            if !token.is_empty() {
-                n.direct = Some((url, token.into()));
+            n.source("unified_host");
+            if let Some(token) = h.legacy_admin_token.filter(|t| !t.is_empty()) {
+                n.direct = Some((url, token));
                 n.legacy_direct = n.direct.clone();
             }
         }
     }
     if let Some(hub) = hub {
         for peer in hub.peers() {
+            let name = ctx
+                .hosts
+                .get(&peer.node_id)
+                .map(|h| h.display_name)
+                .unwrap_or_else(|| peer.node_id.clone());
             let n = target(
                 &mut nodes,
                 &peer.node_id,
-                &peer.node_id,
+                &name,
                 peer.ssh.as_ref().map(|s| (s.host.as_str(), s.port)),
             );
             n.source("hub_peer");
@@ -365,7 +346,13 @@ pub(crate) fn router(ctx: &Arc<Ctx>) -> Router {
         .route(
             "/api/v1/nodes/:node/sessions/:sid",
             get(proxy).delete(proxy),
-        );
+        )
+        // Remote shell PTY (GUI's RemoteTransport) uses the same proxy surface.
+        .route("/api/v1/nodes/:node/shells", axum::routing::any(proxy))
+        .route("/api/v1/nodes/:node/shells/:id", axum::routing::any(proxy))
+        .route("/api/v1/nodes/:node/shells/:id/input", axum::routing::any(proxy))
+        .route("/api/v1/nodes/:node/shells/:id/resize", axum::routing::any(proxy))
+        .route("/api/v1/nodes/:node/shells/:id/snapshot", axum::routing::any(proxy));
     for op in [
         "history",
         "transcript",
@@ -397,6 +384,23 @@ fn http_client() -> reqwest::Client {
         .build()
         .expect("node session HTTP client")
 }
+/// Resolve the upstream WS endpoint for `node_ws`, using the same peer-first
+/// credential rules as the REST proxy.
+pub(crate) async fn ws_endpoint(ctx: &Arc<Ctx>, name: &str) -> Option<(String, String)> {
+    let hub = ctx.node_hub.lock().upgrade();
+    let nodes = collect_nodes(ctx, hub.as_ref()).await;
+    let n = lookup(&nodes, name)?;
+    if let Some(endpoint) = &n.direct {
+        return Some(endpoint.clone());
+    }
+    let (cfg, token) = n.ssh.as_ref()?;
+    ctx.ssh_pool
+        .acquire(cfg, true)
+        .await
+        .ok()
+        .map(|url| (url, token.clone()))
+}
+
 pub(crate) async fn list_public_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec<NodeInfo> {
     collect_nodes(ctx, hub)
         .await

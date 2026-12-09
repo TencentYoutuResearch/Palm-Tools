@@ -1,5 +1,6 @@
 //! OpenSSH transport only. This module never replays a runtime action.
 use anyhow::{bail, Result};
+use crate::remote_hosts::ssh::{SshArgs, SshTarget};
 use kode_core::process::HideConsole;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Write};
@@ -17,17 +18,18 @@ fn port() -> u16 {
     22
 }
 impl SshConfig {
+    fn target(&self, use_config_port: bool) -> SshTarget {
+        SshTarget {
+            host: self.host.clone(),
+            port: self.port,
+            config_file: self.config_file.clone(),
+            use_config_port,
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
-        if self.host.is_empty()
-            || self.host.starts_with('-')
-            || self.host.len() > 255
-            || self
-                .host
-                .bytes()
-                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-            || self.port == 0
-            || self.remote_port == 0
-        {
+        self.target(false).validate()?;
+        if self.remote_port == 0 {
             bail!("invalid SSH configuration")
         }
         Ok(())
@@ -56,33 +58,10 @@ impl Tunnel {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let local_port = listener.local_addr()?.port();
         drop(listener);
-        let mut command = Command::new("ssh").hide_console();
-        if let Some(path) = &config.config_file {
-            command.arg("-F").arg(path);
-        }
-        command.args([
-            "-N",
-            "-T",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ExitOnForwardFailure=yes",
-            "-o",
-            "ConnectTimeout=8",
-            "-o",
-            "ServerAliveInterval=15",
-            "-o",
-            "ServerAliveCountMax=3",
-        ]);
-        if !use_config_port || config.port != 22 {
-            command.arg("-p").arg(config.port.to_string());
-        }
-        let mut child = command
-            .args([
-                "-L",
-                &format!("127.0.0.1:{local_port}:127.0.0.1:{}", config.remote_port),
-                &config.host,
-            ])
+        let args = SshArgs::new(&config.target(use_config_port))?;
+        let mut child = Command::new("ssh")
+            .hide_console()
+            .args(args.tunnel_args(local_port, config.remote_port))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

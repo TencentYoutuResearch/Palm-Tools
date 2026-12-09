@@ -1398,16 +1398,40 @@
     "message": "Done",
     "description": "Deployment step: done"
   },
+  "deploy.step.probe": {
+    "message": "Detect remote platform",
+    "description": "Deployment step: probing the remote platform"
+  },
+  "deploy.step.package": {
+    "message": "Select matching package",
+    "description": "Deployment step: selecting a platform-matched kode bundle"
+  },
+  "deploy.step.upload": {
+    "message": "Upload package",
+    "description": "Deployment step: uploading the kode bundle"
+  },
+  "deploy.step.bootstrap": {
+    "message": "Bootstrap workbench",
+    "description": "Deployment step: bootstrapping or upgrading the shared workbench service"
+  },
+  "deploy.step.register_peer": {
+    "message": "Register node peer",
+    "description": "Deployment step: registering the hub peer"
+  },
+  "deploy.step.save_host": {
+    "message": "Save host record",
+    "description": "Deployment step: writing the unified host record"
+  },
   "deploy.notes.title": {
     "message": "Notes",
     "description": "Deploy notes section title"
   },
   "deploy.notes.flowStart": {
-    "message": "Flow: scp uploads the static musl package → pkill stops the old bridge → extract to ",
+    "message": "Flow: shared deployment job probes the platform, picks a matching kode bundle, uploads it to ",
     "description": "Deploy flow note before install directory"
   },
   "deploy.notes.flowMiddle": {
-    "message": " → nohup starts the new process → /healthz health check → read bridge_token from ",
+    "message": " → runs --bootstrap-workbench (or --upgrade) → registers a hub peer → writes the unified host record in ",
     "description": "Deploy flow note between install directory and state file"
   },
   "deploy.notes.flowEnd": {

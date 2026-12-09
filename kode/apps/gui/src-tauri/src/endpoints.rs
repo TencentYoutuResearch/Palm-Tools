@@ -25,7 +25,8 @@ use tauri::State;
 use crate::persistence::{self, PersistedEndpoint, PersistedState};
 use crate::state::AppState;
 use crate::transport::remote::register_self_weak;
-use crate::transport::{start_remote_tasks, RemoteConfig, RemoteTransport, SshSpec};
+use crate::hosts_client;
+use crate::transport::{start_remote_tasks, RemoteConfig, RemoteTransport};
 
 /// 持久化形态的 endpoint 不带 token 给前端(即使 GUI 进程内,前端也不需要 token —
 /// 由后端 transport 注入到 reqwest);BackendChooser 渲染时用这个。
@@ -53,8 +54,7 @@ pub struct EndpointSummary {
 
 /// 列出所有已配置的远端 endpoint。前端 UI 用来渲染列表 + BackendChooser 分组。
 #[tauri::command]
-pub fn endpoint_list(state: State<'_, AppState>) -> Vec<EndpointSummary> {
-    let persisted = persistence::load();
+pub async fn endpoint_list(state: State<'_, AppState>) -> Result<Vec<EndpointSummary>, String> {
     let active_ids: std::collections::HashSet<String> = state
         .transports
         .lock()
@@ -64,25 +64,22 @@ pub fn endpoint_list(state: State<'_, AppState>) -> Vec<EndpointSummary> {
             EndpointId::Local => None,
         })
         .collect();
-    persisted
-        .endpoints
-        .unwrap_or_default()
-        .into_iter()
-        .map(|e| EndpointSummary {
-            display_name: if e.display_name.is_empty() {
-                e.id.clone()
-            } else {
-                e.display_name.clone()
-            },
-            connected: active_ids.contains(&e.id),
-            id: e.id,
-            base_url: e.base_url,
-            ssh_host: e.ssh_host,
-            ssh_port: e.ssh_port,
-            ssh_remote_port: e.ssh_remote_port,
-            ssh_attachment_dir: e.ssh_attachment_dir,
-        })
-        .collect()
+    let Ok(listing) = hosts_client::hosts_get("").await else { return Ok(Vec::new()); };
+    Ok(listing["hosts"].as_array().unwrap_or(&Vec::new()).iter().map(|h| {
+        let id = h["node_id"].as_str().unwrap_or_default().to_string();
+        let display_name = h["display_name"].as_str().unwrap_or(&id).to_string();
+        EndpointSummary {
+            connected: active_ids.contains(&id),
+            id,
+            display_name,
+            base_url: hosts_client::base(),
+            ssh_host: h["ssh"]["host"].as_str().unwrap_or_default().to_string(),
+            ssh_port: h["ssh"]["port"].as_u64().unwrap_or(22) as u16,
+            ssh_remote_port: h["remote_port"].as_u64().unwrap_or(47870) as u16,
+            ssh_attachment_dir: h["services"]["attachment_dir"].as_str().map(str::to_string)
+                .unwrap_or_else(persistence::default_attachment_dir),
+        }
+    }).collect())
 }
 
 #[derive(Debug, Deserialize)]
@@ -159,144 +156,31 @@ pub async fn endpoint_test_connection(
     ssh_port: Option<u16>,
     ssh_remote_port: Option<u16>,
 ) -> EndpointTestResult {
-    // SSH 模式:先建临时隧道,拿到本地 base_url。隧道在本函数作用域内存活,
-    // 返回时 drop 自动 kill。
-    let _tunnel_guard; // 持有隧道直到函数结束
-    let effective_base = match ssh_host.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(host) => {
-            let remote_port = ssh_remote_port.filter(|p| *p != 0).unwrap_or(9870);
-            let sp = ssh_port.unwrap_or(0); // 0 → 22(默认)
-            let host_owned = host.to_string();
-            match tokio::task::spawn_blocking(move || {
-                crate::transport::ssh_tunnel::SshTunnel::spawn(&host_owned, sp, remote_port)
-            })
-            .await
-            {
-                Ok(Ok(t)) => {
-                    let local = format!("http://127.0.0.1:{}", t.local_port);
-                    _tunnel_guard = t;
-                    local
-                }
-                Ok(Err(e)) => {
-                    return EndpointTestResult {
-                        ok: false,
-                        server_version: String::new(),
-                        backends: vec![],
-                        detail: format!("ssh tunnel failed: {e}"),
-                    };
-                }
-                Err(e) => {
-                    return EndpointTestResult {
-                        ok: false,
-                        server_version: String::new(),
-                        backends: vec![],
-                        detail: format!("ssh tunnel task: {e}"),
-                    };
-                }
-            }
-        }
-        None => base_url.clone(),
+    // The admin token never leaves the bridge: `ssh_host` is a unified host id
+    // (or an old alias); base_url/token are legacy hints we ignore.
+    let _ = (base_url, token, ssh_port, ssh_remote_port);
+    let Some(node) = ssh_host.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        return EndpointTestResult { ok: false, server_version: String::new(), backends: vec![],
+            detail: "choose a deployed host or deploy one from the Deploy panel".into() };
     };
-    test_against_base(effective_base, token).await
+    if hosts_client::hosts_get(&format!("/{}", url_encode(&node))).await.is_err() {
+        return EndpointTestResult { ok: false, server_version: String::new(), backends: vec![],
+            detail: format!("host '{node}' is not registered") };
+    }
+    match hosts_client::node_get(&node, "/api/v1/backends", &[]).await {
+        Ok(value) => EndpointTestResult { ok: true, server_version: String::new(),
+            backends: parse_backends(value), detail: String::new() },
+        Err(error) => EndpointTestResult { ok: false, server_version: String::new(), backends: vec![], detail: error },
+    }
 }
 
-/// 实际跑 healthz + backends 双 ping 的内核。与隧道解耦,SSH/直连共用。
-async fn test_against_base(base_url: String, token: String) -> EndpointTestResult {
-    let http = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return EndpointTestResult {
-                ok: false,
-                server_version: String::new(),
-                backends: vec![],
-                detail: format!("client build failed: {e}"),
-            };
-        }
-    };
-    let base = base_url.trim_end_matches('/').to_string();
+fn parse_backends(value: serde_json::Value) -> Vec<RemoteBackendInfo> {
+    value.get("backends").and_then(|v| v.as_array()).cloned().unwrap_or_default()
+        .into_iter().filter_map(|item| serde_json::from_value(item).ok()).collect()
+}
 
-    // 1) healthz
-    let health = http.get(format!("{base}/healthz")).send().await;
-    match health {
-        Ok(r) if r.status().is_success() => {}
-        Ok(r) => {
-            return EndpointTestResult {
-                ok: false,
-                server_version: String::new(),
-                backends: vec![],
-                detail: format!("/healthz returned {}", r.status()),
-            };
-        }
-        Err(e) => {
-            return EndpointTestResult {
-                ok: false,
-                server_version: String::new(),
-                backends: vec![],
-                detail: format!("/healthz unreachable: {e}"),
-            };
-        }
-    }
-
-    // 2) backends(11.1.2 协议端点;旧 server 没有这个 → 404,我们给清晰提示)
-    let backends_resp = http
-        .get(format!("{base}/api/v1/backends"))
-        .bearer_auth(&token)
-        .send()
-        .await;
-    match backends_resp {
-        Ok(r) if r.status() == 401 || r.status() == 403 => EndpointTestResult {
-            ok: false,
-            server_version: String::new(),
-            backends: vec![],
-            detail: "token rejected (401/403)".to_string(),
-        },
-        Ok(r) if r.status() == 404 => EndpointTestResult {
-            ok: false,
-            server_version: String::new(),
-            backends: vec![],
-            detail: "server too old: missing GET /api/v1/backends (need protocol 1.1+)".to_string(),
-        },
-        Ok(r) if !r.status().is_success() => EndpointTestResult {
-            ok: false,
-            server_version: String::new(),
-            backends: vec![],
-            detail: format!("/api/v1/backends returned {}", r.status()),
-        },
-        Ok(r) => match r.json::<serde_json::Value>().await {
-            Ok(v) => {
-                let backends: Vec<RemoteBackendInfo> = v
-                    .get("backends")
-                    .and_then(|x| x.as_array())
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|item| serde_json::from_value(item).ok())
-                    .collect();
-                EndpointTestResult {
-                    ok: true,
-                    server_version: String::new(),
-                    backends,
-                    detail: String::new(),
-                }
-            }
-            Err(e) => EndpointTestResult {
-                ok: false,
-                server_version: String::new(),
-                backends: vec![],
-                detail: format!("/api/v1/backends body decode: {e}"),
-            },
-        },
-        Err(e) => EndpointTestResult {
-            ok: false,
-            server_version: String::new(),
-            backends: vec![],
-            detail: format!("/api/v1/backends unreachable: {e}"),
-        },
-    }
+fn url_encode(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
 /// 添加 endpoint:测试连接 → 持久化 → 注册 transport → 启 WS。
@@ -313,76 +197,42 @@ pub async fn endpoint_add(
         return Err("endpoint id is empty".into());
     }
     if req.id.contains(':') || req.id.contains('/') || req.id.contains(' ') {
-        // EndpointId::as_tag 会拼成 "remote:<id>",id 含 ':' 会让 log / 前端
-        // 解析歧义。同时 id 也会被当 keyring 的 account name 用(将来切 keychain),
-        // ':' / '/' / 空格都是不合规字符。
         return Err("endpoint id can't contain ':' '/' or spaces".into());
     }
-    if req.base_url.trim().is_empty() {
-        return Err("base_url is empty".into());
-    }
-    if req.token.trim().is_empty() {
-        return Err("token is empty".into());
-    }
-
-    // SSH 模式校验:ssh_host 非空时,base_url 应是远端视角地址(默认 127.0.0.1:9870)。
     let ssh_host = req.ssh_host.trim().to_string();
-    let is_ssh = !ssh_host.is_empty();
-    let ssh_attachment_dir = persistence::validate_attachment_dir(&req.ssh_attachment_dir)?;
-
-    // 1. 测试连接 — 失败直接挡,不留半成品。SSH 模式会先起临时隧道。
-    let test = endpoint_test_connection(
-        req.base_url.clone(),
-        req.token.clone(),
-        if is_ssh { Some(ssh_host.clone()) } else { None },
-        if is_ssh { Some(req.ssh_port) } else { None },
-        if is_ssh {
-            Some(req.ssh_remote_port)
-        } else {
-            None
-        },
-    )
-    .await;
-    if !test.ok {
-        return Err(format!("connection test failed: {}", test.detail));
+    if ssh_host.is_empty() {
+        return Err("direct endpoints must be deployed from the Deploy panel".into());
     }
-
-    // 2. 持久化(读 → append → write)。重名拒绝。
-    let mut persisted = persistence::load();
-    let mut endpoints = persisted.endpoints.clone().unwrap_or_default();
-    if endpoints.iter().any(|e| e.id == req.id) {
-        return Err(format!("endpoint id '{}' already exists", req.id));
-    }
-    let new_entry = PersistedEndpoint {
-        id: req.id.clone(),
-        display_name: req.display_name.clone(),
-        base_url: req.base_url.clone(),
-        token: req.token.clone(),
-        ssh_host: ssh_host.clone(),
+    let attachment_dir = persistence::validate_attachment_dir(&req.ssh_attachment_dir)?;
+    let created = hosts_client::hosts_post("", serde_json::json!({
+        "node_id": req.id,
+        "display_name": if req.display_name.is_empty() { req.id.clone() } else { req.display_name.clone() },
+        "ssh": { "host": ssh_host.clone(), "port": if req.ssh_port == 0 { 22 } else { req.ssh_port } },
+    })).await?;
+    let node = created["node_id"].as_str().unwrap_or(&req.id).to_string();
+    hosts_client::hosts_patch(&format!("/{}", url_encode(&node)), serde_json::json!({
+        "services": { "attachment_dir": attachment_dir.clone() }
+    })).await?;
+    let ep = PersistedEndpoint {
+        id: node.clone(),
+        display_name: if req.display_name.is_empty() { node.clone() } else { req.display_name },
+        base_url: hosts_client::base(),
+        token: hosts_client::admin_token(),
+        ssh_host,
         ssh_port: req.ssh_port,
         ssh_remote_port: req.ssh_remote_port,
-        ssh_attachment_dir: ssh_attachment_dir.clone(),
+        ssh_attachment_dir: attachment_dir.clone(),
     };
-    endpoints.push(new_entry.clone());
-    persisted.endpoints = Some(endpoints);
-    persistence::save_sync(&persisted).map_err(|e| format!("persist failed: {e}"))?;
-
-    // 3. 注册 transport
-    register_transport(&state, &new_entry);
-
+    register_transport(&state, &ep);
     Ok(EndpointSummary {
-        display_name: if req.display_name.is_empty() {
-            req.id.clone()
-        } else {
-            req.display_name
-        },
-        id: req.id,
-        base_url: req.base_url,
+        display_name: ep.display_name.clone(),
+        id: node,
+        base_url: ep.base_url,
         connected: true,
-        ssh_host: ssh_host,
-        ssh_port: req.ssh_port,
-        ssh_remote_port: req.ssh_remote_port,
-        ssh_attachment_dir,
+        ssh_host: ep.ssh_host,
+        ssh_port: ep.ssh_port,
+        ssh_remote_port: ep.ssh_remote_port,
+        ssh_attachment_dir: attachment_dir,
     })
 }
 
@@ -393,66 +243,33 @@ pub async fn endpoint_add(
 /// 这里只是把"GUI 不再连这个 server"做完。前端层应该在用户确认前先关掉所有
 /// remote tab。
 #[tauri::command]
-pub fn endpoint_remove(id: String, state: State<'_, AppState>) -> Result<(), String> {
-    // 1. 持久化:删条目
-    let mut persisted = persistence::load();
-    if let Some(eps) = persisted.endpoints.as_mut() {
-        let before = eps.len();
-        eps.retain(|e| e.id != id);
-        if eps.len() == before {
-            return Err(format!("endpoint '{id}' not found"));
-        }
-    } else {
-        return Err(format!("endpoint '{id}' not found"));
-    }
-    persistence::save_sync(&persisted).map_err(|e| format!("persist failed: {e}"))?;
-
-    // 2. transports map:取出 Arc,drop 时 RemoteTransport::Drop abort WS task
-    let removed = state
-        .transports
-        .lock()
-        .remove(&EndpointId::Remote { id: id.clone() });
-    drop(removed); // 显式 drop,触发 abort
-                   // 同步删具类型 map
+pub async fn endpoint_remove(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    // The bridge cascades the peer, tunnels and service attachments.
+    hosts_client::hosts_delete(&format!("/{}", url_encode(&id))).await?;
+    let removed = state.transports.lock().remove(&EndpointId::Remote { id: id.clone() });
+    drop(removed);
     state.remote_transports.lock().remove(&id);
     Ok(())
 }
 
 /// 修改 endpoint 的 UI 显示名。只改持久化 `display_name`,不重建 transport。
 #[tauri::command]
-pub fn endpoint_update_display_name(id: String, display_name: String) -> Result<(), String> {
-    let id = id.trim().to_string();
-    if id.is_empty() {
-        return Err("endpoint id is empty".into());
-    }
-    let mut persisted = persistence::load();
-    let endpoints = persisted
-        .endpoints
-        .as_mut()
-        .ok_or_else(|| format!("endpoint '{id}' not found"))?;
-    let ep = endpoints
-        .iter_mut()
-        .find(|e| e.id == id)
-        .ok_or_else(|| format!("endpoint '{id}' not found"))?;
-    ep.display_name = display_name.trim().to_string();
-    persistence::save_sync(&persisted).map_err(|e| format!("persist failed: {e}"))?;
-    Ok(())
+pub async fn endpoint_update_display_name(id: String, display_name: String) -> Result<(), String> {
+    if display_name.trim().is_empty() { return Err("display name is empty".into()); }
+    hosts_client::hosts_patch(&format!("/{}", url_encode(&id)), serde_json::json!({
+        "display_name": display_name.trim()
+    })).await.map(|_| ())
 }
 
 #[tauri::command]
-pub fn endpoint_update_attachment_dir(id: String, attachment_dir: String) -> Result<(), String> {
+pub async fn endpoint_update_attachment_dir(id: String, attachment_dir: String) -> Result<(), String> {
     let dir = persistence::validate_attachment_dir(&attachment_dir)?;
-    let mut persisted = persistence::load();
-    let ep = persisted
-        .endpoints
-        .as_mut()
-        .and_then(|eps| eps.iter_mut().find(|ep| ep.id == id))
-        .ok_or_else(|| format!("endpoint '{id}' not found"))?;
-    if ep.ssh_host.is_empty() {
-        return Err("Attachment uploads require an SSH connection".into());
-    }
-    ep.ssh_attachment_dir = dir;
-    persistence::save_sync(&persisted).map_err(|e| format!("persist failed: {e}"))
+    let host = hosts_client::hosts_get(&format!("/{}", url_encode(&id))).await?;
+    let mut services = host["services"].clone();
+    services["attachment_dir"] = serde_json::json!(dir);
+    hosts_client::hosts_patch(&format!("/{}", url_encode(&id)), serde_json::json!({
+        "services": services
+    })).await.map(|_| ())
 }
 
 /// 把一个 PersistedEndpoint 注册成活的 RemoteTransport,放进 transports map,启 WS。
@@ -463,29 +280,13 @@ pub fn endpoint_update_attachment_dir(id: String, attachment_dir: String) -> Res
 /// 已存在的同 id 会被覆盖(支持「修改 endpoint」功能,但当前 API 是先 remove
 /// 再 add — 这里覆盖只是兜底)。
 pub(crate) fn register_transport(state: &AppState, ep: &PersistedEndpoint) {
-    // SSH 隧道:ssh_host 非空 → SSH 模式;空 → 直连。
-    let ssh = if ep.ssh_host.trim().is_empty() {
-        None
-    } else {
-        Some(SshSpec {
-            host: ep.ssh_host.clone(),
-            ssh_port: ep.ssh_port, // 0 / 22 → SshTunnel::spawn 不加 -p
-            remote_port: if ep.ssh_remote_port == 0 {
-                9870
-            } else {
-                ep.ssh_remote_port
-            },
-        })
-    };
     let cfg = RemoteConfig {
         id: ep.id.clone(),
-        base_url: ep.base_url.clone(),
-        token: ep.token.clone(),
-        reconnect_backoff_secs: vec![], // 用默认 [1,2,5,10,30]
-        ssh,
+        base_url: hosts_client::base(),
+        token: hosts_client::admin_token(),
+        reconnect_backoff_secs: vec![],
+        node: Some(ep.id.clone()),
     };
-    // 把 BridgeCtx::alloc_id 包成 Fn() 闭包,让 RemoteTransport 从同一个计数器
-    // 分配本地 session id,避免与 LocalTransport 的 id 碰撞。
     let ctx = std::sync::Arc::clone(&state.ctx);
     let id_alloc: std::sync::Arc<dyn Fn() -> kode_core::SessionId + Send + Sync> =
         std::sync::Arc::new(move || ctx.alloc_id());
@@ -497,7 +298,7 @@ pub(crate) fn register_transport(state: &AppState, ep: &PersistedEndpoint) {
     // 直连模式:立即起 WS 后台任务(老行为)。
     // SSH 模式:**懒加载** —— 只记 self_weak,不在注册时起隧道+WS,推迟到首次
     // spawn(那时才真正需要远端)。WS 由 spawn 内的 ensure_ws_lazy 拉起。
-    if transport.is_ssh_mode() {
+    if transport.is_node_mode() {
         register_self_weak(&transport);
     } else {
         start_remote_tasks(&transport);
@@ -522,14 +323,35 @@ pub(crate) fn register_transport(state: &AppState, ep: &PersistedEndpoint) {
 /// 这里**不再做 health check** — 启动期间网络可能没通,先把 transport 注册起来,
 /// WS 后台 task 会自己重试连接;UI 通过 connected 字段显示 false 直到首个 hello
 /// 到达(11.6 状态栏会读取这个并显示)。
-pub fn restore_persisted_endpoints(state: &AppState, persisted: &PersistedState) {
-    let Some(eps) = persisted.endpoints.as_ref() else {
+pub fn restore_persisted_endpoints(state: &AppState, _persisted: &PersistedState) {
+    // Old endpoint ids survive as aliases in the unified registry, so tabs
+    // opened before migration keep working without ever reading state.json's
+    // endpoints again.
+    let listing = tauri::async_runtime::block_on(hosts_client::hosts_get(""));
+    let Ok(listing) = listing else {
+        tracing::warn!("unified host registry unavailable; no remote transports restored");
         return;
     };
-    for ep in eps {
-        register_transport(state, ep);
+    let hosts = listing["hosts"].as_array().cloned().unwrap_or_default();
+    for h in &hosts {
+        let id = h["node_id"].as_str().unwrap_or_default().to_string();
+        if id.is_empty() || !state.transports.lock().contains_key(&EndpointId::Remote { id: id.clone() }) {
+            if id.is_empty() { continue; }
+        }
+        let ep = PersistedEndpoint {
+            id: id.clone(),
+            display_name: h["display_name"].as_str().unwrap_or(&id).to_string(),
+            base_url: hosts_client::base(),
+            token: hosts_client::admin_token(),
+            ssh_host: h["ssh"]["host"].as_str().unwrap_or_default().to_string(),
+            ssh_port: h["ssh"]["port"].as_u64().unwrap_or(22) as u16,
+            ssh_remote_port: h["remote_port"].as_u64().unwrap_or(47870) as u16,
+            ssh_attachment_dir: h["services"]["attachment_dir"].as_str().map(str::to_string)
+                .unwrap_or_else(persistence::default_attachment_dir),
+        };
+        register_transport(state, &ep);
     }
-    tracing::info!(count = eps.len(), "restored persisted remote endpoints");
+    tracing::info!(count = hosts.len(), "restored unified remote hosts");
 }
 
 /// 拉远端 endpoint 的 backend 列表(GET /api/v1/backends)。
@@ -542,46 +364,11 @@ pub async fn endpoint_get_remote_backends(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<RemoteBackendInfo>, String> {
-    // 从持久化读 token / base_url(transports map 里有 transport 但拿不到 token,
-    // 那是 transport 内部状态)。
-    let persisted = persistence::load();
-    let ep = persisted
-        .endpoints
-        .unwrap_or_default()
-        .into_iter()
-        .find(|e| e.id == id)
-        .ok_or_else(|| format!("endpoint '{id}' not found"))?;
-
-    // 必须先确认 transport 已注册 — 防止 endpoint_remove 后用户还在 chooser 里点
-    if !state
-        .transports
-        .lock()
-        .contains_key(&EndpointId::Remote { id: id.clone() })
-    {
+    if !state.transports.lock().contains_key(&EndpointId::Remote { id: id.clone() }) {
         return Err(format!("endpoint '{id}' is removed"));
     }
-
-    let is_ssh = !ep.ssh_host.trim().is_empty();
-    let result = endpoint_test_connection(
-        ep.base_url,
-        ep.token,
-        if is_ssh {
-            Some(ep.ssh_host.clone())
-        } else {
-            None
-        },
-        if is_ssh { Some(ep.ssh_port) } else { None },
-        if is_ssh {
-            Some(ep.ssh_remote_port)
-        } else {
-            None
-        },
-    )
-    .await;
-    if !result.ok {
-        return Err(format!("fetch backends: {}", result.detail));
-    }
-    Ok(result.backends)
+    let value = hosts_client::node_get(&id, "/api/v1/backends", &[]).await?;
+    Ok(parse_backends(value))
 }
 
 /// Ask an updated remote bridge to probe the CLI installed on that machine.
@@ -599,34 +386,8 @@ pub async fn endpoint_discover_backend_models(
         return serde_json::from_value(value)
             .map_err(|e| format!("invalid remote model catalogue: {e}"));
     }
-    let persisted = persistence::load();
-    let ep = persisted
-        .endpoints
-        .unwrap_or_default()
-        .into_iter()
-        .find(|e| e.id == id)
-        .ok_or_else(|| format!("endpoint '{id}' not found"))?;
-    if !ep.ssh_host.trim().is_empty() {
-        return Err("live model discovery over SSH endpoints is unavailable in this build".into());
-    }
-    let url = format!(
-        "{}/api/v1/backends/{}/models",
-        ep.base_url.trim_end_matches('/'),
-        backend_key
-    );
-    let response = reqwest::Client::new()
-        .get(url)
-        .bearer_auth(&ep.token)
-        .send()
-        .await
-        .map_err(|e| format!("remote model discovery failed: {e}"))?;
-    if !response.status().is_success() {
-        return Err(format!("remote bridge returned {}", response.status()));
-    }
-    response
-        .json()
-        .await
-        .map_err(|e| format!("invalid remote model catalogue: {e}"))
+    let value = hosts_client::node_get(&id, &format!("/api/v1/backends/{backend_key}/models"), &[]).await?;
+    serde_json::from_value(value).map_err(|e| format!("invalid remote model catalogue: {e}"))
 }
 
 #[derive(Debug, Serialize)]
@@ -665,61 +426,9 @@ pub async fn endpoint_fs_list(
             .map_err(|e| format!("fs.list request: {e}"))?;
         return Ok(remote_fs_listing(value, &path));
     }
-    let persisted = persistence::load();
-    let ep = persisted
-        .endpoints
-        .unwrap_or_default()
-        .into_iter()
-        .find(|e| e.id == id)
-        .ok_or_else(|| format!("endpoint '{id}' not found"))?;
-
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| format!("client build failed: {e}"))?;
-
-    // SSH 模式:起临时隧道,base 改成本地端口。隧道在函数作用域内存活,返回 drop。
-    let _tunnel_guard;
-    let base = if ep.ssh_host.trim().is_empty() {
-        ep.base_url.trim_end_matches('/').to_string()
-    } else {
-        let host = ep.ssh_host.clone();
-        let ssh_port = ep.ssh_port;
-        let remote_port = if ep.ssh_remote_port == 0 {
-            9870
-        } else {
-            ep.ssh_remote_port
-        };
-        let t = tokio::task::spawn_blocking(move || {
-            crate::transport::ssh_tunnel::SshTunnel::spawn(&host, ssh_port, remote_port)
-        })
-        .await
-        .map_err(|e| format!("ssh tunnel task: {e}"))?
-        .map_err(|e| format!("ssh tunnel failed: {e}"))?;
-        let local = format!("http://127.0.0.1:{}", t.local_port);
-        _tunnel_guard = t;
-        local
-    };
-
-    let req = http
-        .get(format!("{base}/api/v1/fs/list"))
-        .bearer_auth(&ep.token)
-        .query(&query);
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("fs.list request: {e}"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let detail = resp.text().await.unwrap_or_default();
-        return Err(format!("fs.list returned {status}: {detail}"));
-    }
-    let v: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("fs.list decode: {e}"))?;
-    Ok(remote_fs_listing(v, &path))
+    // No registered transport: go through the local bridge's node proxy.
+    let value = hosts_client::node_get(&id, "/api/v1/fs/list", &query).await?;
+    Ok(remote_fs_listing(value, &path))
 }
 
 fn remote_fs_listing(v: serde_json::Value, path: &str) -> RemoteFsListing {
@@ -776,65 +485,14 @@ pub async fn endpoint_list_sessions_for_cwd(
             Err(err) => Err(format!("session history request: {err}")),
         };
     }
-    let persisted = persistence::load();
-    let ep = persisted
-        .endpoints
-        .unwrap_or_default()
-        .into_iter()
-        .find(|e| e.id == id)
-        .ok_or_else(|| format!("endpoint '{id}' not found"))?;
-
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| format!("client build failed: {e}"))?;
-
-    let _tunnel_guard;
-    let base = if ep.ssh_host.trim().is_empty() {
-        ep.base_url.trim_end_matches('/').to_string()
-    } else {
-        let host = ep.ssh_host.clone();
-        let ssh_port = ep.ssh_port;
-        let remote_port = if ep.ssh_remote_port == 0 {
-            9870
-        } else {
-            ep.ssh_remote_port
-        };
-        let t = tokio::task::spawn_blocking(move || {
-            crate::transport::ssh_tunnel::SshTunnel::spawn(&host, ssh_port, remote_port)
-        })
-        .await
-        .map_err(|e| format!("ssh tunnel task: {e}"))?
-        .map_err(|e| format!("ssh tunnel failed: {e}"))?;
-        let local = format!("http://127.0.0.1:{}", t.local_port);
-        _tunnel_guard = t;
-        local
-    };
-
-    let resp = http
-        .get(format!("{base}/api/v1/sessions/history"))
-        .bearer_auth(&ep.token)
-        .query(&query)
-        .send()
-        .await
-        .map_err(|e| format!("session history request: {e}"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let detail = resp.text().await.unwrap_or_default();
-        if session_history_unsupported(status, &detail) {
-            return Ok(crate::commands::SessionPage {
-                sessions: Vec::new(),
-                has_more: false,
-            });
+    let value = match hosts_client::node_get(&id, "/api/v1/sessions/history", &query).await {
+        Ok(value) => value,
+        Err(error) if error.contains("404") || error.contains("Cannot parse") => {
+            return Ok(crate::commands::SessionPage { sessions: Vec::new(), has_more: false });
         }
-        return Err(format!("session history returned {status}: {detail}"));
-    }
-    let v: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("session history decode: {e}"))?;
-    session_page_from_response(v, offset, limit)
+        Err(error) => return Err(format!("session history request: {error}")),
+    };
+    session_page_from_response(value, offset, limit)
 }
 
 fn session_page_from_response(
@@ -1122,7 +780,7 @@ mod tests {
         )
         .await;
         assert!(!r.ok, "should not be ok: {:?}", r);
-        assert!(r.detail.contains("/healthz"));
+        assert!(r.detail.contains("Deploy panel"), "got: {}", r.detail);
     }
 
     #[test]

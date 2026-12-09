@@ -617,6 +617,7 @@ async fn memory_recent_returns_approved_facts() {
         memory: Some(mem),
         node_hub: Default::default(),
         ssh_pool: base.ssh_pool.clone(),
+        hosts: base.hosts.clone(),
         listen_addr: Arc::clone(&base.listen_addr),
         hook_relay_socket: None,
     });
@@ -1248,6 +1249,7 @@ fn peer_link_token_rest_whitelist_is_path_scoped() {
         "/api/v1/fs/list",
         "/api/v1/worker/inventory",
         "/api/v1/workspaces",
+        "/api/v1/shells/1/snapshot",
     ] {
         assert!(peer_path_allowed(path), "allow {path}");
     }
@@ -1258,12 +1260,29 @@ fn peer_link_token_rest_whitelist_is_path_scoped() {
         "/api/v1/messaging/workbench/documents/ssh-hosts",
         "/api/v1/host/reload",
         "/api/v1/host/status",
-        "/api/v1/fs/edit",
         "/api/v1/sessions-ish",
         "/api/v1/backends-extra",
         "/api/v1/workspaces/and-more",
-        "/ws",
+        "/api/v1/hosts",
+        "/api/v1/hosts/deploy",
+        "/api/v1/hosts/remote/exec",
+        "/api/v1/hosts/remote/upload",
+        "/api/v1/hosts/ops/id/cancel",
     ] {
         assert!(!peer_path_allowed(path), "block {path}");
     }
+}
+
+#[tokio::test]
+async fn workbench_ctx_serves_memory_counts_without_eager_vault_open() {
+    let ctx = build_test_ctx(Config::default(), "memory-parity-token".into());
+    assert!(ctx.memory.is_none(), "the unified service opens the vault lazily");
+    let Json(status) = crate::host_status(
+        axum::Extension(ctx.clone()),
+        axum::Extension(crate::direct_pairing::DirectPairings::default()),
+    )
+    .await;
+    assert!(status["memory"].is_object(), "host/status reports memory counts");
+    assert!(status["memory"]["pending"].is_number() || status["memory"]["pending"].is_null());
+    assert!(ctx.active_memory_if_open().is_some(), "watcher observes the opened handle");
 }

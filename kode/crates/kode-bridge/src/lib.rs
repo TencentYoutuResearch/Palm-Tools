@@ -42,16 +42,19 @@ pub mod backend_probe;
 pub mod backend_caps;
 pub mod cloud_sync;
 pub mod hook_relay;
+pub mod headless_mcp;
 pub mod host_discovery;
 mod hosted_sessions;
 pub mod messaging;
 pub mod ssh_pool;
 pub mod node_directory;
+pub mod node_ws;
 pub mod mobile_setup;
 pub mod model_usage;
 pub mod quota_usage;
 pub mod net;
 pub mod remote_devices;
+pub mod remote_hosts;
 pub mod runtime;
 pub mod semantic;
 pub mod session_images;
@@ -81,6 +84,7 @@ pub struct Ctx {
     pub memory: Option<Arc<MemoryHandle>>,
     pub node_hub: Arc<Mutex<std::sync::Weak<messaging::Hub>>>,
     pub ssh_pool: Arc<ssh_pool::SshTunnelPool>,
+    pub hosts: Arc<remote_hosts::records::HostStore>,
     pub listen_addr: Arc<Mutex<Option<SocketAddr>>>,
     /// HookRelay UDS 路径。None = relay 未启用,create_session 不注入 KODE_HOOK_SOCK。
     /// GUI 通过 AppState::new 把自己的 HookRelay socket 传进来;headless binary 在 run() 里创建。
@@ -443,7 +447,6 @@ impl Ctx {
 }
 
 pub mod direct_pairing;
-mod headless_mcp;
 
 pub async fn run() -> anyhow::Result<()> {
     run_headless(bridge_bind(), |_, _, _| async { Ok(()) }).await
@@ -515,6 +518,7 @@ where
         memory: MemoryHandle::open(),
         node_hub: Default::default(),
         ssh_pool: Default::default(),
+        hosts: Default::default(),
         listen_addr: Arc::new(Mutex::new(None)),
         hook_relay_socket,
     });
@@ -721,9 +725,14 @@ pub fn build_runtime_ctx(config: Config, token: String) -> Arc<Ctx> {
         bus: Arc::new(BridgeBus::new()),
         token: Arc::new(token),
         shells: Arc::new(ShellManager::new()),
+        // The unified workbench service is also the remote memory service.
+        // Open the vault lazily (effective_memory) so a service that nobody
+        // queries never emits memory events; the watcher and host/status both
+        // observe the same opened handle once a memory request arrives.
         memory: None,
         node_hub: Default::default(),
         ssh_pool: Default::default(),
+        hosts: Default::default(),
         listen_addr: Arc::new(Mutex::new(None)),
         hook_relay_socket: None,
     });
@@ -736,6 +745,13 @@ pub fn build_runtime_ctx(config: Config, token: String) -> Arc<Ctx> {
 
 #[doc(hidden)]
 pub fn build_test_ctx(config: Config, token: String) -> Arc<Ctx> {
+    // Tests must never migrate into the user's real host registry.
+    if std::env::var_os(remote_hosts::records::HOSTS_PATH_ENV).is_none() {
+        let dir = tempfile::tempdir().expect("temporary host registry");
+        let path = dir.path().join("unified-hosts.json");
+        std::env::set_var(remote_hosts::records::HOSTS_PATH_ENV, &path);
+        std::mem::forget(dir);
+    }
     build_runtime_ctx(config, token)
 }
 
@@ -1047,9 +1063,6 @@ fn spawn_turn_hold_from_bus(ctx: Arc<Ctx>) {
 /// 远端 memory MCP 写入 pending 后,无头 bridge 需要主动把 pending 数推给 GUI。
 /// GUI 通过 `memory.pending` 事件更新状态栏 badge,再用 HTTP API 拉取/审核详情。
 fn spawn_memory_pending_watcher(ctx: Arc<Ctx>) {
-    let Some(mem) = ctx.memory.clone() else {
-        return;
-    };
     tokio::spawn(async move {
         tracing::info!("memory pending watcher started (1500ms interval)");
         let mut last: Option<usize> = None;
@@ -1057,6 +1070,11 @@ fn spawn_memory_pending_watcher(ctx: Arc<Ctx>) {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
+            // Follow the lazily opened vault instead of forcing it open at
+            // startup: both headless and workbench services share this path.
+            let Some(mem) = ctx.active_memory_if_open() else {
+                continue;
+            };
             let count = {
                 let store = mem.store.lock().await;
                 match store.count_pending() {
@@ -1099,7 +1117,12 @@ pub(crate) fn build_router_with_pairings(
     pairings: direct_pairing::DirectPairings,
     messaging: Router,
 ) -> Router {
+    remote_hosts::migration::migrate_once(&ctx);
+    let jobs = remote_hosts::jobs::Jobs::new(Arc::clone(&ctx.hosts));
+    let ops = Arc::new(remote_hosts::api::Ops::default());
     let protected = node_directory::router(&ctx)
+        .merge(node_ws::router(Arc::clone(&ctx)))
+        .merge(remote_hosts::api::router(Arc::clone(&ctx), jobs, ops))
         .route("/api/v1/pairings", post(direct_pairing::create))
         .route("/api/v1/workers", get(direct_pairing::workers))
         .route(
@@ -1210,7 +1233,7 @@ async fn host_status(
 ) -> Json<Value> {
     let cloud = cloud_sync::CloudSyncManager::new(ctx.clone()).status();
     let sessions = hosted_sessions::active_session_count(&ctx);
-    let mem_handle = ctx.active_memory_if_open();
+    let mem_handle = ctx.effective_memory();
     let memory = memory_counts(&mem_handle).await;
     Json(
         json!({"server":"online","cloud":cloud,"active_sessions":sessions,
@@ -1303,17 +1326,26 @@ async fn auth_layer(
 /// surface that `node_directory::dispatch` proxies. Messaging, workbench
 /// documents and host control stay admin/session-token only.
 fn peer_path_allowed(path: &str) -> bool {
-    if matches!(
-        path,
-        "/api/v1/fs/list" | "/api/v1/worker/inventory" | "/api/v1/workspaces"
-    ) {
+    // Peer link tokens open only the node-proxy surface. Host control
+    // (/api/v1/hosts*), messaging and workbench documents stay admin-only.
+    if matches!(path, "/ws" | "/api/v1/workspaces" | "/api/v1/worker/inventory") {
         return true;
     }
-    ["/api/v1/sessions", "/api/v1/backends"]
-        .iter()
-        .any(|base| {
-            path == *base || path.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
-        })
+    [
+        "/api/v1/sessions",
+        "/api/v1/backends",
+        "/api/v1/fs",
+        "/api/v1/git",
+        "/api/v1/images",
+        "/api/v1/memory",
+        "/api/v1/model-usage",
+        "/api/v1/model-quota",
+        "/api/v1/shells",
+    ]
+    .iter()
+    .any(|base| {
+        path == *base || path.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 fn peer_link_allowed(ctx: &Arc<Ctx>, req: &Request<axum::body::Body>, token: &str) -> bool {
     if !peer_path_allowed(req.uri().path()) {
