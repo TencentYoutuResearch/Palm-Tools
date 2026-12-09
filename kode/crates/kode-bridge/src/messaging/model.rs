@@ -1,49 +1,14 @@
 //! Durable messaging vocabulary. Runtime numeric ids never cross node boundaries.
+//! Core addressing, limits, validation, and status types live in `kode-protocol`
+//! so every JSON transport and extension shares one canonical schema.
+pub use kode_protocol::{
+    valid_id, valid_message_title, Address, Status, LEASE_MS, MAX_CONTENT_BYTES, MAX_PENDING,
+    MAX_TITLE_CHARS,
+};
 use serde::{Deserialize, Serialize};
 
-pub const MAX_CONTENT_BYTES: usize = 64 * 1024;
-pub const MAX_TITLE_CHARS: usize = 80;
-pub const MAX_PENDING: usize = 256;
-pub const LEASE_MS: u64 = 60_000;
 pub fn now() -> u64 {
     crate::now_ms()
-}
-pub fn valid_id(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 160
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
-}
-pub(crate) fn valid_message_title(title: &str) -> bool {
-    !title.trim().is_empty()
-        && title.chars().count() <= MAX_TITLE_CHARS
-        && !title.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Address {
-    pub node_id: String,
-    pub session_id: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Status {
-    Queued,
-    Received,
-    Delivering,
-    Accepted,
-    Uncertain,
-    Rejected,
-    Expired,
-}
-impl Status {
-    pub fn terminal(&self) -> bool {
-        matches!(
-            self,
-            Self::Accepted | Self::Uncertain | Self::Rejected | Self::Expired
-        )
-    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

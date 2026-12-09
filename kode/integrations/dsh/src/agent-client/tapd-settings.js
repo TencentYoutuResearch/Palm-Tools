@@ -11,8 +11,8 @@
 
   function tapdSourceSummary(status) {
     if (!status?.configured) return '尚未配置，填入 Token 保存后所有 Agent 会话即可直接使用 TAPD 工具'
-    if (status.source === 'local_mcp') return `已自动复用本机全局配置（${status.source_label || '本地 MCP'}），无需额外填写`
-    if (status.source === 'env') return `已自动识别本机环境变量（${status.source_label || 'TAPD 环境变量'}），无需额外填写`
+    if (status.source === 'local_mcp') return kodeT('已自动复用本机全局配置（{source}），无需额外填写', { source: status.source_label || kodeT('本地 MCP') })
+    if (status.source === 'env') return kodeT('已自动识别本机环境变量（{source}），无需额外填写', { source: status.source_label || kodeT('TAPD 环境变量') })
     return '使用 Kode 本机私有配置（仅保存在本机 0600 凭证文件中，不会同步外发）'
   }
 

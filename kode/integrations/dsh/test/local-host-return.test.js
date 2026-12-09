@@ -1,3 +1,4 @@
+import { createModelCatalogReader } from '../packages/transport/model-catalog.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -40,7 +41,7 @@ async function fixture({ warm = false, archived = false, catalogError, uploadCar
     get: key => services[key], provide: (key, service) => { services[key] = service }, effect: setup => { disposers.push(setup()) },
   }
   const scope = {
-    ...navigation, URL, URLSearchParams, AbortController, AbortSignal, setTimeout, clearTimeout,
+    ...navigation, createModelCatalogReader, URL, URLSearchParams, AbortController, AbortSignal, setTimeout, clearTimeout,
     window: { location: new URL('https://dsh.local') },
     ...(uploadCarrier && { __DSH_FILE_UPLOAD__: uploadCarrier }),
     installInterfacePreferences() {}, waitForSessionService() {}, installSessionNotifications() {},

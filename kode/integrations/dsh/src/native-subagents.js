@@ -74,7 +74,7 @@ export function nativeSubagentRecord(update) {
   }
   return record
 }
-const childSchema = z.object({ id: z.string(), name: z.string().optional(), task: z.string().optional(), model: z.string().optional(), status: z.string(), output: z.string(), activityEpoch: z.string().optional(), startedAt: z.number().optional(), updatedAt: z.number().optional() })
+const childSchema = z.object({ id: z.string(), name: z.string().optional(), task: z.string().optional(), model: z.string().optional(), status: z.string(), output: z.string(), activityEpoch: z.string().optional(), startedAt: z.number().optional(), updatedAt: z.number().optional(), startSeq: z.number().optional(), seq: z.number().optional() })
 const stateSchema = z.record(z.string(), childSchema)
 export function foldNativeSubagent(state, update) {
   const previous = state[update.id] ?? { id: update.id, status: 'unknown', output: '' }
@@ -88,14 +88,16 @@ export function foldNativeSubagent(state, update) {
     else delete next.activityEpoch
   }
   if (Number.isFinite(update.at)) { next.startedAt ??= update.at; next.updatedAt = update.at }
+  if (Number.isFinite(update.seq)) { next.startSeq ??= update.seq; next.seq = update.seq }
   if (typeof update.text === 'string') next.output = update.text.slice(-32768)
   if (typeof update.delta === 'string') next.output = (next.output + update.delta).slice(-32768)
   const entries = Object.entries({ ...state, [update.id]: next }).slice(-256)
   return Object.fromEntries(entries)
 }
 export const nativeSubagentsProjection = {
-  key: 'kodeNativeSubagents', stateVersion: 2, stateSchema, init: () => ({}),
-  apply: (state, event) => isSessionClear(event) ? {} : event.type === 'plugin:kode/subagent-update' ? foldNativeSubagent(state, event.data) : state,
+  key: 'kodeNativeSubagents', stateVersion: 3, stateSchema, init: () => ({}),
+  apply: (state, event) => isSessionClear(event) ? {} : event.type === 'plugin:kode/subagent-update'
+    ? foldNativeSubagent(state, { ...event.data, seq: event.seq }) : state,
   wire: { viewSchema: stateSchema, view: state => Object.fromEntries(Object.entries(state).map(([id, child]) =>
     [id, isActiveSubagent(child.status) && child.activityEpoch !== activityEpoch ? { ...child, status: 'disconnected' } : child])) },
 }
@@ -106,6 +108,7 @@ const standardStatus = { running: 'working', unknown: 'working', awaiting: 'wait
 export function standardSubagent(child, kind = 'agent') {
   return { id: child.id, title: child.name || child.task?.split('\n')[0]?.slice(0, 120) || 'Subagent', status: standardStatus[child.status] ?? 'working', kind,
     ...(child.model ? { model: child.model } : {}), ...(child.startedAt ? { started_at: child.startedAt } : {}), ...(child.updatedAt ? { updated_at: child.updatedAt } : {}),
+    ...(Number.isFinite(child.startSeq) ? { start_seq: child.startSeq } : {}), ...(Number.isFinite(child.seq) ? { seq: child.seq } : {}),
     ...(child.task ? { prompt: child.task } : {}), ...(child.output ? { output: child.output.slice(-8192) } : {}) }
 }
 /** The children of one dsh session, from its log: native observations plus `Task` / `Agent` calls. */
@@ -115,18 +118,18 @@ export function sessionSubagents(events, { live = false } = {}) {
   for (const event of events ?? []) {
     const at = Number.isFinite(event.time) ? event.time : Number.isFinite(event.ts) ? event.ts : undefined
     if (isSessionClear(event)) { state = {}; calls.clear() }
-    else if (event.type === 'plugin:kode/subagent-update' && event.data?.id) state = foldNativeSubagent(state, { at, ...event.data })
+    else if (event.type === 'plugin:kode/subagent-update' && event.data?.id) state = foldNativeSubagent(state, { at, seq: event.seq, ...event.data })
     else if (event.type === 'tool/call' && isSubagentTool(event.data?.name)) {
       const meta = subagentToolMeta(event.data.name, event.data.arguments)
       calls.set(event.data.callId, meta.kind)
       // Only a turn still running can own an unfinished call.
-      state = foldNativeSubagent(state, { id: event.data.callId, name: meta.title, task: meta.prompt, model: meta.model, status: 'running', at, ...(live ? { activityEpoch } : {}) })
+      state = foldNativeSubagent(state, { id: event.data.callId, name: meta.title, task: meta.prompt, model: meta.model, status: 'running', at, seq: event.seq, ...(live ? { activityEpoch } : {}) })
     } else if (event.type === 'tool/result') {
       const id = event.data?.message?.toolCallId ?? event.data?.message?.source?.callId
       if (!calls.has(id)) continue
       const text = (event.data.message?.content ?? []).filter(part => part.type === 'text').map(part => part.text).join('\n')
       const failed = event.data.message?.isError || event.data.isError
-      state = foldNativeSubagent(state, { id, status: failed ? 'failed' : asyncLaunch(text) ? 'running' : 'completed', ...(asyncLaunch(text) ? {} : { text }), at })
+      state = foldNativeSubagent(state, { id, status: failed ? 'failed' : asyncLaunch(text) ? 'running' : 'completed', ...(asyncLaunch(text) ? {} : { text }), at, seq: event.seq })
     }
   }
   const view = nativeSubagentsProjection.wire.view(state)

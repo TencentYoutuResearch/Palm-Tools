@@ -56,3 +56,48 @@ test('authorization failures surface instead of retrying forever', async () => {
     server.close()
   }
 })
+
+test('stream.heartbeat and stream.missed control frames update floor and filter stale events', async () => {
+  const server = createServer((req, res) => {
+    if (req.url === '/api/ext/v1/schema') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ title: 'ProtocolCatalog', definitions: {} }))
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end(
+      `id: 5\nevent: stream.heartbeat\ndata: ${JSON.stringify({ seq: 5, ts: 1000 })}\n\n` +
+      `id: 10\nevent: stream.missed\ndata: ${JSON.stringify({ missed_count: 4, snapshot_seq: 10, reason: 'broadcast_lagged' })}\n\n` +
+      `id: 9\nevent: session.turn_completed\ndata: ${JSON.stringify({ seq: 9, kind: 'session.turn_completed' })}\n\n` +
+      `id: 11\nevent: session.turn_completed\ndata: ${JSON.stringify({ seq: 11, kind: 'session.turn_completed' })}\n\n`,
+    )
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const client = new KodeExtension({ api: `http://127.0.0.1:${server.address().port}/api/ext/v1`, token: 'kext_test' })
+  const schema = await client.schema()
+  assert.equal(schema.title, 'ProtocolCatalog')
+
+  const heartbeats = []
+  const missed = []
+  const delivered = []
+  const controller = new AbortController()
+  try {
+    for await (const event of client.events({
+      after: 0,
+      signal: controller.signal,
+      onHeartbeat: hb => heartbeats.push(hb),
+      onMissed: m => missed.push(m),
+    })) {
+      delivered.push(event.seq)
+      controller.abort()
+    }
+  } catch (error) {
+    assert.equal(error.name, 'AbortError')
+  } finally {
+    server.close()
+  }
+  assert.deepEqual(heartbeats, [{ seq: 5, ts: 1000 }])
+  assert.equal(missed.length, 1)
+  assert.equal(missed[0].snapshot_seq, 10)
+  assert.deepEqual(delivered, [11])
+})

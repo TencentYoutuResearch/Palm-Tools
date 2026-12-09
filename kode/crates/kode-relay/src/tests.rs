@@ -1459,3 +1459,106 @@ async fn memory_review_tunnels_to_the_selected_device_and_updates_its_viewer() {
     assert_eq!(event["session_id"], 0);
     assert_eq!(event["payload"]["count"], 0);
 }
+
+#[tokio::test]
+async fn phone_socket_emits_stream_missed_with_snapshot_when_bus_lags() {
+    let relay = harness().await;
+    let mut agent = relay.agent(ALICE, "desk").await;
+    let mut phone = relay.phone(ALICE_PHONE, "desk").await;
+    agent.expect_gate(true, json!([session(7, "build")])).await;
+    let created = next_json(&mut phone).await;
+    assert_eq!(created["type"], "session.created");
+    assert!(created["seq"].as_u64().unwrap() >= 1);
+
+    // Flood the 512-item broadcast channel without reading from `phone`.
+    {
+        let tenant = relay.state.tenant_for("alice");
+        let tenant = tenant.lock();
+        let device = tenant.devices.get("desk").unwrap();
+        for i in 0..700u64 {
+            device.publish(kode_relay_protocol::CloudEnvelope::new(
+                1,
+                "message",
+                json!({ "text": format!("burst-{i}") }),
+                100 + i,
+            ));
+        }
+    }
+
+    // Drain until we observe `stream.missed` with fresh session snapshot.
+    let mut missed_frame = None;
+    for _ in 0..800 {
+        let frame = next_json(&mut phone).await;
+        if frame["type"] == kode_protocol::STREAM_MISSED_EVENT {
+            missed_frame = Some(frame);
+            break;
+        }
+    }
+    let missed = missed_frame.expect("lagged mobile subscriber must receive stream.missed");
+    assert!(missed["payload"]["missed_count"].as_u64().unwrap() > 0);
+    let snapshot_seq = missed["payload"]["snapshot_seq"].as_u64().unwrap();
+    assert!(snapshot_seq >= 700);
+    let sessions = missed["payload"]["snapshot"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["title"], "build");
+
+    // Any live event after resync carries seq strictly above snapshot_seq.
+    agent
+        .send(json!({
+            "type": "event",
+            "boot_id": "boot-1",
+            "local_session_id": 7,
+            "event": {"session_id": 7, "ts": 9999, "type": "message", "payload": {"text": "after"}}
+        }))
+        .await;
+    let after = next_json(&mut phone).await;
+    assert_eq!(after["type"], "message");
+    assert_eq!(after["payload"]["text"], "after");
+    assert!(after["seq"].as_u64().unwrap() > snapshot_seq);
+}
+
+#[tokio::test]
+async fn phone_socket_emits_stream_heartbeat_and_advertises_protocol_features() {
+    let verifier = StaticVerifier::new([
+        (ALICE.to_string(), "alice".to_string()),
+        (ALICE_PHONE.to_string(), "alice".to_string()),
+    ]);
+    let timings = RelayTimings {
+        heartbeat_interval: Duration::from_millis(80),
+        reverify_interval: Duration::from_secs(60),
+        ..RelayTimings::default()
+    };
+    let state = RelayState::new(verifier, timings);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = build_router(state.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let mut req = format!("ws://{addr}/api/v1/agent/ws?device_id=desk&name=Desk")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("Authorization", HeaderValue::from_str(&format!("Bearer {ALICE}")).unwrap());
+    let (mut agent_ws, _) = connect_async(req).await.unwrap();
+    let server_hello = next_json(&mut agent_ws).await;
+    assert_eq!(server_hello["type"], "server.hello");
+
+    let mut req = format!("ws://{addr}/ws?device_id=desk")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("Authorization", HeaderValue::from_str(&format!("Bearer {ALICE_PHONE}")).unwrap());
+    let (mut phone_ws, _) = connect_async(req).await.unwrap();
+
+    let hello = next_json(&mut phone_ws).await;
+    assert_eq!(hello["type"], "connection.hello");
+    assert_eq!(hello["payload"]["protocol_generation"], kode_protocol::PROTOCOL_GENERATION);
+    let features = hello["payload"]["protocol_features"].as_array().unwrap();
+    assert!(features.iter().any(|v| v == kode_protocol::FEATURE_STREAM_HEARTBEAT));
+    assert!(features.iter().any(|v| v == kode_protocol::FEATURE_STREAM_MISSED));
+
+    let hb = next_json(&mut phone_ws).await;
+    assert_eq!(hb["type"], kode_protocol::STREAM_HEARTBEAT_EVENT);
+    assert!(hb["payload"]["seq"].is_u64());
+    assert!(hb["payload"]["ts"].is_u64());
+}

@@ -9,6 +9,7 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 const source = await readAgentClientSource()
 const between = (from, to) => { const start = source.indexOf(from); assert.ok(start >= 0, from); return source.slice(start, source.indexOf(to, start)) }
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() })
+const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
 const nodes = tree => { const out = []; const visit = value => { if (!value || typeof value !== 'object') return; out.push(value); for (const child of value.children ?? []) visit(child) }; visit(tree); return out }
 const text = tree => !tree || typeof tree !== 'object' ? (typeof tree === 'string' || typeof tree === 'number' ? String(tree) : '') : tree.children.map(text).join('')
 const icons = { IconCheckOutlineRegular: 'check', IconWarningOutlineRegular: 'warning', IconLoadingOutlineRegular: 'loading', IconChevronDownOutlineRegular: 'chevron' }
@@ -56,7 +57,7 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   }
   const anchor = { closest: selector => selector === 'button' ? row : entry }
   let mounted, host
-  const scope = { h, ...icons, openBotsPage: () => { opened++ }, IconChevronDownOutlineRegular: 'chevron',
+  const scope = { kodeT, h, ...icons, openBotsPage: () => { opened++ }, IconChevronDownOutlineRegular: 'chevron',
     BotsNest: 'roster', pendingBadges: {}, PendingBadge: 'pending', createPortal: (child, target) => ({ child, target, children: [] }),
     useSyncExternalStore: (_, read) => read(), useBots: () => ({ data: { bots: [{ id: 'b1', main_session_id: 's1', sessions: [{ id: 's1' }, { id: 's2' }, { id: 's3' }, { id: 's4' }] }] } }),
     // Watch activity no longer counts toward the sidebar badge: only sessions with a new reply do.
@@ -114,7 +115,7 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
 test('partner sidebar rows hide sub-sessions and badge only sessions with a new reply', () => {
   const opened = []
   const scope = {
-    h, useState: value => [value, () => {}], useRef: () => ({ current: null }), useEffect() {},
+    kodeT, h, useState: value => [value, () => {}], useRef: () => ({ current: null }), useEffect() {},
     useAvatarLibrary: () => ({}), IconPlusOutlineRegular: 'plus', BotAvatar: 'avatar', botBannerStyle: () => null,
     inboxItems: () => [{ bot: 'b1' }], pendingBadges: {}, PendingBadge: 'pending',
   }

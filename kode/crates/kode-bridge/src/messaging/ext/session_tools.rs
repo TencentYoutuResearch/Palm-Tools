@@ -395,7 +395,8 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                                     "branch": {"type": "string", "description": "Branch to create or check out (default kode/<purpose>-<id>)"},
                                     "base_branch": {"type": "string", "description": "Branch or ref to start from and merge back into (default: the primary checkout's branch)"},
                                     "merge_policy": {"type": "string", "enum": ["sync_primary", "mr_only"]},
-                                    "purpose": {"type": "string"}
+                                    "purpose": {"type": "string"},
+                                    "parent": {"type": "string", "enum": ["current", "none"], "description": "Parent checkout for lineage: 'current' (default: the caller's managed worktree, else the primary checkout) or 'none' (no parent)"}
                                 },
                                 "additionalProperties": false
                             }
@@ -403,6 +404,58 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                     }
                 },
                 "required": ["title", "task", "idempotency_key"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "kode_worktrees_list",
+            "description": "List git worktrees of the caller's repository (or an explicit repo path) with their lifecycle, checkpoint and removal state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo": {"type": "string", "description": "Absolute repository directory (defaults to the caller's cwd)"}
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "kode_worktree_show",
+            "description": "Show one worktree's lifecycle, merge evidence, dirty state, children, comment/status and removal intent. Use `kode_worktrees_list` first to pick a path.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "worktree": {"type": "string", "description": "'current' (default) or an absolute worktree path"},
+                    "repo": {"type": "string", "description": "Absolute repository directory (defaults to the caller's cwd)"}
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "kode_worktree_set",
+            "description": "Write a checkpoint comment/status (and optionally reparent) on a worktree. Read before writing (kode_worktree_show) and preserve still-valid human-written content: only supplied fields change.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "worktree": {"type": "string", "description": "'current' (default) or an absolute worktree path"},
+                    "comment": {"type": "string", "maxLength": 500, "description": "Single-line checkpoint note"},
+                    "status": {"type": "string", "enum": ["todo", "in_progress", "in_review", "done"]}
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "kode_worktree_cleanup",
+            "description": "Clean up one worktree (or the cleanable set) through the Kode lifecycle. confirm_discard is destructive and only allowed with a single worktree.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "worktree": {"type": "string", "description": "Absolute worktree path; omit to clean the cleanable set"},
+                    "repo": {"type": "string", "description": "Absolute repository directory (defaults to the caller's cwd)"},
+                    "confirm_discard": {"type": "boolean", "description": "Discard uncommitted/unpushed work in that one worktree"},
+                    "discard_ignored": {"type": "boolean"},
+                    "include_descendants": {"type": "boolean", "description": "Remove children before their parent"},
+                    "prune_only": {"type": "boolean"}
+                },
                 "additionalProperties": false
             }
         }),
@@ -616,6 +669,10 @@ pub(super) async fn call(
         "kode_sessions_create" => {
             exec_sessions_create(&hub, &bridge_ctx, &caller, bot.as_ref(), &args).await?
         }
+        "kode_worktrees_list" => exec_worktrees_list(&hub, &caller, &args).await?,
+        "kode_worktree_show" => exec_worktree_show(&hub, &caller, &args).await?,
+        "kode_worktree_set" => exec_worktree_set(&hub, &caller, &args).await?,
+        "kode_worktree_cleanup" => exec_worktree_cleanup(&hub, &caller, &args).await?,
         "kode_progress_snapshot" => exec_progress_snapshot(&hub, bot.as_ref(), &args).await?,
         "bot_tasks_list" => {
             let bot = bot.ok_or_else(|| forbidden("bot_tasks_list is only available in bot sessions"))?;
@@ -768,7 +825,7 @@ fn worktree_option(raw: &Value) -> Result<Option<Value>> {
         _ => return Err(bad("worktree must be true or an object")),
     };
     for (name, value) in options {
-        if !matches!(name.as_str(), "branch" | "base_branch" | "merge_policy" | "purpose") {
+        if !matches!(name.as_str(), "branch" | "base_branch" | "merge_policy" | "purpose" | "parent") {
             return Err(bad(format!("unknown worktree option '{name}'")));
         }
         if !value.is_string() && !value.is_null() {
@@ -778,6 +835,11 @@ fn worktree_option(raw: &Value) -> Result<Option<Value>> {
     if let Some(policy) = options.get("merge_policy").and_then(Value::as_str) {
         if !worktrees::MERGE_POLICIES.contains(&policy) {
             return Err(bad("worktree.merge_policy must be sync_primary or mr_only"));
+        }
+    }
+    if let Some(parent) = options.get("parent").and_then(Value::as_str) {
+        if !matches!(parent, "current" | "none") {
+            return Err(bad("worktree.parent must be 'current' or 'none'"));
         }
     }
     Ok(Some(raw.clone()))
@@ -969,6 +1031,11 @@ async fn exec_sessions_create(
                 task_id: task_id.clone(),
                 purpose: text("purpose").or_else(|| Some(title.clone())),
                 request_id: Some(format!("sc.{}", &store::digest(&state_key)[..40])),
+                parent_path: match text("parent").as_deref() {
+                    Some("none") => Some("none".into()),
+                    _ => caller.cwd.as_deref().and_then(|cwd| worktrees::managed_parent(&hub, Path::new(cwd))),
+                },
+                source: Some("mcp".into()),
             };
             let owner = hub.clone();
             let created = tokio::task::spawn_blocking(move || worktrees::create(&owner, input))
@@ -1115,7 +1182,7 @@ async fn exec_sessions_create(
             w["base_branch"].as_str().unwrap_or_default(),
             w["base_branch"].as_str().unwrap_or_default(),
             w["worktree"]["merge_policy"].as_str().unwrap_or("sync_primary"),
-        ),
+        ) + " After finishing a stage, update its checkpoint with `kode_worktree_set` (comment/status).",
         None => task_body,
     };
     let assignment = format!(
@@ -1523,4 +1590,96 @@ fn exec_bot_schedule_delete(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<
         },
     )?;
     Ok(json!({ "deleted": id }))
+}
+
+// ---- worktree tools --------------------------------------------------------
+
+/// Git runs synchronously; keep every worktree tool off the async executor.
+async fn worktree_block<T: Send + 'static>(hub: &Arc<Hub>, call: impl FnOnce(&Hub) -> anyhow::Result<T> + Send + 'static) -> Result<T> {
+    let hub = hub.clone();
+    tokio::task::spawn_blocking(move || call(&hub))
+        .await
+        .map_err(|e| Error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| bad(e.to_string()))
+}
+
+fn worktree_repo(args: &Value, caller: &CallerCtx) -> Result<String> {
+    let text = args["repo"].as_str().or(caller.cwd.as_deref()).map(str::trim).unwrap_or_default().to_owned();
+    if !Path::new(&text).is_absolute() {
+        return Err(bad("repo must be an absolute path (the caller has no usable cwd)"));
+    }
+    Ok(text)
+}
+
+fn worktree_path(args: &Value, caller: &CallerCtx) -> Result<String> {
+    let text = args["worktree"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("current");
+    if text == "current" {
+        let cwd = caller.cwd.as_deref().ok_or_else(|| bad("the caller has no cwd; pass an absolute worktree"))?;
+        return worktrees::linked_root(Path::new(cwd))
+            .map(|p| p.to_string_lossy().into_owned())
+            .ok_or_else(|| bad("the caller's cwd is not inside a linked worktree"));
+    }
+    if !Path::new(text).is_absolute() {
+        return Err(bad("worktree must be 'current' or an absolute path"));
+    }
+    Ok(text.to_owned())
+}
+
+fn brief(worktree: &Value) -> Value {
+    let mut out = json!({});
+    for key in ["path", "branch", "head", "lifecycle", "merge_evidence", "is_kode_managed", "instance_id", "source", "parent_path", "children", "comment", "status", "cleanable", "dirty", "removal"] {
+        out[key] = worktree[key].clone();
+    }
+    out
+}
+
+async fn exec_worktrees_list(hub: &Arc<Hub>, caller: &CallerCtx, args: &Value) -> Result<Value> {
+    let repo = worktree_repo(args, caller)?;
+    let scanned = worktree_block(hub, move |hub| worktrees::scan(hub, &worktrees::ScanQuery { repo: Some(repo), session_id: None })).await?;
+    let worktrees: Vec<Value> = scanned["repositories"].as_array().into_iter().flatten().flat_map(|r| r["worktrees"].as_array().into_iter().flatten()).map(brief).collect();
+    Ok(json!({"effective_root_dir": scanned["effective_root_dir"], "worktrees": worktrees}))
+}
+
+async fn exec_worktree_show(hub: &Arc<Hub>, caller: &CallerCtx, args: &Value) -> Result<Value> {
+    let path = worktree_path(args, caller)?;
+    let repo = worktree_repo(args, caller)?;
+    let scanned = worktree_block(hub, {
+        let path = path.clone();
+        move |hub| worktrees::scan(hub, &worktrees::ScanQuery { repo: Some(path), session_id: None })
+    }).await?;
+    let key = worktrees::normalize_worktree_key(&path);
+    let found = scanned["repositories"].as_array().into_iter().flatten().find_map(|r| {
+        r["worktrees"].as_array().into_iter().flatten().find(|w| w["path"] == key.as_str())
+    });
+    let Some(found) = found else { return Err(Error(StatusCode::NOT_FOUND, format!("worktree '{repo}'/'{path}' not found"))) };
+    Ok(json!({"worktree": found, "repository": scanned["repositories"][0]["primary_path"]}))
+}
+
+async fn exec_worktree_set(hub: &Arc<Hub>, caller: &CallerCtx, args: &Value) -> Result<Value> {
+    let worktree_path = worktree_path(args, caller)?;
+    let input = worktrees::SetInput {
+        worktree_path,
+        comment: args["comment"].as_str().map(str::to_owned),
+        status: args["status"].as_str().map(str::to_owned),
+        parent_path: None,
+    };
+    worktree_block(hub, move |hub| worktrees::set(hub, input)).await
+}
+
+async fn exec_worktree_cleanup(hub: &Arc<Hub>, caller: &CallerCtx, args: &Value) -> Result<Value> {
+    let single = args["worktree"].as_str().map(str::trim).filter(|s| !s.is_empty()).is_some().then(|| worktree_path(args, caller)).transpose()?;
+    let confirmed = args["confirm_discard"] == Value::Bool(true);
+    if confirmed && single.is_none() {
+        return Err(bad("confirm_discard needs a single worktree"));
+    }
+    let repo_path = args["repo"].as_str().map(str::to_owned);
+    let input = worktrees::CleanupInput {
+        repo_path,
+        worktree_path: single,
+        confirm_discard: confirmed,
+        discard_ignored: args["discard_ignored"] == Value::Bool(true),
+        include_descendants: args["include_descendants"] == Value::Bool(true),
+        prune_only: args["prune_only"] == Value::Bool(true),
+    };
+    worktree_block(hub, move |hub| worktrees::cleanup(hub, input)).await
 }

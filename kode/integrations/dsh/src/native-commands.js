@@ -136,7 +136,9 @@ export async function mountNativeCommands(agent, service, profile) {
     }
     owner.update = update
     update([])
-    try { capabilities = await service.adapter.capabilities(profileRoute(profile.id), profile, agent.session.header.cwd); update(capabilities.commands) }
+    // Share the model catalog the session already probed: the hint is part of
+    // the catalog identity, and the directory only shapes skill scanning.
+    try { capabilities = await service.adapter.capabilities(profileRoute(profile.id), profile, agent.session.header.cwd, selectedModel(agent)?.model); update(capabilities.commands) }
     catch (error) { ctx.logger.warn('Native command discovery failed: %s', error.message) }
     finally { owner.ready.resolve() }
   }) } catch(error) { owner.ready.resolve(); throw error }

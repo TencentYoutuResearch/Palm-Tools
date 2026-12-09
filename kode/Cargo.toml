@@ -5,6 +5,7 @@ members = [
     "crates/kode-cli",
     "crates/kode-tui",
     "crates/kode-memory",
+    "crates/kode-protocol",
     "crates/kode-bridge",
     "crates/kode-sync-server",
     "crates/kode-relay-protocol",

@@ -84,6 +84,8 @@ test('Agent configuration API admits only the dsh owner and preserves identity w
     assert.deepEqual(ctx.agentDefaultModel.currentSelection(),officialDefault)
     const beforeDiscovery=service.adapter.listModels
     service.adapter.listModels=async()=>{throw new Error('configuration model discovery failed')}
+    const metadata = await (await fetch(endpoint+'?session_id=conversation&metadata=1',{headers:{'x-test-role':'owner'}})).json()
+    assert.equal(metadata.modelsPending,true); assert.deepEqual(metadata.models,[]); assert.equal(metadata.modelError,undefined)
     const failedConfiguration=await (await fetch(endpoint+'?configuration=1',{headers:{'x-test-role':'owner'}})).json()
     assert.equal(failedConfiguration.modelError,'configuration model discovery failed');assert.deepEqual(failedConfiguration.models,[])
     service.adapter.listModels=beforeDiscovery

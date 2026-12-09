@@ -302,6 +302,9 @@ async fn resolve_runtime_seed(
     }
 }
 
+/// Resolve once here, then let the routes dispatch with `command_direct`: a
+/// second `resolve_command_target` inside `command` would repeat the migration
+/// wait and could pick a different owner than the one this route authorized.
 pub(crate) async fn resolve_session_target(
     ctx: &Ctx,
     raw: &str,
@@ -465,8 +468,11 @@ pub(crate) async fn create_runtime_session(
     let sent_initial_prompt = if runtime == "dsh" {
         if let Some(initial) = prompt.map(text_input_body).filter(|s| !s.is_empty()) {
             let prompt_req_id = uuid::Uuid::new_v4().to_string();
+            // `create_runtime_session` already owns the new session's exact
+            // identity; going through the migration resolver here can mistake
+            // a blank DSH reservation for an in-flight mode switch.
             ctx.runtimes
-                .command(
+                .command_direct(
                     public_id,
                     "input",
                     json!({ "text": initial }),
@@ -610,7 +616,7 @@ pub(crate) async fn kill_session_route(
         SessionTarget::Runtime { id, .. } => {
             let rid = uuid::Uuid::new_v4().to_string();
             ctx.runtimes
-                .command(id, "delete", json!({}), &rid)
+                .command_direct(id, "delete", json!({}), &rid)
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             Ok(StatusCode::NO_CONTENT)
@@ -814,7 +820,7 @@ pub(crate) async fn post_input_route(
                 .ok_or_else(|| ApiError::BadRequest("text is required".into()))?;
             let rid = uuid::Uuid::new_v4().to_string();
             ctx.runtimes
-                .command(id, "input", json!({ "text": text }), &rid)
+                .command_direct(id, "input", json!({ "text": text }), &rid)
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             Ok(StatusCode::NO_CONTENT)
@@ -831,7 +837,7 @@ pub(crate) async fn post_interrupt_route(
         SessionTarget::Runtime { id, .. } => {
             let rid = uuid::Uuid::new_v4().to_string();
             ctx.runtimes
-                .command(id, "interrupt", json!({}), &rid)
+                .command_direct(id, "interrupt", json!({}), &rid)
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             Ok(StatusCode::NO_CONTENT)
@@ -901,7 +907,7 @@ pub(crate) async fn post_answer_route(
             }
             let rid = uuid::Uuid::new_v4().to_string();
             ctx.runtimes
-                .command(id, "answer", payload, &rid)
+                .command_direct(id, "answer", payload, &rid)
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             Ok(StatusCode::NO_CONTENT)
@@ -928,7 +934,7 @@ pub(crate) async fn post_plan_response_route(
             }
             let rid = uuid::Uuid::new_v4().to_string();
             ctx.runtimes
-                .command(id, "plan_response", payload, &rid)
+                .command_direct(id, "plan_response", payload, &rid)
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             Ok(StatusCode::NO_CONTENT)
@@ -947,7 +953,7 @@ pub(crate) async fn post_mode_route(
             let rid = uuid::Uuid::new_v4().to_string();
             let result = ctx
                 .runtimes
-                .command(id, "mode", json!({ "mode": req.mode }), &rid)
+                .command_direct(id, "mode", json!({ "mode": req.mode }), &rid)
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             let mode = result["mode"].as_str().unwrap_or(&req.mode).to_owned();
@@ -966,7 +972,7 @@ pub(crate) async fn post_model_route(
         SessionTarget::Runtime { id, .. } => {
             let rid = uuid::Uuid::new_v4().to_string();
             ctx.runtimes
-                .command(id, "model", json!({ "model": req.model }), &rid)
+                .command_direct(id, "model", json!({ "model": req.model }), &rid)
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             Ok(Json(json!({ "model": req.model })))

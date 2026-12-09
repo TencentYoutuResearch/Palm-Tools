@@ -232,7 +232,7 @@
     const selected = selectedCatalogModel(models, data?.selection)
     const efforts = selected?.reasoningEfforts ?? [], effort = data?.selection?.reasoningEffort ?? selected?.defaultReasoningEffort
     const effortLabel = efforts.find(row => row.id === effort)?.name ?? effort
-    const label = [selected?.name ?? selected?.id ?? (data ? '选择模型' : '正在读取模型…'), effortLabel, data?.fast && !/\bfast\b/i.test(selected?.name ?? '') ? 'Fast' : undefined].filter(Boolean).join(' · ')
+    const label = [selected?.name ?? selected?.id ?? (data?.modelsPending ? data.selection?.model ?? '正在读取模型…' : data ? '选择模型' : '正在读取模型…'), effortLabel, data?.fast && !/\bfast\b/i.test(selected?.name ?? '') ? 'Fast' : undefined].filter(Boolean).join(' · ')
     const close = () => setOpen(false)
     const operate = body => { if (busy) return; void store.operate({ action: 'select', profileId: current.id, sessionId: id, ...body }).catch(() => {}) }
     const option = (name, value) => h('span', { className: 'kode-option' }, h('span', null, name), h('span', { className: 'kode-secondary' }, value))
@@ -240,7 +240,7 @@
       label: h('span', { className: 'kode-model-choice', 'aria-current': checked ? 'true' : undefined }, name) })
     const modelRows = models.map((model, index) => choice(`model:${index}`, model.name ?? model.id, model === selected))
     const items = [{ id: 'models', label: option('模型', selected?.name ?? selected?.id ?? '未选择'),
-      submenu: modelRows.length ? modelRows : [{ id: 'empty', disabled: true, label: h('span', { className: 'kode-model-choice' }, data?.modelError ? '模型读取失败' : '暂无可用模型') }] }]
+      submenu: modelRows.length ? modelRows : [{ id: 'empty', disabled: true, label: h('span', { className: 'kode-model-choice' }, data?.modelError ? '模型读取失败' : data?.modelsPending ? '正在读取模型…' : '暂无可用模型') }] }]
     if (efforts.length) items.push({ id: 'effort', disabled: efforts.length < 2, label: option('推理强度', effortLabel ?? '默认'),
       submenu: efforts.map(row => choice(`effort:${row.id}`, row.name ?? row.id, row.id === effort)) })
     if (selected?.fastCapability) items.push({ id: 'fast', label: h('span', { className: 'kode-option' }, h('span', null, 'Fast'), h(FastSwitch, { checked: data?.fast, disabled: busy, onChange: fast => operate({ provider: selected.provider, model: selected.id, reasoningEffort: effort, fast }) })) })

@@ -598,8 +598,9 @@ async fn parallel_multi_repo_scan_preserves_order_and_lifecycles() {
 
     let catalog = json!({"version":2,"tables":{"workspaces":{
         "w1":{"path":alpha,"title":"alpha","sessionIds":[]},
-        "w2":{"path":beta,"title":"beta","sessionIds":[]}
-    }},"global":{"initialized":true,"workspaceIds":["w1","w2"],"archivedSessionIds":[],"pinnedSessionIds":[]}});
+        "w2":{"path":beta,"title":"beta","sessionIds":[]},
+        "w3":{"path":alpha_ahead,"title":"alpha linked checkout","sessionIds":[]}
+    }},"global":{"initialized":true,"workspaceIds":["w1","w2","w3"],"archivedSessionIds":[],"pinnedSessionIds":[]}});
     f.hub.store.save_document("workspaces", 0, catalog).unwrap();
 
     let result = scan(&f.hub, &ScanQuery::default()).unwrap();
@@ -622,4 +623,347 @@ async fn parallel_multi_repo_scan_preserves_order_and_lifecycles() {
     assert_eq!(beta_wts.len(), 2);
     assert_eq!(beta_wts[1]["path"], key(&beta_wt));
     assert_eq!(beta_wts[1]["lifecycle"], "active");
+}
+
+// ---- lifecycle governance (docs/arch/worktree-lifecycle.md) ----------------
+
+fn ledger(f: &Fixture) -> Value {
+    f.hub.store.document("worktree-ledger").unwrap()["value"].clone()
+}
+
+#[tokio::test]
+async fn failed_creation_rolls_back_checkout_branch_row_and_request() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    creation::FAIL_AFTER_ADD.store(true, std::sync::atomic::Ordering::SeqCst);
+    let failed = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/broken".into()), request_id: Some("req-broken".into()), purpose: Some("Broken".into()), ..Default::default() });
+    assert!(failed.is_err(), "the injected failure must surface: {failed:?}");
+    assert!(resolve(&repo, "refs/heads/feat/broken").is_none(), "the new branch was rolled back");
+    assert_eq!(sh(&repo, &["worktree", "list", "--porcelain"]).lines().filter(|l| l.starts_with("worktree ")).count(), 1);
+    let value = ledger(&f);
+    assert!(value["worktrees"].as_object().unwrap().is_empty(), "{value}");
+    assert!(value["requests"].get("req-broken").is_none(), "{value}");
+    let entries: Vec<_> = std::fs::read_dir(f.path("managed/app")).unwrap().flatten().collect();
+    assert!(entries.is_empty(), "no half-created checkout left behind: {entries:?}");
+
+    // The same request id can now create the worktree from scratch.
+    let created = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/broken".into()), request_id: Some("req-broken".into()), purpose: Some("Broken".into()), ..Default::default() }).unwrap();
+    let path = PathBuf::from(created["path"].as_str().unwrap());
+    let id = sh(&path, &["config", "--worktree", "--get", "kode.instanceId"]);
+    assert_eq!(id.len(), 36);
+    assert_eq!(ledger(&f)["requests"]["req-broken"]["instance_id"], id.as_str());
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["instance_id"], id.as_str());
+    assert_eq!(w["source"], Value::Null);
+    assert_eq!(w["removal"], Value::Null);
+    let again = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/other".into()), request_id: Some("req-broken".into()), ..Default::default() }).unwrap();
+    assert_eq!(again["path"], created["path"], "idempotent retry returns the same checkout");
+
+    // A reused path does not inherit the old row's identity.
+    std::fs::remove_dir_all(&path).unwrap();
+    sh(&repo, &["worktree", "prune"]);
+    sh(&repo, &["worktree", "add", "-q", "-b", "feat/reused", path.to_str().unwrap()]);
+    let mut stale = row(&ledger(&f), &key(&path)).unwrap();
+    stale.meta.task_id = Some("old-task".into());
+    stale.meta.instance_id = Some(id.clone());
+    update_ledger(&f.hub, |value| put_row(value, &key(&path), &stale)).unwrap();
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["is_kode_managed"], false, "{}", w);
+    assert_eq!(w["instance_id"], Value::Null);
+    assert_eq!(w["task_id"], Value::Null);
+    assert!(ledger(&f)["worktrees"].get(key(&path)).is_none(), "the stale row is dropped");
+    // The stale request record must not resolve to the new checkout.
+    let retried = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/after-reuse".into()), request_id: Some("req-broken".into()), ..Default::default() }).unwrap();
+    assert_ne!(retried["path"], created["path"]);
+}
+
+#[tokio::test]
+async fn leftover_creation_intent_is_rolled_back_by_maintain() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let scratch = f.path("managed/app/leftover");
+    sh(&repo, &["worktree", "add", "-q", "-b", "feat/leftover", scratch.to_str().unwrap()]);
+    let path_key = key(&scratch);
+    update_ledger(&f.hub, |value| {
+        put_row(value, &path_key, &Row {
+            meta: Meta { instance_id: Some(uuid::Uuid::new_v4().to_string()), ..Default::default() },
+            common_dir: Some(key(&repo.join(".git"))),
+            primary_path: Some(key(&repo)),
+            branch: Some("feat/leftover".into()),
+            state: Some("creating".into()),
+            branch_created: Some(true),
+            ..Default::default()
+        });
+    }).unwrap();
+    let pass = maintain(&f.hub, now()).unwrap();
+    assert_eq!(pass["recovered"]["attempted"], json!([path_key]), "{pass}");
+    assert!(!scratch.exists(), "the crashed creation's checkout is gone");
+    assert!(resolve(&repo, "refs/heads/feat/leftover").is_none());
+    assert!(ledger(&f)["worktrees"].get(path_key).is_none());
+}
+
+#[tokio::test]
+async fn rename_aside_crash_recovers_without_touching_a_reused_checkout() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/aside");
+    let path_key = key(&path);
+    let old_gitdir = std::fs::read_to_string(path.join(".git")).unwrap();
+    removal::FAIL_AFTER_RENAME.store(true, std::sync::atomic::Ordering::SeqCst);
+    let interrupted = cleanup(&f.hub, CleanupInput { worktree_path: Some(path_key.clone()), ..Default::default() }).unwrap();
+    assert!(interrupted["skipped"][0]["reason"].as_str().unwrap().starts_with("removal_failed"), "{interrupted}");
+    let intent = ledger(&f)["removals"][&path_key].clone();
+    let trash = PathBuf::from(intent["trash_path"].as_str().unwrap());
+    assert!(trash.is_dir(), "the checkout was moved aside: {intent}");
+    assert!(!path.exists());
+    assert_eq!(intent["failure"].is_object(), true);
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["removal"]["failed"], true, "{w}");
+    assert_eq!(w["removal"]["trash_path"], intent["trash_path"]);
+
+    // Someone recreates a different checkout at the very same path.
+    sh(&repo, &["worktree", "prune"]);
+    sh(&repo, &["worktree", "add", "-q", "-b", "feat/new-owner", path.to_str().unwrap()]);
+    let new_gitdir = std::fs::read_to_string(path.join(".git")).unwrap();
+    // Git reuses the same admin dir for the same path: identity, not gitdir,
+    // is what proves this is a different checkout.
+    assert_eq!(old_gitdir, new_gitdir);
+    assert!(!run(&path, &["config", "--worktree", "--get", "kode.instanceId"]).unwrap().ok());
+    let pass = maintain(&f.hub, now()).unwrap();
+    assert_eq!(pass["removal_finished"].as_array().unwrap().len(), 1, "{pass}");
+    assert!(!trash.exists(), "only the recorded trash is deleted");
+    assert!(path.is_dir(), "the new checkout is untouched");
+    assert_eq!(sh(&path, &["branch", "--show-current"]), "feat/new-owner");
+    assert!(ledger(&f)["removals"].get(&path_key).is_none());
+    assert!(resolve(&repo, "refs/heads/feat/aside").is_some(), "no branch deletion once the path is reused");
+    assert_eq!(f.worktree(&repo, &path)["removal"], Value::Null);
+}
+
+#[tokio::test]
+async fn materialize_copies_ignored_files_and_links_shared_directories() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    write(&repo, ".gitignore", ".env\nnode_modules\n.cache\nhuge.local\n");
+    write(&repo, ".worktreeinclude", "# comment\n.env\nREADME.md\nmissing.local\n*.log\n!keep\n../escape\n");
+    write(&repo, ".kode/worktree.json", r#"{"shared_directories":["node_modules",".cache","README.md","missing_dir"]}"#);
+    commit_all(&repo, "materialize config");
+    write(&repo, ".env", "TOKEN=local\n");
+    std::fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
+    write(&repo, "node_modules/pkg/index.js", "dependency\n");
+    std::fs::create_dir_all(repo.join(".cache")).unwrap();
+    write(&repo, ".cache/data.bin", "cached\n");
+
+    let created = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/materialize".into()), ..Default::default() }).unwrap();
+    let path = PathBuf::from(created["path"].as_str().unwrap());
+    let report = &created["materialize"];
+    assert_eq!(report["copied"], json!([".env"]), "{report}");
+    assert_eq!(report["linked"], json!(["node_modules", ".cache"]), "{report}");
+    let skipped: Vec<(&str, &str)> = report["skipped"].as_array().unwrap().iter().map(|s| (s["path"].as_str().unwrap(), s["reason"].as_str().unwrap())).collect();
+    assert!(skipped.contains(&("README.md", "not_ignored")), "tracked files are never copied: {report}");
+    assert!(skipped.contains(&("missing.local", "missing")));
+    assert!(skipped.contains(&("*.log", "glob_or_negation")));
+    assert!(skipped.contains(&("!keep", "glob_or_negation")));
+    assert!(skipped.contains(&("../escape", "unsafe_path")));
+    assert!(skipped.contains(&("missing_dir", "missing_or_not_directory")));
+    assert_eq!(std::fs::read_to_string(path.join(".env")).unwrap(), "TOKEN=local\n");
+    assert!(!std::fs::symlink_metadata(path.join(".env")).unwrap().file_type().is_symlink());
+    assert!(std::fs::symlink_metadata(path.join("node_modules")).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read_link(path.join(".cache")).unwrap(), repo.join(".cache"));
+    assert_eq!(std::fs::read_to_string(path.join("node_modules/pkg/index.js")).unwrap(), "dependency\n");
+    assert_eq!(sh(&path, &["status", "--porcelain"]), "", "materialized ignored paths keep the checkout clean");
+    assert_eq!(f.worktree(&repo, &path)["cleanable"], true);
+}
+
+#[tokio::test]
+async fn materialize_budget_skips_oversized_entries() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    write(&repo, ".gitignore", "huge.local\n");
+    write(&repo, ".worktreeinclude", "huge.local\n");
+    commit_all(&repo, "materialize budget config");
+    let file = std::fs::File::create(repo.join("huge.local")).unwrap();
+    file.set_len(2 * 1024 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    assert!(materialize::measure(&repo.join("huge.local"), u64::MAX, 1).is_some());
+    assert!(materialize::measure(&repo, u64::MAX, 1).is_none(), "entry budget counts directories too");
+
+    let created = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/budget".into()), ..Default::default() }).unwrap();
+    let path = PathBuf::from(created["path"].as_str().unwrap());
+    assert_eq!(created["materialize"]["skipped"][0]["path"], "huge.local", "{}", created["materialize"]);
+    assert_eq!(created["materialize"]["skipped"][0]["reason"], "budget");
+    assert!(!path.join("huge.local").exists());
+}
+
+#[tokio::test]
+async fn lineage_guards_cleanup_and_cascades_children_first() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let parent = f.create(&repo, "feat/parent");
+    let child = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/child".into()), parent_path: Some(parent.to_string_lossy().into()), source: Some("mcp".into()), ..Default::default() }).unwrap();
+    let child = PathBuf::from(child["path"].as_str().unwrap());
+    let grandchild = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/grandchild".into()), parent_path: Some(child.to_string_lossy().into()), ..Default::default() }).unwrap();
+    let grandchild = PathBuf::from(grandchild["path"].as_str().unwrap());
+    assert_eq!(f.worktree(&repo, &parent)["children"], json!([key(&child)]));
+    assert_eq!(f.worktree(&repo, &child)["children"], json!([key(&grandchild)]));
+    assert_eq!(f.worktree(&repo, &child)["source"], "mcp");
+    assert_eq!(f.worktree(&repo, &child)["parent_path"], key(&parent));
+    let parent_id = f.worktree(&repo, &parent)["instance_id"].as_str().unwrap().to_owned();
+    assert_eq!(f.worktree(&repo, &child)["parent_instance_id"], parent_id.as_str());
+
+    // A parent with descendants is never reclaimed by the automatic pass.
+    let pass = maintain(&f.hub, now()).unwrap();
+    assert!(pass["removed"].as_array().unwrap().is_empty(), "{pass}");
+    let refused = cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&parent)), ..Default::default() }).unwrap();
+    assert_eq!(refused["skipped"][0]["reason"], "has_children", "{refused}");
+
+    let cascaded = cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&parent)), include_descendants: true, ..Default::default() }).unwrap();
+    let order: Vec<String> = cascaded["removed"].as_array().unwrap().iter().map(|r| r["path"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(order, vec![key(&grandchild), key(&child), key(&parent)], "{cascaded}");
+    assert!(!parent.exists() && !child.exists() && !grandchild.exists());
+}
+
+#[tokio::test]
+async fn broken_lineage_is_not_grouped_and_does_not_block_cleanup() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let parent = f.create(&repo, "feat/parent");
+    let child = create(&f.hub, CreateInput { repo_path: repo.to_string_lossy().into(), branch: Some("feat/child".into()), parent_path: Some(parent.to_string_lossy().into()), ..Default::default() }).unwrap();
+    let child = PathBuf::from(child["path"].as_str().unwrap());
+    // The parent path was reused: the stored parent id no longer matches.
+    let mut meta = read_config(&child, true);
+    meta.parent_instance_id = Some(uuid::Uuid::new_v4().to_string());
+    write_config(&child, &meta).unwrap();
+    let mut stored = row(&ledger(&f), &key(&child)).unwrap();
+    stored.meta = meta;
+    update_ledger(&f.hub, |value| put_row(value, &key(&child), &stored)).unwrap();
+    assert_eq!(f.worktree(&repo, &parent)["children"], json!([]));
+    assert_eq!(f.worktree(&repo, &child)["parent_path"], key(&parent));
+    let removed = cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&parent)), ..Default::default() }).unwrap();
+    assert_eq!(removed["removed"][0]["path"], key(&parent).as_str(), "{removed}");
+    assert!(child.exists(), "a broken link never cascades");
+}
+
+#[tokio::test]
+async fn set_records_checkpoints_and_adopt_manages_foreign_worktrees() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let foreign = f.path("foreign");
+    sh(&repo, &["worktree", "add", "-q", "-b", "feat/foreign", foreign.to_str().unwrap()]);
+    assert_eq!(f.worktree(&repo, &foreign)["is_kode_managed"], false);
+    let adopted = adopt(&f.hub, AdoptInput { worktree_path: foreign.to_string_lossy().into(), purpose: Some("Review".into()), merge_policy: Some("mr_only".into()) }).unwrap();
+    assert!(adopt(&f.hub, AdoptInput { worktree_path: foreign.to_string_lossy().into(), ..Default::default() }).is_err());
+    let w = &adopted["worktree"];
+    assert_eq!(w["is_kode_managed"], true);
+    assert_eq!(w["source"], "adopted");
+    assert_eq!(w["preserve_branch"], true);
+    assert_eq!(w["parent_path"], key(&repo));
+    assert_eq!(w["merge_policy"], "mr_only");
+    assert_eq!(w["instance_id"].as_str().unwrap().len(), 36);
+
+    let set_result = set(&f.hub, SetInput { worktree_path: foreign.to_string_lossy().into(), comment: Some("reviewed auth flow".into()), status: Some("in_review".into()), parent_path: None }).unwrap();
+    assert_eq!(set_result["worktree"]["comment"], "reviewed auth flow");
+    assert_eq!(set_result["worktree"]["status"], "in_review");
+    assert_eq!(sh(&foreign, &["config", "--worktree", "--get", "kode.status"]), "in_review");
+    assert!(set(&f.hub, SetInput { worktree_path: foreign.to_string_lossy().into(), comment: None, status: Some("yolo".into()), parent_path: None }).is_err());
+    assert!(set(&f.hub, SetInput { worktree_path: foreign.to_string_lossy().into(), comment: Some("x\n".repeat(501)), status: None, parent_path: None }).is_err());
+    // Only supplied fields change.
+    let status_only = set(&f.hub, SetInput { worktree_path: foreign.to_string_lossy().into(), comment: None, status: Some("done".into()), parent_path: None }).unwrap();
+    assert_eq!(status_only["worktree"]["comment"], "reviewed auth flow");
+    let cleared = set(&f.hub, SetInput { worktree_path: foreign.to_string_lossy().into(), comment: None, status: None, parent_path: Some(Value::Null) }).unwrap();
+    assert_eq!(cleared["worktree"]["parent_path"], Value::Null);
+
+    // Adopted branches are never deleted by cleanup.
+    let removed = cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&foreign)), ..Default::default() }).unwrap();
+    assert_eq!(removed["removed"][0]["branch_deleted"], false, "{removed}");
+    assert!(resolve(&repo, "refs/heads/feat/foreign").is_some());
+}
+
+// ---- ratchet: only the bridge (or a whitelisted offline fallback) touches Git's worktree lifecycle
+
+/// Direct `git worktree add|remove|prune` outside the bridge would bypass the
+/// intent table and identity checks. See §8 of the lifecycle design.
+#[test]
+fn git_worktree_commands_only_live_in_the_bridge() {
+    const ALLOW: &[&str] = &[
+        "crates/kode-bridge/src/messaging/worktrees.rs",
+        "crates/kode-bridge/src/messaging/worktrees/",
+        // Offline fallbacks for DSH and SpecOps when no bridge is available.
+        "integrations/dsh/src/worktree-local.js",
+        "apps/specops/src/domain/worktree-local.ts",
+    ];
+    fn forbidden(line: &str) -> bool {
+        let text = line.to_ascii_lowercase();
+        for verb in ["add", "remove", "prune"] {
+            if text.contains(&format!("worktree {verb}")) {
+                return true;
+            }
+            if (text.contains("\"worktree\"") || text.contains("'worktree'"))
+                && (text.contains(&format!("\"{verb}\"")) || text.contains(&format!("'{verb}'")))
+            {
+                return true; // ['worktree', 'add', ...] argument arrays
+            }
+        }
+        false
+    }
+    fn excluded(relative: &str) -> bool {
+        let parts: Vec<&str> = relative.split('/').collect();
+        let name = parts.last().unwrap_or(&"");
+        if ALLOW.iter().any(|allowed| relative.starts_with(allowed)) {
+            return true;
+        }
+        if ["target", "node_modules", "dist", "public", "build", ".git", "test", "tests", "__tests__"].iter().any(|dir| parts.contains(dir)) {
+            return true;
+        }
+        name.ends_with("_tests.rs") || name.contains(".test.") || name.contains(".spec.") || name.starts_with("fixture-")
+    }
+    fn walk(dir: &Path, root: &Path, offenders: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, root, offenders);
+                continue;
+            }
+            let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            if !matches!(path.extension().and_then(|e| e.to_str()), Some("rs" | "ts" | "js" | "svelte")) || excluded(&relative) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            for (number, line) in text.lines().enumerate() {
+                if forbidden(line) {
+                    offenders.push(format!("{}:{}: {}", relative, number + 1, line.trim().chars().take(160).collect::<String>()));
+                }
+            }
+        }
+    }
+    let root = normal(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    let mut offenders = vec![];
+    for part in ["crates", "apps", "integrations"] {
+        walk(&root.join(part), &root, &mut offenders);
+    }
+    assert!(offenders.is_empty(), "git worktree lifecycle commands outside the bridge:\n{}", offenders.join("\n"));
+}
+
+#[tokio::test]
+async fn registered_managed_workspaces_are_folded_under_their_primary_project() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/registered");
+    let foreign = f.path("foreign");
+    sh(&repo, &["worktree", "add", "-q", "-b", "feat/foreign", foreign.to_str().unwrap()]);
+    let catalog = json!({"version":2,"tables":{"workspaces":{
+        "root":{"path":repo,"title":"app","sessionIds":[]},
+        "wt":{"path":path,"title":"registered worktree","sessionIds":[]},
+        "foreign":{"path":foreign,"title":"external","sessionIds":[]}
+    }},"global":{"initialized":true,"workspaceIds":["root","wt","foreign"],"archivedSessionIds":[],"pinnedSessionIds":[]}});
+    f.hub.store.save_document("workspaces", 0, catalog).unwrap();
+    let folded = fold_workspaces_once(&f.hub).unwrap();
+    assert_eq!(folded["folded"].as_array().unwrap().len(), 1, "{folded}");
+    assert_eq!(folded["folded"][0]["workspace_id"], "wt");
+    assert_eq!(folded["folded"][0]["parent"], "root");
+    let index = f.hub.store.document("session-index").unwrap();
+    assert_eq!(index["value"]["worktreeParents"]["wt"], "root");
+    assert_eq!(index["value"]["worktreeParents"]["foreign"], Value::Null, "external worktrees stay top-level");
+    assert_eq!(fold_workspaces_once(&f.hub).unwrap()["already_done"], true);
+    assert_eq!(ledger(&f)["migrations"]["worktree_workspaces"], true);
 }

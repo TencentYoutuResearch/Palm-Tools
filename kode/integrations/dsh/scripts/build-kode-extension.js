@@ -21,7 +21,7 @@ if (actual !== expected) throw new Error(`Build dependencies are ${actual}; inst
 const output = join(root, 'dist/kode-extension')
 const staging = await mkdtemp(join(tmpdir(), 'kode-extension-'))
 const packageRoot = join(staging, 'package')
-const roots = new Set(['assets', 'packages', 'scripts', 'src'])
+const roots = new Set(['assets', 'locale', 'packages', 'scripts', 'src'])
 try {
   await cp(root, packageRoot, {
     recursive: true,

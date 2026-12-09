@@ -1,6 +1,5 @@
 import { admitHostRequest } from './host-admission.js'
-import { openTabKey, savedSessionTime } from './saved-session-state.js'
-import { hasTranscript } from './workspace-directory.js'
+import { savedSessionTime } from './saved-session-state.js'
 /** Kode owns SSH; the remote dsh Host owns all workspace and execution services. */
 import { createServer, request as httpRequest } from 'node:http'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
@@ -102,10 +101,10 @@ export class ProjectHosts {
       await writeFile(temp, JSON.stringify(this.hosts), { mode: 0o600 }); await rename(temp, this.file)
     }); return this.saving
   }
-  async directory(current = 'local') {
+  async directory(current = 'local', { deferCold = false } = {}) {
     const client = this.config.backendClient
     const indexRead = client && new BackendDocument(client, 'session-index').read()
-    const [local, index] = await Promise.all([hostDirectory(this.ctx, this.config, indexRead), indexRead])
+    const [local, index] = await Promise.all([hostDirectory(this.ctx, { ...this.config, deferCold }, indexRead), indexRead])
     for (const host of this.hosts) {
       if (this.directoryJobs.has(host.id)) continue
       const previous = this.directoryCache.get(host.id)
@@ -122,30 +121,25 @@ export class ProjectHosts {
     }
     const hosts = [{ id: 'local', name: '此计算机', status: 'online', ...local }, ...this.hosts.map(host => ({ id: host.id, name: host.name, status:'connecting', workspaces:[], sessions:[], archivedSessionIds:[], pinnedSessionIds:[], ...this.directoryCache.get(host.id) }))]
     if (client) {
-      const nativeIds = new Set([...local.hiddenSessionIds, ...local.sessions.map(row => row.nativeThreadId).filter(Boolean)])
-      // The full workbench catalog enumerates closed history as well. A local
-      // native thread already in this directory cannot produce another sidebar row.
-      const unresolved = (index?.gui?.tabs ?? []).filter(tab =>
-        (tab.endpoint_id && tab.endpoint_id.kind !== 'local') || !nativeIds.has(tab.session_id))
-      const open = new Set(unresolved.map(openTabKey))
-      const catalog = open.size ? await client.call('/api/v1/messaging/workbench/catalog') : {}
+      // The local directory has already resolved local saved tabs. Remote
+      // entries only need endpoint mapping, not a full history catalog scan.
+      const unresolved = (index?.gui?.tabs ?? []).filter(tab => tab.endpoint_id && tab.endpoint_id.kind !== 'local')
+      const endpoints = unresolved.length ? (await client.call('/api/v1/messaging/workbench/catalog?view=endpoints')).endpoints ?? [] : []
       this.saved.clear()
       for (const host of hosts) for (const row of host.sessions ?? []) if (row.savedTab) this.saved.set(row.id, { tab: row.savedTab, hostId: host.id })
-      for (const tab of catalog.tabs ?? []) {
-        if (!tab.session_id || !tab.cwd || !open.has(openTabKey(tab))) continue
+      for (const tab of unresolved) {
+        if (!tab.session_id || !tab.cwd) continue
         const endpointId = typeof tab.endpoint_id === 'object' ? tab.endpoint_id?.id : tab.endpoint_id
-        const endpoint = (catalog.endpoints ?? []).find(row => row.id === endpointId)
+        const endpoint = endpoints.find(row => row.id === endpointId)
         const remote = endpoint?.ssh_host?.split('@').at(-1)
         const target = remote ? this.hosts.find(row => row.host.split('@').at(-1) === remote) : undefined
-        if (endpointId && !target) continue
-        const hostId = target?.id ?? 'local', host = hosts.find(row => row.id === hostId)
+        if (!target) continue
+        const hostId = target.id, host = hosts.find(row => row.id === hostId)
         if (!host) continue
         const key = `saved:${createHash('sha256').update(`${hostId}:${tab.backend_key}:${tab.session_id}`).digest('hex').slice(0,32)}`
         const adopted = tab.dsh_session_id ?? `session-kode-${createHash('sha256').update(`${tab.backend_key}:${tab.session_id}`).digest('hex').slice(0,32)}`
         if (host.hiddenSessionIds?.includes(adopted) || host.hiddenSessionIds?.includes(tab.session_id)) continue
         if (host.sessions.some(row => row.id === adopted || tab.transport_kind === 'runtime' && row.id === tab.session_id || row.nativeThreadId === tab.session_id)) continue
-        // A tab never prompted has no transcript to open; do not list it.
-        if (hostId === 'local' && !await hasTranscript(this.config.backendClient, tab)) continue
         this.saved.set(key, { tab, hostId })
         host.sessions = [...host.sessions, { id: key, title: tab.title || '已保存的会话', cwd: tab.cwd, updatedAt: savedSessionTime(tab), running: false, nativeThreadId: tab.session_id }]
         if (host.archivedSessionIds?.includes(adopted)) host.archivedSessionIds.push(key)
@@ -166,7 +160,7 @@ export class ProjectHosts {
       if (this.document) await this.load()
       if (req.method === 'GET') {
         if (query.has('deployment')) return this.deploymentResponse(req, res, query.get('deployment'), query.get('events') === '1')
-        return json(res, 200, query.get('view') === 'directory' ? await this.directory(current) : this.view(current))
+        return json(res, 200, query.get('view') === 'directory' ? await this.directory(current, { deferCold: query.get('fast') === '1' }) : this.view(current))
       }
       if (req.method !== 'POST') return json(res, 405, { error: 'GET or POST required' })
       if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'JSON required' })

@@ -83,9 +83,12 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/integrations", get(integration_status).post(integration_configure))
         .route("/api/v1/messaging/worktrees", get(worktrees_scan))
         .route("/api/v1/messaging/worktrees/create", post(worktrees_create))
+        .route("/api/v1/messaging/worktrees/set", post(worktrees_set))
+        .route("/api/v1/messaging/worktrees/adopt", post(worktrees_adopt))
         .route("/api/v1/messaging/worktrees/policy", post(worktrees_policy))
         .route("/api/v1/messaging/worktrees/sync-primary", post(worktrees_sync_primary))
         .route("/api/v1/messaging/worktrees/cleanup", post(worktrees_cleanup))
+        .route("/api/v1/messaging/worktrees/migrate-workspaces", post(worktrees_migrate_workspaces))
         .route("/api/v1/messaging/memory/tool", post(memory_tool))
         .route("/api/v1/messaging/memory/pending", get(memory_pending_list))
         .route("/api/v1/messaging/memory/pending/:id/review", post(memory_pending_review))
@@ -123,6 +126,9 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/runtime/sessions", get(runtime_sessions))
         .route("/api/v1/messaging/runtime/history", get(runtime_history))
         .route("/api/v1/messaging/node", get(node))
+        .route("/api/v1/messaging/protocol/schema", get(protocol_schema))
+        .route("/api/v1/messaging/protocol/retention", get(protocol_retention))
+        .route("/api/v1/messaging/protocol/compact", post(protocol_compact))
         .route("/api/v1/messaging/workbench/peers", get(workbench_peers).post(add_peer))
         .route("/api/v1/messaging/workbench/peers/remove", post(remove_peer))
         .route("/api/v1/messaging/workbench/catalog", get(workbench_catalog))
@@ -147,6 +153,10 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/sessions/:id/offline", post(offline))
         .route("/api/v1/messaging/sessions/:id/claim", post(claim))
         .route("/api/v1/messaging/sessions/:id/pending", get(pending))
+        .route(
+            "/api/v1/messaging/sessions/:id/cursor",
+            get(session_cursor).post(advance_session_cursor),
+        )
         .route("/api/v1/messaging/messages", post(send))
         .route("/api/v1/messaging/messages/:id", get(message).post(settle))
         .route("/api/v1/messaging/events", get(events))
@@ -157,8 +167,106 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
 async fn node(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
     auth(&hub, &h)?;
     let (executable, built_at) = server_binary();
-    Ok(Json(json!({"node_id":hub.node_id(),"protocol_version":1,"delivery_tracking":true,"input_cancellation":true,"message_titles":true,"queued_messages":true,"managed_peers":true,
-        "pid":std::process::id(),"executable":executable,"built_at":built_at})))
+    let event_cursor = hub.store.latest_event_seq()?;
+    Ok(Json(json!({
+        "node_id": hub.node_id(),
+        "protocol_version": 1,
+        "protocol_generation": kode_protocol::PROTOCOL_GENERATION,
+        "delivery_tracking": true,
+        "input_cancellation": true,
+        "message_titles": true,
+        "queued_messages": true,
+        "managed_peers": true,
+        "stream_heartbeat": true,
+        "stream_missed": true,
+        "cursor_ledger": true,
+        "event_cursor": event_cursor,
+        "pid": std::process::id(),
+        "executable": executable,
+        "built_at": built_at
+    })))
+}
+
+async fn protocol_schema(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+) -> Result<Json<serde_json::Value>> {
+    auth(&hub, &h)?;
+    Ok(Json(kode_protocol::schema::protocol_schema()))
+}
+
+async fn protocol_retention(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    Ok(Json(json!({
+        "latest_seq": hub.store.latest_event_seq()?,
+        "retention_floor": hub.store.retention_floor()?,
+    })))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct CompactRequest {
+    #[serde(default = "default_compact_limit")]
+    limit: usize,
+}
+
+fn default_compact_limit() -> usize {
+    500
+}
+
+async fn protocol_compact(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    body: Option<Json<CompactRequest>>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    let limit = body.map(|Json(r)| r.limit).unwrap_or_else(default_compact_limit).min(5000);
+    let compacted = hub.store.compact_events(limit)?;
+    Ok(Json(json!({
+        "compacted": compacted,
+        "retention_floor": hub.store.retention_floor()?,
+        "latest_seq": hub.store.latest_event_seq()?,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdvanceCursorRequest {
+    #[serde(default)]
+    seen: Option<u64>,
+    #[serde(default)]
+    noted: Option<u64>,
+}
+
+async fn session_cursor(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<kode_protocol::CursorState>> {
+    owner(&hub, &h, &id)?;
+    Ok(Json(hub.store.cursor_state(hub.node_id(), &id)?))
+}
+
+async fn advance_session_cursor(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<AdvanceCursorRequest>,
+) -> Result<Json<kode_protocol::CursorState>> {
+    owner(&hub, &h, &id)?;
+    if req.seen.is_none() && req.noted.is_none() {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "at least one of seen or noted is required".into(),
+        ));
+    }
+    Ok(Json(
+        hub.store
+            .advance_cursor(hub.node_id(), &id, req.seen, req.noted)?,
+    ))
 }
 /// Executable path and its modification time (Unix seconds), so a host app
 /// can replace a service started from an older build.
@@ -319,15 +427,14 @@ async fn workbench_catalog(
         if let Some(state) = state.as_object_mut() { for (key, value) in gui { state.insert(key.clone(), value.clone()); } }
     }
     let mut tabs=state["tabs"].as_array().cloned().unwrap_or_default();
-    let mut offset=0;
-    loop {
-        let page=super::workspaces::execute(hub.clone(),super::workspaces::Command::SessionCatalog{offset}).await?;
-        for tab in page["tabs"].as_array().into_iter().flatten() {
-            if let Some(index)=tabs.iter().position(|row|(row["endpoint_id"].is_null() || row["endpoint_id"]["kind"]=="local") && row["session_id"]==tab["session_id"] && row["backend_key"]==tab["backend_key"]) {
-                if let (Some(row),Some(native))=(tabs[index].as_object_mut(),tab.as_object()){row.extend(native.clone());}
-            } else {tabs.push(tab.clone());}
-        }
-        if let Some(next)=page["next_offset"].as_u64(){offset=next as usize}else{break}
+    // Local callers need the whole catalog. Rebuilding it for each 48 KiB
+    // peer page repeatedly read the same database and held the global gate.
+    let catalog_hub = hub.clone();
+    let native_tabs = tokio::task::spawn_blocking(move || super::session_catalog::local_all(&catalog_hub)).await.map_err(anyhow::Error::from)??;
+    for tab in native_tabs {
+        if let Some(index)=tabs.iter().position(|row|(row["endpoint_id"].is_null() || row["endpoint_id"]["kind"]=="local") && row["session_id"]==tab["session_id"] && row["backend_key"]==tab["backend_key"]) {
+            if let (Some(row),Some(native))=(tabs[index].as_object_mut(),tab.as_object()){row.extend(native.clone());}
+        } else {tabs.push(tab);}
     }
     let workspace_document=hub.store.document("workspaces")?;
     let archived=workspace_document.pointer("/value/global/archivedSessionIds").and_then(serde_json::Value::as_array);
@@ -635,36 +742,39 @@ async fn events(
         let now = tokio::time::Instant::now();
         if !events.is_empty() || now >= deadline {
             let cursor = events.last().map_or(q.after, |e| e.seq);
-            return Ok(Json(json!({"events":events,"cursor":cursor})));
+            let latest_seq = hub.store.latest_event_seq()?;
+            return Ok(Json(json!({"events":events,"cursor":cursor,"latest_seq":latest_seq})));
         }
         let _ = tokio::time::timeout(deadline - now, changed.changed()).await;
     }
 }
 async fn runtime_publish(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(mut input): Json<crate::runtime::Publication>) -> Result<Json<serde_json::Value>> {
-    admin(&hub,&h)?; let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
-    let workspace_document = hub.store.document("workspaces")?;
-    enforce_archive_visibility(&mut input, &workspace_document["value"]);
-    let archived = workspace_document["value"]["global"]["archivedSessionIds"]
-        .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
-    ctx.runtimes.retire_archived(&ctx, &archived)?;
-    if input.runtime == "dsh" {
-        input = tokio::task::spawn_blocking(move || {
-            crate::session_images::project_dsh_images(&mut input);
-            input
-        }).await.map_err(|error| Error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    }
-    let runtime=input.runtime.clone();
-    let result=ctx.runtimes.publish(&ctx,input)?;
-    if runtime=="gui" {
-        for row in result["sessions"].as_array().into_iter().flatten() {
-            if let Some(id)=row["id"].as_u64() {
-                let snapshot=ctx.runtimes.snapshots().into_iter().find(|s|s["local_id"]==id).unwrap_or_default();
-                let sid=format!("kode:runtime:gui:{id}");
-                hub.store.register(RegisterRequest{session_id:sid.clone(),title:snapshot["dto"]["title"].as_str().unwrap_or("Kode session").into(),runtime:"kode".into(),owner_token:hub.store.db_token(&sid)?})?;
-                hub.native.lock().insert(sid,id);
+    admin(&hub,&h)?;
+    let result = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
+        let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
+        let workspace_document = hub.store.document("workspaces")?;
+        enforce_archive_visibility(&mut input, &workspace_document["value"]);
+        let archived = workspace_document["value"]["global"]["archivedSessionIds"]
+            .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
+        ctx.runtimes.retire_archived(&ctx, &archived)?;
+        if input.runtime == "dsh" { crate::session_images::project_dsh_images(&mut input); }
+        let runtime=input.runtime.clone();
+        let result=ctx.runtimes.publish(&ctx,input)?;
+        if runtime=="gui" && result["sessions"].as_array().is_some_and(|rows| !rows.is_empty()) {
+            // Snapshot the directory once, not once per published tab.
+            let snapshots: std::collections::HashMap<u64, serde_json::Value> = ctx.runtimes.snapshots().into_iter()
+                .filter_map(|snapshot| snapshot["local_id"].as_u64().map(|id| (id, snapshot))).collect();
+            for row in result["sessions"].as_array().into_iter().flatten() {
+                if let Some(id)=row["id"].as_u64() {
+                    let title=snapshots.get(&id).and_then(|snapshot| snapshot["dto"]["title"].as_str()).unwrap_or("Kode session");
+                    let sid=format!("kode:runtime:gui:{id}");
+                    hub.store.register(RegisterRequest{session_id:sid.clone(),title:title.into(),runtime:"kode".into(),owner_token:hub.store.db_token(&sid)?})?;
+                    hub.native.lock().insert(sid,id);
+                }
             }
         }
-    }
+        Ok(result)
+    }).await.map_err(anyhow::Error::from)??;
     Ok(Json(result))
 }
 
@@ -742,6 +852,7 @@ async fn runtime_request(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input):
 struct RuntimeSessionsQuery {
     #[serde(default)]
     runtimes_only: Option<String>,
+    runtime: Option<String>,
 }
 async fn runtime_sessions(
     State(hub): State<Arc<Hub>>,
@@ -753,7 +864,7 @@ async fn runtime_sessions(
     if matches!(query.runtimes_only.as_deref(), Some("1" | "true")) {
         return Ok(Json(json!({"sessions": [], "runtimes": runtimes})));
     }
-    let mut result = json!({"sessions":ctx.runtimes.snapshots().into_iter().map(|s|s["dto"].clone()).collect::<Vec<_>>(),"runtimes":runtimes});
+    let mut result = json!({"sessions":ctx.runtimes.snapshots_for(query.runtime.as_deref()).into_iter().map(|mut s|s["dto"].take()).collect::<Vec<_>>(),"runtimes":runtimes});
     super::filter_visible_runtime_sessions(&mut result, &hub.store.document("workspaces")?);
     Ok(Json(result))
 }
@@ -792,10 +903,26 @@ async fn cloud_pair(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json
 }
 
 #[derive(Deserialize)]
-struct RuntimeHistory { id:u64, from:Option<u64>, limit:Option<usize> }
+struct RuntimeHistory { id:u64, from:Option<u64>, limit:Option<usize>, wait_ms:Option<u64> }
 async fn runtime_history(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<RuntimeHistory>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
-    Ok(Json(json!({"events":ctx.runtimes.history(query.id,query.from.unwrap_or(0),query.limit.unwrap_or(10000))?})))
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(query.wait_ms.unwrap_or(0).min(10_000));
+    // Subscribe before the durable read; broadcast is only a wake-up hint.
+    // A lagged subscriber rereads the cursor rather than dropping messages.
+    let mut wake = ctx.bus.subscribe();
+    loop {
+        let events = ctx.runtimes.history(query.id,query.from.unwrap_or(0),query.limit.unwrap_or(10000))?;
+        if !events.is_empty() || tokio::time::Instant::now() >= deadline {
+            return Ok(Json(json!({"events":events})));
+        }
+        loop {
+            match tokio::time::timeout_at(deadline, wake.recv()).await {
+                Ok(Ok(event)) if event.session_id != query.id => continue,
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => break,
+                _ => return Ok(Json(json!({"events":ctx.runtimes.history(query.id,query.from.unwrap_or(0),query.limit.unwrap_or(10000))?}))),
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -943,6 +1070,15 @@ async fn worktrees_scan(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query):
 }
 async fn worktrees_create(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::CreateInput>) -> Result<Json<serde_json::Value>> {
     worktree_call(hub, &h, move |hub| super::worktrees::create(hub, input)).await
+}
+async fn worktrees_set(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::SetInput>) -> Result<Json<serde_json::Value>> {
+    worktree_call(hub, &h, move |hub| super::worktrees::set(hub, input)).await
+}
+async fn worktrees_adopt(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::AdoptInput>) -> Result<Json<serde_json::Value>> {
+    worktree_call(hub, &h, move |hub| super::worktrees::adopt(hub, input)).await
+}
+async fn worktrees_migrate_workspaces(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
+    worktree_call(hub, &h, |hub| super::worktrees::fold_registered_workspaces(hub)).await
 }
 async fn worktrees_policy(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::worktrees::PolicyInput>) -> Result<Json<serde_json::Value>> {
     worktree_call(hub, &h, move |hub| super::worktrees::policy(hub, input)).await

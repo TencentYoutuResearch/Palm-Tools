@@ -6,6 +6,8 @@ import { readFileSync } from 'node:fs'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
+// Extracted component snippets run outside the factory; mirror the zh identity lookup.
+const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
 const SETTINGS_UI = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
 function client(directoryData = { current: 'local', hosts: [] }, windowProperties = {}, contextProperties = {}, globals = {}, hooks = {}) {
   const { primitives: primitiveOverrides = {}, ...reactHooks } = hooks
@@ -527,7 +529,7 @@ test('the environment keeps the native project row and labels the actual Git che
   c.addSlot(seat, 'project', c.native)
   const wrap = c.entryById('project')({ sessionId: 'saved', useProjection: () => undefined, useSessions: () => '/project' })
   assert.equal(wrap.props.native, c.native)
-  const scope = { h: (type, props, ...children) => ({ type, props, children }), IconBranchOutlineRegular: 'branch', Tooltip: 'tooltip' }
+  const scope = { kodeT, h: (type, props, ...children) => ({ type, props, children }), IconBranchOutlineRegular: 'branch', Tooltip: 'tooltip' }
   vm.runInNewContext(source.slice(source.indexOf('  function SessionGitLocation('), source.indexOf('  function SessionProjectLocation(')), scope)
   const render = git => visibleText(scope.SessionGitLocation({ git }))
   assert.match(render({ root: '/project', kind: 'primary', branch: 'main' }), /main.*主工作区/s)
@@ -869,7 +871,7 @@ test('Kode settings use the native settings section and a pinnable sidebar panel
   assert.equal(settings.options.name, 'settings.section'); assert.equal(settings.options.label(), 'Kode 设置')
   assert.equal(c.ctx.slots.entries('settings.trigger').length, 0)
   const rows = c.ctx.slots.entries('sidebar.panellist')
-  assert.equal(rows.find(row => row.options.id === 'kode-settings')?.options.label, 'Kode 设置')
+  assert.equal(rows.find(row => row.options.id === 'kode-settings')?.options.label(), 'Kode 设置')
   assert.ok(!rows.some(row => ['kode-leave', 'kode-resume'].includes(row.options.id)), 'utility actions are not sidebar panels')
   assert.ok(!c.ctx.slots.entries('sidebar.panellist.actions').some(row => row.options.id === 'kode-entries'), 'standalone does not duplicate the native menu entry')
   const main = c.entry('main', 'kode-settings'), wrapper = main(), panel = wrapper.children[0], tree = panel.type(panel.props)
@@ -1069,9 +1071,9 @@ test('first workspace paint joins native and saved catalogs once, with a usable 
   presented = undefined
   assert.equal(paint(wait, wait, directory, 'ssh'), false)
   assert.equal(timer, undefined, 'the local directory cannot release a cold SSH view')
-  assert.equal(paint(wait, wait, directory), false)
-  timer()
-  assert.equal(presented, true, 'an available Kode directory survives a stalled native stream')
+  paint(wait, wait, directory)
+  assert.equal(presented, true, 'the authenticated Kode directory publishes immediately while the native stream hydrates')
+  assert.equal(timer, undefined)
   presented = undefined
   assert.equal(paint(loaded, loaded, { ...cold, settledHost: 'local', error: 'offline' }), true)
 })
@@ -1494,7 +1496,7 @@ test('environment Git and folder rows are flat native-style rows with hover and 
 })
 
 test('workspace status gives awaiting highest priority, then completion, then running',()=>{
- const scope={};vm.runInNewContext(source.slice(source.indexOf('  const avatarStateRank'),source.indexOf('  function SessionStatusAvatars')),scope)
+ const scope={kodeT};vm.runInNewContext(source.slice(source.indexOf('  const avatarStateRank'),source.indexOf('  function SessionStatusAvatars')),scope)
  const collapsed=scope.sessionStateMap({busy:{running:false},done:{},review:{},idle:{}},new Map([['busy',{running:true}],['done',{running:true,completionUnread:true}],['review',{running:true,completionUnread:true,pendingInteraction:{kind:'approval'}}],['idle',{running:false}]]))
  assert.equal(collapsed.get('busy'),'ongoing');assert.equal(collapsed.get('done'),'ongoing');assert.equal(collapsed.get('review'),'awaiting');assert.equal(collapsed.has('idle'),false)
  const statuses=new Map([['busy','ongoing'],['done','done'],['review','awaiting'],['idle','idle']])
@@ -1797,7 +1799,7 @@ test('workspace badges ignore stale native completion when a session restarts or
  const seat=()=>({setAttribute(){},removeAttribute(){},querySelector:()=>({getAttribute:()=> 'done'})})
  const sessionSeat=seat(),workspaceSeat=seat()
  const root={current:{querySelectorAll:selector=>selector.includes('session:')?[{getAttribute:()=> 'session:live',firstElementChild:sessionSeat}]:[{getAttribute:()=> 'workspace:project',firstElementChild:workspaceSeat}]}}
- const scope={React:{Fragment:'fragment'},h:()=>({}),createPortal:element=>element,MutationObserver:class {observe(){} disconnect(){}},useEffect:fn=>fn()}
+ const scope={kodeT,React:{Fragment:'fragment'},h:()=>({}),createPortal:element=>element,MutationObserver:class {observe(){} disconnect(){}},useEffect:fn=>fn()}
  vm.runInNewContext(source.slice(source.indexOf('  const avatarStateRank'),source.indexOf('  function FederatedWorkspaceBrowser')),scope)
  const rows={live:{agent:{type:'codex'},running:true,completed:true}}
  for(const [status,expected] of [[{running:true,completionUnread:true},'ongoing'],[{running:false,completionUnread:false},undefined],[{running:true,pendingInteraction:true},'awaiting']]){
@@ -1820,7 +1822,7 @@ test('workspace badges count open conversations even when their rows are collaps
   const root = { current: { querySelectorAll: selector => selector.includes('session:')
     ? [row('session:orphan')]
     : [row('workspace:project'), row('workspace:')] } }
-  const scope = { React: { Fragment: 'fragment' }, h: () => ({}), createPortal: element => element,
+  const scope = { kodeT, React: { Fragment: 'fragment' }, h: () => ({}), createPortal: element => element,
     MutationObserver: class { observe() {} disconnect() {} }, useEffect: run => run() }
   vm.runInNewContext(source.slice(source.indexOf('  const avatarStateRank'), source.indexOf('  function FederatedWorkspaceBrowser')), scope)
   const rows = {
@@ -1849,7 +1851,7 @@ test('workspace badges count open conversations even when their rows are collaps
 })
 
 test('global activity uses project priority across Hosts and updates without mounting the workspace browser', () => {
- const scope={};vm.runInNewContext(source.slice(source.indexOf('  const avatarStateRank'),source.indexOf('  function SessionStatusAvatars')),scope)
+ const scope={kodeT};vm.runInNewContext(source.slice(source.indexOf('  const avatarStateRank'),source.indexOf('  function SessionStatusAvatars')),scope)
  const data={current:'local',hosts:[{id:'local',sessions:[{id:'same',completed:true},{id:'review',pendingInteraction:true},{id:'archived',pendingInteraction:true}],archivedSessionIds:['archived']},{id:'worker.example',status:'online',sessions:[{id:'same',running:true},{id:'hidden',pendingInteraction:true}],hiddenSessionIds:['hidden']},{id:'offline.example',status:'offline',sessions:[{id:'stale',pendingInteraction:true}]}]}
  const live=new Map([['same',{running:true,completionUnread:false}],['review',{pendingInteraction:false}]])
  const catalog={byId:{done:{completed:true},blank:{blank:true,running:true}}}
@@ -1927,7 +1929,7 @@ test('settings group small preferences by task, preserve deep links, and keep de
 test('Agent naming is grouped under conversation communication and missing support is explained', () => {
  const shared = { messaging_enabled: false, memory_enabled: true, auto_resume_interrupted: true }
  let data
- const scope = { ...SETTINGS_UI,
+ const scope = { ...SETTINGS_UI, kodeT,
   h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
   React: { Fragment: 'fragment' }, Button: 'button', useState: value => [value, () => {}],
   useIntegrationSettings: () => ({ data, update() {}, busy: false, error: '' }),
@@ -1954,7 +1956,7 @@ test('Agent naming is grouped under conversation communication and missing suppo
 test('session naming shows the effective rule, edits it in place, saves and restores the default', async () => {
   const state = [], writes = [], defaultPrompt = 'Summarize the task as Intent-Detail.'
   let cursor = 0, prompt = ''
-  const scope = {
+  const scope = { kodeT,
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     useState: initial => {
       const index = cursor++
@@ -2151,7 +2153,7 @@ test('the session identity becomes a sibling before the native environment secti
 
 test('Kode review, subagent and communication rows stay one line and show three before folding', () => {
   const h = (type, props, ...children) => ({ type, props, children })
-  const scope = vm.createContext({ h, React: { Fragment: 'fragment' }, useState: value => [value, () => {}] })
+  const scope = vm.createContext({ kodeT, h, React: { Fragment: 'fragment' }, useState: value => [value, () => {}] })
   vm.runInContext(source.slice(source.indexOf('  function SessionPanelRow('), source.indexOf('  const cardKey =')), scope)
   const row = scope.SessionPanelRow({ label: '验证 Agent', detail: '运行中', compact: true, onClick: () => {} })
   assert.equal(row.props['data-kode-compact'], '')
@@ -2373,7 +2375,7 @@ test('shared memory approval page registers in sidebar panellist, trailing badge
   const c = client(undefined, undefined, { layout: { selectPanel(id) { selected.push(id) } } })
   const navEntry = c.ctx.slots.entries('sidebar.panellist').find(entry => entry.options.id === 'kode-memory')
   assert.ok(navEntry)
-  assert.equal(navEntry.options.label, '共享记忆')
+  assert.equal(navEntry.options.label(), '共享记忆')
   assert.equal(navEntry.options.order, 5.5)
   const trailingEntry = c.ctx.slots.entries('sidebar.panellist.trailing').find(entry => entry.options.id === 'kode-memory')
   assert.ok(trailingEntry)
@@ -2509,7 +2511,7 @@ test('goal dock borrows the public DSH GoalBar while Kode keeps Codex goal state
 
 const plain = value => JSON.parse(JSON.stringify(value))
 function botsUiScope(extra = {}) {
-  const scope = {
+  const scope = { kodeT,
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     BOT_CEILINGS: [{ value: 'plan', label: '只做计划' }, { value: 'default', label: '改动前询问' }, { value: 'acceptEdits', label: '可以改文件' }, { value: 'bypassPermissions', label: '完全访问' }],
     BOT_BANNER_PRESETS: [{ id: 'preset:aurora', css: 'x' }], botsSnapshot: { data: { bots: [{ id: 'old' }] } },
@@ -2613,7 +2615,7 @@ test('the 伙伴 page lists bots as an avatar rail and registers the kode-bot pr
 })
 
 function watchUiScope(extra = {}) {
-  const scope = { h: (type, props, ...children) => ({ type, props: props ?? {}, children }), ...extra }
+  const scope = { kodeT, h: (type, props, ...children) => ({ type, props: props ?? {}, children }), ...extra }
   vm.runInNewContext(source.slice(source.indexOf('  const WATCH_SOURCES = ['), source.indexOf('  function WatchEditor(')), scope)
   return scope
 }
@@ -2777,9 +2779,9 @@ test('plugin switches drop the duplicate state label and Remove uses the native 
 })
 
 test('bot session sidebar registers kanban board and connectors and proposal parses discord/mcp and tone', () => {
-  assert.match(source, /id: 'kode-bot-board', order: 50, label: \(\) => '伙伴看板'/)
-  assert.match(source, /id: 'kode-bot-connectors', order: 60, label: \(\) => '连接器'/)
-  assert.match(source, /id: 'kode-bot-sessions', order: 40, label: \(\) => '子任务与会话'/)
+  assert.match(source, /id: 'kode-bot-board', order: 50, label: \(\) => kodeT\('伙伴看板'\)/)
+  assert.match(source, /id: 'kode-bot-connectors', order: 60, label: \(\) => kodeT\('连接器'\)/)
+  assert.match(source, /id: 'kode-bot-sessions', order: 40, label: \(\) => kodeT\('子任务与会话'\)/)
   assert.doesNotMatch(source.slice(source.indexOf('  function BotProfilePopover('), source.indexOf('  function BotQuickCreateForm(')), /kode-bot-session\b|onOpenSession/, 'subtasks and watch sessions stay out of the bot profile popover')
   assert.match(source, /VALID_CONNECTOR_TYPES = new Set\(\['wecom', 'webhook', 'github', 'team', 'slack', 'discord', 'linear', 'google', 'mcp'\]\)/)
   assert.match(source, /VALID_TONES = new Set\(\['colleague', 'direct', 'warm', 'humorous', 'butler', 'custom'\]\)/)
@@ -2814,7 +2816,7 @@ test('right sidebar registers VS Code-style Git Changes guide entry, tab and sho
   assert.ok(defaults)
   assert.match(defaults, /'desktop:macos'/)
   assert.doesNotMatch(defaults, /'web:/)
-  assert.match(source, /description: \(\) => '查看工作区 Git Graph、变更树、Diff 与暂存区'/)
+  assert.match(source, /description: \(\) => kodeT\('查看工作区 Git Graph、变更树、Diff 与暂存区'\)/)
   assert.match(source, /function buildGitTree\(/)
   assert.match(source, /function layoutGitGraph\(/)
   assert.match(source, /function GraphRail\(/)
@@ -2852,7 +2854,7 @@ test('completed review links start folded even when there are no open reviews', 
 test('account settings follow the C layout: titled groups, rows with tags and right-aligned actions, without changing account actions', async () => {
   const posts = [], selected = []
   let states = {}, n = 0
-  const scope = {
+  const scope = { kodeT,
     h: (type, props, ...children) => ({ type, props: typeof type === 'function' ? { ...props, children: children.length <= 1 ? children[0] : children } : props ?? {}, children }), Button: 'Button', Tooltip: 'Tooltip', ...SETTINGS_UI,
     IconUserOutlineRegular: 'user', IconRefreshOutlineRegular: 'refresh', IconSettingsOutlineRegular: 'settings', IconCheckCircleOutlineRegular: 'check-circle',
     IconUsersOutlineRegular: 'users', IconLoadingOutlineRegular: 'loading', IconCheckOutlineRegular: 'check', IconWarningOutlineRegular: 'warning',
@@ -2962,6 +2964,7 @@ test('review links remove from this session only: keyboard, fold, focus and inli
   let cursor = 0, answer = { ok: true }, focused = null
   const slice = (from, to) => source.slice(source.indexOf(from), source.indexOf(to))
   const scope = {
+    kodeT,
     h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
     React: { Fragment: 'fragment' }, Tooltip: 'tooltip', IconBranchOutlineRegular: 'branch', IconChevronRightOutlineRegular: 'chevron',
     IconCloseOutlineRegular: 'close', IconLoadingOutlineRegular: 'loading', cardKey: id => id, document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
@@ -3222,8 +3225,8 @@ test('parallel views share the Host list and an older directory response cannot 
   const remote = scope.refreshWorkspaceDirectory()
   assert.deepEqual(reads.map(x => x.url), [
     '/api/kode/project-hosts?current=local',
-    '/api/kode/project-hosts?view=directory&current=local',
-    '/api/kode/project-hosts?view=directory&current=ssh',
+    '/api/kode/project-hosts?view=directory&current=local&fast=1',
+    '/api/kode/project-hosts?view=directory&current=ssh&fast=1',
   ])
   reads[2].gate.resolve(response('ssh')); await remote
   reads[1].gate.resolve(response('local')); await local
@@ -3242,4 +3245,14 @@ test('runtime changes re-read the observed Agent directory and leave prior sessi
   assert.deepEqual(calls, ['two'])
   stop(); await first.load()
   assert.deepEqual(calls, ['two', 'one'])
+})
+
+test('visible animated avatars share one ticker and release it when the last avatar leaves', () => {
+  let tick, starts = 0, stops = 0, first = 0, second = 0
+  const scope = { setInterval(callback, delay) { assert.equal(delay, 180); tick = callback; starts++; return 1 }, clearInterval(id) { assert.equal(id, 1); stops++ } }
+  vm.runInNewContext(source.slice(source.indexOf('  const avatarAnimationListeners'), source.indexOf('  function AgentAvatar(')), scope)
+  const a = scope.subscribeAvatarAnimation(() => first++), b = scope.subscribeAvatarAnimation(() => second++)
+  assert.equal(starts, 1); tick(); assert.deepEqual([first, second], [1, 1])
+  a(); tick(); assert.deepEqual([first, second], [1, 2]); assert.equal(stops, 0)
+  b(); assert.equal(stops, 1)
 })

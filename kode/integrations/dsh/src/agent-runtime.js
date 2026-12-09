@@ -1,4 +1,5 @@
 import { requiresCliLogin } from './cli-access.js'
+import { CatalogDiscovery } from './catalog-discovery.js'
 import { isSessionClear } from './session-clear.js'
 import { asyncQuestion } from './codex-async-question.js'
 /** Native CLI protocols and model discovery; the Kode driver owns inbox scheduling and the shell renders canonical events. */
@@ -38,6 +39,7 @@ function codexFastCapability(model) {
 export class AgentRuntimeAdapter {
   constructor(ctx, profiles, { recordNative = (session, data) => appendPluginRecord(session, 'plugin:kode/native-event', data), resolveProfile = async profile => profile, onThread = async () => {} } = {}) {
     this.ctx = ctx; this.profiles = profiles; this.live = new Map(); this.busy = new Set(); this.catalogs = new Map(); this.positions = new WeakMap(); this.stop = new AbortController(); this.probes = new Set(); this.titleUpdates = new Map()
+    this.catalogDiscovery = new CatalogDiscovery()
     this.recordNative = recordNative
     this.resolveProfile = resolveProfile
     this.onThread = onThread
@@ -82,42 +84,70 @@ export class AgentRuntimeAdapter {
     throw new Error('Kode 原生 Agent 会话被普通 dsh 执行器接管，已在写入系统提示前停止。请等待原生执行器就绪后重新打开会话。')
   }
   invalidateModels(provider) { for (const key of this.catalogs.keys()) if (key === provider || key.startsWith(`${provider}:`)) this.catalogs.delete(key) }
+  /** One probe per Agent configuration and model hint, whatever directory asked.
+   *  The directory only shapes the skill scan, which runs per caller below. */
+  catalogKey(provider, profile, extensionRevision, modelHint) {
+    const hint = profile.type === 'codex' || profile.protocol === 'codex' ? '' : modelHint ?? ''
+    return `${provider}:${profileRevision(profile)}:${extensionRevision}:${hint}`
+  }
+  /** Advertised models already probed in this process, or null. Never starts a
+   *  native CLI: the creation path takes a provisional route instead. */
+  async warmModels(provider, profileOverride, modelHint) {
+    const profile = profileOverride ?? this.profile(provider)
+    const revision = await this.extensionRevision?.() ?? 0
+    const entry = this.catalogs.get(this.catalogKey(provider, profile, revision, modelHint))
+    if (!entry) return null
+    try { return (await entry.models).models } catch { return null }
+  }
+  /** Commands depend on the directory's skills, not on the probe session. */
+  commandsFor(entry, profile, cwd) {
+    if (!entry.commands.has(cwd)) {
+      entry.commands.set(cwd, (async () => {
+        const commands = await classifyCommands(entry.nativeCommands, profile, cwd)
+        const discovered = entry.skills ? await entry.skills : undefined
+        if (discovered) commands.push(...discovered.skills.map(skill => ({ name: skill.name, description: skill.description, kind: 'skill', input: { hint: '技能参数或任务' } })))
+        return commands
+      })().catch(error => { entry.commands.delete(cwd); throw error }))
+    }
+    return entry.commands.get(cwd)
+  }
   async capabilities(provider, profileOverride, cwd = process.cwd(), modelHint, includeCommands = true) {
     this.stop.signal.throwIfAborted()
     const profile = profileOverride ?? this.profile(provider)
-    if (profile.type === 'codex' || profile.protocol === 'codex') modelHint = undefined
     const extensionRevision = await this.extensionRevision?.() ?? 0
-    const key = `${provider}:${profileRevision(profile)}:${cwd}:${modelHint ?? ''}:${extensionRevision}`
+    const key = this.catalogKey(provider, profile, extensionRevision, modelHint)
     if (!this.catalogs.has(key)) {
       const ready = Promise.withResolvers()
       ready.promise.catch(() => {})
-      const task = (async () => {
+      const entry = { models: ready.promise, probe: null, commands: new Map(), nativeCommands: [], skills: undefined }
+      const probe = (async () => {
         const session = await createNativeSession(await this.resolveProfile(profile), cwd)
         this.probes.add(session)
         try {
           // Codex shares one initialize handshake for both independent RPCs.
-          const skills = profile.type === 'codex' || profile.protocol === 'codex'
+          entry.skills = profile.type === 'codex' || profile.protocol === 'codex'
             ? session.listSkills(AbortSignal.any([this.stop.signal, AbortSignal.timeout(20000)]))
               .catch(error => { this.ctx.logger?.warn('Codex skill discovery failed: %s', error.message); return { skills: [] } })
             : undefined
           const models = await session.listModels(AbortSignal.any([this.stop.signal, AbortSignal.timeout(45000)]), { model: modelHint })
+          // `waitForCommands` inside listModels is what fills the command table.
+          entry.nativeCommands = session.commands ?? []
           const rows = models.filter(m => (m.model ?? m.id) !== 'default' || m.fastCapability).map(m => ({ provider, id: m.model ?? m.id, name: m.displayName ?? m.model ?? m.id, ...(m.aliases ? { aliases: m.aliases } : {}), isDefault: Boolean(m.isDefault), inputModalities: profile.type === 'codex' || profile.protocol === 'codex' || profile.type === 'claude' ? ['text', 'image'] : m.inputModalities ?? ['text'], reasoningEfforts: m.reasoningEfforts ?? (m.supportedReasoningEfforts ?? []).map(effort => ({ id: effort.reasoningEffort, name: effort.reasoningEffort, description: effort.description })), ...(m.defaultReasoningEffort ? { defaultReasoningEffort: m.defaultReasoningEffort } : {}), ...(m.fastCapability ? { fastCapability: m.fastCapability } : {}), ...(profile.type === 'codex' || profile.protocol === 'codex' ? { fastCapability: codexFastCapability(m) } : {}) }))
           const modelCatalog = { models: profile.type === 'cursor' ? withModelVariantFast(rows) : rows, modes: session.state?.modes?.availableModes ?? [] }
           ready.resolve(modelCatalog)
-          const commands = await classifyCommands(session.commands ?? [], profile, cwd)
-          if (skills) {
-            const discovered = await skills
-            this.stop.signal.throwIfAborted()
-            commands.push(...discovered.skills.map(skill => ({ name: skill.name, description: skill.description, kind: 'skill', input: { hint: '技能参数或任务' } })))
-          }
-          return { ...modelCatalog, commands }
+          // Skills ride the same handshake; keep the probe session alive until
+          // they settle so a later caller reading commands does not find them gone.
+          if (entry.skills) await entry.skills
+          return modelCatalog
         } finally { this.probes.delete(session); await session.close() }
-      })().catch(error => { ready.reject(error); if (this.catalogs.get(key)?.complete === task) this.catalogs.delete(key); throw error })
-      task.catch(() => {})
-      this.catalogs.set(key, { models: ready.promise, complete: task })
+      })().catch(error => { ready.reject(error); if (this.catalogs.get(key) === entry) this.catalogs.delete(key); throw error })
+      probe.catch(() => {})
+      entry.probe = probe
+      this.catalogs.set(key, entry)
     }
-    const catalog = this.catalogs.get(key)
-    return includeCommands ? catalog.complete : catalog.models
+    const entry = this.catalogs.get(key)
+    const models = await entry.models
+    return includeCommands ? { ...models, commands: await this.commandsFor(entry, profile, cwd) } : models
   }
   async probeNativeHistory(profile, cwd, signal, read) {
     const request = AbortSignal.any([this.stop.signal, AbortSignal.timeout(30000), ...(signal ? [signal] : [])])
@@ -134,7 +164,13 @@ export class AgentRuntimeAdapter {
     return this.probeNativeHistory(profile, cwd, undefined, (session, request) => session.readHistory?.(threadId, request))
   }
   async listModels(provider, profile, modelHint) {
-    const { models } = await this.capabilities(provider, profile, process.cwd(), modelHint, false)
+    const discover = () => this.capabilities(provider, profile, process.cwd(), modelHint, false)
+    // DSH's global selector enumerates all installed routes at once. A selected
+    // Agent always bypasses the broad discovery queue and shares its probe.
+    // Already cached providers need no slot and cannot be delayed by cold ones.
+    const warm = !profile && !modelHint ? await this.warmModels(provider) : null
+    const { models } = warm ? { models: warm } : !profile && !modelHint
+      ? await this.catalogDiscovery.run(discover, this.stop.signal) : await discover()
     // The UI uses flat effort fields, while dsh validates the canonical ModelInfo.
     // Publish both from the same advertised capabilities; never invent support.
     return models.map(model => model.reasoning || !model.reasoningEfforts?.length ? model : {
@@ -589,7 +625,8 @@ export class AgentRuntimeAdapter {
   async close() {
     this.stop.abort(new Error('Agent adapter closed'))
     await Promise.all([...this.live.keys()].map(id => this.closeSession(id)).concat([...this.probes].map(s => s.close())))
-    await Promise.allSettled([...this.catalogs.values()].map(catalog => catalog.complete))
+    await Promise.allSettled([...this.catalogs.values()].map(catalog => catalog.models))
+    await Promise.allSettled([...this.catalogs.values()].map(catalog => catalog.probe).filter(Boolean))
   }
 }
 
@@ -611,12 +648,14 @@ export async function installAgentRuntime(ctx, config) {
     apply: (state, event) => event.type === 'plugin:kode/agent-binding' ? event.data : state,
     wire: { viewSchema: bindingSchema, view: state => state },
   }), 'kode.agent-binding-projection')
-  const profiles = await (config.sharedBackendState && config.backendClient ? new BackendAgentProfiles(config.backendClient, config.agentProfilesFile) : new AgentProfiles(config.agentProfilesFile)).open(config.agentProfiles ?? [])
+  const [profiles, types] = await Promise.all([
+    (config.sharedBackendState && config.backendClient ? new BackendAgentProfiles(config.backendClient, config.agentProfilesFile) : new AgentProfiles(config.agentProfilesFile)).open(config.agentProfiles ?? []),
+    agentDefaults(),
+  ])
   if (config.sharedBackendState && config.backendClient) {
     const { importBackendProfiles } = await import('./workbench-import.js')
     await importBackendProfiles(config.backendClient, profiles)
   }
-  const types = await agentDefaults()
   await profiles.ensureBuiltins(builtinProfiles(types))
   const runtimes = new Map(Object.entries(types).filter(([key]) => key !== 'dsh'))
   const adapter = new AgentRuntimeAdapter(ctx, profiles, { onThread: async agent => {

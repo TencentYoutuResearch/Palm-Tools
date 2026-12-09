@@ -57,30 +57,30 @@
     if (!created) throw new Error('伙伴已保存，但没能确认它的编号，请到伙伴页查看。')
     const failed = []
     for (const [index, skill] of skills.entries()) {
-      onProgress?.(`正在安装技能 ${index + 1}/${skills.length}：${skill.name}`)
+      onProgress?.(kodeT('正在安装技能 {n}/{total}：{name}', { n: index + 1, total: skills.length, name: skill.name }))
       try { publishBots({ data: await botsCall({ action: 'skill_install', id: created.id, source: 'skillhub', slug: skill.slug, name: skill.name, description: skill.description }), error: '' }) }
       catch (failure) { failed.push(`${skill.name}（${failure.message}）`) }
     }
     for (const [index, routine] of routines.entries()) {
-      onProgress?.(`正在设置日常节奏 ${index + 1}/${routines.length}：${routine.name}`)
+      onProgress?.(kodeT('正在设置日常节奏 {n}/{total}：{name}', { n: index + 1, total: routines.length, name: routine.name }))
       try { publishWatches({ data: await watchesCall({ action: 'watch_upsert', bot: created.id, enabled: enableRoutines, spec: watchSpec(routineDraft(routine, { post_to_wecom: routine.wecom_chat_id ?? '' })) }), error: '' }) }
       catch (failure) { failed.push(`${routine.name}（${failure.message}）`) }
     }
     for (const [index, connector] of connectors.entries()) {
       const label = connector.name || fallbackConnectorName(connector.type)
-      onProgress?.(`正在接入连接器 ${index + 1}/${connectors.length}：${label}`)
+      onProgress?.(kodeT('正在接入连接器 {n}/{total}：{name}', { n: index + 1, total: connectors.length, name: label }))
       try { publishBots({ data: await botsCall({ action: 'connector_upsert', bot_id: created.id, connector }), error: '' }) }
-      catch (failure) { failed.push(`连接器 ${label}（${failure.message}）`) }
+      catch (failure) { failed.push(kodeT('连接器 {name}（{message}）', { name: label, message: failure.message })) }
     }
     let sessionId = null
     if (greet) {
-      onProgress?.(`正在让 ${created.name} 准备向你打招呼…`)
+      onProgress?.(kodeT('正在让 {name} 准备向你打招呼…', { name: created.name }))
       try {
         const greeted = await botsCall({ action: 'greet', id: created.id, idempotency_key: `bot-greet-${created.id}` })
         sessionId = greeted?.sessionId ?? null
         if (typeof refreshBots === 'function') void refreshBots()
       } catch (failure) {
-        failed.push(`自动打招呼（${failure.message}）`)
+        failed.push(kodeT('自动打招呼（{message}）', { message: failure.message }))
       }
     }
     return { bot: created, failed, ...(sessionId ? { sessionId } : {}) }
@@ -120,9 +120,9 @@
     }
     return h('div', { className: 'kode-bot-proposal' },
       h(BotNameplate, { bot: { ...bot, skills, connectors, agent_type: agent?.type }, library, agentName: agent?.name ?? bot.backend_key, routines }),
-      proposal.agentMissing && h('p', { className: 'kode-config-note' }, `对话里选的 Agent 在这台电脑不可用，改用 ${agent?.name ?? '默认 Agent'}。`),
+      proposal.agentMissing && h('p', { className: 'kode-config-note' }, kodeT('对话里选的 Agent 在这台电脑不可用，改用 {name}。', { name: agent?.name ?? kodeT('默认 Agent') })),
       state.phase === 'done'
-        ? h('div', { className: 'kode-bot-proposal-actions' }, h(Button, { variant: 'primary', onClick: open }, state.sessionId ? '已创建 · 打开对话' : '已创建 · 打开伙伴'), state.failed?.length > 0 && h(Failure, { text: `这些没设置成功，可以在伙伴设置里重试：${state.failed.join('、')}` }))
+        ? h('div', { className: 'kode-bot-proposal-actions' }, h(Button, { variant: 'primary', onClick: open }, state.sessionId ? '已创建 · 打开对话' : '已创建 · 打开伙伴'), state.failed?.length > 0 && h(Failure, { text: kodeT('这些没设置成功，可以在伙伴设置里重试：{list}', { list: state.failed.join('、') }) }))
         : h('div', { className: 'kode-bot-proposal-actions' },
           h(Button, { variant: 'primary', disabled: state.phase === 'working' || !bot.backend_key, onClick: create }, state.phase === 'working' ? state.note : '创建伙伴并打招呼'),
           state.phase !== 'working' && h('span', { className: 'kode-secondary' }, '想改哪里直接告诉我。')),
@@ -139,15 +139,15 @@
         h('h3', { className: 'kode-bot-nameplate-name' }, bot.name),
         bot.tagline && h('p', { className: 'kode-bot-nameplate-tagline' }, bot.tagline),
         h('div', { className: 'kode-bot-nameplate-tags' },
-          h('span', { className: 'kode-agent-tag' }, agentName ?? bot.agent ?? `${bot.backend_key} 不可用`),
+          h('span', { className: 'kode-agent-tag' }, agentName ?? bot.agent ?? kodeT('{name} 不可用', { name: bot.backend_key })),
           bot.model && h('span', { className: 'kode-agent-tag' }, bot.model),
-          h('span', { className: 'kode-agent-tag', title: bot.tone_note || undefined }, `语气 · ${toneMeta(bot.tone).label}`),
+          h('span', { className: 'kode-agent-tag', title: bot.tone_note || undefined }, kodeT('语气 · {label}', { label: toneMeta(bot.tone).label })),
           h('span', { className: 'kode-agent-tag' }, ceilingLabel(bot.permission_ceiling)),
           bot.outbound === 'draft' && h('span', { className: 'kode-agent-tag' }, '对外消息先起草')),
         bot.persona && h('section', null, h('h4', null, '关于'), h('p', { className: 'kode-bot-nameplate-about' }, bot.persona)),
         h('section', null, h('h4', null, '技能'), h(BotSkillChips, { skills: bot.skills })),
         bot.connectors?.length > 0 && h('section', null, h('h4', null, '连接器'), h(BotConnectorChips, { connectors: bot.connectors })),
-        routines?.length > 0 && h('section', null, h('h4', null, '日常节奏'), h('ul', { className: 'kode-bot-routine-list' }, ...routines.map(routine => h('li', { key: routine.id }, h('strong', null, routine.name), h('span', { className: 'kode-secondary' }, ` ${cronLabel(routine.cron)}${routine.wecom_chat_id ? ` · 同步到企微 ${routine.wecom_chat_id}` : ''}`))))),
+        routines?.length > 0 && h('section', null, h('h4', null, '日常节奏'), h('ul', { className: 'kode-bot-routine-list' }, ...routines.map(routine => h('li', { key: routine.id }, h('strong', null, routine.name), h('span', { className: 'kode-secondary' }, ` ${cronLabel(routine.cron)}${routine.wecom_chat_id ? kodeT(' · 同步到企微 {name}', { name: routine.wecom_chat_id }) : ''}`))))),
         children))
   }
   // The roster as a row of avatars; the selected one shows its profile card.
@@ -180,16 +180,16 @@
       ref,
       className: `kode-bot-popover${floatingStyle ? ' is-floating' : ''}`,
       role: 'dialog',
-      'aria-label': `${bot.name} 的资料`,
+      'aria-label': kodeT('{name} 的资料', { name: bot.name }),
       style: floatingStyle ?? { '--kode-bot-anchor': `${anchor ?? 48}px` },
       onMouseEnter,
       onMouseLeave,
     },
       h('div', { role: 'button', tabIndex: 0, className: 'kode-bot-popover-edit', title: '点击编辑资料', onClick: onEdit, onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onEdit() } } },
         h(BotNameplate, { bot, library, live: true },
-          h('p', { className: 'kode-secondary' }, `${data.default_bot === bot.id ? '默认伙伴 · ' : ''}${conns ? `已接 ${conns} 个连接器 · ` : ''}${open ? `跟踪 ${open} 个任务 · ` : ''}${watches ? `关注与定时 ${watches} 项 · ` : ''}${bot.sessions?.length ?? 0} 个会话`))),
+          h('p', { className: 'kode-secondary' }, `${data.default_bot === bot.id ? kodeT('默认伙伴 · ') : ''}${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })}`))),
       onWatches && (waiting > 0 || fresh > 0) && h('button', { type: 'button', className: 'kode-bot-popover-notice', onClick: () => onWatches(waiting) },
-        [waiting ? `${waiting} 件事等你处理` : '', fresh ? `${fresh} 条新的关注动态` : ''].filter(Boolean).join(' · ')),
+        [waiting ? kodeT('{n} 件事等你处理', { n: waiting }) : '', fresh ? kodeT('{n} 条新的关注动态', { n: fresh }) : ''].filter(Boolean).join(' · ')),
       h('div', { className: 'kode-bot-popover-actions' },
         h(Button, { variant: 'primary', disabled: busy || !bot.agent, onClick: onMessage }, bot.main_session_id ? '继续对话' : '开始对话'),
         h(Button, { variant: 'outline', disabled: busy, onClick: onBoard }, '看板'),
@@ -271,7 +271,7 @@
         h('button', { type: 'button', className: 'kode-task-remove', title: '关闭', disabled: busy, onClick: onCancel }, '×')),
       h('div', { className: 'kode-bot-quick-create-head' },
         h('div', null,
-          h('h4', null, initialTemplate ? `基于「${initialTemplate.name}」配置伙伴` : '快速创建伙伴'))),
+          h('h4', null, initialTemplate ? kodeT('基于「{name}」配置伙伴', { name: initialTemplate.name }) : '快速创建伙伴'))),
       h('div', { className: 'kode-watch-grid' },
         h('label', { className: 'kode-field' },
           h('span', null, '名字'),
@@ -348,12 +348,12 @@
         const css = BOT_BANNER_PRESETS.find(row => row.id === template.banner)?.css
         return h('li', { key: template.id, className: 'kode-bot-template', style: css ? { '--kode-bot-scene': css } : undefined },
           h('div', { className: 'kode-bot-template-banner' }),
-          h('span', { className: 'kode-bot-template-glyph', 'aria-hidden': true }, template.glyph ?? template.name.slice(0, 1)),
+          h('span', { className: 'kode-bot-template-glyph', 'aria-hidden': true }, kodeT(template.glyph ?? template.name.slice(0, 1))),
           h('div', { className: 'kode-bot-template-body' },
             h('span', { className: 'kode-agent-name' }, template.name),
             h('span', { className: 'kode-secondary kode-bot-template-tagline' }, template.tagline),
             h(BotSkillChips, { skills: template.skills, empty: '' }),
-            template.routines?.length > 0 && h('span', { className: 'kode-secondary kode-bot-template-routines' }, `日常节奏：${template.routines.map(id => routines.find(row => row.id === id)?.name).filter(Boolean).join('、')}`)),
+            template.routines?.length > 0 && h('span', { className: 'kode-secondary kode-bot-template-routines' }, kodeT('日常节奏：{list}', { list: template.routines.map(id => kodeT(routines.find(row => row.id === id)?.name ?? '')).filter(Boolean).join(' · ') }))),
           h('div', { className: 'kode-bot-template-actions' },
             h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => onConfigure(template) }, '配置创建'),
             h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => onBuild(template) }, '对话定制'),
@@ -419,7 +419,7 @@
     const quickSave = ({ bot: draftBot, skills = [], connectors, routines }) => task('quick', async () => {
       const result = await createBot(draftBot, skills, note => setBusy(note), { routines, enableRoutines: true, connectors, greet: true })
       setQuickCreate(false); setQuickTemplate(null); setSelected(result.bot.id); setAnchor(null)
-      if (result.failed.length) setError(`伙伴已创建，这些没设置成功，可以在伙伴设置里重试：${result.failed.join('、')}`)
+      if (result.failed.length) setError(kodeT('伙伴已创建，这些没设置成功，可以在伙伴设置里重试：{list}', { list: result.failed.join('、') }))
       if (result.sessionId) await openSession(result.sessionId)
     })
     const openQuickForm = (template = null) => {
@@ -454,8 +454,8 @@
       // Used as is, a template's routines wait until the user turns them on; the bot greets you immediately.
       const result = await createBot({ ...fields, template: id, backend_key: data.agents[0]?.backend_key ?? '', model: null, default_cwd: null, avatar: null, ...(tone ? { tone } : {}), ...(outbound === 'draft' ? { outbound } : {}) }, skills ?? [], note => setBusy(note), { routines, enableRoutines: false, greet: true })
       setSelected(result.bot.id); setAnchor(null)
-      if (result.failed.length) setError(`伙伴已创建，这些没设置成功，可以在伙伴设置里重试：${result.failed.join('、')}`)
-      else if (routines.length) setNotice(`伙伴已创建。${routines.map(row => row.name).join('、')} 已建好但先暂停，到伙伴设置 → 关注与定时里打开。`)
+      if (result.failed.length) setError(kodeT('伙伴已创建，这些没设置成功，可以在伙伴设置里重试：{list}', { list: result.failed.join('、') }))
+      else if (routines.length) setNotice(kodeT('伙伴已创建。{list} 已建好但先暂停，到伙伴设置 → 关注与定时里打开。', { list: routines.map(row => row.name).join('、') }))
       if (result.sessionId) await openSession(result.sessionId)
     })
     const activeBotId = selected ?? hovered
@@ -492,7 +492,7 @@
             h(Button, { variant: 'outline', disabled: Boolean(busy) || !data.agents.length, onClick: () => { if (quickCreate && !quickTemplate) { setQuickCreate(false) } else { openQuickForm(null) } } }, h(IconPlusOutlineRegular, { size: 15 }), '快速创建'),
             h(Button, { variant: 'primary', disabled: Boolean(busy) || !data.agents.length, onClick: () => void build(null) }, busy === 'builder' ? '正在打开…' : '对话定制')))),
       h('section', { ref: rosterRef, className: 'kode-bots-section kode-bots-roster' },
-        h('h3', { className: 'kode-bots-section-title' }, `我的伙伴${data.bots.length ? ` · ${data.bots.length}` : ''}`),
+        h('h3', { className: 'kode-bots-section-title' }, data.bots.length ? kodeT('我的伙伴 · {n}', { n: data.bots.length }) : '我的伙伴'),
         h(BotsRail, { bots: data.bots, selected: activeBotId, defaultBot: data.default_bot, unseen: Object.fromEntries(data.bots.map(bot => [bot.id, (watchState.data?.unseen?.[bot.id] ?? 0) + inboxItems(watchState.data).filter(item => item.bot === bot.id).length])), onHover: scheduleRailHover, onHoverEnd: scheduleRailLeave, onSelect: (id, element) => { clearRailTimers(); setHovered(null); setSelected(selected === id ? null : id); setStarting(null); setQuickCreate(false); setQuickTemplate(null); setAnchor(element ? element.offsetLeft + element.offsetWidth / 2 : null) }, onCreate: () => { clearRailTimers(); setHovered(null); openQuickForm(null) } }),
         !data.bots.length && !quickCreate && h('p', { className: 'kode-secondary' }, '还没有伙伴。可以点右上角「快速创建」直接上手，或从下面的模板与「对话定制」开始。'),
         quickCreate && h(BotQuickCreateForm, { key: quickTemplate?.id ?? 'blank', data, busy: Boolean(busy), initialTemplate: quickTemplate, onSubmit: quickSave, onCancel: () => { setQuickCreate(false); setQuickTemplate(null) } }),
@@ -510,8 +510,8 @@
           onEdit: () => { clearRailTimers(); setHovered(null); setSettings({ id: selectedBot.id, tab: 'profile' }) },
         }),
         starting && h('form', { className: 'kode-agent-editor kode-bot-start', onSubmit: event => { event.preventDefault(); void start() } },
-          h(SelectField, { label: '工作区', value: starting.workspace, options: [{ value: starting.bot.workspace, label: starting.bot.default_cwd ? data.workspaces.find(row => row.path === starting.bot.workspace)?.title ?? starting.bot.workspace : `伙伴自己的空间（${starting.bot.workspace}）` }, ...data.workspaces.filter(row => row.path !== starting.bot.workspace).map(row => ({ value: row.path, label: row.title }))], disabled: Boolean(busy), onChange: value => setStarting({ ...starting, workspace: value }) }),
-          h('label', { className: 'kode-field' }, h('span', null, `对 ${starting.bot.name} 说`), h('textarea', { rows: 3, required: true, autoFocus: true, value: starting.message, disabled: Boolean(busy), onChange: event => setStarting({ ...starting, message: event.target.value }) })),
+          h(SelectField, { label: '工作区', value: starting.workspace, options: [{ value: starting.bot.workspace, label: starting.bot.default_cwd ? data.workspaces.find(row => row.path === starting.bot.workspace)?.title ?? starting.bot.workspace : kodeT('伙伴自己的空间（{name}）', { name: starting.bot.workspace }) }, ...data.workspaces.filter(row => row.path !== starting.bot.workspace).map(row => ({ value: row.path, label: row.title }))], disabled: Boolean(busy), onChange: value => setStarting({ ...starting, workspace: value }) }),
+          h('label', { className: 'kode-field' }, h('span', null, kodeT('对 {name} 说', { name: starting.bot.name })), h('textarea', { rows: 3, required: true, autoFocus: true, value: starting.message, disabled: Boolean(busy), onChange: event => setStarting({ ...starting, message: event.target.value }) })),
           h('div', { className: 'kode-settings-footer' }, h(Button, { type: 'button', disabled: Boolean(busy), onClick: () => setStarting(null) }, '取消'), h(Button, { type: 'submit', variant: 'primary', disabled: Boolean(busy) || !starting.message.trim() || !starting.workspace }, '发送')))),
       h(BotsKanbanBoard, { data, ui: () => ({ openSession }) }),
       h(BotTemplates, { templates: data.templates, routines: data.routines ?? [], busy: Boolean(busy) || !data.agents.length, onConfigure: template => openQuickForm(template), onBuild: template => void build(template), onUse: template => void use(template) }),

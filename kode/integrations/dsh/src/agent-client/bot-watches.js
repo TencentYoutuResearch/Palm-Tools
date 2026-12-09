@@ -53,18 +53,18 @@
   /** A readable line for a five-field cron (minute hour day month weekday). */
   function cronLabel(expr) {
     const parts = String(expr ?? '').trim().split(/\s+/)
-    if (parts.length !== 5) return `定时「${expr ?? ''}」`
+    if (parts.length !== 5) return kodeT('定时「{expr}」', { expr: expr ?? '' })
     const [minute, hour, day, month, weekday] = parts
-    const raw = `定时「${parts.join(' ')}」`
+    const raw = kodeT('定时「{expr}」', { expr: parts.join(' ') })
     if (day !== '*' || month !== '*' || !/^\d+$/.test(minute)) return raw
     const names = ['日', '一', '二', '三', '四', '五', '六', '日']
-    const days = weekday === '*' ? '每天' : weekday === '1-5' ? '每个工作日' : /^[0-7](,[0-7])*$/.test(weekday) ? `每周${weekday.split(',').map(d => names[d]).join('、')}` : null
+    const days = weekday === '*' ? kodeT('每天') : weekday === '1-5' ? kodeT('每个工作日') : /^[0-7](,[0-7])*$/.test(weekday) ? kodeT('每周{days}', { days: weekday.split(',').map(d => kodeT(names[d])).join('、') }) : null
     if (!days) return raw
-    if (hour === '*') return weekday === '*' ? `每小时第 ${minute} 分` : `${days}每小时第 ${minute} 分`
+    if (hour === '*') return weekday === '*' ? kodeT('每小时第 {minute} 分', { minute }) : kodeT('{days}每小时第 {minute} 分', { days, minute })
     if (/^\d+$/.test(hour)) return `${days} ${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`
     if (/^\d+(,\d+)+$/.test(hour)) return `${days} ${hour.split(',').map(h => `${h.padStart(2, '0')}:${minute.padStart(2, '0')}`).join('、')}`
     const step = /^(\d+)-(\d+)\/(\d+)$/.exec(hour)
-    return step ? `${days} ${step[1]}–${step[2]} 点每 ${step[3]} 小时` : raw
+    return step ? kodeT('{days} {start}–{end} 点每 {hours} 小时', { days, start: step[1], end: step[2], hours: step[3] }) : raw
   }
   /** A routine template (站会、周报 …) as a watch draft. */
   function routineDraft(routine, extra = {}) {
@@ -87,13 +87,13 @@
   }
   function watchSummary(spec) {
     const source = watchSource(spec.on.topic), match = spec.on.match ?? {}
-    if (source.schedule) return [cronLabel(match.cron), spec.policy?.post_to_wecom && `同时发到企微 ${spec.policy.post_to_wecom}`].filter(Boolean).join(' · ')
+    if (source.schedule) return [cronLabel(match.cron), spec.policy?.post_to_wecom && kodeT('同时发到企微 {name}', { name: spec.policy.post_to_wecom })].filter(Boolean).join(' · ')
     const parts = [source.custom ? spec.on.topic : source.label]
-    if (match.workspace || match.cwd) parts.push(`在 ${match.workspace ?? match.cwd}`)
-    if (match.paths) parts.push(`文件 ${match.paths}`)
-    if (match.branch) parts.push(`分支 ${match.branch}`)
-    if (match.room) parts.push(`频道 ${match.room}`)
-    if (match.chat_id) parts.push(`企微会话 ${match.chat_id}`)
+    if (match.workspace || match.cwd) parts.push(kodeT('在 {name}', { name: match.workspace ?? match.cwd }))
+    if (match.paths) parts.push(kodeT('文件 {paths}', { paths: match.paths }))
+    if (match.branch) parts.push(kodeT('分支 {branch}', { branch: match.branch }))
+    if (match.room) parts.push(kodeT('频道 {room}', { room: match.room }))
+    if (match.chat_id) parts.push(kodeT('企微会话 {chat_id}', { chat_id: match.chat_id }))
     return parts.join(' · ')
   }
   function WatchEditor({ draft, workspaces, busy, onChange, onSave, onCancel }) {
@@ -107,7 +107,7 @@
       source.custom && input('事件名（插件 id/事件）', 'custom', { required: true, placeholder: 'some.extension/event' }),
       source.schedule && h(SelectField, { label: '什么时候', value: SCHEDULE_PRESETS.some(row => row.value && row.value === draft.cron) ? draft.cron : '', options: SCHEDULE_PRESETS, disabled: busy, onChange: value => set('cron', value || draft.cron) }),
       source.schedule && input('时间（cron：分 时 日 月 周）', 'cron', { required: true, placeholder: '0 9 * * 1-5' }),
-      source.schedule && h('span', { className: 'kode-config-note' }, `${cronLabel(draft.cron)}。Kode 关着时错过的时间点，重新打开后 12 小时内会补跑一次。`),
+      source.schedule && h('span', { className: 'kode-config-note' }, kodeT('{schedule}。Kode 关着时错过的时间点，重新打开后 12 小时内会补跑一次。', { schedule: cronLabel(draft.cron) })),
       source.scope && h(SelectField, { label: source.scope === 'cwd' ? '哪里的会话' : '关注哪个工作区', value: draft.where, options: places, disabled: busy, onChange: value => set('where', value) }),
       source.scope && input('或者填写路径', 'where', { placeholder: '/绝对路径' }),
       source.paths && input('只看这些文件（可选）', 'paths', { placeholder: 'src/**  或  docs/*.md' }),
@@ -195,7 +195,7 @@
             h(Button, {
               disabled: busy,
               onClick: () => {
-                if (!confirm(fromConnector ? `删除此关注会同时移除连接器「${linkedConnector.name}」，确定删除？` : `删除关注「${watch.spec.name}」？已有的动态会保留。`)) return
+                if (!confirm(fromConnector ? kodeT('删除此关注会同时移除连接器「{name}」，确定删除？', { name: linkedConnector.name }) : kodeT('删除关注「{name}」？已有的动态会保留。', { name: watch.spec.name }))) return
                 void (linkedConnector
                   ? connectorAct({ action: 'connector_delete', id: linkedConnector.id })
                   : act({ action: 'watch_delete', id: watch.id }))

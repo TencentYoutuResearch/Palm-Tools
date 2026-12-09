@@ -1705,3 +1705,277 @@ async fn session_message_images_are_persisted_and_scoped_to_the_receiving_peer()
     assert_eq!(chunk["mime"], "image/gif");
     assert_eq!(chunk["complete"], true);
 }
+
+#[tokio::test]
+async fn session_cursor_ledger_is_monotonic_and_bounds_safe_compaction() {
+    let s = server("cursor-node", vec![]).await;
+    let alice = register(&s, "alice").await;
+    let bob = register(&s, "bob").await;
+    let client = reqwest::Client::new();
+
+    // Send and settle one message, plus leave a second message non-terminal.
+    let m1 = send(&s, &alice.owner_token, &request("cursor-node", "bob", "first"))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json::<Message>()
+        .await
+        .unwrap();
+    assert_eq!(s.hub.claim("bob").unwrap().len(), 1);
+    s.hub
+        .settle("bob", &m1.id, Status::Accepted, Some("done".into()))
+        .unwrap();
+    let _m2 = send(&s, &alice.owner_token, &request("cursor-node", "bob", "second"))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json::<Message>()
+        .await
+        .unwrap();
+
+    // Foreign session token cannot read or advance bob's cursor.
+    let forbidden = client
+        .get(format!("{}/api/v1/messaging/sessions/bob/cursor", s.url))
+        .bearer_auth(&alice.owner_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let initial: kode_protocol::CursorState = client
+        .get(format!("{}/api/v1/messaging/sessions/bob/cursor", s.url))
+        .bearer_auth(&bob.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(initial.news >= 4);
+    assert_eq!(initial.seen, 0);
+    assert_eq!(initial.noted, 0);
+    assert_eq!(initial.unread, initial.news);
+    assert_eq!(initial.retention_floor, 0);
+
+    // Compaction refuses to delete anything while cursors are at 0.
+    assert_eq!(s.hub.store.compact_events(100).unwrap(), 0);
+
+    // Advance bob's seen=3, noted=2; regression attempt (seen=1) must not go backwards.
+    let updated: kode_protocol::CursorState = client
+        .post(format!("{}/api/v1/messaging/sessions/bob/cursor", s.url))
+        .bearer_auth(&bob.owner_token)
+        .json(&json!({"seen": 3, "noted": 2}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(updated.seen, 3);
+    assert_eq!(updated.noted, 2);
+    assert_eq!(updated.retention_floor, 2);
+
+    let no_regress: kode_protocol::CursorState = client
+        .post(format!("{}/api/v1/messaging/sessions/bob/cursor", s.url))
+        .bearer_auth(&bob.owner_token)
+        .json(&json!({"seen": 1}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(no_regress.seen, 3);
+    assert_eq!(no_regress.noted, 2);
+
+    // Advance bob's noted past m1's terminal event (seq 3). Only terminal events <= floor are compacted.
+    let settled_cursor: kode_protocol::CursorState = client
+        .post(format!("{}/api/v1/messaging/sessions/bob/cursor", s.url))
+        .bearer_auth(&bob.owner_token)
+        .json(&json!({"seen": 3, "noted": 3}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(settled_cursor.retention_floor, 3);
+    // Session tokens cannot invoke admin compaction.
+    assert_eq!(
+        client
+            .post(format!("{}/api/v1/messaging/protocol/compact", s.url))
+            .bearer_auth(&bob.owner_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
+    let retention: Value = client
+        .get(format!("{}/api/v1/messaging/protocol/retention", s.url))
+        .bearer_auth("admin-test")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(retention["retention_floor"], 3);
+    let compacted: Value = client
+        .post(format!("{}/api/v1/messaging/protocol/compact", s.url))
+        .bearer_auth("admin-test")
+        .json(&json!({"limit": 100}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        compacted["compacted"], 1,
+        "only the terminal event at or below floor=3 is compacted"
+    );
+}
+
+#[tokio::test]
+async fn protocol_schema_and_node_metadata_are_discoverable() {
+    let s = server("schema-node", vec![]).await;
+    let alice = register(&s, "alice").await;
+    let client = reqwest::Client::new();
+
+    let node: Value = client
+        .get(format!("{}/api/v1/messaging/node", s.url))
+        .bearer_auth(&alice.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(node["protocol_version"], 1);
+    assert_eq!(node["protocol_generation"], kode_protocol::PROTOCOL_GENERATION);
+    assert_eq!(node["stream_heartbeat"], true);
+    assert_eq!(node["stream_missed"], true);
+    assert_eq!(node["cursor_ledger"], true);
+    assert!(node["event_cursor"].is_u64());
+
+    let schema: Value = client
+        .get(format!("{}/api/v1/messaging/protocol/schema", s.url))
+        .bearer_auth(&alice.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let released: Value = serde_json::from_str(kode_protocol::schema::RELEASED_SCHEMA_JSON).unwrap();
+    assert!(kode_protocol::schema::check_backwards_compatible(&released, &schema).is_ok());
+
+    let events: Value = client
+        .get(format!("{}/api/v1/messaging/events?after=0", s.url))
+        .bearer_auth(&alice.owner_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(events["latest_seq"].is_u64());
+}
+
+#[tokio::test]
+async fn bridge_ws_emits_stream_missed_when_bus_lags() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let ctx = crate::build_test_ctx(kode_core::config::Config::default(), "ws-test-token".into());
+    let router = crate::build_router(ctx.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("Authorization", "Bearer ws-test-token".parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+
+    let hello_raw = ws.next().await.unwrap().unwrap().into_text().unwrap();
+    let hello: Value = serde_json::from_str(&hello_raw).unwrap();
+    assert_eq!(hello["type"], "connection.hello");
+    assert_eq!(hello["payload"]["protocol_generation"], kode_protocol::PROTOCOL_GENERATION);
+    let features = hello["payload"]["protocol_features"].as_array().unwrap();
+    assert!(features.iter().any(|v| v == kode_protocol::FEATURE_STREAM_HEARTBEAT));
+    assert!(features.iter().any(|v| v == kode_protocol::FEATURE_STREAM_MISSED));
+
+    // Overflow the 256-slot BridgeBus broadcast ring before the WS client drains.
+    for i in 0..400u64 {
+        ctx.bus.emit(crate::EventEnvelope::new(
+            1,
+            "message",
+            json!({"text": format!("msg-{i}")}),
+        ));
+    }
+
+    let mut missed_frame = None;
+    for _ in 0..500 {
+        let raw = tokio::time::timeout(std::time::Duration::from_secs(3), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap();
+        let frame: Value = serde_json::from_str(&raw).unwrap();
+        if frame["type"] == kode_protocol::STREAM_MISSED_EVENT {
+            missed_frame = Some(frame);
+            break;
+        }
+    }
+    let missed = missed_frame.expect("lagged bridge WS client must receive stream.missed");
+    assert!(missed["payload"]["missed_count"].as_u64().unwrap() > 0);
+    assert!(missed["payload"]["snapshot_seq"].as_u64().unwrap() >= 400);
+    task.abort();
+}
+
+#[tokio::test]
+async fn runtime_history_subscription_wakes_for_the_selected_session_and_returns_only_new_events() {
+    let s = server("runtime-history-subscription", vec![]).await;
+    let publish = |id: &str, key: &str| {
+        let publication = serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":"test","sessions":[{"session_id":id,"dto":{"status":"idle"},"events":[{"key":key,"kind":"message","payload":{"text":key}}]}]
+        })).unwrap();
+        s._ctx.runtimes.publish(&s._ctx, publication).unwrap()
+    };
+    let id = publish("selected", "first")["sessions"][0]["id"].as_u64().unwrap();
+    let cursor = s._ctx.runtimes.history(id, 0, 10).unwrap()[0].ts + 1;
+    let url = format!("{}/api/v1/messaging/runtime/history?id={id}&from={cursor}&wait_ms=2000", s.url);
+    let read = tokio::spawn(async move {
+        reqwest::Client::new().get(url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    publish("other", "unrelated");
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    assert!(!read.is_finished());
+    publish("selected", "second");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(1), read).await.unwrap().unwrap();
+    assert_eq!(result["events"].as_array().unwrap().len(), 1);
+    assert_eq!(result["events"][0]["payload"]["text"], "second");
+}

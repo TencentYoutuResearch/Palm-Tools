@@ -351,8 +351,8 @@ body[data-ds-dark-theme] .kode-agent-avatar[data-avatar-state=done]{--kode-avata
 .kode-agent-identity{max-width:200px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
 .kode-agent-identity>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 span:has(>[data-slot="conversation.session.header.lineage"])>span:first-child{max-width:100%;font-size:16px;font-weight:600;line-height:24px}
-nav[aria-label="会话层级"]{flex:1 1 auto;min-width:0}
-nav[aria-label="会话层级"]~div:has(>[data-slot="conversation.session.header.actions"]){margin-left:auto;padding-left:16px}
+nav:has(~div > [data-slot="conversation.session.header.actions"]){flex:1 1 auto;min-width:0}
+nav:has(~div > [data-slot="conversation.session.header.actions"])~div:has(>[data-slot="conversation.session.header.actions"]){margin-left:auto;padding-left:16px}
 .kode-agent-option>.kode-option{flex:1}
 .kode-option{display:flex;align-items:center;justify-content:space-between;gap:24px;min-width:200px}
 .kode-secondary{color:var(--dsw-alias-label-tertiary);font-size:12px}
@@ -1029,7 +1029,7 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-agent-version-identity{flex:1 1 120px;min-width:0;display:flex;flex-direction:column;gap:4px}
 .kode-agent-version-line{display:flex;flex-wrap:wrap;gap:2px 8px;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary)}
 .kode-agent-row-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-inline-start:auto;justify-content:flex-end}
-.kode-agent-row-actions>button{inline-size:72px;max-inline-size:100%;white-space:nowrap}
+.kode-agent-row-actions>button{flex:0 0 auto;inline-size:auto;min-inline-size:72px;max-inline-size:100%;white-space:nowrap}
 .kode-source-editor{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 16px;align-items:start}
 .kode-source-editor>.kode-field{min-width:0;margin:0}
 .kode-source-editor>.kode-field input{box-sizing:border-box;width:100%;min-width:0}

@@ -19,7 +19,7 @@
         className: 'kode-task-remove',
         title: '删除任务',
         disabled: busy,
-        onClick: () => { if (confirm(`删除任务「${task.title}」？`)) void onAct({ action: 'task_delete', id: task.id }) },
+        onClick: () => { if (confirm(kodeT('删除任务「{name}」？', { name: task.title }))) void onAct({ action: 'task_delete', id: task.id }) },
       }, '×'))
 
     if (item.kind === 'plan') {
@@ -39,7 +39,7 @@
     if (item.kind === 'outbound') {
       return h('li', { className: 'kode-kanban-card is-outbound' },
         header,
-        h('span', { className: 'kode-kanban-pill is-amber' }, `待发送 · ${task.payload?.chat_id || '企业微信'}`),
+        h('span', { className: 'kode-kanban-pill is-amber' }, kodeT('待发送 · {name}', { name: task.payload?.chat_id || kodeT('企业微信') })),
         h('textarea', { className: 'kode-inbox-draft', rows: Math.min(6, Math.max(2, content.split('\n').length)), value: content, disabled: busy, onChange: event => setContent(event.target.value) }),
         h('div', { className: 'kode-kanban-actions' },
           h(Button, { size: 'sm', variant: 'primary', disabled: busy || !content.trim(), onClick: () => void onAct({ action: 'outbox_send', id: task.id, content }) }, '发送'),
@@ -67,7 +67,7 @@
       task.status === 'planned' && h('span', { className: 'kode-kanban-pill is-slate' }, '计划中'),
       h('strong', { className: 'kode-kanban-title' }, task.title),
       (task.reason || task.detail) && h('p', { className: 'kode-secondary kode-kanban-desc' }, task.reason || task.detail),
-      task.due && h('span', { className: `kode-agent-tag${task.due < Date.now() && !task.closed ? ' is-late' : ''}` }, `截止 ${shortTime(task.due)}`),
+      task.due && h('span', { className: `kode-agent-tag${task.due < Date.now() && !task.closed ? ' is-late' : ''}` }, kodeT('截止 {time}', { time: shortTime(task.due) })),
       h('div', { className: 'kode-kanban-card-foot' },
         h(SelectField, { label: '状态', showLabel: false, value: task.status, options: TASK_STATUS_OPTIONS, disabled: busy, onChange: value => void onAct({ action: 'task_upsert', task: { id: task.id, status: value } }) }),
         h('div', { className: 'kode-kanban-actions' },
@@ -162,7 +162,7 @@
     return h('section', { className: `kode-bots-section kode-kanban${singleBot ? ' is-single-bot' : ''}` },
       !singleBot && h('div', { className: 'kode-kanban-header' },
         h('div', null,
-          h('h3', { className: 'kode-bots-section-title' }, `伙伴看板${totalOpen ? ` · ${totalOpen} 进行/待办` : ''}`)),
+          h('h3', { className: 'kode-bots-section-title' }, totalOpen ? kodeT('伙伴看板 · {n} 进行/待办', { n: totalOpen }) : '伙伴看板')),
         h('div', { className: 'kode-kanban-search' },
           h(IconSearchOutlineRegular, { size: 15 }),
           h('input', { 'aria-label': '搜索看板', placeholder: '筛选任务、伙伴或原因…', value: query, onChange: event => setQuery(event.target.value) }))),
@@ -188,7 +188,7 @@
           h(IconPlusOutlineRegular, { size: 16 }),
           h('input', {
             'aria-label': '新增看板任务',
-            placeholder: singleBot ? `给 ${singleBot.name} 添加一项待办或跟踪任务…` : `给 ${botsById.get(newBotId)?.name ?? '伙伴'} 添加一项任务…`,
+            placeholder: singleBot ? kodeT('给 {name} 添加一项待办或跟踪任务…', { name: singleBot.name }) : kodeT('给 {name} 添加一项任务…', { name: botsById.get(newBotId)?.name ?? kodeT('伙伴') }),
             value: newTitle,
             disabled: busy,
             onChange: event => setNewTitle(event.target.value),

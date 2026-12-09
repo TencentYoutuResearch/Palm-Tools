@@ -11,6 +11,7 @@
     "./native-factory": "./src/native-agent-factory.js",
     "./dsh-conversation": "./src/dsh-conversation.js",
     "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
     "./workspace-backend": "./src/workspace-backend.js",
     "./workspace-registry": "./src/workspace-registry.js"
   },
@@ -20,6 +21,7 @@
     "assets",
     "packages",
     "scripts/build-agent-client.js",
+    "scripts/i18n-table.js",
     "scripts/build-remote.js",
     "scripts/build-bundle.js",
     "scripts/prepare-desktop-notifications.sh",
@@ -30,6 +32,8 @@
     "scripts/repair-inbox-history.py",
     "scripts/repair-plugin-records.js",
     "scripts/repair-plugin-records.py",
+    "locale/*.json",
+    "locale/table",
     "README.md",
     "cordis.patch.yml",
     "cordis.remote.patch.yml",
@@ -43,7 +47,10 @@
   },
   "dsh": {
     "client": {
-      "platform": "web"
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale"
+      ]
     },
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -56,6 +63,10 @@
     "build:remote": "node scripts/build-remote.js",
     "build:transport": "node scripts/build-transport.js",
     "test": "node --test --test-concurrency=2 test/*.test.js",
+    "i18n:check": "node scripts/i18n-table.js check",
+    "i18n:table": "node scripts/i18n-table.js table",
+    "i18n:report": "node scripts/i18n-table.js report",
+    "i18n:scan": "node scripts/i18n-table.js scan",
     "test:integration": "node scripts/test-integration.js",
     "test:ssh": "python3 scripts/test-ssh.py",
     "build:bundle": "node scripts/build-bundle.js",

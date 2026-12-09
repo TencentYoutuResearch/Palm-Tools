@@ -67,7 +67,7 @@
     const { data } = useMemorySummary()
     const count = data?.stats?.pending ?? data?.pending?.length ?? 0
     if (!count) return null
-    return h('span', { className: 'kode-bot-badge kode-memory-badge', 'aria-label': `${count} 条待审批记忆`, title: `${count} 条待审批记忆` }, count > 99 ? '99+' : String(count))
+    return h('span', { className: 'kode-bot-badge kode-memory-badge', 'aria-label': kodeT('{n} 条待审批记忆', { n: count }), title: kodeT('{n} 条待审批记忆', { n: count }) }, count > 99 ? '99+' : String(count))
   }
   function formatMemoryTime(iso) {
     if (!iso) return ''
@@ -182,7 +182,7 @@
         const res = await memoryCall('', { action: 'review', id: item.id, verdict }, host)
         setEditingId(null); setReasonTarget(null)
         setSelectedIds(prev => { const next = new Set(prev); next.delete(item.id); return next })
-        const energyText = typeof res.author_energy === 'number' ? `，能量余额 ${res.author_energy.toFixed(1)} / ${(res.max_energy ?? maxEnergy).toFixed(0)}` : ''
+        const energyText = typeof res.author_energy === 'number' ? kodeT('，能量余额 {energy} / {max}', { energy: res.author_energy.toFixed(1), max: (res.max_energy ?? maxEnergy).toFixed(0) }) : ''
         setNotice(`${label}${energyText}`)
         await reloadPending(host)
         if (tab === 'facts') await loadFacts(factsQuery, factsScope, host)
@@ -204,10 +204,10 @@
           okCount++
         }
         setSelectedIds(new Set()); setReasonTarget(null)
-        setNotice(`已批量${kind === 'approve' ? '批准' : '拒绝'} ${okCount} 条提议`)
+        setNotice(kind === 'approve' ? kodeT('已批量批准 {n} 条提议', { n: okCount }) : kodeT('已批量拒绝 {n} 条提议', { n: okCount }))
         await reloadPending(host)
       } catch (error) {
-        setActionError(`已完成 ${okCount}/${items.length} 条：${error.message}`)
+        setActionError(kodeT('已完成 {done}/{total} 条：{error}', { done: okCount, total: items.length, error: error.message }))
         await reloadPending(host)
       } finally {
         setBusy(false)
@@ -258,9 +258,9 @@
           h('nav', { className: 'kode-settings-nav', 'aria-label': '共享记忆视图' },
             h('button', { type: 'button', id: 'kode-memory-tab-pending', 'aria-current': tab === 'pending' ? 'page' : undefined, 'aria-controls': 'kode-memory-pending', onClick: () => setTab('pending') },
               // Counts are unknown until this host answers; never show a false 0.
-              data ? `待审批 (${stats.pending ?? pending.length})` : '待审批 (—)'),
+              data ? kodeT('待审批 ({n})', { n: stats.pending ?? pending.length }) : '待审批 (—)'),
             h('button', { type: 'button', id: 'kode-memory-tab-facts', 'aria-current': tab === 'facts' ? 'page' : undefined, 'aria-controls': 'kode-memory-facts', onClick: () => setTab('facts') },
-              data ? `已入库 (${stats.facts ?? 0})` : '已入库 (—)')),
+              data ? kodeT('已入库 ({n})', { n: stats.facts ?? 0 }) : '已入库 (—)')),
           h('div', { className: 'kode-memory-header-actions' },
             showHostPicker && h('div', { className: 'kode-memory-host-picker' },
               // Until the host list arrives, hold the picker's slot (when it was shown last time) with the current host, inert.
@@ -287,17 +287,17 @@
         pending.length > 1 && h('div', { className: 'kode-memory-batch-bar' },
           h('label', { className: 'kode-memory-check' },
             h('input', { type: 'checkbox', checked: allSelected, onChange: () => setSelectedIds(allSelected ? new Set() : new Set(pending.map(p => p.id))) }),
-            h('span', null, allSelected ? '取消全选' : `全选 (${pending.length})`)),
+            h('span', null, allSelected ? '取消全选' : kodeT('全选 ({n})', { n: pending.length }))),
           selectedIds.size > 0 && h('div', { className: 'kode-memory-batch-actions' },
-            h(Button, { type: 'button', variant: 'primary', disabled: busy, onClick: () => void batchReview('approve') }, `批量批准 (${selectedIds.size})`),
-            h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => setReasonTarget({ id: '__batch__', kind: 'batch_reject', reason: '' }) }, `批量拒绝 (${selectedIds.size})`))),
+            h(Button, { type: 'button', variant: 'primary', disabled: busy, onClick: () => void batchReview('approve') }, kodeT('批量批准 ({n})', { n: selectedIds.size })),
+            h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => setReasonTarget({ id: '__batch__', kind: 'batch_reject', reason: '' }) }, kodeT('批量拒绝 ({n})', { n: selectedIds.size })))),
 
         reasonTarget?.kind === 'batch_reject' && h('form', {
           className: 'kode-agent-row kode-memory-reason-form',
           onSubmit: event => { event.preventDefault(); void batchReview('reject', reasonTarget.reason.trim()) },
         },
           h('label', { className: 'kode-field' },
-            h('span', null, `批量拒绝 ${selectedIds.size} 条提议的理由（可选）`),
+            h('span', null, kodeT('批量拒绝 {n} 条提议的理由（可选）', { n: selectedIds.size })),
             h('input', { type: 'text', autoFocus: true, value: reasonTarget.reason, placeholder: '例如：内容过时或过于具体', onChange: e => setReasonTarget({ ...reasonTarget, reason: e.target.value }) })),
           h('div', { className: 'kode-settings-footer' },
             h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => setReasonTarget(null) }, '取消'),
@@ -314,15 +314,15 @@
             const itemMax = item.max_energy ?? maxEnergy
             return h('li', { key: item.id, className: 'kode-agent-row kode-memory-card' },
               h('div', { className: 'kode-memory-card-head' },
-                pending.length > 1 && h('input', { type: 'checkbox', 'aria-label': `选择 ${item.title || item.id}`, checked: selectedIds.has(item.id), onChange: () => toggleSelect(item.id) }),
+                pending.length > 1 && h('input', { type: 'checkbox', 'aria-label': kodeT('选择 {name}', { name: item.title || item.id }), checked: selectedIds.has(item.id), onChange: () => toggleSelect(item.id) }),
                 h('span', { className: 'kode-agent-tag kode-memory-scope' }, item.scope),
                 item.kind && h('span', { className: 'kode-agent-tag' }, MEMORY_KIND_LABELS[item.kind] ?? item.kind),
                 h('strong', { className: 'kode-memory-title' }, item.title || item.id),
                 h('span', { className: 'kode-memory-meta' },
-                  `${item.author} · 能量 ${(item.author_energy ?? itemMax).toFixed(1)}/${itemMax.toFixed(0)} · 置信度 ${(item.confidence ?? 0.8).toFixed(2)}`,
+                  kodeT('{author} · 能量 {energy}/{max} · 置信度 {confidence}', { author: item.author, energy: (item.author_energy ?? itemMax).toFixed(1), max: itemMax.toFixed(0), confidence: (item.confidence ?? 0.8).toFixed(2) }),
                   item.created ? ` · ${formatMemoryTime(item.created)}` : '')),
 
-              item.supersedes && h('p', { className: 'kode-config-note kode-memory-supersedes' }, `将替代旧记忆：${item.supersedes}`),
+              item.supersedes && h('p', { className: 'kode-config-note kode-memory-supersedes' }, kodeT('将替代旧记忆：{name}', { name: item.supersedes })),
 
               !isEditing && h(React.Fragment, null,
                 h('pre', { className: 'kode-memory-body' }, item.body),
@@ -417,7 +417,7 @@
                 fact.kind && h('span', { className: 'kode-agent-tag' }, MEMORY_KIND_LABELS[fact.kind] ?? fact.kind),
                 h('strong', { className: 'kode-memory-title' }, fact.title || fact.id),
                 h('span', { className: 'kode-memory-meta' },
-                  `${fact.author ?? 'unknown'} · 命中 ${fact.recall_count ?? 0} 次`,
+                  kodeT('{author} · 命中 {n} 次', { author: fact.author ?? 'unknown', n: fact.recall_count ?? 0 }),
                   fact.created ? ` · ${formatMemoryTime(fact.created)}` : '')),
               h('pre', { className: 'kode-memory-body' }, fact.snippet || fact.body || ''),
               Array.isArray(fact.tags) && fact.tags.length > 0 && h('div', { className: 'kode-memory-tags' },

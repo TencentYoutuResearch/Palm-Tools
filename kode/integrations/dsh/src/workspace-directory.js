@@ -1,3 +1,5 @@
+import { scheduler } from 'node:timers/promises'
+import { readSessionList } from './session-list-read.js'
 import { admitHostRequest } from './host-admission.js'
 /** Cold, owner-only workspace metadata. Reading the sidebar never resumes an Agent. */
 import { BackendDocument } from './backend-state.js'
@@ -10,22 +12,56 @@ export const DIRECTORY_PATH = '/api/kode/host-directory'
 // A saved tab whose CLI never wrote a transcript (opened, never prompted) has
 // nothing to show or resume. Found transcripts stay found; misses are
 // rechecked, since a live tab writes its transcript on the first prompt.
-const transcriptSeen = new Map(), MISS_RECHECK_MS = 60_000
+const transcriptStates = new WeakMap(), MISS_RECHECK_MS = 60_000
+function transcriptState(client) {
+  let state = transcriptStates.get(client)
+  if (!state) { state = { seen: new Map(), jobs: new Map(), running: false }; transcriptStates.set(client, state) }
+  return state
+}
+function transcriptKey(tab) { return JSON.stringify([tab.backend_key, tab.session_id, tab.cwd]) }
+function transcriptCached(state, key) {
+  const row = state.seen.get(key)
+  return row && (row.expires === Infinity || row.expires > Date.now()) ? row.available : undefined
+}
 export async function hasTranscript(client, tab) {
-  const key = `${tab.backend_key}:${tab.session_id}`, known = transcriptSeen.get(key)
-  if (known === true || known && Date.now() - known < MISS_RECHECK_MS) return known === true
+  const state = transcriptState(client), key = transcriptKey(tab), cached = transcriptCached(state, key)
+  if (cached !== undefined) return cached
+  let available, expires
   try {
     const result = await client.call('/api/v1/messaging/workbench/transcript', { backend_key: tab.backend_key, session_id: tab.session_id, cwd: tab.cwd, limit: 1, tail_bytes: 4096 })
-    const available = result?.available !== false
-    transcriptSeen.set(key, available || Date.now())
-    return available
-  } catch { return true } // Formats Kode cannot read (opencode, kimi) stay listed.
+    available = result?.available !== false
+    expires = available ? Infinity : Date.now() + MISS_RECHECK_MS
+  } catch { available = true; expires = Date.now() + MISS_RECHECK_MS } // Unreadable formats stay listed.
+  state.seen.set(key, { available, expires })
+  return available
+}
+function deferTranscript(client, tab) {
+  const state = transcriptState(client), key = transcriptKey(tab), cached = transcriptCached(state, key)
+  if (cached !== undefined) return cached
+  if (!state.jobs.has(key)) state.jobs.set(key, tab)
+  if (!state.running) {
+    state.running = true
+    void (async () => {
+      try {
+        while (state.jobs.size) {
+          await scheduler.yield()
+          const [key, next] = state.jobs.entries().next().value
+          try { await hasTranscript(client, next) } finally { state.jobs.delete(key) }
+        }
+      } finally { state.running = false }
+    })()
+  }
+  return undefined
 }
 export async function hostDirectory(ctx, config = {}, indexRead) {
   const registry = ctx.get('workspaceRegistry')
   if (!registry) throw new Error('工作区服务尚未就绪。')
   const controller = sessionController(ctx)
-  const items = await classifyEmptySessions(controller, (await controller.list({})).items, ctx.get?.('sessionQuery'))
+  const client = config.backendClient
+  const [items, metadata] = await Promise.all([
+    readSessionList(controller).then(page => classifyEmptySessions(controller, page.items, ctx.get?.('sessionQuery'), { deferCold: config.deferCold === true })),
+    client ? Promise.all([indexRead ?? new BackendDocument(client, 'session-index').read(), new BackendDocument(client, 'workspaces').read(), client.call('/api/v1/messaging/node')]) : null,
+  ])
   const runtime = ctx.get('kodeAgents'), profiles = runtime?.profiles
   const presentation = profile => { const view = runtime?.appearance?.profileView(profile) ?? profile; return { id: view.id, name: view.name, type: view.type, ...(view.avatar ? { avatar: view.avatar } : {}) } }
   const hiddenSessionIds = []
@@ -42,11 +78,11 @@ export async function hostDirectory(ctx, config = {}, indexRead) {
       ...(item.origin ? { origin: item.origin, parentSessionId: item.parentSessionId } : {}),
       ...(profile ? { agent: presentation(profile) } : {}), ...(binding?.threadId ? { nativeThreadId: binding.threadId } : {}) }]
   })
-  const result = { archivedSessionIds: [...registry.archivedSessionIds], pinnedSessionIds: [...(registry.pinnedSessionIds ?? [])], hiddenSessionIds, sessions,
+  const pendingCount = items.filter(row => row.pendingClassification).length
+  const result = { ...(pendingCount ? { pendingSessionChecks: true, pendingSessionCheckCount: pendingCount } : {}), archivedSessionIds: [...registry.archivedSessionIds], pinnedSessionIds: [...(registry.pinnedSessionIds ?? [])], hiddenSessionIds, sessions,
     workspaces: registry.list().map(w => ({ id: w.id, title: w.title, path: w.path, sessionIds: [...w.sessionIds], createdAt: w.createdAt, updatedAt: w.updatedAt })) }
   if (config.backendClient) {
-    const client = config.backendClient
-    const [index, workspaces, node] = await Promise.all([indexRead ?? new BackendDocument(client, 'session-index').read(), new BackendDocument(client, 'workspaces').read(), client.call('/api/v1/messaging/node')])
+    const [index, workspaces, node] = metadata
     for (const row of sessions) if (row.agent && runtime?.appearance) row.agent.avatar = runtime.appearance.avatarForSession(row.id, row.agent.type, index, row.agent.id)
     if (workspaces?.global) { result.archivedSessionIds = [...workspaces.global.archivedSessionIds]; result.pinnedSessionIds = [...(workspaces.global.pinnedSessionIds ?? [])] }
     const blankIds = new Set()
@@ -62,7 +98,9 @@ export async function hostDirectory(ctx, config = {}, indexRead) {
     // already present. Only saved aliases need to establish that history exists.
     const candidates = openSavedTabs(index).filter(tab => !blankIds.has(tab.session_id) && !blankIds.has(tab.dsh_session_id)
       && !represented(tab, tab.dsh_session_id ?? importedSessionId(tab)))
-    const present = await Promise.all(candidates.map(tab => hasTranscript(client, tab)))
+    const present = config.deferCold ? candidates.map(tab => deferTranscript(client, tab)) : await Promise.all(candidates.map(tab => hasTranscript(client, tab)))
+    const pendingTranscripts = present.filter(value => value === undefined).length
+    if (pendingTranscripts) { result.pendingSessionChecks = true; result.pendingSessionCheckCount = (result.pendingSessionCheckCount ?? 0) + pendingTranscripts }
     for (const [i, tab] of candidates.entries()) {
       const adopted = tab.dsh_session_id ?? importedSessionId(tab)
       if (!present[i] || represented(tab, adopted)) continue

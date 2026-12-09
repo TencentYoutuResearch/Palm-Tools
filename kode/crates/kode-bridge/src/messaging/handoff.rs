@@ -222,8 +222,11 @@ pub async fn execute(hub: Arc<Hub>, request: Request) -> Result<Value> {
     let id = target["id"]
         .as_u64()
         .context("runtime did not return the created session identity")?;
+    // The create receipt is authoritative: this is the exact session we just
+    // reserved, so dispatch its first prompt directly instead of asking the
+    // migration resolver to guess a `gui <-> dsh` successor for a blank DTO.
     ctx.runtimes
-        .command(
+        .command_direct(
             id,
             "input",
             json!({"text":record["task"]}),

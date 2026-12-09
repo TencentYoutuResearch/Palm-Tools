@@ -381,3 +381,46 @@ test('the subagent pill is the topmost input dock strip on the y axis', async ()
       `subagent pill must sit above ${strip.options.id} (order ${strip.options.order})`)
   }
 })
+
+test('the dock covers only the current and previous user turns; older children stay in the property card', async () => {
+  const source = await readAgentClientSource()
+  const h = createHarness({
+    links: [
+      { child: 'session-old', parent: 'session-main', kind: 'subtask', title: 'Old task', created: 900 },
+      { child: 'session-prev', parent: 'session-main', kind: 'subtask', title: 'Prev task', created: 2100 },
+      { child: 'session-current', parent: 'session-main', kind: 'helper', title: 'Current task', created: 3100 },
+    ],
+  })
+  await h.mount(source)
+  const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
+  const children = {
+    old: { id: 'old', name: 'Old agent', status: 'completed', output: '', startSeq: 12, startedAt: 1000, updatedAt: 1500 },
+    prev: { id: 'prev', name: 'Prev agent', status: 'completed', output: '', startSeq: 110, startedAt: 2000, updatedAt: 2500 },
+    current: { id: 'current', name: 'Current agent', status: 'running', output: '', startSeq: 210, startedAt: 3000, updatedAt: 3200 },
+    'old-active': { id: 'old-active', name: 'Background agent', status: 'running', output: '', startSeq: 15, startedAt: 500, updatedAt: 3200 },
+  }
+  const turnOutline = [{ turn: 1, seq: 10 }, { turn: 2, seq: 100 }, { turn: 3, seq: 200 }]
+  const props = { sessionId: 'session-main', sessions: h.ctx.sessions,
+    useProjection: key => key === 'kodeNativeSubagents' ? children : key === 'turnOutline' ? turnOutline : undefined }
+  h.resetRender(() => expand(dock.component(props)))
+  await tick()
+  let tree = h.render(() => expand(dock.component(props)))
+  const pill = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
+  assert.match(collectText(pill), /2 子会话 · 2\/3 Subagent/, 'counts cover only the visible turns')
+
+  pill.props.onClick()
+  tree = h.render(() => expand(dock.component(props)))
+  const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
+  assert.equal(rows.length, 5, 'current turn, previous turn and live holdovers only')
+  const text = rows.map(collectText).join(' | ')
+  assert.doesNotMatch(text, /Old agent|Old task/, 'older children are left to the property card')
+  assert.match(text, /Prev agent|Prev task/)
+  assert.match(text, /Current agent|Current task/)
+  assert.match(text, /Background agent/, 'an older still-running child is never hidden')
+
+  // Without turn boundaries the dock stays conservative and shows everything.
+  const unscoped = { ...props, useProjection: key => key === 'kodeNativeSubagents' ? children : undefined }
+  h.resetRender(() => expand(dock.component(unscoped)))
+  tree = h.render(() => expand(dock.component(unscoped)))
+  assert.match(collectText(findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]), /3 子会话 · 2\/4 Subagent/)
+})

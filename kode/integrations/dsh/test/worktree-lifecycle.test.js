@@ -1412,7 +1412,7 @@ test('worktree ledger API coalesces concurrent identical scans and UI retries af
       const target = String(url)
       if (target.startsWith('/api/kode/worktrees/ledger')) {
         ledgerAttempt++
-        if (ledgerAttempt === 1) return { ok: false, status: 400, text: async () => '{"error":"timeout"}', json: async () => ({ error: 'timeout' }) }
+        if (ledgerAttempt <= 2) return { ok: false, status: 400, text: async () => '{"error":"timeout"}', json: async () => ({ error: 'timeout' }) }
         return { ok: true, status: 200, text: async () => JSON.stringify(recoveredPayload), json: async () => recoveredPayload }
       }
       if (target.startsWith('/api/kode/project-hosts')) {
@@ -1468,6 +1468,12 @@ test('worktree ledger API coalesces concurrent identical scans and UI retries af
   for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r))
   await flushSb()
   assert.equal(ledgerAttempt, 2)
+  const backoff = scheduled.filter(t => t.ms === 6000)
+  assert.equal(backoff.length, 1, 'repeated failure backs off instead of repeatedly scanning')
+  backoff[0].fn()
+  for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r))
+  await flushSb()
+  assert.equal(ledgerAttempt, 3)
   assert.match(visibleText(renderSb()), /主目录偏离 main/)
 })
 

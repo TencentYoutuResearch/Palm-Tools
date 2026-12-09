@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Kode セッションと連携",
+    "description": "DeepSeek Harness に Agent 設定、セッション通信、パートナー、ローカル/SSH ワークスペース管理を追加します。"
+  }
+}

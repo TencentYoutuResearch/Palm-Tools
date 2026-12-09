@@ -1,6 +1,12 @@
   // Embedded in Kode desktop (kode.extension/v1 view): Kode hides its own
   // chrome, so the way back to its terminals ("Kode 终端") lives in dsh's UI.
   const kodeEmbedded = () => !!globalThis.document?.documentElement?.hasAttribute?.('data-kode-embed') && typeof globalThis.window?.kodeHost?.request === 'function'
+  const startupMarks = new Set()
+  function markDshStartup(stage, details = '') {
+    if (startupMarks.has(stage) || !kodeEmbedded() || !globalThis.performance) return
+    startupMarks.add(stage)
+    window.kodeHost.request('view-diag', { level: 'info', event: 'dsh-startup', message: `${stage} page_ms=${ Math.round(performance.now()) }${details ? ` ${details}` : ''}` })
+  }
   const sidebarIconSize = 18
   const navigationStrokeWidth = 1.0
   const glyph = (d, size = 15) => h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: navigationStrokeWidth * 16 / size, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d }))

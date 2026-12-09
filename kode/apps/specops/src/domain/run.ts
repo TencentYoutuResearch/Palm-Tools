@@ -30,6 +30,8 @@ import { appendHarnessEvent, initializeHarnessRun, readHarnessState, transitionH
 import { captureEnvironment } from './environment.js'
 import { cancelActionableInteractions, enqueueInteraction } from './interactions.js'
 import { resolveAgentPrompt } from './agent-prompts.js'
+import { KodeClient } from '../adapters/kode.js'
+import { createLocalWorktree, removeLocalWorktree } from './worktree-local.js'
 
 const execFile = promisify(execFileCallback)
 
@@ -335,7 +337,7 @@ export async function createRun(
   try {
     baseCommit = await git(workspace, ['rev-parse', '--verify', `${base}^{commit}`])
   } catch {
-    // Empty repo (no commits yet) — git worktree add requires a base commit.
+    // Empty repo (no commits yet) — creating a linked checkout requires a base commit.
     throw new SpecOpsError(
       'no_base_commit',
       `Cannot start a Run: '${base}' does not resolve to a commit in ${workspace}. ` +
@@ -344,9 +346,24 @@ export async function createRun(
   }
   const runId = randomUUID()
   const repoHash = createHash('sha256').update(workspace).digest('hex').slice(0, 16)
-  const worktreePath = path.join(runCacheRoot, 'worktrees', repoHash, runId)
-  await mkdir(path.dirname(worktreePath), { recursive: true })
   const branch = branchNameFor(runId)
+  const bridge = KodeClient.configured()
+  let worktreePath = path.join(runCacheRoot, 'worktrees', repoHash, runId)
+  if (bridge) {
+    const created = await bridge.createWorktree({
+      repo_path: workspace,
+      branch,
+      base_ref: baseCommit,
+      merge_policy: 'mr_only',
+      source: 'specops',
+      purpose: tasks[0]?.title ?? 'SpecOps Run',
+    })
+    // The bridge owns path selection; never assemble a platform cache path here.
+    worktreePath = created.path ?? created.worktree?.path ?? ''
+    if (!worktreePath) throw new SpecOpsError('worktree_create_failed', 'Kode bridge did not return a worktree path')
+  } else {
+    await mkdir(path.dirname(worktreePath), { recursive: true })
+  }
   const now = new Date().toISOString()
   const verifyNames = new Set(tasks.flatMap((task) => task.verify))
   const verifySnapshot: Record<string, VerifyConfig> = {}
@@ -422,7 +439,7 @@ export async function createRun(
   try {
     // Branch-based worktree: one Run = one branch. apply later merges this
     // branch into the main workspace instead of dribbling a patch through.
-    await execFile('git', ['-C', workspace, 'worktree', 'add', '-b', branch, worktreePath, baseCommit])
+    if (!bridge) await createLocalWorktree(workspace, worktreePath, branch, baseCommit)
     await transitionRun(run, 'running')
     return run
   } catch (error) {
@@ -1000,14 +1017,13 @@ export async function applyRunPatch(run: RunRecord): Promise<ApplyResult> {
 }
 
 export async function cleanupRun(run: RunRecord): Promise<void> {
-  if (await exists(run.worktree_path)) {
-    await execFile('git', ['-C', run.workspace_root, 'worktree', 'remove', '--force', run.worktree_path])
+  const bridge = KodeClient.configured()
+  if (bridge) {
+    await bridge.cleanupWorktree({ worktree_path: run.worktree_path, confirm_discard: true })
+    return
   }
-  await rm(path.dirname(run.worktree_path), { recursive: false, force: true }).catch(() => undefined)
-  // Best-effort: delete the Run's branch. -D (force) because the branch may
-  // not have been merged if the Run was cancelled or never applied.
-  if (run.branch) {
-    await gitOk(run.workspace_root, ['branch', '-D', run.branch])
+  if (await exists(run.worktree_path)) {
+    await removeLocalWorktree(run.workspace_root, run.worktree_path, run.branch)
   }
 }
 

@@ -135,6 +135,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
           ...(worktreeRequest.branch ? { branch: worktreeRequest.branch } : {}),
           ...(worktreeRequest.base_branch ? { base_ref: worktreeRequest.base_branch } : {}),
           ...(worktreeRequest.merge_policy ? { merge_policy: worktreeRequest.merge_policy } : {}),
+          source: 'dsh',
           purpose: worktreeRequest.purpose ?? title,
           owner_session_id: record.sessionId,
           ...(input.task_id ? { task_id: input.task_id } : {}),

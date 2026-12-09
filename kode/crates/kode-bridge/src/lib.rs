@@ -178,6 +178,8 @@ fn resolve_memory_root() -> PathBuf {
 pub struct EventEnvelope {
     pub protocol_version: &'static str,
     pub schema_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
     pub session_id: SessionId,
     pub ts: u64,
     #[serde(rename = "type")]
@@ -190,6 +192,7 @@ impl EventEnvelope {
         Self {
             protocol_version: "v1",
             schema_version: 1,
+            seq: None,
             session_id,
             ts: now_ms(),
             r#type: typ.into(),
@@ -200,6 +203,7 @@ impl EventEnvelope {
 
 pub struct BridgeBus {
     tx: broadcast::Sender<EventEnvelope>,
+    seq: std::sync::atomic::AtomicU64,
     history: Mutex<HashMap<SessionId, Vec<EventEnvelope>>>,
     semantic_tasks: Mutex<HashMap<SessionId, tokio::task::AbortHandle>>,
 }
@@ -209,9 +213,14 @@ impl BridgeBus {
         let (tx, _) = broadcast::channel(256);
         Self {
             tx,
+            seq: std::sync::atomic::AtomicU64::new(0),
             history: Mutex::new(HashMap::new()),
             semantic_tasks: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn latest_seq(&self) -> u64 {
+        self.seq.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<EventEnvelope> {
@@ -231,6 +240,8 @@ impl BridgeBus {
             }
         }
         if env.r#type != "pty_bytes" && env.r#type != "shell.pty_bytes" {
+            let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            env.seq = Some(seq);
             let mut h = self.history.lock();
             let list = h.entry(env.session_id).or_default();
             // History cursors are exclusive (last ts + 1). Ensure a later event
@@ -4070,16 +4081,21 @@ async fn ws_upgrade(
 }
 
 async fn ws_session(ctx: Arc<Ctx>, mut socket: WebSocket) {
+    let mut rx = ctx.bus.subscribe();
+    let initial_seq = ctx.bus.latest_seq();
+    let mut tracker = kode_protocol::StreamTracker::new(initial_seq);
     let active: Vec<SessionId> = hosted_sessions::live_unified_snapshots(&ctx)
         .into_iter()
         .filter_map(|s| s["local_id"].as_u64())
         .collect();
-    let hello = EventEnvelope::new(
+    let mut hello = EventEnvelope::new(
         0,
         "connection.hello",
         json!({
             "server_kind": "rust-bridge",
             "server_version": env!("CARGO_PKG_VERSION"),
+            "protocol_generation": kode_protocol::PROTOCOL_GENERATION,
+            "event_seq": initial_seq,
             "active_sessions": active,
             "protocol_features": [
                 "resize",
@@ -4090,18 +4106,29 @@ async fn ws_session(ctx: Arc<Ctx>, mut socket: WebSocket) {
                 "git.diff",
                 "sessions.history",
                 "pty_bytes",
-                "memory"
+                "memory",
+                kode_protocol::FEATURE_STREAM_HEARTBEAT,
+                kode_protocol::FEATURE_STREAM_MISSED,
+                kode_protocol::FEATURE_PROTOCOL_SCHEMA,
+                kode_protocol::FEATURE_CURSOR_LEDGER
             ],
         }),
     );
+    hello.seq = Some(initial_seq);
     if !ws_send(&mut socket, &hello).await {
         return;
     }
-    let mut rx = ctx.bus.subscribe();
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
+    heartbeat.tick().await;
     loop {
         tokio::select! {
             ev = rx.recv() => match ev {
                 Ok(mut env) => {
+                    if let Some(seq) = env.seq {
+                        if !tracker.should_deliver(seq) {
+                            continue;
+                        }
+                    }
                     if matches!(env.r#type.as_str(), "session.created" | "session.updated") {
                         let mut snapshots = [json!({ "local_id": env.session_id, "dto": env.payload })];
                         messaging::project_ctx_sessions(&ctx, &mut snapshots);
@@ -4111,8 +4138,44 @@ async fn ws_session(ctx: Arc<Ctx>, mut socket: WebSocket) {
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    let snapshot_seq = ctx.bus.latest_seq();
+                    let active: Vec<SessionId> = hosted_sessions::live_unified_snapshots(&ctx)
+                        .into_iter()
+                        .filter_map(|s| s["local_id"].as_u64())
+                        .collect();
+                    let missed = tracker.on_lagged(
+                        skipped,
+                        snapshot_seq,
+                        "broadcast_lagged",
+                        Some(active),
+                        None,
+                    );
+                    let mut env = EventEnvelope::new(
+                        0,
+                        kode_protocol::STREAM_MISSED_EVENT,
+                        serde_json::to_value(missed).unwrap_or_else(|_| json!({})),
+                    );
+                    env.seq = Some(snapshot_seq);
+                    if !ws_send(&mut socket, &env).await {
+                        break;
+                    }
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
+            },
+            _ = heartbeat.tick() => {
+                let current_seq = ctx.bus.latest_seq();
+                let now = now_ms();
+                let payload = tracker.heartbeat(current_seq, now);
+                let mut env = EventEnvelope::new(
+                    0,
+                    kode_protocol::STREAM_HEARTBEAT_EVENT,
+                    serde_json::to_value(payload).unwrap_or_else(|_| json!({})),
+                );
+                env.seq = Some(current_seq);
+                if !ws_send(&mut socket, &env).await {
+                    break;
+                }
             },
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Ping(p))) => { let _ = socket.send(Message::Pong(p)).await; }

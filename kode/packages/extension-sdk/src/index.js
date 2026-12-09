@@ -47,6 +47,9 @@ export class KodeExtension {
   /** API version, granted capabilities and optional features. */
   hello() { return this.request('GET', '/hello') }
 
+  /** Canonical JSON Schema for the Kode JSON protocol stack (`kode.json/v1`). */
+  schema() { return this.request('GET', '/schema') }
+
   listSessions({ owner = 'self', label } = {}) {
     const query = new URLSearchParams({ owner, ...(label ? { label } : {}) })
     return this.request('GET', `/sessions?${query}`).then(r => r.sessions)
@@ -121,10 +124,12 @@ export class KodeExtension {
   /**
    * Async iterator of `{seq, session_id, kind, payload, ts}`. Starts at
    * `after` (default: now) and reconnects from the last seen `seq`.
+   * Handles `stream.heartbeat` and `stream.missed` control frames automatically.
    * Authorization errors end the iteration with a `KodeApiError`.
    */
-  async *events({ kinds = [], owner = 'self', session, after, signal } = {}) {
+  async *events({ kinds = [], owner = 'self', session, after, signal, onHeartbeat, onMissed, includeControl = false } = {}) {
     let cursor = after
+    let snapshotFloor = 0
     let delay = RETRY_MIN_MS
     while (!signal?.aborted) {
       const query = new URLSearchParams({ owner, ...(kinds.length ? { kinds: kinds.join(',') } : {}), ...(session ? { session: String(session) } : {}) })
@@ -140,8 +145,36 @@ export class KodeExtension {
         if (!response.ok || !response.body) throw new Error(`event stream ${response.status}`)
         delay = RETRY_MIN_MS
         for await (const event of parseSse(response.body)) {
-          if (event.id !== undefined) cursor = Number(event.id)
-          if (event.data) yield JSON.parse(event.data)
+          if (event.event === 'stream.heartbeat') {
+            if (event.data) {
+              const payload = JSON.parse(event.data)
+              onHeartbeat?.(payload)
+              if (includeControl) yield { seq: payload.seq, session_id: 0, kind: 'stream.heartbeat', payload, ts: payload.ts }
+            }
+            continue
+          }
+          if (event.event === 'stream.missed') {
+            if (event.data) {
+              const payload = JSON.parse(event.data)
+              if (typeof payload.snapshot_seq === 'number') {
+                snapshotFloor = Math.max(snapshotFloor, payload.snapshot_seq)
+                cursor = Math.max(cursor ?? 0, payload.snapshot_seq)
+              }
+              onMissed?.(payload)
+              if (includeControl) yield { seq: payload.snapshot_seq ?? 0, session_id: 0, kind: 'stream.missed', payload, ts: Date.now() }
+            }
+            continue
+          }
+          if (event.id !== undefined) {
+            const seq = Number(event.id)
+            if (seq <= snapshotFloor) continue
+            cursor = seq
+          }
+          if (event.data) {
+            const parsed = JSON.parse(event.data)
+            if (typeof parsed.seq === 'number' && parsed.seq <= snapshotFloor) continue
+            yield parsed
+          }
         }
       } catch (error) {
         if (error instanceof KodeApiError || signal?.aborted) throw error

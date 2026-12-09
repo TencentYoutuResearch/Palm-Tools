@@ -182,9 +182,13 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
     } catch (error) {
       if (!_current) return;
       // Transport failure does not prove the desktop failed to create it.
+      // A migration conflict is likewise recoverable: retrying with the same
+      // request id must not turn into a second session.
       final uncertain =
           error is! ApiException ||
           error.error == 'creation_unconfirmed' ||
+          error.status == 409 ||
+          error.detail.contains('session is migrating between runtimes') ||
           error.status >= 500;
       setState(() {
         _uncertain = uncertain;

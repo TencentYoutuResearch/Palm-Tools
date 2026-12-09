@@ -49,13 +49,23 @@
   function useAvatarStatus(sessionId, useSessionStatus) {
     const rendered = useSessionStatus?.(snapshot => snapshot.get(sessionId))
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
-    const status = useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, source?.getSnapshot ?? emptyAvatarSnapshot).get(sessionId)
+    const status = useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, () => (source?.getSnapshot?.() ?? emptyAvatarStatuses).get(sessionId))
     const catalog = avatarContext?.sessions?.list
     const catalogRunning = useSyncExternalStore(catalog?.subscribe ?? emptyAvatarSubscribe, () => catalog?.getSnapshot().byId[sessionId]?.running)
     const running = rendered?.running ?? catalogRunning ?? status?.running
     return (rendered?.pendingInteraction ?? status?.pendingInteraction) ? 'awaiting' : running === true ? 'running' : running === false ? 'idle' : undefined
   }
   function avatarAnimationStatus(status) { return status === 'running' ? 'awaiting' : status }
+  const avatarAnimationListeners = new Set()
+  let avatarAnimationTimer
+  function subscribeAvatarAnimation(listener) {
+    avatarAnimationListeners.add(listener)
+    avatarAnimationTimer ??= setInterval(() => { for (const tick of avatarAnimationListeners) tick() }, 180)
+    return () => {
+      avatarAnimationListeners.delete(listener)
+      if (!avatarAnimationListeners.size) { clearInterval(avatarAnimationTimer); avatarAnimationTimer = undefined }
+    }
+  }
   function AgentAvatar({ profile, host, size = 20, status = 'idle', preview = false }) {
     const [failed, setFailed] = useState(false), [frame, setFrame] = useState(0), [moving, setMoving] = useState(false), element = React.useRef(null)
     const library = useAvatarLibrary(Boolean(profile?.avatar?.id))
@@ -63,22 +73,21 @@
     const animationStatus = avatarAnimationStatus(status), frames = artwork?.animations?.[animationStatus] ?? artwork?.animations?.idle ?? []
     const frameKey = frames.join('|')
     useEffect(() => {
+      if ((!preview && animationStatus === 'idle') || frames.length < 2) return
       const motion = window.matchMedia('(prefers-reduced-motion: reduce)'); let visible = true
       const update = () => setMoving(visible && !document.hidden && !motion.matches)
       const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; update() }) : undefined
       if (element.current) observer?.observe(element.current)
       update(); document.addEventListener('visibilitychange', update); motion.addEventListener('change', update)
       return () => { observer?.disconnect(); document.removeEventListener('visibilitychange', update); motion.removeEventListener('change', update) }
-    }, [])
+    }, [preview, animationStatus, frameKey])
     useEffect(() => {
       setFrame(0)
       if (!moving || (!preview && animationStatus === 'idle') || frames.length < 2) return
-      for (const src of frames) { const image = new Image(); image.src = transport ? transport.path(src, 'local') : src }
-      const timer = setInterval(() => setFrame(value => (value + 1) % frames.length), 180)
-      return () => clearInterval(timer)
+      return subscribeAvatarAnimation(() => setFrame(value => (value + 1) % frames.length))
     }, [frameKey, moving, preview, animationStatus])
     const source = frames[frame % (frames.length || 1)] ?? profile?.avatar?.url ?? (profile?.type && profile.type !== 'custom' ? `/api/kode/avatars/media?type=${encodeURIComponent(profile.type)}&state=idle` : null)
-    useEffect(() => setFailed(false), [profile?.avatar?.id, profile?.type])
+    useEffect(() => setFailed(false), [artwork?.url, profile?.avatar?.url, profile?.avatar?.id, profile?.type])
     const url = source && (transport ? transport.path(source, 'local') : source)
     const art = source && !failed ? !profile?.avatar?.id && profile?.type === 'cursor' ? h('span', { className: 'kode-agent-mask', style: { maskImage: `url("${url}")`, WebkitMaskImage: `url("${url}")` } }) : h('img', { src: url, alt: '', loading: 'lazy', onError: () => setFailed(true) }) : h(profile?.type === 'dsh' ? FishLogo : IconAgentPresetOutlineRegular, { size })
     // The artwork always fills exactly the avatar box. The state ring and dot are separate absolute layers outside it,

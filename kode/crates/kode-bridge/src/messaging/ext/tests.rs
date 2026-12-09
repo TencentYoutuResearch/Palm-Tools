@@ -1321,3 +1321,59 @@ async fn tui_bot_sessions_expose_orchestration_tools_dispatch_workers_and_coexis
     assert!(delivered.contains("Auth refresh token verified."), "{delivered}");
 }
 
+
+#[tokio::test]
+async fn worktree_tools_list_show_set_and_cleanup_through_session_tools() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let http = reqwest::Client::new();
+    let work = tempfile::tempdir().unwrap();
+    let work_path = kode_core::pty::simplify_windows_path(&work.path().canonicalize().unwrap());
+    let repo = work_path.join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(work_path.join("hooks")).unwrap();
+    for (name, value) in [("user.name", "Kode Test"), ("user.email", "kode@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false"), ("core.hooksPath", work_path.join("hooks").to_str().unwrap())] {
+        git_in(&repo, &["config", name, value]);
+    }
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    git_in(&repo, &["add", "-A"]);
+    git_in(&repo, &["commit", "-q", "-m", "initial"]);
+    let managed = work_path.join("managed");
+    crate::messaging::integrations::change(&s.hub, crate::messaging::integrations::Change { worktree_root_dir: Some(managed.to_string_lossy().into()), ..Default::default() }).unwrap();
+
+    let published: Value = http.post(format!("{}/api/v1/messaging/runtime/publish", s.url)).bearer_auth(ADMIN)
+        .json(&json!({"runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":"gui:main","dto":{"title":"Lead","backend_key":"claude","status":"idle","cwd":repo},"events":[]}]}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let main = published["sessions"][0]["id"].as_u64().unwrap();
+    let credential: Value = http.post(format!("{}/api/v1/messaging/native/{main}/credential", s.url)).bearer_auth(ADMIN).send().await.unwrap().json().await.unwrap();
+    let token = credential["token"].as_str().unwrap().to_owned();
+    let catalog: Value = http.get(format!("{}/api/v1/messaging/session-tools", s.url)).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+    let names: Vec<&str> = catalog["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    for tool in ["kode_worktrees_list", "kode_worktree_show", "kode_worktree_set", "kode_worktree_cleanup"] {
+        assert!(names.contains(&tool), "{tool} missing from {names:?}");
+    }
+    let call = |name: &'static str, arguments: Value| {
+        let http = http.clone(); let url = s.url.clone(); let token = token.clone();
+        async move {
+            http.post(format!("{url}/api/v1/messaging/session-tools/call")).bearer_auth(&token)
+                .json(&json!({"name": name, "arguments": arguments})).send().await.unwrap()
+        }
+    };
+
+    let created: Value = http.post(format!("{}/api/v1/messaging/worktrees/create", s.url)).bearer_auth(ADMIN)
+        .json(&json!({"repo_path": repo, "branch": "feat/tools", "source": "desktop"}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let path = created["path"].as_str().unwrap().to_owned();
+    let listed: Value = call("kode_worktrees_list", json!({})).await.error_for_status().unwrap().json().await.unwrap();
+    assert!(listed["worktrees"].as_array().unwrap().iter().any(|w| w["path"] == path.as_str()), "{listed}");
+    let shown: Value = call("kode_worktree_show", json!({"worktree": path})).await.error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(shown["worktree"]["lifecycle"], "clean", "{shown}");
+    assert_eq!(shown["worktree"]["source"], "desktop");
+    let written: Value = call("kode_worktree_set", json!({"worktree": path, "comment": "stage one landed", "status": "in_progress"})).await.error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(written["worktree"]["comment"], "stage one landed");
+    assert_eq!(call("kode_worktree_cleanup", json!({"confirm_discard": true})).await.status(), reqwest::StatusCode::BAD_REQUEST);
+    let removed: Value = call("kode_worktree_cleanup", json!({"worktree": path})).await.error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(removed["removed"][0]["path"], path.as_str(), "{removed}");
+}

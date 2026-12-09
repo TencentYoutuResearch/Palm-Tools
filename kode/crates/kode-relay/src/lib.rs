@@ -54,6 +54,8 @@ pub struct RelayTimings {
     pub snapshot_wait: Duration,
     /// Open sockets re-check their token this often; expiry closes them.
     pub reverify_interval: Duration,
+    /// Periodic `stream.heartbeat` cadence carrying the latest monotonic seq.
+    pub heartbeat_interval: Duration,
     /// Command receipts stay visible in history this long after settling.
     pub receipt_ttl: Duration,
     /// Session-create idempotency receipts are kept this long.
@@ -71,6 +73,7 @@ impl Default for RelayTimings {
             viewer_lease: Duration::from_secs(60),
             snapshot_wait: Duration::from_secs(5),
             reverify_interval: Duration::from_secs(300),
+            heartbeat_interval: Duration::from_secs(15),
             receipt_ttl: Duration::from_secs(300),
             create_ttl: Duration::from_secs(600),
             sweep_interval: Duration::from_secs(5),
@@ -272,6 +275,16 @@ impl RelayState {
     #[cfg(test)]
     pub(crate) fn tenant_count(&self) -> usize {
         self.inner.tenants.lock().len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tenant_for(&self, user_id: &str) -> Arc<Mutex<Tenant>> {
+        self.inner
+            .tenants
+            .lock()
+            .get(user_id)
+            .cloned()
+            .expect("tenant exists")
     }
 }
 

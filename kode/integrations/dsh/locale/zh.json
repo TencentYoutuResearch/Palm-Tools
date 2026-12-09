@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Kode 会话与集成",
+    "description": "为 DeepSeek Harness 提供 Agent 配置、会话通信、伙伴与本地/SSH 工作区管理。",
+    "detail": "locale/table/DETAIL.zh.md"
+  }
+}

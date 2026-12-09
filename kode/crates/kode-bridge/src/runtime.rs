@@ -141,11 +141,15 @@ impl Registry {
     }
 
     pub fn snapshots(&self) -> Vec<Value> {
+        self.snapshots_for(None)
+    }
+
+    pub fn snapshots_for(&self, runtime: Option<&str>) -> Vec<Value> {
         let guard = self.db.lock();
         let Some(db) = guard.as_ref() else {
             return vec![];
         };
-        let load = || -> Result<Vec<Value>> {
+        let load = || -> Result<(std::collections::HashMap<String, u64>, Vec<(u64, Value)>)> {
             let hosts: std::collections::HashMap<String, u64> = {
                 let mut statement = db.prepare("SELECT runtime,seen FROM runtime_hosts")?;
                 let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -154,7 +158,15 @@ impl Registry {
             let rows = {
                 let mut cache = self.session_cache.lock();
                 if let Some(cached) = cache.as_ref() {
-                    cached.clone()
+                    cached.iter().filter(|(_, dto)| runtime.is_none_or(|name| dto["runtime"] == name)).cloned().collect()
+                } else if let Some(name) = runtime {
+                    // A DSH startup needs only its own prior publication; do not
+                    // deserialize thousands of historical GUI rows to drop them.
+                    let mut stmt = db.prepare("SELECT id,dto FROM runtime_sessions WHERE runtime=?1 AND runtime!='_reserved' ORDER BY id")?;
+                    let loaded = stmt.query_map([name], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)))?
+                        .map(|row| { let (id, dto) = row?; Ok((id, serde_json::from_str::<Value>(&dto)?)) })
+                        .collect::<Result<Vec<_>>>()?;
+                    loaded
                 } else {
                     let mut stmt = db.prepare(
                         "SELECT id,dto FROM runtime_sessions WHERE runtime!='_reserved' ORDER BY id",
@@ -170,34 +182,38 @@ impl Registry {
                     loaded
                 }
             };
-            let mut gui_pids: Vec<u64> = rows
-                .iter()
-                .filter(|(_, dto)| dto["runtime"] == "gui" && dto["status"] != "exited")
-                .filter_map(|(_, dto)| dto["native_process_id"].as_u64())
-                .collect();
-            gui_pids.sort_unstable();
-            gui_pids.dedup();
-            let alive_owners = alive_pids(&gui_pids);
-            rows.into_iter().map(|(id, mut dto)| {
-                let online = dto["runtime"]
-                    .as_str()
-                    .and_then(|runtime| hosts.get(runtime))
-                    .is_some_and(|seen| crate::now_ms().saturating_sub(*seen) < 15000);
-                dto["runtime_online"] = json!(online);
-                let mut alive = online;
-                if dto["runtime"] == "gui" {
-                    alive = online
-                        && dto["status"] != "exited"
-                        && dto["native_process_id"]
-                        .as_u64()
-                        .is_some_and(|pid| alive_owners.contains(&pid));
-                }
-                dto["owner_alive"] = json!(alive);
-                Ok(json!({"local_id":id,"dto":dto}))
-            })
-            .collect()
+            Ok((hosts, rows))
         };
-        load().unwrap_or_default()
+        let Ok((hosts, rows)) = load() else { return vec![] };
+        // Process liveness checks and JSON projection do not need the DB lock.
+        // Keep publishes and other readers moving while a large directory is decorated.
+        drop(guard);
+        let mut gui_pids: Vec<u64> = rows
+            .iter()
+            .filter(|(_, dto)| dto["runtime"] == "gui" && dto["status"] != "exited")
+            .filter_map(|(_, dto)| dto["native_process_id"].as_u64())
+            .collect();
+        gui_pids.sort_unstable();
+        gui_pids.dedup();
+        let alive_owners = alive_pids(&gui_pids);
+        rows.into_iter().map(|(id, mut dto)| {
+            let online = dto["runtime"]
+                .as_str()
+                .and_then(|runtime| hosts.get(runtime))
+                .is_some_and(|seen| crate::now_ms().saturating_sub(*seen) < 15000);
+            dto["runtime_online"] = json!(online);
+            let mut alive = online;
+            if dto["runtime"] == "gui" {
+                alive = online
+                    && dto["status"] != "exited"
+                    && dto["native_process_id"]
+                    .as_u64()
+                    .is_some_and(|pid| alive_owners.contains(&pid));
+            }
+            dto["owner_alive"] = json!(alive);
+            json!({"local_id":id,"dto":dto})
+        })
+        .collect()
     }
 
     pub fn available(&self, runtime: &str) -> bool {
@@ -793,8 +809,16 @@ impl Registry {
                 .is_some_and(|s| !s.is_empty());
 
         // Blank DSH sessions created via `create_session` reserve their routing
-        // id with `status = "exited"` until the first prompt revives them.
-        if dto["runtime"] == "dsh" && dto["runtime_online"] == true && !has_native_thread {
+        // id with `status = "exited"` until the first prompt revives them. They
+        // still carry the runtime's own `session_uuid` / `native_thread_id`,
+        // but have no published transcript yet: there is no successor runtime
+        // to wait for, and the first `input` is exactly what revives them.
+        // A real TUI <-> DSH mode switch leaves published events behind, so it
+        // stays on the migration path below.
+        if dto["runtime"] == "dsh"
+            && dto["runtime_online"] == true
+            && self.history(id, 0, 1).unwrap_or_default().is_empty()
+        {
             return Ok(id);
         }
 
@@ -841,12 +865,27 @@ impl Registry {
             }
             Err(err) => bail!("{err}"),
         };
+        self.command_direct(target_id, kind, payload, request_id).await
+    }
+
+    /// Dispatch to a session whose published identity is already authoritative
+    /// (for example the `create_session` receipt a handoff or a mobile creation
+    /// just received). Unlike `command`, this does not follow a `tui <-> dsh`
+    /// migration: a freshly reserved blank session has no successor to wait
+    /// for, and its first `input` is what revives it.
+    pub async fn command_direct(
+        &self,
+        id: u64,
+        kind: &str,
+        payload: Value,
+        request_id: &str,
+    ) -> Result<Value> {
         let (runtime, native) = {
             let guard = self.db.lock();
             let db = guard.as_ref().context("runtime unavailable")?;
             db.query_row(
                 "SELECT runtime,native_id FROM runtime_sessions WHERE id=?1",
-                [target_id],
+                [id],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )?
         };
@@ -975,6 +1014,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn filtered_snapshot_reads_only_requested_runtime_before_and_after_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        ctx.runtimes.publish(&ctx, publication("boot")).unwrap();
+        let mut gui = publication("gui-boot");
+        gui.runtime = "gui".into();
+        ctx.runtimes.publish(&ctx, gui).unwrap();
+        let assert_dsh = || {
+            let rows = ctx.runtimes.snapshots_for(Some("dsh"));
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["dto"]["runtime"], "dsh");
+        };
+        assert_dsh(); // cold selective SQL read
+        assert_eq!(ctx.runtimes.snapshots().len(), 2);
+        assert_dsh(); // populated full cache
+    }
+
+    #[tokio::test]
     async fn archived_existing_projections_retire_once_without_deleting_history() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
@@ -1020,6 +1078,108 @@ mod tests {
 
     fn publication(boot: &str) -> Publication {
         serde_json::from_value(json!({"runtime":"dsh","boot_id":boot,"sessions":[{"session_id":"session-1","dto":{"title":"Shared conversation","status":"idle","backend_key":"codex"},"events":[{"key":"log:1","kind":"message","payload":{"id":"message-1","role":"assistant","text":"hello"}}]}]})).unwrap()
+    }
+
+    fn projection(runtime: &str, boot: &str, session: &str, dto: Value, events: Vec<Value>) -> Publication {
+        serde_json::from_value(json!({"runtime":runtime,"boot_id":boot,"sessions":[{"session_id":session,"dto":dto,"events":events}]})).unwrap()
+    }
+
+    /// dsh publishes blank `create_session` reservations as `exited`, with the
+    /// runtime's own `session_uuid` and a fresh `exited_at`. With the GUI
+    /// heartbeat online, the migration heuristic must not send their first
+    /// prompt looking for a successor that will never appear.
+    #[tokio::test]
+    async fn blank_dsh_reservation_accepts_first_input_with_gui_online() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let heartbeat: Publication =
+            serde_json::from_value(json!({"runtime":"gui","boot_id":"gui-boot","sessions":[]})).unwrap();
+        ctx.runtimes.publish(&ctx, heartbeat).unwrap();
+        let draft = projection(
+            "dsh",
+            "dsh-boot",
+            "mobile-abc",
+            json!({"status":"exited","session_uuid":"mobile-abc","native_thread_id":"thread-1","cwd":"/tmp","backend_key":"cursor"}),
+            vec![],
+        );
+        let id = ctx.runtimes.publish(&ctx, draft).unwrap()["sessions"][0]["id"]
+            .as_u64()
+            .unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(ctx.runtimes.resolve_command_target(id, "input").await.unwrap(), id);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "a reservation must not wait for a migration successor"
+        );
+        let dispatch = tokio::spawn({
+            let ctx = ctx.clone();
+            async move {
+                ctx.runtimes
+                    .command_direct(id, "input", json!({"text":"brief"}), "first-input")
+                    .await
+            }
+        });
+        let commands = loop {
+            let commands = ctx.runtimes.claim("dsh", "dsh-boot").unwrap();
+            if !commands["commands"].as_array().unwrap().is_empty() {
+                break commands;
+            };
+            tokio::task::yield_now().await
+        };
+        assert_eq!(commands["commands"][0]["session_id"], "mobile-abc");
+        ctx.runtimes
+            .settle("dsh", "dsh-boot", "first-input", json!({"value":{"accepted":true}}))
+            .unwrap();
+        assert_eq!(dispatch.await.unwrap().unwrap()["accepted"], true);
+    }
+
+    /// A real mode switch has a transcript; its commands still follow the live
+    /// successor instead of being sent to the retired runtime.
+    #[tokio::test]
+    async fn exited_dsh_session_with_history_still_follows_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let heartbeat: Publication =
+            serde_json::from_value(json!({"runtime":"gui","boot_id":"gui-boot","sessions":[]})).unwrap();
+        ctx.runtimes.publish(&ctx, heartbeat).unwrap();
+        let dto = json!({"status":"idle","session_uuid":"uuid-1","native_thread_id":"thread-1","cwd":"/tmp"});
+        let events = vec![json!({"key":"m1","kind":"message","payload":{"id":"m1","role":"user","text":"hello","source_kind":"user"}})];
+        let id = ctx.runtimes
+            .publish(&ctx, projection("dsh", "dsh-boot", "session-1", dto.clone(), events))
+            .unwrap()["sessions"][0]["id"]
+            .as_u64()
+            .unwrap();
+        let mut retired = dto;
+        retired["status"] = json!("exited");
+        ctx.runtimes
+            .publish(&ctx, projection("dsh", "dsh-boot", "session-1", retired, vec![]))
+            .unwrap();
+        let successor = tokio::spawn({
+            let ctx = ctx.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                let live = projection(
+                    "gui",
+                    "gui-boot",
+                    "gui:1:1",
+                    json!({"status":"idle","session_uuid":"uuid-1","native_thread_id":"thread-1","native_process_id":std::process::id(),"cwd":"/tmp"}),
+                    vec![],
+                );
+                ctx.runtimes.publish(&ctx, live).unwrap()["sessions"][0]["id"]
+                    .as_u64()
+                    .unwrap()
+            }
+        });
+        let target = tokio::time::timeout(
+            Duration::from_secs(5),
+            ctx.runtimes.resolve_command_target(id, "input"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(target, successor.await.unwrap());
     }
 
     /// Mode changes are emitted on every Claude tool call; rejecting them

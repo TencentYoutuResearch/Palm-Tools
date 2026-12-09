@@ -25,7 +25,7 @@ test('blank handoffs stay hidden while explicit mobile creations remain idle acr
     },
   }
   const backend = { call: async (path, body) => {
-    if (path.endsWith('/sessions')) return { sessions: [] }
+    if (path.split('?')[0].endsWith('/sessions')) return { sessions: [] }
     publications.push(body)
     if (body.sessions.length && allocations++ === 0) return { sessions: [] }
     return { sessions: body.sessions.map(row => ({ session_id: row.session_id, id: 101 })) }
@@ -95,7 +95,7 @@ test('empty ungrouped placeholders retire old publications without being inspect
   const controller={list:async()=>({items:[{sessionId:'blank',blank:true}]}),inspect:async()=>{throw new Error('empty placeholder must not be inspected')}}
   const services={sessionController:controller}
   const backend={call:async(path,body)=>{
-    if(path.endsWith('/sessions'))return{sessions:[{runtime:'dsh',runtime_session_id:'blank',status:'idle'}]}
+    if(path.split('?')[0].endsWith('/sessions'))return{sessions:[{runtime:'dsh',runtime_session_id:'blank',status:'idle'}]}
     publications.push(body);return{sessions:[]}
   }}
   const bridge=new RuntimeBridge({get:key=>services[key]},backend)
@@ -117,7 +117,7 @@ test('archived sessions retire old publications without inspecting or starting a
     },
   }
   const backend = { call: async (path, body) => {
-    if (path.endsWith('/sessions')) return { sessions: [{ runtime: 'dsh', runtime_session_id: 'archived', status: 'idle' }] }
+    if (path.split('?')[0].endsWith('/sessions')) return { sessions: [{ runtime: 'dsh', runtime_session_id: 'archived', status: 'idle' }] }
     publications.push(body); return { sessions: [] }
   } }
   const bridge = new RuntimeBridge({ get: key => services[key] }, backend)
@@ -143,11 +143,11 @@ test('canonical messages, native tools and turn boundaries retain identities and
 test('stream snapshots are bounded and a committed reply wins over buffered deltas', async () => {
   const publications = [], events = [{ seq: 0, type: 'assistant/message', data: { turn: 1, step: 1, message: { id: 'native', content: [{ type: 'text', text: 'Finished' }] } } }]
   const services = { sessionController: { list: async () => ({ items: [{ sessionId: 'one' }] }), inspect: async () => ({ events }) }, agents: { get: () => undefined }, kodeAgents: { profiles: { binding: () => undefined } } }
-  const bridge = new RuntimeBridge({ get: key => services[key] }, { call: async (path, body) => { if (path.endsWith('/sessions')) return { sessions: [] }; publications.push(body); return { sessions: [{ id: 100, session_id: 'one' }] } } })
+  const bridge = new RuntimeBridge({ get: key => services[key] }, { call: async (path, body) => { if (path.split('?')[0].endsWith('/sessions')) return { sessions: [] }; publications.push(body); return { sessions: [{ id: 100, session_id: 'one' }] } } })
   for (let index = 0; index < 100; index++) bridge.emit('one', { key: `stream:${index}`, kind: 'message', payload: { id: 'dsh:one:1:1:0', text: `Partial ${index}`, streaming: true } })
   assert.equal(bridge.extra.get('one').length, 1)
   await bridge.publish()
-  const projected = publications.at(-1).sessions[0].events
+  const projected = publications[0].sessions[0].events
   assert.equal(projected.length, 1); assert.equal(projected[0].payload.id, 'dsh:one:1:1:0')
   assert.equal(projected.at(-1).payload.text, 'Finished'); assert.equal(projected.at(-1).payload.streaming, false)
 })
@@ -196,6 +196,47 @@ test('permission changes preserve the deployment preset catalog and flush durabl
   assert.equal(flushed, 1)
 })
 
+// A rejected full-directory publish must not settle `create_session` with an
+// error: the conversation is durable already, and the backend cannot replay a
+// failed dsh creation on the same Host boot. The caller would see an
+// ApiException while the session shows up on the next publish pass.
+test('a rejected directory publication cannot fail a durable create_session', async () => {
+  const profile = { id: 'worker', name: 'Worker', type: 'codex', defaultModel: 'fixture-model' }
+  const rows = [], agents = new Map(), publications = [], warnings = []
+  const services = {
+    kodeAgents: {
+      profiles: { list: () => [profile], sharedState: { desktop_ids: {} }, bind: async () => {}, binding: () => ({ profile }) },
+      hasRuntime: () => true, recordBinding() {},
+      adapter: { listModels: async () => [{ id: 'fixture-model' }] },
+    },
+    agents: { get: id => agents.get(id) },
+    workspaceRegistry: { resolveByPath: async () => ({ id: 'workspace' }) },
+    sessionController: {
+      create: async ({ sessionId }) => {
+        agents.set(sessionId, { id: sessionId, status: 'idle', session: { snapshotEvents: () => [], header: { cwd: tmpdir() } }, selectModel() {}, ctx: { sessions: { flush: async () => {} } } })
+        rows.push({ sessionId, cwd: tmpdir(), blank: true })
+        return { sessionId }
+      },
+      resolveAgent: async id => ({ agent: agents.get(id) }),
+      list: async () => ({ items: rows }),
+    },
+  }
+  const backend = { call: async (path, body) => {
+    if (path.split('?')[0].endsWith('/sessions')) return { sessions: [] }
+    publications.push(body)
+    return { sessions: body.sessions.map(row => ({ session_id: row.session_id, id: 101 })) }
+  } }
+  const bridge = new RuntimeBridge({ get: key => services[key], logger: { warn: (...args) => warnings.push(args) } }, backend)
+  bridge.publish = async () => { throw new Error('Kode backend returned invalid JSON (HTTP 413, /api/v1/messaging/runtime/publish)') }
+  const result = await bridge.execute({ id: 'phone-create', kind: 'create_session', payload: { cwd: tmpdir(), backend_key: 'dsh:worker', publish_empty_session: true } })
+  assert.equal(result.id, 101)
+  assert.equal(result.runtime_session_id, rows[0].sessionId)
+  assert.equal(publications.length, 1, 'only the small reservation publish is required')
+  assert.equal(publications[0].sessions.length, 1)
+  assert.equal(publications[0].sessions[0].dto.status, 'idle')
+  assert.ok(warnings.length >= 1, 'the failed directory publish is logged for the next pass')
+})
+
 test('mobile session creation applies the shared default model, effort and Fast', async () => {
   const profile = { id: 'worker', name: 'Worker', type: 'codex' }, selections = [], rows = [], probes = []
   const initial = Session.create('mobile-defaults'), session = Session.create('mobile-defaults', [], { ...initial.header, cwd: '/tmp' })
@@ -209,7 +250,7 @@ test('mobile session creation applies the shared default model, effort and Fast'
     workspaceRegistry: { resolveByPath: async path => ({ id: 'workspace', path, title: 'Workspace' }) },
     sessionController: { create: async request => { agent.id = request.sessionId; rows.push({ sessionId: request.sessionId, cwd: '/tmp', blank: true }); return { sessionId: request.sessionId } }, resolveAgent: async () => ({ agent }), list: async () => ({ items: rows }) },
   }
-  const backend = { call: async (path, body) => path.endsWith('/sessions') ? { sessions: [] } : { sessions: body.sessions.map(row => ({ session_id: row.session_id, id: 100 })) } }
+  const backend = { call: async (path, body) => path.split('?')[0].endsWith('/sessions') ? { sessions: [] } : { sessions: body.sessions.map(row => ({ session_id: row.session_id, id: 100 })) } }
   const bridge = new RuntimeBridge({ get: key => services[key] }, backend)
   await bridge.execute({ id: 'create-defaults', kind: 'create_session', payload: { backend_key: 'dsh:worker', cwd: '/tmp' } })
   assert.equal(probes[0][2], 'fast-model', 'mobile ACP discovery receives the configured default model')
@@ -228,7 +269,7 @@ test('continued timed questions stay answerable through the original dsh service
     agents: { get: () => undefined }, kodeAgents: { profiles: { binding: () => undefined } },
     userQuestions: { answer: (owner, callId, answer) => { assert.equal(owner, agent); assert.equal(callId, question.callId); assert.deepEqual(answer.answers, [{ id: 'target', selected: ['Local'] }]); replies++; return true } },
   }
-  const bridge = new RuntimeBridge({ get: key => services[key] }, { call: async (path, body) => { if (path.endsWith('/sessions')) return { sessions: [] }; publications.push(body); return { sessions: [{ id: 100 }] } } })
+  const bridge = new RuntimeBridge({ get: key => services[key] }, { call: async (path, body) => { if (path.split('?')[0].endsWith('/sessions')) return { sessions: [] }; publications.push(body); return { sessions: [{ id: 100 }] } } })
   await bridge.publish()
   const card = publications.at(-1).sessions[0].events.find(event => event.kind === 'ask_user_question')
   assert.ok(card)
@@ -250,7 +291,7 @@ test('0.2.2 query-only cold placeholders retire existing shared publications wit
   agents:{get:()=>undefined},
  }
  const backend={call:async(path,body)=>{
-  if(path.endsWith('/sessions'))return {sessions:[{runtime:'dsh',runtime_session_id:'cold-draft',status:'idle'}]}
+  if(path.split('?')[0].endsWith('/sessions'))return {sessions:[{runtime:'dsh',runtime_session_id:'cold-draft',status:'idle'}]}
   publications.push(body);return {sessions:[]}
  }}
  const bridge=new RuntimeBridge({get:key=>services[key]},backend)
@@ -271,7 +312,7 @@ test('unchanged unloaded conversations are not re-read every pass, changed or un
  const publications=[]
  let index={version:1,gui:{tabs:[]}},revision=0
  const backend={call:async(path,body)=>{
-  if(path.endsWith('/sessions'))return{sessions:[]}
+  if(path.split('?')[0].endsWith('/sessions'))return{sessions:[]}
   if(path.endsWith('/documents/session-index')){if(body){assert.equal(body.expected_revision,revision);index=body.value;revision++}return{revision,value:structuredClone(index)}}
   publications.push(body);return{sessions:(body.sessions??[]).map((s,i)=>({session_id:s.session_id,id:i+1}))}}}
  const bridge=new RuntimeBridge({get:key=>services[key]},backend)
@@ -331,7 +372,7 @@ test('tick executes consecutive delete commands concurrently with one batched pu
   const backend = {
     call: async (path, body) => {
       if (path.endsWith('/cloud/status')) return { sync_enabled: false, binding_count: 0 }
-      if (path.endsWith('/sessions')) return { sessions: [], runtimes: { gui: true } }
+      if (path.split('?')[0].endsWith('/sessions')) return { sessions: [], runtimes: { gui: true } }
       if (path.endsWith('/documents/session-index')) return { revision: 0, value: { version: 1, gui: { tabs: [] } } }
       if (path.endsWith('/claim')) {
         claimBodies.push(body)
@@ -408,7 +449,7 @@ test('tick preserves ordering across different command kinds and isolates batch 
   const backend = {
     call: async (path, body) => {
       if (path.endsWith('/cloud/status')) return { sync_enabled: false, binding_count: 0 }
-      if (path.endsWith('/sessions')) return { sessions: [], runtimes: { gui: true } }
+      if (path.split('?')[0].endsWith('/sessions')) return { sessions: [], runtimes: { gui: true } }
       if (path.endsWith('/claim')) return { commands }
       if (path.endsWith('/settle')) { settled.push(body); return { ok: true } }
       if (path.endsWith('/publish')) return { sessions: [] }
@@ -472,7 +513,7 @@ test('tick executes consecutive import_session commands concurrently and publish
   const backend = {
     call: async (path, body) => {
       if (path.endsWith('/cloud/status')) return { sync_enabled: false, binding_count: 0 }
-      if (path.endsWith('/sessions')) return { sessions: [], runtimes: { gui: true } }
+      if (path.split('?')[0].endsWith('/sessions')) return { sessions: [], runtimes: { gui: true } }
       if (path.endsWith('/transcript')) return { available: true, messages: [] }
       if (path.endsWith('/documents/session-index')) {
         if (body) { indexDoc = structuredClone(body.value); revision++ }
@@ -541,14 +582,17 @@ test('Kode reports are queued with a report source instead of the user source', 
 })
 
 test('initial publishSnapshot registers all cold conversations atomically in the first publish call and updates open tabs on binding change', async () => {
-  const historyOrder = []
+  let activeInspects = 0, peakInspects = 0
   const bindings = {}
   const rows = ['s1', 's2', 's3', 's4'].map(sessionId => ({ sessionId, cwd: '/srv/project', title: sessionId, blank: false }))
   const services = {
     sessionController: {
       list: async () => ({ items: rows }),
       inspect: async id => {
-        historyOrder.push(`read ${id}`)
+        activeInspects++
+        peakInspects = Math.max(peakInspects, activeInspects)
+        await new Promise(resolve => setTimeout(resolve, 20))
+        activeInspects--
         return { events: [{ seq: 0, type: 'user/message', data: { id: `u-${id}`, content: [{ type: 'text', text: `hello ${id}` }] } }] }
       },
     },
@@ -560,24 +604,20 @@ test('initial publishSnapshot registers all cold conversations atomically in the
   let indexDoc = { version: 1, gui: { tabs: [] } }, revision = 0
   const backend = {
     call: async (path, body) => {
-      if (path.endsWith('/sessions')) return { sessions: [] }
+      if (path.split('?')[0].endsWith('/sessions')) return { sessions: [] }
       if (path.endsWith('/documents/session-index')) {
         if (body) { indexDoc = structuredClone(body.value); revision++ }
         return { revision, value: structuredClone(indexDoc) }
       }
       publications.push(body)
-      if (publications.length === 1) historyOrder.push('directory')
-      for (const { session_id, events } of body.sessions) {
-        if (events.length) historyOrder.push(`publish ${session_id}`)
-      }
       return { sessions: (body.sessions ?? []).map((s, i) => ({ session_id: s.session_id, id: 200 + i })) }
     },
   }
   const bridge = new RuntimeBridge({ get: key => services[key] }, backend)
   await bridge.publish()
+  assert.ok(peakInspects >= 2, 'cold sessions are inspected concurrently on startup')
+  assert.equal(publications.length, 1, 'initial snapshot publishes all sessions in a single atomic batch')
   assert.deepEqual(publications[0].sessions.map(s => s.session_id), ['s1', 's2', 's3', 's4'])
-  assert.ok(publications[0].sessions.every(session => session.events.length === 0))
-  assert.deepEqual(historyOrder, ['directory', ...rows.flatMap(({ sessionId }) => [`read ${sessionId}`, `publish ${sessionId}`])])
 
   // A new conversation starts before its CLI thread / Agent profile binds, then binds on the next pass.
   rows.push({ sessionId: 's5', cwd: '/srv/project', title: 'New session', blank: false })
@@ -593,17 +633,48 @@ test('initial publishSnapshot registers all cold conversations atomically in the
 })
 
 
+test('startup publishes usable metadata and claims commands before bounded cold history replay', async () => {
+  const rows = ['a','b','c','d','e'].map(sessionId => ({ sessionId, title: sessionId, cwd: '/srv/fixture', blank: false, updatedAt: Date.now() }))
+  rows.push({ sessionId: 'unknown-blank', cwd: '/srv/fixture', blank: false, updatedAt: Date.now() })
+  let release, entered, claimed = false
+  const gate = new Promise(resolve => { release = resolve }), started = new Promise(resolve => { entered = resolve })
+  const reads = [], publications = [], records = new Map()
+  const services = { sessionController: { list: async () => ({items: rows}), inspect: async id => {
+    reads.push(id); entered(); await gate
+    return { inheritedEventCount: 0, events: id === 'unknown-blank' ? [{type:'permission/preset'}] : [{seq: 0, type:'user/message', data:{id,content:[{type:'text',text:id}]}}] }
+  } }, agents: {get: () => undefined}, workspaceRegistry: {archivedSessionIds: []}, kodeAgents: {profiles: {binding: () => undefined}} }
+  const backend = {call: async (path, body) => {
+    if (path.includes('/sessions')) return {sessions: [...records.values()], runtimes: {}}
+    if (path.endsWith('/cloud/status')) return {}
+    if (path.endsWith('/claim')) { claimed = true; return {commands: []} }
+    if (path.endsWith('/publish')) {
+      publications.push(body)
+      return {sessions: body.sessions.map(row => { const id = records.get(row.session_id)?.id ?? records.size + 1; records.set(row.session_id, {...row.dto, id, runtime:'dsh', runtime_session_id:row.session_id}); return {session_id:row.session_id,id} })}
+    }
+    return {}
+  }}
+  const bridge = new RuntimeBridge({get: key => services[key]}, backend)
+  const turn = bridge.tick()
+  await started
+  assert.equal(claimed, true, 'command admission opens before any historical inspection resolves')
+  assert.equal(bridge.initialPublishDone, true)
+  assert.deepEqual(publications[0].sessions.map(row => row.session_id), ['a','b','c','d','e'])
+  assert.ok(publications[0].sessions.every(row => row.events.length === 0))
+  assert.equal(reads.length, 2, 'only a small cold batch starts')
+  release(); await turn
+  await bridge.tick(); await bridge.tick()
+  assert.deepEqual(reads, ['a','b','c','d','e','unknown-blank'])
+  assert.equal(records.has('unknown-blank'), false, 'unverified blank draft is never published')
+  assert.ok(['a','b','c','d','e'].every(id => records.get(id)?.cold_stamp))
+})
+
 test('a failed first publication is retried before claiming, and one unreadable conversation does not block the directory', async () => {
-  const rows = [
-    { sessionId: 'ok', cwd: '/srv/project', title: 'ok', blank: false },
-    { sessionId: 'broken', cwd: '/srv/project', title: 'broken', blank: false },
-    { sessionId: 'unknown-composer', cwd: '/srv/project', blank: false },
-  ]
+  const rows = ['ok', 'broken'].map(sessionId => ({ sessionId, cwd: '/srv/project', title: sessionId, blank: false }))
   const services = {
     sessionController: {
       list: async () => ({ items: rows }),
       inspect: async id => {
-        if (id !== 'ok') throw new Error('unreadable log')
+        if (id === 'broken') throw new Error('unreadable log')
         return { events: [{ seq: 0, type: 'user/message', data: { id: `u-${id}`, content: [{ type: 'text', text: 'hi' }] } }] }
       },
     },
@@ -615,7 +686,7 @@ test('a failed first publication is retried before claiming, and one unreadable 
   const publications = []
   const backend = {
     call: async (path, body) => {
-      if (path.endsWith('/sessions')) return { sessions: [], runtimes: {} }
+      if (path.split('?')[0].endsWith('/sessions')) return { sessions: [], runtimes: {} }
       if (path.endsWith('/cloud/status')) return {}
       if (path.endsWith('/claim')) {
         if (!registered) throw new Error('runtime ownership changed; publish before claiming')
@@ -635,7 +706,8 @@ test('a failed first publication is retried before claiming, and one unreadable 
   await bridge.tick()
   assert.equal(bridge.initialPublishDone, true, 'the next tick republishes instead of failing on claim forever')
   assert.deepEqual(publications[0].sessions.map(s => s.session_id), ['ok', 'broken'])
-  assert.deepEqual(publications.filter(body => body.sessions.some(session => session.events.length)).flatMap(body => body.sessions.map(session => session.session_id)), ['ok'])
+  assert.ok(publications[0].sessions.every(s => s.events.length === 0), 'first publication is index-only')
+  assert.ok(publications.slice(1).flatMap(p => p.sessions).every(s => s.session_id !== 'broken'), 'unreadable log is not projected')
 })
 
 test('loaded live sessions skip redundant publications and incrementally project appended events', async () => {
@@ -669,21 +741,20 @@ test('loaded live sessions skip redundant publications and incrementally project
   }
   const bridge = new RuntimeBridge({ get: key => services[key] }, backend)
   await bridge.publish()
-  assert.equal(publications.length, 2)
-  assert.deepEqual(publications[0].sessions[0].events, [])
-  assert.equal(publications[1].sessions[0].events.length, 2)
+  assert.equal(publications.length, 1)
+  assert.equal(publications[0].sessions[0].events.length, 2)
 
   // Unchanged live session does not post another publish.
   await bridge.publish()
   await bridge.publish()
-  assert.equal(publications.length, 2)
+  assert.equal(publications.length, 1)
 
   // Appending a new assistant message in the same turn:step increments its index without rescanning from seq 0.
   events.push({ seq: 2, type: 'assistant/message', data: { turn: 1, step: 0, message: { content: [{ type: 'text', text: 'part 2' }] } } })
   await bridge.publish()
-  assert.equal(publications.length, 3)
-  assert.equal(publications[2].sessions[0].events.length, 1)
-  assert.equal(publications[2].sessions[0].events[0].payload.id, 'dsh:live-1:1:0:1')
+  assert.equal(publications.length, 2)
+  assert.equal(publications[1].sessions[0].events.length, 1)
+  assert.equal(publications[1].sessions[0].events[0].payload.id, 'dsh:live-1:1:0:1')
 })
 
 test('oversized cold sessions are byte-chunked and oversized single events are truncated under the publish limit', async () => {
@@ -732,44 +803,50 @@ test('an interrupted history publish leaves no cold checkpoint and a fresh bridg
     type: 'user/message',
     data: { id: `u-${seq}`, content: [{ type: 'text', text: 'hello' }] },
   }))
-  let reads = 0
-  const services = {
-    sessionController: {
-      list: async () => ({ items: [{ sessionId, blank: false, updatedAt: 10, title: 'Interrupted', cwd: '/tmp/p' }] }),
-      inspect: async () => {
-        reads++
-        return { events }
+  for (const directoryFirst of [false, true]) {
+    let reads = 0
+    const services = {
+      sessionController: {
+        list: async () => ({ items: [{ sessionId, blank: false, updatedAt: Date.now(), title: 'Interrupted', cwd: '/tmp/p' }] }),
+        inspect: async () => {
+          reads++
+          return { events }
+        },
       },
-    },
-    kodeAgents: { profiles: { binding: () => undefined } },
-  }
-  let fail = true
-  let stored
-  const accepted = new Set()
-  const backend = {
-    call: async (path, body) => {
-      if (path.endsWith('/sessions')) return { sessions: stored ? [stored] : [] }
-      if (!path.endsWith('/publish')) return {}
-      for (const session of body.sessions) {
-        if (fail && session.events.some(event => event.key === 'log:128')) throw new Error('last chunk failed')
-        stored = { ...session.dto, id: 1, runtime: 'dsh', runtime_session_id: sessionId }
-        for (const event of session.events) accepted.add(event.key)
-      }
-      return { sessions: body.sessions.map(session => ({ id: 1, session_id: session.session_id })) }
-    },
-  }
-  const context = { get: key => services[key], logger: { warn() {} } }
-  await assert.rejects(new RuntimeBridge(context, backend).publish(), /last chunk failed/)
-  assert.equal(accepted.size, 128)
-  assert.equal(stored.cold_stamp, undefined)
-  assert.equal(stored.cold_cursor, undefined)
+      kodeAgents: { profiles: { binding: () => undefined } },
+    }
+    let fail = true
+    let stored
+    const accepted = new Set()
+    const backend = {
+      call: async (path, body) => {
+        if (path.split('?')[0].endsWith('/sessions')) return { sessions: stored ? [stored] : [] }
+        if (!path.endsWith('/publish')) return {}
+        for (const session of body.sessions) {
+          if (fail && session.events.some(event => event.key === 'log:128')) throw new Error('last chunk failed')
+          stored = { ...session.dto, id: 1, runtime: 'dsh', runtime_session_id: sessionId }
+          for (const event of session.events) accepted.add(event.key)
+        }
+        return { sessions: body.sessions.map(session => ({ id: 1, session_id: session.session_id })) }
+      },
+    }
+    const context = { get: key => services[key], logger: { warn() {} } }
+    const first = new RuntimeBridge(context, backend)
+    if (directoryFirst) await first.publish({ directoryOnly: true })
+    await assert.rejects(first.publish(), /last chunk failed/)
+    assert.equal(accepted.size, 128)
+    assert.equal(stored.cold_stamp, undefined)
+    assert.equal(stored.cold_cursor, undefined)
 
-  fail = false
-  await new RuntimeBridge(context, backend).publish()
-  assert.equal(reads, 2)
-  assert.equal(accepted.size, eventCount)
-  assert.equal(stored.cold_cursor, 128)
-  assert.ok(stored.cold_stamp)
+    fail = false
+    const second = new RuntimeBridge(context, backend)
+    if (directoryFirst) await second.publish({ directoryOnly: true })
+    await second.publish()
+    assert.equal(reads, 2)
+    assert.equal(accepted.size, eventCount)
+    assert.equal(stored.cold_cursor, 128)
+    assert.ok(stored.cold_stamp)
+  }
 })
 
 test('one failing session publish does not prevent other cold sessions from stamping, and restart skips unchanged persisted cold_stamp', async () => {
@@ -855,4 +932,80 @@ test('versioned setup-only cold sessions are cached across passes until updatedA
   row = { ...row, updatedAt: 501 }
   await bridge.publish()
   assert.equal(reads, 2)
+})
+
+// Creating a conversation used to wait for a cold native CLI probe (up to its
+// 45s timeout) and then for a full-directory publish over every history. Both
+// belong off the caller's path: the requested model is a provisional route and
+// the directory refreshes in the background.
+test('create_session does not wait for a cold model probe or a full directory publish', async () => {
+  const profile = { id: 'worker', name: 'Worker', type: 'codex', defaultModel: 'slow-model' }
+  const rows = [], agents = [], selections = []
+  const services = {
+    kodeAgents: {
+      profiles: { list: () => [profile], sharedState: { desktop_ids: {} }, bind: async () => {}, binding: () => ({ profile }) },
+      hasRuntime: () => true, recordBinding() {},
+      adapter: {
+        warmModels: async () => null,
+        // A cold probe that never settles: creation must not await it.
+        listModels: () => new Promise(() => {}),
+      },
+    },
+    agents: { get: id => agents.find(agent => agent.id === id) },
+    workspaceRegistry: { resolveByPath: async () => ({ id: 'workspace' }) },
+    sessionController: {
+      create: async ({ sessionId }) => {
+        const agent = { id: sessionId, status: 'idle', session: { snapshotEvents: () => [], header: { cwd: tmpdir() }, append() {} }, selectModel: route => selections.push(route), ctx: { sessions: { flush: async () => {} } } }
+        agents.push(agent); rows.push({ sessionId, cwd: tmpdir(), blank: true })
+        return { sessionId }
+      },
+      resolveAgent: async id => ({ agent: agents.find(agent => agent.id === id) }),
+      list: async () => ({ items: rows }),
+    },
+  }
+  let publishes = 0
+  const backend = { call: async (path, body) => {
+    if (path.split('?')[0].endsWith('/sessions')) return { sessions: [] }
+    publishes++
+    return { sessions: body.sessions.map(row => ({ session_id: row.session_id, id: 100 })) }
+  } }
+  const bridge = new RuntimeBridge({ get: key => services[key], logger: { warn() {} } }, backend)
+  // A directory pass that never finishes must not hold the command open.
+  bridge.publish = () => new Promise(() => {})
+  const started = Date.now()
+  const result = await bridge.execute({ id: 'cold-create', kind: 'create_session', payload: { backend_key: 'dsh:worker', cwd: tmpdir() } })
+  const elapsed = Date.now() - started
+  assert.equal(result.id, 100)
+  assert.ok(elapsed < 4000, `creation waited ${elapsed}ms for a cold probe`)
+  assert.deepEqual(selections, [{ provider: 'kode-agent-worker', model: 'slow-model' }], 'the requested model is the provisional route')
+  assert.equal(publishes, 1, 'only the routing reservation is on the caller path')
+})
+
+test('stale unopened history stays index-only while recent and explicitly requested sessions hydrate', async () => {
+  const now = Date.now(), rows = [
+    { sessionId: 'old', updatedAt: now - 8 * 86400000 },
+    { sessionId: 'recent', updatedAt: now },
+    { sessionId: 'older', updatedAt: now - 20 * 86400000 },
+    { sessionId: 'warm', updatedAt: now - 2 * 86400000 },
+  ].map(row => ({ ...row, title: row.sessionId, cwd: '/fixture', blank: false }))
+  const reads = [], records = new Map(), services = {
+    sessionController: { list: async () => ({ items: rows }), inspect: async id => { reads.push(id); return { events: [{ seq: 0, type: 'user/message', data: { id, content: [{ type: 'text', text: id }] } }] } } },
+    agents: { get: () => undefined }, workspaceRegistry: { archivedSessionIds: [] }, kodeAgents: { profiles: { binding: () => undefined } },
+  }
+  const bridge = new RuntimeBridge({ get: key => services[key] }, { call: async (path, body) => {
+    if (path.includes('/sessions')) return { sessions: [...records.values()] }
+    if (path.endsWith('/publish')) return { sessions: body.sessions.map(row => {
+      const id = records.get(row.session_id)?.id ?? records.size + 1
+      records.set(row.session_id, { ...row.dto, id, runtime: 'dsh', runtime_session_id: row.session_id })
+      return { session_id: row.session_id, id }
+    }) }
+    return {}
+  } })
+  await bridge.publish({ directoryOnly: true }); assert.equal(records.size, 4); assert.deepEqual(reads, [])
+  await bridge.publish({ coldLimit: 2 }); assert.deepEqual(reads, ['recent'])
+  await bridge.publish({ coldLimit: 0, priorityIds: ['old'] }); assert.deepEqual(reads, ['recent', 'old'])
+  bridge.warmColdNextAt = 0
+  await bridge.publish({ coldLimit: 2 }); assert.deepEqual(reads, ['recent', 'old', 'warm'])
+  bridge.oldColdNextAt = 0
+  await bridge.publish({ coldLimit: 2 }); assert.deepEqual(reads, ['recent', 'old', 'warm', 'older'])
 })

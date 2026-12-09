@@ -52,13 +52,13 @@ export class SessionAppearance {
       if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name.includes('.backup-')) continue
       const id = `gallery/${entry.name}`
       if (hidden.includes(id)) continue
-      if (await this.imagePath(id, 'idle')) {
+      const idlePaths = await this.animationPaths(id, 'idle', catalog)
+      if (idlePaths.length) {
         const prefix = `/api/kode/avatars/media?avatar=${encodeURIComponent(id)}`
-        // Each frame URL carries its file's revision: redrawn artwork gets a
-        // new URL, so no view keeps showing a cached old picture.
+        // Reuse the verified idle paths and the catalog already read above.
         const version = async path => { try { const info = await stat(path); return `${Math.trunc(info.mtimeMs)}-${info.size}` } catch { return '0' } }
-        const animations = Object.fromEntries(await Promise.all([...states].map(async state => [state, await Promise.all((await this.animationPaths(id, state)).map(async (path, index) => `${prefix}&state=${state}&frame=${index + 1}&v=${await version(path)}`))])))
-        const idle = await this.imagePath(id, 'idle')
+        const animations = Object.fromEntries(await Promise.all([...states].map(async state => [state, await Promise.all((state === 'idle' ? idlePaths : await this.animationPaths(id, state, catalog)).map(async (path, index) => `${prefix}&state=${state}&frame=${index + 1}&v=${await version(path)}`))])))
+        const idle = idlePaths[0]
         const [still, video, bannerFile] = await Promise.all([
           this.backgroundPath(id, catalog),
           this.backgroundVideoPath(id, catalog),
@@ -129,8 +129,8 @@ export class SessionAppearance {
       if (info.isFile() && info.size > 0 && info.size <= limit) return file
     } catch { /* Missing or incomplete artwork is optional. */ }
   }
-  async animationPaths(id, state) {
-    id = resolveGalleryId(id, await this.galleryCatalog())
+  async animationPaths(id, state, catalog) {
+    id = resolveGalleryId(id, catalog ?? await this.galleryCatalog())
     if (!/^gallery\/[^/\\\x00]+$/.test(id) || id.includes('..') || !states.has(state)) return []
     const root = join(this.root, id), directories = [join(root, state), ...(state === 'idle' ? [] : [join(root, 'idle')]), root]
     for (const directory of directories) {

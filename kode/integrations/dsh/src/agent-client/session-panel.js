@@ -39,14 +39,14 @@
   }
   function SessionGitLocation({ git, worktree }) {
     if (!git?.root || !['primary', 'worktree'].includes(git.kind)) return null
-    const branch = git.branch || worktree?.branch || (git.commit ? `游离 HEAD · ${git.commit.slice(0, 8)}` : '游离 HEAD')
+    const branch = git.branch || worktree?.branch || (git.commit ? kodeT('游离 HEAD · {commit}', { commit: git.commit.slice(0, 8) }) : '游离 HEAD')
     const baseBranch = git.kind === 'worktree' && worktree?.base_branch && worktree.base_branch !== branch ? worktree.base_branch : null
     const branchDisplay = baseBranch ? `${branch} → ${baseBranch}` : branch
     const kind = git.kind === 'worktree' ? '独立 worktree' : '主工作区'
     return h('div', { className: 'kode-environment-git', role: 'group', 'aria-label': 'Git 工作位置' },
       h(IconBranchOutlineRegular, { size: 14, 'aria-hidden': true }),
       h('div', { className: 'kode-environment-ref' },
-        h(Tooltip, { label: git.branch ? (baseBranch ? `当前分支：${branch}（基线：${baseBranch}）` : `当前分支：${git.branch}`) : git.commit || branchDisplay, side: 'left', delayMs: 400, portal: true },
+        h(Tooltip, { label: git.branch ? (baseBranch ? kodeT('当前分支：{branch}（基线：{base}）', { branch, base: baseBranch }) : kodeT('当前分支：{branch}', { branch: git.branch })) : git.commit || branchDisplay, side: 'left', delayMs: 400, portal: true },
           h('code', { tabIndex: 0 }, branchDisplay)),
         h('span', { title: git.root, className: 'kode-environment-kind' }, kind)))
   }
@@ -111,7 +111,7 @@
   function PanelList({ rows, renderFactorySlot, renderRow, visibleLimit = 3 }) {
     const [expanded, setExpanded] = useState(false)
     const limit = visibleLimit, foldable = rows.length > limit
-    const label = expanded ? '收起' : `显示另外 ${rows.length - limit} 项`
+    const label = expanded ? '收起' : kodeT('显示另外 {n} 项', { n: rows.length - limit })
     return h(React.Fragment, null,
       (expanded ? rows : rows.slice(0, limit)).map(renderRow),
       foldable && renderFactorySlot('conversation.session.panel.fold', { expanded, label, name: label, onToggle: () => setExpanded(value => !value) }))
@@ -203,7 +203,7 @@
         if (!response.ok) {
           let body = null
           try { body = await response.json() } catch {}
-          error = (typeof body?.error === 'string' && body.error.trim()) || (response.status === 403 ? '需要主机所有者权限才能移除。' : `移除${noun}失败，请重试。`)
+          error = (typeof body?.error === 'string' && body.error.trim()) || (response.status === 403 ? '需要主机所有者权限才能移除。' : kodeT('移除{noun}失败，请重试。', { noun }))
         }
       } catch { error = '无法连接主机，请重试。' }
       // A Host switch during the request leaves the answer to the panel that asked.
@@ -216,7 +216,7 @@
       if (!error && neighbour) globalThis.requestAnimationFrame?.(() => neighbour.querySelector?.('[data-row-part=body]')?.focus())
     }
     const props = (url, name) => ({
-      label: `从此会话移除 ${name}`, hint: `仅从此会话移除，不会修改${noun}本身`,
+      label: kodeT('从此会话移除 {name}', { name }), hint: kodeT('仅从此会话移除，不会修改{noun}本身', { noun }),
       busy: current.pending === url, failed: current.error?.url === url, onRemove: event => void remove(url, event),
     })
     const error = url => current.error?.url === url ? h('p', { key: 'error', className: 'kode-error kode-panel-row-error', role: 'alert' }, current.error.text) : null
@@ -266,9 +266,9 @@
       renderRow: row => h(React.Fragment, { key: row.url }, h(SessionPanelRow, { href: row.url, compact: true, icon: h('span',{className:'kode-review-symbol'},h(IconBranchOutlineRegular, { size: 16 }),
           row.status && h('i',{'data-review-status':row.status})),
         preview: [`${row.repo} · ${row.kind} #${row.number}`, labels[row.status] ?? '状态未知', row.url],
-        label: `${row.kind} #${row.number}`, detail: row.repo, actionLabel: `打开 ${row.repo} 的 ${row.kind} #${row.number}，${labels[row.status] ?? '状态未知'}`,
+        label: `${row.kind} #${row.number}`, detail: row.repo, actionLabel: kodeT('打开 {repo} 的 {kind} #{number}，{status}', { repo: row.repo, kind: row.kind, number: row.number, status: labels[row.status] ?? '状态未知' }),
         // L1: the whole row opens the link, so no trailing arrow; × (hover/focus, always on touch) is its only action.
-        remove: dismissal.props(row.url, `${row.repo} 的 ${row.kind} #${row.number}`) }), dismissal.error(row.url)),
+        remove: dismissal.props(row.url, kodeT('{repo} 的 {kind} #{number}', { repo: row.repo, kind: row.kind, number: row.number })) }), dismissal.error(row.url)),
     }) : null
   }
   function ForgeReviewLinks({ usePanel, ...props }) {
@@ -316,9 +316,9 @@
     const count = value => watchData ? value : '—'
     return h('div', { className: 'kode-session-bot-board', 'aria-busy': !watchData || undefined },
       h('div', { className: 'kode-session-bot-counts' },
-        h('span', { className: 'kode-kanban-pill is-amber' }, `待处理 ${count(needs.length)}`),
-        h('span', { className: 'kode-kanban-pill is-blue' }, `进行中 ${count(working.length)}`),
-        h('span', { className: 'kode-kanban-pill is-slate' }, `计划 ${count(waiting.length)}`)),
+        h('span', { className: 'kode-kanban-pill is-amber' }, kodeT('待处理 {n}', { n: count(needs.length) })),
+        h('span', { className: 'kode-kanban-pill is-blue' }, kodeT('进行中 {n}', { n: count(working.length) })),
+        h('span', { className: 'kode-kanban-pill is-slate' }, kodeT('计划 {n}', { n: count(waiting.length) }))),
       !watchData ? h('p', { className: 'kode-secondary kode-session-bot-empty kode-skeleton' }, h(LoadingStatus, { label: '正在读取看板' }), h(SkeletonBar, { width: '70%' }))
       : preview.length > 0
         ? h('ul', { className: 'kode-session-bot-items' }, ...preview.map(item => h('li', { key: item.key, className: `kode-session-bot-item is-${item.status}` },
@@ -332,7 +332,7 @@
           }, '继续'))))
         : h('p', { className: 'kode-secondary kode-session-bot-empty' }, '看板暂无待办，可在下方快速记录。'),
       h('form', { className: 'kode-session-bot-add', onSubmit: quickAdd },
-        h('input', { 'aria-label': '快速新增任务', placeholder: `给 ${bot.name} 加一条任务…`, value: title, disabled: busy, onChange: event => setTitle(event.target.value) }),
+        h('input', { 'aria-label': '快速新增任务', placeholder: kodeT('给 {name} 加一条任务…', { name: bot.name }), value: title, disabled: busy, onChange: event => setTitle(event.target.value) }),
         h(Button, { type: 'submit', size: 'sm', variant: 'ghost', disabled: busy || !title.trim() }, '添加')),
       h(Button, { size: 'sm', variant: 'outline', onClick: openFullBoard }, '打开完整看板'))
   }
@@ -366,7 +366,7 @@
       const kind = row.kind === 'watch' ? '关注' : row.kind === 'subtask' ? '子任务' : '会话'
       return h(SessionPanelRow, { key: row.id, compact: true, onClick: () => open(row.id),
         icon: h(row.kind === 'watch' ? IconClockOutlineRegular : row.kind === 'subtask' ? IconBranchOutlineRegular : IconMailReadOutlineRegular, { size: 16 }),
-        hint: kind, label: row.title, detail: kind, actionLabel: `打开${kind}「${row.title}」`,
+        hint: kind, label: row.title, detail: kind, actionLabel: kodeT('打开{kind}「{name}」', { kind, name: row.title }),
         trailing: h(React.Fragment, null,
           h(PendingBadge, { kind: statuses.get(row.id)?.pendingInteraction?.kind }),
           unread.has(row.id) && h('span', { className: 'kode-bot-session-unread', title: '有新回复' }),
@@ -382,14 +382,14 @@
     wrapSlot(ctx, CARD_ENVIRONMENT, entry => entry.options.id === 'project',
       native => props => h(SessionProjectLocation, { ...props, native }))
     ctx.slots.inject(CARD_SECTIONS, function* () {
-      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-bot-sessions', order: 40, label: () => '子任务与会话', inject: session }, BotSessionsSection)
-      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-bot-board', order: 50, label: () => '伙伴看板', inject: session }, BotSessionBoardSection)
-      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-bot-connectors', order: 60, label: () => '连接器', inject: session }, BotSessionConnectorsSection)
-      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-review-links', order: 100, label: () => '代码评审', inject: session },
+      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-bot-sessions', order: 40, label: () => kodeT('子任务与会话'), inject: session }, BotSessionsSection)
+      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-bot-board', order: 50, label: () => kodeT('伙伴看板'), inject: session }, BotSessionBoardSection)
+      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-bot-connectors', order: 60, label: () => kodeT('连接器'), inject: session }, BotSessionConnectorsSection)
+      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-review-links', order: 100, label: () => kodeT('代码评审'), inject: session },
         props => h(FallbackPanelSection, { ...props, nativeId: 'change-requests', component: SessionReviewLinks }))
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-child-agents', order: 200, label: () => 'Subagent', inject: session },
         props => h(FallbackPanelSection, { ...props, nativeId: 'subagents', component: NativeSubagentRows }))
-      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-communication', order: 250, label: () => '会话通信', inject: session }, KodeCommunication)
+      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-communication', order: 250, label: () => kodeT('会话通信'), inject: session }, KodeCommunication)
     })
     wrapSlot(ctx, CARD_SECTIONS, entry => entry.options.id === 'change-requests', native => props => h(React.Fragment, null,
       h(native, props), props.usePanel ? h(ForgeReviewLinks, props) : h(SessionReviewLinks, props)))
@@ -421,7 +421,9 @@
     const active = Object.values(children ?? {}).filter(child => child.status === 'running' || child.status === 'awaiting')
     const child = selected?.sessionId === sessionId ? children?.[selected.id] : undefined
     const state = active.some(child => child.status === 'awaiting') ? 'awaiting' : 'running'
-    const label = `${active.length} 个活跃 Subagent${state === 'awaiting' ? '，有任务等待操作' : ''}`
+    const label = state === 'awaiting'
+      ? kodeT('{n} 个活跃 Subagent，有任务等待操作', { n: active.length })
+      : kodeT('{n} 个活跃 Subagent', { n: active.length })
     return h(React.Fragment, null,
       active.length > 0 && h(Menu, {
         open, onClose: () => setOpen(false), portal: true,
@@ -489,7 +491,7 @@
     if(result?.aggregatedOutput!==undefined)output=result.aggregatedOutput
     if(editing){try{const value=JSON.parse(output);if(Array.isArray(value.changes))output=value.changes.map(change=>[change.path,change.diff].filter(Boolean).join('\n')).join('\n\n')}catch{/* A native patch result can also be ordinary text. */}}
     const label = block.isError ? '执行未完成' : command ? (phase === 'result' ? '已执行' : '正在执行') : editing ? (phase === 'result' ? '已修改' : '正在修改') : title
-    const terminalLabels = { commandLine: n => `命令第 ${n} 行`, signal: value => `信号 ${value}`, exitCode: value => `退出码 ${value}`, noExitCode: '未提供退出码', running: '运行中', failed: '未完成', done: '已结束', copy: '复制', copied: '已复制', noOutput: '无输出', collapseAria: '收起输出', collapse: '收起', expandAria: n => `展开剩余 ${n} 行`, expand: n => `展开 ${n} 行` }
+    const terminalLabels = { commandLine: n => kodeT('命令第 {n} 行', { n }), signal: value => kodeT('信号 {value}', { value }), exitCode: value => kodeT('退出码 {value}', { value }), noExitCode: '未提供退出码', running: '运行中', failed: '未完成', done: '已结束', copy: '复制', copied: '已复制', noOutput: '无输出', collapseAria: '收起输出', collapse: '收起', expandAria: n => kodeT('展开剩余 {n} 行', { n }), expand: n => kodeT('展开 {n} 行', { n }) }
     return h('section',{className:'kode-message-tool'},
       h('button',{type:'button',className:'kode-tool-heading','aria-expanded':open,onClick:()=>setOpen(!open)},h(editing ? IconEditOutlineRegular : IconApiOutlineRegular,{size:14}),h('span',{className:'kode-tool-action'},label),preview && h('span',{className:'kode-tool-summary',title:String(preview)},String(preview).split('\n')[0]),h(IconChevronDownOutlineRegular,{size:12,className:open?'kode-chevron-open':''})),
       open && (command ? h(TerminalBlock,{command,output:output || undefined,exitCode:result?.exitCode,running:phase!=='result',runStateDot:false,maxLines:24,labels:terminalLabels,className:'kode-tool-terminal'}) : h(React.Fragment,null,preview && h('code',{className:'kode-native-input'},preview),(output || (editing && patch)) && h(ConsoleOutput,{text:output || patch}))))
@@ -537,8 +539,8 @@
       )
     }
     return h('section', { className: 'kode-message-tool' }, h('button', { type: 'button', className: 'kode-tool-heading', onClick: () => setOpen(!open), 'aria-expanded': open }, h(IconPaperPlaneOutlineRegular, { size: 14 }), h('span', null, title), h('span', { className: block.isError ? 'kode-error' : 'kode-secondary' }, status), h(IconChevronDownOutlineRegular, { size: 12 })),
-      target && h('div', { className: 'kode-tool-target' }, `From ${nameOf(undefined, sessionId)}（当前） To ${nameOf(args?.text('node_id'), args?.text('session_id'))}`),
-      toolName === 'kode_sessions_create' && h('div', { className: 'kode-tool-target' }, `新会话：${result?.title ?? args?.text('title') ?? '协作助手'}${args?.text('host') ? ` · ${args.text('host')}` : ''}`),
+      target && h('div', { className: 'kode-tool-target' }, kodeT('From {from}（当前） To {to}', { from: nameOf(undefined, sessionId), to: nameOf(args?.text('node_id'), args?.text('session_id')) })),
+      toolName === 'kode_sessions_create' && h('div', { className: 'kode-tool-target' }, kodeT('新会话：{name}{host}', { name: result?.title ?? args?.text('title') ?? '协作助手', host: args?.text('host') ? ` · ${args.text('host')}` : '' })),
       open && h('div', { className: 'kode-tool-detail' }, block.isError && h(Failure, { text: '通信未成功。' }), Array.isArray(result?.sessions) && h('ul', null, ...result.sessions.map(s => h('li', { key: `${s.address.node_id}/${s.address.session_id}` }, nameOf(s.address.node_id, s.address.session_id)))), Array.isArray(result?.events) && h('div', null, ...result.events.map((event, index) => h('p', { key: index }, event.message?.content ?? event.content ?? '收到一条投递状态更新')))),
     )
   }
@@ -573,8 +575,8 @@
       if (!drifted && unsynced <= 0 && !conflict && !error) return null
       const expected = repository?.expected_branch || repository?.default_branch || '默认分支'
       const summary = [
-        drifted ? `主目录偏离 ${expected}` : '',
-        unsynced > 0 ? `${unsynced} 个已合入待同步` : '',
+        drifted ? kodeT('主目录偏离 {branch}', { branch: expected }) : '',
+        unsynced > 0 ? kodeT('{n} 个已合入待同步', { n: unsynced }) : '',
       ].filter(Boolean).join(' · ')
       return h('div', { className: 'kode-session-worktree-status', 'data-kind': 'primary' },
         h('div', { className: 'kode-session-worktree-bar' },

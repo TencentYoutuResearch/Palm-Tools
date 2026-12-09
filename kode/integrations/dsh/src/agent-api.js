@@ -157,10 +157,12 @@ export function registerAgentApi(ctx, service) {
     if (admitted.peer.principal.kind !== 'owner') { json(res, 403, { error: 'only the Host owner may configure executable Agents' }); return }
     try {
       if (req.method === 'GET') {
+        const started = performance.now()
         const [, appearanceIndex] = await Promise.all([profiles.reload?.(), service.appearance?.load()])
         const query = new URL(req.url, 'http://localhost').searchParams
         const sessionId = query.get('session_id')
         const configurationOnly = query.get('configuration') === '1'
+        const metadataOnly = query.get('metadata') === '1' && !configurationOnly && !query.has('skills')
         const agent = sessionId ? ctx.agents.get(sessionId) : undefined
         const binding = sessionId ? profiles.binding(sessionId) : undefined
         const storedRow = sessionId && !agent ? await readNativeSessionSummary(ctx, sessionId) : undefined
@@ -184,7 +186,10 @@ export function registerAgentApi(ctx, service) {
         const defaultPreference = configurationOnly && profile ? profiles.defaultModelFor?.(profile.id) : undefined
         const modelHint = configurationOnly ? defaultPreference?.model ?? profile?.defaultModel : selection?.provider === profileRoute(profile?.id) ? selection.model : undefined
         let models = [], modelError, defaultModelSelection
-        try { if (profile && available(profile)) models = await modelsFor(profile, catalog, modelHint) } catch (error) { modelError = error.message }
+        const modelStarted = performance.now()
+        try { if (!metadataOnly && profile && available(profile)) models = await modelsFor(profile, catalog, modelHint) } catch (error) { modelError = error.message }
+        const modelsMs = Math.round(performance.now()-modelStarted)
+        if (modelsMs >= 250) ctx.logger?.info?.('[kode-startup] agent-directory model-discovery ms=%d total_ms=%d type=%s', modelsMs, Math.round(performance.now()-started), profile?.type ?? 'none')
         if (configurationOnly && profile && models.length) {
           try { defaultModelSelection = resolveDefaultSelection(models, defaultPreference, profile.defaultModel) }
           catch (error) { modelError = error.message }
@@ -197,7 +202,7 @@ export function registerAgentApi(ctx, service) {
         const displaySelection = selectedModel ? { ...selection, model: selectedModel.id } : selection
         const fast = effectiveFast(fastState, selection, selectedModel)
         json(res, 200, { types: service.types ?? AGENT_TYPES, profiles: installed, defaultProfileId: configuredDefault?.id ?? installed.find(p => p.type === 'codex')?.id ?? installed[0]?.id, configuredDefaultProfileId: configuredDefault?.id ?? null, currentProfile: profile && available(profile) ? visibleProfile : null, unavailableRuntime: Boolean(profile && !available(profile)), binding: binding ? { profileId: binding.profile.id, name: visibleProfile.name, type: binding.profile.type } : null,
-          selectedProfileId, selection: displaySelection, defaultModelSelection, catalog, models, modelError, ...(fast === undefined ? {} : { fast }), ...(skills ? { skills: skills.skills, skillErrors: skills.errors } : {}),
+          selectedProfileId, selection: displaySelection, defaultModelSelection, catalog, models, modelError, ...(metadataOnly ? { modelsPending: true } : {}), ...(fast === undefined ? {} : { fast }), ...(skills ? { skills: skills.skills, skillErrors: skills.errors } : {}),
           canChangeAgent,
           workspace: agent?.session.header?.cwd, policy, supportedTypes: SUPPORTED_AGENT_TYPES })
         return

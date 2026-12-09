@@ -1,3 +1,4 @@
+import { readSessionList } from './session-list-read.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
 import { freshImportIdentity, savedImportIdentity } from './saved-session-state.js'
 import { savedSessionProfile } from './saved-session-profile.js'
@@ -41,8 +42,11 @@ export function backendProfile(key, config) {
   return { id: `kode-${key}`, name: key, type, executable: config.command, args: config.args ?? [], ...(config.default_model ? { defaultModel: config.default_model } : {}) }
 }
 export async function importBackendProfiles(client, profiles) {
+  const document = new BackendDocument(client, 'session-index')
+  // A migrated shared registry needs no legacy catalog scan on every startup.
+  if (profiles.usesSharedRegistry && (await document.read())?.gui) return
   const catalog = await client.call('/api/v1/messaging/workbench/catalog')
-  const document = new BackendDocument(client, 'session-index'), state = await document.read() ?? { version: 1 }
+  const state = await document.read() ?? { version: 1 }
   if (!state.gui) { state.gui = { tabs: catalog.tabs ?? [], endpoints: catalog.endpoints ?? [], session_titles: catalog.session_titles ?? {} }; await document.write(state) }
   // The shared registry already contains both desktop and dsh definitions.
   // Reimporting its own projection would create duplicate configuration owners.
@@ -143,7 +147,7 @@ async function updateNativeTab(client, catalog, state, binding, { agent, title, 
 }
 /** Reconcile persisted native identities without starting or resuming any Agent. */
 export async function syncNativeTabs(controller, client, profiles, signal) {
-  const { items } = await controller.list({}, signal)
+  const { items } = await readSessionList(controller, signal)
   const workspaces = await new BackendDocument(client, 'workspaces').read()
   const archived = new Set(workspaces?.global?.archivedSessionIds ?? [])
   const canonical = new Map()

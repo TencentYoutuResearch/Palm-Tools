@@ -16,8 +16,16 @@ export function registerSharedSessionApi(ctx, backend) {
         }
         const id = Number(query.get('id'))
         if (!Number.isSafeInteger(id) || id < 1) return send(400, { error: 'Session identity required' })
-        const value = await backend.call(`/api/v1/messaging/runtime/history?id=${id}`)
-        return send(200, value)
+        const from = query.has('from') ? Number(query.get('from')) : 0
+        if (!Number.isSafeInteger(from) || from < 0) return send(400, { error: 'Invalid history cursor' })
+        const wait = query.has('wait_ms') ? Number(query.get('wait_ms')) : 0
+        if (!Number.isSafeInteger(wait) || wait < 0 || wait > 10000) return send(400, { error: 'Invalid history wait' })
+        const stop = new AbortController(), cancel = () => stop.abort()
+        res.once('close', cancel)
+        try {
+          const value = await backend.call(`/api/v1/messaging/runtime/history?id=${id}${from ? `&from=${from}` : ''}${wait ? `&wait_ms=${wait}` : ''}`, undefined, stop.signal)
+          if (!res.destroyed) return send(200, value)
+        } finally { res.off('close', cancel) }
       }
       if (req.method !== 'POST') return send(405, { error: 'GET or POST required' })
       let body = ''
@@ -31,6 +39,6 @@ export function registerSharedSessionApi(ctx, backend) {
       }
       if (!['input', 'interrupt', 'answer', 'plan_response', 'model', 'mode'].includes(input.kind)) return send(400, { error: 'Unsupported session operation' })
       return send(200, await backend.call('/api/v1/messaging/runtime/command', { session_id: input.session_id, kind: input.kind, payload: input.payload, request_id: input.request_id ?? randomUUID() }))
-    } catch (error) { return send(400, { error: error.message }) }
+    } catch (error) { if (!res.destroyed) return send(400, { error: error.message }) }
   } })
 }
