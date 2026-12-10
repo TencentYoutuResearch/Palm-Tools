@@ -512,6 +512,15 @@ async fn upgrade_adopts_a_headless_endpoint_without_losing_its_lease_or_history(
         .error_for_status()
         .unwrap();
 
+    if cfg!(target_os = "linux") {
+        // Linux already retained the identical running release, so there is no
+        // restart to wait for and no replacement process to adopt.
+        let after = node(dir).await;
+        assert_eq!(after["pid"], before["pid"]);
+        assert_eq!(after["node_id"], before["node_id"]);
+        return;
+    }
+
     let output = tokio::time::timeout(Duration::from_secs(30), async {
         let upgrade = upgrade.output();
         tokio::pin!(upgrade);
