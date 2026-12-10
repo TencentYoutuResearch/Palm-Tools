@@ -160,7 +160,9 @@ body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5
 .kode-dispatch-receipt[data-state=done]{color:var(--dsw-alias-state-success-primary,#16a34a)}
 .kode-dispatch-receipt[data-state=error]{color:var(--dsw-alias-state-danger-primary,#d1453b)}
 .kode-dispatch-receipt button{border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:0 2px}
+.kode-internal-stack.is-user{align-items:flex-end}
 .kode-attachment-previews{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;margin-block:4px}
+.kode-attachment-previews[data-side=user]{justify-content:flex-end;text-align:right}
 .kode-attachment-image{border:1px solid var(--dsw-alias-border-l2,transparent);border-radius:10px;padding:0;overflow:hidden;background:var(--dsw-alias-bg-module-platform,transparent);cursor:zoom-in;line-height:0}
 .kode-attachment-image img{display:block;border-radius:9px}
 .kode-attachment-video{max-width:100%;border:1px solid var(--dsw-alias-border-l2,transparent);border-radius:10px;background:#000}

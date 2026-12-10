@@ -131,8 +131,9 @@
     }
     if (!sections.length && !attachments.length) return h(native,props)
     const node={...props.node,data:{...data,[field]:content}}
-    return h('div',{className:'kode-internal-stack'},
+    const userSide = props.node.kind === 'user'
+    return h('div',{className:`kode-internal-stack${userSide && !sections.length && attachments.length ? ' is-user' : ''}`},
       ...sections.map((section,index)=>h(InternalDisclosure,{key:index,section})),
       content.length>0 && h(native,{...props,node}),
-      attachments.length>0 && h(AttachmentPreviews,{attachments}))
+      attachments.length>0 && h(AttachmentPreviews,{attachments, ...(userSide ? { side: 'user' } : {})}))
   }

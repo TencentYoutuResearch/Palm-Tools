@@ -54,9 +54,10 @@
     document.body.append(dialog)
     dialog.showModal()
   }
-  function AttachmentPreviews({ attachments }) {
+  function AttachmentPreviews({ attachments, side }) {
     if (!attachments?.length) return null
-    return h('div', { className: 'kode-attachment-previews', 'aria-label': '附件预览' },
+    // A human message keeps the previews on its own side of the conversation.
+    return h('div', { className: 'kode-attachment-previews', 'aria-label': '附件预览', ...(side ? { 'data-side': side } : {}) },
       ...attachments.map(item => {
         const key = `${item.uploadId}/${item.name}`
         if (item.kind === 'file') {

@@ -3465,7 +3465,7 @@ test('the chat adapter strips attachment lines and appends the preview grid', ()
   const c = client()
   const path = 'Attached file: /var/folders/gg/T/kode-attachments/upload-1234/shot.png'
   const { tree } = internalTree(c, 'user', '这几个页面上面留了很多空白\n\n' + path)
-  const stack = findNode(tree, node => node.props?.className === 'kode-internal-stack')
+  const stack = findNode(tree, node => String(node.props?.className ?? '').split(/\s+/).includes('kode-internal-stack'))
   assert.ok(stack, 'the adapter wraps the node with previews')
   assert.ok(findNode(expand(stack), node => node.props?.className === 'kode-attachment-previews'))
   const nativeNode = findNode(stack, node => node.props?.node?.data?.content)
@@ -3473,4 +3473,19 @@ test('the chat adapter strips attachment lines and appends the preview grid', ()
   const text = nativeNode.props.node.data.content.map(block => block.text ?? '').join('')
   assert.doesNotMatch(text, /Attached file:|kode-attachments/)
   assert.match(text, /这几个页面上面留了很多空白/)
+})
+
+test('user photo previews stay on the user side, other nodes keep the default side', () => {
+  const c = client()
+  const path = 'Attached file: /var/folders/gg/T/kode-attachments/upload-1234/shot.png'
+  const user = internalTree(c, 'user', `测试下\n\n${path}`).tree
+  const userStack = findNode(user, node => String(node.props?.className ?? '').split(/\s+/).includes('kode-internal-stack'))
+  assert.match(userStack.props.className, /is-user/)
+  const userPreviews = findNode(expand(userStack), node => node.props?.className === 'kode-attachment-previews')
+  assert.equal(userPreviews.props['data-side'], 'user')
+  const context = internalTree(c, 'context', `系统提示\n\n${path}`).tree
+  const contextStack = findNode(context, node => String(node.props?.className ?? '').split(/\s+/).includes('kode-internal-stack'))
+  assert.doesNotMatch(contextStack.props.className, /is-user/)
+  assert.equal(findNode(expand(contextStack), node => node.props?.className === 'kode-attachment-previews').props['data-side'], undefined)
+  assert.match(source, /\.kode-attachment-previews\[data-side=user\]\{justify-content:flex-end/)
 })
