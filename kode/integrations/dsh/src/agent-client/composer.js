@@ -66,7 +66,8 @@
           setDispatchReceipt({ state: 'sending', name: target.name, node: target.node })
           void fetchHost('/api/kode/dispatch', {
             method: 'POST', credentials: 'same-origin',
-            headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: draft }),
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: draft, source_session: props.sessionId }),
           }, 'local')
             .then(async response => {
               const value = await parseHostJson(response)
@@ -74,7 +75,7 @@
               return value
             })
             .then(value => {
-              setDispatchReceipt({ state: 'done', name: value.target?.name ?? target.name, node: value.target?.node ?? target.node })
+              setDispatchReceipt({ state: value.reply_contract ? 'awaiting' : 'done', name: value.target?.name ?? target.name, node: value.target?.node ?? target.node })
               live.current.inputActions?.setDraft('')
             })
             .catch(error => setDispatchReceipt({ state: 'error', name: target.name, node: target.node, error: error.message }))
@@ -199,6 +200,7 @@
         h(IconPaperPlaneOutlineRegular, { size: 14, 'aria-hidden': true }),
         h('span', null, dispatchReceipt.state === 'sending' ? `正在派发给 ${dispatchReceipt.node} / ${dispatchReceipt.name}…`
           : dispatchReceipt.state === 'done' ? `已派发给 ${dispatchReceipt.node} / ${dispatchReceipt.name}`
+          : dispatchReceipt.state === 'awaiting' ? `已带回报契约派发给 ${dispatchReceipt.node} / ${dispatchReceipt.name}，结论回来后会通知`
           : `派发失败：${dispatchReceipt.error}`),
         dispatchReceipt.state !== 'sending' && h('button', { type: 'button', 'aria-label': '关闭', onClick: () => setDispatchReceipt(null) }, '×')),
       body)
