@@ -4,12 +4,14 @@
  * keep each caller's RPC identity and cancellation independent. */
 export function createModelCatalogReader() {
   const pending = new Map()
+  const catalogMethod = { '/api/models/catalog': 'models/catalog', '/api/session/modelCatalog': 'session/modelCatalog' }
   return async function read(input, init, host, send) {
-    if (init?.method !== 'POST' || typeof init.body !== 'string'
-      || new URL(input, 'http://localhost/').pathname !== '/api/session/modelCatalog') return send(input, init)
+    const pathname = init?.method === 'POST' && typeof init.body === 'string' ? new URL(input, 'http://localhost/').pathname : ''
+    const expectedMethod = catalogMethod[pathname]
+    if (!expectedMethod) return send(input, init)
     let envelope
     try { envelope = JSON.parse(init.body) } catch { return send(input, init) }
-    if (envelope?.type !== 'client-request' || envelope.method !== 'session/modelCatalog'
+    if (envelope?.type !== 'client-request' || envelope.method !== expectedMethod
       || typeof envelope.rpcId !== 'string') return send(input, init)
     init.signal?.throwIfAborted()
     const { rpcId, ...request } = envelope

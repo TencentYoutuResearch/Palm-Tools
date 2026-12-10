@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createModelCatalogReader } from '../packages/transport/model-catalog.js'
-const path = '/api/session/modelCatalog'
-const request = (rpcId, signal) => ({ method: 'POST', signal, body: JSON.stringify({ type: 'client-request', method: 'session/modelCatalog', rpcId, payload: { args: {} } }) })
+const path = '/api/models/catalog'
+const request = (rpcId, signal, method = 'models/catalog') => ({ method: 'POST', signal, body: JSON.stringify({ type: 'client-request', method, rpcId, payload: { args: {} } }) })
 const response = rpcId => new Response(JSON.stringify({ type: 'server-response', rpcId, result: { ok: true, value: { groups: [] } } }))
 test('concurrent identical native model catalog calls use one connection and preserve RPC identities', async () => {
   const read = createModelCatalogReader(), gate = Promise.withResolvers()
@@ -13,6 +13,7 @@ test('concurrent identical native model catalog calls use one connection and pre
   gate.resolve()
   assert.deepEqual(await Promise.all([a,b,c].map(async p => (await (await p).json()).rpcId)), ['one','two','three'])
   await read(path, request('new'), 'local', send); assert.equal(calls, 3, 'not a stale cache')
+  await read('/api/session/modelCatalog', request('legacy', undefined, 'session/modelCatalog'), 'ssh', send); assert.equal(calls, 4)
 })
 test('one discarded caller does not cancel another catalog reader', async () => {
   const read = createModelCatalogReader(), gate = Promise.withResolvers(), stop = new AbortController()

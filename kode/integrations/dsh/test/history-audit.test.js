@@ -6,7 +6,7 @@ import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { Session } from '@deepseek-ai/dsh-session'
+import { buildSessionHeader } from '@deepseek-ai/dsh-session'
 import { encodeHistoryArtifact } from '../src/native-history.js'
 test('history audit discovers newly created artifacts on each invocation and rejects corrupt history without changing it', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-history-audit-'))
@@ -15,7 +15,7 @@ test('history audit discovers newly created artifacts on each invocation and rej
   const run = () => promisify(execFile)(process.execPath, args)
   const add = async (id, events) => {
     const path = join(root, 'sessions', 'workspace', id); await mkdir(path, { recursive: true })
-    await writeFile(join(path, 'session.v4.jsonl.zstd'), encodeHistoryArtifact({ type: 'session', ...Session.create(id).header }, events))
+    await writeFile(join(path, 'session.v4.jsonl.zstd'), encodeHistoryArtifact({ type: 'session', ...buildSessionHeader(id) }, events))
   }
   try {
     await add('first', [])

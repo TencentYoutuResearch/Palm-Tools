@@ -11,7 +11,7 @@ import { createRequire } from 'node:module'
 import { buildAgentClient } from '../scripts/build-agent-client.js'
 
 const pluginRoot = fileURLToPath(new URL('..', import.meta.url))
-const DEFAULT_DSH_VERSION = '0.2.3-alpha.3'
+const DEFAULT_DSH_VERSION = '0.2.3-alpha.4'
 const tarCreateFlags = process.platform === 'darwin' ? ['--no-xattrs', '--no-mac-metadata'] : []
 const tarCreateEnv = { COPYFILE_DISABLE: '1' }
 export const DEPLOY_STEPS = ['connect', 'package', 'upload', 'runtime', 'dependencies', 'start', 'health', 'pair', 'save']

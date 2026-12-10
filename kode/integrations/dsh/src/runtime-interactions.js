@@ -1,4 +1,4 @@
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 /** Multiplex existing dsh human interactions across its UI and a paired phone.
  * Policy and audit remain in the original services. Only a private request
  * copy receives the cancellable UI-branch signal; callers are never mutated.

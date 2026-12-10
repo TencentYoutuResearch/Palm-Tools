@@ -9,7 +9,9 @@ const args = process.argv.slice(2), value = name => args[args.indexOf(name) + 1]
 if (!args.includes('--home') || !args.includes('--runtime-modules')) throw new Error('Expected --home <dsh-home> --runtime-modules <released-node_modules>')
 assertHistoryReaderSupport()
 const home = resolve(value('--home')), modules = resolve(value('--runtime-modules'))
-const { Session, KNOWN_SESSION_EVENT_TYPES } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session/lib/index.js')))
+const { KNOWN_SESSION_EVENT_TYPES, checkSessionLog } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session/lib/index.js')))
+const { ArraySessionData } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session-data/lib/index.js')))
+const { Session } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session-store/lib/index.js')))
 const { validateStoredEvents } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session-persistence/lib/index.js')))
 const { restoreReleasedV4Artifact } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session-format-v3-to-v4/lib/index.js')))
 let scanned = 0, changedDuringRead = 0
@@ -29,7 +31,7 @@ for (const workspace of await readdir(join(home, 'sessions'), { withFileTypes: t
       const inheritedEventCount = header.isSeeded ? events.findLastIndex(e => e.type === 'session/end-seed' && e.data?.inherited === true) : 0
       validateStoredEvents(header, structuredClone(events))
       restoreReleasedV4Artifact({ header, events, inheritedEventCount }, KNOWN_SESSION_EVENT_TYPES)
-      Session.create(header.id, events, header, inheritedEventCount)
+      Session.fromData(new ArraySessionData(checkSessionLog(header.id, header, events, inheritedEventCount, 'snapshot')), { mode: 'create' })
       const inbox = repairNativeInboxSplices(events)
       if (inbox.changes.length) throw new Error(`Invalid persisted inbox splice; repair required at seq ${inbox.changes[0].seq}`)
       if ((await stat(path)).mtimeMs !== before.mtimeMs) changedDuringRead++
