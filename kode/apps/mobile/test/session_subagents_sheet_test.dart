@@ -382,4 +382,61 @@ void main() {
       expect(find.byKey(const ValueKey('9')), findsOneWidget);
     },
   );
+
+  test('child sessions share the archive filter, turn floor and real activity', () {
+    final parent = _session(7, 'Main');
+    final sessions = [
+      parent,
+      _session(8, 'Old', extra: {
+        'parent_session_id': 7,
+        'child_started_at': 900,
+        'child_last_active_at': 1500,
+        'child_recent_floor': 2000,
+      }),
+      _session(9, 'Prev', extra: {
+        'parent_session_id': 7,
+        'child_started_at': 2100,
+        'child_last_active_at': 2500,
+        'child_recent_floor': 2000,
+      }),
+      _session(10, 'Archived', extra: {
+        'parent_session_id': 7,
+        'child_started_at': 3300,
+        'child_last_active_at': 3400,
+        'child_recent_floor': 2000,
+        'child_archived': true,
+      }),
+      _session(11, 'Running', extra: {
+        'parent_session_id': 7,
+        'status': 'busy',
+        'child_started_at': 800,
+        'child_recent_floor': 2000,
+      }),
+    ];
+    final items = subagentItemsFor(parent, 7, sessions);
+    expect(items.map((i) => i.key).toList(), ['session:11', 'session:9']);
+    expect(items.first.archived, isFalse);
+    expect(sessions[3].childArchived, isTrue);
+    expect(sessions[2].childStartedAt, 2100);
+    expect(sessions[2].childLastActiveAt, 2500);
+    expect(sessions[2].childRecentFloor, 2000);
+    expect(sessions[2].copyWith(title: 'Renamed').childStartedAt, 2100);
+    final finished = items.lastWhere((i) => i.key == 'session:9');
+    expect(subagentElapsed(finished, DateTime.fromMillisecondsSinceEpoch(2500)), '0s');
+    const unknown = SubagentItem(key: 'session:12', title: 'No activity', kind: 'helper', status: 'completed');
+    expect(subagentElapsed(unknown, DateTime.now()), '—');
+    const startedOnly = SubagentItem(key: 'session:13', title: 'Started only', kind: 'helper', status: 'completed', startedAt: 1000);
+    expect(subagentElapsed(startedOnly, DateTime.now()), '—', reason: 'a start without a last activity cannot be timed');
+    // Without a turn boundary the dock stays conservative.
+    final unscoped = subagentItemsFor(parent, 7, [
+      parent,
+      for (final row in sessions.skip(1))
+        _session(row.id, row.title, extra: {
+          'parent_session_id': 7,
+          if (row.childStartedAt != null) 'child_started_at': row.childStartedAt,
+          if (row.childArchived) 'child_archived': true,
+        }),
+    ]);
+    expect(unscoped.map((i) => i.key).toList(), ['session:11', 'session:9', 'session:8']);
+  });
 }

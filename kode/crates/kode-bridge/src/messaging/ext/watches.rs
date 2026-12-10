@@ -310,6 +310,12 @@ async fn follow(hub: &Arc<Hub>, state: &mut Dispatcher, cursor: &mut u64) -> any
 }
 
 fn observe(hub: &Hub, state: &mut Dispatcher, session: u64, topic: &str, payload: &Value) {
+    // Defense in depth: legacy ext_events rows, or a projector on an older
+    // build, may still carry a lifecycle exit. Skip it before task/relay
+    // observers can turn it into a message to the bot's main conversation.
+    if super::watch_spec::is_lifecycle_exit(topic, payload) {
+        return;
+    }
     let gateway = &hub.ext;
     let payload = if session == 0 {
         payload.clone()
@@ -601,7 +607,7 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
                 let child = uuid.clone().unwrap_or_else(|| format!("kode:runtime:gui:{session}"));
                 crate::messaging::session_tree::link(
                     &hub.store,
-                    crate::messaging::session_tree::Link { child: &child, child_id: Some(session), parent: &main.session_id, parent_id: None, kind: "watch", title: &spec.name },
+                    crate::messaging::session_tree::Link { child: &child, child_id: Some(session), child_node_id: None, parent: &main.session_id, parent_id: None, kind: "watch", title: &spec.name },
                 );
             }
             store.run_started(&run_id, session, uuid.as_deref())?;

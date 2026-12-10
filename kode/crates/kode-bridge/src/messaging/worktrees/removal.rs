@@ -324,7 +324,10 @@ pub(super) fn remove(
                     // to Git's own removal so no intent is left unrecoverable.
                     tracing::debug!(%rename_error, "rename-aside failed; removing in place");
                     let mut args = vec!["worktree", "remove"];
-                    if force == Force::All && worktree.dirty {
+                    // `Force::Ignored` may discard ignored files only; the
+                    // preconditions above already proved there is no local
+                    // work to lose. Plain git removal refuses ignored files.
+                    if force == Force::Ignored || (force == Force::All && worktree.dirty) {
                         args.push("--force");
                     }
                     args.push(&intent.path);

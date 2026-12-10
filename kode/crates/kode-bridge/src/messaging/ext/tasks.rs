@@ -403,7 +403,7 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
         if let Some(main) = crate::messaging::bots::roster(hub).ok().and_then(|(_, roster)| roster.bots.into_iter().find(|b| b.id == task.bot)).and_then(|bot| bot.main_session) {
             crate::messaging::session_tree::link(
                 &hub.store,
-                crate::messaging::session_tree::Link { child: &session.session_id, child_id: task.session_id, parent: &main.session_id, parent_id: None, kind: "subtask", title: &task.title },
+                crate::messaging::session_tree::Link { child: &session.session_id, child_id: task.session_id, child_node_id: None, parent: &main.session_id, parent_id: None, kind: "subtask", title: &task.title },
             );
         }
         task.session_uuid = Some(session.session_id);
@@ -427,6 +427,11 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
     sync_dependency_state(hub, &mut task);
     task.updated = now;
     store.save_task(&task)?;
+    if matches!(task.status.as_str(), "done" | "cancelled") {
+        if let Err(error) = crate::messaging::session_lifecycle::note_task_finished(hub, task.session_uuid.as_deref(), task.session_id) {
+            tracing::debug!(%error, "task completion signal skipped");
+        }
+    }
     if task.status == BotTaskStatus::NeedsUser.as_str()
         && (was != BotTaskStatus::NeedsUser.as_str() || input.id.is_none())
     {
@@ -639,7 +644,13 @@ pub(crate) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
 
 pub(super) async fn change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(change): Json<Change>) -> Result<Json<Value>> {
     super::admin(&hub, &h)?;
-    Ok(Json(apply_change(&hub, change)?))
+    let applied = apply_change(&hub, change)?;
+    // A closed task finishes its bound session right away; the same plan,
+    // cascade and release effects as the background pass handle the rest.
+    if matches!(applied["task"]["status"].as_str(), Some("done" | "cancelled")) {
+        crate::messaging::session_lifecycle::settle_after_completion(&hub).await;
+    }
+    Ok(Json(applied))
 }
 
 #[cfg(test)]

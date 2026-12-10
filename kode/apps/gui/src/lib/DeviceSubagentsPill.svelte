@@ -15,6 +15,7 @@
     type SubagentRecord,
     childSessionsOf,
     subagentEntries,
+    visibleChildSessions,
   } from './subagents'
 
   type Props = {
@@ -33,7 +34,7 @@
   let open = $state(false)
   let selected = $state<SubagentEntry | null>(null)
   let now = $state(Date.now())
-  let entries = $derived(subagentEntries(childSessionsOf(session, sessions), subagents ?? session.subagents ?? []))
+  let entries = $derived(subagentEntries(visibleChildSessions(childSessionsOf(session, sessions)), subagents ?? session.subagents ?? []))
   let sessionEntries = $derived(entries.filter((entry) => entry.type === 'session'))
   let cliSubagentEntries = $derived(entries.filter((entry) => entry.type === 'subagent'))
   let runningSessions = $derived(sessionEntries.filter(isActiveEntry).length)
@@ -48,7 +49,7 @@
         ]
       : [
           { key: 'active', label: tr('devices.subagents.active'), rows: entries.filter(isActiveEntry) },
-          { key: 'done', label: tr('devices.subagents.done'), rows: entries.filter((entry) => !isActiveEntry(entry)) },
+          { key: 'done', label: tr('devices.subagents.status.completed'), rows: entries.filter((entry) => !isActiveEntry(entry)) },
         ].filter((group) => group.rows.length > 0),
   )
   let sessionPillLabel = $derived(

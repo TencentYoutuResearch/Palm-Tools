@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import type { ChildSession } from '../src/lib/subagents.ts'
 import {
   childSessionsOf,
   entryElapsed,
@@ -8,6 +9,7 @@ import {
   reportOf,
   subagentEntries,
   subagentsFromEvents,
+  visibleChildSessions,
 } from '../src/lib/subagents.ts'
 
 test('direct child sessions and CLI subagents preserve distinct types without duplicates, running first', () => {
@@ -39,10 +41,28 @@ test('direct child sessions and CLI subagents preserve distinct types without du
 test('elapsed time ticks for running entries and freezes for finished ones', () => {
   assert.equal(formatSubagentElapsed(306_000), '5m 6s')
   assert.equal(formatSubagentElapsed(3_700_000), '1h 1m')
-  const [running] = subagentEntries([], [{ id: 'a', title: 'A', status: 'working', started_at: 0 }])
-  assert.equal(entryElapsed(running, 42_000), '42s')
-  const [done] = subagentEntries([], [{ id: 'b', title: 'B', status: 'completed', started_at: 0, updated_at: 5_000 }])
+  const [running] = subagentEntries([], [{ id: 'a', title: 'A', status: 'working', started_at: 1_000 }])
+  assert.equal(entryElapsed(running, 43_000), '42s')
+  const [done] = subagentEntries([], [{ id: 'b', title: 'B', status: 'completed', started_at: 1_000, updated_at: 6_000 }])
   assert.equal(entryElapsed(done, 99_000), '5s')
+  const [unknown] = subagentEntries([{ id: 3, title: 'C', status: 'idle', parent_session_id: 1 }])
+  assert.equal(entryElapsed(unknown, 99_000), '—', 'no real activity is not a zero-second duration')
+  const [finished] = subagentEntries([{ id: 4, title: 'D', status: 'idle', parent_session_id: 1, child_started_at: 1_000 }])
+  assert.equal(entryElapsed(finished, 99_000), '—', 'a start without a last activity cannot be timed')
+  const [measured] = subagentEntries([{ id: 5, title: 'E', status: 'idle', parent_session_id: 1, child_started_at: 1_000, child_last_active_at: 6_000 }])
+  assert.equal(entryElapsed(measured, 99_000), '5s')
+})
+
+test('visible child sessions share the archive filter, turn floor and running exemption', () => {
+  const children: ChildSession[] = [
+    { id: 2, title: 'Old', status: 'idle', parent_session_id: 1, child_started_at: 900, child_last_active_at: 1500, child_recent_floor: 2000 },
+    { id: 3, title: 'Prev', status: 'idle', parent_session_id: 1, child_started_at: 2100, child_last_active_at: 2500, child_recent_floor: 2000 },
+    { id: 4, title: 'Archived', status: 'idle', parent_session_id: 1, child_started_at: 3300, child_recent_floor: 2000, child_archived: true },
+    { id: 5, title: 'Running', status: 'busy', parent_session_id: 1, child_started_at: 800, child_recent_floor: 2000 },
+    { id: 6, title: 'No activity', status: 'idle', parent_session_id: 1, child_recent_floor: 2000 },
+  ]
+  assert.deepEqual(visibleChildSessions(children).map((row) => row.id), [3, 5, 6], 'archived and older children stay out of the dock')
+  assert.deepEqual(visibleChildSessions(children.map((row) => ({ ...row, child_recent_floor: undefined }))).map((row) => row.id), [2, 3, 5, 6], 'no turn boundary is conservative')
 })
 
 test('local sessions derive subagents from annotated Task calls', () => {

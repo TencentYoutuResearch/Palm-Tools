@@ -352,7 +352,13 @@ async fn save_workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path
     if key == "agents" {
         return Ok(Json(tokio::task::spawn_blocking(move || { let _gate=hub.gate.lock(); super::agents::save(&hub,update.expected_revision,update.value) }).await.map_err(anyhow::Error::from)??));
     }
-    Ok(Json(hub.store.save_document(&key, update.expected_revision, update.value)?))
+    let saved = hub.store.save_document(&key, update.expected_revision, update.value)?;
+    // dsh's archive-session writes `workspaces` directly; children of a newly
+    // archived parent must not wait for the idle timeout or the hourly pass.
+    if key == "workspaces" {
+        super::session_lifecycle::settle_after_completion(&hub).await;
+    }
+    Ok(Json(saved))
 }
 async fn agent_catalog(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<super::agents::Catalog>> {
     admin(&hub,&h)?;
@@ -685,7 +691,17 @@ async fn send(
             .map_err(|error| Error(error.0, error.1))?,
         None => vec![],
     };
-    Ok(Json(hub.send_with_images(&source, req, images)?))
+    let reply = req.in_reply_to.clone();
+    let content = req.content.clone();
+    let sent = hub.send_with_images(&source, req, images)?;
+    // A child's "状态：完成" reply is a completion signal: mark it done and
+    // let the existing cascade/release chain run immediately.
+    let done = super::session_lifecycle::mark_done_on_completion(&hub, &source, &content, reply.as_deref())
+        .unwrap_or_else(|error| { tracing::debug!(%error, "completion signal skipped"); false });
+    if done {
+        super::session_lifecycle::settle_after_completion(&hub).await;
+    }
+    Ok(Json(sent))
 }
 async fn message(
     State(hub): State<Arc<Hub>>,
@@ -874,7 +890,9 @@ async fn runtime_sessions(
     if matches!(query.runtimes_only.as_deref(), Some("1" | "true")) {
         return Ok(Json(json!({"sessions": [], "runtimes": runtimes})));
     }
-    let mut result = json!({"sessions":ctx.runtimes.snapshots_for(query.runtime.as_deref()).into_iter().map(|mut s|s["dto"].take()).collect::<Vec<_>>(),"runtimes":runtimes});
+    let mut snapshots = ctx.runtimes.snapshots_for(query.runtime.as_deref());
+    super::project_ctx_sessions(&ctx, &mut snapshots);
+    let mut result = json!({"sessions":snapshots.into_iter().map(|mut s|s["dto"].take()).collect::<Vec<_>>(),"runtimes":runtimes});
     super::filter_visible_runtime_sessions(&mut result, &hub.store.document("workspaces")?);
     Ok(Json(result))
 }

@@ -1823,6 +1823,11 @@ export type AccountDeviceSession = {
   /** Session that started this one, and how (`helper` | `subtask` | `watch`). */
   parent_session_id?: number | null
   child_kind?: string | null
+  /** Shared child-session projection: real activity, archive state, turn floor. */
+  child_started_at?: number
+  child_last_active_at?: number
+  child_recent_floor?: number
+  child_archived?: boolean
   /** Children the session's Agent runs in-process. */
   subagents?: SubagentRecord[] | null
 }

@@ -1747,3 +1747,92 @@ async fn step_up_approval_releases_exactly_the_recorded_action() {
     let (_, rejected) = tasks(&s, json!({"action":"reject","id":id,"note":"先不动"})).await;
     assert_eq!(rejected["task"]["payload"]["pending_action"]["approved"], false);
 }
+
+/// dsh's own `kode_sessions_create` writes the relation through the link
+/// action. No registration of the child is needed, retries are idempotent and
+/// the board task's subtask link upgrades it without creating a second row.
+#[tokio::test]
+async fn dsh_created_children_are_linked_in_the_shared_store() {
+    let s = server().await;
+    let http = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/session-tools/call", s.url);
+    let call = |arguments: Value| json!({
+        "caller_session": "session-caller",
+        "name": "kode_sessions_link",
+        "arguments": arguments,
+    });
+    let link: Value = http.post(&url).bearer_auth(ADMIN)
+        .json(&call(json!({"node_id":"ext-test","session_id":"session-helper","title":"Feat-Helper"})))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(link["kind"], "helper");
+    assert_eq!(link["parent"], "session-caller");
+    let tree = s.hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+    assert_eq!(tree["value"]["links"]["session-helper"]["kind"], "helper", "{tree}");
+    assert_eq!(tree["value"]["links"]["session-helper"]["parent"], "session-caller", "{tree}");
+    assert_eq!(tree["value"]["links"]["session-helper"]["child_node_id"], Value::Null, "local children need no node id");
+    let again: Value = http.post(&url).bearer_auth(ADMIN)
+        .json(&call(json!({"node_id":"ext-test","session_id":"session-helper","title":"Feat-Helper"})))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(again["revision"], tree["revision"], "a retried link writes nothing");
+
+    // The remote shape is accepted without needing the session to exist.
+    let remote: Value = http.post(&url).bearer_auth(ADMIN)
+        .json(&call(json!({"node_id":"node-b","session_id":"session-remote","title":"Feat-Remote"})))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(remote["child"], "node-b:session-remote");
+    assert_eq!(s.hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap()["value"]["links"]["node-b:session-remote"]["child_node_id"], "node-b");
+
+    // A board task upgrades the same child to a subtask of the bot's main session.
+    let bots = s.hub.store.document("bots").unwrap();
+    s.hub.store.save_document("bots", bots["revision"].as_u64().unwrap(), json!({
+        "bots": [{"id":"bot_pm","name":"PM","backend_key":"tclaude","main_session":{"runtime":"dsh","session_id":"session-bot-main"}}],
+        "default_bot": "bot_pm"
+    })).unwrap();
+    let subtask: Value = http.post(&url).bearer_auth(ADMIN)
+        .json(&call(json!({"node_id":"ext-test","session_id":"session-subtask","title":"Feat-Task","kind":"subtask"})))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(subtask["kind"], "subtask");
+    let task = serde_json::from_value(json!({
+        "bot":"bot_pm","title":"Feat-Task","session":{"runtime":"dsh","session_id":"session-subtask"}
+    })).unwrap();
+    assert!(super::tasks::apply_change(&s.hub, super::tasks::Change::Upsert { task }).is_ok());
+    let tree = s.hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+    assert_eq!(tree["value"]["links"]["session-subtask"]["kind"], "subtask", "{tree}");
+    assert_eq!(tree["value"]["links"]["session-subtask"]["parent"], "session-bot-main", "{tree}");
+    assert_eq!(tree["value"]["links"].as_object().unwrap().len(), 3, "one row per child: {tree}");
+}
+
+/// An archived/released session's process exit is housekeeping. The `关注`
+/// watch on `session.exited` must stay quiet for it, but still fire for a
+/// genuine user/CLI exit.
+#[tokio::test]
+async fn lifecycle_exits_do_not_notify_watches_but_real_exits_do() {
+    let s = server().await;
+    let work = tempfile::tempdir().unwrap();
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
+    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    watches(&s, json!({"action":"upsert","bot":kit_id,"spec":{"name":"Endings","on":{"topic":"session.exited"},"do":"Report the ending.","policy":{"coalesce_secs":0,"notify":"never"}}})).await;
+    let id = 7u64;
+    // `release_processes` → delete_session_with_reason emits this on the bus,
+    // then the GUI publishes the exited DTO as `session.updated`.
+    s.ctx.bus.emit(crate::EventEnvelope::new(id, "session.exited",
+        json!({"exit_code":null,"reason":"lifecycle"})));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    s.ctx.bus.emit(crate::EventEnvelope::new(id, "session.updated", json!({"status":"exited"})));
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    let quiet: Value = reqwest::Client::new()
+        .get(format!("{}/api/v1/messaging/workbench/watches", s.url)).bearer_auth(ADMIN)
+        .send().await.unwrap().json().await.unwrap();
+    assert!(quiet["runs"].as_array().unwrap().is_empty(), "a lifecycle release must not notify: {quiet}");
+    let events = s.hub.ext.store.events(0, None, None, 100).unwrap();
+    assert!(!events.iter().any(|e| e.kind == "session.exited"), "no exit event is derived: {events:?}");
+
+    s.hub.ext.append(id, "session.exited", json!({"title":"Commit Code","cwd":"/w"})).unwrap();
+    let view = until(&s, "the real exit to wake the watch", |v| {
+        v["runs"].as_array().unwrap().iter().any(|r| r["trigger"]["events"].as_array().unwrap().iter()
+            .any(|e| e["topic"] == "session.exited"))
+    }).await;
+    assert_eq!(view["runs"].as_array().unwrap().len(), 1, "{view}");
+    assert!(view["runs"][0]["trigger"]["events"].as_array().unwrap().iter()
+        .any(|e| e["summary"].as_str().unwrap_or_default().contains("会话「Commit Code」结束了")), "{view}");
+}

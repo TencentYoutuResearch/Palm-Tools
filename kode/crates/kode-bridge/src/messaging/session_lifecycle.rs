@@ -110,13 +110,60 @@ pub fn transition(from: State, to: State) -> Result<State> {
     Ok(to)
 }
 
+/// Where a session's worktree stands. "Uncommitted/unpushed work" and
+/// "already merged" are distinct states: one bool cannot tell an unmerged
+/// checkout from a merged one (or a merged one that still has local edits).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeState {
+    /// Work only exists here; the session must not be closed.
+    #[default]
+    Unmerged,
+    /// Local uncommitted or unpushed work: never close, only remind.
+    Dirty,
+    /// `synced` / `clean` / `merged*` / `cleanable`: the work reached the base,
+    /// so closing the session and cleaning up the checkout is safe.
+    Merged,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Worktree {
     pub path: String,
-    pub merged: bool,
+    pub state: WorktreeState,
+    /// Evidence behind `WorktreeState::Dirty`, kept for the decision trace.
     pub dirty: bool,
     pub unpushed: bool,
+}
+impl Worktree {
+    pub fn merged(&self) -> bool {
+        self.state == WorktreeState::Merged && !self.dirty && !self.unpushed
+    }
+}
+
+/// Map one `worktrees::scan` row onto the lifecycle decision core. Every
+/// lifecycle value that means "its work lives on in the base" counts as merged,
+/// including the most settled `synced` and `clean` (see
+/// `docs/arch/worktree-lifecycle.md`). Local changes always win over that.
+pub fn worktree_from_scan_row(row: &Value) -> Worktree {
+    let dirty = row["dirty"] == true || row["dirty_count"].as_u64().unwrap_or(0) > 0;
+    let unpushed = row["unpushed_count"].as_u64().unwrap_or(0) > 0;
+    let merged = matches!(
+        row["lifecycle"].as_str(),
+        Some("merged" | "merged_pending_sync" | "cleanable" | "synced" | "clean")
+    );
+    Worktree {
+        path: row["path"].as_str().unwrap_or_default().into(),
+        state: if dirty || unpushed {
+            WorktreeState::Dirty
+        } else if merged {
+            WorktreeState::Merged
+        } else {
+            WorktreeState::Unmerged
+        },
+        dirty,
+        unpushed,
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,7 +198,7 @@ impl Session {
     pub fn protected(&self) -> bool {
         self.pending_question
             || self.pending_plan
-            || self.worktree.as_ref().is_some_and(|w| w.dirty || w.unpushed)
+            || self.worktree.as_ref().is_some_and(|w| w.dirty || w.unpushed || w.state == WorktreeState::Dirty)
     }
     pub fn duplicate_key(&self) -> (String, String, String, String) {
         (
@@ -307,8 +354,8 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
                 }
                 archived.insert(s.id.clone());
                 push(&mut actions, &mut counts, action(ActionKind::Archive, "cascade", &s.id, "parent archived or task done/cancelled"));
-                if let Some(w) = s.worktree.as_ref().filter(|w| w.merged) {
-                    let mut item = action(ActionKind::CleanupWorktree, "worktree", &s.id, "merged worktree");
+                if let Some(w) = s.worktree.as_ref().filter(|w| w.merged()) {
+                    let mut item = action(ActionKind::CleanupWorktree, "worktree", &s.id, "merged or settled worktree");
                     item.alias_of = Some(w.path.clone());
                     push(&mut actions, &mut counts, item);
                 }
@@ -328,11 +375,19 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
                 }
                 continue;
             }
+            // A session that reported completion is done even while its
+            // process is still up; reuse the release path instead of waiting
+            // a full idle timeout (or forever, since `Done` is not `Active`).
+            let finished = s.state == State::Done;
             if s.online
-                && matches!(s.state, State::Active)
-                && now.saturating_sub(s.updated_at) >= policy.idle_timeout_ms()
+                && (finished || (matches!(s.state, State::Active) && now.saturating_sub(s.updated_at) >= policy.idle_timeout_ms()))
             {
-                push(&mut actions, &mut counts, action(ActionKind::ReleaseProcess, "idle_release", &s.id, "idle timeout: stop the agent process, keep the transcript"));
+                let (category, reason) = if finished {
+                    ("done_release", "session finished: stop the agent process, keep the transcript")
+                } else {
+                    ("idle_release", "idle timeout: stop the agent process, keep the transcript")
+                };
+                push(&mut actions, &mut counts, action(ActionKind::ReleaseProcess, category, &s.id, reason));
             }
         }
         // Stale finished sessions are archived (never deleted) after the
@@ -400,7 +455,7 @@ fn safe_to_close(s: &Session) -> bool {
     !s.protected()
         && s.worktree
             .as_ref()
-            .is_none_or(|w| w.merged && !w.dirty && !w.unpushed)
+            .is_none_or(|w| w.merged())
 }
 
 /// Keep the newest GUI registration of (title, backend, cwd, native id);
@@ -533,13 +588,15 @@ pub fn apply(
     }
     let mut next = states.clone();
     for item in &planned.actions {
+        let from = next.get(&item.session_id).map(|r| r.state).unwrap_or_default();
         let to = match item.kind {
+            // `Done → Idle` is not a valid transition; keep the finished state.
+            ActionKind::ReleaseProcess if from == State::Done => continue,
             ActionKind::ReleaseProcess => State::Idle,
             ActionKind::Archive => State::Archived,
             ActionKind::Purge if mode.purges() => State::Purged,
             _ => continue,
         };
-        let from = next.get(&item.session_id).map(|r| r.state).unwrap_or_default();
         let to = transition(from, to)?;
         next.insert(
             item.session_id.clone(),
@@ -686,13 +743,54 @@ mod tests {
         let mut plan_pending = session("p");
         plan_pending.pending_plan = true;
         let mut dirty = session("d");
-        dirty.worktree = Some(Worktree { path: "/tmp/wt".into(), merged: false, dirty: true, unpushed: false });
+        dirty.worktree = Some(Worktree { path: "/tmp/wt".into(), state: WorktreeState::Dirty, dirty: true, unpushed: false });
         let mut unpushed = session("u");
-        unpushed.worktree = Some(Worktree { path: "/tmp/wt2".into(), merged: true, dirty: false, unpushed: true });
+        unpushed.worktree = Some(Worktree { path: "/tmp/wt2".into(), state: WorktreeState::Dirty, dirty: false, unpushed: true });
         let planned = plan(&[question, plan_pending, dirty, unpushed], &policy(), now, Mode::Apply);
         assert_eq!(planned.counts.get("protected"), Some(&4));
         assert!(!planned.actions.iter().any(|a| matches!(a.kind, ActionKind::ReleaseProcess | ActionKind::Archive)));
         assert!(planned.actions.iter().all(|a| a.kind == ActionKind::Remind));
+    }
+
+    #[test]
+    fn settled_worktree_lifecycles_are_not_treated_as_unmerged() {
+        // `synced` (primary checkout has the work) and `clean` (nothing was
+        // ever committed here) are the most settled values; the older merged*
+        // values describe how the work got back into the base.
+        for lifecycle in ["synced", "clean", "merged", "merged_pending_sync", "cleanable"] {
+            let row = json!({"path":"/tmp/wt","lifecycle":lifecycle,"dirty":false,"dirty_count":0,"unpushed_count":0});
+            let worktree = worktree_from_scan_row(&row);
+            assert_eq!(worktree.state, WorktreeState::Merged, "{lifecycle}");
+            assert!(worktree.merged(), "{lifecycle}");
+            let mut parent = session("parent");
+            parent.state = State::Archived;
+            let mut child = session("child");
+            child.parent_id = Some("parent".into());
+            child.worktree = Some(worktree);
+            let planned = plan(&[parent, child], &policy(), 1_000, Mode::Apply);
+            assert!(planned.actions.iter().any(|a| a.kind == ActionKind::Archive && a.category == "cascade"), "{lifecycle}: {planned:?}");
+            assert!(planned.actions.iter().any(|a| a.kind == ActionKind::CleanupWorktree), "{lifecycle}: {planned:?}");
+            assert!(!planned.actions.iter().any(|a| a.kind == ActionKind::Remind), "{lifecycle} must not be protected: {planned:?}");
+        }
+        // Unfinished work and local changes still protect the session.
+        for lifecycle in ["active", "pushed", "mr_open"] {
+            let row = json!({"path":"/tmp/wt","lifecycle":lifecycle});
+            assert_eq!(worktree_from_scan_row(&row).state, WorktreeState::Unmerged, "{lifecycle}");
+        }
+        for (field, value) in [("dirty", json!(true)), ("dirty_count", json!(2)), ("unpushed_count", json!(3))] {
+            let row = json!({"path":"/tmp/wt","lifecycle":"synced", field: value});
+            let worktree = worktree_from_scan_row(&row);
+            assert_eq!(worktree.state, WorktreeState::Dirty, "{field}");
+            assert!(!worktree.merged(), "{field}");
+            let mut child = session("child");
+            child.parent_id = Some("parent".into());
+            child.worktree = Some(worktree);
+            let mut parent = session("parent");
+            parent.state = State::Archived;
+            let planned = plan(&[parent, child], &policy(), 1_000, Mode::Apply);
+            assert!(planned.actions.iter().any(|a| a.kind == ActionKind::Remind), "{field}: {planned:?}");
+            assert!(!planned.actions.iter().any(|a| matches!(a.kind, ActionKind::Archive | ActionKind::CleanupWorktree)), "{field}: {planned:?}");
+        }
     }
 
     #[test]
@@ -701,7 +799,7 @@ mod tests {
         parent.task_status = Some("done".into());
         let mut child = session("child");
         child.parent_id = Some("parent".into());
-        child.worktree = Some(Worktree { path: "/tmp/merged".into(), merged: true, ..Default::default() });
+        child.worktree = Some(Worktree { path: "/tmp/merged".into(), state: WorktreeState::Merged, ..Default::default() });
         let mut grandchild = session("grandchild");
         grandchild.parent_id = Some("child".into());
         let planned = plan(&[parent, child, grandchild], &policy(), 1_000, Mode::Apply);
@@ -914,6 +1012,133 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn done_sessions_release_their_process_without_an_idle_timeout() {
+        let now = 1_000;
+        let mut done = session("done");
+        done.state = State::Done;
+        let planned = plan(&[done.clone()], &policy(), now, Mode::Apply);
+        assert_eq!(planned.counts.get("done_release"), Some(&1), "{planned:?}");
+        assert!(planned.actions.iter().any(|a| a.kind == ActionKind::ReleaseProcess));
+        let states = BTreeMap::from([("done".into(), StateRow { state: State::Done, state_changed_at: now, alias_of: None })]);
+        assert_eq!(apply(&states, &planned, now, Mode::Apply).unwrap(), states, "releasing a done session keeps its state");
+        assert!(has_work(&planned));
+    }
+
+    #[tokio::test]
+    async fn mark_done_never_resurrects_archived_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(super::super::Config {
+            node_id: "mark-done-test".into(), database: dir.path().join("backend.sqlite"), peers: vec![],
+        }, &ctx).unwrap();
+        let document = hub.store.document(DOCUMENT).unwrap();
+        hub.store.save_document(DOCUMENT, document["revision"].as_u64().unwrap(), states_to_value(&BTreeMap::from([
+            ("archived".into(), StateRow { state: State::Archived, state_changed_at: 1, alias_of: Some("keeper".into()) }),
+        ]))).unwrap();
+        assert!(!mark_done(&hub, &["archived".into()]).unwrap());
+        let revision = hub.store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap();
+        assert!(!mark_done(&hub, &["archived".into()]).unwrap(), "idempotent for an archived record");
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap(), revision);
+        let states = state_document(&hub.store.document(DOCUMENT).unwrap()["value"]);
+        assert_eq!(states["archived"].state, State::Archived, "archived rows must not become active again");
+        assert_eq!(states["archived"].alias_of.as_deref(), Some("keeper"));
+        assert!(mark_done(&hub, &["active".into()]).unwrap(), "an unfinished session can be marked done");
+        assert_eq!(state_document(&hub.store.document(DOCUMENT).unwrap()["value"])["active"].state, State::Done);
+    }
+
+    #[tokio::test]
+    async fn completion_reply_marks_the_child_done_and_drives_the_existing_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(super::super::Config {
+            node_id: "completion-test".into(), database: dir.path().join("backend.sqlite"), peers: vec![],
+        }, &ctx).unwrap();
+        let register = |id: &str| hub.store.register(super::super::model::RegisterRequest {
+            session_id: id.into(), title: id.into(), runtime: "dsh".into(), owner_token: None,
+        });
+        register("parent").unwrap();
+        register("child").unwrap();
+        let tree = hub.store.document("session-tree").unwrap();
+        hub.store.save_document("session-tree", tree["revision"].as_u64().unwrap(),
+            json!({"version":1,"links":{"child":{"parent":"parent","kind":"helper","title":"调研","created":1}}})).unwrap();
+        let address = |id: &str| super::super::model::Address { node_id: hub.node_id().into(), session_id: id.into() };
+        let assignment = hub.send("parent", super::super::model::SendRequest {
+            source: None, target: address("child"), content: "请调研".into(), title: None,
+            idempotency_key: "assign-1".into(), in_reply_to: None, interrupt: false, ttl_seconds: 86400,
+        }).unwrap();
+        let content = "状态：完成\n结论：已合入";
+        let _reply = hub.send("child", super::super::model::SendRequest {
+            source: None, target: address("parent"), content: content.into(), title: None,
+            idempotency_key: "reply-1".into(), in_reply_to: Some(assignment.id.clone()), interrupt: false, ttl_seconds: 86400,
+        }).unwrap();
+        assert!(!mark_done_on_completion(&hub, "child", "状态：受阻\n需要决定", Some(&assignment.id)).unwrap(), "only completion marks done");
+        assert!(!mark_done_on_completion(&hub, "unknown", content, Some(&assignment.id)).unwrap(), "a non-child reply is not a completion signal");
+        assert!(mark_done_on_completion(&hub, "child", content, Some(&assignment.id)).unwrap());
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["value"]["sessions"]["child"]["state"], "done");
+        // Idempotent: a retry does not bump the revision or change the state.
+        let revision = hub.store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap();
+        assert!(!mark_done_on_completion(&hub, "child", content, Some(&assignment.id)).unwrap());
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap(), revision);
+        let result = settle(&hub).unwrap().unwrap();
+        assert!(result["actions"].as_array().unwrap().iter().any(|a| a["kind"] == "release_process" && a["session_id"] == "child"), "{result}");
+        assert!(result["effects"].as_array().unwrap().iter().any(|e| e["kind"] == "release_process"), "{result}");
+    }
+
+    #[tokio::test]
+    async fn finished_board_task_archives_its_child_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(super::super::Config {
+            node_id: "task-done-test".into(), database: dir.path().join("backend.sqlite"), peers: vec![],
+        }, &ctx).unwrap();
+        let bots = hub.store.document("bots").unwrap();
+        hub.store.save_document("bots", bots["revision"].as_u64().unwrap(), json!({
+            "bots": [{"id":"bot_pm","name":"PM","backend_key":"tclaude","main_session":{"runtime":"dsh","session_id":"parent"}}],
+            "default_bot": "bot_pm"
+        })).unwrap();
+        for id in ["parent", "child"] {
+            hub.store.register(super::super::model::RegisterRequest {
+                session_id: id.into(), title: id.into(), runtime: "dsh".into(), owner_token: None,
+            }).unwrap();
+        }
+        let input = serde_json::from_value(json!({
+            "bot":"bot_pm","title":"Ship","status":"done",
+            "session":{"runtime":"dsh","session_id":"child"}
+        })).unwrap();
+        assert!(super::super::ext::tasks::apply_change(&hub, super::super::ext::tasks::Change::Upsert { task: input }).is_ok());
+        let tree = hub.store.document("session-tree").unwrap();
+        assert_eq!(tree["value"]["links"]["child"]["parent"], "parent");
+        assert_eq!(tree["value"]["links"]["child"]["kind"], "subtask");
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["value"]["sessions"]["child"]["state"], "done", "the bound session is done at once");
+        let result = settle(&hub).unwrap().unwrap();
+        assert!(result["actions"].as_array().unwrap().iter().any(|a| a["kind"] == "archive" && a["session_id"] == "child" && a["category"] == "cascade"), "{result}");
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["value"]["sessions"]["child"]["state"], "archived");
+        assert!(hub.store.document("workspaces").unwrap()["value"]["global"]["archivedSessionIds"]
+            .as_array().unwrap().iter().any(|v| v == "child"), "the archive list follows the same cascade");
+    }
+
+    #[tokio::test]
+    async fn archiving_a_parent_marks_its_children_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(super::super::Config {
+            node_id: "parent-archive-test".into(), database: dir.path().join("backend.sqlite"), peers: vec![],
+        }, &ctx).unwrap();
+        let tree = hub.store.document("session-tree").unwrap();
+        hub.store.save_document("session-tree", tree["revision"].as_u64().unwrap(), json!({
+            "version":1,"links":{"child":{"parent":"parent","kind":"helper","title":"调研","created":1}}
+        })).unwrap();
+        let spaces = hub.store.document("workspaces").unwrap();
+        let mut value = spaces["value"].clone();
+        if value.is_null() { value = json!({"version":1,"global":{},"tables":{}}); }
+        value["global"]["archivedSessionIds"] = json!(["parent"]);
+        hub.store.save_document("workspaces", spaces["revision"].as_u64().unwrap(), value).unwrap();
+        assert!(note_archived(&hub).unwrap());
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["value"]["sessions"]["child"]["state"], "done");
+        assert!(!note_archived(&hub).unwrap(), "idempotent");
+    }
+
+    #[tokio::test]
     async fn snapshot_marks_bot_main_session_and_native_aliases_as_bot_main() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
@@ -1064,12 +1289,7 @@ pub fn snapshot(hub: &super::Hub, now: u64) -> Result<Snapshot> {
         let Some(owner) = row["owner_session_id"].as_str() else { continue };
         worktrees.insert(
             owner.into(),
-            Worktree {
-                path: row["path"].as_str().unwrap_or_default().into(),
-                merged: matches!(row["lifecycle"].as_str(), Some("merged" | "merged_pending_sync" | "cleanable")),
-                dirty: row["dirty"] == true || row["dirty_count"].as_u64().unwrap_or(0) > 0,
-                unpushed: row["unpushed_count"].as_u64().unwrap_or(0) > 0,
-            },
+            worktree_from_scan_row(row),
         );
     }
     let mut bot_main_ids: HashSet<String> = HashSet::new();
@@ -1258,6 +1478,177 @@ pub fn execute(hub: &super::Hub, mode: Mode, release: bool, cleanup_worktrees: b
     }))
 }
 
+// ---- completion signals --------------------------------------------------
+//
+// `Done` is written here, but nothing else is invented: the same `plan`,
+// `execute` and `release_processes` chain archives, cascades and stops the
+// agent. These helpers only turn an external completion signal into a state
+// row keyed the way `snapshot` reads it.
+
+/// Expand ids with the durable aliases the lifecycle snapshot uses: dsh ↔
+/// native ids from the session index, and runtime projection ids from the
+/// runtime directory. One pass over each source, then closure over the pairs.
+fn expand_ids(hub: &super::Hub, ids: &[String]) -> Vec<String> {
+    let mut set: HashSet<String> = ids.iter().filter(|id| !id.is_empty()).cloned().collect();
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    if let Ok(document) = hub.store.document("session-index") {
+        if let Some(rows) = document["value"]["native_sessions"].as_array() {
+            for row in rows {
+                let dsh = row["dsh_session_id"].as_str().unwrap_or_default();
+                let native = row["session_id"].as_str().unwrap_or_default();
+                if !dsh.is_empty() && !native.is_empty() {
+                    pairs.push((dsh.to_owned(), native.to_owned()));
+                }
+            }
+        }
+    }
+    if let Some(ctx) = hub.ctx.upgrade() {
+        for snapshot in ctx.runtimes.snapshots() {
+            let dto = &snapshot["dto"];
+            let native = dto["session_uuid"].as_str()
+                .or_else(|| dto["runtime_session_id"].as_str())
+                .unwrap_or_default();
+            if let Some(local) = snapshot["local_id"].as_u64() {
+                let principal = format!("kode:runtime:gui:{local}");
+                if !native.is_empty() {
+                    pairs.push((principal, native.to_owned()));
+                }
+            }
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (a, b) in &pairs {
+            if set.contains(a) && set.insert(b.clone()) { changed = true; }
+            if set.contains(b) && set.insert(a.clone()) { changed = true; }
+        }
+        if !changed { break; }
+    }
+    let mut ids: Vec<String> = set.into_iter().collect();
+    ids.sort();
+    ids
+}
+
+/// Write `Done` for these ids through the same revision-CAS document as
+/// `execute`. Archived/purged records are never resurrected.
+pub fn mark_done(hub: &super::Hub, ids: &[String]) -> Result<bool> {
+    let now = crate::now_ms();
+    for _ in 0..4 {
+        let document = hub.store.document(DOCUMENT)?;
+        let revision = document["revision"].as_u64().unwrap_or(0);
+        let mut states = state_document(&document["value"]);
+        let before = states.clone();
+        for id in ids.iter().filter(|id| !id.is_empty()) {
+            let prior = states.get(id.as_str());
+            let from = prior.map(|r| r.state).unwrap_or_default();
+            let Ok(state) = transition(from, State::Done) else { continue };
+            if state == from { continue; }
+            states.insert(id.clone(), StateRow {
+                state, state_changed_at: now, alias_of: prior.and_then(|r| r.alias_of.clone()),
+            });
+        }
+        if states == before {
+            return Ok(false);
+        }
+        match hub.store.save_document(DOCUMENT, revision, states_to_value(&states)) {
+            Ok(_) => return Ok(true),
+            Err(error) => tracing::debug!(%error, "session lifecycle mark_done retry"),
+        }
+    }
+    Ok(false)
+}
+
+fn completion_report(content: &str) -> bool {
+    let first = content.lines().next().unwrap_or_default().trim_start();
+    first.starts_with("状态：完成") || first.starts_with("状态:完成")
+}
+
+/// A child session that reports "状态：完成" back to the conversation that
+/// created it is done even while its process stays up. The tree link is the
+/// only authority for the relation; no existence check (a link may be written
+/// before the child registers).
+pub fn mark_done_on_completion(
+    hub: &super::Hub,
+    source: &str,
+    content: &str,
+    reply_to: Option<&str>,
+) -> Result<bool> {
+    let Some(reply) = reply_to.filter(|r| !r.is_empty()) else { return Ok(false) };
+    if !completion_report(content) {
+        return Ok(false);
+    }
+    let parent = hub.store.get(reply)?.map(|m| m.source.session_id).unwrap_or_default();
+    if parent.is_empty() {
+        return Ok(false);
+    }
+    let tree = hub.store.document(super::session_tree::DOCUMENT)?;
+    let links = &tree["value"]["links"];
+    let link = links.get(source).or_else(|| links.get(&format!("kode:runtime:gui:{source}")));
+    let Some(link_parent) = link.and_then(|row| row["parent"].as_str()) else { return Ok(false) };
+    if !expand_ids(hub, &[parent.clone()]).contains(&link_parent.to_owned()) {
+        return Ok(false);
+    }
+    let ids = expand_ids(hub, &[source.to_owned(), format!("kode:runtime:gui:{source}")]);
+    mark_done(hub, &ids)
+}
+
+/// A closed board task finishes the conversation bound to it.
+pub fn note_task_finished(hub: &super::Hub, session_uuid: Option<&str>, session_id: Option<u64>) -> Result<bool> {
+    let Some(id) = session_uuid.filter(|s| !s.is_empty()) else { return Ok(false) };
+    let mut ids = vec![id.to_owned()];
+    if let Some(local) = session_id {
+        ids.push(format!("kode:runtime:gui:{local}"));
+    }
+    mark_done(hub, &expand_ids(hub, &ids))
+}
+
+/// Children of an archived parent are done too, so they do not wait for the
+/// idle timeout; the existing cascade archives them on the same pass.
+pub fn note_archived(hub: &super::Hub) -> Result<bool> {
+    let document = hub.store.document("workspaces")?;
+    let archived: Vec<String> = document["value"]["global"]["archivedSessionIds"]
+        .as_array().into_iter().flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    if archived.is_empty() {
+        return Ok(false);
+    }
+    let archived: HashSet<String> = expand_ids(hub, &archived).into_iter().collect();
+    let tree = hub.store.document(super::session_tree::DOCUMENT)?;
+    let mut children = Vec::new();
+    if let Some(links) = tree["value"]["links"].as_object() {
+        for (child, row) in links {
+            if row["parent"].as_str().is_some_and(|parent| archived.contains(parent)) {
+                children.push(child.clone());
+            }
+        }
+    }
+    if children.is_empty() {
+        return Ok(false);
+    }
+    mark_done(hub, &expand_ids(hub, &children))
+}
+
+/// One synchronous pass after a completion signal: archive-driven marks, then
+/// the same background plan/apply that every other node runs.
+pub fn settle(hub: &super::Hub) -> Result<Option<Value>> {
+    if let Err(error) = note_archived(hub) {
+        tracing::debug!(%error, "archive completion marks skipped");
+    }
+    maintain(hub)
+}
+
+/// Run `settle` off the HTTP thread and consume its release effects through
+/// the existing runtime command mailbox.
+pub async fn settle_after_completion(hub: &std::sync::Arc<super::Hub>) -> Option<Value> {
+    let worker = hub.clone();
+    let mut result = tokio::task::spawn_blocking(move || settle(&worker)).await.ok().and_then(|r| r.ok()).flatten()?;
+    if let Some(ctx) = hub.ctx.upgrade() {
+        let effects = result["effects"].as_array().cloned().unwrap_or_default();
+        result["released"] = json!(release_processes(&ctx, &effects).await);
+    }
+    Some(result)
+}
+
 /// First background pass after start, then the steady interval.
 pub const MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
@@ -1292,7 +1683,9 @@ pub async fn release_processes(ctx: &std::sync::Arc<crate::Ctx>, effects: &[Valu
             .and_then(|n| n.parse::<u64>().ok());
         let Some(id) = id else { continue };
         let request_id = format!("lifecycle.release.{id}");
-        let result = ctx.runtimes.command_direct(id, "release", json!({}), &request_id).await;
+        // The reason travels through the runtime command mailbox so the exit
+        // event can be told apart from a user closing a session.
+        let result = ctx.runtimes.command_direct(id, "release", json!({"reason": "lifecycle"}), &request_id).await;
         results.push(match result {
             Ok(value) => json!({"session_id":effect["session_id"],"released":true,"result":value}),
             Err(error) => json!({"session_id":effect["session_id"],"released":false,"error":error.to_string()}),

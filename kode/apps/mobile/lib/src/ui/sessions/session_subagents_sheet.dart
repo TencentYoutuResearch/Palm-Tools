@@ -24,6 +24,9 @@ class SubagentItem {
   final SubagentDto? subagent;
   final int? startedAt;
   final int? updatedAt;
+  final int? lastActiveAt;
+  final int? recentFloor;
+  final bool archived;
 
   const SubagentItem({
     required this.key,
@@ -34,6 +37,9 @@ class SubagentItem {
     this.subagent,
     this.startedAt,
     this.updatedAt,
+    this.lastActiveAt,
+    this.recentFloor,
+    this.archived = false,
   });
 
   bool get active => status == 'working' || status == 'waiting';
@@ -72,7 +78,22 @@ List<SubagentItem> subagentItemsFor(
     for (final s in sessions)
       if (s.parentSessionId == currentId && s.id != currentId) s,
   ]..sort((a, b) => b.id.compareTo(a.id));
-  final childIds = {for (final s in children) s.id};
+  // Same dock rules as dsh and the GUI: hide archived children, keep the
+  // current/previous turn (shared `child_recent_floor`) and never hide a
+  // running child. Without a boundary nothing is dropped defensively.
+  var floor = 0;
+  for (final s in children) {
+    final candidate = s.childRecentFloor;
+    if (candidate != null && candidate > floor) floor = candidate;
+  }
+  final visibleChildren = children.where((s) {
+    if (s.childArchived) return false;
+    final status = _sessionStatus(s);
+    if (status == 'working' || status == 'waiting') return true;
+    if (floor <= 0) return true;
+    return s.childStartedAt == null || s.childStartedAt! >= floor;
+  }).toList();
+  final childIds = {for (final s in visibleChildren) s.id};
   final subagents = <String, SubagentDto>{
     for (final child in current?.subagents ?? const <SubagentDto>[])
       child.id: child,
@@ -84,13 +105,18 @@ List<SubagentItem> subagentItemsFor(
     }
   }
   final items = [
-    for (final s in children)
+    for (final s in visibleChildren)
       SubagentItem(
         key: 'session:${s.id}',
         title: s.title.trim().isEmpty ? 'Untitled session' : s.title.trim(),
         kind: s.childKind ?? 'helper',
         status: _sessionStatus(s),
         childSessionId: s.id,
+        startedAt: s.childStartedAt,
+        lastActiveAt: s.childLastActiveAt,
+        updatedAt: s.childLastActiveAt,
+        recentFloor: s.childRecentFloor,
+        archived: s.childArchived,
       ),
     for (final child in subagents.values)
       if (child.childSessionId == null ||
@@ -104,6 +130,7 @@ List<SubagentItem> subagentItemsFor(
           subagent: child,
           startedAt: child.startedAt,
           updatedAt: child.updatedAt,
+          lastActiveAt: child.updatedAt,
         ),
   ];
   return [
@@ -122,13 +149,14 @@ String formatSubagentElapsed(Duration elapsed) {
   return '${seconds}s';
 }
 
-String? subagentElapsed(SubagentItem item, DateTime now) {
+/// `'—'` when the real start or last activity is unknown, never `0s`.
+String subagentElapsed(SubagentItem item, DateTime now) {
   final start = item.startedAt;
-  if (start == null || start <= 0) return null;
-  final end = item.active
-      ? now.millisecondsSinceEpoch
-      : (item.updatedAt ?? now.millisecondsSinceEpoch);
-  return formatSubagentElapsed(Duration(milliseconds: end - start));
+  if (start == null || start <= 0) return '—';
+  final last = item.lastActiveAt ?? item.updatedAt;
+  final end = item.active ? now.millisecondsSinceEpoch : last;
+  if (!item.active && (end == null || end <= 0)) return '—';
+  return formatSubagentElapsed(Duration(milliseconds: end! - start));
 }
 
 const subagentStatusLabels = {
@@ -376,8 +404,8 @@ class _SubagentsPanel extends StatelessWidget {
     final groups = mixed
         ? [('子会话', sessionItems), ('Subagent', subagentItems)]
         : [
-            ('运行中', items.where((item) => item.active).toList()),
-            ('已完成', items.where((item) => !item.active).toList()),
+            (subagentStatusLabels['working']!, items.where((item) => item.active).toList()),
+            (subagentStatusLabels['completed']!, items.where((item) => !item.active).toList()),
           ].where((group) => group.$2.isNotEmpty);
     final maxHeight = MediaQuery.sizeOf(context).height * 0.42;
     return GlassSurface(
@@ -474,7 +502,7 @@ class _SubagentRow extends StatelessWidget {
                 ],
               ),
             ),
-            if (elapsed != null) ...[
+            ...[
               const SizedBox(width: 8),
               Text(
                 elapsed,
@@ -564,8 +592,7 @@ class _SubagentDetailScreenState extends State<SubagentDetailScreen>
               ),
               if (child.model != null)
                 _Chip(label: child.model!, color: colors.onSurfaceVariant),
-              if (elapsed != null)
-                _Chip(label: elapsed, color: colors.onSurfaceVariant),
+              _Chip(label: elapsed, color: colors.onSurfaceVariant),
             ],
           ),
           const SizedBox(height: 16),

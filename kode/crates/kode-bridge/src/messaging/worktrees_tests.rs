@@ -399,7 +399,7 @@ async fn ttl_cleanup_reclaims_only_settled_offline_worktrees() {
 }
 
 #[tokio::test]
-async fn unconfirmed_cleanup_preserves_ignored_files_and_branch() {
+async fn explicit_cleanup_preserves_ignored_files_but_auto_cleanup_reclaims_them() {
     let f = Fixture::new();
     let repo = f.repo("app");
     write(&repo, ".gitignore", "private/\n");
@@ -409,20 +409,97 @@ async fn unconfirmed_cleanup_preserves_ignored_files_and_branch() {
     write(&path, "private/nested/notes.txt", "keep me\n");
     let before = head(&path);
     assert_eq!(sh(&path, &["status", "--porcelain"]), "");
+    // An explicit, unconfirmed cleanup is still conservative.
     let result = cleanup(&f.hub, CleanupInput {
         worktree_path: Some(key(&path)),
         ..Default::default()
     }).unwrap();
     assert_eq!(result["skipped"][0]["reason"], "ignored_files", "{result}");
-
-    let later = now() + 73 * 3_600_000;
-    let pass = maintain(&f.hub, later).unwrap();
-    assert_eq!(pass["removed"].as_array().unwrap().len(), 1, "{pass}");
-    assert_eq!(pass["removed"][0]["path"], key(&empty).as_str(), "{pass}");
-    assert!(!empty.exists());
     assert_eq!(head(&path), before);
     assert_eq!(sh(&repo, &["rev-parse", "refs/heads/feat/ignored"]), before);
     assert_eq!(std::fs::read(path.join("private/nested/notes.txt")).unwrap().as_slice(), b"keep me\n");
+
+    // The automatic pass may discard ignored files once the TTL has elapsed;
+    // unclaimed worktrees keep that grace period.
+    let later = now() + 73 * 3_600_000;
+    let pass = maintain(&f.hub, later).unwrap();
+    let mut removed: Vec<String> = pass["removed"].as_array().unwrap().iter().map(|r| r["path"].as_str().unwrap().to_owned()).collect();
+    removed.sort();
+    let mut expected = vec![key(&empty), key(&path)];
+    expected.sort();
+    assert_eq!(removed, expected, "{pass}");
+    assert!(!empty.exists() && !path.exists());
+}
+
+fn mark_owner_done(f: &Fixture, owner: &str) {
+    let document = f.hub.store.document(crate::messaging::session_lifecycle::DOCUMENT).unwrap();
+    f.hub.store.save_document(
+        crate::messaging::session_lifecycle::DOCUMENT,
+        document["revision"].as_u64().unwrap(),
+        json!({"version":1,"sessions":{owner:{"state":"done","state_changed_at":1}}}),
+    ).unwrap();
+}
+
+#[tokio::test]
+async fn finished_owner_skips_ttl_even_with_build_artifacts() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    write(&repo, ".gitignore", "target/\n");
+    commit_all(&repo, "ignore build artifacts");
+    let owner = "worker-done";
+    let created = create(&f.hub, CreateInput {
+        repo_path: repo.to_string_lossy().into(),
+        branch: Some("feat/build".into()),
+        owner_session_id: Some(owner.into()),
+        ..Default::default()
+    }).unwrap();
+    let owned = PathBuf::from(created["path"].as_str().unwrap());
+    write(&owned, "target/debug/kode", "binary\n");
+    assert_eq!(sh(&owned, &["status", "--porcelain"]), "", "target/ is ignored, not dirty");
+    // An unclaimed checkout in the same pass has no completion signal.
+    let unclaimed = f.create(&repo, "feat/unclaimed");
+    write(&unclaimed, "target/debug/kode", "binary\n");
+    mark_owner_done(&f, owner);
+
+    let early = maintain(&f.hub, now()).unwrap();
+    assert_eq!(early["removed"].as_array().unwrap().len(), 1, "{early}");
+    assert_eq!(early["removed"][0]["path"], key(&owned).as_str(), "{early}");
+    assert!(!owned.exists(), "a settled worktree with a finished owner does not wait 72h");
+    assert!(unclaimed.exists(), "unclaimed worktrees keep the TTL grace period");
+
+    let later = maintain(&f.hub, now() + 73 * 3_600_000).unwrap();
+    assert_eq!(later["removed"][0]["path"], key(&unclaimed).as_str(), "{later}");
+    assert!(!unclaimed.exists());
+}
+
+#[tokio::test]
+async fn finished_owner_does_not_override_uncommitted_or_unpushed_work() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let owner = "worker-wip";
+    let created = create(&f.hub, CreateInput {
+        repo_path: repo.to_string_lossy().into(),
+        branch: Some("feat/wip".into()),
+        owner_session_id: Some(owner.into()),
+        ..Default::default()
+    }).unwrap();
+    let dirty = PathBuf::from(created["path"].as_str().unwrap());
+    write(&dirty, "wip.txt", "unsaved\n");
+    let unpushed = f.create(&repo, "feat/unpushed");
+    write(&unpushed, "src/u.rs", "fn u() {}\n");
+    commit_all(&unpushed, "add u");
+    assert_eq!(f.worktree(&repo, &unpushed)["lifecycle"], "active");
+    mark_owner_done(&f, owner);
+
+    let pass = maintain(&f.hub, now() + 73 * 3_600_000).unwrap();
+    assert!(pass["removed"].as_array().unwrap().is_empty(), "{pass}");
+    assert!(dirty.exists() && unpushed.exists());
+    assert_eq!(sh(&dirty, &["status", "--porcelain"]), "?? wip.txt");
+    // Explicit confirm_discard remains the only way to throw away real work.
+    let discarded = cleanup(&f.hub, CleanupInput {
+        worktree_path: Some(key(&dirty)), confirm_discard: true, ..Default::default()
+    }).unwrap();
+    assert_eq!(discarded["removed"][0]["path"], key(&dirty).as_str(), "{discarded}");
 }
 
 #[tokio::test]

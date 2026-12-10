@@ -30,9 +30,12 @@ export function registerSessionTreeApi(ctx, client) {
       )
       if (!hasLinks) return json(200, { links: [] })
       const controller = ctx.get?.('sessionController')
-      const [directory, runtimeSnapshot] = await Promise.all([
+      const [directory, runtimeSnapshot, workspaces] = await Promise.all([
         controller?.list ? controller.list({}).catch(() => null) : Promise.resolve(null),
         client.call('/api/v1/messaging/runtime/sessions').catch(() => null),
+        // Archived runtime rows are filtered out of the snapshot, so the pill
+        // needs the archive index to hide their links as well.
+        client.call('/api/v1/messaging/workbench/documents/workspaces').catch(() => null),
       ])
       json(200, {
         links: sessionTreeLinks(document?.value, {
@@ -40,6 +43,7 @@ export function registerSessionTreeApi(ctx, client) {
           agents: ctx.get?.('agents'),
           profiles: ctx.get?.('kodeAgents')?.profiles,
           runtimeSessions: runtimeSnapshot?.sessions ?? [],
+          archivedIds: workspaces?.value?.global?.archivedSessionIds ?? [],
         }),
       })
     } catch { json(502, { error: '暂时无法读取子会话' }) }
@@ -57,7 +61,8 @@ function hasActiveQuestion(item) {
   return Array.isArray(active) && active.some(question => question?.state && question.state !== 'answered' && question.state !== 'cancelled')
 }
 
-export function sessionTreeLinks(value, { controllerItems = [], agents, profiles, runtimeSessions = [] } = {}) {
+export function sessionTreeLinks(value, { controllerItems = [], agents, profiles, runtimeSessions = [], archivedIds = [] } = {}) {
+  const archived = new Set(archivedIds)
   const itemsById = new Map()
   const dshIdByAlias = new Map()
   for (const item of controllerItems) {
@@ -111,6 +116,12 @@ export function sessionTreeLinks(value, { controllerItems = [], agents, profiles
         created: row.created,
         ...(status ? { status } : {}),
         ...(Number.isFinite(item?.updatedAt) ? { updated_at: item.updatedAt } : {}),
+        // Shared child-session view, projected by the bridge from the durable
+        // runtime log. `created` is only the link time, never a start time.
+        ...(Number.isFinite(rt?.child_started_at) ? { started_at: rt.child_started_at } : {}),
+        ...(Number.isFinite(rt?.child_last_active_at) ? { last_active_at: rt.child_last_active_at } : {}),
+        ...(Number.isFinite(rt?.child_recent_floor) ? { recent_floor: rt.child_recent_floor } : {}),
+        ...(rt?.child_archived === true || archived.has(child) || archived.has(rawChild) ? { archived: true } : {}),
       }
     })
 }
