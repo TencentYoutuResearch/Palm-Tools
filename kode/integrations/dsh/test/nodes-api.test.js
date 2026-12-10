@@ -115,3 +115,38 @@ test('a legacy backend 404 becomes an update-required 503', async () => {
   assert.equal(listing.payload.code, 'KODE_SERVICE_UPDATE_REQUIRED')
   assert.equal(f.calls[0].path, '/api/v1/nodes')
 })
+
+test('a node session stream is piped as server-sent events, never buffered as JSON', async () => {
+  const routes = new Map()
+  const opened = []
+  registerNodesApi({
+    webServer: { register: route => { routes.set(route.path, route.handler); return () => {} } },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+  }, {
+    call: async () => { throw new Error('stream must not use call()') },
+    stream: async (path, signal) => {
+      opened.push({ path, signal })
+      return Readable.from(['data: {"type":"message"}\n\n', ': keep-alive\n\n'])
+    },
+  })
+  const req = Readable.from([])
+  req.method = 'GET'
+  req.url = '/api/kode/nodes/node-1/sessions/10/stream?after_seq=4'
+  const headers = {}, written = []
+  let ended = false
+  const res = {
+    statusCode: 0, headersSent: false,
+    on() {}, off() {},
+    setHeader: (key, value) => { headers[key] = value },
+    writeHead(status, values) { this.statusCode = status; this.headersSent = true; Object.assign(headers, values) },
+    write: chunk => { written.push(String(chunk)) },
+    end: () => { ended = true },
+  }
+  await routes.get('/api/kode/nodes')(req, res)
+  assert.equal(res.statusCode, 200)
+  assert.equal(headers['content-type'], 'text/event-stream')
+  assert.equal(opened[0].path, '/api/v1/nodes/node-1/sessions/10/stream')
+  assert.ok(opened[0].signal instanceof AbortSignal)
+  assert.deepEqual(written, ['data: {"type":"message"}\n\n', ': keep-alive\n\n'])
+  assert.ok(ended)
+})

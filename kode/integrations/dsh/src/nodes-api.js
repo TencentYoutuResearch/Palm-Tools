@@ -3,7 +3,7 @@ import { admitHostRequest } from './host-admission.js'
 // Only the node-directory session surface is exposed to the Client. Anything
 // outside this shape (including encoded separators) must never reach the
 // backend path builder.
-const SESSION_GET_OPS = new Set(['history', 'transcript'])
+const SESSION_GET_OPS = new Set(['history', 'transcript', 'stream'])
 const SESSION_POST_OPS = new Set(['input', 'interrupt', 'answer', 'plan_response', 'mode', 'model'])
 const SESSION_QUERY_KEYS = ['from', 'limit', 'after_seq']
 const PREFIX = '/api/kode/nodes'
@@ -37,8 +37,39 @@ function sessionPath(tail, method) {
 }
 
 /**
+ * Pipes a node session's SSE stream to the Client until either side closes.
+ * Replaces history polling: the Host keeps one upstream per open view.
+ */
+async function pipeStream(req, res, backend, path) {
+  const abort = new AbortController()
+  const close = () => abort.abort()
+  req.on?.('close', close)
+  res.on?.('close', close)
+  try {
+    const body = await backend.stream(path, abort.signal)
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
+    for await (const chunk of body) {
+      if (abort.signal.aborted) break
+      res.write(chunk)
+    }
+  } catch (error) {
+    if (abort.signal.aborted) return
+    if (!res.headersSent) {
+      res.statusCode = error.status ?? 502
+      res.setHeader('content-type', 'application/json')
+      return res.end(JSON.stringify({ error: error.message || '节点事件流不可用' }))
+    }
+  } finally {
+    req.off?.('close', close)
+    res.off?.('close', close)
+  }
+  res.end()
+}
+
+/**
  * Host-owner proxy for the unified node directory (`/api/v1/nodes`). GET
- * lists nodes; GET/POST on a node's sessions subtree is forwarded verbatim.
+ * lists nodes; GET/POST on a node's sessions subtree is forwarded verbatim,
+ * and `sessions/<id>/stream` is piped as server-sent events.
  */
 export function registerNodesApi(ctx, backend) {
   const send = (res, status, value) => {
@@ -78,6 +109,7 @@ export function registerNodesApi(ctx, backend) {
           }
         }
         const suffix = query.toString()
+        if (sessions.endsWith('/stream')) return pipeStream(req, res, backend, `/api/v1/nodes/${node}/${sessions}`)
         const path = `/api/v1/nodes/${node}/${sessions}${suffix ? '?' + suffix : ''}`
         const body = req.method === 'POST' ? await readJsonBody(req) : undefined
         return send(res, 200, await backend.call(path, body))

@@ -29,7 +29,7 @@
     if (!payload || typeof payload !== 'object') return ''
     const orderedKeys = [
       'kind', 'name', 'id', 'node', 'node_id', 'transport', 'host',
-      'online', 'session', 'backend', 'backends', 'bots', 'workspaces', 'path', 'cwd',
+      'online', 'session', 'msession', 'backend', 'backends', 'bots', 'workspaces', 'path', 'cwd',
     ]
     const attrs = []
     for (const key of orderedKeys) {
@@ -337,6 +337,7 @@
       ...(isRemote && bot.node_id ? { node_id: bot.node_id } : {}),
       transport: isRemote ? bot.transport : 'local',
       ...(bot.main_session_id ? { session: bot.main_session_id } : {}),
+      ...(isRemote && bot.messaging_session_id ? { msession: bot.messaging_session_id } : {}),
       ...(bot.backend_key ? { backend: bot.backend_key } : {}),
       ...(bot.cwd ? { cwd: bot.cwd } : {}),
     }

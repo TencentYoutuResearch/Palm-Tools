@@ -521,6 +521,13 @@
     )
   }
 
+  /** Appends events in arrival order, skipping ones already shown. */
+  function appendRemoteEvents(prior, incoming) {
+    const seen = new Set(prior.map(nodeEventKey))
+    const fresh = incoming.filter(event => { const key = nodeEventKey(event); if (seen.has(key)) return false; seen.add(key); return true })
+    return fresh.length ? [...prior, ...fresh].slice(-REMOTE_HISTORY_KEEP) : prior
+  }
+
   // Main-pane live conversation viewer for a session on another Kode account desktop.
   function RemoteDeviceConversation({ target }) {
     const { device, session } = target
@@ -550,8 +557,8 @@
         const page = Array.isArray(res?.events) ? res.events : (Array.isArray(res) ? res : [])
         if (aliveRef.current) {
           const restart = !from || page.length >= REMOTE_HISTORY_PAGE
-          if (restart || page.length) setEvents(prior => (restart ? page : [...prior, ...page]).slice(-REMOTE_HISTORY_KEEP))
-          if (page.length) cursorRef.current = Math.max(...page.map(e => Number(e.ts) || 0))
+          if (restart || page.length) setEvents(prior => appendRemoteEvents(restart ? [] : prior, page))
+          if (page.length) cursorRef.current = Math.max(cursorRef.current, ...page.map(e => Number(e.ts) || 0))
           setError('')
         }
       } catch (err) {
@@ -561,13 +568,33 @@
       }
     }, [device.device_id, session.id])
 
+    // The tail comes from history once; later events are pushed by the node
+    // stream. History is read again only to backfill after a (re)connect or a
+    // `stream.missed`, never on a timer — except for an older Kode service
+    // that has no stream endpoint.
     useEffect(() => {
       aliveRef.current = true
       initialScrollDone.current = false
       cursorRef.current = 0
+      let timer = 0
+      const legacyPolling = () => {
+        console.info('[kode] legacy_fallback=remote_conversation.history_poll')
+        timer = setInterval(() => { if (!document.hidden) void poll() }, 2000)
+      }
+      const stop = openNodeSessionStream(nodeApiPath(device, `sessions/${encodeURIComponent(session.id)}/stream`), {
+        onOpen: () => void poll(),
+        onFail: legacyPolling,
+        onEvent: event => {
+          if (!aliveRef.current) return
+          if (event.type === 'stream.missed') { cursorRef.current = 0; void poll(); return }
+          if (event.type === 'stream.heartbeat' || String(event.session_id) !== String(session.id)) return
+          setEvents(prior => appendRemoteEvents(prior, [event]))
+          cursorRef.current = Math.max(cursorRef.current, Number(event.ts) || 0)
+        },
+      })
       void poll()
-      const timer = setInterval(() => { if (!document.hidden) void poll() }, 2000)
-      return () => { aliveRef.current = false; clearInterval(timer) }
+      if (!stop) legacyPolling()
+      return () => { aliveRef.current = false; stop?.(); clearInterval(timer) }
     }, [poll])
 
     const resolved = useMemo(() => new Set(events.filter(e => e.type === 'interaction.resolved').map(e => e.payload?.request_id)), [events])

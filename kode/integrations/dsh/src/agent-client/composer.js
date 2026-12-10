@@ -1,20 +1,63 @@
   /** A remote @bot mention is a dispatch request, not local model input. */
   const botDispatchRef = /<kode-ref\s+([^>]*?)\/>/
-  function composerBotDispatch(text) {
-    if (typeof text !== 'string' || !text.includes('<kode-ref')) return null
-    const match = botDispatchRef.exec(text)
+  const botDispatchKeys = ['kind', 'name', 'id', 'node', 'node_id', 'transport', 'session', 'msession', 'backend']
+  const remoteBot = payload => payload?.kind === 'bot' && payload.node && payload.node !== 'local' && payload.node_id && payload.session
+  function botDispatchTag(payload) {
+    const escape = value => String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const attrs = botDispatchKeys.filter(key => payload[key] != null && payload[key] !== '').map(key => `${key}="${escape(payload[key])}"`)
+    return `<kode-ref ${attrs.join(' ')} />`
+  }
+  /**
+   * The editor keeps a chip as a reference span (`snapshot.references`), not as
+   * `<kode-ref>` text, so the draft alone never names the bot. A legacy string
+   * draft with the markup inline is still recognized.
+   */
+  function composerBotDispatch(input) {
+    const snapshot = typeof input === 'string' ? { draft: input } : (input ?? {})
+    const draft = typeof snapshot.draft === 'string' ? snapshot.draft : ''
+    for (const reference of Array.isArray(snapshot.references) ? snapshot.references : []) {
+      if (reference?.source !== 'kode-mentions') continue
+      let payload = null
+      try { payload = JSON.parse(reference.ref) } catch {}
+      if (!remoteBot(payload)) continue
+      const start = Number(reference.offset), end = start + Number(reference.length)
+      const rest = Number.isInteger(start) && draft.slice(start, end) === reference.clipboardText
+        ? draft.slice(0, start) + draft.slice(end)
+        : draft.replace(reference.clipboardText ?? '', '')
+      const content = rest.replace(/\uFFFC/g, '').trim()
+      if (!content) return null
+      return { name: payload.name || '伙伴', node: payload.node, content, text: `${botDispatchTag(payload)} ${content}` }
+    }
+    if (!draft.includes('<kode-ref')) return null
+    const match = botDispatchRef.exec(draft)
     if (!match) return null
     const attr = name => new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(match[1])?.[1] ?? ''
-    if (attr('kind') !== 'bot' || attr('node') === 'local' || !attr('node_id') || !attr('session')) return null
-    const content = text.replace(match[0], '').trim()
+    if (!remoteBot({ kind: attr('kind'), node: attr('node'), node_id: attr('node_id'), session: attr('session') })) return null
+    const content = draft.replace(match[0], '').trim()
     if (!content) return null
-    return { name: attr('name') || '伙伴', node: attr('node'), content }
+    return { name: attr('name') || '伙伴', node: attr('node'), content, text: draft }
   }
+
+  /** Receipt ladder of a dispatched session message; `failed` and `degraded` end it. */
+  const DISPATCH_STEPS = [['queued', '已排队'], ['delivered', '已送达'], ['working', '对方处理中'], ['replied', '已回复']]
+  /** Last line of the remote assistant's text, kept short enough for the receipt bar. */
+  function dispatchSnippet(event) {
+    const payload = event?.payload
+    if (event?.type !== 'message' || payload?.role !== 'assistant' || typeof payload.text !== 'string') return ''
+    const line = payload.text.trim().split('\n').filter(Boolean).at(-1) ?? ''
+    return line.length > 80 ? `…${line.slice(-80)}` : line
+  }
+  const dispatchFinal = state => state === 'replied' || state === 'failed' || state === 'degraded' || state === 'error'
 
   /** ↑/↓ recall over the shipped composer keymap; an open trigger menu keeps the arrows. */
   function ComposerRecall({ native, ...props }) {
     const { keyboard } = props
     const [dispatchReceipt, setDispatchReceipt] = useState(null)
+    // The receipt being followed; clearing it stops the long-poll loop.
+    const following = useRef(null)
+    // Disposer of the remote session's live stream while a receipt is open.
+    const watching = useRef(null)
+    useEffect(() => () => { following.current = null; watching.current?.(); watching.current = null }, [])
     useEffect(() => {
       if (!props.sessionId || typeof markDshStartup !== 'function' || !globalThis.MutationObserver) return
       const root = keyboard?.editor?.getRootElement?.()
@@ -55,19 +98,57 @@
         queueMicrotask(() => live.current.inputActions?.setDraft(step.text))
         return 'consumed'
       }
+      // Each step waits on the local Host until the receipt changes; the
+      // remote transcript is never polled.
+      // The receipt ladder and the live snippet update one shared record.
+      let current = null
+      const show = (id, patch) => {
+        if (following.current !== id || !current) return
+        current = { ...current, ...patch }
+        setDispatchReceipt(current)
+        if (dispatchFinal(current.state)) { watching.current?.(); watching.current = null }
+      }
+      // The remote session's turn streams in while it works; no transcript polling.
+      const watch = (receipt, target) => {
+        watching.current?.()
+        watching.current = null
+        if (typeof openNodeSessionStream !== 'function' || !target?.nodeId || !target?.session) return
+        const path = `/api/kode/nodes/${encodeURIComponent(target.nodeId)}/sessions/${encodeURIComponent(target.session)}/stream`
+        watching.current = openNodeSessionStream(typeof transport !== 'undefined' && transport ? transport.path(path, 'local') : path, {
+          onEvent: event => {
+            const snippet = dispatchSnippet(event)
+            if (!snippet || dispatchFinal(current?.state)) return
+            show(receipt.id, { snippet, ...(current?.state === 'replied' ? {} : { state: 'working' }) })
+          },
+        })
+      }
+      // Each step waits on the local Host until the receipt changes; the
+      // remote transcript is never polled.
+      const follow = async receipt => {
+        while (following.current === receipt.id && !dispatchFinal(current?.state)) {
+          const seen = current?.state ?? receipt.state
+          const response = await fetchHost(`/api/kode/dispatch/progress?id=${encodeURIComponent(receipt.id)}&seen=${encodeURIComponent(seen)}`,
+            { credentials: 'same-origin' }, 'local')
+          const value = await parseHostJson(response)
+          if (!response.ok) throw new Error(value.error ?? '回执读取失败')
+          if (following.current !== receipt.id) return
+          if (value.state !== current?.state) show(receipt.id, { state: value.state, detail: value.detail ?? '' })
+        }
+      }
       const submit = (mode, ...args) => {
         const draft = keyboard.snapshot?.draft ?? ''
-        const target = composerBotDispatch(draft)
+        const target = composerBotDispatch(keyboard.snapshot)
         if (target) {
           if (state.dispatching) return undefined
           state.dispatching = true
+          following.current = null
           // Deliver the task to the remote bot's own session instead of
           // answering it here; the receipt makes the handoff visible.
           setDispatchReceipt({ state: 'sending', name: target.name, node: target.node })
           void fetchHost('/api/kode/dispatch', {
             method: 'POST', credentials: 'same-origin',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ text: draft, source_session: props.sessionId }),
+            body: JSON.stringify({ text: target.text, source_session: props.sessionId }),
           }, 'local')
             .then(async response => {
               const value = await parseHostJson(response)
@@ -75,8 +156,18 @@
               return value
             })
             .then(value => {
-              setDispatchReceipt({ state: value.reply_contract ? 'awaiting' : 'done', name: value.target?.name ?? target.name, node: value.target?.node ?? target.node })
+              const name = value.target?.name ?? target.name, node = value.target?.node ?? target.node
               live.current.inputActions?.setDraft('')
+              if (value.degraded || !value.message_id) {
+                setDispatchReceipt({ state: 'degraded', name, node, detail: value.notice ?? '' })
+                return
+              }
+              const receipt = { id: value.message_id, state: value.state ?? 'queued', name, node }
+              following.current = receipt.id
+              current = receipt
+              setDispatchReceipt(receipt)
+              watch(receipt, value.target)
+              void follow(receipt).catch(error => show(receipt.id, { state: 'error', error: error.message }))
             })
             .catch(error => setDispatchReceipt({ state: 'error', name: target.name, node: target.node, error: error.message }))
             .finally(() => { state.dispatching = false })
@@ -195,14 +286,21 @@
     }, [recall])
     const body = h(native, { ...props, keyboard: recall?.keyboard ?? keyboard })
     if (!dispatchReceipt) return body
+    const receipt = dispatchReceipt, who = `${receipt.node} / ${receipt.name}`
+    const step = DISPATCH_STEPS.findIndex(([key]) => key === receipt.state)
     return h(React.Fragment, null,
-      h('div', { className: 'kode-dispatch-receipt', role: 'status', 'data-state': dispatchReceipt.state },
+      h('div', { className: 'kode-dispatch-receipt', role: 'status', 'data-state': receipt.state },
         h(IconPaperPlaneOutlineRegular, { size: 14, 'aria-hidden': true }),
-        h('span', null, dispatchReceipt.state === 'sending' ? `正在派发给 ${dispatchReceipt.node} / ${dispatchReceipt.name}…`
-          : dispatchReceipt.state === 'done' ? `已派发给 ${dispatchReceipt.node} / ${dispatchReceipt.name}`
-          : dispatchReceipt.state === 'awaiting' ? `已带回报契约派发给 ${dispatchReceipt.node} / ${dispatchReceipt.name}，结论回来后会通知`
-          : `派发失败：${dispatchReceipt.error}`),
-        dispatchReceipt.state !== 'sending' && h('button', { type: 'button', 'aria-label': '关闭', onClick: () => setDispatchReceipt(null) }, '×')),
+        step >= 0
+          ? h('span', null, `派发给 ${who}`,
+            h('span', { className: 'kode-dispatch-steps' }, ...DISPATCH_STEPS.map(([key, label], index) =>
+              h('span', { key, 'data-done': index <= step ? 'true' : 'false' }, label))),
+            receipt.state === 'working' && receipt.snippet && h('span', { className: 'kode-dispatch-snippet' }, receipt.snippet))
+          : h('span', null, receipt.state === 'sending' ? `正在派发给 ${who}…`
+            : receipt.state === 'degraded' ? `已派发给 ${who}（${receipt.detail || '对方 Kode 版本过旧，无法自动回报'}）`
+            : receipt.state === 'failed' ? `${who} 未能接收：${receipt.detail || '投递失败'}`
+            : `派发失败：${receipt.error}`),
+        receipt.state !== 'sending' && h('button', { type: 'button', 'aria-label': '关闭', onClick: () => { following.current = null; watching.current?.(); watching.current = null; setDispatchReceipt(null) } }, '×')),
       body)
   }
   function VoiceProviderChoice({ native, ...props }) {

@@ -42,6 +42,8 @@ export function extractRemoteBotsFromSessions(sessions, node) {
     const name = cleanText(row.bot_name || id, 80)
     const tagline = cleanText(row.bot_tagline || '', 160)
     const sessionId = row.id != null ? String(row.id) : ''
+    // The remote hub's own address for this row; dispatches send to it.
+    const messagingId = typeof row.messaging_session_id === 'string' ? row.messaging_session_id.trim() : ''
     const cwd = typeof row.cwd === 'string' && row.cwd.trim() ? row.cwd.trim() : ''
     const backendKey = typeof row.backend_key === 'string' && row.backend_key.trim() ? row.backend_key.trim() : ''
     // `bot_kind: main` is authoritative. A bot workspace cwd is only a hint:
@@ -56,6 +58,7 @@ export function extractRemoteBotsFromSessions(sessions, node) {
         tagline,
         backend_key: backendKey,
         main_session_id: mainRank && sessionId ? sessionId : '',
+        messaging_session_id: mainRank && sessionId ? messagingId : '',
         main_rank: mainRank,
         latest_session_id: sessionId,
         cwd: isBotWorkspacePath(cwd) ? '' : cwd,
@@ -69,6 +72,7 @@ export function extractRemoteBotsFromSessions(sessions, node) {
     }
     if (mainRank > existing.main_rank && sessionId) {
       existing.main_session_id = sessionId
+      existing.messaging_session_id = messagingId
       existing.main_rank = mainRank
     }
     if (Number(sessionId) > Number(existing.latest_session_id)) existing.latest_session_id = sessionId
@@ -135,6 +139,7 @@ function mergeBots(primary, secondary) {
           tagline: prev.tagline || bot.tagline,
           backend_key: prev.backend_key || bot.backend_key,
           main_session_id: prev.main_session_id || bot.main_session_id,
+          messaging_session_id: prev.main_session_id ? prev.messaging_session_id : bot.messaging_session_id,
           latest_session_id: prev.latest_session_id || bot.latest_session_id,
           cwd: prev.cwd || bot.cwd,
           online: Boolean(prev.online || bot.online),

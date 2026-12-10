@@ -37,6 +37,8 @@ export class BackendClient {
       : /^\/api\/v1\/messaging\/workbench\/handoff(?:\/(?:history|skill|retry))?$/.test(path) ? 75000
       : path === '/api/v1/messaging/workbench/agent-versions' ? (body?.update_profile ? 3660000 : 45000)
       : path.startsWith('/api/v1/messaging/workbench/watches?after=') ? 40000
+      // Dispatch receipts long-poll the local store for up to 20 s.
+      : /^\/api\/v1\/messaging\/messages\/[^/?]+\/progress\?/.test(path) ? 40000
       : body !== undefined && ['/api/v1/messaging/session-cleanup', '/api/v1/messaging/session-archive'].includes(path) ? 40000
       // A full ledger scan can outlive the usual timeout. Keep its single-flight
       // request alive rather than repeatedly starting scans on the Rust server.
@@ -81,5 +83,23 @@ export class BackendClient {
     if (body.length > 4 * 1024 * 1024) throw new Error('Kode backend asset is too large')
     return { contentType, body }
   }
-  forSession(token) { return new BackendClient(this.url, token, { fetch: this.fetch }) }
+  /**
+   * Opens a node session's live event stream (SSE). The caller owns the
+   * returned body and cancels it through `signal`; there is no timeout, since
+   * an idle stream carries only keep-alive comments.
+   */
+  async stream(path, signal) {
+    if (!/^\/api\/v1\/nodes\/[^/?#]+\/sessions\/[^/?#]+\/stream$/.test(path)) throw new Error('unsupported backend path')
+    const response = await this.fetch(`${this.url}${path}`, {
+      headers: { authorization: `Bearer ${this.token}`, accept: 'text/event-stream' },
+      signal, redirect: 'error',
+    })
+    const contentType = (response.headers.get('content-type') ?? '').split(';')[0].toLowerCase()
+    if (!response.ok || contentType !== 'text/event-stream' || !response.body) {
+      await response.body?.cancel().catch(() => {})
+      throw Object.assign(new Error(`Kode backend stream unavailable (HTTP ${response.status})`), { status: response.ok ? 502 : response.status })
+    }
+    return response.body
+  }
+    forSession(token) { return new BackendClient(this.url, token, { fetch: this.fetch }) }
 }
