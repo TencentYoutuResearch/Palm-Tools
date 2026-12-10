@@ -973,7 +973,7 @@ export interface DeployReq {
   ssh_port: number
 }
 
-/// 后端 `deploy::DeployResult` 镜像。
+/// 后端 `deploy::DeployResult` 镜像。远端 admin token 不下发给 GUI。
 export interface DeployResult {
   endpoint_id: string
   endpoint_created: boolean

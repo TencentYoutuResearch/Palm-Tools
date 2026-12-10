@@ -269,11 +269,9 @@ impl Store {
             params![session_id, kind, serde_json::to_string(payload)?, ts],
         )?;
         let seq = db.last_insert_rowid() as u64;
+        drop(db);
         if seq % 1000 == 0 && seq > EVENT_RETENTION {
-            db.execute(
-                "DELETE FROM ext_events WHERE seq<=?1",
-                [seq - EVENT_RETENTION],
-            )?;
+            self.prune_before(seq - EVENT_RETENTION)?;
         }
         Ok(Event {
             seq,
@@ -291,6 +289,24 @@ impl Store {
                 r.get(0)
             })
             .unwrap_or(0)
+    }
+
+    /// Oldest seq still retained for replay. A reconnect with `after` below
+    /// this floor cannot be satisfied silently and must receive `stream.missed`.
+    pub fn min_retained_seq(&self) -> u64 {
+        self.db
+            .lock()
+            .query_row("SELECT COALESCE(MIN(seq),0) FROM ext_events", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(0)
+    }
+
+    pub fn prune_before(&self, seq: u64) -> Result<()> {
+        self.db
+            .lock()
+            .execute("DELETE FROM ext_events WHERE seq<=?1", [seq])?;
+        Ok(())
     }
 
     /// Events after `after`, optionally limited to sessions owned by `owner`.

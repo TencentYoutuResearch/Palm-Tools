@@ -37,6 +37,18 @@ pub struct Settings {
     pub worktree_cleanup_ttl_hours: u64,
     #[serde(default = "enabled_by_default")]
     pub worktree_auto_prune: bool,
+    /// Session lifecycle master switch. Disabling it stops every automatic
+    /// release/archive/queue decision while keeping the read-only tree.
+    #[serde(default = "enabled_by_default")]
+    pub session_lifecycle_enabled: bool,
+    #[serde(default = "default_idle_minutes")]
+    pub session_idle_minutes: u64,
+    #[serde(default = "default_archive_retention_days")]
+    pub session_archive_retention_days: u64,
+    #[serde(default = "default_max_children")]
+    pub session_max_children: u64,
+    #[serde(default = "default_recent_days")]
+    pub session_recent_days: u64,
 }
 fn enabled_by_default() -> bool {
     true
@@ -44,6 +56,10 @@ fn enabled_by_default() -> bool {
 fn default_worktree_cleanup_ttl_hours() -> u64 {
     72
 }
+fn default_idle_minutes() -> u64 { 24 * 60 }
+fn default_archive_retention_days() -> u64 { 30 }
+fn default_max_children() -> u64 { 10 }
+fn default_recent_days() -> u64 { 7 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -57,6 +73,11 @@ impl Default for Settings {
             worktree_auto_cleanup: true,
             worktree_cleanup_ttl_hours: default_worktree_cleanup_ttl_hours(),
             worktree_auto_prune: true,
+            session_lifecycle_enabled: true,
+            session_idle_minutes: default_idle_minutes(),
+            session_archive_retention_days: default_archive_retention_days(),
+            session_max_children: default_max_children(),
+            session_recent_days: default_recent_days(),
         }
     }
 }
@@ -105,6 +126,11 @@ pub struct Change {
     pub worktree_auto_cleanup: Option<bool>,
     pub worktree_cleanup_ttl_hours: Option<u64>,
     pub worktree_auto_prune: Option<bool>,
+    pub session_lifecycle_enabled: Option<bool>,
+    pub session_idle_minutes: Option<u64>,
+    pub session_archive_retention_days: Option<u64>,
+    pub session_max_children: Option<u64>,
+    pub session_recent_days: Option<u64>,
 }
 pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
     let _gate = hub.gate.lock();
@@ -151,6 +177,22 @@ pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
     if let Some(enabled) = patch.worktree_auto_prune {
         value.worktree_auto_prune = enabled;
     }
+    if let Some(enabled) = patch.session_lifecycle_enabled {
+        value.session_lifecycle_enabled = enabled;
+    }
+    if let Some(minutes) = patch.session_idle_minutes {
+        value.session_idle_minutes = minutes;
+    }
+    if let Some(days) = patch.session_archive_retention_days {
+        value.session_archive_retention_days = days;
+    }
+    if let Some(limit) = patch.session_max_children {
+        value.session_max_children = limit;
+    }
+    if let Some(days) = patch.session_recent_days {
+        value.session_recent_days = days;
+    }
+    crate::messaging::session_lifecycle::Policy::from_settings(&value).validate()?;
     let row = hub.store.document("integrations")?;
     hub.store.save_document(
         "integrations",
@@ -756,6 +798,52 @@ mod tests {
             .unwrap();
         assert_eq!(admin_ok.status(), reqwest::StatusCode::OK);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn lifecycle_settings_defaults_are_editable_and_validated() {
+        let def = Settings::default();
+        let policy = crate::messaging::session_lifecycle::Policy::from_settings(&def);
+        assert_eq!(
+            (policy.enabled, policy.idle_minutes, policy.archive_retention_days, policy.max_children, policy.recent_days),
+            (true, 1440, 30, 10, 7)
+        );
+        let legacy: Settings = serde_json::from_value(json!({
+            "messaging_enabled": true, "memory_enabled": false
+        }))
+        .unwrap();
+        assert_eq!(crate::messaging::session_lifecycle::Policy::from_settings(&legacy), policy);
+
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = Hub::open(
+            super::super::Config {
+                node_id: "lifecycle-settings-test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        let patched = change(
+            &hub,
+            Change {
+                session_lifecycle_enabled: Some(false),
+                session_idle_minutes: Some(45),
+                session_archive_retention_days: Some(14),
+                session_max_children: Some(3),
+                session_recent_days: Some(10),
+                ..Change::default()
+            },
+        )
+        .unwrap();
+        let updated = crate::messaging::session_lifecycle::Policy::from_settings(&patched);
+        assert_eq!((updated.enabled, updated.idle_minutes, updated.archive_retention_days, updated.max_children, updated.recent_days), (false, 45, 14, 3, 10));
+        assert_eq!(settings(&hub).unwrap(), patched);
+        assert!(change(&hub, Change { session_idle_minutes: Some(0), ..Change::default() }).is_err());
+        assert!(change(&hub, Change { session_max_children: Some(0), ..Change::default() }).is_err());
+        assert!(change(&hub, Change { session_archive_retention_days: Some(4000), ..Change::default() }).is_err());
+        assert_eq!(settings(&hub).unwrap(), patched, "rejected patches must not write");
     }
 
     #[tokio::test]

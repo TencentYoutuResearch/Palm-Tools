@@ -104,6 +104,27 @@ pub enum Sessions {
     /// Stop and close/archive a session.
     #[command(visible_alias = "delete")]
     Kill { id: String },
+    /// Preview (default) or archive stale sessions using the shared lifecycle policy.
+    Prune {
+        /// Explicit read-only inventory; this is already the default.
+        #[arg(long, conflicts_with = "apply")]
+        dry_run: bool,
+        /// Write the plan. Archives only; purging needs --purge as well.
+        #[arg(long)]
+        apply: bool,
+        /// Remove records past the retention period (requires --apply).
+        #[arg(long, requires = "apply")]
+        purge: bool,
+        /// Also release idle agent processes via the runtime command path.
+        #[arg(long)]
+        release: bool,
+        /// Also clean merged worktrees through the existing cleanup API.
+        #[arg(long)]
+        cleanup_worktrees: bool,
+        /// Print the raw JSON response in addition to the summary.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 pub fn encode_id(id: &str) -> String {
@@ -112,8 +133,74 @@ pub fn encode_id(id: &str) -> String {
         .replace('+', "%20")
 }
 
+const LIFECYCLE_PATH: &str = "/api/v1/messaging/session-lifecycle";
+
+/// Dry-run inventory printed before any write: counts by category plus a
+/// bounded sample of the exact sessions that would be touched.
+fn print_prune_summary(preview: &Value) -> Result<()> {
+    let plan = preview["plan"].clone();
+    let counts = plan["counts"].as_object();
+    let tree = preview["tree"].as_object().or_else(|| plan["tree"].as_object());
+    println!("会话生命周期 dry-run 清单");
+    println!("  会话总数: {}", tree.and_then(|t| t["total"].as_u64()).unwrap_or(0));
+    println!("  在线/最近根会话: {}", tree.and_then(|t| t["roots"].as_array()).map(Vec::len).unwrap_or(0));
+    println!("  折叠的子会话: {}", tree.and_then(|t| t["folded_children"].as_u64()).unwrap_or(0));
+    println!("  已归档(单独一栏): {}", tree.and_then(|t| t["archived"].as_array()).map(Vec::len).unwrap_or(0));
+    println!("  分类 / 数量:");
+    if let Some(counts) = counts {
+        for (category, count) in counts {
+            println!("    {category}: {count}");
+        }
+    }
+    if counts.map(|c| c.is_empty()).unwrap_or(true) {
+        println!("    (无需处理)");
+    }
+    if let Some(actions) = plan["actions"].as_array() {
+        for action in actions.iter().take(20) {
+            println!("    [{}] {} ({})", action["kind"].as_str().unwrap_or("?"), action["session_id"].as_str().unwrap_or("?"), action["category"].as_str().unwrap_or("?"));
+        }
+        if actions.len() > 20 {
+            println!("    ... 另有 {} 条", actions.len() - 20);
+        }
+    }
+    println!("  默认只归档不删除；purge 需 --apply --purge；远端节点用 --node <id>。");
+    Ok(())
+}
+
 pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
     match command {
+        Sessions::Prune { dry_run: _, apply, purge, release, cleanup_worktrees, json } => {
+            let node = bridge.node.clone();
+            let query = node
+                .as_deref()
+                .map(|n| format!("?node={}", encode_id(n)))
+                .unwrap_or_default();
+            // A dry-run inventory is always printed first, including before an apply.
+            let preview = bridge
+                .request(Method::GET, &format!("{LIFECYCLE_PATH}{query}"), None)
+                .await?;
+            print_prune_summary(&preview)?;
+            if json {
+                print_json(preview.clone())?;
+            }
+            if !apply {
+                return Ok(());
+            }
+            let body = serde_json::json!({
+                "apply": true,
+                "purge": purge,
+                "release": release,
+                "cleanup_worktrees": cleanup_worktrees,
+                "node": node,
+            });
+            let result = bridge.request(Method::POST, LIFECYCLE_PATH, Some(body)).await?;
+            if json {
+                print_json(result.clone())?;
+            } else {
+                println!("执行完成: mode={} written={}", result["mode"].as_str().unwrap_or("?"), result["written"]);
+            }
+            Ok(())
+        }
         Sessions::List => print_json(
             bridge
                 .request(Method::GET, &bridge.sessions_base(), None)

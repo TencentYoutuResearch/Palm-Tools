@@ -1,5 +1,13 @@
 <script lang="ts">
-  /** Deploy the same SSH workbench used by DSH and the terminal. */
+  /**
+   * 远端 Bridge 部署面板。
+   *
+   * 用户填 user@host + ssh_port → 点 Deploy → 本机 bridge 的共享部署作业执行:
+   *   探测平台 → 选包 → 上传 → bootstrap/upgrade → 注册 peer → 写统一主机记录
+   *
+   * 分步进度通过 `deploy-progress` event 实时推送,这里订阅显示。
+   * 成功后返回 node_id,用户可直接在 BackendChooser 选 Remote 用。
+   */
   import { onMount, onDestroy } from 'svelte'
   import { listen, type UnlistenFn } from '@tauri-apps/api/event'
   import { deployIpc, endpointIpc, type DeployProgress, type DeployResult } from './ipc'
@@ -35,9 +43,12 @@
   }
 
   const STEP_KEYS = [
-    'Pairing',
-    'CreatingEndpoint',
-    'Done',
+    'probe',
+    'package',
+    'upload',
+    'bootstrap',
+    'register_peer',
+    'save_host',
   ] as const
   const stepDefs = $derived.by(() => {
     void $currentLocale
@@ -239,7 +250,17 @@
 
     <section class="section">
       <h3>{tr('deploy.notes.title')}</h3>
-      <p class="hint">{tr('deploy.notes.sharedWorkbench')}</p>
+      <p class="hint">
+        {tr('deploy.notes.flowStart')}
+        <code>~/.config/kode/bin/kode</code>
+        {tr('deploy.notes.flowMiddle')}
+        <code>~/.config/kode/unified-hosts.json</code>
+        {tr('deploy.notes.flowEnd')}
+      </p>
+      <p class="hint">
+        {tr('deploy.notes.requirementsBefore')} <code>ssh</code> / <code>scp</code> / <code>tar</code>
+        {tr('deploy.notes.requirementsAfter')}
+      </p>
     </section>
   </div>
 </div>

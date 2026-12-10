@@ -125,8 +125,12 @@ fn archived_keys(ctx: &Ctx) -> HashSet<String> {
 }
 
 fn runtime_snap_is_live(dto: &Value, archived: &HashSet<String>) -> bool {
-    if dto["status"] == "exited" {
-        return false;
+    // L2 lifecycle normalization keeps runtime-specific aliases (`closed`,
+    // `stopped`, `archived`) equivalent to the canonical `exited` state.
+    if let Some(status) = dto["status"].as_str() {
+        if kode_protocol::SessionLifecycle::normalize(status) == Some(kode_protocol::SessionLifecycle::Exited) {
+            return false;
+        }
     }
     if dto["runtime"] == "gui" && (dto["runtime_online"] != true || dto["owner_alive"] == false) {
         return false;
@@ -790,7 +794,7 @@ pub(crate) async fn get_transcript_route(
             if val["messages"].as_array().is_some_and(|m| !m.is_empty()) {
                 return Json(val);
             }
-            let events = ctx.bus.history_for(id, 0, 10_000);
+            let events = ctx.bus.history_for(id, 0, 10_000, None);
             Json(json!({ "messages": project_events_to_transcript(&events) }))
         }
         SessionTarget::Runtime { id, history_ids } => {
@@ -1038,5 +1042,29 @@ pub(crate) async fn post_resize_route(
     match resolve_session_target(&ctx, &target, None).await? {
         SessionTarget::Local(id) => post_resize(Extension(ctx), Path(id), Json(req)).await,
         SessionTarget::Runtime { .. } => Ok(StatusCode::NO_CONTENT),
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn runtime_snapshot_liveness_uses_normalized_lifecycle() {
+        let archived = HashSet::new();
+        for status in ["exited", "closed", "stopped", "archived", " Exited "] {
+            assert!(
+                !runtime_snap_is_live(&json!({"status": status}), &archived),
+                "{status} must count as exited"
+            );
+        }
+        for status in ["idle", "running", "waiting", "unknown"] {
+            assert!(runtime_snap_is_live(&json!({"status": status}), &archived));
+        }
+        assert!(!runtime_snap_is_live(
+            &json!({"status": "idle", "runtime": "gui", "runtime_online": false}),
+            &archived
+        ));
     }
 }

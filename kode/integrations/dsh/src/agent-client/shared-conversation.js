@@ -74,15 +74,15 @@
     const { session, host } = target
     const [events, setEvents] = useState([]), [draft, setDraft] = useState(() => sharedDrafts.get(`${host}:${session.id}`) ?? ''), [busy, setBusy] = useState(false), [error, setError] = useState('')
     const requestId = React.useRef(null), scroll = React.useRef(null), wake = React.useRef(null)
-    const request = async (body, from = 0, signal, wait = 0) => {
-      const response = await fetchHost(body ? '/api/kode/shared-session' : `/api/kode/shared-session?id=${session.id}${from ? `&from=${from}` : ''}${wait ? `&wait_ms=${wait}` : ''}`, { credentials: 'same-origin', cache: 'no-store', signal, ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) }, host)
+    const request = async (body, from = 0, signal, wait = 0, afterSeq) => {
+      const response = await fetchHost(body ? '/api/kode/shared-session' : `/api/kode/shared-session?id=${session.id}${from ? `&from=${from}` : ''}${wait ? `&wait_ms=${wait}` : ''}${afterSeq === undefined ? '' : `&after_seq=${afterSeq}`}`, { credentials: 'same-origin', cache: 'no-store', signal, ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) }, host)
       const value = await parseHostJson(response)
       if (!response.ok) throw new Error(value.error ?? '会话连接暂不可用，请重试。')
       return value
     }
     useEffect(() => {
       const stop = new AbortController()
-      let timer, pending = false, cursor = 0, delay = 500, requested = false, initialized = false
+      let timer, pending = false, cursor = 0, seqCursor, delay = 500, requested = false, initialized = false
       setEvents([])
       const refresh = async () => {
         if (pending || stop.signal.aborted) return
@@ -90,14 +90,27 @@
         pending = true; clearTimeout(timer)
         try {
           const started = Date.now()
-          const value = await request(undefined, cursor, stop.signal, initialized ? 10000 : 0)
+          const value = await request(undefined, cursor, stop.signal, initialized ? 10000 : 0, seqCursor)
           if (stop.signal.aborted) return
           initialized = true
           // Runtime timestamps are durable strictly increasing cursors. Older
           // Hosts may ignore from; do not append already delivered events.
-          const batch = (value.events ?? []).filter(event => event.ts >= cursor)
+          // Newer Hosts expose an exclusive semantic seq cursor: use it when
+          // present, but keep the ts cursor (and `from`) for hosts that do not.
+          const rows = value.events ?? []
+          const hasSeq = event => Number.isSafeInteger(event.seq) && event.seq >= 0
+          const seqRows = rows.filter(hasSeq)
+          const seqAware = seqCursor !== undefined || seqRows.length > 0
+          const batch = rows.filter(event => hasSeq(event) && seqAware ? event.seq > (seqCursor ?? -1) : event.ts >= cursor)
+          if (seqAware) {
+            seqCursor = Math.max(seqCursor ?? 0, ...seqRows.map(event => event.seq))
+            // `cursor_seq` is the server read watermark; `latest_seq` is only a
+            // global liveness hint, so never use it to drop local events.
+            const watermark = Number(value.cursor_seq)
+            if (Number.isSafeInteger(watermark) && watermark >= 0) seqCursor = Math.max(seqCursor, watermark)
+          }
           if (batch.length) {
-            cursor = Math.max(...batch.map(event => event.ts)) + 1
+            cursor = Math.max(cursor, Math.max(...batch.map(event => event.ts)) + 1)
             setEvents(previous => [...previous, ...batch].slice(-10000))
           }
           delay = batch.length || Date.now() - started >= 9000 ? 100 : Math.min(8000, delay * 2)
@@ -120,7 +133,9 @@
       const merged = new Map()
       for (const event of events) {
         if (!['message', 'tool_use', 'ask_user_question', 'plan_proposed'].includes(event.type)) continue
-        const key = `${event.type}:${event.payload.id ?? event.payload.tool_use_id ?? event.payload.question_id ?? event.payload.plan_id ?? event.ts}`
+        // Payload ids still win so partial updates keep merging; a seq is a
+        // more stable fallback than ts for events without an id.
+        const key = `${event.type}:${event.payload.id ?? event.payload.tool_use_id ?? event.payload.question_id ?? event.payload.plan_id ?? event.seq ?? event.ts}`
         const prior = merged.get(key)
         merged.set(key, { ...event, payload: { ...prior?.payload, ...event.payload } })
       }

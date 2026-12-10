@@ -1946,7 +1946,7 @@ mod tests {
         let task = tokio::spawn(run(42, Backend::Codebuddy, path.clone(), None, Arc::clone(&bus)));
         let events = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                let events = bus.history_for(42, 0, 10);
+                let events = bus.history_for(42, 0, 10, None);
                 if !events.is_empty() {
                     break events;
                 }
@@ -1988,7 +1988,7 @@ mod tests {
         tokio::fs::write(&path, format!("{line}\n")).await.unwrap();
         let events = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                let events = bus.history_for(43, 0, 10);
+                let events = bus.history_for(43, 0, 10, None);
                 if !events.is_empty() {
                     break events;
                 }
@@ -2027,7 +2027,7 @@ mod tests {
         let task = tokio::spawn(run(43, Backend::Codex, path.clone(), None, Arc::clone(&bus)));
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                if bus.history_for(43, 0, 10).iter().any(|event| {
+                if bus.history_for(43, 0, 10, None).iter().any(|event| {
                     event.r#type == "session.turn_started" && event.payload["turn_id"] == "two"
                 }) {
                     break;
@@ -2037,7 +2037,7 @@ mod tests {
         })
         .await
         .expect("unfinished Codex turn was not recovered");
-        let events = bus.history_for(43, 0, 10);
+        let events = bus.history_for(43, 0, 10, None);
         assert_eq!(events.len(), 1, "completed replay turns must stay inert");
 
         let mut file = tokio::fs::OpenOptions::new()
@@ -2051,7 +2051,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 if bus
-                    .history_for(43, 0, 10)
+                    .history_for(43, 0, 10, None)
                     .iter()
                     .any(|event| event.r#type == "session.turn_finished")
                 {

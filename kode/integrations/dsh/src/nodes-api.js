@@ -1,0 +1,92 @@
+import { admitHostRequest } from './host-admission.js'
+
+// Only the node-directory session surface is exposed to the Client. Anything
+// outside this shape (including encoded separators) must never reach the
+// backend path builder.
+const SESSION_GET_OPS = new Set(['history', 'transcript'])
+const SESSION_POST_OPS = new Set(['input', 'interrupt', 'answer', 'plan_response', 'mode', 'model'])
+const SESSION_QUERY_KEYS = ['from', 'limit', 'after_seq']
+const PREFIX = '/api/kode/nodes'
+
+async function readJsonBody(req, limit = 65536) {
+  let body = ''
+  for await (const chunk of req) {
+    body += chunk
+    if (Buffer.byteLength(body) > limit) throw Object.assign(new Error('Request too large'), { status: 413 })
+  }
+  return body.trim() ? JSON.parse(body) : {}
+}
+
+/** Canonicalize one path segment: decode once, reject traversal, re-encode. */
+function segment(raw) {
+  let value
+  try { value = decodeURIComponent(raw) } catch { return null }
+  if (!value || value === '.' || value === '..' || /[/\\?#]/.test(value)) return null
+  return encodeURIComponent(value)
+}
+
+function sessionPath(tail, method) {
+  const parts = tail.split('/')
+  if (parts[0] !== 'sessions' || parts.length > 3) return null
+  if (parts.length === 3) {
+    const allowed = method === 'GET' ? SESSION_GET_OPS : method === 'POST' ? SESSION_POST_OPS : null
+    if (!allowed?.has(parts[2])) return null
+  } else if (parts.length === 2 && method !== 'GET') return null
+  const encoded = parts.map(segment)
+  return encoded.every(Boolean) ? encoded.join('/') : null
+}
+
+/**
+ * Host-owner proxy for the unified node directory (`/api/v1/nodes`). GET
+ * lists nodes; GET/POST on a node's sessions subtree is forwarded verbatim.
+ */
+export function registerNodesApi(ctx, backend) {
+  const send = (res, status, value) => {
+    res.statusCode = status
+    res.setHeader('content-type', 'application/json')
+    res.setHeader('cache-control', 'no-store')
+    res.end(JSON.stringify(value))
+  }
+
+  return ctx.webServer.register({
+    kind: 'prefix',
+    path: PREFIX,
+    handler: async (req, res, peer) => {
+      const admitted = admitHostRequest(ctx, req, peer)
+      if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') {
+        return send(res, 403, { error: 'Host owner required' })
+      }
+      try {
+        const url = new URL(req.url, 'http://localhost')
+        const rest = url.pathname.slice(PREFIX.length).replace(/^\/+/, '')
+        if (!['GET', 'POST'].includes(req.method)) return send(res, 405, { error: 'GET or POST required' })
+        if (!rest) {
+          if (req.method !== 'GET') return send(res, 405, { error: 'GET required' })
+          return send(res, 200, await backend.call('/api/v1/nodes'))
+        }
+        const slash = rest.indexOf('/')
+        const node = segment(slash < 0 ? rest : rest.slice(0, slash))
+        const tail = slash < 0 ? '' : rest.slice(slash + 1)
+        const sessions = tail ? sessionPath(tail, req.method) : null
+        if (!node || !sessions) return send(res, 400, { error: 'Invalid node session path' })
+        const query = new URLSearchParams()
+        for (const key of SESSION_QUERY_KEYS) {
+          const value = url.searchParams.get(key)
+          if (value !== null) {
+            if (!/^\d+$/.test(value)) return send(res, 400, { error: `Invalid ${key} cursor` })
+            query.set(key, value)
+          }
+        }
+        const suffix = query.toString()
+        const path = `/api/v1/nodes/${node}/${sessions}${suffix ? '?' + suffix : ''}`
+        const body = req.method === 'POST' ? await readJsonBody(req) : undefined
+        return send(res, 200, await backend.call(path, body))
+      } catch (error) {
+        if (error.status === 404) {
+          return send(res, 503, { code: 'KODE_SERVICE_UPDATE_REQUIRED', error: '当前 Kode 服务版本较旧，需要更新并重启。' })
+        }
+        return send(res, error.status ?? 400, { error: error.message || '节点请求失败' })
+      }
+    },
+  })
+}

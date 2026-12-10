@@ -76,9 +76,9 @@
     return useSyncExternalStore(dshSecondaryStore.subscribe, dshSecondaryStore.getSnapshot)
   }
 
-  // Multi-device state: activeAccountDevice = null means local ("此设备");
-  // non-null selects another Kode desktop signed into the same account.
-  let devicesSnapshot = { devices: [], selfDeviceId: '', activeDeviceId: null, loaded: false, loading: false, error: '' }
+  // Unified node directory: activeDeviceId = null means local ("此设备");
+  // non-null selects any other node, whatever transport connects it.
+  let devicesSnapshot = { devices: [], selfDeviceId: '', selfDeviceName: '', activeDeviceId: null, loaded: false, loading: false, error: '' }
   let devicesPending = null
   const devicesListeners = new Set()
   const devicesStore = {
@@ -89,17 +89,43 @@
     devicesSnapshot = next
     for (const fn of devicesListeners) fn()
   }
+  // NodeInfo -> the device shape sharedTarget / sidebars / conversation use.
+  function nodeDevice(node) {
+    const cloud = node.transports?.cloud
+    return {
+      device_id: node.node_id,
+      name: node.display_name || node.node_id,
+      online: Boolean(node.online),
+      transport: node.preferred_transport,
+      transports: node.transports ?? {},
+      cloud_kind: cloud?.kind ?? '',
+      cloud_device_id: cloud?.device_id ?? '',
+    }
+  }
+  // One node's sessions subtree on the Host proxy; node ids are path segments.
+  function nodeApiPath(device, rest = 'sessions') {
+    return '/api/kode/nodes/' + encodeURIComponent(device.device_id) + '/' + rest
+  }
+  // Image and file_preview are relay-only endpoints; other transports get a
+  // structured degradation (no preview) instead of a broken request.
+  function relayDeviceId(device) {
+    return device?.cloud_kind === 'account_relay' ? (device.cloud_device_id || device.device_id || '') : ''
+  }
+
   async function refreshAccountDevices() {
     if (devicesPending) return devicesPending
     publishDevices({ ...devicesSnapshot, loading: true, error: '' })
-    devicesPending = kodeAccountFetch('/api/kode/devices', { action: 'devices' })
+    devicesPending = kodeAccountFetch('/api/kode/nodes')
       .then(result => {
-        const list = Array.isArray(result?.devices) ? result.devices : []
-        const selfId = String(result?.self_device_id ?? '')
+        const nodes = Array.isArray(result?.nodes) ? result.nodes : []
+        const local = nodes.find(n => n.is_local)
+        const list = nodes.filter(n => !n.is_local).map(nodeDevice)
+        const selfId = String(local?.node_id ?? '')
         const activeStillValid = !devicesSnapshot.activeDeviceId || list.some(d => d.device_id === devicesSnapshot.activeDeviceId)
         publishDevices({
           devices: list,
           selfDeviceId: selfId,
+          selfDeviceName: String(local?.display_name ?? ''),
           activeDeviceId: activeStillValid ? devicesSnapshot.activeDeviceId : null,
           loaded: true,
           loading: false,
@@ -126,17 +152,15 @@
     }
     if (nextId) closeKodePanel?.()
   }
-  function useAccountDevices(enabled) {
+  // The directory is transport-independent: poll it whether or not a Kode
+  // account is signed in, so SSH/direct/hub/sync-server nodes stay switchable.
+  function useAccountDevices() {
     const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
     useEffect(() => {
-      if (!enabled) {
-        if (devicesSnapshot.activeDeviceId) selectAccountDevice(null)
-        return
-      }
       void refreshAccountDevices()
       const timer = setInterval(() => { if (!document.hidden) void refreshAccountDevices() }, 20000)
       return () => clearInterval(timer)
-    }, [enabled])
+    }, [])
     return snap
   }
 
@@ -163,7 +187,7 @@
     const signedIn = isKodeAccountSignedIn(status)
     const displayName = kodeAccountDisplayName(status)
     const syncInfo = kodeSyncStateLabel(status)
-    const devicesSnap = useAccountDevices(signedIn)
+    const devicesSnap = useAccountDevices()
     const [menuOpen, setMenuOpen] = useState(false)
     const [signingOut, setSigningOut] = useState(false)
     const [dshModalOpen, setDshModalOpen] = useState(false)
@@ -294,7 +318,7 @@
     const dshSecondary = useDshSecondaryAccount()
     const signedIn = isKodeAccountSignedIn(status)
     const activeBackend = activeAccountBackend(status)
-    const devicesSnap = useAccountDevices(signedIn)
+    const devicesSnap = useAccountDevices()
 
     const [relayUrl, setRelayUrl] = useState(() => {
       try { return localStorage.getItem(KODE_RELAY_STORAGE_KEY) || '' } catch { return '' }
@@ -573,10 +597,10 @@
       // Until the first device read settles (it starts an effect later), the list is unknown, not "only this computer".
       // Rows go straight into the card (no wrapper) so its row borders match the loaded list.
       if ((devicesSnap.loading || !devicesSnap.loaded) && devices.length === 0) return [h(LoadingStatus, { key: 'status', label: '正在读取账号下的设备' }), ...deviceSkeletons()]
-      if (devices.length <= 1) return h(AccountRow, {
+      if (devices.length === 0) return h(AccountRow, {
         lead: h('span', { className: 'kode-account-device-icon', 'aria-hidden': true }, h(AccountComputerIcon), h('i', { 'data-online': '' })),
-        title: [devices[0]?.name || '此电脑', h(SettingsTag, { key: 'self', tone: 'kind' }, '此设备')],
-        note: '在其他电脑登录同一账号后可在此切换',
+        title: [devicesSnap.selfDeviceName || '此电脑', h(SettingsTag, { key: 'self', tone: 'kind' }, '此设备')],
+        note: kodeT('暂无其他节点，连接 SSH、直连或同步服务后即可切换'),
       })
       return devices.map(deviceRow)
     }
@@ -585,7 +609,8 @@
     // the first sign-in, remembered locally) instead of flashing 未登录 and then inserting the device group.
     useEffect(() => { if (loaded) rememberAccountSignedIn(signedIn) }, [loaded, signedIn])
     // The device list's last length sizes its placeholder, so a two-device account does not grow a row on arrival.
-    useEffect(() => { if (signedIn && devicesSnap.loaded && !devicesSnap.loading && !devicesSnap.error) rememberAccountDeviceRows(devices.length) }, [signedIn, devicesSnap.loaded, devicesSnap.loading, devicesSnap.error, devices.length])
+    // The skeleton has one row for this device plus one per remote node.
+    useEffect(() => { if (signedIn && devicesSnap.loaded && !devicesSnap.loading && !devicesSnap.error) rememberAccountDeviceRows(devices.length + 1) }, [signedIn, devicesSnap.loaded, devicesSnap.loading, devicesSnap.error, devices.length])
     const expectSignedIn = !loaded && accountSignedInHint()
     // `actions` are the row's fixed button labels when the shape is known (disabled, out of the tab order) so a
     // narrow window wraps them exactly like the loaded row; otherwise one button-sized block.
@@ -681,16 +706,24 @@
       h(DeviceSwitcherBar, { wide }), children)
   }
 
-  // Compact multi-device switcher bar rendered at the top of the DSH sidebar.
+  // Which connection a node uses; preferred_transport wins, transports is the
+  // fallback for offline nodes that still have a known identity.
+  function nodeTransportLabel(device) {
+    const t = device.transports ?? {}
+    if (device.transport === 'cloud') return t.cloud?.kind === 'sync_server' ? kodeT('同步服务') : kodeT('Kode 账号')
+    if (device.transport === 'ssh') return kodeT('SSH 连接')
+    if (device.transport === 'direct') return kodeT('直连')
+    if (t.cloud?.kind === 'sync_server') return kodeT('同步服务')
+    if (t.cloud?.kind === 'account_relay') return kodeT('Kode 账号')
+    if (t.ssh) return kodeT('SSH 连接')
+    if (t.direct) return kodeT('直连')
+    return ''
+  }
+
+  // Compact node/device switcher bar rendered at the top of the DSH sidebar.
   function DeviceSwitcherBar({ wide = true }) {
-    const { status } = useKodeAccount()
-    const signedIn = isKodeAccountSignedIn(status)
-    const devicesSnap = useAccountDevices(signedIn)
+    const devicesSnap = useAccountDevices()
     const [open, setOpen] = useState(false)
-
-    if (!signedIn && !devicesSnap.activeDeviceId) return null
-
-    const selfDevice = devicesSnap.devices.find(d => d.device_id === devicesSnap.selfDeviceId)
     const otherDevices = devicesSnap.devices.filter(d => d.device_id !== devicesSnap.selfDeviceId)
     const activeRemote = devicesSnap.activeDeviceId
       ? devicesSnap.devices.find(d => d.device_id === devicesSnap.activeDeviceId) ?? { device_id: devicesSnap.activeDeviceId, name: devicesSnap.activeDeviceId, online: false }
@@ -698,13 +731,18 @@
 
     if (otherDevices.length === 0 && !activeRemote) return null
 
-    const label = activeRemote ? activeRemote.name : (selfDevice?.name ? kodeT('此设备 · {name}', { name: selfDevice.name }) : kodeT('此设备'))
+    const selfName = devicesSnap.selfDeviceName
+    const localLabel = selfName ? kodeT('此设备 · {name}', { name: selfName }) : kodeT('此设备')
+    const label = activeRemote ? activeRemote.name : localLabel
     const menuItems = [
-      { id: '__local__', label: selfDevice?.name ? kodeT('此设备 · {name}', { name: selfDevice.name }) : kodeT('此设备'), icon: h('span', { className: 'kode-account-dot kode-dot-online' }) },
+      { id: '__local__', label: localLabel, icon: h('span', { className: 'kode-account-dot kode-dot-online' }) },
       ...otherDevices.map(d => ({
         id: d.device_id,
-        label: d.online ? d.name || d.device_id : kodeT('{name}（离线）', { name: d.name || d.device_id }),
+        label: h('span', { className: 'kode-device-switcher-item' },
+          h('span', null, d.online ? d.name || d.device_id : kodeT('{name}（离线）', { name: d.name || d.device_id })),
+          h('span', { className: 'kode-device-transport-tag' }, nodeTransportLabel(d))),
         icon: h('span', { className: `kode-account-dot kode-dot-${d.online ? 'online' : 'off'}` }),
+        disabled: !d.online,
       })),
     ]
 
@@ -728,7 +766,7 @@
         anchor: h('button', {
           type: 'button',
           className: 'kode-device-switcher-btn',
-          title: activeRemote ? kodeT('正在查看远端设备：{name}', { name: activeRemote.name }) : '切换 Kode 账号下的其他设备',
+          title: activeRemote ? kodeT('正在查看远端设备：{name}', { name: activeRemote.name }) : kodeT('切换其他节点与设备'),
           'aria-label': kodeT('切换设备，当前：{name}', { name: label }),
           'aria-haspopup': 'menu',
           'aria-expanded': open,
@@ -774,7 +812,7 @@
 
     const load = useCallback(async () => {
       try {
-        const res = await kodeAccountFetch('/api/kode/devices', { action: 'sessions', device_id: device.device_id })
+        const res = await kodeAccountFetch(nodeApiPath(device))
         const list = Array.isArray(res?.sessions) ? res.sessions : []
         setSessions(list)
         const current = sharedStore.getSnapshot()

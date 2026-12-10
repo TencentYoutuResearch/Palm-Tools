@@ -1069,7 +1069,7 @@ mod tests {
             f.hub.store.document("workspaces").unwrap()["value"]["global"]["archivedSessionIds"],
             json!(["saved-thread"])
         );
-        let history = f.ctx.bus.history_for(id, 0, 10);
+        let history = f.ctx.bus.history_for(id, 0, 10, None);
         assert!(history
             .iter()
             .any(|event| event.payload["reason"] == "archived"));

@@ -508,6 +508,14 @@ async fn start_or_connect(client: &reqwest::Client, connection: &Connection) -> 
         .context("shared Kode service has no configuration file")?;
     #[cfg(windows)]
     seal_stdio_inheritance();
+    // Pin the memory root for the unified service. The legacy systemd unit
+    // set KODE_MEMORY_ROOT explicitly; without it the vault would silently
+    // move to ~/.kode-memory while the agents' MCP config still points at the
+    // old root.
+    let memory_root = std::env::var_os("KODE_MEMORY_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".kode-memory"));
+    std::fs::create_dir_all(&memory_root)?;
     let mut command = Command::new(executable).hide_console();
     // Installers run from staging directories that are removed afterwards.
     // Keep the service in a persistent directory so its CLI probes can run.
@@ -517,6 +525,7 @@ async fn start_or_connect(client: &reqwest::Client, connection: &Connection) -> 
         }
     }
     command
+        .env("KODE_MEMORY_ROOT", &memory_root)
         .args(&connection.server_args)
         .args(["--config"])
         .arg(config)

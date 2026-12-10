@@ -25,12 +25,16 @@ pub const LEASE_MS: u64 = 60_000;
 pub const STREAM_HEARTBEAT_EVENT: &str = "stream.heartbeat";
 /// Event type emitted when an in-memory subscriber lags behind and must resync from snapshot.
 pub const STREAM_MISSED_EVENT: &str = "stream.missed";
+/// First frame of every live JSON stream, carrying [`ProtocolHello`] metadata.
+pub const CONNECTION_HELLO_EVENT: &str = "connection.hello";
 
 /// Advertised feature flags for capability negotiation.
 pub const FEATURE_STREAM_HEARTBEAT: &str = "stream.heartbeat";
 pub const FEATURE_STREAM_MISSED: &str = "stream.missed";
 pub const FEATURE_PROTOCOL_SCHEMA: &str = "protocol_schema";
 pub const FEATURE_CURSOR_LEDGER: &str = "cursor_ledger";
+/// History endpoints accept an exclusive `after_seq` cursor alongside legacy `from` timestamps.
+pub const FEATURE_SEQ_HISTORY: &str = "stream.seq_history";
 
 pub fn valid_id(s: &str) -> bool {
     !s.is_empty()
@@ -78,6 +82,96 @@ pub struct ProtocolHello {
     pub event_cursor: u64,
 }
 
+impl ProtocolHello {
+    pub fn new(protocol_version: u32) -> Self {
+        Self {
+            protocol: PROTOCOL_NAME.to_string(),
+            protocol_generation: PROTOCOL_GENERATION,
+            protocol_version,
+            node_id: None,
+            server_kind: None,
+            server_version: None,
+            features: Vec::new(),
+            capabilities: Vec::new(),
+            event_cursor: 0,
+        }
+    }
+
+    pub fn with_node_id(mut self, node_id: impl Into<String>) -> Self {
+        self.node_id = Some(node_id.into());
+        self
+    }
+
+    pub fn with_server(
+        mut self,
+        server_kind: impl Into<String>,
+        server_version: impl Into<String>,
+    ) -> Self {
+        self.server_kind = Some(server_kind.into());
+        self.server_version = Some(server_version.into());
+        self
+    }
+
+    pub fn with_features(mut self, features: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.features = features.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn with_feature(mut self, feature: impl Into<String>) -> Self {
+        let feature = feature.into();
+        if !self.features.contains(&feature) {
+            self.features.push(feature);
+        }
+        self
+    }
+
+    pub fn with_capabilities(
+        mut self,
+        capabilities: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.capabilities = capabilities.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn with_capability(mut self, capability: impl Into<String>) -> Self {
+        let capability = capability.into();
+        if !self.capabilities.contains(&capability) {
+            self.capabilities.push(capability);
+        }
+        self
+    }
+
+    pub fn with_event_cursor(mut self, event_cursor: u64) -> Self {
+        self.event_cursor = event_cursor;
+        self
+    }
+
+    /// Serializes this handshake into a JSON object extended with legacy/business
+    /// fields. Canonical fields always win so every endpoint emits the same
+    /// `kode.json/v1` shape.
+    pub fn into_value_with(self, extensions: Value) -> Value {
+        let mut value = extensions;
+        merge_hello_into_value(&self, &mut value);
+        value
+    }
+}
+
+/// Merges canonical [`ProtocolHello`] fields into an existing JSON object that
+/// also carries business/legacy fields (e.g. `protocol_features`, `event_seq`,
+/// `active_sessions`). No `deny_unknown_fields` here: output metadata grows.
+pub fn merge_hello_into_value(hello: &ProtocolHello, value: &mut Value) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    let canonical = match serde_json::to_value(hello) {
+        Ok(Value::Object(map)) => map,
+        _ => return,
+    };
+    for (key, canonical_value) in canonical {
+        obj.insert(key, canonical_value);
+    }
+}
+
 fn default_protocol_name() -> String {
     PROTOCOL_NAME.to_string()
 }
@@ -109,6 +203,11 @@ pub struct StreamEnvelope<T = Value> {
     pub node_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Original desktop/bridge `seq` preserved verbatim across multi-hop relays.
+    /// Local relays own their own `seq`; this field keeps the upstream cursor
+    /// available so a client never loses the end-to-end sequence chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_seq: Option<u64>,
     pub payload: T,
 }
 
@@ -122,6 +221,7 @@ impl<T> StreamEnvelope<T> {
             kind: kind.into(),
             node_id: None,
             session_id: None,
+            upstream_seq: None,
             payload,
         }
     }
@@ -133,6 +233,11 @@ impl<T> StreamEnvelope<T> {
 
     pub fn with_session(mut self, session_id: impl Into<String>) -> Self {
         self.session_id = Some(session_id.into());
+        self
+    }
+
+    pub fn with_upstream_seq(mut self, seq: u64) -> Self {
+        self.upstream_seq = Some(seq);
         self
     }
 }
@@ -201,6 +306,56 @@ mod tests {
             "unexpected": 1
         });
         assert!(serde_json::from_value::<Address>(raw).is_err());
+    }
+
+    #[test]
+    fn stream_envelope_preserves_upstream_seq_across_hops() {
+        let env = StreamEnvelope::new(12, 1000, "session.updated", json!({"status": "busy"}))
+            .with_node("desktop")
+            .with_upstream_seq(7);
+        let raw = serde_json::to_value(&env).unwrap();
+        assert_eq!(raw["upstream_seq"], 7);
+        assert_eq!(raw["seq"], 12);
+        let decoded: StreamEnvelope = serde_json::from_value(raw).unwrap();
+        assert_eq!(decoded, env);
+        // Older producers never sent the field; it stays optional.
+        let legacy: StreamEnvelope = serde_json::from_value(json!({
+            "seq": 1, "ts": 2, "type": "meta", "payload": {}
+        }))
+        .unwrap();
+        assert_eq!(legacy.upstream_seq, None);
+    }
+
+    #[test]
+    fn hello_builders_emit_canonical_fields_and_keep_extensions() {
+        let hello = ProtocolHello::new(1)
+            .with_node_id("node-1")
+            .with_server("rust-bridge", "0.9.0")
+            .with_features([FEATURE_STREAM_HEARTBEAT, FEATURE_SEQ_HISTORY])
+            .with_capability("cursor_ledger")
+            .with_event_cursor(42);
+        let merged = hello.clone().into_value_with(json!({
+            "protocol_features": ["legacy"],
+            "event_seq": 42,
+            "active_sessions": [1, 2],
+            "protocol": "overridden"
+        }));
+        assert_eq!(merged["protocol"], PROTOCOL_NAME);
+        assert_eq!(merged["protocol_generation"], PROTOCOL_GENERATION);
+        assert_eq!(merged["protocol_version"], 1);
+        assert_eq!(merged["server_kind"], "rust-bridge");
+        assert_eq!(merged["node_id"], "node-1");
+        assert_eq!(merged["event_cursor"], 42);
+        assert!(merged["features"].as_array().unwrap().contains(&json!(FEATURE_SEQ_HISTORY)));
+        assert_eq!(merged["capabilities"], json!(["cursor_ledger"]));
+        assert_eq!(merged["protocol_features"], json!(["legacy"]));
+        assert_eq!(merged["event_seq"], 42);
+        assert_eq!(merged["active_sessions"], json!([1, 2]));
+
+        let mut inplace = json!({"pid": 1});
+        merge_hello_into_value(&hello, &mut inplace);
+        assert_eq!(inplace["pid"], 1);
+        assert_eq!(inplace["protocol"], PROTOCOL_NAME);
     }
 
     #[test]

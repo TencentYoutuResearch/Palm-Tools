@@ -1,0 +1,25 @@
+---
+description: kode.json/v1 统一 JSON 协议栈护栏（改动 kode/crates、apps、integrations、packages 下的实时流/握手/消费端时适用）
+alwaysApply: false
+globs: kode/crates/**,kode/apps/**,kode/integrations/**,kode/packages/**
+---
+
+# `kode.json/v1` 统一协议栈（防旧协议回退）
+
+唯一权威：[`kode/.specops/specs/json-protocol-stack.md`](../kode/.specops/specs/json-protocol-stack.md) 与 `kode/crates/kode-protocol`（Schema 基线 `schema/released.schema.json`）。L3 业务 spec（`remote-protocol.md` / `cloud-sync-protocol.md` / `account-relay-protocol.md`）只管各自业务端点与鉴权。
+
+1. **只增不破、单一源码**：新增/变更 JSON 实时流、握手、控制帧、领域状态枚举必须定义在 `crates/kode-protocol` 并纳入 `ProtocolCatalog`（新字段只能可选或 `#[serde(default)]`）；禁止业务 crate 私造信封、私抄 `CloudEnvelope`/`AgentEnvelope`、手拼 `connection.hello` 或裸写 `"stream.missed"` / `"stream.heartbeat"` 字面量。统一用 `ProtocolHello` builder + `into_value_with` / `merge_hello_into_value`、`STREAM_*_EVENT` / `CONNECTION_HELLO_EVENT` 常量。
+2. **不许静默丢帧**：所有 `broadcast` / SSE 订阅点严禁 `RecvError::Lagged(_) => continue`；必须 `StreamTracker` + `stream.missed`（`MissedPayload`，含 `snapshot_seq` 与快照）+ 周期 `stream.heartbeat`（`HeartbeatPayload`），消费端按 `snapshot_floor` 过滤过期帧。
+3. **消费端序号优先**：GUI / Mobile / DSH / Extension 一律优先 `after_seq` + `StreamTracker`；不得新增仅靠毫秒 `from` 或忽略 `seq` 的路径。旧 host 降级分支必须带 `legacy_fallback = "..."` 的轻量 `tracing` 观测标记（连接级 `info!`/`warn!`，单事件/请求级 `debug!`）。
+4. **豁免边界**：仅 PTY 二进制热路径（`pty_bytes` / `shell.pty_bytes`，不消耗语义 `seq`）与第三方外部协议适配层（企业微信 AI Bot 长连接、MCP JSON-RPC 2.0 over stdio 等，外部 wire 不变）豁免；进入/离开 `kode-bridge` 的内部协议面不豁免。
+
+验证命令（不要 `cargo fmt --all` / `./run.sh fmt`）：
+
+```sh
+cd kode
+env -u KODE_GUI_RUNTIME cargo test -p kode-protocol          # 含 Schema 兼容守卫 + protocol_guardrails.rs
+env -u KODE_GUI_RUNTIME cargo test -p kode-bridge -- --test-threads=1
+env -u KODE_GUI_RUNTIME cargo test -p kode-relay -p kode-sync-server
+```
+
+代码级守卫：`kode/crates/kode-protocol/tests/protocol_guardrails.rs`（禁静默丢帧、控制帧常量、文档与软链同步）。

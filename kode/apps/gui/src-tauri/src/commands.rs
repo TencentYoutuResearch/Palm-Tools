@@ -97,6 +97,56 @@ async fn wait_for_bridge_addr(
     Err("kode bridge did not start; check whether KODE_BRIDGE_DISABLE is set".to_string())
 }
 
+/// P0.3 跨端三游标账本:GUI 切 tab 推 `seen`,Agent 消费推 `noted`。
+/// 统一走进程内 bridge 的 `/api/v1/messaging/sessions/:id/cursor`;
+/// 旧服务端 404 静默降级成 `null`(见 `transport/remote.rs`),不阻断 UI。
+#[tauri::command]
+pub async fn get_session_cursor(
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<kode_protocol::CursorState>, String> {
+    local_bridge_cursor(&state, &session_id, None).await
+}
+
+#[tauri::command]
+pub async fn advance_session_cursor(
+    session_id: String,
+    seen: Option<u64>,
+    noted: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<Option<kode_protocol::CursorState>, String> {
+    let body =
+        crate::transport::remote::cursor_advance_body(seen, noted).map_err(|e| e.to_string())?;
+    local_bridge_cursor(&state, &session_id, Some(body)).await
+}
+
+/// 进程内 bridge 的 client 只建一次:与 `RemoteTransport` 共用同一 builder。
+fn local_cursor_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(crate::transport::remote::cursor_http_client)
+}
+
+/// 与 `RemoteTransport` 共用同一套 reqwest client / bearer token 机制:
+/// GUI 进程内的 bridge 地址从 `listen_addr` 拿,token 从共享 `BridgeCtx` 拿。
+async fn local_bridge_cursor(
+    state: &State<'_, AppState>,
+    session_id: &str,
+    advance: Option<serde_json::Value>,
+) -> Result<Option<kode_protocol::CursorState>, String> {
+    let address = wait_for_bridge_addr(Arc::clone(&state.ctx.listen_addr)).await?;
+    let base = format!("http://127.0.0.1:{}", address.port());
+    let token = state.ctx.token.as_ref().clone();
+    crate::transport::remote::request_session_cursor(
+        local_cursor_http_client(),
+        &base,
+        &token,
+        session_id,
+        advance,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn specops_close(workspace: String, state: State<'_, AppState>) -> Result<(), String> {
     let manager = Arc::clone(&state.specops);
@@ -810,7 +860,7 @@ pub async fn spawn_session(
         let id = state.protocol_ctx.alloc_id();
         let cwd = cwd_path.as_deref().ok_or("Working directory is required")?;
         crate::workbench_state::connection().await.map_err(|e|e.to_string())?;
-        kode_bridge::session_mcp::reserve_gui_session(id,&backend_key,cwd,model.as_deref()).await.map_err(|e|e.to_string())?;
+        kode_bridge::session_mcp::reserve_gui_session(id,&backend_key,cwd,model.as_deref(),resume_session_id.as_deref()).await.map_err(|e|e.to_string())?;
         backend.args = kode_core::session::inject_kode_memory_prompt(
             &backend.args,
             backend.protocol_key(&backend_key),
@@ -1383,7 +1433,7 @@ pub async fn acp_session_action(
         .ok_or("ACP session unavailable")?;
     match action.as_str() {
         "history" => Ok(
-            serde_json::to_value(state.protocol_ctx.bus.history_for(id, 0, 2000))
+            serde_json::to_value(state.protocol_ctx.bus.history_for(id, 0, 2000, None))
                 .map_err(|e| e.to_string())?,
         ),
         "input" => {

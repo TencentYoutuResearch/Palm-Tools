@@ -539,7 +539,7 @@
       h('span', { className: 'kode-skill-icon', 'aria-hidden': true }, (row.name || row.slug).slice(0, 1).toUpperCase()),
       h('span', { className: 'kode-skill-text' },
         h('span', { className: 'kode-agent-name' }, row.name),
-        row.description && h('span', { className: 'kode-secondary kode-skill-desc' }, row.description),
+        row.description && h('span', { className: 'kode-secondary kode-skill-desc', title: row.description }, row.description),
         source === 'skillhub' && h('span', { className: 'kode-skill-stats' }, kodeT('★ {stars} · 下载 {downloads}', { stars: row.stars, downloads: row.downloads.toLocaleString() })),
         source === 'local' && h('span', { className: 'kode-skill-stats', title: row.path }, row.path)),
       source === 'installed'

@@ -229,6 +229,51 @@
         h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: finish }, '取消'),
         h(Button, { type: 'submit', variant: 'primary', disabled: busy || !dirty || !value.trim() }, busy ? '保存中…' : '保存规则')))
   }
+  // Mirrors kode-bridge's session_lifecycle::Policy::validate: the service
+  // rejects values outside these bounds, so never send them from the UI.
+  const SESSION_LIFECYCLE_FIELDS = [
+    { key: 'session_idle_minutes', label: '空闲释放时长', unit: '分钟', note: '空闲超过此时长后停止 Agent 进程，保留会话记录。', min: 1, max: 10080, fallback: 1440 },
+    { key: 'session_archive_retention_days', label: '归档保留期', unit: '天', note: '超过保留期后仍需显式执行清理才会删除记录。', min: 1, max: 3650, fallback: 30 },
+    { key: 'session_max_children', label: '并发子会话上限', unit: '个', note: '达到上限后新的子任务进入队列。', min: 1, max: 64, fallback: 10 },
+    { key: 'session_recent_days', label: '最近会话窗口', unit: '天', note: '默认列表只显示在线和该窗口内的会话。', min: 1, max: 3650, fallback: 7 },
+  ]
+  function lifecycleNumber(field, value) {
+    const text = String(value ?? '').trim(), number = Number(text)
+    return /^\d+$/.test(text) && Number.isSafeInteger(number) && number >= field.min && number <= field.max ? number : null
+  }
+  function SessionLifecycleSettings({ data, busy, update }) {
+    const [drafts, setDrafts] = useState({}), [saved, setSaved] = useState(''), [error, setError] = useState('')
+    const enabled = data?.settings?.session_lifecycle_enabled ?? true
+    const configured = field => lifecycleNumber(field, data?.settings?.[field.key]) ?? field.fallback
+    const save = async (field, text) => {
+      const value = lifecycleNumber(field, text)
+      setError('')
+      if (value === null) { setError(kodeT('{label} 需为 {min}–{max} 之间的整数', { label: field.label, min: field.min, max: field.max })); return }
+      if (await update({ action: 'configure', settings: { [field.key]: value } })) {
+        setDrafts(prior => { const next = { ...prior }; delete next[field.key]; return next })
+        setSaved(field.key)
+      }
+    }
+    return h(React.Fragment, null,
+      h('label', { className: 'kode-integration-row' },
+        h('span', null, h('strong', null, '会话生命周期'),
+          h('span', { className: 'kode-config-note' }, '按空闲时长释放进程、归档旧会话；默认只归档，不删除记录。')),
+        h('input', { type: 'checkbox', role: 'switch', checked: enabled, disabled: busy || !data, 'data-pending': !data || undefined,
+          onChange: event => { setSaved(''); void update({ action: 'configure', settings: { session_lifecycle_enabled: event.target.checked } }) } })),
+      ...SESSION_LIFECYCLE_FIELDS.map(field => h('form', { key: field.key, className: 'kode-integration-row kode-settings-select-row',
+        onSubmit: event => { event.preventDefault(); if (!busy && data) void save(field, drafts[field.key] ?? configured(field)) } },
+        h('span', null,
+          h('strong', null, `${field.label}（${field.unit}）`, saved === field.key && h('span', { className: 'kode-saved', role: 'status' }, '已保存')),
+          h('span', { className: 'kode-config-note' }, field.note)),
+        h('div', { className: 'kode-settings-row-control kode-account-inline-field' },
+          h('input', { type: 'number', inputMode: 'numeric', className: 'kode-account-input', 'aria-label': field.label, min: field.min, max: field.max, step: 1,
+            style: { width: '84px', flex: '0 0 84px' },
+            value: drafts[field.key] ?? configured(field), disabled: busy || !data, 'data-pending': !data || undefined,
+            onChange: event => { setDrafts(prior => ({ ...prior, [field.key]: event.target.value })); setSaved(''); setError('') } }),
+          h(Button, { type: 'submit', size: 'sm', variant: 'outline',
+            disabled: busy || !data || drafts[field.key] === undefined || String(drafts[field.key]) === String(configured(field)) }, '保存')))),
+      error && h('p', { className: 'kode-config-note', role: 'status' }, error))
+  }
   function SessionBehaviorSettings({ host, slots }) {
     const settings = useIntegrationSettings(host), { data, busy, error, update } = settings
     return h(React.Fragment, null,
@@ -246,7 +291,8 @@
               : '协作任务完成且本会话处理过回报后，自动归档空闲的协作会话。置顶会话会保留，归档后可从侧栏恢复。')),
           h('input', { type: 'checkbox', role: 'switch', 'aria-label': '自动清理会话', checked: data?.settings.auto_archive_delegated_sessions === true,
             disabled: busy || typeof data?.settings.auto_archive_delegated_sessions !== 'boolean', 'data-pending': !data || undefined,
-            onChange: event => void update({ action: 'configure', settings: { auto_archive_delegated_sessions: event.target.checked } }) }))) : null,
+            onChange: event => void update({ action: 'configure', settings: { auto_archive_delegated_sessions: event.target.checked } }) })),
+        h(SessionLifecycleSettings, { data, busy, update })) : null,
       h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots }))
   }
   const DEFAULT_WORKTREE_ROOT_PLACEHOLDER = '~/.local/share/kode/worktrees'

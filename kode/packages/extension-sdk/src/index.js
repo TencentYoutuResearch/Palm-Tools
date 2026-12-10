@@ -44,7 +44,8 @@ export class KodeExtension {
     return value
   }
 
-  /** API version, granted capabilities and optional features. */
+  /** Canonical `kode.json/v1` ProtocolHello: protocol/version, server identity,
+   * features, granted capabilities, event_cursor and legacy api_version fields. */
   hello() { return this.request('GET', '/hello') }
 
   /** Canonical JSON Schema for the Kode JSON protocol stack (`kode.json/v1`). */
@@ -123,8 +124,10 @@ export class KodeExtension {
 
   /**
    * Async iterator of `{seq, session_id, kind, payload, ts}`. Starts at
-   * `after` (default: now) and reconnects from the last seen `seq`.
-   * Handles `stream.heartbeat` and `stream.missed` control frames automatically.
+   * `after` (default: now; `hello().event_cursor` is a race-free start) and
+   * reconnects from the last seen `seq`. Handles `stream.heartbeat` (seq
+   * watermark) and `stream.missed` (pruned/lagged snapshot floor) control
+   * frames automatically; `includeControl` also yields those frames.
    * Authorization errors end the iteration with a `KodeApiError`.
    */
   async *events({ kinds = [], owner = 'self', session, after, signal, onHeartbeat, onMissed, includeControl = false } = {}) {
@@ -148,6 +151,9 @@ export class KodeExtension {
           if (event.event === 'stream.heartbeat') {
             if (event.data) {
               const payload = JSON.parse(event.data)
+              // HeartbeatPayload { seq, ts } doubles as the producer's seq
+              // watermark; resume from it after a disconnect.
+              if (Number.isSafeInteger(payload.seq)) cursor = Math.max(cursor ?? 0, payload.seq)
               onHeartbeat?.(payload)
               if (includeControl) yield { seq: payload.seq, session_id: 0, kind: 'stream.heartbeat', payload, ts: payload.ts }
             }
@@ -156,7 +162,7 @@ export class KodeExtension {
           if (event.event === 'stream.missed') {
             if (event.data) {
               const payload = JSON.parse(event.data)
-              if (typeof payload.snapshot_seq === 'number') {
+              if (Number.isSafeInteger(payload.snapshot_seq)) {
                 snapshotFloor = Math.max(snapshotFloor, payload.snapshot_seq)
                 cursor = Math.max(cursor ?? 0, payload.snapshot_seq)
               }
@@ -168,7 +174,7 @@ export class KodeExtension {
           if (event.id !== undefined) {
             const seq = Number(event.id)
             if (seq <= snapshotFloor) continue
-            cursor = seq
+            cursor = Math.max(cursor ?? 0, seq)
           }
           if (event.data) {
             const parsed = JSON.parse(event.data)

@@ -132,6 +132,8 @@ export async function apply(ctx, config = {}) {
     webCtx.effect(() => registerDelegationRolesApi(webCtx, admin), 'kode.delegation-roles-api')
     const { registerAccountApi } = await import('./account-api.js')
     webCtx.effect(() => registerAccountApi(webCtx, admin), 'kode.account-api')
+    const { registerNodesApi } = await import('./nodes-api.js')
+    webCtx.effect(() => registerNodesApi(webCtx, admin), 'kode.nodes-api')
     const { registerMemoryApi } = await import('./memory-api.js')
     webCtx.effect(() => registerMemoryApi(webCtx, admin), 'kode.memory-api')
     webCtx.inject(['sessionProjections'], scope => scope.effect(() => scope.webServer.register({
@@ -153,6 +155,8 @@ export async function apply(ctx, config = {}) {
     if (tapd) webCtx.effect(() => registerTapdApi(webCtx, tapd), 'kode.tapd-api')
     const { registerProjectHosts } = await import('./project-hosts.js')
     await registerProjectHosts(webCtx, { ...runtimeConfig, backendClient: admin, backendNodeId: node.node_id })
+    const { registerMentionsApi } = await import('./mentions-api.js')
+    webCtx.effect(() => registerMentionsApi(webCtx, admin), 'kode.mentions-api')
     const { registerMessagingApi, registerSessionTreeApi, syncSessionTitles } = await import('./messaging-api.js')
     webCtx.effect(() => registerMessagingApi(webCtx, admin, node.node_id), 'kode.messaging-directory-api')
     webCtx.effect(() => registerSessionTreeApi(webCtx, admin), 'kode.session-tree-api')
@@ -210,18 +214,22 @@ export async function apply(ctx, config = {}) {
     if (node.delivery_tracking) entry.delivery = createDeliveryTracker(agent, client)
     entry.inputCancellation = node.input_cancellation === true
     active.set(agent.id, entry)
-    const add = (name, description, parameters, execute) => entry.tools.push(agent.ctx.tools.register({ name, description,
-      parameters: { type: 'object', additionalProperties: false, properties: Object.fromEntries(Object.entries(parameters).map(([key, value]) => { const { required, ...property } = value; return [key, property] })), required: Object.entries(parameters).filter(([, value]) => value.required).map(([key]) => key) }, output,
-      execute: async (args, exec) => {
-        if (exec.agent !== agent) throw new Error('foreign agent')
-        if (!name.startsWith('kode_sessions_')) return execute(args, exec.signal)
-        const endpoint = name === 'kode_sessions_list' ? 'integrations' : 'integrations?delegation=false'
-        const settings = await client.call(PREFIX + endpoint, undefined, exec.signal)
-        if (!settings.messaging_enabled) throw new Error('会话通信已在 Kode 设置中关闭。')
-        return execute(args, exec.signal, settings)
-      },
-    }))
-    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses.', { query: { type: 'string', description: 'Session name or partial title; omit to browse all.' } }, async (args, signal, settings) => ({
+    const registered = new Set()
+    const add = (name, description, parameters, execute) => {
+      registered.add(name)
+      entry.tools.push(agent.ctx.tools.register({ name, description,
+        parameters: { type: 'object', additionalProperties: false, properties: Object.fromEntries(Object.entries(parameters).map(([key, value]) => { const { required, ...property } = value; return [key, property] })), required: Object.entries(parameters).filter(([, value]) => value.required).map(([key]) => key) }, output,
+        execute: async (args, exec) => {
+          if (exec.agent !== agent) throw new Error('foreign agent')
+          if (!name.startsWith('kode_sessions_')) return execute(args, exec.signal)
+          const endpoint = name === 'kode_sessions_list' ? 'integrations' : 'integrations?delegation=false'
+          const settings = await client.call(PREFIX + endpoint, undefined, exec.signal)
+          if (!settings.messaging_enabled) throw new Error('会话通信已在 Kode 设置中关闭。')
+          return execute(args, exec.signal, settings)
+        },
+      }))
+    }
+    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session.', { query: { type: 'string', description: 'Session name or partial title; omit to browse all.' } }, async (args, signal, settings) => ({
       ...searchSessions(await client.call(`${PREFIX}sessions`, undefined, signal), args.query),
       hosts: await (ctx.get?.('kodeProjectHosts')?.workspaceCatalog?.() ?? [{ name: '此计算机', kind: 'local', workspaces: [] }]),
       agentConfigurations: ctx.get?.('kodeAgents')?.profiles.list().filter(profile => ctx.get('kodeAgents').hasRuntime(profile.type)).map(profile => ({ name: profile.name, type: profile.type })) ?? [],
@@ -470,6 +478,23 @@ export async function apply(ctx, config = {}) {
     }
     for (const [name, description, parameters, execute] of botTools(admin, agent)) add(name, description, parameters, execute)
     entry.tools.push(...registerBrowserAgentTools(agent, browserAgent))
+    const dynamicTools = (await client.call(`${PREFIX}session-tools`, undefined, stop.signal).catch(() => null))?.tools
+    if (Array.isArray(dynamicTools)) {
+      for (const def of dynamicTools) {
+        if (!def?.name || registered.has(def.name)) continue
+        registered.add(def.name)
+        entry.tools.push(agent.ctx.tools.register({
+          name: def.name,
+          description: def.description ?? '',
+          parameters: def.inputSchema && typeof def.inputSchema === 'object' ? def.inputSchema : { type: 'object', properties: {} },
+          output,
+          execute: async (args, exec) => {
+            if (exec.agent !== agent) throw new Error('foreign agent')
+            return client.call(`${PREFIX}session-tools/call`, { name: def.name, arguments: args ?? {} }, exec.signal)
+          },
+        }))
+      }
+    }
     entry.task = pump(entry)
     entry.controlTask = entry.inputCancellation ? pumpCancellation(entry) : Promise.resolve()
   }

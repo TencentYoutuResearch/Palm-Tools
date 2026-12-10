@@ -38,6 +38,10 @@ pub enum Request {
         session_id: i64,
         from: Option<u64>,
         limit: Option<u32>,
+        /// Exclusive semantic sequence cursor (preferred over the legacy `from`
+        /// millisecond watermark). Optional so older callers keep the old path.
+        #[serde(default)]
+        after_seq: Option<u64>,
     },
     CreateSession {
         device_id: String,
@@ -65,7 +69,10 @@ const COMMAND_OPS: [&str; 6] = [
 ];
 
 /// Relay method, path, target device and body for `request`.
-fn route(
+///
+/// Public so node-level consumers and integration tests can assert the exact
+/// wire path without standing up a relay.
+pub fn route(
     request: Request,
 ) -> Result<(reqwest::Method, String, Option<String>, Option<Value>), String> {
     use reqwest::Method;
@@ -115,16 +122,20 @@ fn route(
             session_id,
             from,
             limit,
-        } => (
-            Method::GET,
-            format!(
+            after_seq,
+        } => {
+            let mut path = format!(
                 "/api/v1/sessions/{session_id}/history?from={}&limit={}",
                 from.unwrap_or(0),
                 limit.unwrap_or(1000).clamp(1, 2000)
-            ),
-            Some(device_id),
-            None,
-        ),
+            );
+            // Append-only: without `after_seq` the path stays byte-for-byte the
+            // same as before the sequence cursor was introduced.
+            if let Some(seq) = after_seq {
+                path.push_str(&format!("&after_seq={seq}"));
+            }
+            (Method::GET, path, Some(device_id), None)
+        }
         Request::Command {
             device_id,
             session_id,
@@ -432,6 +443,40 @@ mod tests {
                 .unwrap();
         assert_eq!(path, "/api/v1/sessions/7/history?from=0&limit=1000");
         assert_eq!(device.as_deref(), Some("d"));
+        // The new cursor is optional in both the enum and its tagged JSON form.
+        let (_, path, _, _) = route(
+            parse(json!({
+                "action": "history", "device_id": "d", "session_id": 7,
+                "from": 2, "limit": 5
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(path, "/api/v1/sessions/7/history?from=2&limit=5");
+        let (_, path, _, _) = route(
+            parse(json!({
+                "action": "history", "device_id": "d", "session_id": 7,
+                "from": 2, "limit": 5, "after_seq": 41
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            path,
+            "/api/v1/sessions/7/history?from=2&limit=5&after_seq=41"
+        );
+        let (_, path, _, _) = route(Request::History {
+            device_id: "d".into(),
+            session_id: 7,
+            from: None,
+            limit: None,
+            after_seq: Some(0),
+        })
+        .unwrap();
+        assert_eq!(
+            path,
+            "/api/v1/sessions/7/history?from=0&limit=1000&after_seq=0"
+        );
         let (method, path, _, _) = route(parse(json!({"action":"command","device_id":"d","session_id":7,"op":"input","body":{"text":"hi"}})).unwrap()).unwrap();
         assert_eq!(
             (method, path.as_str()),

@@ -84,6 +84,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/model-usage", get(model_usage))
         .route("/api/v1/messaging/model-quota", get(model_quota))
         .route("/api/v1/messaging/integrations", get(integration_status).post(integration_configure))
+        .route("/api/v1/messaging/session-lifecycle", get(session_lifecycle_status).post(session_lifecycle_change))
         .route("/api/v1/messaging/worktrees", get(worktrees_scan))
         .route("/api/v1/messaging/worktrees/create", post(worktrees_create))
         .route("/api/v1/messaging/worktrees/set", post(worktrees_set))
@@ -175,10 +176,19 @@ async fn node(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_js
     auth(&hub, &h)?;
     let (executable, built_at) = server_binary();
     let event_cursor = hub.store.latest_event_seq()?;
-    Ok(Json(json!({
-        "node_id": hub.node_id(),
-        "protocol_version": 1,
-        "protocol_generation": kode_protocol::PROTOCOL_GENERATION,
+    let hello = kode_protocol::ProtocolHello::new(1)
+        .with_node_id(hub.node_id())
+        .with_server("rust-bridge", env!("CARGO_PKG_VERSION"))
+        .with_features([
+            kode_protocol::FEATURE_STREAM_HEARTBEAT,
+            kode_protocol::FEATURE_STREAM_MISSED,
+            kode_protocol::FEATURE_SEQ_HISTORY,
+            kode_protocol::FEATURE_PROTOCOL_SCHEMA,
+            kode_protocol::FEATURE_CURSOR_LEDGER,
+        ])
+        .with_event_cursor(event_cursor);
+    Ok(Json(hello.into_value_with(json!({
+        // Legacy booleans and node metadata stay at the top level for old SDKs.
         "delivery_tracking": true,
         "input_cancellation": true,
         "session_archive": true,
@@ -189,11 +199,10 @@ async fn node(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_js
         "stream_heartbeat": true,
         "stream_missed": true,
         "cursor_ledger": true,
-        "event_cursor": event_cursor,
         "pid": std::process::id(),
         "executable": executable,
         "built_at": built_at
-    })))
+    }))))
 }
 
 async fn protocol_schema(
@@ -327,6 +336,7 @@ fn document_key(key: &str) -> Result<()> {
             | "ssh-hosts"
             | "session-index"
             | "session-tree"
+            | "session-lifecycle"
             | "workspaces"
             | "bot-connectors"
             | "bot-voice"
@@ -1179,6 +1189,80 @@ async fn integration_configure(State(hub): State<Arc<Hub>>, h: HeaderMap,Json(va
         settings.delegation_trigger_prompt.clear();
     }
     Ok(Json(settings))
+}
+
+/// Shared lifecycle view / prune dry-run. `node` proxies the very same engine
+/// through the existing node directory (local/direct/SSH/cloud dispatch).
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct LifecycleRequest {
+    node: Option<String>,
+    apply: bool,
+    purge: bool,
+    release: bool,
+    cleanup_worktrees: bool,
+}
+impl Default for LifecycleRequest {
+    fn default() -> Self {
+        Self { node: None, apply: false, purge: false, release: false, cleanup_worktrees: false }
+    }
+}
+async fn lifecycle_preview(hub: &Arc<Hub>, node: Option<&str>) -> Result<Json<serde_json::Value>> {
+    if let Some(node) = node {
+        let ctx = hub.ctx.upgrade().ok_or_else(|| Error(StatusCode::SERVICE_UNAVAILABLE, "backend stopping".into()))?;
+        let (info, value) = crate::node_directory::node_json(
+            &ctx, Some(hub), node, axum::http::Method::GET,
+            "/api/v1/messaging/session-lifecycle", None, None,
+        ).await.map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
+        return Ok(Json(json!({"node":info,"preview":value})));
+    }
+    let clone = hub.clone();
+    Ok(Json(tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
+        let snapshot = super::session_lifecycle::snapshot(&clone, crate::now_ms())?;
+        let planned = super::session_lifecycle::plan(
+            &snapshot.sessions, &snapshot.policy, crate::now_ms(),
+            super::session_lifecycle::Mode::DryRun,
+        );
+        Ok(json!({
+            "settings": super::integrations::settings(&clone)?,
+            "policy": snapshot.policy,
+            "plan": planned,
+            "tree": planned.tree,
+        }))
+    }).await.map_err(anyhow::Error::from)??))
+}
+async fn session_lifecycle_status(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<LifecycleRequest>) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    lifecycle_preview(&hub, query.node.as_deref()).await
+}
+async fn session_lifecycle_change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<LifecycleRequest>) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    if !input.apply {
+        return lifecycle_preview(&hub, input.node.as_deref()).await;
+    }
+    if let Some(node) = input.node.as_deref() {
+        let ctx = hub.ctx.upgrade().ok_or_else(|| Error(StatusCode::SERVICE_UNAVAILABLE, "backend stopping".into()))?;
+        let body = json!({"apply":true,"purge":input.purge,"release":input.release,"cleanup_worktrees":input.cleanup_worktrees});
+        let (info, value) = crate::node_directory::node_json(
+            &ctx, Some(&hub), node, axum::http::Method::POST,
+            "/api/v1/messaging/session-lifecycle", None, Some(body),
+        ).await.map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
+        return Ok(Json(json!({"node":info,"result":value})));
+    }
+    let mode = if input.purge { super::session_lifecycle::Mode::Purge } else { super::session_lifecycle::Mode::Apply };
+    let release = input.release;
+    let cleanup = input.cleanup_worktrees;
+    let blocking_hub = hub.clone();
+    let mut result = tokio::task::spawn_blocking(move || {
+        super::session_lifecycle::execute(&blocking_hub, mode, release, cleanup)
+    }).await.map_err(anyhow::Error::from)??;
+    if release && mode.writes() {
+        if let Some(ctx) = hub.ctx.upgrade() {
+            let effects = result["effects"].as_array().cloned().unwrap_or_default();
+            result["released"] = json!(super::session_lifecycle::release_processes(&ctx, &effects).await);
+        }
+    }
+    Ok(Json(result))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

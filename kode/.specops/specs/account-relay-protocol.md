@@ -31,6 +31,8 @@ paths:
 
 # Kode multi-account relay v1
 
+> **L1/L2 权威声明**：本文只规范各自 L3 业务端点与鉴权模型；所有 L1/L2 公共信封（`StreamEnvelope`/`upstream_seq`）、握手（`ProtocolHello`）、流控（`stream.heartbeat` / `stream.missed` / `StreamTracker`）与 `after_seq` 历史补拉，一律以 [`.specops/specs/json-protocol-stack.md`](./json-protocol-stack.md) 与 `crates/kode-protocol` 为唯一权威。本文不重复、不覆盖这些公共契约，也不删改原有业务细节。
+
 `kode-relay` serves many accounts from one deployment. It complements the
 single-user [cloud sync server](./cloud-sync-protocol.md), which is unchanged:
 self-hosted servers keep QR pairing, SQLite mirrors and their own frames.

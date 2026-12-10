@@ -192,9 +192,11 @@ fn handle_frame(
             if !device.sync_enabled {
                 return;
             }
-            if local_session_id == 0 && event.kind == "memory.pending" {
+            if local_session_id == 0
+                && matches!(event.kind.as_str(), "memory.pending" | "bot.board.updated")
+            {
                 if device.boot_id.as_deref() == Some(boot_id.as_str()) {
-                    device.publish(CloudEnvelope::new(0, "memory.pending", event.payload, now));
+                    device.publish(CloudEnvelope::new(0, event.kind, event.payload, now));
                 }
                 return;
             }
@@ -241,6 +243,10 @@ fn handle_frame(
         } => setup::complete(device, &request_id, &boot_id, status, body, now),
         AgentFrame::Ping => {
             let _ = tx.send(ServerFrame::Pong);
+        }
+        AgentFrame::Heartbeat { .. } => {
+            // Optional desktop liveness watermark: last_seen_ms was refreshed
+            // above, and the mobile heartbeat is driven by StreamTracker.
         }
     }
 }

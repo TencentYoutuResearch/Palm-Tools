@@ -2971,7 +2971,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
     fetch: async (_url, init) => { posts.push(JSON.parse(init?.body ?? '{}')); return { ok: true } }, parseHostJson: async () => ({}), setImmediate, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
     document: { hidden: false }, window: {}, URL, sharedTarget: null, showShared() {}, closeKodePanel() {}, Failure: 'Failure',
   }
-  const start = source.indexOf('  const KODE_RELAY_STORAGE_KEY'), end = source.indexOf('  // Compact multi-device switcher bar')
+  const start = source.indexOf('  const KODE_RELAY_STORAGE_KEY'), end = source.indexOf('  function DeviceSwitcherBar(')
   vm.runInNewContext(source.slice(start, end), scope)
   const render = (stateByIndex = {}) => { states = stateByIndex; n = 0; return expand(scope.AccountSettingsBody()) }
   const all = (node, pred, out = []) => { if (Array.isArray(node)) node.forEach(c => all(c, pred, out)); else if (node && typeof node === 'object') { if (pred(node)) out.push(node); for (const c of node.children ?? []) all(c, pred, out) } return out }
@@ -3037,7 +3037,10 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   assert.doesNotMatch(visibleText(pendingDevices[0]), /此电脑|在其他电脑登录/, 'no device state is claimed before the read answers')
   scope.publishDevices({ devices: [{ device_id: 'a', name: 'MacBook Pro' }], selfDeviceId: 'a', activeDeviceId: null, loaded: true, loading: false, error: '读取失败' })
   tree = render()
-  assert.match(visibleText(tree), /在其他电脑登录同一账号后可在此切换/); assert.match(visibleText(all(tree, x => x.props?.className === 'kode-account-error is-standalone')[0]), /读取失败/)
+  // A single non-local node is a real row now (the local device lives in the store's self fields).
+  assert.match(visibleText(tree), /MacBook Pro/); assert.match(visibleText(all(tree, x => x.props?.className === 'kode-account-error is-standalone')[0]), /读取失败/)
+  scope.publishDevices({ devices: [], selfDeviceId: 'a', activeDeviceId: null, loaded: true, loading: false, error: '' })
+  assert.match(visibleText(render()), /暂无其他节点/)
   // Every action keeps its original endpoint and payload.
   const click = async (tree, label, within = tree) => { const b = all(within, x => x.type === 'Button' && visibleText(x).trim() === label)[0]; assert.ok(b, label); await b.props.onClick?.({ preventDefault() {} }); await new Promise(r => setImmediate(r)) }
   posts.length = 0

@@ -3,12 +3,22 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
-function createHarness({ historyEvents = [], devices = [], sessions = [] } = {}) {
+function createHarness({ historyEvents = [], devices = [], sessions = [], nodes, accountStatus } = {}) {
+  // The Client reads the unified node directory. The first node is local; the
+  // rest are relay-cloud devices so image previews keep their old endpoint.
+  const nodeDirectory = () => nodes ?? [
+    { node_id: 'self-dev', display_name: 'Local', is_local: true, online: true, preferred_transport: 'local', transports: { local: true } },
+    ...devices.filter(d => d.device_id !== 'self-dev').map(d => ({
+      node_id: d.device_id, display_name: d.name, is_local: false, online: d.online,
+      preferred_transport: 'cloud', transports: { cloud: { kind: 'account_relay', device_id: d.device_id } },
+    })),
+  ]
   let plugin
   const stateMap = new Map()
   let activeKey = 'root'
   let hookCursor = 0
   const requests = []
+  const urls = []
 
   const react = {
     Fragment: 'Fragment',
@@ -87,14 +97,16 @@ function createHarness({ historyEvents = [], devices = [], sessions = [] } = {})
         clearInterval() {},
         fetch: async (url, init) => {
           const body = init?.body ? JSON.parse(init.body) : null
+          urls.push(String(url))
           if (body) requests.push({ url: String(url), body })
           if (String(url).includes('/api/kode/account/status')) {
-            return { ok: true, json: async () => ({ account_name: 'Alice', connected: true, backends: [{ id: 'b1', kind: 'account_relay', active: true }] }) }
+            return { ok: true, json: async () => accountStatus ?? ({ account_name: 'Alice', connected: true, backends: [{ id: 'b1', kind: 'account_relay', active: true }] }) }
           }
-          if (String(url).includes('/api/kode/devices')) {
-            if (body?.action === 'devices') return { ok: true, json: async () => ({ self_device_id: 'self-dev', devices }) }
-            if (body?.action === 'sessions') return { ok: true, json: async () => ({ sessions }) }
-            if (body?.action === 'history') return { ok: true, json: async () => ({ events: historyEvents }) }
+          if (String(url).startsWith('/api/kode/nodes')) {
+            const path = String(url).split('?')[0]
+            if (path === '/api/kode/nodes') return { ok: true, json: async () => ({ nodes: nodeDirectory() }) }
+            if (path.endsWith('/sessions')) return { ok: true, json: async () => ({ sessions }) }
+            if (path.includes('/history')) return { ok: true, json: async () => ({ events: historyEvents }) }
             return { ok: true, json: async () => ({ accepted: true }) }
           }
           return { ok: true, json: async () => ({ current: 'local', hosts: [], sessions: [] }) }
@@ -141,7 +153,7 @@ function createHarness({ historyEvents = [], devices = [], sessions = [] } = {})
       activeKey = scope; hookCursor = 0
       return expandWithPath(fn(), scope)
     },
-    requests,
+    requests, urls,
   }
 }
 
@@ -323,4 +335,68 @@ test('live remote turns group active tool steps, pin interactive questions, and 
   // Running indicator is shown at the tail of the open turn
   const runningRow = findAll(convTree, n => String(n.props?.className ?? '').includes('kode-remote-running'))
   assert.equal(runningRow.length, 1)
+})
+
+test('the switcher shows every node transport and non-relay nodes degrade image previews', async () => {
+  const source = await readAgentClientSource()
+  const cloud = kind => ({ cloud: { kind, device_id: kind + '-device' } })
+  const node = (id, name, transport, online, transports = {}) => ({
+    node_id: id, display_name: name, is_local: false, online,
+    preferred_transport: transport, transports,
+  })
+  const nodes = [
+    { node_id: 'self-dev', display_name: 'Local', is_local: true, online: true, preferred_transport: 'local', transports: { local: true } },
+    node('ssh-box', 'SSH Box', 'ssh', true, { ssh: { host: 'box.example', port: 22, remote_port: 9870 } }),
+    node('direct-box', 'Direct Box', 'direct', true, { direct: { url: 'https://bridge.example' } }),
+    node('worker-a', 'Worker A', 'cloud', true, cloud('sync_server')),
+    node('relay-offline', 'Relay Offline', 'offline', false, cloud('account_relay')),
+  ]
+  const h = createHarness({
+    nodes,
+    accountStatus: { state: 'not_configured', connected: false, backends: [] },
+    sessions: [{ id: 5, title: 'Worker session', backend_key: 'codex', status: 'idle' }],
+    historyEvents: [{ ts: 1000, type: 'message', payload: { id: 'a1', role: 'assistant', images: [{ id: 'a'.repeat(32) }], text: 'Hello from the Worker' } }],
+  })
+  await h.mount(source)
+
+  // No signed-in Kode account: the switcher is driven by the node directory.
+  const switcherLayer = h.registry.find(r => r.options.id === 'kode-device-switcher').component
+  h.resetRender(() => expand(switcherLayer({ wide: true, children: null })))
+  await new Promise(r => setTimeout(r, 10))
+  const readyMenu = findAll(h.resetRender(() => expand(switcherLayer({ wide: true, children: null }))), n => n.type === 'Menu')[0]
+  assert.ok(readyMenu)
+  const items = readyMenu.props.items
+  assert.equal(items[0].id, '__local__')
+  assert.deepEqual(Array.from(items.slice(1), i => i.id), ['ssh-box', 'direct-box', 'worker-a', 'relay-offline'])
+  const labels = Array.from(items.slice(1), i => collectText(i.label).replace(/\s+/g, ' ').trim())
+  for (const [index, tag] of ['SSH 连接', '直连', '同步服务', 'Kode 账号'].entries()) {
+    assert.ok(labels[index].endsWith(tag), labels[index])
+  }
+  assert.deepEqual(Array.from(items.slice(1), i => Boolean(i.disabled)), [false, false, false, true])
+
+  // Selecting the sync-server Worker serves sessions/history from the node API.
+  readyMenu.props.onSelect('worker-a')
+  const sidebarProps = {
+    wide: true,
+    useSessions: sel => sel({ ids: [], byId: {} }),
+    useWorkspaces: sel => sel({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }),
+  }
+  h.resetRender(() => expand(h.sidebarShell.component(sidebarProps)))
+  await new Promise(r => setTimeout(r, 10))
+  const sidebarLoaded = h.render(() => expand(h.sidebarShell.component(sidebarProps)))
+  const sessionButtons = findAll(sidebarLoaded, n => n.type === 'button' && String(n.props.className ?? '').includes('kode-remote-session-row'))
+  assert.equal(sessionButtons.length, 1)
+  sessionButtons[0].props.onClick()
+
+  h.resetRender(() => expand(h.mainShell.component({})))
+  await new Promise(r => setTimeout(r, 10))
+  const convTree = h.render(() => expand(h.mainShell.component({})))
+  assert.match(collectText(convTree), /Hello from the Worker/)
+  assert.ok(h.urls.includes('/api/kode/nodes/worker-a/sessions/5/history?from=0&limit=1000'))
+  assert.ok(h.urls.includes('/api/kode/nodes/worker-a/sessions'))
+  assert.equal(h.requests.length, 0, 'GET requests carry no POST body')
+  assert.equal(h.urls.filter(u => u.startsWith('/api/kode/devices')).length, 0,
+    'no relay-only device API is used for a sync-server node')
+  assert.equal(findAll(convTree, n => n.type === 'img' && n.props?.alt === '会话图片').length, 0,
+    'non-relay nodes do not offer the relay-only image preview')
 })

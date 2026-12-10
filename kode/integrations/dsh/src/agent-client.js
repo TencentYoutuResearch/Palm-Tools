@@ -34,9 +34,11 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include delegation-settings.js
   // @include settings-page.js
   // @include agent-appearance-and-model.js
+  // @include session-lifecycle-tree.js
   // @include workspace-sidebar.js
   // @include worktrees-page.js
   // @include input-presentation.js
+  // @include mentions.js
   // @include shared-conversation.js
   // @include account-devices.js
   // @include internal-messages.js
@@ -72,6 +74,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         const unsubscribe = transport.subscribe(() => {
           if (current === transport.current) return
           current = transport.current; stagedAgent = undefined; connect()
+          resetMentionsCache(current)
           void refreshWorkspaceDirectory(); refreshProjectHostReaders()
         })
         connect()
@@ -93,6 +96,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       return () => { unsubscribe(); for (const [entry, { native, wrapper }] of adapted) if (entry.component === wrapper) entry.component = native }
     })
     installInputPresentation(ctx)
+    installMentionsEnhancement(ctx)
     for (const seat of ['conversation.input.dock', 'conversation.composer.bar']) ctx.slots.inject(seat, () => {
       const adapted = new Map()
       const install = () => {

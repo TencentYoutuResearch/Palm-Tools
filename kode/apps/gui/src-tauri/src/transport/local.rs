@@ -116,7 +116,7 @@ impl SessionTransport for LocalTransport {
 
         if self.use_persisted_memory_prompt_flag {
             crate::workbench_state::connection().await.map_err(|e|TransportError::BadRequest(e.to_string()))?;
-            kode_bridge::session_mcp::reserve_gui_session(id,&spec.backend_key,&cwd_path,spec.model.as_deref()).await.map_err(|e|TransportError::BadRequest(e.to_string()))?;
+            kode_bridge::session_mcp::reserve_gui_session(id,&spec.backend_key,&cwd_path,spec.model.as_deref(),spec.resume_session_uuid.as_deref()).await.map_err(|e|TransportError::BadRequest(e.to_string()))?;
         }
         // 构建 extra_env:
         // - KODE_HOST 是 memory/hook 的宿主激活开关；外部 CLI 不会拥有它。

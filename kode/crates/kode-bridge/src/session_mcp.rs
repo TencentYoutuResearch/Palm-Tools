@@ -304,10 +304,21 @@ pub async fn reserve_gui_session(
     backend_key: &str,
     cwd: &std::path::Path,
     model: Option<&str>,
+    resume_session_uuid: Option<&str>,
 ) -> Result<()> {
     let client = Client::owner().await?;
     let pid = std::process::id();
-    let publication = json!({"runtime":"gui","boot_id":format!("gui-{pid}"),"sessions":[{"session_id":format!("gui:{pid}:{id}"),"dto":{"native_runtime_id":id,"native_process_id":pid,"reserved_at":crate::now_ms(),"backend_key":backend_key,"title":"New conversation","model":model.unwrap_or(""),"status":"starting","cwd":cwd.to_string_lossy(),"tokens":{"total":0,"input":0,"output":0,"cached":0}},"events":[]}]});
+    let legacy_key = format!("gui:{pid}:{id}");
+    // A restored tab already has a CLI thread; reserve its stable row so the
+    // publisher does not allocate a second public id for the same tab.
+    let stable = resume_session_uuid
+        .and_then(|uuid| crate::runtime::stable_gui_key(backend_key, uuid));
+    let session_id = stable.as_deref().unwrap_or(legacy_key.as_str());
+    let aliases: Vec<&str> = stable
+        .as_ref()
+        .map(|_| vec![legacy_key.as_str()])
+        .unwrap_or_default();
+    let publication = json!({"runtime":"gui","boot_id":format!("gui-{pid}"),"sessions":[{"session_id":session_id,"aliases":aliases,"dto":{"native_runtime_id":id,"native_process_id":pid,"reserved_at":crate::now_ms(),"backend_key":backend_key,"title":"New conversation","model":model.unwrap_or(""),"status":"starting","cwd":cwd.to_string_lossy(),"tokens":{"total":0,"input":0,"output":0,"cached":0}},"events":[]}]});
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
         match client.call("runtime/publish", Some(publication.clone())).await {

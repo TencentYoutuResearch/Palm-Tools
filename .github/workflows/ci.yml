@@ -38,6 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 deploy/test_install_cli.py
+          python3 deploy/test_macos_ci.py
           bash deploy/test_prebuilt_bundles.sh
           os_s="$(uname -s)"
           arch_m="$(uname -m)"

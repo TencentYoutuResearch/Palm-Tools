@@ -40,9 +40,12 @@ fn initial(hub: &Hub, version: u32) -> Frame {
 /// Links send when the store changes or a workspace request is queued; this
 /// tick only covers state without a change signal (cancellations, expiry).
 const FALLBACK_TICK: Duration = Duration::from_secs(2);
-/// The directory doubles as the heartbeat: resend it unchanged at least this
-/// often so the peer's 15 s timeout never fires on an idle link.
+/// Legacy v1/v2 peers without `stream.heartbeat` use the directory as their
+/// heartbeat: resend it unchanged at least this often so the peer's 15 s
+/// timeout never fires on an idle link.
 const DIRECTORY_KEEPALIVE: Duration = Duration::from_secs(5);
+/// Capable peers keep an idle link alive with a tiny `Frame::Heartbeat`.
+const HEARTBEAT_KEEPALIVE: Duration = Duration::from_secs(5);
 
 async fn wake(
     tick: &mut tokio::time::Interval,
@@ -56,25 +59,62 @@ async fn wake(
     }
 }
 
-/// Drops a directory frame identical to the last one sent, until keepalive.
+/// Drops a directory frame identical to the last one sent. When the peer
+/// negotiated `stream.heartbeat`, only a real directory change is sent and
+/// liveness is carried by `Frame::Heartbeat` instead.
 #[derive(Default)]
 struct DirectoryPacer {
     last: Option<(String, Instant)>,
+    heartbeat: bool,
+    last_heartbeat: Option<Instant>,
+    heartbeat_seq: u64,
 }
 impl DirectoryPacer {
+    fn new(heartbeat: bool) -> Self {
+        Self {
+            heartbeat,
+            ..Self::default()
+        }
+    }
+
     fn filter(&mut self, frames: Vec<Frame>) -> Vec<Frame> {
         frames
             .into_iter()
             .filter(|frame| {
                 let Frame::Directory { sessions } = frame else { return true };
                 let encoded = serde_json::to_string(sessions).unwrap_or_default();
-                if self.last.as_ref().is_some_and(|(prior, at)| *prior == encoded && at.elapsed() < DIRECTORY_KEEPALIVE) {
+                let unchanged = self.last.as_ref().is_some_and(|(prior, at)| {
+                    *prior == encoded && (self.heartbeat || at.elapsed() < DIRECTORY_KEEPALIVE)
+                });
+                if unchanged {
                     return false;
                 }
                 self.last = Some((encoded, Instant::now()));
                 true
             })
             .collect()
+    }
+
+    /// Builds the next lightweight heartbeat from `HeartbeatPayload` when an
+    /// idle capable link has nothing else to send.
+    fn heartbeat(&mut self) -> Option<Frame> {
+        if !self.heartbeat
+            || self
+                .last_heartbeat
+                .is_some_and(|at| at.elapsed() < HEARTBEAT_KEEPALIVE)
+        {
+            return None;
+        }
+        self.last_heartbeat = Some(Instant::now());
+        self.heartbeat_seq += 1;
+        let payload = kode_protocol::HeartbeatPayload {
+            seq: self.heartbeat_seq,
+            ts: now(),
+        };
+        Some(Frame::Heartbeat {
+            seq: payload.seq,
+            ts: payload.ts,
+        })
     }
 }
 
@@ -186,6 +226,8 @@ async fn incoming(
             Ok(None)
         }
         Frame::Hello { .. } | Frame::Capabilities { .. } => bail!("unexpected handshake frame"),
+        // A negotiated keepalive; it carries no state and needs no response.
+        Frame::Heartbeat { .. } => Ok(None),
         Frame::Directory { mut sessions } => {
             if sessions.len() > 4096
                 || sessions.iter().any(|s| {
@@ -266,6 +308,7 @@ struct DeliveryLink {
     delegation_configuration: bool,
     session_archive: bool,
     queued_messages: bool,
+    heartbeat: bool,
 }
 impl DeliveryLink {
     fn negotiate(&mut self, features: &[String]) {
@@ -277,6 +320,9 @@ impl DeliveryLink {
         self.session_images = features.iter().any(|feature| feature == SESSION_IMAGE_FEATURE);
         self.session_archive = features.iter().any(|feature| feature == SESSION_ARCHIVE_FEATURE);
         self.message_titles = features.iter().any(|feature| feature == MESSAGE_TITLE_FEATURE);
+        self.heartbeat = features
+            .iter()
+            .any(|feature| feature == kode_protocol::FEATURE_STREAM_HEARTBEAT);
     }
 
     fn frames(
@@ -368,7 +414,7 @@ impl DeliveryLink {
 }
 fn capabilities() -> Frame {
     Frame::Capabilities {
-        features: vec![DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into(), AGENT_CONFIGURATION_FEATURE.into(), SESSION_ARCHIVE_FEATURE.into(), DELEGATION_CONFIGURATION_FEATURE.into()],
+        features: vec![DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into(), AGENT_CONFIGURATION_FEATURE.into(), SESSION_ARCHIVE_FEATURE.into(), DELEGATION_CONFIGURATION_FEATURE.into(), kode_protocol::FEATURE_STREAM_HEARTBEAT.into()],
     }
 }
 fn check_capabilities(text: &str) -> Result<Vec<String>> {
@@ -471,12 +517,23 @@ async fn serve(
     let mut last_seen = Instant::now();
     let mut tick = tokio::time::interval(FALLBACK_TICK);
     let mut changed = hub.store.changed.subscribe();
-    let mut directory = DirectoryPacer::default();
+    let mut directory = DirectoryPacer::new(delivery.heartbeat);
+    if !delivery.heartbeat {
+        tracing::info!(
+            legacy_fallback = "peer_link.directory_keepalive",
+            peer = %peer,
+            "peer lacks stream.heartbeat; keeping DIRECTORY_KEEPALIVE"
+        );
+    }
     loop {
         tokio::select! {
             _=wake(&mut tick,&mut changed,&hub.link_wake)=>{
                 if hub.stopped.load(Ordering::Relaxed) || !hub.peer_allowed(peer, token){break}
-                if last_seen.elapsed()>Duration::from_secs(15){bail!("peer heartbeat timed out")} for f in directory.filter(delivery.frames(hub,peer,&mut sent)?) {tokio::time::timeout(Duration::from_secs(10),socket.send(AxMessage::Text(super::wire::encode(&f, version)?))).await??;}}
+                if last_seen.elapsed()>Duration::from_secs(15){bail!("peer heartbeat timed out")}
+                let mut out = directory.filter(delivery.frames(hub,peer,&mut sent)?);
+                if out.is_empty() { out.extend(directory.heartbeat()); }
+                for f in out {tokio::time::timeout(Duration::from_secs(10),socket.send(AxMessage::Text(super::wire::encode(&f, version)?))).await??;}
+            }
             msg=socket.recv()=>match msg {
                 Some(Ok(AxMessage::Text(text)))=>{if !hub.peer_allowed(peer,token){break} last_seen=Instant::now();if let Some(f)=incoming(hub,peer,&text,&mut delivery).await? {tokio::time::timeout(Duration::from_secs(10),socket.send(AxMessage::Text(super::wire::encode(&f, version)?))).await??;}},
                 Some(Ok(AxMessage::Ping(b)))=>socket.send(AxMessage::Pong(b)).await?,
@@ -576,12 +633,23 @@ async fn dial(hub: &Arc<Hub>, peer: &Peer, url: &str) -> Result<()> {
     let mut last_seen = Instant::now();
     let mut tick = tokio::time::interval(FALLBACK_TICK);
     let mut changed = hub.store.changed.subscribe();
-    let mut directory = DirectoryPacer::default();
+    let mut directory = DirectoryPacer::new(delivery.heartbeat);
+    if !delivery.heartbeat {
+        tracing::info!(
+            legacy_fallback = "peer_link.directory_keepalive",
+            peer = %peer.node_id,
+            "peer lacks stream.heartbeat; keeping DIRECTORY_KEEPALIVE"
+        );
+    }
     loop {
         tokio::select! {
             _=wake(&mut tick,&mut changed,&hub.link_wake)=>{
                 if hub.stopped.load(Ordering::Relaxed) || !hub.peer_allowed(&peer.node_id, &peer.link_token){break}
-                if last_seen.elapsed()>Duration::from_secs(15){bail!("peer heartbeat timed out")} for f in directory.filter(delivery.frames(hub,&peer.node_id,&mut sent)?) {tokio::time::timeout(Duration::from_secs(10),socket.send(TungMessage::Text(super::wire::encode(&f, version)?))).await??;}}
+                if last_seen.elapsed()>Duration::from_secs(15){bail!("peer heartbeat timed out")}
+                let mut out = directory.filter(delivery.frames(hub,&peer.node_id,&mut sent)?);
+                if out.is_empty() { out.extend(directory.heartbeat()); }
+                for f in out {tokio::time::timeout(Duration::from_secs(10),socket.send(TungMessage::Text(super::wire::encode(&f, version)?))).await??;}
+            }
             msg=socket.next()=>match msg {
                 Some(Ok(TungMessage::Text(text)))=>{if !hub.peer_allowed(&peer.node_id,&peer.link_token){break} last_seen=Instant::now();if let Some(f)=incoming(hub,&peer.node_id,&text,&mut delivery).await? {tokio::time::timeout(Duration::from_secs(10),socket.send(TungMessage::Text(super::wire::encode(&f, version)?))).await??;}},
                 Some(Ok(TungMessage::Ping(b)))=>socket.send(TungMessage::Pong(b)).await?,
@@ -643,8 +711,38 @@ mod protocol_tests {
         .is_err());
         assert_eq!(
             check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap(),
-            [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE]
+            [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
         );
+        let mut negotiated = DeliveryLink::default();
+        negotiated.negotiate(&check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap());
+        assert!(negotiated.heartbeat);
+        assert!(!DeliveryLink::default().heartbeat);
+    }
+
+    #[test]
+    fn capable_peers_use_heartbeat_instead_of_repeating_the_directory() {
+        let directory = || Frame::Directory { sessions: vec![] };
+        let mut capable = DirectoryPacer::new(true);
+        assert_eq!(capable.filter(vec![directory()]).len(), 1);
+        assert!(capable.filter(vec![directory()]).is_empty());
+        assert!(capable.filter(vec![directory()]).is_empty());
+        let hb = capable.heartbeat().expect("capable peer gets a heartbeat");
+        assert!(matches!(hb, Frame::Heartbeat { seq: 1, ts } if ts > 0));
+        assert!(capable.heartbeat().is_none(), "heartbeat is paced");
+        // A real directory change is still sent immediately.
+        let changed = Frame::Directory {
+            sessions: vec![SessionInfo {
+                address: Address { node_id: "new".into(), session_id: "worker".into() },
+                title: "Worker".into(), runtime: "dsh".into(), online: true, updated_at: 1,
+            }],
+        };
+        assert_eq!(capable.filter(vec![changed.clone(), directory()]).len(), 2);
+
+        // Legacy peers keep the 5 s full-directory keepalive.
+        let mut legacy = DirectoryPacer::new(false);
+        assert_eq!(legacy.filter(vec![directory()]).len(), 1);
+        assert!(legacy.filter(vec![directory()]).is_empty());
+        assert!(legacy.heartbeat().is_none());
     }
 
     #[tokio::test]
@@ -874,7 +972,7 @@ mod protocol_tests {
                 let caps = ws.next().await.unwrap().unwrap().into_text().unwrap();
                 assert_eq!(
                     check_capabilities(&caps).unwrap(),
-                    [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE]
+                    [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
                 );
                 assert!(tokio::time::timeout(Duration::from_millis(50), ws.next())
                     .await

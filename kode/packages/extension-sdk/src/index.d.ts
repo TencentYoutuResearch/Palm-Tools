@@ -17,17 +17,41 @@ export type DeliveryPhase = 'prepared' | 'queued' | 'consumed'
 
 export type CancellationState = 'requested' | 'queued_removed' | 'cancel_unconfirmed'
 
+/** `stream.heartbeat`: liveness plus the producer's current seq watermark. */
 export interface StreamHeartbeat {
   seq: number
   ts: number
 }
 
+/** `stream.missed`: snapshot/REST resync after lag or retention pruning. */
 export interface StreamMissed {
   missed_count: number
+  /** Exclusive floor; discard queued events with seq <= snapshot_seq. */
   snapshot_seq: number
   reason: string
   active_sessions?: number[]
   snapshot?: unknown
+}
+
+/** Canonical `kode.json/v1` handshake from `GET /api/ext/v1/hello`. */
+export interface ProtocolHello {
+  /** Canonical protocol name (`kode.json/v1`). */
+  protocol: string
+  protocol_version: number
+  /** Present on current hosts; optional for older hosts. */
+  protocol_generation?: number
+  /** ProtocolHello's identity fields are optional in the Rust struct. */
+  node_id?: string
+  server_kind?: string
+  server_version?: string
+  features: string[]
+  capabilities: string[]
+  event_cursor: number
+  /** Legacy/business fields retained alongside the canonical handshake. */
+  api_version: number
+  extension_id: string
+  runtimes: { gui: boolean }
+  [key: string]: unknown
 }
 
 export interface CursorState {
@@ -103,7 +127,7 @@ export interface CreateSessionOptions {
 
 export class KodeExtension {
   constructor(options?: { api?: string; token?: string; fetch?: typeof fetch })
-  hello(): Promise<{ api_version: number; protocol_generation?: number; extension_id: string; capabilities: string[]; features: string[]; node_id: string; event_cursor: number; runtimes: { gui: boolean } }>
+  hello(): Promise<ProtocolHello>
   schema(): Promise<Record<string, unknown>>
   listSessions(options?: { owner?: 'self' | 'any'; label?: string }): Promise<Session[]>
   getSession(id: number): Promise<Session>

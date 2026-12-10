@@ -27,8 +27,13 @@ export class BackendClient {
     this.fetch = fetcher
   }
   async call(path, body, signal) {
-    if (!path.startsWith('/api/v1/messaging/')) throw new Error('unsupported backend path')
-    const timeoutMs = path === '/api/v1/messaging/workbench/agent-hub' ? 600000
+    return this.request(body === undefined ? 'GET' : 'POST', path, body, signal)
+  }
+  async request(method, path, body, signal) {
+    if (!path.startsWith('/api/v1/messaging/') && path !== '/api/v1/nodes' && !path.startsWith('/api/v1/nodes/') && path !== '/api/v1/hosts' && !path.startsWith('/api/v1/hosts/')) throw new Error('unsupported backend path')
+    const timeoutMs = path.startsWith('/api/v1/hosts/') && path.endsWith('/exec') ? 900000
+      : path.startsWith('/api/v1/hosts/') && path.endsWith('/upload') ? 600000
+      : path === '/api/v1/messaging/workbench/agent-hub' ? 600000
       : /^\/api\/v1\/messaging\/workbench\/handoff(?:\/(?:history|skill|retry))?$/.test(path) ? 75000
       : path === '/api/v1/messaging/workbench/agent-versions' ? (body?.update_profile ? 3660000 : 45000)
       : path.startsWith('/api/v1/messaging/workbench/watches?after=') ? 40000
@@ -45,7 +50,7 @@ export class BackendClient {
     const fetcher = body?.update_profile && path === '/api/v1/messaging/workbench/agent-versions' && this.fetch === globalThis.fetch
       ? fetchUpdate : this.fetch
     const response = await fetcher(`${this.url}${path}`, {
-      method: body === undefined ? 'GET' : 'POST',
+      method,
       headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
