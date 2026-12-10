@@ -8,7 +8,10 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -24,6 +27,13 @@ use axum::{
 };
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
+use kode_protocol::{
+    MissedPayload, ProtocolHello, StreamTracker, CONNECTION_HELLO_EVENT, FEATURE_PROTOCOL_SCHEMA,
+    FEATURE_SEQ_HISTORY,
+    FEATURE_STREAM_HEARTBEAT, FEATURE_STREAM_MISSED,
+};
+pub use kode_relay_protocol::CloudEnvelope;
+use kode_relay_protocol::AgentEnvelope;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -115,6 +125,7 @@ const DEFAULT_SCOPES: [&str; 4] = [
     "workers.monitor",
 ];
 const WORKER_HEADER: &str = "x-kode-worker-id";
+const MOBILE_HEARTBEAT_MS: u64 = 15_000;
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -136,6 +147,13 @@ struct Inner {
     monitor_targets: parking_lot::Mutex<HashMap<String, u64>>,
     setup_pending: parking_lot::Mutex<mobile_setup::Pending>,
     mobile_buses: parking_lot::Mutex<HashMap<String, broadcast::Sender<CloudEnvelope>>>,
+    /// Per-worker semantic sequence for the mobile event stream. Each mobile
+    /// bus has its own monotonic cursor, so one worker's traffic never advances
+    /// another worker's `event_cursor`.
+    mobile_seqs: parking_lot::Mutex<HashMap<String, Arc<AtomicU64>>>,
+    /// `stream.heartbeat` cadence; overridable in tests without changing the
+    /// production 15s default.
+    mobile_heartbeat_ms: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -149,28 +167,11 @@ struct AgentConnection {
     sync_enabled: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CloudEnvelope {
-    pub protocol_version: String,
-    pub schema_version: u32,
-    pub session_id: i64,
-    pub ts: u64,
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub payload: Value,
-}
-
-impl CloudEnvelope {
-    fn new(session_id: i64, kind: impl Into<String>, payload: Value) -> Self {
-        Self {
-            protocol_version: "v1".into(),
-            schema_version: 1,
-            session_id,
-            ts: now_ms(),
-            kind: kind.into(),
-            payload,
-        }
-    }
+/// Local helper: the shared `CloudEnvelope::new` takes an explicit timestamp
+/// while this crate always uses "now". Publishing assigns the worker-local
+/// `seq`; see [`ServerState::current_seq`].
+fn cloud_event(session_id: i64, kind: impl Into<String>, payload: Value) -> CloudEnvelope {
+    CloudEnvelope::new(session_id, kind, payload, now_ms())
 }
 
 #[derive(Debug)]
@@ -302,11 +303,20 @@ impl ServerState {
                 monitor_targets: parking_lot::Mutex::new(HashMap::new()),
                 setup_pending: parking_lot::Mutex::new(HashMap::new()),
                 mobile_buses: parking_lot::Mutex::new(HashMap::new()),
+                mobile_seqs: parking_lot::Mutex::new(HashMap::new()),
+                mobile_heartbeat_ms: AtomicU64::new(
+                    std::env::var("KODE_SYNC_HEARTBEAT_MS")
+                        .ok()
+                        .and_then(|raw| raw.parse::<u64>().ok())
+                        .filter(|ms| *ms > 0)
+                        .unwrap_or(MOBILE_HEARTBEAT_MS),
+                ),
             }),
         })
     }
 
     fn mobile_bus(&self, device_id: &str) -> broadcast::Sender<CloudEnvelope> {
+        let _ = self.seq_counter(device_id);
         let mut buses = self.inner.mobile_buses.lock();
         buses
             .entry(device_id.to_string())
@@ -314,13 +324,33 @@ impl ServerState {
             .clone()
     }
 
-    fn publish(&self, device_id: &str, env: CloudEnvelope) {
+    fn seq_counter(&self, device_id: &str) -> Arc<AtomicU64> {
+        let mut seqs = self.inner.mobile_seqs.lock();
+        seqs.entry(device_id.to_string())
+            .or_insert_with(|| Arc::new(AtomicU64::new(0)))
+            .clone()
+    }
+
+    /// Allocates the next semantic sequence for one worker's mobile bus.
+    fn current_seq(&self, device_id: &str) -> u64 {
+        self.seq_counter(device_id).fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Latest published sequence (the `connection.hello` event cursor).
+    fn latest_seq(&self, device_id: &str) -> u64 {
+        self.seq_counter(device_id).load(Ordering::Relaxed)
+    }
+
+    fn publish(&self, device_id: &str, mut env: CloudEnvelope) {
+        env.seq = Some(self.current_seq(device_id));
         let _ = self.mobile_bus(device_id).send(env);
     }
 
     fn publish_all_mobile(&self, env: CloudEnvelope) {
-        for bus in self.inner.mobile_buses.lock().values() {
-            let _ = bus.send(env.clone());
+        for (device_id, bus) in self.inner.mobile_buses.lock().iter() {
+            let mut per_device = env.clone();
+            per_device.seq = Some(self.current_seq(device_id));
+            let _ = bus.send(per_device);
         }
     }
 
@@ -476,6 +506,18 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/v1/memory/pending/:id/review", post(mobile_setup::memory_review))
         .route("/api/v1/memory/search", get(mobile_setup::memory_search))
         .route("/api/v1/memory/recent", get(mobile_setup::memory_recent))
+        .route(
+            "/api/v1/messaging/workbench/watches",
+            get(mobile_setup::bot_watches),
+        )
+        .route(
+            "/api/v1/messaging/workbench/bot-tasks",
+            get(mobile_setup::bot_tasks_list).post(mobile_setup::bot_tasks_change),
+        )
+        .route(
+            "/api/v1/messaging/sessions/:id/cursor",
+            get(mobile_setup::session_cursor_get).post(mobile_setup::session_cursor_advance),
+        )
         .route("/api/v1/sessions/:id/file-preview", get(mobile_setup::file_preview))
         .route("/api/v1/images/:id", get(mobile_setup::image))
         .route(
@@ -784,7 +826,7 @@ async fn remove_worker(
     for session_id in &session_ids {
         state.publish(
             &worker_id,
-            CloudEnvelope::new(
+            cloud_event(
                 *session_id,
                 "session.exited",
                 json!({"reason":"worker_removed"}),
@@ -794,7 +836,7 @@ async fn remove_worker(
     for binding_id in &binding_ids {
         state.publish(
             &worker_id,
-            CloudEnvelope::new(
+            cloud_event(
                 0,
                 "binding.revoked",
                 json!({"binding_id":binding_id}),
@@ -803,7 +845,7 @@ async fn remove_worker(
     }
     state.publish(
         &worker_id,
-        CloudEnvelope::new(
+        cloud_event(
             0,
             "worker.removed",
             json!({"worker_id":worker_id,"reason":"removed"}),
@@ -1135,7 +1177,7 @@ async fn revoke_current_binding(
             binding_count,
         });
     }
-    state.publish_all_mobile(CloudEnvelope::new(
+    state.publish_all_mobile(cloud_event(
         0,
         "binding.revoked",
         json!({"binding_id": auth.binding_id}),
@@ -1205,33 +1247,16 @@ enum AgentFrame {
     },
     #[serde(rename = "ping")]
     Ping,
+    /// Optional stream heartbeat (`stream.heartbeat` capability); `ping` is
+    /// kept as the frozen compatibility pair.
+    #[serde(rename = "heartbeat")]
+    Heartbeat { seq: u64, ts: u64 },
 }
 
 #[derive(Debug, Deserialize)]
 struct AgentSession {
     local_id: u64,
     dto: Value,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-struct AgentEnvelope {
-    #[serde(default = "default_protocol")]
-    protocol_version: String,
-    #[serde(default = "default_schema")]
-    schema_version: u32,
-    session_id: u64,
-    ts: u64,
-    #[serde(rename = "type")]
-    kind: String,
-    payload: Value,
-}
-
-fn default_protocol() -> String {
-    "v1".into()
-}
-
-fn default_schema() -> u32 {
-    1
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1411,8 +1436,12 @@ fn handle_agent_frame(
             if !state.sync_enabled(device_id)? {
                 return Ok(());
             }
-            if local_session_id == 0 && event.kind == "memory.pending" {
-                state.publish(device_id, CloudEnvelope::new(0, "memory.pending", event.payload));
+            if local_session_id == 0
+                && matches!(event.kind.as_str(), "memory.pending" | "bot.board.updated")
+            {
+                let mut envelope = cloud_event(0, &event.kind, event.payload);
+                envelope.upstream_seq = event.seq;
+                state.publish(device_id, envelope);
                 return Ok(());
             }
             persist_agent_event(state, device_id, &boot_id, local_session_id, event)?;
@@ -1434,6 +1463,11 @@ fn handle_agent_frame(
             touch_worker(state, device_id)?;
             state.notify_agent_sync_state(device_id)?;
             let _ = tx.send(ServerFrame::Pong);
+        }
+        AgentFrame::Heartbeat { seq, ts } => {
+            // Liveness watermark only; it never consumes a mobile semantic seq.
+            tracing::trace!(device_id, seq, ts, "agent heartbeat");
+            touch_worker(state, device_id)?;
         }
     }
     Ok(())
@@ -1531,19 +1565,19 @@ fn sync_session_snapshot(
     for cloud_id in vanished {
         state.publish(
             device_id,
-            CloudEnvelope::new(cloud_id, "session.exited", json!({})),
+            cloud_event(cloud_id, "session.exited", json!({})),
         );
     }
     for (cloud_id, dto) in created {
         state.publish(
             device_id,
-            CloudEnvelope::new(cloud_id, "session.created", dto),
+            cloud_event(cloud_id, "session.created", dto),
         );
     }
     for (cloud_id, dto) in updated {
         state.publish(
             device_id,
-            CloudEnvelope::new(cloud_id, "session.updated", dto),
+            cloud_event(cloud_id, "session.updated", dto),
         );
     }
     Ok(())
@@ -1581,7 +1615,7 @@ fn expire_worker_sessions(
     for cloud_id in expired {
         state.publish(
             device_id,
-            CloudEnvelope::new(
+            cloud_event(
                 cloud_id,
                 "session.exited",
                 json!({"reason":"worker_offline"}),
@@ -1658,9 +1692,20 @@ fn persist_agent_event(
             )
             .optional()?
             .ok_or_else(|| ApiError::Conflict("session snapshot required before events".into()))?;
+        if event.seq.is_none() {
+            tracing::debug!(
+                legacy_fallback = "agent_envelope.without_seq",
+                event_type = %event.kind,
+                "legacy desktop event without seq; upstream_seq omitted"
+            );
+        }
         let mut envelope = CloudEnvelope {
             protocol_version: event.protocol_version,
             schema_version: event.schema_version,
+            seq: None,
+            // The desktop's semantic BridgeBus cursor survives the relay hop.
+            // `publish` assigns this center's own mobile `seq` below.
+            upstream_seq: event.seq,
             session_id: cloud_id,
             ts: event.ts,
             kind: event.kind,
@@ -1721,7 +1766,7 @@ fn persist_agent_event(
         if retired {
             state.publish(
                 device_id,
-                CloudEnvelope::new(cloud_id, "session.exited", json!({})),
+                cloud_event(cloud_id, "session.exited", json!({})),
             );
         }
     }
@@ -1849,19 +1894,16 @@ pub(crate) fn worker_auth_from_headers(
     })
 }
 
-async fn list_sessions(
-    axum::extract::State(state): axum::extract::State<ServerState>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    let auth = worker_auth_from_headers(&state, &headers, "sessions.read")?;
-    state.refresh_monitor_target(&auth.worker_id)?;
+/// Current non-exited session DTOs for one worker, used both by the REST list
+/// and by the `stream.missed` resync snapshot.
+fn live_session_dtos(state: &ServerState, worker_id: &str) -> Result<Vec<Value>, ApiError> {
     let db = state.inner.db.lock();
     let mut stmt = db.prepare(
         "SELECT dto_json FROM sessions
          WHERE device_id=?1 AND COALESCE(json_extract(dto_json, '$.status'), 'starting')<>'exited'
          ORDER BY updated_at DESC, id DESC",
     )?;
-    let rows = stmt.query_map([auth.worker_id], |row| row.get::<_, String>(0))?;
+    let rows = stmt.query_map([worker_id], |row| row.get::<_, String>(0))?;
     let mut sessions = Vec::new();
     for row in rows {
         let raw = row?;
@@ -1869,7 +1911,16 @@ async fn list_sessions(
             .map_err(|_| ApiError::Internal("invalid session snapshot".into()))?;
         sessions.push(dto);
     }
-    Ok(Json(json!({ "sessions": sessions })))
+    Ok(sessions)
+}
+
+async fn list_sessions(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let auth = worker_auth_from_headers(&state, &headers, "sessions.read")?;
+    state.refresh_monitor_target(&auth.worker_id)?;
+    Ok(Json(json!({ "sessions": live_session_dtos(&state, &auth.worker_id)? })))
 }
 
 async fn get_session(
@@ -2222,7 +2273,7 @@ fn dispatch_mobile_command(
     }
     state.publish(
         &auth.worker_id,
-        CloudEnvelope::new(
+        cloud_event(
             session_id,
             "command.status",
             json!({ "command_id": command_id.clone(), "status": "dispatched", "error": null }),
@@ -2289,7 +2340,7 @@ fn update_command_result(
         ).optional()?.ok_or_else(||ApiError::NotFound("command not found".into()))?;
         // Reconnects can resend an old acceptance after a terminal receipt.
         if matches!(prior.1.as_str(), "executed" | "failed" | "expired") { return Ok(()); }
-        let envelope=CloudEnvelope::new(prior.0,"command.status",json!({"command_id":command_id,"status":status,"error":error}));
+        let envelope=cloud_event(prior.0,"command.status",json!({"command_id":command_id,"status":status,"error":error}));
         tx.execute(
             "UPDATE commands SET status=?1, updated_at=?2, error=?3 WHERE id=?4 AND device_id=?5",
             params![status, envelope.ts as i64, error, command_id, device_id],
@@ -2314,7 +2365,7 @@ fn update_command_result(
     if deleted {
         state.publish(
             device_id,
-            CloudEnvelope::new(
+            cloud_event(
                 envelope.session_id,
                 "session.exited",
                 json!({"reason":"deleted_by_api"}),
@@ -2336,28 +2387,53 @@ async fn mobile_ws_upgrade(
 }
 
 async fn mobile_socket(socket: WebSocket, state: ServerState, auth: WorkerAuth) {
-    let mut events = state.mobile_bus(&auth.worker_id).subscribe();
+    let worker_id = auth.worker_id.clone();
+    // Subscribe before reading the cursor so no published event is missed.
+    let mut events = state.mobile_bus(&worker_id).subscribe();
+    let initial_seq = state.latest_seq(&worker_id);
+    let mut tracker = StreamTracker::new(initial_seq);
     let (mut sink, mut source) = socket.split();
-    let hello = CloudEnvelope::new(
-        0,
-        "connection.hello",
-        json!({
-            "server_kind": "kode-sync-server",
-            "device_id": auth.worker_id,
+    let features = [
+        FEATURE_STREAM_HEARTBEAT,
+        FEATURE_STREAM_MISSED,
+        FEATURE_SEQ_HISTORY,
+        FEATURE_PROTOCOL_SCHEMA,
+    ];
+    let hello_payload = ProtocolHello::new(1)
+        .with_server("kode-sync-server", env!("CARGO_PKG_VERSION"))
+        .with_features(features)
+        .with_capabilities(features)
+        .with_event_cursor(initial_seq)
+        .into_value_with(json!({
+            // Legacy aliases and business fields kept for older Mobile clients.
+            "device_id": worker_id,
             "bound_device_id": auth.bound_device_id,
             "scopes": auth.scopes,
-            "desktop_online": state.inner.agents.lock().contains_key(&auth.worker_id),
-        }),
-    );
+            "desktop_online": state.inner.agents.lock().contains_key(&worker_id),
+            "protocol_features": features,
+            "event_seq": initial_seq,
+        }));
+    let mut hello = cloud_event(0, CONNECTION_HELLO_EVENT, hello_payload);
+    hello.seq = Some(initial_seq);
     if let Ok(raw) = serde_json::to_string(&hello) {
         if sink.send(Message::Text(raw)).await.is_err() {
             return;
         }
     }
+    let mut heartbeat = tokio::time::interval(Duration::from_millis(
+        state.inner.mobile_heartbeat_ms.load(Ordering::Relaxed).max(1),
+    ));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    heartbeat.tick().await; // the first tick is immediate; hello already carries the cursor
     loop {
         tokio::select! {
             event = events.recv() => match event {
                 Ok(event) => {
+                    if let Some(seq) = event.seq {
+                        if !tracker.should_deliver(seq) {
+                            continue;
+                        }
+                    }
                     let revoke_this_socket = event.kind == "binding.revoked"
                         && event.payload.get("binding_id").and_then(Value::as_str)
                             == Some(auth.binding_id.as_str());
@@ -2365,14 +2441,28 @@ async fn mobile_socket(socket: WebSocket, state: ServerState, auth: WorkerAuth) 
                     if sink.send(Message::Text(raw)).await.is_err() { break; }
                     if revoke_this_socket { break; }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    let snapshot_seq = state.latest_seq(&worker_id);
+                    let sessions = live_session_dtos(&state, &worker_id).unwrap_or_default();
+                    let missed: MissedPayload = tracker.on_lagged(
+                        skipped,
+                        snapshot_seq,
+                        "broadcast_lagged",
+                        None,
+                        Some(json!({ "sessions": sessions })),
+                    );
+                    let mut env = CloudEnvelope::from_missed(missed);
+                    env.seq = Some(snapshot_seq);
+                    let Ok(raw) = serde_json::to_string(&env) else { continue; };
+                    if sink.send(Message::Text(raw)).await.is_err() { break; }
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             inbound = source.next() => {
                 let Some(Ok(inbound)) = inbound else { break; };
                 match inbound {
                     Message::Text(raw) if raw.contains("\"type\":\"ping\"") => {
-                        let pong = CloudEnvelope::new(0, "pong", json!({}));
+                        let pong = cloud_event(0, "pong", json!({}));
                         if let Ok(raw) = serde_json::to_string(&pong) {
                             let _ = sink.send(Message::Text(raw)).await;
                         }
@@ -2381,6 +2471,15 @@ async fn mobile_socket(socket: WebSocket, state: ServerState, auth: WorkerAuth) 
                     Message::Close(_) => break,
                     _ => {}
                 }
+            }
+            _ = heartbeat.tick() => {
+                let current_seq = state.latest_seq(&worker_id);
+                let now = now_ms();
+                let payload = tracker.heartbeat(current_seq, now);
+                let mut env = CloudEnvelope::from_heartbeat(payload);
+                env.seq = Some(current_seq);
+                let Ok(raw) = serde_json::to_string(&env) else { continue; };
+                if sink.send(Message::Text(raw)).await.is_err() { break; }
             }
         }
     }
@@ -2582,6 +2681,7 @@ mod tests {
         )
         .unwrap();
         let event = || AgentEnvelope {
+            seq: None,
             protocol_version: "v1".into(),
             schema_version: 1,
             session_id: 7,
@@ -2597,6 +2697,7 @@ mod tests {
             "boot",
             7,
             AgentEnvelope {
+                seq: None,
                 kind: "pty_bytes".into(),
                 ..event()
             },
@@ -2663,6 +2764,7 @@ mod tests {
             "boot",
             7,
             AgentEnvelope {
+                seq: None,
                 protocol_version: "v1".into(),
                 schema_version: 1,
                 session_id: 7,
@@ -2781,6 +2883,7 @@ mod tests {
         // Runtime publication events carry a local id. Both the event envelope
         // and its full DTO must use the cloud id or mobile creates a ghost row.
         persist_agent_event(&state,"d","boot",7,AgentEnvelope {
+            seq: None,
             protocol_version:"v1".into(),schema_version:1,session_id:7,ts:123,
             kind:"session.updated".into(),
             payload:json!({"id":7,"backend_key":"codex","title":"Live runtime update","model":"gpt-test","status":"idle","tokens":{"total":99}}),
@@ -2947,6 +3050,7 @@ mod tests {
                 "boot",
                 7,
                 AgentEnvelope {
+                    seq: None,
                     protocol_version: "v1".into(),
                     schema_version: 1,
                     session_id: 7,
@@ -3012,6 +3116,7 @@ mod tests {
             "boot",
             7,
             AgentEnvelope {
+                seq: None,
                 protocol_version: "v1".into(),
                 schema_version: 1,
                 session_id: 7,
@@ -3056,7 +3161,7 @@ mod tests {
         let local_id=(1u64<<40)+7;
         let snapshot=|| vec![AgentSession {local_id,dto:json!({"id":local_id,"backend_key":"fixture","status":"idle","tokens":{}})}];
         sync_session_snapshot(&state,"durable","first",snapshot()).unwrap();
-        let event=||AgentEnvelope {protocol_version:"v1".into(),schema_version:1,session_id:local_id,ts:17,kind:"message".into(),payload:json!({"id":"reply","role":"assistant","text":"durable reply"})};
+        let event=||AgentEnvelope {seq: None,protocol_version:"v1".into(),schema_version:1,session_id:local_id,ts:17,kind:"message".into(),payload:json!({"id":"reply","role":"assistant","text":"durable reply"})};
         persist_agent_event(&state,"durable","first",local_id,event()).unwrap();
         let first:i64=state.inner.db.lock().query_row("SELECT id FROM sessions",[],|row|row.get(0)).unwrap();
         sync_session_snapshot(&state,"durable","second",snapshot()).unwrap();

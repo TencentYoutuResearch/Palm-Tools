@@ -1,4 +1,65 @@
 {
+  "settings.lifecycle.title": { "message": "Session lifecycle" },
+  "settings.lifecycle.description": { "message": "Read-only preview of the shared session tree, archive decisions and the dry-run plan." },
+  "settings.lifecycle.settingsTitle": { "message": "Session lifecycle policy" },
+  "settings.lifecycle.settingsDescription": { "message": "Automatic recycling applies to online and recent sessions; archived sessions stay queryable." },
+  "settings.lifecycle.enabled": { "message": "Automatic lifecycle" },
+  "settings.lifecycle.enabledDescription": { "message": "Master switch for automatic process release, archiving and child queueing." },
+  "settings.lifecycle.idleMinutes": { "message": "Idle timeout (minutes)" },
+  "settings.lifecycle.idleMinutesDescription": { "message": "Stop the agent process after this long without activity; the transcript stays resumable." },
+  "settings.lifecycle.archiveRetentionDays": { "message": "Archive retention (days)" },
+  "settings.lifecycle.archiveRetentionDaysDescription": { "message": "How long archived sessions are kept before they become eligible for explicit purge." },
+  "settings.lifecycle.maxChildren": { "message": "Concurrent children per parent" },
+  "settings.lifecycle.maxChildrenDescription": { "message": "Beyond this limit, new child requests go to the kode_dispatch_task queue." },
+  "settings.lifecycle.recentDays": { "message": "Recent window (days)" },
+  "settings.lifecycle.recentDaysDescription": { "message": "Offline sessions updated within this window stay in the tree." },
+  "settings.lifecycle.range": { "message": "Allowed {min}–{max} · default {default}" },
+  "settings.lifecycle.save": { "message": "Save" },
+  "settings.lifecycle.invalidValue": { "message": "Enter an integer between {min} and {max}." },
+  "settings.lifecycle.loading": { "message": "Loading the lifecycle preview…" },
+  "settings.lifecycle.refresh": { "message": "Refresh" },
+  "settings.lifecycle.retry": { "message": "Retry" },
+  "settings.lifecycle.treeTitle": { "message": "Online & recent" },
+  "settings.lifecycle.archivedTitle": { "message": "Archived" },
+  "settings.lifecycle.emptyTree": { "message": "No online or recent sessions." },
+  "settings.lifecycle.emptyArchived": { "message": "No archived sessions." },
+  "settings.lifecycle.emptyPlan": { "message": "No archive, release or queue actions in the dry-run plan." },
+  "settings.lifecycle.dryRunTitle": { "message": "Dry-run plan (read-only)" },
+  "settings.lifecycle.dryRunHint": { "message": "The GET preview only reads data: a dry-run never changes session records." },
+  "settings.lifecycle.purgeHint": { "message": "Deleting records (purge) needs a separate explicit parameter; this panel never sends purge." },
+  "settings.lifecycle.apply": { "message": "Apply archive (archive only, no delete)" },
+  "settings.lifecycle.applying": { "message": "Applying…" },
+  "settings.lifecycle.applied": { "message": "Archive applied. The preview has been refreshed." },
+  "settings.lifecycle.count": { "message": "{count} sessions" },
+  "settings.lifecycle.children": { "message": "{count} folded children" },
+  "settings.lifecycle.total": { "message": "{count} sessions total" },
+  "settings.lifecycle.expand": { "message": "Expand children" },
+  "settings.lifecycle.collapse": { "message": "Collapse children" },
+  "settings.lifecycle.online": { "message": "Online" },
+  "settings.lifecycle.offline": { "message": "Offline" },
+  "settings.lifecycle.state.active": { "message": "Active" },
+  "settings.lifecycle.state.idle": { "message": "Idle" },
+  "settings.lifecycle.state.done": { "message": "Done" },
+  "settings.lifecycle.state.archived": { "message": "Archived" },
+  "settings.lifecycle.state.purged": { "message": "Purged" },
+  "settings.lifecycle.category.protected": { "message": "Protected" },
+  "settings.lifecycle.category.protectedDescription": { "message": "Pending question/plan or dirty worktree: only a reminder, never auto-closed." },
+  "settings.lifecycle.category.cascade": { "message": "Cascade archive" },
+  "settings.lifecycle.category.cascadeDescription": { "message": "Parent archived or the bound task is done/cancelled." },
+  "settings.lifecycle.category.worktree": { "message": "Merged worktree cleanup" },
+  "settings.lifecycle.category.worktreeDescription": { "message": "Worktree is merged, with no unpushed or dirty changes." },
+  "settings.lifecycle.category.idle_release": { "message": "Idle process release" },
+  "settings.lifecycle.category.idle_releaseDescription": { "message": "Stop the idle agent process but keep the transcript resumable." },
+  "settings.lifecycle.category.purge": { "message": "Purge" },
+  "settings.lifecycle.category.purgeDescription": { "message": "Explicit purge mode removes eligible archived records." },
+  "settings.lifecycle.category.purge_eligible": { "message": "Eligible for purge" },
+  "settings.lifecycle.category.purge_eligibleDescription": { "message": "Retention elapsed; only an explicit purge parameter deletes records." },
+  "settings.lifecycle.category.queued": { "message": "Queued children" },
+  "settings.lifecycle.category.queuedDescription": { "message": "Concurrent child limit reached; new requests join the dispatch queue." },
+  "settings.lifecycle.category.duplicate_gui": { "message": "Duplicate GUI registrations" },
+  "settings.lifecycle.category.duplicate_guiDescription": { "message": "Older duplicates are archived as aliases of the newest registration." },
+  "settings.lifecycle.category.unknown": { "message": "{category}" },
+  "settings.lifecycle.category.unknownDescription": { "message": "Other lifecycle decision category." },
   "settings.integrations.agentAccess": { "message": "Agent access" },
   "settings.integrations.agentAccessDescription": { "message": "Configure communication and memory MCP for supported Agents. Changes apply to newly started sessions; reopen running sessions to connect." },
   "settings.integrations.configureAgents": { "message": "Configure Agent access" },
@@ -1406,16 +1467,40 @@
     "message": "Done",
     "description": "Deployment step: done"
   },
+  "deploy.step.probe": {
+    "message": "Detect remote platform",
+    "description": "Deployment step: probing the remote platform"
+  },
+  "deploy.step.package": {
+    "message": "Select matching package",
+    "description": "Deployment step: selecting a platform-matched kode bundle"
+  },
+  "deploy.step.upload": {
+    "message": "Upload package",
+    "description": "Deployment step: uploading the kode bundle"
+  },
+  "deploy.step.bootstrap": {
+    "message": "Bootstrap workbench",
+    "description": "Deployment step: bootstrapping or upgrading the shared workbench service"
+  },
+  "deploy.step.register_peer": {
+    "message": "Register node peer",
+    "description": "Deployment step: registering the hub peer"
+  },
+  "deploy.step.save_host": {
+    "message": "Save host record",
+    "description": "Deployment step: writing the unified host record"
+  },
   "deploy.notes.title": {
     "message": "Notes",
     "description": "Deploy notes section title"
   },
   "deploy.notes.flowStart": {
-    "message": "Flow: scp uploads the static musl package → pkill stops the old bridge → extract to ",
+    "message": "Flow: shared deployment job probes the platform, picks a matching kode bundle, uploads it to ",
     "description": "Deploy flow note before install directory"
   },
   "deploy.notes.flowMiddle": {
-    "message": " → nohup starts the new process → /healthz health check → read bridge_token from ",
+    "message": " → runs --bootstrap-workbench (or --upgrade) → registers a hub peer → writes the unified host record in ",
     "description": "Deploy flow note between install directory and state file"
   },
   "deploy.notes.flowEnd": {

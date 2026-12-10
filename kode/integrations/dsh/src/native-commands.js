@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { parseGoalInput } from './codex-goal.js'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { profileRevision, profileRoute } from './agent-profiles.js'
 import { resolveAdvertisedModel } from './model-alias.js'
 

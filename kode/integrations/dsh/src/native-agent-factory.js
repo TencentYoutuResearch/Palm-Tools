@@ -5,11 +5,48 @@ import { sessionPanelProjection } from './session-panel-data.js'
 import { fastProjection } from './model-fast.js'
 import { historyEditProjection } from './history-edit.js'
 /** Cordis-owned Agent factory. Storage and lifecycle are independent of dsh's LLM loop. */
-import { interruptedTurnClosers } from '@deepseek-ai/dsh-session'
+import { buildSessionHeader, checkSessionLog, interruptedTurnClosers } from '@deepseek-ai/dsh-session'
+import { ArraySessionData, SESSION_DATA_SERVICE_UNAVAILABLE, appendInheritedSeedMarker, buildForkCreation } from '@deepseek-ai/dsh-session-data'
+import { validateSessionLog } from '@deepseek-ai/dsh-session-store'
 import { NativeAgentDriver, boundaryProjection, inboxProjection } from './native-agent-driver.js'
 import { installInitialAgentSelection } from './agent-initial-selection.js'
 import { installQueueSteering } from './queue-steering.js'
 import { extractForkSource, inheritedSeenInputs, readParentEvents } from './session-fork.js'
+const forkParents = new WeakMap()
+class NativeSessionData extends ArraySessionData {
+  constructor(log, ctx, { handle, storedCount = 0 } = {}) {
+    super(log)
+    this.ctx = ctx
+    this.handle = handle
+    this.storedCount = storedCount
+    this.queue = Promise.resolve()
+  }
+  serial(operation) {
+    const run = this.queue.then(operation)
+    this.queue = run.then(() => undefined, () => undefined)
+    return run
+  }
+  flush() {
+    const handle = this.handle
+    if (!handle) return Promise.resolve()
+    return this.serial(async () => {
+      const suffix = this.snapshotEvents(this.storedCount)
+      if (suffix.length) await handle.append(suffix)
+      this.storedCount += suffix.length
+    })
+  }
+  close() {
+    const handle = this.handle
+    if (!handle) return Promise.resolve()
+    return this.closing ??= this.serial(() => handle.close())
+  }
+  async fork(childId, options) {
+    const { header, options: creation } = buildForkCreation(this, childId, options)
+    const service = this.ctx.get('sessionData')
+    if (!service) throw Object.assign(new Error(`session "${this.header.id}" data cannot reach service "sessionData"`), { code: SESSION_DATA_SERVICE_UNAVAILABLE })
+    return service.create(header, creation)
+  }
+}
 const selectedConfigFrom = events =>
   events?.findLast(event => event.type === 'model/selection')?.data
   ?? events?.findLast(event => event.type === 'request/header')?.data?.header?.config
@@ -37,6 +74,10 @@ export const inject = ['agents', 'sessions', 'sessionProjections', 'sessionPersi
 export class NativeAgentFactory {
   constructor(ctx) { this.ctx = ctx; this.live = new Set(); this.byId = new Map(); this.pending = new Set(); this.stopping = false; this.stop = new AbortController() }
   createAgent(owner, options) { return this.track(() => this.attach(owner, options, false)) }
+  createFromData(owner, data, options) {
+    if (this.stopping) return Promise.resolve(data?.close?.()).catch(() => {}).then(() => Promise.reject(new Error('Agent runtime is unplugged')))
+    return this.track(() => this.attachData(owner, data, options))
+  }
   resume(owner, options) { return this.track(() => this.attach(owner, options, true)) }
   track(start) { if (this.stopping) return Promise.reject(new Error('Agent runtime is unplugged')); const task = start(); this.pending.add(task); return task.finally(() => this.pending.delete(task)) }
   async importHistory(id,seed,cwd,selection) {
@@ -83,32 +124,17 @@ export class NativeAgentFactory {
   }
   async attach(owner, options, resume) {
     const ctx = this.ctx, id = options.resumeSessionId ?? options.sessionId
-    let handle, driver, detachSession, detachAgent, releaseOwner, published = false, closing, createdForkBinding = false
-    let closed = false
-    const setupDone = Promise.withResolvers(), ownerAbort = new AbortController()
+    const ownerAbort = new AbortController()
     const signal = AbortSignal.any([this.stop.signal, ownerAbort.signal, ...(options.signal ? [options.signal] : [])])
-    const dispose = () => closing ??= (async () => {
-      closed = true
-      ownerAbort.abort(new Error('Agent owner disposed'))
-      await setupDone.promise
-      try { await driver?.close() } finally {
-        try { await handle?.close() } finally { detachAgent?.(); detachSession?.(); this.live.delete(dispose); if (this.byId.get(id) === dispose) this.byId.delete(id) }
-      }
-    })()
-    // Establish owner cancellation before any storage await.
-    releaseOwner = owner.effect(() => dispose, `kode.native-session:${id}`)
-    const check = () => { signal.throwIfAborted(); owner.fiber.assertActive(); if (closed || this.stopping) throw new Error('Agent owner was disposed during setup') }
+    const releasePreload = owner.effect(() => () => ownerAbort.abort(new Error('Agent owner disposed')), `kode.native-session-open:${id}`)
+    let handle, data
     try {
-      check()
-      let session, storedParentSource, storedCount = 0
+      signal.throwIfAborted(); owner.fiber.assertActive()
       if (resume) {
-        handle = await ctx.sessionPersistence.open(id, 'write', { signal }); check()
-        const stored = await handle.read(0, undefined, { signal }); check()
-        const selected = selectedConfigFrom(stored.events)
-        if (selected?.provider?.startsWith('kode-agent-')) {
-          const { reasoningEffort: _fallbackEffort, ...fallback } = options.agentOptions ?? {}
-          options = { ...options, agentOptions: { ...fallback, ...selected } }
-        }
+        handle = await ctx.sessionPersistence.open(id, 'write', { signal })
+        signal.throwIfAborted(); owner.fiber.assertActive()
+        const stored = await handle.read(0, undefined, { signal })
+        signal.throwIfAborted(); owner.fiber.assertActive()
         const closers = interruptedTurnClosers(stored.events)
         if (closers.length) {
           const start = stored.events.findLast(event => event.type === 'turn/start')
@@ -121,38 +147,85 @@ export class NativeAgentFactory {
         if (migratePreset) {
           closers.push({ seq: stored.events.length + closers.length, time: Date.now(), type: 'agent-preset/selected', data: { agentPreset: 'kode-native' } })
         }
-        storedCount = stored.events.length + closers.length
-        // Adopt the validated persistence events the same way as DSH's factory.
-        // Deep copying every tool result and assistant stream blocks the Host.
-        session = ctx.sessions.prepare(id, { seed: [...stored.events, ...closers], meta: structuredClone(handle.header), inheritedEventCount: handle.inheritedEventCount, eventState: stored.eventState })
+        const log = checkSessionLog(id, structuredClone(handle.header), [...stored.events, ...closers], handle.inheritedEventCount, stored.eventState)
         if (closers.length) await handle.append(closers)
         if (migratePreset) await handle.flush()
+        data = new NativeSessionData(log, ctx, { handle, storedCount: log.events.length })
+        handle = undefined
       } else {
-        const selected = selectedConfigFrom(options.seed)
-        if (selected?.provider?.startsWith('kode-agent-')) {
-          const { reasoningEffort: _fallbackEffort, ...fallback } = options.agentOptions ?? {}
-          options = { ...options, agentOptions: { ...fallback, ...selected } }
+        const sessionData = ctx.get('sessionData')
+        if (sessionData) {
+          data = await sessionData.create(id, options.meta, {
+            ...(options.seed ? { seed: options.seed } : {}),
+            ...(options.inheritedEventCount ? { inheritedEventCount: options.inheritedEventCount } : {}),
+            ...(options.parentSource ? { parentSource: options.parentSource } : {}),
+            signal,
+          })
+        } else {
+          const header = buildSessionHeader(id, options.meta)
+          const log = checkSessionLog(id, header, options.seed, options.inheritedEventCount, 'snapshot')
+          if (options.parentSource) {
+            appendInheritedSeedMarker(log)
+            validateSessionLog(log.header, log.events, log.inheritedEventCount, 'shared-frozen', ctx.sessions.messageProjections)
+          }
+          const storedParentSource = options.parentSource ? { ...options.parentSource, events: log.events } : undefined
+          handle = await ctx.sessionPersistence.create(log.header, { signal, ...(log.inheritedEventCount ? { inheritedEventCount: log.inheritedEventCount } : {}), ...(storedParentSource ? { parentSource: storedParentSource } : {}) })
+          const storedCount = storedParentSource ? (await handle.read()).events.length : 0
+          data = new NativeSessionData(log, ctx, { handle, storedCount })
+          handle = undefined
         }
-        session = ctx.sessions.prepare(id, { ...(options.meta ? { meta: options.meta } : {}), ...(options.seed ? { seed: options.seed } : {}), ...(options.inheritedEventCount ? { inheritedEventCount: options.inheritedEventCount } : {}) })
-        storedParentSource = options.parentSource ? { ...options.parentSource, events: session.snapshotEvents() } : undefined
-        handle = await ctx.sessionPersistence.create(session.header, { signal, ...(options.inheritedEventCount ? { inheritedEventCount: options.inheritedEventCount } : {}), ...(storedParentSource ? { parentSource: storedParentSource } : {}) }); check()
-        if (storedParentSource) storedCount = (await handle.read()).events.length
       }
-      driver = new NativeAgentDriver(ctx, id, options.agentOptions ?? {}, session, ctx.kodeAgents)
-      // DSH 0.2.2 requires store membership and completed session/created
-      // publication before setup may append model/preset/binding events.
-      const suffix = session.snapshotEvents(storedCount)
-      if (suffix.length) await handle.append(suffix)
+      signal.throwIfAborted(); owner.fiber.assertActive()
+      const owned = data; data = undefined
+      await releasePreload()
+      return await this.attachData(owner, owned, { ...options, mode: resume ? 'restore' : 'create' })
+    } catch (error) {
+      await handle?.close().catch(() => {})
+      await data?.close().catch(() => {})
+      await releasePreload().catch(() => {})
+      throw error
+    }
+  }
+  async attachData(owner, data, options = {}) {
+    const ctx = this.ctx, id = data.header.id, mode = options.mode ?? 'create', resume = mode === 'restore'
+    let driver, detachSession, detachAgent, releaseOwner, published = false, closing, createdForkBinding = false
+    let closed = false
+    const setupDone = Promise.withResolvers(), ownerAbort = new AbortController()
+    const signal = AbortSignal.any([this.stop.signal, ownerAbort.signal, ...(options.signal ? [options.signal] : [])])
+    const dispose = () => closing ??= (async () => {
+      closed = true
+      ownerAbort.abort(new Error('Agent owner disposed'))
+      await setupDone.promise
+      try { await driver?.close() } finally {
+        try { await data?.close() } finally { detachAgent?.(); detachSession?.(); this.live.delete(dispose); if (this.byId.get(id) === dispose) this.byId.delete(id) }
+      }
+    })()
+    // Establish owner cancellation before any storage await.
+    releaseOwner = owner.effect(() => dispose, `kode.native-session:${id}`)
+    const check = () => { signal.throwIfAborted(); owner.fiber.assertActive(); if (closed || this.stopping) throw new Error('Agent owner was disposed during setup') }
+    try {
       check()
-      if (!resume && options.parentSource && ctx.kodeAgents.profiles?.bindFork && !ctx.kodeAgents.profiles.binding?.(id)) {
-        const parentId = options.parentSource.sessionId
+      const selected = selectedConfigFrom(data.snapshotEvents())
+      if (selected?.provider?.startsWith('kode-agent-')) {
+        const { reasoningEffort: _fallbackEffort, ...fallback } = options.agentOptions ?? {}
+        options = { ...options, agentOptions: { ...fallback, ...selected } }
+      }
+      const session = ctx.sessions.prepare(data, { mode })
+      // DSH 0.2.3-alpha.4 flushes any constructor/seed suffix before store entry.
+      await data.flush()
+      check()
+      driver = new NativeAgentDriver(ctx, id, options.agentOptions ?? {}, session, ctx.kodeAgents)
+      const parentSource = options.parentSource ?? forkParents.get(data)
+        ?? (data.header.parentSession ? { sessionId: data.header.parentSession, endSeq: data.inheritedEventCount } : undefined)
+      if (!resume && parentSource && ctx.kodeAgents.profiles?.bindFork && !ctx.kodeAgents.profiles.binding?.(id)) {
+        const parentId = parentSource.sessionId
         const parentBinding = ctx.kodeAgents.profiles.binding?.(parentId)
         const profileId = options.agentOptions?.provider?.startsWith('kode-agent-')
           ? options.agentOptions.provider.slice('kode-agent-'.length)
           : undefined
         const profile = parentBinding?.profile ?? (profileId ? ctx.kodeAgents.profiles.get?.(profileId) : undefined)
         if (profile) {
-          const inheritedCount = options.inheritedEventCount ?? options.parentSource.endSeq ?? 0
+          const inheritedCount = options.inheritedEventCount ?? data.inheritedEventCount ?? parentSource.endSeq ?? 0
           const inheritedEvents = session.snapshotEvents().slice(0, inheritedCount)
           const parentEvents = await readParentEvents(ctx, parentId, signal); check()
           const forkSource = extractForkSource({ parentId, parentBinding, inheritedEvents, parentEvents })
@@ -194,10 +267,24 @@ export function installNativeFactoryRouting(ctx, native) {
   const routingKey = Symbol.for('kode.native-factory.upstream')
   const previous = upstream[routingKey]
   const create = previous?.wrappedCreate === upstream.createAgent ? previous.create : upstream.createAgent
+  const createFromData = previous && previous.wrappedCreateFromData === upstream.createFromData ? previous.createFromData : upstream.createFromData
   const resume = previous?.wrappedResume === upstream.resume ? previous.resume : upstream.resume
   const resumeWith = previous && previous.wrappedResumeWith === upstream.resumeWith ? previous.resumeWith : upstream.resumeWith
-  const routing = upstream[routingKey] = { create, resume, resumeWith }
+  const routing = upstream[routingKey] = { create, createFromData, resume, resumeWith }
   const persistence = ctx.sessionPersistence
+  const sessionDataService = ctx.get('sessionData')?.[symbols.original] ?? ctx.get('sessionData')
+  let restoreSessionDataCreate
+  if (sessionDataService && typeof sessionDataService.create === 'function') {
+    const originalCreate = sessionDataService.create
+    const wrappedCreate = async function(headerOrId, metaOrOptions, options) {
+      const parentSource = typeof headerOrId === 'string' ? options?.parentSource : metaOrOptions?.parentSource
+      const data = await originalCreate.call(this, headerOrId, metaOrOptions, options)
+      if (parentSource && data && typeof data === 'object') forkParents.set(data, parentSource)
+      return data
+    }
+    sessionDataService.create = wrappedCreate
+    restoreSessionDataCreate = () => { if (sessionDataService.create === wrappedCreate) sessionDataService.create = originalCreate }
+  }
   const nativeIds = new Set(Object.keys(ctx.kodeAgents.profiles?.bindings ?? {}))
   const nativeUnavailable = () => new Error('Kode 原生 Agent 执行器正在重载，请稍后重试；为保护历史，不会改用普通 dsh 执行器。')
   const officialHandles = new Map()
@@ -220,6 +307,21 @@ export function installNativeFactoryRouting(ctx, native) {
     if (seeded?.provider) return seeded.provider.startsWith('kode-agent-')
     if (options.meta?.agentPreset) return options.meta.agentPreset === 'kode-native'
     return undefined
+  }
+  const ownsData = (data, options = {}, checkBinding = true) => {
+    const id = data.header.id
+    if (checkBinding && ctx.kodeAgents.profiles?.binding?.(id)) return true
+    const parentSource = options.parentSource ?? forkParents.get(data)
+      ?? (data.header.parentSession ? { sessionId: data.header.parentSession, endSeq: data.inheritedEventCount } : undefined)
+    if (parentSource) {
+      if (checkBinding && ctx.kodeAgents.profiles?.binding?.(parentSource.sessionId)) return true
+      if (nativeIds.has(parentSource.sessionId)) return true
+    }
+    const seeded = selectedConfigFrom(data.snapshotEvents())
+    if (seeded?.provider) return seeded.provider.startsWith('kode-agent-')
+    if (data.header.agentPreset) return data.header.agentPreset === 'kode-native'
+    if (options.agentOptions?.provider) return options.agentOptions.provider.startsWith('kode-agent-')
+    return false
   }
   const owns = async (options, restoring, storage = persistence, checkBinding = true) => {
     const id = options.resumeSessionId ?? options.sessionId
@@ -247,6 +349,13 @@ export function installNativeFactoryRouting(ctx, native) {
     if (await owns(options, false)) { nativeIds.add(options.sessionId); return native.createAgent(owner, options) }
     return remember(owner, await create.call(this, owner, options))
   }
+  const createFromDataRouter = async function(owner, data, options) {
+    if (ownsData(data, options)) {
+      nativeIds.add(data.header.id)
+      return native.createFromData(owner, data, options)
+    }
+    return remember(owner, await createFromData.call(this, owner, data, options))
+  }
   const resumeRouter = async function(owner, options) {
     if (await owns(options, true)) { nativeIds.add(options.resumeSessionId); return native.resume(owner, options) }
     // Earlier Kode releases tagged third-party sessions with the empty Kode
@@ -270,20 +379,32 @@ export function installNativeFactoryRouting(ctx, native) {
     return remember(owner, await resume.call(this, owner, options))
   }
   upstream.createAgent = routing.wrappedCreate = createRouter; upstream.resume = routing.wrappedResume = resumeRouter
-  // Configured restores bypass resume() and pass their persistence service directly.
-  const resumeWithRouter = async function(owner, storage, options) {
+  if (createFromData) upstream.createFromData = routing.wrappedCreateFromData = createFromDataRouter
+  // Configured restores bypass resume() and may pass (owner, options) in 0.2.3-alpha.4 or (owner, storage, options) in older hosts.
+  const resumeWithRouter = async function(owner, second, third) {
+    const legacy = third !== undefined
+    const storage = legacy ? second : persistence
+    const options = legacy ? third : second
     if (await owns(options, true, storage)) {
       nativeIds.add(options.resumeSessionId)
       return native.resume(owner, options)
     }
-    return resumeWith.call(this, owner, storage, options)
+    return resumeWith.length >= 3 ? resumeWith.call(this, owner, storage, options) : resumeWith.call(this, owner, options)
   }
   if (resumeWith) upstream.resumeWith = routing.wrappedResumeWith = resumeWithRouter
   return () => {
+    restoreSessionDataCreate?.()
     if (upstream.createAgent === createRouter) upstream.createAgent = routing.wrappedCreate = function(owner, options) {
       const inherited = forkOwns(options, false)
       if (nativeIds.has(options.sessionId) || inherited === true || inherited === undefined && (options.agentOptions?.provider?.startsWith('kode-agent-') || !options.agentOptions?.provider && options.meta?.agentPreset === 'kode-native')) throw nativeUnavailable()
       return create.call(this, owner, options)
+    }
+    if (createFromData && upstream.createFromData === createFromDataRouter) upstream.createFromData = routing.wrappedCreateFromData = async function(owner, data, options) {
+      if (nativeIds.has(data.header.id) || ownsData(data, options, false)) {
+        await data?.close?.().catch(() => {})
+        throw nativeUnavailable()
+      }
+      return createFromData.call(this, owner, data, options)
     }
     if (upstream.resume === resumeRouter) upstream.resume = routing.wrappedResume = async function(owner, options) {
       const id = options.resumeSessionId
@@ -297,9 +418,12 @@ export function installNativeFactoryRouting(ctx, native) {
       } finally { await handle?.close() }
       return resume.call(this, owner, options)
     }
-    if (resumeWith && upstream.resumeWith === resumeWithRouter) upstream.resumeWith = routing.wrappedResumeWith = async function(owner, storage, options) {
+    if (resumeWith && upstream.resumeWith === resumeWithRouter) upstream.resumeWith = routing.wrappedResumeWith = async function(owner, second, third) {
+      const legacy = third !== undefined
+      const storage = legacy ? second : persistence
+      const options = legacy ? third : second
       if (nativeIds.has(options.resumeSessionId) || await owns(options, true, storage, false)) throw nativeUnavailable()
-      return resumeWith.call(this, owner, storage, options)
+      return resumeWith.length >= 3 ? resumeWith.call(this, owner, storage, options) : resumeWith.call(this, owner, options)
     }
   }
 }
@@ -311,6 +435,10 @@ export async function apply(ctx) {
   // A native admission waits on readiness without constructing an ordinary Agent.
   const delegate = {
     createAgent: async (...args) => { await factory.ready; return factory.createAgent(...args) },
+    createFromData: async (owner, data, options) => {
+      try { await factory.ready } catch (error) { await data?.close?.().catch(() => {}); throw error }
+      return factory.createFromData(owner, data, options)
+    },
     resume: async (...args) => { await factory.ready; return factory.resume(...args) },
   }
   // Cordis publishes a Service before its async initializer registers the factory.

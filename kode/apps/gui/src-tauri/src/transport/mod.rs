@@ -6,9 +6,8 @@
 
 pub mod local;
 pub mod remote;
-pub mod ssh_tunnel;
 
 pub use local::LocalTransport;
 pub use remote::{
-    start_background_tasks as start_remote_tasks, RemoteConfig, RemoteTransport, SshSpec,
+    start_background_tasks as start_remote_tasks, RemoteConfig, RemoteTransport,
 };

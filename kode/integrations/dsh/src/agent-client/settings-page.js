@@ -85,7 +85,7 @@
     const bodies = {
       account: () => h(AccountSettingsBody),
       agents: () => h(AgentSettingsBody, { sessions, slots, executionHosts: hosts.hosts }),
-      delegation: () => h(DelegationSettingsBody),
+      delegation: () => h(DelegationSettingsBody, { slots }),
       integrations: () => h(IntegrationSettingsBody, { host: 'local', hubHost, hosts: hosts.hosts, slots, sessions }),
       general: () => h('div', { className: 'kode-settings-general' },
         h('div', { className: 'kode-settings-group' }, h(SessionBehaviorSettings, { host: 'local', slots })),

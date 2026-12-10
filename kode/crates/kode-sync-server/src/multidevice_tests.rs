@@ -755,6 +755,7 @@ async fn independent_devices_share_server_without_sharing_sessions_or_commands()
         "boot",
         7,
         AgentEnvelope {
+            seq: None,
             protocol_version: "v1".into(),
             schema_version: 1,
             session_id: 7,
@@ -1270,4 +1271,283 @@ async fn legacy_mobile_binding_cannot_remove_another_worker() {
     )
     .await;
     assert!(matches!(result, Err(ApiError::Forbidden(_))));
+}
+
+// --- Unified kode.json/v1 mobile stream wire ---------------------------------
+
+use futures_util::StreamExt;
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue};
+
+type MobileWs = tokio_tungstenite::WebSocketStream<
+    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+>;
+
+struct MobileHarness {
+    _dir: tempfile::TempDir,
+    state: ServerState,
+    origin: String,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl MobileHarness {
+    async fn new(heartbeat_ms: Option<u64>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+        let state = ServerState::open(ServerConfig {
+            database_path: dir.path().join("sync.db"),
+            public_url: origin.clone(),
+        })
+        .unwrap();
+        {
+            let db = state.inner.db.lock();
+            db.execute(
+                "INSERT INTO devices(id,installation_id,name,token_hash,created_at,last_seen_at)
+                 VALUES('office','office','office',?1,1,1)",
+                [token_hash("office-token")],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO bindings(id,device_id,mobile_name,token_hash,scopes_json,created_at)
+                 VALUES('binding','office','phone',?1,?2,1)",
+                params![
+                    token_hash("phone-token"),
+                    serde_json::to_string(&DEFAULT_SCOPES).unwrap()
+                ],
+            )
+            .unwrap();
+        }
+        if let Some(ms) = heartbeat_ms {
+            state.inner.mobile_heartbeat_ms.store(ms, Ordering::Relaxed);
+        }
+        let router = build_router(state.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        Self { _dir: dir, state, origin, server }
+    }
+
+    async fn phone(&self) -> MobileWs {
+        let mut request = format!("ws://{}/ws", self.origin.trim_start_matches("http://"))
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("Authorization", HeaderValue::from_static("Bearer phone-token"));
+        tokio_tungstenite::connect_async(request).await.unwrap().0
+    }
+}
+
+impl Drop for MobileHarness {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+async fn next_frame(ws: &mut MobileWs) -> Value {
+    serde_json::from_str(
+        tokio::time::timeout(Duration::from_secs(3), ws.next())
+            .await
+            .expect("mobile frame timeout")
+            .unwrap()
+            .unwrap()
+            .to_text()
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn live_session(local_id: u64, title: &str) -> AgentSession {
+    AgentSession {
+        local_id,
+        dto: json!({"id":local_id,"backend_key":"codex","title":title,"status":"idle","tokens":{}}),
+    }
+}
+
+#[test]
+fn mobile_seq_cursors_are_per_device_and_publish_all_stays_monotonic() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = ServerState::open(ServerConfig {
+        database_path: dir.path().join("sync.db"),
+        public_url: "https://sync.example.com".into(),
+    })
+    .unwrap();
+    let mut office = state.mobile_bus("office").subscribe();
+    let mut home = state.mobile_bus("home").subscribe();
+    state.publish("office", cloud_event(0, "message", json!({"text":"one"})));
+    state.publish_all_mobile(cloud_event(0, "message", json!({"text":"all"})));
+    assert_eq!(office.try_recv().unwrap().seq, Some(1));
+    assert_eq!(office.try_recv().unwrap().seq, Some(2));
+    assert_eq!(home.try_recv().unwrap().seq, Some(1));
+    assert!(office.try_recv().is_err());
+    assert!(home.try_recv().is_err());
+    assert_eq!(state.latest_seq("office"), 2);
+    assert_eq!(state.latest_seq("home"), 1);
+}
+
+#[tokio::test]
+async fn mobile_hello_advertises_canonical_handshake_and_legacy_fields() {
+    let harness = MobileHarness::new(None).await;
+    // Advance this worker's cursor before the phone subscribes so the
+    // advertised event_cursor and hello seq are observably non-zero.
+    for i in 0..3u64 {
+        harness.state.publish(
+            "office",
+            cloud_event(0, "message", json!({"text": format!("burst-{i}")})),
+        );
+    }
+    let mut phone = harness.phone().await;
+    let hello = next_frame(&mut phone).await;
+    assert_eq!(hello["type"], "connection.hello");
+    assert_eq!(hello["session_id"], 0);
+    assert_eq!(hello["seq"], 3);
+    let payload = &hello["payload"];
+    assert_eq!(payload["protocol"], "kode.json/v1");
+    assert_eq!(payload["protocol"], kode_protocol::PROTOCOL_NAME);
+    assert_eq!(payload["protocol_generation"], kode_protocol::PROTOCOL_GENERATION);
+    assert_eq!(payload["protocol_version"], 1);
+    assert_eq!(payload["server_kind"], "kode-sync-server");
+    assert_eq!(payload["server_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(payload["event_cursor"], 3);
+    assert_eq!(hello["seq"], payload["event_cursor"]);
+    let features = payload["features"].as_array().expect("features");
+    let capabilities = payload["capabilities"].as_array().expect("capabilities");
+    let legacy = payload["protocol_features"].as_array().expect("protocol_features");
+    for feature in [
+        kode_protocol::FEATURE_STREAM_HEARTBEAT,
+        kode_protocol::FEATURE_STREAM_MISSED,
+        kode_protocol::FEATURE_SEQ_HISTORY,
+    ] {
+        assert!(features.iter().any(|v| v == feature), "missing feature {feature}");
+        assert!(capabilities.iter().any(|v| v == feature), "missing capability {feature}");
+        assert!(legacy.iter().any(|v| v == feature), "missing legacy feature {feature}");
+    }
+    // Old wire fields stay intact.
+    assert_eq!(payload["device_id"], "office");
+    assert_eq!(payload["bound_device_id"], "office");
+    assert_eq!(payload["scopes"], json!(DEFAULT_SCOPES));
+    assert_eq!(payload["desktop_online"], false);
+    assert_eq!(payload["event_seq"], 3);
+    // Envelopes already stored before the protocol upgrade still deserialize.
+    let legacy_row: CloudEnvelope = serde_json::from_value(json!({
+        "session_id": 7, "ts": 1, "type": "meta", "payload": {}
+    }))
+    .unwrap();
+    assert_eq!(legacy_row.protocol_version, "v1");
+    assert_eq!(legacy_row.schema_version, 1);
+    assert_eq!(legacy_row.seq, None);
+    assert_eq!(legacy_row.upstream_seq, None);
+}
+
+#[tokio::test]
+async fn mobile_socket_emits_stream_missed_with_snapshot_when_bus_lags() {
+    let harness = MobileHarness::new(None).await;
+    sync_session_snapshot(
+        &harness.state,
+        "office",
+        "boot",
+        vec![live_session(7, "live")],
+    )
+    .unwrap();
+    let mut phone = harness.phone().await;
+    let hello = next_frame(&mut phone).await;
+    assert_eq!(hello["type"], "connection.hello");
+    let initial_seq = hello["seq"].as_u64().unwrap();
+    // Flood past the 512-item broadcast ring without reading from the phone.
+    for i in 0..700u64 {
+        harness.state.publish(
+            "office",
+            cloud_event(0, "message", json!({"text": format!("burst-{i}")})),
+        );
+    }
+    let mut missed = None;
+    for _ in 0..900 {
+        let frame = next_frame(&mut phone).await;
+        if frame["type"] == kode_protocol::STREAM_MISSED_EVENT {
+            missed = Some(frame);
+            break;
+        }
+    }
+    let missed = missed.expect("lagged mobile subscriber must receive stream.missed");
+    assert_eq!(missed["session_id"], 0);
+    assert!(missed["payload"]["missed_count"].as_u64().unwrap() > 0);
+    assert_eq!(missed["payload"]["reason"], "broadcast_lagged");
+    let snapshot_seq = missed["payload"]["snapshot_seq"].as_u64().unwrap();
+    assert!(snapshot_seq >= initial_seq + 700);
+    assert_eq!(missed["seq"], snapshot_seq);
+    let sessions = missed["payload"]["snapshot"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["title"], "live");
+    // Late events at or below the snapshot floor are dropped; live events
+    // after the resync carry a seq strictly above snapshot_seq.
+    harness
+        .state
+        .publish("office", cloud_event(0, "message", json!({"text":"after"})));
+    let after = next_frame(&mut phone).await;
+    assert_eq!(after["type"], "message");
+    assert_eq!(after["payload"]["text"], "after");
+    assert!(after["seq"].as_u64().unwrap() > snapshot_seq);
+}
+
+#[tokio::test]
+async fn mobile_socket_emits_periodic_stream_heartbeat() {
+    // Production cadence is 15s; the in-process override keeps the test fast.
+    let harness = MobileHarness::new(Some(60)).await;
+    let mut phone = harness.phone().await;
+    let hello = next_frame(&mut phone).await;
+    assert_eq!(hello["type"], "connection.hello");
+    for _ in 0..2 {
+        let hb = next_frame(&mut phone).await;
+        assert_eq!(hb["type"], kode_protocol::STREAM_HEARTBEAT_EVENT);
+        assert_eq!(hb["session_id"], 0);
+        assert_eq!(hb["seq"], hello["seq"]);
+        assert_eq!(hb["payload"]["seq"], hello["seq"]);
+        assert!(hb["payload"]["ts"].as_u64().unwrap() > 0);
+        assert_eq!(hb["ts"], hb["payload"]["ts"]);
+    }
+}
+
+#[tokio::test]
+async fn desktop_bus_seq_reaches_mobile_as_upstream_seq() {
+    let harness = MobileHarness::new(None).await;
+    sync_session_snapshot(
+        &harness.state,
+        "office",
+        "boot",
+        vec![live_session(7, "live")],
+    )
+    .unwrap();
+    let mut phone = harness.phone().await;
+    let hello = next_frame(&mut phone).await;
+    assert_eq!(hello["type"], "connection.hello");
+    // A real desktop agent frame: `AgentEnvelope.seq` is the local bus cursor.
+    let frame: AgentFrame = serde_json::from_value(json!({
+        "type": "event",
+        "boot_id": "boot",
+        "local_session_id": 7,
+        "event": {
+            "protocol_version": "v1", "schema_version": 1, "seq": 91,
+            "session_id": 7, "ts": 42, "type": "message",
+            "payload": {"role":"assistant","text":"from desktop"}
+        }
+    }))
+    .unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    handle_agent_frame(&harness.state, "office", frame, &tx).unwrap();
+    let mirrored = next_frame(&mut phone).await;
+    assert_eq!(mirrored["type"], "message");
+    assert_eq!(mirrored["payload"]["text"], "from desktop");
+    assert_eq!(mirrored["upstream_seq"], 91);
+    assert!(mirrored["seq"].as_u64().unwrap() > hello["seq"].as_u64().unwrap());
+    let cloud_id: i64 = harness
+        .state
+        .inner
+        .db
+        .lock()
+        .query_row("SELECT id FROM sessions", [], |row| row.get(0))
+        .unwrap();
+    let history = query_history(&harness.state.inner.db.lock(), cloud_id, 0, 100).unwrap();
+    assert_eq!(history[0]["upstream_seq"], 91);
+    assert!(history[0]["seq"].is_null(), "stored rows keep the old wire shape");
 }

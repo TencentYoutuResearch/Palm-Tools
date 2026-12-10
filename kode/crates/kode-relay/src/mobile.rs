@@ -381,23 +381,26 @@ async fn mobile_socket(socket: WebSocket, state: RelayState, caller: Caller, dev
     };
     let mut tracker = kode_protocol::StreamTracker::new(initial_seq);
     let (mut sink, mut source) = socket.split();
-    let hello = CloudEnvelope::new(
-        0,
-        "connection.hello",
-        json!({
-            "server_kind": "kode-relay",
+    let features = [
+        kode_protocol::FEATURE_STREAM_HEARTBEAT,
+        kode_protocol::FEATURE_STREAM_MISSED,
+        kode_protocol::FEATURE_SEQ_HISTORY,
+    ];
+    let hello_payload = kode_protocol::ProtocolHello::new(1)
+        .with_server("kode-relay", env!("CARGO_PKG_VERSION"))
+        .with_features(features)
+        .with_capabilities(features)
+        .with_event_cursor(initial_seq)
+        .into_value_with(json!({
+            // Legacy aliases retained for older Mobile clients.
             "device_id": device_id,
             "scopes": SCOPES,
             "desktop_online": online,
-            "protocol_generation": kode_protocol::PROTOCOL_GENERATION,
-            "protocol_features": [
-                kode_protocol::FEATURE_STREAM_HEARTBEAT,
-                kode_protocol::FEATURE_STREAM_MISSED,
-            ],
+            "protocol_features": features,
             "event_seq": initial_seq,
-        }),
-        now_ms(),
-    );
+        }));
+    let mut hello = CloudEnvelope::new(0, kode_protocol::CONNECTION_HELLO_EVENT, hello_payload, now_ms());
+    hello.seq = Some(initial_seq);
     let mut alive = match serde_json::to_string(&hello) {
         Ok(raw) => sink.send(Message::Text(raw)).await.is_ok(),
         Err(_) => false,

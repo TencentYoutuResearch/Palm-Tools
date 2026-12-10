@@ -341,6 +341,18 @@ pub fn build_router(state: RelayState) -> Router {
         .route("/api/v1/memory/pending/:id/review", post(setup::memory_review))
         .route("/api/v1/memory/search", get(setup::memory_search))
         .route("/api/v1/memory/recent", get(setup::memory_recent))
+        .route(
+            "/api/v1/messaging/workbench/watches",
+            get(setup::bot_watches),
+        )
+        .route(
+            "/api/v1/messaging/workbench/bot-tasks",
+            get(setup::bot_tasks_list).post(setup::bot_tasks_change),
+        )
+        .route(
+            "/api/v1/messaging/sessions/:id/cursor",
+            get(setup::session_cursor_get).post(setup::session_cursor_advance),
+        )
         .route("/api/v1/sessions/:id/file-preview", get(setup::file_preview))
         .route("/api/v1/images/:id", get(setup::image))
         .route(

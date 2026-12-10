@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
-import { Session, KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import { createTestSession } from './session-fixture.js'
 import { assertReleasedV4Relationships } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { AgentProfiles } from '../src/agent-profiles.js'
 import { AgentRuntimeAdapter, profileRoute } from '../src/agent-runtime.js'
@@ -35,13 +36,13 @@ function commitEdit(session, seq, text, hash = 'a') {
 }
 
 test('the released reader and surface retain the active prefix after repeated edits', () => {
-  const events = history(), session = Session.create('source', events)
+  const events = history(), session = createTestSession('source', events)
   const edit = commitEdit(session, targetSeq(events), 'replacement')
   commitEdit(session, edit.seq, 'replacement again', 'b')
   const stored = session.snapshotEvents()
   assert.deepEqual(stored.slice(0, events.length), events)
   assert.doesNotThrow(() => assertReleasedV4Relationships({ header: session.header, events: stored, inheritedEventCount: 0 }, KNOWN_SESSION_EVENT_TYPES))
-  const restored = Session.create('source', stored)
+  const restored = createTestSession('source', stored)
   assert.deepEqual(restored.deriveMessages().map(message => message.content[0].text),
     ['EARLIER_QUESTION', 'EARLIER_ANSWER', 'replacement again'])
   assert.equal(restored.id, 'source')
@@ -56,7 +57,7 @@ test('a long fallback request contains a bounded prefix without historical attac
     { kind: 'text', role: 'agent', text: '回复'.repeat(9000) },
   ]).flat()
   const events = buildHistorySeed({ timeline: [...prompts, ...timeline] }, selection)
-  const session = Session.create('source', events), edit = commitEdit(session, targetSeq(events), 'replacement')
+  const session = createTestSession('source', events), edit = commitEdit(session, targetSeq(events), 'replacement')
   const result = editedHistoryInput(session, edit)[0].text
   assert.ok(Buffer.byteLength(result) <= HISTORY_CONTEXT_BYTES)
   assert.match(result, /EARLIER_QUESTION/)
@@ -65,7 +66,7 @@ test('a long fallback request contains a bounded prefix without historical attac
   // Branches created by previous Kode builds still deliver a pending prefix.
   const seq = targetSeq(events), legacy = events.slice(0, seq)
   legacy.push({ seq, time: 0, type: HISTORY_EDIT, data: {}, ignorable: true })
-  const oldBranch = Session.create('old-branch', legacy)
+  const oldBranch = createTestSession('old-branch', legacy)
   assert.equal(branchHistoryInput(oldBranch, { historyBranch: true })[0].text, result)
   assert.deepEqual(branchHistoryInput(oldBranch, { historyBranch: true, historyBootstrapped: true }), [])
 })
@@ -95,9 +96,9 @@ for (const scenario of ['in-place', 'legacy pending', 'legacy rejected']) test(`
   assert.ok(Buffer.byteLength(largeText) * 44 > 18_000_000)
   const events = buildHistorySeed({ timeline: [...retained, ...timeline] }, selection), id = 'large-claude'
   const seq = targetSeq(events)
-  const header = { ...Session.create(id).header, cwd: root }
+  const header = { ...createTestSession(id).header, cwd: root }
   const legacy = scenario !== 'in-place'
-  const session = Session.create(id, legacy ? events.slice(0, seq - 3) : events, header)
+  const session = createTestSession(id, legacy ? events.slice(0, seq - 3) : events, header)
   if (legacy) {
     assert.equal(session.snapshotEvents().at(-1).type, 'session/end-seed')
     session.append(HISTORY_EDIT, { sourceId: 'legacy-source', editedSeq: seq, fingerprint: 'a'.repeat(64) }, { ignorable: true })
@@ -160,7 +161,7 @@ for (const scenario of ['in-place', 'legacy pending', 'legacy rejected']) test(`
     }
     await adapter.close()
     profiles = await new AgentProfiles(profiles.path).open()
-    agent.session = Session.create(id, session.snapshotEvents(), header)
+    agent.session = createTestSession(id, session.snapshotEvents(), header)
     assert.equal(agent.session.id, id)
     assert.ok(agent.session.deriveMessages().some(row => row.id === message.id))
     adapter = new AgentRuntimeAdapter(ctx, profiles, handlers)
@@ -199,7 +200,7 @@ test('editing preserves attachments while refusing injected/replacement/non-user
 })
 
 test('edit requests deduplicate without creating or reopening a session', async () => {
-  const session = Session.create('source', history()), nextTurn = [], nextStep = []
+  const session = createTestSession('source', history()), nextTurn = [], nextStep = []
   let didFail = false, flushes = 0
   const agent = { id: 'source', isKodeNativeAgent: true, status: 'idle', session, inbox: { nextTurn, nextStep }, runtime: { adapter: {} },
     ctx: { sessionProjections: { stateOf: () => null }, sessions: { flush: async () => { flushes++; if (!didFail) { didFail = true; throw new Error('flush interrupted') } } } },
@@ -238,7 +239,7 @@ for (const type of ['codex', 'legacy-codex', 'claude', 'cursor', 'codebuddy', 'c
     } } })
     events.forEach((event, index) => { event.seq = index })
   }
-  const session = Session.create('source', events, { ...Session.create('source').header, cwd: root })
+  const session = createTestSession('source', events, { ...createTestSession('source').header, cwd: root })
   const edit = commitEdit(session, seq, 'EDITED_REQUEST')
   await profiles.bind('source', 'fixture')
   await profiles.patchBinding('source', { threadId: 'original-thread', seenInputs: events.filter(event => event.type === 'user/message').map(event => event.data.id) })
@@ -365,14 +366,14 @@ for (const type of ['codex','claude']) test(type+' clears the current durable se
   const profiles=await new AgentProfiles(join(root,'profiles.json')).open([profile])
   await profiles.bind('source','fixture')
   await profiles.patchBinding('source',{threadId:'old-thread',agentSwitchBootstrap:true})
-  const header={...Session.create('source').header,cwd:root,title:'Keep my title'}
-  const session=Session.create('source',history(),header)
+  const header={...createTestSession('source').header,cwd:root,title:'Keep my title'}
+  const session=createTestSession('source',history(),header)
   const agent={id:'source',session,inbox:{nextStep:[],nextTurn:[]},runMaintenance:fn=>fn(),
     ctx:{sessions:{flush:async()=>true},parallel:async()=>{},get:()=>undefined,tools:{}}}
   await clearConversation(agent,{profiles,adapter:{closeSession:async()=>{}}})
   const events=session.snapshotEvents()
   assertReleasedV4Relationships({header, events, inheritedEventCount:0}, KNOWN_SESSION_EVENT_TYPES)
-  agent.session=Session.create('source',events,header)
+  agent.session=createTestSession('source',events,header)
   assert.equal(agent.session.header.title,'Keep my title')
   assert.equal(agent.session.deriveMessages().some(m=>m.content?.some(b=>b.text?.includes('EARLIER'))),false)
   const state=events.reduce(historyEditProjection.apply,historyEditProjection.init())

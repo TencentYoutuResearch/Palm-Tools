@@ -199,6 +199,17 @@ async fn grants_are_admin_only_scoped_and_replaced_on_reissue() {
         .unwrap();
     assert_eq!(hello["extension_id"], "demo");
     assert_eq!(hello["capabilities"], json!(["events.subscribe"]));
+    assert_eq!(hello["protocol"], kode_protocol::PROTOCOL_NAME);
+    assert_eq!(hello["protocol_version"], 1);
+    assert_eq!(hello["protocol_generation"], kode_protocol::PROTOCOL_GENERATION);
+    assert_eq!(hello["api_version"], 1);
+    assert_eq!(hello["node_id"], "ext-test");
+    assert_eq!(hello["server_kind"], "rust-bridge");
+    assert!(hello["event_cursor"].is_u64());
+    assert!(hello["features"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(kode_protocol::FEATURE_STREAM_MISSED)));
     let denied = client
         .post(format!("{}/api/ext/v1/sessions", s.url))
         .bearer_auth(&first)
@@ -779,6 +790,44 @@ async fn messages_to(s: &Server, target: &str, what: &str, ok: impl Fn(&crate::m
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     panic!("no message for {what}: {:?}", s.hub.store.messages().unwrap());
+}
+
+#[tokio::test]
+async fn delegation_trigger_settings_are_owner_editable_and_live_in_session_catalog() {
+    let s = server().await;
+    let http = reqwest::Client::new();
+    let root = format!("{}/api/v1/messaging", s.url);
+    let session = s.hub.store.register(crate::messaging::model::RegisterRequest {
+        session_id: "trigger-reader".into(), runtime: "external".into(),
+        title: "Policy reader".into(), owner_token: None,
+    }).unwrap();
+    // A pre-upgrade document has no trigger override.
+    s.hub.store.save_document("integrations", 0, json!({
+        "messaging_enabled": true, "memory_enabled": false,
+    })).unwrap();
+    let status = || http.get(format!("{root}/integrations")).bearer_auth(ADMIN);
+    let patch = |token: &str, prompt: &str| http.post(format!("{root}/integrations")).bearer_auth(token)
+        .json(&json!({"delegation_trigger_prompt": prompt}));
+    let catalog = || http.get(format!("{root}/session-tools/catalog")).bearer_auth(&session.owner_token);
+    let defaults: Value = status().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let default = defaults["default_delegation_trigger_prompt"].as_str().unwrap();
+    assert!(default.contains("分析这个 Bug"));
+    assert_eq!(defaults["delegation_trigger_prompt"], "");
+    assert_eq!(patch(&session.owner_token, "not an owner").send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN);
+    for invalid in ["bad\0prompt".to_owned(), "规".repeat(2001)] {
+        assert!(patch(ADMIN, &invalid).send().await.unwrap().status().is_client_error());
+    }
+    let initial: Value = catalog().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(initial["delegationTrigger"]["prompt"], default);
+    let custom = "先委派功能验证。\n简单追问直接回答。";
+    let updated: Value = patch(ADMIN, &format!("  {custom} ")).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(updated["delegation_trigger_prompt"], custom);
+    assert_eq!(updated["memory_enabled"], false);
+    let fresh: Value = catalog().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(fresh["delegationTrigger"]["prompt"], custom);
+    patch(ADMIN, "").send().await.unwrap().error_for_status().unwrap();
+    let restored: Value = catalog().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(restored["delegationTrigger"]["prompt"], default);
 }
 
 #[tokio::test]
@@ -1439,4 +1488,363 @@ async fn worktree_tools_list_show_set_and_cleanup_through_session_tools() {
     assert_eq!(call("kode_worktree_cleanup", json!({"confirm_discard": true})).await.status(), reqwest::StatusCode::BAD_REQUEST);
     let removed: Value = call("kode_worktree_cleanup", json!({"worktree": path})).await.error_for_status().unwrap().json().await.unwrap();
     assert_eq!(removed["removed"][0]["path"], path.as_str(), "{removed}");
+}
+
+#[test]
+fn retention_missed_only_fires_below_the_retained_floor() {
+    assert!(super::retention_missed(0, 10).is_none());
+    assert!(super::retention_missed(9, 10).is_none());
+    assert!(super::retention_missed(9, 0).is_none());
+    let missed = super::retention_missed(2, 10).unwrap();
+    assert_eq!(missed.snapshot_seq, 9);
+    assert_eq!(missed.missed_count, 7);
+    assert_eq!(missed.reason, "retention_pruned");
+}
+
+#[tokio::test]
+async fn sse_stream_notifies_a_pruned_cursor_with_stream_missed() {
+    let s = server().await;
+    let token = grant(&s, "demo", &["events.subscribe", "sessions.read"]).await;
+    for i in 1..=5 {
+        s.hub.ext.store.append(0, "message", &json!({"i": i})).unwrap();
+    }
+    // Simulate retention pruning: seq 1..3 no longer exist.
+    s.hub.ext.store.prune_before(3).unwrap();
+    assert_eq!(s.hub.ext.store.min_retained_seq(), 4);
+
+    let mut stream = reqwest::Client::new()
+        .get(format!("{}/api/ext/v1/events/stream?after=1&owner=any", s.url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mut frames = vec![];
+    let mut text = String::new();
+    let read = async {
+        while let Some(chunk) = stream.chunk().await.unwrap() {
+            text.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(end) = text.find("\n\n") {
+                let frame: String = text.drain(..end + 2).collect();
+                if let Some(data) = frame.lines().find_map(|l| l.strip_prefix("data: ")) {
+                    let event = frame
+                        .lines()
+                        .find_map(|l| l.strip_prefix("event: "))
+                        .unwrap_or("")
+                        .to_string();
+                    frames.push((event, serde_json::from_str::<Value>(data).unwrap()));
+                }
+            }
+            if frames.len() >= 3 {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), read)
+        .await
+        .expect("pruned cursor must receive stream.missed then retained events");
+    assert_eq!(frames[0].0, kode_protocol::STREAM_MISSED_EVENT);
+    assert_eq!(frames[0].1["snapshot_seq"], 3);
+    assert_eq!(frames[0].1["missed_count"], 2);
+    assert_eq!(frames[0].1["reason"], "retention_pruned");
+    assert_eq!(frames[1].0, "message");
+    assert_eq!(frames[1].1["seq"], 4);
+    assert_eq!(frames[2].1["seq"], 5);
+}
+
+/// Reads complete SSE frames, keeping the `event:`/`id:` lines alongside `data`.
+async fn sse_frames(stream: &mut reqwest::Response, text: &mut String, want: usize) -> Vec<(String, Option<u64>, Value)> {
+    let mut frames = vec![];
+    let read = async {
+        while frames.len() < want {
+            let Some(chunk) = stream.chunk().await.unwrap() else { break };
+            text.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(end) = text.find("\n\n") {
+                let frame: String = text.drain(..end + 2).collect();
+                if let Some(data) = frame.lines().find_map(|l| l.strip_prefix("data: ")) {
+                    let event = frame.lines().find_map(|l| l.strip_prefix("event: ")).unwrap_or("").to_owned();
+                    let id = frame.lines().find_map(|l| l.strip_prefix("id: ")).and_then(|v| v.parse().ok());
+                    frames.push((event, id, serde_json::from_str(data).unwrap()));
+                }
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), read)
+        .await
+        .expect("SSE frames arrived");
+    frames
+}
+
+#[tokio::test]
+async fn ui_feed_business_frames_carry_seq_ts_id_and_event() {
+    let s = server().await;
+    s.hub.ext.ui.set_heartbeat_interval(std::time::Duration::from_secs(60));
+    let client = reqwest::Client::new();
+    let token = grant(&s, "team", &["ui.notify"]).await;
+    let mut stream = client
+        .get(format!("{}/api/v1/messaging/extensions/ui/stream", s.url))
+        .bearer_auth(ADMIN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    client
+        .post(format!("{}/api/ext/v1/ui/notify", s.url))
+        .bearer_auth(&token)
+        .json(&json!({"title":"@you","body":"please review","panel":"team"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mut text = String::new();
+    let frames = sse_frames(&mut stream, &mut text, 1).await;
+    let (event, id, data) = &frames[0];
+    assert_eq!(event, "notify");
+    assert_eq!(data["type"], "notify", "legacy data JSON shape is preserved");
+    assert_eq!(data["title"], "@you");
+    assert_eq!(data["panel"], "team");
+    assert_eq!(data["extension"], "team");
+    assert!(data["seq"].as_u64().unwrap() > 0);
+    assert!(data["ts"].as_u64().unwrap() > 0);
+    assert_eq!(*id, data["seq"].as_u64());
+}
+
+#[tokio::test]
+async fn ui_stream_reports_broadcast_lag_with_stream_missed_and_snapshot() {
+    let s = server().await;
+    s.hub.ext.ui.set_heartbeat_interval(std::time::Duration::from_millis(50));
+    let client = reqwest::Client::new();
+    let token = grant(&s, "team", &["ui.notify"]).await;
+    client
+        .post(format!("{}/api/ext/v1/ui/badge", s.url))
+        .bearer_auth(&token)
+        .json(&json!({"panel":"team","count":3}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mut stream = client
+        .get(format!("{}/api/v1/messaging/extensions/ui/stream", s.url))
+        .bearer_auth(ADMIN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    // Let the SSE handler subscribe before flooding the 64-slot ring without reading.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    for i in 0..(64 * 3) {
+        s.hub.ext.ui.send(json!({"type":"notify","extension":"team","title":format!("n{i}"),"body":"","severity":"info","panel":null}));
+    }
+    let mut text = String::new();
+    // Short-interval heartbeats may arrive before the lag notice; collect past them.
+    let frames = sse_frames(&mut stream, &mut text, 8).await;
+    assert_eq!(frames[0].0, "badge", "replay comes first with an event/id");
+    assert_eq!(frames[0].2, json!({"type":"badge","extension":"team","panel":"team","count":3}));
+    assert_eq!(frames[0].1, Some(1), "replay id is the snapshot watermark");
+    let missed = frames.iter().find(|f| f.0 == kode_protocol::STREAM_MISSED_EVENT)
+        .unwrap_or_else(|| panic!("stream.missed among {frames:?}"));
+    assert_eq!(missed.2["reason"], "broadcast_lagged");
+    assert!(missed.2["missed_count"].as_u64().unwrap() > 0);
+    let snapshot_seq = missed.2["snapshot_seq"].as_u64().unwrap();
+    assert_eq!(snapshot_seq, 1 + 64 * 3);
+    assert_eq!(missed.1, Some(snapshot_seq));
+    assert_eq!(missed.2["snapshot"]["badges"], json!([{"type":"badge","extension":"team","panel":"team","count":3}]));
+    // Late business frames at or below the snapshot floor are filtered out.
+    let more = sse_frames(&mut stream, &mut text, 4).await;
+    assert!(more.iter().all(|f| f.0 != "notify" || f.2["seq"].as_u64().unwrap() > snapshot_seq), "{more:?}");
+    assert!(more.iter().any(|f| f.0 == kode_protocol::STREAM_HEARTBEAT_EVENT), "heartbeat keeps the stream alive: {more:?}");
+}
+
+#[tokio::test]
+async fn ui_stream_emits_periodic_stream_heartbeat() {
+    let s = server().await;
+    s.hub.ext.ui.set_heartbeat_interval(std::time::Duration::from_millis(50));
+    let mut stream = reqwest::Client::new()
+        .get(format!("{}/api/v1/messaging/extensions/ui/stream", s.url))
+        .bearer_auth(ADMIN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mut text = String::new();
+    let frames = sse_frames(&mut stream, &mut text, 2).await;
+    for (event, id, data) in frames {
+        assert_eq!(event, kode_protocol::STREAM_HEARTBEAT_EVENT);
+        assert!(data["seq"].is_u64());
+        assert!(data["ts"].as_u64().unwrap() > 0);
+        assert_eq!(id, data["seq"].as_u64());
+    }
+}
+
+#[tokio::test]
+async fn event_ingress_responses_carry_seq_and_ts() {
+    let s = server().await;
+    let client = reqwest::Client::new();
+    let posted: Value = client
+        .post(format!("{}/api/v1/messaging/workbench/events", s.url))
+        .bearer_auth(ADMIN)
+        .json(&json!({"topic":"wecom/message","payload":{"text":"hi"}}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(posted["topic"], "wecom/message");
+    let seq = posted["seq"].as_u64().expect("workbench ingress seq");
+    assert!(seq > 0);
+    assert!(posted["ts"].as_u64().unwrap() > 0);
+    let rows = s.hub.ext.store.events(seq - 1, None, None, 1).unwrap();
+    assert_eq!(rows[0].seq, seq);
+    assert_eq!(rows[0].kind, "wecom/message");
+    assert_eq!(rows[0].ts, posted["ts"].as_u64().unwrap());
+
+    let team = grant(&s, "team", &["events.publish"]).await;
+    let own: Value = client
+        .post(format!("{}/api/ext/v1/events/publish", s.url))
+        .bearer_auth(&team)
+        .json(&json!({"name":"mention","payload":{}}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(own["topic"], "team/mention");
+    assert!(own["seq"].as_u64().unwrap() > seq);
+    assert!(own["ts"].as_u64().unwrap() > 0);
+}
+
+#[tokio::test]
+async fn workbench_watches_view_reports_protocol_and_event_cursor() {
+    let s = server().await;
+    let before = s.hub.ext.store.latest_seq();
+    let view: Value = reqwest::Client::new()
+        .get(format!("{}/api/v1/messaging/workbench/watches", s.url))
+        .bearer_auth(ADMIN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let after = s.hub.ext.store.latest_seq();
+    assert_eq!(view["protocol"], kode_protocol::PROTOCOL_NAME);
+    let cursor = view["event_cursor"].as_u64().expect("event_cursor");
+    assert!(cursor >= before && cursor <= after, "cursor {cursor} in [{before}, {after}]");
+    for legacy in ["revision", "watches", "runs", "tasks", "unseen", "topics"] {
+        assert!(view.get(legacy).is_some(), "{legacy} stays in the view");
+    }
+}
+
+#[tokio::test]
+async fn board_changes_emit_bot_board_updated_on_the_bus() {
+    let s = server().await;
+    let mut bus = s.ctx.bus.subscribe();
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let cursor = s.hub.ext.store.latest_seq();
+    let (status, body) = tasks(&s, json!({"action":"upsert","task":{"bot":kit_id,"title":"Check the build"}})).await;
+    assert!(status.is_success(), "{body}");
+    let event = loop {
+        let received = tokio::time::timeout(std::time::Duration::from_secs(5), bus.recv())
+            .await
+            .expect("bot.board.updated emitted")
+            .unwrap();
+        if received.r#type == "bot.board.updated" {
+            break received;
+        }
+    };
+    assert_eq!(event.session_id, 0);
+    assert!(event.seq.is_some(), "a semantic bus event carries a seq");
+    assert!(event.payload["revision"].as_u64().unwrap() >= 1);
+    let reported = event.payload["event_cursor"].as_u64().expect("event_cursor");
+    assert!(reported >= cursor && reported <= s.hub.ext.store.latest_seq(), "{reported}");
+}
+
+#[tokio::test]
+async fn unified_task_payload_keeps_remote_node_trace_and_dag_state() {
+    let s = server().await;
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+
+    let (status, first) = tasks(&s, json!({"action":"upsert","task":{"bot":kit_id,"title":"Prepare node"}})).await;
+    assert!(status.is_success(), "{first}");
+    let a = first["task"].clone();
+    let a_id = a["id"].as_str().unwrap().to_owned();
+    let trace = a["payload"]["trace_id"].as_str().unwrap().to_owned();
+    assert!(trace.starts_with("trace-"), "{a}");
+
+    // A remote session ref lives in the payload only: no SQLite migration,
+    // no local runtime resolution.
+    let (status, second) = tasks(&s, json!({
+        "action": "upsert",
+        "task": {
+            "bot": kit_id, "title": "Run on dev-box",
+            "depends_on": [a_id],
+            "trace_id": trace, "parent_task_id": a_id,
+            "session": {"runtime": "gui", "session_id": "42", "node_id": "dev-box"}
+        }
+    })).await;
+    assert!(status.is_success(), "{second}");
+    let b = second["task"].clone();
+    let b_id = b["id"].as_str().unwrap().to_owned();
+    assert_eq!(b["payload"]["session_node_id"], "dev-box");
+    assert_eq!(b["payload"]["trace_id"], trace);
+    assert_eq!(b["payload"]["parent_task_id"], a_id);
+    assert_eq!(b["payload"]["depends_on"], json!([a_id]));
+    assert_eq!(b["payload"]["dispatch"]["state"], "blocked", "{b}");
+    assert!(b["session_id"].is_null(), "a remote session is not resolved locally: {b}");
+
+    // Self edges are rejected before they reach the scheduler.
+    let (status, _) = tasks(&s, json!({"action":"upsert","task":{"id":a_id,"depends_on":[a_id]}})).await;
+    assert_eq!(status, 400);
+
+    let (_, done) = tasks(&s, json!({"action":"upsert","task":{"id":a_id,"status":"done"}})).await;
+    assert_eq!(done["task"]["status"], "done");
+    let (status, unblocked) = tasks(&s, json!({"action":"upsert","task":{"id":b_id,"detail":"ready"}})).await;
+    assert!(status.is_success(), "{unblocked}");
+    assert_eq!(unblocked["task"]["payload"]["dispatch"]["state"], "immediate", "{unblocked}");
+    // Plain payload updates must not erase orchestration state.
+    assert_eq!(unblocked["task"]["payload"]["session_node_id"], "dev-box");
+    assert_eq!(unblocked["task"]["payload"]["trace_id"], trace);
+}
+
+#[tokio::test]
+async fn step_up_approval_releases_exactly_the_recorded_action() {
+    let s = server().await;
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let pending = json!({"op":"kode_handoff","node_id":"dev-box","workspace":"/srv/kode","request":{"brief":"continue"}});
+    let (status, body) = tasks(&s, json!({
+        "action": "upsert",
+        "task": {"bot":kit_id,"kind":"plan","title":"需要二次确认","status":"needs_user",
+                 "payload":{"pending_action":pending,"step_up":"palmx"}}
+    })).await;
+    assert!(status.is_success(), "{body}");
+    let id = body["task"]["id"].as_str().unwrap().to_owned();
+    let (status, approved) = tasks(&s, json!({"action":"approve","id":id})).await;
+    assert!(status.is_success(), "{approved}");
+    assert_eq!(approved["task"]["payload"]["pending_action"]["approved"], true);
+    assert_eq!(approved["task"]["payload"]["pending_action"]["op"], "kode_handoff");
+
+    let (_, body) = tasks(&s, json!({
+        "action":"upsert",
+        "task":{"bot":kit_id,"kind":"plan","title":"拒绝一次","status":"needs_user",
+                "payload":{"pending_action":pending}}
+    })).await;
+    let id = body["task"]["id"].as_str().unwrap().to_owned();
+    let (_, rejected) = tasks(&s, json!({"action":"reject","id":id,"note":"先不动"})).await;
+    assert_eq!(rejected["task"]["payload"]["pending_action"]["approved"], false);
 }

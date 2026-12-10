@@ -56,8 +56,12 @@ class _FakeApiClient extends ApiClient {
   Future<List<SessionDto>> listSessions() async => sessions;
 
   @override
-  Future<List<Envelope>> getHistory(int id, {int? fromMs, int? limit}) async =>
-      histories[id] ?? const [];
+  Future<List<Envelope>> getHistory(
+    int id, {
+    int? fromMs,
+    int? limit,
+    int? afterSeq,
+  }) async => histories[id] ?? const [];
 }
 
 void main() {

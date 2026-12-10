@@ -131,7 +131,9 @@ test('a Kode notice asks for a report to the user instead of a reply to the noti
   assert.match(notice, /Kode notice/)
   assert.match(notice, /Do not answer it with kode_sessions_send/)
   assert.doesNotMatch(notice, /in_reply_to=/)
-  assert.match(relayInput(message('do this'), 'id').content[0].text, /in_reply_to=/)
+  const assignment = relayInput(message('do this'), 'id').content[0].text
+  assert.match(assignment, /complete it directly without delegating the same work again/)
+  assert.match(assignment, /in_reply_to=/)
 })
 
 test('title is preserved independently of the body and its continuation offsets', () => {

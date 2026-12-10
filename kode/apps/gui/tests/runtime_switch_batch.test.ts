@@ -3,8 +3,10 @@ import test from 'node:test'
 import {
   batchCurrentStep,
   createLimiter,
+  isProtectedBotMain,
   openIdentityKeys,
   partitionTuiTargets,
+  protectedBotMainIds,
   reorderAfterBatch,
   runPool,
   shouldLogMoveBatch,
@@ -155,5 +157,21 @@ test('shouldLogMoveBatch skips idle zero-move reconciles unless announced', () =
   assert.equal(shouldLogMoveBatch(0, true), true)
   assert.equal(shouldLogMoveBatch(2, false), true)
 })
+
+test('protectedBotMainIds and isProtectedBotMain keep bot main conversations out of TUI moves', () => {
+  const protectedIds = protectedBotMainIds({
+    bots: [
+      { id: 'bot_1', main_session: { session_id: 'session-bot-main-1' } },
+      { id: 'bot_2', main_session: null },
+    ],
+    main_aliases: {
+      bot_1: ['native-thread-bot-1'],
+    },
+  })
+  assert.equal(isProtectedBotMain({ dshSessionId: 'session-bot-main-1', sessionId: 'other' }, protectedIds), true)
+  assert.equal(isProtectedBotMain({ dshSessionId: 'session-copy', sessionId: 'native-thread-bot-1' }, protectedIds), true)
+  assert.equal(isProtectedBotMain({ dshSessionId: 'session-side', sessionId: 'native-side' }, protectedIds), false)
+})
+
 
 

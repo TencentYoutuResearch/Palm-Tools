@@ -269,11 +269,9 @@ impl Store {
             params![session_id, kind, serde_json::to_string(payload)?, ts],
         )?;
         let seq = db.last_insert_rowid() as u64;
+        drop(db);
         if seq % 1000 == 0 && seq > EVENT_RETENTION {
-            db.execute(
-                "DELETE FROM ext_events WHERE seq<=?1",
-                [seq - EVENT_RETENTION],
-            )?;
+            self.prune_before(seq - EVENT_RETENTION)?;
         }
         Ok(Event {
             seq,
@@ -291,6 +289,24 @@ impl Store {
                 r.get(0)
             })
             .unwrap_or(0)
+    }
+
+    /// Oldest seq still retained for replay. A reconnect with `after` below
+    /// this floor cannot be satisfied silently and must receive `stream.missed`.
+    pub fn min_retained_seq(&self) -> u64 {
+        self.db
+            .lock()
+            .query_row("SELECT COALESCE(MIN(seq),0) FROM ext_events", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(0)
+    }
+
+    pub fn prune_before(&self, seq: u64) -> Result<()> {
+        self.db
+            .lock()
+            .execute("DELETE FROM ext_events WHERE seq<=?1", [seq])?;
+        Ok(())
     }
 
     /// Events after `after`, optionally limited to sessions owned by `owner`.
@@ -619,8 +635,25 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn has_open_session_task(&self, numeric_id: Option<u64>, session_key: &str) -> Result<bool> {
+        Ok(self.db.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_tasks WHERE closed IS NULL AND (session_id=?1 OR session_uuid=?2))",
+            params![numeric_id, session_key], |r| r.get(0),
+        )?)
+    }
+
     pub fn delete_task(&self, id: &str) -> Result<bool> {
         Ok(self.db.lock().execute("DELETE FROM bot_tasks WHERE id=?1", [id])? > 0)
+    }
+
+    pub fn last_session_lifecycle(&self, session: u64) -> Result<Option<(String, Value)>> {
+        let row: Option<(String, String)> = self.db.lock().query_row(
+            "SELECT kind,payload FROM ext_events WHERE session_id=?1
+             AND kind IN ('session.turn_started','session.turn_completed','session.awaiting','session.awaiting_cleared','session.exited')
+             ORDER BY seq DESC LIMIT 1",
+            [session], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
+        row.map(|(kind, payload)| Ok((kind, serde_json::from_str(&payload)?))).transpose()
     }
 
     /// Conversations whose latest lifecycle event is a question still open:

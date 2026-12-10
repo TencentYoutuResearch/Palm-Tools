@@ -648,7 +648,8 @@ test('plugin detail selection follows a stable package path when polling reorder
 })
 
 test('plugin toggles preserve source boundaries and sequence MCP login with retry', async () => {
-  const slots = [], requests = []
+  const slots = [], refs = [], requests = []
+  let refIndex = 0
   let index = 0, firstFailed = false, firstAuthorized = false
   const codex = { id: 'codex', name: 'Codex', type: 'codex', origin: 'builtin' }
   const agents = { profiles: [codex], configuredDefaultProfileId: 'codex' }
@@ -677,11 +678,11 @@ test('plugin toggles preserve source boundaries and sequence MCP login with retr
     },
     React: { Fragment: 'fragment' }, Button: 'button', Modal: 'modal', Failure: 'failure', SelectField: 'select',
     ...MCP_ICONS,
-    transport: null, h: (type, props, ...children) => ({ type, props, children }), useEffect() {}, AbortController, setTimeout: () => 0, clearTimeout() {}, useRef: (() => { let ref; return value => ref ??= { current: value } })(),
+    transport: null, h: (type, props, ...children) => ({ type, props, children }), useEffect() {}, AbortController, setTimeout: () => 0, clearTimeout() {}, useRef: value => refs[refIndex++] ??= { current: value },
     useState(initial) { const at = index++; if (slots[at] === undefined) slots[at] = initial; return [slots[at], value => { slots[at] = typeof value === 'function' ? value(slots[at]) : value }] },
   }
   vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'), source.indexOf('  function GoalBar')), scope)
-  const render = () => { index = 0; return scope.HubSettings({ host: 'local', sessions }) }
+  const render = () => { index = refIndex = 0; return scope.HubSettings({ host: 'local', sessions }) }
   render()
   slots[0] = {
     sources: [{ id: 'team', kind: 'git', location: 'https://example.test/team', targets: ['codex'], syncedTargets: ['codex'], nativeStatus: { codex: 'installed' }, updatedAt: 1, release: 'r1', packages: [
@@ -759,8 +760,41 @@ test('plugin toggles preserve source boundaries and sequence MCP login with retr
   assert.equal(manualRefresh[1], 'codex')
 })
 
+test('an enabled plugin exposes a selected Antigravity target while it still needs syncing', () => {
+  const scope = { ...SETTINGS_UI, ...MCP_ICONS, React: { Fragment: 'fragment' }, Button: 'button',
+    h: (type, props, ...children) => ({ type, props, children }) }
+  vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'), source.indexOf('  function GoalBar')), scope)
+  const agy = { id: 'agy', name: 'Antigravity', type: 'antigravity' }
+  const current = { path: 'kit', key: 'kit', enabled: true, mcp: [{ name: 'docs', type: 'http' }] }
+  const plugin = { id: 'team', targets: ['codex', 'antigravity'], syncedTargets: ['codex'], updatedAt: 1, packages: [current] }
+  const data = { profileTargets: { agy: 'antigravity' } }
+  let synced = 0, login = 0
+  const render = () => expand(scope.McpList({
+    source: plugin, current, packageKey: 'kit', host: 'local',
+    mcpProfiles: scope.sourceMcpProfiles(plugin, data, [agy]),
+    mcpStatuses: { ['team\0agy']: { rows: [{ packageKey: 'kit', name: 'docs', status: 'interactive' }] } },
+    onRetryMcp: () => login++, onSyncSource: () => synced++,
+  }))
+  let tree = render()
+  const status = (tree, expected) => findNode(tree, node => node.props?.['data-status'] === expected)
+  assert.match(visibleText(status(tree, 'pending-sync')), /Antigravity.*待同步/s)
+  assert.equal(status(tree, 'interactive'), undefined)
+  findNode(tree, node => node.type === 'button' && visibleText(node).trim() === '更新并同步').props.onClick()
+  assert.equal(synced, 1)
+  plugin.syncedTargets.push('antigravity')
+  plugin.nativeStatus = { antigravity: 'failed: CLI unavailable' }
+  assert.match(visibleText(status(render(), 'sync-failed')), /Antigravity.*同步失败/s)
+  plugin.nativeStatus.antigravity = 'installed'
+  tree = render()
+  status(tree, 'interactive').props.onClick()
+  assert.equal(login, 1)
+  current.enabled = false
+  assert.equal(status(render(), 'interactive'), undefined)
+})
+
 test('MCP rows reuse the Agent sync tags and one-click authorization logs in each pending pair once', async () => {
-  const slots = [], requests = []
+  const slots = [], refs = [], requests = []
+  let refIndex = 0
   let index = 0, release
   const codex = { id: 'codex', name: 'Codex', type: 'codex', origin: 'builtin' }, claude = { id: 'claude', name: 'Claude Code', type: 'claude', origin: 'builtin' }
   const agents = { profiles: [codex, claude], configuredDefaultProfileId: 'codex' }
@@ -788,11 +822,11 @@ test('MCP rows reuse the Agent sync tags and one-click authorization logs in eac
       throw new Error(`Unexpected action: ${body.action}`)
     },
     React: { Fragment: 'fragment' }, Button: 'button', Modal: 'modal', Failure: 'failure', SelectField: 'select', ...MCP_ICONS,
-    transport: null, h: (type, props, ...children) => ({ type, props, children }), useEffect() {}, AbortController, setTimeout: () => 0, clearTimeout() {}, useRef: (() => { let ref; return value => ref ??= { current: value } })(),
+    transport: null, h: (type, props, ...children) => ({ type, props, children }), useEffect() {}, AbortController, setTimeout: () => 0, clearTimeout() {}, useRef: value => refs[refIndex++] ??= { current: value },
     useState(initial) { const at = index++; if (slots[at] === undefined) slots[at] = typeof initial === 'function' ? initial() : initial; return [slots[at], value => { slots[at] = typeof value === 'function' ? value(slots[at]) : value }] },
   }
   vm.runInNewContext(source.slice(source.indexOf('  const hubTargetNames'), source.indexOf('  function GoalBar')), scope)
-  const render = () => { index = 0; return scope.HubSettings({ host: 'local', sessions: { list: { getSnapshot: () => ({ byId: {} }) } } }) }
+  const render = () => { index = refIndex = 0; return scope.HubSettings({ host: 'local', sessions: { list: { getSnapshot: () => ({ byId: {} }) } } }) }
   render()
   slots[0] = {
     capabilities: { packageToggle: true },
@@ -1970,8 +2004,12 @@ test('Agent naming is grouped under conversation communication and missing suppo
  assert.equal(findNode(general, node => node.type?.name === 'SessionNamingSettings'), undefined)
 })
 
-test('session naming shows the effective rule, edits it in place, saves and restores the default', async () => {
-  const state = [], writes = [], defaultPrompt = 'Summarize the task as Intent-Detail.'
+for (const rule of [
+  { component: 'SessionNamingSettings', setting: 'session_naming_prompt', title: '自定义会话命名规则', defaultPrompt: 'Summarize the task as Intent-Detail.', custom: '评审时以 Review- 开头，使用中文细节', note: /用于新会话的 AI 命名 · 最多 4 词/ },
+  { component: 'DelegationTriggerSettings', setting: 'delegation_trigger_prompt', title: '委派触发规则', defaultPrompt: 'Delegate bug diagnosis.', custom: '功能验收交给 QA；简单追问当前回答。', note: /新任务和运行中插入的用户指令都会使用新规则/ },
+]) test(`${rule.title} shows the effective rule, edits it in place, saves and restores the default`, async () => {
+  const { setting, title, defaultPrompt, custom, note } = rule
+  const state = [], writes = []
   let cursor = 0, prompt = ''
   const scope = { kodeT,
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
@@ -1983,20 +2021,30 @@ test('session naming shows the effective rule, edits it in place, saves and rest
     useRef: () => ({ current: null }), useEffect: () => {}, requestAnimationFrame: fn => fn(),
     Button: 'button', ...SETTINGS_UI,
   }
-  vm.runInNewContext(source.slice(source.indexOf('  function SessionNamingSettings('), source.indexOf('  function SessionBehaviorSettings(')), scope)
   const update = async input => {
     writes.push(JSON.parse(JSON.stringify(input)))
-    prompt = input.settings.session_naming_prompt
+    prompt = input.settings[setting]
     return { settings: input.settings }
   }
-  const render = () => { cursor = 0; return scope.SessionNamingSettings({ prompt, defaultPrompt, maxWords: 4, busy: false, update }) }
+  Object.assign(scope, { Failure: 'Failure', useIntegrationSettings: () => ({
+    data: { settings: { [setting]: prompt }, delegationTrigger: { defaultPrompt } }, busy: false, update,
+  }) })
+  vm.runInNewContext(source.slice(source.indexOf('  function SessionNamingSettings('), source.indexOf('  function SessionBehaviorSettings(')), scope)
+  vm.runInNewContext(source.slice(source.indexOf('  function DelegationTriggerSettings('), source.indexOf('  function DelegationSettingsBody(')), scope)
+  const render = () => {
+    cursor = 0
+    const view = scope[rule.component]({ prompt, defaultPrompt, maxWords: 4, busy: false, update })
+    const editor = findNode(view, node => node.type === scope.SessionRuleSettings)
+    assert.equal(editor.props.setting, setting)
+    return editor.type(editor.props)
+  }
   const button = (tree, label) => findNode(tree, node => node.type === 'button' && node.children.includes(label))
   const saveButton = tree => findNode(tree, node => node.type === 'button' && node.props.type === 'submit')
   // View state: the default rule is visible and marked as the default; nothing is editable yet.
   let view = render()
   assert.equal(findNode(view, node => node.type === 'pre').children[0], defaultPrompt)
-  assert.match(visibleText(view), /自定义会话命名规则/); assert.doesNotMatch(visibleText(view), /Agent 会话命名/)
-  assert.match(visibleText(view), /默认/); assert.match(visibleText(view), /用于新会话的 AI 命名 · 最多 4 词/)
+  assert.ok(visibleText(view).includes(title))
+  assert.match(visibleText(view), /默认/); assert.match(visibleText(view), note)
   assert.equal(findNode(view, node => node.type === 'textarea'), undefined)
   // Edit state starts from the effective rule; unchanged text cannot be saved.
   button(view, '编辑规则').props.onClick()
@@ -2005,13 +2053,12 @@ test('session naming shows the effective rule, edits it in place, saves and rest
   assert.equal(findNode(form, node => node.type === 'textarea').props.value, defaultPrompt)
   assert.equal(saveButton(form).props.disabled, true)
   assert.equal(button(form, '恢复默认'), undefined)
-  const custom = '评审时以 Review- 开头，使用中文细节'
   findNode(form, node => node.type === 'textarea').props.onChange({ target: { value: custom } })
   form = render()
   assert.equal(saveButton(form).props.disabled, false)
   form.props.onSubmit({ preventDefault() {} })
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(writes, [{ action: 'configure', settings: { session_naming_prompt: custom } }])
+  assert.deepEqual(writes, [{ action: 'configure', settings: { [setting]: custom } }])
   view = render()
   assert.notEqual(view.type, 'form')
   assert.match(visibleText(view), /已保存/); assert.match(visibleText(view), /自定义/)
@@ -2024,7 +2071,7 @@ test('session naming shows the effective rule, edits it in place, saves and rest
   button(render(), '编辑规则').props.onClick()
   button(render(), '恢复默认').props.onClick()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(writes.at(-1).settings.session_naming_prompt, '')
+  assert.equal(writes.at(-1).settings[setting], '')
   assert.equal(findNode(render(), node => node.type === 'pre').children[0], defaultPrompt)
 })
 
@@ -2924,7 +2971,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
     fetch: async (_url, init) => { posts.push(JSON.parse(init?.body ?? '{}')); return { ok: true } }, parseHostJson: async () => ({}), setImmediate, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
     document: { hidden: false }, window: {}, URL, sharedTarget: null, showShared() {}, closeKodePanel() {}, Failure: 'Failure',
   }
-  const start = source.indexOf('  const KODE_RELAY_STORAGE_KEY'), end = source.indexOf('  // Compact multi-device switcher bar')
+  const start = source.indexOf('  const KODE_RELAY_STORAGE_KEY'), end = source.indexOf('  function DeviceSwitcherBar(')
   vm.runInNewContext(source.slice(start, end), scope)
   const render = (stateByIndex = {}) => { states = stateByIndex; n = 0; return expand(scope.AccountSettingsBody()) }
   const all = (node, pred, out = []) => { if (Array.isArray(node)) node.forEach(c => all(c, pred, out)); else if (node && typeof node === 'object') { if (pred(node)) out.push(node); for (const c of node.children ?? []) all(c, pred, out) } return out }
@@ -2990,7 +3037,10 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   assert.doesNotMatch(visibleText(pendingDevices[0]), /此电脑|在其他电脑登录/, 'no device state is claimed before the read answers')
   scope.publishDevices({ devices: [{ device_id: 'a', name: 'MacBook Pro' }], selfDeviceId: 'a', activeDeviceId: null, loaded: true, loading: false, error: '读取失败' })
   tree = render()
-  assert.match(visibleText(tree), /在其他电脑登录同一账号后可在此切换/); assert.match(visibleText(all(tree, x => x.props?.className === 'kode-account-error is-standalone')[0]), /读取失败/)
+  // A single non-local node is a real row now (the local device lives in the store's self fields).
+  assert.match(visibleText(tree), /MacBook Pro/); assert.match(visibleText(all(tree, x => x.props?.className === 'kode-account-error is-standalone')[0]), /读取失败/)
+  scope.publishDevices({ devices: [], selfDeviceId: 'a', activeDeviceId: null, loaded: true, loading: false, error: '' })
+  assert.match(visibleText(render()), /暂无其他节点/)
   // Every action keeps its original endpoint and payload.
   const click = async (tree, label, within = tree) => { const b = all(within, x => x.type === 'Button' && visibleText(x).trim() === label)[0]; assert.ok(b, label); await b.props.onClick?.({ preventDefault() {} }); await new Promise(r => setImmediate(r)) }
   posts.length = 0

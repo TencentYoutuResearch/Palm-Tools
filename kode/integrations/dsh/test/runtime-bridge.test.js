@@ -146,7 +146,7 @@ test('migration from a missing source CLI reaches a blank Claude target once thr
     assert.equal(creates, 1); assert.equal(inputs, 1)
   } finally { await bridge.close() }
 })
-import { Session } from '@deepseek-ai/dsh-session'
+import { createTestSession } from './session-fixture.js'
 
 test('empty ungrouped placeholders retire old publications without being inspected or republished',async()=>{
   const publications=[]
@@ -297,7 +297,7 @@ test('a rejected directory publication cannot fail a durable create_session', as
 
 test('mobile session creation applies the shared default model, effort and Fast', async () => {
   const profile = { id: 'worker', name: 'Worker', type: 'codex' }, selections = [], rows = [], probes = []
-  const initial = Session.create('mobile-defaults'), session = Session.create('mobile-defaults', [], { ...initial.header, cwd: '/tmp' })
+  const initial = createTestSession('mobile-defaults'), session = createTestSession('mobile-defaults', [], { ...initial.header, cwd: '/tmp' })
   const agent = { id: 'mobile-defaults', session, selectModel: route => selections.push(route), ctx: { sessions: { flush: async () => {} } } }
   const runtime = {
     profiles: { list: () => [profile], defaultModelFor: () => ({ model: 'fast-model', reasoningEffort: 'high', fast: true }), bind: async () => {}, binding: () => ({ profile }) },
@@ -461,6 +461,46 @@ test('tick executes consecutive delete commands concurrently with one batched pu
   assert.ok(settled.every(entry => entry.result.value?.accepted === true))
   // Single publish pass (1 exited-batch publish + 1 empty heartbeat for 0 remaining items), not 3 per-command publishes.
   assert.equal(publishSnapshots, 2)
+})
+
+test('RuntimeBridge release command stops the native CLI process without archiving the session', async () => {
+  const archived = []
+  const released = []
+  const settled = []
+  const services = {
+    sessionController: {
+      list: async () => ({ items: [{ sessionId: 's-bot-main', cwd: '/repo', updatedAt: 100 }] }),
+      inspect: async () => ({ events: [] }),
+    },
+    agents: { get: () => undefined },
+    kodeAgents: { profiles: { binding: () => undefined } },
+    workspaceRegistry: {
+      get archivedSessionIds() { return archived },
+      archiveSession: async id => { archived.push(id) },
+    },
+    kodeNativeFactory: { release: async id => { released.push(id) } },
+  }
+  const commands = [{ id: 'lifecycle.release.42', kind: 'release', session_id: 's-bot-main', payload: {} }]
+  let claims = 0
+  const backend = {
+    call: async (path, body) => {
+      if (path.endsWith('/cloud/status')) return { sync_enabled: false, binding_count: 0 }
+      if (path.split('?')[0].endsWith('/sessions')) return { sessions: [], runtimes: { gui: true } }
+      if (path.endsWith('/documents/session-index')) return { revision: 0, value: { version: 1, gui: { tabs: [] } } }
+      if (path.endsWith('/claim')) { claims++; return { commands: claims === 1 ? commands : [] } }
+      if (path.endsWith('/settle')) { settled.push(body); return { ok: true } }
+      if (path.endsWith('/publish')) return { sessions: (body.sessions ?? []).map((row, i) => ({ session_id: row.session_id, id: 100 + i })) }
+      return {}
+    },
+  }
+  const bridge = new RuntimeBridge({ get: key => services[key] }, backend, { intervalMs: 500 })
+  await bridge.publish()
+  const outcome = await bridge.tick()
+  assert.equal(outcome.hadCommands, true)
+  assert.deepEqual(released, ['s-bot-main'])
+  assert.deepEqual(archived, [], 'release must never archive the session')
+  assert.equal(settled.length, 1)
+  assert.equal(settled[0].result.value?.accepted, true)
 })
 
 test('claimCommands falls back cleanly when an older backend rejects wait_ms', async () => {
@@ -851,6 +891,60 @@ test('oversized cold sessions are byte-chunked and oversized single events are t
   await bridge.publish()
   assert.ok(sizes.length >= 2, 'events totaling >2 MiB must split into multiple byte-bounded chunks')
   assert.deepEqual(seenKeys, ['log:0', 'log:1', 'log:2'])
+})
+
+test('an interrupted history publish leaves no cold checkpoint and a fresh bridge completes it', async () => {
+  const sessionId = 'interrupted'
+  const eventCount = 129
+  const events = Array.from({ length: eventCount }, (_, seq) => ({
+    seq,
+    type: 'user/message',
+    data: { id: `u-${seq}`, content: [{ type: 'text', text: 'hello' }] },
+  }))
+  for (const directoryFirst of [false, true]) {
+    let reads = 0
+    const services = {
+      sessionController: {
+        list: async () => ({ items: [{ sessionId, blank: false, updatedAt: Date.now(), title: 'Interrupted', cwd: '/tmp/p' }] }),
+        inspect: async () => {
+          reads++
+          return { events }
+        },
+      },
+      kodeAgents: { profiles: { binding: () => undefined } },
+    }
+    let fail = true
+    let stored
+    const accepted = new Set()
+    const backend = {
+      call: async (path, body) => {
+        if (path.split('?')[0].endsWith('/sessions')) return { sessions: stored ? [stored] : [] }
+        if (!path.endsWith('/publish')) return {}
+        for (const session of body.sessions) {
+          if (fail && session.events.some(event => event.key === 'log:128')) throw new Error('last chunk failed')
+          stored = { ...session.dto, id: 1, runtime: 'dsh', runtime_session_id: sessionId }
+          for (const event of session.events) accepted.add(event.key)
+        }
+        return { sessions: body.sessions.map(session => ({ id: 1, session_id: session.session_id })) }
+      },
+    }
+    const context = { get: key => services[key], logger: { warn() {} } }
+    const first = new RuntimeBridge(context, backend)
+    if (directoryFirst) await first.publish({ directoryOnly: true })
+    await assert.rejects(first.publish(), /last chunk failed/)
+    assert.equal(accepted.size, 128)
+    assert.equal(stored.cold_stamp, undefined)
+    assert.equal(stored.cold_cursor, undefined)
+
+    fail = false
+    const second = new RuntimeBridge(context, backend)
+    if (directoryFirst) await second.publish({ directoryOnly: true })
+    await second.publish()
+    assert.equal(reads, 2)
+    assert.equal(accepted.size, eventCount)
+    assert.equal(stored.cold_cursor, 128)
+    assert.ok(stored.cold_stamp)
+  }
 })
 
 test('one failing session publish does not prevent other cold sessions from stamping, and restart skips unchanged persisted cold_stamp', async () => {

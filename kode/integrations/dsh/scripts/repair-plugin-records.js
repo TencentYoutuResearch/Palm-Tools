@@ -8,7 +8,9 @@ import { assertHistoryReaderSupport, encodeHistoryArtifact } from '../src/native
 const [path, modules, output] = process.argv.slice(2)
 if (!path || !modules) throw new Error('Expected artifact and released runtime modules paths')
 assertHistoryReaderSupport()
-const { Session, KNOWN_SESSION_EVENT_TYPES } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session/lib/index.js')))
+const { KNOWN_SESSION_EVENT_TYPES, checkSessionLog } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session/lib/index.js')))
+const { ArraySessionData } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session-data/lib/index.js')))
+const { Session } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session-store/lib/index.js')))
 const { validateStoredEvents } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session-persistence/lib/index.js')))
 const { restoreReleasedV4Artifact } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session-format-v3-to-v4/lib/index.js')))
 const [wireHeader, ...events] = zstdDecompressSync(await readFile(path)).toString().trim().split('\n').map(JSON.parse)
@@ -19,7 +21,7 @@ validateStoredEvents(header, structuredClone(repaired))
 // Never treat a fork as an ordinary session, or alter its copied prefix length.
 const inheritedEventCount = header.isSeeded ? repaired.findLastIndex(event => event.type === 'session/end-seed' && event.data?.inherited === true) : 0
 restoreReleasedV4Artifact({ header, events: repaired, inheritedEventCount }, KNOWN_SESSION_EVENT_TYPES)
-Session.create(header.id, repaired, header, inheritedEventCount)
+Session.fromData(new ArraySessionData(checkSessionLog(header.id, header, repaired, inheritedEventCount, 'snapshot')), { mode: 'create' })
 if (output && changes.length) {
   await writeFile(output, encodeHistoryArtifact(wireHeader, repaired), { mode: 0o600, flag: 'wx' })
   const file = await open(output, 'r+')

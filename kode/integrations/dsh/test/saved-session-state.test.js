@@ -50,6 +50,32 @@ test('archive and unarchive of a saved shared conversation use its original dsh 
  assert.deepEqual(client.documents.workspaces.global.archivedSessionIds,[])
 })
 
+test('a closed archived terminal returns to the sidebar with the same saved identity', async () => {
+  const client = backend()
+  const ctx = { get: name => name === 'sessionController'
+    ? { list: async () => ({ items: [] }) }
+    : name === 'workspaceRegistry' ? { archivedSessionIds: [], list: () => [] } : undefined }
+  const config = { backendClient: client }
+  // A terminal that was never imported has a derived archive ID.
+  const id = importedSessionId(tab)
+  client.documents['session-index'].gui.tabs = []
+  assert.deepEqual((await hostDirectory(ctx, config)).sessions, [])
+  client.documents.workspaces.global.archivedSessionIds = [id]
+
+  const archived = await hostDirectory(ctx, config)
+  const [saved] = archived.sessions
+  assert.equal(saved.nativeThreadId, tab.session_id)
+  assert.deepEqual(archived.archivedSessionIds, [id, saved.id])
+  await hostOperation(ctx, {
+    operation: 'unarchive-session',
+    nativeSession: { backend_key: tab.backend_key, session_id: tab.session_id },
+  }, config)
+  const restored = await hostDirectory(ctx, config)
+  assert.deepEqual(restored.archivedSessionIds, [])
+  assert.deepEqual(restored.sessions.map(row => [row.id, row.nativeThreadId]), [[saved.id, tab.session_id]])
+  assert.equal(client.documents['session-index'].gui.tabs[0].dsh_session_id, id)
+})
+
 test('legacy runtime snapshots without dsh IDs archive the actual owner instead of a new alias',async()=>{
  const client=backend();client.documents['session-index'].native_sessions[0]={...tab,transport_kind:'runtime'}
  const call=client.call.bind(client);client.call=async(path,body)=>path.endsWith('/runtime/sessions')?{sessions:[{runtime:'dsh',runtime_session_id:'session-original',native_thread_id:tab.session_id,backend_key:tab.backend_key}]}:call(path,body)

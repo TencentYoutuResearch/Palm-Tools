@@ -11,6 +11,19 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 const FIRST_RUNTIME_ID: u64 = 1 << 40;
 
+/// Native identity for a GUI tab that survives a GUI restart: the backend plus
+/// the CLI thread uuid used by `--resume`. Returns `None` for tabs whose CLI
+/// has not reported a thread yet (they keep their process-local reservation).
+pub fn stable_gui_key(backend_key: &str, session_uuid: &str) -> Option<String> {
+    let backend = backend_key.trim();
+    let uuid = session_uuid.trim();
+    if backend.is_empty() || uuid.is_empty() {
+        return None;
+    }
+    let key = format!("gui:{backend}:{uuid}");
+    crate::messaging::model::valid_id(&key).then_some(key)
+}
+
 /// Event kinds a runtime may publish. Publishers filter with this list: one
 /// unknown kind rejects the whole publication, which also stalls the
 /// runtime's command mailbox.
@@ -71,7 +84,14 @@ pub struct Publication {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Projection {
+    /// Stable native identity. A GUI tab uses its backend + CLI thread uuid so
+    /// restoring the tab in a new process reuses the same public session id.
     pub session_id: String,
+    /// Legacy/transient native identities that already own a `runtime_sessions`
+    /// row (for example the `gui:<pid>:<id>` MCP reservation). The first match
+    /// is re-keyed to `session_id` instead of allocating another row.
+    #[serde(default)]
+    pub aliases: Vec<String>,
     pub dto: Value,
     #[serde(default)]
     pub events: Vec<ProjectedEvent>,
@@ -410,20 +430,42 @@ impl Registry {
             let mut last_event_ts: Option<u64> = None;
             for session in input.sessions {
                 if !crate::messaging::model::valid_id(&session.session_id)
+                    || session.aliases.len() > 16
+                    || session.aliases.iter().any(|alias| !crate::messaging::model::valid_id(alias))
                     || !session.dto.is_object()
                     || session.events.len() > 10000
                 {
                     bail!("invalid session projection")
                 }
-                let prior: Option<(u64, String)> = tx
-                    .query_row(
-                        "SELECT id,dto FROM runtime_sessions WHERE runtime=?1 AND native_id=?2",
-                        params![input.runtime, session.session_id],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?;
+                // Prefer the canonical key, then adopt one previous identity.
+                // Re-keying keeps the public id and its event history stable
+                // when a runtime restarts or a CLI thread becomes known.
+                let mut candidates = vec![session.session_id.clone()];
+                for alias in &session.aliases {
+                    if !candidates.contains(alias) {
+                        candidates.push(alias.clone());
+                    }
+                }
+                let mut prior: Option<(u64, String, String)> = None;
+                for candidate in &candidates {
+                    prior = tx
+                        .query_row(
+                            "SELECT id,native_id,dto FROM runtime_sessions WHERE runtime=?1 AND native_id=?2",
+                            params![input.runtime, candidate],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()?;
+                    if prior.is_some() {
+                        break;
+                    }
+                }
                 let id = match &prior {
-                    Some((id, _)) => *id,
+                    Some((id, native_id, _)) => {
+                        if *native_id != session.session_id {
+                            tx.execute("UPDATE runtime_sessions SET native_id=?2 WHERE id=?1",params![id,session.session_id])?;
+                        }
+                        *id
+                    }
                     None => {
                         tx.execute("INSERT INTO runtime_sessions(runtime,native_id,dto) VALUES(?1,?2,'{}')",params![input.runtime,session.session_id])?;
                         tx.last_insert_rowid() as u64
@@ -437,7 +479,7 @@ impl Registry {
                 if dto["status"] == "exited" {
                     let prev_exited = prior
                         .as_ref()
-                        .and_then(|(_, raw)| serde_json::from_str::<Value>(raw).ok())
+                        .and_then(|(_, _, raw)| serde_json::from_str::<Value>(raw).ok())
                         .and_then(|prev| prev["exited_at"].as_u64());
                     dto["exited_at"] = json!(prev_exited.unwrap_or_else(crate::now_ms));
                 } else if let Some(obj) = dto.as_object_mut() {
@@ -448,7 +490,7 @@ impl Registry {
                     "UPDATE runtime_sessions SET dto=?2 WHERE id=?1",
                     params![id, encoded],
                 )?;
-                if prior.as_ref().map(|(_, s)| s) != Some(&encoded) {
+                if prior.as_ref().map(|(_, _, s)| s) != Some(&encoded) {
                     emitted.push(EventEnvelope::new(
                         id,
                         if prior.is_some() {
@@ -1081,6 +1123,46 @@ mod tests {
     fn process_liveness_uses_a_real_pid_on_every_platform() {
         let me = std::process::id() as u64;
         assert_eq!(alive_pids(&[me, 0, u32::MAX as u64 + 1]), [me].into());
+    }
+
+    /// A GUI restart used to allocate a fresh public id for every restored tab
+    /// because its native key contained the pid. Stable keys plus alias adoption
+    /// must keep one row, one public id and its transcript history.
+    #[tokio::test]
+    async fn stable_gui_identity_survives_restart_and_adopts_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let dto = |status: &str| json!({"status":status,"backend_key":"codex","session_uuid":"uuid-1","native_runtime_id":1,"native_process_id":111,"cwd":"/tmp"});
+        // First boot: an MCP reservation uses the process-local key.
+        let reserved: Publication = serde_json::from_value(json!({
+            "runtime":"gui","boot_id":"gui-111",
+            "sessions":[{"session_id":"gui:111:1","dto":dto("starting"),"events":[]}]
+        })).unwrap();
+        let first = ctx.runtimes.publish(&ctx, reserved).unwrap()["sessions"][0]["id"].as_u64().unwrap();
+        let key = stable_gui_key("codex", "uuid-1").unwrap();
+        let published: Publication = serde_json::from_value(json!({
+            "runtime":"gui","boot_id":"gui-111",
+            "sessions":[{"session_id":key,"aliases":["gui:111:1"],"dto":dto("idle"),
+                "events":[{"key":"one","kind":"message","payload":{"text":"hello"}}]}]
+        })).unwrap();
+        let second = ctx.runtimes.publish(&ctx, published).unwrap()["sessions"][0]["id"].as_u64().unwrap();
+        assert_eq!(second, first, "a reservation must be re-keyed, not duplicated");
+        // Restart: a new pid and a new process-local id reuse the stable row.
+        // The boot lease is 15s, so tests keep the same boot id while changing
+        // the process-scoped identities that used to cause the duplication.
+        let restarted: Publication = serde_json::from_value(json!({
+            "runtime":"gui","boot_id":"gui-111",
+            "sessions":[{"session_id":key,"aliases":["gui:222:2"],"dto":dto("idle"),"events":[]}]
+        })).unwrap();
+        let third = ctx.runtimes.publish(&ctx, restarted).unwrap()["sessions"][0]["id"].as_u64().unwrap();
+        assert_eq!(third, first);
+        let snapshots = ctx.runtimes.snapshots();
+        assert_eq!(snapshots.len(), 1, "no duplicate runtime row after a restart");
+        assert_eq!(snapshots[0]["dto"]["runtime_session_id"], key);
+        assert_eq!(ctx.runtimes.history(first, 0, 10).unwrap().len(), 1, "transcript is retained");
+        assert_eq!(stable_gui_key("codex", ""), None);
+        assert_eq!(stable_gui_key("codex", "bad uuid"), None);
     }
 
     #[tokio::test]

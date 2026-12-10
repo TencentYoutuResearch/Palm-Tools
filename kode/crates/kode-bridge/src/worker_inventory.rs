@@ -3,7 +3,7 @@
 //! Only fixed probe commands are exposed here. No caller-supplied command or
 //! argument is accepted, and raw environment variables are never returned.
 
-use crate::{backend_probe, Ctx};
+use crate::{backend_caps, backend_probe, Ctx};
 use futures_util::future::join_all;
 use kode_core::process::HideConsole;
 use serde_json::{json, Value};
@@ -21,11 +21,19 @@ const ADB_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 
 pub async fn collect(ctx: Arc<Ctx>) -> Value {
     let backends = ctx.backends();
+    // Additive capability matrix: key -> BackendCapabilities for every
+    // configured backend (declared independently of PATH availability).
+    let mut backend_keys = backends.keys().cloned().collect::<Vec<_>>();
+    backend_keys.sort();
+    let backend_caps = backend_caps::capabilities_map(&backend_keys);
     let system = tokio::task::spawn_blocking(system_inventory)
         .await
         .unwrap_or_else(|error| json!({"error": error.to_string()}));
     let (agents, adb) = tokio::join!(agent_inventory(backends), adb_inventory());
-    let capabilities = capabilities(&adb);
+    let mut capabilities = capabilities(&adb);
+    if !capabilities.iter().any(|c| c == "backend.caps.v1") {
+        capabilities.push("backend.caps.v1".into());
+    }
     json!({
         "observed_at": crate::now_ms(),
         "worker": {
@@ -40,6 +48,7 @@ pub async fn collect(ctx: Arc<Ctx>) -> Value {
         "agents": agents,
         "adb": adb,
         "capabilities": capabilities,
+        "backends": backend_caps,
     })
 }
 
@@ -225,6 +234,25 @@ mod tests {
         assert_eq!(rows[0]["connection"], "usb");
         assert_eq!(rows[1]["connection"], "network");
         assert_eq!(rows[1]["state"], "unauthorized");
+    }
+
+    #[test]
+    fn capability_matrix_is_additive() {
+        let keys = ["claude".to_string(), "acp_custom".into()];
+        let map = backend_caps::capabilities_map(&keys);
+        assert_eq!(map["claude"]["headless"], true);
+        assert_eq!(map["claude"]["structured_acp"], false);
+        assert_eq!(map["acp_custom"]["structured_acp"], true);
+        let original = capabilities(&json!({"available": true}));
+        assert!(original.iter().any(|c| c == "inventory.v1"));
+        assert!(original.iter().any(|c| c == "adb"));
+        let mut caps = original.clone();
+        if !caps.iter().any(|c| c == "backend.caps.v1") {
+            caps.push("backend.caps.v1".into());
+        }
+        assert_eq!(&caps[..original.len()], original.as_slice());
+        assert_eq!(caps.last().map(String::as_str), Some("backend.caps.v1"));
+        assert_eq!(caps.iter().filter(|c| *c == "backend.caps.v1").count(), 1);
     }
 
     #[test]

@@ -97,6 +97,11 @@ export function createBrowserPage(options) {
   const heartbeat = setInterval(() => { if (ready && !disposed) void api('heartbeat').catch(error => { if (error.code === 'BROWSER_TAB_GONE' && root) void recoverPage() }) }, 20000)
   const frame = {
     getSnapshot: () => snapshot,
+    get agentReady() { return ready && !disposed && Boolean(root) },
+    agent(kind, data) {
+      if (!frame.agentReady) throw new Error('The sidebar browser page is unavailable.')
+      return api('agent', { kind, ...data })
+    },
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) },
     loadUrl(target) {
       publish({ target, address: 'requested', loading: true, error: undefined })

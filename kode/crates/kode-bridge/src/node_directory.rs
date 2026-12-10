@@ -1,8 +1,9 @@
 //! Administrator-facing directory. Only NodeInfo can cross the listing boundary.
 use crate::{
-    cloud_sync::{self, BackendKind, CloudSyncManager},
+    backend_caps,
+    cloud_sync::{self, BackendKind, CloudSyncManager, CloudSyncStatus},
     messaging::{Hub, SshConfig},
-    remote_devices, Ctx,
+    remote_devices, worker_inventory, Ctx,
 };
 use axum::{
     extract::{OriginalUri, Path},
@@ -51,6 +52,10 @@ pub(crate) struct ResolvedNode {
     info: NodeInfo,
     direct: Option<(String, String)>,
     ssh: Option<(SshConfig, String)>,
+    /// GUI endpoint credentials displaced by a hub peer, kept only to retry a
+    /// 401 against a remote that has not upgraded to link-token auth yet.
+    legacy_direct: Option<(String, String)>,
+    legacy_ssh: Option<(SshConfig, String)>,
     cloud_online: bool,
     aliases: Vec<String>,
 }
@@ -68,6 +73,8 @@ impl ResolvedNode {
             },
             direct: None,
             ssh: None,
+            legacy_direct: None,
+            legacy_ssh: None,
             cloud_online: false,
             aliases: vec![],
         }
@@ -80,12 +87,6 @@ impl ResolvedNode {
 }
 fn field<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("").trim()
-}
-fn port(v: &Value, k: &str, default: u16) -> u16 {
-    v[k].as_u64()
-        .and_then(|n| u16::try_from(n).ok())
-        .filter(|n| *n != 0)
-        .unwrap_or(default)
 }
 fn origin(raw: &str) -> Option<String> {
     let url = url::Url::parse(raw).ok()?;
@@ -137,129 +138,135 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
     local.info.transports.local = true;
     local.source("local");
     let mut nodes = vec![local];
-    let endpoints = if let Some(path) = crate::host_discovery::gui_state_path() {
-        tokio::fs::read(path)
-            .await
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| v["endpoints"].as_array().cloned())
-    } else {
-        None
-    };
-    for e in endpoints
-        .or_else(|| {
-            hub?.store
-                .document("session-index")
-                .ok()?
-                .pointer("/value/gui/endpoints")?
-                .as_array()
-                .cloned()
-        })
-        .unwrap_or_default()
-    {
-        let id = if field(&e, "node_id").is_empty() {
-            field(&e, "id")
-        } else {
-            field(&e, "node_id")
-        };
-        if id.is_empty() {
-            continue;
-        }
-        let host = field(&e, "ssh_host");
-        let p = port(&e, "ssh_port", 22);
-        let remote_port = port(&e, "ssh_remote_port", 9870);
-        let token = field(&e, "token");
+    // The unified host registry is the only display-name and alias source.
+    // Credentials stay split: peers own link tokens, the registry's
+    // `legacy_admin_token` is used exclusively by the 401 fallback below.
+    for h in ctx.hosts.list() {
         let n = target(
             &mut nodes,
-            id,
-            field(&e, "display_name"),
-            (!host.is_empty()).then_some((host, p)),
+            &h.node_id,
+            &h.display_name,
+            (!h.ssh.host.is_empty()).then_some((h.ssh.host.as_str(), h.ssh.port)),
         );
-        if !host.is_empty() {
+        for alias in &h.aliases {
+            if !n.aliases.iter().any(|a| a == alias) {
+                n.aliases.push(alias.clone());
+            }
+        }
+        if !h.ssh.host.is_empty() {
+            let remote_port = h.remote_port.unwrap_or(9870);
             n.info.transports.ssh = Some(SshTransportInfo {
-                host: host.into(),
-                port: p,
+                host: h.ssh.host.clone(),
+                port: h.ssh.port,
                 remote_port,
             });
-            n.source("ssh_endpoint");
-            if !token.is_empty() {
-                n.ssh = Some((
+            n.source("unified_host");
+            if let Some(token) = h.legacy_admin_token.filter(|t| !t.is_empty()) {
+                let credential = (
                     SshConfig {
-                        host: host.into(),
-                        port: p,
+                        host: h.ssh.host.clone(),
+                        port: h.ssh.port,
                         remote_port,
-                        config_file: None,
+                        config_file: h.ssh.config_file.clone(),
                     },
-                    token.into(),
-                ))
+                    token,
+                );
+                n.legacy_ssh = Some(credential);
             }
-        } else if let Some(url) = origin(field(&e, "base_url")).filter(|u| u.starts_with("http")) {
+        } else if let Some(url) = h
+            .direct_url
+            .as_deref()
+            .and_then(origin)
+            .filter(|u| u.starts_with("http"))
+        {
             n.info.transports.direct = Some(DirectTransportInfo { url: url.clone() });
-            n.source("direct_endpoint");
-            if !token.is_empty() {
-                n.direct = Some((url, token.into()))
+            n.source("unified_host");
+            if let Some(token) = h.legacy_admin_token.filter(|t| !t.is_empty()) {
+                n.direct = Some((url, token));
+                n.legacy_direct = n.direct.clone();
             }
         }
     }
     if let Some(hub) = hub {
         for peer in hub.peers() {
+            let name = ctx
+                .hosts
+                .get(&peer.node_id)
+                .map(|h| h.display_name)
+                .unwrap_or_else(|| peer.node_id.clone());
             let n = target(
                 &mut nodes,
                 &peer.node_id,
-                &peer.node_id,
+                &name,
                 peer.ssh.as_ref().map(|s| (s.host.as_str(), s.port)),
             );
             n.source("hub_peer");
-            if let Some(s) = peer.ssh {
-                n.info.transports.ssh.get_or_insert(SshTransportInfo {
-                    host: s.host,
+            // Hub peers are the live directory: their transport and link token
+            // override the (possibly stale) GUI endpoint credentials.
+            if let Some(s) = &peer.ssh {
+                n.info.transports.ssh = Some(SshTransportInfo {
+                    host: s.host.clone(),
                     port: s.port,
                     remote_port: s.remote_port,
                 });
+                n.ssh = Some((s.clone(), peer.link_token.clone()));
             }
             if let Some(url) = peer.url.as_deref().and_then(origin) {
-                n.info
-                    .transports
-                    .direct
-                    .get_or_insert(DirectTransportInfo { url });
+                n.info.transports.direct = Some(DirectTransportInfo { url: url.clone() });
+                n.direct = Some((url, peer.link_token.clone()));
             }
         }
     }
     let status = cloud.status();
-    if let Some(b) = status.backends.iter().find(|b| b.active) {
-        let (kind, key, id_key) = match b.kind {
-            BackendKind::AccountRelay => ("account_relay", "devices", "device_id"),
-            BackendKind::SelfHosted => ("sync_server", "workers", "worker_id"),
-        };
-        let lookup = async {
-            match b.kind {
-                BackendKind::AccountRelay => {
-                    remote_devices::call(&cloud, remote_devices::Request::Devices).await
-                }
-                BackendKind::SelfHosted => cloud.list_workers().await,
-            }
-        };
-        if let Ok(Ok(v)) = tokio::time::timeout(Duration::from_secs(3), lookup).await {
-            for d in v[key].as_array().into_iter().flatten() {
-                let id = field(d, id_key);
-                if id.is_empty() {
-                    continue;
-                }
-                let n = if Some(id) == status.device_id.as_deref()
-                    || id == field(&v, "self_device_id")
-                {
-                    &mut nodes[0]
-                } else {
-                    target(&mut nodes, id, field(d, "name"), None)
-                };
-                n.cloud_online = d["online"] == true;
-                n.info.transports.cloud = Some(CloudTransportInfo {
-                    kind: kind.into(),
-                    device_id: id.into(),
-                });
-                n.source("cloud_worker")
-            }
+    // An account-level directory and the active backend's Worker catalog are
+    // independent: `account_viewer` reads the saved account backend, not the
+    // active one, so relay devices stay visible while a self-hosted sync
+    // server is active. Give each lookup its own 3s budget and run both at
+    // once so a slow relay cannot hide the Workers (or vice versa).
+    let (relay_signed_in, self_hosted_active) = cloud_directory_sources(&status);
+    let relay_devices = async {
+        if !relay_signed_in {
+            return None;
         }
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            remote_devices::call(&cloud, remote_devices::Request::Devices),
+        )
+        .await
+        {
+            Ok(Ok(v)) => Some(v),
+            _ => None,
+        }
+    };
+    let workers = async {
+        if !self_hosted_active {
+            return None;
+        }
+        match tokio::time::timeout(Duration::from_secs(3), cloud.list_workers()).await {
+            Ok(Ok(v)) => Some(v),
+            _ => None,
+        }
+    };
+    let (relay_devices, workers) = tokio::join!(relay_devices, workers);
+    if let Some(v) = relay_devices {
+        merge_cloud_nodes(
+            &mut nodes,
+            &status,
+            "account_relay",
+            "devices",
+            "device_id",
+            &v,
+        );
+    }
+    if let Some(v) = workers {
+        merge_cloud_nodes(
+            &mut nodes,
+            &status,
+            "sync_server",
+            "workers",
+            "worker_id",
+            &v,
+        );
     }
     for n in &mut nodes {
         let transport = if n.info.is_local {
@@ -278,16 +285,74 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
     }
     nodes
 }
+/// Which cloud directories to query. Relay devices only need a saved account
+/// session; Workers are exposed only by the active self-hosted backend.
+fn cloud_directory_sources(status: &CloudSyncStatus) -> (bool, bool) {
+    let relay_signed_in = status
+        .backends
+        .iter()
+        .any(|b| b.kind == BackendKind::AccountRelay && b.account_method.is_some());
+    let self_hosted_active = status
+        .backends
+        .iter()
+        .any(|b| b.active && b.kind == BackendKind::SelfHosted);
+    (relay_signed_in, self_hosted_active)
+}
+
+/// Fold one cloud directory into the node list. `transports.cloud` holds a
+/// single identity, so a remote node keeps the first one seen; the relay and
+/// Worker id spaces are disjoint and `target()` never merges them. Both self
+/// ids (relay `self_device_id`, sync-server `status.device_id`) belong to the
+/// local node at nodes[0], which may therefore carry either cloud identity.
+fn merge_cloud_nodes(
+    nodes: &mut Vec<ResolvedNode>,
+    status: &CloudSyncStatus,
+    kind: &str,
+    key: &str,
+    id_key: &str,
+    value: &Value,
+) {
+    for d in value[key].as_array().into_iter().flatten() {
+        let id = field(d, id_key);
+        if id.is_empty() {
+            continue;
+        }
+        let is_self =
+            Some(id) == status.device_id.as_deref() || id == field(value, "self_device_id");
+        let n = if is_self {
+            &mut nodes[0]
+        } else {
+            target(nodes, id, field(d, "name"), None)
+        };
+        n.cloud_online = d["online"] == true;
+        if n.info.transports.cloud.is_none() {
+            n.info.transports.cloud = Some(CloudTransportInfo {
+                kind: kind.into(),
+                device_id: id.into(),
+            });
+        }
+        n.source("cloud_worker");
+    }
+}
+
 pub(crate) fn router(ctx: &Arc<Ctx>) -> Router {
     let mut r = Router::new()
         .route("/api/v1/nodes", get(list))
         .route("/api/v1/nodes/:node/backends", get(proxy))
+        .route("/api/v1/nodes/:node/inventory", get(proxy))
+        .route("/api/v1/nodes/:node/workspaces", get(proxy))
         .route("/api/v1/nodes/:node/fs/list", get(proxy))
         .route("/api/v1/nodes/:node/sessions", get(proxy).post(proxy))
         .route(
             "/api/v1/nodes/:node/sessions/:sid",
             get(proxy).delete(proxy),
-        );
+        )
+        // Remote shell PTY (GUI's RemoteTransport) uses the same proxy surface.
+        .route("/api/v1/nodes/:node/shells", axum::routing::any(proxy))
+        .route("/api/v1/nodes/:node/shells/:id", axum::routing::any(proxy))
+        .route("/api/v1/nodes/:node/shells/:id/input", axum::routing::any(proxy))
+        .route("/api/v1/nodes/:node/shells/:id/resize", axum::routing::any(proxy))
+        .route("/api/v1/nodes/:node/shells/:id/snapshot", axum::routing::any(proxy));
     for op in [
         "history",
         "transcript",
@@ -319,6 +384,23 @@ fn http_client() -> reqwest::Client {
         .build()
         .expect("node session HTTP client")
 }
+/// Resolve the upstream WS endpoint for `node_ws`, using the same peer-first
+/// credential rules as the REST proxy.
+pub(crate) async fn ws_endpoint(ctx: &Arc<Ctx>, name: &str) -> Option<(String, String)> {
+    let hub = ctx.node_hub.lock().upgrade();
+    let nodes = collect_nodes(ctx, hub.as_ref()).await;
+    let n = lookup(&nodes, name)?;
+    if let Some(endpoint) = &n.direct {
+        return Some(endpoint.clone());
+    }
+    let (cfg, token) = n.ssh.as_ref()?;
+    ctx.ssh_pool
+        .acquire(cfg, true)
+        .await
+        .ok()
+        .map(|url| (url, token.clone()))
+}
+
 pub(crate) async fn list_public_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec<NodeInfo> {
     collect_nodes(ctx, hub)
         .await
@@ -352,7 +434,7 @@ pub(crate) async fn create_remote_session(
     )
     .await
 }
-async fn node_json(
+pub(crate) async fn node_json(
     ctx: &Arc<Ctx>,
     hub: Option<&Arc<Hub>>,
     node: &str,
@@ -376,14 +458,17 @@ async fn node_json(
         .map_err(|e| e.to_string())?;
     let mut info = n.info.clone();
     info.preferred_transport = transport.into();
-    Ok((
-        info,
-        if bytes.is_empty() {
-            json!({"ok":true})
-        } else {
-            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?
-        },
-    ))
+    let mut value = if bytes.is_empty() {
+        json!({"ok":true})
+    } else {
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?
+    };
+    // Capability matrix is additive for local/direct/SSH successes only; the
+    // cloud path keeps its existing 501 semantics for /api/v1/backends.
+    if transport != "cloud" && uri.path() == "/api/v1/backends" {
+        backend_caps::decorate_backends(&mut value);
+    }
+    Ok((info, value))
 }
 fn session_path(sid: &str, op: &str) -> Result<String, String> {
     if sid.trim().is_empty() || matches!(sid, "." | "..") {
@@ -434,6 +519,334 @@ pub(crate) async fn read_node_session_transcript(
     }
     Ok((info, value))
 }
+/// Worker inventory of one node. Local nodes go straight to
+/// `worker_inventory::collect`; remote nodes are proxied over the existing
+/// local/direct/SSH/cloud dispatch chain and degrade to a structured, explicitly
+/// marked value when the upstream host has no inventory endpoint.
+pub async fn get_node_inventory(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+    node: &str,
+) -> Result<(NodeInfo, Value), String> {
+    let nodes = collect_nodes(ctx, hub).await;
+    let n = lookup(&nodes, node).ok_or("unknown node")?;
+    if n.info.is_local {
+        let mut value = worker_inventory::collect(ctx.clone()).await;
+        if let Some(object) = value.as_object_mut() {
+            object.insert("node_id".into(), json!(n.info.node_id));
+            object.insert("transport".into(), json!("local"));
+        }
+        return Ok((n.info.clone(), value));
+    }
+    match node_json(
+        ctx,
+        hub,
+        node,
+        Method::GET,
+        "/api/v1/worker/inventory",
+        None,
+        None,
+    )
+    .await
+    {
+        Ok((info, value)) => Ok((info, value)),
+        Err(reason) => Ok((n.info.clone(), degraded_inventory(&n.info, &reason))),
+    }
+}
+
+fn degraded_inventory(info: &NodeInfo, reason: &str) -> Value {
+    json!({
+        "node_id": info.node_id,
+        "transport": info.preferred_transport,
+        "degraded": true,
+        "reason": reason,
+        "observed_at": crate::now_ms(),
+        "worker": {"hostname": Value::Null},
+        "resources": {},
+        "agents": [],
+        "capabilities": [],
+        "backends": {},
+    })
+}
+
+/// Registered workspaces of one node. Local nodes read the canonical
+/// `workspaces` document; remote nodes go through dispatch and degrade to an
+/// empty list instead of a 500.
+pub async fn list_node_workspaces(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+    node: &str,
+) -> Result<(NodeInfo, Value), String> {
+    let nodes = collect_nodes(ctx, hub).await;
+    let n = lookup(&nodes, node).ok_or("unknown node")?;
+    if n.info.is_local {
+        let (revision, rows) = local_workspaces(hub);
+        return Ok((
+            n.info.clone(),
+            json!({
+                "node_id": n.info.node_id,
+                "revision": revision,
+                "workspaces": rows,
+                "workspace_id": Value::Null,
+            }),
+        ));
+    }
+    match node_json(
+        ctx,
+        hub,
+        node,
+        Method::GET,
+        "/api/v1/workspaces",
+        None,
+        None,
+    )
+    .await
+    {
+        Ok((info, value)) => {
+            let normalized = normalize_workspaces(value, &info.node_id);
+            Ok((info, normalized))
+        }
+        Err(reason) => Ok((n.info.clone(), degraded_workspaces(&n.info, &reason))),
+    }
+}
+
+/// Same projection as `messaging::workspaces::local(Command::List)`, without
+/// acquiring the Hub gate: reading a durable document is enough for a listing.
+fn local_workspaces(hub: Option<&Arc<Hub>>) -> (Value, Vec<Value>) {
+    let stored = hub
+        .and_then(|h| h.store.document("workspaces").ok())
+        .unwrap_or_default();
+    let (revision, document) = (stored["revision"].clone(), &stored["value"]);
+    let rows = workspace_rows(document);
+    (revision, rows)
+}
+
+fn workspace_rows(document: &Value) -> Vec<Value> {
+    document["global"]["workspaceIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| {
+            let key = id.as_str()?;
+            let mut row = document["tables"]["workspaces"]
+                .get(key)?
+                .as_object()?
+                .clone();
+            row.insert("id".into(), json!(key));
+            Some(Value::Object(row))
+        })
+        .collect()
+}
+
+/// Older hosts answer with a bare array or the raw `workspaces` document;
+/// normalize both to the `{"workspaces":[...]}` shape callers expect.
+fn normalize_workspaces(value: Value, node_id: &str) -> Value {
+    if let Some(rows) = value.as_array() {
+        return json!({"node_id":node_id,"workspaces":rows.clone()});
+    }
+    if value["workspaces"].is_array() {
+        let mut value = value;
+        if !value["node_id"].is_string() {
+            value["node_id"] = json!(node_id);
+        }
+        return value;
+    }
+    let document = if value["value"].is_object() {
+        &value["value"]
+    } else {
+        &value
+    };
+    json!({
+        "node_id": node_id,
+        "revision": value["revision"],
+        "workspaces": workspace_rows(document),
+    })
+}
+
+fn degraded_workspaces(info: &NodeInfo, reason: &str) -> Value {
+    json!({
+        "node_id": info.node_id,
+        "transport": info.preferred_transport,
+        "degraded": true,
+        "reason": reason,
+        "revision": 0,
+        "workspaces": [],
+    })
+}
+
+/// `body` is either a JSON object (forwarded verbatim) or a plain answer text.
+fn body_object(body: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .filter(Value::is_object)
+}
+
+fn scalar_value(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| body.to_owned())
+}
+
+pub async fn answer_node_session(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+    node: &str,
+    sid: &str,
+    body: &str,
+) -> Result<(NodeInfo, Value), String> {
+    let body = body_object(body).unwrap_or_else(|| json!({"free_text": body, "submit": true}));
+    node_json(
+        ctx,
+        hub,
+        node,
+        Method::POST,
+        &session_path(sid, "answer")?,
+        Some(sid),
+        Some(body),
+    )
+    .await
+}
+
+pub async fn plan_response_node_session(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+    node: &str,
+    sid: &str,
+    body: &str,
+) -> Result<(NodeInfo, Value), String> {
+    let body = body_object(body).unwrap_or_else(|| {
+        let accept = matches!(
+            body.trim().to_ascii_lowercase().as_str(),
+            "true" | "accept" | "approve" | "yes" | "1"
+        );
+        json!({"accept": accept})
+    });
+    node_json(
+        ctx,
+        hub,
+        node,
+        Method::POST,
+        &session_path(sid, "plan_response")?,
+        Some(sid),
+        Some(body),
+    )
+    .await
+}
+
+pub async fn set_node_session_mode(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+    node: &str,
+    sid: &str,
+    body: &str,
+) -> Result<(NodeInfo, Value), String> {
+    node_json(
+        ctx,
+        hub,
+        node,
+        Method::POST,
+        &session_path(sid, "mode")?,
+        Some(sid),
+        Some(json!({"mode": scalar_value(body)})),
+    )
+    .await
+}
+
+pub async fn set_node_session_model(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+    node: &str,
+    sid: &str,
+    body: &str,
+) -> Result<(NodeInfo, Value), String> {
+    node_json(
+        ctx,
+        hub,
+        node,
+        Method::POST,
+        &session_path(sid, "model")?,
+        Some(sid),
+        Some(json!({"model": scalar_value(body)})),
+    )
+    .await
+}
+
+/// Incremental semantic history. `after_seq` is the preferred exclusive
+/// sequence cursor; `from` / `limit` remain for older hosts. A failed seq-cursor
+/// request is retried once with the legacy timestamp cursor and observed with a
+/// `legacy_fallback` marker so the fallback can be retired from telemetry.
+pub async fn read_node_session_history(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+    node: &str,
+    sid: &str,
+    after_seq: Option<u64>,
+    from: Option<u64>,
+    limit: Option<u32>,
+) -> Result<(NodeInfo, Value), String> {
+    let base = session_path(sid, "history")?;
+    let query = |seq: Option<u64>| {
+        let mut parts = Vec::new();
+        if let Some(from) = from {
+            parts.push(format!("from={from}"));
+        }
+        if let Some(limit) = limit {
+            parts.push(format!("limit={limit}"));
+        }
+        if let Some(seq) = seq {
+            parts.push(format!("after_seq={seq}"));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", parts.join("&"))
+        }
+    };
+    if after_seq.is_none() {
+        tracing::debug!(
+            legacy_fallback = "node_history.timestamp_cursor",
+            node = node,
+            session_id = sid,
+            "node history request without after_seq; using legacy timestamp cursor"
+        );
+    }
+    let path = format!("{base}{}", query(after_seq));
+    let result = node_json(ctx, hub, node, Method::GET, &path, Some(sid), None).await;
+    match (after_seq, result) {
+        (Some(seq), Err(first)) => {
+            tracing::debug!(
+                legacy_fallback = "node_history.timestamp_cursor",
+                node = node,
+                session_id = sid,
+                after_seq = seq,
+                "node history rejected after_seq; retrying with timestamp cursor"
+            );
+            let (info, mut value) = node_json(
+                ctx,
+                hub,
+                node,
+                Method::GET,
+                &format!("{base}{}", query(None)),
+                Some(sid),
+                None,
+            )
+            .await
+            .map_err(|_| first)?;
+            if let Some(object) = value.as_object_mut() {
+                object.insert("degraded".into(), json!(true));
+                object.insert(
+                    "legacy_fallback".into(),
+                    json!("node_history.timestamp_cursor"),
+                );
+                object.insert("cursor_seq".into(), json!(seq));
+            }
+            Ok((info, value))
+        }
+        (_, result) => result,
+    }
+}
+
 pub(crate) async fn send_node_session_input(
     ctx: &Arc<Ctx>,
     hub: Option<&Arc<Hub>>,
@@ -478,6 +891,20 @@ async fn list(Extension(ctx): Extension<Arc<Ctx>>) -> Json<Value> {
     Json(json!({"nodes":list_public_nodes(&ctx, hub.as_ref()).await}))
 }
 type Error = (StatusCode, String);
+fn degraded_inventory_for_cloud(id: &str) -> Value {
+    json!({
+        "node_id": id,
+        "transport": "cloud",
+        "degraded": true,
+        "reason": "cloud transport has no worker inventory endpoint",
+        "observed_at": crate::now_ms(),
+        "worker": {"hostname": Value::Null},
+        "resources": {},
+        "agents": [],
+        "capabilities": [],
+        "backends": {},
+    })
+}
 fn bad_gateway(_: impl std::fmt::Display) -> Error {
     (
         StatusCode::BAD_GATEWAY,
@@ -500,15 +927,27 @@ async fn proxy(
     if sid.is_some_and(|s| s.trim().is_empty() || s == "." || s == "..") {
         return Err((StatusCode::BAD_REQUEST, "invalid session id".into()));
     }
-    let path = uri.path().splitn(6, '/').nth(5).unwrap_or("sessions");
+    let tail = uri.path().splitn(6, '/').nth(5).unwrap_or("sessions");
+    // Inventory and workspaces have dedicated, degradation-aware resolvers that
+    // still use `node_json`/`dispatch` for every remote transport.
+    if matches!(tail, "inventory" | "workspaces") {
+        let hub = ctx.node_hub.lock().upgrade();
+        let (_, value) = if tail == "inventory" {
+            get_node_inventory(&ctx, hub.as_ref(), name).await
+        } else {
+            list_node_workspaces(&ctx, hub.as_ref(), name).await
+        }
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+        return Ok(Json(value).into_response());
+    }
     let path = format!(
-        "/api/v1/{path}{}",
+        "/api/v1/{tail}{}",
         uri.query().map(|q| format!("?{q}")).unwrap_or_default()
     );
     let uri = path
         .parse()
         .map_err(|_| (StatusCode::BAD_REQUEST, "invalid node path".into()))?;
-    Ok(dispatch(
+    let (transport, response) = dispatch(
         &ctx,
         &client,
         &manager,
@@ -518,8 +957,117 @@ async fn proxy(
         method,
         body.map(|b| b.0),
     )
-    .await?
-    .1)
+    .await?;
+    Ok(decorate_response(transport, &path, response).await?)
+}
+
+/// Incrementally add the `capabilities` matrix to `/api/v1/backends`
+/// successes; all other responses (and the cloud 501 branch) pass through.
+async fn decorate_response(
+    transport: &'static str,
+    path: &str,
+    res: Response,
+) -> Result<Response, Error> {
+    if transport == "cloud"
+        || !res.status().is_success()
+        || path.split('?').next() != Some("/api/v1/backends")
+    {
+        return Ok(res);
+    }
+    let status = res.status();
+    let mime = res.headers().get("content-type").cloned();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .map_err(bad_gateway)?;
+    let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
+        let mut out = (status, bytes).into_response();
+        if let Some(mime) = mime {
+            out.headers_mut().insert("content-type", mime);
+        }
+        return Ok(out);
+    };
+    backend_caps::decorate_backends(&mut value);
+    Ok((status, Json(value)).into_response())
+}
+async fn legacy_endpoint(
+    ctx: &Arc<Ctx>,
+    n: &ResolvedNode,
+    transport: &str,
+) -> Option<(String, String)> {
+    match transport {
+        "direct" => n.legacy_direct.clone(),
+        "ssh" => {
+            let (cfg, token) = n.legacy_ssh.as_ref()?;
+            ctx.ssh_pool
+                .acquire(cfg, true)
+                .await
+                .ok()
+                .map(|url| (url, token.clone()))
+        }
+        _ => None,
+    }
+}
+fn rest_request(
+    client: &reqwest::Client,
+    method: &Method,
+    path: &str,
+    url: &str,
+    token: &str,
+    calling_node: Option<&str>,
+    body: Option<&Value>,
+) -> reqwest::RequestBuilder {
+    let mut req = client
+        .request(method.clone(), format!("{url}{path}"))
+        .bearer_auth(token);
+    if let Some(node) = calling_node {
+        req = req.header("x-kode-node", node);
+    }
+    if let Some(body) = body {
+        req = req.json(body)
+    }
+    req
+}
+/// `Ok(None)` means the endpoint was unreachable, so dispatch tries the next
+/// transport. A 401 from an un-upgraded remote is retried once with the GUI
+/// endpoint credentials that the hub peer displaced.
+async fn send_node_request(
+    ctx: &Arc<Ctx>,
+    client: &reqwest::Client,
+    n: &ResolvedNode,
+    transport: &str,
+    method: &Method,
+    path: &str,
+    body: Option<&Value>,
+    url: &str,
+    token: &str,
+) -> Result<Option<Response>, Error> {
+    let calling_node = ctx
+        .node_hub
+        .lock()
+        .upgrade()
+        .map(|hub| hub.node_id().to_owned());
+    let first = match rest_request(client, method, path, url, token, calling_node.as_deref(), body)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) if e.is_connect() => return Ok(None),
+        Err(e) => return Err(bad_gateway(e)),
+    };
+    if first.status() != StatusCode::UNAUTHORIZED {
+        return Ok(Some(response(first).await?));
+    }
+    let Some((legacy_url, legacy_token)) = legacy_endpoint(ctx, n, transport).await else {
+        return Ok(Some(response(first).await?));
+    };
+    match rest_request(client, method, path, &legacy_url, &legacy_token, None, body)
+        .send()
+        .await
+    {
+        Ok(r) => Ok(Some(response(r).await?)),
+        Err(e) if e.is_connect() => Ok(Some(response(first).await?)),
+        Err(e) => Err(bad_gateway(e)),
+    }
 }
 async fn dispatch(
     ctx: &Arc<Ctx>,
@@ -563,16 +1111,20 @@ async fn dispatch(
             None
         };
         if let Some((url, token)) = endpoint {
-            let mut req = client
-                .request(method.clone(), format!("{url}{path}"))
-                .bearer_auth(token);
-            if let Some(body) = &body {
-                req = req.json(body)
-            }
-            match req.send().await {
-                Ok(r) => return Ok((transport, response(r).await?)),
-                Err(e) if e.is_connect() => {}
-                Err(e) => return Err(bad_gateway(e)),
+            if let Some(res) = send_node_request(
+                ctx,
+                client,
+                n,
+                transport,
+                &method,
+                &path,
+                body.as_ref(),
+                &url,
+                token,
+            )
+            .await?
+            {
+                return Ok((transport, res));
             }
         }
     }
@@ -594,6 +1146,33 @@ async fn dispatch(
         ))?;
     let id = &c.device_id;
     let body = body.unwrap_or_else(|| json!({}));
+    // New node-directory endpoints must degrade structurally over cloud rather
+    // than be mistaken for session commands by older relays/sync servers.
+    if uri.path() == "/api/v1/worker/inventory" {
+        let value = if c.kind == "sync_server" {
+            manager.worker_inventory(id).await.ok()
+        } else {
+            None
+        };
+        return Ok((
+            "cloud",
+            Json(value.unwrap_or_else(|| degraded_inventory_for_cloud(id))).into_response(),
+        ));
+    }
+    if uri.path() == "/api/v1/workspaces" {
+        return Ok((
+            "cloud",
+            Json(json!({
+                "node_id": id,
+                "transport": "cloud",
+                "degraded": true,
+                "reason": "cloud transport has no workspace catalog endpoint",
+                "revision": 0,
+                "workspaces": [],
+            }))
+            .into_response(),
+        ));
+    }
     // Cloud backends expose semantic history, not a native transcript endpoint.
     if uri.path().ends_with("/transcript") {
         let session_id = sid.and_then(|s| s.parse().ok()).ok_or((
@@ -608,6 +1187,11 @@ async fn dispatch(
                     session_id,
                     from: Some(0),
                     limit: Some(2000),
+                    after_seq: url::form_urlencoded::parse(
+                        uri.query().unwrap_or_default().as_bytes(),
+                    )
+                    .find(|(k, _)| k == "after_seq")
+                    .and_then(|(_, v)| v.parse().ok()),
                 },
             )
             .await
@@ -710,4 +1294,156 @@ async fn response(r: reqwest::Response) -> Result<Response, Error> {
         out.headers_mut().insert("content-type", mime);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(backends: Value, device_id: Option<&str>) -> CloudSyncStatus {
+        serde_json::from_value(json!({
+            "server_url": "https://sync.example",
+            "device_id": device_id,
+            "active_backend_id": "sync",
+            "backends": backends,
+            "state": "offline",
+            "connected": false,
+            "sync_enabled": false,
+            "binding_count": 0,
+            "last_error": Value::Null,
+        }))
+        .unwrap()
+    }
+
+    fn backend(kind: &str, active: bool, account: bool) -> Value {
+        let mut b = json!({
+            "id": kind,
+            "name": kind,
+            "server_url": "https://sync.example",
+            "ssh_host": Value::Null,
+            "ssh_port": Value::Null,
+            "remote_port": Value::Null,
+            "deployment_kind": Value::Null,
+            "remote_deploy_dir": Value::Null,
+            "managed": false,
+            "active": active,
+            "kind": kind,
+            "account_email": Value::Null,
+            "account_label": Value::Null,
+            "account_picture": Value::Null,
+        });
+        b["account_method"] = if account { json!("email") } else { Value::Null };
+        b
+    }
+
+    #[test]
+    fn cloud_sources_include_inactive_account_relay_and_active_self_hosted() {
+        let both = status(
+            json!([
+                backend("account_relay", false, true),
+                backend("self_hosted", true, false)
+            ]),
+            Some("worker-self"),
+        );
+        assert_eq!(cloud_directory_sources(&both), (true, true));
+
+        let relay_only = status(json!([backend("account_relay", true, true)]), None);
+        assert_eq!(cloud_directory_sources(&relay_only), (true, false));
+
+        // A legacy relay backend without a saved account session is not a viewer.
+        let no_account = status(json!([backend("account_relay", true, false)]), None);
+        assert_eq!(cloud_directory_sources(&no_account), (false, false));
+
+        let worker_only = status(
+            json!([backend("self_hosted", true, false)]),
+            Some("worker-self"),
+        );
+        assert_eq!(cloud_directory_sources(&worker_only), (false, true));
+    }
+
+    #[test]
+    fn cloud_directories_merge_both_kinds_and_keep_self_ids_on_the_local_node() {
+        let st = status(
+            json!([
+                backend("account_relay", false, true),
+                backend("self_hosted", true, false)
+            ]),
+            Some("worker-self"),
+        );
+        let mut nodes = vec![ResolvedNode::new("local-node", "Local")];
+        nodes[0].info.is_local = true;
+        merge_cloud_nodes(
+            &mut nodes,
+            &st,
+            "account_relay",
+            "devices",
+            "device_id",
+            &json!({
+                "self_device_id": "local-test",
+                "devices": [
+                    {"device_id": "local-test", "name": "Self", "online": true},
+                    {"device_id": "relay-laptop", "name": "Relay Laptop", "online": true},
+                    {"device_id": "relay-offline", "name": "Relay Offline", "online": false},
+                ]
+            }),
+        );
+        merge_cloud_nodes(
+            &mut nodes,
+            &st,
+            "sync_server",
+            "workers",
+            "worker_id",
+            &json!({"workers": [
+                {"worker_id": "worker-self", "name": "Self Worker", "online": true},
+                {"worker_id": "worker-a", "name": "Worker A", "online": true},
+            ]}),
+        );
+        assert_eq!(nodes.len(), 4);
+        assert_eq!(nodes[0].info.node_id, "local-node");
+        assert!(nodes[0].cloud_online);
+        assert_eq!(nodes[0].info.sources, vec!["cloud_worker"]);
+        assert_eq!(
+            nodes[1].info.transports.cloud.as_ref().unwrap().kind,
+            "account_relay"
+        );
+        assert_eq!(nodes[1].info.node_id, "relay-laptop");
+        assert_eq!(nodes[1].info.display_name, "Relay Laptop");
+        assert!(nodes[1].cloud_online);
+        assert_eq!(nodes[2].info.node_id, "relay-offline");
+        assert!(!nodes[2].cloud_online);
+        assert_eq!(
+            nodes[3].info.transports.cloud.as_ref().unwrap().kind,
+            "sync_server"
+        );
+        assert_eq!(nodes[3].info.node_id, "worker-a");
+        assert!(nodes[3].cloud_online);
+    }
+
+    #[test]
+    fn a_remote_node_keeps_the_first_cloud_identity() {
+        let st = status(json!([backend("self_hosted", true, false)]), None);
+        let mut nodes = vec![ResolvedNode::new("local-node", "Local")];
+        nodes[0].info.is_local = true;
+        merge_cloud_nodes(
+            &mut nodes,
+            &st,
+            "account_relay",
+            "devices",
+            "device_id",
+            &json!({"devices": [{"device_id": "shared", "online": true}]}),
+        );
+        merge_cloud_nodes(
+            &mut nodes,
+            &st,
+            "sync_server",
+            "workers",
+            "worker_id",
+            &json!({"workers": [{"worker_id": "shared", "online": true}]}),
+        );
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(
+            nodes[1].info.transports.cloud.as_ref().unwrap().kind,
+            "account_relay"
+        );
+    }
 }

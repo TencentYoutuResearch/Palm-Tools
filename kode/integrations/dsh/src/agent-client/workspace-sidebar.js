@@ -39,13 +39,29 @@
     return { data, setData, error, setError, loaded: projectHostsCache !== undefined }
   }
   // Use the shipped native/browse flow without recursing into our project dialog.
-  function DirectoryFlow({ slots, ...owner }) {
+  function DirectoryFlow({ slots, renderFactorySlot, ...owner }) {
     const entries = useSyncExternalStore(fn => slots.subscribe('sidebar.workspaces.directoryFlow', fn), () => slots.entries('sidebar.workspaces.directoryFlow'))
-    const candidates = entries.filter(entry => entry.component !== ProjectFlow).sort((a, b) => (a.options.priority ?? 0) - (b.options.priority ?? 0))
-    const flows = candidates.map(entry => ({ entry, bindings: stableDirectoryBindings(entry, transport?.current ?? 'local') }))
+    const readFactory = name => typeof slots.factory === 'function' ? slots.factory(name) : undefined
+    const subscribeFactory = name => fn => typeof slots.subscribeFactory === 'function' ? slots.subscribeFactory(name, fn) : () => {}
+    const webFactory = useSyncExternalStore(subscribeFactory('directory.browser.web'), () => readFactory('directory.browser.web'))
+    const nativeFactory = useSyncExternalStore(subscribeFactory('directory.browser.native'), () => readFactory('directory.browser.native'))
     const remote = transport?.current && transport.current !== 'local'
+    const host = transport?.current ?? 'local'
+    if (typeof renderFactorySlot === 'function') {
+      if (remote) return renderFactorySlot('directory.browser.web', owner, { fallback: null })
+      return renderFactorySlot('directory.browser', owner, {
+        fallback: renderFactorySlot('directory.browser.web', owner, { fallback: null }),
+      })
+    }
+    const factory = remote ? webFactory : (nativeFactory ?? webFactory)
+    if (factory) {
+      const bindings = stableDirectoryBindings(factory, host)
+      return h(factory.component, { ...bindings, ...owner })
+    }
+    const candidates = entries.filter(entry => entry.component !== ProjectFlow).sort((a, b) => (a.options.priority ?? 0) - (b.options.priority ?? 0))
+    const flows = candidates.map(entry => ({ entry, bindings: stableDirectoryBindings(entry, host) }))
     const flow = flows.find(flow => remote ? typeof flow.bindings.listDirectory === 'function' : typeof flow.bindings.pick === 'function') ?? (!remote ? flows[0] : undefined)
-    return flow ? h(flow.entry.component, { ...flow.bindings, ...owner }) : null
+    return flow ? h(flow.entry.component, { ...flow.bindings, renderFactorySlot, ...owner }) : null
   }
   function RemoteHostForm({ open, initial, onClose, onSaved, supportsDeployment }) {
     const [draft, setDraft] = useState({ name: '', host: '', port: '22', accessUrl: '' }), [busy, setBusy] = useState(false), [error, setError] = useState(''), [job, setJob] = useState(null)
@@ -134,6 +150,7 @@
         if (workspacePending === read) {
           workspacePending = undefined
           for (const listener of workspaceListeners) listener()
+          void refreshSessionLifecycle(host)
         }
       }
     })()
@@ -143,6 +160,44 @@
     // The shared catalog subscription loads on startup, membership changes and polling.
     return useSyncExternalStore(workspaceDirectoryStore.subscribe, workspaceDirectoryStore.getSnapshot)
   }
+  // The shared lifecycle view is host-scoped and read-only here; on older or
+  // unreachable services the sidebar keeps its ordinary catalog untouched.
+  let lifecycleSnapshot = { tree: null, settledHost: null, error: '' }, lifecyclePending
+  const lifecycleListeners = new Set()
+  async function refreshSessionLifecycle(host = transport?.current ?? 'local') {
+    if (lifecyclePending?.host === host) return lifecyclePending.promise
+    const read = { host }
+    lifecyclePending = read
+    read.promise = (async () => {
+      let changed = false
+      try {
+        const response = await fetchHost('/api/kode/session-lifecycle', { credentials: 'same-origin', cache: 'no-store' }, host)
+        const value = await parseHostJson(response)
+        if (!response.ok) throw new Error(value.error ?? '会话生命周期暂不可用')
+        const tree = value.tree ?? null
+        if (lifecyclePending === read) {
+          changed = lifecycleSnapshot.settledHost !== host || lifecycleSnapshot.error || JSON.stringify(lifecycleSnapshot.tree) !== JSON.stringify(tree)
+          if (changed) lifecycleSnapshot = { ...value, tree, settledHost: host, error: '' }
+        }
+      } catch (error) {
+        if (lifecyclePending === read) {
+          changed = lifecycleSnapshot.tree !== null || lifecycleSnapshot.settledHost !== host
+          lifecycleSnapshot = { tree: null, settledHost: host, error: error.message }
+        }
+      } finally {
+        if (lifecyclePending === read) {
+          lifecyclePending = undefined
+          if (changed) for (const listener of lifecycleListeners) listener()
+        }
+      }
+    })()
+    return read.promise
+  }
+  const lifecycleStore = {
+    subscribe: fn => { lifecycleListeners.add(fn); void refreshSessionLifecycle(); return () => lifecycleListeners.delete(fn) },
+    getSnapshot: () => lifecycleSnapshot,
+  }
+  function useSessionLifecycle() { return useSyncExternalStore(lifecycleStore.subscribe, lifecycleStore.getSnapshot) }
   const foreignId = (hostId, id) => `kode-host:${encodeURIComponent(hostId)}/${encodeURIComponent(id)}`
   function workspacePreferenceKeys(state) {
     // The native store publishes new maps even for a no-op prune. Subscribe
@@ -389,6 +444,7 @@
   function FederatedWorkspaceBrowser({ native, slots, ...props }) {
     const treeRoot = React.useRef(null)
     const data = useWorkspaceDirectory(), [error, setError] = useState(''), [notice, setNotice] = useState(null), [busy, setBusy] = useState(false), [resumeTarget, setResumeTarget] = useState(null), [resumeQuery, setResumeQuery] = useState('')
+    const lifecycle = useSessionLifecycle()
     const noticeSequence = React.useRef(0)
     const notify = (text, warning = false) => setNotice({ text, warning, id: ++noticeSequence.current })
     useEffect(() => { if (data.error) notify(data.error, true) }, [data.error])
@@ -547,6 +603,14 @@
         }))
       return { memberRows, sessions: { ...source, ids: [...ids].filter(id => !botSessions.has(id)), byId }, workspaces: { ...workspaceSource, items: populated, archivedSessionIds: [...archivedSessionIds], pinnedSessionIds }, routes, remoteRows }
     }, [source, nativeSessions, workspaceSource, data, archivedFilter, bots.data, rememberHost, currentHost, priorSessionIds, ownsNativeCatalog])
+    const lifecycleTree = lifecycle.settledHost === currentHost && !lifecycle.error ? lifecycle.tree : null
+    const decorated = React.useMemo(() => applyLifecycleTree(merged.sessions, lifecycleTree), [merged.sessions, lifecycleTree])
+    // The archived column is an extra group, not an archived-filter override:
+    // the native store still owns its own archive state and menu actions.
+    const lifecycleWorkspaces = React.useMemo(() => ({
+      ...merged.workspaces,
+      items: decorated.archivedGroup ? [...merged.workspaces.items, decorated.archivedGroup] : merged.workspaces.items,
+    }), [merged.workspaces, decorated])
     useEffect(() => {
       previousMembers.current = rememberHost ? { host: rememberHost, rows: merged.memberRows } : null
     }, [rememberHost, merged])
@@ -679,17 +743,22 @@
       const selector = `[data-row-key=${cssString('session:'+id)}]>span:nth-child(3)`
       return `${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible}`
     }).join('\n')
+    const foldedCss = decorated.foldedChildren.map(row => `[data-row-key=${cssString('session:'+row.id)}]{display:none}`).join('\n')
+    const foldedByParent = new Map()
+    for (const row of decorated.foldedChildren) foldedByParent.set(row.parent_session_id, (foldedByParent.get(row.parent_session_id) ?? 0) + 1)
+    const parentCss = [...foldedByParent].map(([id, count]) =>
+      `[data-row-key=${cssString('session:'+id)}]>span:nth-child(3)::after{content:${cssString(kodeT('· {n} 个子会话', { n: count }))};font-size:10px;color:var(--dsw-alias-label-tertiary);margin-left:6px}`).join('\n')
     const waitingForTree = !firstPaint && !activeRemoteDevice && props.wide !== false
     return h('div', { className: 'kode-unified-workspaces', 'aria-busy': busy || waitingForTree, 'data-kode-tree-pending': waitingForTree || undefined, ref: treeRoot },
       waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
       !activeRemoteDevice && h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
         archivedSessionIds: merged.workspaces.archivedSessionIds }),
-      !activeRemoteDevice && h('style', null, remoteCss + savedCss),
+      !activeRemoteDevice && h('style', null, remoteCss + savedCss + foldedCss + parentCss),
       notice && h(Toast, { key: notice.id, text: notice.text, icon: notice.warning ? h(IconWarningOutlineRegular) : undefined,
         onDone: () => setNotice(current => current?.id === notice.id ? null : current) }),
       activeRemoteDevice
         ? h(RemoteDeviceSidebar, { device: activeRemoteDevice, wide: props.wide !== false })
-        : h(native, { ...props, actions: workspaceActions, useSessions: selector => selector(merged.sessions), useWorkspaces: selector => selector(merged.workspaces), open, renderSlot, requestSessionRename: requestRename,
+        : h(native, { ...props, actions: workspaceActions, useSessions: selector => selector(decorated.sessions), useWorkspaces: selector => selector(lifecycleWorkspaces), open, renderSlot, requestSessionRename: requestRename,
         startSession: (id, options) => {
           const route = merged.routes.get(id)
           if (route?.placeholder) return void navigate(route.hostId, { create: true })
@@ -758,7 +827,7 @@
     }, [uiWorkspace, workspacePhase, sessionPhase, arrivals])
     return error ? h('div', { className: 'kode-navigation-error', role: 'alert' }, error) : null
   }
-  function ProjectFlow({ open, busy: ownerBusy, slots, workspaces, onPicked, onCancel, initialName = '' }) {
+  function ProjectFlow({ open, busy: ownerBusy, slots, workspaces, onPicked, onCancel, initialName = '', renderFactorySlot }) {
     const { data, error: loadError } = useProjectHosts()
     const [selected, setSelected] = useState(null), [name, setName] = useState(initialName), [path, setPath] = useState(''), [picking, setPicking] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
     const hostId = selected ?? data.current
@@ -781,7 +850,7 @@
           path && h('p', { className: 'kode-project-path' }, path), h(Button, { variant: 'outline', onClick: add, disabled: busy || ownerBusy || Boolean(loadError) }, h(IconFolderCloseRegular, { size: 16 }), path ? '更换文件夹' : hostId !== data.current ? '连接并选择文件夹' : '添加文件夹'),
           hostId !== 'local' && h(Button, { variant: 'ghost', onClick: manageHosts, disabled: busy }, '管理 SSH 主机')),
         h(Failure, { text: error || loadError })),
-      h(DirectoryFlow, { slots, open: open && picking, busy, onCancel: () => setPicking(false), onError: message => { setPicking(false); setError(message) }, onPicked: path => { setPath(path); setPicking(false); if (!name.trim()) setName(path.split('/').filter(Boolean).at(-1) ?? '') } }),
+      h(DirectoryFlow, { slots, renderFactorySlot, open: open && picking, busy, onCancel: () => setPicking(false), onError: message => { setPicking(false); setError(message) }, onPicked: path => { setPath(path); setPicking(false); if (!name.trim()) setName(path.split('/').filter(Boolean).at(-1) ?? '') } }),
     )
   }
   // Shared 16px line icon: monitor with a small connection mark.
@@ -799,20 +868,20 @@
 [data-kode-remote-workspace]>svg:first-child>*{visibility:hidden}
 `) : null
   }
-  function HostControl({ slots, workspaces, uiWorkspace }) {
+  function HostControl({ slots, workspaces, uiWorkspace, renderFactorySlot }) {
     const { data, error: loadError } = useProjectHosts(), [open, setOpen] = useState(false), [creating, setCreating] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
     const label = data.hosts.find(row => row.id === data.current)?.name ?? '选择主机'
     return h(React.Fragment, null, h(Menu, { open, onClose: () => setOpen(false), portal: true, selectedId: data.current, items: data.hosts.map(row => ({ id: row.id, label: row.name })), footer: [{ id: 'new', label: '创建项目…' }, { id: 'manage', label: '管理 SSH 主机…' }],
       anchor: h('button', { type: 'button', className: 'kode-trigger kode-host-location', 'aria-label': kodeT('执行位置：{label}', { label }), 'aria-haspopup': 'menu', 'aria-expanded': open, disabled: busy, onClick: () => setOpen(!open) }, busy ? h(StateDot, { state: 'ongoing', size: 16, className: 'kode-status-dot' }) : h(data.current === 'local' ? IconGlobeOutlineRegular : RemoteComputerIcon, { size: 14 }), h('span', { className: 'kode-control-label' }, busy ? '正在连接…' : label), h(IconChevronDownOutlineRegular, { size: 12 })),
       onSelect: async id => { setOpen(false); if (id === 'manage') { try { openSettings(slots, 'kode-ssh') } catch (error) { setError(error.message) } return } if (id === 'new') { setCreating(true); return } if (id === data.current) return; setBusy(true); setError(''); try { await switchHost(id) } catch (error) { setError(error.message) } finally { setBusy(false) } },
-    }), h(Failure, { text: error || loadError }), h(ProjectFlow, { open: creating, slots, workspaces, onCancel: () => setCreating(false), onPicked: async path => { const workspace = await workspaces.create({ path }); await uiWorkspace?.openWorkspace(workspace.workspaceId); setCreating(false) } }))
+    }), h(Failure, { text: error || loadError }), h(ProjectFlow, { open: creating, slots, workspaces, renderFactorySlot, onCancel: () => setCreating(false), onPicked: async path => { const workspace = await workspaces.create({ path }); await uiWorkspace?.openWorkspace(workspace.workspaceId); setCreating(false) } }))
   }
-  function ProjectArrival({ slots, workspaces, uiWorkspace }) {
+  function ProjectArrival({ slots, workspaces, uiWorkspace, renderFactorySlot }) {
     const [open, setOpen] = useState(() => window.location?.hash?.startsWith('#kode-create-project') ?? false)
     const [initialName, setInitialName] = useState(() => decodeURIComponent(window.location?.hash?.split('=').slice(1).join('=') ?? ''))
     useEffect(() => { if (open) window.history.replaceState(null, '', window.location.pathname + window.location.search) }, [])
     useEffect(() => { const show = event => { setInitialName(event.detail?.name ?? ''); setOpen(true) }; window.addEventListener('kode-create-project', show); return () => window.removeEventListener('kode-create-project', show) }, [])
-    return h(ProjectFlow, { open, initialName, slots, workspaces, onCancel: () => setOpen(false), onPicked: async path => { const workspace = await workspaces.create({ path }); await uiWorkspace.openWorkspace(workspace.workspaceId); setOpen(false) } })
+    return h(ProjectFlow, { open, initialName, slots, workspaces, renderFactorySlot, onCancel: () => setOpen(false), onPicked: async path => { const workspace = await workspaces.create({ path }); await uiWorkspace.openWorkspace(workspace.workspaceId); setOpen(false) } })
   }
   function BranchPicker({ info, value, disabled, onChange }) {
     const [open, setOpen] = useState(false), [query, setQuery] = useState('')
@@ -875,7 +944,7 @@
         h('option', { value: 'mr_only' }, '只提 MR 不合入'))),
       h('p', { className: 'kode-config-note' }, '从所选分支创建独立工作目录，新会话仍归入当前项目。原目录的未提交改动会保留在原处。'), h(Failure, { text: error }))
   }
-  function WorkspacePicker({ open, anchorRef, selectedId, onPick, onClose, workspaces, slots, uiWorkspace, sessionId }) {
+  function WorkspacePicker({ open, anchorRef, selectedId, onPick, onClose, workspaces, slots, uiWorkspace, sessionId, renderFactorySlot }) {
     const { data: projectHost } = useProjectHosts()
     useEffect(() => {
       const anchor = anchorRef?.current
@@ -893,14 +962,14 @@
     const items = projects.filter(w => `${w.title} ${w.path}`.toLowerCase().includes(query.trim().toLowerCase()))
     const pick = id => { const origin = sessionId && directory(sessionId).getSnapshot().data; if (origin?.currentProfile && origin.canChangeAgent) stagedAgent = { host: transport?.current ?? 'local', sourceId: sessionId, profileId: origin.currentProfile.id, model: origin.selection?.model, provider: origin.selection?.provider, at: Date.now() }; onClose(); onPick(id) }
     return h(React.Fragment, null,
-      h(HostControl, { slots, workspaces, uiWorkspace }),
+      h(HostControl, { slots, workspaces, uiWorkspace, renderFactorySlot }),
       h('button', { type: 'button', className: 'kode-trigger kode-worktree-trigger', disabled: !selectedId, 'aria-label': '在新 worktree 中创建会话', onClick: () => { onClose(); setWorktreeOpen(true) } }, h(IconPlusOutlineRegular, { size: 14 }), '新建 worktree'),
       h(WorktreeForm, { open: worktreeOpen, workspace: selectedProject ?? snapshot.items.find(row => row.workspaceId === selectedId), workspaces, onClose: () => setWorktreeOpen(false), onCreated: id => { const origin = sessionId && directory(sessionId).getSnapshot().data; if (origin?.currentProfile && origin.canChangeAgent) stagedAgent = { host: transport?.current ?? 'local', sourceId: sessionId, profileId: origin.currentProfile.id, model: origin.selection?.model, provider: origin.selection?.provider, at: Date.now() }; setWorktreeOpen(false); pick(id) } }),
-      h(Menu, { open, anchor: null, onClose, portal: true, getAnchorRect: () => anchorRef?.current?.getBoundingClientRect() ?? null, listClassName: 'kode-workspace-menu', footer: [{ id: 'create', label: '创建项目…', icon: h(IconPlusOutlineRegular, { size: 16 }) }], onSelect: () => { onClose(); setPicking(true) } },
+      h(Menu, { open, anchor: null, anchorRef, onClose, portal: true, getAnchorRect: () => anchorRef?.current?.getBoundingClientRect() ?? null, listClassName: 'kode-workspace-menu', footer: [{ id: 'create', label: '创建项目…', icon: h(IconPlusOutlineRegular, { size: 16 }) }], onSelect: () => { onClose(); setPicking(true) } },
         h('div', { className: 'kode-workspace-search' }, h(IconSearchOutlineRegular, { size: 16 }), h('input', { autoFocus: true, 'aria-label': '搜索项目', placeholder: '搜索项目', value: query, onChange: e => setQuery(e.target.value) })),
         ...items.map(w => h(MenuItemButton, { key: w.workspaceId, current: w.workspaceId === (selectedProject?.workspaceId ?? selectedId), icon: h(projectHost.current === 'local' ? IconFolderCloseRegular : RemoteComputerIcon, { size: 16 }), onSelect: () => pick(w.workspaceId) }, h('span', { className: 'kode-workspace-option' }, h('span', null, w.title === 'default-workspace' ? '默认工作区' : w.title || '默认工作区'), h('small', { title: w.path }, w.path)))),
         !items.length && h('p', { className: 'kode-menu-note' }, snapshot.phase === 'pending' ? '正在加载项目…' : '没有匹配的项目')),
-      h(ProjectFlow, { slots, workspaces, open: picking, onCancel: () => setPicking(false), onPicked: async path => { const workspace = await workspaces.create({ path }); setPicking(false); pick(workspace.workspaceId) } }),
+      h(ProjectFlow, { slots, workspaces, renderFactorySlot, open: picking, onCancel: () => setPicking(false), onPicked: async path => { const workspace = await workspaces.create({ path }); setPicking(false); pick(workspace.workspaceId) } }),
     )
   }
   const emptyWorktreeLedger = { effective_root_dir: '', settings: {}, repositories: [], supported: false }

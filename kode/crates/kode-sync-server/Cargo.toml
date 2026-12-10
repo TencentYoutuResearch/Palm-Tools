@@ -5,6 +5,7 @@ edition.workspace = true
 description = "Central session mirror and command router for kode desktop/mobile"
 
 [dependencies]
+kode-protocol = { path = "../kode-protocol" }
 kode-relay-protocol = { path = "../kode-relay-protocol" }
 anyhow = "1"
 axum = { version = "0.7", features = ["ws", "macros"] }

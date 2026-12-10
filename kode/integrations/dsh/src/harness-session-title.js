@@ -38,7 +38,7 @@ export function installHarnessTitles(ctx, backend) {
     if (!context) return
     const stop = new AbortController()
     const task = (async () => {
-      const settings = await backend.call('/api/v1/messaging/integrations', undefined, AbortSignal.any([stop.signal, AbortSignal.timeout(2500)])).catch(() => undefined)
+      const settings = await backend.call('/api/v1/messaging/integrations?delegation=false', undefined, AbortSignal.any([stop.signal, AbortSignal.timeout(2500)])).catch(() => undefined)
       if (!title.accepts() || stop.signal.aborted) return
       const value = await sampleHarnessTitle(ctx.llm, { provider: route.provider, model: route.model }, context, namingInstruction(settings), stop.signal)
       if (!stop.signal.aborted) await title.save(value, true)

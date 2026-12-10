@@ -1,0 +1,117 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
+import { registerNodesApi } from '../src/nodes-api.js'
+
+function fixture(responder) {
+  const routes = new Map()
+  const calls = []
+  registerNodesApi({
+    webServer: { register: route => { routes.set(route.path, route.handler); return () => routes.delete(route.path) } },
+    connection: { admit: req => req.role === 'anonymous' ? { rejection: {} } : { peer: { principal: { kind: req.role } } } },
+  }, {
+    call: async (path, body) => {
+      calls.push({ path, body })
+      return responder ? responder(path, body) : { ok: true }
+    },
+  })
+
+  async function request(url, { method = 'GET', body, role = 'owner' } = {}) {
+    const handler = routes.get('/api/kode/nodes')
+    const req = Readable.from(body === undefined ? [] : [JSON.stringify(body)])
+    req.method = method
+    req.url = url
+    req.role = role
+    const headers = {}
+    let payload
+    const res = {
+      statusCode: 200,
+      setHeader: (key, value) => { headers[key] = value },
+      writeHead(status, values) { this.statusCode = status; Object.assign(headers, values) },
+      end: value => { payload = Buffer.isBuffer(value) ? value : JSON.parse(value) },
+    }
+    await handler(req, res)
+    return { status: res.statusCode, headers, payload }
+  }
+
+  return { calls, request }
+}
+
+test('only host owners can list and use nodes', async () => {
+  const f = fixture()
+  for (const role of ['anonymous', 'guest']) {
+    assert.equal((await f.request('/api/kode/nodes', { role })).status, 403)
+    assert.equal((await f.request('/api/kode/nodes/dev-box/sessions', { role })).status, 403)
+  }
+  assert.equal(f.calls.length, 0)
+})
+
+test('node listing proxies the unified directory', async () => {
+  const f = fixture(() => ({ nodes: [{ node_id: 'local', is_local: true }, { node_id: 'dev-box', is_local: false, online: true }] }))
+  const list = await f.request('/api/kode/nodes')
+  assert.equal(list.status, 200)
+  assert.equal(list.payload.nodes.length, 2)
+  assert.deepEqual(f.calls, [{ path: '/api/v1/nodes', body: undefined }])
+  assert.equal((await f.request('/api/kode/nodes', { method: 'POST', body: {} })).status, 405)
+})
+
+test('node session paths are canonicalized, allowlisted and forwarded with their body', async () => {
+  const f = fixture(() => ({ sessions: [{ id: 7 }] }))
+  const node = 'node alpha:1'
+  const base = '/api/kode/nodes/' + encodeURIComponent(node)
+  assert.equal((await f.request(base + '/sessions')).status, 200)
+  assert.deepEqual(f.calls.at(-1), { path: '/api/v1/nodes/node%20alpha%3A1/sessions', body: undefined })
+
+  const history = await f.request(base + '/sessions/7/history?from=101&limit=50&after_seq=9')
+  assert.equal(history.status, 200)
+  assert.deepEqual(f.calls.at(-1), { path: '/api/v1/nodes/node%20alpha%3A1/sessions/7/history?from=101&limit=50&after_seq=9', body: undefined })
+  assert.equal((await f.request(base + '/sessions/7/transcript?limit=10')).status, 200)
+  assert.equal((await f.request(base + '/sessions/7')).status, 200)
+  assert.equal(f.calls.at(-1).path, '/api/v1/nodes/node%20alpha%3A1/sessions/7')
+
+  const command = await f.request(base + '/sessions/7/input', { method: 'POST', body: { text: 'hi' } })
+  assert.equal(command.status, 200)
+  assert.deepEqual(f.calls.at(-1), { path: '/api/v1/nodes/node%20alpha%3A1/sessions/7/input', body: { text: 'hi' } })
+  await f.request('/api/kode/nodes/dev-box/sessions', { method: 'POST', body: { backend_key: 'codex' } })
+  assert.deepEqual(f.calls.at(-1), { path: '/api/v1/nodes/dev-box/sessions', body: { backend_key: 'codex' } })
+  // An empty POST body still goes out as POST (body {} instead of undefined).
+  await f.request('/api/kode/nodes/dev-box/sessions/7/interrupt', { method: 'POST' })
+  assert.deepEqual(f.calls.at(-1), { path: '/api/v1/nodes/dev-box/sessions/7/interrupt', body: {} })
+})
+
+test('non-session and traversal paths are rejected before reaching the backend', async () => {
+  const f = fixture()
+  for (const path of [
+    '/api/kode/nodes/dev-box',
+    '/api/kode/nodes/dev-box/backends',
+    '/api/kode/nodes/dev-box/fs/list',
+    '/api/kode/nodes/dev-box/sessions/7/delete',
+    '/api/kode/nodes/dev-box/sessions/7/history/extra',
+    '/api/kode/nodes/dev-box/sessions/..%2F..%2Fbackends',
+    '/api/kode/nodes/dev-box/sessions/..',
+    '/api/kode/nodes/%2E%2E/sessions',
+    '/api/kode/nodes/dev-box/sessions/7/history?from=../../etc',
+    '/api/kode/nodes/dev-box/sessions/7/history?from=1&limit=-5',
+  ]) {
+    assert.equal((await f.request(path)).status, 400, path)
+  }
+  // GET-only ops cannot be POSTed, and POST-only ops cannot be GETted.
+  assert.equal((await f.request('/api/kode/nodes/dev-box/sessions/7/input')).status, 400)
+  assert.equal((await f.request('/api/kode/nodes/dev-box/sessions/7/history', { method: 'POST', body: {} })).status, 400)
+  assert.equal((await f.request('/api/kode/nodes', { method: 'DELETE' })).status, 405)
+  assert.equal(f.calls.length, 0)
+})
+
+test('unknown query parameters are dropped, not forwarded to the backend', async () => {
+  const f = fixture()
+  await f.request('/api/kode/nodes/dev-box/sessions/7/input?after_seq=1&bad=2', { method: 'POST', body: {} })
+  assert.equal(f.calls[0].path, '/api/v1/nodes/dev-box/sessions/7/input?after_seq=1')
+})
+
+test('a legacy backend 404 becomes an update-required 503', async () => {
+  const f = fixture(() => { throw Object.assign(new Error('missing'), { status: 404 }) })
+  const listing = await f.request('/api/kode/nodes')
+  assert.equal(listing.status, 503)
+  assert.equal(listing.payload.code, 'KODE_SERVICE_UPDATE_REQUIRED')
+  assert.equal(f.calls[0].path, '/api/v1/nodes')
+})

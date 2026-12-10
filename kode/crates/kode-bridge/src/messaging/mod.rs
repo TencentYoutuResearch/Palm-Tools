@@ -12,6 +12,7 @@ pub mod bot_prompt;
 mod agent_authority;
 mod agent_updates;
 mod extension_auth;
+mod extension_antigravity;
 mod extension_files;
 mod extension_targets;
 mod handoff;
@@ -28,7 +29,9 @@ pub use ssh::{run_stdio_tunnel, SshConfig};
 pub use ssh::Tunnel as SshTunnel;
 mod store;
 mod session_catalog;
+mod session_archive;
 mod session_visibility;
+pub mod session_lifecycle;
 pub(crate) mod session_tree;
 pub use session_visibility::filter_visible_runtime_sessions;
 pub(crate) use session_visibility::project_ctx_sessions;
@@ -85,11 +88,19 @@ pub struct Hub {
     gate: Mutex<()>,
     remote: Mutex<HashMap<String, Vec<SessionInfo>>>,
     native: Mutex<HashMap<String, crate::SessionId>>,
+    archiving: Mutex<std::collections::HashSet<Address>>,
     workspace_pending: Mutex<HashMap<String, (String, workspaces::Command, tokio::sync::oneshot::Sender<std::result::Result<serde_json::Value, String>>)>>,
     boot: String,
     stopped: AtomicBool,
     /// Wakes peer links when a workspace request is queued for them.
     link_wake: tokio::sync::Notify,
+}
+
+fn native_message_input(message: &Message) -> String {
+    let hint = if message.in_reply_to.is_none() && !message.source.session_id.starts_with("kode:notice:") {
+        format!("\n\nIf this message assigns you work, complete it directly without delegating the same work again. Reply with kode_sessions_send using in_reply_to={}. Start a final completion report with “状态：完成” or “Status: complete”.", message.id)
+    } else { String::new() };
+    format!("[Session message {} from {}/{}]\n{}{hint}", message.id, message.source.node_id, message.source.session_id, native_message_body(message))
 }
 
 fn native_message_body(message: &Message) -> std::borrow::Cow<'_, str> {
@@ -108,6 +119,11 @@ fn native_message_body(message: &Message) -> std::borrow::Cow<'_, str> {
 }
 
 impl Hub {
+    /// Crate-internal peer controls used by the unified host registry/API.
+    pub fn managed_peers(&self) -> Vec<Peer> { self.peers() }
+    pub(crate) fn unregister_peer(&self, node: &str) -> Result<()> { self.remove_peer(node) }
+    pub(crate) fn register_peer(self: &Arc<Self>, peer: Peer) -> Result<()> { self.add_peer(peer) }
+
     pub fn open(config: Config, ctx: &Arc<crate::Ctx>) -> Result<Arc<Self>> {
         let home = std::env::var_os("KODE_AGENT_HUB_HOME").map(PathBuf::from).or_else(dirs::home_dir).ok_or_else(||anyhow::anyhow!("Host home unavailable"))?;
         Self::open_with_agent_home(config, ctx, home)
@@ -149,6 +165,7 @@ impl Hub {
             gate: Mutex::new(()),
             remote: Mutex::new(HashMap::new()),
             native: Mutex::new(HashMap::new()),
+            archiving: Mutex::new(std::collections::HashSet::new()),
             workspace_pending: Mutex::new(HashMap::new()),
             boot: uuid::Uuid::new_v4().to_string(),
             stopped: AtomicBool::new(false),
@@ -188,6 +205,28 @@ impl Hub {
                     Ok(Ok(_)) => {}
                 }
                 tokio::time::sleep(worktrees::MAINTENANCE_INTERVAL).await;
+            }
+        });
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            // Archive and release idle sessions in the background, as the
+            // lifecycle settings allow (disabled settings plan no work).
+            tokio::time::sleep(session_lifecycle::MAINTENANCE_DELAY).await;
+            while let Some(hub) = weak.upgrade().filter(|hub| !hub.stopped.load(Ordering::Relaxed)) {
+                let pass = hub.clone();
+                match tokio::task::spawn_blocking(move || session_lifecycle::maintain(&pass)).await {
+                    Ok(Ok(Some(result))) => {
+                        if let Some(ctx) = hub.ctx.upgrade() {
+                            let effects = result["effects"].as_array().cloned().unwrap_or_default();
+                            session_lifecycle::release_processes(&ctx, &effects).await;
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(e)) => tracing::warn!(error=%e,"session lifecycle maintenance failed"),
+                    Err(e) => tracing::warn!(error=%e,"session lifecycle maintenance panicked"),
+                }
+                drop(hub);
+                tokio::time::sleep(session_lifecycle::MAINTENANCE_INTERVAL).await;
             }
         });
         for peer in self
@@ -232,7 +271,11 @@ impl Hub {
     async fn workspace(self: &Arc<Self>, node: &str, command: workspaces::Command) -> Result<serde_json::Value> {
         if node == self.node_id() || node.is_empty() { return workspaces::execute(self.clone(), command).await }
         if !self.peers().iter().any(|peer| peer.node_id == node) { bail!("unknown workspace execution node") }
-        let timeout = std::time::Duration::from_secs(if matches!(command, workspaces::Command::AgentConfiguration) { 5 } else { 15 });
+        let timeout = std::time::Duration::from_secs(match command {
+            workspaces::Command::AgentConfiguration | workspaces::Command::DelegationConfiguration { .. } => 5,
+            workspaces::Command::ArchiveSession { .. } => 35,
+            _ => 15,
+        });
         let id = uuid::Uuid::new_v4().to_string();
         let (send, receive) = tokio::sync::oneshot::channel();
         { let mut pending = self.workspace_pending.lock(); if pending.len() >= 32 { bail!("too many workspace requests") }; pending.insert(id.clone(), (node.into(), command, send)); }
@@ -288,10 +331,13 @@ impl Hub {
         Ok(all)
     }
     pub(super) fn send(&self, source: &str, req: SendRequest) -> Result<Message> {
-        self.send_with_images(source, req, vec![])
+        self.send_with_images(source, req, vec![], false)
+    }
+    pub(super) fn send_assignment(&self, source: &str, req: SendRequest) -> Result<Message> {
+        self.send_with_images(source, req, vec![], true)
     }
 
-    fn send_with_images(&self, source: &str, req: SendRequest, images: Vec<serde_json::Value>) -> Result<Message> {
+    fn send_with_images(&self, source: &str, req: SendRequest, images: Vec<serde_json::Value>, managed: bool) -> Result<Message> {
         if !integrations::settings(self)?.messaging_enabled {bail!("Session communication is disabled in Kode settings")}
         let _guard = self.gate.lock();
         if !valid_id(&req.target.node_id)
@@ -321,6 +367,9 @@ impl Hub {
                 .any(|p| p.node_id == req.target.node_id)
         {
             bail!("unknown peer")
+        }
+        if self.archiving.lock().contains(&req.target) {
+            bail!("Target session is being archived; refresh before sending more work")
         }
         let mut hop_count = 0;
         if let Some(reply) = &req.in_reply_to {
@@ -375,7 +424,7 @@ impl Hub {
             },
             detail: None,
         };
-        self.store.insert(m)
+        self.store.insert_message(m, managed)
     }
     fn receive(&self, peer: &str, mut m: Message) -> Result<Message> {
         let _guard = self.gate.lock();
@@ -401,6 +450,9 @@ impl Hub {
         }
         if !self.store.sessions()?.iter().any(|s| s.address == m.target) {
             bail!("unknown target session")
+        }
+        if self.archiving.lock().contains(&m.target) {
+            bail!("Target session is being archived; refresh before sending more work")
         }
         match kode_protocol::transition_message(
             &m.status,
@@ -449,6 +501,7 @@ impl Hub {
     fn claim_for_runtime(&self, session: &str, queued_messages: bool) -> Result<Vec<Message>> {
         let _guard = self.gate.lock();
         self.store.heartbeat(session)?;
+        if self.archiving.lock().contains(&Address { node_id: self.node_id().into(), session_id: session.into() }) { return Ok(vec![]); }
         let mut pending = Vec::new();
         for mut m in self.store.inbox(session)? {
             if m.target.node_id == self.node_id()
@@ -614,10 +667,7 @@ impl Hub {
                 continue;
             }
             if let Some(m) = self.claim(&sid)?.first() {
-                let text = format!(
-                    "[Session message {} from {}/{}]\n{}",
-                    m.id, m.source.node_id, m.source.session_id, native_message_body(m)
-                );
+                let text = native_message_input(m);
                 match crate::submit_text_input(&ctx, id, &text).await {
                     Ok(()) => {
                         self.settle(
@@ -644,7 +694,7 @@ impl Hub {
             if !ctx.runtimes.available("gui") || crate::pending_interaction(&ctx,id).is_some(){continue}
             let sid=format!("kode:runtime:gui:{id}");
             if let Some(message)=self.claim(&sid)?.first(){
-                let text=format!("[Session message {} from {}/{}]\n{}",message.id,message.source.node_id,message.source.session_id,native_message_body(message));
+                let text = native_message_input(&message);
                 let result=ctx.runtimes.command(id,"input",serde_json::json!({"text":text}),&message.id).await;
                 self.settle(&sid,&message.id,if result.is_ok(){Status::Accepted}else{Status::Uncertain},Some(if result.is_ok(){"submitted to runtime; processing is not confirmed"}else{"runtime submission unconfirmed; do not automatically retry"}.into()))?;
             }

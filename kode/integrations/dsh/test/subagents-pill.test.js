@@ -6,6 +6,14 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { sessionTreeLinks } from '../src/messaging-api.js'
 
 function createHarness({ historyEvents = [], devices = [], sessions = [], links = [], localSessions = {}, running = {}, sessionStatuses = new Map() } = {}) {
+  // Unified node directory fixture: one local node, relay-cloud remote nodes.
+  const nodeDirectory = () => [
+    { node_id: 'self-dev', display_name: 'Local', is_local: true, online: true, preferred_transport: 'local', transports: { local: true } },
+    ...devices.filter(d => d.device_id !== 'self-dev').map(d => ({
+      node_id: d.device_id, display_name: d.name, is_local: false, online: d.online,
+      preferred_transport: 'cloud', transports: { cloud: { kind: 'account_relay', device_id: d.device_id } },
+    })),
+  ]
   const opened = []
   let plugin
   const stateMap = new Map()
@@ -93,10 +101,11 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
           if (String(url).includes('/api/kode/account/status')) {
             return { ok: true, json: async () => ({ account_name: 'Alice', connected: true, backends: [{ id: 'b1', kind: 'account_relay', active: true }] }) }
           }
-          if (String(url).includes('/api/kode/devices')) {
-            if (body?.action === 'devices') return { ok: true, json: async () => ({ self_device_id: 'self-dev', devices }) }
-            if (body?.action === 'sessions') return { ok: true, json: async () => ({ sessions }) }
-            if (body?.action === 'history') return { ok: true, json: async () => ({ events: historyEvents }) }
+          if (String(url).startsWith('/api/kode/nodes')) {
+            const path = String(url).split('?')[0]
+            if (path === '/api/kode/nodes') return { ok: true, json: async () => ({ nodes: nodeDirectory() }) }
+            if (path.endsWith('/sessions')) return { ok: true, json: async () => ({ sessions }) }
+            if (path.includes('/history')) return { ok: true, json: async () => ({ events: historyEvents }) }
             return { ok: true, json: async () => ({ accepted: true }) }
           }
           if (String(url).includes('/api/kode/session-tree')) return { ok: true, json: async () => ({ links }) }

@@ -30,6 +30,7 @@
 kode/
 ├── crates/
 │   ├── kode-core/       PTY、Session、Config、cost、model alias、CoreEvent
+│   ├── kode-protocol/   kode.json/v1 唯一协议源码:L1 信封/握手/control、L2 状态机/游标、Schema 基线守卫
 │   ├── kode-bridge/     纯 axum HTTP/WS bridge、协议路由、语义事件解析、headless bridge bin
 │   ├── kode-sync-server/中心化 session 镜像、一次性绑定、在线命令路由
 │   ├── kode-relay/      多账号内存中继:账号 token 鉴权、按租户隔离、手机在看才同步
@@ -40,12 +41,23 @@ kode/
 │   ├── gui/             当前桌面主线:Tauri 2 后端 + Svelte 5/xterm.js 前端
 │   ├── mobile/          Flutter 手机/桌面伴侣
 │   └── specops/         TypeScript/Bun SpecOps sidecar + Web console
+├── packages/
+│   └── extension-sdk/   @kode/extension-sdk:hello()/schema()/events() 的 TS 消费端契约
 ├── docs/                DESIGN、UX contract、smoke 脚本等文档
 ├── deploy/              remote memory bridge 构建/部署脚本
 └── .specops/specs/      roadmap、协议、memory、SpecOps 规范
 ```
 
 Cargo workspace 只包含 Rust crate 和 `apps/gui/src-tauri`。`apps/mobile`、`apps/specops` 是独立 Flutter / pnpm 项目。
+
+## JSON 协议栈规范(`kode.json/v1`)
+
+唯一权威:[`.specops/specs/json-protocol-stack.md`](./.specops/specs/json-protocol-stack.md) + `crates/kode-protocol`;已发布 Schema 基线 `crates/kode-protocol/schema/released.schema.json`。所有 L3 业务端点(`remote-protocol.md` / `cloud-sync-protocol.md` / `account-relay-protocol.md`)只描述自己的业务与鉴权模型,L1/L2 公共契约一律以协议栈 spec 为准。**四条硬规则**:
+
+1. **只增不破、单一源码**:新增/变更任何 JSON 实时流、握手、控制帧、领域状态枚举必须定义在 `crates/kode-protocol` 并纳入 `ProtocolCatalog`(新增字段只能可选/`#[serde(default)]`),`cargo test -p kode-protocol` 的 `current_schema_is_backwards_compatible_with_released_baseline` 必须通过;禁止在业务 crate 私造信封、私抄 `CloudEnvelope`/`AgentEnvelope` 或手拼 `connection.hello`(统一用 `ProtocolHello` builder 与 `into_value_with`/`merge_hello_into_value`,控制帧用 `STREAM_*_EVENT`/`CONNECTION_HELLO_EVENT` 常量)。
+2. **不许静默丢帧**:所有 `tokio::sync::broadcast` / SSE 订阅点严禁 `RecvError::Lagged(_) => continue`;必须走 `kode_protocol::StreamTracker` + `stream.missed`(`MissedPayload`,带 `snapshot_seq` 与可用快照)+ 周期 `stream.heartbeat`(`HeartbeatPayload`),消费端按 `snapshot_floor` 丢弃过期帧。代码级守卫见 `crates/kode-protocol/tests/protocol_guardrails.rs`。
+3. **消费端序号优先**:GUI / Mobile / DSH / Extension 必须优先用 `after_seq` + `StreamTracker` 做水位与历史补拉;不得新增仅靠毫秒 `from` 或忽略 `seq` 的新路径。旧 host 降级分支必须带 `legacy_fallback = "..."` 的轻量 `tracing` 观测标记,便于观测清零后退役。
+4. **豁免边界**:仅 PTY 二进制热路径(`pty_bytes` / `shell.pty_bytes`,不消耗语义 `seq`、不进 JSON 协议栈)与第三方外部协议适配层(企业微信 AI Bot 官方长连接、MCP JSON-RPC 2.0 over stdio 等,外部 wire 不变)豁免;豁免仅限外部边界,进入/离开 `kode-bridge` 的内部协议面仍按上述规则。
 
 ## 关键模块
 
@@ -212,7 +224,7 @@ flutter test
 2. 改模块前读对应文件顶部 `//!` / 注释;这个项目把很多“为什么”写在那里。
 3. 改默认配置、启动参数、backend 行为必须加回归测试。
 4. 改 GUI 交互要跑 `pnpm check`,有条件就用真实 GUI 目视验证。
-5. 改 bridge / remote / mobile 协议要对照 `remote-protocol.md`,并补 REST/WS 测试。
+5. 改 bridge / remote / mobile 协议先以 [`.specops/specs/json-protocol-stack.md`](./.specops/specs/json-protocol-stack.md) 为 L1/L2 唯一权威(信封、`ProtocolHello`、`StreamTracker`、`after_seq`、Schema 兼容),L3 业务端点再对照各自 spec(`remote-protocol.md` / `cloud-sync-protocol.md` / `account-relay-protocol.md`),并补 REST/WS 测试与 `cargo test -p kode-protocol` 守卫。
 6. 改 memory 要保持 append-only + review queue 模型,不要绕过审核。
 7. SSH/网络测试 fixture 只用 `example.com` / `.example` 保留域名、RFC 5737 测试网段和虚构用户/路径;不要把个人主机名、内网域名、真实 IP 或本机用户目录带入测试。
 
@@ -224,6 +236,8 @@ flutter test
 - 不要把 backend 行为重新写死成 `if key == "codebuddy"` 这类分支;优先走 config / `McpSetupSpec` / `Backend` 枚举。
 - 不要用普通 `tracing::info!` 往 stderr 打会污染 PTY 的日志路径;需要日志时确认 GUI/TUI 的日志策略。
 - 不要让 PTY 字节逐字节穿 Tauri emit。
+- 不要在业务 crate 私造 JSON 信封/控制帧字面量或手拼 `connection.hello`;统一走 `crates/kode-protocol`(见「JSON 协议栈规范」)。
+- 不要写 `RecvError::Lagged(_) => continue` 或新增仅靠 `from` 毫秒游标、忽略 `seq` 的消费端路径。
 
 ## 同步说明
 

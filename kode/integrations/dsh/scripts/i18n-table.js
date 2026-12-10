@@ -127,7 +127,30 @@ export async function templateDisplayTexts() {
   return rows
 }
 
-function coverage(table, entries, assets = []) {
+const DEPLOY_FILES = ['src/remote-deploy.js', 'src/remote-install.mjs', 'src/project-hosts.js']
+/** Host-side SSH deploy progress messages and errors reach the Client as job
+ * steps / error.message; the h wrapper translates them by exact dictionary key,
+ * so the source strings stay untouched and the table owns the translations. */
+export async function deployDisplayTexts() {
+  const rows = []
+  const seen = new Set()
+  for (const file of DEPLOY_FILES) {
+    const source = (await readFile(new URL(`../${file}`, import.meta.url), 'utf8'))
+      .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
+    for (const match of source.matchAll(/'([^'\\\n]*[一-鿿][^'\\\n]*)'|"([^"\\\n]*[一-鿿][^"\\\n]*)"/g)) {
+      const text = match[1] ?? match[2]
+      if (!text || text.includes('${') || text.length > 120 || text.includes('{"step"') || seen.has(text)) continue
+      seen.add(text); rows.push({ file, text })
+    }
+    // Progress messages embedded in printf('{"step":...,"message":"…"}') output.
+    for (const match of source.matchAll(/"message":"([^"]*[一-鿿][^"]*)"/g)) {
+      if (!seen.has(match[1])) { seen.add(match[1]); rows.push({ file, text: match[1] }) }
+    }
+  }
+  return rows
+}
+
+function coverage(table, entries, assets = [], deploy = []) {
   const keys = new Set(Object.keys(table.messages))
   const missingAssets = assets.filter(row => !keys.has(row.text))
   const remaining = new Map(), excluded = new Map()
@@ -138,7 +161,8 @@ function coverage(table, entries, assets = []) {
     rows.push(entry)
     bucket.set(entry.text, rows)
   }
-  return { remaining, excluded, keys, assets, missingAssets }
+  const missingDeploy = deploy.filter(row => !keys.has(row.text))
+  return { remaining, excluded, keys, assets, missingAssets, deploy, missingDeploy }
 }
 
 function cell(text) {
@@ -212,6 +236,7 @@ function coverageDoc(table, data) {
     `- 需人工判断的中文字符串：**${data.excluded.size}** 条（出现 ${occurrences(excludedFiles)} 次）`,
     `- 其中仍是模板串（\`\${…}\`）：**${templates.length}** 条（出现 ${[...templateFiles.values()].reduce((n, rows) => n + rows.length, 0)} 次）`,
     `- 伙伴模板资产展示文案：**${data.assets.length}** 条（未入字典 ${data.missingAssets.length} 条）`,
+    `- SSH 部署进度/错误文案：**${data.deploy.length}** 条（未入字典 ${data.missingDeploy.length} 条）`,
     '',
     '## 收录规则',
     '',
@@ -254,6 +279,12 @@ function coverageDoc(table, data) {
     '`persona`、`instructions`、`cron` 与 Host 数据不是界面文案。`i18n:check` 会拒绝新增模板时漏配翻译。',
     '', '| 字段 | 文案 | 状态 |', '| --- | --- | --- |')
   for (const row of data.assets) lines.push(`| ${row.field} | ${cell(row.text)} | ${data.keys.has(row.text) ? '已收录' : '**未收录**'} |`)
+  lines.push('', '## SSH 部署进度与错误文案', '',
+    '`src/remote-deploy.js` / `src/remote-install.mjs` / `src/project-hosts.js` 的进度 message 与错误',
+    '字符串经事件流到 Client，作为 `job.steps[].message` / `error.message` 在 children 路径显示。',
+    'Host 字符串保持原样（协议/日志/测试契约不变），只在字典里精确命中翻译；`i18n:check` 会拒绝漏配。',
+    '', '| 文件 | 文案 | 状态 |', '| --- | --- | --- |')
+  for (const row of data.deploy) lines.push(`| ${row.file} | ${cell(row.text)} | ${data.keys.has(row.text) ? '已收录' : '**未收录**'} |`)
   lines.push('', '## 不属于 Client 字典的文案（走查边界）', '',
     '以下文案不经过 `h` / `kodeT`，因此不随界面语言切换；改动它们属于独立的协议或',
     'Host 侧本地化工作，不应塞进 `messages.json`。',
@@ -276,7 +307,7 @@ if (import.meta.main) {
   const command = process.argv[2] ?? 'check'
   const table = await readTable()
   const entries = command === 'dictionaries' ? [] : await scanChinese()
-  const data = coverage(table, entries, await templateDisplayTexts())
+  const data = coverage(table, entries, await templateDisplayTexts(), await deployDisplayTexts())
   const problems = check(table)
   if (command === 'check') {
     // The readable artifacts are generated; a stale table is as wrong as a
@@ -289,6 +320,7 @@ if (import.meta.main) {
       if (actual !== expected) problems.push(`${fileURLToPath(path)} is stale; run ${regenerate}`)
     }
     for (const row of data.missingAssets) problems.push(`assets/bot-templates.json ${row.field}: "${row.text}" has no dictionary row`)
+    for (const row of data.missingDeploy) problems.push(`${row.file}: deploy copy "${row.text}" has no dictionary row`)
     // Every explicit kodeT key must have a row, otherwise it silently falls
     // back to the Chinese source string instead of translating.
     for (const file of clientFiles) {

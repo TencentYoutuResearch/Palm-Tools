@@ -39,13 +39,13 @@ const GENERIC_TITLES: &[&str] = &[
 ];
 
 #[derive(Clone, Debug)]
-struct CallerCtx {
-    session_id: String,
-    runtime: String,
-    runtime_id: Option<u64>,
-    cwd: Option<String>,
-    backend_key: Option<String>,
-    permission_mode: Option<String>,
+pub(super) struct CallerCtx {
+    pub(super) session_id: String,
+    pub(super) runtime: String,
+    pub(super) runtime_id: Option<u64>,
+    pub(super) cwd: Option<String>,
+    pub(super) backend_key: Option<String>,
+    pub(super) permission_mode: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -361,12 +361,12 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
         json!({"name":"kode_node_backends","description":"List available agent backends on a node.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1}},"required":["node_id"]}}),
         json!({"name":"kode_node_sessions_list","description":"List sessions on a node.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1}},"required":["node_id"]}}),
         json!({"name":"kode_node_session_read","description":"Read the transcript of a node session.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1},"session_id":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":0}},"required":["node_id","session_id"]}}),
-        json!({"name":"kode_node_session_send","description":"Send text to a node session.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1},"session_id":{"type":"string","minLength":1},"text":{"type":"string","minLength":1}},"required":["node_id","session_id","text"]}}),
+        json!({"name":"kode_node_session_send","description":"Send text to a node session.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1},"session_id":{"type":"string","minLength":1},"text":{"type":"string","minLength":1},"approval_id":{"type":"string","description":"Approved policy ticket id for step-up replay"}},"required":["node_id","session_id","text"]}}),
         json!({"name":"kode_node_session_interrupt","description":"Interrupt a node session.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1},"session_id":{"type":"string","minLength":1}},"required":["node_id","session_id"]}}),
         json!({"name":"kode_nodes_list","description":"List local, direct, SSH and cloud nodes available for session dispatch.","inputSchema":{"type":"object","properties":{}}}),
         json!({
             "name": "kode_sessions_create",
-            "description": "Create and dispatch a worker session in a target project directory (in native TUI or DSH), optionally linking it to a bot task item and delivering its initial assignment.",
+            "description": "Create and assign a worker session in a target project directory (TUI or DSH). Before starting a direct user task that could fit a role (for example, bug diagnosis), read the current delegationTrigger rule in kode_sessions_list. Follow it even if the user did not ask for a new session. Use role_id for a matching enabled role. Handle peer assignments and replies directly without dispatching the same work again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -382,6 +382,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                     "reasoning_effort": {"type":"string","description":"Optional supported reasoning effort for the selected model"},
                     "permission_mode": {"type": "string", "enum": ["plan", "default", "acceptEdits", "bypassPermissions"]},
                     "task_id": {"type": "string", "description": "Optional bot_tasks id to bind so turns, questions, and exit are automatically reported back"},
+                    "approval_id": {"type": "string", "description": "Approved policy ticket id for step-up replay"},
                     "runtime": {"type": "string", "enum": ["tui", "dsh"], "description": "Target runtime surface: 'tui' for native Kode terminal tab or 'dsh' for structured chat view (defaults to caller's active runtime)"},
                     "worktree": {
                         "description": "Run the new session in its own Kode-managed git worktree of the target repository (true, or options). The worktree is locked to the session and tracked until merged back and cleaned up.",
@@ -501,6 +502,10 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                         "due": {"type": "string", "description": "Due date YYYY-MM-DD or ISO time; 'none' clears it."},
                         "due_hours": {"type": "number", "minimum": 0},
                         "link_session": {"type": "string", "description": "Session id of the conversation doing this task."},
+                        "link_node_id": {"type": "string", "description": "Node id when link_session lives on another device."},
+                        "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Other task ids that must be done first (DAG; cycles rejected)."},
+                        "trace_id": {"type": "string", "description": "Inherit an existing end-to-end trace id."},
+                        "parent_task_id": {"type": "string"},
                         "unlink_session": {"type": "boolean"}
                     },
                     "additionalProperties": false
@@ -522,7 +527,8 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                                 "type": "object",
                                 "properties": {
                                     "title": {"type": "string"},
-                                    "detail": {"type": "string"}
+                                    "detail": {"type": "string"},
+                                    "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Task ids this step waits for; approval creates the DAG."}
                                 },
                                 "required": ["title"],
                                 "additionalProperties": false
@@ -576,6 +582,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
         ]);
     }
 
+    tools.extend(super::orchestration_tools::definitions(has_bot));
     tools
 }
 
@@ -587,7 +594,8 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
     let bridge_ctx = ctx(&hub)?;
     let has_bot = owner_bot(&hub, &bridge_ctx, &caller).is_some();
     let mut tools = tool_definitions(has_bot);
-    let roles = delegation_roles::catalog(&hub)?;
+    // The tool list stays available when the controlling Host is offline.
+    let roles = delegation_roles::catalog(&hub).await.unwrap_or_default();
     if !roles.is_empty() {
         if let Some(create) = tools.iter_mut().find(|tool| tool["name"] == "kode_sessions_create") {
             create["inputSchema"]["properties"]["role_id"]["description"] = json!(format!(
@@ -599,15 +607,31 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
     Ok(Json(json!({ "tools": tools })))
 }
 
-/// `GET /api/v1/messaging/session-tools/catalog`: workspaces, enabled agents, and naming policy.
+/// `GET /api/v1/messaging/session-tools/catalog`: workspaces, enabled agents, and session policies.
 pub(super) async fn catalog(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Result<Json<Value>> {
     let _caller = resolve_caller(&hub, &headers, None)?;
-    Ok(Json(json!({
+    let settings = integrations::settings(&hub)?;
+    let (agents, roles, prompt) = tokio::join!(
+        agent_catalog(&hub),
+        delegation_roles::catalog(&hub),
+        settings.delegation_trigger(&hub)
+    );
+    let mut value = json!({
         "workspaces": workspace_catalog(&hub),
-        "agentConfigurations": agent_catalog(&hub).await,
-        "delegationRoles": delegation_roles::catalog(&hub)?,
-        "sessionNaming": crate::session_naming::naming_rule(Some(&integrations::settings(&hub)?.session_naming_prompt)),
-    })))
+        "agentConfigurations": agents,
+        "sessionNaming": crate::session_naming::naming_rule(Some(&settings.session_naming_prompt)),
+    });
+    match (roles, prompt) {
+        (Ok(roles), Ok(prompt)) => {
+            value["delegationRoles"] = json!(roles);
+            value["delegationTrigger"] = json!({ "prompt": prompt });
+        }
+        _ => {
+            value["delegationRoles"] = json!([]);
+            value["delegationRolesError"] = json!("Cannot read delegation settings from the controlling Kode backend; retry before selecting a role.");
+        }
+    }
+    Ok(Json(value))
 }
 
 /// `POST /api/v1/messaging/session-tools/call`: execute a session orchestration or bot tool.
@@ -619,11 +643,63 @@ pub(super) async fn call(
     let caller = resolve_caller(&hub, &headers, req.caller_session.as_deref())?;
     let bridge_ctx = ctx(&hub)?;
     let bot = owner_bot(&hub, &bridge_ctx, &caller);
-    let args = if req.arguments.is_null() {
+    let mut args = if req.arguments.is_null() {
         json!({})
     } else {
         req.arguments
     };
+
+    // P2.2: device × workspace × action gate runs before any mutating tool.
+    if matches!(req.name.as_str(), "kode_sessions_create" | "kode_node_session_send") {
+        let node = args["node_id"].as_str().filter(|s| !s.is_empty()).unwrap_or("local");
+        let workspace = args["workspace"]
+            .as_str()
+            .or_else(|| args["cwd"].as_str())
+            .unwrap_or_default();
+        match super::orchestration_tools::gate(
+            &hub,
+            bot.as_ref(),
+            node,
+            workspace,
+            &req.name,
+            args["permission_mode"].as_str(),
+            args.clone(),
+        )? {
+            super::orchestration_tools::GateOutcome::Ticket(ticket) => return Ok(Json(ticket)),
+            super::orchestration_tools::GateOutcome::Allow {
+                effective_permission: Some(eff),
+            } if req.name == "kode_sessions_create" => {
+                let explicit = args["permission_mode"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(req_mode) = explicit {
+                    let req_norm = normalize_permission_alias(req_mode);
+                    let eff_norm = normalize_permission_alias(&eff);
+                    if permission_rank(req_norm) > permission_rank(eff_norm) {
+                        return Err(forbidden(format!(
+                            "permission escalation refused: requested {req_mode} exceeds policy ceiling {eff}"
+                        )));
+                    }
+                } else if let Some(map) = args.as_object_mut() {
+                    map.insert("permission_mode".into(), json!(eff));
+                }
+            }
+            super::orchestration_tools::GateOutcome::Allow { .. } => {}
+        }
+    }
+    if let Some(value) = super::orchestration_tools::call(
+        &hub,
+        &bridge_ctx,
+        &caller,
+        bot.as_ref(),
+        &req.name,
+        &args,
+    )
+    .await?
+    {
+        return Ok(Json(value));
+    }
 
     let result = match req.name.as_str() {
         "kode_nodes_list" => json!({"nodes":crate::node_directory::list_public_nodes(&bridge_ctx, Some(&hub)).await}),
@@ -968,18 +1044,46 @@ async fn exec_sessions_create(
                 text("permission_mode")
             )?);
         }
-        if let Some(cwd) = [text("cwd"), text("workspace")]
-            .into_iter()
-            .flatten()
-            .find(|p| std::path::Path::new(p).is_absolute())
-        {
+        // A workspace name/id is resolved against the *target node's* registry
+        // so a cross-device session always starts in an absolute remote cwd.
+        let workspace = text("workspace").or_else(|| text("cwd"));
+        let remote_cwd = match workspace {
+            Some(name) if !std::path::Path::new(name).is_absolute() => {
+                match crate::node_directory::list_node_workspaces(bridge_ctx, Some(hub), node).await {
+                    Ok((_, value)) => super::orchestration_tools::resolve_remote_cwd(&value, name),
+                    Err(e) => {
+                        tracing::debug!(error = %e, legacy_fallback = "remote_workspace.unavailable", "workspace catalog unavailable on target node");
+                        None
+                    }
+                }
+            }
+            other => other.map(str::to_owned),
+        };
+        if let Some(cwd) = remote_cwd {
             payload["cwd"] = json!(cwd);
         }
         if let Some(model) = text("model") {
             payload["model"] = json!(model);
         }
+        let trace_id = args["trace_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(tasks::new_trace_id);
+        // Only opt-in calls carry the trace on the wire: legacy remote create
+        // responses stay byte-for-byte identical for old consumers.
+        let traced = args["task_id"].as_str().is_some() || args["trace_id"].as_str().is_some();
+        if traced {
+            payload["trace_id"] = json!(trace_id);
+        }
+        // A fresh trace id is minted per attempt, so it must not participate in
+        // the idempotency fingerprint (retries would otherwise 409).
+        let mut fingerprint_payload = payload.clone();
+        if let Some(obj) = fingerprint_payload.as_object_mut() {
+            obj.remove("trace_id");
+        }
         let fingerprint = store::digest(
-            &json!({"node_id":node,"parameters":payload,"cwd":text("cwd")}).to_string(),
+            &json!({"node_id":node,"parameters":fingerprint_payload,"cwd":text("cwd"),"workspace":text("workspace")}).to_string(),
         );
         if let Some(result) = cached_create(hub, &state_key, &fingerprint)? {
             return Ok(result);
@@ -988,7 +1092,22 @@ async fn exec_sessions_create(
             crate::node_directory::create_remote_session(bridge_ctx, Some(hub), node, payload)
                 .await
                 .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
-        let response = json!({"ok":true,"remote":true,"node_id":node.node_id,"transport":node.preferred_transport,"session":created});
+        let mut response = json!({"ok":true,"remote":true,"node_id":node.node_id,"transport":node.preferred_transport,"session":created});
+        if traced {
+            let bound_task = super::orchestration_tools::bind_remote_task(
+                hub,
+                &args,
+                &node.node_id,
+                &node.preferred_transport,
+                &response["session"],
+                &trace_id,
+            );
+            response["trace_id"] = json!(trace_id);
+            response["task_id"] = json!(bound_task);
+            if bound_task.is_some() {
+                response["session_node_id"] = json!(node.node_id);
+            }
+        }
         hub.ext.store.set_state(
             &state_key,
             &json!({"fingerprint":fingerprint,"status":"completed","result":response}),
@@ -1027,7 +1146,7 @@ async fn exec_sessions_create(
         let role = if let Some(snapshot) = pinned {
             serde_json::from_value::<delegation_roles::Role>(snapshot.clone()).map_err(anyhow::Error::from)?
         } else {
-            delegation_roles::enabled(hub)?.into_iter().find(|role| role.id == *id)
+            delegation_roles::enabled(hub).await?.into_iter().find(|role| role.id == *id)
                 .ok_or_else(|| bad("delegation role is disabled or no longer exists"))?
         };
         let mut model = role.model.clone();
@@ -1103,6 +1222,56 @@ async fn exec_sessions_create(
         if existing.bot != bot_owner.id {
             return Err(forbidden("cannot link a task belonging to another bot"));
         }
+    }
+
+    // Per-parent (or bot) concurrency cap. The queued envelope has exactly the
+    // shape `kode_dispatch_task` writes, so the existing bot task board and
+    // `scheduler::tick` retry it — no second scheduler is introduced.
+    let (policy, admission) = crate::messaging::session_lifecycle::admission_for_parent(hub, &caller.session_id);
+    if admission == crate::messaging::session_lifecycle::Admission::Queue {
+        let trace_id = tasks::new_trace_id();
+        let request = json!({
+            "title": title,
+            "task": task_text,
+            "backend": backend_key,
+            "workspace": cwd_str,
+            "permission_mode": permission_mode,
+            "idempotency_key": idempotency_key,
+            "trace_id": trace_id,
+        });
+        let envelope = json!({
+            "state": "queued",
+            "reason": "session_lifecycle_max_children",
+            "attempts": 1,
+            "next_retry_at": crate::now_ms().saturating_add(60_000),
+            "constraints": {},
+            "request": request,
+            "decision": {"reasons": ["父会话在线子会话已达并发上限"]},
+            "trace_id": trace_id,
+            "parent_session_id": caller.session_id,
+            "max_children": policy.max_children,
+        });
+        let mut result = json!({
+            "status": "queued",
+            "reason": "session_lifecycle_max_children",
+            "dispatch": envelope,
+            "retry_via": "kode_dispatch_task",
+            "max_children": policy.max_children,
+        });
+        if let Some(bot_owner) = bot {
+            let record = super::tasks::upsert(hub, super::tasks::Input {
+                bot: Some(bot_owner.id.clone()),
+                title: Some(title.clone()),
+                detail: Some(task_text.into()),
+                status: Some("waiting".into()),
+                reason: Some("父会话并发上限，等待现有调度队列".into()),
+                payload: Some(json!({"dispatch": envelope, "trace_id": trace_id})),
+                trace_id: Some(trace_id),
+                ..Default::default()
+            })?;
+            result["task_id"] = json!(record.id);
+        }
+        return Ok(result);
     }
 
     let mut identity = json!({
@@ -1287,6 +1456,7 @@ async fn exec_sessions_create(
                 session: Some(tasks::SessionRef {
                     runtime: actual_runtime.to_owned(),
                     session_id: adopt_key.clone(),
+                    node_id: None,
                 }),
                 ..Default::default()
             },
@@ -1321,7 +1491,7 @@ async fn exec_sessions_create(
         caller.session_id,
     );
     let msg_key = format!("create-{}", &store::digest(&state_key)[..32]);
-    let message = hub.send(
+    let message = hub.send_assignment(
         &caller.session_id,
         SendRequest {
             source: Some(caller.session_id.clone()),
@@ -1510,6 +1680,7 @@ fn exec_bot_task_update(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Valu
             tasks::SessionRef {
                 runtime: rt.to_owned(),
                 session_id: sid.to_owned(),
+                node_id: args["link_node_id"].as_str().map(str::to_owned).filter(|s| !s.is_empty()),
             }
         });
     let record = tasks::upsert(
@@ -1525,6 +1696,11 @@ fn exec_bot_task_update(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Valu
             due,
             session,
             unlink: args["unlink_session"].as_bool().unwrap_or(false),
+            depends_on: args["depends_on"].as_array().map(|items| {
+                items.iter().filter_map(|v| v.as_str().map(str::to_owned)).take(32).collect()
+            }),
+            trace_id: args["trace_id"].as_str().map(str::to_owned),
+            parent_task_id: args["parent_task_id"].as_str().map(str::to_owned),
             ..Default::default()
         },
     )?;
@@ -1556,6 +1732,7 @@ fn exec_bot_plan_propose(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Val
             Some(json!({
                 "title": t,
                 "detail": s["detail"].as_str().unwrap_or_default().trim(),
+                "depends_on": s["depends_on"].as_array().cloned().unwrap_or_default(),
             }))
         })
         .collect();

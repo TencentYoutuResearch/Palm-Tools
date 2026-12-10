@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Session } from '@deepseek-ai/dsh-session'
+import { Session } from '@deepseek-ai/dsh-session-store'
 
 import { BackendClient } from '../src/backend-client.js'
 import { BackendAgentProfiles } from '../src/backend-state.js'
@@ -218,10 +218,46 @@ exec ${quote(process.execPath)} ${quote(hookFixture)} "$@"
   await startingProfiles.bind('pre-enrollment', retired.id)
   await assert.rejects(worker.client.call(`${workbench}/agent-authority`, { node_id: 'controller' }), /paired controlling node/)
 
+  const integrations = '/api/v1/messaging/integrations'
+  const roleDoc = `${workbench}/documents/delegation-roles`
+  const role = (index, profileId = a.id) => ({
+    id: `role-${index}`, name: `Role ${index}`, description: '查'.repeat(998),
+    profileId, enabled: index !== 17, model: 'fixture', reasoningEffort: 'medium',
+  })
+  const writeRoles = async (client, roles) => {
+    const before = await client.call(roleDoc)
+    return client.call(roleDoc, { expected_revision: before.revision, value: { version: 1, roles } })
+  }
+  await worker.client.call(integrations, { delegation_trigger_prompt: 'Stale worker policy' })
+  await writeRoles(worker.client, [role(99, retired.id)])
+
   const link = randomBytes(32).toString('hex')
   await worker.client.call(`${workbench}/peers`, { node_id: 'controller', link_token: link })
   await worker.client.call(`${workbench}/agent-authority`, { node_id: 'controller' })
   await local.client.call(`${workbench}/peers`, { node_id: 'worker', link_token: link, url: worker.url })
+  const customPrompt = 'Run verification using the controller roles.'
+  await local.client.call(integrations, { delegation_trigger_prompt: customPrompt })
+  const controllerRoles = await writeRoles(local.client, Array.from({ length: 35 }, (_, index) => role(index)))
+  assert.deepEqual(await worker.client.call(roleDoc), controllerRoles, 'roles from multiple bounded peer pages survive intact')
+  assert.equal((await worker.client.call(integrations)).delegation_trigger_prompt, customPrompt)
+  assert.equal((await worker.client.call(integrations + '?delegation=false')).default_delegation_trigger_prompt, undefined)
+  const remoteReader = await worker.client.call('/api/v1/messaging/sessions', {
+    session_id: 'worker-policy-reader', runtime: 'external', title: 'Read policy', owner_token: null,
+  })
+  const nativeCatalog = worker.client.forSession(remoteReader.owner_token)
+  const nativeCatalogPath = '/api/v1/messaging/session-tools/catalog'
+  const catalogPolicy = await nativeCatalog.call(nativeCatalogPath)
+  assert.equal(catalogPolicy.delegationTrigger.prompt, customPrompt)
+  assert.equal(catalogPolicy.delegationRoles.length, 34)
+  assert.equal(catalogPolicy.delegationRoles.at(-1).id, 'role-34')
+  await assert.rejects(worker.client.call(integrations, { delegation_trigger_prompt: 'A worker may not override the rule' }), /managed by the controlling Kode backend/)
+  await assert.rejects(writeRoles(worker.client, []), /managed by the controlling Kode backend/)
+  await local.client.call(integrations, { delegation_trigger_prompt: '' })
+  const defaultPolicy = await local.client.call(integrations)
+  assert.equal((await nativeCatalog.call(nativeCatalogPath)).delegationTrigger.prompt, defaultPolicy.default_delegation_trigger_prompt)
+  const updatedRoles = await writeRoles(local.client, [role(41, b.id)])
+  assert.deepEqual(await worker.client.call(roleDoc), updatedRoles)
+
   const profiles = await new BackendAgentProfiles(worker.client, join(root, 'unused.json')).open()
   assert.equal(profiles.authorityNodeId, 'controller')
   await profiles.reload()
@@ -323,6 +359,9 @@ exec ${quote(process.execPath)} ${quote(hookFixture)} "$@"
   assert.ok(JSON.stringify(transcript.messages).includes('Original terminal message'))
   await worker.stop()
   worker = await startNode(join(root, 'worker'), 'worker', path)
+  const offlinePolicy = await worker.client.call(integrations)
+  assert.equal(offlinePolicy.default_delegation_trigger_prompt, undefined)
+  assert.equal(offlinePolicy.delegation_trigger_prompt, '')
   const resumed = await startTerminal({ backend_key: saved.backend_key, resume_session_uuid: nativeThread })
   assert.equal(resumed.status, 200)
   const reopened = await resumed.json()

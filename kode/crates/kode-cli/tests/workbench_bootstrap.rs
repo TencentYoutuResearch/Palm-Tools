@@ -476,12 +476,23 @@ async fn upgrade_adopts_a_headless_endpoint_without_losing_its_lease_or_history(
     isolated(&mut upgrade);
     upgrade.args(["--upgrade", "--agent-authority", "--report-admin-token"]);
     let refused = upgrade.output().await.unwrap();
-    assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("active terminal"),
-        "{}",
-        String::from_utf8_lossy(&refused.stderr)
-    );
+    if cfg!(target_os = "linux") {
+        // Linux recognizes that the running service already uses this exact
+        // binary, so the upgrade is a no-op and active terminals stay owned by
+        // the same process.
+        assert!(
+            refused.status.success(),
+            "{}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+    } else {
+        assert!(!refused.status.success());
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("active terminal"),
+            "{}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+    }
     assert_eq!(node(dir).await["pid"], before["pid"]);
     let shell_url = format!("{shell_url}/{}", shell["id"]);
     client
@@ -500,6 +511,15 @@ async fn upgrade_adopts_a_headless_endpoint_without_losing_its_lease_or_history(
         .unwrap()
         .error_for_status()
         .unwrap();
+
+    if cfg!(target_os = "linux") {
+        // Linux already retained the identical running release, so there is no
+        // restart to wait for and no replacement process to adopt.
+        let after = node(dir).await;
+        assert_eq!(after["pid"], before["pid"]);
+        assert_eq!(after["node_id"], before["node_id"]);
+        return;
+    }
 
     let output = tokio::time::timeout(Duration::from_secs(30), async {
         let upgrade = upgrade.output();

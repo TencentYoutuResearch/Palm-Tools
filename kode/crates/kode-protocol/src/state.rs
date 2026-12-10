@@ -274,6 +274,303 @@ pub fn transition_message(current: &Status, evidence: TransitionEvidence) -> Tra
     }
 }
 
+/// Bot task board status (`bot_task_update` and the workbench task view).
+///
+/// Shared with the extension API so Rust, TypeScript and Dart consumers do not
+/// invent their own spellings of the same six states.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BotTaskStatus {
+    Planned,
+    InProgress,
+    Waiting,
+    NeedsUser,
+    Done,
+    Cancelled,
+}
+
+impl BotTaskStatus {
+    pub const ALL: [Self; 6] = [
+        Self::Planned,
+        Self::InProgress,
+        Self::Waiting,
+        Self::NeedsUser,
+        Self::Done,
+        Self::Cancelled,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::InProgress => "in_progress",
+            Self::Waiting => "waiting",
+            Self::NeedsUser => "needs_user",
+            Self::Done => "done",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_str(raw: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|status| status.as_str() == raw)
+    }
+}
+
+/// What a bot task is tracking: work, a plan awaiting approval, or a drafted
+/// outbound message awaiting the user.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BotTaskKind {
+    Task,
+    Plan,
+    Outbound,
+}
+
+impl BotTaskKind {
+    pub const ALL: [Self; 3] = [Self::Task, Self::Plan, Self::Outbound];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Task => "task",
+            Self::Plan => "plan",
+            Self::Outbound => "outbound",
+        }
+    }
+
+    pub fn from_str(raw: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|kind| kind.as_str() == raw)
+    }
+}
+
+/// Lifecycle of one bot watch run, as shown in the workbench run feed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BotWatchRunStatus {
+    Starting,
+    Running,
+    NeedsUser,
+    Completed,
+    Failed,
+}
+
+impl BotWatchRunStatus {
+    pub const ALL: [Self; 5] = [
+        Self::Starting,
+        Self::Running,
+        Self::NeedsUser,
+        Self::Completed,
+        Self::Failed,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Running => "running",
+            Self::NeedsUser => "needs_user",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn from_str(raw: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|status| status.as_str() == raw)
+    }
+}
+
+/// Capability matrix of one Backend CLI (or an ACP-configured backend).
+///
+/// Published by `GET /api/v1/nodes/:node/backends` and `worker_inventory`; the
+/// declarative scheduler uses it to reject impossible dispatch requests before
+/// they reach a node. Every field is additive/defaulted so older nodes that omit
+/// the whole object are treated as "capability unknown, do not assume".
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct BackendCapabilities {
+    #[serde(default)]
+    pub structured_acp: bool,
+    #[serde(default)]
+    pub headless: bool,
+    #[serde(default)]
+    pub ask_user_question: bool,
+    #[serde(default)]
+    pub plan_approval: bool,
+    #[serde(default)]
+    pub model_switch: bool,
+    #[serde(default)]
+    pub permission_switch: bool,
+    #[serde(default)]
+    pub resume: bool,
+    #[serde(default)]
+    pub worktree: bool,
+    #[serde(default)]
+    pub semantic_stream: bool,
+    #[serde(default)]
+    pub control_mode: bool,
+}
+
+impl BackendCapabilities {
+    pub const FIELDS: [&'static str; 10] = [
+        "structured_acp",
+        "headless",
+        "ask_user_question",
+        "plan_approval",
+        "model_switch",
+        "permission_switch",
+        "resume",
+        "worktree",
+        "semantic_stream",
+        "control_mode",
+    ];
+
+    pub fn get(&self, field: &str) -> bool {
+        match field {
+            "structured_acp" => self.structured_acp,
+            "headless" => self.headless,
+            "ask_user_question" => self.ask_user_question,
+            "plan_approval" => self.plan_approval,
+            "model_switch" => self.model_switch,
+            "permission_switch" => self.permission_switch,
+            "resume" => self.resume,
+            "worktree" => self.worktree,
+            "semantic_stream" => self.semantic_stream,
+            "control_mode" => self.control_mode,
+            _ => false,
+        }
+    }
+}
+
+/// Where a task's session actually lives. `node_id == None` means the local
+/// node; `runtime` is the hosting runtime (`gui` / `dsh` / `headless` / ...).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct TaskSessionTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    pub runtime: String,
+    pub session_id: String,
+}
+
+/// Declarative node-selection constraints for `kode_dispatch_task`.
+///
+/// All fields are optional: an empty constraint set means "any online node".
+/// The scheduler scores candidates against these plus inventory/quota/load.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, JsonSchema)]
+pub struct DispatchConstraints {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_adb: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_load_1m: Option<f64>,
+}
+
+/// Dispatch state of a bot task, shared by the scheduler, DAG gate, and the
+/// workbench/mobile task board so no consumer invents its own spelling.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskDispatchState {
+    Immediate,
+    Queued,
+    Dispatched,
+    Blocked,
+}
+
+impl TaskDispatchState {
+    pub const ALL: [Self; 4] = [Self::Immediate, Self::Queued, Self::Dispatched, Self::Blocked];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Immediate => "immediate",
+            Self::Queued => "queued",
+            Self::Dispatched => "dispatched",
+            Self::Blocked => "blocked",
+        }
+    }
+
+    pub fn from_str(raw: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|state| state.as_str() == raw)
+    }
+}
+
+/// Per-device × per-repository policy rule attached to a Bot.
+///
+/// Rules only ever *tighten* permissions: `permission_ceiling` is clamped by
+/// both the bot's global ceiling and the caller's ceiling by the evaluator.
+/// `node_pattern` / `workspace_pattern` use simple glob (`*`, `?`) matching.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct DevicePolicyRule {
+    #[serde(default)]
+    pub node_pattern: String,
+    #[serde(default)]
+    pub workspace_pattern: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_ceiling: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub require_approval_ops: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_up: Option<String>,
+}
+
+impl DevicePolicyRule {
+    /// Glob match with `*` (any run) and `?` (one char); empty pattern matches all.
+    pub fn matches(pattern: &str, value: &str) -> bool {
+        if pattern.is_empty() || pattern == "*" {
+            return true;
+        }
+        let p: Vec<char> = pattern.chars().collect();
+        let v: Vec<char> = value.chars().collect();
+        let mut memo = vec![vec![None; v.len() + 1]; p.len() + 1];
+        fn go(
+            p: &[char],
+            v: &[char],
+            i: usize,
+            j: usize,
+            memo: &mut Vec<Vec<Option<bool>>>,
+        ) -> bool {
+            if let Some(cached) = memo[i][j] {
+                return cached;
+            }
+            let answer = if i == p.len() {
+                j == v.len()
+            } else if p[i] == '*' {
+                go(p, v, i + 1, j, memo) || (j < v.len() && go(p, v, i, j + 1, memo))
+            } else if j < v.len() && (p[i] == '?' || p[i] == v[j]) {
+                go(p, v, i + 1, j + 1, memo)
+            } else {
+                false
+            };
+            memo[i][j] = Some(answer);
+            answer
+        }
+        go(&p, &v, 0, 0, &mut memo)
+    }
+
+    pub fn applies_to(&self, node_id: &str, workspace: &str) -> bool {
+        Self::matches(&self.node_pattern, node_id)
+            && Self::matches(&self.workspace_pattern, workspace)
+    }
+
+    pub fn requires_approval(&self, op: &str) -> bool {
+        self.require_approval_ops.iter().any(|o| o == op)
+    }
+}
+
+/// End-to-end trace identity carried through task → session → handoff → progress.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+pub struct TraceMeta {
+    #[serde(default)]
+    pub trace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_task_id: Option<String>,
+}
+
 /// Three-cursor notification and retention ledger per `(node_id, session_id)`.
 ///
 /// Modeled on `news / seen / noted` monotonic sequence arithmetic:
@@ -457,6 +754,94 @@ mod tests {
         let b = CursorState::new("local", "s2", 10, 9, 8);
         assert_eq!(retention_cutoff(&[a, b], 10), 4);
         assert_eq!(retention_cutoff(&[], 10), 0);
+    }
+
+    #[test]
+    fn bot_domain_enums_round_trip_their_wire_strings() {
+        use crate::state::{BotTaskKind, BotTaskStatus, BotWatchRunStatus};
+        assert_eq!(
+            BotTaskStatus::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+            ["planned", "in_progress", "waiting", "needs_user", "done", "cancelled"]
+        );
+        assert_eq!(
+            BotTaskKind::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+            ["task", "plan", "outbound"]
+        );
+        assert_eq!(
+            BotWatchRunStatus::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+            ["starting", "running", "needs_user", "completed", "failed"]
+        );
+        for status in BotTaskStatus::ALL {
+            assert_eq!(BotTaskStatus::from_str(status.as_str()), Some(status));
+            assert_eq!(serde_json::to_value(status).unwrap(), serde_json::json!(status.as_str()));
+            assert_eq!(serde_json::from_value::<BotTaskStatus>(serde_json::json!(status.as_str())).unwrap(), status);
+        }
+        for kind in BotTaskKind::ALL {
+            assert_eq!(BotTaskKind::from_str(kind.as_str()), Some(kind));
+        }
+        for status in BotWatchRunStatus::ALL {
+            assert_eq!(BotWatchRunStatus::from_str(status.as_str()), Some(status));
+        }
+        assert_eq!(BotTaskStatus::from_str("unknown"), None);
+    }
+
+    #[test]
+    fn orchestration_contracts_are_additive_and_round_trip() {
+        assert_eq!(
+            TaskDispatchState::ALL
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>(),
+            ["immediate", "queued", "dispatched", "blocked"]
+        );
+        for state in TaskDispatchState::ALL {
+            assert_eq!(TaskDispatchState::from_str(state.as_str()), Some(state));
+            assert_eq!(
+                serde_json::to_value(state).unwrap(),
+                serde_json::json!(state.as_str())
+            );
+        }
+        assert_eq!(TaskDispatchState::from_str("unknown"), None);
+
+        // Old producers omit every new field; defaulted deserialization must work.
+        let caps: BackendCapabilities = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(caps, BackendCapabilities::default());
+        let caps: BackendCapabilities =
+            serde_json::from_value(serde_json::json!({"headless": true, "resume": true})).unwrap();
+        assert!(caps.get("headless") && caps.get("resume") && !caps.get("worktree"));
+        assert_eq!(BackendCapabilities::FIELDS.len(), 10);
+
+        let constraints: DispatchConstraints =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(constraints, DispatchConstraints::default());
+        let target: TaskSessionTarget =
+            serde_json::from_value(serde_json::json!({"runtime": "gui", "session_id": "7"}))
+                .unwrap();
+        assert_eq!(target.node_id, None);
+        assert_eq!(target.session_id, "7");
+        let trace: TraceMeta = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(trace, TraceMeta::default());
+    }
+
+    #[test]
+    fn policy_rules_match_globs_and_never_widen_scope() {
+        let rule = DevicePolicyRule {
+            node_pattern: "dev-*".into(),
+            workspace_pattern: "*/kode*".into(),
+            permission_ceiling: Some("plan".into()),
+            require_approval_ops: vec!["kode_handoff".into()],
+            step_up: Some("palmx".into()),
+        };
+        assert!(rule.applies_to("dev-box", "/work/kode-bridge"));
+        assert!(!rule.applies_to("prod-box", "/work/kode-bridge"));
+        assert!(!rule.applies_to("dev-box", "/work/other"));
+        assert!(rule.requires_approval("kode_handoff"));
+        assert!(!rule.requires_approval("kode_sessions_create"));
+        assert!(DevicePolicyRule::matches("", "anything"));
+        assert!(DevicePolicyRule::matches("*.example", "a.example"));
+        assert!(!DevicePolicyRule::matches("*.example", "a.test"));
+        assert!(DevicePolicyRule::matches("s?-1", "sx-1"));
+        assert_eq!(rule.step_up.as_deref(), Some("palmx"));
     }
 
     #[test]

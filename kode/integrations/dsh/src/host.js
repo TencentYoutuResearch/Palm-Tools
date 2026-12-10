@@ -13,6 +13,7 @@ import { installAgentRuntime } from './agent-runtime.js'
 import { prepareRuntimeConfig } from './bundle-runtime.js'
 import { registerIntegrationApi, memoryTools } from './integration-api.js'
 import { registerDelegationRolesApi } from './delegation-roles.js'
+import { delegationTriggerPolicy } from './delegation-trigger.js'
 import { ExtensionHub } from './extension-hub.js'
 import { registerAgentHubApi } from './agent-hub-api.js'
 import { registerSharedSessionApi } from './shared-session-api.js'
@@ -21,7 +22,8 @@ import { installNativeStartupBarrier } from './native-startup.js'
 import { registerSessionReadiness } from './host-admission.js'
 import { reapOrphanAgentGroups } from './managed-agent-process.js'
 import { registerSessionNotifications, registerNotificationSettings } from './session-notifications.js'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { installSessionCleanup } from './session-archive.js'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { dismissHandler } from './review-dismiss.js'
 import { registerReviewStatusApi } from './review-status-api.js'
 import { registerDshUsageRecorder } from './dsh-usage-recorder.js'
@@ -32,6 +34,8 @@ import { WeComBridge, registerWeComApi, wecomTools, runWeComTool } from './wecom
 import { installWeComReplyStreams } from './wecom-reply-stream.js'
 import { TapdBridge, registerTapdApi, tapdTools, runTapdTool } from './tapd-bridge.js'
 import { botTools, draftOutbound, sessionBot, taskAssignment } from './bot-tools.js'
+import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-agent-broker.js'
+import { registerBrowserAgentTools } from './browser-agent-tools.js'
 
 export const name = 'kode'
 export const inject = ['agents', 'tools', 'sessions']
@@ -96,6 +100,10 @@ export async function apply(ctx, config = {}) {
   let tokens = Object.create(null)
   try { tokens = Object.assign(Object.create(null), JSON.parse(await readFile(stateFile, 'utf8'))) } catch (e) { if (e.code !== 'ENOENT') throw e }
   const active = new Map()
+  const browserAgent = createBrowserAgentBroker()
+  ctx.effect(() => () => browserAgent.close(), 'kode.browser-agent-lifetime')
+  ctx.inject?.(['webServer', 'connection'], scope => scope.effect(() => registerBrowserAgentApi(scope, browserAgent), 'kode.browser-agent-api'))
+  if (node.session_archive === true) ctx.effect(() => installSessionCleanup(ctx, admin, id => active.get(id)), 'kode.session-cleanup')
   const installing = new Map()
   const stop = new AbortController()
   let wakeTask
@@ -124,6 +132,8 @@ export async function apply(ctx, config = {}) {
     webCtx.effect(() => registerDelegationRolesApi(webCtx, admin), 'kode.delegation-roles-api')
     const { registerAccountApi } = await import('./account-api.js')
     webCtx.effect(() => registerAccountApi(webCtx, admin), 'kode.account-api')
+    const { registerNodesApi } = await import('./nodes-api.js')
+    webCtx.effect(() => registerNodesApi(webCtx, admin), 'kode.nodes-api')
     const { registerMemoryApi } = await import('./memory-api.js')
     webCtx.effect(() => registerMemoryApi(webCtx, admin), 'kode.memory-api')
     webCtx.inject(['sessionProjections'], scope => scope.effect(() => scope.webServer.register({
@@ -145,6 +155,8 @@ export async function apply(ctx, config = {}) {
     if (tapd) webCtx.effect(() => registerTapdApi(webCtx, tapd), 'kode.tapd-api')
     const { registerProjectHosts } = await import('./project-hosts.js')
     await registerProjectHosts(webCtx, { ...runtimeConfig, backendClient: admin, backendNodeId: node.node_id })
+    const { registerMentionsApi } = await import('./mentions-api.js')
+    webCtx.effect(() => registerMentionsApi(webCtx, admin), 'kode.mentions-api')
     const { registerMessagingApi, registerSessionTreeApi, syncSessionTitles } = await import('./messaging-api.js')
     webCtx.effect(() => registerMessagingApi(webCtx, admin, node.node_id), 'kode.messaging-directory-api')
     webCtx.effect(() => registerSessionTreeApi(webCtx, admin), 'kode.session-tree-api')
@@ -198,28 +210,34 @@ export async function apply(ctx, config = {}) {
       await client.call(`${PREFIX}sessions/${encodeURIComponent(agent.id)}/offline`, {})
       return
     }
-    const entry = { agent, client, registration, stop: new AbortController(), task: undefined, tools: [], receipts: [], readReplies: new Set(), queuedReplies: new Map(), unansweredInbound: new Map(), delegatedTo: new Map(), activeWaits: 0, title: registration.session.title, titleRetryAt: 0 }
+    const entry = { agent, client, registration, stop: new AbortController(), task: undefined, tools: [], receipts: [], readReplies: new Set(), cleanupReads: new Map(), cleanupReadOffsets: new Map(), queuedReplies: new Map(), unansweredInbound: new Map(), delegatedTo: new Map(), activeWaits: 0, title: registration.session.title, titleRetryAt: 0 }
     if (node.delivery_tracking) entry.delivery = createDeliveryTracker(agent, client)
     entry.inputCancellation = node.input_cancellation === true
     active.set(agent.id, entry)
-    const add = (name, description, parameters, execute) => entry.tools.push(agent.ctx.tools.register({ name, description,
-      parameters: { type: 'object', additionalProperties: false, properties: Object.fromEntries(Object.entries(parameters).map(([key, value]) => { const { required, ...property } = value; return [key, property] })), required: Object.entries(parameters).filter(([, value]) => value.required).map(([key]) => key) }, output,
-      execute: async (args, exec) => {
-        if (exec.agent !== agent) throw new Error('foreign agent')
-        if (!name.startsWith('kode_sessions_')) return execute(args, exec.signal)
-        const settings = await client.call(`${PREFIX}integrations`, undefined, exec.signal)
-        if (!settings.messaging_enabled) throw new Error('会话通信已在 Kode 设置中关闭。')
-        return execute(args, exec.signal, settings)
-      },
-    }))
-    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title, discover saved execution Hosts and enabled delegationRoles, and read the current sessionNaming prompt before creating a helper. Start with the user name or keywords. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session.', { query: { type: 'string', description: 'Session name or partial title; omit to browse all.' } }, async (args, signal, settings) => ({
+    const registered = new Set()
+    const add = (name, description, parameters, execute) => {
+      registered.add(name)
+      entry.tools.push(agent.ctx.tools.register({ name, description,
+        parameters: { type: 'object', additionalProperties: false, properties: Object.fromEntries(Object.entries(parameters).map(([key, value]) => { const { required, ...property } = value; return [key, property] })), required: Object.entries(parameters).filter(([, value]) => value.required).map(([key]) => key) }, output,
+        execute: async (args, exec) => {
+          if (exec.agent !== agent) throw new Error('foreign agent')
+          if (!name.startsWith('kode_sessions_')) return execute(args, exec.signal)
+          const endpoint = name === 'kode_sessions_list' ? 'integrations' : 'integrations?delegation=false'
+          const settings = await client.call(PREFIX + endpoint, undefined, exec.signal)
+          if (!settings.messaging_enabled) throw new Error('会话通信已在 Kode 设置中关闭。')
+          return execute(args, exec.signal, settings)
+        },
+      }))
+    }
+    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session.', { query: { type: 'string', description: 'Session name or partial title; omit to browse all.' } }, async (args, signal, settings) => ({
       ...searchSessions(await client.call(`${PREFIX}sessions`, undefined, signal), args.query),
       hosts: await (ctx.get?.('kodeProjectHosts')?.workspaceCatalog?.() ?? [{ name: '此计算机', kind: 'local', workspaces: [] }]),
       agentConfigurations: ctx.get?.('kodeAgents')?.profiles.list().filter(profile => ctx.get('kodeAgents').hasRuntime(profile.type)).map(profile => ({ name: profile.name, type: profile.type })) ?? [],
       ...(await getRoles().then(delegationRoles => ({ delegationRoles }), () => ({ delegationRoles: [], delegationRolesError: 'Cannot read delegation roles; retry before selecting a role.' }))),
       sessionNaming: sessionNamingPolicy(settings),
+      delegationTrigger: delegationTriggerPolicy(settings),
     }))
-    add('kode_sessions_create', 'Create a new local or SSH Agent conversation and give it a task. Use this when the user asks to open another conversation or delegate work to a new helper. First read kode_sessions_list. Match the task to an enabled delegationRoles description, then pass its role_id. For explicit Agent/model choices, omit role_id. Use the sessionNaming prompt when composing the title. Select an existing Host by human name; omitted Host means this computer. Returns the new named session address for follow-up communication. Reuse the same creation key only when retrying this exact task.', {
+    add('kode_sessions_create', 'Create a new local or SSH Agent conversation and give it a task. For direct user tasks, apply the current delegationTrigger rule even if the user did not ask for a new session. First read kode_sessions_list. Match the task to an enabled delegationRoles description, then pass its role_id. For explicit Agent/model choices, omit role_id. Use sessionNaming for the title. Select an existing Host by human name; omitted Host means this computer. Returns the session address for follow-up. Reuse the creation key only when retrying this exact task.', {
       title: { type: 'string', required: true, description: `Write a single line of at most ${sessionNamingPolicy().maxWords} words, counting the intent prefix. Follow the active naming prompt from kode_sessions_list. Default: ${sessionNamingPolicy().prompt}` }, task: { type: 'string', required: true, description: 'Task to give the new helper, written as a normal request.' },
       host: { type: 'string', description: 'Saved SSH Host name; omit to create on this Host.' }, agent: { type: 'string', description: 'An existing Agent configuration name, such as tcodex.' },
       role_id: { type: 'string', description: 'Enabled responsibility from delegationRoles. Omit agent, model and reasoning_effort when using a role.' + roleHint },
@@ -316,7 +334,9 @@ export async function apply(ctx, config = {}) {
       }
       const linked = Boolean(args.task_id) && created.address.node_id === node.node_id
       if (linked) await admin.call(`${PREFIX}workbench/bot-tasks`, { action: 'upsert', task: { id: args.task_id, session: { runtime: 'dsh', session_id: created.address.session_id } } }, signal)
-      const assignment = await client.call(`${PREFIX}messages`, {
+      const assignmentClient = node.session_archive === true ? admin : client
+      const assignment = await assignmentClient.call(`${PREFIX}messages`, {
+        ...(node.session_archive === true ? { source: String(agent.id), managed_assignment: true } : {}),
         target: created.address, content: linked ? taskAssignment(args.task, args.task_id) : args.task, in_reply_to: null,
         idempotency_key: `create:${createHash('sha256').update(args.idempotency_key).digest('hex')}`,
         ...(node.message_titles === true ? { title: sessionAssignmentTitle(created.title) } : {}),
@@ -342,6 +362,9 @@ export async function apply(ctx, config = {}) {
       }
       return { ...created, status: 'assigned', assignment }
     })
+    if (node.session_archive === true) add('kode_sessions_archive', 'Archive an idle conversation and preserve its history so it can be restored from the sidebar. Use only when the user asks to archive that conversation. Discover its exact address with kode_sessions_list. You cannot archive yourself or stop active work with this tool.', {
+      node_id: { type: 'string', required: true }, session_id: { type: 'string', required: true },
+    }, (args, signal) => client.call(`${PREFIX}session-archive`, args, signal))
     if (entry.inputCancellation) add('kode_sessions_cancel_input', 'Request cancellation of your own message with a runtime input binding. Queue removal is distinct from stopping execution. Active/shared/unsupported execution may remain cancel_unconfirmed. Remote cancellation requires negotiated peer support; queued offline requests remain pending.', {
       message_id: { type: 'string', required: true },
     }, (args, signal) => client.call(`${PREFIX}messages/${encodeURIComponent(args.message_id)}/cancellation`, {}, signal))
@@ -359,7 +382,7 @@ export async function apply(ctx, config = {}) {
       in_reply_to: { type: 'string' },
       ...(node.message_titles === true ? { title: messageTitleParameter } : {}),
     }
-    add('kode_sessions_send', (node.message_titles === true ? 'Write a concise title and put the description in content. ' : '') + 'Ask a named peer for help or send a requested result. Discover the peer from the session list first. A receipt confirms delivery only. For long tasks, ask the peer to send the result and end your turn when your own work is done. Its reply wakes your idle session. Reply with in_reply_to when answering a request; do not send acknowledgement-only replies or answer a completed reply again.', params, async (args, signal) => {
+    add('kode_sessions_send', (node.message_titles === true ? 'Write a concise title and put the description in content. ' : '') + 'Ask a named peer for help or send a requested result. Discover the peer from the session list first. A receipt confirms delivery only. For long tasks, ask the peer to send the result and end your turn when your own work is done. Its reply wakes your idle session. Reply with in_reply_to when answering a request. Start a final completion report with “状态：完成” or “Status: complete”; omit that line from progress, blockers, and questions. Do not send acknowledgement-only replies or answer a completed reply again.', params, async (args, signal) => {
       const peerKey = `${args.node_id}/${args.session_id}`
       const inbound = entry.unansweredInbound.get(peerKey)
       const inReplyTo = args.in_reply_to ?? inbound?.id ?? null
@@ -376,6 +399,13 @@ export async function apply(ctx, config = {}) {
       if (inReplyTo && inbound) entry.unansweredInbound.delete(peerKey)
       return { message }
     })
+    const recordCleanupRead = id => {
+      if (node.session_archive !== true) return
+      const seq = (agent.session.seq ?? (agent.session.snapshotEvents?.().at(-1)?.seq ?? -1) + 1) - 1
+      if (entry.cleanupReads.has(id)) return
+      entry.cleanupReads.set(id, seq)
+      if (entry.cleanupReads.size > 512) entry.cleanupReads.delete(entry.cleanupReads.keys().next().value)
+    }
     const readEvents = async (after, signal) => {
       const cursor = Math.max(0, after ?? 0)
       const result = eventPage(await client.call(`${PREFIX}events?after=${cursor}`, undefined, signal), cursor)
@@ -383,6 +413,7 @@ export async function apply(ctx, config = {}) {
         const message = event.message
         if (message?.content_truncated || !message?.in_reply_to || message.target?.node_id !== node.node_id || message.target.session_id !== agent.id) continue
         entry.readReplies.add(message.id)
+        recordCleanupRead(message.id)
         const queued = entry.queuedReplies.get(message.id)
         if (queued) { agent.inbox?.remove(queued); entry.queuedReplies.delete(message.id) }
       }
@@ -390,7 +421,23 @@ export async function apply(ctx, config = {}) {
     }
     add('kode_sessions_message_read', 'Read a complete persisted message in bounded pages. Only this session’s messages are visible. Offsets count Unicode code points; follow next until null. Reading a preview does not prove the full message was consumed.', {
       message_id: { type: 'string', required: true }, offset: { type: 'integer' },
-    }, async (args, signal) => messagePage(await client.call(`${PREFIX}messages/${encodeURIComponent(args.message_id)}`, undefined, signal), args.offset ?? 0))
+    }, async (args, signal) => {
+      const message = await client.call(`${PREFIX}messages/${encodeURIComponent(args.message_id)}`, undefined, signal)
+      const page = messagePage(message, args.offset ?? 0)
+      if (node.session_archive === true && message.in_reply_to && message.target?.node_id === node.node_id && message.target.session_id === agent.id) {
+        const previous = entry.cleanupReadOffsets.get(message.id) ?? 0
+        if (page.offset <= previous && (page.next ?? page.content_length) >= previous) {
+          if (page.next === null) {
+            entry.cleanupReadOffsets.delete(message.id)
+            recordCleanupRead(message.id)
+          } else {
+            entry.cleanupReadOffsets.set(message.id, page.next)
+            if (entry.cleanupReadOffsets.size > 512) entry.cleanupReadOffsets.delete(entry.cleanupReadOffsets.keys().next().value)
+          }
+        }
+      }
+      return page
+    })
     add('kode_sessions_read', 'Read bounded message and receipt previews after a durable cursor. Follow cursor until empty. Use the continuation tool for truncated content.', { after: { type: 'integer' } }, async (args, signal) => readEvents(args.after, signal))
     add('kode_sessions_wait', 'Wait once for an imminent message or receipt (1–30 seconds, default 15). For longer work, ask the peer to send the result, continue independent work, then end your turn. The incoming reply wakes an idle Kode session. Avoid repeated waits, including scripted polling loops.', { after: { type: 'integer', required: true }, timeout_seconds: { type: 'integer' } }, async (args, signal) => {
       const until = Date.now() + Math.max(1, Math.min(30, args.timeout_seconds ?? 15)) * 1000
@@ -430,6 +477,24 @@ export async function apply(ctx, config = {}) {
       })
     }
     for (const [name, description, parameters, execute] of botTools(admin, agent)) add(name, description, parameters, execute)
+    entry.tools.push(...registerBrowserAgentTools(agent, browserAgent))
+    const dynamicTools = (await client.call(`${PREFIX}session-tools`, undefined, stop.signal).catch(() => null))?.tools
+    if (Array.isArray(dynamicTools)) {
+      for (const def of dynamicTools) {
+        if (!def?.name || registered.has(def.name)) continue
+        registered.add(def.name)
+        entry.tools.push(agent.ctx.tools.register({
+          name: def.name,
+          description: def.description ?? '',
+          parameters: def.inputSchema && typeof def.inputSchema === 'object' ? def.inputSchema : { type: 'object', properties: {} },
+          output,
+          execute: async (args, exec) => {
+            if (exec.agent !== agent) throw new Error('foreign agent')
+            return client.call(`${PREFIX}session-tools/call`, { name: def.name, arguments: args ?? {} }, exec.signal)
+          },
+        }))
+      }
+    }
     entry.task = pump(entry)
     entry.controlTask = entry.inputCancellation ? pumpCancellation(entry) : Promise.resolve()
   }

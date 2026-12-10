@@ -1,3 +1,4 @@
+import { archiveDshSession } from './session-archive.js'
 import { readSessionList } from './session-list-read.js'
 import { requireProfileExecutable } from './agent-defaults.js'
 import { relayImages } from './message-pages.js'
@@ -494,14 +495,14 @@ export class RuntimeBridge {
       const extra = [...(this.extra.get(row.sessionId) ?? [])]
       const committed = new Set(projected.filter(event => event.kind === 'message' && event.payload.streaming === false).map(event => event.payload.id))
       const publication = [...projected, ...extra.filter(event => !committed.has(event.payload.id))]
+      const baseDto = { ...this.projection(row, agent), subagents }
       const dto = {
-        ...this.projection(row, agent),
-        subagents,
+        ...baseDto,
         ...(settledCold && activeContinued.size === 0 ? { cold_stamp: getStampHash(), ...(effectiveCursor !== null ? { cold_cursor: effectiveCursor } : {}) } : {}),
       }
       const dtoJson = JSON.stringify(dto)
       const dtoBytes = Buffer.byteLength(dtoJson, 'utf8')
-      const entry = { row, dto, dtoJson, dtoBytes, publication, stamp, lastSeq, extra, liveState: nextLiveState }
+      const entry = { row, baseDto, dto, dtoJson, dtoBytes, publication, stamp, lastSeq, extra, liveState: nextLiveState }
       if (initial) {
         stagedLive.push(entry)
       } else if (
@@ -515,9 +516,13 @@ export class RuntimeBridge {
       } else {
         try {
           const chunks = chunkPublication(dtoBytes, publication)
-          for (const chunk of chunks) {
-            const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [{ session_id: row.sessionId, dto, events: chunk.events }] })
-            this.ids.set(row.sessionId, response.sessions[0].id)
+          for (const [index, chunk] of chunks.entries()) {
+            // Persist the cold checkpoint atomically with the final chunk so
+            // a fresh bridge retries any history left by a partial publish.
+            const session = { session_id: row.sessionId, dto: index === chunks.length - 1 ? dto : baseDto, events: chunk.events }
+            const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [session] })
+            const id = response?.sessions?.[0]?.id
+            if (id !== undefined) this.ids.set(row.sessionId, id)
           }
           finalizeEntry(entry)
         } catch (error) {
@@ -541,11 +546,13 @@ export class RuntimeBridge {
         entry.publication = null
         const firstChunk = chunks[0]
         if (batchBytes + firstChunk.bytes <= PUBLISH_BATCH_MAX_BYTES || firstSessions.length === exited.length) {
-          firstSessions.push({ session_id: entry.row.sessionId, dto: entry.dto, events: firstChunk.events })
+          const hasOverflow = chunks.length > 1
+          firstSessions.push({ session_id: entry.row.sessionId, dto: hasOverflow ? entry.baseDto : entry.dto, events: firstChunk.events })
           batchBytes += firstChunk.bytes
           for (let c = 1; c < chunks.length; c++) overflow.push({ entry, slice: chunks[c].events })
         } else {
-          const empty = { session_id: entry.row.sessionId, dto: entry.dto, events: [] }
+          const hasOverflow = chunks.some(chunk => chunk.events.length > 0)
+          const empty = { session_id: entry.row.sessionId, dto: hasOverflow ? entry.baseDto : entry.dto, events: [] }
           batchBytes += Buffer.byteLength(JSON.stringify(empty), 'utf8') + 1
           firstSessions.push(empty)
           for (const chunk of chunks) if (chunk.events.length) overflow.push({ entry, slice: chunk.events })
@@ -574,10 +581,10 @@ export class RuntimeBridge {
       for (let i = 0; i < overflow.length; i++) {
         const { entry, slice } = overflow[i]
         if (failedOverflow.has(entry)) continue
+        const hasMore = overflow.slice(i + 1).some(next => next.entry === entry)
         try {
-          const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [{ session_id: entry.row.sessionId, dto: entry.dto, events: slice }] })
+          const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [{ session_id: entry.row.sessionId, dto: hasMore ? entry.baseDto : entry.dto, events: slice }] })
           if (response?.sessions?.[0]?.id !== undefined) this.ids.set(entry.row.sessionId, response.sessions[0].id)
-          const hasMore = overflow.slice(i + 1).some(next => next.entry === entry)
           if (!hasMore) finalizeEntry(entry)
         } catch (error) {
           this.liveState.delete(entry.row.sessionId)
@@ -785,6 +792,23 @@ export class RuntimeBridge {
       return accepted
     }
     if (kind === 'interrupt') return controller.cancel({ sessionId })
+    if (kind === 'release') {
+      // Release the idle native CLI process without archiving the conversation
+      // so the session stays visible and resumable on its next turn.
+      await this.service('kodeNativeFactory')?.release?.(sessionId)
+      if (!deferPublish) await this.publish({ coldLimit: 0 })
+      return { accepted: true }
+    }
+    if (kind === 'archive_session') {
+      const result = await archiveDshSession(this.ctx, sessionId, payload, this.stop.signal)
+      if (result.archived) {
+        this.dirty = true
+        // The archived gate prevents a new turn; release only this idle executor.
+        try { await this.service('kodeNativeFactory')?.release?.(sessionId) }
+        catch (error) { this.ctx.logger?.warn?.('Archived session executor release failed: %s', error.message) }
+      }
+      return result
+    }
     if (kind === 'delete') {
       const binding = runtime?.profiles?.binding?.(sessionId)
       const cwd = binding?.profile?.type === 'cursor' && binding.threadId
@@ -883,7 +907,7 @@ export class RuntimeBridge {
     // and publishes once per batch while preserving strict order across kinds.
     const runs = []
     for (const command of commands) {
-      const batchable = command.kind === 'import_session' || command.kind === 'delete'
+      const batchable = command.kind === 'import_session' || command.kind === 'delete' || command.kind === 'release'
       const prev = runs.at(-1)
       if (batchable && prev && prev.kind === command.kind) prev.items.push(command)
       else runs.push({ kind: batchable ? command.kind : null, items: [command] })
@@ -918,7 +942,7 @@ export class RuntimeBridge {
           let result
           try { result = { value: await this.execute(command) } } catch (error) { result = { error: error.message } }
           await this.settleOne(command.id, result)
-          lastPublished = command.kind === 'import_session' || command.kind === 'delete' || command.kind === 'create_session'
+          lastPublished = command.kind === 'import_session' || command.kind === 'delete' || command.kind === 'release' || command.kind === 'create_session'
         }
       }
     }

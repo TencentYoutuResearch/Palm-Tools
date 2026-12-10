@@ -378,6 +378,9 @@ async fn main() -> Result<()> {
     }
     match std::env::args().nth(1).as_deref() {
         Some("--kode-memory-mcp") => return kode_memory::mcp_server::run().await,
+        // Used by the shared deployment job after --bootstrap-workbench so the
+        // unified service also installs the agents' memory_propose channel.
+        Some("--kode-setup-memory-mcp") => { kode_bridge::headless_mcp::register(); return Ok(()) }
         Some("--kode-ssh-tunnel") => {
             return kode_bridge::messaging::run_stdio_tunnel(std::env::args().skip(2)).await
         }
@@ -600,6 +603,22 @@ mod tests {
             "kode://pair?server=https%3A%2F%2Fsync.example.com&pairing_id=pair_1&secret=kp_secret"
         );
         assert!(pair_uri("ftp://sync.example.com", "pair_1", "kp_secret").is_err());
+    }
+
+    #[test]
+    fn sessions_prune_parses_dry_run_apply_purge_and_node() {
+        let dry = Cli::try_parse_from(["kode", "sessions", "prune", "--dry-run"]).unwrap();
+        let Command::Sessions { command: sessions::Sessions::Prune { dry_run, apply, purge, .. } } = dry.command else { panic!("expected prune") };
+        assert!(dry_run && !apply && !purge);
+        let default = Cli::try_parse_from(["kode", "sessions", "prune"]).unwrap();
+        let Command::Sessions { command: sessions::Sessions::Prune { apply, purge, .. } } = default.command else { panic!("expected prune") };
+        assert!(!apply && !purge, "default is a read-only dry-run");
+        let remote = Cli::try_parse_from(["kode", "--node", "dev-box", "sessions", "prune", "--apply", "--purge"]).unwrap();
+        assert_eq!(remote.node.as_deref(), Some("dev-box"));
+        let Command::Sessions { command: sessions::Sessions::Prune { apply, purge, .. } } = remote.command else { panic!("expected prune") };
+        assert!(apply && purge);
+        assert!(Cli::try_parse_from(["kode", "sessions", "prune", "--purge"]).is_err(), "purge requires apply");
+        assert!(Cli::try_parse_from(["kode", "sessions", "prune", "--dry-run", "--apply"]).is_err());
     }
 
     #[test]

@@ -99,6 +99,155 @@ void main() {
     });
   });
 
+  group('kode.json/v1 stream control', () {
+    test('Envelope parses seq / upstream_seq / node_id', () {
+      final e = Envelope.fromJson({
+        'protocol_version': 'kode.json/v1',
+        'schema_version': 1,
+        'session_id': 7,
+        'ts': 1700000000000,
+        'type': 'message',
+        'seq': 42,
+        'upstream_seq': 7.0,
+        'node_id': 'desktop-a',
+        'payload': {'role': 'user', 'text': 'hi'},
+      });
+      expect(e.protocolVersion, 'kode.json/v1');
+      expect(e.seq, 42);
+      expect(e.upstreamSeq, 7);
+      expect(e.nodeId, 'desktop-a');
+      expect(e.payload['text'], 'hi');
+    });
+
+    test('Envelope keeps legacy defaults and tolerates null v1 fields', () {
+      final e = Envelope.fromJson({
+        'session_id': 1,
+        'ts': 1,
+        'type': 'meta',
+        'payload': {},
+        'seq': null,
+        'upstream_seq': null,
+        'node_id': null,
+      });
+      expect(e.protocolVersion, 'v1');
+      expect(e.schemaVersion, 1);
+      expect(e.seq, isNull);
+      expect(e.upstreamSeq, isNull);
+      expect(e.nodeId, isNull);
+
+      // Existing constructor call sites stay source-compatible.
+      final legacy = Envelope(
+        protocolVersion: 'v1',
+        schemaVersion: 1,
+        sessionId: 1,
+        ts: 1,
+        type: 'message',
+        payload: const {},
+      );
+      expect(legacy.seq, isNull);
+      expect(legacy.upstreamSeq, isNull);
+      expect(legacy.nodeId, isNull);
+    });
+
+    test('Envelope still decodes a JSON-string payload', () {
+      final e = Envelope.fromJson({
+        'session_id': 3,
+        'ts': 2,
+        'type': 'message',
+        'payload': '{"text":"string payload"}',
+        'seq': 9,
+      });
+      expect(e.payload['text'], 'string payload');
+      expect(e.seq, 9);
+    });
+
+    test('MissedPayload parses snapshot, active sessions and reason', () {
+      final missed = MissedPayload.fromJson({
+        'missed_count': 50,
+        'snapshot_seq': 61,
+        'reason': 'broadcast_lagged',
+        'active_sessions': [1, 2.0, 'bad'],
+        'snapshot': {
+          'sessions': [
+            {'id': 7, 'title': 'after lag'},
+          ],
+        },
+      });
+      expect(missed.missedCount, 50);
+      expect(missed.snapshotSeq, 61);
+      expect(missed.reason, 'broadcast_lagged');
+      expect(missed.activeSessions, [1, 2]);
+      expect(missed.snapshotSessions, hasLength(1));
+      expect(missed.snapshotSessions!.single, isA<Map>());
+    });
+
+    test('MissedPayload tolerates empty / malformed JSON', () {
+      final empty = MissedPayload.fromJson(const {});
+      expect(empty.missedCount, 0);
+      expect(empty.snapshotSeq, 0);
+      expect(empty.reason, '');
+      expect(empty.activeSessions, isNull);
+      expect(empty.snapshot, isNull);
+      expect(empty.snapshotSessions, isNull);
+
+      final malformed = MissedPayload.fromJson({
+        'missed_count': 'many',
+        'snapshot_seq': null,
+        'active_sessions': 'oops',
+        'snapshot': 'not-a-map',
+      });
+      expect(malformed.missedCount, 0);
+      expect(malformed.snapshotSeq, 0);
+      expect(malformed.snapshot, isNull);
+      expect(MissedPayload.fromJson(null).snapshotSeq, 0);
+      expect(MissedPayload.fromJson('nope').snapshotSeq, 0);
+    });
+
+    test('HeartbeatPayload parses seq / ts and tolerates missing fields', () {
+      final hb = HeartbeatPayload.fromJson({'seq': 88, 'ts': 1700000000000});
+      expect(hb.seq, 88);
+      expect(hb.ts, 1700000000000);
+      expect(HeartbeatPayload.fromJson(const {}).seq, isNull);
+      expect(HeartbeatPayload.fromJson(null).ts, isNull);
+      expect(HeartbeatPayload.fromJson({'seq': 'bad'}).seq, isNull);
+    });
+
+    test('StreamTracker aligns with Rust shouldDeliver / onSnapshot', () {
+      final tracker = StreamTracker(10);
+      expect(tracker.lastSeq, 10);
+      expect(tracker.snapshotFloor, 10);
+      expect(tracker.shouldDeliver(9), isFalse);
+      expect(tracker.shouldDeliver(10), isFalse);
+      expect(tracker.shouldDeliver(11), isTrue);
+      expect(tracker.lastSeq, 11);
+      expect(tracker.shouldDeliver(null), isTrue, reason: 'legacy host');
+
+      tracker.onSnapshot(61);
+      expect(tracker.lastSeq, 61);
+      expect(tracker.snapshotFloor, 61);
+      expect(tracker.shouldDeliver(60), isFalse);
+      expect(tracker.shouldDeliver(61), isFalse);
+      expect(tracker.shouldDeliver(62), isTrue);
+      expect(tracker.lastSeq, 62);
+
+      // onSnapshot is monotonic; a stale snapshot never lowers the floor.
+      tracker.onSnapshot(30);
+      expect(tracker.snapshotFloor, 61);
+      expect(tracker.lastSeq, 62);
+      tracker.observeSeq(90);
+      expect(tracker.lastSeq, 90);
+      expect(tracker.snapshotFloor, 61);
+      expect(tracker.shouldDeliver(70), isTrue);
+    });
+
+    test('default StreamTracker delivers legacy frames', () {
+      final tracker = StreamTracker();
+      expect(tracker.shouldDeliver(null), isTrue);
+      expect(tracker.shouldDeliver(1), isTrue);
+      expect(tracker.lastSeq, 1);
+    });
+  });
+
   group('SessionDto', () {
     test('parses full payload', () {
       final s = SessionDto.fromJson({

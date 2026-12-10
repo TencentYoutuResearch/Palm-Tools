@@ -1,6 +1,6 @@
 //! A paired execution node reads the controller's Agent configuration on demand.
 //! The execution node still owns its immutable session bindings.
-use super::{agents, model::valid_id, workspaces::Command, Hub};
+use super::{agents, delegation_roles, integrations, model::valid_id, workspaces::Command, Hub};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -53,7 +53,7 @@ pub(super) fn require_local_owner(hub: &Hub) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn serve(hub: &Hub, peer: &str) -> Result<Value> {
+fn require_execution_peer(hub: &Hub, peer: &str) -> Result<()> {
     require_local_owner(hub)?;
     if !hub
         .peers()
@@ -62,12 +62,53 @@ pub(super) fn serve(hub: &Hub, peer: &str) -> Result<Value> {
     {
         bail!("Agent configuration is available only to paired execution nodes");
     }
+    Ok(())
+}
+
+pub(super) fn serve(hub: &Hub, peer: &str) -> Result<Value> {
+    require_execution_peer(hub, peer)?;
     let row = agents::local_execution_document(hub)?;
     let snapshot = agents::execution_configuration(&row["value"])?;
     let response = json!({"node_id":hub.node_id(),"revision":row["revision"],"value":snapshot});
     // Leave room for the response's link framing.
     if serde_json::to_vec(&response)?.len() > 120 * 1024 {
         bail!("Agent configuration exceeds the SSH link limit");
+    }
+    Ok(response)
+}
+
+pub(super) fn serve_delegation(
+    hub: &Hub,
+    peer: &str,
+    offset: Option<usize>,
+    revision: Option<u64>,
+) -> Result<Value> {
+    require_execution_peer(hub, peer)?;
+    let mut response = match offset {
+        Some(offset) => delegation_roles::page(hub, offset, revision)?,
+        None if revision.is_none() => json!({
+            "prompt": integrations::settings(hub)?.delegation_trigger_prompt,
+            "default_prompt": integrations::DEFAULT_DELEGATION_TRIGGER_PROMPT,
+        }),
+        None => bail!("unexpected delegation policy revision"),
+    };
+    response["node_id"] = json!(hub.node_id());
+    if serde_json::to_vec(&response)?.len() > 120 * 1024 {
+        bail!("Delegation configuration exceeds the SSH link limit");
+    }
+    Ok(response)
+}
+
+pub(super) async fn request_delegation(
+    hub: &Arc<Hub>,
+    controller: &str,
+    offset: Option<usize>,
+    revision: Option<u64>,
+) -> Result<Value> {
+    let response = hub.workspace(controller, Command::DelegationConfiguration { offset, revision })
+        .await.context("cannot read delegation settings from the controlling Kode backend")?;
+    if response["node_id"] != controller {
+        bail!("invalid delegation configuration from controlling node");
     }
     Ok(response)
 }

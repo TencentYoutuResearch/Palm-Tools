@@ -47,7 +47,7 @@ export class WorktreeCreator {
         }
       } catch {}
       try {
-        const settings = await this.backendClient.call('/api/v1/messaging/integrations')
+        const settings = await this.backendClient.call('/api/v1/messaging/integrations?delegation=false')
         if (typeof settings?.worktree_root_dir === 'string' && settings.worktree_root_dir.trim()) {
           return expandWorktreeRoot(settings.worktree_root_dir)
         }
@@ -127,7 +127,7 @@ export class WorktreeCreator {
     const effectiveRootDir = await this.resolveRoot()
     let rawSettings = null
     if (this.backendClient) {
-      try { rawSettings = await this.backendClient.call('/api/v1/messaging/integrations') } catch {}
+      try { rawSettings = await this.backendClient.call('/api/v1/messaging/integrations?delegation=false') } catch {}
     }
     const settings = {
       worktree_root_dir: typeof rawSettings?.worktree_root_dir === 'string' ? rawSettings.worktree_root_dir : '',

@@ -81,6 +81,16 @@ app.onNotification('session/cancel', async ({ params }) => { await record('sessi
 app.onRequest('_session/steering', { parse: value => value }, async ({ params, client }) => {
   await record('_session/steering', params)
   if (!pending.has(params.sessionId)) return { outcome: 'promptRequired', reason: 'noRunningTurn' }
+  if (process.env.KODE_FIXTURE_DELEGATE === '1' && params.prompt[0]?.text.startsWith('验证交给合适的 agent 去做')
+    && params.prompt.slice(1).some(part => part.text?.startsWith('[Kode delegation rule for this turn]'))) {
+    const mcp = clients.get('kode')
+    const directory = await mcp.callTool({ name: 'kode_sessions_list', arguments: { query: 'QA' } })
+    const role = JSON.parse(directory.content[0].text).delegationRoles.find(row => row.id === 'functional-qa')
+    if (!role) throw new Error('Fixture QA role is missing')
+    await mcp.callTool({ name: 'kode_sessions_create', arguments: {
+      role_id: role.id, title: 'Test-Fixture QA', task: params.prompt[0].text, idempotency_key: 'fixture-qa-steering',
+    } })
+  }
   await client.notify('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: params.prompt[0].text } } })
   const finish = pending.get(params.sessionId); pending.delete(params.sessionId); finish('end_turn')
   return { outcome: 'injected' }
@@ -118,7 +128,8 @@ app.onRequest('session/prompt', async ({ params, client, signal }) => {
   }
   const target = text.match(/KODE_TEST_SEND ([A-Za-z0-9_.:-]+)\/([A-Za-z0-9_.:-]+)/)
   if (text.includes('TOOL') || target) {
-    const action = target ? { name: 'kode_sessions_send', arguments: { node_id: target[1], session_id: target[2], content: 'KODE_TEST_REQUEST Confirm this native ACP message.', idempotency_key: 'native-acp-fixture-' + createHash('sha256').update(text).digest('hex').slice(0, 32) } } : { name: 'kode_sessions_list', arguments: {} }
+    const action = text.includes('BROWSER_TOOL') ? { name: 'kode_browser', arguments: { action: 'screenshot' } }
+      : target ? { name: 'kode_sessions_send', arguments: { node_id: target[1], session_id: target[2], content: 'KODE_TEST_REQUEST Confirm this native ACP message.', idempotency_key: 'native-acp-fixture-' + createHash('sha256').update(text).digest('hex').slice(0, 32) } } : { name: 'kode_sessions_list', arguments: {} }
     const result = await clients.get('kode').callTool(action)
     await record('tool-result', result)
   }

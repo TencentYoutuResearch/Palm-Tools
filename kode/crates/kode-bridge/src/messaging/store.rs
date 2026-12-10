@@ -73,6 +73,12 @@ impl Store {
           CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, info TEXT NOT NULL, token TEXT NOT NULL, seen INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, source_node TEXT NOT NULL, source_session TEXT NOT NULL, target_node TEXT NOT NULL, target_session TEXT NOT NULL, idem TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(source_node,source_session,idem));
           CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS session_delegations (
+            target_node TEXT NOT NULL, target_session TEXT NOT NULL, parent TEXT NOT NULL,
+            assignment_id TEXT NOT NULL, archived_request TEXT,
+            PRIMARY KEY(target_node,target_session)
+          );
+          CREATE INDEX IF NOT EXISTS session_delegations_parent ON session_delegations(parent);
           CREATE INDEX IF NOT EXISTS message_target ON messages(target_node,target_session);
           CREATE INDEX IF NOT EXISTS message_status ON messages(json_extract(body,'$.status'));
           CREATE INDEX IF NOT EXISTS message_inbox_status ON messages(target_node,target_session,json_extract(body,'$.status'));
@@ -274,6 +280,9 @@ impl Store {
     }
     /// Insert or deduplicate under one database lock. Changed payloads never reuse an id/key.
     pub fn insert(&self, m: Message) -> Result<Message> {
+        self.insert_message(m, false)
+    }
+    pub(super) fn insert_message(&self, m: Message, managed: bool) -> Result<Message> {
         let mut db = self.db.lock();
         let previous: Option<String> = db.query_row("SELECT body FROM messages WHERE id=?1 OR (source_node=?2 AND source_session=?3 AND idem=?4)", params![m.id,m.source.node_id,m.source.session_id,m.idempotency_key], |r| r.get(0)).optional()?;
         if let Some(body) = previous {
@@ -305,6 +314,9 @@ impl Store {
             {
                 bail!("idempotency conflict")
             }
+            if managed {
+                super::session_archive::remember(&db, &p)?;
+            }
             return Ok(p);
         }
         let pending: usize = db.query_row("SELECT count(*) FROM messages WHERE target_node=?1 AND target_session=?2 AND json_extract(body,'$.status') IN ('queued','received','delivering')", params![m.target.node_id,m.target.session_id], |r| r.get(0))?;
@@ -326,6 +338,9 @@ impl Store {
             ],
         )?;
         tx.execute("INSERT INTO events(message) VALUES (?1)", [&text])?;
+        if managed {
+            super::session_archive::remember(&tx, &m)?;
+        }
         tx.commit()?;
         self.changed.send_modify(|n| *n += 1);
         Ok(m)

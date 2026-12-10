@@ -333,7 +333,7 @@ test('worktree-api proxies ledger/create/action to kode-bridge and degrades grac
           if (body) sessionIndexDoc = structuredClone(body.value)
           return { revision: 1, value: structuredClone(sessionIndexDoc) }
         }
-        if (path === '/api/v1/messaging/integrations') {
+        if (path === '/api/v1/messaging/integrations?delegation=false') {
           return {
             worktree_root_dir: configuredRoot,
             worktree_auto_cleanup: true,

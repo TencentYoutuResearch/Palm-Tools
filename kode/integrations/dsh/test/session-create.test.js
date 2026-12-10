@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { installSessionCreator, roleCatalogSummary } from '../src/session-create.js'
 import { backendProfile } from '../src/workbench-import.js'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createTestSession } from './session-fixture.js'
 function fixture() {
   let state = null, revision = 0, creator, starts = 0
   const selections = [], createdIds = []
@@ -177,8 +177,8 @@ test('new sessions apply the configured default model, effort and Fast preferenc
     probes.push(args)
     return [{ id: 'real-model', isDefault: true }, { id: 'fast-model', ...(args[2] === 'fast-model' ? { reasoningEfforts: [{ id: 'medium' }, { id: 'high' }], defaultReasoningEffort: 'medium', fastCapability: { transport: 'service-tier', tier: 'priority', defaultEnabled: false } } : {}) }]
   }
-  h.agent.session = Session.create('default-model-session')
-  h.agent.session = Session.create('default-model-session', [], { ...h.agent.session.header, cwd: '/example/project' })
+  h.agent.session = createTestSession('default-model-session')
+  h.agent.session = createTestSession('default-model-session', [], { ...h.agent.session.header, cwd: '/example/project' })
   const result = await h.create({ title: 'Helper', task: 'Inspect', idempotency_key: 'default-model' })
   assert.equal(probes[0][2], 'fast-model', 'ACP discovery receives the configured default model')
   assert.equal(result.model, 'fast-model')

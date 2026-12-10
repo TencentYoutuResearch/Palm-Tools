@@ -14,6 +14,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 kode-core = { path = "../../../crates/kode-core" }
 kode-bridge = { path = "../../../crates/kode-bridge" }
+# kode.json/v1 wire:StreamTracker / 控制帧 payload 类型,与 bridge 共用同一套水位语义
+kode-protocol = { path = "../../../crates/kode-protocol" }
 # M4:GUI 集成 memory review queue。带能量账本 + 待审 propose。
 # 默认 root 走 ~/.kode-memory(env KODE_MEMORY_ROOT 可覆盖),与 CLI / MCP 共享。
 kode-memory = { path = "../../../crates/kode-memory" }

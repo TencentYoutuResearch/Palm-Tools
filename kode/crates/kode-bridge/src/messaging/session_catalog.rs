@@ -3,6 +3,7 @@
 use super::{workspaces::Command, Hub, Peer};
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{collections::HashSet, sync::Arc};
 
 fn key(row: &Value) -> String {
@@ -98,12 +99,35 @@ pub(super) fn local(hub: &Hub, offset: usize) -> Result<Value> {
     Ok(json!({"node_id":hub.node_id(),"tabs":page,"next_offset":if end<tabs.len(){Some(end)}else{None}}))
 }
 
+/// Stable native alias also used by DSH when this CLI thread has never
+/// been imported. Keep in sync with saved-session-state.js.
+pub(super) fn native_archive_id(backend: &str, session: &str) -> String {
+    let digest = format!("{:x}", Sha256::digest(format!("{backend}:{session}").as_bytes()));
+    format!("session-kode-{}", &digest[..32])
+}
+
 pub(super) fn is_archived_local(row: &Value, archived: Option<&Vec<Value>>) -> bool {
-    is_local(row) && ["dsh_session_id", "session_id"].iter().any(|field| {
-        row[*field].as_str().is_some_and(|id| {
-            archived.is_some_and(|rows| rows.iter().any(|value| value.as_str() == Some(id)))
-        })
-    })
+    let Some(archived) = archived.filter(|rows| !rows.is_empty() && is_local(row)) else {
+        return false;
+    };
+    let Some(session) = row["session_id"].as_str() else {
+        return false;
+    };
+    if archived.iter().any(|value| value == session) {
+        return true;
+    }
+    let generated;
+    let id = match row["dsh_session_id"].as_str() {
+        Some(id) => id,
+        None => {
+            let Some(backend) = row["backend_key"].as_str() else {
+                return false;
+            };
+            generated = native_archive_id(backend, session);
+            &generated
+        }
+    };
+    archived.iter().any(|value| value == id)
 }
 
 fn retired_runtime_tab(row: &Value, retired: &HashSet<String>) -> bool {
@@ -182,6 +206,11 @@ mod tests {
         assert!(!is_archived_local(&json!({"session_id":"active"}), Some(&archived)));
         assert!(!is_archived_local(&json!({"session_id":"legacy","endpoint_id":{"kind":"remote","id":"ssh"}}), Some(&archived)));
         assert!(!is_archived_local(&json!({"session_id":"legacy"}), None));
+        let saved = json!({"backend_key":"codex","session_id":"terminal"});
+        let derived = vec![json!(native_archive_id("codex", "terminal"))];
+        assert!(is_archived_local(&saved, Some(&derived)));
+        assert!(!is_archived_local(&json!({"backend_key":"other","session_id":"terminal"}), Some(&derived)));
+        assert!(!is_archived_local(&saved, None));
         let retired = HashSet::from(["draft".to_owned()]);
         assert!(retired_runtime_tab(&json!({"session_id":"draft","transport_kind":"runtime"}), &retired));
         assert!(!retired_runtime_tab(&json!({"session_id":"draft","transport_kind":"pty"}), &retired));

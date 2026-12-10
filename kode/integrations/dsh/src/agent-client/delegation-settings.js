@@ -66,7 +66,26 @@
     return h('label', { className: 'kode-package-toggle' },
       h('input', { type: 'checkbox', role: 'switch', 'aria-label': label, checked, disabled, onChange: e => onChange(e.target.checked) }))
   }
-  function DelegationSettingsBody() {
+  function DelegationTriggerSettings({ slots }) {
+    const { data, busy, error, recoveryNeeded, update } = useIntegrationSettings('local')
+    const prompt = data?.settings.delegation_trigger_prompt
+    const defaultPrompt = data?.delegationTrigger?.defaultPrompt
+    return h('div', { className: 'kode-settings-group', 'aria-label': '委派触发规则' },
+      !data && !error && h(SkeletonRows, { label: '正在读取委派触发规则', control: 'button', note: true }),
+      data && h('div', { className: 'kode-settings-card kode-settings-card-padded' },
+        typeof prompt === 'string' && typeof defaultPrompt === 'string'
+          ? h(SessionRuleSettings, { setting: 'delegation_trigger_prompt', labelId: 'kode-delegation-trigger-label',
+            title: '委派触发规则', editTitle: '编辑委派触发规则', prompt, defaultPrompt, busy, update,
+            note: '决定何时按职责委派。保存后，新任务和运行中插入的用户指令都会使用新规则。',
+            editHint: ' ' + kodeT('用自然语言说明何时委派，以及哪些情况由当前会话处理。'),
+          })
+          : h(React.Fragment, null,
+            h('strong', null, '委派触发规则'),
+            h('p', { className: 'kode-config-note' }, '更新 Kode 服务后即可设置。'),
+            h(ServiceRecoveryLink, { host: 'local', slots }))),
+      h(Failure, { text: error }), recoveryNeeded && h(ServiceRecoveryLink, { host: 'local', slots }))
+  }
+  function DelegationSettingsBody({ slots } = {}) {
     const reg = directory(undefined, 'local', true)
     const snap = useSyncExternalStore(reg.subscribe, reg.getSnapshot)
     const profiles = (snap.data && snap.data.profiles) || []
@@ -187,6 +206,7 @@
         }))
     }
     return h('section', { className: 'kode-agent-settings', 'aria-label': '会话委派' },
+      h(DelegationTriggerSettings, { slots }),
       h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconAgentPresetOutlineRegular }, '委派职责'),
         loading ? h(SkeletonRows, { label: '正在读取职责', rows: 2 }) : h(React.Fragment, null,
           (error || stale || snap.error) && h(React.Fragment, null,

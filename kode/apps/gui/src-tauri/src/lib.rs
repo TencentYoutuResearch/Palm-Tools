@@ -25,6 +25,7 @@ mod diagnostics;
 mod deploy;
 mod drag_paths;
 mod endpoints;
+mod hosts_client;
 mod extensions;
 mod memory;
 mod memory_mcp;
@@ -43,6 +44,8 @@ mod transport;
 mod workspace;
 mod workbench_state;
 mod remote_workbench;
+mod resources;
+mod ssh_bridge;
 mod shared_agents;
 
 // 集成测试入口(`tests/bridge_e2e.rs` 等)。生产代码请用 `run()` 启动。
@@ -245,6 +248,8 @@ pub fn run() {
             cloud_sync::cloud_account_set_name,
             cloud_sync::cloud_account_devices,
             commands::fetch_remote_device_image,
+            commands::get_session_cursor,
+            commands::advance_session_cursor,
             palm_capture::palm_capture,
             cloud_sync::cloud_palm_sign_in,
             cloud_sync::cloud_palm_start,
@@ -363,6 +368,7 @@ pub fn run() {
             endpoints::endpoint_workspace_git_commit_file_diff,
             // 远端 Bridge 部署安装(SSH 推 tarball + 停旧 + 起新 + 取 token)
             deploy::deploy_remote_bridge,
+        deploy::cancel_remote_deploy,
             // Shell PTY(工作区终端面板)
             shell_pty::spawn_shell,
             shell_pty::write_shell,
@@ -415,6 +421,14 @@ pub fn run() {
             // destroying it, like Finder or Music. Its webview, tabs and CLI
             // sessions stay as they were; the Dock icon shows it again without
             // a reload (`ensure_main_window` finds it and restores it).
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Resized(size),
+                ..
+            } if label == "main" => {
+                extensions::view::on_main_window_resized(app_handle, size);
+            }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } if label == "main" => {
                 api.prevent_close();

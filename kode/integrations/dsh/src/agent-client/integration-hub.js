@@ -84,8 +84,9 @@
     return profiles.flatMap(profile => {
       const target = sourceProfileTarget(profile, data)
       if (!target || !(source.targets ?? []).includes(target)) return []
-      const synced = Array.isArray(source.syncedTargets) ? source.syncedTargets.includes(target) : true
-      return synced ? [{ profile, target }] : []
+      const synced = !Array.isArray(source.syncedTargets) || source.syncedTargets.includes(target)
+      const failed = source.nativeStatus?.[target]?.startsWith('failed:')
+      return [{ profile, target, ...(synced && !failed ? {} : { syncState: failed ? 'sync-failed' : 'pending-sync' }) }]
     })
   }
   const hubSettingsCache = new Map()
@@ -96,6 +97,9 @@
     const [error, setError] = useState(''), [busy, setBusy] = useState(false)
     const [mcpStatuses, setMcpStatuses] = useState({}), [mcpErrors, setMcpErrors] = useState({}), [mcpPending, setMcpPending] = useState({}), [mcpBulk, setMcpBulk] = useState({})
     const [draft, setDraft] = useState(null)
+    const [agyTerminal, setAgyTerminal] = useState(null)
+    const hubAlive = useRef(true)
+    useEffect(() => { hubAlive.current = true; return () => { hubAlive.current = false } }, [])
     const [previewId, setPreviewId] = useState(null), [previewPackagePath, setPreviewPackagePath] = useState(null)
     const store = directory(undefined, host, true)
     const { data: agents, error: agentError } = useSyncExternalStore(store.subscribe, store.getSnapshot)
@@ -160,6 +164,16 @@
       setMcpErrors(current => { const next = { ...current }; delete next[rowKey]; return next })
       try {
         const result = await hubCall({ action: 'mcp-login', id: source.id, profileId, packageKey: row.packageKey, name: row.name, partial: true }, host)
+        if (result.interactive?.id) {
+          if (!hubAlive.current) {
+            void hubCall({ action: 'mcp-terminal-close', terminalId: result.interactive.id }, host).catch(() => {})
+          } else {
+            setAgyTerminal({ ...result.interactive, host, name: row.name, profileId, source,
+              hostName: host === 'local' ? '此计算机' : hosts.find(row => row.id === host)?.name ?? host })
+          }
+          return null
+        }
+        if (result.interactive) throw new Error('更新目标主机的 Kode 插件后即可打开 agy 授权终端。')
         setMcpStatuses(current => ({ ...current, [statusKey]: { ...current[statusKey], rows: mergeMcpLoginRows(current[statusKey]?.rows, result), error: '' } }))
         return true
       } catch (error) {
@@ -194,7 +208,7 @@
     }
     const completeMcpLogins = async (next, body) => {
       const source = next.sources?.find(row => row.id === body.id)
-      if (source) await authorizeMcp(source, sourceMcpProfiles(source, next, choices), body.packageKey)
+      if (source) await authorizeMcp(source, sourceMcpProfiles(source, next, choices).filter(row => !row.syncState), body.packageKey)
     }
     const operate = async body => {
       setBusy(true); setError('')
@@ -207,7 +221,7 @@
     }
     // The hub list is polled every 5 seconds; re-read MCP status only when what it depends on changes,
     // so a slow CLI (TClaude starts every server) is not cancelled and restarted on each poll.
-    const mcpPlan = data && agents ? sources.flatMap(source => sourceMcpProfiles(source, data, choices).map(({ profile }) => [source.id, profile.id,
+    const mcpPlan = data && agents ? sources.flatMap(source => sourceMcpProfiles(source, data, choices).filter(row => !row.syncState).map(({ profile }) => [source.id, profile.id,
       source.updatedAt, (source.packages ?? []).map(pkg => [pkg.key ?? pkg.path, pkg.enabled, (pkg.mcp ?? []).map(item => item.name)])])) : null
     const mcpPlanKey = mcpPlan && JSON.stringify(mcpPlan)
     useEffect(() => {
@@ -318,16 +332,22 @@
       data && agents && !draft && !options.size && unavailable.length > 0 && h('p', { className: 'kode-config-note' }, targetHelp),
       (data && agents || !error && !agentError) && h(Button, { variant: 'outline', className: 'kode-agent-add', disabled: !data || !agents || busy || Boolean(draft) || !options.size, onClick: add }, h(IconPlusOutlineRegular, { size: 16 }), '添加来源'),
       draft && !draft.editing && form,
-      h(Modal, { open: Boolean(previewSource), title: previewSource?.id ?? '来源详情', className: 'kode-source-dialog', closeLabel: '关闭', onClose: () => setPreviewId(null) },
+      h(Modal, { open: Boolean(previewSource) && !agyTerminal, title: previewSource?.id ?? '来源详情', className: 'kode-source-dialog', closeLabel: '关闭', onClose: () => setPreviewId(null) },
         previewSource && h(Failure, { text: error }),
         previewSource && h(SourcePreview, {
           source: previewSource, packagePath: previewPackagePath, onPackageChange: setPreviewPackagePath, host, targetOptions: options,
           busy, packageToggle, onTogglePackage: togglePackage, onUpdateService: updateService,
           mcpProfiles: previewProfiles, mcpStatuses, mcpErrors, mcpPending, mcpBulk,
-          onAuthorizePackage: (source, packageKey) => authorizeMcp(source, previewProfiles, packageKey),
+          onSyncSource: () => void operate({ action: 'sync-source', id: previewSource.id }),
+          syncBusy: busy || Boolean(draft),
+          onAuthorizePackage: (source, packageKey) => authorizeMcp(source, previewProfiles.filter(row => !row.syncState), packageKey),
           mcpHostName: hosts.find(row => row.id === host)?.name ?? host,
           onRefreshMcp: readMcpStatus, onRetryMcp: loginMcp,
-        })))
+        })),
+      agyTerminal && h(AgyMcpTerminal, { key: agyTerminal.id, target: agyTerminal, onClose: () => {
+        setAgyTerminal(null)
+        void readMcpStatus(agyTerminal.source, agyTerminal.profileId)
+      } }))
   }
   function SourceLogo({ source, packageIndex = 0, host, name }) {
     const packages = Array.isArray(source.packages) ? source.packages : []
@@ -349,14 +369,20 @@
   function mcpTagState(row, state, host) {
     if (!row) return state?.busy ? 'reading' : state?.error ? 'read-failed' : 'unreported'
     if (row.status === 'authorized' || row.status === 'connected') return 'ok'
+    if (row.status === 'interactive') return 'interactive'
     if (row.status === 'login-required') return host === 'local' ? 'login' : 'manual'
     return row.status === 'not-required' || row.status === 'manual' ? row.status : 'unknown'
   }
-  const MCP_TAG_ACTIONS = { reading: '读取中…', unreported: '未报告', 'not-required': '无需授权', manual: '需手动配置', unknown: '状态未知' }
+  const MCP_TAG_ACTIONS = { reading: '读取中…', unreported: '未报告', 'not-required': '无需授权', manual: '需手动配置', unknown: '状态未知',
+    'pending-sync': '待同步', 'sync-failed': '同步失败' }
   function McpAgentTag({ source, profile, row, tag, state, failure, pending, host, hostName, onRefreshMcp, onRetryMcp }) {
     const name = profile.name, base = { className: 'kode-source-target-option kode-mcp-agent', 'data-status': tag }
     if (tag === 'ok') return h('span', { ...base, title: `${name}：${MCP_STATUS_LABELS[row.status]}` },
       h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true }), name, h('span', { className: 'kode-sr-only' }, `：${MCP_STATUS_LABELS[row.status]}`))
+    if (tag === 'interactive') return h('button', { ...base, type: 'button', disabled: pending, 'aria-busy': pending || undefined,
+      title: '在 agy 原生面板中查看授权状态或登录', 'aria-label': `${name}：在 agy 中授权 ${row.name}`, onClick: () => void onRetryMcp(source, profile.id, row) },
+    h(pending ? IconLoadingOutlineRegular : IconGlobeOutlineRegular, { size: 14, className: pending ? 'kode-spin' : undefined, 'aria-hidden': true }),
+    name, h('span', { className: 'kode-mcp-agent-action' }, pending ? '打开中…' : '在 agy 中授权'))
     if (tag === 'login') {
       const action = pending ? '登录中…' : failure ? '重试登录' : '登录'
       return h('button', { ...base, type: 'button', 'data-failed': Boolean(failure), disabled: pending, 'aria-busy': pending || undefined,
@@ -386,16 +412,19 @@
     return [`一键授权完成：成功 ${ok.length} 项`, failed.length && `失败 ${failed.length} 项（${failed.map(label).join('、')}），可单独点击重试`,
       skipped.length && `跳过 ${skipped.length} 项（正在登录）`].filter(Boolean).join('，') + '。'
   }
-  function McpList({ source, current, packageKey, host, mcpHostName, mcpProfiles = [], mcpStatuses = {}, mcpErrors = {}, mcpPending = {}, mcpBulk = {}, onRefreshMcp, onRetryMcp, onAuthorizePackage }) {
+  function McpList({ source, current, packageKey, host, mcpHostName, mcpProfiles = [], mcpStatuses = {}, mcpErrors = {}, mcpPending = {}, mcpBulk = {}, onRefreshMcp, onRetryMcp, onAuthorizePackage, onSyncSource, syncBusy }) {
     const declared = current.mcp ?? []
-    const rowsFor = profile => packageKey ? (mcpStatuses[mcpStatusKey(source.id, profile.id)]?.rows ?? []).filter(row => row.packageKey === packageKey) : []
+    const enabled = current.enabled !== false
+    const rowsFor = profile => enabled && packageKey ? (mcpStatuses[mcpStatusKey(source.id, profile.id)]?.rows ?? []).filter(row => row.packageKey === packageKey) : []
     const names = [...new Set([...declared.map(item => item.name), ...mcpProfiles.flatMap(({ profile }) => rowsFor(profile).map(row => row.name))])]
     const note = !packageKey ? '更新 Kode 服务后可读取各 CLI 的实际授权状态。'
+        : !enabled ? '启用此插件后可读取授权状态。'
         : !mcpProfiles.length ? '将来源同步到可用 Agent 后读取各 CLI 的实际授权状态。' : null
-    const pairs = packageKey ? names.flatMap(name => mcpProfiles.map(({ profile }) => {
+    const needsSync = enabled && mcpProfiles.some(profile => profile.syncState)
+    const pairs = enabled && packageKey ? names.flatMap(name => mcpProfiles.map(({ profile, syncState }) => {
       const state = mcpStatuses[mcpStatusKey(source.id, profile.id)], row = rowsFor(profile).find(item => item.name === name)
       const rowKey = row && mcpRowKey(source.id, profile.id, row)
-      return { name, profile, row, state, tag: mcpTagState(row, state, host), failure: rowKey && mcpErrors[rowKey], pending: Boolean(rowKey && mcpPending[rowKey]) }
+      return { name, profile, row, state, tag: syncState ?? mcpTagState(row, state, host), failure: rowKey && mcpErrors[rowKey], pending: Boolean(rowKey && mcpPending[rowKey]) }
     })) : []
     const loginable = pairs.filter(pair => pair.tag === 'login' && !pair.pending)
     const bulk = mcpBulk[mcpBulkKey(source.id, packageKey)]
@@ -407,11 +436,14 @@
           disabled: Boolean(bulk?.running), 'aria-busy': bulk?.running || undefined, onClick: () => void onAuthorizePackage(source, packageKey) },
         bulk?.running ? '授权中…' : `一键授权 ${loginable.length} 项`)),
       note && h('p', { className: 'kode-config-note' }, note),
-      bulk && h('p', { className: 'kode-mcp-bulk-result', role: 'status', 'data-failed': Boolean(bulk.results?.some(row => row.ok === false)) },
+      needsSync && onSyncSource && h('div', { className: 'kode-package-sync-note' },
+        h('span', { className: 'kode-config-note' }, '同步后即可查看这些 Agent 的授权状态。'),
+        h(Button, { size: 'sm', variant: 'outline', disabled: syncBusy, onClick: onSyncSource }, '更新并同步')),
+      enabled && bulk && h('p', { className: 'kode-mcp-bulk-result', role: 'status', 'data-failed': Boolean(bulk.results?.some(row => row.ok === false)) },
         bulk.running ? `正在登录 ${bulk.current ?? '…'}` : mcpBulkSummary(bulk.results ?? [])),
       names.length > 0 && h('ul', { className: 'kode-source-preview-list kode-mcp-list' }, ...names.map(name => {
         const spec = declared.find(item => item.name === name), own = pairs.filter(pair => pair.name === name)
-        const failures = own.filter(pair => pair.tag === 'login' && pair.failure)
+        const failures = own.filter(pair => ['login', 'interactive'].includes(pair.tag) && pair.failure)
         const readErrors = own.filter(pair => pair.tag === 'read-failed')
         return h('li', { key: name, className: 'kode-mcp-item' },
           h('div', { className: 'kode-mcp-item-head' }, h('strong', null, name), (spec?.description || spec?.type) && h('span', null, spec.description || spec.type)),
@@ -423,7 +455,8 @@
   }
   function SourcePreview({ source, packagePath, onPackageChange, host, targetOptions, busy = false, packageToggle = false, onTogglePackage = () => {}, onUpdateService = () => {}, ...mcp }) {
     const packages = Array.isArray(source.packages) ? source.packages : []
-    const selectedIndex = Math.max(0, packages.findIndex(row => row.path === packagePath))
+    const selected = packagePath == null ? -1 : packages.findIndex(row => row.path === packagePath)
+    const selectedIndex = selected >= 0 ? selected : Math.max(0, packages.findIndex(row => row.enabled !== false))
     const current = packages[selectedIndex] ?? {
       name: source.id, displayName: source.id,
       skills: (source.skills ?? []).map(name => ({ name })), agents: [], commands: [], mcp: [],

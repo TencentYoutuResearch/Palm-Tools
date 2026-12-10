@@ -11,6 +11,7 @@ import { homedir } from 'node:os'
 import { once } from 'node:events'
 import { hostDirectory, hostOperation, registerHostDirectory, DIRECTORY_PATH } from './workspace-directory.js'
 import { BackendDocument } from './backend-state.js'
+import { UnifiedHosts } from './unified-hosts.js'
 import { resolveBundledSshTunnel } from './bundle-runtime.js'
 import { createHash } from 'node:crypto'
 import { importSavedSession } from './workbench-import.js'
@@ -66,18 +67,19 @@ export class ProjectHosts {
     this.ctx = ctx; this.config = config; this.tunnel = tunnel
     this.file = config.projectHostsFile ?? join(homedir(), '.config/kode/dsh-project-hosts.json')
     this.hosts = []; this.portals = new Map(); this.pending = new Map(); this.saving = Promise.resolve(); this.closed = false; this.directoryCache = new Map(); this.directoryJobs = new Map()
-    this.document = config.sharedBackendState && config.backendClient ? new BackendDocument(config.backendClient, 'ssh-hosts') : undefined
+    this.unified = config.backendClient ? new UnifiedHosts(config.backendClient) : undefined
+    this.document = this.unified
     this.saved = new Map()
     this.deployments = new Map()
   }
   async load() {
-    if (this.document) { const state = await this.document.read(); if (state) {
+    if (this.unified) {
+      const state = await this.unified.read()
       const previous = this.hosts; this.hosts = state
       for (const host of previous) { const next = state.find(row => row.id === host.id); if (!next || next.token !== host.token || next.remote_port !== host.remote_port || next.host !== host.host) await this.disconnect(host.id) }
       return
-    } }
+    }
     try { this.hosts = JSON.parse(await readFile(this.file, 'utf8')) } catch (e) { if (e.code !== 'ENOENT') throw e }
-    if (this.document) await this.document.write(this.hosts)
   }
   async workspaceCatalog() {
     if (!this.config.backendClient) throw new Error('Kode workspace backend is required')
@@ -97,7 +99,7 @@ export class ProjectHosts {
   view(current = 'local') { return { current, delegationRolesSupported: true, localRecoverySupported: localRecoverySupported(this.ctx, undefined, this.config), deploymentSupported: Boolean(this.config.backendClient), agentAuthorityNodeId: this.ctx.get?.('kodeAgents')?.profiles?.authorityNodeId ?? null, hosts: [{ id: 'local', name: '此计算机' }, ...this.hosts.map(({ id, name, host, port }) => ({ id, name, host, port, connected: this.portals.has(id) }))] } }
   save() {
     this.saving = this.saving.then(async () => {
-      if (this.document) { await this.document.write(this.hosts); return }
+      if (this.unified) { await this.load(); return }
       await mkdir(dirname(this.file), { recursive: true, mode: 0o700 })
       const temp = `${this.file}.${process.pid}.tmp`
       await writeFile(temp, JSON.stringify(this.hosts), { mode: 0o600 }); await rename(temp, this.file)
@@ -243,10 +245,21 @@ export class ProjectHosts {
         if (current !== 'local' && input.id === current) throw new Error('请先切换到此计算机，再编辑当前主机。')
         const index = this.hosts.findIndex(row => row.id === input.id)
         const host = validateHost(input, this.hosts[index])
+        if (this.unified) {
+          await this.disconnect(host.id)
+          await this.unified.upsert(host); await this.load()
+          return json(res, 200, { id: this.hosts.find(row => row.node_id === host.node_id || row.host === host.host)?.id ?? host.id, ...this.view(current) })
+        }
         if (index >= 0) { await this.disconnect(host.id); this.hosts[index] = host } else this.hosts.push(host)
         await this.save(); return json(res, 200, { id: host.id, ...this.view(current) })
       }
-      if (input.action === 'delete') { if (current !== 'local' && input.id === current) throw new Error('请先切换到此计算机，再移除当前主机。'); const host = this.hosts.find(row => row.id === input.id); if (host?.managed && host.node_id && this.config.backendClient) await this.config.backendClient.call('/api/v1/messaging/workbench/peers/remove', { node_id: host.node_id }); await this.disconnect(input.id); this.hosts = this.hosts.filter(row => row.id !== input.id); await this.save(); return json(res, 200, this.view(current)) }
+      if (input.action === 'delete') {
+        if (current !== 'local' && input.id === current) throw new Error('请先切换到此计算机，再移除当前主机。')
+        const host = this.hosts.find(row => row.id === input.id)
+        if (this.unified) { if (!host) throw new Error('主机不存在，请刷新后重试。'); await this.disconnect(input.id); await this.unified.remove(host.node_id ?? host.id); await this.load() }
+        else { await this.disconnect(input.id); this.hosts = this.hosts.filter(row => row.id !== input.id); await this.save() }
+        return json(res, 200, this.view(current))
+      }
       if (input.action === 'connect') {
         const target = input.sessionId ? ['session', input.sessionId] : input.workspaceId ? ['workspace', input.workspaceId] : null
         if (target && (typeof target[1] !== 'string' || target[1].length > 256)) throw new Error('无效会话或项目。')
@@ -288,12 +301,15 @@ export class ProjectHosts {
         job.controller.signal.throwIfAborted()
         progress('save', 'running', '保存主机并检查连接')
         await this.load()
-        const same = previous ?? this.hosts.find(row => row.host === host.host && row.port === host.port)
-        const record = { ...deployed, id: same?.id ?? randomUUID() }
+        const same = this.hosts.find(row => row.node_id === deployed.node_id || row.id === deployed.node_id) ?? previous ?? this.hosts.find(row => row.host === host.host && row.port === host.port)
+        const record = this.unified ? (same ?? { ...deployed, id: deployed.node_id ?? randomUUID() }) : { ...deployed, id: same?.id ?? randomUUID() }
         await this.disconnect(record.id)
-        const index = this.hosts.findIndex(row => row.id === record.id)
-        if (index < 0) this.hosts.push(record); else this.hosts[index] = record
-        await this.save(); await this.connect(record.id)
+        if (!this.unified) {
+          const index = this.hosts.findIndex(row => row.id === record.id)
+          if (index < 0) this.hosts.push(record); else this.hosts[index] = record
+          await this.save()
+        }
+        await this.connect(record.id)
         progress('save', 'done', '主机已连接，可以选择远端项目')
         job.result = { id: record.id, name: record.name }; job.status = 'done'
       } catch (error) {
@@ -443,6 +459,10 @@ export class ProjectHosts {
       }, directory: async () => {
         const response = await fetch(`${tunnel.url}${DIRECTORY_PATH}`, { headers: { cookie }, signal: AbortSignal.timeout(8000) })
         if (!response.ok) throw new Error('远端目录不可用，请更新 Kode 插件。')
+        return response.json()
+      }, bots: async () => {
+        const response = await fetch(`${tunnel.url}/api/kode/bots`, { headers: { cookie }, signal: AbortSignal.timeout(3000) })
+        if (!response.ok) return { bots: [] }
         return response.json()
       }, close: async () => { server.close(); for (const socket of [...sockets, ...gatewaySockets]) socket.destroy(); await tunnel.close() } }
       if (this.closed) { await portal.close(); throw new Error('Host is stopping') }

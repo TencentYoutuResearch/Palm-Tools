@@ -26,12 +26,16 @@ test('dsh host registers scoped tools, persists inbox before receipt and deliver
   } }
   agent.inbox = { remove: id => { const index = received.findIndex(message => message.id === id); if (index >= 0) received.splice(index, 1) } }
   const ctx = { agents: { list: () => [agent], get: target => target === id ? agent : undefined },
-    logger: { warn() {} }, on: (event, callback) => { listeners.set(event, callback) },
+    logger: { warn() {} }, on: (event, callback) => { listeners.set(event, callback); return () => listeners.delete(event) },
     effect: callback => { const dispose = callback(); disposers.push(dispose) }, inject() {},
     get: name => name === 'kodeSessionCreator' ? { catalog: async () => roles, create: async ({ title }) => ({ title, address: assignedAddress }) } : undefined,
   }
   try {
     await apply(ctx, { url, tokenFile, stateFile: join(root, 'state.json'), pollMs: 20, resumeInactive: false })
+    const browser = tools.get('kode_browser')
+    assert.equal(browser.parameters.properties.action.type, 'string')
+    await assert.rejects(browser.execute({ action: 'snapshot' }, { agent }), /在 DSH 前台打开当前会话/)
+    await assert.rejects(browser.execute({ action: 'snapshot' }, { agent: {} }), /another conversation/)
     const admin = new BackendClient(url, (await readFile(tokenFile, 'utf8')).trim())
     const creationSchema = tools.get('kode_sessions_create').parameters
     assert.match(creationSchema.properties.role_id.description, /fixture-review/)

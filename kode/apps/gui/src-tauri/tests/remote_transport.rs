@@ -77,7 +77,7 @@ fn make_remote(
         token: token.into(),
         // 测试场景缩短重连等待,避免 tokio test 超 30s
         reconnect_backoff_secs: vec![1],
-        ssh: None,
+        node: None,
     };
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
