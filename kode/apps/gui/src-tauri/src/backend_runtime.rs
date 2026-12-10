@@ -248,7 +248,7 @@ async fn execute(
     }
     let key = command["session_id"].as_str().ok_or("Missing session")?;
     let Some(id) = native.get(key).copied() else {
-        if kind == "delete" {
+        if kind == "delete" || kind == "release" {
             return Ok(json!({"accepted":true,"already_exited":true}));
         }
         return Err("GUI session is no longer running".into());
@@ -305,7 +305,7 @@ async fn execute_via_gui_bridge(
                 .post(format!("{base}/{path}"))
                 .json(payload)
         }
-        "delete" => client.delete(&base),
+        "delete" | "release" => client.delete(&base),
         "rename" => client.patch(&base).json(payload),
         _ => return None,
     };

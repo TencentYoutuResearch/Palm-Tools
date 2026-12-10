@@ -3213,7 +3213,7 @@ pub async fn execute_local_command(
             None => Err("input command is missing text".into()),
         },
         "interrupt" => crate::interrupt_session(ctx, id).map_err(|error| error.to_string()),
-        "delete" => crate::delete_session(ctx, id),
+        "delete" | "release" => crate::delete_session(ctx, id),
         "rename" => {
             let title = payload
                 .get("title")

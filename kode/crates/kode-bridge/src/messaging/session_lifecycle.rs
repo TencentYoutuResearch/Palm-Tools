@@ -139,6 +139,9 @@ pub struct Session {
     pub task_status: Option<String>,
     pub pending_question: bool,
     pub pending_plan: bool,
+    /// Long-lived main conversation of a Kode bot ("伙伴"): never automatically
+    /// archived, released, or purged by lifecycle policies.
+    pub bot_main: bool,
     pub worktree: Option<Worktree>,
     pub alias_of: Option<String>,
 }
@@ -285,7 +288,7 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
         loop {
             let mut changed = false;
             for s in sessions {
-                if s.state == State::Archived || s.state == State::Purged || archived.contains(&s.id) {
+                if s.bot_main || s.state == State::Archived || s.state == State::Purged || archived.contains(&s.id) {
                     continue;
                 }
                 let parent_done = s
@@ -316,7 +319,7 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
             }
         }
         for s in sessions {
-            if s.state == State::Archived || s.state == State::Purged || archived.contains(&s.id) {
+            if s.bot_main || s.state == State::Archived || s.state == State::Purged || archived.contains(&s.id) {
                 continue;
             }
             if s.protected() {
@@ -335,7 +338,7 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
         // Stale finished sessions are archived (never deleted) after the
         // retention window. This is the history-cleanup half of the tool.
         for s in sessions.iter().filter(|s| s.state == State::Done) {
-            if archived.contains(&s.id) || s.protected() || s.alias_of.is_some() {
+            if s.bot_main || archived.contains(&s.id) || s.protected() || s.alias_of.is_some() {
                 continue;
             }
             if now.saturating_sub(s.updated_at) < policy.archive_retention_ms() {
@@ -354,6 +357,9 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
         // Archiving is the default; purging needs an explicit flag and an
         // archived session with no incomplete descendants.
         for s in sessions.iter().filter(|s| s.state == State::Archived) {
+            if s.bot_main {
+                continue;
+            }
             let open_child = sessions.iter().any(|child| {
                 child.parent_id.as_deref() == Some(s.id.as_str()) && child.incomplete()
             });
@@ -408,7 +414,7 @@ fn duplicate_aliases(
     let mut groups: BTreeMap<(String, String, String, String), Vec<&Session>> = BTreeMap::new();
     for s in sessions.iter().filter(|s| s.runtime == "kode" || s.runtime == "gui") {
         // A missing native id is not enough evidence to merge two sessions.
-        if s.native_id.trim().is_empty() || s.protected() || s.state == State::Archived {
+        if s.bot_main || s.native_id.trim().is_empty() || s.protected() || s.state == State::Archived {
             continue;
         }
         groups.entry(s.duplicate_key()).or_default().push(s);
@@ -877,6 +883,93 @@ mod tests {
         assert_eq!(sessions[0].native_id, "uuid-42");
         assert_eq!(sessions[0].parent_id.as_deref(), Some("session-root"));
     }
+
+    #[test]
+    fn bot_main_sessions_are_exempt_from_release_archive_and_purge() {
+        let now = 40 * DAY_MS;
+        let mut idle_main = session("bot-idle");
+        idle_main.bot_main = true;
+        idle_main.online = true;
+        idle_main.state = State::Active;
+        idle_main.updated_at = 1_000;
+
+        let mut done_main = session("bot-done");
+        done_main.bot_main = true;
+        done_main.online = false;
+        done_main.state = State::Done;
+        done_main.updated_at = 1_000;
+        done_main.task_status = Some("done".into());
+
+        let mut dup_main = session("bot-dup");
+        dup_main.bot_main = true;
+        dup_main.native_id = idle_main.native_id.clone();
+
+        let mut archived_main = session("bot-archived");
+        archived_main.bot_main = true;
+        archived_main.state = State::Archived;
+        archived_main.state_changed_at = 1_000;
+
+        let planned = plan(&[idle_main, done_main, dup_main, archived_main], &policy(), now, Mode::Purge);
+        assert!(planned.actions.is_empty(), "bot main sessions must not generate lifecycle actions: {:?}", planned.actions);
+    }
+
+    #[tokio::test]
+    async fn snapshot_marks_bot_main_session_and_native_aliases_as_bot_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(
+            super::super::Config {
+                node_id: "bot-main-test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        let bots_doc = hub.store.document("bots").unwrap();
+        hub.store.save_document(
+            "bots",
+            bots_doc["revision"].as_u64().unwrap(),
+            json!({
+                "bots": [{
+                    "id": "bot_pm",
+                    "name": "PM",
+                    "backend_key": "tclaude",
+                    "main_session": {"runtime": "dsh", "session_id": "session-bot-pm"}
+                }]
+            }),
+        ).unwrap();
+        let idx_doc = hub.store.document("session-index").unwrap();
+        hub.store.save_document(
+            "session-index",
+            idx_doc["revision"].as_u64().unwrap(),
+            json!({
+                "native_sessions": [{
+                    "session_id": "native-pm-thread",
+                    "dsh_session_id": "session-bot-pm",
+                    "backend_key": "tclaude"
+                }]
+            }),
+        ).unwrap();
+        hub.store.register(super::super::model::RegisterRequest {
+            session_id: "session-bot-pm".into(),
+            title: "PM".into(),
+            runtime: "dsh".into(),
+            owner_token: None,
+        }).unwrap();
+        hub.store.register(super::super::model::RegisterRequest {
+            session_id: "session-ordinary".into(),
+            title: "Ordinary".into(),
+            runtime: "dsh".into(),
+            owner_token: None,
+        }).unwrap();
+
+        let snap = snapshot(&hub, 100 * DAY_MS).unwrap();
+        let main = snap.sessions.iter().find(|s| s.id == "session-bot-pm").unwrap();
+        let ordinary = snap.sessions.iter().find(|s| s.id == "session-ordinary").unwrap();
+        assert!(main.bot_main, "bot main session must be flagged as bot_main");
+        assert!(!ordinary.bot_main, "ordinary session must not be flagged as bot_main");
+    }
 }
 
 // ---- owner-side snapshot and application ---------------------------------
@@ -979,6 +1072,45 @@ pub fn snapshot(hub: &super::Hub, now: u64) -> Result<Snapshot> {
             },
         );
     }
+    let mut bot_main_ids: HashSet<String> = HashSet::new();
+    if let Ok((_, roster)) = super::bots::roster(hub) {
+        let mut raw_mains: HashSet<String> = HashSet::new();
+        for bot in roster.bots {
+            if let Some(main) = bot.main_session {
+                raw_mains.insert(main.session_id.clone());
+                bot_main_ids.insert(main.session_id.clone());
+                if let Some(local_id) = ctx
+                    .as_ref()
+                    .and_then(|ctx| ctx.runtimes.find(&main.runtime, &main.session_id))
+                {
+                    bot_main_ids.insert(format!("kode:runtime:gui:{local_id}"));
+                }
+            }
+        }
+        if !raw_mains.is_empty() {
+            if let Ok(index) = hub.store.document("session-index") {
+                if let Some(rows) = index["value"]["native_sessions"].as_array() {
+                    for row in rows {
+                        let dsh_id = row["dsh_session_id"].as_str().unwrap_or_default();
+                        let native_sid = row["session_id"].as_str().unwrap_or_default();
+                        if !dsh_id.is_empty() && raw_mains.contains(dsh_id) && !native_sid.is_empty() {
+                            bot_main_ids.insert(native_sid.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let is_bot_main = |id: &str, native_id: &str, dto: &Value| -> bool {
+        bot_main_ids.contains(id)
+            || (!native_id.is_empty() && bot_main_ids.contains(native_id))
+            || dto["runtime_session_id"]
+                .as_str()
+                .is_some_and(|r| bot_main_ids.contains(r))
+            || dto["session_uuid"]
+                .as_str()
+                .is_some_and(|u| bot_main_ids.contains(u))
+    };
     let mut sessions: Vec<Session> = hub
         .store
         .sessions()?
@@ -1009,6 +1141,7 @@ pub fn snapshot(hub: &super::Hub, now: u64) -> Result<Snapshot> {
                 .and_then(|ctx| id.strip_prefix("kode:runtime:gui:").and_then(|n| n.parse::<u64>().ok()).map(|n| crate::pending_interaction(ctx, n)))
                 .flatten();
             let task_status = tasks.get(&native_id).cloned().or_else(|| tasks.get(&id).cloned());
+            let bot_main = is_bot_main(&id, &native_id, &dto);
             Session {
                 id: id.clone(),
                 title: info.title,
@@ -1025,6 +1158,7 @@ pub fn snapshot(hub: &super::Hub, now: u64) -> Result<Snapshot> {
                 task_status,
                 pending_question: pending.as_ref().is_some_and(|e| e.r#type == "ask_user_question"),
                 pending_plan: pending.as_ref().is_some_and(|e| e.r#type == "plan_proposed"),
+                bot_main,
                 worktree: worktrees.get(&id).cloned().or_else(|| worktrees.get(&native_id).cloned()),
                 alias_of: stored.and_then(|r| r.alias_of.clone()),
             }
@@ -1042,7 +1176,8 @@ pub fn snapshot(hub: &super::Hub, now: u64) -> Result<Snapshot> {
             &archived_ids,
             now,
         );
-        if let Some(row) = rows.pop() {
+        if let Some(mut row) = rows.pop() {
+            row.bot_main = is_bot_main(&row.id, &row.native_id, dto);
             sessions.push(row);
         }
     }
@@ -1157,7 +1292,7 @@ pub async fn release_processes(ctx: &std::sync::Arc<crate::Ctx>, effects: &[Valu
             .and_then(|n| n.parse::<u64>().ok());
         let Some(id) = id else { continue };
         let request_id = format!("lifecycle.release.{id}");
-        let result = ctx.runtimes.command_direct(id, "delete", json!({}), &request_id).await;
+        let result = ctx.runtimes.command_direct(id, "release", json!({}), &request_id).await;
         results.push(match result {
             Ok(value) => json!({"session_id":effect["session_id"],"released":true,"result":value}),
             Err(error) => json!({"session_id":effect["session_id"],"released":false,"error":error.to_string()}),
