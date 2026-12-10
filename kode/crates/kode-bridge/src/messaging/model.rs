@@ -10,6 +10,33 @@ use serde::{Deserialize, Serialize};
 pub fn now() -> u64 {
     crate::now_ms()
 }
+
+/// Absolute path on *any* node's OS. Remote workspaces are checked on the host
+/// that routes the request, so `Path::is_absolute()` (host semantics) rejects a
+/// Linux `/srv/repo` on a Windows host. Accepts POSIX `/…`, drive `C:\…`/`C:/…`
+/// and UNC `\\server\share`; never a relative or drive-relative path.
+pub fn portable_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/')
+        || path.starts_with("\\\\")
+        || (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/'))
+}
+
+#[cfg(test)]
+mod portable_path_tests {
+    use super::portable_absolute;
+
+    #[test]
+    fn accepts_absolute_paths_of_every_node_os() {
+        for path in ["/srv/kode", "C:\\work\\repo", "d:/work", "\\\\server\\share"] {
+            assert!(portable_absolute(path), "{path}");
+        }
+        for path in ["", "relative", "./x", "C:", "C:repo", "~/repo"] {
+            assert!(!portable_absolute(path), "{path}");
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Message {

@@ -421,10 +421,10 @@ fn create_body(
             .map(|c| c.workspaces.as_slice())
             .unwrap_or_default()
             .iter()
-            .find(|w| std::path::Path::new(w).is_absolute() && workspace_eq(w, wanted))
+            .find(|w| crate::messaging::model::portable_absolute(w) && workspace_eq(w, wanted))
             .cloned()
-            .or_else(|| text(&["cwd"]).filter(|p| std::path::Path::new(p).is_absolute()))
-            .or_else(|| (!wanted.is_empty() && std::path::Path::new(wanted).is_absolute()).then(|| wanted.to_owned()));
+            .or_else(|| text(&["cwd"]).filter(|p| crate::messaging::model::portable_absolute(p)))
+            .or_else(|| (!wanted.is_empty() && crate::messaging::model::portable_absolute(wanted)).then(|| wanted.to_owned()));
         if let Some(cwd) = cwd {
             body["cwd"] = json!(cwd);
         }

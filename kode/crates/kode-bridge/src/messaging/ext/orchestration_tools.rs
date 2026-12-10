@@ -272,7 +272,7 @@ pub(super) fn resolve_remote_cwd(value: &Value, wanted: &str) -> Option<String> 
         .iter()
         .find_map(|key| entry[*key].as_str())
         .or_else(|| entry.as_str())
-        .filter(|p| std::path::Path::new(p).is_absolute())
+        .filter(|p| crate::messaging::model::portable_absolute(p))
         .map(str::to_owned)
 }
 

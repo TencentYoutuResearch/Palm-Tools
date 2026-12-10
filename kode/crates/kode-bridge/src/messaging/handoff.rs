@@ -14,7 +14,6 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -148,7 +147,7 @@ fn validate_route(request: &Request) -> Result<()> {
         }
     }
     if request.target_cwd.as_deref().is_some_and(|cwd| {
-        cwd.len() > 4096 || cwd.chars().any(char::is_control) || !Path::new(cwd).is_absolute()
+        cwd.len() > 4096 || cwd.chars().any(char::is_control) || !super::model::portable_absolute(cwd)
     }) {
         bail!("invalid handoff target workspace")
     }
@@ -485,7 +484,7 @@ pub async fn execute(hub: Arc<Hub>, request: Request) -> Result<Value> {
         && request
             .source_cwd
             .as_ref()
-            .is_some_and(|cwd| !std::path::Path::new(cwd).is_absolute())
+            .is_some_and(|cwd| !super::model::portable_absolute(cwd))
     {
         bail!("invalid handoff source workspace")
     }
@@ -577,7 +576,7 @@ pub async fn execute(hub: Arc<Hub>, request: Request) -> Result<Value> {
             // A cross-node hop can name its target workspace/backend directly,
             // so a locally published source workspace is optional for it.
             let cwd = published_cwd.or(request.source_cwd.as_deref()).unwrap_or("");
-            if !cwd.is_empty() && !std::path::Path::new(cwd).is_absolute() {
+            if !cwd.is_empty() && !super::model::portable_absolute(cwd) {
                 bail!("source workspace must be absolute")
             }
             if cwd.is_empty() && (!cross_node || request.target_cwd.is_none()) {
