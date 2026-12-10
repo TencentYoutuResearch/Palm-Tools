@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { createCliAccess, requiresCliLogin } from '../src/cli-access.js'
+import { unifiedCliPrefix } from '../src/agent-defaults.js'
 
 test('login uses the selected profile, deduplicates and clears the challenge on exit', async () => {
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
@@ -27,7 +28,7 @@ test('missing package installation uses the target host and verifies discovery o
   let installed = false
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
   const access = createCliAccess({ locate: async name => (name === 'npm' || installed) ? '/target/' + name : undefined,
-    launch(command, args) { assert.equal(command, '/target/npm'); assert.deepEqual(args, ['install', '--global', '@openai/codex']); return { child } } })
+    launch(command, args) { assert.equal(command, '/target/npm'); assert.deepEqual(args, ['install', '--global', '--prefix', unifiedCliPrefix(), '@openai/codex']); return { child } } })
   const profile = { id: 'agent', executable: 'codex' }
   assert.equal((await access.run(profile, 'cli-access')).canInstall, true)
   await access.run(profile,'cli-install')

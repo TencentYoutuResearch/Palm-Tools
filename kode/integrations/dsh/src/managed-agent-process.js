@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { HOST_ONLY_ENV } from './agent-profiles.js'
+import { effectiveCliPath } from './agent-defaults.js'
 
 const registryPath = () => process.env.KODE_STATE_HOME
   ? join(process.env.KODE_STATE_HOME, 'acp-process-groups.json')
@@ -80,6 +81,7 @@ export function signalAgentProcess(child, signal, { platform = process.platform,
 }
 export function spawnAgent(command, args, cwd, extraEnv = {}) {
   const env = { ...process.env, ...extraEnv }
+  if (extraEnv?.PATH === undefined) env.PATH = effectiveCliPath()
   for (const name of HOST_ONLY_ENV) delete env[name]
   const child = spawn(command, args, { cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
   if (child.pid) {
