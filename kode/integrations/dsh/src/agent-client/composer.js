@@ -34,7 +34,7 @@
     live.current = { nodes, sessionId: props.sessionId, inputActions: props.inputActions }
     const recall = useMemo(() => {
       if (!keyboard) return undefined
-      const state = { nav: null, peak: keyboard.snapshot?.draft ?? '', arrow: null, rightGuard: null, rightGuardTimer: 0 }
+      const state = { nav: null, peak: keyboard.snapshot?.draft ?? '', arrow: null, rightGuard: null, rightGuardTimer: 0, dispatching: false }
       const label = () => {
         const root = keyboard.editor?.getRootElement?.(), text = composerRecallLabel(state.nav)
         if (text) root?.setAttribute('aria-description', text); else root?.removeAttribute('aria-description')
@@ -59,6 +59,8 @@
         const draft = keyboard.snapshot?.draft ?? ''
         const target = composerBotDispatch(draft)
         if (target) {
+          if (state.dispatching) return undefined
+          state.dispatching = true
           // Deliver the task to the remote bot's own session instead of
           // answering it here; the receipt makes the handoff visible.
           setDispatchReceipt({ state: 'sending', name: target.name, node: target.node })
@@ -76,6 +78,7 @@
               live.current.inputActions?.setDraft('')
             })
             .catch(error => setDispatchReceipt({ state: 'error', name: target.name, node: target.node, error: error.message }))
+            .finally(() => { state.dispatching = false })
           return undefined
         }
         archiveComposerText(live.current.sessionId, draft, 'sent')
