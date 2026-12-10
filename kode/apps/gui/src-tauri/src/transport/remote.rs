@@ -352,7 +352,7 @@ impl RemoteTransport {
     }
 
     async fn require_agent_authority_at(&self, base: &str) -> Result<Option<String>, String> {
-        if !self.is_ssh_mode() {
+        if !self.is_node_mode() {
             return Ok(None);
         }
         let (client, document, token) = crate::workbench_state::connection().await.map_err(|e| e.to_string())?;
