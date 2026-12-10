@@ -169,19 +169,43 @@ pub async fn deploy_cloud_sync(
         );
 
         emit(&app, "StartingNew", "running", "rebuilding Docker service");
-        let start = format!(
-            "set -e; deploy_dir={}; cd \"$deploy_dir\"; ./deploy.sh up",
-            remote_dir.shell_expr
-        );
-        run_ssh(&ssh_host, req.ssh_port, &start).map_err(|error| {
-            fail(
-                &app,
-                "StartingNew",
-                "Docker deployment failed",
-                explain_docker_start_error(error),
-            )
-        })?;
-        emit(&app, "StartingNew", "done", "Docker service rebuilt");
+        let start = docker_start_command(remote_dir);
+        match run_ssh(&ssh_host, req.ssh_port, &start) {
+            Ok(_) => emit(&app, "StartingNew", "done", "Docker service rebuilt"),
+            Err(error) if docker_mount_denied(&error) => {
+                emit(
+                    &app,
+                    "StartingNew",
+                    "running",
+                    "docker policy denied container recreation; updating the existing service in place",
+                );
+                let inplace = docker_inplace_upgrade_command(remote_dir);
+                if let Err(fallback) = run_ssh(&ssh_host, req.ssh_port, &inplace) {
+                    return Err(fail(
+                        &app,
+                        "StartingNew",
+                        "Docker deployment failed",
+                        explain_docker_start_error(format!(
+                            "{error}\nin-place upgrade failed: {fallback}"
+                        )),
+                    ));
+                }
+                emit(
+                    &app,
+                    "StartingNew",
+                    "done",
+                    "Docker service updated in place",
+                );
+            }
+            Err(error) => {
+                return Err(fail(
+                    &app,
+                    "StartingNew",
+                    "Docker deployment failed",
+                    explain_docker_start_error(error),
+                ));
+            }
+        }
     } else {
         emit(&app, "StoppingOld", "running", "stopping previous service");
         run_ssh(
@@ -484,6 +508,43 @@ esac
     ))
 }
 
+fn docker_start_command(remote_dir: &RemoteDeployDir) -> String {
+    format!(
+        "set -e; deploy_dir={}; cd \"$deploy_dir\"; ./deploy.sh up",
+        remote_dir.shell_expr
+    )
+}
+
+fn docker_inplace_upgrade_command(remote_dir: &RemoteDeployDir) -> String {
+    let command = r#"set -eu
+{compose}
+deploy_dir={deploy_dir}
+cd "$deploy_dir"
+project=$(basename "$deploy_dir")
+container=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=sync-server" | head -n 1)
+[ -n "$container" ] || container=$(compose --env-file .env -f docker-compose.yml ps -aq sync-server 2>/dev/null | head -n 1)
+[ -n "$container" ] || { echo "no existing sync-server container to update in place" >&2; exit 3; }
+docker inspect --format '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' "$container" | grep -qx /data || { echo "the existing sync-server container has no /data mount; refusing the in-place upgrade" >&2; exit 3; }
+docker start "$container" >/dev/null 2>&1 || true
+docker cp bin/kode "$container:/usr/local/bin/kode.new"
+entry=$(docker inspect --format '{{json .Config.Entrypoint}}' "$container")
+case "$entry" in
+  *kode-sync-server*)
+    wrapper=$(mktemp)
+    printf '#!/bin/sh\nexec /usr/local/bin/kode sync-server "$@"\n' > "$wrapper"
+    chmod 0755 "$wrapper"
+    docker cp "$wrapper" "$container:/usr/local/bin/kode-sync-server.new"
+    rm -f "$wrapper"
+    ;;
+esac
+docker exec "$container" sh -c 'chmod 0755 /usr/local/bin/kode.new; mv -f /usr/local/bin/kode.new /usr/local/bin/kode; if [ -f /usr/local/bin/kode-sync-server.new ]; then chmod 0755 /usr/local/bin/kode-sync-server.new; mv -f /usr/local/bin/kode-sync-server.new /usr/local/bin/kode-sync-server; fi'
+docker restart "$container" >/dev/null
+"#;
+    command
+        .replace("{compose}", compose_shell_function())
+        .replace("{deploy_dir}", &remote_dir.shell_expr)
+}
+
 fn docker_preflight_command(
     remote_dir: &RemoteDeployDir,
     update_existing: bool,
@@ -508,10 +569,14 @@ fn compose_shell_function() -> &'static str {
     r#"compose() { if docker compose version >/dev/null 2>&1; then docker compose "$@"; elif command -v docker-compose >/dev/null 2>&1; then docker-compose "$@"; else echo "Docker Compose is missing; install the Compose v2 plugin or docker-compose v1" >&2; return 127; fi; }"#
 }
 
+fn docker_mount_denied(error: &str) -> bool {
+    error.contains("authorization denied by plugin hbm")
+}
+
 fn explain_docker_start_error(error: String) -> String {
-    if error.contains("authorization denied by plugin hbm") {
+    if docker_mount_denied(&error) {
         format!(
-            "the managed Docker policy rejected access to the deployment storage directory. Allow bind mounts for the selected remote installation directory, or deploy as a standalone service. Details: {error}"
+            "the managed Docker policy rejected container mounts, so a new container cannot attach the deployment storage. Kode reuses an existing sync-server container's mount when possible; otherwise allow mounts for the selected directory or deploy as a standalone service. Details: {error}"
         )
     } else {
         error
@@ -673,6 +738,28 @@ mod tests {
         assert!(preflight.contains("compose version"));
         assert!(!preflight.contains("docker compose version >/dev/null;"));
         assert!(preflight.contains("Docker daemon is unavailable"));
+    }
+
+    #[test]
+    fn inplace_upgrade_reuses_the_existing_container_mount() {
+        let dir = validate_remote_deploy_dir(DEFAULT_REMOTE_DOCKER_DIR).unwrap();
+        let command = docker_inplace_upgrade_command(&dir);
+        assert!(command.contains("label=com.docker.compose.service=sync-server"));
+        assert!(command.contains("grep -qx /data"));
+        assert!(command.contains("docker cp bin/kode \"$container:/usr/local/bin/kode.new\""));
+        assert!(command.contains("mv -f /usr/local/bin/kode.new /usr/local/bin/kode"));
+        assert!(command.contains("exec /usr/local/bin/kode sync-server"));
+        assert!(command.contains("docker restart \"$container\""));
+    }
+
+    #[test]
+    fn recognizes_managed_docker_mount_rejection() {
+        assert!(docker_mount_denied(
+            "authorization denied by plugin hbm: Volume example:/data:rw is not allowed"
+        ));
+        assert!(!docker_mount_denied(
+            "permission denied while trying to connect"
+        ));
     }
 
     #[test]
