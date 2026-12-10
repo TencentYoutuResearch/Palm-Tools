@@ -1,0 +1,463 @@
+// 伙伴任务板 UI:头像 / 名字代替裸 bot id、名册回退、状态筛选、审批 busy。
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kode_mobile/src/api/api_client.dart';
+import 'package:kode_mobile/src/protocol/bot_roster.dart';
+import 'package:kode_mobile/src/protocol/bot_tasks.dart';
+import 'package:kode_mobile/src/protocol/protocol.dart';
+import 'package:kode_mobile/src/state/providers.dart';
+import 'package:kode_mobile/src/ui/bots/bot_avatar.dart';
+import 'package:kode_mobile/src/ui/bots/bot_tasks_screen.dart';
+import 'package:kode_mobile/src/ui/glass.dart';
+import 'package:kode_mobile/src/ui/sessions/synced_image.dart';
+import 'package:kode_mobile/src/ui/theme.dart';
+
+final _endpoint = Endpoint(
+  serverUrl: 'https://sync.example.com',
+  token: 'test',
+  deviceId: 'desktop',
+  deviceName: 'Desktop',
+);
+
+const _botId = 'bot_7424c117db55405f';
+
+class _BoardApi extends ApiClient {
+  _BoardApi({
+    this.tasks = const <BotTask>[],
+    this.roster = BotRoster.empty,
+    this.rosterError = false,
+    this.boardError = false,
+  }) : super(_endpoint);
+
+  List<BotTask> tasks;
+  BotRoster roster;
+  bool rosterError;
+  bool boardError;
+  int boardCalls = 0;
+  int rosterCalls = 0;
+  final changes = <Map<String, dynamic>>[];
+  final errors = <String>[];
+  Completer<BotTask?>? _gate;
+  Completer<BotBoard>? _boardGate;
+
+  Completer<BotTask?> get gate => _gate ??= Completer<BotTask?>();
+  void finishReview([BotTask? task]) {
+    _gate?.complete(task);
+    _gate = null;
+  }
+
+  void finishBoard(BotBoard board) {
+    _boardGate?.complete(board);
+    _boardGate = null;
+  }
+
+  @override
+  Future<BotRoster> getBotRoster() async {
+    rosterCalls++;
+    if (rosterError) throw ApiException(503, 'unavailable', 'roster offline');
+    return roster;
+  }
+
+  @override
+  Future<List<SessionDto>> listSessions() async => const <SessionDto>[];
+
+  @override
+  Future<BotBoard> getBotBoard() async {
+    boardCalls++;
+    if (_boardGate != null) return _boardGate!.future;
+    if (boardError) {
+      boardError = false; // Retry succeeds, like a recovered desktop.
+      throw ApiException(502, 'bad_gateway', 'desktop offline');
+    }
+    return BotBoard(tasks: tasks, revision: 1, eventCursor: 90);
+  }
+
+  @override
+  Future<BotTask?> changeBotTask(
+    String id, {
+    required bool approve,
+    String? note,
+  }) {
+    changes.add({'action': approve ? 'approve' : 'reject', 'id': id});
+    return gate.future;
+  }
+}
+
+BotTask _task({
+  required String id,
+  required String title,
+  required String status,
+  String kind = BotTaskKind.task,
+  String detail = 'Details for the task',
+  String reason = '',
+  Map<String, dynamic>? payload,
+}) => BotTask(
+  id: id,
+  bot: _botId,
+  kind: kind,
+  title: title,
+  detail: detail,
+  status: status,
+  reason: reason,
+  payload: payload ?? const <String, dynamic>{},
+);
+
+final _roster = BotRoster(
+  revision: 3,
+  defaultBot: _botId,
+  bots: [
+    const BotRosterEntry(
+      id: _botId,
+      name: '小狐狸',
+      avatar: 'gallery/fox',
+      tagline: '随行研发伙伴',
+      banner: 'preset:aurora',
+      backendKey: 'claude',
+    ),
+  ],
+);
+
+List<BotTask> _sampleTasks() => [
+  _task(id: 'work-1', title: 'Fix flaky test', status: 'in_progress'),
+  _task(
+    id: 'plan-1',
+    title: 'Ship plan',
+    status: 'needs_user',
+    kind: 'plan',
+    payload: {
+      'steps': [
+        {'title': 'Step one', 'detail': 'Do the work'},
+      ],
+      'pending_action': {'op': 'kode_node_session_control'},
+    },
+  ),
+  _task(
+    id: 'out-2',
+    title: '',
+    status: 'needs_user',
+    kind: 'outbound',
+    reason: 'Needs a human check',
+  ),
+];
+
+Future<void> _pumpBoard(
+  WidgetTester tester,
+  _BoardApi api, {
+  ThemeData? theme,
+  List<Override> overrides = const <Override>[],
+}) async {
+  final events = StreamController<Envelope>.broadcast();
+  final container = ProviderContainer(
+    overrides: [
+      apiClientProvider.overrideWithValue(api),
+      eventStreamProvider.overrideWith((ref) => events.stream),
+      ...overrides,
+    ],
+  );
+  addTearDown(() async {
+    container.dispose();
+    await events.close();
+  });
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        theme: theme ?? KillLaTheme.dark(),
+        home: const BotTasksScreen(),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('shows bot avatar, name and tagline instead of the raw id', (
+    tester,
+  ) async {
+    final api = _BoardApi(tasks: _sampleTasks(), roster: _roster);
+    await _pumpBoard(tester, api);
+
+    expect(find.byKey(const ValueKey('bot-tasks-list')), findsOneWidget);
+    expect(find.byType(BotAvatar), findsNWidgets(3));
+    expect(find.text('小狐狸'), findsNWidgets(3));
+    expect(find.text('随行研发伙伴'), findsNWidgets(3));
+    expect(find.text(_botId), findsNothing);
+    expect(find.textContaining(_botId), findsNothing);
+    expect(find.text('plan-1'), findsNothing);
+    expect(find.text('out-2'), findsNothing);
+    expect(find.text('Untitled task'), findsOneWidget);
+    expect(find.text('2 awaiting approval'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Semantics &&
+            w.properties.label == '2 tasks awaiting approval',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Plan awaiting approval'), findsOneWidget);
+    expect(find.text('Outbound message awaiting approval'), findsOneWidget);
+    expect(find.text('• Step one'), findsOneWidget);
+    expect(find.textContaining('Pending action:'), findsOneWidget);
+    expect(find.byKey(const ValueKey('bot-task-approve-plan-1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('bot-task-reject-out-2')), findsOneWidget);
+    // Keys still carry ids for widget tests / semantics, text never does.
+    expect(api.rosterCalls, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final failed in [false, true]) {
+    testWidgets(
+      'empty ${failed ? 'or failed ' : ''}roster falls back to 伙伴, never the id',
+      (tester) async {
+        final api = _BoardApi(
+          tasks: [_task(id: 'work-1', title: 'Fix flaky test', status: 'planned')],
+          roster: failed ? _roster : BotRoster.empty,
+          rosterError: failed,
+        );
+        await _pumpBoard(tester, api);
+
+        expect(find.byType(BotAvatar), findsOneWidget);
+        expect(find.text('伙伴'), findsOneWidget);
+        expect(find.text('伙'), findsOneWidget); // initial-only placeholder
+        expect(find.text(_botId), findsNothing);
+        expect(find.text('gallery/fox'), findsNothing);
+        expect(find.text('Fix flaky test'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('synced desktop avatar uses SyncedImage with a stable fallback', (
+    tester,
+  ) async {
+    const ref = SessionImageRef(
+      id: '0123456789abcdef0123456789abcdef',
+      mime: 'image/png',
+      size: 1234,
+    );
+    final api = _BoardApi(tasks: _sampleTasks(), roster: _roster);
+    await _pumpBoard(
+      tester,
+      api,
+      overrides: [
+        botAvatarImagesProvider.overrideWithValue({_botId: ref}),
+      ],
+    );
+
+    expect(find.byType(SyncedImage), findsNWidgets(3));
+    expect(find.text('小狐狸'), findsNWidgets(3));
+    expect(find.text(_botId), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('status filters keep semantic colors and narrow the list', (
+    tester,
+  ) async {
+    // All seven chips must be on-screen so taps exercise the chip, not scrolling.
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final api = _BoardApi(tasks: _sampleTasks(), roster: _roster);
+    await _pumpBoard(tester, api);
+
+    final all = tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'All'));
+    expect(all.selected, isTrue);
+
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Done'));
+    await tester.pumpAndSettle();
+    final done = tester.widget<ChoiceChip>(
+      find.widgetWithText(ChoiceChip, 'Done'),
+    );
+    final needsYou = tester.widget<ChoiceChip>(
+      find.widgetWithText(ChoiceChip, 'Needs you'),
+    );
+    expect(done.selected, isTrue);
+    expect(needsYou.selected, isFalse);
+    expect(done.selectedColor, isNot(equals(done.backgroundColor)));
+    expect(done.side?.color, isNot(equals(needsYou.side?.color)));
+    expect(find.text('No tasks with this status'), findsOneWidget);
+    expect(find.text('Fix flaky test'), findsNothing);
+    expect(find.byIcon(Icons.filter_alt_off_outlined), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(ChoiceChip, 'In progress'));
+    await tester.pumpAndSettle();
+    expect(find.text('Fix flaky test'), findsOneWidget);
+    expect(find.text('Ship plan'), findsNothing);
+
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Needs you'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ship plan'), findsOneWidget);
+    expect(find.text('Fix flaky test'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('bot-task-approve-plan-1')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.widgetWithText(ChoiceChip, 'All'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BotAvatar), findsNWidgets(3));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('approval buttons disable during busy and still fire clicks', (
+    tester,
+  ) async {
+    // Tall surface keeps every approval button visible while busy (a spinner
+    // animates, so this test uses pump() instead of pumpAndSettle()).
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final api = _BoardApi(tasks: _sampleTasks(), roster: _roster);
+    await _pumpBoard(tester, api);
+
+    final approve = find.byKey(const ValueKey('bot-task-approve-plan-1'));
+    final reject = find.byKey(const ValueKey('bot-task-reject-plan-1'));
+    expect(tester.widget<FilledButton>(approve).onPressed, isNotNull);
+    expect(tester.widget<OutlinedButton>(reject).onPressed, isNotNull);
+
+    await tester.tap(approve);
+    await tester.pump(); // spinner animates while the review is in flight
+    expect(api.changes, [
+      {'action': 'approve', 'id': 'plan-1'},
+    ]);
+    expect(tester.widget<FilledButton>(approve).onPressed, isNull);
+    expect(tester.widget<OutlinedButton>(reject).onPressed, isNull);
+    expect(
+      tester.widget<OutlinedButton>(
+        find.byKey(const ValueKey('bot-task-reject-out-2')),
+      ).onPressed,
+      isNull,
+    );
+    expect(find.byType(CircularProgressIndicator), findsWidgets);
+
+    // Extra taps while busy are ignored (one review at a time).
+    await tester.tap(reject);
+    await tester.pump();
+    expect(api.changes.length, 1);
+
+    api.finishReview();
+    await tester.pumpAndSettle();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(tester.widget<FilledButton>(approve).onPressed, isNotNull);
+
+    await tester.tap(find.byKey(const ValueKey('bot-task-reject-out-2')));
+    await tester.pump();
+    expect(api.changes.last, {'action': 'reject', 'id': 'out-2'});
+    api.finishReview();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('empty, loading and error share one placeholder style', (
+    tester,
+  ) async {
+    // Empty board.
+    final empty = _BoardApi(roster: _roster);
+    await _pumpBoard(tester, empty);
+    expect(find.text('No bot tasks yet'), findsOneWidget);
+    expect(find.byIcon(Icons.inbox_outlined), findsOneWidget);
+    expect(
+      find.byWidgetPredicate((w) => w is GlassSurface),
+      findsWidgets,
+    );
+    expect(find.byKey(const ValueKey('bot-tasks-list')), findsNothing);
+
+    // Error board + Retry.
+    final broken = _BoardApi(
+      tasks: [_task(id: 'work-1', title: 'Fix flaky test', status: 'planned')],
+      roster: _roster,
+      boardError: true,
+    );
+    await _pumpBoard(tester, broken);
+    expect(find.text('Could not load tasks'), findsOneWidget);
+    expect(find.byIcon(Icons.cloud_off_rounded), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('Fix flaky test'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('loading state resolves once the board arrives', (tester) async {
+    final api = _BoardApi(
+      tasks: [_task(id: 'work-1', title: 'Fix flaky test', status: 'planned')],
+      roster: _roster,
+    );
+    // Hold the first board request so the loading placeholder is observable.
+    final events = StreamController<Envelope>.broadcast();
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        eventStreamProvider.overrideWith((ref) => events.stream),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+    api._boardGate = Completer<BotBoard>();
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: KillLaTheme.dark(),
+          home: const BotTasksScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Loading bot tasks'), findsOneWidget);
+    expect(find.byIcon(Icons.hourglass_top_rounded), findsOneWidget);
+    api.finishBoard(BotBoard(tasks: api.tasks, revision: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('Fix flaky test'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final dark in [true, false]) {
+    testWidgets('long text stays readable on a narrow ${dark ? 'dark' : 'light'} board', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final api = _BoardApi(
+        tasks: [
+          _task(
+            id: 'long-1',
+            title:
+                'A very long task title that should wrap and ellipsize instead of pushing the status badge out of the card',
+            status: 'needs_user',
+            kind: 'plan',
+            detail:
+                'Long detail text ' * 12,
+            reason: 'Long reason ' * 10,
+            payload: {
+              'steps': [
+                {'title': 'Long step ' * 8, 'detail': 'Detail ' * 20},
+              ],
+              'pending_action': {'op': 'a_very_long_operation_name'},
+            },
+          ),
+        ],
+        roster: _roster,
+      );
+      await _pumpBoard(tester, api, theme: dark ? KillLaTheme.dark() : KillLaTheme.light());
+      expect(find.byType(BotAvatar), findsOneWidget);
+      expect(find.text('小狐狸'), findsOneWidget);
+      expect(find.text(_botId), findsNothing);
+      expect(
+        find.byKey(const ValueKey('bot-task-approve-long-1')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
+}
