@@ -1747,3 +1747,57 @@ async fn step_up_approval_releases_exactly_the_recorded_action() {
     let (_, rejected) = tasks(&s, json!({"action":"reject","id":id,"note":"先不动"})).await;
     assert_eq!(rejected["task"]["payload"]["pending_action"]["approved"], false);
 }
+
+/// dsh's own `kode_sessions_create` writes the relation through the link
+/// action. No registration of the child is needed, retries are idempotent and
+/// the board task's subtask link upgrades it without creating a second row.
+#[tokio::test]
+async fn dsh_created_children_are_linked_in_the_shared_store() {
+    let s = server().await;
+    let http = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/session-tools/call", s.url);
+    let call = |arguments: Value| json!({
+        "caller_session": "session-caller",
+        "name": "kode_sessions_link",
+        "arguments": arguments,
+    });
+    let link: Value = http.post(&url).bearer_auth(ADMIN)
+        .json(&call(json!({"node_id":"ext-test","session_id":"session-helper","title":"Feat-Helper"})))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(link["kind"], "helper");
+    assert_eq!(link["parent"], "session-caller");
+    let tree = s.hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+    assert_eq!(tree["value"]["links"]["session-helper"]["kind"], "helper", "{tree}");
+    assert_eq!(tree["value"]["links"]["session-helper"]["parent"], "session-caller", "{tree}");
+    assert_eq!(tree["value"]["links"]["session-helper"]["child_node_id"], Value::Null, "local children need no node id");
+    let again: Value = http.post(&url).bearer_auth(ADMIN)
+        .json(&call(json!({"node_id":"ext-test","session_id":"session-helper","title":"Feat-Helper"})))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(again["revision"], tree["revision"], "a retried link writes nothing");
+
+    // The remote shape is accepted without needing the session to exist.
+    let remote: Value = http.post(&url).bearer_auth(ADMIN)
+        .json(&call(json!({"node_id":"node-b","session_id":"session-remote","title":"Feat-Remote"})))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(remote["child"], "node-b:session-remote");
+    assert_eq!(s.hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap()["value"]["links"]["node-b:session-remote"]["child_node_id"], "node-b");
+
+    // A board task upgrades the same child to a subtask of the bot's main session.
+    let bots = s.hub.store.document("bots").unwrap();
+    s.hub.store.save_document("bots", bots["revision"].as_u64().unwrap(), json!({
+        "bots": [{"id":"bot_pm","name":"PM","backend_key":"tclaude","main_session":{"runtime":"dsh","session_id":"session-bot-main"}}],
+        "default_bot": "bot_pm"
+    })).unwrap();
+    let subtask: Value = http.post(&url).bearer_auth(ADMIN)
+        .json(&call(json!({"node_id":"ext-test","session_id":"session-subtask","title":"Feat-Task","kind":"subtask"})))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(subtask["kind"], "subtask");
+    let task = serde_json::from_value(json!({
+        "bot":"bot_pm","title":"Feat-Task","session":{"runtime":"dsh","session_id":"session-subtask"}
+    })).unwrap();
+    assert!(super::tasks::apply_change(&s.hub, super::tasks::Change::Upsert { task }).is_ok());
+    let tree = s.hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+    assert_eq!(tree["value"]["links"]["session-subtask"]["kind"], "subtask", "{tree}");
+    assert_eq!(tree["value"]["links"]["session-subtask"]["parent"], "session-bot-main", "{tree}");
+    assert_eq!(tree["value"]["links"].as_object().unwrap().len(), 3, "one row per child: {tree}");
+}

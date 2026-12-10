@@ -728,6 +728,7 @@ pub(super) async fn call(
         "kode_sessions_create" => {
             exec_sessions_create(&hub, &bridge_ctx, &caller, bot.as_ref(), &args).await?
         }
+        "kode_sessions_link" => exec_sessions_link(&hub, &caller, &args)?,
         "kode_worktrees_list" => exec_worktrees_list(&hub, &caller, &args).await?,
         "kode_worktree_show" => exec_worktree_show(&hub, &caller, &args).await?,
         "kode_worktree_set" => exec_worktree_set(&hub, &caller, &args).await?,
@@ -761,6 +762,48 @@ pub(super) async fn call(
     };
 
     Ok(Json(result))
+}
+
+/// `kode_sessions_link`: front ends that create sessions themselves (dsh's
+/// `kode_sessions_create`) write the parent/child relation into the same
+/// `session-tree` document as the Rust session tool. The child is identified by
+/// `node_id` + `session_id` so a later cross-device branch needs no protocol
+/// change. Links are metadata: no existence check, so "link first, register
+/// later" cannot race with creation.
+fn exec_sessions_link(hub: &Hub, caller: &CallerCtx, args: &Value) -> Result<Value> {
+    let required = |key: &str| {
+        args[key].as_str().map(str::trim).filter(|v| !v.is_empty())
+            .ok_or_else(|| bad(format!("{key} must be a non-empty string")))
+    };
+    let session_id = required("session_id")?;
+    let node_id = args["node_id"].as_str().map(str::trim)
+        .filter(|v| !v.is_empty()).unwrap_or("local");
+    if !valid_id(node_id) || !valid_id(session_id) {
+        return Err(bad("invalid node or session id"));
+    }
+    let kind = args["kind"].as_str()
+        .filter(|k| crate::messaging::session_tree::KINDS.contains(k))
+        .unwrap_or("helper");
+    let title = args["title"].as_str().unwrap_or_default();
+    let local = matches!(node_id, "local" | "self") || node_id == hub.node_id();
+    let child = if local { session_id.to_owned() } else { format!("{node_id}:{session_id}") };
+    crate::messaging::session_tree::link(&hub.store, crate::messaging::session_tree::Link {
+        child: &child,
+        child_id: None,
+        child_node_id: (!local).then_some(node_id),
+        parent: &caller.session_id,
+        parent_id: caller.runtime_id,
+        kind,
+        title,
+    });
+    let tree = hub.store.document(crate::messaging::session_tree::DOCUMENT)?;
+    Ok(json!({
+        "linked": true,
+        "child": child,
+        "parent": caller.session_id,
+        "kind": kind,
+        "revision": tree["revision"],
+    }))
 }
 
 fn resolve_target_cwd(
@@ -1371,6 +1414,7 @@ async fn exec_sessions_create(
         crate::messaging::session_tree::Link {
             child: &target_session_id,
             child_id: runtime_public_id,
+            child_node_id: None,
             parent: &caller.session_id,
             parent_id: None,
             kind: if task_id.is_some() { "subtask" } else { "helper" },

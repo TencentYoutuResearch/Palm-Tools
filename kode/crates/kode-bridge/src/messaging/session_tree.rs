@@ -3,7 +3,7 @@
 //! A conversation started by another one — a helper from `kode_sessions_create`,
 //! a session doing a board task, a watch run — is remembered in the
 //! `session-tree` workbench document as
-//! `{links: {<child key>: {parent, kind, title, created, child_id?, parent_id?}}}`.
+//! `{links: {<child key>: {parent, kind, title, created, child_node_id?, child_id?, parent_id?}}}`.
 //! Keys are session principals or aliases (`session-…`, `kode:runtime:gui:<id>`,
 //! a native uuid); `child_id`/`parent_id` are public session ids when known.
 //!
@@ -25,14 +25,19 @@ pub(crate) const KINDS: [&str; 3] = ["helper", "subtask", "watch"];
 pub(crate) struct Link<'a> {
     pub child: &'a str,
     pub child_id: Option<u64>,
+    /// Node hosting the child. `None` means this node; the field keeps the
+    /// shape valid for cross-device links without changing the wire format.
+    pub child_node_id: Option<&'a str>,
     pub parent: &'a str,
     pub parent_id: Option<u64>,
     pub kind: &'a str,
     pub title: &'a str,
 }
 
-/// Remember `link`. A helper link never replaces a more specific one
-/// (subtask, watch) to the same parent.
+/// Remember `link`. Idempotent for the same (child, parent, kind, title): a
+/// retried creation does not rewrite `created` or bump the document revision.
+/// A helper link never replaces a more specific one (subtask, watch) to the
+/// same parent.
 pub(crate) fn link(store: &Store, link: Link) {
     if link.child.is_empty() || link.parent.is_empty() || link.child == link.parent || !KINDS.contains(&link.kind) {
         return;
@@ -45,12 +50,21 @@ pub(crate) fn link(store: &Store, link: Link) {
             value = json!({"version": 1, "links": {}});
         }
         let links = value["links"].as_object_mut().expect("links is an object");
+        let title = link.title.chars().take(200).collect::<String>();
         if let Some(prior) = links.get(link.child) {
+            if prior["parent"] == link.parent && prior["kind"] == link.kind
+                && prior["title"] == title && prior["child_node_id"].as_str() == link.child_node_id
+            {
+                return;
+            }
             if link.kind == "helper" && prior["kind"] != "helper" && prior["parent"] == link.parent {
                 return;
             }
         }
-        let mut row = json!({"parent": link.parent, "kind": link.kind, "title": link.title.chars().take(200).collect::<String>(), "created": crate::now_ms()});
+        let mut row = json!({"parent": link.parent, "kind": link.kind, "title": title, "created": crate::now_ms()});
+        if let Some(node) = link.child_node_id {
+            row["child_node_id"] = json!(node);
+        }
         if let Some(id) = link.child_id {
             row["child_id"] = json!(id);
         }
@@ -116,10 +130,10 @@ mod tests {
     fn links_persist_and_project_parent_ids_across_aliases() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("workbench.sqlite"), "node-a").unwrap();
-        link(&store, Link { child: "session-child", child_id: None, parent: "kode:runtime:gui:7", parent_id: None, kind: "subtask", title: "Fix" });
+        link(&store, Link { child: "session-child", child_id: None, child_node_id: None, parent: "kode:runtime:gui:7", parent_id: None, kind: "subtask", title: "Fix" });
         // A later helper link from the same parent keeps the task's kind.
-        link(&store, Link { child: "session-child", child_id: None, parent: "kode:runtime:gui:7", parent_id: None, kind: "helper", title: "Fix" });
-        link(&store, Link { child: "session-watch", child_id: Some(12), parent: "missing", parent_id: Some(7), kind: "watch", title: "Daily" });
+        link(&store, Link { child: "session-child", child_id: None, child_node_id: None, parent: "kode:runtime:gui:7", parent_id: None, kind: "helper", title: "Fix" });
+        link(&store, Link { child: "session-watch", child_id: Some(12), child_node_id: None, parent: "missing", parent_id: Some(7), kind: "watch", title: "Daily" });
         let document = store.document(DOCUMENT).unwrap();
         assert_eq!(document["value"]["links"]["session-child"]["kind"], "subtask");
 
@@ -142,5 +156,28 @@ mod tests {
         assert_eq!(snapshots[2]["dto"]["child_kind"], "watch");
         assert!(snapshots[0]["dto"]["parent_session_id"].is_null());
         assert!(snapshots[3]["dto"]["parent_session_id"].is_null());
+    }
+
+    #[test]
+    fn link_is_idempotent_and_subtask_upgrades_a_prior_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("workbench.sqlite"), "node-a").unwrap();
+        let args = |kind| Link { child: "session-helper", child_id: None, child_node_id: None,
+            parent: "session-parent", parent_id: None, kind, title: "调研" };
+        link(&store, args("helper"));
+        let first = store.document(DOCUMENT).unwrap();
+        link(&store, args("helper"));
+        assert_eq!(store.document(DOCUMENT).unwrap(), first, "a retried link must not rewrite the document");
+        // helper → subtask upgrades (dsh writes its link before bot-tasks).
+        link(&store, args("subtask"));
+        let upgraded = store.document(DOCUMENT).unwrap();
+        assert_eq!(upgraded["value"]["links"]["session-helper"]["kind"], "subtask");
+        assert_eq!(upgraded["value"]["links"].as_object().unwrap().len(), 1);
+        link(&store, args("helper"));
+        assert_eq!(store.document(DOCUMENT).unwrap(), upgraded, "helper must not downgrade a subtask");
+        // A remote child keeps its node id in the same document shape.
+        link(&store, Link { child: "node-b:session-remote", child_id: None, child_node_id: Some("node-b"),
+            parent: "session-parent", parent_id: None, kind: "helper", title: "远程" });
+        assert_eq!(store.document(DOCUMENT).unwrap()["value"]["links"]["node-b:session-remote"]["child_node_id"], "node-b");
     }
 }

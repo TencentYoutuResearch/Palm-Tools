@@ -30,6 +30,7 @@ import { WeComBridge, registerWeComApi, wecomTools, runWeComTool } from './wecom
 import { installWeComReplyStreams } from './wecom-reply-stream.js'
 import { TapdBridge, registerTapdApi, tapdTools, runTapdTool } from './tapd-bridge.js'
 import { botTools, draftOutbound, sessionBot, taskAssignment } from './bot-tools.js'
+import { linkCreatedSession } from './session-tree-link.js'
 
 export const name = 'kode'
 export const inject = ['agents', 'tools', 'sessions']
@@ -279,7 +280,8 @@ export async function apply(ctx, config = {}) {
         created = await creator.create(args, agent)
       }
       const linked = Boolean(args.task_id) && created.address.node_id === node.node_id
-      if (linked) await admin.call(`${PREFIX}workbench/bot-tasks`, { action: 'upsert', task: { id: args.task_id, session: { runtime: 'dsh', session_id: created.address.session_id } } }, signal)
+      await linkCreatedSession({ admin, prefix: PREFIX, nodeId: node.node_id, callerId: agent.id,
+        created, taskId: linked ? args.task_id : undefined, signal })
       const assignment = await client.call(`${PREFIX}messages`, {
         target: created.address, content: linked ? taskAssignment(args.task, args.task_id) : args.task, in_reply_to: null,
         idempotency_key: `create:${createHash('sha256').update(args.idempotency_key).digest('hex')}`,
