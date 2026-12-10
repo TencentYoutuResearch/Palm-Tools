@@ -567,10 +567,7 @@ async fn start_or_connect(client: &reqwest::Client, connection: &Connection) -> 
 }
 
 pub async fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let mut connection_file = std::env::var_os("KODE_WORKBENCH_CONNECTION")
-        .map(PathBuf::from)
-        .or_else(|| dirs::config_dir().map(|root| root.join("kode/workbench-connection.json")))
-        .context("configuration directory unavailable")?;
+    let mut connection_file = std::env::var_os("KODE_WORKBENCH_CONNECTION").map(PathBuf::from);
     let mut legacy = dirs::home_dir()
         .context("home directory unavailable")?
         .join(".local/share/kode/dsh-host/deployment.json");
@@ -594,13 +591,21 @@ pub async fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         }
         let value = args.next().context("bootstrap argument requires a value")?;
         match argument.as_str() {
-            "--connection-file" => connection_file = PathBuf::from(value),
+            "--connection-file" => {
+                // Keep the environment's explicit path ahead of a fallback arg.
+                if connection_file.is_none() {
+                    connection_file = Some(PathBuf::from(value));
+                }
+            }
             "--legacy-deployment" => legacy = PathBuf::from(value),
             "--local-node" => local_node = Some(value),
             "--link-token" => link_token = Some(value),
             _ => bail!("unknown bootstrap argument"),
         }
     }
+    let connection_file = connection_file
+        .or_else(|| dirs::config_dir().map(|root| root.join("kode/workbench-connection.json")))
+        .context("configuration directory unavailable")?;
     let local_node = local_node.context("--local-node is required")?;
     let supplied = link_token.context("--link-token is required")?;
     if !super::model::valid_id(&local_node) || supplied.len() < 32 {
