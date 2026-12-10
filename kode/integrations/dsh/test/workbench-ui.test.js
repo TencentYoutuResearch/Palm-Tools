@@ -155,7 +155,7 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   let tree = render(); await settle(); tree = render()
   const nativeStyle = find(tree, node => node.type === 'style' && Object.hasOwn(node.props, 'data-kode-native-island')).children.join('')
   assert.match(nativeStyle, /margin:0/)
-  assert.ok(nativeStyle.lastIndexOf('.kode-token-rail[data-dsh=true]{width:100%}') > nativeStyle.lastIndexOf('.kode-token-rail[data-dsh=true]{width:min(620px'), 'native expansion uses the full 640px window')
+  assert.ok(nativeStyle.lastIndexOf('html:not([data-window=model-monitor]) .kode-token-rail,html:not([data-window=model-monitor]) .kode-token-rail[data-dsh=true]{width:100%}') > nativeStyle.lastIndexOf('.kode-token-rail[data-dsh=true]{width:min(640px'), 'native expansion uses the full 640px window while Tauri model-monitor centers 640px inside 656px')
   assert.equal(find(tree, node => node.type === 'strong').children[0], '1.8K')
   const hostWing = find(tree, node => node.props.className === 'kode-island-host')
   const usageWing = find(tree, node => node.props.className === 'kode-island-usage')
@@ -332,16 +332,14 @@ test('DSH explains missing local Codex quota without deriving it from token usag
   const find = (node, predicate) => node && typeof node === 'object' ? predicate(node) ? node : (node.children ?? []).map(child => find(child, predicate)).find(Boolean) : undefined
   const usageRows = [{ backend: 'codex', source: 'local', total_tokens: 987654321 },
     { backend: 'tcodex', source: 'ssh:build', total_tokens: 500 }]
-  let tree = render(h, { backends: [] }, false, () => {}, undefined, usageRows, true)
+  let tree = render(h, { backends: [] }, false, () => {}, undefined, usageRows)
   const missing = find(tree, node => node.props['data-quota-missing'] === 'codex')
   assert.match(missing.children[0], /本机额度接口未返回额度；请确认本机 CLI 已登录/)
   assert.doesNotMatch(missing.children[0], /987|Token|tokens/)
   assert.equal(find(tree, node => node.props['data-quota-missing'] === 'tcodex'), undefined, 'SSH history alone does not imply a missing local subscription')
-  tree = render(h, { backends: [{ backend: 'codex', source: 'local', status: 'stale' }] }, false, () => {}, undefined, usageRows, true)
+  tree = render(h, { backends: [{ backend: 'codex', source: 'local', status: 'stale' }] }, false, () => {}, undefined, usageRows)
   assert.equal(find(tree, node => node.props['data-quota-missing'] === 'codex'), undefined)
   assert.ok(find(tree, node => node.children.includes('Codex：本机额度接口未返回额度；请确认本机 CLI 已登录且当前账号支持额度查询。')))
-  const gui = render(h, { backends: [] }, false, () => {}, undefined, usageRows, false)
-  assert.equal(find(gui, node => node.props['data-quota-missing'] === 'codex'), undefined, 'the GUI keeps its current empty state')
 })
 
 test('token island is registered once on the application overlay rather than inside each session', async () => {
@@ -401,12 +399,58 @@ test('stacked area boundaries add each selected series and support a single data
   assert.equal(scope.usagePeriod('custom', since, since + 200 * 86400000), 'all')
 })
 
-test('camera menu bars use symmetrical left and right wings for DSH while preserving Tauri GUI labels', () => {
- assert.match(source, /html\[data-kode-menu-camera=true\] \.kode-island-name,html\[data-kode-menu-camera=true\] \.kode-island-period-label\{display:none\}/)
- assert.match(source, /grid-template-columns:var\(--kode-wing-width,116px\) var\(--kode-camera-gap,200px\) var\(--kode-wing-width,116px\)/)
- assert.match(source, /html\[data-kode-menu-camera=true\] \.kode-token-rail\[data-dsh=true\] \.kode-island-period-label\{display:block\}/)
- assert.match(source, /className: 'kode-island-name'/)
- assert.match(source, /className: 'kode-island-period-label'/)
+test('Tauri desktop monitor and DSH share the unified symmetrical C2/N1 usage island without legacy Kode notch code', async () => {
+  assert.doesNotMatch(source, /const dsh = !desktop/, 'legacy non-DSH Kode notch branch is completely removed')
+  assert.doesNotMatch(source, /renderUsageBreakdown|renderUsageSummary|kode-quota-table|kode-token-activity/, 'legacy Kode notch layout helpers are deleted')
+  assert.match(source, /grid-template-columns:var\(--kode-wing-width,116px\) var\(--kode-camera-gap,200px\) var\(--kode-wing-width,116px\)/)
+  assert.match(source, /html\[data-kode-menu-camera=true\] \.kode-island-period-label,html\[data-kode-menu-camera=true\] \.kode-token-rail\[data-dsh=true\] \.kode-island-period-label\{display:block\}/)
+  // Verify Tauri desktop mode renders C2 quota halos, custom/masked backend icons, N1 tabs, and year heatmap
+  const state = [], effects = []
+  let cursor = 0
+  const react = {
+    Fragment: 'fragment',
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(v => v !== false && v != null) }),
+    useState(initial) { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next }] },
+    useEffect(fn, deps) { const i = cursor++, prior = state[i]; if (!prior || !deps || deps.some((v, idx) => !Object.is(v, prior.deps?.[idx]))) effects.push(() => { prior?.cleanup?.(); state[i] = { deps, cleanup: fn() } }) },
+    useRef(initial) { const i = cursor++; return state[i] ??= { current: initial } },
+    useId: () => 'tauri-panel',
+    useSyncExternalStore: (_sub, get) => get(),
+  }
+  const scope = { react, react_dom: { createPortal: c => c }, document: { querySelector: () => null, hidden: false, addEventListener() {}, removeEventListener() {} }, AbortController, setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {}, Intl }
+  const renderUsageIsland = vm.runInNewContext(source + '\nrenderUsageIsland', scope)
+  const find = (node, pred) => node && typeof node === 'object' ? pred(node) ? node : (node.children ?? []).map(c => find(c, pred)).find(Boolean) : undefined
+  let isOpen = true
+  const desktopControls = {
+    get open() { return isOpen },
+    get present() { return isOpen },
+    setOpen(next) { isOpen = next },
+    panelRef() {},
+    onPanelAnimationEnd() {},
+    readUsage: async () => ({
+      totals: { total_tokens: 2400, input_tokens: 1600, output_tokens: 600, cached_tokens: 200, requests: 12 },
+      devices: [{ id: 'local', name: '此计算机' }],
+      rows: [{ source: 'local', backend: 'cursor', model: 'claude-4.5', total_tokens: 2400, input_tokens: 1600, output_tokens: 600, cached_tokens: 200, requests: 12 }],
+      timeline: [{ date: '2026-12-10T10:00', rows: [{ source: 'local', backend: 'cursor', model: 'claude-4.5', total_tokens: 2400 }] }],
+    }),
+    readQuota: async () => ({
+      fetched_at_ms: Date.now(),
+      backends: [{ backend: 'cursor', source: 'local', plan: 'Pro', windows: [{ label: 'Monthly', window_minutes: 43200, remaining_percent: 68, used_percent: 32, resets_at_ms: Date.now() + 86400000 }] }],
+    }),
+    resolveAvatar: key => key === 'cursor' ? { url: '/backend-icons/cursor.png', mask: true, tint: '#F54E00', fallback: 'CU' } : { url: null, fallback: 'KO' },
+  }
+  const icons = { IconChevronDownOutlineRegular: 'chevron', IconCloseOutlineRegular: 'close' }
+  const run = () => { cursor = 0; const t = renderUsageIsland(react, scope.react_dom, icons, { desktop: desktopControls }); effects.splice(0).forEach(fn => fn()); return t }
+  let tree = run()
+  await new Promise(resolve => setImmediate(resolve))
+  tree = run()
+  assert.equal(tree.props['data-dsh'], 'true')
+  const halo = find(tree, n => n.props?.className === 'kode-c2-halo' && n.props['data-backend'] === 'cursor')
+  assert.ok(halo, 'Tauri desktop monitor renders C2 concentric quota halo')
+  const maskNode = find(halo, n => n.props?.className === 'kode-cli-avatar-mask')
+  assert.ok(maskNode && maskNode.props.style.maskImage.includes('/backend-icons/cursor.png'), 'Tauri monochrome backend icon renders via tinted CSS mask')
+  assert.ok(find(tree, n => n.props?.className === 'kode-quota kode-quota-n1'), 'Tauri desktop monitor renders unified N1 quota tabs and linear pacing bars')
+  assert.ok(find(tree, n => n.props?.className === 'kode-dsh-filter-head'), 'Tauri desktop monitor renders top Agent/Model/Device filter hierarchy')
+  for (const value of state) value?.cleanup?.()
 })
 
 test('DSH dot matrix renders GitHub-style horizontal month/week columns and vertical weekday rows with empty future slots', () => {

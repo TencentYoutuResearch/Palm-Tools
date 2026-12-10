@@ -23,16 +23,16 @@ const MODEL_MONITOR_LAYOUT_EVENT: &str = "model-monitor-layout-changed";
 const MODEL_MONITOR_NATIVE_HOVER_EVENT: &str = "model-monitor-native-hover-changed";
 static EXPANDED_MODEL_MONITORS: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
-const COLLAPSED_WIDTH: f64 = 440.0;
+const COLLAPSED_WIDTH: f64 = 640.0;
 const COLLAPSED_HOVER_WIDTH: f64 = 185.0;
 const COLLAPSED_HOVER_HEIGHT: f64 = 4.0;
 static MODEL_MONITOR_HIT_SIZES: LazyLock<Mutex<HashMap<String, (f64, f64)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 const SIMULATED_NOTCH_WIDTH: f64 = 185.0;
-const EXPANDED_WIDTH: f64 = 456.0;
+const EXPANDED_WIDTH: f64 = 656.0;
 // 展开动画先使用足够大的画布，稳定后由前端按真实内容高度调用
 // `model_monitor_fit_height` 收紧，避免透明窗口继续拦截面板下方点击。
-const EXPANDED_HEIGHT: f64 = 680.0;
+const EXPANDED_HEIGHT: f64 = 820.0;
 const EXPANDED_MIN_HEIGHT: f64 = 120.0;
 #[cfg(target_os = "macos")]
 const FULLSCREEN_REFRESH_DELAYS_MS: [u64; 2] = [180, 720];

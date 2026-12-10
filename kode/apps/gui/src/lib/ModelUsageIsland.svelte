@@ -28,8 +28,9 @@
   let panelSettleTimer: number | null = null
   let panelCloseTimer: number | null = null
   let panelFitFrame: number | null = null
-  let panelHitWidth = $state(400)
-  let panelHitHeight = $state(666)
+  let panelHitWidth = $state(640)
+  let panelHitHeight = $state(780)
+  let notchHitWidth = $state(250)
   let panelElement: HTMLElement | null = null
   let panelSettled = false
   let monitorLayout: ModelMonitorLayout = $state({ isNotched: false, notchWidth: 185, notchHeight: 32, menuBarHeight: 24 })
@@ -40,7 +41,20 @@
   let islandRoot = $state<HTMLDivElement>()
   let islandContent = $state<HTMLDivElement>()
   let panelObserver: ResizeObserver | undefined
+  let notchObserver: ResizeObserver | undefined
+  let notchMutationObserver: MutationObserver | undefined
   let contentObserver: MutationObserver | undefined
+  function observeNotch() {
+    notchObserver?.disconnect()
+    const notch = islandContent?.querySelector<HTMLElement>('.kode-token-notch')
+    if (!notch) return
+    const measureNotch = () => {
+      if (notch.offsetWidth > 0) notchHitWidth = notch.offsetWidth
+    }
+    measureNotch()
+    notchObserver = new ResizeObserver(measureNotch)
+    notchObserver.observe(notch)
+  }
   function panelRef(node: HTMLElement | null) {
     panelObserver?.disconnect()
     contentObserver?.disconnect()
@@ -59,7 +73,14 @@
   }
 
   $effect(() => {
-    if (islandContent) mountUsageIsland(islandContent, { open, present: panelMounted, setOpen, panelRef, onPanelAnimationEnd })
+    if (islandContent) {
+      mountUsageIsland(islandContent, { open, present: panelMounted, setOpen, panelRef, onPanelAnimationEnd })
+      observeNotch()
+      if (!notchMutationObserver) {
+        notchMutationObserver = new MutationObserver(observeNotch)
+        notchMutationObserver.observe(islandContent, { childList: true, subtree: true })
+      }
+    }
   })
 
   $effect(() => {
@@ -68,7 +89,8 @@
 
   $effect(() => {
     const notchWidth = Math.max(96, monitorLayout.notchWidth)
-    const width = panelMounted ? panelHitWidth : compactVisible ? (monitorLayout.isNotched ? notchWidth + 192 : 240) : notchWidth
+    const fallbackCompactWidth = monitorLayout.isNotched ? notchWidth + 232 : 250
+    const width = panelMounted ? panelHitWidth : compactVisible ? Math.max(fallbackCompactWidth, notchHitWidth) : notchWidth
     const height = panelMounted ? panelHitHeight : compactVisible ? Math.max(24, monitorLayout.notchHeight) : 4
     void modelMonitorIpc.setHitSize(width, height).catch(() => {
       // Outside Tauri the native pointer tracker is unavailable.
@@ -318,6 +340,8 @@
     if (startupPreviewTimer != null) window.clearTimeout(startupPreviewTimer)
     if (islandContent) mountUsageIsland(islandContent, null)
     panelObserver?.disconnect()
+    notchObserver?.disconnect()
+    notchMutationObserver?.disconnect()
     contentObserver?.disconnect()
     delete document.documentElement.dataset.kodeMenuCamera
     clearHoverTimer()
