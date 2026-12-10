@@ -156,6 +156,18 @@ body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5
 .kode-native-input{display:block;margin:8px 0 8px 22px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-family:var(--ds-font-family-code);font-size:12px}
 .kode-native-output{padding:12px 0 4px;margin:0 0 0 22px;max-height:320px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--ds-font-family-code);font-size:12px;line-height:1.65;color:var(--dsw-alias-label-secondary)}
 .kode-internal-stack{display:flex;flex-direction:column;gap:8px;min-width:0}
+.kode-dispatch-receipt{display:inline-flex;align-items:center;gap:6px;margin:4px 0;padding:5px 9px;border:1px solid var(--dsw-alias-border-l2,transparent);border-radius:999px;font-size:12px;color:var(--dsw-alias-label-secondary,inherit);background:var(--dsw-alias-bg-layer-1,transparent)}
+.kode-dispatch-receipt[data-state=done]{color:var(--dsw-alias-state-success-primary,#16a34a)}
+.kode-dispatch-receipt[data-state=error]{color:var(--dsw-alias-state-danger-primary,#d1453b)}
+.kode-dispatch-receipt button{border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:0 2px}
+.kode-internal-stack.is-user{align-items:flex-end}
+.kode-attachment-previews{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;margin-block:4px}
+.kode-attachment-previews[data-side=user]{justify-content:flex-end;text-align:right}
+.kode-attachment-image{border:1px solid var(--dsw-alias-border-l2,transparent);border-radius:10px;padding:0;overflow:hidden;background:var(--dsw-alias-bg-module-platform,transparent);cursor:zoom-in;line-height:0}
+.kode-attachment-image img{display:block;border-radius:9px}
+.kode-attachment-video{max-width:100%;border:1px solid var(--dsw-alias-border-l2,transparent);border-radius:10px;background:#000}
+.kode-attachment-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:5px 9px;border:1px solid var(--dsw-alias-border-l2,transparent);border-radius:999px;font-size:12px;color:var(--dsw-alias-label-secondary,inherit)}
+.kode-attachment-chip span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kode-internal-message{min-width:0;border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-xl);background:var(--dsw-alias-turn-trigger-bg,var(--dsw-alias-markdown-code-block));font-size:var(--dsh-content-font-size,14px);color:var(--dsw-alias-label-secondary)}
 .kode-internal-message>summary{display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer;list-style:none;padding:12px 16px;font-size:13px}
 .kode-internal-message>summary::-webkit-details-marker{display:none}
@@ -1505,11 +1517,6 @@ button[aria-expanded=false] .kode-worktrees-chevron{transform:rotate(-90deg)}
 .kode-session-worktree-controls,.kode-session-worktree-bar{justify-content:space-between}
 .kode-session-worktree-switch{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);cursor:pointer}
 .kode-worktree-error{margin:2px 0 0}
-.kode-mention-trigger{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 8px;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:16px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color 120ms ease,color 120ms ease}
-.kode-mention-trigger:hover{background:var(--dsw-alias-bg-hover,rgba(127,127,127,.1));color:var(--dsw-alias-label-primary)}
-.kode-mention-at{font-weight:600;font-size:13px;line-height:1}
-.kode-mention-count{padding:0 5px;border-radius:999px;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.12));color:var(--dsw-alias-label-tertiary);font-size:10px;line-height:16px;font-variant-numeric:tabular-nums}
-@media(max-width:640px){.kode-mention-label,.kode-mention-count{display:none}.kode-mention-trigger{padding:0 6px}}
 .kode-ref-chip{display:inline-flex;align-items:center;gap:4px;vertical-align:baseline;padding:1px 7px;margin:0 2px;border-radius:var(--dsw-radius-xs,6px);border:.5px solid var(--dsw-alias-border-l3,rgba(127,127,127,.24));background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.08));color:var(--dsw-alias-label-primary);font-size:12.5px;line-height:18px;font-weight:500;white-space:nowrap;max-width:100%}
 .kode-ref-chip-icon{flex:0 0 auto;opacity:.85}
 .kode-ref-chip-label{overflow:hidden;text-overflow:ellipsis;max-width:260px}

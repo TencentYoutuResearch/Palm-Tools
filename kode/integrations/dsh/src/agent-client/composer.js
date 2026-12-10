@@ -1,6 +1,20 @@
+  /** A remote @bot mention is a dispatch request, not local model input. */
+  const botDispatchRef = /<kode-ref\s+([^>]*?)\/>/
+  function composerBotDispatch(text) {
+    if (typeof text !== 'string' || !text.includes('<kode-ref')) return null
+    const match = botDispatchRef.exec(text)
+    if (!match) return null
+    const attr = name => new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(match[1])?.[1] ?? ''
+    if (attr('kind') !== 'bot' || attr('node') === 'local' || !attr('node_id') || !attr('session')) return null
+    const content = text.replace(match[0], '').trim()
+    if (!content) return null
+    return { name: attr('name') || '伙伴', node: attr('node'), content }
+  }
+
   /** ↑/↓ recall over the shipped composer keymap; an open trigger menu keeps the arrows. */
   function ComposerRecall({ native, ...props }) {
     const { keyboard } = props
+    const [dispatchReceipt, setDispatchReceipt] = useState(null)
     useEffect(() => {
       if (!props.sessionId || typeof markDshStartup !== 'function' || !globalThis.MutationObserver) return
       const root = keyboard?.editor?.getRootElement?.()
@@ -20,7 +34,7 @@
     live.current = { nodes, sessionId: props.sessionId, inputActions: props.inputActions }
     const recall = useMemo(() => {
       if (!keyboard) return undefined
-      const state = { nav: null, peak: keyboard.snapshot?.draft ?? '', arrow: null, rightGuard: null }
+      const state = { nav: null, peak: keyboard.snapshot?.draft ?? '', arrow: null, rightGuard: null, rightGuardTimer: 0, dispatching: false }
       const label = () => {
         const root = keyboard.editor?.getRootElement?.(), text = composerRecallLabel(state.nav)
         if (text) root?.setAttribute('aria-description', text); else root?.removeAttribute('aria-description')
@@ -42,7 +56,33 @@
         return 'consumed'
       }
       const submit = (mode, ...args) => {
-        archiveComposerText(live.current.sessionId, keyboard.snapshot?.draft, 'sent')
+        const draft = keyboard.snapshot?.draft ?? ''
+        const target = composerBotDispatch(draft)
+        if (target) {
+          if (state.dispatching) return undefined
+          state.dispatching = true
+          // Deliver the task to the remote bot's own session instead of
+          // answering it here; the receipt makes the handoff visible.
+          setDispatchReceipt({ state: 'sending', name: target.name, node: target.node })
+          void fetchHost('/api/kode/dispatch', {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: draft, source_session: props.sessionId }),
+          }, 'local')
+            .then(async response => {
+              const value = await parseHostJson(response)
+              if (!response.ok) throw new Error(value.error ?? '派发失败')
+              return value
+            })
+            .then(value => {
+              setDispatchReceipt({ state: value.reply_contract ? 'awaiting' : 'done', name: value.target?.name ?? target.name, node: value.target?.node ?? target.node })
+              live.current.inputActions?.setDraft('')
+            })
+            .catch(error => setDispatchReceipt({ state: 'error', name: target.name, node: target.node, error: error.message }))
+            .finally(() => { state.dispatching = false })
+          return undefined
+        }
+        archiveComposerText(live.current.sessionId, draft, 'sent')
         state.nav = null; state.peak = ''; label()
         return keyboard.submit(mode, ...args)
       }
@@ -63,35 +103,107 @@
     useEffect(() => {
       if (!recall) return
       const editor = keyboard.editor
+      const clearRightGuard = () => {
+        if (recall.state.rightGuardTimer && typeof clearTimeout === 'function') clearTimeout(recall.state.rightGuardTimer)
+        recall.state.rightGuardTimer = 0
+        recall.state.rightGuard = null
+      }
+      const inRoot = target => {
+        const root = editor?.getRootElement?.()
+        return Boolean(root && (root === target || root.contains?.(target)))
+      }
+      const canRewritePlainDraft = () => keyboard.snapshot?.phase === 'plain'
+        && !keyboard.snapshot?.references?.length && !keyboard.snapshot?.quotes?.length
       // The keymap hands arbitrate the key name only; modifiers come from the keydown itself.
       const capture = event => {
         const root = editor?.getRootElement?.()
-        const inEditor = Boolean(root?.contains?.(event.target))
+        const inEditor = inRoot(event.target)
+        const arrow = inEditor ? composerArrowName(event) : null
         // Clear on every other key; a stale up/down event could otherwise make
         // a later arbitrate recall history into the draft (e.g. after →).
-        recall.state.arrow = inEditor && (event.key === 'ArrowUp' || event.key === 'ArrowDown') ? event : null
+        recall.state.arrow = (arrow === 'ArrowUp' || arrow === 'ArrowDown') ? event : null
+        const composing = Boolean(event.isComposing || event.keyCode === 229 || editor?.isComposing?.())
+        // Some macOS/remote keyboard paths deliver arrow keys as legacy control
+        // or Apple function-key PUA characters (\u001C-\u001F / \uF700-\uF7FF).
+        // Stop WebKit from inserting them as text and move the caret instead.
+        if (arrow && event.key !== arrow && !composing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+          event.preventDefault?.()
+          event.stopImmediatePropagation?.()
+          const selection = root?.ownerDocument?.defaultView?.getSelection?.() ?? globalThis.getSelection?.()
+          if (selection?.modify) {
+            const alter = event.shiftKey ? 'extend' : 'move'
+            const direction = (arrow === 'ArrowLeft' || arrow === 'ArrowUp') ? 'backward' : 'forward'
+            const granularity = (arrow === 'ArrowLeft' || arrow === 'ArrowRight') ? 'character' : 'line'
+            selection.modify(alter, direction, granularity)
+          }
+        }
         // A bare right arrow only moves the caret. If Lexical's DOM
         // reconciliation (ghost hint, chip release) turns that into text,
         // restore the draft; IME composition and Cmd/Ctrl+Right keep their text.
-        if (event.key === 'ArrowRight' && inEditor && !event.isComposing && !event.metaKey && !event.ctrlKey
-          && !event.altKey && !root?.hasAttribute?.('data-composer-composing')) {
+        if (arrow === 'ArrowRight' && !composing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+          clearRightGuard()
           const guard = { draft: keyboard.snapshot?.draft ?? '' }
           recall.state.rightGuard = guard
-          setTimeout(() => { if (recall.state.rightGuard === guard) recall.state.rightGuard = null }, 0)
+          recall.state.rightGuardTimer = setTimeout(() => {
+            recall.state.rightGuardTimer = 0
+            if (recall.state.rightGuard === guard) recall.state.rightGuard = null
+          }, 50)
+        } else {
+          clearRightGuard()
         }
       }
+      const beforeInput = event => {
+        if (!inRoot(event.target) || typeof event.data !== 'string') return
+        const clean = stripComposerControlChars(event.data)
+        if (clean === event.data) return
+        event.preventDefault?.()
+        event.stopImmediatePropagation?.()
+        if (clean) {
+          const span = live.current.inputActions?.captureInsertion?.()
+          if (span) live.current.inputActions.insertText(clean, span)
+        }
+      }
+      const disarm = () => clearRightGuard()
       document.addEventListener('keydown', capture, true)
+      document.addEventListener('beforeinput', beforeInput, true)
+      document.addEventListener('compositionstart', disarm, true)
+      document.addEventListener('paste', disarm, true)
+      document.addEventListener('drop', disarm, true)
       const unregister = editor?.registerUpdateListener?.(() => queueMicrotask(() => {
+        const draft = keyboard.snapshot?.draft ?? ''
         const guard = recall.state.rightGuard
         if (guard) {
-          recall.state.rightGuard = null
-          if ((keyboard.snapshot?.draft ?? '') !== guard.draft) live.current.inputActions?.setDraft(guard.draft)
+          clearRightGuard()
+          if (draft !== guard.draft && canRewritePlainDraft()) {
+            live.current.inputActions?.setDraft(guard.draft)
+            return
+          }
         }
+        const clean = stripComposerControlChars(draft)
+        if (clean !== draft && canRewritePlainDraft()) live.current.inputActions?.setDraft(clean)
         recall.observe()
       }))
-      return () => { document.removeEventListener('keydown', capture, true); unregister?.() }
+      return () => {
+        clearRightGuard()
+        document.removeEventListener('keydown', capture, true)
+        document.removeEventListener('beforeinput', beforeInput, true)
+        document.removeEventListener('compositionstart', disarm, true)
+        document.removeEventListener('paste', disarm, true)
+        document.removeEventListener('drop', disarm, true)
+        unregister?.()
+      }
     }, [recall])
-    return h(native, { ...props, keyboard: recall?.keyboard ?? keyboard })
+    const body = h(native, { ...props, keyboard: recall?.keyboard ?? keyboard })
+    if (!dispatchReceipt) return body
+    return h(React.Fragment, null,
+      h('div', { className: 'kode-dispatch-receipt', role: 'status', 'data-state': dispatchReceipt.state },
+        h(IconPaperPlaneOutlineRegular, { size: 14, 'aria-hidden': true }),
+        h('span', null, dispatchReceipt.state === 'sending' ? `正在派发给 ${dispatchReceipt.node} / ${dispatchReceipt.name}…`
+          : dispatchReceipt.state === 'done' ? `已派发给 ${dispatchReceipt.node} / ${dispatchReceipt.name}`
+          : dispatchReceipt.state === 'awaiting' ? `已带回报契约派发给 ${dispatchReceipt.node} / ${dispatchReceipt.name}，结论回来后会通知`
+          : `派发失败：${dispatchReceipt.error}`),
+        dispatchReceipt.state !== 'sending' && h('button', { type: 'button', 'aria-label': '关闭', onClick: () => setDispatchReceipt(null) }, '×')),
+      body)
   }
   function VoiceProviderChoice({ native, ...props }) {
     const ready = props.useSpeechReadiness(state => {

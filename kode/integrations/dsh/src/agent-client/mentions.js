@@ -557,52 +557,6 @@
     return Tooltip ? h(Tooltip, { label: detailLines || raw, side: 'top', delayMs: 250, portal: true }, chip) : chip
   }
 
-  function MentionQuickButton({ sessionId, sessions, conversation }) {
-    const catalog = useMentionsCatalog()
-    const localBotCount = catalog.local_bots?.length ?? 0
-    const nodeCount = catalog.nodes?.length ?? 0
-    const onlineNodeCount = (catalog.nodes ?? []).filter(n => n.online).length
-    const remoteBotCount = catalog.remote_bots?.length ?? 0
-    const summaryParts = []
-    if (localBotCount > 0) summaryParts.push(`${localBotCount} 位伙伴`)
-    if (nodeCount > 0) summaryParts.push(`${onlineNodeCount}/${nodeCount} 台远程机器`)
-    if (remoteBotCount > 0) summaryParts.push(`${remoteBotCount} 位远程伙伴`)
-    const tooltipLabel = summaryParts.length > 0
-      ? `@提及：伙伴 · 远程机器 · 文件 · 会话（${summaryParts.join('，')}；远程机器按 Tab 展开）`
-      : '@提及：伙伴 · 远程机器 · 文件 · 会话（输入 @ 快速选择）'
-
-    const openMentions = () => {
-      void loadMentionsCatalog()
-      const binding = sessions?.binding?.(sessionId)
-      const conv = binding?.ctx?.get?.('conversation') ?? conversation
-      const shell = binding && conv?.input?.for?.(binding.ctx)
-      const actions = shell?.actions ?? shell
-      if (!shell || typeof actions?.captureInsertion !== 'function' || typeof actions?.insertText !== 'function') return
-      shell.focus?.()
-      const draft = shell.state?.getSnapshot?.()?.draft ?? ''
-      const span = actions.captureInsertion()
-      if (!span) return
-      const before = draft.slice(0, span.start)
-      if (/(?:^|\s)@$/.test(before)) return
-      const prefix = before.length > 0 && !/\s$/.test(before) ? ' @' : '@'
-      actions.insertText(prefix, span)
-    }
-
-    const button = h('button', {
-      type: 'button',
-      className: 'kode-mention-trigger',
-      'aria-label': tooltipLabel,
-      onMouseDown: event => event.preventDefault(),
-      onClick: openMentions,
-    },
-      h('span', { className: 'kode-mention-at', 'aria-hidden': true }, '@'),
-      h('span', { className: 'kode-mention-label' }, '提及'),
-      (localBotCount + onlineNodeCount) > 0 && h('span', { className: 'kode-mention-count' },
-        onlineNodeCount > 0 ? `${localBotCount + remoteBotCount}·${onlineNodeCount}` : String(localBotCount)),
-    )
-    return Tooltip ? h(Tooltip, { label: tooltipLabel, side: 'top', delayMs: 300, portal: true }, button) : button
-  }
-
   function wrapReferenceSource(src) {
     if (!src || src.__kodeMentionWrapped) return () => {}
     const originalCandidates = src.candidates
@@ -827,11 +781,5 @@
         key: 'kode-ref',
         priority: 100,
       }, KodeRefChip))
-      scope.slots.inject('conversation.input.left', () => scope.slots.register({
-        name: 'conversation.input.left',
-        id: 'kode-mention-trigger',
-        order: 10,
-        inject: sessionId => ({ sessionId, sessions: scope.get('sessions'), conversation: scope.get('conversation') }),
-      }, MentionQuickButton))
     })
   }

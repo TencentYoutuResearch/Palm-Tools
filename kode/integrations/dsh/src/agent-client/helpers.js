@@ -81,6 +81,31 @@ function composerRecallStep(nav, key, draft, caret, load) {
   return index < 0 ? { nav: null, text: nav.scratch } : { nav: { ...nav, index }, text: nav.entries[index].text }
 }
 const composerRecallLabel = nav => nav && `${nav.entries[nav.index].source === 'draft' ? '已删除草稿' : '历史消息'} ${nav.index + 1}/${nav.entries.length}`
+// C0 controls (except \t, \n, \r), DEL (\u007F), and Apple NSEvent function-key PUA (\uF700-\uF7FF).
+const COMPOSER_CONTROL_OR_FUNCTION_KEY_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uF700-\uF7FF]/g
+const COMPOSER_ARROW_KEYS = {
+  ArrowLeft: 'ArrowLeft', '\u001c': 'ArrowLeft', '\uF702': 'ArrowLeft',
+  ArrowRight: 'ArrowRight', '\u001d': 'ArrowRight', '\uF703': 'ArrowRight',
+  ArrowUp: 'ArrowUp', '\u001e': 'ArrowUp', '\uF700': 'ArrowUp',
+  ArrowDown: 'ArrowDown', '\u001f': 'ArrowDown', '\uF701': 'ArrowDown',
+}
+const COMPOSER_ARROW_BY_KEYCODE = { 37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown' }
+function composerArrowName(event) {
+  if (!event) return null
+  if (Object.hasOwn(COMPOSER_ARROW_KEYS, event.key)) return COMPOSER_ARROW_KEYS[event.key]
+  if (typeof event.key === 'string' && event.key.length === 1) {
+    COMPOSER_CONTROL_OR_FUNCTION_KEY_RE.lastIndex = 0
+    if (COMPOSER_CONTROL_OR_FUNCTION_KEY_RE.test(event.key)) {
+      return COMPOSER_ARROW_KEYS[event.code] ?? COMPOSER_ARROW_BY_KEYCODE[event.keyCode] ?? null
+    }
+  }
+  return null
+}
+function stripComposerControlChars(text) {
+  if (typeof text !== 'string' || !text) return text
+  COMPOSER_CONTROL_OR_FUNCTION_KEY_RE.lastIndex = 0
+  return COMPOSER_CONTROL_OR_FUNCTION_KEY_RE.test(text) ? text.replace(COMPOSER_CONTROL_OR_FUNCTION_KEY_RE, '') : text
+}
 var directoryBindingCache = new WeakMap()
 function stableDirectoryBindings(entry, host) {
   const cached = directoryBindingCache.get(entry)

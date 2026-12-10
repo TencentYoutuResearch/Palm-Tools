@@ -116,13 +116,24 @@
     if (relay) return h(HistoricalRelay, { relay, time: data.time, sessions: kodeSessions, sessionId: props.sessionId, node: props.node, useChat: props.useChat })
     const field=props.node.kind==='assistant-step'?'blocks':'content'
     if (!Array.isArray(data[field])) return h(native,props)
-    const sections=[], content=[]
+    const sections=[], content=[], attachments=[]
+    const humanInput=['user','steering','context'].includes(props.node.kind)
     for (const block of data[field]) {
       if ((block.type ?? block.kind)!=='text' || typeof block.text!=='string') {content.push(block);continue}
       const parsed=splitInternalText(block.text);sections.push(...parsed.sections)
-      if (parsed.text) content.push(parsed.sections.length?{...block,text:parsed.text}:block)
+      let text=parsed.text
+      if (humanInput && text) {
+        const split=splitAttachmentText(text)
+        attachments.push(...split.attachments)
+        text=split.text
+      }
+      if (text) content.push(text===parsed.text && !parsed.sections.length?block:{...block,text})
     }
-    if (!sections.length) return h(native,props)
+    if (!sections.length && !attachments.length) return h(native,props)
     const node={...props.node,data:{...data,[field]:content}}
-    return h('div',{className:'kode-internal-stack'},...sections.map((section,index)=>h(InternalDisclosure,{key:index,section})),content.length>0 && h(native,{...props,node}))
+    const userSide = props.node.kind === 'user'
+    return h('div',{className:`kode-internal-stack${userSide && !sections.length && attachments.length ? ' is-user' : ''}`},
+      ...sections.map((section,index)=>h(InternalDisclosure,{key:index,section})),
+      content.length>0 && h(native,{...props,node}),
+      attachments.length>0 && h(AttachmentPreviews,{attachments, ...(userSide ? { side: 'user' } : {})}))
   }

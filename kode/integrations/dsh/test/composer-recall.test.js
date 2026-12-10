@@ -5,7 +5,7 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
 const helpers = source.slice(source.indexOf('// Composer recall:'), source.indexOf('var directoryBindingCache'))
-const component = source.slice(source.indexOf('  function ComposerRecall'), source.indexOf('  function SteeringControls'))
+const component = source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function SteeringControls'))
 function memoryStorage() {
   const rows = new Map()
   return { getItem: key => rows.get(key) ?? null, setItem: (key, value) => rows.set(key, String(value)), removeItem: key => rows.delete(key) }
@@ -13,7 +13,9 @@ function memoryStorage() {
 function load(storage = memoryStorage()) {
   const scope = { sessionStorage: storage, queueMicrotask: fn => fn(), Proxy, Reflect, document: { addEventListener() {}, removeEventListener() {} },
     h: (type, props) => ({ type, props }), useRef: () => ({}), useMemo: fn => fn(), useEffect: () => {},
-    setTimeout: () => 0 }
+    useState: () => [null, () => {}], React: { Fragment: 'fragment', useLayoutEffect: fn => fn() },
+    IconPaperPlaneOutlineRegular: 'plane', fetchHost: async () => ({ ok: true }), parseHostJson: async () => ({}),
+    setTimeout: () => 0, clearTimeout() {} }
   vm.runInNewContext(helpers + component, scope)
   return scope
 }
@@ -153,3 +155,129 @@ test('a right arrow clears stale recall state and restores a draft changed by ca
   updates.forEach(fn => fn())
   assert.deepEqual(drafts, [])
 })
+
+test('arrow control/PUA keys and beforeinput never insert tofu glyphs into the composer', () => {
+  const listeners = {}, updates = [], drafts = [], inserted = [], moves = []
+  const scope = load()
+  scope.clearTimeout = () => {}
+  scope.document = { addEventListener: (type, fn) => { listeners[type] = fn }, removeEventListener() {} }
+  scope.useEffect = fn => fn()
+  const selection = { modify: (...args) => moves.push(args) }
+  const root = { contains: () => true, setAttribute() {}, removeAttribute() {}, ownerDocument: { defaultView: { getSelection: () => selection } } }
+  const keyboard = {
+    snapshot: { phase: 'plain', draft: '来' }, caretSpan: () => ({ start: 1, end: 1 }),
+    editor: { getRootElement: () => root, registerUpdateListener: fn => { updates.push(fn); return () => {} }, isComposing: () => false },
+    arbitrate: () => 'pass', submit() {}, steerQueue() {},
+  }
+  scope.ComposerRecall({
+    native: 'bar', keyboard, sessionId: 's1',
+    inputActions: {
+      setDraft: text => drafts.push(text),
+      captureInsertion: () => ({ start: 1, end: 1, draftRev: 1 }),
+      insertText: (text, span) => { inserted.push([text, span]); return true },
+    },
+    useChat: select => select({ nodes: { values: () => [] } }),
+  })
+
+  // Legacy Carbon 0x1D and Apple PUA U+F703 right arrows are intercepted and move the caret.
+  for (const key of ['\u001d', '\uF703']) {
+    let prevented = false, stopped = false
+    listeners.keydown({
+      key, code: 'ArrowRight', keyCode: 39, target: root,
+      preventDefault: () => { prevented = true },
+      stopImmediatePropagation: () => { stopped = true },
+    })
+    assert.equal(prevented, true, `${key.codePointAt(0).toString(16)} keydown prevented`)
+    assert.equal(stopped, true)
+  }
+  assert.deepEqual(moves, [['move', 'forward', 'character'], ['move', 'forward', 'character']])
+
+  // Late beforeinput carrying 0x1D / U+F703 is canceled; normal text and whitespace pass.
+  for (const data of ['\u001d', '\uF703']) {
+    let prevented = false, stopped = false
+    listeners.beforeinput({
+      inputType: 'insertText', data, target: root,
+      preventDefault: () => { prevented = true },
+      stopImmediatePropagation: () => { stopped = true },
+    })
+    assert.equal(prevented, true)
+    assert.equal(stopped, true)
+  }
+  let normalPrevented = false
+  listeners.beforeinput({ inputType: 'insertText', data: '来\n\t', target: root, preventDefault: () => { normalPrevented = true } })
+  assert.equal(normalPrevented, false)
+
+  // Mixed payload strips only control/PUA chars and inserts the clean text.
+  let mixedPrevented = false
+  listeners.beforeinput({
+    inputType: 'insertText', data: '好\u001d', target: root,
+    preventDefault: () => { mixedPrevented = true },
+    stopImmediatePropagation() {},
+  })
+  assert.equal(mixedPrevented, true)
+  assert.deepEqual(inserted, [['好', { start: 1, end: 1, draftRev: 1 }]])
+
+  // Non-arrow keydown / compositionstart disarms rightGuard so real typing is preserved.
+  listeners.keydown({ key: 'ArrowRight', target: root })
+  listeners.keydown({ key: 'a', target: root })
+  keyboard.snapshot = { phase: 'plain', draft: '来a' }
+  updates.forEach(fn => fn())
+  assert.deepEqual(drafts, [])
+
+  // Any control/PUA character slipping into a plain draft is stripped on update; claimed drafts are untouched.
+  keyboard.snapshot = { phase: 'plain', draft: '来\u001d\uF703' }
+  updates.forEach(fn => fn())
+  assert.deepEqual(drafts, ['来'])
+  drafts.length = 0
+  keyboard.snapshot = { phase: 'claimed', draft: '/cmd \u001d' }
+  updates.forEach(fn => fn())
+  assert.deepEqual(drafts, [])
+})
+
+test('remote @bot submissions dispatch to the bot session instead of answering locally', async () => {
+  const listeners = {}, dispatches = [], receipts = []
+  const requests = []
+  const scope = {
+    sessionStorage: memoryStorage(), queueMicrotask: fn => fn(), Proxy, Reflect,
+    document: { addEventListener: (type, fn) => { listeners[type] = fn }, removeEventListener() {} },
+    React: { Fragment: 'fragment', useLayoutEffect: fn => fn() },
+    IconPaperPlaneOutlineRegular: 'plane',
+    fetchHost: async (url, options, host) => { dispatches.push({ url, body: JSON.parse(options.body), host }); return { ok: true } },
+    parseHostJson: async () => ({ ok: true, target: { name: 'GameMaster', node: 'Mac-Studio' } }),
+    h: (type, props, ...children) => ({ type, props, children }),
+    useRef: value => ({ current: value }), useMemo: fn => fn(), useEffect: fn => fn(),
+    setTimeout: () => 0, clearTimeout() {},
+  }
+  const slots = []
+  scope.useState = value => { const at = slots.length; slots[at] = value; return [slots[at], next => { slots[at] = next; receipts.push(next) }] }
+  vm.runInNewContext(source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function VoiceProviderChoice')), scope)
+  const chip = '<kode-ref kind="bot" name="GameMaster" id="bot_1" node="Mac-Studio" node_id="node-1" transport="cloud" session="10" />'
+  assert.equal(scope.composerBotDispatch(`${chip} 帮我分析下`).content, '帮我分析下')
+  assert.equal(scope.composerBotDispatch('<kode-ref kind="bot" name="柚子PM" node="local" id="bot_2" session="s1" /> 你好'), null)
+  const drafts = [], submits = []
+  const keyboard = {
+    snapshot: { phase: 'plain', draft: `${chip} 帮我分析下` }, caretSpan: () => ({ start: 0, end: 0 }),
+    editor: { getRootElement: () => ({ contains: () => true, setAttribute() {}, removeAttribute() {} }) },
+    arbitrate: () => 'pass', submit: (...args) => submits.push(args), steerQueue() {},
+  }
+  const view = scope.ComposerRecall({ native: 'bar', keyboard, sessionId: 's1',
+    inputActions: { setDraft: text => drafts.push(text) },
+    useChat: select => select({ nodes: { values: () => [] } }) })
+  view.props.keyboard.submit('enter')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(dispatches.length, 1)
+  assert.equal(dispatches[0].url, '/api/kode/dispatch')
+  assert.equal(dispatches[0].host, 'local', 'dispatch always uses the local backend')
+  assert.match(dispatches[0].body.text, /帮我分析下/)
+  assert.equal(Array.from(submits).length, 0, 'no local answer for a remote bot mention')
+  assert.equal(Array.from(drafts).join('|'), '', 'the draft is cleared after the dispatch')
+  assert.ok(receipts.some(row => row?.state === 'sending'), 'a sending receipt is shown')
+  assert.ok(receipts.some(row => row?.state === 'done' && /GameMaster/.test(row.name ?? '')), 'a done receipt names the bot')
+})
+
+function findReceipt(node) {
+  if (!node || typeof node !== 'object') return null
+  if (node.props?.className === 'kode-dispatch-receipt') return node
+  for (const child of node.children ?? []) { const found = findReceipt(child); if (found) return found }
+  return null
+}
