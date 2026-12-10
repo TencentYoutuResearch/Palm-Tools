@@ -1,6 +1,7 @@
 # Worktree 生命周期统一治理（借鉴 Orca）
 
-状态：设计已定，待实现。参考实现：stablyai/orca（`src/main/git/worktrees/*`、`src/main/workspaces/removal/*`、`src/shared/worktree/*`）。
+状态：已实现（2026-12-10）。§3–§9 的设计已落地于 `crates/kode-bridge/src/messaging/worktrees*.rs`
+与调用方；§11 补充「完成 → 清理」的会话收尾闭环。参考实现：stablyai/orca（`src/main/git/worktrees/*`、`src/main/workspaces/removal/*`、`src/shared/worktree/*`）。
 
 ## 1. 目标与原则
 
@@ -13,7 +14,7 @@ worktree 在 Kode 里是**可选项**：会话可以直接在主 checkout 工作
 3. **身份不随路径**：worktree 有不可变 `instance_id`；路径被复用时，旧记录绝不作用到新 checkout。
 4. **外部 worktree 可见但不托管**：Maestro / shell / Claude Code 创建的 worktree 照常扫描展示（`is_kode_managed=false`），只有显式 `adopt` 后才进入托管与自动清理。
 
-## 2. 现状（2026-12-08）
+## 2. 现状（设计时的 2026-12-08 快照）
 
 已有的好基础（保留，不重写）：`worktrees.rs` 的 ledger（`worktree-ledger` 文档）+ worktree 级 git config `kode.*` 双写；四层合并判定（MR → ancestry → `git cherry` → `merge-tree`）；`sync_primary` / `mr_only` 合回策略；`git worktree lock --reason kode:<session>`；`request_id` 幂等；TTL 后台清理与 prune；会话 turn 结束时的合回提醒；`worktreeParents` 侧栏归组。
 
@@ -146,3 +147,48 @@ MCP（`ext/session_tools.rs`，与 `kode_sessions_*` 同权限模型）：
 | P4 | §9 DSH/SpecOps 改道 + §8 ratchet + §7 workspace 折叠迁移 | ratchet 测试通过；DSH 现有 `worktree-lifecycle.test.js`、SpecOps 测试通过 |
 
 约束：遵守仓库规则——不跑 `cargo fmt --all`，只格式化改动文件；commit message 用英文；不加 AI co-author。
+
+## 11. 完成 → 清理（会话收尾闭环）
+
+§1–§10 描述了 worktree 自身的生命周期；本节描述它如何与会话生命周期接上。
+实现分布在 `session_lifecycle.rs`、`worktrees.rs` 与 `worktrees/removal.rs`，两边的后台维护各自运行，
+共享 `workbench.sqlite` 的 `session-lifecycle`、`workspaces`、`session-tree`、`worktree-ledger` 文档。
+
+### 11.1 完成信号
+
+- 子会话回报「状态：完成」、看板任务 `done`/`cancelled`、父会话归档，都会把绑定会话显式写成
+  `session-lifecycle` 的 `Done`（`mark_done` / `note_task_finished` / `note_archived`，revision CAS + 别名展开）。
+- 同一次 `settle_after_completion` 调用 `maintain` → `plan` → `apply` → `release_processes`：
+  `Done` 且仍在线的会话得到 `done_release`（停进程、保留 transcript），`cascade` 把子会话归档，
+  归档 id 追加到 `workspaces.global.archivedSessionIds`。
+- 释放命令带 `reason: "lifecycle"`，总线的 `session.exited` 被 `ext/projector` 标记为 suppressed；
+  watch 侧 `is_lifecycle_exit` 也会跳过。归档不再刷「会话「x」结束了」通知，自然退出仍会通知。
+
+### 11.2 已合入判定
+
+`session_lifecycle::Worktree` 用 `WorktreeState` 区分三种状态，不再用一个 bool 混着表达：
+
+| `WorktreeState` | 来源 | 会话决策 |
+| --- | --- | --- |
+| `Merged` | `synced` / `clean` / `merged` / `merged_pending_sync` / `cleanable`，且无未提交、未推送改动 | `safe_to_close()` 通过；产生 `CleanupWorktree` 建议动作 |
+| `Dirty` | `dirty` / `dirty_count` / `unpushed_count` 非 0 | 只 `Remind`，既不关闭也不归档 |
+| `Unmerged` | `active` / `pushed` / `mr_open` 等 | 只 `Remind` |
+
+`worktree_from_scan_row` 是唯一的映射入口，单机两个 win-ci 会话之所以卡住，正是因为最彻底的 `synced`
+与「本来就没改动」的 `clean` 没被算作已合入。
+
+### 11.3 自动清理的力度与等待期
+
+- `worktrees::maintain` 只对 `cleanable`、`is_kode_managed`、无子孙的 worktree 用 `Force::Ignored`
+  调用 `removal::remove`。`target/`、`node_modules` 这类 gitignored 构建产物随 rename-aside 的
+  `.kode-trash-<uuid>` 一并删除；`Force::None` 仍用于显式 `cleanup`，`Force::All` 只留给 `confirm_discard`。
+- `finished_owners` 从 `session-lifecycle`、`workspaces.archivedSessionIds`、已关闭的看板任务与
+  `session-index` 别名判定主人会话已完成。已合入且有已完成 owner 的 worktree 立即回收，不等 72 小时；
+  `worktree_cleanup_ttl_hours`（默认 72，1..720）只留给无人认领的 worktree。
+- 有未提交或未推送改动时 `cleanable=false`，自动清理仍然拒绝；只有显式 `confirm_discard` 才能丢真实工作。
+
+### 11.4 验收
+
+`cargo test -p kode-bridge -- --test-threads=1` 覆盖四种以上 lifecycle 取值、带 `target/` 的自动清理、
+有未提交/未推送改动仍拒绝、完成信号的立即级联/归档、归档不产生结束通知；
+`docs/arch/worktree-lifecycle.md` 的 §5 `Force` 语义与 §10 TTL 策略以本节为准。
