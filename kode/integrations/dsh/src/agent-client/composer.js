@@ -1,6 +1,20 @@
+  /** A remote @bot mention is a dispatch request, not local model input. */
+  const botDispatchRef = /<kode-ref\s+([^>]*?)\/>/
+  function composerBotDispatch(text) {
+    if (typeof text !== 'string' || !text.includes('<kode-ref')) return null
+    const match = botDispatchRef.exec(text)
+    if (!match) return null
+    const attr = name => new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(match[1])?.[1] ?? ''
+    if (attr('kind') !== 'bot' || attr('node') === 'local' || !attr('node_id') || !attr('session')) return null
+    const content = text.replace(match[0], '').trim()
+    if (!content) return null
+    return { name: attr('name') || '伙伴', node: attr('node'), content }
+  }
+
   /** ↑/↓ recall over the shipped composer keymap; an open trigger menu keeps the arrows. */
   function ComposerRecall({ native, ...props }) {
     const { keyboard } = props
+    const [dispatchReceipt, setDispatchReceipt] = useState(null)
     useEffect(() => {
       if (!props.sessionId || typeof markDshStartup !== 'function' || !globalThis.MutationObserver) return
       const root = keyboard?.editor?.getRootElement?.()
@@ -42,7 +56,29 @@
         return 'consumed'
       }
       const submit = (mode, ...args) => {
-        archiveComposerText(live.current.sessionId, keyboard.snapshot?.draft, 'sent')
+        const draft = keyboard.snapshot?.draft ?? ''
+        const target = composerBotDispatch(draft)
+        if (target) {
+          // Deliver the task to the remote bot's own session instead of
+          // answering it here; the receipt makes the handoff visible.
+          setDispatchReceipt({ state: 'sending', name: target.name, node: target.node })
+          void fetchHost('/api/kode/dispatch', {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: draft }),
+          }, 'local')
+            .then(async response => {
+              const value = await parseHostJson(response)
+              if (!response.ok) throw new Error(value.error ?? '派发失败')
+              return value
+            })
+            .then(value => {
+              setDispatchReceipt({ state: 'done', name: value.target?.name ?? target.name, node: value.target?.node ?? target.node })
+              live.current.inputActions?.setDraft('')
+            })
+            .catch(error => setDispatchReceipt({ state: 'error', name: target.name, node: target.node, error: error.message }))
+          return undefined
+        }
+        archiveComposerText(live.current.sessionId, draft, 'sent')
         state.nav = null; state.peak = ''; label()
         return keyboard.submit(mode, ...args)
       }
@@ -153,7 +189,16 @@
         unregister?.()
       }
     }, [recall])
-    return h(native, { ...props, keyboard: recall?.keyboard ?? keyboard })
+    const body = h(native, { ...props, keyboard: recall?.keyboard ?? keyboard })
+    if (!dispatchReceipt) return body
+    return h(React.Fragment, null,
+      h('div', { className: 'kode-dispatch-receipt', role: 'status', 'data-state': dispatchReceipt.state },
+        h(IconPaperPlaneOutlineRegular, { size: 14, 'aria-hidden': true }),
+        h('span', null, dispatchReceipt.state === 'sending' ? `正在派发给 ${dispatchReceipt.node} / ${dispatchReceipt.name}…`
+          : dispatchReceipt.state === 'done' ? `已派发给 ${dispatchReceipt.node} / ${dispatchReceipt.name}`
+          : `派发失败：${dispatchReceipt.error}`),
+        dispatchReceipt.state !== 'sending' && h('button', { type: 'button', 'aria-label': '关闭', onClick: () => setDispatchReceipt(null) }, '×')),
+      body)
   }
   function VoiceProviderChoice({ native, ...props }) {
     const ready = props.useSpeechReadiness(state => {

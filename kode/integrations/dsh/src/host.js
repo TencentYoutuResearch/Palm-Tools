@@ -39,6 +39,7 @@ import { linkCreatedSession } from './session-tree-link.js'
 import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-agent-broker.js'
 import { registerBrowserAgentTools } from './browser-agent-tools.js'
 import { registerAttachmentPreviewApi } from './attachment-preview-api.js'
+import { registerBotDispatchApi } from './bot-dispatch-api.js'
 
 export const name = 'kode'
 export const inject = ['agents', 'tools', 'sessions']
@@ -137,6 +138,7 @@ export async function apply(ctx, config = {}) {
     webCtx.effect(() => registerDelegationRolesApi(webCtx, admin), 'kode.delegation-roles-api')
     const { registerAccountApi } = await import('./account-api.js')
     webCtx.effect(() => registerAccountApi(webCtx, admin), 'kode.account-api')
+    webCtx.effect(() => registerBotDispatchApi(webCtx, admin), 'kode.bot-dispatch-api')
     const { registerNodesApi } = await import('./nodes-api.js')
     webCtx.effect(() => registerNodesApi(webCtx, admin), 'kode.nodes-api')
     const { registerMemoryApi } = await import('./memory-api.js')
