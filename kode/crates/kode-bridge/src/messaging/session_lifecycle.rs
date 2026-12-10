@@ -110,13 +110,60 @@ pub fn transition(from: State, to: State) -> Result<State> {
     Ok(to)
 }
 
+/// Where a session's worktree stands. "Uncommitted/unpushed work" and
+/// "already merged" are distinct states: one bool cannot tell an unmerged
+/// checkout from a merged one (or a merged one that still has local edits).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeState {
+    /// Work only exists here; the session must not be closed.
+    #[default]
+    Unmerged,
+    /// Local uncommitted or unpushed work: never close, only remind.
+    Dirty,
+    /// `synced` / `clean` / `merged*` / `cleanable`: the work reached the base,
+    /// so closing the session and cleaning up the checkout is safe.
+    Merged,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Worktree {
     pub path: String,
-    pub merged: bool,
+    pub state: WorktreeState,
+    /// Evidence behind `WorktreeState::Dirty`, kept for the decision trace.
     pub dirty: bool,
     pub unpushed: bool,
+}
+impl Worktree {
+    pub fn merged(&self) -> bool {
+        self.state == WorktreeState::Merged && !self.dirty && !self.unpushed
+    }
+}
+
+/// Map one `worktrees::scan` row onto the lifecycle decision core. Every
+/// lifecycle value that means "its work lives on in the base" counts as merged,
+/// including the most settled `synced` and `clean` (see
+/// `docs/arch/worktree-lifecycle.md`). Local changes always win over that.
+pub fn worktree_from_scan_row(row: &Value) -> Worktree {
+    let dirty = row["dirty"] == true || row["dirty_count"].as_u64().unwrap_or(0) > 0;
+    let unpushed = row["unpushed_count"].as_u64().unwrap_or(0) > 0;
+    let merged = matches!(
+        row["lifecycle"].as_str(),
+        Some("merged" | "merged_pending_sync" | "cleanable" | "synced" | "clean")
+    );
+    Worktree {
+        path: row["path"].as_str().unwrap_or_default().into(),
+        state: if dirty || unpushed {
+            WorktreeState::Dirty
+        } else if merged {
+            WorktreeState::Merged
+        } else {
+            WorktreeState::Unmerged
+        },
+        dirty,
+        unpushed,
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,7 +198,7 @@ impl Session {
     pub fn protected(&self) -> bool {
         self.pending_question
             || self.pending_plan
-            || self.worktree.as_ref().is_some_and(|w| w.dirty || w.unpushed)
+            || self.worktree.as_ref().is_some_and(|w| w.dirty || w.unpushed || w.state == WorktreeState::Dirty)
     }
     pub fn duplicate_key(&self) -> (String, String, String, String) {
         (
@@ -307,8 +354,8 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
                 }
                 archived.insert(s.id.clone());
                 push(&mut actions, &mut counts, action(ActionKind::Archive, "cascade", &s.id, "parent archived or task done/cancelled"));
-                if let Some(w) = s.worktree.as_ref().filter(|w| w.merged) {
-                    let mut item = action(ActionKind::CleanupWorktree, "worktree", &s.id, "merged worktree");
+                if let Some(w) = s.worktree.as_ref().filter(|w| w.merged()) {
+                    let mut item = action(ActionKind::CleanupWorktree, "worktree", &s.id, "merged or settled worktree");
                     item.alias_of = Some(w.path.clone());
                     push(&mut actions, &mut counts, item);
                 }
@@ -400,7 +447,7 @@ fn safe_to_close(s: &Session) -> bool {
     !s.protected()
         && s.worktree
             .as_ref()
-            .is_none_or(|w| w.merged && !w.dirty && !w.unpushed)
+            .is_none_or(|w| w.merged())
 }
 
 /// Keep the newest GUI registration of (title, backend, cwd, native id);
@@ -686,13 +733,54 @@ mod tests {
         let mut plan_pending = session("p");
         plan_pending.pending_plan = true;
         let mut dirty = session("d");
-        dirty.worktree = Some(Worktree { path: "/tmp/wt".into(), merged: false, dirty: true, unpushed: false });
+        dirty.worktree = Some(Worktree { path: "/tmp/wt".into(), state: WorktreeState::Dirty, dirty: true, unpushed: false });
         let mut unpushed = session("u");
-        unpushed.worktree = Some(Worktree { path: "/tmp/wt2".into(), merged: true, dirty: false, unpushed: true });
+        unpushed.worktree = Some(Worktree { path: "/tmp/wt2".into(), state: WorktreeState::Dirty, dirty: false, unpushed: true });
         let planned = plan(&[question, plan_pending, dirty, unpushed], &policy(), now, Mode::Apply);
         assert_eq!(planned.counts.get("protected"), Some(&4));
         assert!(!planned.actions.iter().any(|a| matches!(a.kind, ActionKind::ReleaseProcess | ActionKind::Archive)));
         assert!(planned.actions.iter().all(|a| a.kind == ActionKind::Remind));
+    }
+
+    #[test]
+    fn settled_worktree_lifecycles_are_not_treated_as_unmerged() {
+        // `synced` (primary checkout has the work) and `clean` (nothing was
+        // ever committed here) are the most settled values; the older merged*
+        // values describe how the work got back into the base.
+        for lifecycle in ["synced", "clean", "merged", "merged_pending_sync", "cleanable"] {
+            let row = json!({"path":"/tmp/wt","lifecycle":lifecycle,"dirty":false,"dirty_count":0,"unpushed_count":0});
+            let worktree = worktree_from_scan_row(&row);
+            assert_eq!(worktree.state, WorktreeState::Merged, "{lifecycle}");
+            assert!(worktree.merged(), "{lifecycle}");
+            let mut parent = session("parent");
+            parent.state = State::Archived;
+            let mut child = session("child");
+            child.parent_id = Some("parent".into());
+            child.worktree = Some(worktree);
+            let planned = plan(&[parent, child], &policy(), 1_000, Mode::Apply);
+            assert!(planned.actions.iter().any(|a| a.kind == ActionKind::Archive && a.category == "cascade"), "{lifecycle}: {planned:?}");
+            assert!(planned.actions.iter().any(|a| a.kind == ActionKind::CleanupWorktree), "{lifecycle}: {planned:?}");
+            assert!(!planned.actions.iter().any(|a| a.kind == ActionKind::Remind), "{lifecycle} must not be protected: {planned:?}");
+        }
+        // Unfinished work and local changes still protect the session.
+        for lifecycle in ["active", "pushed", "mr_open"] {
+            let row = json!({"path":"/tmp/wt","lifecycle":lifecycle});
+            assert_eq!(worktree_from_scan_row(&row).state, WorktreeState::Unmerged, "{lifecycle}");
+        }
+        for (field, value) in [("dirty", json!(true)), ("dirty_count", json!(2)), ("unpushed_count", json!(3))] {
+            let row = json!({"path":"/tmp/wt","lifecycle":"synced", field: value});
+            let worktree = worktree_from_scan_row(&row);
+            assert_eq!(worktree.state, WorktreeState::Dirty, "{field}");
+            assert!(!worktree.merged(), "{field}");
+            let mut child = session("child");
+            child.parent_id = Some("parent".into());
+            child.worktree = Some(worktree);
+            let mut parent = session("parent");
+            parent.state = State::Archived;
+            let planned = plan(&[parent, child], &policy(), 1_000, Mode::Apply);
+            assert!(planned.actions.iter().any(|a| a.kind == ActionKind::Remind), "{field}: {planned:?}");
+            assert!(!planned.actions.iter().any(|a| matches!(a.kind, ActionKind::Archive | ActionKind::CleanupWorktree)), "{field}: {planned:?}");
+        }
     }
 
     #[test]
@@ -701,7 +789,7 @@ mod tests {
         parent.task_status = Some("done".into());
         let mut child = session("child");
         child.parent_id = Some("parent".into());
-        child.worktree = Some(Worktree { path: "/tmp/merged".into(), merged: true, ..Default::default() });
+        child.worktree = Some(Worktree { path: "/tmp/merged".into(), state: WorktreeState::Merged, ..Default::default() });
         let mut grandchild = session("grandchild");
         grandchild.parent_id = Some("child".into());
         let planned = plan(&[parent, child, grandchild], &policy(), 1_000, Mode::Apply);
@@ -1064,12 +1152,7 @@ pub fn snapshot(hub: &super::Hub, now: u64) -> Result<Snapshot> {
         let Some(owner) = row["owner_session_id"].as_str() else { continue };
         worktrees.insert(
             owner.into(),
-            Worktree {
-                path: row["path"].as_str().unwrap_or_default().into(),
-                merged: matches!(row["lifecycle"].as_str(), Some("merged" | "merged_pending_sync" | "cleanable")),
-                dirty: row["dirty"] == true || row["dirty_count"].as_u64().unwrap_or(0) > 0,
-                unpushed: row["unpushed_count"].as_u64().unwrap_or(0) > 0,
-            },
+            worktree_from_scan_row(row),
         );
     }
     let mut bot_main_ids: HashSet<String> = HashSet::new();
