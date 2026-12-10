@@ -7,26 +7,18 @@
 /// 与 ipc.ts 的 EndpointId 同构;这里不 import ipc(依赖 Tauri),保证可在 node 下测试。
 type EndpointLike = { kind: 'local' } | { kind: 'remote'; id: string } | null | undefined
 
-/// 只有本地会话存在于后端 `ctx.sessions`,remote endpoint 的 tab 没有对应的 set_title 目标。
-export function shouldSyncTitleToBackend(endpointId: EndpointLike): boolean {
-  return !endpointId || endpointId.kind === 'local'
-}
-
-/// 应用一次重命名:先乐观更新前端,再(仅本地会话)同步后端。
-/// 后端失败不回滚前端名字(用户已看到新名字),仅返回 false 供调用方记录日志。
 export async function applyTabRename(
   id: number,
   endpointId: EndpointLike,
   title: string,
   deps: {
     renameTab: (id: number, title: string) => void
-    setTitle: (id: number, title: string) => Promise<void>
+    setTitle: (id: number, title: string, endpointId: EndpointLike) => Promise<void>
   },
 ): Promise<boolean> {
   deps.renameTab(id, title)
-  if (!shouldSyncTitleToBackend(endpointId)) return true
   try {
-    await deps.setTitle(id, title)
+    await deps.setTitle(id, title, endpointId)
     return true
   } catch (e) {
     console.error('set_title failed:', e)

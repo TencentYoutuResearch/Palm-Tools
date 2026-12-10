@@ -34,15 +34,18 @@ export class BackendClient {
     const timeoutMs = path.startsWith('/api/v1/hosts/') && path.endsWith('/exec') ? 900000
       : path.startsWith('/api/v1/hosts/') && path.endsWith('/upload') ? 600000
       : path === '/api/v1/messaging/workbench/agent-hub' ? 600000
-      : ['/api/v1/messaging/workbench/handoff', '/api/v1/messaging/workbench/handoff/skill'].includes(path) ? 75000
+      : /^\/api\/v1\/messaging\/workbench\/handoff(?:\/(?:history|skill|retry))?$/.test(path) ? 75000
       : path === '/api/v1/messaging/workbench/agent-versions' ? (body?.update_profile ? 3660000 : 45000)
       : path.startsWith('/api/v1/messaging/workbench/watches?after=') ? 40000
+      : body !== undefined && ['/api/v1/messaging/session-cleanup', '/api/v1/messaging/session-archive'].includes(path) ? 40000
       // A full ledger scan can outlive the usual timeout. Keep its single-flight
       // request alive rather than repeatedly starting scans on the Rust server.
       : body === undefined && path.split('?')[0] === '/api/v1/messaging/worktrees' ? 180000
       : path.startsWith('/api/v1/messaging/worktrees') ? 45000
       // The first runtime publication carries the whole directory in one batch.
       : path === '/api/v1/messaging/runtime/publish' ? 60000
+      // Cold CLI quota probes (codex app-server, agy, OAuth endpoints) take ~8-12s and queue behind each other.
+      : path.startsWith('/api/v1/messaging/model-quota') ? 30000
       : 15000
     const fetcher = body?.update_profile && path === '/api/v1/messaging/workbench/agent-versions' && this.fetch === globalThis.fetch
       ? fetchUpdate : this.fetch

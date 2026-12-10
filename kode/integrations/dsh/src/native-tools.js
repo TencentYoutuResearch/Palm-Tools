@@ -49,3 +49,20 @@ export async function executeNativeTool(tools, input) {
   if (!result) throw new Error('DSH tool executor returned no result for the native call')
   return result
 }
+
+/** Read durable DSH image blocks only when serializing a result for the CLI. */
+export async function nativeToolContent(content, attachments, signal) {
+  const items = []
+  for (const part of content) {
+    signal.throwIfAborted()
+    if (part.type === 'text') items.push({ type: 'inputText', text: part.text })
+    if (part.type === 'image' && !part.offloaded) {
+      if (!attachments) throw new Error('图片附件服务尚未就绪，请重试。')
+      const image = await attachments.readImage(part.attachment, signal)
+      signal.throwIfAborted()
+      const data = Buffer.from(image.data).toString('base64')
+      items.push({ type: 'inputImage', imageUrl: `data:${image.ref.mediaType};base64,${data}` })
+    }
+  }
+  return items
+}

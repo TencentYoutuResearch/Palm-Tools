@@ -1,0 +1,189 @@
+//! Owner-configured choices for agent-created sessions. The session-facing
+//! catalog excludes the Agent registry's private launch data.
+use super::{agent_authority, model::valid_id, Hub};
+use anyhow::{Context, ensure, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{collections::HashSet, sync::Arc};
+
+pub(super) const KEY: &str = "delegation-roles";
+const MAX_ROLES: usize = 64;
+const PAGE_SIZE: usize = 16;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    version: u32,
+    roles: Vec<Role>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Role {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub profile_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    pub enabled: bool,
+}
+
+fn text_ok(text: &str, max: usize, multiline: bool) -> bool {
+    !text.trim().is_empty()
+        && text == text.trim()
+        && text.chars().count() <= max
+        && !text
+            .chars()
+            .any(|c| c.is_control() && !(multiline && matches!(c, '\n' | '\r' | '\t')))
+}
+
+pub(super) fn validate(value: &Value) -> Result<Vec<Role>> {
+    let doc: Document = serde_json::from_value(value.clone())?;
+    ensure!(doc.version == 1, "unsupported delegation roles version");
+    ensure!(
+        doc.roles.len() <= MAX_ROLES,
+        "at most 64 delegation roles are allowed"
+    );
+    let mut ids = HashSet::new();
+    for role in &doc.roles {
+        ensure!(
+            valid_id(&role.id) && ids.insert(&role.id),
+            "invalid or duplicate delegation role ID"
+        );
+        ensure!(valid_id(&role.profile_id), "invalid Agent profile ID");
+        ensure!(text_ok(&role.name, 80, false), "invalid role name");
+        ensure!(
+            text_ok(&role.description, 1000, true),
+            "invalid role description"
+        );
+        ensure!(
+            role.model.as_deref().is_none_or(|m| text_ok(m, 256, false)),
+            "invalid role model"
+        );
+        ensure!(
+            role.reasoning_effort
+                .as_deref()
+                .is_none_or(|e| role.model.is_some() && text_ok(e, 64, false)),
+            "reasoning effort requires a model and a valid effort ID"
+        );
+    }
+    Ok(doc.roles)
+}
+
+// Page by revision so a large catalog fits in peer frames without mixing edits.
+pub(super) fn page(hub: &Hub, offset: usize, revision: Option<u64>) -> Result<Value> {
+    let document = hub.store.document(KEY)?;
+    let current = document["revision"].as_u64().context("missing delegation roles revision")?;
+    ensure!(
+        revision.map_or(offset == 0, |expected| expected == current),
+        "delegation roles changed while reading; try again"
+    );
+    let value = &document["value"];
+    if value.is_null() && offset == 0 {
+        return Ok(json!({"revision": current, "roles": null}));
+    }
+    let rows = value["roles"].as_array().context("invalid delegation roles")?;
+    ensure!(offset <= rows.len() && rows.len() <= MAX_ROLES, "invalid delegation roles page");
+    let end = (offset + PAGE_SIZE).min(rows.len());
+    Ok(json!({"revision": current, "roles": &rows[offset..end], "next": (end < rows.len()).then_some(end)}))
+}
+
+pub(super) async fn document(hub: &Arc<Hub>) -> Result<Value> {
+    let Some(controller) = agent_authority::node(hub)? else {
+        return hub.store.document(KEY);
+    };
+    let mut roles = Vec::new();
+    let mut revision = None;
+    loop {
+        let page = agent_authority::request_delegation(hub, &controller, Some(roles.len()), revision).await?;
+        let current = page["revision"].as_u64().context("missing delegation roles revision")?;
+        ensure!(revision.is_none_or(|expected| current == expected), "delegation roles changed while reading; try again");
+        if roles.is_empty() && page.get("roles").is_some_and(Value::is_null) {
+            return Ok(json!({"revision": current, "value": null}));
+        }
+        let rows = page["roles"].as_array().context("invalid delegation roles page")?;
+        ensure!(rows.len() <= PAGE_SIZE && roles.len() + rows.len() <= MAX_ROLES, "invalid delegation roles page length");
+        roles.extend(rows.iter().cloned());
+        if page["next"].is_null() {
+            let value = json!({"version": 1, "roles": roles});
+            validate(&value)?;
+            return Ok(json!({"revision": current, "value": value}));
+        }
+        ensure!(
+            !rows.is_empty() && page["next"].as_u64() == Some(roles.len() as u64) && roles.len() < MAX_ROLES,
+            "invalid delegation roles page cursor"
+        );
+        revision = Some(current);
+    }
+}
+
+pub(super) async fn enabled(hub: &Arc<Hub>) -> Result<Vec<Role>> {
+    let value = document(hub).await?["value"].take();
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    Ok(validate(&value)?
+        .into_iter()
+        .filter(|role| role.enabled)
+        .collect())
+}
+
+/// Match the DSH settings projection. Never return runtime paths, args, or env.
+pub(super) async fn catalog(hub: &Arc<Hub>) -> Result<Vec<Value>> {
+    let roles = enabled(hub).await?;
+    if roles.is_empty() {
+        return Ok(Vec::new());
+    }
+    let agents = agent_authority::document(hub).await?["value"].take();
+    let profiles = agents["profiles"].as_array();
+    let mut rows = Vec::new();
+    for role in roles {
+        let profile = profiles
+            .into_iter()
+            .flatten()
+            .find(|p| p["id"] == role.profile_id);
+        let name =
+            profile
+                .and_then(|p| p["name"].as_str())
+                .or_else(|| match role.profile_id.as_str() {
+                    "builtin-codex" => Some("Codex"),
+                    "builtin-dsh" => Some("DeepSeek Harness"),
+                    "builtin-claude" => Some("Claude Code"),
+                    "builtin-codebuddy" => Some("CodeBuddy"),
+                    "builtin-cursor" => Some("Cursor"),
+                    "builtin-antigravity" => Some("Antigravity"),
+                    _ => None,
+                });
+        if let Some(name) = name {
+            let mut row = serde_json::to_value(role)?;
+            row.as_object_mut().unwrap().remove("enabled");
+            row["agent"] = json!(name);
+            rows.push(row);
+        }
+    }
+    Ok(rows)
+}
+
+/// The live list still includes complete descriptions when the attached tool
+/// schema is cached or the set of configured roles exceeds the inline budget.
+pub(super) fn summary(roles: &[Value]) -> String {
+    let mut rows = Vec::new();
+    for role in roles {
+        let mut entry = role.clone();
+        entry["description"] = json!(role["description"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect::<String>());
+        rows.push(entry);
+        if serde_json::to_string(&rows).unwrap_or_default().len() > 2048 {
+            rows.pop();
+            break;
+        }
+    }
+    serde_json::to_string(&rows).unwrap_or_default()
+}

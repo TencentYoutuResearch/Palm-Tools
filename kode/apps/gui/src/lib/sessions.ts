@@ -123,6 +123,7 @@ export interface NewTabOptions {
   endpointId?: EndpointId
   /// Optional bot persona injected onto `--append-system-prompt`.
   systemPrompt?: string | null
+  autoName?: boolean
   /// Cold restore: spawn without stealing focus or double-persisting.
   activate?: boolean
   persist?: boolean
@@ -152,6 +153,7 @@ export async function newTab(
     currentTermTheme('pty'),
     opts.transportKind ?? 'pty',
     systemPrompt ?? null,
+    opts.autoName ?? false,
   )
   const t: TabInfo = {
     id: s.id,
@@ -785,6 +787,7 @@ export async function duplicateTab(id: SessionId) {
   if (!src) return
   const model = src.model && src.model !== 'auto' ? sanitizeModelName(src.model) || null : null
   const dup = await newTab(src.backendKey, {
+    autoName: true,
     cwd: src.cwd,
     transportKind: src.transportKind,
     model,

@@ -59,6 +59,23 @@ test('readiness requires both mounted services and the owner on both carrier gen
  services.delete('kodeProjectHosts')
  assert.equal(request('GET',owner),503)
 })
+test('installer readiness waits until first prompts can use the Agent registry', () => {
+ const services = new Map([['sessionController', {}], ['kodeProjectHosts', {}]])
+ const route = registerSessionReadiness({ webServer: { register: value => value }, get: key => services.get(key) }, { agents: true })
+ const status = () => {
+   let code
+   route.handler({ method: 'GET' }, { writeHead(value) { code = value }, end() {} }, { principal: { kind: 'owner' } })
+   return code
+ }
+ assert.equal(route.path, '/api/kode/agent-ready')
+ assert.equal(status(), 503)
+ const runtime = { initialSelectionInstalled: true }
+ services.set('kodeAgents', runtime)
+ services.set('kodeNativeFactory', {})
+ assert.equal(status(), 503)
+ runtime.ensureInitialSelection = () => {}
+ assert.equal(status(), 204)
+})
 test('auth failures remain visible to the carrier and startup cancellation releases its wait',async()=>{
  let calls=0
  assert.equal(await waitForSessionService(async()=>{calls++;return{status:401,ok:false}},new AbortController().signal),false);assert.equal(calls,1)

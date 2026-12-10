@@ -185,8 +185,17 @@ async fn incoming(
                 bail!("invalid workspace request")
             }
             let result = match command {
+                super::workspaces::Command::AgentConfiguration if delivery.agent_configuration => {
+                    super::agent_authority::serve(hub, peer)
+                }
+                super::workspaces::Command::DelegationConfiguration { offset, revision } if delivery.delegation_configuration => {
+                    super::agent_authority::serve_delegation(hub, peer, offset, revision)
+                }
                 super::workspaces::Command::SessionImage { message_id, id, offset } if delivery.session_images => {
                     hub.serve_peer_image(peer, &message_id, id, offset).await
+                }
+                super::workspaces::Command::ArchiveSession { source_session, session_id, completion } if delivery.session_archive => {
+                    super::session_archive::from_peer(hub, peer, source_session, session_id, completion).await
                 }
                 command => super::workspaces::execute(hub.clone(), command).await,
             };
@@ -283,7 +292,10 @@ const CANCEL_FEATURE: &str = "input_cancellation_v1";
 const DELIVERY_FEATURE: &str = "delivery_observations_v1";
 const QUEUED_MESSAGE_FEATURE: &str = "queued_message_v1";
 const MESSAGE_TITLE_FEATURE: &str = "message_title_v1";
+const AGENT_CONFIGURATION_FEATURE: &str = "agent_configuration_v1";
+const DELEGATION_CONFIGURATION_FEATURE: &str = "delegation_configuration_v1";
 const SESSION_IMAGE_FEATURE: &str = "session_images_v1";
+const SESSION_ARCHIVE_FEATURE: &str = "session_archive_v1";
 #[derive(Default)]
 struct DeliveryLink {
     enabled: bool,
@@ -292,6 +304,9 @@ struct DeliveryLink {
     cancel_after: String,
     message_titles: bool,
     session_images: bool,
+    agent_configuration: bool,
+    delegation_configuration: bool,
+    session_archive: bool,
     queued_messages: bool,
     heartbeat: bool,
 }
@@ -300,7 +315,10 @@ impl DeliveryLink {
         self.enabled = features.iter().any(|feature| feature == DELIVERY_FEATURE);
         self.cancel_enabled = features.iter().any(|feature| feature == CANCEL_FEATURE);
         self.queued_messages = features.iter().any(|feature| feature == QUEUED_MESSAGE_FEATURE);
+        self.agent_configuration = features.iter().any(|feature| feature == AGENT_CONFIGURATION_FEATURE);
+        self.delegation_configuration = features.iter().any(|feature| feature == DELEGATION_CONFIGURATION_FEATURE);
         self.session_images = features.iter().any(|feature| feature == SESSION_IMAGE_FEATURE);
+        self.session_archive = features.iter().any(|feature| feature == SESSION_ARCHIVE_FEATURE);
         self.message_titles = features.iter().any(|feature| feature == MESSAGE_TITLE_FEATURE);
         self.heartbeat = features
             .iter()
@@ -314,6 +332,30 @@ impl DeliveryLink {
         sent: &mut HashMap<String, Status>,
     ) -> Result<Vec<Frame>> {
         let mut frames = frames(hub, peer, sent)?;
+        // Fail immediately on a connected older peer; never send it an
+        // unknown command or silently fall back to a similarly named session.
+        if !self.session_archive || !self.delegation_configuration {
+            let mut pending = hub.workspace_pending.lock();
+            frames.retain(|frame| {
+                let Frame::WorkspaceRequest { id, command } = frame else { return true };
+                let error = match command {
+                    super::workspaces::Command::ArchiveSession { .. } if !self.session_archive =>
+                        "Update the remote Kode service to archive its sessions",
+                    super::workspaces::Command::DelegationConfiguration { .. } if !self.delegation_configuration =>
+                        "Update the controlling Kode service to read its delegation policy",
+                    _ => return true,
+                };
+                if let Some((_, _, reply)) = pending.remove(id) {
+                    let _ = reply.send(Err(error.into()));
+                }
+                false
+            });
+        }
+        frames.retain(|frame| match frame {
+            Frame::WorkspaceRequest { command: super::workspaces::Command::AgentConfiguration, .. } => self.agent_configuration,
+            Frame::WorkspaceRequest { command: super::workspaces::Command::SessionImage { .. }, .. } => self.session_images,
+            _ => true,
+        });
         if !self.queued_messages {
             let mut supported = Vec::with_capacity(frames.len());
             for frame in frames {
@@ -372,7 +414,7 @@ impl DeliveryLink {
 }
 fn capabilities() -> Frame {
     Frame::Capabilities {
-        features: vec![DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into(), kode_protocol::FEATURE_STREAM_HEARTBEAT.into()],
+        features: vec![DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into(), AGENT_CONFIGURATION_FEATURE.into(), SESSION_ARCHIVE_FEATURE.into(), DELEGATION_CONFIGURATION_FEATURE.into(), kode_protocol::FEATURE_STREAM_HEARTBEAT.into()],
     }
 }
 fn check_capabilities(text: &str) -> Result<Vec<String>> {
@@ -669,7 +711,7 @@ mod protocol_tests {
         .is_err());
         assert_eq!(
             check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap(),
-            [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
+            [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
         );
         let mut negotiated = DeliveryLink::default();
         negotiated.negotiate(&check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap());
@@ -702,6 +744,32 @@ mod protocol_tests {
         assert!(legacy.filter(vec![directory()]).is_empty());
         assert!(legacy.heartbeat().is_none());
     }
+
+    #[tokio::test]
+    async fn archive_command_is_sent_only_after_peer_negotiates_support() {
+        let (hub, _ctx, _root) = fixture();
+        let command = super::super::workspaces::Command::ArchiveSession {
+            source_session: "parent".into(),
+            session_id: "helper".into(),
+            completion: None,
+        };
+        let (reply, mut response) = tokio::sync::oneshot::channel();
+        hub.workspace_pending.lock().insert("legacy-archive".into(), ("old".into(), command.clone(), reply));
+        let mut peer = DeliveryLink::default();
+        let frames = peer.frames(&hub, "old", &mut HashMap::new()).unwrap();
+        assert!(!frames.iter().any(|frame| matches!(frame, Frame::WorkspaceRequest { .. })));
+        assert!(response.try_recv().unwrap().unwrap_err().contains("Update the remote Kode service"));
+
+        let (reply, _response) = tokio::sync::oneshot::channel();
+        hub.workspace_pending.lock().insert("supported-archive".into(), ("old".into(), command, reply));
+        peer.negotiate(&[SESSION_ARCHIVE_FEATURE.into()]);
+        let frames = peer.frames(&hub, "old", &mut HashMap::new()).unwrap();
+        assert!(frames.iter().any(|frame| matches!(frame,
+            Frame::WorkspaceRequest { id, command: super::super::workspaces::Command::ArchiveSession { session_id, .. } }
+                if id == "supported-archive" && session_id == "helper"
+        )));
+    }
+
     #[tokio::test]
     async fn reconnect_replays_terminal_receipts_without_redelivering_messages() {
         let (hub, _ctx, _root) = fixture();
@@ -904,7 +972,7 @@ mod protocol_tests {
                 let caps = ws.next().await.unwrap().unwrap().into_text().unwrap();
                 assert_eq!(
                     check_capabilities(&caps).unwrap(),
-                    [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
+                    [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
                 );
                 assert!(tokio::time::timeout(Duration::from_millis(50), ws.next())
                     .await

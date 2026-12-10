@@ -7,12 +7,14 @@ pub async fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let mut args = args;
     let mut config = None;
     let mut token_file = None;
+    let mut accept_legacy_bridge_token = false;
     let mut bind = "127.0.0.1:47870".to_owned();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--bootstrap-workbench" => return super::bootstrap::run(args).await,
             "--config" => config = args.next(),
             "--token-file" => token_file = args.next(),
+            "--accept-legacy-bridge-token" => accept_legacy_bridge_token = true,
             "--bind" => bind = args.next().context("--bind requires an address")?,
             "--help" => {
                 println!(
@@ -40,7 +42,23 @@ pub async fn run(args: impl Iterator<Item = String>) -> Result<()> {
         .as_deref()
         .map(kode_core::config::Config::load_from)
         .unwrap_or_else(kode_core::config::Config::load);
-    let ctx = crate::build_runtime_ctx(legacy, token);
+    // Shared workbenches also own remote terminals. Existing CLI hooks can
+    // publish their native thread IDs to this instance without changing CLI settings.
+    let relay = match crate::HookRelay::new().await {
+        Ok(relay) => Some(relay),
+        Err(error) => {
+            tracing::warn!(%error, "native terminal hooks are unavailable");
+            None
+        }
+    };
+    let ctx = crate::build_runtime_ctx_with_hooks(legacy, token, relay);
+    if accept_legacy_bridge_token {
+        // The adopted headless process served both its workbench token and
+        // this endpoint token. Existing GUI endpoints may still use the latter.
+        if let Some(token) = crate::saved_bridge_token(&crate::state_path()?) {
+            ctx.runtimes.add_admin_token(token);
+        }
+    }
     let hub = super::Hub::open(config, &ctx)?;
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     let actual = listener.local_addr()?;

@@ -4,12 +4,15 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { RuntimeBridge, projectSessionEvent, permissionSnapshot } from '../src/runtime-bridge.js'
 import { BackendClient } from '../src/backend-client.js'
+import { registerAgentHubApi } from '../src/agent-hub-api.js'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 
 test('blank handoffs stay hidden while explicit mobile creations remain idle across publications', async () => {
   const agents = new Map(), rows = [], publications = []
   let creates = 0, allocations = 0
-  const profile = { id: 'fixture', name: 'Fixture Claude', type: 'claude', defaultModel: 'fixture-model' }
+  const profile = { id: 'fixture', name: 'Fixture Claude', type: 'claude', executable: process.execPath, defaultModel: 'fixture-model' }
   const services = {
     agents: { get: id => agents.get(id) },
     workspaceRegistry: { resolveByPath: async () => ({ id: 'fixture-workspace' }) },
@@ -32,6 +35,15 @@ test('blank handoffs stay hidden while explicit mobile creations remain idle acr
   } }
   const bridge = new RuntimeBridge({ get: key => services[key] }, backend)
   const command = { id: 'handoff:fixture:create', kind: 'create_session', payload: { cwd: tmpdir(), backend_key: 'dsh:fixture' } }
+  assert.equal((await bridge.execute({ kind: 'backends' })).capabilities.delegationSelection, true)
+  for (const [override, error] of [
+    [{ backend_key: 'claude' }, /configuration unavailable/],
+    [{ model: 'missing' }, /no longer advertised/],
+    [{ reasoning_effort: 'invalid' }, /推理强度/],
+  ]) {
+    await assert.rejects(bridge.execute({ ...command, payload: { ...command.payload, strict_selection: true, ...override } }), error)
+  }
+  assert.equal(creates, 0)
   await assert.rejects(bridge.execute(command), /did not allocate.*identity/)
   const result = await bridge.execute(command)
   assert.equal(result.id, 101)
@@ -48,7 +60,30 @@ test('blank handoffs stay hidden while explicit mobile creations remain idle acr
 
 })
 
-test('backend handoff to a blank Claude target creates and delivers exactly once through the real runtime bridge', { skip: !process.env.KODE_TEST_BACKEND_URL }, async () => {
+test('recovered handoff input is only queued for an unused target', async () => {
+  const events = [], pending = []
+  const agent = {
+    status: 'idle', session: { snapshotEvents: () => events }, inbox: { nextTurn: pending },
+    followup: message => events.push({ type: 'agent/inbox/spliced', data: { inserted: [message] } }),
+    ctx: { sessions: { flush: async () => {} } },
+  }
+  const controller = {
+    resolveAgent: async () => ({ agent }),
+    prompt: async () => assert.fail('recovery must check for activity and queue without yielding'),
+  }
+  const bridge = new RuntimeBridge({ get: key => key === 'sessionController' ? controller : undefined }, {})
+  const command = { id: 'handoff:recovery:input', session_id: 'target', kind: 'input',
+    payload: { only_if_blank: true, text: 'Continue the saved task.' } }
+  pending.push({ id: 'human-message' })
+  assert.deepEqual(await bridge.execute(command), { accepted: false, existing_conversation: true })
+  assert.equal(events.length, 0)
+  pending.pop()
+  assert.deepEqual(await Promise.all([bridge.execute(command), bridge.execute(command)]), [{ accepted: true }, { accepted: true }])
+  assert.equal(events.length, 1)
+  assert.equal(events[0].data.inserted[0].source.rpcId, command.id)
+})
+
+test('migration from a missing source CLI reaches a blank Claude target once through the real backend', { skip: !process.env.KODE_TEST_BACKEND_URL }, async t => {
   const backend = new BackendClient(process.env.KODE_TEST_BACKEND_URL, (await readFile(process.env.KODE_TEST_TOKEN_FILE, 'utf8')).trim())
   await backend.call('/api/v1/messaging/workbench/agents')
   const registry = await backend.call('/api/v1/messaging/workbench/documents/agents')
@@ -69,22 +104,45 @@ test('backend handoff to a blank Claude target creates and delivers exactly once
         agents.set(sessionId, { id: sessionId, status: 'idle', session: { snapshotEvents: () => [], header: { cwd: tmpdir() } }, selectModel() {}, ctx: { sessions: { flush: async () => {} } } })
         return { sessionId }
       },
-      resolveAgent: async id => ({ agent: agents.get(id) }),
+      resolveAgent: async id => {
+        assert.notEqual(id, sourceId, 'the old Agent cannot be launched')
+        return { agent: agents.get(id) }
+      },
       prompt: async ({ sessionId, content }) => {
-        inputs++; assert.ok(content[0].text.includes('Continue the fixture task'))
+        inputs++
+        assert.match(content[0].text, /Continue the fixture task/)
+        assert.match(content[0].text, /Draft a short handoff brief/)
         rows.find(row => row.sessionId === sessionId).blank = false
         return { accepted: true }
       },
     },
   }
-  const bridge = new RuntimeBridge({ get: key => services[key], logger: { warn() {} } }, backend, { intervalMs: 20 }).start()
+  const host = { get: key => services[key], agents: services.agents, logger: { warn() {} },
+    webServer: { register: route => { host.handler = route.handler } },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) } }
+  const bridge = new RuntimeBridge(host, backend, { intervalMs: 20 }).start()
+  services.kodeRuntimeBridge = bridge
+  const dispose = registerAgentHubApi(host, { backend, service: services.kodeAgents })
+  t.after(dispose)
+  const http = createServer((req, res) => void host.handler(req, res))
+  http.listen(0, '127.0.0.1')
+  await once(http, 'listening')
+  t.after(() => { http.closeAllConnections(); http.close() })
   try {
     await bridge.publish()
-    const request = { source_session_id: sourceId, source_runtime: 'dsh', target_runtime: 'dsh', profile_id: profile.id, request_id: `fixture-${randomUUID()}` }
-    const result = await backend.call('/api/v1/messaging/workbench/handoff', request)
+    const request = { action: 'handoff', sessionId: sourceId, profileId: profile.id, requestId: `fixture-${randomUUID()}` }
+    const migrate = async () => {
+      const response = await fetch(`http://127.0.0.1:${http.address().port}/api/kode/agent-hub`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request),
+      })
+      const result = await response.json()
+      assert.equal(response.status, 200, result.error)
+      return result
+    }
+    const result = await migrate()
     assert.ok(Number.isSafeInteger(result.id))
     assert.equal(result.sessionId, rows[1].sessionId)
-    assert.deepEqual(await backend.call('/api/v1/messaging/workbench/handoff', request), result)
+    assert.deepEqual(await migrate(), result)
     assert.equal(creates, 1); assert.equal(inputs, 1)
   } finally { await bridge.close() }
 })
@@ -833,6 +891,60 @@ test('oversized cold sessions are byte-chunked and oversized single events are t
   await bridge.publish()
   assert.ok(sizes.length >= 2, 'events totaling >2 MiB must split into multiple byte-bounded chunks')
   assert.deepEqual(seenKeys, ['log:0', 'log:1', 'log:2'])
+})
+
+test('an interrupted history publish leaves no cold checkpoint and a fresh bridge completes it', async () => {
+  const sessionId = 'interrupted'
+  const eventCount = 129
+  const events = Array.from({ length: eventCount }, (_, seq) => ({
+    seq,
+    type: 'user/message',
+    data: { id: `u-${seq}`, content: [{ type: 'text', text: 'hello' }] },
+  }))
+  for (const directoryFirst of [false, true]) {
+    let reads = 0
+    const services = {
+      sessionController: {
+        list: async () => ({ items: [{ sessionId, blank: false, updatedAt: Date.now(), title: 'Interrupted', cwd: '/tmp/p' }] }),
+        inspect: async () => {
+          reads++
+          return { events }
+        },
+      },
+      kodeAgents: { profiles: { binding: () => undefined } },
+    }
+    let fail = true
+    let stored
+    const accepted = new Set()
+    const backend = {
+      call: async (path, body) => {
+        if (path.split('?')[0].endsWith('/sessions')) return { sessions: stored ? [stored] : [] }
+        if (!path.endsWith('/publish')) return {}
+        for (const session of body.sessions) {
+          if (fail && session.events.some(event => event.key === 'log:128')) throw new Error('last chunk failed')
+          stored = { ...session.dto, id: 1, runtime: 'dsh', runtime_session_id: sessionId }
+          for (const event of session.events) accepted.add(event.key)
+        }
+        return { sessions: body.sessions.map(session => ({ id: 1, session_id: session.session_id })) }
+      },
+    }
+    const context = { get: key => services[key], logger: { warn() {} } }
+    const first = new RuntimeBridge(context, backend)
+    if (directoryFirst) await first.publish({ directoryOnly: true })
+    await assert.rejects(first.publish(), /last chunk failed/)
+    assert.equal(accepted.size, 128)
+    assert.equal(stored.cold_stamp, undefined)
+    assert.equal(stored.cold_cursor, undefined)
+
+    fail = false
+    const second = new RuntimeBridge(context, backend)
+    if (directoryFirst) await second.publish({ directoryOnly: true })
+    await second.publish()
+    assert.equal(reads, 2)
+    assert.equal(accepted.size, eventCount)
+    assert.equal(stored.cold_cursor, 128)
+    assert.ok(stored.cold_stamp)
+  }
 })
 
 test('one failing session publish does not prevent other cold sessions from stamping, and restart skips unchanged persisted cold_stamp', async () => {

@@ -18,7 +18,7 @@ fn message(value: &Message) -> Value {
 }
 fn workspace(command: &Command) -> Value {
     match command {
-        Command::SessionImage { .. } => unreachable!("session images use messaging v2"),
+        Command::AgentConfiguration | Command::DelegationConfiguration { .. } | Command::SessionImage { .. } | Command::ArchiveSession { .. } => unreachable!("request requires a negotiated messaging v2 capability"),
         Command::SessionCatalog { offset } => json!({"action":"session-catalog","offset":offset}),
         Command::List => json!({"action":"list"}),
         Command::Create { path, title } => json!({"action":"create","path":path,"title":title}),

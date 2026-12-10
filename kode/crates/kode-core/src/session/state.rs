@@ -38,6 +38,10 @@ pub struct SessionState {
     pub title: String,
     /// 用户是否手动重命名过(若手动改过,jsonl 的 ai-title 不再覆盖)
     pub title_pinned: bool,
+    pub title_is_automatic: bool,
+    /// An explicit rename may precede the CLI's first durable record.
+    pub pending_native_title: Option<(Option<String>, String)>,
+    pub native_title_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// 切走后是否有新输出
     pub unread: bool,
     /// 当前 session 累计 token(input + output)。
@@ -57,6 +61,9 @@ impl SessionState {
             model: model.into(),
             title: title.into(),
             title_pinned: false,
+            title_is_automatic: false,
+            pending_native_title: None,
+            native_title_lock: Default::default(),
             unread: false,
             tokens: None,
             tokens_input: None,

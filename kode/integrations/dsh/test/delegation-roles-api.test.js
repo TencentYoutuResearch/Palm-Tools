@@ -1,0 +1,67 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
+import { registerDelegationRolesApi, catalogDelegationRoles } from '../src/delegation-roles.js'
+
+const role = { id: 'frontend', name: '前端', description: '开发交互与前端界面', profileId: 'custom-ui', model: 'model-a', reasoningEffort: 'high', enabled: true }
+
+function fixture() {
+  let handler, document = { revision: 0, value: null }
+  const calls = [], scans = []
+  const profile = { id: 'custom-ui', name: '自定义前端', type: 'codebuddy', env: { PRIVATE: 'secret' } }
+  const runtime = { profiles: { list: () => [profile] }, hasRuntime: type => type === profile.type, adapter: {
+    listModels: async (...args) => { scans.push(args); return [{ id: 'model-a', reasoningEfforts: [{ id: 'high' }] }] },
+  } }
+  const backend = { call: async (path, input) => {
+    assert.equal(path, '/api/v1/messaging/workbench/documents/delegation-roles')
+    calls.push(input)
+    if (input) {
+      if (input.expected_revision !== document.revision) throw Object.assign(Error('configuration changed; reload before saving'), { status: 400 })
+      document = { revision: document.revision + 1, value: input.value }
+    }
+    return document
+  } }
+  registerDelegationRolesApi({ webServer: { register(route) { assert.equal(route.path, '/api/kode/delegation-roles'); handler = route.handler } }, get: () => runtime }, backend)
+  async function request(method = 'GET', input, kind = 'owner') {
+    const req = Object.assign(Readable.from(input === undefined ? [] : [JSON.stringify(input)]), { method, headers: { 'content-type': 'application/json' } })
+    const res = { setHeader() {}, end(raw) { this.data = JSON.parse(raw) } }
+    await handler(req, res, { principal: { kind } })
+    return { status: res.statusCode, data: res.data }
+  }
+  return { request, scans, calls, profile, runtime }
+}
+
+test('owner role configuration uses the existing profile, model scan and optimistic revision', async () => {
+  const { request, calls, scans, runtime, profile } = fixture()
+  assert.deepEqual(await request(), { status: 200, data: { revision: 0, roles: [] } })
+  assert.equal((await request('POST', { expectedRevision: 0, roles: [role] }, 'guest')).status, 403)
+  assert.equal(calls.length, 1)
+  const save = roles => request('POST', { expectedRevision: 0, roles })
+  const concurrent = await Promise.all([save([role]), save([role])])
+  assert.deepEqual(concurrent.map(r => r.status).sort(), [200, 409])
+  assert.deepEqual((await request()).data, { revision: 1, roles: [role] })
+  assert.deepEqual(scans[0], ['kode-agent-custom-ui', profile, 'model-a'])
+  runtime.profiles.list = () => []
+  const off = { ...role, enabled: false }
+  assert.equal((await request('POST', { expectedRevision: 1, roles: [off] })).status, 200)
+  assert.equal((await request('POST', { expectedRevision: 2, roles: [role] })).status, 400)
+  assert.equal((await request('POST', { expectedRevision: 2, roles: [] })).status, 200)
+})
+
+test('invalid and unsupported selections cannot be saved, and default selection does not scan models', async () => {
+  const { request, scans } = fixture()
+  const save = roles => request('POST', { expectedRevision: 0, roles })
+  for (const roles of [[role,role], [{ ...role, profileId: 'nonexistent' }], [{ ...role, model: 'invented' }], [{ ...role, reasoningEffort: 'extreme' }], [{ ...role, model: undefined }], [{ ...role, description: '' }], [{ ...role, token: 'private' }]]) {
+    assert.equal((await save(roles)).status, 400)
+  }
+  const count = scans.length
+  assert.equal((await save([{ ...role, model: undefined, reasoningEffort: undefined }])).status, 200)
+  assert.equal(scans.length, count)
+})
+
+test('model-facing role catalog publishes enabled records with known profiles and no profile secrets', () => {
+  const { profile } = fixture()
+  const { enabled, ...rest } = role
+  const data = catalogDelegationRoles([role, { ...role, id: 'off', enabled: false }, { ...role, profileId: 'removed' }], [profile])
+  assert.deepEqual(data, [{ ...rest, agent: profile.name }])
+})

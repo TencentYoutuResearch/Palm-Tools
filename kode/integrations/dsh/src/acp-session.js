@@ -116,6 +116,20 @@ export class AcpSession {
     const page = await this.request('session/list', cursor ? { cursor } : {}, signal)
     return { supported: true, sessions: page.sessions, nextCursor: page.nextCursor }
   }
+  /** A provider can generate a title in its directory without pushing an update. */
+  async readCurrentTitle() {
+    if (!this.threadId || !this.info?.agentCapabilities?.sessionCapabilities?.list) return
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(6000)])
+    const visited = new Set()
+    let cursor
+    do {
+      const page = await this.request('session/list', { cwd: this.cwd, ...(cursor ? { cursor } : {}) }, signal)
+      const current = page.sessions?.find(session => session.sessionId === this.threadId)
+      if (current) return current.title
+      visited.add(cursor)
+      cursor = page.nextCursor
+    } while (cursor && !visited.has(cursor))
+  }
   /** Some ACP Agents can replay messages but do not expose a local transcript. */
   async readHistory(threadId, signal) {
     await this.initialize(signal)
@@ -409,6 +423,7 @@ export class AcpSession {
       return
     }
     for (const child of [...acpSubagents(update), ...acpTaskSubagents(update, this.taskCalls ??= new Set())]) this.observeSubagent(child)
+    if (update.sessionUpdate === 'session_info_update' && update.title) this.handlers.title?.(update.title)
     if (update.sessionUpdate === 'available_commands_update') { this.commands = update.availableCommands ?? []; this.commandsReady.resolve(); this.handlers.commands?.(this.commands) }
     if (update.sessionUpdate === 'config_option_update' && this.state) this.state.configOptions = update.configOptions
     if (update.sessionUpdate === 'current_mode_update' && this.state?.modes) this.state.modes.currentModeId = update.currentModeId

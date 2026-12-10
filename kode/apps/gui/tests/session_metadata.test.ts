@@ -248,3 +248,14 @@ test('spawn fills absent identity and configuration on an early incomplete creat
   assert.equal(tabs[0].backendKey, 'tcodex')
   assert.deepEqual(sessionTabToPersisted(tabs[0]).endpoint_id, { kind: 'remote', id: 'original-connection' })
 })
+
+test('native CLI renames update a pinned tab while prompt fallbacks remain ignored', () => {
+  const pending = new SessionMetadataBuffer()
+  const original = tab({ title: 'User title', titlePinned: true })
+  assert.equal(applySessionMetadata(original, { id: original.id, title: 'First prompt' }).title, 'User title')
+  pending.receive([], { id: original.id, title: '外部改名', native_title: true })
+  assert.equal(pending.consume(original).title, '外部改名')
+  pending.receive([], { id: original.id, title: '新标题', title_pinned: true })
+  pending.receive([], { id: original.id, title: 'First prompt' })
+  assert.equal(pending.consume(original).title, '新标题')
+})

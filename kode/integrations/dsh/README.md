@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/kode-brand-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="../../docs/images/kode-brand-light.svg" />
+    <img src="../../docs/images/kode-brand-dark.svg" alt="KODE. HARNESS" width="380" />
+  </picture>
+</p>
+
 # kode sessions for dsh
 
 This integration adds **model-callable session communication** to DeepSeek Harness. It uses kode's Rust backend for durable local/SSH routing and dsh's original conversation, tool execution and inbox. It does not add a messaging page or replace kode's GUI.
@@ -126,8 +134,11 @@ Then start `dsh web`. Open/resume a session and ask the model to use:
 | `kode_sessions_send` | Send content using an explicit target and a stable idempotency key |
 | `kode_sessions_read` | Read this session's communication events after a cursor |
 | `kode_sessions_wait` | Wait once for an imminent event (up to 30 seconds). For long tasks, ask the peer to reply, finish independent work, and end the current turn. Kode delivers the reply to the idle session. |
+| `kode_sessions_archive` | Archive an idle conversation by its listed address. Its history remains available from the sidebar. |
 
 A reply is another send with `in_reply_to` set to the original message ID. The backend checks both participants. Delivery acceptance does not mean task completion.
+
+In **Kode Settings → General → Session behavior**, enable **Automatically archive delegated sessions** to archive completed delegated conversations after the parent processes their result. A helper reports completion by replying with `in_reply_to` and starting its final report with `Status: complete` (or `状态：完成`). Kode checks for newer tasks, active work, queued input, and pinned conversations before archiving. Restore an archived session from the sidebar. This setting is off by default. For SSH, archive requires an up-to-date, paired execution Host.
 
 Incoming messages are attributed peer messages in the original dsh conversation. They queue a separate turn and do not answer pending approvals. On a Web Host with the native `sessionController`, the plugin automatically resumes a previously registered dsh session when it has pending messages. The native controller restores its recorded preset, model selection and persistence ownership; dsh's archive admission still controls whether it runs. Only session IDs already owned in this Host's token state file are eligible, never arbitrary sessions discovered on another Host. Set `resumeInactive: false` to require manual resume; Hosts without the controller retain queued messages until manual resume. The wakeup probe does not claim messages, so a failed resume leaves delivery pending.
 
@@ -252,7 +263,7 @@ The runtime choices are implemented as protocol adapters while dsh keeps the con
 
 The ACP client uses the [official TypeScript SDK](https://github.com/agentclientprotocol/typescript-sdk), pinned to stable ACP v1. Custom means a compatible protocol executable, not an arbitrary interactive terminal program. The Claude adapter launches the configured CLI through the open-source bridge, preserving executable overrides, argument arrays and environment settings; it does not silently substitute its bundled CLI. CLI installation and login remain the user's existing CLI setup. There is no fallback to a one-shot subagent or to dsh inference.
 
-Profiles and conversation bindings are saved privately on the Host, by default beside `stateFile` in `agents-{node_id}.json`. `agentProfilesFile` overrides that path. `agentProfiles` supplies initial entries only when that file does not exist:
+With `sharedBackendState`, edit Agent profiles and model defaults on the controlling Kode backend. Paired SSH Hosts read that configuration before a new conversation starts. A standalone Host without shared state uses `agents-{node_id}.json` beside `stateFile`; `agentProfilesFile` overrides that path. `agentProfiles` supplies initial entries when there is no saved registry to load:
 
 ```yaml
     agentProfiles:
@@ -282,7 +293,7 @@ Native command/file approvals and supported interactive questions go through dsh
 
 The adapter accepts text, files and images through the official dsh attachment service. Native drivers expose the DSH 0.2.2 live model API for image validation and pending model changes, so image admission does not fail with a misleading agent-busy error. Codex receives validated local image paths (or inline images for memory-only stores); Claude receives image blocks directly; other ACP Agents require negotiated image support. Native Codex/Claude image transport is not blocked by incomplete model-catalog metadata; actual image understanding still depends on the chosen backend model. Remote attachments use dsh execution-host storage, without a second temporary-file upload. Skill commands preserve attachments, and durable logs retain attachment references across resume. Auxiliary compaction/title calls through an external Agent route are refused. Work-bearing native turns are not automatically retried: input admission is persisted before dispatch, and a crash or lost result is marked uncertain. New followups can resume the native thread; the admitted input is never silently submitted a second time. Account login remains the configured CLI's own login.
 
-The Web controls use dsh's authenticated owner connection and public hero/header/composer slots; the bundle replaces the stock preset and model-selection UI so model choices stay within the selected Agent configuration. The dsh outer loop, persistence and delegated tools still run; an external CLI owns its native agent turn. Headless Hosts keep the model tools and need no browser. Configuration files stay on the executing Host, so remote CLI environments are not copied to a local process.
+The Web controls use dsh's authenticated owner connection and public hero/header/composer slots; the bundle replaces the stock preset and model-selection UI so model choices stay within the selected Agent configuration. The dsh outer loop, persistence and delegated tools still run; an external CLI owns its native agent turn. Headless Hosts keep the model tools and need no browser. CLI installation, logins and session bindings stay on the executing Host.
 
 The immutable session workspace is passed as the process cwd and native session cwd. Codex also receives that directory and the current sandbox/approval policy on every turn. ACP Agents receive the current read-only or working mode, and operation permission requests enter the owning dsh approval service. Explicit full access without prompts grants individual native permission requests; confined modes do not inherit that grant. ACP mode selection and approval bridging do **not** establish an OS filesystem sandbox: `workspace-write` containment for native ACP operations is still limited by the CLI's enforcement. The configuration dialog states this distinction; delegated dsh tools retain dsh's own sandbox.
 
@@ -347,6 +358,8 @@ The subsequent profile/defaults/deletion follow-up passed **31 integration-runne
 The project menu uses native dsh Menu rows with project-name/path search, a current-Host label, and the native folder picker. Local projects remain selectable. The execution-host control switches between this computer and saved SSH Hosts. The unified Create Project dialog uses dsh’s native system folder picker locally and its browse picker on the remote Host. Messaging peers and execution Hosts are separate directories.
 
 `@kode/dsh-browser` reuses the pinned official sidebar browser chrome and replaces only the Web page provider. An owner-authenticated API renders top-level pages in an installed Chrome/Chromium with a private profile; the browser sandbox and site framing policies remain intact. MR links stay in the sidebar, including sites that reject iframes. The original address bar, tabs, history controls and explicit external-open action remain. `browserExecutable` and `browserProfileDirectory` are optional Host settings. The entry machine owns browsing even when the conversation executes over SSH. This initial pixel-stream provider supports pointer, keyboard, paste and IME input; viewport coordinates follow actual stream geometry, final frames are coalesced, and expired pages recover without replaying input. Native accessibility trees, file selection and download management are not exposed. Selection copying has an implementation but is not yet verified across host clipboard integrations. Login state is separate from the user's regular browser.
+
+In a visible DSH conversation, Kode CLI agents can use `kode_browser` to navigate, read a page snapshot, click a referenced control, type, press a key, scroll, or take a screenshot. Ask the agent to use the DSH sidebar browser to use this tool. It works with the existing sidebar tab and follows that conversation's execution Host. Opening another conversation or switching Hosts ends the previous browser connection. For SSH conversations, the remote Kode plugin must also provide the browser tool.
 
 Communication remains model-tool driven. The transcript shows sender session name → recipient session name and the actual message, with no raw source addresses, message IDs, reply IDs or JSON in the communication cards. Long received messages expand in place. Send statuses are explicitly the recorded status at send time, not a claim of task completion. The original protocol is still available to the model and in the native trajectory/log.
 
@@ -536,6 +549,13 @@ permission policy (remote admission never grants full access), and submits the
 task as a durable peer message. The new helper can return its result to the
 requesting conversation. A persisted creation key prevents duplicate sessions
 or task replay; an uncertain submission requires inspecting the saved session.
+In Kode 设置 → 会话委派, add a responsibility, choose a built-in or custom
+Agent, and either follow its defaults or select a model and reasoning effort.
+The requesting model can read the enabled responsibilities in `delegationRoles`
+from `kode_sessions_list` and pass the matching `role_id` to
+`kode_sessions_create`. A role is resolved against the execution Host when
+the helper is created. Disabling it removes it from future choices.
+
 The optional `model` field selects an exact model advertised by that Agent (for
 example `agent: "CodeBuddy", model: "deepseek-v4.1-flash"`). The Host validates
 it before creating a session and returns the resolved `model`; unsupported models
@@ -763,15 +783,21 @@ The sidebar page provider leaves hidden pages unfrozen and pauses only their scr
 
 Tool-group rows use a 2px vertical gap and compact 26px command headings without additional indentation. The running elapsed timer sits above the current reply. Completion transfers focus from a disclosed process to its surviving Turn header before folding, so focus protection cannot reopen intermediate replies. Interleaved steering also no longer forces a successfully completed process to remain open. Session avatar outlines use a stronger 2.5px amber/green pulse, retaining reduced-motion behavior.
 
-### Agent configuration without changing the active Host
+### One Agent registry for this computer and paired SSH hosts
 
-Settings → Agent has a configuration-Host selector. It uses the existing owner-authenticated SSH gateway for profile reads/writes while the current Session, filesystem view and terminal Host remain unchanged. Settings-only reads can request `configuration=1` to skip model discovery on updated Hosts. The default-Agent control persists the selected `kode-agent-*` provider and native default model through the official `agent-default-model` settings namespace, independently per Host. Explicit per-session Agent selection does not overwrite this default. Moving an unsent draft to another workspace preserves its chosen Agent; ordinary new conversations use the Host default. Existing bound sessions keep their immutable launch profile.
+Settings → Kode → Agent edits the local Kode backend. The Agent ID, default
+Agent, and each Agent’s model, reasoning effort and Fast defaults come from
+that registry. The CLI host selector only changes where installation and login
+are checked. Selecting a model or Agent in a conversation applies to that
+conversation.
 
-A command-line/home patch that pins `agent-default-model` blocks edits under dsh's normal precedence rules. Move that selection to the profile's editable patch (preserving provider/model) and restart the Host when idle; the bundled integration itself does not pin it.
-
-The Agent scheduler and session messaging remain Kode-owned. The remote dsh service supplies the remote filesystem/Git/terminal/UI protocol endpoints, so remote work still needs a remote service connection; configuring remote Agent profiles does not require switching the active UI to that Host.
-
-File-change summaries derive their labels from structured file paths, falling back to patch file headers and never to `@@` hunk lines. Plain-text HTTP failures now produce a Host/HTTP-status error instead of a JSON parser exception.
+After upgrading and pairing an SSH host, its backend reads the controller’s
+configuration for each new launch. Both frontends use the same paired backend.
+CLI installation, credentials, environment and historical session bindings
+remain on the machine that runs the CLI. Absolute controller executable paths
+are resolved by command name on the SSH host. When the controller is offline,
+new launches fail with a reconnect message; existing bound sessions can still
+use their recorded launch configuration.
 
 ### Parallel operations and context pressure
 
@@ -836,7 +862,7 @@ services. Regression tests exercise official and Kode factories side by side.
 
 全局设置中只新增一个 **Kode** 入口。页内导航可直达 常规、外观、Agent、插件与集成、手机与同步、主机与服务；其他插件继续使用各自的设置入口。
 
-前四个分区共享“配置主机”选择，修改配置不会切换当前工作区。头像与背景应用到当前打开的会话。会话中的 Agent 配置、主机管理和服务恢复快捷入口会打开 Kode 页内对应分区；dsh 模型设置仍打开原有模型页面。
+Agent 配置始终保存在本机。Agent 页的主机选择仅用于检查各台机器的 CLI 安装和登录，不会切换当前工作区。头像与背景应用到当前打开的会话。会话中的 Agent 配置、主机管理和服务恢复快捷入口会打开 Kode 页内对应分区；dsh 模型设置仍打开原有模型页面。
 
 ### Agent sharing, extensions and screen-off execution
 
@@ -866,20 +892,36 @@ adapter and holds no independent extension configuration.
   add repeatable `--plugin-dir` arguments to subsequent Kode runtime launches.
   `.codex-plugin` packages use a generated local marketplace and the native
   `codex plugin` installer, including cleanup on source removal. Native hooks
-  and MCP definitions stay in their original package; they are not translated
-  between incompatible agent formats. Missing target manifests mean skill-only
-  synchronization. Each target's status and native installation errors are shown.
+  and MCP definitions stay in their original package for these targets. Missing
+  target manifests mean skill-only synchronization. Each target's status and native installation errors are shown.
   Outside Kode, the portable skill directories and installed Codex plugins are
   available normally; the other native plugin launch arguments apply in Kode.
   Existing processes may require a new session to discover changed packages.
-- **交接** in the DSH conversation panel runs the bundled `kode-handoff` skill
-  in the current Agent, inspired by [Matt Pocock's handoff](https://github.com/mattpocock/skills/blob/main/skills/productivity/handoff/SKILL.md).
-  The source Agent drafts a Markdown brief covering the task, decisions, progress
-  and next actions. Once the brief is ready, the backend sends it as the first
-  message of a new conversation with the chosen Agent on the same Host and workspace.
-  The brief is capped at 12,000 UTF-8 bytes. The source must be idle to start.
-  Retrying reuses the same source brief and target delivery. GUI and older callers
-  still use the bounded readable transcript route.
+- For Antigravity, choose the execution Host in **Settings → Kode → Agent**
+  to sign in. Kode opens Google's sign-in page and sends the one-time code or
+  Antigravity callback URL to that Host's `agy`. It checks the CLI's account
+  usage response to confirm sign-in. The account and credentials stay on the
+  execution Host.
+- In **插件与集成**, select **Antigravity** as a source target and click
+  **更新并同步**. Kode calls `agy plugin install` for native Antigravity
+  packages and Claude packages that agy can convert. It preserves packages
+  installed by hand and links loose skills in `~/.gemini/config/skills`.
+  A synced HTTP MCP shows **在 agy 中授权**. The button opens agy's
+  `/plugin` UI on the selected Host. Expand the installed plugin, choose
+  **Sign in**, and follow the browser and terminal prompts. If prompted to
+  trust the directory, it is an empty directory created for that terminal.
+  Check completion in agy, whose headless plugin list does not report OAuth
+  status. If the Host cannot open the embedded terminal, run `agy` on that
+  Host and use `/plugin` there.
+- **交接** in the DSH conversation panel opens a new conversation on the same
+  Host and workspace. **迁移** is the default. The target Agent reads recent
+  saved text, writes a short brief, and continues the task even if the source
+  CLI is unavailable. **技能** runs the bundled `kode-handoff` skill in the
+  source conversation. The source Agent must be idle and prepares a Markdown
+  brief of up to 12,000 UTF-8 bytes for the target. Both modes preserve the
+  source conversation and reuse the same target and prompt on retry. Reopen
+  the dialog and choose **继续交接** to retry a staged request, or **打开会话**
+  if recovery finds that its target already has a conversation.
 
 Extension releases are kept while older runtime processes may still reference
 those snapshots. Native plugin packages must provide manifests compatible with

@@ -63,8 +63,8 @@
     return fetch(url, options)
   }
   const switchHost = (id, target) => { if (!transport) throw new Error('Kode 主机传输插件尚未就绪。'); return transport.select(id, target) }
-  async function call(body, sessionId, refresh = false, host, configurationOnly = false, profileId, metadataOnly = false) {
-    const response = await fetchHost(body ? API : `${API}?session_id=${encodeURIComponent(sessionId ?? '')}${refresh ? '&refresh=1' : ''}${configurationOnly ? '&configuration=1' : ''}${profileId ? `&profile_id=${encodeURIComponent(profileId)}` : ''}${metadataOnly ? '&metadata=1' : ''}`, {
+  async function call(body, sessionId, refresh = false, host, configurationOnly = false, profileId, modelHint, profilesOnly = false, metadataOnly = false) {
+    const response = await fetchHost(body ? API : `${API}?session_id=${encodeURIComponent(sessionId ?? '')}${refresh ? '&refresh=1' : ''}${configurationOnly ? '&configuration=1' : ''}${profileId ? `&profile_id=${encodeURIComponent(profileId)}` : ''}${modelHint ? `&model_hint=${encodeURIComponent(modelHint)}` : ''}${profilesOnly ? '&profiles_only=1' : ''}${metadataOnly ? '&metadata=1' : ''}`, {
       credentials: 'same-origin', cache: 'no-store', method: body ? 'POST' : 'GET',
       ...(body ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
     }, host)
@@ -85,10 +85,11 @@
     return value
   }
   async function saveDefaultAgent(host, profile) {
-    return call({ action: 'set-default', profileId: profile?.id ?? null }, undefined, false, host)
+    return directory(undefined, host, true).operate({ action: 'set-default', profileId: profile?.id ?? null })
   }
-  function directory(id, host = transport?.current ?? 'local', configurationOnly = false, profileId) {
-    const key = `${host}:${configurationOnly ? `settings:${profileId ?? ''}` : id ?? ''}`
+  function directory(id, host = transport?.current ?? 'local', configurationOnly = false, profileId, modelHint, profilesOnly = false) {
+    if (modelHint === true) { profilesOnly = true; modelHint = undefined }
+    const key = `${host}:${profilesOnly ? `profiles:${id ?? ''}` : configurationOnly ? `settings:${profileId ?? ''}` : id ?? ''}${modelHint ? `/model/${encodeURIComponent(modelHint)}` : ''}`
     if (!stores.has(key)) {
       let snapshot = { data: undefined, busy: false, error: '' }, pending, revision = 0
       const listeners = new Set(), publish = patch => { snapshot = { ...snapshot, ...patch }; for (const fn of listeners) fn() }
@@ -103,8 +104,8 @@
               try {
                 // The home picker and existing conversations can display Agent
                 // metadata while a cold CLI model probe runs independently.
-                if (!configurationOnly && !refresh && !snapshot.data) {
-                  const metadata = await call(undefined, id, false, host, false, undefined, true)
+                if (!configurationOnly && !profilesOnly && !refresh && !snapshot.data) {
+                  const metadata = await call(undefined, id, false, host, false, undefined, undefined, false, true)
                   if (ticket === revision && metadata.modelsPending) {
                     publish({ data: metadata, error: '' })
                     if (typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-metadata-loaded' : 'default-agent-metadata-loaded')
@@ -114,8 +115,8 @@
                     break
                   }
                 }
-                const data = await call(undefined, id, refresh, host, configurationOnly, profileId)
-                if (ticket === revision) { publish({ data, error: '' }); if (!configurationOnly && typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-model-loaded' : 'default-agent-model-loaded') }
+                const data = await call(undefined, id, refresh, host, configurationOnly, profileId, modelHint)
+                if (ticket === revision) { publish({ data, error: '' }); if (!configurationOnly && !profilesOnly && typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-model-loaded' : 'default-agent-model-loaded') }
                 break
               } catch (error) {
                 // Desktop can serve the page before the Kode Agent route is mounted.
@@ -134,7 +135,7 @@
             if (result.rebound) await restoreReboundSession(id, host)
             await pending
             await store.load()
-            if (['save', 'remove'].includes(body.action)) for (const other of stores.values()) if (other !== store) other.refreshIfObserved()
+            if (['save', 'remove', 'set-default', 'set-default-model'].includes(body.action)) for (const other of stores.values()) if (other !== store) other.refreshIfObserved()
             return result
           } catch (error) { publish({ error: error.message }); throw error }
           finally { publish({ busy: false }) }

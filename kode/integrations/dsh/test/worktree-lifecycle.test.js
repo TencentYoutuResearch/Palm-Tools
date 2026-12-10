@@ -333,7 +333,7 @@ test('worktree-api proxies ledger/create/action to kode-bridge and degrades grac
           if (body) sessionIndexDoc = structuredClone(body.value)
           return { revision: 1, value: structuredClone(sessionIndexDoc) }
         }
-        if (path === '/api/v1/messaging/integrations') {
+        if (path === '/api/v1/messaging/integrations?delegation=false') {
           return {
             worktree_root_dir: configuredRoot,
             worktree_auto_cleanup: true,
@@ -1244,6 +1244,18 @@ test('sidebar worktree tree, WorktreeForm mergePolicy, session panel Squash stat
   await flushPanel()
   panelTree = renderPanel()
 
+  const collapsedText = visibleText(panelTree)
+  assert.match(collapsedText, /feat\/squash-ui → main/)
+  assert.match(collapsedText, /主目录待同步/)
+  assert.doesNotMatch(collapsedText, /只提 MR 不合入/, 'P1 keeps worktree controls collapsed until the branch row is clicked')
+  const branchToggle = collectNodes(panelTree, n => n.type === 'button' && String(n.props?.className ?? '').includes('kode-environment-git-toggle'))[0]
+  assert.ok(branchToggle)
+  assert.equal(branchToggle.props['aria-expanded'], false)
+  assert.ok(collectNodes(branchToggle, n => n.props?.['data-branch-dot'] === 'warning')[0], 'branch icon carries unified bottom-right status dot')
+
+  // Click P1 branch row to expand worktree details
+  branchToggle.props.onClick()
+  panelTree = renderPanel()
   const panelText = visibleText(panelTree)
   assert.match(panelText, /feat\/squash-ui → main/)
   assert.match(panelText, /已合入 · Squash/)
@@ -1287,7 +1299,14 @@ test('sidebar worktree tree, WorktreeForm mergePolicy, session panel Squash stat
   }))
   renderPrimaryPanel()
   await flushPanel()
-  const primaryTree = renderPrimaryPanel()
+  let primaryTree = renderPrimaryPanel()
+  const collapsedPrimaryText = visibleText(primaryTree)
+  assert.match(collapsedPrimaryText, /主目录偏离 main/)
+  assert.equal(collectNodes(primaryTree, n => n.type === 'Button' && visibleText(n).trim() === '同步主目录').length, 0, 'P1 keeps primary sync button collapsed by default')
+  const primaryToggle = collectNodes(primaryTree, n => n.type === 'button' && String(n.props?.className ?? '').includes('kode-environment-git-toggle'))[0]
+  assert.ok(primaryToggle)
+  primaryToggle.props.onClick()
+  primaryTree = renderPrimaryPanel()
   const primaryText = visibleText(primaryTree)
   assert.match(primaryText, /主目录偏离 main/)
   assert.match(primaryText, /1 个已合入待同步/)

@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { readCodeBuddyLogin, startCodeBuddyLogin } from './cli-access-codebuddy.js'
 import { basename, isAbsolute } from 'node:path'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { stripVTControlCharacters } from 'node:util'
 import { findExecutable } from './agent-defaults.js'
 import { spawnAgent } from './managed-agent-process.js'
@@ -45,6 +45,18 @@ function challenge(output, recipe) {
   return {}
 }
 
+function loginCode(value, agy) {
+  if (typeof value !== 'string' || value.length > 4096 || /[\x00-\x20\x7f]/.test(value)) return
+  if (/^[A-Za-z0-9._~/#=+%-]{4,4096}$/.test(value)) return value
+  if (!agy) return
+  try {
+    const url = new URL(value)
+    // agy also accepts Google's final redirect, preserving state for its own verification.
+    if (url.origin === 'https://antigravity.google' && !url.username && !url.password && !url.hash &&
+        url.pathname === '/oauth-callback' && url.searchParams.get('code')) return value
+  } catch { /* Not a provider callback. */ }
+}
+
 // Use each CLI's own credential store. A timeout, incompatible CLI or network error
 // is unknown; only explicit provider output may mark the account as signed out.
 async function readLogin(profile, executable, launch) {
@@ -56,18 +68,19 @@ async function readLogin(profile, executable, launch) {
   else if (name === 'codex') args = ['login', 'status']
   else if (name === 'agy') args = ['usage', '--json']
   else return 'unknown'
-  const proc = launch(executable, args, homedir(), profile.env)
+  const proc = launch(executable, args, name === 'agy' ? tmpdir() : homedir(), profile.env)
   let stdout = '', stderr = ''
   proc.child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-16384) })
   proc.child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8192) })
-  const timer = setTimeout(() => { void proc.close().catch(() => {}) }, 6000)
+  const timer = setTimeout(() => { void proc.close().catch(() => {}) }, name === 'agy' ? 10000 : 6000)
   try {
-    const code = await new Promise(resolve => proc.child.once('close', resolve))
+    const exitCode = await new Promise(resolve => proc.child.once('close', resolve))
     if (name === 'agy') {
-      if (/please sign in to view (?:account usage|available models)/i.test(stdout + stderr)) return 'signed-out'
-      if (code === 0) {
-        const json = JSON.parse(stdout)
-        if (json?.status === 'SUCCESS' && json?.command?.name === 'usage') return 'signed-in'
+      if (/please sign in to view (?:account usage|available models)/i.test(stripVTControlCharacters(stderr + '\n' + stdout))) return 'signed-out'
+      if (exitCode === 0) {
+        const result = JSON.parse(stdout)
+        if (result?.status === 'SUCCESS' && result.command?.name === 'usage' &&
+            result.command.data && typeof result.command.data === 'object') return 'signed-in'
       }
       return 'unknown'
     }
@@ -111,6 +124,7 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
       installed: Boolean(resolved),
       canInstall: !resolved && automaticInstall,
       canLogin: Boolean(resolved && recipe?.login),
+      ...(name === 'agy' && { acceptsCallbackUrl: true }),
       authMode: !recipe ? 'terminal' : name === 'codex' ? 'device-code' : 'browser',
       loginCommand: recipe ? [name, ...recipe.login].join(' ') : undefined,
       ...(!recipe && { manual: '请在目标主机终端使用该 CLI 的登录方式。' }),
@@ -127,11 +141,12 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
     if (operation === 'cli-login-code') {
       const job = jobs.get(profile.id)
       if (!job?.active || job.stopped || !job.view.needsCode || job.view.id !== input.jobId || !job.stdin?.writable) throw new Error('此授权已失效，请重新登录。')
-      if (typeof input.code !== 'string' || !/^[A-Za-z0-9._~/#=+%-]{4,4096}$/.test(input.code)) throw new Error('请输入授权页面给出的一次性授权码。')
+      const code = loginCode(input.code, job.agy)
+      if (!code) throw new Error(job.agy ? '请输入授权页的一次性码或 Antigravity 回调链接。' : '请输入授权页面给出的一次性授权码。')
       delete job.view.needsCode
       job.view.phase = 'running'
       job.submitted = true
-      job.stdin.write(input.code + '\n')
+      job.stdin.write(code + '\n')
       return { ...info, job: job.view }
     }
     if (!['cli-login', 'cli-install'].includes(operation)) throw new Error('Unknown CLI operation')
@@ -161,7 +176,7 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
     if (closed) throw new Error('Host 已关闭。')
     if (jobs.get(profile.id)?.active) return run(profile, operation, input)
     const id = randomUUID()
-    const job = { active: true, view: { operation, id, phase: 'running' } }
+    const job = { active: true, agy: name === 'agy', view: { operation, id, phase: 'running' } }
     const publish = fields => {
       if (fields?.url && job.active && !job.stopped && !job.submitted) Object.assign(job.view, fields, { phase: 'authorization' })
     }
@@ -171,7 +186,7 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
       close = () => login.close()
       exit = login.finished.then(ok => ok ? 0 : 1)
     } else {
-      const proc = launch(command, args, homedir(), {
+      const proc = launch(command, args, name === 'agy' && operation === 'cli-login' ? tmpdir() : homedir(), {
         ...env, NO_COLOR: '1', NO_OPEN_BROWSER: '1',
         ...(name === 'claude' && { CLAUDE_CODE_FULL_SIGN_IN_LINK: '1' }),
       })

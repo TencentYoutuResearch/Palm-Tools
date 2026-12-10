@@ -6,6 +6,71 @@ import { constants } from 'node:fs'
 import { join, delimiter } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { homedir } from 'node:os'
+import { pageOperation } from '../packages/browser/agent-page-dom.js'
+
+const agentPageFields = new Map([
+  ['snapshot', ['snapshotId']], ['click', ['ref']], ['type', ['text']], ['press', []], ['scroll', ['direction']],
+])
+const agentKeys = new Map([
+  ['Enter', ['Enter', 13]], ['Escape', ['Escape', 27]], ['Tab', ['Tab', 9]], ['Backspace', ['Backspace', 8]],
+  ['Delete', ['Delete', 46]], ['Up', ['ArrowUp', 38]], ['Down', ['ArrowDown', 40]], ['Left', ['ArrowLeft', 37]], ['Right', ['ArrowRight', 39]],
+  ['Home', ['Home', 36]], ['End', ['End', 35]], ['PageUp', ['PageUp', 33]], ['PageDown', ['PageDown', 34]], ['Space', [' ', 32]],
+])
+const agentPageFunction = `function(request) { return (${pageOperation.toString()})(request); }`
+const maxAgentScreenshot = Math.ceil(4 * 1024 * 1024 / 3) * 4
+const snapshotId = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i
+
+function exactFields(value, fields) {
+  return value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(key => fields.includes(key))
+}
+
+function validateAgentPageTarget(expected) {
+  if (!exactFields(expected, ['url', 'documentId']) || typeof expected.url !== 'string' || expected.url.length > 8192 ||
+      expected.documentId !== undefined && !(Number.isFinite(expected.documentId) && expected.documentId > 0)) {
+    throw new Error('侧栏浏览器页面标识无效。')
+  }
+  browserUrl(expected.url)
+}
+
+function validateAgentPageInput(input) {
+  const fields = agentPageFields.get(input?.action)
+  if (!fields || !exactFields(input, ['action', 'expected', ...fields])) throw new Error('无效的侧栏浏览器操作。')
+  validateAgentPageTarget(input.expected)
+  if (input.action === 'snapshot' && (typeof input.snapshotId !== 'string' || !snapshotId.test(input.snapshotId))) throw new Error('侧栏浏览器快照标识无效。')
+  if (input.action === 'click' && (!exactFields(input.ref, ['index', 'identity', 'snapshotId']) || !Number.isInteger(input.ref.index) ||
+      input.ref.index < 0 || input.ref.index > 99 || typeof input.ref.identity !== 'string' || !input.ref.identity ||
+      input.ref.identity.length > 1500 || typeof input.ref.snapshotId !== 'string' || !snapshotId.test(input.ref.snapshotId) ||
+      input.expected.documentId === undefined)) throw new Error('侧栏浏览器控件标识无效。')
+  if (input.action === 'type' && (typeof input.text !== 'string' || input.text.length > 16384)) throw new Error('无效的侧栏浏览器输入。')
+  if (input.action === 'scroll' && !['up', 'down'].includes(input.direction)) throw new Error('无效的侧栏浏览器滚动方向。')
+}
+
+async function runAgentPageOperation(page, call, input) {
+  const { frameTree } = await call('Page.getFrameTree', {})
+  const { id: frameId, loaderId } = frameTree?.frame ?? {}
+  if (!frameId) throw new Error('侧栏浏览器页面暂不可用。')
+  let world = page.agentWorld
+  // Reuse references only within this tab and document. A reload creates a fresh world.
+  if (world?.frameId !== frameId || world.loaderId !== loaderId) {
+    world = { frameId, loaderId, context: call('Page.createIsolatedWorld', { frameId, worldName: 'kode-sidebar-browser-agent' }) }
+    page.agentWorld = world
+  }
+  let evaluated
+  try {
+    const { executionContextId } = await world.context
+    evaluated = await call('Runtime.callFunctionOn', {
+      functionDeclaration: agentPageFunction, executionContextId, arguments: [{ value: input }], returnByValue: true, silent: true,
+    })
+  } catch (error) {
+    if (page.agentWorld === world) page.agentWorld = undefined
+    throw error
+  }
+  const { result, exceptionDetails } = evaluated
+  if (exceptionDetails || !exactFields(result?.value, ['ok', 'changed', 'error', 'title', 'text', 'url', 'documentId', 'elements'])) {
+    throw new Error('侧栏浏览器无法执行此操作。')
+  }
+  return result.value
+}
 
 export function browserUrl(value) {
   const url = new URL(value)
@@ -212,6 +277,7 @@ export class SidebarBrowserHost {
     const call = (method, params) => rpc.call(method, params, page.sessionId)
     const focus = () => this.focus(page, rpc)
     if (input.action === 'heartbeat') return {}
+    if (input.action === 'agent') return this.agentAction(input, page, call, focus)
     if (input.action === 'navigate') { const url = browserUrl(input.url); page.navigation = (page.navigation ?? 0) + 1; page.state = { ...page.state, url, loading: true }; this.publish(page, { type: 'state', ...page.state }); const response = await call('Page.navigate', { url }); if (response.errorText) throw new Error(response.errorText); return {} }
     if (input.action === 'reload') { await call('Page.reload', {}); return {} }
     if (input.action === 'back' || input.action === 'forward') { const h = await call('Page.getNavigationHistory', {}), direction = input.action === 'back' ? -1 : 1; let next = h.currentIndex + direction; while (h.entries[next] && !/^https?:\/\//.test(h.entries[next].url)) next += direction; if (h.entries[next]) await call('Page.navigateToHistoryEntry', { entryId: h.entries[next].id }); return {} }
@@ -235,6 +301,35 @@ export class SidebarBrowserHost {
       await call('Input.dispatchMouseEvent', { type: input.type, x, y, button: ['left', 'right', 'middle'].includes(input.button) ? input.button : 'none', buttons: Number(input.buttons) & 7, clickCount: input.type === 'mousePressed' || input.type === 'mouseReleased' ? Math.min(3, Math.max(1, Number(input.clickCount) || 1)) : 0, ...(input.type === 'mouseWheel' ? { deltaX: Math.max(-10000, Math.min(10000, Number(input.deltaX) || 0)), deltaY: Math.max(-10000, Math.min(10000, Number(input.deltaY) || 0)) } : {}) }); return {}
     }
     throw new Error('未知浏览器操作。')
+  }
+  async agentAction(input, page, call, focus) {
+    if (input.kind === 'page' && exactFields(input, ['action', 'id', 'kind', 'input'])) {
+      validateAgentPageInput(input.input)
+      return runAgentPageOperation(page, call, input.input)
+    }
+    const screenshot = input.kind === 'screenshot' && exactFields(input, ['action', 'id', 'kind', 'expected'])
+    const key = input.kind === 'key' && exactFields(input, ['action', 'id', 'kind', 'expected', 'keyCode', 'phase']) && agentKeys.get(input.keyCode)
+    if (!screenshot && (!key || !['keyDown', 'keyUp'].includes(input.phase))) throw new Error('无效的侧栏浏览器操作。')
+    validateAgentPageTarget(input.expected)
+    if (key && input.phase === 'keyDown') await focus()
+    const verify = () => runAgentPageOperation(page, call, { action: 'press', expected: input.expected })
+    const before = await verify()
+    if (!before.ok) return key && input.phase === 'keyUp' && before.changed ? { ok: true } : before
+    if (screenshot) {
+      const world = page.agentWorld
+      const { data } = await this.capture(page)
+      const after = await verify()
+      if (!after.ok) return after
+      if (page.agentWorld !== world) return { changed: true }
+      if (typeof data !== 'string' || data.length > maxAgentScreenshot) throw new Error('侧栏浏览器截图过大。')
+      return { data, mimeType: 'image/png' }
+    }
+    const [keyName, windowsVirtualKeyCode] = key
+    await call('Input.dispatchKeyEvent', {
+      type: input.phase === 'keyDown' ? 'rawKeyDown' : 'keyUp', key: keyName,
+      code: input.keyCode === 'Space' ? 'Space' : keyName, windowsVirtualKeyCode,
+    })
+    return { ok: true }
   }
   async recover(rpc) {
     if (this.recovering) return this.recovering

@@ -12,6 +12,8 @@ import { searchSessions } from './session-search.js'
 import { installAgentRuntime } from './agent-runtime.js'
 import { prepareRuntimeConfig } from './bundle-runtime.js'
 import { registerIntegrationApi, memoryTools } from './integration-api.js'
+import { registerDelegationRolesApi } from './delegation-roles.js'
+import { delegationTriggerPolicy } from './delegation-trigger.js'
 import { ExtensionHub } from './extension-hub.js'
 import { registerAgentHubApi } from './agent-hub-api.js'
 import { registerSharedSessionApi } from './shared-session-api.js'
@@ -20,16 +22,20 @@ import { installNativeStartupBarrier } from './native-startup.js'
 import { registerSessionReadiness } from './host-admission.js'
 import { reapOrphanAgentGroups } from './managed-agent-process.js'
 import { registerSessionNotifications, registerNotificationSettings } from './session-notifications.js'
+import { installSessionCleanup } from './session-archive.js'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { dismissHandler } from './review-dismiss.js'
 import { registerReviewStatusApi } from './review-status-api.js'
 import { registerDshUsageRecorder } from './dsh-usage-recorder.js'
 import { registerModelUsageApi, registerModelQuotaApi } from './model-usage-api.js'
-import { installSessionCreator, sessionNamingPolicy } from './session-create.js'
+import { installSessionCreator, requestedRoleId, sessionNamingPolicy, roleCatalogSummary } from './session-create.js'
+import { installHarnessTitles } from './harness-session-title.js'
 import { WeComBridge, registerWeComApi, wecomTools, runWeComTool } from './wecom-bridge.js'
 import { installWeComReplyStreams } from './wecom-reply-stream.js'
 import { TapdBridge, registerTapdApi, tapdTools, runTapdTool } from './tapd-bridge.js'
 import { botTools, draftOutbound, sessionBot, taskAssignment } from './bot-tools.js'
+import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-agent-broker.js'
+import { registerBrowserAgentTools } from './browser-agent-tools.js'
 
 export const name = 'kode'
 export const inject = ['agents', 'tools', 'sessions']
@@ -48,7 +54,10 @@ const output = {
 export async function apply(ctx, config = {}) {
   ctx.inject?.(['clientModules'], scope => retainClientBatches(scope.clientModules))
   installNativeStartupBarrier(ctx)
-  ctx.inject?.(['webServer', 'connection'], scope => scope.effect(() => registerSessionReadiness(scope), 'kode.session-ready'))
+  ctx.inject?.(['webServer', 'connection'], scope => {
+    scope.effect(() => registerSessionReadiness(scope), 'kode.session-ready')
+    scope.effect(() => registerSessionReadiness(scope, { agents: true }), 'kode.agent-ready')
+  })
   void reapOrphanAgentGroups()
     .then(reaped => { if (reaped.length) ctx.logger?.info?.('[kode] reaped %d orphan ACP process groups', reaped.length) })
     .catch(error => ctx.logger?.warn?.('[kode] orphan ACP reap failed: %s', error.message))
@@ -58,6 +67,7 @@ export async function apply(ctx, config = {}) {
   if (!token) throw new Error('kode requires tokenFile or KODE_BRIDGE_TOKEN on the dsh Host')
   const admin = new BackendClient(runtimeConfig.url, token)
   ctx.provide?.('kodeBackend', admin)
+  ctx.inject?.(['llm', 'sessionTitle', 'agents'], scope => scope.effect(() => installHarnessTitles(scope, admin), 'kode.harness-session-titles'))
   const backend = await connectBackend(admin, runtimeConfig)
   ctx.effect(() => backend.close, 'kode.backend-lifetime')
   ctx.effect(() => registerDshUsageRecorder(ctx), 'kode.dsh-usage-recorder')
@@ -90,6 +100,10 @@ export async function apply(ctx, config = {}) {
   let tokens = Object.create(null)
   try { tokens = Object.assign(Object.create(null), JSON.parse(await readFile(stateFile, 'utf8'))) } catch (e) { if (e.code !== 'ENOENT') throw e }
   const active = new Map()
+  const browserAgent = createBrowserAgentBroker()
+  ctx.effect(() => () => browserAgent.close(), 'kode.browser-agent-lifetime')
+  ctx.inject?.(['webServer', 'connection'], scope => scope.effect(() => registerBrowserAgentApi(scope, browserAgent), 'kode.browser-agent-api'))
+  if (node.session_archive === true) ctx.effect(() => installSessionCleanup(ctx, admin, id => active.get(id)), 'kode.session-cleanup')
   const installing = new Map()
   const stop = new AbortController()
   let wakeTask
@@ -115,6 +129,7 @@ export async function apply(ctx, config = {}) {
   }
   if (ctx.inject) ctx.inject(['webServer', 'connection'], async webCtx => {
     webCtx.effect(() => registerIntegrationApi(webCtx, admin), 'kode.integration-api')
+    webCtx.effect(() => registerDelegationRolesApi(webCtx, admin), 'kode.delegation-roles-api')
     const { registerAccountApi } = await import('./account-api.js')
     webCtx.effect(() => registerAccountApi(webCtx, admin), 'kode.account-api')
     const { registerNodesApi } = await import('./nodes-api.js')
@@ -139,7 +154,7 @@ export async function apply(ctx, config = {}) {
     if (wecom) webCtx.effect(() => registerWeComApi(webCtx, wecom), 'kode.wecom-api')
     if (tapd) webCtx.effect(() => registerTapdApi(webCtx, tapd), 'kode.tapd-api')
     const { registerProjectHosts } = await import('./project-hosts.js')
-    await registerProjectHosts(webCtx, { ...runtimeConfig, backendClient: admin })
+    await registerProjectHosts(webCtx, { ...runtimeConfig, backendClient: admin, backendNodeId: node.node_id })
     const { registerMentionsApi } = await import('./mentions-api.js')
     webCtx.effect(() => registerMentionsApi(webCtx, admin), 'kode.mentions-api')
     const { registerMessagingApi, registerSessionTreeApi, syncSessionTitles } = await import('./messaging-api.js')
@@ -156,6 +171,21 @@ export async function apply(ctx, config = {}) {
     const { installRuntimeBridge } = await import('./runtime-bridge.js')
     installRuntimeBridge(scope, admin)
   })
+  const getRoles = async () => (await ctx.get?.('kodeSessionCreator')?.catalog?.()) ?? []
+  let hintRead, hintReadAt = 0
+  function initialRoleHint() {
+    if (!hintRead || Date.now() - hintReadAt >= 10000) {
+      hintReadAt = Date.now()
+      // Share one small startup budget across sessions. The directory still
+      // reads the complete registry if this optional descriptor hint times out.
+      let timer
+      hintRead = Promise.race([
+        getRoles().then(roleCatalogSummary, () => ''),
+        new Promise(resolve => { timer = setTimeout(resolve, 300, '') }),
+      ]).finally(() => clearTimeout(timer))
+    }
+    return hintRead
+  }
   function install(agent) {
     // Third-party model sessions retain their own tools and execution context.
     if (agent.options && !agent.isKodeNativeAgent && !agent.options.provider?.startsWith('kode-agent-')) return Promise.resolve()
@@ -173,11 +203,14 @@ export async function apply(ctx, config = {}) {
     tokens[agent.id] = registration.owner_token
     await persist()
     const client = admin.forSession(registration.owner_token)
+    // All sessions attached at startup can share the initial hint. A subsequent
+    // directory lookup or creation always uses the current registry.
+    const roleHint = await initialRoleHint()
     if (stop.signal.aborted) {
       await client.call(`${PREFIX}sessions/${encodeURIComponent(agent.id)}/offline`, {})
       return
     }
-    const entry = { agent, client, registration, stop: new AbortController(), task: undefined, tools: [], receipts: [], readReplies: new Set(), queuedReplies: new Map(), unansweredInbound: new Map(), delegatedTo: new Map(), activeWaits: 0, title: registration.session.title, titleRetryAt: 0 }
+    const entry = { agent, client, registration, stop: new AbortController(), task: undefined, tools: [], receipts: [], readReplies: new Set(), cleanupReads: new Map(), cleanupReadOffsets: new Map(), queuedReplies: new Map(), unansweredInbound: new Map(), delegatedTo: new Map(), activeWaits: 0, title: registration.session.title, titleRetryAt: 0 }
     if (node.delivery_tracking) entry.delivery = createDeliveryTracker(agent, client)
     entry.inputCancellation = node.input_cancellation === true
     active.set(agent.id, entry)
@@ -189,21 +222,26 @@ export async function apply(ctx, config = {}) {
         execute: async (args, exec) => {
           if (exec.agent !== agent) throw new Error('foreign agent')
           if (!name.startsWith('kode_sessions_')) return execute(args, exec.signal)
-          const settings = await client.call(`${PREFIX}integrations`, undefined, exec.signal)
+          const endpoint = name === 'kode_sessions_list' ? 'integrations' : 'integrations?delegation=false'
+          const settings = await client.call(PREFIX + endpoint, undefined, exec.signal)
           if (!settings.messaging_enabled) throw new Error('会话通信已在 Kode 设置中关闭。')
           return execute(args, exec.signal, settings)
         },
       }))
     }
-    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title, discover saved execution Hosts, and read the current sessionNaming prompt before creating a helper. Start with the user name or keywords. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session.', { query: { type: 'string', description: 'Session name or partial title; omit to browse all.' } }, async (args, signal, settings) => ({
+    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session.', { query: { type: 'string', description: 'Session name or partial title; omit to browse all.' } }, async (args, signal, settings) => ({
       ...searchSessions(await client.call(`${PREFIX}sessions`, undefined, signal), args.query),
       hosts: await (ctx.get?.('kodeProjectHosts')?.workspaceCatalog?.() ?? [{ name: '此计算机', kind: 'local', workspaces: [] }]),
       agentConfigurations: ctx.get?.('kodeAgents')?.profiles.list().filter(profile => ctx.get('kodeAgents').hasRuntime(profile.type)).map(profile => ({ name: profile.name, type: profile.type })) ?? [],
+      ...(await getRoles().then(delegationRoles => ({ delegationRoles }), () => ({ delegationRoles: [], delegationRolesError: 'Cannot read delegation roles; retry before selecting a role.' }))),
       sessionNaming: sessionNamingPolicy(settings),
+      delegationTrigger: delegationTriggerPolicy(settings),
     }))
-    add('kode_sessions_create', 'Create a new local or SSH Agent conversation and give it a task. Use this when the user asks to open another conversation or delegate work to a new helper. First call kode_sessions_list and use its sessionNaming prompt when composing the title. Select an existing Host and Agent configuration by human name; omitted Host means this computer. Returns the new named session address for follow-up communication. Reuse the same creation key only when retrying this exact task.', {
+    add('kode_sessions_create', 'Create a new local or SSH Agent conversation and give it a task. For direct user tasks, apply the current delegationTrigger rule even if the user did not ask for a new session. First read kode_sessions_list. Match the task to an enabled delegationRoles description, then pass its role_id. For explicit Agent/model choices, omit role_id. Use sessionNaming for the title. Select an existing Host by human name; omitted Host means this computer. Returns the session address for follow-up. Reuse the creation key only when retrying this exact task.', {
       title: { type: 'string', required: true, description: `Write a single line of at most ${sessionNamingPolicy().maxWords} words, counting the intent prefix. Follow the active naming prompt from kode_sessions_list. Default: ${sessionNamingPolicy().prompt}` }, task: { type: 'string', required: true, description: 'Task to give the new helper, written as a normal request.' },
       host: { type: 'string', description: 'Saved SSH Host name; omit to create on this Host.' }, agent: { type: 'string', description: 'An existing Agent configuration name, such as tcodex.' },
+      role_id: { type: 'string', description: 'Enabled responsibility from delegationRoles. Omit agent, model and reasoning_effort when using a role.' + roleHint },
+      reasoning_effort: { type: 'string', description: 'Optional reasoning effort ID advertised by the chosen model. Requires an explicit model.' },
       model: { type: 'string', description: 'Exact model ID advertised by the selected Agent, e.g. deepseek-v4.1-flash. Omit to use its default. Included in creation identity; keep unchanged on retries.' },
       workspace: { type: 'string', description: 'Workspace name or path returned for the selected execution Host by kode_sessions_list. Required when more than one target workspace exists.' },
       workspace_id: { type: 'string', description: 'Exact workspace identity returned for the selected Host; never copy one from a different Host.' },
@@ -227,9 +265,17 @@ export async function apply(ctx, config = {}) {
         ],
       },
     }, async (args, signal) => {
+      const roleId = requestedRoleId(args)
+      const creator = ctx.get?.('kodeSessionCreator')
       const hosts = ctx.get?.('kodeProjectHosts')
       const isRemoteHost = Boolean(args.host && !['local', '此计算机', '本机'].includes(args.host.trim()))
+      if (isRemoteHost && args.runtime === 'tui' && (roleId || args.reasoning_effort !== undefined)) throw new Error('Remote delegated sessions require the DSH runtime.')
       if (!isRemoteHost && (args.runtime === 'tui' || args.runtime === 'gui')) {
+        if (roleId || args.reasoning_effort !== undefined) {
+          const catalog = await client.call(`${PREFIX}session-tools`, undefined, signal)
+          const parameters = catalog.tools?.find(tool => tool.name === 'kode_sessions_create')?.inputSchema?.properties
+          if (!parameters?.[roleId ? 'role_id' : 'reasoning_effort']) throw new Error('请更新 Kode 服务后再按职责或推理强度创建终端会话。')
+        }
         const mode = agent.ctx.get('sandboxPolicy')?.resolve({ session: agent.session })?.mode ?? 'read-only'
         const mappedPerm = mode === 'read-only' ? 'plan' : 'acceptEdits'
         const res = await admin.call(`${PREFIX}session-tools/call`, {
@@ -243,6 +289,8 @@ export async function apply(ctx, config = {}) {
             permission_mode: mappedPerm,
             ...(args.agent ? { agent: args.agent } : {}),
             ...(args.model ? { model: args.model } : {}),
+            ...(roleId ? { role_id: roleId } : {}),
+            ...(args.reasoning_effort !== undefined ? { reasoning_effort: args.reasoning_effort } : {}),
             ...(args.workspace_id || args.workspace ? { workspace: args.workspace_id ?? args.workspace } : {}),
             ...(args.cwd ? { cwd: args.cwd } : {}),
             ...(args.task_id ? { task_id: args.task_id } : {}),
@@ -258,6 +306,10 @@ export async function apply(ctx, config = {}) {
           title: res.title,
           cwd: res.cwd,
           agent: res.agent,
+          ...(res.role_id ? { role_id: res.role_id } : {}),
+          ...(res.profile_id ? { profile_id: res.profile_id } : {}),
+          ...(res.model ? { model: res.model } : {}),
+          ...(res.reasoning_effort ? { reasoning_effort: res.reasoning_effort } : {}),
           runtime: 'tui',
           status: 'assigned',
           ...(res.worktree ? { worktree: res.worktree } : {}),
@@ -272,15 +324,19 @@ export async function apply(ctx, config = {}) {
         const query = normalize(args.host), matches = hosts.hosts.filter(host => normalize(host.name) === query || normalize(host.host) === query)
         if (matches.length !== 1) throw new Error(`Host is ambiguous or unavailable. Available names: ${hosts.hosts.map(host => host.name).join(', ')}`)
         const mode = agent.ctx.get('sandboxPolicy')?.resolve({ session: agent.session })?.mode ?? 'read-only'
-        created = await (await hosts.connect(matches[0].id)).createSession({ ...args, host: undefined, permission: mode === 'danger-full-access' ? 'workspace-write' : mode, requester: `${node.node_id}/${agent.id}` }, signal)
+        if (roleId && !creator) throw new Error('Delegation catalog is unavailable')
+        const portal = await hosts.connect(matches[0].id)
+        const delegationRoute = roleId && await creator.roleForRemote(args, agent.id, matches[0].id)
+        created = await portal.createSession({ ...args, host: undefined, ...(delegationRoute ? { delegationRoute } : {}), permission: mode === 'danger-full-access' ? 'workspace-write' : mode, requester: `${node.node_id}/${agent.id}` }, signal)
       } else {
-        const creator = ctx.get?.('kodeSessionCreator')
         if (!creator) throw new Error('Session creation service is unavailable')
         created = await creator.create(args, agent)
       }
       const linked = Boolean(args.task_id) && created.address.node_id === node.node_id
       if (linked) await admin.call(`${PREFIX}workbench/bot-tasks`, { action: 'upsert', task: { id: args.task_id, session: { runtime: 'dsh', session_id: created.address.session_id } } }, signal)
-      const assignment = await client.call(`${PREFIX}messages`, {
+      const assignmentClient = node.session_archive === true ? admin : client
+      const assignment = await assignmentClient.call(`${PREFIX}messages`, {
+        ...(node.session_archive === true ? { source: String(agent.id), managed_assignment: true } : {}),
         target: created.address, content: linked ? taskAssignment(args.task, args.task_id) : args.task, in_reply_to: null,
         idempotency_key: `create:${createHash('sha256').update(args.idempotency_key).digest('hex')}`,
         ...(node.message_titles === true ? { title: sessionAssignmentTitle(created.title) } : {}),
@@ -306,6 +362,9 @@ export async function apply(ctx, config = {}) {
       }
       return { ...created, status: 'assigned', assignment }
     })
+    if (node.session_archive === true) add('kode_sessions_archive', 'Archive an idle conversation and preserve its history so it can be restored from the sidebar. Use only when the user asks to archive that conversation. Discover its exact address with kode_sessions_list. You cannot archive yourself or stop active work with this tool.', {
+      node_id: { type: 'string', required: true }, session_id: { type: 'string', required: true },
+    }, (args, signal) => client.call(`${PREFIX}session-archive`, args, signal))
     if (entry.inputCancellation) add('kode_sessions_cancel_input', 'Request cancellation of your own message with a runtime input binding. Queue removal is distinct from stopping execution. Active/shared/unsupported execution may remain cancel_unconfirmed. Remote cancellation requires negotiated peer support; queued offline requests remain pending.', {
       message_id: { type: 'string', required: true },
     }, (args, signal) => client.call(`${PREFIX}messages/${encodeURIComponent(args.message_id)}/cancellation`, {}, signal))
@@ -323,7 +382,7 @@ export async function apply(ctx, config = {}) {
       in_reply_to: { type: 'string' },
       ...(node.message_titles === true ? { title: messageTitleParameter } : {}),
     }
-    add('kode_sessions_send', (node.message_titles === true ? 'Write a concise title and put the description in content. ' : '') + 'Ask a named peer for help or send a requested result. Discover the peer from the session list first. A receipt confirms delivery only. For long tasks, ask the peer to send the result and end your turn when your own work is done. Its reply wakes your idle session. Reply with in_reply_to when answering a request; do not send acknowledgement-only replies or answer a completed reply again.', params, async (args, signal) => {
+    add('kode_sessions_send', (node.message_titles === true ? 'Write a concise title and put the description in content. ' : '') + 'Ask a named peer for help or send a requested result. Discover the peer from the session list first. A receipt confirms delivery only. For long tasks, ask the peer to send the result and end your turn when your own work is done. Its reply wakes your idle session. Reply with in_reply_to when answering a request. Start a final completion report with “状态：完成” or “Status: complete”; omit that line from progress, blockers, and questions. Do not send acknowledgement-only replies or answer a completed reply again.', params, async (args, signal) => {
       const peerKey = `${args.node_id}/${args.session_id}`
       const inbound = entry.unansweredInbound.get(peerKey)
       const inReplyTo = args.in_reply_to ?? inbound?.id ?? null
@@ -340,6 +399,13 @@ export async function apply(ctx, config = {}) {
       if (inReplyTo && inbound) entry.unansweredInbound.delete(peerKey)
       return { message }
     })
+    const recordCleanupRead = id => {
+      if (node.session_archive !== true) return
+      const seq = (agent.session.seq ?? (agent.session.snapshotEvents?.().at(-1)?.seq ?? -1) + 1) - 1
+      if (entry.cleanupReads.has(id)) return
+      entry.cleanupReads.set(id, seq)
+      if (entry.cleanupReads.size > 512) entry.cleanupReads.delete(entry.cleanupReads.keys().next().value)
+    }
     const readEvents = async (after, signal) => {
       const cursor = Math.max(0, after ?? 0)
       const result = eventPage(await client.call(`${PREFIX}events?after=${cursor}`, undefined, signal), cursor)
@@ -347,6 +413,7 @@ export async function apply(ctx, config = {}) {
         const message = event.message
         if (message?.content_truncated || !message?.in_reply_to || message.target?.node_id !== node.node_id || message.target.session_id !== agent.id) continue
         entry.readReplies.add(message.id)
+        recordCleanupRead(message.id)
         const queued = entry.queuedReplies.get(message.id)
         if (queued) { agent.inbox?.remove(queued); entry.queuedReplies.delete(message.id) }
       }
@@ -354,7 +421,23 @@ export async function apply(ctx, config = {}) {
     }
     add('kode_sessions_message_read', 'Read a complete persisted message in bounded pages. Only this session’s messages are visible. Offsets count Unicode code points; follow next until null. Reading a preview does not prove the full message was consumed.', {
       message_id: { type: 'string', required: true }, offset: { type: 'integer' },
-    }, async (args, signal) => messagePage(await client.call(`${PREFIX}messages/${encodeURIComponent(args.message_id)}`, undefined, signal), args.offset ?? 0))
+    }, async (args, signal) => {
+      const message = await client.call(`${PREFIX}messages/${encodeURIComponent(args.message_id)}`, undefined, signal)
+      const page = messagePage(message, args.offset ?? 0)
+      if (node.session_archive === true && message.in_reply_to && message.target?.node_id === node.node_id && message.target.session_id === agent.id) {
+        const previous = entry.cleanupReadOffsets.get(message.id) ?? 0
+        if (page.offset <= previous && (page.next ?? page.content_length) >= previous) {
+          if (page.next === null) {
+            entry.cleanupReadOffsets.delete(message.id)
+            recordCleanupRead(message.id)
+          } else {
+            entry.cleanupReadOffsets.set(message.id, page.next)
+            if (entry.cleanupReadOffsets.size > 512) entry.cleanupReadOffsets.delete(entry.cleanupReadOffsets.keys().next().value)
+          }
+        }
+      }
+      return page
+    })
     add('kode_sessions_read', 'Read bounded message and receipt previews after a durable cursor. Follow cursor until empty. Use the continuation tool for truncated content.', { after: { type: 'integer' } }, async (args, signal) => readEvents(args.after, signal))
     add('kode_sessions_wait', 'Wait once for an imminent message or receipt (1–30 seconds, default 15). For longer work, ask the peer to send the result, continue independent work, then end your turn. The incoming reply wakes an idle Kode session. Avoid repeated waits, including scripted polling loops.', { after: { type: 'integer', required: true }, timeout_seconds: { type: 'integer' } }, async (args, signal) => {
       const until = Date.now() + Math.max(1, Math.min(30, args.timeout_seconds ?? 15)) * 1000
@@ -394,6 +477,7 @@ export async function apply(ctx, config = {}) {
       })
     }
     for (const [name, description, parameters, execute] of botTools(admin, agent)) add(name, description, parameters, execute)
+    entry.tools.push(...registerBrowserAgentTools(agent, browserAgent))
     const dynamicTools = (await client.call(`${PREFIX}session-tools`, undefined, stop.signal).catch(() => null))?.tools
     if (Array.isArray(dynamicTools)) {
       for (const def of dynamicTools) {

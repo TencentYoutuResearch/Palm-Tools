@@ -1,0 +1,1100 @@
+import { IslandHistory, IslandRawDetails, readIslandUsage } from './usage-island-history.js'
+/** Shared by the DSH overlay and the Tauri monitor. */
+const defaultIslandAppearance = { tokenIsland: true, tokenPeriod: 'today' }
+const desktopIdleActivity = { state: 'idle', label: 'Kode 用量' }
+const idleIslandActivity = { state: 'idle', label: '全局：所有会话空闲' }
+
+// The native window has square corners; CSS owns only the two bottom corners.
+// Paint through the camera clearance, so the real cutout and wings form one bar.
+export const nativeIslandStyle = `
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;min-height:100%;overflow:hidden;background:transparent;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
+.kode-token-rail{width:100%;height:var(--kode-menu-height,28px);min-height:var(--kode-menu-height,28px)}
+.kode-token-notch,.kode-token-notch:hover{width:240px;height:min(var(--kode-menu-height,28px),100dvh);border-radius:0 0 8px 8px;background:#000;box-shadow:none}
+.kode-token-panel{max-height:calc(100dvh - 4px);box-shadow:none}
+button,input{font:inherit}
+html[data-kode-menu-camera=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-notch:hover{display:grid;grid-template-columns:24px var(--kode-camera-gap,200px) 96px;position:absolute;left:calc(var(--kode-camera-center,124px) - var(--kode-camera-gap,200px)/2 - 24px);width:calc(120px + var(--kode-camera-gap,200px));gap:0;padding:0;background:#000}
+html[data-kode-menu-camera=true] .kode-island-name,html[data-kode-menu-camera=true] .kode-island-period-label{display:none}
+html[data-kode-menu-camera=true] .kode-token-notch::before{content:"";grid-column:2;grid-row:1}
+html[data-kode-menu-camera=true] .kode-island-host{grid-column:1;grid-row:1;justify-content:flex-end;height:100%;padding:0 8px}
+html[data-kode-menu-camera=true] .kode-island-usage{grid-column:3;grid-row:1;align-items:center;justify-content:flex-start;height:100%;margin:0;padding:0 22px 0 8px}
+html[data-kode-menu-camera=true] .kode-token-notch>svg{position:absolute;right:8px;top:calc(50% - 6px)}
+`
+// DSH uses left-right symmetrical camera wings for C2 quota avatar halos
+// and stacks the micro period label underneath the token counter.
+// These overrides are deliberately not mounted in the Tauri monitor.
+const dshNativeIslandStyle = `
+.kode-token-rail[data-dsh=true]{width:100%}
+.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:250px;width:max-content;max-width:calc(100vw - 8px)}
+html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch:hover{grid-template-columns:var(--kode-wing-width,116px) var(--kode-camera-gap,200px) var(--kode-wing-width,116px);left:calc(var(--kode-camera-center,216px) - var(--kode-camera-gap,200px)/2 - var(--kode-wing-width,116px));width:calc(var(--kode-camera-gap,200px) + var(--kode-wing-width,116px)*2);min-width:0;max-width:none}
+html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-host{justify-content:flex-end;gap:5px;padding:0 9px}
+html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-usage{justify-content:flex-start;padding:0 20px 0 9px;gap:5px}
+html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-period-label{display:block}
+`
+
+function usageNumber(value) {
+  if (!Number.isFinite(value)) return '—'
+  return new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
+}
+const usagePalette = ['#88e5b2', '#78b8ff', '#e6a58b', '#bdabff', '#f1cd78', '#ef96bd', '#63d5d1', '#d5b899']
+const usageDimensions = { backend: 'Agent', model: '模型', source: '设备' }
+const usageBackendNames = {codex:'Codex',tcodex:'TCodex',claude:'Claude',tclaude:'TClaude','claude-internal':'Claude Int',codebuddy:'CodeBuddy',antigravity:'Antigravity',agy:'Antigravity',cursor:'Cursor',dsh:'DSH',opencode:'OpenCode',gemini:'Gemini',kimi:'Kimi',pi:'Pi',amp:'Amp',copilot:'Copilot',grok:'Grok',kiro:'Kiro',droid:'Droid'}
+const builtinAvatarTypes = {codex:'codex',tcodex:'codex',claude:'claude',tclaude:'claude','claude-internal':'claude',codebuddy:'codebuddy',antigravity:'antigravity',agy:'antigravity',cursor:'cursor',dsh:'dsh'}
+const usageBackendMonograms = {copilot:'CP',gemini:'GM',kimi:'KM',opencode:'OC',pi:'PI',amp:'AM',grok:'GK',kiro:'KR',droid:'DR'}
+
+function usageGroupRows(rows, dimension) {
+  const groups = new Map()
+  for (const row of rows) {
+    const key = row[dimension] || '未知'
+    let group = groups.get(key)
+    if (!group) { group = { key, input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, requests: 0 }; groups.set(key, group) }
+    for (const field of ['input_tokens', 'output_tokens', 'cached_tokens', 'total_tokens', 'requests']) group[field] += row[field] ?? 0
+  }
+  return [...groups.values()].sort((a, b) => b.total_tokens - a.total_tokens || a.key.localeCompare(b.key))
+}
+function usageView(snapshot, period, dimension, selected, now = new Date(), startAt = null) {
+  const names = new Map(dimension === 'source' ? (snapshot?.devices ?? []).map(device => [device.id, device.name]) : [])
+  const groups = usageGroupRows(snapshot?.rows ?? [], dimension).map((row, index) => ({ ...row, label: names.get(row.key) ?? (dimension === "backend" ? usageBackendNames[row.key] : null) ?? row.key, color: usagePalette[index % usagePalette.length] }))
+  const chosen = new Set(selected ?? groups.map(row => row.key)), rows = groups.filter(row => chosen.has(row.key))
+  const totals = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, requests: 0 }
+  for (const row of rows) for (const field of Object.keys(totals)) totals[field] += row[field]
+  const pad = n => String(n).padStart(2, '0'), dateKey = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  const buckets = new Map((snapshot?.timeline ?? []).map(bucket => [bucket.date, usageGroupRows(bucket.rows, dimension)]))
+  const keys = []
+  const firstRecord = [...buckets.keys()].sort().find(key => buckets.get(key).some(row => chosen.has(row.key) && row.total_tokens > 0))
+  const startDate = startAt === null ? null : new Date(startAt)
+  let first = firstRecord
+  if (startDate) {
+    first = dateKey(startDate)
+    if (period === 'today') first += `T${pad(startDate.getHours())}:00`
+    else if (period === 'all') first = first.slice(0, 7)
+  }
+  if (first) {
+    const parts = first.split(/[-T:]/).map(Number)
+    const cursor = new Date(parts[0], parts[1] - 1, parts[2] ?? 1, parts[3] ?? 0)
+    while (cursor <= now) {
+      keys.push(period === 'today' ? `${dateKey(cursor)}T${pad(cursor.getHours())}:00` : period === 'month' ? dateKey(cursor) : dateKey(cursor).slice(0, 7))
+      if (period === 'today') cursor.setHours(cursor.getHours() + 1)
+      else if (period === 'month') cursor.setDate(cursor.getDate() + 1)
+      else cursor.setMonth(cursor.getMonth() + 1)
+    }
+  }
+  const timeline = keys.map(key => {
+    const values = new Map((buckets.get(key) ?? []).map(row => [row.key, row.total_tokens]))
+    const layers = rows.map(row => ({ key: row.key, label: row.label, color: row.color, value: values.get(row.key) ?? 0 }))
+    return { key, layers, total: layers.reduce((sum, row) => sum + row.value, 0) }
+  })
+  return { groups, rows, totals, timeline, max: Math.max(1, ...timeline.map(bucket => bucket.total)) }
+}
+function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, range, rangeEnd, dimension, selected, rows) {
+  const pad = n => String(n).padStart(2, '0')
+  const dayKey = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  const parseLocalDay = text => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(text ?? ''))
+    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null
+  }
+  const buildFromDailyTimeline = (timelineBuckets, startDate, endDate, futureAfter = null) => {
+    const rawByDay = new Map()
+    for (const bucket of timelineBuckets ?? []) {
+      const k = String(bucket?.date ?? '').slice(0, 10)
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) continue
+      const existing = rawByDay.get(k)
+      if (existing) existing.push(...(bucket.rows ?? []))
+      else rawByDay.set(k, [...(bucket.rows ?? [])])
+    }
+    const map = new Map([...rawByDay.entries()].map(([k, list]) => [k, usageGroupRows(list, dimension)]))
+    const items = []
+    const cursor = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate())
+    const last = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate())
+    while (cursor <= last) {
+      const key = dayKey(cursor)
+      if (futureAfter && key > futureAfter) {
+        items.push({ key, layers: [], total: 0, future: true })
+      } else {
+        const values = new Map((map.get(key) ?? []).map(row => [row.key, row.total_tokens]))
+        const layers = rows.map(row => ({ key: row.key, label: row.label, color: row.color, value: values.get(row.key) ?? 0 }))
+        items.push({ key, layers, total: layers.reduce((sum, row) => sum + row.value, 0), future: false })
+      }
+      cursor.setDate(cursor.getDate() + 1)
+    }
+    const max = Math.max(1, ...items.filter(item => !item.future).map(item => item.total))
+    return { timeline: items, max }
+  }
+
+  // 1. Preset "本月": full calendar month (Day 1 .. last day of month) in week-column × weekday-row matrix,
+  //    marking unreached days after today as empty slots.
+  if (period === 'month' && !range) {
+    const nowDate = new Date(rangeEnd)
+    const year = nowDate.getFullYear(), month = nowDate.getMonth()
+    const todayStr = dayKey(nowDate)
+    const monthStart = new Date(year, month, 1)
+    const monthEnd = new Date(year, month + 1, 0)
+    const { timeline, max } = buildFromDailyTimeline(snapshot?.timeline, monthStart, monthEnd, todayStr)
+    const elapsedDays = Math.min(monthEnd.getDate(), nowDate.getDate())
+    const activeDays = timeline.filter(item => !item.future && item.total > 0).length
+    return {
+      period: 'month',
+      timeline,
+      max,
+      meta: `本月 ${timeline.length} 天（已过 ${elapsedDays} 天 · 活跃 ${activeDays} 天） · 峰值 ${usageNumber(max)}`,
+    }
+  }
+
+  // 2. "全部" (or custom range > 120d where bucketPeriod === 'all'): GitHub-style daily contribution calendar!
+  //    Preset "全部" always spans at least a full 52-week rolling year (53 week columns across 12 months),
+  //    extending earlier to Sunday if older usage exists.
+  if (period === 'all' || bucketPeriod === 'all') {
+    const endRaw = new Date(rangeEnd)
+    const endDate = new Date(endRaw.getFullYear(), endRaw.getMonth(), endRaw.getDate())
+    const endWeekSunday = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate() - endDate.getDay())
+    const rollingYearStart = new Date(endWeekSunday.getFullYear(), endWeekSunday.getMonth(), endWeekSunday.getDate() - 52 * 7)
+    const resolveAllStart = earliestStr => {
+      if (range) return new Date(new Date(range.since).getFullYear(), new Date(range.since).getMonth(), new Date(range.since).getDate())
+      const earliest = parseLocalDay(earliestStr)
+      if (!earliest || earliest >= rollingYearStart) return rollingYearStart
+      return new Date(earliest.getFullYear(), earliest.getMonth(), earliest.getDate() - earliest.getDay())
+    }
+
+    if (dailySnapshot?.timeline?.length) {
+      const sortedDates = dailySnapshot.timeline.map(b => String(b.date ?? '').slice(0, 10)).filter(Boolean).sort()
+      const startDate = resolveAllStart(sortedDates[0])
+      const { timeline, max } = buildFromDailyTimeline(dailySnapshot.timeline, startDate, endDate)
+      const activeDays = timeline.filter(item => item.total > 0).length
+      const meta = range
+        ? `共 ${timeline.length} 天 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
+        : `近 ${Math.ceil(timeline.length / 7)} 周 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
+      return { period: 'all', timeline, max, meta }
+    }
+
+    const dailyList = snapshot?.daily ?? []
+    const dailyMap = new Map(dailyList.map(day => [day.date, day]))
+    const dayTotalAndLayers = day => {
+      if (!day || selected?.length === 0) return { layers: [], total: 0 }
+      if (dimension === 'backend' && day.by_backend) {
+        const layers = rows.map(row => ({ key: row.key, label: row.label, color: row.color, value: day.by_backend[row.key] ?? 0 }))
+        const total = selected === null ? day.total_tokens : layers.reduce((sum, row) => sum + row.value, 0)
+        return { layers, total }
+      }
+      return { layers: [], total: selected === null ? day.total_tokens : 0 }
+    }
+    const firstRecorded = dailyList.find(day => dayTotalAndLayers(day).total > 0)?.date ?? dailyList[0]?.date
+    const startDate = resolveAllStart(firstRecorded)
+    const items = []
+    const cursor = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate())
+    while (cursor <= endDate) {
+      const key = dayKey(cursor)
+      const { layers, total } = dayTotalAndLayers(dailyMap.get(key))
+      items.push({ key, layers, total, future: false })
+      cursor.setDate(cursor.getDate() + 1)
+    }
+    const max = Math.max(1, ...items.map(item => item.total))
+    const activeDays = items.filter(item => item.total > 0).length
+    const meta = range
+      ? `共 ${items.length} 天 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
+      : `近 ${Math.ceil(items.length / 7)} 周 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
+    return { period: 'all', timeline: items, max, meta }
+  }
+
+  // 3. Custom range <= 120d (both 2..120d daily and <= 2d hourly aggregated to calendar days):
+  const sinceDate = range ? new Date(range.since) : new Date(rangeEnd)
+  const untilDate = range ? new Date(range.until) : new Date(rangeEnd)
+  const { timeline, max } = buildFromDailyTimeline(snapshot?.timeline, sinceDate, untilDate)
+  const activeDays = timeline.filter(item => item.total > 0).length
+  return {
+    period: 'custom',
+    timeline,
+    max,
+    meta: `共 ${timeline.length} 天 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`,
+  }
+}
+
+function usagePeriod(period, since, now = Date.now()) {
+  if (period !== 'custom') return period
+  const duration = now - since
+  return duration <= 2 * 86400000 ? 'today' : duration <= 120 * 86400000 ? 'month' : 'all'
+}
+function monotoneTangents(points) {
+  const n = points.length
+  if (n <= 1) return [0]
+  const slopes = []
+  for (let i = 0; i < n - 1; i++) {
+    const dx = points[i + 1][0] - points[i][0]
+    slopes.push(dx === 0 ? 0 : (points[i + 1][1] - points[i][1]) / dx)
+  }
+  const tangents = new Array(n)
+  tangents[0] = slopes[0]
+  tangents[n - 1] = slopes[n - 2]
+  for (let i = 1; i < n - 1; i++) {
+    tangents[i] = slopes[i - 1] * slopes[i] <= 0 ? 0 : (slopes[i - 1] + slopes[i]) / 2
+  }
+  for (let i = 0; i < n - 1; i++) {
+    if (slopes[i] === 0) {
+      tangents[i] = 0
+      tangents[i + 1] = 0
+    } else {
+      const a = tangents[i] / slopes[i], b = tangents[i + 1] / slopes[i], s = a * a + b * b
+      if (s > 9) {
+        const scale = 3 / Math.sqrt(s)
+        tangents[i] = scale * a * slopes[i]
+        tangents[i + 1] = scale * b * slopes[i]
+      }
+    }
+  }
+  return tangents
+}
+function usageAreaPaths(view) {
+  const { timeline, rows, max } = view
+  if (!timeline.length) return []
+  const base = timeline.map(() => 0)
+  return rows.map(row => {
+    const lower = [...base]
+    timeline.forEach((bucket, index) => { base[index] += bucket.layers.find(layer => layer.key === row.key)?.value ?? 0 })
+    if (timeline.length === 1) {
+      const yTop = (100 - base[0] / max * 88).toFixed(2)
+      const yLow = (100 - lower[0] / max * 88).toFixed(2)
+      const line = `M0.00 ${yTop} L560.00 ${yTop}`
+      const area = `${line} L560.00 ${yLow} L0.00 ${yLow} Z`
+      return { key: row.key, label: row.label, color: row.color, line, area }
+    }
+    const points = values => values.map((value, index) => [index * 560 / (values.length - 1), 100 - value / max * 88])
+    const upper = points(base), bottom = points(lower)
+    const mUp = monotoneTangents(upper), mLow = monotoneTangents(bottom)
+    let line = `M${upper[0][0].toFixed(2)} ${upper[0][1].toFixed(2)}`
+    for (let i = 0; i < upper.length - 1; i++) {
+      const dx = (upper[i + 1][0] - upper[i][0]) / 3
+      const cp1x = upper[i][0] + dx, cp1y = upper[i][1] + mUp[i] * dx
+      const cp2x = upper[i + 1][0] - dx, cp2y = upper[i + 1][1] - mUp[i + 1] * dx
+      line += ` C${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${upper[i + 1][0].toFixed(2)} ${upper[i + 1][1].toFixed(2)}`
+    }
+    let back = ` L${bottom[bottom.length - 1][0].toFixed(2)} ${bottom[bottom.length - 1][1].toFixed(2)}`
+    for (let i = bottom.length - 2; i >= 0; i--) {
+      const dx = (bottom[i + 1][0] - bottom[i][0]) / 3
+      const cp1x = bottom[i + 1][0] - dx, cp1y = bottom[i + 1][1] - mLow[i + 1] * dx
+      const cp2x = bottom[i][0] + dx, cp2y = bottom[i][1] + mLow[i] * dx
+      back += ` C${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${bottom[i][0].toFixed(2)} ${bottom[i][1].toFixed(2)}`
+    }
+    return { key: row.key, label: row.label, color: row.color, line, area: line + back + ' Z' }
+  })
+}
+function usageDateTime(value) {
+  const date = new Date(value), pad = n => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+function usageDefaultStart(snapshot, period, end) {
+  const first = (snapshot?.timeline ?? []).find(bucket => bucket.rows.some(row => row.total_tokens > 0))?.date
+  if (first) return new Date(first.length === 7 ? `${first}-01T00:00` : first.length === 10 ? `${first}T00:00` : first).getTime()
+  const start = new Date(end)
+  start.setHours(0, 0, 0, 0)
+  if (period === 'month') start.setDate(1)
+  return period === 'all' ? end : start.getTime()
+}
+const islandExactNumber = new Intl.NumberFormat()
+const islandClock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const quotaGroupNames = { 'gemini models': 'Gemini', 'claude and gpt models': 'Claude / GPT' }
+const quotaStatusNames = { stale: '数据待更新', rate_limited: '刷新受限' }
+const quotaStatusNotes = { 'Refresh unavailable': '暂时无法刷新额度。', 'Rate limited; retry in 5 minutes': '查询受限，5 分钟后可重试。' }
+
+function quotaGroups(windows = [], backend = '', name = '') {
+  const groups = new Map()
+  for (const window of windows) {
+    const groupName = (window.group || window.label?.match(/^(.+) · Weekly$/i)?.[1] || '').trim()
+    const key = [backend.toLowerCase(), name.toLowerCase()].includes(groupName.toLowerCase()) ? '' : groupName
+    if (!groups.has(key)) groups.set(key, { key, label: quotaGroupNames[key.toLowerCase()] ?? (key || '通用'), other: [] })
+    const group = groups.get(key)
+    const period = window.window_minutes === 300 ? 'short' : window.window_minutes === 10080 ? 'week' : null
+    if (period && !group[period]) group[period] = window
+    else group.other.push(window)
+  }
+  return [...groups.values()]
+}
+
+function quotaTone(remaining) {
+  if (!Number.isFinite(remaining)) return 'muted'
+  return remaining <= 15 ? 'critical' : remaining <= 35 ? 'warning' : 'normal'
+}
+
+function quotaRingStroke(remaining) {
+  const tone = quotaTone(remaining)
+  return tone === 'critical' ? '#ff5f57' : tone === 'warning' ? '#f4c152' : '#5fe3b1'
+}
+
+function formatQuotaReset(window, now = new Date()) {
+  const date = new Date(window?.resets_at_ms)
+  const hasReset = window?.resets_at_ms > 0 && Number.isFinite(date.getTime())
+  const resetTime = !hasReset ? '—' : date <= now ? '待刷新' : date.toDateString() === now.toDateString()
+    ? islandClock.format(date) : (date.getMonth() + 1) + '/' + date.getDate() + ' ' + islandClock.format(date)
+  const resetHint = hasReset ? '重置时间 ' + date.toLocaleString('zh-CN', { hour12: false }) : '暂无重置时间'
+  return { date, hasReset, resetTime, resetHint }
+}
+
+function quotaReading(h, window, now) {
+  if (!window) return h('span', { className: 'kode-quota-missing', 'aria-label': '无此额度窗口' }, '—')
+  const remaining = Math.max(0, Math.min(100, window.remaining_percent))
+  const percent = Math.round(remaining) + '%'
+  const { resetTime, resetHint } = formatQuotaReset(window, now)
+  const counts = window.used != null && window.limit != null ? ' · 已用 ' + window.used.toLocaleString() + ' / ' + window.limit.toLocaleString() : ''
+  return h('div', { className: 'kode-quota-reading', 'data-level': remaining <= 5 ? 'critical' : remaining <= 20 ? 'warning' : 'normal' },
+    h('strong', null, percent),
+    h('span', { className: 'kode-quota-reset', title: resetHint }, resetTime),
+    h('span', { className: 'kode-quota-bar', role: 'meter', 'aria-label': window.label || '订阅额度', 'aria-valuemin': 0, 'aria-valuemax': 100,
+      'aria-valuenow': remaining, 'aria-valuetext': percent + ' 剩余' + counts,
+      title: (window.label || '订阅额度') + ' · ' + percent + ' 剩余' + counts, style: { '--quota-remaining': remaining + '%' } }))
+}
+
+function renderBackendAvatar(h, backend, quotaSnapshot, size = 16, dotLevel = null) {
+  const key = String(backend ?? '').toLowerCase()
+  const custom = quotaSnapshot?.avatars?.[key] ?? (key === 'agy' ? quotaSnapshot?.avatars?.antigravity : null)
+  const builtin = builtinAvatarTypes[key]
+  const url = custom?.url ?? (builtin ? `/api/kode/avatars/media?type=${builtin}&state=idle` : null)
+  const isCustomGallery = Boolean(custom?.id)
+  const name = usageBackendNames[key] ?? backend ?? '?'
+  const monogram = usageBackendMonograms[key] ?? String(name).slice(0, 2).toUpperCase()
+  return h('span', { className: 'kode-cli-avatar', 'data-backend': key, 'data-custom': isCustomGallery ? 'true' : undefined,
+    style: { '--kode-av-size': size + 'px' }, 'aria-hidden': true },
+    h('span', { className: 'kode-cli-avatar-art' },
+      url ? h('img', { src: url, alt: '' }) : h('span', { className: 'kode-cli-avatar-monogram' }, monogram)),
+    dotLevel && h('i', { className: 'kode-cli-dot', 'data-level': dotLevel }))
+}
+
+function accountWindowEntries(account) {
+  const isAgy = account.backend === 'antigravity' || account.backend === 'agy'
+  const entries = []
+  for (const group of account.groups ?? []) {
+    const prefix = isAgy ? `AGY · ${group.label}` : group.key ? group.label : ''
+    if (group.short) entries.push({ key: `${group.key}:short`, shortLabel: isAgy ? `${group.label} 5h` : '5h', title: [prefix, '5h'].filter(Boolean).join(' · '), window: group.short })
+    if (group.week) entries.push({ key: `${group.key}:week`, shortLabel: isAgy ? `${group.label} 周` : '周', title: [prefix, '周'].filter(Boolean).join(' · '), window: group.week })
+    group.other.forEach((window, index) => {
+      const periodName = window.window_minutes === 43200 ? '月度' : (window.label || window.id || '订阅额度')
+      entries.push({ key: `${group.key}:other:${index}`, shortLabel: periodName, title: [prefix, periodName].filter(Boolean).join(' · '), window })
+    })
+  }
+  return entries
+}
+
+function accountMinRemaining(account) {
+  const values = (account?.windows ?? []).map(w => w.remaining_percent).filter(Number.isFinite)
+  return values.length ? Math.max(0, Math.min(100, Math.min(...values))) : null
+}
+
+function accountDotTone(account) {
+  if (account?.unauth) return 'muted'
+  const min = accountMinRemaining(account)
+  if (min === null) return account?.status ? 'warning' : 'muted'
+  if (min <= 15) return 'critical'
+  if (min <= 35 || account?.status === 'stale' || account?.status === 'rate_limited') return 'warning'
+  return 'normal'
+}
+
+function quotaMissingMessage(backend) {
+  const name = usageBackendNames[backend] ?? backend
+  return `${name}：本机额度接口未返回额度；请确认本机 CLI 已登录且当前账号支持额度查询。`
+}
+
+function formatAccountMeta(account) {
+  const { credits, status, method } = account
+  const balance = credits?.unlimited ? '不限额' : credits?.balance != null ? '余额 ' + credits.balance : ''
+  const creditUsage = credits?.used != null && credits?.limit != null ? '积分 ' + credits.used + ' / ' + credits.limit : ''
+  return [account.plan, balance, creditUsage, quotaStatusNames[status] ?? (method === 'rollout_cache' ? '缓存' : '')].filter(Boolean).join(' · ')
+}
+
+function formatAccountHud(account, now = new Date()) {
+  if (account.unauth) return `${account.name} · 未读取到额度\n${quotaMissingMessage(account.backend)}`
+  const head = [account.name, formatAccountMeta(account)].filter(Boolean).join(' · ')
+  const entries = accountWindowEntries(account)
+  if (!entries.length) {
+    const note = account.message ? (quotaStatusNotes[account.message] ?? account.message) : quotaMissingMessage(account.backend)
+    return `${head}\n${note}`
+  }
+  const lines = entries.map(({ title, window }) => {
+    const rem = Math.round(Math.max(0, Math.min(100, window.remaining_percent)))
+    const { hasReset, resetTime } = formatQuotaReset(window, now)
+    return `${title}：剩 ${rem}%${hasReset ? `（${resetTime} 重置）` : ''}`
+  })
+  return [head, ...lines].join('\n')
+}
+
+function buildQuotaHaloItems(snapshot, usageRows = []) {
+  const accounts = (snapshot?.backends ?? [])
+    .filter(account => !account.source || account.source === 'local')
+    .map(account => {
+      const name = usageBackendNames[account.backend] ?? account.backend
+      return { ...account, name, groups: quotaGroups(account.windows, account.backend, name) }
+    })
+  const missing = snapshot ? [...new Set(usageRows
+    .filter(row => !row.source || row.source === 'local')
+    .map(row => row.backend)
+    .filter(backend => ['codex', 'tcodex'].includes(backend) && !accounts.some(account => account.backend === backend)))]
+    .map(backend => ({ backend, name: usageBackendNames[backend] ?? backend, unauth: true, groups: [], windows: [] })) : []
+  return [...accounts, ...missing]
+}
+
+function compactQuota(snapshot) {
+  let reading = null
+  for (const account of snapshot?.backends ?? []) for (const window of account.windows ?? []) {
+    if (!Number.isFinite(window.remaining_percent)) continue
+    if (!reading || window.remaining_percent < reading.window.remaining_percent) reading = { account, window }
+  }
+  return reading
+}
+
+function renderC2HaloRingSvg(h, item, size = 23) {
+  const cx = size / 2, cy = size / 2, sw = 1.85
+  const rOut = (size - sw) / 2
+  const rIn = rOut - sw - 1.1
+  const track = '#272f3a'
+  const clampFrac = val => Math.max(0, Math.min(100, val)) / 100
+  if (item.unauth || !(item.windows ?? []).some(w => Number.isFinite(w.remaining_percent))) {
+    return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
+      h('circle', { cx, cy, r: (rOut - 0.3).toFixed(2), fill: 'none', stroke: '#58606d', strokeWidth: 1.6, strokeDasharray: '2.4 2.4' }))
+  }
+  const isAgy = item.backend === 'antigravity' || item.backend === 'agy'
+  if (isAgy && item.groups.length >= 2) {
+    const pickWindows = group => [group.short, group.week, ...group.other].filter(w => w && Number.isFinite(w.remaining_percent))
+    const rightWins = pickWindows(item.groups[0]), leftWins = pickWindows(item.groups[1])
+    const hasInner = rightWins.length > 1 || leftWins.length > 1
+    const semi = (key, r, rem, deg) => {
+      const half = Math.PI * r * 0.88, full = 2 * Math.PI * r
+      const len = (clampFrac(rem) * half).toFixed(2)
+      return [
+        h('circle', { key: key + ':t', cx, cy, r: r.toFixed(2), fill: 'none', stroke: track, strokeWidth: sw,
+          strokeDasharray: `${half.toFixed(2)} ${full.toFixed(2)}`, transform: `rotate(${deg} ${cx} ${cy})` }),
+        h('circle', { key: key + ':f', cx, cy, r: r.toFixed(2), fill: 'none', stroke: quotaRingStroke(rem), strokeWidth: sw,
+          strokeLinecap: 'round', strokeDasharray: `${len} ${full.toFixed(2)}`, transform: `rotate(${deg} ${cx} ${cy})` }),
+      ]
+    }
+    const rSingle = hasInner ? rOut : rOut - 0.4
+    return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
+      ...(rightWins[0] ? semi('ro', rSingle, rightWins[0].remaining_percent, -83) : []),
+      ...(leftWins[0] ? semi('lo', rSingle, leftWins[0].remaining_percent, 97) : []),
+      ...(hasInner && rightWins[1] ? semi('ri', rIn, rightWins[1].remaining_percent, -83) : []),
+      ...(hasInner && leftWins[1] ? semi('li', rIn, leftWins[1].remaining_percent, 97) : []))
+  }
+  const entries = accountWindowEntries(item).filter(entry => Number.isFinite(entry.window?.remaining_percent))
+  const ring = (key, r, rem, width = sw) => {
+    const full = (2 * Math.PI * r).toFixed(2)
+    const fill = (clampFrac(rem) * 2 * Math.PI * r).toFixed(2)
+    return [
+      h('circle', { key: key + ':t', cx, cy, r: r.toFixed(2), fill: 'none', stroke: track, strokeWidth: width }),
+      h('circle', { key: key + ':f', cx, cy, r: r.toFixed(2), fill: 'none', stroke: quotaRingStroke(rem), strokeWidth: width,
+        strokeLinecap: 'round', strokeDasharray: `${fill} ${full}`, transform: `rotate(-90 ${cx} ${cy})` }),
+    ]
+  }
+  if (entries.length <= 1) {
+    const rem = entries[0]?.window.remaining_percent ?? 0
+    return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
+      ...ring('single', rOut - 0.4, rem, 2.0))
+  }
+  return h('svg', { className: 'kode-c2-svg', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
+    ...ring('outer', rOut, entries[0].window.remaining_percent, 1.85),
+    ...ring('inner', rIn, entries[1].window.remaining_percent, 1.65))
+}
+
+function renderC2QuotaHalo(h, item, snapshot, active = false, now = new Date()) {
+  const min = accountMinRemaining(item)
+  const tone = item.unauth ? 'muted' : quotaTone(min)
+  const hud = formatAccountHud(item, now)
+  const entries = accountWindowEntries(item).filter(e => Number.isFinite(e.window?.remaining_percent))
+  const ariaSummary = item.unauth
+    ? `${item.name} 暂无订阅额度`
+    : entries.map(e => `${e.title}剩余 ${Math.round(Math.max(0, Math.min(100, e.window.remaining_percent)))}%`).join('，')
+  const hasDoubleRing = !item.unauth && (((item.backend === 'antigravity' || item.backend === 'agy') && item.groups.some(g => [g.short, g.week, ...g.other].filter(Boolean).length > 1)) || entries.length >= 2)
+  return h('span', { key: item.backend, className: 'kode-c2-halo', 'data-backend': item.backend, 'data-level': tone,
+    'data-selected': active ? 'true' : undefined, 'data-kode-hud': hud, title: hud, role: 'img',
+    'aria-label': [item.name, ariaSummary].filter(Boolean).join(' · ') },
+    renderC2HaloRingSvg(h, item, 23),
+    renderBackendAvatar(h, item.backend, snapshot, hasDoubleRing ? 12 : 14))
+}
+
+function renderCompactQuota(h, snapshot, usageRows = [], activeBackend = null) {
+  const items = buildQuotaHaloItems(snapshot, usageRows)
+  if (!items.length) return null
+  const now = new Date()
+  return h('span', { className: 'kode-island-quota-halos', role: 'group', 'aria-label': '本机订阅额度概览' },
+    ...items.map(item => renderC2QuotaHalo(h, item, snapshot, activeBackend === item.backend, now)))
+}
+
+function renderPaceMeter(h, entry, now) {
+  const { key, title, window } = entry
+  const remaining = Math.max(0, Math.min(100, window.remaining_percent))
+  const percent = Math.round(remaining) + '%'
+  const tone = quotaTone(remaining)
+  const { date, hasReset, resetTime, resetHint } = formatQuotaReset(window, now)
+  const counts = window.used != null && window.limit != null ? ' · 已用 ' + window.used.toLocaleString() + ' / ' + window.limit.toLocaleString() : ''
+  const hasPace = hasReset && date > now && window.window_minutes > 0
+  const pacePct = hasPace ? Math.max(0, Math.min(100, Math.round((window.resets_at_ms - now.getTime()) / (window.window_minutes * 60000) * 100))) : null
+  const hud = `${title} · 剩 ${percent}${counts}\n${resetHint}${pacePct !== null ? `\n周期剩余时间基准：${pacePct}%` : ''}`
+  const meterTitle = (window.label || title) + ' · ' + percent + ' 剩余' + counts
+  return h('div', { key, className: 'kode-pace-meter', 'data-level': tone, 'data-kode-hud': hud, title: meterTitle },
+    h('div', { className: 'kode-pace-head' },
+      h('span', { className: 'kode-pace-label' }, title),
+      h('span', { className: 'kode-pace-meta' },
+        h('strong', { className: 'kode-pace-value' }, '剩 ' + percent),
+        h('span', { className: 'kode-pace-reset', title: resetHint }, resetTime))),
+    h('span', { className: 'kode-pace-track', role: 'meter', 'aria-label': title, 'aria-valuemin': 0, 'aria-valuemax': 100,
+      'aria-valuenow': remaining, 'aria-valuetext': percent + ' 剩余' + counts, title: meterTitle },
+      h('i', { className: 'kode-pace-fill', style: { width: remaining + '%' } }),
+      pacePct !== null && h('i', { className: 'kode-pace-tick', style: { left: pacePct + '%' }, title: '周期剩余时间 ' + pacePct + '%', 'aria-hidden': true })))
+}
+
+function renderDshQuotaN1(h, snapshot, failed, selectBackend, selectedBackend, usageRows, quotaTab, setQuotaTab, loading = false, onRetry = null) {
+  if (!snapshot && !failed && !loading) return null
+  const accounts = (snapshot?.backends ?? []).map(account => {
+    const name = usageBackendNames[account.backend] ?? account.backend
+    return { ...account, name, groups: quotaGroups(account.windows, account.backend, name) }
+  })
+  const missingBackends = (!failed && !loading) ? [...new Set(usageRows
+    .filter(row => !row.source || row.source === 'local')
+    .map(row => row.backend)
+    .filter(backend => ['codex', 'tcodex'].includes(backend) && !accounts.some(account => account.backend === backend)))] : []
+  const now = new Date()
+  const updatedText = snapshot?.fetched_at_ms > 0 ? islandClock.format(snapshot.fetched_at_ms) + ' 更新' : ''
+  const validTab = (quotaTab === 'all' && accounts.length > 1) || accounts.some(a => a.backend === quotaTab)
+    ? quotaTab : accounts[0]?.backend ?? null
+  const chosen = accounts.find(account => account.backend === validTab) ?? null
+  return h('section', { className: 'kode-quota kode-quota-n1', 'aria-label': '本机订阅额度' },
+    !snapshot && loading && h('p', { className: 'kode-quota-note', role: 'status' }, '正在读取本机订阅额度…'),
+    failed && !snapshot && !loading && h('p', { className: 'kode-token-error', role: 'status' }, '暂时无法更新订阅额度。',
+      onRetry && ' ', onRetry && h('button', { type: 'button', onClick: onRetry }, '重试')),
+    !failed && !loading && !accounts.length && !missingBackends.length && h('p', { className: 'kode-quota-note' }, '暂无可读取的订阅额度。'),
+    accounts.length > 0 && h('div', { className: 'kode-n1-tabs', role: 'tablist', 'aria-label': '本机订阅 CLI' },
+      ...accounts.map(account => {
+        const hud = formatAccountHud(account, now)
+        const isCurrent = validTab === account.backend
+        return h('button', { key: account.backend, type: 'button', role: 'tab', className: 'kode-n1-tab',
+          'aria-selected': isCurrent, 'data-filtered': selectedBackend === account.backend ? 'true' : undefined,
+          'data-kode-hud': hud, title: hud,
+          onClick: () => { setQuotaTab(account.backend); if (isCurrent) selectBackend(account.backend) } },
+          renderBackendAvatar(h, account.backend, snapshot, 16, accountDotTone(account)),
+          h('span', { className: 'kode-n1-tab-label' }, account.name))
+      }),
+      accounts.length > 1 && h('button', { key: 'all', type: 'button', role: 'tab', className: 'kode-n1-tab kode-n1-tab-all',
+        'aria-selected': validTab === 'all', title: updatedText || '并排查看全部本机订阅',
+        onClick: () => setQuotaTab('all') }, '全部并排')),
+    validTab === 'all' && accounts.length > 1 && h('div', { className: 'kode-n1-all-grid' },
+      ...accounts.map(account => {
+        const entries = accountWindowEntries(account)
+        const hud = formatAccountHud(account, now)
+        return h('button', { key: account.backend, type: 'button', className: 'kode-n1-mini-card',
+          'data-kode-hud': hud, title: hud, onClick: () => setQuotaTab(account.backend) },
+          h('div', { className: 'kode-n1-mini-head' },
+            renderBackendAvatar(h, account.backend, snapshot, 15, accountDotTone(account)),
+            h('strong', null, account.name),
+            account.plan && h('small', null, account.plan)),
+          entries.length > 0
+            ? entries.map(entry => {
+              const rem = Math.max(0, Math.min(100, entry.window.remaining_percent))
+              const tone = quotaTone(rem)
+              return h('div', { key: entry.key, className: 'kode-n1-mini-row', 'data-level': tone },
+                h('span', null, entry.shortLabel),
+                h('span', { className: 'kode-n1-mini-track' }, h('i', { style: { width: rem + '%' } })),
+                h('b', null, Math.round(rem) + '%'))
+            })
+            : h('span', { className: 'kode-quota-note' }, account.message ? (quotaStatusNotes[account.message] ?? account.message) : '无额度窗口'))
+      })),
+    chosen && validTab !== 'all' && h('div', { className: 'kode-n1-detail' },
+      h('div', { className: 'kode-n1-detail-bar' },
+        h('span', { className: 'kode-n1-account-meta' }, [chosen.name, formatAccountMeta(chosen), updatedText].filter(Boolean).join(' · ')),
+        h('button', { type: 'button', className: 'kode-n1-filter-btn', 'aria-pressed': selectedBackend === chosen.backend,
+          onClick: () => selectBackend(chosen.backend), title: '筛选 ' + chosen.name + ' 的 token 用量' },
+          selectedBackend === chosen.backend ? '已筛 ' + chosen.name : '筛选用量')),
+      (() => {
+        const entries = accountWindowEntries(chosen)
+        return h(
+          'div',
+          { className: 'kode-n1-meters' },
+          ...entries.map(entry => renderPaceMeter(h, entry, now)),
+          !entries.length && !chosen.message && h('p', { className: 'kode-quota-note' }, quotaMissingMessage(chosen.backend)),
+          chosen.message && h('p', { className: 'kode-quota-note' }, quotaStatusNotes[chosen.message] ?? chosen.message),
+        )
+      })()),
+    ...missingBackends.map(backend =>
+      h('p', { key: 'missing:' + backend, className: 'kode-quota-note', 'data-quota-missing': backend }, quotaMissingMessage(backend))))
+}
+
+function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageRows = [], dsh = false, quotaTab = null, setQuotaTab = () => {}, loading = false, onRetry = null) {
+  if (dsh) return renderDshQuotaN1(h, snapshot, failed, selectBackend, selectedBackend, usageRows, quotaTab, setQuotaTab, loading, onRetry)
+  if (!snapshot && !failed) return null
+  const accounts = (snapshot?.backends ?? []).map(account => {
+    const name = usageBackendNames[account.backend] ?? account.backend
+    return { ...account, name, groups: quotaGroups(account.windows, account.backend, name) }
+  })
+  const standardWindows = accounts.some(account => account.groups.some(group => group.short || group.week))
+  const meta = [
+    accounts.length ? accounts.length + ' 个订阅' : '',
+    snapshot?.fetched_at_ms > 0 ? islandClock.format(snapshot.fetched_at_ms) + ' 更新' : '',
+  ].filter(Boolean).join(' · ')
+  const now = new Date()
+  return h('section', { className: 'kode-quota', 'aria-label': '本机订阅额度' },
+    h('div', { className: 'kode-island-section-head' }, h('h3', null, '本机订阅额度'),
+      h('span', null, meta)),
+    failed && h('p', { className: 'kode-token-error', role: 'status' }, '暂时无法更新订阅额度。'),
+    !failed && !accounts.length && h('p', { className: 'kode-quota-note' }, '暂无可读取的订阅额度。'),
+    accounts.length > 0 && h('table', { className: 'kode-quota-table', 'aria-label': '各订阅剩余比例和重置时间' },
+      h('colgroup', null, h('col', { className: 'kode-quota-name-col' }), h('col'), h('col')),
+      h('thead', null, h('tr', null, h('th', { scope: 'col' }, standardWindows ? '剩余 / 重置' : '额度'),
+        ...(standardWindows ? ['5h', '周'].map(period => h('th', { key: period, scope: 'col' }, period)) : [h('th', { scope: 'col', colSpan: 2, key: 'remaining' }, '剩余 · 重置')]))),
+      ...accounts.map(({ backend, name, plan, credits, status, method, message, groups }) => {
+        const balance = credits?.unlimited ? '不限额' : credits?.balance != null ? '余额 ' + credits.balance : ''
+        const creditUsage = credits?.used != null && credits?.limit != null ? '积分 ' + credits.used + ' / ' + credits.limit : ''
+        const meta = [balance, creditUsage, quotaStatusNames[status] ?? (method === 'rollout_cache' ? '缓存' : '')].filter(Boolean).join(' · ')
+        return h('tbody', { key: backend },
+          h('tr', { className: 'kode-quota-account' }, h('th', { scope: 'rowgroup', colSpan: 3 },
+            h('div', null,
+              h('button', { type: 'button', onClick: () => selectBackend(backend), 'aria-pressed': selectedBackend === backend, title: '筛选 ' + name + ' 的 token 用量' }, name),
+              plan && h('small', { title: plan }, plan),
+              meta && h('small', { className: 'kode-quota-meta', title: meta }, meta)))),
+          ...groups.flatMap(({ key, label, short, week, other }) => [
+            (short || week) && h('tr', { key: key + ':standard' },
+              h('th', { scope: 'row', title: key || label }, label), h('td', null, quotaReading(h, short, now)), h('td', null, quotaReading(h, week, now))),
+            ...other.map((window, index) => {
+              const title = [key && label, window.label || window.id].filter(Boolean).join(' · ')
+              return h('tr', { key: key + ':other:' + index },
+                h('th', { scope: 'row', title }, title), h('td', { colSpan: 2 }, quotaReading(h, window, now)))
+            }),
+          ]),
+          message && h('tr', null, h('td', { colSpan: 3, className: 'kode-quota-note' }, quotaStatusNotes[message] ?? message)))
+      })))
+}
+
+function renderUsageSummary(h, totals, exact) {
+  const metrics = [['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens']]
+  return h('section', { className: 'kode-token-summary' },
+    h('div', { className: 'kode-island-section-head' },
+      h('h3', null, 'Token 总计'), h('span', null, '本机和 SSH 设备')),
+    h('dl', { className: 'kode-token-totals' },
+      h('div', { className: 'kode-token-total' },
+        h('dt', null, exact(totals.requests) + ' 次请求'),
+        h('dd', { title: exact(totals.total_tokens) }, exact(totals.total_tokens))),
+      ...metrics.map(([label, key]) => h('div', { key, 'data-metric': key },
+        h('dt', null, label), h('dd', { title: exact(totals[key]) }, usageNumber(totals[key]))))))
+}
+
+function renderDshUsageSummary(h, totals, exact) {
+  const hud = `精确 Token 统计（本机 + SSH）\n总计：${exact(totals.total_tokens)}（${exact(totals.requests)} 次请求）\n输入 ${exact(totals.input_tokens)} · 输出 ${exact(totals.output_tokens)} · 缓存 ${exact(totals.cached_tokens)}`
+  return h('dl', { className: 'kode-token-totals', 'data-kode-hud': hud },
+    ...[['总计', 'total_tokens'], ['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens']].map(([label, key]) =>
+      h('div', { key, 'data-metric': key },
+        h('dt', null, key === 'total_tokens' ? label + ' · ' + exact(totals.requests) + ' 次请求' : label),
+        h('dd', { title: exact(totals[key]) }, usageNumber(totals[key])))))
+}
+
+function renderDshTopFilters(h, groups, total, dimension, selected, selectDimension, toggle, exact, quotaSnapshot) {
+  const label = usageDimensions[dimension]
+  return h('div', { className: 'kode-dsh-filter-head' },
+    h('div', { className: 'kode-token-dimensions', role: 'group', 'aria-label': '统计维度' },
+      ...Object.entries(usageDimensions).map(([id, name]) => h('button', { key: id, type: 'button', 'aria-pressed': dimension === id, onClick: () => selectDimension(id) }, name)),
+      h('button', { type: 'button', className: 'kode-token-select-all', onClick: () => selectDimension(dimension) }, '全选')),
+    groups.length > 0 && h('div', { className: 'kode-token-filters', role: 'group', 'aria-label': '选择' + label + '，支持多选' },
+      ...groups.map(group => {
+        const share = total ? Math.round(group.total_tokens / total * 100) + '%' : '0%'
+        const hud = `${group.label} · 占比 ${share}\n总计 ${exact(group.total_tokens)} · 输入 ${exact(group.input_tokens)} · 输出 ${exact(group.output_tokens)} · 缓存 ${exact(group.cached_tokens)}`
+        return h('button', { key: group.key, type: 'button', 'aria-pressed': selected === null || selected.includes(group.key),
+          onClick: () => toggle(group.key), title: group.label + ' · ' + exact(group.total_tokens) + ' tokens', 'data-kode-hud': hud },
+          dimension === 'backend'
+            ? renderBackendAvatar(h, group.key, quotaSnapshot, 14)
+            : h('i', { style: { background: group.color }, 'aria-hidden': true }),
+          h('span', null, group.label),
+          h('strong', null, usageNumber(group.total_tokens)))
+      })))
+}
+
+function renderUsageTable(h, rows, total, dimension, selected, exact) {
+  const label = usageDimensions[dimension]
+  const columns = [['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens'], ['请求', 'requests'], ['总计', 'total_tokens']]
+  return rows.length ? h('div', { className: 'kode-token-table-scroll' }, h('table', null,
+    h('thead', null, h('tr', null, ...[label, ...columns.map(([name]) => name)].map(name => h('th', { key: name, scope: 'col' }, name)))),
+    h('tbody', null, ...rows.map(row => h('tr', { key: row.key },
+      h('th', { scope: 'row', title: row.label }, row.label, h('small', null, total ? Math.round(row.total_tokens / total * 100) + '%' : '0%')),
+      ...columns.map(([, key]) => h('td', { key, title: exact(row[key]) }, usageNumber(row[key]))))))))
+    : h('p', { className: 'kode-token-empty' }, selected?.length === 0 ? '请选择要统计的' + label + '。' : '这个时间段暂无 CLI 用量记录。')
+}
+
+function renderUsageBreakdown(h, groups, rows, total, dimension, selected, selectDimension, toggle, exact, collapsible = true) {
+  const label = usageDimensions[dimension]
+  const table = renderUsageTable(h, rows, total, dimension, selected, exact)
+  const dimensions = h('div', { className: 'kode-token-dimensions', role: 'group', 'aria-label': '统计维度' },
+    ...Object.entries(usageDimensions).map(([id, name]) => h('button', { key: id, type: 'button', 'aria-pressed': dimension === id, onClick: () => selectDimension(id) }, name)),
+    h('button', { type: 'button', className: 'kode-token-select-all', onClick: () => selectDimension(dimension) }, '全选'))
+  const filters = groups.length > 0 && h('div', { className: 'kode-token-filters', role: 'group', 'aria-label': '选择' + label + '，支持多选' },
+    ...groups.map(group => h('button', { key: group.key, type: 'button', 'aria-pressed': selected === null || selected.includes(group.key),
+      onClick: () => toggle(group.key), title: group.label + ' · ' + exact(group.total_tokens) + ' tokens' },
+      h('i', { style: { background: group.color }, 'aria-hidden': true }), h('span', null, group.label), h('strong', null, usageNumber(group.total_tokens)))))
+  if (!collapsible) return h('section', { className: 'kode-token-breakdown' }, dimensions, filters, table)
+  return h('details', { className: 'kode-token-disclosure' },
+    h('summary', null, 'Agent / 模型 / 设备', h('small', null, label + ' · ' + rows.length)),
+    dimensions, filters, table)
+}
+
+function renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, unit, startLabel, endLabel, chartTime, rangeStart, rangeEnd, exact, headerExtra = null) {
+  const { rows, timeline } = view
+  const paths = usageAreaPaths(view)
+  return h('section', { className: 'kode-token-stack' },
+    h('div', { className: 'kode-island-section-head' },
+      h('span', { className: 'kode-token-chart-meta', title: rangeLabel }, '峰值 ', usageNumber(view.max), ' · 按', unit),
+      headerExtra),
+    h('svg', { viewBox: '0 0 560 112', preserveAspectRatio: 'none', role: 'img', 'aria-label': `${rangeLabel}，按${dimensionLabel}堆积面积折线用量` },
+      h('defs', null, ...paths.map((layer, idx) => h('linearGradient', { key: layer.key, id: `${panelId}-grad-${idx}`, x1: '0', y1: '0', x2: '0', y2: '1' },
+        h('stop', { offset: '0%', stopColor: layer.color, stopOpacity: '0.52' }),
+        h('stop', { offset: '100%', stopColor: layer.color, stopOpacity: '0.09' })))),
+      ...[12, 56, 100].map(y => h('path', { key: y, d: `M0 ${y}H560`, className: 'kode-token-axis' })),
+      ...paths.flatMap((layer, idx) => [
+        h('path', { key: `${layer.key}:area`, d: layer.area, fill: `url(#${panelId}-grad-${idx})` }, h('title', null, layer.label)),
+        h('path', { key: `${layer.key}:line`, d: layer.line, fill: 'none', stroke: layer.color, strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', vectorEffect: 'non-scaling-stroke' }),
+      ]),
+      ...timeline.map((bucket, index) => {
+        const hud = `${bucket.key} · 合计 ${exact(bucket.total)} tokens\n${bucket.layers.filter(l => l.value > 0).map(layer => `${layer.label}：${exact(layer.value)}`).join('\n')}`
+        return h('rect', { key: bucket.key, x: Math.max(0, (index - .5) * 560 / Math.max(1, timeline.length - 1)), y: 0, width: timeline.length === 1 ? 560 : (index === 0 || index === timeline.length - 1 ? 280 : 560) / (timeline.length - 1), height: 112, tabIndex: 0, 'aria-label': `${bucket.key}，${exact(bucket.total)} tokens`, 'data-kode-hud': hud, fill: 'transparent' }, h('title', null, hud))
+      })),
+    h('div', { className: 'kode-token-chart-labels' }, h('span', { title: startLabel }, chartTime(rangeStart)), h('span', { title: endLabel }, chartTime(rangeEnd))),
+    rows.length > 0 && h('ul', { className: 'kode-token-chart-legend', 'aria-label': '用量趋势图例' },
+      ...rows.slice(0, 4).map(row => h('li', { key: row.key, title: row.label },
+        h('i', { 'aria-hidden': true, style: { background: row.color } }), h('span', null, row.label))),
+      rows.length > 4 && h('li', { title: rows.slice(4).map(row => row.label).join('、') }, '＋' + (rows.length - 4))))
+}
+
+export function renderUsageIsland(react, react_dom, icons, { activity, appearance, desktop } = {}) {
+  const dsh = !desktop
+  const h = react.createElement, { IconChevronDownOutlineRegular, IconCloseOutlineRegular } = icons
+  const preferences = react.useSyncExternalStore(appearance?.subscribe ?? (() => () => {}), appearance?.getSnapshot ?? (() => defaultIslandAppearance))
+  const enabled = preferences.tokenIsland, tokenPeriod = preferences.tokenPeriod ?? 'today'
+  const followRange = tokenPeriod === 'follow'
+  const status = react.useSyncExternalStore(activity?.subscribe ?? (() => () => {}), activity?.getSnapshot ?? (() => desktop ? desktopIdleActivity : idleIslandActivity))
+  const [webOpen, setWebOpen] = react.useState(false), [webPresent, setPresent] = react.useState(false)
+  const open = desktop?.open ?? webOpen, present = desktop?.present ?? webPresent
+  const setOpen = desktop?.setOpen ?? setWebOpen
+  const [period, setPeriod] = react.useState(followRange ? 'today' : tokenPeriod)
+  const [dimension, setDimension] = react.useState('backend'), [selected, setSelected] = react.useState(null)
+  const [result, setResult] = react.useState(null), [error, setError] = react.useState(''), [loading, setLoading] = react.useState(false), [refresh, setRefresh] = react.useState(0)
+  const [quota, setQuota] = react.useState(null), [quotaFailed, setQuotaFailed] = react.useState(false), [quotaLoading, setQuotaLoading] = react.useState(false)
+  const [quotaTab, setQuotaTab] = react.useState(null)
+  const [chartModes, setChartModes] = react.useState({ month: 'dots', all: 'dots', custom: 'dots' })
+  const [allDailySnapshot, setAllDailySnapshot] = react.useState(null)
+  const [hudState, setHudState] = react.useState(null)
+  const quotaLoaderRef = react.useRef(null)
+  const lastQuotaRefresh = react.useRef(0)
+  const pressure = Math.max(0, ...(quota?.backends ?? []).flatMap(account => (account.windows ?? []).map(w => w.used_percent)))
+  react.useEffect(() => {
+    if (!enabled) { quotaLoaderRef.current = null; return }
+    const controller = new AbortController()
+    let pending = false, retryTimer = null
+    const load = async (force = false, attempt = 0) => {
+      if (pending || controller.signal.aborted) return
+      pending = true
+      setQuotaLoading(true)
+      try {
+        const data = desktop
+          ? await desktop.readQuota(force)
+          : await fetch('/api/kode/model-quota?force=' + (force ? '1' : '0'), { credentials: 'same-origin', cache: 'no-store', signal: controller.signal }).then(r => { if (!r.ok) throw new Error('Quota unavailable'); return r.json() })
+        if (!controller.signal.aborted) {
+          setQuota({ ...data, backends: (data.backends ?? []).filter(account => !account.source || account.source === 'local') })
+          setQuotaFailed(false)
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          const delays = [400, 1200, 3000]
+          if (attempt < delays.length) {
+            retryTimer = setTimeout(() => { retryTimer = null; void load(force, attempt + 1) }, delays[attempt])
+          } else {
+            setQuotaFailed(true)
+          }
+        }
+      } finally {
+        pending = false
+        if (!controller.signal.aborted && !retryTimer) setQuotaLoading(false)
+      }
+    }
+    quotaLoaderRef.current = load
+    void load(false)
+    const timer = setInterval(() => void load(false), 60000)
+    return () => { quotaLoaderRef.current = null; if (retryTimer) clearTimeout(retryTimer); controller.abort(); clearInterval(timer) }
+  }, [enabled])
+  react.useEffect(() => {
+    if (!enabled || refresh === lastQuotaRefresh.current) return
+    lastQuotaRefresh.current = refresh
+    void quotaLoaderRef.current?.(true)
+  }, [enabled, refresh])
+  react.useEffect(() => {
+    if (enabled && open && quotaFailed && !quotaLoading) void quotaLoaderRef.current?.(false)
+  }, [enabled, open, quotaFailed, quotaLoading])
+  const root = react.useRef(null), trigger = react.useRef(null), panelId = react.useId()
+  const [showRange, setShowRange] = react.useState(false)
+  const [rangeInputs, setRangeInputs] = react.useState({ start: null, end: null }), [range, setRange] = react.useState(null)
+  const [nativeWindow, setNativeWindow] = react.useState(null)
+  react.useEffect(() => { if (followRange) return; setPeriod(tokenPeriod); setRange(null); setRangeInputs({ start: null, end: null }); setSelected(null) }, [tokenPeriod])
+  react.useEffect(() => {
+    if (!enabled) { setNativeWindow(null); setOpen(false); setPresent(false); return }
+    if (desktop || !globalThis.kodeDesktop?.island) return
+    const popup = window.open('about:blank', 'kode-token-island', 'popup,width=250,height=28')
+    if (!popup) return
+    try {
+      popup.document.title = 'Kode 用量'
+      setNativeWindow(popup)
+    } catch { popup.close(); return }
+    return () => popup.close()
+  }, [enabled])
+  const bucketPeriod = usagePeriod(period, range?.since, range?.until)
+  const tokenPeriodLabel = { today: '今日', month: '本月', all: '全部', custom: '所选范围' }[followRange ? period : tokenPeriod]
+  const meter = result?.tokenPeriod === tokenPeriod && (!followRange || (result.period === period && result.range === range)) ? result.meter : null
+  const snapshot = result?.period === period && result?.range === range ? result.snapshot : null
+  const haloItems = dsh ? buildQuotaHaloItems(quota, snapshot?.rows ?? meter?.rows ?? []) : []
+  const leftCount = Math.ceil(haloItems.length / 2)
+  const leftHalos = haloItems.slice(0, leftCount), rightHalos = haloItems.slice(leftCount)
+  const collapsedWidth = Math.max(250, 92 + haloItems.length * 27)
+  const collapsedWing = Math.max(116, 22 + leftHalos.length * 27, 74 + rightHalos.length * 27)
+  react.useEffect(() => {
+    if (enabled && nativeWindow) {
+      globalThis.kodeDesktop?.resizeIsland({
+        width: open ? 640 : collapsedWidth,
+        wing: collapsedWing,
+        height: open ? Math.min(820, nativeWindow.screen.availHeight - 32) : 28,
+      })
+    }
+  }, [enabled, nativeWindow, open, collapsedWidth, collapsedWing])
+  react.useEffect(() => {
+    if (desktop) return
+    if (open) { setPresent(true); return }
+    setHudState(null)
+    const timer = setTimeout(() => setPresent(false), 280)
+    return () => clearTimeout(timer)
+  }, [open])
+  react.useEffect(() => {
+    if (!enabled) return
+    let alive = true, pending = false
+    const controller = new AbortController()
+    const visible = () => Boolean(desktop) || !document.hidden || Boolean(nativeWindow && !nativeWindow.closed && !nativeWindow.document.hidden)
+    const load = async () => {
+      if (pending || !visible()) return
+      pending = true; setLoading(true); setError('')
+      try {
+        const read = (period, start, end) => readIslandUsage(desktop?.readUsage, period, start, end, controller.signal)
+        const meterRequest = followRange ? read(bucketPeriod, range?.since, range?.until) : read(tokenPeriod)
+        const snapshotRequest = open && !followRange && (period !== tokenPeriod || range) ? read(bucketPeriod, range?.since, range?.until) : meterRequest
+        const [meterResult, snapshotResult] = await Promise.allSettled([meterRequest, snapshotRequest])
+        if (alive) setResult(prior => ({
+          meter: meterResult.status === 'fulfilled' ? meterResult.value : prior?.tokenPeriod === tokenPeriod && !followRange ? prior.meter : null,
+          tokenPeriod,
+          snapshot: snapshotResult.status === 'fulfilled' ? snapshotResult.value : null,
+          range: open || followRange ? range : null,
+          period: open || followRange ? period : tokenPeriod,
+        }))
+        if (snapshotResult.status === 'rejected') throw snapshotResult.reason
+      } catch (error) { if (alive && !controller.signal.aborted) setError(error.message) }
+      finally { pending = false; if (alive) setLoading(false) }
+    }
+    void load()
+    const timer = setInterval(load, desktop && !open ? 60000 : 30000), wake = () => { void load() }
+    document.addEventListener('visibilitychange', wake)
+    nativeWindow?.document.addEventListener('visibilitychange', wake)
+    nativeWindow?.addEventListener('focus', wake)
+    return () => {
+      alive = false; controller.abort(); clearInterval(timer)
+      document.removeEventListener('visibilitychange', wake)
+      nativeWindow?.document.removeEventListener('visibilitychange', wake)
+      nativeWindow?.removeEventListener('focus', wake)
+    }
+  }, [enabled, tokenPeriod, period, bucketPeriod, range, open, refresh, nativeWindow])
+  react.useEffect(() => {
+    if (!open || desktop) return
+    const dismiss = event => { if (!root.current?.contains(event.target)) setOpen(false) }
+    document.addEventListener('pointerdown', dismiss)
+    return () => document.removeEventListener('pointerdown', dismiss)
+  }, [open])
+  const rangeEnd = range?.until ?? snapshot?.until_ms ?? Date.now()
+  const rangeStart = range?.since ?? usageDefaultStart(snapshot, bucketPeriod, rangeEnd)
+  const view = usageView(snapshot, bucketPeriod, dimension, selected, new Date(rangeEnd), rangeStart), { totals, rows, timeline } = view
+  const dimensionLabel = usageDimensions[dimension]
+  const unit = bucketPeriod === 'today' ? '小时' : bucketPeriod === 'month' ? '天' : '月'
+  const formatTime = value => new Date(value).toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  const startLabel = formatTime(rangeStart), endLabel = formatTime(rangeEnd)
+  const chartTime = value => {
+    const date = new Date(value)
+    if (bucketPeriod === 'today') return islandClock.format(date)
+    if (bucketPeriod === 'all') return date.getFullYear() + '/' + (date.getMonth() + 1)
+    return (date.getMonth() + 1) + '/' + date.getDate()
+  }
+  const rangeLabel = `${startLabel} — ${endLabel} · 按${unit}`
+  const startInput = rangeInputs.start ?? usageDateTime(rangeStart), endInput = rangeInputs.end ?? usageDateTime(rangeEnd)
+  const startValue = new Date(startInput).getTime(), endValue = new Date(endInput).getTime()
+  const rangeValid = Number.isFinite(startValue) && Number.isFinite(endValue) && startValue >= 0 && startValue <= endValue && endValue <= Date.now()
+  const changeRange = (edge, value) => {
+    const next = { start: startInput, end: endInput, [edge]: value }
+    setRangeInputs(next)
+    const since = new Date(next.start).getTime(), until = new Date(next.end).getTime()
+    if (Number.isFinite(since) && Number.isFinite(until) && since >= 0 && since <= until && until <= Date.now()) {
+      setRange({ since, until }); setPeriod('custom'); setShowRange(true)
+    }
+  }
+  const toggle = key => setSelected(prior => {
+    const next = new Set(prior ?? view.groups.map(row => row.key))
+    if (next.has(key)) next.delete(key); else next.add(key)
+    return [...next]
+  })
+  const exact = value => Number.isFinite(value) ? islandExactNumber.format(value) : '—'
+  const quotaBackend = dimension === 'backend' && selected?.length === 1 ? selected[0] : undefined
+  const selectQuotaBackend = backend => {
+    setDimension('backend')
+    setSelected(quotaBackend === backend ? null : [backend])
+  }
+  const compact = dsh ? compactQuota(quota) : null
+  const compactQuotaLabel = compact ? `；本机订阅最低剩余 ${Math.round(Math.max(0, Math.min(100, compact.window.remaining_percent)))}%` : ''
+  const now = new Date()
+  const activeHaloBackend = open ? (quotaTab && quotaTab !== 'all' ? quotaTab : quotaBackend) : quotaBackend
+  const dualVisualSupported = dsh && (period === 'month' || period === 'all' || period === 'custom')
+  const activeVisualMode = dualVisualSupported ? (chartModes[period] ?? 'dots') : 'area'
+  const setVisualMode = mode => setChartModes(prior => ({ ...prior, [period]: mode }))
+  const needsAllDailyBreakdown = Boolean(
+    dsh && enabled && open && activeVisualMode === 'dots' && (period === 'all' || bucketPeriod === 'all')
+    && snapshot && selected !== null && dimension !== 'backend' && (snapshot.daily?.length ?? 0) > 0,
+  )
+  const allDailyStartMs = (() => {
+    if (!needsAllDailyBreakdown) return null
+    if (range?.since != null) return range.since
+    const first = snapshot?.daily?.[0]?.date
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(first ?? ''))
+    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : null
+  })()
+  react.useEffect(() => {
+    if (!needsAllDailyBreakdown || allDailyStartMs === null) {
+      if (allDailySnapshot) setAllDailySnapshot(null)
+      return
+    }
+    const controller = new AbortController()
+    readIslandUsage(desktop?.readUsage, 'month', allDailyStartMs, range?.until ?? null, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setAllDailySnapshot(data) }, () => {})
+    return () => controller.abort()
+  }, [needsAllDailyBreakdown, allDailyStartMs, range?.until, refresh])
+  const dotView = dsh && activeVisualMode === 'dots' && snapshot
+    ? buildDshDotView(snapshot, needsAllDailyBreakdown ? allDailySnapshot : null, period, bucketPeriod, range, rangeEnd, dimension, selected, rows, view)
+    : null
+  const dualModeToggle = dualVisualSupported && h('span', { className: 'kode-token-vis-switch', role: 'group', 'aria-label': '图表视图' },
+    h('button', { type: 'button', 'aria-pressed': activeVisualMode === 'dots', onClick: () => setVisualMode('dots') }, '点阵'),
+    h('button', { type: 'button', 'aria-pressed': activeVisualMode === 'area', onClick: () => setVisualMode('area') }, '累积图'))
+  const infoHudText = [
+    '统计与额度说明',
+    '· 本机订阅：余量越用越少（>35% 绿，16%–35% 黄，≤15% 红）',
+    '· Token 用量：聚合本机与 SSH 设备 CLI 历史记录',
+    '· 每 30 秒自动刷新，不等同于当前对话上下文窗口占用',
+    ...(snapshot?.warnings ?? []).map(w => '· 提示：' + w),
+  ].join('\n')
+  const updateHud = event => {
+    if (!dsh) return
+    const target = event?.target?.closest?.('[data-kode-hud]')
+    if (!target) { if (hudState) setHudState(null); return }
+    const text = target.getAttribute('data-kode-hud')
+    if (!text) { if (hudState) setHudState(null); return }
+    const railRect = root.current?.getBoundingClientRect?.()
+    const targetRect = target.getBoundingClientRect?.()
+    if (!railRect || !targetRect) { setHudState({ text, left: 16, top: 44 }); return }
+    const left = Math.max(8, Math.min(railRect.width - 252, targetRect.left - railRect.left + targetRect.width / 2 - 122))
+    const top = targetRect.bottom - railRect.top + 7
+    setHudState({ text, left, top })
+  }
+  const onNotchClick = event => {
+    if (desktop) { setOpen(true); return }
+    const halo = event?.target?.closest?.('.kode-c2-halo')
+    const backend = halo?.getAttribute?.('data-backend')
+    if (backend) {
+      setQuotaTab(backend)
+      if (!open) setOpen(true)
+      return
+    }
+    setOpen(!open)
+  }
+  const desktopActivity = !dsh && h('details', { className: 'kode-token-heat kode-token-disclosure' },
+    h('summary', null, '活跃度'),
+    h('div', { className: 'kode-token-activity', 'data-period': period },
+      ...timeline.map(bucket => h('span', { key: bucket.key, title: `${bucket.key} · ${exact(bucket.total)} tokens`,
+        'aria-label': `${bucket.key}: ${exact(bucket.total)} tokens`,
+        'data-level': bucket.total ? Math.max(1, Math.ceil(bucket.total / view.max * 4)) : 0 },
+        bucketPeriod === 'today' ? bucket.key.slice(11, 13) : bucketPeriod === 'month' ? bucket.key.slice(5) : bucket.key.slice(2)))))
+  const tokenNotchHud = `${tokenPeriodLabel} Token 汇总（本机 + SSH）\n总计 ${exact(meter?.totals?.total_tokens)} tokens`
+  const content = h('div', { className: 'kode-token-rail', 'data-dsh': dsh ? 'true' : undefined, ref: root,
+    onPointerOver: dsh ? updateHud : undefined,
+    onPointerLeave: dsh ? () => setHudState(null) : undefined,
+    onKeyDown: event => {
+      if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus() }
+    } },
+    h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'aria-expanded': open, 'aria-controls': panelId,
+      onClick: onNotchClick,
+      title: `本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`,
+      'aria-label': `${status.label}；${tokenPeriodLabel} tokens：${usageNumber(meter?.totals?.total_tokens)}${compactQuotaLabel}` },
+      h('span', { className: 'kode-island-host' },
+        h('i', { 'data-state': status.state, role: 'img', 'aria-label': status.label, title: status.label }),
+        (!dsh || haloItems.length === 0) && h('span', { className: 'kode-island-name' }, 'Kode'),
+        ...(dsh ? leftHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now)) : [])),
+      h('span', { className: 'kode-island-usage' },
+        ...(dsh ? rightHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now)) : []),
+        dsh
+          ? h('span', { className: 'kode-island-token-stack', 'data-kode-hud': tokenNotchHud },
+            h('strong', null, usageNumber(meter?.totals?.total_tokens)),
+            h('span', { className: 'kode-island-period-label' }, tokenPeriodLabel))
+          : h(react.Fragment, null,
+            h('strong', null, usageNumber(meter?.totals?.total_tokens)),
+            h('span', { className: 'kode-island-period-label' }, `${tokenPeriodLabel} tokens`))),
+      desktop && pressure >= 80 && h('i', { className: 'kode-quota-alert', 'data-critical': pressure >= 95, title: '最高订阅额度已用 ' + Math.round(pressure) + '%' }),
+      h(IconChevronDownOutlineRegular, { size: 12, style: { transform: open ? 'rotate(180deg)' : undefined } })),
+    present && h('section', { id: panelId, ref: desktop?.panelRef, onAnimationEnd: desktop?.onPanelAnimationEnd, className: 'kode-token-panel', 'data-open': open, inert: !open ? '' : undefined, 'aria-hidden': !open || undefined, 'aria-label': 'Token 用量', 'aria-busy': loading },
+      !dsh && h('header', null, h('strong', null, 'Token 用量'),
+        h('div', { className: 'kode-token-actions' },
+          h('button', { className: 'kode-token-refresh', type: 'button', disabled: loading, onClick: () => setRefresh(value => value + 1) }, '刷新'),
+          h('button', { type: 'button', className: 'kode-token-close', 'aria-label': '收起 token 统计', onClick: () => { setOpen(false); trigger.current?.focus() } }, h(IconCloseOutlineRegular, { size: 14 })))),
+      dsh && renderQuota(h, quota, quotaFailed, selectQuotaBackend, quotaBackend, snapshot?.rows ?? [], true, quotaTab, setQuotaTab, quotaLoading, () => setRefresh(value => value + 1)),
+      h('div', { className: 'kode-token-toolbar' },
+        h('div', { className: 'kode-token-periods', role: 'group', 'aria-label': '统计范围' },
+          ...[['today', '今天'], ['month', '本月'], ['all', '全部']].map(([id, label]) => h('button', {
+            key: id, type: 'button', 'aria-pressed': period === id,
+            onClick: () => { setPeriod(id); setRange(null); setRangeInputs({ start: null, end: null }); setSelected(null); setShowRange(false) },
+          }, label)),
+          dsh && h('button', {
+            key: 'custom', type: 'button', 'aria-pressed': period === 'custom' || showRange,
+            onClick: () => setShowRange(value => !value),
+          }, '自定义')),
+        dsh
+          ? h('div', { className: 'kode-token-actions' },
+            h('button', { type: 'button', className: 'kode-token-info-btn', 'aria-label': '统计说明', 'data-kode-hud': infoHudText, title: infoHudText }, 'ⓘ'),
+            h('button', { className: 'kode-token-refresh', type: 'button', disabled: loading, onClick: () => setRefresh(value => value + 1) }, '刷新'),
+            h('button', { type: 'button', className: 'kode-token-close', 'aria-label': '收起 token 统计', onClick: () => { setOpen(false); trigger.current?.focus() } }, h(IconCloseOutlineRegular, { size: 14 })))
+          : h('button', { type: 'button', className: 'kode-token-range-toggle', 'aria-expanded': showRange, 'aria-controls': panelId + '-range',
+            'data-custom': period === 'custom', title: rangeLabel, onClick: () => setShowRange(value => !value) }, '自定义区间')),
+      h('div', { id: panelId + '-range', className: 'kode-token-start', role: 'group', 'aria-label': '统计时间范围', hidden: dsh ? !(showRange || period === 'custom') : !showRange },
+        ...[['start', '开始时间', startInput], ['end', '结束时间', endInput]].map(([edge, label, value]) => h('label', { key: edge }, label,
+          h('input', { type: 'datetime-local', step: 1, value, onChange: event => changeRange(edge, event.target.value), 'aria-label': label, 'aria-invalid': !rangeValid || undefined }))),
+        !rangeValid && h('span', { role: 'alert', className: 'kode-token-error' }, '开始时间不能晚于结束时间，结束时间不能晚于当前时间。')),
+      snapshot && !error && (dsh ? renderDshUsageSummary(h, totals, exact) : renderUsageSummary(h, totals, exact)),
+      !dsh && renderQuota(h, quota, quotaFailed, selectQuotaBackend, quotaBackend, snapshot?.rows ?? [], false),
+      error ? h('p', { role: 'alert', className: 'kode-token-error' }, error, ' ', h('button', { type: 'button', onClick: () => setRefresh(value => value + 1) }, '重试')) : !snapshot ? h('p', { role: 'status' }, '正在读取 CLI 历史…') : h(react.Fragment, null,
+        dsh && renderDshTopFilters(h, view.groups, totals.total_tokens, dimension, selected, id => {
+          setDimension(id)
+          setSelected(null)
+        }, toggle, exact, quota),
+        (!dsh || activeVisualMode === 'area') && (snapshot.timeline ? h('div', { className: 'kode-token-visuals' },
+          renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, unit, startLabel, endLabel, chartTime, rangeStart, rangeEnd, exact, dualModeToggle),
+          desktopActivity) : h('p', { className: 'kode-token-error', role: 'status' }, '此主机需更新 Kode 服务后才能显示分维度堆积统计。')),
+        dsh && activeVisualMode === 'dots' && (snapshot.timeline
+          ? h('section', { className: 'kode-token-visuals kode-token-dots-card' },
+            h('div', { className: 'kode-island-section-head' },
+              h('span', { className: 'kode-token-chart-meta', title: rangeLabel }, dotView.meta),
+              dualModeToggle),
+            h(IslandHistory, { key: `dsh-${dotView.period}-${range?.since ?? 'preset'}-${range?.until ?? 'present'}`, react, desktopRead: desktop?.readUsage,
+              end: range?.until ?? null, dimension, selected, refresh, format: usageNumber, active: open,
+              period: dotView.period, timeline: dotView.timeline, viewMax: dotView.max, exact, chartTime, inline: true }))
+          : h('p', { className: 'kode-token-error', role: 'status' }, '此主机需更新 Kode 服务后才能显示历史点阵。')),
+        !dsh && renderUsageBreakdown(h, view.groups, rows, totals.total_tokens, dimension, selected, id => {
+          setDimension(id)
+          setSelected(null)
+        }, toggle, exact, true),
+        !dsh && h(IslandHistory, { react, desktopRead: desktop?.readUsage, end: range?.until ?? null, dimension, selected, refresh, format: usageNumber, active: open,
+          period: 'today', timeline: null, viewMax: view.max, exact, chartTime }),
+        !dsh && h(IslandRawDetails, { react, snapshot, dimension, selected, backendNames: usageBackendNames, format: usageNumber }),
+        dsh && h('details', { className: 'kode-token-disclosure kode-token-table-drawer' },
+          h('summary', null, '用量明细表', h('small', null, `${dimensionLabel} · ${rows.length} 项`)),
+          renderUsageTable(h, rows, totals.total_tokens, dimension, selected, exact),
+          h(IslandRawDetails, { react, snapshot, dimension, selected, backendNames: usageBackendNames, format: usageNumber })),
+        snapshot.warnings?.length > 0 && h('details', { className: 'kode-token-disclosure' },
+          h('summary', null, '统计状态', h('small', null, snapshot.warnings.length + ' 条提示')),
+          ...snapshot.warnings.map((warning, i) => h('p', { key: i, className: 'kode-token-error' }, warning)))),
+      !dsh && h('footer', null, '每 30 秒更新 · CLI 历史统计，不等同于当前对话上下文占用')),
+    dsh && hudState && h('div', { className: 'kode-island-hud', role: 'tooltip', style: { left: hudState.left + 'px', top: hudState.top + 'px' } },
+      ...hudState.text.split('\n').map((line, index) => h('div', { key: index, className: index === 0 ? 'kode-island-hud-title' : 'kode-island-hud-line' }, line))))
+  return !enabled ? null : nativeWindow ? react_dom.createPortal(h(react.Fragment, null, h('style', { 'data-kode-native-island': '' }, (document.querySelector('[data-kode-workbench]')?.textContent ?? '') + nativeIslandStyle + dshNativeIslandStyle), content), nativeWindow.document.body) : content
+}

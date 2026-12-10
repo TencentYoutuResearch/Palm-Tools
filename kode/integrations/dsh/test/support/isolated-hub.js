@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BackendClient } from '../../src/backend-client.js'
-const binary = fileURLToPath(
+const binary = process.env.KODE_TEST_BACKEND_BINARY || fileURLToPath(
   new URL('../../../../target/debug/kode', import.meta.url),
 )
 export async function isolatedHub(node) {

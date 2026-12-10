@@ -32,6 +32,7 @@ use crate::session::SessionId;
 pub struct CursorChatMeta {
     pub session_id: String,
     pub title: Option<String>,
+    pub native_title: bool,
     pub path: PathBuf,
     pub last_modified: SystemTime,
 }
@@ -169,6 +170,7 @@ async fn run(
                         .send(CoreEvent::JsonlMeta {
                             id,
                             model: None,
+                            native_title: meta.native_title && new_session_uuid.is_none(),
                             title: new_title,
                             session_uuid: new_session_uuid,
                             tokens_reset: false,
@@ -359,8 +361,10 @@ pub fn read_cursor_meta_file(path: &Path) -> Option<CursorChatMeta> {
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
     let (generated_title, prompt_fallback) = extract_cursor_titles(path, &session_id);
-    let title = generated_title.or(meta_title).or(prompt_fallback);
+    let native_title = meta_title.is_some();
+    let title = meta_title.or(generated_title).or(prompt_fallback);
     Some(CursorChatMeta {
+        native_title,
         session_id,
         title,
         path: path.to_path_buf(),

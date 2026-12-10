@@ -10,14 +10,22 @@ use crate::state::AppState;
 #[tauri::command]
 pub async fn model_usage_snapshot(
     period: String,
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
     state: State<'_, AppState>,
 ) -> Result<ModelUsageSnapshot, String> {
     let period = model_usage::normalize_period(&period)?.to_string();
-    let since = model_usage::period_start_ms(&period);
+    let since = since_ms.or_else(|| model_usage::period_start_ms(&period));
+    let now = chrono::Utc::now().timestamp_millis();
+    if until_ms.is_some_and(|at| at < 0 || at > now)
+        || since.is_some_and(|at| at < 0 || at > until_ms.unwrap_or(now))
+    {
+        return Err("Invalid usage time range".into());
+    }
     let offset = chrono::Local::now().offset().local_minus_utc() / 60;
     let local_period = period.clone();
     let mut combined = tauri::async_runtime::spawn_blocking(move || {
-        model_usage::collect_snapshot(&local_period, since, None, Some(offset))
+        model_usage::collect_snapshot(&local_period, since, until_ms, Some(offset))
     })
     .await
     .map_err(|error| format!("model usage task failed: {error}"))??;
@@ -36,12 +44,16 @@ pub async fn model_usage_snapshot(
         }
         let offset_string = offset.to_string();
         let since_string = since.map(|value| value.to_string());
+        let until_string = until_ms.map(|value| value.to_string());
         let mut query = vec![
             ("period", period.as_str()),
             ("timezone_offset_minutes", offset_string.as_str()),
         ];
         if let Some(value) = since_string.as_deref() {
             query.push(("since_ms", value));
+        }
+        if let Some(value) = until_string.as_deref() {
+            query.push(("until_ms", value));
         }
         match tokio::time::timeout(
             std::time::Duration::from_secs(12),
@@ -53,13 +65,13 @@ pub async fn model_usage_snapshot(
                 .warnings
                 .push(format!("{id}: usage request timed out")),
             Ok(Ok(payload)) => match serde_json::from_value::<ModelUsageSnapshot>(payload) {
-                Ok(snapshot) if snapshot.period == period => {
+                Ok(snapshot) if snapshot.period == period && (until_ms.is_none() || snapshot.until_ms == until_ms) => {
                     seen_servers.insert(host_key);
                     merge_remote(&mut combined, snapshot, &id);
                 }
                 Ok(_) => combined
                     .warnings
-                    .push(format!("{id}: invalid usage period")),
+                    .push(format!("{id}: unsupported usage range")),
                 Err(error) => combined
                     .warnings
                     .push(format!("{id}: invalid usage response: {error}")),
@@ -178,18 +190,8 @@ mod tests {
 
 
 #[tauri::command]
-pub async fn model_quota_snapshot(force: Option<bool>, state: State<'_, AppState>) -> Result<kode_bridge::quota_usage::BackendQuotaSnapshot, String> {
-    let force = force.unwrap_or(false);
-    let mut combined = kode_bridge::quota_usage::collect(force).await;
-    let remotes: Vec<_> = state.remote_transports.lock().iter().map(|(id,t)|(id.clone(),t.clone())).collect();
-    let mut seen = HashSet::new();
-    for (id, transport) in remotes {
-        if !seen.insert(transport.usage_host_key()) {continue;}
-        if let Ok(Ok(value)) = tokio::time::timeout(std::time::Duration::from_secs(10), transport.rest_get("/api/v1/model-quota", &[("force", if force {"1"}else{"0"})])).await {
-            if let Ok(snapshot) = serde_json::from_value::<kode_bridge::quota_usage::BackendQuotaSnapshot>(value) {
-                combined.backends.extend(snapshot.backends.into_iter().map(|mut q| {q.source=id.clone();q}));
-            }
-        }
-    }
-    Ok(combined)
+pub async fn model_quota_snapshot(
+    force: Option<bool>,
+) -> Result<kode_bridge::quota_usage::BackendQuotaSnapshot, String> {
+    Ok(kode_bridge::quota_usage::collect(force.unwrap_or(false)).await)
 }

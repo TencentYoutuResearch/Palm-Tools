@@ -125,6 +125,10 @@ pub struct RemoteBackendInfo {
     pub default_cwd: Option<String>,
     #[serde(default)]
     pub model_flag: Option<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub is_default: bool,
     /// 远端 server 报告的 enabled 状态。旧 server 不返回该字段 →
     /// `#[serde(default)]` 给 `false`,但前端语义是「缺失视为开启」,
     /// 因此前端读 `b.enabled !== false` 而不是直接 `b.enabled`。
@@ -379,8 +383,9 @@ pub async fn endpoint_discover_backend_models(
     state: State<'_, AppState>,
 ) -> Result<kode_bridge::model_discovery::ModelDiscoveryResult, String> {
     if let Ok(transport) = lookup_remote_transport(&state, &id) {
+        let key = url::form_urlencoded::byte_serialize(backend_key.as_bytes()).collect::<String>();
         let value = transport
-            .rest_get(&format!("/api/v1/backends/{backend_key}/models"), &[])
+            .agent_directory(&format!("/api/v1/backends/{key}/models"))
             .await
             .map_err(|e| format!("remote model discovery failed: {e}"))?;
         return serde_json::from_value(value)
@@ -532,7 +537,7 @@ use crate::workspace::{
 
 /// 从 `state.remote_transports` 拿具类型 `Arc<RemoteTransport>`。
 /// endpoint 不在 map(已删除 / 未注册 / 是 local)→ Err。
-fn lookup_remote_transport(
+pub(crate) fn lookup_remote_transport(
     state: &State<'_, AppState>,
     id: &str,
 ) -> Result<Arc<RemoteTransport>, String> {

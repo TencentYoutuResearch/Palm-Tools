@@ -1,5 +1,5 @@
 /** Thin adapter to Kode's authoritative backend; no filesystem or installer ownership. */
-import { withNativePlugins } from './native-extensions.js'
+import { usesNativePluginArgs, withNativePlugins } from './native-extensions.js'
 export const HUB_PATH = '/api/v1/messaging/workbench/agent-hub'
 export class ExtensionHub {
   constructor(backend) { this.backend = backend }
@@ -10,6 +10,8 @@ export class ExtensionHub {
     return this.backend.asset(`${HUB_PATH}?logo=${encodeURIComponent(source)}&package=${index}`)
   }
   async nativeProfile(profile) {
+    // agy and Codex read their own native registries at launch.
+    if (!usesNativePluginArgs(profile)) return profile
     const { sources, profileTargets, targets } = await this.read()
     return withNativePlugins(profile, sources, profileTargets, targets)
   }

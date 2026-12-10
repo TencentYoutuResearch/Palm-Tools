@@ -1,0 +1,182 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+
+const fragment = name => readFileSync(new URL('../src/agent-client/' + name + '.js', import.meta.url), 'utf8')
+const settings = fragment('settings-page')
+const roles = fragment('delegation-settings')
+const createElement = (type, props, ...children) => ({ type, props: { ...props, children: children.length === 1 ? children[0] : children }, children })
+
+test('Agent and role creation use the same native full-width outline control below their list', () => {
+  assert.match(settings, /h\(SettingsAddButton,.*?'添加 Agent'\)/)
+  assert.match(roles, /h\(SettingsAddButton,\s*\{[\s\S]*?['"]添加职责['"]\s*\)/)
+  const scope = { h: createElement, Button: 'native-button', IconPlusOutlineRegular: 'native-plus' }
+  vm.runInNewContext(settings.slice(settings.indexOf('  function SettingsAddButton'), settings.indexOf('  function AgentSettingsBody')), scope)
+  const onClick = () => {}
+  for (const children of ['添加 Agent', '添加职责']) {
+    const btn = scope.SettingsAddButton({ children, onClick, disabled: true })
+    assert.equal(btn.type, 'native-button')
+    assert.equal(btn.props.className, 'kode-agent-add')
+    assert.equal(btn.props.variant, 'outline')
+    assert.equal(btn.props.onClick, onClick)
+    assert.equal(btn.props.disabled, true)
+    assert.equal(btn.children[0].type, 'native-plus')
+    assert.equal(btn.children[0].props.size, 16)
+    assert.equal(btn.children[1], children)
+  }
+})
+
+test('Agent scans keep each fixed model’s capability result independent', async () => {
+  const dir = fragment('agent-directory'), scope = {
+    stores: new Map(), transport: { current: 'ssh' }, startupRetryDelays: [],
+    API: '/api/kode/agents', parseHostJson: res => res.json(), calls: [],
+  }
+  scope.fetchHost = async (url, options, host) => {
+    scope.calls.push({ url: new URL(url, 'https://example.test'), options, host })
+    return { ok: true, json: async () => ({ models: [{ id: scope.calls.at(-1).url.searchParams.get('model_hint') }] }) }
+  }
+  vm.runInNewContext(dir.slice(dir.indexOf('  async function call('), dir.indexOf('    return stores.get(key)') + '    return stores.get(key)'.length) + '\n}', scope)
+  const a = scope.directory(undefined, 'local', true, 'custom-cli', 'model A'), b = scope.directory(undefined, 'local', true, 'custom-cli', 'model/B')
+  assert.notEqual(a, b)
+  assert.equal(a, scope.directory(undefined, 'local', true, 'custom-cli', 'model A'))
+  await a.load()
+  await b.load()
+  assert.deepEqual(scope.calls.map(({ url, host }) => [url.searchParams.get('profile_id'), url.searchParams.get('model_hint'), host]), [
+    ['custom-cli', 'model A', 'local'], ['custom-cli', 'model/B', 'local'],
+  ])
+  assert.equal(a.getSnapshot().data.models[0].id, 'model A')
+  assert.equal(b.getSnapshot().data.models[0].id, 'model/B')
+})
+
+function harness() {
+  const states = [], effects = []
+  let cursor = 0, doc = { revision: 1, roles: [{ id: 'front', name: '前端', description: '开发界面', profileId: 'cli', enabled: true }] }
+  const requests = [], models = new Map()
+  const profiles = [{ id: 'cli', name: 'CodeBuddy' }, { id: 'custom', name: 'TCodex' }]
+  const directory = (_session, host, _config, id, hint) => {
+    assert.equal(host, 'local')
+    const key = JSON.stringify([id, hint])
+    if (!models.has(key)) {
+      const data = { profiles, models: [{ id: 'a', reasoningEfforts: [{ id: 'high', label: '高' }] }, { id: 'b', reasoningEfforts: [] }] }
+      models.set(key, { subscribe: () => () => {}, getSnapshot: () => ({ data }), load: async () => {} })
+    }
+    return models.get(key)
+  }
+  const scope = {
+    React: { Fragment: 'fragment' }, h: createElement, AbortController, crypto, directory,
+    useState: value => {
+      const i = cursor++
+      if (!(i in states)) states[i] = typeof value === 'function' ? value() : value
+      return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next }]
+    },
+    useRef: value => { const i = cursor++; return states[i] ??= { current: value } },
+    useEffect: (fn, deps) => {
+      const i = cursor++, old = states[i]
+      if (!old || deps.some((value, index) => value !== old[index])) { states[i] = deps; effects.push(fn) }
+    },
+    useSyncExternalStore: (_sub, get) => get(),
+    parseHostJson: res => res.json(), fetchHost: async (path, options, host) => {
+      assert.equal(path, '/api/kode/delegation-roles')
+      assert.equal(host, 'local')
+      requests.push(options)
+      const input = options.method === 'POST' && JSON.parse(options.body)
+      if (input && input.expectedRevision !== doc.revision) return Response.json({ error: 'revision conflict' }, { status: 409 })
+      if (input) doc = { revision: doc.revision + 1, roles: input.roles }
+      return Response.json(doc)
+    },
+  }
+  for (const type of ['Button', 'SettingsAddButton', 'SettingsTitle', 'IconAgentPresetOutlineRegular', 'SettingsTag', 'Failure', 'LoadingStatus', 'SkeletonRows', 'SelectField']) scope[type] = type
+  vm.runInNewContext(roles, scope)
+  const render = (fn = scope.DelegationSettingsBody, props = {}) => {
+    cursor = 0
+    const tree = fn(props)
+    effects.splice(0).forEach(effect => effect())
+    return tree
+  }
+  return { scope, requests, render, profiles, doc: () => doc, bump() { doc = { ...doc, revision: doc.revision + 1 } } }
+}
+function nodes(tree) {
+  if (Array.isArray(tree)) return tree.flatMap(nodes)
+  if (tree && typeof tree === 'object') return [tree, ...nodes(tree.children)]
+  return []
+}
+const settle = () => new Promise(resolve => setImmediate(resolve))
+
+test('role editor stays open during a toggle and save respects the newest switch and revision', async () => {
+  const m = harness()
+  m.render(); await settle()
+  const edit = (tree, label) => nodes(tree).find(node => node.type === 'Button' && node.children.includes(label))
+  const editor = tree => nodes(tree).find(node => node.type === m.scope.DelegationRoleEditor)
+  edit(m.render(), '编辑').props.onClick()
+  let tree = m.render()
+  assert.ok(editor(tree))
+  const toggle = nodes(tree).find(node => node.type === m.scope.DelegationRoleToggle)
+  await toggle.props.onChange(false)
+  tree = m.render()
+  const open = editor(tree)
+  assert.equal(open.props.role.enabled, false)
+  await open.props.onSave({ ...open.props.role, enabled: true, name: 'UI' })
+  assert.equal(m.doc().roles[0].enabled, false)
+  assert.equal(m.doc().roles[0].name, 'UI')
+  assert.equal(editor(m.render()), undefined)
+
+  nodes(m.render()).find(n => n.type === 'SettingsAddButton').props.onClick()
+  tree = m.render()
+  const draft = editor(tree).props.role
+  const switches = nodes(tree).filter(n => n.type === m.scope.DelegationRoleToggle)
+  assert.equal(switches.length, 2)
+  switches[1].props.onChange(false)
+  assert.equal(editor(m.render()).props.role.enabled, false)
+  await editor(m.render()).props.onSave({ ...draft, enabled: false, name: '新增', description: '集成测试' })
+  assert.equal(m.doc().roles.length, 2)
+  edit(m.render(), '编辑').props.onClick()
+  await editor(m.render()).props.onRemove()
+  assert.equal(m.doc().roles.length, 1)
+  assert.deepEqual(m.requests.filter(req => req.method === 'POST').map(req => JSON.parse(req.body).expectedRevision), [1, 2, 3, 4])
+})
+
+test('a conflicting change stops writes until explicit reload', async () => {
+  const m = harness()
+  m.render(); await settle(); m.bump()
+  const toggle = nodes(m.render()).find(n => n.type === m.scope.DelegationRoleToggle)
+  await toggle.props.onChange(false)
+  const blocked = nodes(m.render())
+  assert.equal(blocked.find(n => n.type === m.scope.DelegationRoleToggle).props.disabled, true)
+  assert.match(blocked.find(n => n.type === 'Failure').props.text, /重新加载/)
+  blocked.find(n => n.type === 'Button' && n.children.includes('重新加载')).props.onClick()
+  await settle()
+  assert.equal(nodes(m.render()).find(n => n.type === m.scope.DelegationRoleToggle).props.disabled, false)
+  assert.equal(m.requests.filter(req => req.method === 'POST').length, 1)
+})
+
+test('editor chooses only the selected Agent’s advertised model and effort and resets dependent values', () => {
+  const m = harness(), writes = []
+  const props = { profiles: m.profiles, role: { id: 'r', name: '前端', profileId: 'cli', description: '交互', enabled: true, model: 'a', reasoningEffort: 'high' }, onSave: role => writes.push(JSON.parse(JSON.stringify(role))) }
+  const view = () => nodes(m.render(m.scope.DelegationRoleEditor, props))
+  const select = label => view().find(n => n.type === 'SelectField' && n.props.label === label)
+  assert.equal(select('推理强度').props.value, 'high')
+  select('模型').props.onChange('b')
+  assert.equal(select('推理强度'), undefined)
+  select('Agent').props.onChange('custom')
+  assert.equal(select('模型').props.value, '')
+  view().find(n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+  assert.deepEqual(writes, [{ id: 'r', enabled: true, profileId: 'custom', name: '前端', description: '交互' }])
+})
+
+test('delegation role rows render value-only tags for Agent, model, and effort without redundant field labels', async () => {
+  const m = harness()
+  m.render(); await settle()
+  let tree = m.render()
+  let tags = nodes(tree).filter(n => n.type === 'SettingsTag')
+  assert.deepEqual(tags.map(t => t.children[0]), ['CodeBuddy'])
+
+  nodes(tree).find(n => n.type === 'Button' && n.children.includes('编辑')).props.onClick()
+  tree = m.render()
+  const editor = nodes(tree).find(n => n.type === m.scope.DelegationRoleEditor)
+  await editor.props.onSave({ ...editor.props.role, profileId: 'custom', model: 'a', reasoningEffort: 'high' })
+  tree = m.render()
+  tags = nodes(tree).filter(n => n.type === 'SettingsTag')
+  assert.deepEqual(tags.map(t => t.children[0]), ['TCodex', 'a', 'high'])
+  for (const tag of tags) assert.doesNotMatch(String(tag.children[0]), /CLI|模型|推理强度/)
+})

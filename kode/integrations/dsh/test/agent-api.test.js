@@ -83,7 +83,11 @@ test('Agent configuration API admits only the dsh owner and preserves identity w
     assert.equal(profiles.defaultProfileId,one.profile.id)
     assert.deepEqual(ctx.agentDefaultModel.currentSelection(),officialDefault)
     const beforeDiscovery=service.adapter.listModels
-    service.adapter.listModels=async()=>{throw new Error('configuration model discovery failed')}
+    let discovery = 0
+    service.adapter.listModels=async()=>{discovery++; throw new Error('configuration model discovery failed')}
+    const handoffProfiles = await directory(`?session_id=${agent.id}&profiles_only=1`)
+    assert.ok(handoffProfiles.profiles.some(profile => profile.id === two.profile.id))
+    assert.equal(discovery, 0, 'handoff picker must work without starting the source CLI')
     const metadata = await (await fetch(endpoint+'?session_id=conversation&metadata=1',{headers:{'x-test-role':'owner'}})).json()
     assert.equal(metadata.modelsPending,true); assert.deepEqual(metadata.models,[]); assert.equal(metadata.modelError,undefined)
     const failedConfiguration=await (await fetch(endpoint+'?configuration=1',{headers:{'x-test-role':'owner'}})).json()
@@ -104,6 +108,11 @@ test('Agent configuration API admits only the dsh owner and preserves identity w
         { id: 'selected-model', ...(hint === 'selected-model' ? { reasoningEfforts: [{ id: 'high' }], defaultReasoningEffort: 'high' } : {}) },
       ]
     }
+    const modelProbe = await directory(`?configuration=1&profile_id=${two.profile.id}&model_hint=selected-model`)
+    assert.equal(acpHints.at(-1), 'selected-model')
+    assert.deepEqual(modelProbe.models.find(row => row.id === 'selected-model').reasoningEfforts, [{id:'high'}])
+    assert.equal(modelProbe.modelError, undefined)
+    acpHints.length = 0
     assert.equal((await request({action:'set-default-model',profileId:two.profile.id,model:'selected-model',reasoningEffort:'high'})).status,200)
     const acpConfiguration = await (await fetch(endpoint+`?configuration=1&profile_id=${two.profile.id}`,{headers:{'x-test-role':'owner'}})).json()
     assert.equal(acpConfiguration.modelError,undefined)

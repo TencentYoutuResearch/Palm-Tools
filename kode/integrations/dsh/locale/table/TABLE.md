@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1896 / 1896 | 100.0% |
-| en | English | 1896 / 1896 | 100.0% |
-| ja | 日本語 | 1896 / 1896 | 100.0% |
-| es | Español | 1896 / 1896 | 100.0% |
-| fr | Français | 1896 / 1896 | 100.0% |
-| de | Deutsch | 1896 / 1896 | 100.0% |
-| ru | Русский | 1896 / 1896 | 100.0% |
-| pt | Português (Brasil) | 1896 / 1896 | 100.0% |
+| zh | 中文 | 1915 / 1915 | 100.0% |
+| en | English | 1915 / 1915 | 100.0% |
+| ja | 日本語 | 1904 / 1915 | 99.4% |
+| es | Español | 1896 / 1915 | 99.0% |
+| fr | Français | 1896 / 1915 | 99.0% |
+| de | Deutsch | 1896 / 1915 | 99.0% |
+| ru | Русский | 1896 / 1915 | 99.0% |
+| pt | Português (Brasil) | 1896 / 1915 | 99.0% |
 
-源文案 1896 条；Client 源码中尚未收录的中文文案 17 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1915 条；Client 源码中尚未收录的中文文案 81 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -623,6 +623,14 @@
 | 会话头像与背景 | Session avatar and background | セッションのアバターと背景 | Avatar y fondo de la sesión | Avatar et arrière-plan de la session | Session-Avatar und -Hintergrund | Аватар и фон сессии | Avatar e fundo da sessão |
 | 会话完成 | Session completed | セッション完了 | Sesión completada | Session terminée | Session abgeschlossen | Сессия завершена | Sessão concluída |
 | 会话完成一轮 | Session turn completed | セッションが 1 ターン完了 | Turno de la sesión completado | Tour de session terminé | Session hat einen Turn abgeschlossen | Ход сессии завершён | Sessão concluiu um turno |
+| 自动清理会话 | Automatically archive delegated sessions | 委任したセッションの自動アーカイブ | — | — | — | — | — |
+| 更新 Kode 服务后即可设置。 | Update the Kode service to change this setting. | 設定を変更するには Kode サービスを更新してください。 | — | — | — | — | — |
+| 委派触发规则 | Delegation trigger rule | 委任の開始ルール | — | — | — | — | — |
+| 编辑委派触发规则 | Edit delegation trigger rule | 委任の開始ルールを編集 | — | — | — | — | — |
+| 正在读取委派触发规则 | Loading delegation trigger rule | 委任の開始ルールを読み込み中 | — | — | — | — | — |
+| 决定何时按职责委派。保存后，新任务和运行中插入的用户指令都会使用新规则。 | Controls when to delegate to a role. The saved rule applies to new tasks and instructions you add while a task is running. | 役割に作業を委任する条件を設定します。保存したルールは、新しいタスクと実行中に追加した指示に適用されます。 | — | — | — | — | — |
+| 用自然语言说明何时委派，以及哪些情况由当前会话处理。 | Describe when to delegate and when the current session should handle the task itself. | 作業を委任する条件と、現在のセッションで対応する条件を自然言語で記述します。 | — | — | — | — | — |
+| 协作任务完成且本会话处理过回报后，自动归档空闲的协作会话。置顶会话会保留，归档后可从侧栏恢复。 | Archive idle helper sessions after their work is complete and this conversation has processed their report. Pinned sessions stay visible. Restore archived sessions from the sidebar. | 委任した作業の完了報告をこの会話が処理した後、待機中のセッションをアーカイブします。ピン留めしたセッションは対象外です。サイドバーから復元できます。 | — | — | — | — | — |
 | 会话行为 | Session behavior | セッションの動作 | Comportamiento de la sesión | Comportement de la session | Session-Verhalten | Поведение сессии | Comportamento da sessão |
 | 会话在等人处理 | Session awaiting action | セッションが対応待ちです | Sesión a la espera de intervención | Session en attente d’une intervention | Session wartet auf Bearbeitung | Сессия ждёт действий | Sessão aguardando ação |
 | 伙伴读取失败，点击重试 | Failed to load partner, click to retry | パートナーの読み込みに失敗しました。クリックして再試行 | No se pudo cargar el compañero, haz clic para reintentar | Échec du chargement du partenaire, cliquez pour réessayer | Partner konnte nicht geladen werden, zum Wiederholen klicken | Не удалось загрузить партнёра, нажмите для повтора | Falha ao ler o parceiro, clique para tentar novamente |
@@ -1591,7 +1599,7 @@
 | {n} 个主目录待同步 | {n} main directories awaiting sync | {n} 個のメインディレクトリが同期待ち | {n} directorios principales pendientes de sincronización | {n} répertoires principaux en attente de synchronisation | {n} Hauptverzeichnisse warten auf Synchronisierung | {n} основных каталогов ожидают синхронизации | {n} diretórios principais aguardando sincronização |
 | {n} 个主目录偏离 | {n} main directories diverged | {n} 個のメインディレクトリが乖離 | {n} directorios principales divergentes | {n} répertoires principaux divergents | {n} Hauptverzeichnisse abgewichen | {n} основных каталогов разошлись | {n} diretórios principais divergentes |
 | {n} 项可清理 | {n} items to clean | {n} 件をクリーンアップ可能 | {n} elementos para limpiar | {n} éléments à nettoyer | {n} Einträge zum Bereinigen | {n} элементов можно очистить | {n} itens para limpar |
-| 用于 Agent 创建的会话 · 最多 {n} 词 | For sessions created by Agent · up to {n} words | Agent が作成するセッション用 · 最大 {n} 語 | Para sesiones creadas por Agent · máximo {n} palabras | Pour les sessions créées par Agent · {n} mots maximum | Für von Agent erstellte Sitzungen · maximal {n} Wörter | Для сеансов, созданных Agent · не более {n} слов | Para sessões criadas pelo Agent · até {n} palavras |
+| 用于新会话的 AI 命名 · 最多 {n} 词 | AI naming for new sessions · up to {n} words | 新規セッションの AI 命名 · 最大 {n} 語 | Nombres con IA para sesiones nuevas · máximo {n} palabras | Nommage par IA des nouvelles sessions · {n} mots maximum | KI-Namen für neue Sitzungen · maximal {n} Wörter | Названия новых сеансов от ИИ · не более {n} слов | Nomes de novas sessões com IA · até {n} palavras |
 | 已自动复用本机全局配置（{source}），无需额外填写 | Reusing the machine-wide config ({source}); no additional input needed | コンピューターの共通設定（{source}）を自動で再利用しました。追加入力は不要です | Se reutiliza automáticamente la configuración global del equipo ({source}); no hace falta rellenar nada más | Configuration globale de la machine ({source}) réutilisée automatiquement ; aucune saisie supplémentaire | Computerglobale Konfiguration ({source}) wird automatisch wiederverwendet; keine weitere Eingabe nötig | Общая конфигурация компьютера ({source}) используется автоматически; заполнять больше ничего не нужно | Reutilizando automaticamente a configuração global da máquina ({source}); não é necessário preencher mais nada |
 | 已自动识别本机环境变量（{source}），无需额外填写 | Detected local environment variables ({source}); no additional input needed | ローカル環境変数（{source}）を自動検出しました。追加入力は不要です | Variables de entorno locales detectadas automáticamente ({source}); no hace falta rellenar nada más | Variables d’environnement locales détectées ({source}) ; aucune saisie supplémentaire | Lokale Umgebungsvariablen ({source}) automatisch erkannt; keine weitere Eingabe nötig | Локальные переменные окружения ({source}) определены автоматически; заполнять больше ничего не нужно | Variáveis de ambiente locais detectadas automaticamente ({source}); não é necessário preencher mais nada |
 | {name}（离线） | {name} (offline) | {name}（オフライン） | {name} (sin conexión) | {name} (hors ligne) | {name} (offline) | {name} (не в сети) | {name} (offline) |
@@ -1924,3 +1932,14 @@
 | 直连 | Direct | 直接接続 | Conexión directa | Connexion directe | Direktverbindung | Прямое подключение | Conexão direta |
 | 切换其他节点与设备 | Switch to another node or device | 別のノード・デバイスに切り替え | Cambiar a otro nodo o dispositivo | Basculer vers un autre nœud ou appareil | Zu einem anderen Knoten oder Gerät wechseln | Переключиться на другой узел или устройство | Alternar para outro nó ou dispositivo |
 | 暂无其他节点，连接 SSH、直连或同步服务后即可切换 | No other nodes yet; connect SSH, direct or a sync server to switch here | 他のノードはありません。SSH・直接接続・同期サーバーを接続すると切り替えられます | Aún no hay otros nodos; conecta SSH, directo o un servidor de sincronización para cambiar aquí | Aucun autre nœud ; connectez SSH, un accès direct ou un serveur de synchronisation pour basculer ici | Noch keine anderen Knoten; verbinde SSH, Direktverbindung oder Sync-Server zum Wechseln | Других узлов пока нет; подключите SSH, прямое соединение или сервер синхронизации | Ainda não há outros nós; conecte SSH, direto ou um servidor de sincronização para alternar |
+| 请更新并重新配对此 SSH 主机，以使用本机 Kode 的 Agent 配置。 | Update and pair this SSH host again to use this computer's Kode Agent configuration. | — | — | — | — | — | — |
+| 请求过大 | Request too large | — | — | — | — | — | — |
+| 请先更新远端 Kode 插件，以支持按职责编排或指定推理强度。 | Update the remote Kode plugin to delegate by role or select a reasoning effort. | — | — | — | — | — | — |
+| {label} 需为 {min}–{max} 之间的整数 | {label} must be an integer between {min} and {max} | — | — | — | — | — | — |
+| 更多会话 | More sessions | — | — | — | — | — | — |
+| 云端 | Cloud | — | — | — | — | — | — |
+| 本机 | This computer | — | — | — | — | — | — |
+| 更多远程会话 | More remote sessions | — | — | — | — | — | — |
+| 全部会话 | All sessions | — | — | — | — | — | — |
+| 远程会话 | Remote sessions | — | — | — | — | — | — |
+| · {n} 个子会话 | · {n} child sessions | — | — | — | — | — | — |
