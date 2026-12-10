@@ -227,12 +227,18 @@ impl DeployExecutor for SshExecutor {
     }
 }
 
+/// Non-interactive `ssh host cmd` gets sshd's bare PATH, and the service
+/// started below inherits it, so agent CLIs in `~/.local/bin` and the like
+/// would be missing. Adopt the login shell's PATH first; banners printed by
+/// profiles are filtered out by the marker.
+const LOGIN_PATH: &str = r#"p=$("${SHELL:-/bin/sh}" -lc 'printf "__KODE_PATH__%s\n" "$PATH"' </dev/null 2>/dev/null | sed -n 's/^__KODE_PATH__//p' | tail -n 1); [ -n "$p" ] && PATH="$p" && export PATH; "#;
+
 /// Remote bootstrap command: install/upgrade the shared service, then refresh
 /// the agents' memory MCP registration (the legacy 9870 unit did both).
 fn bootstrap_command(dir: &str, staging: &str, local_node: &str, token: &str, upgrade: bool) -> String {
     let quoted = |s: &str| ssh::shell_quote(s);
     format!(
-        "mkdir -p {} && tar -xzf {} -C {} ./bin/kode && chmod 700 {}/bin/kode && {}/bin/kode --kode-workbench-server --bootstrap-workbench --local-node {} --link-token {} {} && {}/bin/kode --kode-setup-memory-mcp; rc=$?; rm -rf {} {}; exit $rc",
+        "{LOGIN_PATH}mkdir -p {} && tar -xzf {} -C {} ./bin/kode && chmod 700 {}/bin/kode && {}/bin/kode --kode-workbench-server --bootstrap-workbench --local-node {} --link-token {} {} && {}/bin/kode --kode-setup-memory-mcp; rc=$?; rm -rf {} {}; exit $rc",
         quoted(dir),
         quoted(staging),
         quoted(dir),
@@ -270,6 +276,7 @@ mod tests {
         assert!(command.contains("--upgrade"));
         assert!(command.contains("--kode-setup-memory-mcp"));
         assert!(command.contains("rm -rf"));
+        assert!(command.starts_with(LOGIN_PATH));
         assert!(!bootstrap_command("/tmp/stage", "/tmp/bundle.tar.gz", "local-node", "secret-token", false).contains("--upgrade"));
     }
 
