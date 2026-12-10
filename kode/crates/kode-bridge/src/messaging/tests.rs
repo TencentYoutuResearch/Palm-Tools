@@ -2098,3 +2098,50 @@ async fn runtime_history_subscription_wakes_for_the_selected_session_and_returns
     assert_eq!(result["events"].as_array().unwrap().len(), 1);
     assert_eq!(result["events"][0]["payload"]["text"], "second");
 }
+
+/// The `kode_sessions_send` HTTP path turns a "状态：完成" reply into a done
+/// state row, then runs the existing release/cascade chain.
+#[tokio::test]
+async fn completion_reply_over_http_marks_the_child_done() {
+    let s = server("completion-http", vec![]).await;
+    for id in ["parent", "child"] {
+        s.hub.store.register(RegisterRequest {
+            session_id: id.into(), title: id.into(), runtime: "dsh".into(), owner_token: None,
+        }).unwrap();
+    }
+    let tree = s.hub.store.document("session-tree").unwrap();
+    s.hub.store.save_document("session-tree", tree["revision"].as_u64().unwrap(), json!({
+        "version": 1,
+        "links": {"child": {"parent": "parent", "kind": "helper", "title": "调研", "created": 1}}
+    })).unwrap();
+    let assignment = s.hub.send("parent", request("completion-http", "child", "assign-1")).unwrap();
+    let mut reply = request("completion-http", "parent", "reply-1");
+    reply.source = Some("child".into());
+    reply.in_reply_to = Some(assignment.id.clone());
+    reply.content = "状态：完成\n结论：已合入".into();
+    let response = send(&s, "admin-test", &reply).await;
+    assert!(response.status().is_success(), "{:?}", response.text().await.unwrap_or_default());
+    assert_eq!(s.hub.store.document("session-lifecycle").unwrap()["value"]["sessions"]["child"]["state"], "done");
+}
+
+/// dsh's archive-session writes the workspaces document directly; its hook
+/// must mark the archived parent's children done.
+#[tokio::test]
+async fn archiving_a_parent_through_the_workbench_document_marks_children_done() {
+    let s = server("archive-parent-http", vec![]).await;
+    let tree = s.hub.store.document("session-tree").unwrap();
+    s.hub.store.save_document("session-tree", tree["revision"].as_u64().unwrap(), json!({
+        "version": 1,
+        "links": {"child": {"parent": "parent", "kind": "helper", "title": "调研", "created": 1}}
+    })).unwrap();
+    let spaces = super::workspaces::ensure(&s.hub).unwrap();
+    let mut value = spaces["value"].clone();
+    value["global"]["archivedSessionIds"] = json!(["parent"]);
+    let response: Value = reqwest::Client::new()
+        .post(format!("{}/api/v1/messaging/workbench/documents/workspaces", s.url))
+        .bearer_auth("admin-test")
+        .json(&json!({"expected_revision": spaces["revision"], "value": value}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert!(response.is_object(), "{response}");
+    assert_eq!(s.hub.store.document("session-lifecycle").unwrap()["value"]["sessions"]["child"]["state"], "done");
+}
