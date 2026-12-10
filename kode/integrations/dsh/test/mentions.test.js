@@ -396,7 +396,8 @@ test('end-to-end @ source prioritizes partners & remote machines, drills into re
   assert.ok(kodeSource.order < upstreamReference.order, 'partners & remote machines rank ahead of upstream reference')
   assert.equal(registeredUserTextRules[0]?.id, 'kode-ref')
   assert.ok(registeredSlots.some(s => s.opts.name === 'conversation.user.text.node' && s.opts.key === 'kode-ref'))
-  assert.ok(registeredSlots.some(s => s.opts.name === 'conversation.input.left' && s.opts.id === 'kode-mention-trigger'))
+  assert.ok(!registeredSlots.some(s => s.opts.name === 'conversation.input.left'), 'no @ mention button in the composer bar')
+  assert.ok(sources.some(s => s.name === 'kode-mentions'), 'typing @ still opens the full menu')
 
   // Top-level `@`
   const topKode = await kodeSource.candidates({ sessionId: 's1' }, { query: '' })
@@ -436,7 +437,8 @@ test('end-to-end @ source prioritizes partners & remote machines, drills into re
 test('built agent-client bundle includes mentions enhancement cleanly', async () => {
   const source = await readAgentClientSource()
   assert.match(source, /function installMentionsEnhancement\(ctx\)/)
-  assert.match(source, /kode-mention-trigger/)
+  assert.doesNotMatch(source, /kode-mention-trigger|MentionQuickButton/)
+  assert.match(source, /name: 'kode-mentions'/)
   assert.match(source, /kode-ref-chip/)
 })
 
