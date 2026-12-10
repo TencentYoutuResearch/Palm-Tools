@@ -619,6 +619,9 @@ test('third-party provider sessions use the real official loop while Kode sessio
 test('explicit Kode selection promotes only its blank official session without changing other sessions', async () => {
   const h = await host({ closeSession: async () => {} }, true)
   try {
+    const removed = []
+    h.ctx.on('session/disposed', session => h.ctx.emit('api-session/removed', session.id))
+    h.ctx.on('api-session/removed', id => removed.push(id))
     const official = await h.ctx.agents.create({sessionId:'blank-ui',agentOptions:{provider:'deepseek-official',model:'test'}})
     const thirdParty = await h.ctx.agents.create({sessionId:'third-party',agentOptions:{provider:'deepseek-official',model:'test'}})
     const selection={provider:'kode-agent-fixture',model:'fixture'}
@@ -627,7 +630,28 @@ test('explicit Kode selection promotes only its blank official session without c
     assert.equal(typeof promoted.selectModel,'function')
     assert.equal(h.ctx.agents.get(promoted.id),promoted)
     assert.equal(h.ctx.agents.get(thirdParty.agent.id),thirdParty.agent)
+    assert.deepEqual(removed, [], 'promotion must not relay api-session/removed and orphan client projection stores')
     await thirdParty.dispose()
+    assert.deepEqual(removed, ['third-party'], 'ordinary disposal still relays api-session/removed')
+  } finally { await h.ctx.fiber.dispose() }
+})
+
+test('editing a queued native message sets outcome canceled so official inbox projection records no stale claim', async () => {
+  const h = await host({ closeSession: async () => {}, async *stream() { await new Promise(() => {}) } }, true)
+  try {
+    const handle = await h.ctx.agents.create({ sessionId: 'queue-edit-claim', agentOptions: { provider: 'kode-agent-fixture', model: 'fixture' } })
+    const agent = handle.agent
+    const msg = { id: 'queued-1', role: 'user', source: { kind: 'user', rpcId: 'req-1' }, content: [{ type: 'text', text: 'before' }] }
+    agent.inbox.append('next-turn', msg)
+    assert.equal(agent.inbox.hasPending, true)
+    assert.equal(agent.inbox.replace('queued-1', { ...msg, content: [{ type: 'text', text: 'after' }] }), true)
+    const splice = agent.session.snapshotEvents().at(-1)
+    assert.equal(splice.type, 'agent/inbox/spliced')
+    assert.equal(splice.data.outcome, 'canceled')
+    const officialInbox = h.ctx.sessionProjections.stateOf(agent.session, 'inbox')
+    assert.deepEqual(officialInbox.claim.pending, [])
+    assert.equal(officialInbox.queues['next-turn'][0].content[0].text, 'after')
+    await handle.dispose()
   } finally { await h.ctx.fiber.dispose() }
 })
 

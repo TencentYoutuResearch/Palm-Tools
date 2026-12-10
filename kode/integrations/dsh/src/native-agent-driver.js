@@ -42,6 +42,7 @@ class Inbox {
   get state() { return this.agent.ctx.sessionProjections.stateOf(this.agent.session, 'kodeInbox') ?? inboxProjection.init() }
   get nextTurn() { return this.state['next-turn'] }
   get nextStep() { return this.state['next-step'] }
+  get hasPending() { return this.nextTurn.length > 0 || this.nextStep.length > 0 }
   splice(target, start, count, inserted, canceled = false) {
     const rows = this.state[target], index = start < 0 ? Math.max(0, rows.length + start) : Math.min(start, rows.length)
     const removed = rows.slice(index, index + count)
@@ -58,7 +59,7 @@ class Inbox {
   }
   append(target, message) { this.splice(target, this.state[target].length, 0, [message]) }
   prepend(target, message) { this.splice(target, 0, 0, [message]) }
-  replace(id, message) { for (const target of ['next-turn', 'next-step']) { const index = this.state[target].findIndex(row => row.id === id); if (index >= 0) { this.splice(target, index, 1, [message]); return true } } return false }
+  replace(id, message) { for (const target of ['next-turn', 'next-step']) { const index = this.state[target].findIndex(row => row.id === id); if (index >= 0) { this.splice(target, index, 1, [message], true); return true } } return false }
   remove(id) { for (const target of ['next-turn', 'next-step']) { const index = this.state[target].findIndex(row => row.id === id); if (index >= 0) { this.splice(target, index, 1, [], true); return true } } return false }
   clear() { for (const target of ['next-step', 'next-turn']) this.splice(target, 0, this.state[target].length, [], true) }
   claim(turn) {
@@ -178,8 +179,8 @@ export class NativeAgentDriver {
       if (event.type === 'user/message' && event.data.id === inputId) consumed = true
       if (event.type !== 'agent/inbox/spliced' || !queues[event.data.target]) continue
       const data = event.data
-      const prior = queues[data.target].splice(data.start, data.removedCount, ...data.inserted.map(m => m.id))
-      if (data.outcome === 'canceled' && prior.includes(inputId)) removed = true
+      const prior = queues[data.target].splice(data.start, data.removedCount ?? 0, ...data.inserted.map(m => m.id))
+      if (data.outcome === 'canceled' && prior.includes(inputId) && !data.inserted.some(m => m.id === inputId)) removed = true
     }
     if (removed && !consumed) {
       await this.ctx.sessions.flush(this.session)

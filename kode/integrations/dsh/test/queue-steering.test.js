@@ -57,3 +57,17 @@ test('other queue operations and idle agents retain upstream admission checks an
   f.dispose()
   assert.equal(f.controller.updateQueue, f.original)
 })
+
+test('hooks controller.commands.updateQueue so gateway-captured remote methods still use native steering validation', async () => {
+  const f = fixture(false)
+  f.dispose()
+  const commands = { calls: 0, async updateQueue() { this.calls++; return { upstream: true } } }
+  const controller = { commands, updateQueue(request) { return this.commands.updateQueue(request) } }
+  const captured = controller.updateQueue.bind(controller)
+  const dispose = installQueueSteering({ agents: { get: () => f.agent } }, controller)
+  await assert.rejects(captured(f.request), /不支持原生中途插入/)
+  assert.equal(commands.calls, 0)
+  dispose()
+  assert.deepEqual(await captured(f.request), { upstream: true })
+  assert.equal(commands.calls, 1)
+})

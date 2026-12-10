@@ -156,3 +156,11 @@ test('partner replies route local file URLs through Markdown file links', () => 
   assert.equal(scope.renderAssistantMarkdown([links, example, untouched].join('\n'), {}, null),
     ['[photo](/tmp/a%20b.jpg) [page](</tmp/my page.html>)', example, untouched].join('\n'))
 })
+
+test('[data-chat-aside] keeps inline-size containment so ui-session-panel can dock', () => {
+  const workbench = readFileSync(new URL('../packages/chat/workbench-ui.js', import.meta.url), 'utf8')
+  const builder = readFileSync(new URL('../scripts/build-chat.js', import.meta.url), 'utf8')
+  assert.match(source, /\[data-chat-aside\]\{[^}]*container-type:\s*inline-size/)
+  assert.match(workbench, /\[data-chat-aside\]\{[^}]*container-type:\s*inline-size/)
+  assert.match(builder, /\[data-chat-aside\]\s*\{[^}]*container-type:\s*inline-size/)
+})

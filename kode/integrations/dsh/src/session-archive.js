@@ -17,7 +17,7 @@ function loggedQueue(events) {
   const counts = { 'next-turn': 0, 'next-step': 0 }
   for (const event of events) {
     if (event.type !== 'agent/inbox/spliced' || !Object.hasOwn(counts, event.data?.target)) continue
-    counts[event.data.target] += event.data.inserted.length - event.data.removedCount
+    counts[event.data.target] += event.data.inserted.length - (event.data.removedCount ?? 0)
   }
   return Object.values(counts).some(count => count !== 0)
 }

@@ -25,7 +25,7 @@ export function createDeliveryTracker(agent, client) {
         const data = event.data
         queues[data.target].splice(
           data.start,
-          data.removedCount,
+          data.removedCount ?? 0,
           ...data.inserted.map((m) => m.id),
         )
       }

@@ -258,6 +258,21 @@ export class NativeAgentFactory {
   async release(id) { await this.byId.get(id)?.() }
   async close() { this.stopping = true; this.stop.abort(new Error('Agent runtime unplugged')); await Promise.allSettled([...this.pending]); await Promise.all([...this.live].map(dispose => dispose())) }
 }
+/** Track fork parentSource on SessionData created by DSH so createFromData knows native ownership. */
+function installForkParentTracking(sessionData) {
+  const service = sessionData?.[symbols.original] ?? sessionData
+  if (!service || typeof service.create !== 'function') return
+  const originalCreate = service.create
+  const wrappedCreate = async function(headerOrId, metaOrOptions, options) {
+    const parentSource = typeof headerOrId === 'string' ? options?.parentSource : metaOrOptions?.parentSource
+    const data = await originalCreate.call(this, headerOrId, metaOrOptions, options)
+    if (parentSource && data && typeof data === 'object') forkParents.set(data, parentSource)
+    return data
+  }
+  service.create = wrappedCreate
+  return () => { if (service.create === wrappedCreate) service.create = originalCreate }
+}
+
 /** Route only explicit Kode selections; other plugins retain the official factory. */
 export function installNativeFactoryRouting(ctx, native) {
   const upstream = ctx.agents.requireFactory().target
@@ -272,18 +287,31 @@ export function installNativeFactoryRouting(ctx, native) {
   const resumeWith = previous && previous.wrappedResumeWith === upstream.resumeWith ? previous.resumeWith : upstream.resumeWith
   const routing = upstream[routingKey] = { create, createFromData, resume, resumeWith }
   const persistence = ctx.sessionPersistence
-  const sessionDataService = ctx.get('sessionData')?.[symbols.original] ?? ctx.get('sessionData')
-  let restoreSessionDataCreate
-  if (sessionDataService && typeof sessionDataService.create === 'function') {
-    const originalCreate = sessionDataService.create
-    const wrappedCreate = async function(headerOrId, metaOrOptions, options) {
-      const parentSource = typeof headerOrId === 'string' ? options?.parentSource : metaOrOptions?.parentSource
-      const data = await originalCreate.call(this, headerOrId, metaOrOptions, options)
-      if (parentSource && data && typeof data === 'object') forkParents.set(data, parentSource)
-      return data
+  const promoting = new Set()
+  // Promoting swaps the blank official executor for NativeAgentDriver on the
+  // same sessionId. Suppress the transient api-session/removed relay only while
+  // a promotion is in flight so normal streaming/event dispatch has zero overhead
+  // and clients neither mark the Session removed ("会话不可用") nor drop its
+  // projection store (which would orphan live inbox/queue updates).
+  const eventsService = ctx.events?.[symbols.original] ?? ctx.events
+  let originalEmit, wrappedEmit
+  const restoreEventsEmit = () => {
+    if (wrappedEmit && eventsService?.emit === wrappedEmit) eventsService.emit = originalEmit
+    originalEmit = undefined
+    wrappedEmit = undefined
+  }
+  const retainEmitGuard = () => {
+    if (wrappedEmit || !eventsService || typeof eventsService.emit !== 'function') return
+    originalEmit = eventsService.emit
+    const baseEmit = originalEmit
+    wrappedEmit = function() {
+      const hasTarget = typeof arguments[0] !== 'string'
+      const name = hasTarget ? arguments[1] : arguments[0]
+      const sessionId = hasTarget ? arguments[2] : arguments[1]
+      if (name === 'api-session/removed' && promoting.has(sessionId)) return
+      return baseEmit.apply(this, arguments)
     }
-    sessionDataService.create = wrappedCreate
-    restoreSessionDataCreate = () => { if (sessionDataService.create === wrappedCreate) sessionDataService.create = originalCreate }
+    eventsService.emit = wrappedEmit
   }
   const nativeIds = new Set(Object.keys(ctx.kodeAgents.profiles?.bindings ?? {}))
   const nativeUnavailable = () => new Error('Kode 原生 Agent 执行器正在重载，请稍后重试；为保护历史，不会改用普通 dsh 执行器。')
@@ -294,9 +322,20 @@ export function installNativeFactoryRouting(ctx, native) {
     if (!record || record.handle.agent !== agent) throw new Error('请新建会话后选择 Kode Agent。')
     const boundary = ctx.sessionProjections.stateOf(agent.session, 'turnBoundary')
     if (agent.status !== 'idle' || boundary?.lastTurn > 0 || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error('已有运行历史的会话不能更换执行器，请新建会话。')
-    await record.handle.dispose()
-    const opened = await native.resume(record.owner, { resumeSessionId: agent.id, agentOptions: selection, setup: async (_scope, driver) => { driver.session.append('agent-preset/selected', {agentPreset:'kode-native'}) } })
-    return opened.agent
+    await ctx.sessions.flush(agent.session).catch(() => {})
+    if (promoting.size === 0) retainEmitGuard()
+    promoting.add(agent.id)
+    let resumed = false
+    try {
+      await record.handle.dispose()
+      const opened = await native.resume(record.owner, { resumeSessionId: agent.id, agentOptions: selection, setup: async (_scope, driver) => { driver.session.append('agent-preset/selected', {agentPreset:'kode-native'}) } })
+      resumed = true
+      return opened.agent
+    } finally {
+      promoting.delete(agent.id)
+      if (promoting.size === 0) restoreEventsEmit()
+      if (!resumed && !ctx.sessions.get(agent.id)) ctx.emit('api-session/removed', agent.id)
+    }
   }
   const remember = (owner, handle) => { officialHandles.set(handle.agent.id, {owner,handle}); return handle }
   const forkOwns = (options, checkBinding = true) => {
@@ -393,7 +432,7 @@ export function installNativeFactoryRouting(ctx, native) {
   }
   if (resumeWith) upstream.resumeWith = routing.wrappedResumeWith = resumeWithRouter
   return () => {
-    restoreSessionDataCreate?.()
+    restoreEventsEmit?.()
     if (upstream.createAgent === createRouter) upstream.createAgent = routing.wrappedCreate = function(owner, options) {
       const inherited = forkOwns(options, false)
       if (nativeIds.has(options.sessionId) || inherited === true || inherited === undefined && (options.agentOptions?.provider?.startsWith('kode-agent-') || !options.agentOptions?.provider && options.meta?.agentPreset === 'kode-native')) throw nativeUnavailable()
@@ -445,16 +484,17 @@ export async function apply(ctx) {
   const loop = ctx.agentLoop[symbols.original] ?? ctx.agentLoop
   await loop.ctx?.fiber.await?.()
   ctx.effect(() => installNativeFactoryRouting(ctx, delegate), 'kode.native-routing')
+  ctx.inject(['sessionData'], scope => scope.effect(() => installForkParentTracking(scope.sessionData), 'kode.native-fork-parents'))
   ctx.effect(() => () => readiness.reject(new Error('Native executor initialization disposed')), 'kode.native-readiness')
   // Keep disposal rejection observed even if no caller has awaited readiness.
   void factory.ready.catch(() => {})
-  ctx.inject(['sessionController'], scope => scope.effect(() => installQueueSteering(scope, scope.sessionController), 'kode.queue-steering'))
   const unregisterPreset = await ctx.agentPresets.register({ id: 'kode-native', name: '外部 Agent', description: '由所选 Agent 负责模型、指令和工具执行。', plugins: [] })
   ctx.effect(() => unregisterPreset, 'kode.native-preset')
   ctx.inject(['sessionController'], async scope => {
     const controller = scope.sessionController
-    // The async controller initializes its Agent helper after service publication.
-    if (!controller.agents) await controller.ctx?.fiber.await?.()
+    // The async controller initializes its Agent and command helpers after service publication.
+    if (!controller.agents || !controller.commands) await controller.ctx?.fiber.await?.()
+    scope.effect(() => installQueueSteering(scope, controller), 'kode.queue-steering')
     scope.effect(() => installInitialAgentSelection(ctx.kodeAgents, controller), 'kode.initial-agent-selection')
     scope.effect(() => installObservedNativePreset(scope, controller), 'kode.native-observed-preset')
   })

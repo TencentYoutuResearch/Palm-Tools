@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Session } from '@deepseek-ai/dsh-session-store'
+import { createTestSession } from './session-fixture.js'
 import { isolatedHub } from './support/isolated-hub.js'
 import { AgentProfiles, profileRoute } from '../src/agent-profiles.js'
 import { AgentRuntimeAdapter } from '../src/agent-runtime.js'
@@ -37,7 +37,7 @@ for (const type of ['codex', 'antigravity']) test(`${type} reads saved delegatio
   })
   const makeAgent = (id, title) => {
     const inbox = []
-    const session = Session.create(id, [], { ...Session.create(id).header, cwd: hub.root, ...(title ? { title } : {}) })
+    const session = createTestSession(id, [], { ...createTestSession(id).header, cwd: hub.root, ...(title ? { title } : {}) })
     const agent = { id, inbox, turn: 0, get events() { return session.snapshotEvents() }, tools: new Map(), session,
       followup(message) {
         agent.session.append('agent/inbox/spliced', { target: 'next-turn', start: inbox.length, removedCount: 0, inserted: [message] })
