@@ -32,7 +32,8 @@
     const sessionIds = new Set(childSessions.map(session => String(session.id)))
     const rows = [
       ...childSessions.map(session => ({ key: `session:${session.id}`, type: 'session', id: session.id, title: session.title || '未命名会话', kind: session.child_kind ?? 'helper',
-        status: sessionEntryStatus(session), started_at: session.started_at, updated_at: session.updated_at, childSessionId: session.id })),
+        status: sessionEntryStatus(session), started_at: session.started_at, updated_at: session.updated_at,
+        last_active_at: session.last_active_at, archived: session.archived, recent_floor: session.recent_floor, childSessionId: session.id })),
       ...subagents.filter(child => child?.id && !(child.child_session_id != null && sessionIds.has(String(child.child_session_id))))
         .map(child => ({ key: `agent:${child.id}`, type: child.child_session_id != null ? 'session' : 'subagent', id: child.id, title: child.title || 'Subagent', kind: child.kind ?? 'agent',
           status: subagentStatusLabels[child.status] ? child.status : 'working', model: child.model, started_at: child.started_at, updated_at: child.updated_at,
@@ -53,12 +54,17 @@
    * Without both boundaries the dock keeps showing everything rather than
    * dropping live children defensively.
    */
-  function recentTurnChildren(children, turnOutline) {
+  function recentTurnChildren(children, turnOutline, childSessions = []) {
     const turns = Array.isArray(turnOutline) ? turnOutline : Array.isArray(turnOutline?.turns) ? turnOutline.turns : []
     const seqs = turns.map(turn => Number(turn?.seq)).filter(Number.isFinite)
     const rows = Object.values(children ?? {})
     const seqAware = rows.some(child => Number.isFinite(child?.startSeq))
-    if (seqs.length < 2 || !seqAware) return { children, timeFloor: undefined }
+    // The bridge projects the parent's previous-turn start from the durable
+    // runtime log, so child sessions have a turn boundary even when the CLI
+    // has no in-process Subagent to supply `startSeq`.
+    const linkFloor = Math.max(0, ...childSessions.map(row => Number(row?.recent_floor)).filter(Number.isFinite))
+    const floorFor = starts => Math.max(starts.length ? Math.min(...starts) : 0, linkFloor) || undefined
+    if (seqs.length < 2 || !seqAware) return { children, timeFloor: linkFloor || undefined }
     const floorSeq = seqs.at(-2)
     const visible = Object.fromEntries(Object.entries(children ?? {}).filter(([, child]) =>
       Number(child.startSeq) >= floorSeq || isActiveSubagentStatus(child.status)))
@@ -66,7 +72,7 @@
     // child is kept as a live exception and must not widen the window.
     const starts = Object.values(visible).filter(child => Number(child.startSeq) >= floorSeq)
       .map(child => Number(child.startedAt)).filter(Number.isFinite)
-    return { children: visible, timeFloor: starts.length ? Math.min(...starts) : 0 }
+    return { children: visible, timeFloor: floorFor(starts) }
   }
   const isActiveSubagentStatus = status => status === 'running' || status === 'awaiting'
 
@@ -80,9 +86,11 @@
     return hours ? `${hours}h ${minutes}m` : minutes ? `${minutes}m ${seconds}s` : `${seconds}s`
   }
   function entryElapsed(entry, now) {
-    if (!Number.isFinite(entry.started_at)) return ''
-    const end = isActiveEntry(entry) ? now : Number.isFinite(entry.updated_at) ? entry.updated_at : now
-    return formatSubagentElapsed(end - entry.started_at)
+    if (!Number.isFinite(entry.started_at) || entry.started_at <= 0) return '—'
+    const last = Number.isFinite(entry.last_active_at) ? entry.last_active_at : entry.updated_at
+    const end = isActiveEntry(entry) ? now : (Number.isFinite(last) && last > 0 ? last : undefined)
+    if (!Number.isFinite(end)) return '—'
+    return formatSubagentElapsed(Math.max(0, end - entry.started_at))
   }
   function SubagentDetails({ entry, onClose }) {
     return h(Modal, { open: true, title: entry.title, closeLabel: '关闭', onClose, className: 'kode-subagent-dialog' },
@@ -130,7 +138,7 @@
             h('span', { className: 'kode-subagents-icon', 'aria-hidden': true }, h(entry.type === 'session' ? IconAgentPresetOutlineRegular : IconUsersOutlineRegular, { size: 16 })),
             h('span', { className: 'kode-subagents-text' },
               h('strong', null, entry.title),
-              h('small', null, `${entryKindLabel(entry)} · ${subagentStatusLabels[entry.status]}`)),
+              h('small', null, `${kodeT(entryKindLabel(entry))} · ${kodeT(subagentStatusLabels[entry.status])}`)),
             h('span', { className: 'kode-subagents-time' }, entryElapsed(entry, now)),
             isActiveEntry(entry) ? h(IconLoadingOutlineRegular, { size: 14, className: 'kode-subagents-spinner', 'aria-hidden': true })
               : entry.status === 'failed' ? h(IconWarningOutlineRegular, { size: 14, 'aria-hidden': true }) : h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true }),
@@ -163,7 +171,7 @@
   }
   function LocalSubagentsPill({ sessionId, sessions, useProjection }) {
     const children = useProjection?.('kodeNativeSubagents')
-    const scoped = recentTurnChildren(children, useProjection?.('turnOutline'))
+    const scoped = recentTurnChildren(children, useProjection?.('turnOutline'), sessionTreeStore.links)
     const [links, setLinks] = useState(sessionTreeStore.links)
     const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
     const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? (() => emptyLiveSessions))?.byId ?? {}
@@ -189,18 +197,25 @@
         || (link.status === 'busy' && statusState?.running !== false && liveSession?.running !== false)
       )
       const status = awaiting ? 'waiting' : running ? 'busy' : link.status === 'failed' ? 'failed' : 'idle'
-      const updatedAt = Number.isFinite(row?.updatedAt) ? row.updatedAt : link.updated_at
       return {
         id: link.child,
         title: row?.title ?? row?.projections?.values?.title ?? link.title,
         child_kind: link.kind,
         status,
-        started_at: link.created,
-        updated_at: updatedAt,
+        // `created`/`updatedAt` are link and directory times, not activity.
+        started_at: link.started_at,
+        last_active_at: link.last_active_at,
+        archived: link.archived === true,
+        recent_floor: link.recent_floor,
       }
     })
-    const visibleSessions = scoped.timeFloor === undefined ? childSessions : childSessions.filter(row =>
-      row.status === 'busy' || row.status === 'waiting' || Number(row.started_at) >= scoped.timeFloor)
+    const visibleSessions = childSessions.filter(row => {
+      if (row.archived) return false
+      // Running children are never hidden by the recent-turn window.
+      if (row.status === 'busy' || row.status === 'waiting') return true
+      if (scoped.timeFloor === undefined) return true
+      return !Number.isFinite(row.started_at) || row.started_at >= scoped.timeFloor
+    })
     const entries = subagentEntries({ childSessions: visibleSessions, subagents: standardNativeSubagents(scoped.children) })
     return h(SubagentsPill, { entries, onOpenSession: id => void avatarContext?.get('uiWorkspace')?.openSession(id) })
   }

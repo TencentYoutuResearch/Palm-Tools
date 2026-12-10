@@ -27,6 +27,11 @@ export type ChildSession = {
   updated_at?: number
   parent_session_id?: number | null
   child_kind?: string | null
+  /** Shared child-session view projected by the bridge from runtime events. */
+  child_started_at?: number
+  child_last_active_at?: number
+  child_recent_floor?: number
+  child_archived?: boolean
 }
 export type SubagentEntry = {
   key: string
@@ -37,6 +42,8 @@ export type SubagentEntry = {
   model?: string
   startedAt?: number
   updatedAt?: number
+  lastActiveAt?: number
+  recentFloor?: number
   prompt?: string
   output?: string
   childSessionId?: number
@@ -66,8 +73,9 @@ export function subagentEntries(childSessions: ChildSession[], subagents: Subage
       title: row.title?.trim() || `#${row.id}`,
       kind: row.child_kind || 'helper',
       status: sessionStatus(row),
-      startedAt: row.started_at,
-      updatedAt: row.updated_at,
+      startedAt: row.child_started_at ?? row.started_at,
+      lastActiveAt: row.child_last_active_at ?? row.updated_at,
+      recentFloor: row.child_recent_floor,
       childSessionId: row.id,
     })),
     ...subagents
@@ -81,6 +89,7 @@ export function subagentEntries(childSessions: ChildSession[], subagents: Subage
         model: child.model,
         startedAt: child.started_at,
         updatedAt: child.updated_at,
+        lastActiveAt: child.updated_at,
         prompt: child.prompt,
         output: child.output,
         childSessionId: child.child_session_id ?? undefined,
@@ -98,9 +107,30 @@ export function formatSubagentElapsed(ms: number): string {
 }
 
 export function entryElapsed(entry: SubagentEntry, now: number): string {
-  if (!Number.isFinite(entry.startedAt)) return ''
-  const end = isActiveEntry(entry) ? now : Number.isFinite(entry.updatedAt) ? entry.updatedAt! : now
-  return formatSubagentElapsed(end - entry.startedAt!)
+  if (!Number.isFinite(entry.startedAt) || entry.startedAt! <= 0) return '—'
+  const last = Number.isFinite(entry.lastActiveAt) ? entry.lastActiveAt! : entry.updatedAt
+  const end = isActiveEntry(entry) ? now : (Number.isFinite(last) && last! > 0 ? last! : undefined)
+  if (!Number.isFinite(end)) return '—'
+  return formatSubagentElapsed(Math.max(0, end! - entry.startedAt!))
+}
+
+/**
+ * The dock covers the current and previous turn only: archived children are
+ * hidden everywhere, and a child older than the shared recent-turn floor is
+ * left to the session panel. Running children are never hidden by the window.
+ * All three clients use the same `child_*` projection fields from the bridge.
+ */
+export function visibleChildSessions<T extends ChildSession>(children: T[], now?: number): T[] {
+  void now
+  const floor = Math.max(0, ...children.map((row) => Number(row.child_recent_floor)).filter(Number.isFinite))
+  return children.filter((row) => {
+    if (row.child_archived === true) return false
+    const status = sessionStatus(row)
+    if (status === 'working' || status === 'waiting') return true
+    if (floor <= 0) return true
+    const started = Number(row.child_started_at ?? row.started_at)
+    return !Number.isFinite(started) || started >= floor
+  })
 }
 
 type ToolEvent = { type: string; ts: number; payload: Record<string, any> }

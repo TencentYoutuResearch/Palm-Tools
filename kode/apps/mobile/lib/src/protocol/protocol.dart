@@ -326,6 +326,14 @@ class SessionDto {
   final String? childKind;
   final Map<String, dynamic>? attention;
 
+  /// Shared child-session projection from the bridge: real activity from the
+  /// durable runtime log, archive state and the recent-turn floor. Clients must
+  /// not derive duration or the turn window from directory/link times.
+  final int? childStartedAt;
+  final int? childLastActiveAt;
+  final int? childRecentFloor;
+  final bool childArchived;
+
   /// Children this session's Agent runs in-process.
   final List<SubagentDto> subagents;
 
@@ -357,6 +365,10 @@ class SessionDto {
     this.parentSessionId,
     this.childKind,
     this.attention,
+    this.childStartedAt,
+    this.childLastActiveAt,
+    this.childRecentFloor,
+    this.childArchived = false,
     this.subagents = const [],
   });
 
@@ -392,6 +404,10 @@ class SessionDto {
     attention: j['attention'] is Map
         ? Map<String, dynamic>.from(j['attention'] as Map)
         : null,
+    childStartedAt: (j['child_started_at'] as num?)?.toInt(),
+    childLastActiveAt: (j['child_last_active_at'] as num?)?.toInt(),
+    childRecentFloor: (j['child_recent_floor'] as num?)?.toInt(),
+    childArchived: j['child_archived'] == true,
     subagents: SubagentDto.listFrom(j['subagents']),
   );
 
@@ -428,6 +444,10 @@ class SessionDto {
     parentSessionId: parentSessionId,
     childKind: childKind,
     attention: attention,
+    childStartedAt: childStartedAt,
+    childLastActiveAt: childLastActiveAt,
+    childRecentFloor: childRecentFloor,
+    childArchived: childArchived,
     subagents: subagents,
   );
 }

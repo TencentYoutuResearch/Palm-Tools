@@ -201,8 +201,8 @@ test('local dock renders separate pills for Kode child sessions and CLI subagent
   const source = await readAgentClientSource()
   const h = createHarness({
     links: [
-      { child: 'session-helper', parent: 'session-main', kind: 'helper', title: 'Trace audio', created: Date.now() - 65000 },
-      { child: 'session-done', parent: 'session-main', kind: 'subtask', title: 'Old task', created: 1000, updated_at: 6000 },
+      { child: 'session-helper', parent: 'session-main', kind: 'helper', title: 'Trace audio', created: Date.now() - 65000, started_at: Date.now() - 65000 },
+      { child: 'session-done', parent: 'session-main', kind: 'subtask', title: 'Old task', created: 1000, updated_at: 6000, started_at: 1000, last_active_at: 6000 },
       { child: 'session-elsewhere', parent: 'session-other', kind: 'watch', title: 'Not mine', created: 1 },
     ],
     localSessions: { 'session-helper': { title: '追踪音效延迟' } },
@@ -395,9 +395,9 @@ test('the dock covers only the current and previous user turns; older children s
   const source = await readAgentClientSource()
   const h = createHarness({
     links: [
-      { child: 'session-old', parent: 'session-main', kind: 'subtask', title: 'Old task', created: 900 },
-      { child: 'session-prev', parent: 'session-main', kind: 'subtask', title: 'Prev task', created: 2100 },
-      { child: 'session-current', parent: 'session-main', kind: 'helper', title: 'Current task', created: 3100 },
+      { child: 'session-old', parent: 'session-main', kind: 'subtask', title: 'Old task', created: 900, started_at: 900, last_active_at: 1500 },
+      { child: 'session-prev', parent: 'session-main', kind: 'subtask', title: 'Prev task', created: 2100, started_at: 2100, last_active_at: 2500 },
+      { child: 'session-current', parent: 'session-main', kind: 'helper', title: 'Current task', created: 3100, started_at: 3100, last_active_at: 3200 },
     ],
   })
   await h.mount(source)
@@ -432,4 +432,63 @@ test('the dock covers only the current and previous user turns; older children s
   h.resetRender(() => expand(dock.component(unscoped)))
   tree = h.render(() => expand(dock.component(unscoped)))
   assert.match(collectText(findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]), /3 子会话 · 2\/4 Subagent/)
+})
+
+test('child sessions obey turn boundaries without CLI Subagents, hide archived ones and keep running holdovers', async () => {
+  const source = await readAgentClientSource()
+  const h = createHarness({
+    links: [
+      { child: 'old', parent: 'session-main', kind: 'subtask', title: 'Old task', created: 900, started_at: 900, last_active_at: 1500, recent_floor: 2000 },
+      { child: 'prev', parent: 'session-main', kind: 'subtask', title: 'Prev task', created: 2100, started_at: 2100, last_active_at: 2500, recent_floor: 2000 },
+      { child: 'current', parent: 'session-main', kind: 'helper', title: 'Current task', created: 3100, started_at: 3100, last_active_at: 3200, recent_floor: 2000 },
+      { child: 'archived', parent: 'session-main', kind: 'helper', title: 'Archived task', created: 3300, started_at: 3300, last_active_at: 3400, recent_floor: 2000, archived: true },
+      { child: 'old-running', parent: 'session-main', kind: 'helper', title: 'Still working', created: 800, started_at: 800, recent_floor: 2000 },
+    ],
+    running: { 'old-running': { running: true } },
+  })
+  await h.mount(source)
+  const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
+  const props = { sessionId: 'session-main', sessions: h.ctx.sessions,
+    useProjection: key => key === 'turnOutline' ? [{ turn: 1, seq: 10 }, { turn: 2, seq: 100 }, { turn: 3, seq: 200 }] : undefined }
+  h.resetRender(() => expand(dock.component(props)))
+  await tick()
+  let tree = h.render(() => expand(dock.component(props)))
+  const pill = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
+  assert.match(collectText(pill), /1\/3 子会话/, 'no CLI subagent is needed for the turn window')
+  assert.match(pill.props['aria-label'], /1\/3 个子会话运行中/)
+  pill.props.onClick()
+  tree = h.render(() => expand(dock.component(props)))
+  const text = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row').map(collectText).join(' | ')
+  assert.doesNotMatch(text, /Old task|Archived task/, 'old and archived children stay out of the dock')
+  assert.match(text, /Still working/, 'an older still-running child is never hidden')
+  assert.match(text, /Prev task/); assert.match(text, /Current task/)
+})
+
+test('missing real activity shows an em dash instead of a zero-second duration', async () => {
+  const source = await readAgentClientSource()
+  const h = createHarness({
+    links: [{ child: 'unknown-activity', parent: 'session-main', kind: 'helper', title: 'No activity', created: 1000, updated_at: 6000 }],
+  })
+  await h.mount(source)
+  const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
+  const props = { sessionId: 'session-main', sessions: h.ctx.sessions, useProjection: () => undefined }
+  h.resetRender(() => expand(dock.component(props)))
+  await tick()
+  let tree = h.render(() => expand(dock.component(props)))
+  findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0].props.onClick()
+  tree = h.render(() => expand(dock.component(props)))
+  const row = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')[0]
+  assert.match(collectText(row), /No activity[\s\S]*—/)
+  assert.doesNotMatch(collectText(row), /0s/)
+})
+
+test('sessionTreeLinks exports the shared child activity and archive projection', () => {
+  const doc = { links: { 'dsh-1': { parent: 'main-1', kind: 'helper', title: 'Trace', created: 100 } } }
+  const links = sessionTreeLinks(doc, {
+    controllerItems: [{ sessionId: 'dsh-1', updatedAt: 5000 }],
+    runtimeSessions: [{ runtime: 'dsh', runtime_session_id: 'dsh-1', child_started_at: 1000, child_last_active_at: 4500,
+      child_recent_floor: 2000, child_archived: true }],
+  })
+  assert.deepEqual(links, [{ child: 'dsh-1', parent: 'main-1', kind: 'helper', title: 'Trace', created: 100,
+    status: 'idle', updated_at: 5000, started_at: 1000, last_active_at: 4500, recent_floor: 2000, archived: true }])
 })
