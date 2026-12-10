@@ -153,3 +153,81 @@ test('a right arrow clears stale recall state and restores a draft changed by ca
   updates.forEach(fn => fn())
   assert.deepEqual(drafts, [])
 })
+
+test('arrow control/PUA keys and beforeinput never insert tofu glyphs into the composer', () => {
+  const listeners = {}, updates = [], drafts = [], inserted = [], moves = []
+  const scope = load()
+  scope.clearTimeout = () => {}
+  scope.document = { addEventListener: (type, fn) => { listeners[type] = fn }, removeEventListener() {} }
+  scope.useEffect = fn => fn()
+  const selection = { modify: (...args) => moves.push(args) }
+  const root = { contains: () => true, setAttribute() {}, removeAttribute() {}, ownerDocument: { defaultView: { getSelection: () => selection } } }
+  const keyboard = {
+    snapshot: { phase: 'plain', draft: '来' }, caretSpan: () => ({ start: 1, end: 1 }),
+    editor: { getRootElement: () => root, registerUpdateListener: fn => { updates.push(fn); return () => {} }, isComposing: () => false },
+    arbitrate: () => 'pass', submit() {}, steerQueue() {},
+  }
+  scope.ComposerRecall({
+    native: 'bar', keyboard, sessionId: 's1',
+    inputActions: {
+      setDraft: text => drafts.push(text),
+      captureInsertion: () => ({ start: 1, end: 1, draftRev: 1 }),
+      insertText: (text, span) => { inserted.push([text, span]); return true },
+    },
+    useChat: select => select({ nodes: { values: () => [] } }),
+  })
+
+  // Legacy Carbon 0x1D and Apple PUA U+F703 right arrows are intercepted and move the caret.
+  for (const key of ['\u001d', '\uF703']) {
+    let prevented = false, stopped = false
+    listeners.keydown({
+      key, code: 'ArrowRight', keyCode: 39, target: root,
+      preventDefault: () => { prevented = true },
+      stopImmediatePropagation: () => { stopped = true },
+    })
+    assert.equal(prevented, true, `${key.codePointAt(0).toString(16)} keydown prevented`)
+    assert.equal(stopped, true)
+  }
+  assert.deepEqual(moves, [['move', 'forward', 'character'], ['move', 'forward', 'character']])
+
+  // Late beforeinput carrying 0x1D / U+F703 is canceled; normal text and whitespace pass.
+  for (const data of ['\u001d', '\uF703']) {
+    let prevented = false, stopped = false
+    listeners.beforeinput({
+      inputType: 'insertText', data, target: root,
+      preventDefault: () => { prevented = true },
+      stopImmediatePropagation: () => { stopped = true },
+    })
+    assert.equal(prevented, true)
+    assert.equal(stopped, true)
+  }
+  let normalPrevented = false
+  listeners.beforeinput({ inputType: 'insertText', data: '来\n\t', target: root, preventDefault: () => { normalPrevented = true } })
+  assert.equal(normalPrevented, false)
+
+  // Mixed payload strips only control/PUA chars and inserts the clean text.
+  let mixedPrevented = false
+  listeners.beforeinput({
+    inputType: 'insertText', data: '好\u001d', target: root,
+    preventDefault: () => { mixedPrevented = true },
+    stopImmediatePropagation() {},
+  })
+  assert.equal(mixedPrevented, true)
+  assert.deepEqual(inserted, [['好', { start: 1, end: 1, draftRev: 1 }]])
+
+  // Non-arrow keydown / compositionstart disarms rightGuard so real typing is preserved.
+  listeners.keydown({ key: 'ArrowRight', target: root })
+  listeners.keydown({ key: 'a', target: root })
+  keyboard.snapshot = { phase: 'plain', draft: '来a' }
+  updates.forEach(fn => fn())
+  assert.deepEqual(drafts, [])
+
+  // Any control/PUA character slipping into a plain draft is stripped on update; claimed drafts are untouched.
+  keyboard.snapshot = { phase: 'plain', draft: '来\u001d\uF703' }
+  updates.forEach(fn => fn())
+  assert.deepEqual(drafts, ['来'])
+  drafts.length = 0
+  keyboard.snapshot = { phase: 'claimed', draft: '/cmd \u001d' }
+  updates.forEach(fn => fn())
+  assert.deepEqual(drafts, [])
+})
