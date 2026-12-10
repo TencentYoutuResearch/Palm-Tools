@@ -1801,3 +1801,38 @@ async fn dsh_created_children_are_linked_in_the_shared_store() {
     assert_eq!(tree["value"]["links"]["session-subtask"]["parent"], "session-bot-main", "{tree}");
     assert_eq!(tree["value"]["links"].as_object().unwrap().len(), 3, "one row per child: {tree}");
 }
+
+/// An archived/released session's process exit is housekeeping. The `关注`
+/// watch on `session.exited` must stay quiet for it, but still fire for a
+/// genuine user/CLI exit.
+#[tokio::test]
+async fn lifecycle_exits_do_not_notify_watches_but_real_exits_do() {
+    let s = server().await;
+    let work = tempfile::tempdir().unwrap();
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
+    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    watches(&s, json!({"action":"upsert","bot":kit_id,"spec":{"name":"Endings","on":{"topic":"session.exited"},"do":"Report the ending.","policy":{"coalesce_secs":0,"notify":"never"}}})).await;
+    let id = 7u64;
+    // `release_processes` → delete_session_with_reason emits this on the bus,
+    // then the GUI publishes the exited DTO as `session.updated`.
+    s.ctx.bus.emit(crate::EventEnvelope::new(id, "session.exited",
+        json!({"exit_code":null,"reason":"lifecycle"})));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    s.ctx.bus.emit(crate::EventEnvelope::new(id, "session.updated", json!({"status":"exited"})));
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    let quiet: Value = reqwest::Client::new()
+        .get(format!("{}/api/v1/messaging/workbench/watches", s.url)).bearer_auth(ADMIN)
+        .send().await.unwrap().json().await.unwrap();
+    assert!(quiet["runs"].as_array().unwrap().is_empty(), "a lifecycle release must not notify: {quiet}");
+    let events = s.hub.ext.store.events(0, None, None, 100).unwrap();
+    assert!(!events.iter().any(|e| e.kind == "session.exited"), "no exit event is derived: {events:?}");
+
+    s.hub.ext.append(id, "session.exited", json!({"title":"Commit Code","cwd":"/w"})).unwrap();
+    let view = until(&s, "the real exit to wake the watch", |v| {
+        v["runs"].as_array().unwrap().iter().any(|r| r["trigger"]["events"].as_array().unwrap().iter()
+            .any(|e| e["topic"] == "session.exited"))
+    }).await;
+    assert_eq!(view["runs"].as_array().unwrap().len(), 1, "{view}");
+    assert!(view["runs"][0]["trigger"]["events"].as_array().unwrap().iter()
+        .any(|e| e["summary"].as_str().unwrap_or_default().contains("会话「Commit Code」结束了")), "{view}");
+}

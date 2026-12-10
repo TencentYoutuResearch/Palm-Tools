@@ -310,6 +310,12 @@ async fn follow(hub: &Arc<Hub>, state: &mut Dispatcher, cursor: &mut u64) -> any
 }
 
 fn observe(hub: &Hub, state: &mut Dispatcher, session: u64, topic: &str, payload: &Value) {
+    // Defense in depth: legacy ext_events rows, or a projector on an older
+    // build, may still carry a lifecycle exit. Skip it before task/relay
+    // observers can turn it into a message to the bot's main conversation.
+    if super::watch_spec::is_lifecycle_exit(topic, payload) {
+        return;
+    }
     let gateway = &hub.ext;
     let payload = if session == 0 {
         payload.clone()

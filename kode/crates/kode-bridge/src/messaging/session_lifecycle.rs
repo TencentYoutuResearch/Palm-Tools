@@ -1661,7 +1661,9 @@ pub async fn release_processes(ctx: &std::sync::Arc<crate::Ctx>, effects: &[Valu
             .and_then(|n| n.parse::<u64>().ok());
         let Some(id) = id else { continue };
         let request_id = format!("lifecycle.release.{id}");
-        let result = ctx.runtimes.command_direct(id, "release", json!({}), &request_id).await;
+        // The reason travels through the runtime command mailbox so the exit
+        // event can be told apart from a user closing a session.
+        let result = ctx.runtimes.command_direct(id, "release", json!({"reason": "lifecycle"}), &request_id).await;
         results.push(match result {
             Ok(value) => json!({"session_id":effect["session_id"],"released":true,"result":value}),
             Err(error) => json!({"session_id":effect["session_id"],"released":false,"error":error.to_string()}),

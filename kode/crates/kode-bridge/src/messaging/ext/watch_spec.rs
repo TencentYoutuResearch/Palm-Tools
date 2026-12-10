@@ -144,6 +144,12 @@ pub fn glob(pattern: &str, text: &str) -> bool {
     go(&p, &t)
 }
 
+/// Exits caused by the lifecycle archive/release pass are housekeeping, not
+/// news: they must not wake a `关注` watch or post to the bot's main session.
+pub fn is_lifecycle_exit(topic: &str, payload: &Value) -> bool {
+    topic == "session.exited" && payload["reason"] == "lifecycle"
+}
+
 /// A short line describing an event for the run's instructions.
 pub fn describe(topic: &str, payload: &Value) -> String {
     let field = |key: &str| payload[key].as_str().unwrap_or_default().to_owned();
@@ -207,6 +213,16 @@ mod tests {
         assert!(!s.matches("session.turn_completed", &json!({"cwd":"/w/repository","labels":["crew:lead"]})), "a workspace is not a string prefix");
         let any = spec(json!({"topic":"kode.team/mention"}));
         assert!(any.matches("kode.team/mention", &json!({})));
+    }
+
+    #[test]
+    fn lifecycle_exits_are_ignored_but_real_exits_are_not() {
+        assert!(is_lifecycle_exit("session.exited", &json!({"reason":"lifecycle"})));
+        assert!(!is_lifecycle_exit("session.exited", &json!({"reason":"deleted_by_api"})));
+        assert!(!is_lifecycle_exit("session.exited", &json!({})));
+        assert!(!is_lifecycle_exit("session.turn_completed", &json!({"reason":"lifecycle"})));
+        let watch = spec(json!({"topic":"session.exited"}));
+        assert!(watch.matches("session.exited", &json!({"title":"Real","cwd":"/w"})), "a real exit still notifies");
     }
 
     #[test]

@@ -1776,6 +1776,12 @@ async fn get_session(
 /// Stop a session and publish `session.exited`. Shared by the local DELETE
 /// route and the desktop handler for a mobile delete command.
 pub fn delete_session(ctx: &Ctx, id: SessionId) -> Result<(), String> {
+    delete_session_with_reason(ctx, id, None)
+}
+
+/// `reason` lets the extension projector suppress exits caused by lifecycle
+/// archiving while keeping real user/CLI exits visible to watches.
+pub fn delete_session_with_reason(ctx: &Ctx, id: SessionId, reason: Option<&str>) -> Result<(), String> {
     ctx.acp.remove(id);
     let Some(session) = ctx.sessions.lock().remove(&id) else {
         return Err(format!("session {id}"));
@@ -1786,7 +1792,7 @@ pub fn delete_session(ctx: &Ctx, id: SessionId) -> Result<(), String> {
     ctx.bus.emit(EventEnvelope::new(
         id,
         "session.exited",
-        json!({ "exit_code": null, "reason": "deleted_by_api" }),
+        json!({ "exit_code": null, "reason": reason.unwrap_or("deleted_by_api") }),
     ));
     Ok(())
 }

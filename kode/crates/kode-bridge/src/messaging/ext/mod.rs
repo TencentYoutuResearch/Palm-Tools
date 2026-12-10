@@ -925,6 +925,9 @@ pub(super) fn spawn_projector(hub: Arc<Hub>) {
             drop(ctx);
             tokio::select! {
                 received = bus.recv() => match received {
+                    Ok(event) if event.r#type == "session.exited" && event.payload["reason"] == "lifecycle" => {
+                        machine.suppress_exit(event.session_id);
+                    }
                     Ok(event) if event.r#type == "session.updated" && event.payload["status"] == "exited" => {
                         for (id, kind, payload) in machine.exit(event.session_id) {
                             if let Err(e) = gateway.append(id, kind, payload) {

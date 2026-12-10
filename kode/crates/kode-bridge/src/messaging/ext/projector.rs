@@ -21,6 +21,8 @@ pub struct Projector {
     grace: Duration,
     sessions: HashMap<u64, Session>,
     exited: HashSet<u64>,
+    /// Lifecycle archiving stops the process but must not wake watches.
+    lifecycle_exited: HashSet<u64>,
 }
 
 pub type Derived = (u64, &'static str, Value);
@@ -31,6 +33,7 @@ impl Projector {
             grace,
             sessions: HashMap::new(),
             exited: HashSet::new(),
+            lifecycle_exited: HashSet::new(),
         }
     }
 
@@ -79,9 +82,16 @@ impl Projector {
         out
     }
 
+    /// A lifecycle release stopped this process. Later status/exited events
+    /// (bus or runtime log) must not derive `session.exited` for it.
+    pub fn suppress_exit(&mut self, id: u64) {
+        self.lifecycle_exited.insert(id);
+        self.exited.insert(id);
+    }
+
     /// The session left the runtime: an open turn ends without a final answer.
     pub fn exit(&mut self, id: u64) -> Vec<Derived> {
-        if !self.exited.insert(id) {
+        if self.lifecycle_exited.contains(&id) || !self.exited.insert(id) {
             return vec![];
         }
         let session = self.sessions.entry(id).or_default();
@@ -209,6 +219,19 @@ mod tests {
         );
         assert_eq!(exited[0].2["outcome"], "exited");
         assert!(p.exit(1).is_empty());
+    }
+
+    #[test]
+    fn lifecycle_releases_suppress_exits_from_every_source() {
+        let mut p = Projector::new(Duration::ZERO);
+        let now = Instant::now();
+        p.feed(&status(3, 1, "busy"), now);
+        p.suppress_exit(3);
+        assert!(p.exit(3).is_empty(), "the bus status event derives nothing");
+        assert!(p.feed(&status(3, 2, "exited"), now).is_empty(), "the runtime log derives nothing");
+        // A different session's real exit is still projected.
+        let real = p.exit(4);
+        assert_eq!(real.iter().map(|e| e.1).collect::<Vec<_>>(), ["session.exited"]);
     }
 
     #[test]
