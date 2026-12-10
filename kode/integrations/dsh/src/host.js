@@ -2,6 +2,7 @@ import { createDeliveryTracker, deliveryInputId, DeliveryEvidenceUnavailable } f
 /** Kode Host integration: durable backend messaging and independently owned native Agent execution. */
 import { eventPage, isKodeNotice, messagePage, messageTitleParameter, relayInput, replyMessageTitle, sessionAssignmentTitle } from './message-pages.js'
 import { retainClientBatches } from './client-asset-retention.js'
+import { installConfigEditorCompat } from './config-editor-compat.js'
 import { randomUUID, createHash } from 'node:crypto'
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -54,6 +55,7 @@ const output = {
 
 export async function apply(ctx, config = {}) {
   ctx.inject?.(['clientModules'], scope => retainClientBatches(scope.clientModules))
+  ctx.inject?.(['configEditor'], scope => scope.effect(() => installConfigEditorCompat(scope.configEditor), 'kode.config-editor-compat'))
   installNativeStartupBarrier(ctx)
   ctx.inject?.(['webServer', 'connection'], scope => {
     scope.effect(() => registerSessionReadiness(scope), 'kode.session-ready')
