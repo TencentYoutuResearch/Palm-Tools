@@ -482,6 +482,12 @@ test('missing real activity shows an em dash instead of a zero-second duration',
   assert.doesNotMatch(collectText(row), /0s/)
 })
 
+test('sessionTreeLinks hides archived links even when the runtime row is filtered out', () => {
+  const doc = { links: { 'dsh-1': { parent: 'main-1', kind: 'helper', title: 'Trace', created: 100 } } }
+  const links = sessionTreeLinks(doc, { archivedIds: ['dsh-1'] })
+  assert.equal(links[0].archived, true)
+})
+
 test('sessionTreeLinks exports the shared child activity and archive projection', () => {
   const doc = { links: { 'dsh-1': { parent: 'main-1', kind: 'helper', title: 'Trace', created: 100 } } }
   const links = sessionTreeLinks(doc, {
