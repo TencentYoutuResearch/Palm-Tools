@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -317,4 +317,54 @@ test('native title sync skips prompt fallbacks and retries a pre-binding rename 
   listener(session, { type: 'turn/end' })
   await adapter.titleUpdates.get(session.id)
   assert.deepEqual(received, ['User selected', 'Generated title'])
+})
+
+test('injects kode-memory prompt once per native thread when memory_search is enabled and re-injects after context reset', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-cursor-memory-')), cwd = join(root, 'palm-tools'), log = join(root, 'wire.jsonl')
+  await mkdir(cwd)
+  const acp = fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))
+  const profiles = await new AgentProfiles(join(root, 'agents.json')).open([
+    { id: 'cursor-fixture', name: 'Cursor fixture', type: 'cursor', executable: process.execPath, args: [acp], env: { KODE_ACP_FIXTURE_LOG: log, CURSOR_CONFIG_DIR: root } },
+  ])
+  const events = []
+  const session = { header: { cwd }, snapshotEvents: () => events, append: (type, data) => { const event = { type, data, seq: events.length }; events.push(event); return event } }
+  const agent = { id: 'cursor-memory-session', session, ctx: { parallel: async () => {}, get: () => undefined, tools: { execute: async () => { throw new Error('No tools expected') } } } }
+  const ctx = { agents: { get: () => agent }, sessionProjections: { stateOf: (s, key) => key === 'kodeTurnBoundary' ? { lastTurn: 1, lastStepBoundary: { kind: 'start', step: 1 } } : undefined } }
+  let memoryEnabled = true
+  const adapter = new AgentRuntimeAdapter(ctx, profiles, {
+    recordNative: () => {},
+    integrationSettings: async () => ({ messaging_enabled: false, memory_enabled: memoryEnabled }),
+  })
+  const request = (id, text, tools = [{ name: 'memory_search', description: 'search memory', parameters: { type: 'object' } }]) => ({
+    sessionId: agent.id, provider: profileRoute('cursor-fixture'), model: 'fixture-fast',
+    messages: [{ id, role: 'user', source: { kind: 'human' }, content: [{ type: 'text', text }] }],
+    tools, signal: AbortSignal.timeout(5000),
+  })
+  try {
+    await consume(adapter.stream(request('one', 'first turn')))
+    await consume(adapter.stream(request('two', 'second turn')))
+    await adapter.closeSession(agent.id)
+    await profiles.resetContext(agent.id, 'clear-1')
+    events.push({ type: 'plugin:kode/history-edit', data: { id: 'clear-1' }, seq: events.length })
+    await consume(adapter.stream(request('three', 'after reset')))
+    await adapter.closeSession(agent.id)
+    await profiles.resetContext(agent.id, 'clear-2')
+    memoryEnabled = false
+    await consume(adapter.stream(request('four', 'disabled turn')))
+
+    const rows = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+    const prompts = rows.filter(row => row.method === 'session/prompt').map(row => row.params.prompt)
+    assert.equal(prompts.length, 4)
+
+    const firstMemoryBlock = prompts[0].find(part => part.type === 'text' && part.text.includes('<kode-memory>'))
+    assert.ok(firstMemoryBlock, 'first turn on Cursor ACP receives <kode-memory> instructions')
+    assert.deepEqual(firstMemoryBlock.annotations, { audience: ['assistant'] })
+    assert.ok(firstMemoryBlock.text.includes('backend=`cursor`'))
+    assert.ok(firstMemoryBlock.text.includes('scope=`project:palm-tools`'))
+    assert.ok(firstMemoryBlock.text.includes('memory_search(query="project:palm-tools", scope="project:palm-tools", top_k=20)'))
+
+    assert.equal(prompts[1].some(part => part.text?.includes('<kode-memory>')), false, 'second turn on same native thread must not duplicate <kode-memory>')
+    assert.equal(prompts[2].some(part => part.text?.includes('<kode-memory>')), true, 'new native thread after context reset receives <kode-memory> again')
+    assert.equal(prompts[3].some(part => part.text?.includes('<kode-memory>')), false, 'disabled memory_enabled skips <kode-memory>')
+  } finally { await adapter.close(); await rm(root, { recursive: true, force: true }) }
 })

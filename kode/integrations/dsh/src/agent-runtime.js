@@ -23,6 +23,7 @@ import { nativeInput } from './native-input.js'
 import { SessionAppearance } from './session-appearance.js'
 import { fastPreference, withModelVariantFast } from './model-fast.js'
 import { delegationTriggerInput, shouldReadDelegationTrigger } from './delegation-trigger.js'
+import { memoryPromptInput } from './memory-prompt.js'
 
 export { profileRoute } from './agent-profiles.js'
 export { nativeToolDescriptor } from './native-tools.js'
@@ -461,7 +462,9 @@ export class AgentRuntimeAdapter {
       const firstTitle = !command && !edit && firstTaskTitle(agent, messages, options)
       const codex = profile.type === 'codex' || profile.protocol === 'codex'
       const useTriggerRule = !command && shouldReadDelegationTrigger(agent.session, messages, options.tools, options.nativeContinuation)
-      const settings = firstTitle || useTriggerRule ? await this.readIntegrationSettings(signal) : undefined
+      const hasMemoryTool = Boolean(options.tools?.some(tool => tool.name === 'memory_search'))
+      const mayNeedMemoryPrompt = !command && !options.nativeContinuation && hasMemoryTool && (!binding.threadId || binding.memoryPromptThreadId !== binding.threadId)
+      const settings = firstTitle || useTriggerRule || mayNeedMemoryPrompt ? await this.readIntegrationSettings(signal) : undefined
       // Claude publishes its generated title over ACP. Other ACPs without a
       // native generator can use the scoped metadata tool in the same turn.
       const printTitle = profile.type === 'codebuddy' || profile.type === 'claude' && settings?.session_naming_prompt?.trim()
@@ -498,6 +501,9 @@ export class AgentRuntimeAdapter {
         ? [] : pendingShellContext(agent.session, editState?.ranges)
       const attachments = (agent.ctx.get ? agent.ctx.get('attachments') : agent.ctx.attachments) ?? (this.ctx.get ? this.ctx.get('attachments') : this.ctx.attachments)
       const input = [...history, ...await nativeInput([...context, ...messages], { attachments, codex: profile.type === 'codex' || profile.protocol === 'codex', signal })]
+      const useMemoryPrompt = !command && !options.nativeContinuation && hasMemoryTool && settings?.memory_enabled !== false && Boolean(binding.threadId) && binding.memoryPromptThreadId !== binding.threadId
+      const memoryPrompt = useMemoryPrompt && memoryPromptInput({ cwd: agent.session.header.cwd ?? process.cwd(), backend: profile.type || 'dsh', codex })
+      if (memoryPrompt) input.push(memoryPrompt)
       const trigger = useTriggerRule && delegationTriggerInput(settings, { codex })
       // Send through the native protocol only; the DSH transcript retains the original user message.
       if (trigger) input.push(trigger)
@@ -510,7 +516,7 @@ export class AgentRuntimeAdapter {
       const skillNames = messages.flatMap(message => [...(['user', 'human'].includes(message.source?.kind) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('\n') : '').matchAll(/(?:^|\s)\$([a-zA-Z][a-zA-Z0-9_:-]*)\b/g)].map(match => match[1]))
       // Commit admission before sending. A crash cannot automatically repeat a
       // native turn with potentially irreversible tools; the user may follow up.
-      await this.profiles.patchBinding(agent.id, { ...(binding.agentSwitchBootstrap ? { agentSwitchBootstrap: false, ...(edit ? { historyEditId: edit.data.id } : {}) } : {}), ...(binding.historyEditBootstrap ? { historyEditBootstrap: false } : {}), ...(binding.forkBootstrap ? { forkBootstrap: false } : {}), ...(!edit && !binding.forkBootstrap && history.length ? { historyBootstrapped: true } : {}), seenInputs: [...seen, ...messages.map(m => m.id)], inFlight: { inputIds: messages.map(m => m.id), startedAt: Date.now() } })
+      await this.profiles.patchBinding(agent.id, { ...(binding.agentSwitchBootstrap ? { agentSwitchBootstrap: false, ...(edit ? { historyEditId: edit.data.id } : {}) } : {}), ...(binding.historyEditBootstrap ? { historyEditBootstrap: false } : {}), ...(binding.forkBootstrap ? { forkBootstrap: false } : {}), ...(!edit && !binding.forkBootstrap && history.length ? { historyBootstrapped: true } : {}), ...(memoryPrompt ? { memoryPromptThreadId: binding.threadId } : {}), seenInputs: [...seen, ...messages.map(m => m.id)], inFlight: { inputIds: messages.map(m => m.id), startedAt: Date.now() } })
       if (context.length) appendPluginRecord(agent.session, 'plugin:kode/shell-context-consumed', { ids: context.map(row => row.id) })
       await agent.ctx.parallel('session/flush', agent.session)
       let text = '', reasoning = '', textIndex, reasoningIndex, textItemId, nextIndex = 0
