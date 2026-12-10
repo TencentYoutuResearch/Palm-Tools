@@ -35,7 +35,10 @@ function resumeCandidates(hosts, target, query = '', nativeSessions = []) {
 // Composer recall: ↑ at the draft start walks back through this conversation's
 // sent messages and cleared drafts; ↓ at the end walks forward, then restores
 // what was being typed. Cleared drafts live in sessionStorage, best effort.
-const COMPOSER_HISTORY_PREFIX = 'kode.composer-history:v1:', COMPOSER_HISTORY_LIMIT = 40
+// This section is inlined into a classic script combo, outside the module
+// factory. `var` keeps a second evaluation (HMR / plugin update) from throwing
+// "Can't create duplicate variable"; lexical `const` does not allow that.
+var COMPOSER_HISTORY_PREFIX = 'kode.composer-history:v1:', COMPOSER_HISTORY_LIMIT = 40
 function composerHistoryStorage() { try { return globalThis.sessionStorage } catch { return undefined } }
 function readComposerHistory(sessionId, storage = composerHistoryStorage()) {
   try {
@@ -80,16 +83,16 @@ function composerRecallStep(nav, key, draft, caret, load) {
   const index = nav.index - 1
   return index < 0 ? { nav: null, text: nav.scratch } : { nav: { ...nav, index }, text: nav.entries[index].text }
 }
-const composerRecallLabel = nav => nav && `${nav.entries[nav.index].source === 'draft' ? '已删除草稿' : '历史消息'} ${nav.index + 1}/${nav.entries.length}`
+var composerRecallLabel = nav => nav && `${nav.entries[nav.index].source === 'draft' ? '已删除草稿' : '历史消息'} ${nav.index + 1}/${nav.entries.length}`
 // C0 controls (except \t, \n, \r), DEL (\u007F), and Apple NSEvent function-key PUA (\uF700-\uF7FF).
-const COMPOSER_CONTROL_OR_FUNCTION_KEY_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uF700-\uF7FF]/g
-const COMPOSER_ARROW_KEYS = {
+var COMPOSER_CONTROL_OR_FUNCTION_KEY_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uF700-\uF7FF]/g
+var COMPOSER_ARROW_KEYS = {
   ArrowLeft: 'ArrowLeft', '\u001c': 'ArrowLeft', '\uF702': 'ArrowLeft',
   ArrowRight: 'ArrowRight', '\u001d': 'ArrowRight', '\uF703': 'ArrowRight',
   ArrowUp: 'ArrowUp', '\u001e': 'ArrowUp', '\uF700': 'ArrowUp',
   ArrowDown: 'ArrowDown', '\u001f': 'ArrowDown', '\uF701': 'ArrowDown',
 }
-const COMPOSER_ARROW_BY_KEYCODE = { 37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown' }
+var COMPOSER_ARROW_BY_KEYCODE = { 37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown' }
 function composerArrowName(event) {
   if (!event) return null
   if (Object.hasOwn(COMPOSER_ARROW_KEYS, event.key)) return COMPOSER_ARROW_KEYS[event.key]

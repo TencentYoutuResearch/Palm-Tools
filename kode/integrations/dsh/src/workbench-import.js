@@ -1,4 +1,5 @@
 import { readSessionList } from './session-list-read.js'
+import { startupTrace } from './startup-trace.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
 import { freshImportIdentity, savedImportIdentity, syncOpenSessionTitle } from './saved-session-state.js'
 import { savedSessionProfile } from './saved-session-profile.js'
@@ -207,6 +208,16 @@ export async function importSavedSession(ctx, client, tab, options = {}) {
 
 async function importSession(ctx, client, tab, { fresh = false, discovered = false, localSessionId, refreshOnly = false } = {}) {
   if (!tab.session_id || !tab.cwd || !tab.backend_key) throw new Error('Saved session is missing its native identity')
+  if (fresh) {
+    // Kode's startup restore probes the transcript with a tail window, which
+    // reports a missing file as available but truncated. Ask the same
+    // unbounded question this importer uses before walking the native session
+    // directory: a saved tab without a transcript then fails in one cheap
+    // round trip instead of blocking the whole boot behind cold-start IO.
+    const probe = await fetchTranscript(client, tab, { limit: 1 })
+    startupTrace('restore transcript-probe', { available: Boolean(probe?.available), backend: tab.backend_key })
+    if (!probe?.available) throw new Error('Native CLI transcript is unavailable on this Host')
+  }
   const published = await client.call('/api/v1/messaging/runtime/sessions')
   const live = (published.sessions ?? []).find(row => row.backend_key === tab.backend_key
     && (row.runtime === 'gui' && row.session_uuid === tab.session_id || row.runtime === 'dsh' && row.native_thread_id === tab.session_id)

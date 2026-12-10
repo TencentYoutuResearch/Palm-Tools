@@ -1,4 +1,6 @@
 import { createDeliveryTracker, deliveryInputId, DeliveryEvidenceUnavailable } from './delivery-tracker.js'
+import { startupTrace } from './startup-trace.js'
+import { armStartupPriority } from './startup-priority.js'
 /** Kode Host integration: durable backend messaging and independently owned native Agent execution. */
 import { eventPage, isKodeNotice, messagePage, messageTitleParameter, relayInput, replyMessageTitle, sessionAssignmentTitle } from './message-pages.js'
 import { retainClientBatches } from './client-asset-retention.js'
@@ -57,6 +59,13 @@ const output = {
 }
 
 export async function apply(ctx, config = {}) {
+  startupTrace('host apply-start')
+  armStartupPriority()
+  // Service activation is the cold-start dependency chain: a pending entry
+  // here also delays the first /api/kode/bots view.
+  if (ctx.inject) for (const service of ['storageDomain', 'sessionPersistence', 'sessionProjections', 'sessionController', 'workspaceRegistry', 'kodeAgents', 'webServer']) {
+    ctx.inject([service], () => startupTrace(`service ${service}`))
+  }
   ctx.inject?.(['clientModules'], scope => retainClientBatches(scope.clientModules))
   ctx.inject?.(['configEditor'], scope => scope.effect(() => installConfigEditorCompat(scope.configEditor), 'kode.config-editor-compat'))
   installNativeStartupBarrier(ctx)

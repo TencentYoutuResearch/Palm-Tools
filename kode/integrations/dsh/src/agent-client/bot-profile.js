@@ -12,7 +12,29 @@
   let botsSnapshot = { data: null, error: '' }, botsPending
   const botsListeners = new Set()
   const botsStore = { subscribe: fn => { botsListeners.add(fn); return () => botsListeners.delete(fn) }, getSnapshot: () => botsSnapshot }
-  function publishBots(next) { botsSnapshot = next; for (const listener of botsListeners) listener() }
+  // A cold host answers with the roster first and fills the session directory,
+  // watches and connectors in the background. Poll for the complete view
+  // briefly instead of holding the sidebar empty behind those reads.
+  let botsPartialTimer, botsPartialAttempts = 0
+  const MAX_BOTS_PARTIAL_POLLS = 40
+  function stopBotsPartialPoll() {
+    botsPartialAttempts = 0
+    if (botsPartialTimer) { clearTimeout(botsPartialTimer); botsPartialTimer = undefined }
+  }
+  function followBotsPartial() {
+    if (botsPartialTimer || botsPartialAttempts >= MAX_BOTS_PARTIAL_POLLS) return
+    botsPartialAttempts++
+    botsPartialTimer = setTimeout(() => {
+      botsPartialTimer = undefined
+      void refreshBots()
+    }, Math.min(400 + botsPartialAttempts * 200, 2000))
+  }
+  function publishBots(next) {
+    botsSnapshot = next
+    if (!next.data?.partial) stopBotsPartialPoll()
+    for (const listener of botsListeners) listener()
+    if (next.data?.partial) followBotsPartial()
+  }
   async function refreshBots() {
     if (botsPending) return botsPending
     botsPending = botsCall().then(data => publishBots({ data, error: '' }), error => publishBots({ ...botsSnapshot, error: error.message })).finally(() => { botsPending = undefined })

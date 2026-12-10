@@ -1,4 +1,6 @@
 import { readSessionList } from './session-list-read.js'
+import { startupTrace } from './startup-trace.js'
+import { markViewInteractive } from './startup-priority.js'
 /**
  * Bots ("伙伴") in the dsh view. The roster lives in the Kode backend and is
  * shared with Kode GUI, extensions and phones; dsh runs a bot's conversation
@@ -320,44 +322,84 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     ...(storageDir ? { storageFile: join(storageDir, 'dsh-bot-voice.json') } : {}),
   })
   if (backend && typeof backend === 'object') STORES.set(backend, { connectorsStore, voiceStore })
-  let firstView = true
-  const view = async roster => {
-    const started = performance.now(), trace = firstView
-    firstView = false
-    const timed = async (stage, operation) => { try { return await operation } finally { if (trace) ctx.logger?.info?.('[kode-startup] partners %s ms=%d', stage, Math.round(performance.now()-started)) } }
-    const registry = ctx.get('workspaceRegistry')
-    // Roster, history, watches and integration status are independent reads.
+  let firstView = true, details = null, detailsPending = null, tracedDetails = false
+  const timed = (stage, operation, started, trace) => {
+    const at = performance.now()
+    return Promise.resolve(operation).finally(() => {
+      if (!trace) return
+      const total = Math.round(performance.now() - started)
+      startupTrace(`partners ${stage}`, { ms: performance.now() - at, total_ms: total })
+      ctx.logger?.info?.('[kode-startup] partners %s ms=%d', stage, total)
+    })
+  }
+  /** The slow, independent reads behind a full roster view. On a cold start
+   *  the session directory, watches and connector documents can all be queued
+   *  behind the workbench service's startup IO; they are loaded once in the
+   *  background instead of gating the first paint of the partner sidebar. */
+  const readDetails = () => {
+    if (detailsPending) return detailsPending
+    const started = performance.now(), trace = !tracedDetails
+    tracedDetails = true
+    if (trace) startupTrace('partners details-start')
+    const step = (stage, operation) => timed(stage, operation, started, trace)
     // Keep the connector read after pruning, which may update that document.
     const connectorsRead = (async () => {
       const watchData = await backend.call(WATCHES).catch(() => null)
       if (watchData?.watches?.length) await connectorsStore.pruneOrphanWatches(watchData.watches).catch(() => {})
       return { runs: watchData?.runs ?? [], rawConnectors: await connectorsStore.readAll().catch(() => []) }
     })()
-    const [sessionPage, resolvedRoster, { runs, rawConnectors }, connectorEnv, voices, templates, routines] = await Promise.all([
-      timed('session-list', ctx.get('sessionController') ? readSessionList(ctx.get('sessionController')) : undefined),
-      timed('roster', roster ?? backend.call(BOTS)),
-      timed('connectors', connectorsRead),
-      timed('connector-environment', connectorsStore.environment().catch(() => null)),
-      timed('voices', voiceStore.readAll().catch(() => ({}))),
-      botTemplates().catch(() => []),
-      botRoutines().catch(() => []),
-    ])
-    const sessions = sessionPage?.items ?? []
+    detailsPending = (async () => {
+      const [sessionPage, connectors, connectorEnv, voices, templates, routines] = await Promise.all([
+        step('session-list', ctx.get('sessionController') ? readSessionList(ctx.get('sessionController')) : undefined),
+        step('connectors', connectorsRead),
+        step('connector-environment', connectorsStore.environment().catch(() => null)),
+        step('voices', voiceStore.readAll().catch(() => ({}))),
+        step('templates', botTemplates().catch(() => [])),
+        step('routines', botRoutines().catch(() => [])),
+      ])
+      details = {
+        sessions: sessionPage?.items ?? [],
+        runs: connectors.runs,
+        rawConnectors: connectors.rawConnectors,
+        connectorEnv, voices, templates, routines,
+      }
+      if (trace) startupTrace('partners details-ready', { total_ms: performance.now() - started, sessions: details.sessions.length })
+      return details
+    })().catch(error => {
+      ctx.logger?.warn?.('Kode partners: reading startup details failed: %s', error.message)
+      return null
+    }).finally(() => { detailsPending = null })
+    return detailsPending
+  }
+  const view = async (roster, { waitForDetails = true } = {}) => {
+    const started = performance.now(), trace = firstView
+    firstView = false
+    if (trace) startupTrace('partners view-start')
+    const resolvedRoster = await timed('roster', roster ?? backend.call(BOTS), started, trace)
+    const pending = readDetails()
+    // Mutations want the complete view back, but must not hang on a cold read.
+    if (waitForDetails) await Promise.race([pending, new Promise(resolve => setTimeout(resolve, 1500))])
+    const snapshot = details ?? {}
     const botNames = new Map(resolvedRoster.bots.map(row => [row.id, row.name]))
-    const connectors = rawConnectors.map(row => connectorsStore.publicView(row, botNames.get(row.bot_id) ?? '伙伴'))
-    return botsView(resolvedRoster, {
+    const connectors = (snapshot.rawConnectors ?? []).map(row => connectorsStore.publicView(row, botNames.get(row.bot_id) ?? '伙伴'))
+    const registry = ctx.get('workspaceRegistry')
+    const result = botsView(resolvedRoster, {
       runtime: ctx.get('kodeAgents'),
-      sessions,
+      sessions: snapshot.sessions ?? [],
       archived: new Set(registry?.archivedSessionIds ?? []),
       workspaces: registry?.list() ?? [],
-      runs,
-      templates,
-      routines,
+      runs: snapshot.runs ?? [],
+      templates: snapshot.templates ?? [],
+      routines: snapshot.routines ?? [],
       connectors,
       connectorCatalog: CONNECTOR_CATALOG,
-      connectorEnv,
-      voices,
+      connectorEnv: snapshot.connectorEnv ?? null,
+      voices: snapshot.voices ?? {},
     })
+    if (!details) result.partial = true
+    if (trace) startupTrace('partners view-ready', { bots: result.bots.length, total_ms: performance.now() - started })
+    markViewInteractive()
+    return result
   }
   const botById = async id => {
     const roster = await backend.call(BOTS), bot = roster.bots.find(row => row.id === id)
@@ -510,7 +552,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
         const query = new URL(req.url, 'http://host').searchParams
         if (query.has('skillhub')) return send(res, 200, await skillhub(query, { fetcher }))
         if (query.get('skills') === 'local') return send(res, 200, { skills: await localSkills() })
-        if (!query.has('watches')) return send(res, 200, await view())
+        if (!query.has('watches')) return send(res, 200, await view(undefined, { waitForDetails: false }))
         // Long poll: Kode answers when watches or runs change (or after a while).
         const after = Number(query.get('after'))
         const hasAfter = Number.isSafeInteger(after) && after >= 0 && query.has('after')
