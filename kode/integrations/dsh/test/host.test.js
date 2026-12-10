@@ -374,3 +374,39 @@ test('incoming session messages steer a ready native turn without losing durable
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('agent/created messaging registration failure logs a warning without vetoing agent resume', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-dsh-host-veto-'))
+  const listeners = new Map(), disposers = [], warnings = []
+  const originalCall = BackendClient.prototype.call
+  const tokenPath = join(root, 'token')
+  await writeFile(tokenPath, 'test-admin-token')
+  BackendClient.prototype.call = async function(path, body) {
+    if (path === '/api/v1/messaging/node') return { node_id: 'node-test' }
+    if (path === '/api/v1/messaging/sessions' && body) throw new Error('kode backend (400): session already has an owner; supply its owner_token')
+    return {}
+  }
+  const ctx = {
+    agents: { list: () => [], get: () => undefined },
+    logger: { warn: (...args) => warnings.push(args.join(' ')) },
+    on: (event, callback) => {
+      const list = listeners.get(event) ?? []
+      list.push(callback)
+      listeners.set(event, list)
+      return () => {}
+    },
+    effect: callback => { disposers.push(callback()) },
+    inject() {},
+    get: () => undefined,
+  }
+  try {
+    await apply(ctx, { url: 'http://127.0.0.1:1', tokenFile: tokenPath, stateFile: join(root, 'state.json'), resumeInactive: false, agentRuntime: false })
+    const agent = { id: 'owned-by-other', isKodeNativeAgent: true, session: { header: { title: 'Test' }, snapshotEvents: () => [] }, ctx: { tools: { register: () => () => {} } } }
+    for (const fn of listeners.get('agent/created') ?? []) await fn({ agent })
+    assert.ok(warnings.some(line => line.includes('owned-by-other') && line.includes('owner_token')))
+  } finally {
+    BackendClient.prototype.call = originalCall
+    for (const dispose of disposers.reverse()) await dispose?.()
+    await rm(root, { recursive: true, force: true })
+  }
+})

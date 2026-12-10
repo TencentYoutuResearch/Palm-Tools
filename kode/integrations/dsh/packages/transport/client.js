@@ -1465,7 +1465,12 @@ async function waitForSessionService(fetcher, signal, { timeoutMs = 15e3, retryM
 // packages/transport/model-catalog.js
 function createModelCatalogReader() {
   const pending = /* @__PURE__ */ new Map();
-  const catalogMethod = { "/api/models/catalog": "models/catalog", "/api/session/modelCatalog": "session/modelCatalog" };
+  const catalogMethod = {
+    "/api/models/catalog": "models/catalog",
+    "/api/session/modelCatalog": "session/modelCatalog",
+    "/api/commands/list": "commands/list",
+    "/api/skills/list": "skills/list"
+  };
   return async function read(input, init, host, send) {
     const pathname = init?.method === "POST" && typeof init.body === "string" ? new URL(input, "http://localhost/").pathname : "";
     const expectedMethod = catalogMethod[pathname];
@@ -1644,7 +1649,7 @@ function installInterfacePreferences(ctx, env = globalThis) {
 
 // packages/transport/notifications.js
 function installSessionNotifications(ctx, transport, env = globalThis) {
-  const storageKey = "kode.session-notifications.v1", listeners = /* @__PURE__ */ new Set(), streams = /* @__PURE__ */ new Map(), shown = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Set();
+  const storageKey = "kode.session-notifications.v1", listeners = /* @__PURE__ */ new Set(), runtimeListeners = /* @__PURE__ */ new Set(), streams = /* @__PURE__ */ new Map(), shown = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Set();
   let preferences = { completed: true, waiting: true };
   try {
     const saved = JSON.parse(env.localStorage?.getItem(storageKey) ?? "{}");
@@ -1663,6 +1668,13 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     shown.delete(key);
   };
   const receive = (host, event) => {
+    if (event?.kind === "runtimes-changed") {
+      for (const fn of runtimeListeners) try {
+        fn(host);
+      } catch {
+      }
+      return;
+    }
     if (!event || typeof event.sessionId !== "string" || typeof event.key !== "string" || !["completed", "question", "approval", "resolved"].includes(event.kind)) return;
     const key = `${host}:${event.key}`;
     if (event.kind === "resolved") {
@@ -1754,6 +1766,10 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
       return () => listeners.delete(fn);
     },
     getSnapshot: () => snapshot2,
+    onRuntimesChanged: (fn) => {
+      runtimeListeners.add(fn);
+      return () => runtimeListeners.delete(fn);
+    },
     update(patch) {
       for (const key of ["completed", "waiting"]) if (typeof patch[key] === "boolean") preferences[key] = patch[key];
       try {
@@ -1790,6 +1806,7 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     for (const stream of streams.values()) stream.close();
     for (const key of shown.keys()) close(key);
     listeners.clear();
+    runtimeListeners.clear();
   }, "kode.notifications");
   return service;
 }

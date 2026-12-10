@@ -15,8 +15,10 @@ async function fixture({ routed = true, relayed = true, resident: hasResident = 
   const blank = { id: 'draft', blank: true, projectionValues: {} }
   // The resident client Session, as dsh alpha.3 keeps it: `removed` is flagged by the Host's
   // `api-session/removed` relay and nothing clears it; `resync()` is its public rebuild.
+  const projections = { kind: 'resident-store' }
+  const projectionStores = new Map([[blank.id, projections]])
   const resident = {
-    removed: false, resyncs: 0,
+    removed: false, resyncs: 0, projections,
     getSnapshot() { return { sessionId: blank.id, removed: this.removed } },
     async resync() { this.resyncs += 1 },
   }
@@ -25,7 +27,10 @@ async function fixture({ routed = true, relayed = true, resident: hasResident = 
   const respond = async (url, options) => {
     if (options?.method !== 'POST') { reads++; return { ok: true, json: async () => ({ profiles: [codex], defaultProfileId: 'codex', binding: null, canChangeAgent: true }) } }
     calls.push(['select'])
-    if (relayed) resident.removed = true
+    if (relayed) {
+      resident.removed = true
+      projectionStores.set(blank.id, { kind: 'replacement-store' })
+    }
     // Another action moved this view to a different Host before the answer arrived.
     if (switchDuringSelection) transport.current = 'ssh-host'
     return { ok: true, json: async () => ({ rebound: true, selected: { provider: 'kode-agent-codex', model: 'm' } }) }
@@ -52,6 +57,7 @@ async function fixture({ routed = true, relayed = true, resident: hasResident = 
   const ctx = {
     provide(name, value) { this[name] = value }, get(name) { return name === 'uiWorkspace' ? { clearMain() { released = true } } : this[name] },
     sessions: {
+      manager: { projectionStores },
       refresh: async () => { calls.push(['refresh']) },
       binding: id => id === blank.id && hasResident ? { session: resident } : undefined,
       list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: { [blank.id]: blank } }) },
@@ -68,17 +74,18 @@ async function fixture({ routed = true, relayed = true, resident: hasResident = 
   registry.find(row => row.options.id === 'kode-agent').component({ sessionId: 'draft', sessions: ctx.sessions })
   await settle(() => calls.some(row => row[0] === 'select'))
   await settle(() => false, 12)
-  return { calls, released, resident, reads }
+  return { calls, released, resident, reads, projectionStores }
 }
 
 test('a promoted Agent keeps the bound view and clears the removed flag the Host relay left behind', async () => {
   for (const routed of [true, false]) {
-    const { calls, released, resident, reads } = await fixture({ routed })
+    const { calls, released, resident, reads, projectionStores } = await fixture({ routed })
     assert.equal(released, false, 'the main view is never released')
     assert.deepEqual(calls.filter(row => row[0] !== 'select'), [], 'no Host or Session navigation follows a promotion')
     assert.equal(calls.filter(row => row[0] === 'select').length, 1, 'exactly one selection reaches the Host')
     assert.equal(resident.removed, false, 'the resident Session is no longer removed')
     assert.equal(resident.resyncs, 1, 'dsh republishes the Session through its own rebuild')
+    assert.equal(projectionStores.get('draft'), resident.projections, 'live projection frames reattach to the resident Session store')
     assert.ok(reads >= 2, 'the Agent directory still reloads after the selection')
   }
 })

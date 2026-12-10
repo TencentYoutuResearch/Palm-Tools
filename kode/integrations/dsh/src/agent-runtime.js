@@ -6,6 +6,8 @@ import { asyncQuestion } from './codex-async-question.js'
 /** Native CLI protocols and model discovery; the Kode driver owns inbox scheduling and the shell renders canonical events. */
 import { nativeSubagentRecord } from './native-subagents.js'
 import { randomUUID } from 'node:crypto'
+import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { AgentProfiles, profileRevision, profileRoute } from './agent-profiles.js'
 import { createNativeSession } from './native-session.js'
 import { agentDefaults, builtinProfiles } from './agent-defaults.js'
@@ -38,14 +40,25 @@ function codexFastCapability(model) {
   const defaultTier = typeof model.defaultServiceTier === 'string' ? model.defaultServiceTier : model.defaultServiceTier?.serviceTier
   return { transport: 'service-tier', tier, standardTier: 'default', defaultEnabled: defaultTier === tier || defaultTier === 'fast' }
 }
+const MODEL_CATALOG_DISK_TTL_MS = 24 * 60 * 60_000
+const MAX_DISK_MODEL_CATALOGS = 32
+
 export class AgentRuntimeAdapter {
-  constructor(ctx, profiles, { recordNative = (session, data) => appendPluginRecord(session, 'plugin:kode/native-event', data), resolveProfile = async profile => profile, onThread = async () => {}, integrationSettings = async () => undefined } = {}) {
+  constructor(ctx, profiles, { recordNative = (session, data) => appendPluginRecord(session, 'plugin:kode/native-event', data), resolveProfile = async profile => profile, onThread = async () => {}, integrationSettings = async () => undefined, modelCatalogCacheFile, modelCatalogDiskTtlMs = MODEL_CATALOG_DISK_TTL_MS, modelCatalogRefreshDelayMs = 3000 } = {}) {
     this.ctx = ctx; this.profiles = profiles; this.live = new Map(); this.busy = new Set(); this.catalogs = new Map(); this.positions = new WeakMap(); this.stop = new AbortController(); this.probes = new Set(); this.titleUpdates = new Map()
     this.catalogDiscovery = new CatalogDiscovery()
     this.recordNative = recordNative
     this.resolveProfile = resolveProfile
     this.onThread = onThread
     this.integrationSettings = integrationSettings
+    this.modelCatalogCacheFile = modelCatalogCacheFile
+    this.modelCatalogDiskTtlMs = modelCatalogDiskTtlMs
+    this.modelCatalogRefreshDelayMs = modelCatalogRefreshDelayMs
+    this.diskCatalog = new Map()
+    this.diskCatalogLoaded = null
+    this.diskCatalogSaving = Promise.resolve()
+    this.refreshingCatalogs = new Set()
+    this.refreshTimers = new Set()
     // Titles may arrive before a native thread has its first durable turn.
     const pendingTitles = new Map()
     ctx.on?.('session/event', (session, event) => {
@@ -96,21 +109,68 @@ export class AgentRuntimeAdapter {
     // bypass our factory router during startup or service replacement.
     throw new Error('Kode 原生 Agent 会话被普通 dsh 执行器接管，已在写入系统提示前停止。请等待原生执行器就绪后重新打开会话。')
   }
-  invalidateModels(provider) { for (const key of this.catalogs.keys()) if (key === provider || key.startsWith(`${provider}:`)) this.catalogs.delete(key) }
+  invalidateModels(provider) {
+    for (const key of this.catalogs.keys()) if (key === provider || key.startsWith(`${provider}:`)) this.catalogs.delete(key)
+    let changed = false
+    for (const key of this.diskCatalog.keys()) {
+      if (key === provider || key.startsWith(`${provider}:`)) { this.diskCatalog.delete(key); changed = true }
+    }
+    if (changed) this.persistDiskCatalog()
+  }
+  loadDiskCatalog() {
+    if (!this.modelCatalogCacheFile) return Promise.resolve()
+    return this.diskCatalogLoaded ??= readFile(this.modelCatalogCacheFile, 'utf8').then(text => {
+      const data = JSON.parse(text)
+      if (data?.version !== 1 || !data.entries || typeof data.entries !== 'object') return
+      const now = Date.now()
+      for (const [key, row] of Object.entries(data.entries)) {
+        if (!row || !Number.isFinite(row.savedAt) || now - row.savedAt >= this.modelCatalogDiskTtlMs || !Array.isArray(row.models) || !row.models.length) continue
+        this.diskCatalog.set(key, row)
+      }
+    }).catch(() => {})
+  }
+  persistDiskCatalog() {
+    if (!this.modelCatalogCacheFile) return
+    const snapshot = Object.fromEntries(this.diskCatalog)
+    this.diskCatalogSaving = this.diskCatalogSaving.then(async () => {
+      await mkdir(dirname(this.modelCatalogCacheFile), { recursive: true, mode: 0o700 })
+      const tmp = `${this.modelCatalogCacheFile}.${process.pid}.tmp`
+      await writeFile(tmp, JSON.stringify({ version: 1, entries: snapshot }), { mode: 0o600 })
+      await rename(tmp, this.modelCatalogCacheFile)
+    }).catch(() => {})
+  }
+  saveDiskCatalogEntry(key, row) {
+    if (!this.modelCatalogCacheFile || !Array.isArray(row?.models) || !row.models.length) return
+    this.diskCatalog.delete(key)
+    this.diskCatalog.set(key, { ...row, savedAt: Date.now() })
+    while (this.diskCatalog.size > MAX_DISK_MODEL_CATALOGS) this.diskCatalog.delete(this.diskCatalog.keys().next().value)
+    this.persistDiskCatalog()
+  }
   /** One probe per Agent configuration and model hint, whatever directory asked.
    *  The directory only shapes the skill scan, which runs per caller below. */
   catalogKey(provider, profile, extensionRevision, modelHint) {
     const hint = profile.type === 'codex' || profile.protocol === 'codex' ? '' : modelHint ?? ''
     return `${provider}:${profileRevision(profile)}:${extensionRevision}:${hint}`
   }
-  /** Advertised models already probed in this process, or null. Never starts a
-   *  native CLI: the creation path takes a provisional route instead. */
+  /** Advertised models already probed in this process (or persisted from a
+   *  recent run), or null. Never starts a native CLI: the creation path takes a
+   *  provisional route instead. */
   async warmModels(provider, profileOverride, modelHint) {
     const profile = profileOverride ?? this.profile(provider)
     const revision = await this.extensionRevision?.() ?? 0
-    const entry = this.catalogs.get(this.catalogKey(provider, profile, revision, modelHint))
-    if (!entry) return null
-    try { return (await entry.models).models } catch { return null }
+    const key = this.catalogKey(provider, profile, revision, modelHint)
+    const entry = this.catalogs.get(key)
+    if (entry) {
+      try { return (await entry.models).models } catch { return null }
+    }
+    if (this.modelCatalogCacheFile) {
+      await this.loadDiskCatalog()
+      const diskEntry = this.diskCatalog.get(key)
+      if (diskEntry && Date.now() - diskEntry.savedAt < this.modelCatalogDiskTtlMs && diskEntry.models.length) {
+        return diskEntry.models
+      }
+    }
+    return null
   }
   /** Commands depend on the directory's skills, not on the probe session. */
   commandsFor(entry, profile, cwd) {
@@ -124,39 +184,84 @@ export class AgentRuntimeAdapter {
     }
     return entry.commands.get(cwd)
   }
+  probeCatalog(key, provider, profile, cwd, modelHint) {
+    const ready = Promise.withResolvers()
+    ready.promise.catch(() => {})
+    const entry = { models: ready.promise, probe: null, commands: new Map(), nativeCommands: [], skills: undefined }
+    const probe = (async () => {
+      const session = await createNativeSession(await this.resolveProfile(profile), cwd)
+      this.probes.add(session)
+      try {
+        // Codex shares one initialize handshake for both independent RPCs.
+        entry.skills = profile.type === 'codex' || profile.protocol === 'codex'
+          ? session.listSkills(AbortSignal.any([this.stop.signal, AbortSignal.timeout(20000)]))
+            .catch(error => { this.ctx.logger?.warn('Codex skill discovery failed: %s', error.message); return { skills: [] } })
+          : undefined
+        const models = await session.listModels(AbortSignal.any([this.stop.signal, AbortSignal.timeout(45000)]), { model: modelHint })
+        // `waitForCommands` inside listModels is what fills the command table.
+        entry.nativeCommands = session.commands ?? []
+        const rows = models.filter(m => (m.model ?? m.id) !== 'default' || m.fastCapability).map(m => ({ provider, id: m.model ?? m.id, name: m.displayName ?? m.model ?? m.id, ...(m.aliases ? { aliases: m.aliases } : {}), isDefault: Boolean(m.isDefault), inputModalities: profile.type === 'codex' || profile.protocol === 'codex' || profile.type === 'claude' ? ['text', 'image'] : m.inputModalities ?? ['text'], reasoningEfforts: m.reasoningEfforts ?? (m.supportedReasoningEfforts ?? []).map(effort => ({ id: effort.reasoningEffort, name: effort.reasoningEffort, description: effort.description })), ...(m.defaultReasoningEffort ? { defaultReasoningEffort: m.defaultReasoningEffort } : {}), ...(m.fastCapability ? { fastCapability: m.fastCapability } : {}), ...(profile.type === 'codex' || profile.protocol === 'codex' ? { fastCapability: codexFastCapability(m) } : {}) }))
+        const modelCatalog = { models: profile.type === 'cursor' ? withModelVariantFast(rows) : rows, modes: session.state?.modes?.availableModes ?? [] }
+        ready.resolve(modelCatalog)
+        this.saveDiskCatalogEntry(key, { models: modelCatalog.models, modes: modelCatalog.modes, nativeCommands: entry.nativeCommands })
+        // Skills ride the same handshake; keep the probe session alive until
+        // they settle so a later caller reading commands does not find them gone.
+        if (entry.skills) {
+          const skills = await entry.skills
+          this.saveDiskCatalogEntry(key, { models: modelCatalog.models, modes: modelCatalog.modes, nativeCommands: entry.nativeCommands, skills })
+        }
+        return modelCatalog
+      } finally { this.probes.delete(session); await session.close() }
+    })().catch(error => { ready.reject(error); if (this.catalogs.get(key) === entry) this.catalogs.delete(key); throw error })
+    probe.catch(() => {})
+    entry.probe = probe
+    return entry
+  }
+  scheduleDiskRefresh(key, provider, profile, cwd, modelHint, seedEntry) {
+    if (this.refreshingCatalogs.has(key) || this.stop.signal.aborted) return
+    this.refreshingCatalogs.add(key)
+    const run = () => {
+      if (this.stop.signal.aborted || this.catalogs.get(key) !== seedEntry) {
+        this.refreshingCatalogs.delete(key)
+        return
+      }
+      void this.catalogDiscovery.run(async () => {
+        if (this.stop.signal.aborted || this.catalogs.get(key) !== seedEntry) return
+        const fresh = this.probeCatalog(key, provider, profile, cwd, modelHint)
+        await fresh.models
+        if (!this.stop.signal.aborted && this.catalogs.get(key) === seedEntry) this.catalogs.set(key, fresh)
+        await fresh.probe?.catch(() => {})
+      }, this.stop.signal).catch(() => {}).finally(() => { this.refreshingCatalogs.delete(key) })
+    }
+    if (this.modelCatalogRefreshDelayMs <= 0) { run(); return }
+    const timer = setTimeout(() => { this.refreshTimers.delete(timer); run() }, this.modelCatalogRefreshDelayMs)
+    timer.unref?.()
+    this.refreshTimers.add(timer)
+  }
   async capabilities(provider, profileOverride, cwd = process.cwd(), modelHint, includeCommands = true) {
     this.stop.signal.throwIfAborted()
     const profile = profileOverride ?? this.profile(provider)
     const extensionRevision = await this.extensionRevision?.() ?? 0
     const key = this.catalogKey(provider, profile, extensionRevision, modelHint)
     if (!this.catalogs.has(key)) {
-      const ready = Promise.withResolvers()
-      ready.promise.catch(() => {})
-      const entry = { models: ready.promise, probe: null, commands: new Map(), nativeCommands: [], skills: undefined }
-      const probe = (async () => {
-        const session = await createNativeSession(await this.resolveProfile(profile), cwd)
-        this.probes.add(session)
-        try {
-          // Codex shares one initialize handshake for both independent RPCs.
-          entry.skills = profile.type === 'codex' || profile.protocol === 'codex'
-            ? session.listSkills(AbortSignal.any([this.stop.signal, AbortSignal.timeout(20000)]))
-              .catch(error => { this.ctx.logger?.warn('Codex skill discovery failed: %s', error.message); return { skills: [] } })
-            : undefined
-          const models = await session.listModels(AbortSignal.any([this.stop.signal, AbortSignal.timeout(45000)]), { model: modelHint })
-          // `waitForCommands` inside listModels is what fills the command table.
-          entry.nativeCommands = session.commands ?? []
-          const rows = models.filter(m => (m.model ?? m.id) !== 'default' || m.fastCapability).map(m => ({ provider, id: m.model ?? m.id, name: m.displayName ?? m.model ?? m.id, ...(m.aliases ? { aliases: m.aliases } : {}), isDefault: Boolean(m.isDefault), inputModalities: profile.type === 'codex' || profile.protocol === 'codex' || profile.type === 'claude' ? ['text', 'image'] : m.inputModalities ?? ['text'], reasoningEfforts: m.reasoningEfforts ?? (m.supportedReasoningEfforts ?? []).map(effort => ({ id: effort.reasoningEffort, name: effort.reasoningEffort, description: effort.description })), ...(m.defaultReasoningEffort ? { defaultReasoningEffort: m.defaultReasoningEffort } : {}), ...(m.fastCapability ? { fastCapability: m.fastCapability } : {}), ...(profile.type === 'codex' || profile.protocol === 'codex' ? { fastCapability: codexFastCapability(m) } : {}) }))
-          const modelCatalog = { models: profile.type === 'cursor' ? withModelVariantFast(rows) : rows, modes: session.state?.modes?.availableModes ?? [] }
-          ready.resolve(modelCatalog)
-          // Skills ride the same handshake; keep the probe session alive until
-          // they settle so a later caller reading commands does not find them gone.
-          if (entry.skills) await entry.skills
-          return modelCatalog
-        } finally { this.probes.delete(session); await session.close() }
-      })().catch(error => { ready.reject(error); if (this.catalogs.get(key) === entry) this.catalogs.delete(key); throw error })
-      probe.catch(() => {})
-      entry.probe = probe
-      this.catalogs.set(key, entry)
+      if (this.modelCatalogCacheFile) {
+        await this.loadDiskCatalog()
+        const diskEntry = this.diskCatalog.get(key)
+        if (!this.catalogs.has(key) && diskEntry && Date.now() - diskEntry.savedAt < this.modelCatalogDiskTtlMs && diskEntry.models.length) {
+          const seeded = {
+            models: Promise.resolve({ models: diskEntry.models, modes: diskEntry.modes ?? [] }),
+            probe: null,
+            commands: new Map(),
+            nativeCommands: diskEntry.nativeCommands ?? [],
+            skills: diskEntry.skills ? Promise.resolve(diskEntry.skills) : undefined,
+          }
+          this.catalogs.set(key, seeded)
+          this.scheduleDiskRefresh(key, provider, profile, cwd, modelHint, seeded)
+        }
+      }
+      if (!this.catalogs.has(key)) {
+        this.catalogs.set(key, this.probeCatalog(key, provider, profile, cwd, modelHint))
+      }
     }
     const entry = this.catalogs.get(key)
     const models = await entry.models
@@ -549,18 +654,24 @@ export class AgentRuntimeAdapter {
           this.logResult(agent,callId,[{type:'text',text:JSON.stringify({pending:true,callId})}])
           shownQuestions.add(params.item.id)
         }
+        // Skip persisting per-token streaming deltas to the durable session log:
+        // completed assistant/message records already store the full output, while
+        // hundreds of delta events bloat session logs and slow down reopen replay.
+        const isStreamingDelta = method === 'item/agentMessage/delta'
+          || method === 'item/reasoning/summaryTextDelta'
+          || method === 'item/reasoning/textDelta'
         // Codex also emits a plaintext copy of a structured async question.
         // Its durable, answerable DSH tool row is the sole transcript entry.
         if (questions || (method === 'item/agentMessage/delta' && shownQuestions.has(params.itemId))
             || (method === 'item/completed' && shownQuestions.has(params.item?.id))) {
-          this.recordNative(agent.session, { ...this.boundary(agent), event })
+          if (!isStreamingDelta) this.recordNative(agent.session, { ...this.boundary(agent), event })
           continue
         }
         const messageOutput = method === 'item/agentMessage/delta' && params.delta || method === 'item/completed' && params.item?.type === 'agentMessage' && !streamed.has(params.item.id) && params.item.text
         const thoughtOutput = ['item/reasoning/summaryTextDelta', 'item/reasoning/textDelta'].includes(method) && params.delta && (!reasoningChannels.has(params.itemId ?? 'reasoning') || reasoningChannels.get(params.itemId ?? 'reasoning') === method)
         const toolOutput = params.item && ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'imageView', 'collabAgentToolCall'].includes(params.item.type)
         if (messageOutput || thoughtOutput || toolOutput) options.prepareStep?.()
-        this.recordNative(agent.session, { ...this.boundary(agent), event })
+        if (!isStreamingDelta) this.recordNative(agent.session, { ...this.boundary(agent), event })
         if (['item/reasoning/summaryTextDelta','item/reasoning/textDelta'].includes(method) && params.delta) {
           const id=params.itemId ?? 'reasoning'
           if(!reasoningChannels.has(id))reasoningChannels.set(id,method)
@@ -697,9 +808,12 @@ export class AgentRuntimeAdapter {
   async closeType(type) { await Promise.all([...this.live.keys()].filter(id => this.profiles.binding(id)?.profile.type === type).map(id => this.closeSession(id))) }
   async close() {
     this.stop.abort(new Error('Agent adapter closed'))
+    for (const timer of this.refreshTimers) clearTimeout(timer)
+    this.refreshTimers.clear()
     await Promise.all([...this.live.keys()].map(id => this.closeSession(id)).concat([...this.probes].map(s => s.close())))
     await Promise.allSettled([...this.catalogs.values()].map(catalog => catalog.models))
     await Promise.allSettled([...this.catalogs.values()].map(catalog => catalog.probe).filter(Boolean))
+    await this.diskCatalogSaving
   }
 }
 
@@ -732,6 +846,7 @@ export async function installAgentRuntime(ctx, config) {
   await profiles.ensureBuiltins(builtinProfiles(types))
   const runtimes = new Map(Object.entries(types).filter(([key]) => key !== 'dsh'))
   const adapter = new AgentRuntimeAdapter(ctx, profiles, {
+    modelCatalogCacheFile: config.modelCatalogCacheFile,
     integrationSettings: signal => config.backendClient?.call('/api/v1/messaging/integrations', undefined, signal),
     onThread: async (agent, changedTitle) => {
       if (!config.sharedBackendState || !config.backendClient) {

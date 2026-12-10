@@ -61,7 +61,7 @@ test('archive uses the reversible registry operation and checks activity again b
 test('a cold conversation with durable queued input is never resumed or archived', async () => {
   const ctx = new Context()
   ctx.provide('sessionController', { inspect: async () => ({ events: [{
-    type: 'agent/inbox/spliced', data: { target: 'next-turn', removedCount: 0, inserted: [{ id: 'queued' }] },
+    type: 'agent/inbox/spliced', data: { target: 'next-turn', inserted: [{ id: 'queued' }] },
   }] }) })
   ctx.provide('workspaceRegistry', { archiveSession() { assert.fail('must not archive queued work') } })
   await assert.rejects(archiveDshSession(ctx, 'cold'), /queued input/)

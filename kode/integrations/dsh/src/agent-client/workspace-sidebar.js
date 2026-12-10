@@ -137,7 +137,7 @@
           workspaceSnapshot = { ...value, settledHost: host, error: '' }
           if (host === 'local' && typeof markDshStartup === 'function') markDshStartup('session-directory-loaded')
           if (value.hosts?.some(row => row.pendingSessionChecks)) {
-            const delay = Math.min(5000, 1000 * 2 ** Math.min(workspaceRetryCount++, 3))
+            const delay = Math.min(5000, 300 * 2 ** Math.min(workspaceRetryCount++, 4))
             workspaceRetry = setTimeout(() => { workspaceRetry = undefined; void refreshWorkspaceDirectory() }, delay)
           } else {
             workspaceRetryCount = 0
@@ -162,10 +162,11 @@
   }
   // The shared lifecycle view is host-scoped and read-only here; on older or
   // unreachable services the sidebar keeps its ordinary catalog untouched.
-  let lifecycleSnapshot = { tree: null, settledHost: null, error: '' }, lifecyclePending
+  let lifecycleSnapshot = { tree: null, settledHost: null, error: '' }, lifecyclePending, lifecycleSettledAt = 0
   const lifecycleListeners = new Set()
-  async function refreshSessionLifecycle(host = transport?.current ?? 'local') {
+  async function refreshSessionLifecycle(host = transport?.current ?? 'local', force = false) {
     if (lifecyclePending?.host === host) return lifecyclePending.promise
+    if (!force && lifecycleSnapshot.settledHost === host && !lifecycleSnapshot.error && Date.now() - lifecycleSettledAt < 500) return
     const read = { host }
     lifecyclePending = read
     read.promise = (async () => {
@@ -176,6 +177,7 @@
         if (!response.ok) throw new Error(value.error ?? '会话生命周期暂不可用')
         const tree = value.tree ?? null
         if (lifecyclePending === read) {
+          lifecycleSettledAt = Date.now()
           changed = lifecycleSnapshot.settledHost !== host || lifecycleSnapshot.error || JSON.stringify(lifecycleSnapshot.tree) !== JSON.stringify(tree)
           if (changed) lifecycleSnapshot = { ...value, tree, settledHost: host, error: '' }
         }
@@ -496,7 +498,13 @@
       [props.actions, workspaceSource, data, rememberHost, savedWorkspaceKeys])
     const liveSessionKey = source.ids.filter(id => !source.byId[id]?.blank).sort().join('\0')
     const archivedSessionKey = workspaceSource.archivedSessionIds.join('\0')
-    useEffect(() => { void refreshWorkspaceDirectory() }, [archivedSessionKey, liveSessionKey])
+    const directoryBooted = React.useRef(false)
+    useEffect(() => {
+      const initial = !directoryBooted.current
+      directoryBooted.current = true
+      if (initial && !liveSessionKey && !archivedSessionKey && (workspacePending || workspaceSnapshot.settledHost === currentHost)) return
+      void refreshWorkspaceDirectory()
+    }, [archivedSessionKey, liveSessionKey])
     const sessionStatusSource = avatarContext?.get?.('uiSession')?.sessionStatus
     const sessionStatuses = useSyncExternalStore(sessionStatusSource?.subscribe ?? emptyAvatarSubscribe, sessionStatusSource?.getSnapshot ?? emptyAvatarSnapshot)
     const merged = React.useMemo(() => {
@@ -695,6 +703,23 @@
     const open = id => {
       showShared(null)
       const route = merged.routes.get(id), hostId = route?.hostId ?? currentHost, sessionId = route?.id ?? id
+      // A local session already live in this Host's DSH runtime owns its writer
+      // directly; POST /api/kode/native-sessions is a no-op for it, so open it
+      // synchronously without a blocking HTTP round-trip.
+      // Note: DSH's lineage view strips `agentAvailable` from `source.byId[id]`,
+      // so inspect the underlying session manager snapshot and live bindings.
+      const sessionsService = avatarContext?.get?.('sessions')
+      const rawSummary = sessionsService?.manager?.getListSnapshot?.()?.byId?.[id]
+      const liveLocal = !route && !sessionId.startsWith('saved:') && (
+        source.byId[id]?.agentAvailable === true
+        || rawSummary?.agentAvailable === true
+        || Boolean(sessionsService?.binding?.(id)?.session)
+      )
+      if (liveLocal) {
+        avatarContext?.get?.('layout')?.selectPanel?.(null)
+        props.open(id)
+        return
+      }
       const refreshNative = data.hosts.find(host => host.id === hostId)?.sessions.some(row => row.id === sessionId && row.nativeThreadId && !row.running)
       if (route || refreshNative) void navigate(hostId, { sessionId, refreshNative })
       else props.open(id)

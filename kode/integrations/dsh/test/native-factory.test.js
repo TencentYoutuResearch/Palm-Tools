@@ -619,6 +619,9 @@ test('third-party provider sessions use the real official loop while Kode sessio
 test('explicit Kode selection promotes only its blank official session without changing other sessions', async () => {
   const h = await host({ closeSession: async () => {} }, true)
   try {
+    const removed = []
+    h.ctx.on('session/disposed', session => h.ctx.emit('api-session/removed', session.id))
+    h.ctx.on('api-session/removed', id => removed.push(id))
     const official = await h.ctx.agents.create({sessionId:'blank-ui',agentOptions:{provider:'deepseek-official',model:'test'}})
     const thirdParty = await h.ctx.agents.create({sessionId:'third-party',agentOptions:{provider:'deepseek-official',model:'test'}})
     const selection={provider:'kode-agent-fixture',model:'fixture'}
@@ -627,7 +630,28 @@ test('explicit Kode selection promotes only its blank official session without c
     assert.equal(typeof promoted.selectModel,'function')
     assert.equal(h.ctx.agents.get(promoted.id),promoted)
     assert.equal(h.ctx.agents.get(thirdParty.agent.id),thirdParty.agent)
+    assert.deepEqual(removed, [], 'promotion must not relay api-session/removed and orphan client projection stores')
     await thirdParty.dispose()
+    assert.deepEqual(removed, ['third-party'], 'ordinary disposal still relays api-session/removed')
+  } finally { await h.ctx.fiber.dispose() }
+})
+
+test('editing a queued native message sets outcome canceled so official inbox projection records no stale claim', async () => {
+  const h = await host({ closeSession: async () => {}, async *stream() { await new Promise(() => {}) } }, true)
+  try {
+    const handle = await h.ctx.agents.create({ sessionId: 'queue-edit-claim', agentOptions: { provider: 'kode-agent-fixture', model: 'fixture' } })
+    const agent = handle.agent
+    const msg = { id: 'queued-1', role: 'user', source: { kind: 'user', rpcId: 'req-1' }, content: [{ type: 'text', text: 'before' }] }
+    agent.inbox.append('next-turn', msg)
+    assert.equal(agent.inbox.hasPending, true)
+    assert.equal(agent.inbox.replace('queued-1', { ...msg, content: [{ type: 'text', text: 'after' }] }), true)
+    const splice = agent.session.snapshotEvents().at(-1)
+    assert.equal(splice.type, 'agent/inbox/spliced')
+    assert.equal(splice.data.outcome, 'canceled')
+    const officialInbox = h.ctx.sessionProjections.stateOf(agent.session, 'inbox')
+    assert.deepEqual(officialInbox.claim.pending, [])
+    assert.equal(officialInbox.queues['next-turn'][0].content[0].text, 'after')
+    await handle.dispose()
   } finally { await h.ctx.fiber.dispose() }
 })
 
@@ -1056,5 +1080,38 @@ test('native child observations persist balanced read-only cards without fake DS
       const { assertReleasedV4Relationships } = await import('@deepseek-ai/dsh-session-format-v3-to-v4')
       assertReleasedV4Relationships({ header: h.stored.get(agent.id).header, events, inheritedEventCount: 0 }, KNOWN_SESSION_EVENT_TYPES)
     }
+  } finally { await h.fiber.dispose(); await adapter.close(); await rm(root, { recursive: true, force: true }) }
+})
+
+test('native resume preserves original error when synchronous preload disposer runs on failure', async () => {
+  const h = await host({ closeSession: async () => {} })
+  try {
+    const { agent, dispose } = await h.ctx.agents.create(options)
+    await dispose()
+    const veto = h.ctx.on('agent/created', async () => { throw new Error('boom from listener') })
+    try {
+      await assert.rejects(
+        () => h.ctx.agents.resume({ resumeSessionId: agent.id, agentOptions: options.agentOptions }),
+        /boom from listener/,
+      )
+    } finally { veto() }
+  } finally { await h.fiber.dispose() }
+})
+
+test('native adapter omits streaming token deltas from persisted native-event records', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-native-delta-filter-'))
+  const h = await host({ closeSession: async () => {} })
+  const recorded = []
+  const profiles = await new AgentProfiles(join(root, 'profiles.json')).open([{ id: 'fixture', name: 'Fixture', type: 'codex', executable: process.execPath, args: [fileURLToPath(new URL('./fixture-codex-server.js', import.meta.url))] }])
+  const adapter = new AgentRuntimeAdapter(h.ctx, profiles, { recordNative: (_session, data) => recorded.push(data.event?.method) })
+  Object.assign(h.ctx.kodeAgents, { profiles, adapter, recordBinding() {} })
+  try {
+    const { agent } = await h.ctx.agents.create({ ...options, meta: { cwd: root } })
+    agent.followup(message('deltas', 'hello')); await agent.whenIdle()
+    assert.ok(recorded.includes('turn/started'), 'turn lifecycle events stay persisted')
+    assert.ok(recorded.includes('turn/completed'), 'turn completion stays persisted')
+    assert.ok(!recorded.includes('item/agentMessage/delta'), 'agentMessage deltas must not bloat durable logs')
+    assert.ok(!recorded.includes('item/reasoning/summaryTextDelta'), 'reasoning summary deltas must not bloat durable logs')
+    assert.ok(!recorded.includes('item/reasoning/textDelta'), 'reasoning text deltas must not bloat durable logs')
   } finally { await h.fiber.dispose(); await adapter.close(); await rm(root, { recursive: true, force: true }) }
 })

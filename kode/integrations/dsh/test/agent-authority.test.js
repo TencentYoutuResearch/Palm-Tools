@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Session } from '@deepseek-ai/dsh-session-store'
+import { createTestSession } from './session-fixture.js'
 
 import { BackendClient } from '../src/backend-client.js'
 import { BackendAgentProfiles } from '../src/backend-state.js'
@@ -82,7 +82,7 @@ function sessionFixture(cwd, profiles) {
   }
   const controller = services.sessionController = {
     create: async ({ sessionId }) => {
-      const session = Session.create(sessionId, [], { ...Session.create(sessionId).header, cwd })
+      const session = createTestSession(sessionId, [], { ...createTestSession(sessionId).header, cwd })
       const agent = { id: sessionId, isKodeNativeAgent: true, status: 'idle', session,
         ctx: { sessions: { flush: async () => {} }, parallel: async () => {} },
         selectModel(route) { this.options = route; return { selected: route } },

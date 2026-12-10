@@ -1,6 +1,6 @@
 /** Browser notifications use Electron's native notification carrier in Desktop. */
 export function installSessionNotifications(ctx, transport, env = globalThis) {
-  const storageKey = 'kode.session-notifications.v1', listeners = new Set(), streams = new Map(), shown = new Map(), seen = new Set()
+  const storageKey = 'kode.session-notifications.v1', listeners = new Set(), runtimeListeners = new Set(), streams = new Map(), shown = new Map(), seen = new Set()
   let preferences = { completed: true, waiting: true }
   try { const saved = JSON.parse(env.localStorage?.getItem(storageKey) ?? '{}'); for (const key of ['completed', 'waiting']) if (typeof saved[key] === 'boolean') preferences[key] = saved[key] } catch {}
   const systemSettings = /Mac/i.test(env.navigator?.platform ?? '') && /Electron\//.test(env.navigator?.userAgent ?? '')
@@ -9,6 +9,10 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
   publish()
   const close = key => { shown.get(key)?.close(); shown.delete(key) }
   const receive = (host, event) => {
+    if (event?.kind === 'runtimes-changed') {
+      for (const fn of runtimeListeners) try { fn(host) } catch {}
+      return
+    }
     if (!event || typeof event.sessionId !== 'string' || typeof event.key !== 'string' || !['completed', 'question', 'approval', 'resolved'].includes(event.kind)) return
     const key = `${host}:${event.key}`
     if (event.kind === 'resolved') { close(key); return }
@@ -47,6 +51,7 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
   }
   const service = {
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, getSnapshot: () => snapshot,
+    onRuntimesChanged: fn => { runtimeListeners.add(fn); return () => runtimeListeners.delete(fn) },
     update(patch) {
       for (const key of ['completed', 'waiting']) if (typeof patch[key] === 'boolean') preferences[key] = patch[key]
       try { env.localStorage?.setItem(storageKey, JSON.stringify(preferences)) } catch {}
@@ -73,6 +78,6 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
   const onFocus = () => publish()
   env.window.addEventListener('focus', onFocus)
   ctx.provide('kodeNotifications', service)
-  ctx.effect(() => () => { stopNativeClicks?.(); unsubscribe(); env.window.removeEventListener('focus', onFocus); for (const stream of streams.values()) stream.close(); for (const key of shown.keys()) close(key); listeners.clear() }, 'kode.notifications')
+  ctx.effect(() => () => { stopNativeClicks?.(); unsubscribe(); env.window.removeEventListener('focus', onFocus); for (const stream of streams.values()) stream.close(); for (const key of shown.keys()) close(key); listeners.clear(); runtimeListeners.clear() }, 'kode.notifications')
   return service
 }

@@ -221,12 +221,26 @@ export function registerAgentApi(ctx, service) {
         const probeModel = requestedProfileId ? query.get('model_hint') : null
         if (probeModel !== null && (!probeModel.trim() || [...probeModel].length > 256 || /[\p{Cc}]/u.test(probeModel))) throw new Error('无效的模型标识。')
         const modelHint = probeModel ?? (binding && current?.provider === profileRoute(profile?.id) ? current.model : defaultPreference?.model ?? profile?.defaultModel)
-        let models = [], modelError, defaultModelSelection
+        let models = [], modelError, defaultModelSelection, modelsPending = false
         const modelStarted = performance.now()
         try {
-          if (!profilesOnly && !metadataOnly && profile && available(profile)) {
-            if (profiles.authorityNodeId && !binding) await requireProfileExecutable(profile, cwd)
-            models = await modelsFor(profile, catalog, modelHint)
+          if (!profilesOnly && profile && available(profile)) {
+            if (metadataOnly) {
+              const warm = await adapter.warmModels?.(profileRoute(profile.id), profile, modelHint)
+              if (warm?.length) {
+                models = warm.filter(m => m.id !== 'default' || m.fastCapability).map(model => model.reasoning || !model.reasoningEfforts?.length ? model : {
+                  ...model,
+                  reasoning: { efforts: model.reasoningEfforts, ...(model.defaultReasoningEffort ? { defaultEffort: model.defaultReasoningEffort } : {}) },
+                })
+              } else {
+                modelsPending = true
+              }
+            } else {
+              if (profiles.authorityNodeId && !binding) await requireProfileExecutable(profile, cwd)
+              models = await modelsFor(profile, catalog, modelHint)
+            }
+          } else if (metadataOnly) {
+            modelsPending = true
           }
         } catch (error) { modelError = error.message }
         const modelsMs = Math.round(performance.now()-modelStarted)
@@ -247,7 +261,7 @@ export function registerAgentApi(ctx, service) {
         const displaySelection = selectedModel ? { ...selection, model: selectedModel.id } : selection
         const fast = effectiveFast(fastState, selection, selectedModel)
         json(res, 200, { types: service.types ?? AGENT_TYPES, profiles: installed, defaultProfileId: launchDefault?.id ?? installed.find(p => p.type === 'codex')?.id ?? installed[0]?.id, configuredDefaultProfileId: configuredDefault?.id ?? null, backendDefaultProfileId: profiles.usesSharedRegistry ? launchDefault?.id : undefined, currentProfile: profile && available(profile) ? visibleProfile : null, unavailableRuntime: Boolean(profile && !available(profile)), binding: binding ? { profileId: binding.profile.id, name: visibleProfile.name, type: binding.profile.type } : null,
-          selectedProfileId, selection: displaySelection, defaultModelSelection, catalog, models, modelError, configurationError, authorityNodeId: profiles.authorityNodeId ?? null, ...(metadataOnly ? { modelsPending: true } : {}), ...(fast === undefined ? {} : { fast }), ...(skills ? { skills: skills.skills, skillErrors: skills.errors } : {}),
+          selectedProfileId, selection: displaySelection, defaultModelSelection, catalog, models, modelError, configurationError, authorityNodeId: profiles.authorityNodeId ?? null, ...(modelsPending ? { modelsPending: true } : {}), ...(fast === undefined ? {} : { fast }), ...(skills ? { skills: skills.skills, skillErrors: skills.errors } : {}),
           canChangeAgent,
           workspace: agent?.session.header?.cwd, policy, supportedTypes: SUPPORTED_AGENT_TYPES })
         return

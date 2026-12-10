@@ -174,3 +174,51 @@ test('fixed DOM operations select the original element after reorder and reject 
   assert.equal(invoke({ action: 'snapshot', expected: { url: 'https://wrong.example/' }, snapshotId: 'wrong' }).changed, true)
   assert.deepEqual(events, ['first'])
 })
+
+test('idle sessions without sidebar browser tabs do not hold long-poll connections', { timeout: 3000 }, async t => {
+  const current = observable({ key: 'session-idle' })
+  const statusStore = observable(new Map([['session-idle', { running: false }]]))
+  const hostState = observable({ current: 'local', switching: false })
+  const doc = new EventTarget()
+  doc.visibilityState = 'visible'
+  Object.defineProperties(globalThis, {
+    document: { value: doc, configurable: true },
+    location: { value: new URL('https://dsh.example/'), configurable: true },
+  })
+  const calls = []
+  let cleanup
+  const transport = {
+    get current() { return hostState.getSnapshot().current },
+    getSnapshot: hostState.getSnapshot,
+    subscribe: hostState.subscribe,
+    fetch(_path, init) {
+      const body = JSON.parse(init.body)
+      calls.push(body.action)
+      if (body.action === 'poll') {
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+        })
+      }
+      return Promise.resolve(new Response(null, { status: 204 }))
+    },
+  }
+  const scope = {
+    uiSession: { adapter: { current }, sessionStatus: statusStore },
+    kodeTransport: transport,
+    effect(install) { cleanup = install() },
+  }
+  const bind = installSidebarBrowserAgent({ inject(_names, install) { install(scope) }, sidebarRight: {} }, () => ({ ok: true }))
+  t.after(() => { cleanup?.(); delete globalThis.document; delete globalThis.location })
+
+  assert.deepEqual(calls, [], 'idle session with no sidebar browser tab must not poll')
+  statusStore.set(new Map([['session-idle', { running: true }]]))
+  assert.deepEqual(calls, ['poll'], 'running session connects immediately')
+  statusStore.set(new Map([['session-idle', { running: false }]]))
+  assert.deepEqual(calls, ['poll', 'release'], 'returning to idle releases the poll')
+
+  const tab = new AbortController()
+  bind('session-idle', { tabId: 'tab-1', signal: tab.signal }, { frame: {} })
+  assert.deepEqual(calls, ['poll', 'release', 'poll'], 'opening a sidebar browser tab connects even when idle')
+  tab.abort()
+  assert.deepEqual(calls, ['poll', 'release', 'poll', 'release'], 'closing the sidebar browser tab releases when idle')
+})

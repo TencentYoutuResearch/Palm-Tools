@@ -16,35 +16,63 @@
   const WATCH_PERMISSIONS = [{ value: 'plan', label: '只读，给出结论' }, { value: 'default', label: '改动前询问' }, { value: 'acceptEdits', label: '可以改文件' }]
   const WATCH_NOTIFY = [{ value: 'attention', label: '需要我处理或失败时通知' }, { value: 'always', label: '每次完成都通知' }, { value: 'never', label: '不通知，只记在动态里' }]
   const RUN_STATUS = { starting: '启动中', running: '进行中', needs_user: '等你处理', completed: '完成', failed: '没完成' }
-  async function watchesCall(body, query = '') {
-    const response = await fetchHost(`/api/kode/bots?watches=1${query}`, body ? { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : { credentials: 'same-origin', cache: 'no-store' })
+  async function watchesCall(body, query = '', signal) {
+    const response = await fetchHost(`/api/kode/bots?watches=1${query}`, body ? { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal } : { credentials: 'same-origin', cache: 'no-store', signal })
     const value = await parseHostJson(response)
     if (!response.ok) throw new Error(value.error ?? '关注暂不可用')
     return value
   }
   // One long poll per window feeds every view of watches and runs.
-  let watchesSnapshot = { data: null, error: '' }, watchesFollowing = false
+  // Avoid holding a blocking HTTP/1.1 connection slot during idle startup when
+  // no watches, runs, or tasks exist, and abort promptly when unsubscribed.
+  let watchesSnapshot = { data: null, error: '' }, watchesFollowing = false, watchesController = null, watchesWake = null
   const watchesListeners = new Set()
   function publishWatches(next) { watchesSnapshot = next; for (const listener of watchesListeners) listener() }
+  const waitWatches = ms => new Promise(resolve => {
+    const timer = setTimeout(() => { if (watchesWake === done) watchesWake = null; resolve() }, ms)
+    const done = () => { clearTimeout(timer); if (watchesWake === done) watchesWake = null; resolve() }
+    watchesWake = done
+  })
+  const hasWatchActivity = data => Boolean(data?.watches?.length || data?.runs?.length || data?.tasks?.length)
   async function followWatches() {
     if (watchesFollowing) return
     watchesFollowing = true
     try {
       while (watchesListeners.size) {
+        const controller = new AbortController()
+        watchesController = controller
         try {
-          const revision = watchesSnapshot.data?.revision
-          const data = await watchesCall(undefined, revision === undefined ? '' : `&after=${revision}`)
-          publishWatches({ data, error: '' })
+          const snapshot = watchesSnapshot.data
+          const revision = snapshot?.revision
+          if (revision !== undefined && !hasWatchActivity(snapshot)) {
+            await waitWatches(15000)
+            if (!watchesListeners.size) break
+          }
+          const active = hasWatchActivity(watchesSnapshot.data)
+          const data = await watchesCall(undefined, active && watchesSnapshot.data?.revision !== undefined ? `&after=${watchesSnapshot.data.revision}` : '', controller.signal)
+          if (watchesListeners.size) publishWatches({ data, error: '' })
         } catch (error) {
+          if (controller.signal.aborted) continue
           publishWatches({ ...watchesSnapshot, error: error.message })
-          await new Promise(resolve => setTimeout(resolve, 5000))
+          await waitWatches(5000)
+        } finally {
+          if (watchesController === controller) watchesController = null
         }
       }
     } finally { watchesFollowing = false }
   }
-  const watchesStore = { subscribe: fn => { watchesListeners.add(fn); void followWatches(); return () => watchesListeners.delete(fn) }, getSnapshot: () => watchesSnapshot }
+  const watchesStore = {
+    subscribe: fn => {
+      watchesListeners.add(fn); void followWatches()
+      return () => {
+        watchesListeners.delete(fn)
+        if (!watchesListeners.size) { watchesController?.abort(); watchesWake?.() }
+      }
+    },
+    getSnapshot: () => watchesSnapshot,
+  }
   function useWatches() { return useSyncExternalStore(watchesStore.subscribe, watchesStore.getSnapshot) }
-  async function watchAct(body) { const data = await watchesCall(body); publishWatches({ data, error: '' }); return data }
+  async function watchAct(body) { const data = await watchesCall(body); publishWatches({ data, error: '' }); watchesWake?.(); return data }
   function watchSource(topic) { return WATCH_SOURCES.find(row => row.topic === topic) ?? WATCH_SOURCES.at(-1) }
   const SCHEDULE_PRESETS = [
     { value: '0 9 * * 1-5', label: '每个工作日 09:00' }, { value: '0 9 * * *', label: '每天 09:00' }, { value: '0 18 * * 1-5', label: '每个工作日 18:00' },

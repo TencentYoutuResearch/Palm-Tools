@@ -271,3 +271,124 @@ test('quota endpoint coalesces concurrent non-forced reads and survives avatar l
   assert.equal(calls, 1)
   assert.deepEqual(responses, [['s1', 200], ['b1', quota], ['s2', 200], ['b2', quota]])
 })
+
+test('model usage and quota serve stale cached snapshots immediately while revalidating in the background', async () => {
+  let usageCalls = 0, usageResolve
+  let usageHandler
+  registerModelUsageApi({
+    get: () => undefined,
+    webServer: { register(route) { usageHandler = route.handler; return () => {} } },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+  }, {
+    call: () => {
+      usageCalls++
+      if (usageCalls === 1) return Promise.resolve({ totals: { total_tokens: 10 }, rows: [] })
+      return new Promise(resolve => { usageResolve = resolve })
+    },
+  }, { freshMs: 1, staleMs: 60_000 })
+  const callUsage = async () => {
+    let body
+    await usageHandler({ method: 'GET', url: '/api/kode/model-usage?period=all' }, { writeHead() {}, end(v) { body = JSON.parse(v) } })
+    return body
+  }
+  const firstUsage = await callUsage()
+  assert.equal(firstUsage.totals.total_tokens, 10)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const staleUsage = await callUsage()
+  assert.equal(staleUsage.totals.total_tokens, 10, 'stale snapshot returned immediately without awaiting refresh')
+  assert.equal(usageCalls, 2, 'background refresh started')
+  usageResolve({ totals: { total_tokens: 25 }, rows: [] })
+  await new Promise(resolve => setImmediate(resolve))
+  const refreshedUsage = await callUsage()
+  assert.equal(refreshedUsage.totals.total_tokens, 25)
+
+  let quotaCalls = 0, quotaResolve, quotaHandler
+  const disposeQuota = registerModelQuotaApi({
+    get: () => undefined,
+    webServer: { register(route) { quotaHandler = route.handler; return () => {} } },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+  }, {
+    call: () => {
+      quotaCalls++
+      if (quotaCalls === 1) return Promise.resolve({ fetched_at_ms: 1, backends: [] })
+      return new Promise(resolve => { quotaResolve = resolve })
+    },
+  }, { freshMs: 1, staleMs: 60_000 })
+  const callQuota = async (force = 0) => {
+    let body
+    await quotaHandler({ method: 'GET', url: `/api/kode/model-quota?force=${force}` }, { writeHead() {}, end(v) { body = JSON.parse(v) } })
+    return body
+  }
+  try {
+    assert.equal((await callQuota(0)).fetched_at_ms, 1)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal((await callQuota(0)).fetched_at_ms, 1, 'stale quota returned immediately')
+    assert.equal(quotaCalls, 2)
+    quotaResolve({ fetched_at_ms: 2, backends: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal((await callQuota(0)).fetched_at_ms, 2)
+  } finally { disposeQuota() }
+})
+
+test('model usage and quota persist warm snapshots to disk and serve them immediately after restart', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const root = await mkdtemp(join(tmpdir(), 'kode-usage-disk-'))
+  const usageFile = join(root, 'usage-cache.json')
+  const quotaFile = join(root, 'quota-cache.json')
+  try {
+    const makeCtx = () => {
+      let handler
+      return {
+        ctx: {
+          get: () => undefined,
+          webServer: { register(route) { handler = route.handler; return () => {} } },
+          connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+        },
+        async get(url) {
+          let status, body
+          await handler({ method: 'GET', url }, { writeHead(code) { status = code }, end(v) { body = JSON.parse(v) } })
+          return { status, body }
+        },
+      }
+    }
+    const firstUsage = makeCtx()
+    registerModelUsageApi(firstUsage.ctx, { call: async () => ({ totals: { total_tokens: 42 }, rows: [] }) }, { cacheFile: usageFile })
+    assert.equal((await firstUsage.get('/api/kode/model-usage?period=all')).body.totals.total_tokens, 42)
+
+    const firstQuota = makeCtx()
+    const disposeFirstQuota = registerModelQuotaApi(firstQuota.ctx, { call: async () => ({ fetched_at_ms: 100, backends: [] }) }, { cacheFile: quotaFile })
+    try {
+      assert.equal((await firstQuota.get('/api/kode/model-quota?force=0')).body.fetched_at_ms, 100)
+    } finally { disposeFirstQuota() }
+
+    await new Promise(resolve => setTimeout(resolve, 25))
+
+    let usageRefreshed, quotaRefreshed
+    const secondUsage = makeCtx()
+    registerModelUsageApi(secondUsage.ctx, { call: () => new Promise(resolve => { usageRefreshed = resolve }) }, { cacheFile: usageFile })
+    const warmUsage = await secondUsage.get('/api/kode/model-usage?period=all')
+    assert.equal(warmUsage.status, 200)
+    assert.equal(warmUsage.body.totals.total_tokens, 42, 'restarted host returns persisted usage immediately without waiting on backend')
+    assert.ok(usageRefreshed, 'restarted host triggers background usage refresh')
+    usageRefreshed({ totals: { total_tokens: 99 }, rows: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal((await secondUsage.get('/api/kode/model-usage?period=all')).body.totals.total_tokens, 99)
+
+    const secondQuota = makeCtx()
+    const disposeSecondQuota = registerModelQuotaApi(secondQuota.ctx, { call: () => new Promise(resolve => { quotaRefreshed = resolve }) }, { cacheFile: quotaFile })
+    try {
+      const warmQuota = await secondQuota.get('/api/kode/model-quota?force=0')
+      assert.equal(warmQuota.status, 200)
+      assert.equal(warmQuota.body.fetched_at_ms, 100, 'restarted host returns persisted quota immediately without waiting on backend')
+      assert.ok(quotaRefreshed, 'restarted host triggers background quota refresh')
+      quotaRefreshed({ fetched_at_ms: 200, backends: [] })
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal((await secondQuota.get('/api/kode/model-quota?force=0')).body.fetched_at_ms, 200)
+    } finally { disposeSecondQuota() }
+  } finally {
+    await new Promise(resolve => setTimeout(resolve, 30))
+    await rm(root, { recursive: true, force: true, maxRetries: 5 })
+  }
+})

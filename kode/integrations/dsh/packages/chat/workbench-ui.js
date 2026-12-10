@@ -52,7 +52,8 @@ function installWorkbenchUi(ctx) {
     style.textContent = usageIslandStyle + `
 .kode-background-tasks{box-sizing:border-box;display:flex;align-items:center;flex:none;min-width:0;width:calc(100% - var(--dsh-composer-side-clearance,16px) - var(--dsh-composer-side-clearance,16px));max-width:var(--dsh-composer-card-max-width,calc(var(--dsh-chat-content-width,748px) + 32px));margin:0 auto;padding:4px 0 8px}
 [data-kode-header-jobs]{display:contents}
-[data-chat-aside]{position:absolute;inset:0 0 auto;z-index:9;height:0;pointer-events:none;margin-inline-end:calc(-1 * var(--dsh-chat-end-inset,0px));transition:margin-inline-end var(--dsh-chat-end-reserve-transition,0s);--dsh-chat-aside-gutter:calc(var(--dsh-chat-end-inset,0px) + max(0px,(100% - var(--dsh-chat-end-inset,0px) - var(--dsh-chat-content-width,100%)) / 2))}
+[data-chat-aside]{position:absolute;inset:0 0 auto;z-index:9;height:0;pointer-events:none;container-type:inline-size;margin-inline-end:calc(-1 * var(--dsh-chat-end-inset,0px));transition:margin-inline-end var(--dsh-chat-end-reserve-transition,0s);--dsh-chat-aside-gutter:calc(var(--dsh-chat-end-inset,0px) + max(0px,(100% - var(--dsh-chat-end-inset,0px) - var(--dsh-chat-content-width,100%)) / 2))}
+[data-chat-aside]:has([data-session-panel-moving]){transition:margin-inline-end 160ms cubic-bezier(.4,0,.2,1)}
 [data-conversation-scroll] [data-chat-aside]{position:sticky}
 `
     document.head.append(style)

@@ -279,14 +279,16 @@ async function importSession(ctx, client, tab, { fresh = false, discovered = fal
     await workspace.attachSession(id)
     return { sessionId: id, imported: true, historyWindow: state.imports[id].historyWindow }
   }
+  let unsupportedFormat = false
   let transcript = await fetchTranscript(client, tab).catch(error => {
-    if (!discovered || !/unsupported transcript format|invalid saved session/.test(error.message)) throw error
+    if (/unsupported transcript format/.test(error.message)) { unsupportedFormat = true; return }
+    if (!discovered || !/invalid saved session/.test(error.message)) throw error
   })
-  if (!transcript?.available && discovered) {
+  if (!transcript?.available && (discovered || unsupportedFormat)) {
     try { transcript = await runtime.adapter?.readSessionHistory(profile, tab.session_id, tab.cwd) }
     catch (error) { ctx.logger?.warn?.('Unable to replay native history for %s: %s', tab.session_id, error.message) }
   }
-  if (!transcript?.available && !discovered) throw new Error('Native CLI transcript is unavailable on this Host')
+  if (!transcript?.available && !discovered && !unsupportedFormat) throw new Error('Native CLI transcript is unavailable on this Host')
   const selection = { provider: profileRoute(profile.id), model: tab.model ?? profile.defaultModel ?? 'default' }
   const factory=ctx.get('kodeNativeFactory')
   if(!factory)throw new Error('Native Agent history importer is unavailable')

@@ -751,3 +751,40 @@ test('a Codex rename updates the native thread, open tab and desktop history ove
   assert.equal(h.state().gui.tabs[0].title, '新名字')
   assert.equal(h.state().gui.session_titles['native-thread'], '新名字')
 })
+
+test('saved non-JSONL ACP sessions fall back to readSessionHistory instead of failing with unsupported transcript format', async () => {
+  const h = importFixture({ registered: true })
+  const originalCall = h.client.call
+  let replayed = 0
+  h.client.call = async (path, body) => {
+    if (path.endsWith('/transcript')) throw new Error('kode backend (400): unsupported transcript format')
+    return originalCall(path, body)
+  }
+  h.ctx.get('kodeAgents').adapter = {
+    readSessionHistory: async () => {
+      replayed++
+      return { available: true, messages: [{ role: 'user', text: 'hello' }, { role: 'agent', text: 'world' }] }
+    },
+  }
+  const result = await importSavedSession(h.ctx, h.client, h.tab)
+  assert.equal(result.sessionId, h.id)
+  assert.equal(result.imported, true)
+  assert.equal(result.historyPending, false)
+  assert.equal(replayed, 1)
+})
+
+test('saved non-JSONL ACP sessions without history replay still open cleanly with historyPending', async () => {
+  const h = importFixture({ registered: true })
+  const originalCall = h.client.call
+  h.client.call = async (path, body) => {
+    if (path.endsWith('/transcript')) throw new Error('kode backend (400): unsupported transcript format')
+    return originalCall(path, body)
+  }
+  h.ctx.get('kodeAgents').adapter = {
+    readSessionHistory: async () => ({ available: false, messages: [] }),
+  }
+  const result = await importSavedSession(h.ctx, h.client, h.tab)
+  assert.equal(result.sessionId, h.id)
+  assert.equal(result.imported, true)
+  assert.equal(result.historyPending, true)
+})

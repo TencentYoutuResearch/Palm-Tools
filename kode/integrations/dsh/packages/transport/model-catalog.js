@@ -1,10 +1,15 @@
-/** The stock DSH client asks for the same global catalog from several slots.
- * A cold catalog may probe every CLI and occupy the browser's limited HTTP/1
- * connections. Share only concurrent, identical read RPCs on the same Host;
- * keep each caller's RPC identity and cancellation independent. */
+/** The stock DSH client asks for the same catalog from several slots or bursts
+ * identical reads after batch command registration. Share only concurrent,
+ * identical read RPCs on the same Host; keep each caller's RPC identity and
+ * cancellation independent. */
 export function createModelCatalogReader() {
   const pending = new Map()
-  const catalogMethod = { '/api/models/catalog': 'models/catalog', '/api/session/modelCatalog': 'session/modelCatalog' }
+  const catalogMethod = {
+    '/api/models/catalog': 'models/catalog',
+    '/api/session/modelCatalog': 'session/modelCatalog',
+    '/api/commands/list': 'commands/list',
+    '/api/skills/list': 'skills/list',
+  }
   return async function read(input, init, host, send) {
     const pathname = init?.method === 'POST' && typeof init.body === 'string' ? new URL(input, 'http://localhost/').pathname : ''
     const expectedMethod = catalogMethod[pathname]

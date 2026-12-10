@@ -90,6 +90,12 @@ test('Agent configuration API admits only the dsh owner and preserves identity w
     assert.equal(discovery, 0, 'handoff picker must work without starting the source CLI')
     const metadata = await (await fetch(endpoint+'?session_id=conversation&metadata=1',{headers:{'x-test-role':'owner'}})).json()
     assert.equal(metadata.modelsPending,true); assert.deepEqual(metadata.models,[]); assert.equal(metadata.modelError,undefined)
+    service.adapter.warmModels = async () => [{ provider: `kode-agent-${one.profile.id}`, id: 'fixture', name: 'Fixture', reasoningEfforts: [{ id: 'medium', name: 'medium' }], defaultReasoningEffort: 'medium' }]
+    const warmMetadata = await (await fetch(endpoint+'?session_id=conversation&metadata=1',{headers:{'x-test-role':'owner'}})).json()
+    assert.equal(warmMetadata.modelsPending, undefined)
+    assert.deepEqual(warmMetadata.models.map(model => model.id), ['fixture'])
+    assert.deepEqual(warmMetadata.models[0].reasoning, { efforts: [{ id: 'medium', name: 'medium' }], defaultEffort: 'medium' })
+    delete service.adapter.warmModels
     const failedConfiguration=await (await fetch(endpoint+'?configuration=1',{headers:{'x-test-role':'owner'}})).json()
     assert.equal(failedConfiguration.modelError,'configuration model discovery failed');assert.deepEqual(failedConfiguration.models,[])
     service.adapter.listModels=beforeDiscovery
@@ -219,4 +225,49 @@ test('Agent configuration API admits only the dsh owner and preserves identity w
     assert.deepEqual(switchedBinding.seenInputs, ['already-sent'])
     assert.deepEqual(switchedBinding.supersededThreads, ['previous-native-thread'])
   } finally { await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true }) }
+})
+
+test('AgentRuntimeAdapter serves persisted model catalog immediately on restart and clears disk cache on invalidateModels', async () => {
+  const { writeFile } = await import('node:fs/promises')
+  const { AgentRuntimeAdapter, profileRoute } = await import('../src/agent-runtime.js')
+  const { AcpSession } = await import('../src/acp-session.js')
+  const root = await mkdtemp(join(tmpdir(), 'kode-model-catalog-disk-'))
+  const cacheFile = join(root, 'model-catalog.json')
+  const profiles = await new AgentProfiles(join(root, 'profiles.json')).open([{ id: 'codex', name: 'Codex', type: 'codex', executable: 'codex' }])
+  const profile = profiles.get('codex'), provider = profileRoute(profile.id)
+  const ctx = { on() {}, logger: { warn() {} } }
+  try {
+    const adapter1 = new AgentRuntimeAdapter(ctx, profiles, { modelCatalogCacheFile: cacheFile, modelCatalogRefreshDelayMs: 60_000 })
+    const key = adapter1.catalogKey(provider, profile, 0, undefined)
+    adapter1.saveDiskCatalogEntry(key, {
+      models: [{ provider, id: 'cached-model', name: 'Cached Model', isDefault: true }],
+      modes: [{ id: 'plan', name: 'Plan' }],
+      nativeCommands: [{ name: 'review', description: 'Review' }],
+      skills: { skills: [{ name: 'demo-skill', description: 'Demo' }] },
+    })
+    await adapter1.close()
+
+    const adapter2 = new AgentRuntimeAdapter(ctx, profiles, { modelCatalogCacheFile: cacheFile, modelCatalogRefreshDelayMs: 60_000 })
+    try {
+      const warm = await adapter2.warmModels(provider, profile)
+      assert.deepEqual(warm?.map(m => m.id), ['cached-model'])
+      const caps = await adapter2.capabilities(provider, profile, root, undefined, true)
+      assert.deepEqual(caps.models.map(m => m.id), ['cached-model'])
+      assert.deepEqual(caps.modes.map(m => m.id), ['plan'])
+      assert.ok(caps.commands.some(c => c.name === 'demo-skill' && c.kind === 'skill'))
+      adapter2.invalidateModels(provider)
+      assert.equal(await adapter2.warmModels(provider, profile), null)
+    } finally { await adapter2.close() }
+
+    const adapter3 = new AgentRuntimeAdapter(ctx, profiles, { modelCatalogCacheFile: cacheFile, modelCatalogRefreshDelayMs: 60_000 })
+    try {
+      assert.equal(await adapter3.warmModels(provider, profile), null, 'invalidateModels removes the entry from disk too')
+    } finally { await adapter3.close() }
+
+    const missingClaude = new AcpSession({ id: 'missing-claude', name: 'Claude', type: 'claude', executable: join(root, 'no-such-claude') }, root)
+    await assert.rejects(() => missingClaude.launch(), /Executable not found/)
+    await writeFile(join(root, 'noop.txt'), 'ok')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

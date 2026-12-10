@@ -110,8 +110,9 @@
                     publish({ data: metadata, error: '' })
                     if (typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-metadata-loaded' : 'default-agent-metadata-loaded')
                   } else if (ticket === revision) {
-                    // Older hosts ignore the query and already return full data.
+                    // Older hosts or warm local caches already return full data.
                     publish({ data: metadata, error: '' })
+                    if (typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-model-loaded' : 'default-agent-model-loaded')
                     break
                   }
                 }
@@ -153,8 +154,16 @@
   // answers, so the flag is cleared here and dsh's own rebuild after an address replacement republishes it.
   async function restoreReboundSession(id, host) {
     if ((transport?.current ?? 'local') !== host) return
-    const session = avatarContext.sessions.binding?.(id)?.session
+    const sessions = avatarContext.sessions
+    const session = sessions.binding?.(id)?.session
     if (!session?.getSnapshot?.().removed) return
+    // In DSH 0.2.3-alpha.4, handleSessionRemoved also deletes the projection store
+    // from SessionManager. Reattach the resident Session's store so live projection
+    // frames (including inbox queue rows) continue to reach it after promotion.
+    const stores = sessions.manager?.projectionStores
+    if (typeof stores?.get === 'function' && typeof stores?.set === 'function' && session.projections && stores.get(id) !== session.projections) {
+      stores.set(id, session.projections)
+    }
     session.removed = false
     await session.resync?.()
   }
