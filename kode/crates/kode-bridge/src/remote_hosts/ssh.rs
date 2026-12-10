@@ -363,7 +363,7 @@ pub async fn upload_file(
     }
     let extra: &[&str] = if recursive { &["-O", "-r"] } else { &["-O"] };
     run_command(
-        args.scp_command_with(extra, local, &format!("\"{}\"", shell_quote(remote_path))),
+        args.scp_command_with(extra, local, &scp_remote_path(remote_path)),
         None,
         timeout.unwrap_or(DEFAULT_TIMEOUT),
         cancel,
@@ -390,6 +390,13 @@ pub async fn upload_bytes(
     .await
 }
 
+/// The remote half of a legacy (`-O`) scp target. The remote shell parses it
+/// exactly once, so it takes one layer of shell quoting; wrapping that in double
+/// quotes as well leaves the single quotes in the file name.
+pub fn scp_remote_path(path: &str) -> String {
+    shell_quote(path)
+}
+
 pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -405,6 +412,15 @@ mod tests {
             config_file: Some(PathBuf::from("/tmp/kode-ssh-config")),
             use_config_port: false,
         }
+    }
+
+    #[test]
+    fn scp_remote_path_is_quoted_once_for_the_remote_shell() {
+        assert_eq!(scp_remote_path("/tmp/kode-1.tar.gz"), "'/tmp/kode-1.tar.gz'");
+        assert_eq!(scp_remote_path("/tmp/a b"), "'/tmp/a b'");
+        let args = SshArgs::new(&target()).unwrap();
+        let flat = args.scp_args_with(&["-O"], Path::new("/x"), &scp_remote_path("/tmp/k.tgz"));
+        assert_eq!(flat.last().unwrap(), "dev.example:'/tmp/k.tgz'");
     }
 
     #[test]

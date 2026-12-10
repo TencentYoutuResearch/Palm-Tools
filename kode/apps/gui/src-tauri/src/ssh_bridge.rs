@@ -21,8 +21,7 @@ pub(crate) fn run_ssh(host: &str, port: u16, command: &str) -> Result<String, St
 }
 
 pub(crate) fn run_scp(host: &str, port: u16, local: &str, remote: &str) -> Result<String, String> {
-    let quoted = format!("\"{}\"", ssh::shell_quote(remote));
-    let argv = args(host, port)?.scp_args_with(&["-O"], Path::new(local), &quoted);
+    let argv = args(host, port)?.scp_args_with(&["-O"], Path::new(local), &ssh::scp_remote_path(remote));
     let mut cmd = Command::new("scp");
     cmd.args(argv);
     run_and_capture(cmd, "scp")
