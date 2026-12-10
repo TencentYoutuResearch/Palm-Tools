@@ -27,6 +27,7 @@ mod agent;
 pub mod identity;
 mod mobile;
 pub mod palm;
+mod peer;
 mod qr;
 pub mod palmx;
 pub mod session;
@@ -404,6 +405,8 @@ async fn healthz(axum::extract::State(state): axum::extract::State<RelayState>) 
         "login_methods": login_methods,
         // Clients that see this ask sign-ins for relay sessions.
         "sessions": state.sessions().is_some(),
+        // Agent capabilities the relay forwards; desktops need no probe.
+        "capabilities": [kode_relay_protocol::FEATURE_PEER_LINK],
         "version": env!("CARGO_PKG_VERSION"),
         "deployment_id": std::env::var("KODE_RELAY_DEPLOYMENT_ID").ok(),
     }))

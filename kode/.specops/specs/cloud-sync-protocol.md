@@ -121,6 +121,11 @@ An initial history request (`from=0`) returns the newest bounded semantic window
 in chronological order so high-volume sessions still show their current
 conversation.
 
+Workers that declare `peer.link.v1` in their hello can forward opaque
+messaging link frames to each other (`peer`, `peer.state`,
+`peer.unsupported`). The frames and checks are those of the account relay;
+see `account-relay-protocol.md` § Device-to-device peer link.
+
 ## Mobile compatibility API
 
 The center intentionally preserves the existing v1 mobile read surface:

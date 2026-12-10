@@ -45,6 +45,47 @@ pub(crate) struct Device {
     pub(crate) command_keys: HashMap<String, String>,
     pub(crate) setup_pending: HashMap<String, oneshot::Sender<Reply>>,
     pub(crate) creates: HashMap<String, CreateReceipt>,
+    /// Declared `peer.link.v1` support, set from the agent hello.
+    pub(crate) peer_link: bool,
+    /// Messaging node id this device's link announces; lets peers address it.
+    pub(crate) messaging_node_id: Option<String>,
+    /// Token bucket for opaque `peer.link.v1` forwarding.
+    pub(crate) peer_rate: PeerRate,
+}
+
+/// Per-device token bucket for forwarded frames. The center forwards opaque
+/// payloads without examining them, so the only backstop against one device
+/// flooding another is this local quota.
+pub(crate) struct PeerRate {
+    window_start_ms: u64,
+    frames: u32,
+    bytes: usize,
+}
+
+impl Default for PeerRate {
+    fn default() -> Self {
+        Self {
+            window_start_ms: 0,
+            frames: 0,
+            bytes: 0,
+        }
+    }
+}
+
+impl PeerRate {
+    /// Charged before forwarding. Returns false once this device exceeds the
+    /// per-second frame or byte quota; the window resets on the next second.
+    pub(crate) fn allow(&mut self, now: u64, bytes: usize) -> bool {
+        if now.saturating_sub(self.window_start_ms) >= 1000 {
+            self.window_start_ms = now;
+            self.frames = 0;
+            self.bytes = 0;
+        }
+        self.frames = self.frames.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.frames <= kode_relay_protocol::PEER_FRAME_RATE
+            && self.bytes <= kode_relay_protocol::PEER_FRAME_BYTES_RATE
+    }
 }
 
 pub(crate) struct CommandReceipt {
@@ -83,6 +124,9 @@ impl Device {
             command_keys: HashMap::new(),
             setup_pending: HashMap::new(),
             creates: HashMap::new(),
+            peer_link: false,
+            messaging_node_id: None,
+            peer_rate: PeerRate::default(),
         }
     }
 

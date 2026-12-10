@@ -63,12 +63,21 @@ pub(crate) async fn devices(
         .devices
         .iter()
         .map(|(id, device)| {
-            json!({
+            let mut row = json!({
                 "device_id": id,
                 "name": device.name,
                 "online": device.agent.is_some(),
                 "last_seen_at": device.last_seen_ms,
-            })
+            });
+            // Additive: lets a desktop map this device to the messaging node id
+            // its link announces and tell whether it speaks `peer.link.v1`.
+            if let Some(node_id) = &device.messaging_node_id {
+                row["messaging_node_id"] = json!(node_id);
+            }
+            if device.peer_link {
+                row["peer_link"] = json!(true);
+            }
+            row
         })
         .collect();
     devices.sort_by(|a, b| {

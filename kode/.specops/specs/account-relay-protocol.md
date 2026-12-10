@@ -24,6 +24,8 @@ paths:
   - apps/gui/src/lib/DevicesSection.svelte
   - apps/gui/src/lib/DeviceSession.svelte
   - crates/kode-bridge/src/remote_devices.rs
+  - crates/kode-relay/src/peer.rs
+  - crates/kode-bridge/src/messaging/relay_link.rs
   - apps/mobile/lib/src/api/account_client.dart
   - apps/mobile/lib/src/state/providers.dart
   - deploy/Dockerfile.relay
@@ -67,6 +69,9 @@ self-hosted servers keep QR pairing, SQLite mirrors and their own frames.
    device only; an agent cannot settle another desktop's request.
 3. Every device route is covered by the cross-tenant test
    `every_device_route_hides_foreign_devices`; a new route must join it.
+4. `peer.link.v1` forwarding runs inside one `Tenant`: a device can only name
+   devices of its own account. Covered by `peer::tests` and the bridge test
+   `cloud_peers_exchange_requests_and_replies_across_a_relay_drop`.
 
 ## Desktop agent
 
@@ -90,6 +95,50 @@ sync server's wire format. For the relay:
 The desktop stores the account session in `cloud-sync.json` (mode `0600`) on
 a backend with `kind: account_relay`, refreshes the access token five minutes
 before expiry, and shows `standby` while connected but not uploading.
+
+## Device-to-device peer link (`peer.link.v1`)
+
+Devices of one account that have no direct URL or SSH route exchange Kode
+session messages over their existing agent sockets. The relay is an opaque
+pipe; it never parses, logs or stores the payload.
+
+- **Declare.** The agent hello lists `peer.link.v1` in `capabilities` and its
+  messaging hub node id in `messaging_node_id` (both optional; older agents
+  omit them). A desktop declares the capability only while a messaging hub
+  has cloud peers enabled (`cloud_peers_enabled` integration setting, on by
+  default). The capability is per connection and is cleared on disconnect.
+- **Presence.** When a device declares, the relay sends it one
+  `peer.state{device, online:true, messaging_node_id}` per other online
+  capable device, and announces it to them. A disconnect or a hello that
+  withdraws the capability sends `peer.state{online:false}`.
+- **Forward.** `peer{to_device, channel, seq, data}` from the agent becomes
+  `peer{from_device, channel, seq, data}` at the target. The relay checks the
+  sender and target declared `peer.link.v1`, the target is online, `channel`
+  is a short `[A-Za-z0-9._:-]` token, serialized `data` ≤ 256 KiB, and the
+  sender stays within 120 frames / 4 MiB per second. An undeclared or offline
+  target answers the sender with `peer.unsupported{to_device, channel, seq}`;
+  other rejections are dropped.
+- **Links on top.** `data` carries one messaging link text frame
+  (`messaging::model::Frame`). The device with the smaller device id dials: it
+  opens a fresh channel and sends the accepting hello first; the other side
+  answers, and a new channel from the same device replaces the old one. The
+  hello's `node_id` must equal the `messaging_node_id` the relay announced for
+  that device, otherwise the channel is dropped unanswered. Capabilities,
+  directory, messages, receipts and idempotent replay are the ordinary
+  messaging link v2.
+- **Routing.** Cloud peers are derived in memory from presence and never
+  written to `managed-peers`. A node id owned by a direct or SSH peer is never
+  routed over the cloud (direct > SSH > cloud). A node id claimed by more than
+  one device is refused. While either socket is down the route stays known
+  but offline: messages queue and are replayed on reconnect; duplicates are
+  absorbed by message id.
+- **Addressing.** `GET /api/v1/account/devices` rows add `messaging_node_id`
+  and `peer_link` when known, and session snapshot DTOs add
+  `messaging_session_id` (the hub's own address for that row) so a peer can
+  target a session it only knows by its cloud row.
+
+The self-hosted sync server implements the same frames and checks between the
+workers of one server.
 
 ## Viewer gate
 

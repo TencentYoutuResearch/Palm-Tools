@@ -165,6 +165,35 @@ struct AgentConnection {
     arch: Option<String>,
     capabilities: Vec<String>,
     sync_enabled: bool,
+    /// Declared `peer.link.v1` support; cleared when the socket closes.
+    peer_link: bool,
+    /// Messaging node id announced by the device's link hello.
+    messaging_node_id: Option<String>,
+    /// Token bucket for opaque device-to-device forwarding.
+    peer_rate: PeerRate,
+}
+
+/// Per-device forwarding quota. Opaque frames are never inspected, so this is
+/// the only backstop against one device flooding another.
+#[derive(Clone, Default)]
+struct PeerRate {
+    window_start_ms: u64,
+    frames: u32,
+    bytes: usize,
+}
+
+impl PeerRate {
+    fn allow(&mut self, now: u64, bytes: usize) -> bool {
+        if now.saturating_sub(self.window_start_ms) >= 1000 {
+            self.window_start_ms = now;
+            self.frames = 0;
+            self.bytes = 0;
+        }
+        self.frames = self.frames.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.frames <= kode_relay_protocol::PEER_FRAME_RATE
+            && self.bytes <= kode_relay_protocol::PEER_FRAME_BYTES_RATE
+    }
 }
 
 /// Local helper: the shared `CloudEnvelope::new` takes an explicit timestamp
@@ -1225,6 +1254,16 @@ enum AgentFrame {
         arch: Option<String>,
         #[serde(default)]
         capabilities: Vec<String>,
+        /// Messaging node id this device's link announces.
+        #[serde(default)]
+        messaging_node_id: Option<String>,
+    },
+    #[serde(rename = "peer")]
+    PeerFrame {
+        to_device: String,
+        channel: String,
+        seq: u64,
+        data: Value,
     },
     #[serde(rename = "event")]
     Event {
@@ -1291,6 +1330,26 @@ enum ServerFrame {
     },
     #[serde(rename = "pong")]
     Pong,
+    #[serde(rename = "peer")]
+    PeerFrame {
+        from_device: String,
+        channel: String,
+        seq: u64,
+        data: Value,
+    },
+    #[serde(rename = "peer.state")]
+    PeerState {
+        device: String,
+        online: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        messaging_node_id: Option<String>,
+    },
+    #[serde(rename = "peer.unsupported")]
+    PeerUnsupported {
+        to_device: String,
+        channel: String,
+        seq: u64,
+    },
 }
 
 async fn agent_socket(socket: WebSocket, state: ServerState, device_id: String) {
@@ -1329,6 +1388,9 @@ async fn agent_socket(socket: WebSocket, state: ServerState, device_id: String) 
                 arch: None,
                 capabilities: Vec::new(),
                 sync_enabled,
+                peer_link: false,
+                messaging_node_id: None,
+                peer_rate: PeerRate::default(),
             },
         );
     }
@@ -1376,18 +1438,33 @@ async fn agent_socket(socket: WebSocket, state: ServerState, device_id: String) 
             }
         }
     }
-    let removed = {
+    let (removed, peer_was_linked, peer_node_id) = {
         let mut agents = state.inner.agents.lock();
-        if agents
-            .get(&device_id)
-            .is_some_and(|current| current.connection_id == connection_id)
-        {
-            agents.remove(&device_id);
-            true
-        } else {
-            false
+        match agents.get(&device_id) {
+            Some(current) if current.connection_id == connection_id => {
+                let linked = current.peer_link;
+                let node_id = current.messaging_node_id.clone();
+                agents.remove(&device_id);
+                (true, linked, node_id)
+            }
+            _ => (false, false, None),
         }
     };
+    if peer_was_linked {
+        // The capability is per connection; the roster must stop advertising a
+        // device that can no longer receive forwarded frames.
+        let frame = ServerFrame::PeerState {
+            device: device_id.clone(),
+            online: false,
+            messaging_node_id: peer_node_id,
+        };
+        let agents = state.inner.agents.lock();
+        for (id, other) in agents.iter() {
+            if id != &device_id && other.peer_link {
+                let _ = other.tx.send(frame.clone());
+            }
+        }
+    }
     if removed {
         if let Err(error) = expire_worker_sessions(&state, &device_id, None) {
             tracing::warn!(%device_id, ?error, "failed to expire disconnected Worker sessions");
@@ -1409,15 +1486,41 @@ fn handle_agent_frame(
             os,
             arch,
             capabilities,
+            messaging_node_id,
         } => {
-            {
+            let peer_declared = capabilities
+                .iter()
+                .any(|feature| feature == kode_relay_protocol::FEATURE_PEER_LINK);
+            let peer_newly_declared = {
                 let mut agents = state.inner.agents.lock();
-                if let Some(agent) = agents.get_mut(device_id) {
-                    agent.kode_version = kode_version;
-                    agent.os = os;
-                    agent.arch = arch;
-                    agent.capabilities = capabilities;
+                match agents.get_mut(device_id) {
+                    Some(agent) => {
+                        let newly = (peer_declared != agent.peer_link).then_some(peer_declared);
+                        agent.kode_version = kode_version;
+                        agent.os = os;
+                        agent.arch = arch;
+                        agent.capabilities = capabilities;
+                        agent.peer_link = peer_declared;
+                        if let Some(node_id) = messaging_node_id
+                            .filter(|id| valid_peer_node_id(id))
+                        {
+                            agent.messaging_node_id = Some(node_id);
+                        }
+                        newly
+                    }
+                    None => None,
                 }
+            };
+            match peer_newly_declared {
+                Some(true) => {
+                    for frame in peer_roster(state, device_id) {
+                        let _ = tx.send(frame);
+                    }
+                    announce_peer_state(state, device_id, true);
+                }
+                // A withdrawn declaration reads as offline to every peer.
+                Some(false) => announce_peer_state(state, device_id, false),
+                None => {}
             }
             touch_worker(state, device_id)?;
             if !state.sync_enabled(device_id)? {
@@ -1469,8 +1572,139 @@ fn handle_agent_frame(
             tracing::trace!(device_id, seq, ts, "agent heartbeat");
             touch_worker(state, device_id)?;
         }
+        AgentFrame::PeerFrame { to_device, channel, seq, data } => {
+            if let Err((reason, detail)) =
+                forward_peer_frame(state, device_id, &to_device, &channel, seq, data)
+            {
+                if matches!(reason, PeerReject::Unsupported | PeerReject::Offline) {
+                    let _ = tx.send(ServerFrame::PeerUnsupported {
+                        to_device,
+                        channel,
+                        seq,
+                    });
+                }
+                tracing::debug!(%device_id, ?reason, %detail, "peer frame dropped");
+            }
+        }
     }
     Ok(())
+}
+
+/// Why an opaque peer frame was dropped. Reasons stay local to the sender.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PeerReject {
+    Unsupported,
+    TooLarge,
+    InvalidChannel,
+    RateLimited,
+    Offline,
+    UnknownPeer,
+}
+
+const MAX_PEER_CHANNEL_CHARS: usize = 64;
+
+fn valid_peer_node_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 128
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+}
+
+/// Forwards one opaque frame between two devices of this self-hosted server.
+/// `data` is never parsed, logged, or stored.
+fn forward_peer_frame(
+    state: &ServerState,
+    from: &str,
+    to_device: &str,
+    channel: &str,
+    seq: u64,
+    data: Value,
+) -> Result<(), (PeerReject, String)> {
+    if channel.is_empty()
+        || channel.len() > MAX_PEER_CHANNEL_CHARS
+        || !channel
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+    {
+        return Err((PeerReject::InvalidChannel, "invalid peer channel".into()));
+    }
+    if to_device == from {
+        return Err((PeerReject::UnknownPeer, "peer frame addressed to self".into()));
+    }
+    let bytes = serde_json::to_string(&data).map_or(usize::MAX, |raw| raw.len());
+    if bytes > kode_relay_protocol::MAX_PEER_FRAME_BYTES {
+        return Err((PeerReject::TooLarge, "peer frame too large".into()));
+    }
+    let now = now_ms();
+    let mut agents = state.inner.agents.lock();
+    let Some(sender) = agents.get_mut(from) else {
+        return Err((PeerReject::UnknownPeer, "unknown sender".into()));
+    };
+    if !sender.peer_rate.allow(now, bytes) {
+        return Err((PeerReject::RateLimited, "peer frame rate exceeded".into()));
+    }
+    if !sender.peer_link {
+        return Err((
+            PeerReject::Unsupported,
+            "peer.link.v1 was not negotiated by the sender".into(),
+        ));
+    }
+    let Some(target) = agents.get(to_device) else {
+        return Err((PeerReject::UnknownPeer, "unknown peer device".into()));
+    };
+    if !target.peer_link {
+        return Err((
+            PeerReject::Unsupported,
+            "peer.link.v1 was not declared by the target".into(),
+        ));
+    }
+    let frame = ServerFrame::PeerFrame {
+        from_device: from.into(),
+        channel: channel.into(),
+        seq,
+        data,
+    };
+    if target.tx.send(frame).is_err() {
+        return Err((PeerReject::Offline, "peer device is gone".into()));
+    }
+    Ok(())
+}
+
+/// Tells capable devices that `device` came online or left.
+fn announce_peer_state(state: &ServerState, device: &str, online: bool) {
+    let agents = state.inner.agents.lock();
+    let Some(peer) = agents.get(device) else {
+        return;
+    };
+    let frame = ServerFrame::PeerState {
+        device: device.into(),
+        online: online && peer.peer_link,
+        messaging_node_id: peer.messaging_node_id.clone(),
+    };
+    for (id, other) in agents.iter() {
+        if id == device || !other.peer_link {
+            continue;
+        }
+        let _ = other.tx.send(frame.clone());
+    }
+}
+
+/// Currently online peer-capable devices, sent right after a device declares
+/// the capability so it does not have to wait for a reconnect.
+fn peer_roster(state: &ServerState, device: &str) -> Vec<ServerFrame> {
+    state
+        .inner
+        .agents
+        .lock()
+        .iter()
+        .filter(|(id, agent)| id.as_str() != device && agent.peer_link)
+        .map(|(id, agent)| ServerFrame::PeerState {
+            device: id.clone(),
+            online: true,
+            messaging_node_id: agent.messaging_node_id.clone(),
+        })
+        .collect()
 }
 
 fn snapshot_rank(session: &AgentSession) -> (u8, u8, u64, u64) {

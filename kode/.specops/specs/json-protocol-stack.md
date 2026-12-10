@@ -58,7 +58,7 @@ L1 · Envelope, Handshake & Schema Contract（crates/kode-protocol/src/{envelope
      └─ ProtocolCatalog JSON Schema + released.schema.json 破坏性变更守卫
 
 L0 · Transport Bindings（crates/kode-protocol/src/transport.rs）
-     ├─ WebSocket（bridge /ws、relay /ws、peer link /api/v1/messaging/link）
+     ├─ WebSocket（bridge /ws、relay /ws、peer link /api/v1/messaging/link；同一 link 亦可经 agent socket 的 `peer.link.v1` 通道承载）
      ├─ HTTP + SSE（/api/ext/v1/events/stream、/api/v1/messaging/events?after=&wait=）
      └─ stdio NDJSON（encode_ndjson_line / decode_ndjson_line，16 MiB 单行上限）
 ```
@@ -145,6 +145,7 @@ L0 · Transport Bindings（crates/kode-protocol/src/transport.rs）
 | Messaging / Extension | `GET /api/v1/messaging/node`、`GET /api/ext/v1/hello`、Ext SSE | `ProtocolHello` 握手；SSE pruned floor `stream.missed`、15s `stream.heartbeat` | `@kode/extension-sdk` `hello()` / `schema()` / `events()`、DSH |
 | Bot / Ext UI | `ext/ui.rs`、`ext/tasks.rs`、`ext/watches.rs`、`Gateway::append` | `Feed` 单调 seq + SSE `id`/`event`、`stream.missed`（badges 快照）/ `stream.heartbeat`、`bot.board.updated` 语义事件、入站 `seq`/`ts`、看板 `protocol`/`event_cursor`、共享 Bot 状态枚举 | GUI `extensions/ui_feed.rs`、统一 WS 消费端 |
 | Peer Link v2 | `messaging/link.rs` | `capabilities()` 含 `stream.heartbeat`，`Frame::Heartbeat`，`Directory` 仅真实变化；`Frame` 不再 `deny_unknown_fields` | 旧 v1/v2 节点自动降级到 `DIRECTORY_KEEPALIVE` |
+| Peer Link over relay | `messaging/relay_link.rs`、`kode-relay/src/peer.rs` | `peer.link.v1`：`LinkIo` 复用 v2 握手/能力/消息/回执；中心只转发不透明 `data`；hello `node_id` 必须等于中心公布的 `messaging_node_id` | 未声明的设备不出现在路由中，DSH 派发降级为 session input |
 | 桌面 → 中心 | `kode-bridge/src/cloud_sync.rs::send_event`、`kode-relay-protocol::AgentEnvelope.seq` | `EventEnvelope.seq` 不再被反序列化丢弃；`StreamTracker` 在 bus lag 时抬高 `snapshot_floor` | `kode-relay`、`kode-sync-server` |
 | Relay → 手机 | `kode-relay/src/{tenant,mobile}.rs` | `translate` / `translate_history` 把桌面 seq 写入 `CloudEnvelope.upstream_seq`；`connection.hello` 规范握手 + `seq = Some(initial_seq)` | Mobile |
 | Sync-server → 手机 | `kode-sync-server::mobile_socket` | 每 worker 单调 `AtomicU64` seq、统一握手、`StreamTracker`、`stream.missed`（替代 `Lagged => continue`）、周期 `stream.heartbeat`；复用 `kode_relay_protocol::CloudEnvelope` | Mobile |

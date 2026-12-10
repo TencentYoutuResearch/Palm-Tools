@@ -640,6 +640,7 @@ async fn healthz_identifies_the_relay_and_its_issuer() {
         .unwrap();
     assert_eq!(health["server_kind"], "kode-relay");
     assert_eq!(health["issuer"], "https://issuer.example.com");
+    assert_eq!(health["capabilities"], json!([kode_relay_protocol::FEATURE_PEER_LINK]));
 }
 
 #[tokio::test]
