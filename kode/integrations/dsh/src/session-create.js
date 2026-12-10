@@ -1,10 +1,12 @@
 /** Model-facing session creation. The Host owns admission; the Kode backend owns idempotency. */
 import { randomUUID, createHash } from 'node:crypto'
 import { isAbsolute } from 'node:path'
-import { BackendDocument } from './backend-state.js'
+import { BackendDocument, isDocumentUnsupportedError } from './backend-state.js'
+import { requireProfileExecutable } from './agent-defaults.js'
 import { profileRoute } from './agent-profiles.js'
-import { resolveDefaultSelection } from './model-alias.js'
+import { creationModelPreference, resolveDefaultSelection } from './model-alias.js'
 import { appendFastPreference } from './model-fast.js'
+import { readDelegationRoles, catalogDelegationRoles } from './delegation-roles.js'
 
 function parseWorktreeInput(raw) {
   if (raw === undefined || raw === false || raw === null) return null
@@ -31,6 +33,14 @@ export function sessionNamingPolicy(settings) {
   return { prompt: settings?.session_naming_prompt?.trim() || defaultTitlePrompt, maxWords: maxTitleWords }
 }
 
+export function shortenGeneratedTitle(title) {
+  const words = Array.from(titleWords.segment(title)).filter(segment => segment.isWordLike)
+  if (!words.length) return ''
+  if (words.length <= maxTitleWords) return title
+  const last = words[maxTitleWords - 1]
+  return title.slice(0, last.index + last.segment.length)
+}
+
 function validateAgentTitle(title) {
   const count = Array.from(titleWords.segment(title)).filter(segment => segment.isWordLike).length
   if (count < 1 || count > maxTitleWords || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(title)) {
@@ -39,61 +49,132 @@ function validateAgentTitle(title) {
 }
 
 const required = (value, name, max = 4096) => { if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) throw new Error(`Invalid ${name}`); return value.trim() }
+export function roleCatalogSummary(roles) {
+  const entries = []
+  for (const { id, name, description, agent, model, reasoningEffort } of roles) {
+    const entry = { id, name, description: description.slice(0, 160), agent, model, reasoningEffort }
+    if (JSON.stringify([...entries, entry]).length > 2048) break
+    entries.push(entry)
+  }
+  return entries.length ? ' Configured examples: ' + JSON.stringify(entries) + '. Consult kode_sessions_list for current choices.' : ''
+}
+
+export function requestedRoleId(input) {
+  if (input.reasoning_effort !== undefined && input.model === undefined && input.role_id === undefined) throw new Error('reasoning_effort requires an explicit model')
+  if (input.role_id === undefined) return
+  if (['agent', 'model', 'reasoning_effort'].some(key => input[key] !== undefined)) throw new Error('Use role_id alone or specify agent, model and reasoning_effort explicitly.')
+  return required(input.role_id, 'role_id', 160)
+}
+
+// A forwarded role is a snapshot of the originating Host's configuration.
+// Only these routing fields cross the owner-authenticated SSH endpoint.
+function roleRoute(role, roleId) {
+  if (!role || role.id !== roleId) throw new Error('Delegation role unavailable; read delegationRoles from kode_sessions_list.')
+  return { id: roleId, profileId: required(role.profileId, 'profileId', 160),
+    ...(role.model === undefined ? {} : { model: required(role.model, 'model', 256) }),
+    ...(role.reasoningEffort === undefined ? {} : { reasoningEffort: required(role.reasoningEffort, 'reasoning_effort', 64) }) }
+}
+
 export function installSessionCreator(ctx, backend, nodeId) {
   const document = new BackendDocument(backend, 'session-index')
+  const catalog = async () => {
+    const runtime = ctx.get('kodeAgents')
+    if (!runtime) return []
+    let roles
+    try { ({ roles } = await readDelegationRoles(backend)) } catch (error) {
+      if (isDocumentUnsupportedError(error)) return []
+      throw error
+    }
+    if (!roles.some(role => role.enabled)) return []
+    await runtime.profiles.reload?.()
+    const profiles = runtime.appearance?.profilesView() ?? runtime.profiles.list()
+    return catalogDelegationRoles(roles, profiles.filter(profile => runtime.hasRuntime(profile.type)))
+  }
+  const findRole = async roleId => roleRoute((await catalog()).find(role => role.id === roleId), roleId)
+  const creationKey = (caller, key) => createHash('sha256').update(`${caller}:${required(key, 'idempotency key', 160)}`).digest('hex')
   let chain = Promise.resolve()
   const update = operation => {
     const task = chain.then(async () => {
       for (let retry = 0; retry < 4; retry++) {
         const state = await document.read() ?? { version: 1 }
         state.creations ??= {}
-        const result = operation(state)
+        const result = await operation(state)
         try { await document.write(state); return result } catch (error) { if (retry === 3 || !/configuration changed/.test(error.message)) throw error }
       }
     }); chain = task.catch(() => {}); return task
   }
+  const roleForRemote = (input, caller, host) => {
+    const roleId = requestedRoleId(input)
+    const key = creationKey(caller, input.idempotency_key)
+    return update(async state => {
+      if (state.creations[key]) throw new Error('Creation key already belongs to a local task')
+      state.forwardedRoleRoutes ??= {}
+      const prior = state.forwardedRoleRoutes[key]
+      if (prior && (prior.host !== host || prior.role.id !== roleId)) throw new Error('Creation key already belongs to a different role or Host')
+      if (prior) return prior.role
+      const role = await findRole(roleId)
+      state.forwardedRoleRoutes[key] = { host, role }
+      return role
+    })
+  }
   const jobs = new Map()
-  const create = (input, source) => {
+  const create = (input, source, forwardedRole) => {
     const title = required(input.title, 'title', 160), task = required(input.task, 'task', 64000)
-    const key = createHash('sha256').update(`${source?.id ?? input.requester ?? 'owner'}:${required(input.idempotency_key, 'idempotency key', 160)}`).digest('hex')
+    const key = creationKey(source?.id ?? input.requester ?? 'owner', input.idempotency_key)
+    const roleId = requestedRoleId(input)
     const modelRequest = input.model === undefined ? undefined : required(input.model, 'model', 256)
+    const effortRequest = input.reasoning_effort === undefined ? undefined : required(input.reasoning_effort, 'reasoning_effort', 64)
+    if (forwardedRole !== undefined && (!roleId || source)) throw new Error('Invalid forwarded delegation role')
     const worktreeRequest = parseWorktreeInput(input.worktree)
     const identity = { title, task, cwd: input.cwd, workspace: input.workspace, workspace_id: input.workspace_id, agent: input.agent, permission: input.permission, initial_message_source: input.initial_message_source }
     const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-    const fingerprint = digest({ ...identity, model: modelRequest, ...(worktreeRequest ? { worktree: worktreeRequest } : {}) })
+    const fingerprint = digest({ ...identity, model: modelRequest, ...(roleId ? { roleId } : {}), ...(effortRequest ? { reasoningEffort: effortRequest } : {}), ...(worktreeRequest ? { worktree: worktreeRequest } : {}) })
     const running = jobs.get(key)
     if (running) {
       if (running.fingerprint !== fingerprint) return Promise.reject(new Error('Creation key already belongs to a different task'))
       return running.operation
     }
     const operation = (async () => {
-      const record = await update(state => {
+      const record = await update(async state => {
+        if (state.forwardedRoleRoutes?.[key]) throw new Error('Creation key already belongs to a different Host')
         const prior = state.creations[key]
         if (!prior && (source || input.requester)) validateAgentTitle(title)
         if (prior && prior.fingerprint !== fingerprint) {
           // Older tools could not express model. Only an unsubmitted legacy
           // request may add it while retaining the original session/input IDs.
-          if (prior.requestVersion !== 2 && prior.stage === 'prepared' && !prior.result && prior.fingerprint === digest(identity)) {
+          if (!roleId && !effortRequest && prior.requestVersion !== 2 && prior.stage === 'prepared' && !prior.result && prior.fingerprint === digest(identity)) {
             prior.fingerprint = fingerprint
           } else throw new Error('Creation key already belongs to a different task')
         }
-        if (prior) prior.requestVersion = 2
-        return state.creations[key] ??= { sessionId: `session-${randomUUID()}`, fingerprint, requestVersion: 2, stage: 'prepared', inputId: randomUUID() }
+        if (prior) { prior.requestVersion = 2; return prior }
+        const role = roleId && (forwardedRole === undefined ? await findRole(roleId) : roleRoute(forwardedRole, roleId))
+        return state.creations[key] = { sessionId: `session-${randomUUID()}`, fingerprint, requestVersion: 2, stage: 'prepared', inputId: randomUUID(), ...(role ? { role } : {}) }
       })
       if (record.result) return record.result
       if (record.stage === 'submitting') throw new Error('Session task submission outcome is uncertain; inspect the saved session before retrying')
       const runtime = ctx.get('kodeAgents')
       if (!runtime) throw new Error('Agent runtime is still starting; retry after Host initialization')
-      await runtime.profiles.reload?.()
+      let previousBinding = runtime.profiles.binding?.(record.sessionId)
+      if (!previousBinding) {
+        await runtime.profiles.reload?.()
+        previousBinding = runtime.profiles.binding?.(record.sessionId)
+      }
       const profiles = (runtime.appearance?.profilesView() ?? runtime.profiles.list()).filter(profile => runtime.hasRuntime(profile.type))
       const wanted = input.agent?.trim().toLocaleLowerCase()
       const sensitive = wanted && profiles.filter(profile => profile.id === input.agent || profile.name === input.agent)
       const exact = wanted && (sensitive.length ? sensitive : profiles.filter(profile => profile.name.toLocaleLowerCase() === wanted))
       const matches = wanted ? exact.length ? exact : profiles.filter(profile => profile.name.toLocaleLowerCase().includes(wanted)) : []
-      if (wanted && matches.length !== 1) throw new Error(`Agent configuration is ${matches.length ? 'ambiguous' : 'unavailable'}; available names: ${profiles.map(profile => profile.name).join(', ')}`)
-      const inherited = source && runtime.profiles.binding(source.id)?.profile
-      const profile = matches[0] ?? (inherited && runtime.hasRuntime(inherited.type) ? inherited : profiles.find(profile => profile.id === runtime.profiles.defaultProfileId) ?? profiles.find(profile => profile.type === 'codex') ?? profiles[0])
-      if (!profile) throw new Error('No installed Agent runtime is available')
+      if (!previousBinding && wanted && matches.length !== 1) throw new Error(`Agent configuration is ${matches.length ? 'ambiguous' : 'unavailable'}; available names: ${profiles.map(profile => profile.name).join(', ')}`)
+      const inherited = source && runtime.profiles.binding?.(source.id)?.profile
+      const configuredId = runtime.profiles.defaultProfileId
+      const defaultId = runtime.profiles.usesSharedRegistry ? runtime.profiles.defaultLaunchProfile()?.id : configuredId
+      const defaultProfile = defaultId ? runtime.profiles.get?.(defaultId) ?? profiles.find(profile => profile.id === defaultId)
+        : runtime.profiles.usesSharedRegistry ? undefined : profiles.find(profile => profile.type === 'codex') ?? profiles[0]
+      const profile = previousBinding?.profile ?? (record.role ? profiles.find(row => row.id === record.role.profileId)
+        : matches[0] ?? (runtime.profiles.usesSharedRegistry || configuredId ? defaultProfile
+          : inherited && runtime.hasRuntime(inherited.type) ? inherited : defaultProfile))
+      if (record.role && !profile) throw new Error('Delegation role Agent configuration unavailable on this execution Host')
+      if (!profile || !runtime.hasRuntime(profile.type)) throw new Error('The configured Agent is unavailable on this execution Host')
       let workspace
       const registry = ctx.get('workspaceRegistry')
       if (!registry) throw new Error('Kode workspace catalog is not ready')
@@ -120,10 +201,14 @@ export function installSessionCreator(ctx, backend, nodeId) {
       const mode = input.permission ?? policy?.mode ?? 'workspace-write'
       if (!['read-only', 'workspace-write', 'danger-full-access'].includes(mode)) throw new Error('Unknown permission mode')
       if (mode === 'danger-full-access' && policy?.mode !== 'danger-full-access') throw new Error('New sessions cannot escalate the caller permission')
+      if (policy?.mode === 'read-only' && mode !== 'read-only') throw new Error('New sessions cannot escalate the caller permission')
       const provider = profileRoute(profile.id)
-      const preference = modelRequest ? { model: modelRequest } : record.selection ?? (record.model ? { model: record.model } : runtime.profiles.defaultModelFor?.(profile.id))
+      if (record.role || effortRequest || runtime.profiles.authorityNodeId) await requireProfileExecutable(profile, workspace.path)
+      const requestedModel = record.role?.model ?? modelRequest
+      const preference = record.selection ?? creationModelPreference(runtime.profiles.defaultModelFor?.(profile.id), requestedModel ?? record.model, record.role?.reasoningEffort ?? effortRequest)
       const modelHint = preference?.model ?? record.model ?? profile.defaultModel
-      const models = (await runtime.adapter.listModels(provider, profile, modelHint)).filter(row => row.id !== 'default')
+      const models = (await runtime.adapter.listModels(provider, profile, modelHint)).filter(row => row.id !== 'default' || row.fastCapability)
+      if (record.role?.model && !models.some(row => row.id === record.role.model)) throw new Error('The delegation role model is no longer advertised by this Agent on this Host')
       const selection = resolveDefaultSelection(models, preference, record.model ?? profile.defaultModel), model = selection.model
       const selectedModel = models.find(row => row.id === model), route = { provider, model, ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}) }
       await update(state => { state.creations[key].model = model; state.creations[key].selection = selection })
@@ -186,7 +271,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
       }
       agent.selectModel(route)
       if (selection.fast !== undefined && selectedModel.fastCapability.transport !== 'model-variant') appendFastPreference(agent.session, route, selection.fast, selectedModel.fastCapability.tier)
-      await runtime.profiles.bind(agent.id, profile.id); runtime.recordBinding(agent, profile)
+      await runtime.profiles.bind(agent.id, profile.id, profile); runtime.recordBinding(agent, profile)
       await ctx.get('sessionController').rename({ sessionId: agent.id, title })
       const delegated = Boolean(source || input.requester)
       await update(state => { state.creations[key].stage = delegated ? 'ready' : 'submitting' })
@@ -197,6 +282,8 @@ export function installSessionCreator(ctx, backend, nodeId) {
         title,
         agent: profile.name,
         model,
+        ...(selection.reasoningEffort ? { reasoning_effort: selection.reasoningEffort } : {}),
+        ...(record.role ? { role_id: record.role.id, profile_id: profile.id } : {}),
         workspace: { id: launchWorkspace.id, name: launchWorkspace.title, path: launchWorkspace.path },
         cwd: agent.session.header.cwd,
         ...(worktreeMeta ? { worktree: worktreeMeta } : {}),
@@ -207,6 +294,6 @@ export function installSessionCreator(ctx, backend, nodeId) {
     })().finally(() => jobs.delete(key))
     jobs.set(key, { operation, fingerprint }); return operation
   }
-  ctx.provide('kodeSessionCreator', { create })
+  ctx.provide('kodeSessionCreator', { create, catalog, roleForRemote })
   ctx.effect(() => () => Promise.allSettled([...jobs.values()].map(job => job.operation)), 'kode.session-create')
 }

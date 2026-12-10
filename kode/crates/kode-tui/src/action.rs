@@ -107,6 +107,7 @@ impl From<CoreEvent> for Action {
                 tokens_reset,
                 tokens,
                 cost_usd,
+                native_title: _,
                 // TUI 不展示 session_uuid/input/output/cached/context_pct,直接丢
                 session_uuid: _,
                 input_tokens: _,

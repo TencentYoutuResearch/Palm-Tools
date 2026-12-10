@@ -174,7 +174,7 @@ fn bridge_history_coalesces_meta_without_evicting_messages() {
         ));
     }
 
-    let history = bus.history_for(7, 0, 1000);
+    let history = bus.history_for(7, 0, 1000, None);
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].r#type, "message");
     assert_eq!(history[0].payload["text"], "kept");
@@ -372,6 +372,8 @@ async fn mobile_text_input_submits_with_a_separate_carriage_return() {
     let session = create_session(
         axum::Extension(Arc::clone(&ctx)),
         axum::Json(CreateSessionReq {
+            agent_authority_node_id: None,
+            naming_prompt: None,
             transport: Some("pty".to_string()),
             backend_key: "capture".to_string(),
             cwd: Some(
@@ -633,6 +635,7 @@ async fn memory_recent_returns_approved_facts() {
         memory: Some(mem),
         node_hub: Default::default(),
         ssh_pool: base.ssh_pool.clone(),
+        hosts: base.hosts.clone(),
         listen_addr: Arc::clone(&base.listen_addr),
         hook_relay_socket: None,
     });
@@ -716,6 +719,8 @@ async fn create_session_emits_session_created_on_bus() {
 
     // 模拟 SpecOps 通过 HTTP API 调用 create_session
     let req = CreateSessionReq {
+        agent_authority_node_id: None,
+        naming_prompt: None,
         transport: Some("pty".to_string()),
         backend_key: "codebuddy".to_string(),
         cwd: Some(
@@ -767,6 +772,8 @@ async fn focus_session_emits_focus_requested_on_bus() {
     let token = "test-token-focus-session".to_string();
     let ctx = build_test_ctx(config, token);
     let req = CreateSessionReq {
+        agent_authority_node_id: None,
+        naming_prompt: None,
         transport: Some("pty".to_string()),
         backend_key: "codebuddy".to_string(),
         cwd: Some(
@@ -983,6 +990,8 @@ async fn pty_permission_snapshot_lists_native_modes() {
         ("claude", None, vec!["Default", "Auto", "Accept edits", "Plan", "Bypass permissions"], "default"),
     ] {
         let req = CreateSessionReq {
+            agent_authority_node_id: None,
+            naming_prompt: None,
             transport: Some("pty".into()),
             backend_key: key.into(),
             cwd: Some(std::env::temp_dir().to_string_lossy().into_owned()),
@@ -1075,6 +1084,8 @@ async fn restore_matrix_spawns_representative_backends_with_correct_resume_args(
         ("opencode", "--session"),
     ] {
         let req = CreateSessionReq {
+            agent_authority_node_id: None,
+            naming_prompt: None,
             transport: Some("pty".into()),
             backend_key: key.into(),
             cwd: Some(std::env::temp_dir().to_string_lossy().into_owned()),
@@ -1137,14 +1148,167 @@ fn history_cursor_does_not_skip_same_millisecond_events_or_acp_revisions() {
     let mut tool = EventEnvelope::new(1, "tool_use", json!({"name":"read"}));
     tool.ts = 100;
     bus.emit(tool);
-    let page = bus.history_for(1, 0, 1);
+    let page = bus.history_for(1, 0, 1, None);
     assert_eq!(page[0].ts, 100);
     let cursor = page[0].ts + 1;
     first.payload["text"] = json!("final");
     bus.emit(first);
-    let rest = bus.history_for(1, cursor, 10);
+    let rest = bus.history_for(1, cursor, 10, None);
     assert_eq!(rest.len(), 2);
     assert_eq!(rest[0].r#type, "tool_use");
     assert_eq!(rest[1].payload["text"], "final");
     assert!(rest[0].ts < rest[1].ts);
+}
+
+#[test]
+fn event_envelope_deserializes_forward_compatibly_and_projects_to_stream_envelope() {
+    let raw = json!({
+        "protocol_version": "v1",
+        "schema_version": 1,
+        "seq": 91,
+        "upstream_seq": 42,
+        "node_id": "desktop-1",
+        "session_id": 7,
+        "ts": 1234,
+        "type": "message",
+        "payload": {"text": "hello"},
+        "future_wire_field": true
+    });
+    let env: EventEnvelope = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(env.protocol_version, "v1");
+    assert_eq!(env.seq, Some(91));
+    assert_eq!(env.upstream_seq, Some(42));
+    assert_eq!(env.node_id.as_deref(), Some("desktop-1"));
+    assert_eq!(serde_json::to_value(&env).unwrap()["upstream_seq"], 42);
+
+    let stream = env.to_stream_envelope();
+    assert_eq!(stream.seq, 91);
+    assert_eq!(stream.upstream_seq, Some(42));
+    assert_eq!(stream.node_id.as_deref(), Some("desktop-1"));
+    assert_eq!(stream.session_id.as_deref(), Some("7"));
+    assert_eq!(stream.kind, "message");
+    assert_eq!(stream.payload["text"], "hello");
+
+    // A legacy producer sets only the required wire fields.
+    let legacy: EventEnvelope = serde_json::from_value(json!({
+        "session_id": 7, "ts": 1, "type": "meta", "payload": {}
+    }))
+    .unwrap();
+    assert_eq!(legacy.protocol_version, "v1");
+    assert_eq!(legacy.upstream_seq, None);
+    assert_eq!(legacy.node_id, None);
+}
+
+#[test]
+fn bus_history_after_seq_is_exclusive_and_keeps_timestamp_cursor() {
+    let bus = BridgeBus::new();
+    for i in 0..4 {
+        bus.emit(EventEnvelope::new(7, "message", json!({"i": i})));
+    }
+    let all = bus.history_for(7, 0, 100, None);
+    assert_eq!(all.len(), 4);
+    let second_seq = all[1].seq.unwrap();
+    let after = bus.history_for(7, 0, 100, Some(second_seq));
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[0].payload["i"], 2);
+    assert_eq!(after[1].payload["i"], 3);
+    // Both cursors compose; an old `from` timestamp cursor still applies.
+    let from = all[2].ts;
+    assert_eq!(bus.history_for(7, from, 100, Some(0)).len(), 2);
+    assert!(bus.history_for(7, 0, 100, Some(1000)).is_empty());
+}
+
+#[tokio::test]
+async fn history_route_reports_seq_cursors_and_accepts_after_seq() {
+    let ctx = build_test_ctx(Config::default(), "seq-history-token".into());
+    for i in 0..3 {
+        ctx.bus.emit(EventEnvelope::new(9, "message", json!({"i": i})));
+    }
+    let router = build_router(ctx.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = reqwest::Client::new();
+    let get = |url: String| {
+        let client = client.clone();
+        async move {
+            client
+                .get(url)
+                .bearer_auth("seq-history-token")
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        }
+    };
+
+    let base = get(format!("http://{addr}/api/v1/sessions/9/history")).await;
+    let events = base["events"].as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(base["latest_seq"], json!(ctx.bus.latest_seq()));
+    assert_eq!(base["cursor_seq"], events.last().unwrap()["seq"]);
+    assert!(base["next_from"].is_u64());
+
+    let cursor = events[0]["seq"].as_u64().unwrap();
+    let incremental = get(format!(
+        "http://{addr}/api/v1/sessions/9/history?after_seq={cursor}"
+    ))
+    .await;
+    let inc = incremental["events"].as_array().unwrap();
+    assert_eq!(inc.len(), 2);
+    assert_eq!(inc[0]["payload"]["i"], 1);
+    assert_eq!(incremental["cursor_seq"], inc.last().unwrap()["seq"]);
+    task.abort();
+}
+
+#[test]
+fn peer_link_token_rest_whitelist_is_path_scoped() {
+    for path in [
+        "/api/v1/sessions",
+        "/api/v1/sessions/42/input",
+        "/api/v1/backends",
+        "/api/v1/backends/codex/models",
+        "/api/v1/fs/list",
+        "/api/v1/worker/inventory",
+        "/api/v1/workspaces",
+        "/api/v1/shells/1/snapshot",
+    ] {
+        assert!(peer_path_allowed(path), "allow {path}");
+    }
+    for path in [
+        "/api/v1/nodes",
+        "/api/v1/nodes/remote/sessions",
+        "/api/v1/messaging/workbench/peers",
+        "/api/v1/messaging/workbench/documents/ssh-hosts",
+        "/api/v1/host/reload",
+        "/api/v1/host/status",
+        "/api/v1/sessions-ish",
+        "/api/v1/backends-extra",
+        "/api/v1/workspaces/and-more",
+        "/api/v1/hosts",
+        "/api/v1/hosts/deploy",
+        "/api/v1/hosts/remote/exec",
+        "/api/v1/hosts/remote/upload",
+        "/api/v1/hosts/ops/id/cancel",
+    ] {
+        assert!(!peer_path_allowed(path), "block {path}");
+    }
+}
+
+#[tokio::test]
+async fn workbench_ctx_serves_memory_counts_without_eager_vault_open() {
+    let ctx = build_test_ctx(Config::default(), "memory-parity-token".into());
+    assert!(ctx.memory.is_none(), "the unified service opens the vault lazily");
+    let Json(status) = crate::host_status(
+        axum::Extension(ctx.clone()),
+        axum::Extension(crate::direct_pairing::DirectPairings::default()),
+    )
+    .await;
+    assert!(status["memory"].is_object(), "host/status reports memory counts");
+    assert!(status["memory"]["pending"].is_number() || status["memory"]["pending"].is_null());
+    assert!(ctx.active_memory_if_open().is_some(), "watcher observes the opened handle");
 }

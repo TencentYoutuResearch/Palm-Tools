@@ -9,8 +9,10 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import SessionStore, { KNOWN_SESSION_EVENT_TYPES, Session } from '@deepseek-ai/dsh-session'
-import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
+import { KNOWN_SESSION_EVENT_TYPES, buildForkSeed } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { createTestSession } from './session-fixture.js'
 import { assertReleasedV4Relationships } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import ProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as factoryPlugin from '../src/native-agent-factory.js'
@@ -60,6 +62,7 @@ async function createHost({ profiles, adapter, official = false, resolveProfile 
   const createCalls = []
   const errors = []
   await load(ctx, SessionStore)
+  await load(ctx, PersistedSessionDataService)
   await load(ctx, AgentRegistry)
   await load(ctx, ProjectionRegistry)
   ctx.provide('tools', { schemas: () => [], resolve: async () => ({ tools: [], schemas: [], dispose() {} }) })
@@ -121,7 +124,7 @@ async function createHost({ profiles, adapter, official = false, resolveProfile 
     await load(ctx, SystemPrompt)
     await load(ctx, AgentLoop, { agents: [], maxParallelToolCalls: 10 })
   } else {
-    ctx.agents.setFactory({ createAgent() { throw new Error('official create') }, resume() { throw new Error('official resume') } })
+    ctx.agents.setFactory({ createAgent() { throw new Error('official create') }, createFromData() { throw new Error('official createFromData') }, resume() { throw new Error('official resume') } })
     ctx.provide('agentLoop', {})
   }
 
@@ -138,12 +141,12 @@ async function forkLikeController(ctx, parentId, childId, { atSeq, globalDefault
   const seed = buildForkSeed(events, boundary)
   const endSeq = boundary + 1
   const preset = agentPreset ?? live.header.agentPreset
-  const created = await ctx.agents.create({
-    sessionId: childId,
-    seed,
-    parentSource: { sessionId: parentId, endSeq },
-    inheritedEventCount: endSeq,
-    meta: { cwd, isSeeded: true, ...(preset ? { agentPreset: preset } : {}) },
+  const child = await live.readonlyView().fork(childId, {
+    at: boundary,
+    meta: { cwd, ...(preset ? { agentPreset: preset } : {}) },
+  })
+  const created = await ctx.agents.createFromData(child, {
+    mode: 'create',
     agentOptions: globalDefault,
   })
   return { ...created, boundary, endSeq }
@@ -617,7 +620,7 @@ test('hostOperation supports fork-session for unified/remote workspace directory
 })
 
 test('extractForkSource handles empty parent binding gracefully', () => {
-  const session = Session.create('p', [])
+  const session = createTestSession('p', [])
   const source = extractForkSource({ parentId: 'p', parentBinding: undefined, inheritedEvents: [], parentEvents: session.snapshotEvents() })
   assert.equal(source.threadId, null)
   assert.equal(source.lastNativeTurnId, null)

@@ -8,7 +8,7 @@
 
 use super::{ctx, progress, store, tasks, watches, Error, Result};
 use crate::messaging::{
-    agents, bot_prompt, bots, integrations,
+    agents, bot_prompt, bots, delegation_roles, integrations,
     model::{valid_id, Address, RegisterRequest, SendRequest},
     worktrees, Hub,
 };
@@ -39,13 +39,13 @@ const GENERIC_TITLES: &[&str] = &[
 ];
 
 #[derive(Clone, Debug)]
-struct CallerCtx {
-    session_id: String,
-    runtime: String,
-    runtime_id: Option<u64>,
-    cwd: Option<String>,
-    backend_key: Option<String>,
-    permission_mode: Option<String>,
+pub(super) struct CallerCtx {
+    pub(super) session_id: String,
+    pub(super) runtime: String,
+    pub(super) runtime_id: Option<u64>,
+    pub(super) cwd: Option<String>,
+    pub(super) backend_key: Option<String>,
+    pub(super) permission_mode: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -333,8 +333,8 @@ fn workspace_catalog(hub: &Hub) -> Vec<Value> {
         .collect()
 }
 
-fn agent_catalog(hub: &Hub) -> Vec<Value> {
-    agents::catalog(hub)
+async fn agent_catalog(hub: &Arc<Hub>) -> Vec<Value> {
+    agents::execution_catalog(hub).await
         .map(|c| {
             let names = c.names;
             let mut rows: Vec<Value> = c
@@ -356,21 +356,17 @@ fn agent_catalog(hub: &Hub) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-pub(super) fn session_naming_prompt() -> &'static str {
-    "Use a specific 1-4 word noun-phrase title (e.g. 'Auth Token Refresh', 'TAPD Bug Triage', '订单超时排查'). Avoid generic placeholders like 'New Session' or 'Task'."
-}
-
 fn tool_definitions(has_bot: bool) -> Vec<Value> {
     let mut tools = vec![
         json!({"name":"kode_node_backends","description":"List available agent backends on a node.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1}},"required":["node_id"]}}),
         json!({"name":"kode_node_sessions_list","description":"List sessions on a node.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1}},"required":["node_id"]}}),
         json!({"name":"kode_node_session_read","description":"Read the transcript of a node session.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1},"session_id":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":0}},"required":["node_id","session_id"]}}),
-        json!({"name":"kode_node_session_send","description":"Send text to a node session.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1},"session_id":{"type":"string","minLength":1},"text":{"type":"string","minLength":1}},"required":["node_id","session_id","text"]}}),
+        json!({"name":"kode_node_session_send","description":"Send text to a node session.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1},"session_id":{"type":"string","minLength":1},"text":{"type":"string","minLength":1},"approval_id":{"type":"string","description":"Approved policy ticket id for step-up replay"}},"required":["node_id","session_id","text"]}}),
         json!({"name":"kode_node_session_interrupt","description":"Interrupt a node session.","inputSchema":{"type":"object","properties":{"node_id":{"type":"string","minLength":1},"session_id":{"type":"string","minLength":1}},"required":["node_id","session_id"]}}),
         json!({"name":"kode_nodes_list","description":"List local, direct, SSH and cloud nodes available for session dispatch.","inputSchema":{"type":"object","properties":{}}}),
         json!({
             "name": "kode_sessions_create",
-            "description": "Create and dispatch a worker session in a target project directory (in native TUI or DSH), optionally linking it to a bot task item and delivering its initial assignment.",
+            "description": "Create and assign a worker session in a target project directory (TUI or DSH). Before starting a direct user task that could fit a role (for example, bug diagnosis), read the current delegationTrigger rule in kode_sessions_list. Follow it even if the user did not ask for a new session. Use role_id for a matching enabled role. Handle peer assignments and replies directly without dispatching the same work again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -380,10 +376,13 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                     "idempotency_key": {"type": "string", "description": "Unique key for safe retry without spawning duplicate sessions"},
                     "workspace": {"type": "string", "description": "Target workspace id, title, or directory path (call kode_sessions_list to inspect workspaces)"},
                     "cwd": {"type": "string", "description": "Explicit working directory path if not using workspace"},
+                    "role_id": {"type":"string","description":"Enabled delegation role ID from kode_sessions_list. Select by responsibility. Omit agent, model, and reasoning_effort when using a role."},
                     "agent": {"type": "string", "description": "Agent backend key or display name (defaults to caller/bot backend)"},
                     "model": {"type": "string", "description": "Optional model override"},
+                    "reasoning_effort": {"type":"string","description":"Optional supported reasoning effort for the selected model"},
                     "permission_mode": {"type": "string", "enum": ["plan", "default", "acceptEdits", "bypassPermissions"]},
                     "task_id": {"type": "string", "description": "Optional bot_tasks id to bind so turns, questions, and exit are automatically reported back"},
+                    "approval_id": {"type": "string", "description": "Approved policy ticket id for step-up replay"},
                     "runtime": {"type": "string", "enum": ["tui", "dsh"], "description": "Target runtime surface: 'tui' for native Kode terminal tab or 'dsh' for structured chat view (defaults to caller's active runtime)"},
                     "worktree": {
                         "description": "Run the new session in its own Kode-managed git worktree of the target repository (true, or options). The worktree is locked to the session and tracked until merged back and cleaned up.",
@@ -503,6 +502,10 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                         "due": {"type": "string", "description": "Due date YYYY-MM-DD or ISO time; 'none' clears it."},
                         "due_hours": {"type": "number", "minimum": 0},
                         "link_session": {"type": "string", "description": "Session id of the conversation doing this task."},
+                        "link_node_id": {"type": "string", "description": "Node id when link_session lives on another device."},
+                        "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Other task ids that must be done first (DAG; cycles rejected)."},
+                        "trace_id": {"type": "string", "description": "Inherit an existing end-to-end trace id."},
+                        "parent_task_id": {"type": "string"},
                         "unlink_session": {"type": "boolean"}
                     },
                     "additionalProperties": false
@@ -524,7 +527,8 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                                 "type": "object",
                                 "properties": {
                                     "title": {"type": "string"},
-                                    "detail": {"type": "string"}
+                                    "detail": {"type": "string"},
+                                    "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Task ids this step waits for; approval creates the DAG."}
                                 },
                                 "required": ["title"],
                                 "additionalProperties": false
@@ -578,6 +582,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
         ]);
     }
 
+    tools.extend(super::orchestration_tools::definitions(has_bot));
     tools
 }
 
@@ -588,19 +593,45 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
     };
     let bridge_ctx = ctx(&hub)?;
     let has_bot = owner_bot(&hub, &bridge_ctx, &caller).is_some();
-    Ok(Json(json!({
-        "tools": tool_definitions(has_bot),
-    })))
+    let mut tools = tool_definitions(has_bot);
+    // The tool list stays available when the controlling Host is offline.
+    let roles = delegation_roles::catalog(&hub).await.unwrap_or_default();
+    if !roles.is_empty() {
+        if let Some(create) = tools.iter_mut().find(|tool| tool["name"] == "kode_sessions_create") {
+            create["inputSchema"]["properties"]["role_id"]["description"] = json!(format!(
+                "Select an enabled role by its responsibility. Omit agent, model, and reasoning_effort with role_id. Configured roles: {}",
+                delegation_roles::summary(&roles)
+            ));
+        }
+    }
+    Ok(Json(json!({ "tools": tools })))
 }
 
-/// `GET /api/v1/messaging/session-tools/catalog`: workspaces, enabled agents, and naming policy.
+/// `GET /api/v1/messaging/session-tools/catalog`: workspaces, enabled agents, and session policies.
 pub(super) async fn catalog(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Result<Json<Value>> {
     let _caller = resolve_caller(&hub, &headers, None)?;
-    Ok(Json(json!({
+    let settings = integrations::settings(&hub)?;
+    let (agents, roles, prompt) = tokio::join!(
+        agent_catalog(&hub),
+        delegation_roles::catalog(&hub),
+        settings.delegation_trigger(&hub)
+    );
+    let mut value = json!({
         "workspaces": workspace_catalog(&hub),
-        "agentConfigurations": agent_catalog(&hub),
-        "sessionNaming": session_naming_prompt(),
-    })))
+        "agentConfigurations": agents,
+        "sessionNaming": crate::session_naming::naming_rule(Some(&settings.session_naming_prompt)),
+    });
+    match (roles, prompt) {
+        (Ok(roles), Ok(prompt)) => {
+            value["delegationRoles"] = json!(roles);
+            value["delegationTrigger"] = json!({ "prompt": prompt });
+        }
+        _ => {
+            value["delegationRoles"] = json!([]);
+            value["delegationRolesError"] = json!("Cannot read delegation settings from the controlling Kode backend; retry before selecting a role.");
+        }
+    }
+    Ok(Json(value))
 }
 
 /// `POST /api/v1/messaging/session-tools/call`: execute a session orchestration or bot tool.
@@ -612,11 +643,63 @@ pub(super) async fn call(
     let caller = resolve_caller(&hub, &headers, req.caller_session.as_deref())?;
     let bridge_ctx = ctx(&hub)?;
     let bot = owner_bot(&hub, &bridge_ctx, &caller);
-    let args = if req.arguments.is_null() {
+    let mut args = if req.arguments.is_null() {
         json!({})
     } else {
         req.arguments
     };
+
+    // P2.2: device × workspace × action gate runs before any mutating tool.
+    if matches!(req.name.as_str(), "kode_sessions_create" | "kode_node_session_send") {
+        let node = args["node_id"].as_str().filter(|s| !s.is_empty()).unwrap_or("local");
+        let workspace = args["workspace"]
+            .as_str()
+            .or_else(|| args["cwd"].as_str())
+            .unwrap_or_default();
+        match super::orchestration_tools::gate(
+            &hub,
+            bot.as_ref(),
+            node,
+            workspace,
+            &req.name,
+            args["permission_mode"].as_str(),
+            args.clone(),
+        )? {
+            super::orchestration_tools::GateOutcome::Ticket(ticket) => return Ok(Json(ticket)),
+            super::orchestration_tools::GateOutcome::Allow {
+                effective_permission: Some(eff),
+            } if req.name == "kode_sessions_create" => {
+                let explicit = args["permission_mode"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(req_mode) = explicit {
+                    let req_norm = normalize_permission_alias(req_mode);
+                    let eff_norm = normalize_permission_alias(&eff);
+                    if permission_rank(req_norm) > permission_rank(eff_norm) {
+                        return Err(forbidden(format!(
+                            "permission escalation refused: requested {req_mode} exceeds policy ceiling {eff}"
+                        )));
+                    }
+                } else if let Some(map) = args.as_object_mut() {
+                    map.insert("permission_mode".into(), json!(eff));
+                }
+            }
+            super::orchestration_tools::GateOutcome::Allow { .. } => {}
+        }
+    }
+    if let Some(value) = super::orchestration_tools::call(
+        &hub,
+        &bridge_ctx,
+        &caller,
+        bot.as_ref(),
+        &req.name,
+        &args,
+    )
+    .await?
+    {
+        return Ok(Json(value));
+    }
 
     let result = match req.name.as_str() {
         "kode_nodes_list" => json!({"nodes":crate::node_directory::list_public_nodes(&bridge_ctx, Some(&hub)).await}),
@@ -764,20 +847,21 @@ fn resolve_target_cwd(
     dirs::home_dir().ok_or_else(|| bad("unable to determine working directory"))
 }
 
-fn resolve_backend_key(
-    hub: &Hub,
+async fn resolve_backend_key(
+    hub: &Arc<Hub>,
     bridge_ctx: &crate::Ctx,
     caller: &CallerCtx,
     bot: Option<&bots::Bot>,
     requested: Option<&str>,
 ) -> Result<String> {
-    let catalog = agents::catalog(hub)?;
+    let catalog = agents::execution_catalog(hub).await?;
+    let managed = hub.agent_authority()?.is_some();
     if let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) {
         let stripped = req
             .strip_prefix("gui:")
             .or_else(|| req.strip_prefix("dsh:"))
             .unwrap_or(req);
-        let canonical = catalog.canonical_key(stripped);
+        let canonical = catalog.canonical_key(catalog.ids.get(stripped).map(String::as_str).unwrap_or(stripped));
         if let Some((found_key, _)) = catalog.backends.iter().find(|(key, cfg)| {
             cfg.is_enabled()
                 && (*key == canonical
@@ -789,18 +873,22 @@ fn resolve_backend_key(
         }) {
             return Ok(found_key.clone());
         }
-        if bridge_ctx.config.backends.contains_key(stripped) {
+        if !managed && bridge_ctx.config.backends.contains_key(stripped) {
             return Ok(stripped.to_owned());
         }
         return Err(bad(format!("agent backend '{req}' is not enabled or available")));
     }
 
+    if let Some(key) = catalog.default_key().filter(|_| bot.is_none()) {
+        return Ok(catalog.canonical_key(key).to_owned());
+    }
     if let Some(bk) = bot
         .map(|b| b.backend_key.as_str())
         .filter(|s| !s.is_empty())
         .or(caller.backend_key.as_deref().filter(|s| !s.is_empty()))
     {
-        return Ok(catalog.canonical_key(bk).to_owned());
+        let key = catalog.canonical_key(bk);
+        if !managed || catalog.backends.contains_key(key) { return Ok(key.to_owned()); }
     }
 
     let mut keys: Vec<String> = catalog
@@ -905,15 +993,49 @@ async fn exec_sessions_create(
 
     let digest = store::digest(&format!("{}\n{idempotency_key}", caller.session_id));
     let state_key = format!("session_create:{}", &digest[..48]);
+    // Keep an initial creation and its concurrent retries in order, including
+    // when two requests use the same key but choose different routing styles.
+    static LOCKS: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
+    let bucket = u8::from_str_radix(&digest[..2], 16).expect("hex digest") as usize % LOCKS.len();
+    let _guard = LOCKS[bucket].lock().await;
+
+    let role_request = if let Some(raw) = args.get("role_id") {
+        let id = raw.as_str().filter(|id| valid_id(id)).ok_or_else(|| bad("invalid role_id"))?;
+        if ["agent", "model", "reasoning_effort"].iter().any(|key| args.get(key).is_some()) {
+            return Err(bad("role_id cannot be combined with agent, model or reasoning_effort"));
+        }
+        // The owner's route can change or disappear between a success and a retry.
+        // Compare the caller's original request before resolving any mutable catalog.
+        let mut request = args.clone();
+        request.sort_all_objects();
+        let fingerprint = store::digest(&request.to_string());
+        if let Some(result) = cached_create(hub, &state_key, &fingerprint)? {
+            return Ok(result);
+        }
+        Some((id, fingerprint))
+    } else {
+        None
+    };
+    let explicit_effort = if let Some(value) = args.get("reasoning_effort") {
+        let effort = value.as_str().filter(|s| !s.trim().is_empty() && s.chars().count() <= 64
+            && !s.chars().any(char::is_control)).ok_or_else(|| bad("invalid reasoning_effort"))?;
+        if args["model"].as_str().is_none_or(|s| s.trim().is_empty()) {
+            return Err(bad("reasoning_effort requires a model"));
+        }
+        Some(effort.trim())
+    } else {
+        None
+    };
     if let Some(node) = args["node_id"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty() && !matches!(*s, "local" | "self") && *s != hub.node_id())
     {
+        if role_request.is_some() || explicit_effort.is_some() {
+            return Err(bad("Cross-device node_id does not support role_id or reasoning_effort yet. In DSH, select a configured SSH Host with host to create a delegated session there."));
+        }
         let text = |key: &str| args[key].as_str().map(str::trim).filter(|s| !s.is_empty());
-        let backend = text("agent")
-            .or(caller.backend_key.as_deref())
-            .unwrap_or("claude");
+        let backend = resolve_backend_key(hub, bridge_ctx, caller, bot, text("agent")).await?;
         let mut payload = json!({"backend_key":backend,"title":title,"prompt":task_text,"idempotency_key":idempotency_key});
         if text("permission_mode").is_some() || bot.is_some() || caller.permission_mode.is_some() {
             payload["permission_mode"] = json!(resolve_permission_mode(
@@ -922,25 +1044,47 @@ async fn exec_sessions_create(
                 text("permission_mode")
             )?);
         }
-        if let Some(cwd) = [text("cwd"), text("workspace")]
-            .into_iter()
-            .flatten()
-            .find(|p| std::path::Path::new(p).is_absolute())
-        {
+        // A workspace name/id is resolved against the *target node's* registry
+        // so a cross-device session always starts in an absolute remote cwd.
+        let workspace = text("workspace").or_else(|| text("cwd"));
+        let remote_cwd = match workspace {
+            Some(name) if !std::path::Path::new(name).is_absolute() => {
+                match crate::node_directory::list_node_workspaces(bridge_ctx, Some(hub), node).await {
+                    Ok((_, value)) => super::orchestration_tools::resolve_remote_cwd(&value, name),
+                    Err(e) => {
+                        tracing::debug!(error = %e, legacy_fallback = "remote_workspace.unavailable", "workspace catalog unavailable on target node");
+                        None
+                    }
+                }
+            }
+            other => other.map(str::to_owned),
+        };
+        if let Some(cwd) = remote_cwd {
             payload["cwd"] = json!(cwd);
         }
         if let Some(model) = text("model") {
             payload["model"] = json!(model);
         }
+        let trace_id = args["trace_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(tasks::new_trace_id);
+        // Only opt-in calls carry the trace on the wire: legacy remote create
+        // responses stay byte-for-byte identical for old consumers.
+        let traced = args["task_id"].as_str().is_some() || args["trace_id"].as_str().is_some();
+        if traced {
+            payload["trace_id"] = json!(trace_id);
+        }
+        // A fresh trace id is minted per attempt, so it must not participate in
+        // the idempotency fingerprint (retries would otherwise 409).
+        let mut fingerprint_payload = payload.clone();
+        if let Some(obj) = fingerprint_payload.as_object_mut() {
+            obj.remove("trace_id");
+        }
         let fingerprint = store::digest(
-            &json!({"node_id":node,"parameters":payload,"cwd":text("cwd")}).to_string(),
+            &json!({"node_id":node,"parameters":fingerprint_payload,"cwd":text("cwd"),"workspace":text("workspace")}).to_string(),
         );
-        // Serialize concurrent retries for the same caller/key without holding a store lock across I/O.
-        static LOCKS: [tokio::sync::Mutex<()>; 64] =
-            [const { tokio::sync::Mutex::const_new(()) }; 64];
-        let bucket =
-            u8::from_str_radix(&digest[..2], 16).expect("hex digest") as usize % LOCKS.len();
-        let _guard = LOCKS[bucket].lock().await;
         if let Some(result) = cached_create(hub, &state_key, &fingerprint)? {
             return Ok(result);
         }
@@ -948,7 +1092,22 @@ async fn exec_sessions_create(
             crate::node_directory::create_remote_session(bridge_ctx, Some(hub), node, payload)
                 .await
                 .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
-        let response = json!({"ok":true,"remote":true,"node_id":node.node_id,"transport":node.preferred_transport,"session":created});
+        let mut response = json!({"ok":true,"remote":true,"node_id":node.node_id,"transport":node.preferred_transport,"session":created});
+        if traced {
+            let bound_task = super::orchestration_tools::bind_remote_task(
+                hub,
+                &args,
+                &node.node_id,
+                &node.preferred_transport,
+                &response["session"],
+                &trace_id,
+            );
+            response["trace_id"] = json!(trace_id);
+            response["task_id"] = json!(bound_task);
+            if bound_task.is_some() {
+                response["session_node_id"] = json!(node.node_id);
+            }
+        }
         hub.ext.store.set_state(
             &state_key,
             &json!({"fingerprint":fingerprint,"status":"completed","result":response}),
@@ -956,7 +1115,9 @@ async fn exec_sessions_create(
         return Ok(response);
     }
 
-    let requested_runtime = match args["runtime"].as_str().map(str::trim) {
+    let saved_role_route = if role_request.is_some() { hub.ext.store.state(&state_key)? } else { None };
+    let saved_runtime = saved_role_route.as_ref().and_then(|saved| saved["runtime"].as_str());
+    let requested_runtime = match saved_runtime.or_else(|| args["runtime"].as_str()).map(str::trim) {
         Some("tui" | "gui") => "gui",
         Some("dsh" | "view") => "dsh",
         Some("") | None => {
@@ -976,14 +1137,73 @@ async fn exec_sessions_create(
     let cwd = resolve_target_cwd(hub, caller, bot, args)?;
     let cwd_str = cwd.to_string_lossy().into_owned();
     let worktree_options = worktree_option(&args["worktree"])?;
-    let backend_key = resolve_backend_key(hub, bridge_ctx, caller, bot, args["agent"].as_str())?;
+    let mut profile_id = None;
+    let mut route_to_pin = None;
+    let (mut backend_key, mut model, mut effort) = if let Some((id, fingerprint)) = &role_request {
+        // Persist the route before issuing a runtime request. A lost reply or
+        // an interrupted assignment may need the same payload after an edit.
+        let pinned = saved_role_route.as_ref().and_then(|record| record.get("route"));
+        let role = if let Some(snapshot) = pinned {
+            serde_json::from_value::<delegation_roles::Role>(snapshot.clone()).map_err(anyhow::Error::from)?
+        } else {
+            delegation_roles::enabled(hub).await?.into_iter().find(|role| role.id == *id)
+                .ok_or_else(|| bad("delegation role is disabled or no longer exists"))?
+        };
+        let mut model = role.model.clone();
+        let mut effort = role.reasoning_effort.clone();
+        let key = if let Some(key) = saved_role_route.as_ref().and_then(|s| s["backend_key"].as_str()) {
+            key.to_owned()
+        } else if requested_runtime == "dsh" {
+            format!("dsh:{}", role.profile_id)
+        } else {
+            let agents = crate::messaging::agent_authority::document(hub).await?;
+            let key = agents::desktop_profile_key(&agents["value"], &role.profile_id)?;
+            if model.is_none() {
+                let selection = &agents["value"]["modelDefaults"][&role.profile_id];
+                if selection["fast"] == true {
+                    return Err(bad("The selected Agent uses Fast mode; choose the DSH runtime to inherit this default"));
+                }
+                model = selection["model"].as_str()
+                    .or_else(|| agents["value"]["desktop_backends"][&key]["default_model"].as_str())
+                    .map(str::to_owned);
+                effort = selection["reasoningEffort"].as_str().map(str::to_owned);
+            }
+            key
+        };
+        if pinned.is_none() {
+            let mut snapshot = json!(role);
+            if let Some(model) = &model { snapshot["model"] = json!(model); }
+            if let Some(effort) = &effort { snapshot["reasoningEffort"] = json!(effort); }
+            route_to_pin = Some(json!({"fingerprint":fingerprint,"status":"pending","runtime":requested_runtime,"backend_key":key,"route":snapshot}));
+        }
+        profile_id = Some(role.profile_id);
+        (key, model, effort)
+    } else {
+        let key = resolve_backend_key(hub, bridge_ctx, caller, bot, args["agent"].as_str()).await?;
+        (key, args["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
+            explicit_effort.map(str::to_owned))
+    };
+    if requested_runtime == "dsh" && (role_request.is_some() || explicit_effort.is_some()) {
+        let runtime = &bridge_ctx.runtimes;
+        if !runtime.available("dsh") {
+            return Err(Error(StatusCode::SERVICE_UNAVAILABLE, "DSH runtime is not currently online".into()));
+        }
+        let capabilities = runtime.request("dsh", None, "backends", json!({}), &uuid::Uuid::new_v4().to_string())
+            .await.map_err(|e| Error(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        if capabilities["capabilities"]["delegationSelection"] != true {
+            return Err(bad("Update the DSH runtime on the target Host to use delegation roles or reasoning effort"));
+        }
+        if profile_id.is_none() {
+            let agents = crate::messaging::agent_authority::document(hub).await?;
+            let id = agents["value"]["profiles"].as_array().into_iter().flatten()
+                .filter_map(|p| p["id"].as_str()).find(|id| agents["value"]["desktop_ids"][id] == backend_key)
+                .ok_or_else(|| bad("The requested Agent has no matching DSH profile ID"))?;
+            backend_key = format!("dsh:{id}");
+            profile_id = Some(id.to_owned());
+        }
+    }
     let permission_mode =
         resolve_permission_mode(caller, bot, args["permission_mode"].as_str())?;
-    let model = args["model"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
     let task_id = args["task_id"]
         .as_str()
         .map(str::trim)
@@ -1004,7 +1224,57 @@ async fn exec_sessions_create(
         }
     }
 
-    let fingerprint = store::digest(&serde_json::to_string(&json!({
+    // Per-parent (or bot) concurrency cap. The queued envelope has exactly the
+    // shape `kode_dispatch_task` writes, so the existing bot task board and
+    // `scheduler::tick` retry it — no second scheduler is introduced.
+    let (policy, admission) = crate::messaging::session_lifecycle::admission_for_parent(hub, &caller.session_id);
+    if admission == crate::messaging::session_lifecycle::Admission::Queue {
+        let trace_id = tasks::new_trace_id();
+        let request = json!({
+            "title": title,
+            "task": task_text,
+            "backend": backend_key,
+            "workspace": cwd_str,
+            "permission_mode": permission_mode,
+            "idempotency_key": idempotency_key,
+            "trace_id": trace_id,
+        });
+        let envelope = json!({
+            "state": "queued",
+            "reason": "session_lifecycle_max_children",
+            "attempts": 1,
+            "next_retry_at": crate::now_ms().saturating_add(60_000),
+            "constraints": {},
+            "request": request,
+            "decision": {"reasons": ["父会话在线子会话已达并发上限"]},
+            "trace_id": trace_id,
+            "parent_session_id": caller.session_id,
+            "max_children": policy.max_children,
+        });
+        let mut result = json!({
+            "status": "queued",
+            "reason": "session_lifecycle_max_children",
+            "dispatch": envelope,
+            "retry_via": "kode_dispatch_task",
+            "max_children": policy.max_children,
+        });
+        if let Some(bot_owner) = bot {
+            let record = super::tasks::upsert(hub, super::tasks::Input {
+                bot: Some(bot_owner.id.clone()),
+                title: Some(title.clone()),
+                detail: Some(task_text.into()),
+                status: Some("waiting".into()),
+                reason: Some("父会话并发上限，等待现有调度队列".into()),
+                payload: Some(json!({"dispatch": envelope, "trace_id": trace_id})),
+                trace_id: Some(trace_id),
+                ..Default::default()
+            })?;
+            result["task_id"] = json!(record.id);
+        }
+        return Ok(result);
+    }
+
+    let mut identity = json!({
         "title": title,
         "task": task_text,
         "cwd": cwd_str,
@@ -1014,8 +1284,16 @@ async fn exec_sessions_create(
         "runtime": requested_runtime,
         "task_id": task_id,
         "worktree": worktree_options,
-    })).unwrap_or_default());
+    });
+    if let Some(effort) = &effort {
+        identity["reasoning_effort"] = json!(effort);
+    }
+    let fingerprint = role_request.as_ref().map(|(_, fp)| fp.clone())
+        .unwrap_or_else(|| store::digest(&identity.to_string()));
     if let Some(result) = cached_create(hub, &state_key, &fingerprint)? { return Ok(result); }
+    if let Some(route) = route_to_pin {
+        hub.ext.store.set_state(&state_key, &route)?;
+    }
     let rid = format!("st.{}", &store::digest(&state_key)[..40]);
     // The worktree is created first (idempotently, keyed like the session)
     // so the session starts inside it; its owner is bound once it exists.
@@ -1061,6 +1339,13 @@ async fn exec_sessions_create(
         create_payload["model"] = json!(m);
     }
 
+    if role_request.is_some() || effort.is_some() {
+        create_payload["strict_selection"] = json!(true);
+    }
+    if let Some(effort) = &effort {
+        create_payload["reasoning_effort"] = json!(effort);
+    }
+
     let (target_session_id, adopt_key, runtime_public_id, actual_runtime) = if requested_runtime == "dsh" {
         if !bridge_ctx.runtimes.available("dsh") {
             return Err(Error(
@@ -1073,6 +1358,10 @@ async fn exec_sessions_create(
             .request("dsh", None, "create_session", create_payload, &rid)
             .await
             .map_err(|e| Error(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        if profile_id.is_some() {
+            model = dto["model"].as_str().map(str::to_owned);
+            effort = dto["reasoning_effort"].as_str().map(str::to_owned);
+        }
         let dsh_sid = dto["runtime_session_id"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -1098,6 +1387,9 @@ async fn exec_sessions_create(
             .request("gui", None, "create_session", create_payload, &rid)
             .await
             .map_err(|e| Error(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        if profile_id.is_some() && model.is_none() {
+            model = dto["model"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+        }
         let pub_id = dto["id"]
             .as_u64()
             .ok_or_else(|| Error(StatusCode::BAD_GATEWAY, "GUI runtime did not return session id".into()))?;
@@ -1120,10 +1412,12 @@ async fn exec_sessions_create(
         let (status, dto) =
             crate::mobile_setup::execute(bridge_ctx.clone(), "create_session", create_payload).await;
         if status >= 400 {
-            let msg = dto["error"]
-                .as_str()
+            let msg = dto["detail"].as_str().or_else(|| dto["error"].as_str())
                 .unwrap_or("failed to create local session");
             return Err(Error(StatusCode::BAD_REQUEST, msg.to_owned()));
+        }
+        if profile_id.is_some() && model.is_none() {
+            model = dto["model"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
         }
         let local_id = dto["id"]
             .as_u64()
@@ -1162,6 +1456,7 @@ async fn exec_sessions_create(
                 session: Some(tasks::SessionRef {
                     runtime: actual_runtime.to_owned(),
                     session_id: adopt_key.clone(),
+                    node_id: None,
                 }),
                 ..Default::default()
             },
@@ -1196,7 +1491,7 @@ async fn exec_sessions_create(
         caller.session_id,
     );
     let msg_key = format!("create-{}", &store::digest(&state_key)[..32]);
-    let message = hub.send(
+    let message = hub.send_assignment(
         &caller.session_id,
         SendRequest {
             source: Some(caller.session_id.clone()),
@@ -1272,6 +1567,12 @@ async fn exec_sessions_create(
         "message_id": message.id,
         "delivery_status": message.status,
     });
+    if let Some((id, _)) = role_request {
+        response["role_id"] = json!(id);
+    }
+    if let Some(id) = profile_id { response["profile_id"] = json!(id); }
+    if let Some(model) = model { response["model"] = json!(model); }
+    if let Some(effort) = effort { response["reasoning_effort"] = json!(effort); }
     if !worktree_summary.is_null() {
         response["worktree"] = worktree_summary;
     }
@@ -1379,6 +1680,7 @@ fn exec_bot_task_update(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Valu
             tasks::SessionRef {
                 runtime: rt.to_owned(),
                 session_id: sid.to_owned(),
+                node_id: args["link_node_id"].as_str().map(str::to_owned).filter(|s| !s.is_empty()),
             }
         });
     let record = tasks::upsert(
@@ -1394,6 +1696,11 @@ fn exec_bot_task_update(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Valu
             due,
             session,
             unlink: args["unlink_session"].as_bool().unwrap_or(false),
+            depends_on: args["depends_on"].as_array().map(|items| {
+                items.iter().filter_map(|v| v.as_str().map(str::to_owned)).take(32).collect()
+            }),
+            trace_id: args["trace_id"].as_str().map(str::to_owned),
+            parent_task_id: args["parent_task_id"].as_str().map(str::to_owned),
             ..Default::default()
         },
     )?;
@@ -1425,6 +1732,7 @@ fn exec_bot_plan_propose(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Val
             Some(json!({
                 "title": t,
                 "detail": s["detail"].as_str().unwrap_or_default().trim(),
+                "depends_on": s["depends_on"].as_array().cloned().unwrap_or_default(),
             }))
         })
         .collect();

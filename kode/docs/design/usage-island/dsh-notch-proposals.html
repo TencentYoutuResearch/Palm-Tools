@@ -1,0 +1,3265 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DSH 刘海订阅额度 & 会话资料卡 交互设计方案稿</title>
+<style>
+:root {
+  --bg-page: #06080b;
+  --bg-console: #0c1016;
+  --bg-console-2: #121821;
+  --notch-bg: #040507;
+  --notch-hover: #0d1117;
+  --panel-bg: #090b0f;
+  --card-bg: #10141b;
+  --card-bg-2: #151b24;
+  --line: #232933;
+  --line-soft: rgba(255, 255, 255, 0.065);
+  --line-strong: #394250;
+  --text: #eef2f7;
+  --text-2: #c6ced8;
+  --muted: #8892a0;
+  --muted-2: #5b6472;
+  --green: #5fe3b1;
+  --green-dim: rgba(95, 227, 177, 0.14);
+  --amber: #f4c152;
+  --amber-dim: rgba(244, 193, 82, 0.16);
+  --red: #ff5f57;
+  --red-dim: rgba(255, 95, 87, 0.18);
+  --cyan: #6ec8f5;
+  --blue: #5889f5;
+  --violet: #b69eff;
+  --ring-track: rgba(255, 255, 255, 0.14);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-page);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  color-scheme: dark;
+}
+
+button, input { font: inherit; color: inherit; }
+
+.num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 顶部模块与方案控制台 ───────────────────────────── */
+.shell {
+  max-width: 1380px;
+  margin: 0 auto;
+  padding: 12px 16px 40px;
+}
+
+.console {
+  background: var(--bg-console);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 11px 14px;
+  margin-bottom: 12px;
+}
+
+.top-module-switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.module-pills {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: #07090d;
+  border: 1px solid var(--line);
+}
+
+.mod-btn {
+  padding: 5px 13px;
+  border: 0;
+  border-radius: 6.5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms, color 120ms;
+}
+.mod-btn:hover { color: var(--text); }
+.mod-btn[aria-selected="true"] {
+  background: linear-gradient(135deg, rgba(95, 227, 177, 0.2), rgba(110, 200, 245, 0.14));
+  color: var(--green);
+  box-shadow: inset 0 0 0 1px rgba(95, 227, 177, 0.35);
+}
+
+.console-note {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.variant-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 7px;
+  margin: 9px 0;
+}
+
+.v-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--bg-console-2);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 120ms, background 120ms;
+}
+.v-tab:hover { border-color: var(--line-strong); background: #171f2a; }
+.v-tab[aria-selected="true"] {
+  border-color: var(--green);
+  background: linear-gradient(180deg, rgba(95, 227, 177, 0.13), rgba(95, 227, 177, 0.03));
+}
+.v-tab-top {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.v-badge {
+  margin-left: auto;
+  font-size: 9.5px;
+  padding: 1px 5.5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-2);
+}
+.v-badge.rec {
+  background: var(--green);
+  color: #04130b;
+  font-weight: 700;
+}
+.v-tab-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.ctrl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+.cg { display: inline-flex; align-items: center; gap: 4px; }
+.cl { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.seg {
+  display: inline-flex;
+  padding: 1.5px;
+  border-radius: 6px;
+  background: #07090c;
+  border: 1px solid var(--line);
+  gap: 1.5px;
+}
+.seg button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  padding: 2.5px 7.5px;
+  border-radius: 4.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.seg button:hover { color: var(--text); }
+.seg button[aria-pressed="true"] {
+  background: #212834;
+  color: var(--text);
+  font-weight: 600;
+}
+.seg button[aria-pressed="true"].acc {
+  background: #163025;
+  color: var(--green);
+}
+
+/* ── 统一状态点系统（强制正圆 corner-shape: round，解决圆角方与正圆混杂！） ── */
+.u-status-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: var(--dot-sz, 8px);
+  height: var(--dot-sz, 8px);
+  border-radius: 50% !important;
+  corner-shape: round;
+  box-sizing: border-box;
+  background: #6b7280;
+  box-shadow: 0 0 0 1.75px var(--dot-seam, #0e1218);
+  pointer-events: none;
+  z-index: 3;
+}
+.u-status-dot[data-st="running"],
+.u-status-dot[data-st="ongoing"] {
+  background: #4176e6;
+}
+.u-status-dot[data-st="online"],
+.u-status-dot[data-st="done"],
+.u-status-dot[data-st="merged"] {
+  background: #3fb950;
+}
+.u-status-dot[data-st="awaiting"],
+.u-status-dot[data-st="warn"] {
+  background: #0e1218;
+  box-shadow: inset 0 0 0 2px #f59e0b, 0 0 0 1.5px var(--dot-seam, #0e1218);
+}
+.u-status-dot[data-st="critical"],
+.u-status-dot[data-st="error"] {
+  background: #ff5f57;
+}
+/* 模拟现状 Bug：缺少 corner-shape: round 被全局 superellipse 污染成的圆角方形状态点 */
+.legacy-squircle-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 2.5px;
+  background: #3fb950;
+  border: 1.5px solid #12161e;
+  z-index: 3;
+}
+
+/* ── 自定义角色头像组件（DSH gallery/* 圆形全铺插画头像） ── */
+.custom-av {
+  position: relative;
+  width: var(--av-sz, 16px);
+  height: var(--av-sz, 16px);
+  border-radius: 50%;
+  corner-shape: round;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: visible;
+}
+.custom-av-art {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #171d26;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.16);
+}
+.custom-av-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.custom-av-art.is-fallback img {
+  width: 78%;
+  height: 78%;
+  object-fit: contain;
+}
+.custom-av-art .av-mask {
+  width: 76%;
+  height: 76%;
+  display: block;
+  background: var(--av-tint, #dce3ee);
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+}
+
+/* ── 模块 ①：DSH 刘海舞台与外部 C2 概述 ─────────────── */
+.stage-wrap {
+  display: flex;
+  justify-content: center;
+}
+
+.stage-frame {
+  position: relative;
+  width: var(--stage-w, 940px);
+  max-width: 100%;
+  min-height: 650px;
+  border-radius: 14px;
+  border: 1px solid #242b36;
+  background: #0b0e13;
+  overflow: hidden;
+  transition: width 220ms cubic-bezier(0.2, 0.78, 0.22, 1);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.58);
+}
+
+.stage-frame[data-host="native"],
+.stage-frame[data-host="camera"] {
+  background:
+    radial-gradient(85% 65% at 20% 0%, #2f4256 0%, transparent 65%),
+    radial-gradient(75% 60% at 85% 8%, #213837 0%, transparent 65%),
+    linear-gradient(160deg, #151d27 0%, #0d121a 60%, #090c12 100%);
+}
+
+.sim-bar {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  font-size: 11px;
+  user-select: none;
+}
+.stage-frame[data-host="web"] .sim-bar { height: 36px; background: #0f1218; border-bottom: 1px solid #1b2029; color: var(--muted); }
+.stage-frame[data-host="native"] .sim-bar { height: 28px; background: rgba(15, 20, 27, 0.75); border-bottom: 1px solid rgba(255, 255, 255, 0.07); color: rgba(238, 242, 247, 0.8); }
+.stage-frame[data-host="camera"] .sim-bar { height: 32px; background: rgba(15, 20, 27, 0.72); border-bottom: 1px solid rgba(255, 255, 255, 0.07); color: rgba(238, 242, 247, 0.82); }
+.sim-bar-l, .sim-bar-r { display: flex; align-items: center; gap: 10px; }
+.stage-frame[data-wmode="narrow"] .hide-narrow { display: none; }
+
+.sim-bg {
+  padding: 22px;
+  min-height: 600px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  opacity: 0.5;
+}
+.sim-bg-note {
+  padding: 7px 14px;
+  border-radius: 7px;
+  border: 1px dashed rgba(95, 227, 177, 0.25);
+  color: var(--text-2);
+  font-size: 11px;
+  background: rgba(95, 227, 177, 0.04);
+}
+
+.island-rail {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  width: min(var(--panel-w, 540px), calc(100% - 12px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+
+.hw-camera { display: none; }
+.stage-frame[data-host="camera"] .hw-camera {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 184px;
+  height: 32px;
+  background: #000;
+  border-radius: 0 0 10px 10px;
+  z-index: 40;
+  pointer-events: none;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.07);
+}
+.hw-lens {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #2f455e 0%, #0b1119 60%, #030507 100%);
+  box-shadow: 0 0 0 1.5px #161b22;
+}
+
+/* ── 外部概述刘海（C2 同心双环包自定义头像 + Token 数字下置周期小字 + 相机0遮挡） ── */
+.kode-notch {
+  position: relative;
+  z-index: 37;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  min-width: 240px;
+  max-width: calc(100% - 4px);
+  min-height: 32px;
+  padding: 2px 11px;
+  border: 0;
+  border-radius: 0 0 14px 14px;
+  background: var(--notch-bg);
+  color: var(--text);
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4), inset 0 -1px 0 rgba(255, 255, 255, 0.09);
+  transition: background 120ms, transform 140ms;
+  user-select: none;
+}
+.stage-frame[data-host="web"] .kode-notch { min-width: 250px; }
+.stage-frame[data-host="native"] .kode-notch { min-width: 240px; min-height: 29px; border-radius: 0 0 10px 10px; background: #000; }
+.kode-notch:hover { background: var(--notch-hover); }
+.kode-notch[aria-expanded="true"] {
+  background: #0c1017;
+  box-shadow: inset 0 -1px 0 rgba(95, 227, 177, 0.28);
+}
+
+/* 镜头模式策略 A：下沉托盘 (Sub-Camera Chin) —— 100% 避开 184px 摄像头遮挡，所有 CLI 完整排开！ */
+.kode-notch.cam-chin-mode {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  min-width: 276px;
+  width: auto;
+  max-width: calc(100% - 6px);
+  background: #000;
+  border-radius: 0 0 14px 14px;
+}
+.cam-top-wings {
+  display: grid;
+  grid-template-columns: minmax(42px, 1fr) 184px minmax(64px, 1fr);
+  align-items: center;
+  height: 32px;
+}
+.cam-top-l {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  padding: 0 9px;
+}
+.cam-top-r {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 0 9px;
+}
+.cam-chin-shelf {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 3px 12px 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* 镜头模式策略 B：对称展翼（多行自适应包覆，绝不隐藏任何 CLI） */
+.kode-notch.cam-wings-mode {
+  display: grid;
+  grid-template-columns: minmax(70px, auto) 184px minmax(90px, auto);
+  align-items: center;
+  padding: 2px 0;
+  min-height: 32px;
+  width: auto;
+  max-width: calc(100% - 4px);
+  background: #000;
+  border-radius: 0 0 11px 11px;
+}
+.cam-wing-l {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 8px 2px 10px;
+}
+.cam-wing-r {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 10px 2px 8px;
+}
+
+.n-avatars-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.s-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  corner-shape: round;
+  flex-shrink: 0;
+  background: #7c8492;
+}
+.s-dot[data-state="ongoing"] { background: #4176e6; box-shadow: 0 0 6px rgba(65, 118, 230, 0.8); }
+
+/* Token 数字 + 正下方小字周期（省横向空间！） */
+.tok-stack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  line-height: 1;
+  gap: 1.5px;
+  flex-shrink: 0;
+}
+.tok-stack strong {
+  color: var(--green);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.tok-stack small {
+  color: var(--muted);
+  font-size: 8px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.n-chev {
+  color: var(--muted);
+  flex-shrink: 0;
+  transition: transform 160ms;
+}
+.kode-notch[aria-expanded="true"] .n-chev {
+  transform: rotate(180deg);
+  color: var(--green);
+}
+
+/* C2 外部同心双环头像徽章 */
+.c2-halo-badge {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 110ms;
+}
+.c2-halo-badge:hover { transform: scale(1.12); }
+.c2-halo-badge[data-selected="true"] {
+  box-shadow: 0 0 0 1.5px var(--green);
+}
+.c2-halo-av {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.ring-svg { display: block; flex-shrink: 0; }
+
+/* ── 展开主面板 ─────────────────────────────────────── */
+.kode-panel {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  max-height: 615px;
+  overflow-y: auto;
+  padding: var(--panel-pt, 38px) 13px 11px;
+  background: var(--panel-bg);
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-radius: 0 0 18px 18px;
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.72);
+  pointer-events: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #343c48 transparent;
+  transform-origin: 50% 0;
+  animation: unfold 210ms cubic-bezier(0.2, 0.78, 0.22, 1) both;
+}
+.kode-panel[hidden] { display: none; }
+
+@keyframes unfold {
+  from { opacity: 0; transform: scale(0.64, 0.16); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* ── 内部方案 N1：头像 Tab + 线性配速进度条细则（内部0圆环，与外部C2绝不重叠！） ── */
+.n1-quota-box {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card-bg);
+  padding: 7px 9px;
+  margin-bottom: 9px;
+}
+
+.n1-tab-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line-soft);
+  margin-bottom: 7px;
+}
+
+.n1-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px 0 5px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 110ms, border-color 110ms, color 110ms;
+}
+.n1-tab:hover { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+.n1-tab[aria-selected="true"] {
+  background: var(--card-bg-2);
+  border-color: var(--green);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.n1-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 7px 12px;
+}
+
+.pace-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 3.5px;
+}
+.pace-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 11px;
+}
+.pace-lbl { color: var(--text-2); font-weight: 600; }
+.pace-val { font-weight: 700; }
+.pace-rst { font-size: 10px; color: var(--muted); font-weight: 400; margin-left: 4px; }
+
+.pace-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: #1e242e;
+  overflow: visible;
+}
+.pace-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 180ms ease;
+}
+/* 配速基准线：标示当前周期剩余时间比例，直观对比余量是否够撑到重置 */
+.pace-tick {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.8);
+}
+
+/* N1 全部速览模式：高密双横条网格 */
+.n1-all-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 6px;
+}
+.n1-mini-card {
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: var(--card-bg-2);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+.n1-mini-card:hover { border-color: var(--line-strong); }
+.n1-mini-row {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) 30px;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: var(--muted);
+  margin-top: 3px;
+}
+
+/* ── 内部方案 N2：C1 进阶 · 圆环内嵌周期字/字母（展开时顶部刘海收束不重叠！） ── */
+.n2-c1plus-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  margin-bottom: 9px;
+  border-radius: 10px;
+  background: var(--card-bg);
+  border: 1px solid var(--line);
+}
+.n2-tile {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px 3px 5px;
+  border-radius: 8px;
+  background: var(--card-bg-2);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  transition: border-color 110ms, background 110ms;
+}
+.n2-tile:hover { border-color: var(--line-strong); background: #1a222d; }
+.n2-tile[data-selected="true"] {
+  border-color: var(--green);
+  background: rgba(95, 227, 177, 0.1);
+}
+.n2-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-right: 1px;
+}
+.glyph-ring-wrap {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.glyph-ring-txt {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text);
+  pointer-events: none;
+}
+
+/* ── 内部方案 N3：扁平双轨电量胶囊 + 点击展开细则（零圆环高密版） ── */
+.n3-pill-box {
+  margin-bottom: 9px;
+}
+.n3-pills-flow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.n3-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px 0 5px;
+  border-radius: 8px;
+  background: var(--card-bg);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+.n3-pill:hover { border-color: var(--line-strong); }
+.n3-pill[data-active="true"] {
+  border-color: var(--green);
+  background: #121d1a;
+}
+.n3-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 52px;
+}
+.n3-bar-line {
+  display: grid;
+  grid-template-columns: 13px 1fr;
+  align-items: center;
+  gap: 3px;
+  font-size: 8.5px;
+  color: var(--muted);
+  line-height: 1;
+}
+.n3-bar-track {
+  height: 3.5px;
+  border-radius: 2px;
+  background: #222832;
+  overflow: hidden;
+}
+.n3-bar-track > i { display: block; height: 100%; border-radius: 2px; }
+.n3-drawer {
+  margin-top: 5px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--card-bg);
+  border: 1px solid var(--line);
+}
+
+/* ── 周期工具栏 + 恢复原版大字号四维度 Token 卡片 ─────── */
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.p-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: #0d1117;
+  border: 1px solid var(--line);
+  gap: 2px;
+}
+.p-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  padding: 3px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.p-seg button:hover { color: var(--text); }
+.p-seg button[aria-pressed="true"] {
+  background: #232a36;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.ic-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.ic-btn {
+  display: grid;
+  place-items: center;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 11px;
+}
+.ic-btn:hover { background: #171e27; color: var(--text); }
+.ic-btn[aria-pressed="true"] {
+  color: var(--green);
+  background: #142820;
+  border-color: rgba(95, 227, 177, 0.3);
+}
+
+.inline-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: var(--card-bg);
+  border: 1px solid var(--line);
+  font-size: 11px;
+}
+.inline-range[hidden] { display: none; }
+.inline-range input {
+  height: 25px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid #353f4c;
+  background: #151b24;
+  color: var(--text);
+  font-size: 11px;
+  flex: 1;
+  min-width: 150px;
+}
+
+/* 原版较大四维度 Token 总计卡片 */
+.big-totals-card {
+  display: grid;
+  grid-template-columns: 1.3fr repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--card-bg);
+  overflow: hidden;
+  margin-bottom: 9px;
+}
+.big-totals-card > div {
+  padding: 10px 13px;
+  border-right: 1px solid var(--line);
+  min-width: 0;
+  cursor: help;
+}
+.big-totals-card > div:last-child { border-right: 0; }
+.big-totals-card dt {
+  font-size: 10.5px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.big-totals-card dd {
+  margin: 5px 0 0;
+  font-size: 16.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+.big-totals-card > div:first-child dd {
+  font-size: 21px;
+  font-weight: 700;
+  color: var(--green);
+  letter-spacing: -0.025em;
+}
+.sq { width: 6px; height: 6px; border-radius: 1.5px; display: inline-block; }
+
+.stage-frame[data-wmode="narrow"] .big-totals-card {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.stage-frame[data-wmode="narrow"] .big-totals-card > div:nth-child(2) { border-right: 0; }
+.stage-frame[data-wmode="narrow"] .big-totals-card > div:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+
+/* ── 原版 DSH 置顶分类流：Agent / 模型 / 设备 → 具体胶囊 ── */
+.dsh-filter-sec { margin-bottom: 8px; }
+.dsh-dim-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 5px;
+}
+.dim-tab {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: #11161e;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.dim-tab:hover { color: var(--text); }
+.dim-tab[aria-pressed="true"] {
+  color: var(--green);
+  background: #162b22;
+  border-color: #3f6652;
+  font-weight: 600;
+}
+.dim-all-btn {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.dim-all-btn:hover { color: var(--text); }
+
+.dsh-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.dsh-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px 0 5px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: #0f141b;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0.48;
+  transition: opacity 110ms, border-color 110ms;
+}
+.dsh-chip:hover { opacity: 0.86; }
+.dsh-chip[aria-pressed="true"] {
+  opacity: 1;
+  color: var(--text);
+  border-color: #4a5565;
+  background: #151b24;
+}
+.dsh-chip strong { font-size: 10.5px; color: var(--text-2); font-weight: 600; }
+
+/* ── 圆润平滑累积图 & 全宽交互点阵（本月/全部/自定义均支持双切） ── */
+.visual-box {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card-bg);
+  padding: 8px 10px 7px;
+  margin-bottom: 7px;
+}
+.vis-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.smooth-svg {
+  display: block;
+  width: 100%;
+  height: 86px;
+  overflow: visible;
+}
+.ax-line { stroke: var(--line); stroke-dasharray: 2 2; }
+.hov-col { fill: transparent; cursor: crosshair; }
+.hov-col:hover { fill: rgba(255, 255, 255, 0.045); }
+
+/* 本月 30 天点阵 */
+.month-lattice {
+  display: grid;
+  grid-template-columns: repeat(15, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px 0 2px;
+}
+.stage-frame[data-wmode="narrow"] .month-lattice {
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+}
+.m-cell {
+  height: 22px;
+  border-radius: 4px;
+  background: #161c23;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  color: rgba(255, 255, 255, 0.48);
+  cursor: pointer;
+}
+.m-cell:hover { outline: 1.5px solid var(--cyan); }
+.m-cell[data-lv="1"] { background: #1a372b; color: #b7ebd0; }
+.m-cell[data-lv="2"] { background: #265741; color: #d7f8e7; }
+.m-cell[data-lv="3"] { background: #3f8b66; color: #fff; }
+.m-cell[data-lv="4"] { background: var(--green); color: #04130b; font-weight: 700; }
+
+/* 全部 / 长自定义：全宽 12 周点阵（去掉右侧日均杂项！） */
+.all-lattice-full {
+  display: grid;
+  grid-template-rows: repeat(7, 11px);
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-flow: column;
+  gap: 4px;
+  padding: 4px 0 2px;
+}
+.w-cell {
+  height: 11px;
+  border-radius: 3px;
+  background: #171d25;
+  cursor: pointer;
+}
+.w-cell:hover { outline: 1.5px solid var(--cyan); }
+.w-cell[data-lv="1"] { background: #1f4133; }
+.w-cell[data-lv="2"] { background: #306850; }
+.w-cell[data-lv="3"] { background: #4ea47b; }
+.w-cell[data-lv="4"] { background: var(--green); }
+
+/* ── 底部弱化下拉明细表（默认收起，点击下拉或下滑查看） ── */
+.table-pulldown {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--card-bg);
+  overflow: hidden;
+}
+.table-pulldown > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+.table-pulldown > summary::-webkit-details-marker { display: none; }
+.table-pulldown > summary:hover { color: var(--text); background: rgba(255, 255, 255, 0.025); }
+
+.dense-tbl-scroll {
+  max-height: 175px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+.dense-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10.5px;
+  text-align: right;
+}
+.dense-tbl th, .dense-tbl td {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--line-soft);
+  white-space: nowrap;
+}
+.dense-tbl th:first-child, .dense-tbl td:first-child { text-align: left; }
+.dense-tbl thead th {
+  position: sticky;
+  top: 0;
+  background: #12171f;
+  color: var(--muted);
+  font-size: 9.5px;
+  font-weight: 500;
+}
+.dense-tbl td.tot { color: var(--green); font-weight: 650; }
+.dense-tbl tr.main-row { cursor: pointer; }
+.dense-tbl tr.main-row:hover td { background: #151c26; }
+.dense-tbl tr.sub-row td { background: #0b0e13; color: var(--muted); font-size: 10px; }
+.dense-tbl tr.sub-row td:first-child { padding-left: 18px; }
+
+/* ════════════════════════════════════════════════════════
+   模块 ②：会话资料卡（Session Profile Card）优化方案稿
+   ════════════════════════════════════════════════════════ */
+.profile-stage {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.pcard-col {
+  background: var(--bg-console);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  padding: 13px;
+}
+.pcard-col.recommended {
+  border-color: var(--green);
+  box-shadow: inset 0 0 0 1px rgba(95, 227, 177, 0.18);
+}
+.pcard-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.pcard-col-head h3 { margin: 0; font-size: 13px; }
+
+/* 模拟 DSH 右侧会话资料卡真实容器 */
+.dsh-profile-card {
+  background: #12151c;
+  border: 1px solid #262c38;
+  border-radius: 12px;
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+}
+
+.dsh-id-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px 9px;
+  border-bottom: 1px solid var(--line-soft);
+  margin-bottom: 3px;
+}
+.dsh-id-lines { flex: 1; min-width: 0; }
+.dsh-id-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+}
+.dsh-id-edit {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+.dsh-id-edit:hover { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+.dsh-id-type { font-size: 11.5px; color: var(--muted); }
+.dsh-handoff-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.dsh-handoff-btn:hover { background: rgba(255, 255, 255, 0.06); }
+
+/* 模仿 DSH 设备列表 / 会话列表的统一可点击行风格 */
+.dsh-list-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms;
+}
+.dsh-list-row:hover { background: rgba(255, 255, 255, 0.055); color: var(--text); }
+.dsh-list-row[aria-expanded="true"] { background: rgba(255, 255, 255, 0.045); color: var(--text); }
+
+.row-ic-box {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.row-main {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.row-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.row-hint-tone[data-tone="info"] { color: #6b9bff; }
+.row-hint-tone[data-tone="warning"] { color: var(--amber); }
+.row-hint-tone[data-tone="success"] { color: var(--green); }
+.row-chev {
+  font-size: 10px;
+  color: var(--muted);
+  transition: transform 140ms ease;
+}
+.dsh-list-row[aria-expanded="true"] .row-chev { transform: rotate(180deg); }
+
+/* 点击展开的分支细则抽屉（与会话列表子级竖线缩进风格完全一致！） */
+.branch-detail-nest {
+  margin: 2px 0 4px 15px;
+  padding: 4px 6px 6px 10px;
+  border-left: 1.5px solid #2d3644;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  animation: slideDown 150ms ease-out;
+}
+@keyframes slideDown {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.bd-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.bd-item.clickable:hover { background: rgba(255, 255, 255, 0.05); cursor: pointer; }
+.bd-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 开关与小按钮 */
+.mini-switch {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: #2a323f;
+  border: 0;
+  cursor: pointer;
+  padding: 0;
+  transition: background 130ms;
+}
+.mini-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 130ms;
+}
+.mini-switch[aria-checked="true"] { background: var(--blue); }
+.mini-switch[aria-checked="true"]::after { transform: translateX(12px); }
+
+.mini-act-btn {
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--line-strong);
+  background: #181f2a;
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+.mini-act-btn:hover { border-color: var(--green); color: var(--green); }
+
+/* 现状反例：默认直接贴图堆砌徽章与开关 */
+.legacy-plastered-wt {
+  padding: 5px 7px 7px;
+  margin: 2px 4px 4px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.025);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.legacy-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+.legacy-pill {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid #3c4656;
+  color: var(--text-2);
+}
+.legacy-pill.warn { color: var(--amber); border-color: rgba(244, 193, 82, 0.45); }
+.legacy-pill.info { color: #6b9bff; border-color: rgba(107, 155, 255, 0.45); }
+
+.dsh-sec-divider {
+  margin: 6px 6px 3px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* 右下角状态点统一对比展板 */
+.dot-audit-card {
+  margin-top: 16px;
+  background: var(--bg-console);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  padding: 14px 16px;
+}
+.dot-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.dot-sample {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: #11161f;
+  border: 1px solid var(--line);
+}
+.sample-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+.icon-tile-demo {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: #1b222e;
+  display: inline-grid;
+  place-items: center;
+  color: var(--text-2);
+}
+
+/* ── Hover HUD 浮层 ─────────────────────────────────── */
+.hud-pop {
+  position: fixed;
+  z-index: 999;
+  pointer-events: none;
+  background: rgba(6, 8, 12, 0.96);
+  backdrop-filter: blur(10px);
+  border: 1px solid #3c4655;
+  border-radius: 9px;
+  padding: 8px 10px;
+  min-width: 220px;
+  max-width: 305px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
+  font-size: 10.5px;
+  color: var(--text);
+  line-height: 1.42;
+}
+.hud-pop[hidden] { display: none; }
+.hud-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 5px;
+  margin-bottom: 5px;
+  border-bottom: 1px solid var(--line);
+}
+.hud-title { font-size: 11.5px; font-weight: 650; }
+.hud-plan {
+  font-size: 9.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-2);
+}
+.hud-sub {
+  font-size: 9.5px;
+  color: var(--muted);
+  margin-bottom: 5px;
+  display: flex;
+  justify-content: space-between;
+}
+.hud-win {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.hud-bar { height: 3.5px; border-radius: 2px; background: #232a34; overflow: hidden; }
+.hud-bar > i { display: block; height: 100%; border-radius: 2px; }
+.hud-rst { grid-column: 1 / -1; text-align: right; font-size: 9.5px; color: var(--muted); margin-top: -2px; }
+.hud-grp-tag { font-size: 9.5px; font-weight: 600; color: var(--violet); margin-top: 5px; }
+.hud-foot { margin-top: 6px; padding-top: 4px; border-top: 1px dashed var(--line); font-size: 9.5px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <section class="console">
+    <div class="top-module-switch">
+      <div class="module-pills" role="tablist">
+        <button type="button" class="mod-btn" data-module="notch" aria-selected="true">
+          ① 刘海与订阅用量方案（外部 C2 + 3 版内部交互）
+        </button>
+        <button type="button" class="mod-btn" data-module="profile" aria-selected="false">
+          ② 会话资料卡优化方案（分支点击展开细则 + 右下角状态点统一）
+        </button>
+      </div>
+      <span class="console-note">已锁定：余量越用越少 · DSH 内部自定义角色头像 · 圆润贝塞尔累积图 & 点阵双支持 · Hover 浮层详情</span>
+    </div>
+
+    <!-- 刘海模块的方案与控制栏 -->
+    <div id="notch-controls">
+      <div class="variant-tabs" role="tablist">
+        <button type="button" class="v-tab" data-variant="n1" aria-selected="true">
+          <span class="v-tab-top">内部 N1 · 头像 Tab + 配速条细则<span class="v-badge rec">★ 零圆环重叠推荐</span></span>
+          <span class="v-tab-sub">外部刘海用 C2 同心圆环，内部改用「自定义头像 Tab + 带时间刻度线的进度条细则」，内外绝不重叠圆环。</span>
+        </button>
+        <button type="button" class="v-tab" data-variant="n2" aria-selected="false">
+          <span class="v-tab-top">内部 N2 · C1 进阶「环内嵌字 5h/周」<span class="v-badge">圆环内放字版</span></span>
+          <span class="v-tab-sub">展开时顶部圆环自动收束防重叠；面板内采用 Apple Watch 式 270° 开口仪表圆环，环心直接嵌 `5h` / `周` / `月`。</span>
+        </button>
+        <button type="button" class="v-tab" data-variant="n3" aria-selected="false">
+          <span class="v-tab-top">内部 N3 · 头像双轨电量胶囊 + 抽屉<span class="v-badge">高密扁平版</span></span>
+          <span class="v-tab-sub">内部不用圆环，每个 CLI 为「自定义头像 + 上下 5h/周 双微电量横条」胶囊，点选任一胶囊即滑出细则并筛 Token。</span>
+        </button>
+      </div>
+
+      <div class="ctrl-bar">
+        <div class="cg">
+          <span class="cl">开合：</span>
+          <div class="seg">
+            <button type="button" data-open="1" aria-pressed="true" class="acc">展开详情</button>
+            <button type="button" data-open="0" aria-pressed="false">收起(C2概述)</button>
+          </div>
+        </div>
+
+        <div class="cg">
+          <span class="cl">宿主环境：</span>
+          <div class="seg">
+            <button type="button" data-host="web" aria-pressed="false">网页</button>
+            <button type="button" data-host="native" aria-pressed="false">原生无镜头</button>
+            <button type="button" data-host="camera" aria-pressed="true" class="acc">镜头遮挡</button>
+          </div>
+        </div>
+
+        <div class="cg" id="cam-avoid-group">
+          <span class="cl">相机避让：</span>
+          <div class="seg">
+            <button type="button" data-cam-mode="chin" aria-pressed="true" class="acc">镜头下沉托盘(0遮挡全显)</button>
+            <button type="button" data-cam-mode="wings" aria-pressed="false">左右对称多行展翼</button>
+          </div>
+        </div>
+
+        <div class="cg">
+          <span class="cl">头像源：</span>
+          <div class="seg">
+            <button type="button" data-av-src="custom" aria-pressed="true" class="acc">内部自定义头像 (gallery/*)</button>
+            <button type="button" data-av-src="fallback" aria-pressed="false">未配置回退 CLI 图标</button>
+          </div>
+        </div>
+
+        <div class="cg">
+          <span class="cl">CLI 数量：</span>
+          <div class="seg">
+            <button type="button" data-scene="standard" aria-pressed="true" class="acc">4 CLI (含AGY双组/双Codex)</button>
+            <button type="button" data-scene="overflow" aria-pressed="false">8 CLI 满载</button>
+            <button type="button" data-scene="partial" aria-pressed="false">含未登录/无接口</button>
+          </div>
+        </div>
+
+        <div class="cg">
+          <span class="cl">周期：</span>
+          <div class="seg">
+            <button type="button" data-period="today" aria-pressed="true">今天</button>
+            <button type="button" data-period="month" aria-pressed="false">本月</button>
+            <button type="button" data-period="all" aria-pressed="false">全部</button>
+          </div>
+        </div>
+
+        <div class="cg">
+          <span class="cl">舞台宽度：</span>
+          <div class="seg">
+            <button type="button" data-wmode="wide" aria-pressed="true">常规</button>
+            <button type="button" data-wmode="medium" aria-pressed="false">分屏 540</button>
+            <button type="button" data-wmode="narrow" aria-pressed="false">窄屏 400</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 资料卡模块的控制栏 -->
+    <div id="profile-controls" hidden>
+      <div class="ctrl-bar" style="border-top:0;padding-top:4px">
+        <div class="cg">
+          <span class="cl">分支 / Worktree 状态场景：</span>
+          <div class="seg">
+            <button type="button" data-wt-scene="ahead" aria-pressed="true" class="acc">独立 Worktree · 未合入+3 & 有改动</button>
+            <button type="button" data-wt-scene="unsynced" aria-pressed="false">已 Squash 合入 · 待同步主目录</button>
+            <button type="button" data-wt-scene="drifted" aria-pressed="false">主工作区 · 偏离默认分支</button>
+            <button type="button" data-wt-scene="clean" aria-pressed="false">独立 Worktree · 空闲干净</button>
+          </div>
+        </div>
+        <div class="cg">
+          <span class="cl">会话状态点演示：</span>
+          <div class="seg">
+            <button type="button" data-pcard-st="running" aria-pressed="true" class="acc">运行中 (蓝圆)</button>
+            <button type="button" data-pcard-st="awaiting" aria-pressed="false">等待操作 (黄空心圆)</button>
+            <button type="button" data-pcard-st="done" aria-pressed="false">已完成 (绿圆)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 模块 ① 舞台：刘海与用量 -->
+  <div class="stage-wrap" id="notch-stage-wrap">
+    <div class="stage-frame" id="stage-frame" data-host="camera" data-wmode="wide" style="--stage-w:940px">
+      <div class="sim-bar" id="sim-bar"></div>
+      <div class="island-rail" id="island-rail"></div>
+      <div class="sim-bg" id="sim-bg">
+        <div class="sim-bg-note" id="bg-note">外部锁定 C2 同心圆环（余量越用越少）· Token 周期小字叠在数字正下方 · 相机 0 遮挡</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模块 ② 舞台：会话资料卡优化方案 & 状态点统一 -->
+  <div id="profile-stage-wrap" hidden></div>
+
+</div>
+
+<div class="hud-pop" id="hud-pop" hidden></div>
+
+<script>
+(() => {
+  // ── 官方回退图标（当未配置自定义头像时回退） ──
+  const ICONS_B64 = {"codex":"data:image/png;base64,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","claudecode":"data:image/png;base64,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","antigravity":"data:image/png;base64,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","codebuddy":"data:image/png;base64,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","gemini":"data:image/png;base64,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","githubcopilot":"data:image/png;base64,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","kimi":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAAXNSR0IArs4c6QAAAHhlWElmTU0AKgAAAAgABAEaAAUAAAABAAAAPgEbAAUAAAABAAAARgEoAAMAAAABAAIAAIdpAAQAAAABAAAATgAAAAAAAABIAAAAAQAAAEgAAAABAAOgAQADAAAAAQABAACgAgAEAAAAAQAAADCgAwAEAAAAAQAAADAAAAAA6LhYOwAAAAlwSFlzAAALEwAACxMBAJqcGAAAA49JREFUaAXtlz1oFEEUx3PGaIzYKAELUVQEK0VBEQQLEcRGExMTFFEiamVrIVaKGjBWipggfiOCXyCxUfTiRcWPyjKgjYJ4mhgtRBKSeP4e7oTdY2d2bnZXLrAP/szue2/e+/9nbud2a2qmgJVKpSWgCwyAdjBrCtD+RxGy28Ag8FuBm/lVLwKSC0A5eSXk2lQQ0KHYhoxD+BqnVbmKRgM/eQ4aql1AySDgA7FitQvQ8ZuA/LFcLjc6XaeQ39cWYmtC4reY+D7EH+miZi1JB4HupyHxPPULXrFhxiHvWgYhLivfRc4DcWiNZndBmO3RTjIEKFQLusMK+nxjXG9SZbiuA40+zFMxNWp3gIRRlVQ2yipUZBCQPueBrL7OfhJoY2WfqASux7geVPdho0lAWH7FPo/8BSbuN0z+QSxA3pAbCKUqAPJ1dOsG+wJdgzdCfger/TTotrtLTYBHvgcaHQYq8pC2Qr7PkGMMpSLAI3+RznsN3b8TE/LPDDmRocQFQH4GXYW86bQS8i2QV8dlJFFdQqICPPKXaLZb1xC/nCpC/rkhxzqUmADIz6TrZbDL0F3Ib4f8C0NORSHdX3VFRSBfz4QrwET+G/HmJMkLydg74JG/Sq12Kaixr/iF/CtN3NkdawcgL6+08mFhIl8k3pQGeVHtvAMe+evUaJVCGvuCX1b+jSYe2+2yA6OQl6PyBjCR/0xcVj418qLeRcAy5skD2yIFNCYvgvJ68FYTT9/NKt8EYfYnzFnmm+C+B8xNm6nLDuQsSEldeXXuQ8R6i3znFBcBlTRbQfJjRBwG8rWVuKUtQAg3gNPgPiIWiSNJS0rAOwtSW8npR0STRa51ShICOum2DhwA8llosoUE7yHiDJhtSowdo4HuFCI0aSf9jfCuAq8no+aLl4RX+ucnek3xKAEnwhoybw44B2xsmCTTh35YCzsfhU0CjkdVYf5OUAQ2dpukZHeDgjoBZ6PIqzg1loM8sLHfJPWCQ2CxquE8UkQnoK2SotSpB51gHNiaHAxW5nIK1VlV9pJ4HxoBR7htBp8s55Ys85xe5mxrB/IQ0YtjA3gYCMS8cdkB55aI+Mhk2YmjYMS5kG/ifxUgfRExDk5xuRnE/rg3CZCPljBz/orzF0NEP/cbgRwKj8AvoMz6OTORyVOtPC4P14DqEndExBg17gg4npYyrgWrQQFklq1AtgLZCmQrkK1A5Ar8BWXZSUQhPAQaAAAAAElFTkSuQmCC","cursor":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAAXNSR0IArs4c6QAAAHhlWElmTU0AKgAAAAgABAEaAAUAAAABAAAAPgEbAAUAAAABAAAARgEoAAMAAAABAAIAAIdpAAQAAAABAAAATgAAAAAAAABIAAAAAQAAAEgAAAABAAOgAQADAAAAAQABAACgAgAEAAAAAQAAADCgAwAEAAAAAQAAADAAAAAA6LhYOwAAAAlwSFlzAAALEwAACxMBAJqcGAAAA9FJREFUaAXVmjtrFFEYhrNGo0FiYsRELEQiYmxEQQXBCBYRIWChBryAgRQxhRe8FIoBMWonAQWx0KDg5QeIguCt0CgWFmplIGqhCEFRBBWFuD5v2COzZ2fnPjvrBw9z5sw53/e+s7uzs2e2pialyOfzrXCpQGtKZZJPi+A66IO3YOIdjX6oS75ighkR2AkjUC50bEOCJZNJhah2uA4T4Bcao7FLk6keIwsimuEEfIGwoTmD0BxDQrSpFK2FXfAa4sYoCXqgNpqakLMo1AH3Iel4QMJ1IeUEH07yNtBl8TekFcqtGm3BlfmMJFkDHIFxqFSolmrO8pHnfZgE3fASsopXFO72VulylEmr4HZWql3qSstqF6nFXQxqgrPwC6otpOkcNDlVT3Xu0D4M+2AcPkE1ffW3oGcvfIMBmAzbgPn0j3L0ADwHjanMNZpCHrGNY5dhkXOMbWCicHAt23twHoZyudznQn9mG946XYXiRmOpFgZdBTvG6OgF22xpgpR6qN0Ff0BxzVlminOnTFtvq2HQt+/6MmNS66ZmPclPQc6tSBADZp6+5u+S8AosNp0V2PZRY3m5OmEMKIc+zD3wFBMD0KjOtIL888l91Ct/WAMm1xwaJ0FGtoPry2sGx9geY67nz9GoBowm/Si5AXcwscZ0JrEl30ry9PrlimvA5NfPxIcUvQALTGfULTmk6zTM8MuRlAHVmQ798AwBh2CmOiPGZubppPhGkgZMsXk0zsAjTGw0nUG3zGlgrD5fgSINA6bwChrDCAp7pdrDvHaTxG+bpgHVrgO9tQIFZhcyUDeUgSNtA3mUiKBxnIGhVinSNhBUeA1nXzeQOwNPKAysCgOI142iLpvT/ksDiN4BkZZUMn8FOPuzEa/3fqTI3ACqD0JbJPVMytQAZ38JGvQbPHJkagDVgxBr8co2oPv9igRnv5NCWyIUK9JoG3gTIWHoKYjXt7Mum0ViAiYaKzuOxI2gha0fkERojXOuXZA+PW4KGz+ZULKwZeee3GeglhZvha3gMr7EAGNa4L3LWK+uYEuLthsyboU4i7tuBoa8lFrHoi3uOo2QMM7yepEBci2D75ZIt13Ni7+8bhnRA46LEOYBxz8DzMvBTfCK5B9wOE2oTfUO0CJXkHAa2MQEs7rmNlc5I90P2Rp99ykU9CGfDDRDPbwAtxilsweiXFJ9tXoOoKjEeT1mlQGJ3w92ZPeY1XaFsnIPuj9wTB/cjw71E7Sr40G3i5FOxI04xH6l/dix/4R2oOUSO3fF9hGoP3vsBv3Bw4Ta1f9nD+dZQnBF/m7zF9TCqv9eDTY8AAAAAElFTkSuQmCC"};
+
+  // ── DSH 内部自定义头像库（模拟 ~/Library/Application Support/kode/avatars/gallery/* 角色头像） ──
+  function makeCharacterSvg(bg1, bg2, earCol, faceCol, eyeCol, accSvg = '') {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+      <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bg1}"/><stop offset="100%" stop-color="${bg2}"/></linearGradient></defs>
+      <rect width="64" height="64" fill="url(#g)"/>
+      <polygon points="12,26 18,9 30,22" fill="${earCol}"/>
+      <polygon points="52,26 46,9 34,22" fill="${earCol}"/>
+      <circle cx="32" cy="36" r="19" fill="${faceCol}"/>
+      <circle cx="25" cy="34" r="3.2" fill="${eyeCol}"/>
+      <circle cx="39" cy="34" r="3.2" fill="${eyeCol}"/>
+      <circle cx="24" cy="33" r="1.1" fill="#fff"/>
+      <circle cx="38" cy="33" r="1.1" fill="#fff"/>
+      <path d="M28 42 Q32 45.5 36 42" fill="none" stroke="${eyeCol}" stroke-width="2" stroke-linecap="round"/>
+      ${accSvg}
+    </svg>`;
+    return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+  }
+
+  const CUSTOM_GALLERY = {
+    claude: {
+      id: 'gallery/amber-neko',
+      title: '琥珀黑猫',
+      url: makeCharacterSvg('#3a1d16', '#c96442', '#1a191e', '#232229', '#ffb454', '<rect x="19" y="29" width="26" height="8" rx="4" fill="rgba(255,180,84,0.22)" stroke="#ffb454" stroke-width="1.2"/>')
+    },
+    antigravity: {
+      id: 'gallery/mecha-owl',
+      title: '极光机甲鸮',
+      url: makeCharacterSvg('#132448', '#3c82f6', '#7eb6ff', '#e8f1ff', '#1d4ed8', '<path d="M20 26 L32 31 L44 26" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round"/>')
+    },
+    codex: {
+      id: 'gallery/aurora-fox',
+      title: '星云白狐',
+      url: makeCharacterSvg('#172038', '#4f6ef7', '#eef2ff', '#ffffff', '#1e293b', '<circle cx="20" cy="39" r="3" fill="#fda4af" opacity="0.65"/><circle cx="44" cy="39" r="3" fill="#fda4af" opacity="0.65"/>')
+    },
+    tcodex: {
+      id: 'gallery/cyber-shiba',
+      title: '赛博柴犬',
+      url: makeCharacterSvg('#0d2e2a', '#10b981', '#f59e0b', '#fde68a', '#1f2937', '<path d="M18 22 H46" stroke="#34d399" stroke-width="3" stroke-linecap="round"/>')
+    },
+    gemini: {
+      id: 'gallery/star-panda',
+      title: '星航熊猫',
+      url: makeCharacterSvg('#1e1b4b', '#6366f1', '#111827', '#f8fafc', '#0f172a', '<circle cx="24" cy="34" r="5.5" fill="#1e293b"/><circle cx="40" cy="34" r="5.5" fill="#1e293b"/><circle cx="24.5" cy="33.5" r="2" fill="#60a5fa"/><circle cx="40.5" cy="33.5" r="2" fill="#60a5fa"/>')
+    },
+    copilot: {
+      id: 'gallery/neon-bunny',
+      title: '霓虹飞行兔',
+      url: makeCharacterSvg('#2e1065', '#9333ea', '#f3e8ff', '#faf5ff', '#581c87', '<rect x="20" y="21" width="24" height="7" rx="3.5" fill="#38bdf8" stroke="#e0f2fe" stroke-width="1.2"/>')
+    },
+    kimi: {
+      id: 'gallery/ink-crane',
+      title: '水墨仙鹤',
+      url: makeCharacterSvg('#18181b', '#3f3f46', '#e4e4e7', '#fafafa', '#18181b', '<circle cx="32" cy="23" r="3.5" fill="#ef4444"/>')
+    },
+    tclaude: {
+      id: 'gallery/crimson-wolf',
+      title: '绯红银狼',
+      url: makeCharacterSvg('#3b0764', '#be185d', '#cbd5e1', '#f1f5f9', '#be123c', '')
+    },
+    codebuddy: {
+      id: 'gallery/teal-otter',
+      title: '深海獭獭',
+      url: makeCharacterSvg('#083344', '#06b6d4', '#99f6e4', '#ccfbf1', '#0f172a', '')
+    },
+    dsh: {
+      id: 'gallery/deep-whale',
+      title: '深潜蓝鲸',
+      url: makeCharacterSvg('#0f172a', '#2563eb', '#60a5fa', '#dbeafe', '#1e3a8a', '')
+    }
+  };
+
+  const FALLBACK_META = {
+    codex: { key: 'codex' }, tcodex: { key: 'codex' },
+    claude: { key: 'claudecode' }, tclaude: { key: 'claudecode' },
+    antigravity: { key: 'antigravity' }, codebuddy: { key: 'codebuddy' },
+    gemini: { key: 'gemini' },
+    copilot: { key: 'githubcopilot', mono: true, tint: '#b59dff' },
+    kimi: { key: 'kimi', mono: true, tint: '#dfd9ec' },
+    dsh: { key: null, fb: 'DS' }
+  };
+
+  const BACKEND_LABEL = {
+    codex: 'Codex', tcodex: 'TCodex', claude: 'Claude', tclaude: 'TClaude',
+    antigravity: 'Antigravity', codebuddy: 'CodeBuddy', gemini: 'Gemini',
+    copilot: 'Copilot', kimi: 'Kimi', dsh: 'DSH'
+  };
+  const SHORT_LABEL = {
+    codex: 'Codex', tcodex: 'TCodex', claude: 'Claude', tclaude: 'TClaude',
+    antigravity: 'AGY', codebuddy: 'CodeBuddy', gemini: 'Gemini',
+    copilot: 'Copilot', kimi: 'Kimi', dsh: 'DSH'
+  };
+  const PALETTE = ['#5fe3b1', '#78b8ff', '#e6a58b', '#b69eff', '#f4c152', '#ef96bd', '#63d5d1', '#d5b899'];
+  const DEVICES = [
+    { id: 'local', name: '本机 · MacBook Pro 16' },
+    { id: 'ssh-gpu', name: 'devbox-gpu-01 (SSH)' },
+    { id: 'ssh-mini', name: 'mac-mini-build (SSH)' }
+  ];
+
+  // ── 模拟本机订阅数据（elapsedPct 代表当前时间窗口还剩多少比例时间，用于配速对比） ──
+  const SCENARIOS = {
+    standard: {
+      fetchedAt: '14:22',
+      accounts: [
+        {
+          backend: 'claude', name: 'Claude', dir: '~/.claude', plan: 'Max 5x',
+          credits: '附加积分 $18.4 / $50', status: 'ok',
+          windows: [
+            { label: '5h', glyph: '5h', remaining: 13, timeLeftPct: 28, reset: '15:45', rel: '1h23m 后' },
+            { label: '周', glyph: '周', remaining: 48, timeLeftPct: 42, reset: '周四 12:00', rel: '2天后' }
+          ],
+          extras: [
+            { label: 'Opus 周', remaining: 29, reset: '周四 12:00' },
+            { label: 'Sonnet 周', remaining: 68, reset: '周四 12:00' }
+          ]
+        },
+        {
+          backend: 'antigravity', name: 'Antigravity', dir: 'agy · AI Pro', plan: 'AI Pro',
+          isAgy: true, status: 'ok',
+          groups: [
+            {
+              gName: 'Claude / GPT 模型组', short: 'C/G',
+              windows: [
+                { label: '5h', glyph: 'C5', remaining: 24, timeLeftPct: 35, reset: '16:10', rel: '1h48m 后' },
+                { label: '周', glyph: 'C周', remaining: 52, timeLeftPct: 78, reset: '周二 00:00', rel: '6天后' }
+              ]
+            },
+            {
+              gName: 'Gemini 模型组', short: 'Gem',
+              windows: [
+                { label: '5h', glyph: 'G5', remaining: 78, timeLeftPct: 55, reset: '17:05', rel: '2h43m 后' },
+                { label: '周', glyph: 'G周', remaining: 66, timeLeftPct: 78, reset: '周二 00:00', rel: '6天后' }
+              ]
+            }
+          ]
+        },
+        {
+          backend: 'codex', name: 'Codex', dir: '~/.codex', plan: 'Pro',
+          credits: '余额 $128.50', status: 'ok',
+          windows: [
+            { label: '5h', glyph: '5h', remaining: 62, timeLeftPct: 48, reset: '16:45', rel: '2h23m 后' },
+            { label: '周', glyph: '周', remaining: 33, timeLeftPct: 68, reset: '周一 09:00', rel: '5天后' }
+          ]
+        },
+        {
+          backend: 'tcodex', name: 'TCodex', dir: '~/.tcodex (团队独立号)', plan: 'Team',
+          credits: '团队池不限额', status: 'ok',
+          windows: [
+            { label: '5h', glyph: '5h', remaining: 86, timeLeftPct: 72, reset: '18:00', rel: '3h38m 后' },
+            { label: '周', glyph: '周', remaining: 74, timeLeftPct: 68, reset: '周一 09:00', rel: '5天后' }
+          ]
+        }
+      ],
+      tokenOnly: ['CodeBuddy (无额度接口)', 'DSH (内置会话)']
+    },
+
+    overflow: {
+      fetchedAt: '14:22',
+      accounts: [
+        {
+          backend: 'gemini', name: 'Gemini CLI', dir: '~/.gemini', plan: 'Code Assist', status: 'ok',
+          windows: [
+            { label: 'Pro日', glyph: 'P日', remaining: 9, timeLeftPct: 40, reset: '明日 00:00', rel: '9h 后' },
+            { label: 'Flash', glyph: 'F日', remaining: 91, timeLeftPct: 40, reset: '明日 00:00', rel: '9h 后' }
+          ]
+        },
+        {
+          backend: 'claude', name: 'Claude', dir: '~/.claude', plan: 'Max 5x', credits: '$42/$50', status: 'ok',
+          windows: [
+            { label: '5h', glyph: '5h', remaining: 14, timeLeftPct: 26, reset: '15:40', rel: '1h18m 后' },
+            { label: '周', glyph: '周', remaining: 38, timeLeftPct: 42, reset: '周四 12:00', rel: '2天后' }
+          ],
+          extras: [{ label: 'Opus 周', remaining: 19, reset: '周四 12:00' }]
+        },
+        {
+          backend: 'antigravity', name: 'Antigravity', dir: 'agy · AI Ultra', plan: 'AI Ultra', isAgy: true, status: 'ok',
+          groups: [
+            {
+              gName: 'Claude / GPT 模型组', short: 'C/G',
+              windows: [
+                { label: '5h', glyph: 'C5', remaining: 21, timeLeftPct: 35, reset: '16:10', rel: '1h48m 后' },
+                { label: '周', glyph: 'C周', remaining: 49, timeLeftPct: 78, reset: '周二 00:00', rel: '6天后' }
+              ]
+            },
+            {
+              gName: 'Gemini 模型组', short: 'Gem',
+              windows: [
+                { label: '5h', glyph: 'G5', remaining: 82, timeLeftPct: 55, reset: '17:05', rel: '2h43m 后' },
+                { label: '周', glyph: 'G周', remaining: 75, timeLeftPct: 78, reset: '周二 00:00', rel: '6天后' }
+              ]
+            }
+          ]
+        },
+        {
+          backend: 'copilot', name: 'Copilot', dir: 'gh · Enterprise', plan: 'Enterprise', credits: '剩 159/300 次', status: 'ok',
+          windows: [{ label: '月度', glyph: '月', remaining: 53, timeLeftPct: 70, reset: '01/01 00:00', rel: '22天后' }]
+        },
+        {
+          backend: 'codex', name: 'Codex', dir: '~/.codex', plan: 'Pro', credits: '$128.5', status: 'stale', statusNote: '缓存',
+          windows: [
+            { label: '5h', glyph: '5h', remaining: 64, timeLeftPct: 48, reset: '16:45', rel: '2h23m 后' },
+            { label: '周', glyph: '周', remaining: 58, timeLeftPct: 68, reset: '周一 09:00', rel: '5天后' }
+          ]
+        },
+        {
+          backend: 'kimi', name: 'Kimi', dir: 'KIMI_API_KEY', plan: 'Coding', credits: '剩 1360/2000', status: 'ok',
+          windows: [{ label: '月度', glyph: '月', remaining: 68, timeLeftPct: 52, reset: '12/25 00:00', rel: '16天后' }]
+        },
+        {
+          backend: 'tcodex', name: 'TCodex', dir: '~/.tcodex', plan: 'Team', status: 'ok',
+          windows: [
+            { label: '5h', glyph: '5h', remaining: 85, timeLeftPct: 72, reset: '18:00', rel: '3h38m 后' },
+            { label: '周', glyph: '周', remaining: 79, timeLeftPct: 68, reset: '周一 09:00', rel: '5天后' }
+          ]
+        },
+        {
+          backend: 'tclaude', name: 'TClaude', dir: '~/.tclaude', plan: 'Team', status: 'rate_limited', statusNote: '429受限',
+          windows: [
+            { label: '5h', glyph: '5h', remaining: 92, timeLeftPct: 80, reset: '18:20', rel: '3h58m 后' },
+            { label: '周', glyph: '周', remaining: 88, timeLeftPct: 30, reset: '周三 09:00', rel: '1天后' }
+          ]
+        }
+      ],
+      tokenOnly: ['CodeBuddy (无额度接口)', 'DSH (内置会话)']
+    },
+
+    partial: {
+      fetchedAt: '14:22',
+      accounts: [
+        {
+          backend: 'antigravity', name: 'Antigravity', dir: 'agy · AI Pro', plan: 'AI Pro', isAgy: true, status: 'ok',
+          groups: [
+            {
+              gName: 'Claude / GPT 模型组', short: 'C/G',
+              windows: [
+                { label: '5h', glyph: 'C5', remaining: 55, timeLeftPct: 45, reset: '16:10', rel: '1h48m 后' },
+                { label: '周', glyph: 'C周', remaining: 62, timeLeftPct: 78, reset: '周二 00:00', rel: '6天后' }
+              ]
+            },
+            {
+              gName: 'Gemini 模型组', short: 'Gem',
+              windows: [
+                { label: '5h', glyph: 'G5', remaining: 84, timeLeftPct: 55, reset: '17:05', rel: '2h43m 后' },
+                { label: '周', glyph: 'G周', remaining: 77, timeLeftPct: 78, reset: '周二 00:00', rel: '6天后' }
+              ]
+            }
+          ]
+        }
+      ],
+      unauthClis: [{ backend: 'codex', name: 'Codex', note: '本机有 Token 消耗，但 ~/.codex 未返回额度（请检查登录态，不反推假百分比）' }],
+      tokenOnly: ['CodeBuddy (主力 1.4M Token · 无额度接口)', 'DSH (内置会话)']
+    }
+  };
+
+  const RAW_USAGE = [
+    { backend: 'codex', model: 'gpt-5.3-codex', source: 'local', inT: 520000, outT: 118000, cacheT: 310000, req: 46 },
+    { backend: 'codex', model: 'gpt-5.3-codex', source: 'ssh-gpu', inT: 410000, outT: 94000, cacheT: 240000, req: 35 },
+    { backend: 'claude', model: 'claude-opus-4-6', source: 'local', inT: 390000, outT: 112000, cacheT: 215000, req: 31 },
+    { backend: 'claude', model: 'claude-sonnet-4-6', source: 'ssh-gpu', inT: 280000, outT: 74000, cacheT: 165000, req: 29 },
+    { backend: 'codebuddy', model: 'deepseek-v3.2', source: 'local', inT: 310000, outT: 85000, cacheT: 142000, req: 38 },
+    { backend: 'codebuddy', model: 'deepseek-v3.2', source: 'ssh-mini', inT: 195000, outT: 48000, cacheT: 90000, req: 22 },
+    { backend: 'antigravity', model: 'gemini-3.1-pro (AGY)', source: 'local', inT: 245000, outT: 68000, cacheT: 112000, req: 24 },
+    { backend: 'antigravity', model: 'claude-sonnet-4-6 (AGY)', source: 'local', inT: 185000, outT: 52000, cacheT: 94000, req: 19 },
+    { backend: 'tcodex', model: 'gpt-5.3-codex', source: 'local', inT: 170000, outT: 41000, cacheT: 88000, req: 16 },
+    { backend: 'dsh', model: 'dsh-chat-v2', source: 'local', inT: 98000, outT: 29000, cacheT: 41000, req: 14 }
+  ];
+
+  const HOUR_W = [0.02, 0.01, 0.01, 0, 0, 0, 0.01, 0.04, 0.09, 0.16, 0.21, 0.18, 0.13, 0.14];
+  const MONTH_W = [
+    0.42, 0.58, 0.76, 0.54, 0.86, 0.28, 0.16, 0.64, 0.92, 0.81,
+    0.71, 0.85, 0.34, 0.14, 0.57, 0.78, 0.98, 0.82, 0.67, 0.29,
+    0.21, 0.70, 0.86, 0.94, 0.66, 0.79, 0.38, 0.18, 0.82, 0.75
+  ];
+  const ALL_84_W = Array.from({ length: 84 }, (_, i) => {
+    const wk = (i % 7) >= 5 ? 0.26 : 1;
+    return i % 19 === 4 ? 0 : +(wk * (0.34 + 0.66 * Math.abs(Math.sin(i * 0.41 + 0.6)))).toFixed(3);
+  });
+
+  // ── 全局交互状态 ─────────────────────────────────────
+  const state = {
+    module: 'notch',         // 'notch' | 'profile'
+    variant: 'n1',           // 'n1' | 'n2' | 'n3'
+    open: true,
+    host: 'camera',          // 'web' | 'native' | 'camera'
+    camMode: 'chin',         // 'chin' | 'wings'
+    avSrc: 'custom',         // 'custom' | 'fallback'
+    wmode: 'wide',           // 'wide' | 'medium' | 'narrow'
+    scene: 'standard',       // 'standard' | 'overflow' | 'partial'
+    period: 'today',         // 'today' | 'month' | 'all' | 'custom'
+    chartMode: { today: 'area', month: 'lattice', all: 'lattice', custom: 'lattice' },
+    dimension: 'backend',
+    selected: null,
+    showRange: false,
+    startStr: '2026-11-25T00:00',
+    endStr: '2026-12-09T14:22',
+    n1Tab: 'claude',         // 'all' or backend key
+    n3Active: 'claude',
+    tableOpen: false,
+    expandedRows: {},
+    // 资料卡状态
+    wtScene: 'ahead',        // 'ahead' | 'unsynced' | 'drifted' | 'clean'
+    pcardSt: 'running',      // 'running' | 'awaiting' | 'done'
+    p1BranchOpen: false,
+    p2BranchOpen: true,
+    mrOnlySwitch: false,
+    subagentOpen: false
+  };
+
+  const NOW_MS = new Date('2026-12-09T14:22:00').getTime();
+  const fmtC = n => Number.isFinite(n) ? new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n) : '—';
+  const fmtE = n => Number.isFinite(n) ? Math.round(n).toLocaleString('en-US') : '—';
+  const pad2 = n => String(n).padStart(2, '0');
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // 颜色随剩余额度自动切换（余量越用越少）
+  function qColor(rem) {
+    if (rem <= 15) return 'var(--red)';
+    if (rem <= 35) return 'var(--amber)';
+    return 'var(--green)';
+  }
+  function qDotStatus(rem) {
+    if (rem <= 15) return 'critical';
+    if (rem <= 35) return 'warn';
+    return 'online';
+  }
+  function remFrac(rem) {
+    return Math.max(0.06, Math.min(1, rem / 100));
+  }
+  function allWins(acc) {
+    if (acc.isAgy && acc.groups) return acc.groups.flatMap(g => g.windows);
+    return acc.windows || [];
+  }
+  function minRem(acc) {
+    const w = allWins(acc);
+    return w.length ? Math.min(...w.map(x => x.remaining)) : 100;
+  }
+
+  // ── 渲染自定义头像（支持统一正圆右下角状态点，绝无圆角方混杂） ──
+  function renderCustomAvatar(backend, size = 16, dotState = null, seamColor = '#0c1016') {
+    const custom = CUSTOM_GALLERY[backend];
+    let artHtml = '';
+    let isFallback = false;
+
+    if (state.avSrc === 'custom' && custom) {
+      artHtml = `<img src="${custom.url}" alt="">`;
+    } else {
+      isFallback = true;
+      const fm = FALLBACK_META[backend] || { key: null, fb: backend.slice(0, 2).toUpperCase() };
+      const b64 = fm.key ? ICONS_B64[fm.key] : null;
+      if (b64 && fm.mono) {
+        artHtml = `<span class="av-mask" style="--av-tint:${fm.tint};-webkit-mask-image:url('${b64}');mask-image:url('${b64}')"></span>`;
+      } else if (b64) {
+        artHtml = `<img src="${b64}" alt="">`;
+      } else {
+        artHtml = `<span style="font-size:8.5px;font-weight:700;color:#7aa7ff">${esc(fm.fb || 'AI')}</span>`;
+      }
+    }
+
+    const dotSz = size <= 18 ? 6.5 : size <= 26 ? 8 : 9.5;
+    const dotHtml = dotState
+      ? `<i class="u-status-dot" data-st="${dotState}" style="--dot-sz:${dotSz}px;--dot-seam:${seamColor}"></i>`
+      : '';
+
+    return `<span class="custom-av" style="--av-sz:${size}px">
+      <span class="custom-av-art ${isFallback ? 'is-fallback' : ''}">${artHtml}</span>
+      ${dotHtml}
+    </span>`;
+  }
+
+  // ── 外部 C2 同心双环 SVG（余量越用越少） ──────────────
+  function svgC2Halo(acc, size = 24) {
+    const cx = size / 2, cy = size / 2, sw = 1.95;
+    const rOut = (size - sw) / 2;
+    const rIn = rOut - sw - 1.15;
+
+    if (acc.unauth) {
+      return `<svg class="ring-svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+        <circle cx="${cx}" cy="${cy}" r="${rOut}" fill="none" stroke="#556070" stroke-width="${sw}" stroke-dasharray="2.4 2.4"/>
+      </svg>`;
+    }
+
+    if (acc.isAgy && acc.groups) {
+      const gR = acc.groups[0], gL = acc.groups[1] || acc.groups[0];
+      const semi = (r, rem, deg) => {
+        const half = Math.PI * r * 0.88, full = 2 * Math.PI * r;
+        const len = (remFrac(rem) * half).toFixed(2);
+        return `
+          <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--ring-track)" stroke-width="${sw}"
+            stroke-dasharray="${half.toFixed(2)} ${full.toFixed(2)}" transform="rotate(${deg} ${cx} ${cy})"/>
+          <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${qColor(rem)}" stroke-width="${sw}" stroke-linecap="round"
+            stroke-dasharray="${len} ${full.toFixed(2)}" transform="rotate(${deg} ${cx} ${cy})"/>
+        `;
+      };
+      return `<svg class="ring-svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+        ${semi(rOut, gR.windows[0].remaining, -83)}
+        ${semi(rOut, gL.windows[0].remaining, 97)}
+        ${semi(rIn, gR.windows[1].remaining, -83)}
+        ${semi(rIn, gL.windows[1].remaining, 97)}
+      </svg>`;
+    }
+
+    const wins = acc.windows || [];
+    const draw = (r, rem) => {
+      const c = (2 * Math.PI * r).toFixed(2);
+      const d = (remFrac(rem) * 2 * Math.PI * r).toFixed(2);
+      return `
+        <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--ring-track)" stroke-width="${sw}"/>
+        <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${qColor(rem)}" stroke-width="${sw}"
+          stroke-linecap="round" stroke-dasharray="${d} ${c}" transform="rotate(-90 ${cx} ${cy})"/>
+      `;
+    };
+    if (wins.length === 1) {
+      return `<svg class="ring-svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${draw(rOut - 0.5, wins[0].remaining)}</svg>`;
+    }
+    return `<svg class="ring-svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+      ${draw(rOut, wins[0].remaining)}${draw(rIn, wins[1].remaining)}
+    </svg>`;
+  }
+
+  // ── 内部 N2 专属：Apple Watch / iStat 270° 开口嵌字仪表圆环（环心直接写 5h / 周 / 月） ──
+  function svgCenterGlyphGauge(remaining, glyphText, size = 22) {
+    const cx = size / 2, cy = size / 2, sw = 2.1, r = (size - sw) / 2;
+    const fullC = 2 * Math.PI * r;
+    const arcSpan = fullC * 0.78; // 280 度开口仪表弧，底部留呼吸口
+    const fillLen = (remFrac(remaining) * arcSpan).toFixed(2);
+    const col = qColor(remaining);
+    return `
+      <span class="glyph-ring-wrap">
+        <svg class="ring-svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+          <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--ring-track)" stroke-width="${sw}"
+            stroke-linecap="round" stroke-dasharray="${arcSpan.toFixed(2)} ${fullC.toFixed(2)}" transform="rotate(130 ${cx} ${cy})"/>
+          <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${col}" stroke-width="${sw}"
+            stroke-linecap="round" stroke-dasharray="${fillLen} ${fullC.toFixed(2)}" transform="rotate(130 ${cx} ${cy})"/>
+        </svg>
+        <span class="glyph-ring-txt num" style="color:${remaining <= 15 ? 'var(--red)' : 'var(--text)'}">${esc(glyphText)}</span>
+      </span>
+    `;
+  }
+
+  // ── Hover 详情卡片构造 ─────────────────────────────────
+  function buildQuotaHud(acc) {
+    const avInfo = CUSTOM_GALLERY[acc.backend];
+    const avTag = state.avSrc === 'custom' && avInfo ? ` · 头像 ${avInfo.title}` : '';
+    if (acc.unauth) {
+      return `<div class="hud-head">${renderCustomAvatar(acc.backend, 18)}<span class="hud-title">${esc(acc.name)}</span><span class="hud-plan" style="color:var(--amber)">未登录</span></div><div style="color:var(--text-2)">${esc(acc.note)}</div>`;
+    }
+    const stBadge = acc.status !== 'ok'
+      ? `<span class="hud-plan" style="color:${acc.status === 'stale' ? 'var(--amber)' : 'var(--red)'}">${esc(acc.statusNote)}</span>` : '';
+
+    const row = (tag, w) => {
+      const col = qColor(w.remaining);
+      return `<div class="hud-win num">
+        <span style="color:var(--text-2)">${esc(tag)} <b>${esc(w.label)}</b></span>
+        <span class="hud-bar"><i style="width:${w.remaining}%;background:${col}"></i></span>
+        <span style="color:${col};font-weight:700">剩 ${w.remaining}%</span>
+        <div class="hud-rst">${esc(w.reset)} 重置 (${esc(w.rel)})</div>
+      </div>`;
+    };
+
+    let body = '';
+    if (acc.isAgy && acc.groups) {
+      body = acc.groups.map((g, i) => `
+        <div class="hud-grp-tag">AGY 内置 · ${esc(g.gName)} (${i === 0 ? '右半环' : '左半环'})</div>
+        ${g.windows.map((w, wi) => row(wi === 0 ? '外弧' : '内弧', w)).join('')}
+      `).join('');
+    } else {
+      const tags = acc.windows.length === 1 ? ['单环'] : ['外环', '内环'];
+      body = acc.windows.map((w, i) => row(tags[i] || '窗口', w)).join('');
+      if (acc.extras?.length) {
+        body += `<div class="hud-grp-tag" style="color:var(--muted)">子模型配额</div>` +
+          acc.extras.map(e => `<div class="num" style="display:flex;justify-content:space-between;margin-top:2px"><span>${esc(e.label)}</span><b style="color:${qColor(e.remaining)}">剩 ${e.remaining}% (${esc(e.reset)})</b></div>`).join('');
+      }
+    }
+
+    return `
+      <div class="hud-head">${renderCustomAvatar(acc.backend, 20)}<span class="hud-title">${esc(acc.name)}</span>${acc.plan ? `<span class="hud-plan">${esc(acc.plan)}</span>` : ''}${stBadge}</div>
+      <div class="hud-sub num"><span>本机 · ${esc(acc.dir)}${esc(avTag)}</span>${acc.credits ? `<span style="color:var(--text-2)">${esc(acc.credits)}</span>` : ''}</div>
+      ${body}
+      <div class="hud-foot">点击可联动查看细则并筛选该 Agent 的 Token 用量</div>
+    `;
+  }
+
+  // ── 单调三次 Hermite 贝塞尔平滑曲线插值（彻底消除折线棱角且绝不越界！） ──
+  function monotoneTangents(pts) {
+    const n = pts.length;
+    if (n <= 1) return [0];
+    const d = [];
+    for (let i = 0; i < n - 1; i++) {
+      const dx = pts[i + 1][0] - pts[i][0];
+      d.push(dx === 0 ? 0 : (pts[i + 1][1] - pts[i][1]) / dx);
+    }
+    const m = new Array(n);
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for (let i = 1; i < n - 1; i++) {
+      m[i] = (d[i - 1] * d[i] <= 0) ? 0 : (d[i - 1] + d[i]) / 2;
+    }
+    for (let i = 0; i < n - 1; i++) {
+      if (d[i] === 0) {
+        m[i] = 0; m[i + 1] = 0;
+      } else {
+        const a = m[i] / d[i], b = m[i + 1] / d[i], s = a * a + b * b;
+        if (s > 9) {
+          const t = 3 / Math.sqrt(s);
+          m[i] = t * a * d[i];
+          m[i + 1] = t * b * d[i];
+        }
+      }
+    }
+    return m;
+  }
+
+  function buildSmoothAreaPaths(timeline, active, max, W = 500, H = 82) {
+    if (!timeline.length || !active.length) return [];
+    const usableH = H - 8;
+    const base = timeline.map(() => 0);
+
+    return active.map(g => {
+      const lowerVals = [...base];
+      timeline.forEach((b, i) => { base[i] += b.layers.find(l => l.key === g.key)?.val || 0; });
+      const toPts = arr => arr.map((v, i) => [
+        timeline.length === 1 ? W / 2 : (i * W) / (timeline.length - 1),
+        H - (v / max) * usableH
+      ]);
+      const up = toPts(base);
+      const low = toPts(lowerVals);
+      const mUp = monotoneTangents(up);
+      const mLow = monotoneTangents(low);
+
+      let line = `M${up[0][0].toFixed(1)} ${up[0][1].toFixed(1)}`;
+      for (let i = 0; i < up.length - 1; i++) {
+        const dx = (up[i + 1][0] - up[i][0]) / 3;
+        const cp1x = up[i][0] + dx, cp1y = up[i][1] + mUp[i] * dx;
+        const cp2x = up[i + 1][0] - dx, cp2y = up[i + 1][1] - mUp[i + 1] * dx;
+        line += ` C${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${up[i + 1][0].toFixed(1)} ${up[i + 1][1].toFixed(1)}`;
+      }
+
+      let back = ` L${low[low.length - 1][0].toFixed(1)} ${low[low.length - 1][1].toFixed(1)}`;
+      for (let i = low.length - 2; i >= 0; i--) {
+        const dx = (low[i + 1][0] - low[i][0]) / 3;
+        const cp1x = low[i + 1][0] - dx, cp1y = low[i + 1][1] - mLow[i + 1] * dx;
+        const cp2x = low[i][0] + dx, cp2y = low[i][1] + mLow[i] * dx;
+        back += ` C${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${low[i][0].toFixed(1)} ${low[i][1].toFixed(1)}`;
+      }
+
+      return { key: g.key, color: g.color, line, area: line + back + ' Z' };
+    });
+  }
+
+  // ── 计算 Token 统计数据 ───────────────────────────────
+  function effPeriod() {
+    if (state.period !== 'custom') return state.period;
+    const span = Math.max(0, new Date(state.endStr).getTime() - new Date(state.startStr).getTime());
+    return span <= 2 * 86400000 ? 'today' : span <= 45 * 86400000 ? 'month' : 'all';
+  }
+
+  function buildUsage() {
+    const eff = effPeriod();
+    const mult = eff === 'today' ? 1 : eff === 'month' ? 18.4 : 64.5;
+    const rows = RAW_USAGE.map(r => {
+      const inT = Math.round(r.inT * mult), outT = Math.round(r.outT * mult), cacheT = Math.round(r.cacheT * mult);
+      return { ...r, inT, outT, cacheT, tot: inT + outT + cacheT, req: Math.max(1, Math.round(r.req * mult)) };
+    });
+
+    const devMap = new Map(DEVICES.map(d => [d.id, d.name]));
+    const dim = state.dimension;
+    const gMap = new Map();
+    for (const r of rows) {
+      const k = r[dim];
+      if (!gMap.has(k)) {
+        gMap.set(k, {
+          key: k,
+          label: dim === 'backend' ? (BACKEND_LABEL[k] || k) : dim === 'source' ? (devMap.get(k) || k) : k,
+          inT: 0, outT: 0, cacheT: 0, tot: 0, req: 0, children: []
+        });
+      }
+      const g = gMap.get(k);
+      g.inT += r.inT; g.outT += r.outT; g.cacheT += r.cacheT; g.tot += r.tot; g.req += r.req;
+      g.children.push(r);
+    }
+
+    const groups = [...gMap.values()].sort((a, b) => b.tot - a.tot).map((g, i) => ({ ...g, color: PALETTE[i % PALETTE.length] }));
+    const chosen = new Set(state.selected ?? groups.map(g => g.key));
+    const active = groups.filter(g => chosen.has(g.key));
+
+    const totals = { inT: 0, outT: 0, cacheT: 0, tot: 0, req: 0, localTot: 0 };
+    for (const r of rows) {
+      if (!chosen.has(r[dim])) continue;
+      totals.inT += r.inT; totals.outT += r.outT; totals.cacheT += r.cacheT; totals.tot += r.tot; totals.req += r.req;
+      if (r.source === 'local') totals.localTot += r.tot;
+    }
+
+    const weights = eff === 'today' ? HOUR_W : eff === 'month' ? MONTH_W : ALL_84_W;
+    const wSum = weights.reduce((a, b) => a + b, 0) || 1;
+    const timeline = weights.map((w, idx) => {
+      let key = '', full = '';
+      if (eff === 'today') {
+        key = `${pad2(idx)}:00`; full = `今日 ${pad2(idx)}:00`;
+      } else {
+        const d = new Date(NOW_MS - (weights.length - 1 - idx) * 86400000);
+        key = `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`;
+        full = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+      }
+      const layers = active.map((g, gi) => {
+        const jit = 0.85 + 0.3 * Math.abs(Math.sin(idx * 1.1 + gi));
+        return { key: g.key, label: g.label, color: g.color, val: Math.round(g.tot * (w / wSum) * jit) };
+      });
+      return { key, full, layers, tot: layers.reduce((s, l) => s + l.val, 0) };
+    });
+
+    const max = Math.max(1, ...timeline.map(b => b.tot));
+    return { eff, groups, active, totals, timeline, max };
+  }
+
+  // ── 渲染外部概述刘海（C2 同心双环 + 数字下置周期小字 + 相机0遮挡） ──
+  function renderExternalNotch(usage, sc) {
+    const pShort = { today: '今日', month: '本月', all: '全部', custom: '自定义' }[state.period];
+    const chev = `<svg class="n-chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>`;
+    const tokHud = `<div class="hud-head"><span class="hud-title">${pShort} Token 汇总 (本机+SSH)</span></div><div class="num" style="color:var(--text-2)">总计 <b style="color:var(--green)">${fmtE(usage.totals.tot)}</b> · ${fmtE(usage.totals.req)} 次请求</div>`;
+
+    // Token 数字 + 正下方周期小字（极省横向空间！）
+    const tokStackHtml = `
+      <span class="tok-stack num" data-hud="${esc(tokHud)}">
+        <strong>${fmtC(usage.totals.tot)}</strong>
+        <small>${pShort}</small>
+      </span>
+    `;
+
+    // 当内部采用 N2（圆环内放字版）且面板处于展开态时：外部刘海自动收束为简洁顶把，彻底杜绝内外两排圆环上下重叠！
+    if (state.open && state.variant === 'n2') {
+      if (state.host === 'camera') {
+        return `
+          <div class="hw-camera"><i class="hw-lens"></i></div>
+          <button type="button" class="kode-notch cam-wings-mode" id="notch-btn" aria-expanded="true">
+            <span class="cam-wing-l"><i class="s-dot" data-state="ongoing"></i><span style="font-size:10.5px;color:var(--text-2)">Kode</span></span>
+            <span style="width:184px;height:28px"></span>
+            <span class="cam-wing-r">${tokStackHtml}${chev}</span>
+          </button>
+        `;
+      }
+      return `
+        <button type="button" class="kode-notch" id="notch-btn" aria-expanded="true">
+          <span style="display:inline-flex;align-items:center;gap:6px"><i class="s-dot" data-state="ongoing"></i><strong style="font-size:11.5px">Kode 用量</strong></span>
+          <span style="display:inline-flex;align-items:center;gap:6px">${tokStackHtml}${chev}</span>
+        </button>
+      `;
+    }
+
+    const allItems = [
+      ...sc.accounts,
+      ...((sc.unauthClis || []).map(u => ({ backend: u.backend, name: u.name, unauth: true, note: u.note })))
+    ];
+
+    const renderC2Badge = acc => {
+      const sel = (state.variant === 'n1' && state.open && state.n1Tab === acc.backend) ||
+                  (state.dimension === 'backend' && state.selected?.length === 1 && state.selected[0] === acc.backend);
+      return `
+        <span class="c2-halo-badge" data-notch-cli="${esc(acc.backend)}" data-selected="${sel}" data-hud="${esc(buildQuotaHud(acc))}">
+          ${svgC2Halo(acc, 24)}
+          <span class="c2-halo-av">${renderCustomAvatar(acc.backend, 14)}</span>
+        </span>
+      `;
+    };
+
+    // 相机遮挡模式处理：全部 CLI 100% 完整展示，绝不缺失！
+    if (state.host === 'camera') {
+      if (state.camMode === 'chin') {
+        return `
+          <div class="hw-camera"><i class="hw-lens"></i></div>
+          <button type="button" class="kode-notch cam-chin-mode" id="notch-btn" aria-expanded="${state.open}">
+            <div class="cam-top-wings">
+              <span class="cam-top-l"><i class="s-dot" data-state="ongoing"></i><span style="font-size:10.5px;font-weight:600;color:var(--text-2)">Kode</span></span>
+              <span aria-hidden="true"></span>
+              <span class="cam-top-r">${tokStackHtml}${chev}</span>
+            </div>
+            ${allItems.length ? `<div class="cam-chin-shelf">${allItems.map(renderC2Badge).join('')}</div>` : ''}
+          </button>
+        `;
+      }
+      // 对称多行展翼模式（不截断任何 CLI）
+      const half = Math.ceil(allItems.length / 2);
+      const left = allItems.slice(0, half), right = allItems.slice(half);
+      return `
+        <div class="hw-camera"><i class="hw-lens"></i></div>
+        <button type="button" class="kode-notch cam-wings-mode" id="notch-btn" aria-expanded="${state.open}">
+          <span class="cam-wing-l"><i class="s-dot" data-state="ongoing"></i>${left.map(renderC2Badge).join('')}</span>
+          <span style="width:184px;height:28px" aria-hidden="true"></span>
+          <span class="cam-wing-r">${right.map(renderC2Badge).join('')}${tokStackHtml}${chev}</span>
+        </button>
+      `;
+    }
+
+    return `
+      <button type="button" class="kode-notch" id="notch-btn" aria-expanded="${state.open}">
+        <span class="n-avatars-row">
+          <i class="s-dot" data-state="ongoing"></i>
+          ${allItems.map(renderC2Badge).join('')}
+        </span>
+        <span style="display:inline-flex;align-items:center;gap:6px;margin-left:auto">
+          ${tokStackHtml}
+          ${chev}
+        </span>
+      </button>
+    `;
+  }
+
+  // ── 内部方案 N1：自定义头像 Tab + 线性配速条细则（内部 0 圆环！） ──
+  function renderInternalN1(sc) {
+    const accs = sc.accounts;
+    if (!accs.length) return '';
+    const validTab = (state.n1Tab === 'all' || accs.some(a => a.backend === state.n1Tab)) ? state.n1Tab : accs[0].backend;
+    const chosenAcc = accs.find(a => a.backend === validTab);
+
+    const renderPaceBar = (title, w) => {
+      const col = qColor(w.remaining);
+      const paceWarn = w.timeLeftPct != null && w.remaining < w.timeLeftPct - 10 ? ' · 消耗快于时间进度' : '';
+      const hud = `<div class="hud-title">${esc(title)} · 剩 ${w.remaining}%</div><div style="color:var(--text-2);margin-top:3px">重置时间：${esc(w.reset)} (${esc(w.rel)})${paceWarn ? '<br><span style="color:var(--amber)">白竖线为当前周期剩余时间比例 (' + w.timeLeftPct + '%)</span>' : ''}</div>`;
+      return `
+        <div class="pace-meter num" data-hud="${esc(hud)}">
+          <div class="pace-head">
+            <span class="pace-lbl">${esc(title)}</span>
+            <span><b class="pace-val" style="color:${col}">剩 ${w.remaining}%</b><span class="pace-rst">${esc(w.reset)}</span></span>
+          </div>
+          <div class="pace-track">
+            <i class="pace-fill" style="width:${w.remaining}%;background:${col}"></i>
+            ${w.timeLeftPct != null ? `<i class="pace-tick" style="left:${w.timeLeftPct}%" title="周期剩余时间基准"></i>` : ''}
+          </div>
+        </div>
+      `;
+    };
+
+    let detailHtml = '';
+    if (validTab === 'all') {
+      detailHtml = `
+        <div class="n1-all-grid num">
+          ${accs.map(a => {
+            const wins = a.isAgy
+              ? a.groups.map(g => ({ lbl: g.short, w: g.windows[0] }))
+              : a.windows.map(w => ({ lbl: w.label, w }));
+            return `
+              <div class="n1-mini-card" data-n1-tab="${esc(a.backend)}" data-hud="${esc(buildQuotaHud(a))}">
+                <div style="display:flex;align-items:center;gap:5px;font-weight:600;font-size:11px">
+                  ${renderCustomAvatar(a.backend, 15, qDotStatus(minRem(a)), '#151b24')}
+                  <span>${esc(SHORT_LABEL[a.backend] || a.name)}</span>
+                </div>
+                ${wins.map(x => `
+                  <div class="n1-mini-row">
+                    <span>${esc(x.lbl)}</span>
+                    <span class="n3-bar-track"><i style="width:${x.w.remaining}%;background:${qColor(x.w.remaining)}"></i></span>
+                    <b style="text-align:right;color:${qColor(x.w.remaining)}">${x.w.remaining}%</b>
+                  </div>
+                `).join('')}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    } else if (chosenAcc) {
+      const meters = chosenAcc.isAgy
+        ? chosenAcc.groups.flatMap(g => g.windows.map(w => renderPaceBar(`AGY·${g.short} ${w.label}`, w)))
+        : [
+            ...chosenAcc.windows.map(w => renderPaceBar(`${w.label} 窗口`, w)),
+            ...((chosenAcc.extras || []).map(e => renderPaceBar(e.label, { ...e, rel: '' })))
+          ];
+      detailHtml = `<div class="n1-detail-grid">${meters.join('')}</div>`;
+    }
+
+    return `
+      <div class="n1-quota-box">
+        <div class="n1-tab-strip">
+          ${accs.map(a => `
+            <button type="button" class="n1-tab" data-n1-tab="${esc(a.backend)}" aria-selected="${validTab === a.backend}" data-hud="${esc(buildQuotaHud(a))}">
+              ${renderCustomAvatar(a.backend, 17, qDotStatus(minRem(a)), '#10141b')}
+              <span>${esc(SHORT_LABEL[a.backend] || a.name)}</span>
+            </button>
+          `).join('')}
+          <button type="button" class="n1-tab" data-n1-tab="all" aria-selected="${validTab === 'all'}" style="padding-left:8px;margin-left:auto">
+            全部并排
+          </button>
+        </div>
+        ${detailHtml}
+      </div>
+    `;
+  }
+
+  // ── 内部方案 N2：C1 进阶 · 圆环内嵌字（5h / 周 / 月） ──
+  function renderInternalN2(sc) {
+    if (!sc.accounts.length) return '';
+    return `
+      <div class="n2-c1plus-strip">
+        ${sc.accounts.map(a => {
+          const sel = state.dimension === 'backend' && state.selected?.length === 1 && state.selected[0] === a.backend;
+          const gauges = a.isAgy
+            ? a.groups.flatMap((g, gi) => [
+                gi > 0 ? '<i style="width:1px;height:14px;background:var(--line-strong);margin:0 1px"></i>' : '',
+                ...g.windows.map(w => svgCenterGlyphGauge(w.remaining, w.glyph, 22))
+              ]).join('')
+            : a.windows.map(w => svgCenterGlyphGauge(w.remaining, w.glyph || w.label, 22)).join('');
+          return `
+            <span class="n2-tile" data-cli-filter="${esc(a.backend)}" data-selected="${sel}" data-hud="${esc(buildQuotaHud(a))}">
+              ${renderCustomAvatar(a.backend, 18, qDotStatus(minRem(a)), '#151b24')}
+              <span class="n2-name">${esc(SHORT_LABEL[a.backend] || a.name)}</span>
+              ${gauges}
+            </span>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  // ── 内部方案 N3：扁平双轨电量胶囊 + 点击滑出细则（零圆环） ──
+  function renderInternalN3(sc) {
+    const accs = sc.accounts;
+    if (!accs.length) return '';
+    const activeAcc = accs.find(a => a.backend === state.n3Active) || accs[0];
+
+    const drawerRows = activeAcc.isAgy
+      ? activeAcc.groups.flatMap(g => g.windows.map(w => ({ lbl: `AGY · ${g.short} ${w.label}`, w })))
+      : [
+          ...activeAcc.windows.map(w => ({ lbl: `${w.label} 窗口`, w })),
+          ...((activeAcc.extras || []).map(e => ({ lbl: e.label, w: e })))
+        ];
+
+    return `
+      <div class="n3-pill-box">
+        <div class="n3-pills-flow">
+          ${accs.map(a => {
+            const bars = a.isAgy
+              ? a.groups.map(g => ({ tag: g.short[0], rem: g.windows[0].remaining }))
+              : a.windows.slice(0, 2).map(w => ({ tag: w.label.slice(0, 2), rem: w.remaining }));
+            return `
+              <button type="button" class="n3-pill" data-n3-pick="${esc(a.backend)}" data-active="${activeAcc.backend === a.backend}" data-hud="${esc(buildQuotaHud(a))}">
+                ${renderCustomAvatar(a.backend, 18, qDotStatus(minRem(a)), '#10141b')}
+                <span style="font-size:11px;font-weight:600">${esc(SHORT_LABEL[a.backend] || a.name)}</span>
+                <span class="n3-bars num">
+                  ${bars.map(b => `
+                    <span class="n3-bar-line">
+                      <span>${esc(b.tag)}</span>
+                      <span class="n3-bar-track"><i style="width:${b.rem}%;background:${qColor(b.rem)}"></i></span>
+                    </span>
+                  `).join('')}
+                </span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+        <div class="n3-drawer num">
+          <div class="n1-detail-grid">
+            ${drawerRows.map(({ lbl, w }) => `
+              <div class="pace-meter">
+                <div class="pace-head">
+                  <span class="pace-lbl">${esc(activeAcc.name)} · ${esc(lbl)}</span>
+                  <span><b style="color:${qColor(w.remaining)}">剩 ${w.remaining}%</b><span class="pace-rst">${esc(w.reset)} 重置</span></span>
+                </div>
+                <div class="pace-track"><i class="pace-fill" style="width:${w.remaining}%;background:${qColor(w.remaining)}"></i></div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // ── 渲染展开面板公共下部：大四格汇总 + DSH 置顶筛选 + 圆润累积图/点阵双支持 + 下拉明细表 ──
+  function renderExpandedPanel(usage, sc) {
+    if (!state.open) return `<section class="kode-panel" hidden></section>`;
+
+    // 计算顶部留白，确保镜头下沉托盘模式下展开面板不被顶部刘海遮住
+    const hasChin = state.host === 'camera' && state.camMode === 'chin' && state.variant !== 'n2' && sc.accounts.length > 0;
+    const pt = hasChin ? (sc.accounts.length > 6 && state.wmode === 'narrow' ? 92 : 66) : 38;
+
+    const tot = usage.totals;
+    const locPct = tot.tot ? Math.round((tot.localTot / tot.tot) * 100) : 0;
+    const totHud = `<div class="hud-head"><span class="hud-title">精确 Token 统计（本机 + SSH）</span></div>
+      <div class="num" style="display:grid;gap:3px;color:var(--text-2)">
+        <div>总计：<b style="color:var(--green)">${fmtE(tot.tot)}</b> (${fmtE(tot.req)} 次请求)</div>
+        <div>输入 ${fmtE(tot.inT)} · 输出 ${fmtE(tot.outT)} · 缓存 ${fmtE(tot.cacheT)}</div>
+        <div>设备分布：本机 ${locPct}% · SSH 远端 ${100 - locPct}%</div>
+      </div>`;
+
+    const infoHud = `<div class="hud-head"><span class="hud-title">规则与无额度说明</span><span class="hud-plan">${sc.fetchedAt} 更新</span></div>
+      <div style="display:grid;gap:4px;color:var(--text-2)">
+        <div>· <b>本机订阅</b>：余量越用越少（>35% 绿，16~35% 黄，≤15% 红）。</div>
+        <div>· <b>Token 用量</b>：聚合本机与 SSH 设备历史。</div>
+        ${sc.tokenOnly?.length ? `<div>· <b>仅 Token 统计</b>：${esc(sc.tokenOnly.join('、'))}</div>` : ''}
+      </div>`;
+
+    const internalQuotaHtml = state.variant === 'n1'
+      ? renderInternalN1(sc)
+      : state.variant === 'n2'
+        ? renderInternalN2(sc)
+        : renderInternalN3(sc);
+
+    // 本月 / 全部 / 自定义 均同时支持【点阵】和【圆润累积图】！
+    const pKey = state.period;
+    const allowDual = pKey === 'month' || pKey === 'all' || pKey === 'custom';
+    const curVisMode = allowDual ? (state.chartMode[pKey] || 'lattice') : 'area';
+
+    let chartBody = '';
+    if (curVisMode === 'area') {
+      const W = 500, H = 82;
+      const paths = buildSmoothAreaPaths(usage.timeline, usage.active, usage.max, W, H);
+      const colW = W / Math.max(1, usage.timeline.length - 1);
+      chartBody = `
+        <svg class="smooth-svg" viewBox="0 0 500 84" preserveAspectRatio="none">
+          <defs>
+            ${paths.map((p, idx) => `
+              <linearGradient id="sg-${idx}" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="${p.color}" stop-opacity="0.52"/>
+                <stop offset="100%" stop-color="${p.color}" stop-opacity="0.10"/>
+              </linearGradient>
+            `).join('')}
+          </defs>
+          <path d="M0 8H500 M0 45H500 M0 82H500" class="ax-line" fill="none"/>
+          ${paths.map((p, idx) => `
+            <path d="${p.area}" fill="url(#sg-${idx})"/>
+            <path d="${p.line}" fill="none" stroke="${p.color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+          `).join('')}
+          ${usage.timeline.map((b, i) => {
+            const x = Math.max(0, (i - 0.5) * colW);
+            const w = i === 0 || i === usage.timeline.length - 1 ? colW / 2 : colW;
+            const hud = `<div class="hud-head"><span class="hud-title">${esc(b.full)}</span><span class="hud-plan">${fmtE(b.tot)}</span></div>` +
+              b.layers.filter(l => l.val > 0).slice(0, 5).map(l => `<div class="num" style="display:flex;justify-content:space-between;color:var(--text-2)"><span>${esc(l.label)}</span><b>${fmtE(l.val)}</b></div>`).join('');
+            return `<rect class="hov-col" x="${x.toFixed(1)}" y="0" width="${w.toFixed(1)}" height="84" data-hud="${esc(hud)}"/>`;
+          }).join('')}
+        </svg>
+      `;
+    } else if (usage.eff === 'month') {
+      chartBody = `
+        <div class="month-lattice num">
+          ${usage.timeline.map(b => {
+            const lv = b.tot > 0 ? Math.max(1, Math.ceil((b.tot / usage.max) * 4)) : 0;
+            const hud = `<div class="hud-head"><span class="hud-title">${esc(b.full)}</span><span class="hud-plan">${fmtE(b.tot)}</span></div>` +
+              b.layers.filter(l => l.val > 0).slice(0, 4).map(l => `<div class="num" style="display:flex;justify-content:space-between"><span>${esc(l.label)}</span><b>${fmtE(l.val)}</b></div>`).join('');
+            return `<span class="m-cell" data-lv="${lv}" data-hud="${esc(hud)}">${esc(b.key.slice(3))}</span>`;
+          }).join('')}
+        </div>
+      `;
+    } else {
+      // 全部 / 长自定义：干净全宽 12 周点阵（去掉右侧杂乱日均三格！）
+      chartBody = `
+        <div class="all-lattice-full">
+          ${usage.timeline.map(b => {
+            const lv = b.tot > 0 ? Math.max(1, Math.ceil((b.tot / usage.max) * 4)) : 0;
+            const hud = `<div class="hud-head"><span class="hud-title">${esc(b.full)}</span><span class="hud-plan">${fmtE(b.tot)}</span></div>` +
+              b.layers.filter(l => l.val > 0).slice(0, 4).map(l => `<div class="num" style="display:flex;justify-content:space-between"><span>${esc(l.label)}</span><b>${fmtE(l.val)}</b></div>`).join('');
+            return `<span class="w-cell" data-lv="${lv}" data-hud="${esc(hud)}"></span>`;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    const chosen = state.selected === null ? null : new Set(state.selected);
+    const dimLbl = { backend: 'Agent', model: '模型', source: '设备' }[state.dimension];
+    const devMap = new Map(DEVICES.map(d => [d.id, d.name]));
+
+    return `
+      <section class="kode-panel" style="--panel-pt:${pt}px">
+        ${internalQuotaHtml}
+
+        <!-- 周期切换栏 -->
+        <div class="toolbar-row">
+          <div class="p-seg">
+            <button type="button" data-p="today" aria-pressed="${state.period === 'today'}">今天</button>
+            <button type="button" data-p="month" aria-pressed="${state.period === 'month'}">本月</button>
+            <button type="button" data-p="all" aria-pressed="${state.period === 'all'}">全部</button>
+            <button type="button" data-p="custom" aria-pressed="${state.period === 'custom'}">自定义</button>
+          </div>
+          <div class="ic-actions">
+            <button type="button" class="ic-btn" data-hud="${esc(infoHud)}">ⓘ</button>
+            <button type="button" class="ic-btn" id="btn-close">✕</button>
+          </div>
+        </div>
+
+        <div class="inline-range" ${(state.period === 'custom' || state.showRange) ? '' : 'hidden'}>
+          <input type="datetime-local" id="inp-start" value="${esc(state.startStr)}">
+          <span>→</span>
+          <input type="datetime-local" id="inp-end" value="${esc(state.endStr)}">
+        </div>
+
+        <!-- 恢复原版较大四维度 Token 总计卡片 -->
+        <dl class="big-totals-card num" data-hud="${esc(totHud)}">
+          <div>
+            <dt>总计 · ${fmtE(tot.req)} 次</dt>
+            <dd>${fmtC(tot.tot)}</dd>
+          </div>
+          <div>
+            <dt><i class="sq" style="background:var(--cyan)"></i>输入</dt>
+            <dd>${fmtC(tot.inT)}</dd>
+          </div>
+          <div>
+            <dt><i class="sq" style="background:var(--green)"></i>输出</dt>
+            <dd>${fmtC(tot.outT)}</dd>
+          </div>
+          <div>
+            <dt><i class="sq" style="background:var(--violet)"></i>缓存</dt>
+            <dd>${fmtC(tot.cacheT)}</dd>
+          </div>
+        </dl>
+
+        <!-- 原版 DSH 置顶分类流：Agent / 模型 / 设备 → 具体模型/Agent -->
+        <div class="dsh-filter-sec">
+          <div class="dsh-dim-bar">
+            ${[['backend', 'Agent'], ['model', '模型'], ['source', '设备']].map(([id, lbl]) => `
+              <button type="button" class="dim-tab" data-dim="${id}" aria-pressed="${state.dimension === id}">${lbl}</button>
+            `).join('')}
+            <button type="button" class="dim-all-btn" id="btn-all-dims">全选</button>
+          </div>
+          <div class="dsh-chips num">
+            ${usage.groups.map(g => {
+              const on = chosen === null || chosen.has(g.key);
+              const chipHud = `<div class="hud-head"><span class="hud-title">${esc(g.label)}</span><span class="hud-plan">${tot.tot ? Math.round((g.tot / tot.tot) * 100) : 0}%</span></div>
+                <div class="num" style="color:var(--text-2)">总计 <b style="color:var(--green)">${fmtE(g.tot)}</b> · 入 ${fmtE(g.inT)} · 出 ${fmtE(g.outT)} · 缓 ${fmtE(g.cacheT)}</div>`;
+              return `
+                <button type="button" class="dsh-chip" data-chip="${esc(g.key)}" aria-pressed="${on}" data-hud="${esc(chipHud)}">
+                  ${state.dimension === 'backend' ? renderCustomAvatar(g.key, 15) : `<i class="sq" style="background:${g.color}"></i>`}
+                  <span>${esc(state.dimension === 'backend' ? (SHORT_LABEL[g.key] || g.label) : g.label)}</span>
+                  <strong>${fmtC(g.tot)}</strong>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+
+        <!-- 圆润累积图 & 点阵双支持视图 -->
+        <div class="visual-box num">
+          <div class="vis-head">
+            <span>${esc(usage.timeline[0]?.full || '')} — ${esc(usage.timeline[usage.timeline.length - 1]?.full || '')} · 峰值 ${fmtC(usage.max)}</span>
+            ${allowDual ? `
+              <span class="seg" style="padding:1px">
+                <button type="button" data-vis-toggle="lattice" aria-pressed="${curVisMode === 'lattice'}" style="padding:1.5px 7px;font-size:10px">点阵</button>
+                <button type="button" data-vis-toggle="area" aria-pressed="${curVisMode === 'area'}" style="padding:1.5px 7px;font-size:10px">累积图</button>
+              </span>
+            ` : `<span>圆润堆积曲线</span>`}
+          </div>
+          ${chartBody}
+        </div>
+
+        <!-- 底部弱化的下拉明细表 -->
+        <details class="table-pulldown num" ${state.tableOpen ? 'open' : ''} id="tbl-details">
+          <summary>
+            <span>▾ 用量明细表（${dimLbl} · ${usage.active.length} 项）</span>
+            <span style="font-size:10px">点击下拉展开</span>
+          </summary>
+          <div class="dense-tbl-scroll">
+            <table class="dense-tbl">
+              <thead><tr><th>${dimLbl}</th><th>输入</th><th>输出</th><th>缓存</th><th>请求</th><th>总计</th></tr></thead>
+              <tbody>
+                ${usage.active.map(g => {
+                  const open = Boolean(state.expandedRows[g.key]);
+                  const subs = open ? g.children.map(c => `
+                    <tr class="sub-row">
+                      <td>${esc(state.dimension === 'backend' ? `${c.model} · ${devMap.get(c.source)}` : `${BACKEND_LABEL[c.backend]} · ${c.model}`)}</td>
+                      <td>${fmtC(c.inT)}</td><td>${fmtC(c.outT)}</td><td>${fmtC(c.cacheT)}</td><td>${fmtE(c.req)}</td><td>${fmtC(c.tot)}</td>
+                    </tr>
+                  `).join('') : '';
+                  return `
+                    <tr class="main-row" data-exp-row="${esc(g.key)}">
+                      <td><span style="color:var(--muted);margin-right:4px">${open ? '▾' : '▸'}</span><strong style="color:var(--text)">${esc(g.label)}</strong></td>
+                      <td>${fmtC(g.inT)}</td><td>${fmtC(g.outT)}</td><td>${fmtC(g.cacheT)}</td><td>${fmtE(g.req)}</td><td class="tot">${fmtC(g.tot)}</td>
+                    </tr>
+                    ${subs}
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+    `;
+  }
+
+  // ════════════════════════════════════════════════════════
+  // 模块 ②：会话资料卡（Session Profile Card）优化方案渲染
+  // ════════════════════════════════════════════════════════
+  const WT_SCENES = {
+    ahead: {
+      branch: 'feat-notch-design',
+      base: 'main',
+      isWorktree: true,
+      hint: '未合入 +3',
+      hintTone: 'info',
+      dotSt: 'running',
+      commitDetail: '领先 main 3 个提交 · 2 个未提交文件',
+      path: '~/.local/share/kode/worktrees/kode/feat-notch-8a49fe',
+      legacyPills: [
+        { text: '未合入 +3', cls: 'info' },
+        { text: '未提交 2', cls: 'warn' },
+        { text: '独立 worktree', cls: '' }
+      ],
+      canSync: false
+    },
+    unsynced: {
+      branch: 'fix-avatar-corner',
+      base: 'main',
+      isWorktree: true,
+      hint: '已合入 · 待同步',
+      hintTone: 'warning',
+      dotSt: 'warn',
+      commitDetail: 'Squash 已合入远端 main，同步主目录后即可清理',
+      path: '~/.local/share/kode/worktrees/kode/fix-avatar-21c0',
+      legacyPills: [
+        { text: '已合入 · 待同步', cls: 'warn' },
+        { text: '可清理', cls: '' }
+      ],
+      canSync: true
+    },
+    drifted: {
+      branch: 'hotfix/ota-check',
+      base: 'main',
+      isWorktree: false,
+      hint: '偏离 main',
+      hintTone: 'warning',
+      dotSt: 'warn',
+      commitDetail: '主工作区偏离默认分支 main · 1 个已合入分支待同步',
+      path: '~/data/coding/app/kode',
+      legacyPills: [
+        { text: '主目录偏离 main', cls: 'warn' },
+        { text: '1 个已合入待同步', cls: 'warn' }
+      ],
+      canSync: true
+    },
+    clean: {
+      branch: 'chore-docs-sync',
+      base: 'main',
+      isWorktree: true,
+      hint: '空闲就绪',
+      hintTone: 'neutral',
+      dotSt: 'online',
+      commitDetail: '基于 main，工作区干净暂无新增提交',
+      path: '~/.local/share/kode/worktrees/kode/chore-docs',
+      legacyPills: [{ text: '空闲就绪', cls: '' }],
+      canSync: false
+    }
+  };
+
+  function renderProfileCardStage() {
+    const ws = WT_SCENES[state.wtScene];
+    const branchSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`;
+    const folderSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
+    const mailSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`;
+    const pcSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`;
+
+    const renderCommonSections = (unifiedDots = true) => `
+      <div class="dsh-sec-divider">代码评审</div>
+      <div class="dsh-list-row">
+        <span class="row-ic-box">
+          ${branchSvg}
+          <i class="u-status-dot" data-st="merged" style="--dot-sz:7px;--dot-seam:#12151c"></i>
+        </span>
+        <span class="row-main">MR #418 <span style="color:var(--muted);font-size:11px">· kode</span></span>
+        <span class="row-trail" style="color:var(--green)">已打开</span>
+      </div>
+
+      <div class="dsh-sec-divider">会话通信</div>
+      <div class="dsh-list-row">
+        <span class="row-ic-box">
+          ${mailSvg}
+          ${unifiedDots
+            ? `<i class="u-status-dot" data-st="online" style="--dot-sz:7px;--dot-seam:#12151c"></i>`
+            : `<i class="legacy-squircle-dot"></i>`}
+        </span>
+        <span class="row-main">Feat-Notch Design <span style="color:var(--muted);font-size:11px">· From 主会话</span></span>
+        <span class="row-trail"><span class="row-chev">▾</span></span>
+      </div>
+
+      <div class="dsh-sec-divider">Subagent</div>
+      <button type="button" class="dsh-list-row" id="btn-toggle-subagent" aria-expanded="${state.subagentOpen}">
+        <span class="row-ic-box">
+          ${renderCustomAvatar('codex', 16, state.pcardSt, '#12151c')}
+        </span>
+        <span class="row-main">UI 视觉走查助手 <span style="color:var(--muted);font-size:11px">· gpt-5.3</span></span>
+        <span class="row-trail"><span class="row-chev">▾</span></span>
+      </button>
+      ${state.subagentOpen ? `<div class="branch-detail-nest"><div class="bd-sub">已完成圆环与状态点像素一致性检查。</div></div>` : ''}
+    `;
+
+    const el = document.getElementById('profile-stage-wrap');
+    el.innerHTML = `
+      <div class="profile-stage">
+
+        <!-- 对照列：现状资料卡 -->
+        <div class="pcard-col">
+          <div class="pcard-col-head">
+            <h3>现状资料卡（问题对照）</h3>
+            <span class="v-badge">改造前</span>
+          </div>
+          <p style="margin:0 0 10px;font-size:11px;color:var(--muted)">
+            痛点 ①：分支下方直接默认平铺一堆状态贴纸与「只提 MR」开关，破坏列表呼吸感；<br>
+            痛点 ②：通信/文件夹/设备 icon 右下角漏写 <code>corner-shape: round</code> 变成圆角方形，与头像正圆点冲突。
+          </p>
+
+          <div class="dsh-profile-card">
+            <div class="dsh-id-row">
+              ${renderCustomAvatar('antigravity', 32, state.pcardSt, '#12151c')}
+              <div class="dsh-id-lines">
+                <div class="dsh-id-name"><span>极光机甲鸮</span><button class="dsh-id-edit">✎</button></div>
+                <div class="dsh-id-type">Antigravity · Gemini 4 Carbon</div>
+              </div>
+              <button class="dsh-handoff-btn">交接</button>
+            </div>
+
+            <div class="dsh-list-row">
+              <span class="row-ic-box">${folderSvg}<i class="legacy-squircle-dot" style="background:#4176e6"></i></span>
+              <span class="row-main">kode</span>
+              <span class="row-trail">~/data/coding/app</span>
+            </div>
+
+            <div class="dsh-list-row" style="cursor:default">
+              <span class="row-ic-box">${branchSvg}</span>
+              <span class="row-main mono" style="font-size:11.5px">${esc(ws.branch)} → ${esc(ws.base)}</span>
+              <span class="legacy-pill">${ws.isWorktree ? '独立 worktree' : '主工作区'}</span>
+            </div>
+
+            <!-- 现状直接默认贴在卡片上的细则块 -->
+            <div class="legacy-plastered-wt">
+              <div class="legacy-pills">
+                ${ws.legacyPills.map(p => `<span class="legacy-pill ${p.cls}">${esc(p.text)}</span>`).join('')}
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--muted)">
+                <span>只提 MR 不合入</span>
+                <button type="button" class="mini-switch" aria-checked="${state.mrOnlySwitch}" data-toggle-mr="1"></button>
+              </div>
+              ${ws.canSync ? `<button type="button" class="mini-act-btn">同步主目录</button>` : ''}
+            </div>
+
+            ${renderCommonSections(false)}
+          </div>
+        </div>
+
+        <!-- 优化方案 P1：模仿会话/设备列表行内点击展开细则（推荐！） -->
+        <div class="pcard-col recommended">
+          <div class="pcard-col-head">
+            <h3>方案 P1 · 列表行点击展开分支细则</h3>
+            <span class="v-badge rec">★ 首推方案</span>
+          </div>
+          <p style="margin:0 0 10px;font-size:11px;color:var(--muted)">
+            与侧边栏「设备列表 / 会话列表 / Subagent 行」完全同构：默认只保留单行干净的分支名 + 轻量状态字 + <code>▾</code>，<strong>点击分支行才向下展开树状缩进细则</strong>（下方已支持直接点击体验！）。
+          </p>
+
+          <div class="dsh-profile-card">
+            <div class="dsh-id-row">
+              ${renderCustomAvatar('antigravity', 32, state.pcardSt, '#12151c')}
+              <div class="dsh-id-lines">
+                <div class="dsh-id-name"><span>极光机甲鸮</span><button class="dsh-id-edit">✎</button></div>
+                <div class="dsh-id-type">Antigravity · Gemini 4 Carbon</div>
+              </div>
+              <button class="dsh-handoff-btn">交接</button>
+            </div>
+
+            <button type="button" class="dsh-list-row">
+              <span class="row-ic-box">
+                ${folderSvg}
+                <i class="u-status-dot" data-st="${state.pcardSt}" style="--dot-sz:7px;--dot-seam:#12151c"></i>
+              </span>
+              <span class="row-main">kode</span>
+              <span class="row-trail">~/data/coding/app</span>
+            </button>
+
+            <!-- 分支行：模仿设备/会话列表单行披露，点击展开细则！ -->
+            <button type="button" class="dsh-list-row" id="btn-p1-branch" aria-expanded="${state.p1BranchOpen}">
+              <span class="row-ic-box">
+                ${branchSvg}
+                <i class="u-status-dot" data-st="${ws.dotSt}" style="--dot-sz:7px;--dot-seam:#12151c"></i>
+              </span>
+              <span class="row-main mono" style="font-size:11.5px">${esc(ws.branch)} <span style="color:var(--muted)">→ ${esc(ws.base)}</span></span>
+              <span class="row-trail">
+                <span class="row-hint-tone" data-tone="${ws.hintTone}">${esc(ws.hint)}</span>
+                <span class="row-chev">▾</span>
+              </span>
+            </button>
+
+            ${state.p1BranchOpen ? `
+              <div class="branch-detail-nest">
+                <div class="bd-item">
+                  <span class="bd-sub">${ws.isWorktree ? '独立 Worktree' : '主工作区'} · ${esc(ws.commitDetail)}</span>
+                </div>
+                <div class="bd-item clickable" data-hud="<div class='hud-title'>工作树路径</div><div class='mono' style='margin-top:3px;color:var(--text-2)'>${esc(ws.path)}</div>">
+                  <span class="bd-sub mono">${esc(ws.path)}</span>
+                  <span style="font-size:10px;color:var(--cyan);flex-shrink:0">路径</span>
+                </div>
+                ${ws.isWorktree ? `
+                  <div class="bd-item">
+                    <span>只提 MR 不合入主目录</span>
+                    <button type="button" class="mini-switch" aria-checked="${state.mrOnlySwitch}" data-toggle-mr="1"></button>
+                  </div>
+                ` : ''}
+                ${ws.canSync ? `
+                  <div class="bd-item">
+                    <span class="bd-sub">快进同步回默认分支</span>
+                    <button type="button" class="mini-act-btn">同步主目录</button>
+                  </div>
+                ` : ''}
+              </div>
+            ` : ''}
+
+            ${renderCommonSections(true)}
+          </div>
+          <div style="margin-top:8px;font-size:10.5px;color:var(--green)">
+            👆 提示：点击上方卡片中的「${esc(ws.branch)} → ${esc(ws.base)}」行体验展开/收起细则（当前：${state.p1BranchOpen ? '已展开' : '默认收起'}）
+          </div>
+        </div>
+
+        <!-- 优化方案 P2：工作区+分支合并双层列表组（默认展示状态，模仿多设备列表抽屉） -->
+        <div class="pcard-col">
+          <div class="pcard-col-head">
+            <h3>方案 P2 · 分支细则列表化抽屉（展开态预览）</h3>
+            <span class="v-badge">备选列表风</span>
+          </div>
+          <p style="margin:0 0 10px;font-size:11px;color:var(--muted)">
+            此处固定展示点击展开后的结构化列表卡形态：将原先零散的贴纸标签改为与「设备切换列表」一致的键值行 + 底部紧凑操作栏。
+          </p>
+
+          <div class="dsh-profile-card">
+            <div class="dsh-id-row">
+              ${renderCustomAvatar('antigravity', 32, state.pcardSt, '#12151c')}
+              <div class="dsh-id-lines">
+                <div class="dsh-id-name"><span>极光机甲鸮</span><button class="dsh-id-edit">✎</button></div>
+                <div class="dsh-id-type">Antigravity · Gemini 4 Carbon</div>
+              </div>
+              <button class="dsh-handoff-btn">交接</button>
+            </div>
+
+            <button type="button" class="dsh-list-row" id="btn-p2-branch" aria-expanded="${state.p2BranchOpen}">
+              <span class="row-ic-box">
+                ${branchSvg}
+                <i class="u-status-dot" data-st="${ws.dotSt}" style="--dot-sz:7px;--dot-seam:#12151c"></i>
+              </span>
+              <span class="row-main">
+                <span class="mono" style="font-size:11.5px;display:block">${esc(ws.branch)}</span>
+                <span style="font-size:10.5px;color:var(--muted)">kode · 基线 ${esc(ws.base)} · ${esc(ws.hint)}</span>
+              </span>
+              <span class="row-trail"><span class="row-chev">▾</span></span>
+            </button>
+
+            ${state.p2BranchOpen ? `
+              <div style="margin:2px 6px 6px;padding:6px 8px;border-radius:8px;background:#0d1016;border:1px solid var(--line);display:grid;gap:5px">
+                <div class="bd-item" style="padding:1px 2px">
+                  <span style="color:var(--muted)">变更状态</span>
+                  <span class="row-hint-tone" data-tone="${ws.hintTone}">${esc(ws.commitDetail)}</span>
+                </div>
+                <div class="bd-item" style="padding:1px 2px">
+                  <span style="color:var(--muted)">隔离目录</span>
+                  <span class="bd-sub mono" style="max-width:165px">${esc(ws.path)}</span>
+                </div>
+                <div class="bd-item" style="padding:3px 2px 0;border-top:1px solid var(--line-soft)">
+                  <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+                    <button type="button" class="mini-switch" aria-checked="${state.mrOnlySwitch}" data-toggle-mr="1"></button>
+                    <span style="font-size:11px;color:var(--text-2)">只提 MR</span>
+                  </label>
+                  ${ws.canSync ? `<button type="button" class="mini-act-btn">同步主目录</button>` : `<span style="font-size:10.5px;color:var(--muted)">无需同步</span>`}
+                </div>
+              </div>
+            ` : ''}
+
+            ${renderCommonSections(true)}
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Icon 右下角状态点统一规范对照面板 -->
+      <section class="dot-audit-card">
+        <div style="display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px">
+          <h3 style="margin:0;font-size:13.5px">Icon 右下角状态点风格统一规范（排查根因 & 统一方案）</h3>
+          <span style="font-size:11px;color:var(--muted)">根因定位：DSH 全局启用了 <code>corner-shape: superellipse</code>，未显式声明 <code>corner-shape: round</code> 的状态点会被渲染为圆角方形</span>
+        </div>
+
+        <div class="dot-compare-grid">
+          <div class="dot-sample">
+            <div>
+              <div style="font-weight:600">侧边栏 · 工作区文件夹</div>
+              <div style="font-size:10.5px;color:var(--muted)"><code>.kode-workspace-status</code></div>
+            </div>
+            <div class="sample-pair">
+              <span class="icon-tile-demo" title="现状：圆角方形">${folderSvg}<i class="legacy-squircle-dot" style="background:#4176e6"></i></span>
+              <span style="color:var(--muted)">→</span>
+              <span class="icon-tile-demo" title="统一后：正圆+镂空描边">${folderSvg}<i class="u-status-dot" data-st="running" style="--dot-sz:8.5px;--dot-seam:#1b222e"></i></span>
+            </div>
+          </div>
+
+          <div class="dot-sample">
+            <div>
+              <div style="font-weight:600">设备列表 · 远端主机图标</div>
+              <div style="font-size:10.5px;color:var(--muted)"><code>.kode-account-device-icon&gt;i</code></div>
+            </div>
+            <div class="sample-pair">
+              <span class="icon-tile-demo" title="现状：圆角方形">${pcSvg}<i class="legacy-squircle-dot"></i></span>
+              <span style="color:var(--muted)">→</span>
+              <span class="icon-tile-demo" title="统一后：正圆+镂空描边">${pcSvg}<i class="u-status-dot" data-st="online" style="--dot-sz:8.5px;--dot-seam:#1b222e"></i></span>
+            </div>
+          </div>
+
+          <div class="dot-sample">
+            <div>
+              <div style="font-weight:600">资料卡 · 会话通信投递点</div>
+              <div style="font-size:10.5px;color:var(--muted)"><code>.kode-relay-badge</code></div>
+            </div>
+            <div class="sample-pair">
+              <span class="icon-tile-demo" title="现状：圆角方形">${mailSvg}<i class="legacy-squircle-dot"></i></span>
+              <span style="color:var(--muted)">→</span>
+              <span class="icon-tile-demo" title="统一后：正圆+镂空描边">${mailSvg}<i class="u-status-dot" data-st="online" style="--dot-sz:8.5px;--dot-seam:#1b222e"></i></span>
+            </div>
+          </div>
+
+          <div class="dot-sample">
+            <div>
+              <div style="font-weight:600">角色头像 & 待确认空心环</div>
+              <div style="font-size:10.5px;color:var(--muted)"><code>.kode-agent-avatar-dot</code></div>
+            </div>
+            <div class="sample-pair">
+              ${renderCustomAvatar('claude', 28, 'running', '#11161f')}
+              ${renderCustomAvatar('codex', 28, 'awaiting', '#11161f')}
+              ${renderCustomAvatar('tcodex', 28, 'online', '#11161f')}
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  // ── 主渲染调度 ───────────────────────────────────────
+  function render() {
+    document.querySelectorAll('[data-module]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.module === state.module)));
+
+    const notchCtrl = document.getElementById('notch-controls');
+    const profCtrl = document.getElementById('profile-controls');
+    const notchStage = document.getElementById('notch-stage-wrap');
+    const profStage = document.getElementById('profile-stage-wrap');
+
+    if (state.module === 'profile') {
+      notchCtrl.hidden = true;
+      notchStage.style.display = 'none';
+      profCtrl.hidden = false;
+      profStage.hidden = false;
+      document.querySelectorAll('[data-wt-scene]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.wtScene === state.wtScene)));
+      document.querySelectorAll('[data-pcard-st]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.pcardSt === state.pcardSt)));
+      renderProfileCardStage();
+      return;
+    }
+
+    notchCtrl.hidden = false;
+    notchStage.style.display = 'flex';
+    profCtrl.hidden = true;
+    profStage.hidden = true;
+
+    document.querySelectorAll('[data-variant]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.variant === state.variant)));
+    document.querySelectorAll('[data-open]').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.open === '1') === state.open)));
+    document.querySelectorAll('[data-host]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.host === state.host)));
+    document.querySelectorAll('[data-cam-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.camMode === state.camMode)));
+    document.querySelectorAll('[data-av-src]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.avSrc === state.avSrc)));
+    document.querySelectorAll('[data-scene]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.scene === state.scene)));
+    document.querySelectorAll('[data-period]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.period === state.period)));
+    document.querySelectorAll('[data-wmode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.wmode === state.wmode)));
+
+    document.getElementById('cam-avoid-group').style.opacity = state.host === 'camera' ? '1' : '0.4';
+
+    const frame = document.getElementById('stage-frame');
+    frame.dataset.host = state.host;
+    frame.dataset.wmode = state.wmode;
+    frame.style.setProperty('--stage-w', state.wmode === 'wide' ? '940px' : state.wmode === 'medium' ? '540px' : '400px');
+
+    document.getElementById('sim-bar').innerHTML = state.host === 'web'
+      ? `<div class="sim-bar-l"><strong style="color:#e5eaf2">DSH</strong><span class="hide-narrow">session · feat-notch-design</span></div><div class="sim-bar-r"><span class="hide-narrow">SSH ×2</span><span>14:22</span></div>`
+      : `<div class="sim-bar-l"><strong></strong><strong>Kode DSH</strong><span class="hide-narrow">文件</span><span class="hide-narrow">会话</span></div><div class="sim-bar-r"><span class="hide-narrow">SSH ×2</span><span>14:22</span></div>`;
+
+    const sc = SCENARIOS[state.scene];
+    const usage = buildUsage();
+    const rail = document.getElementById('island-rail');
+    rail.innerHTML = renderExternalNotch(usage, sc) + renderExpandedPanel(usage, sc);
+  }
+
+  // ── 事件委托 ─────────────────────────────────────────
+  document.addEventListener('click', e => {
+    const t = e.target;
+
+    const modBtn = t.closest('[data-module]');
+    if (modBtn) { state.module = modBtn.dataset.module; render(); return; }
+
+    const vBtn = t.closest('[data-variant]');
+    if (vBtn) { state.variant = vBtn.dataset.variant; render(); return; }
+
+    const oBtn = t.closest('[data-open]');
+    if (oBtn) { state.open = oBtn.dataset.open === '1'; render(); return; }
+
+    const hBtn = t.closest('[data-host]');
+    if (hBtn) { state.host = hBtn.dataset.host; render(); return; }
+
+    const cmBtn = t.closest('[data-cam-mode]');
+    if (cmBtn) { state.camMode = cmBtn.dataset.camMode; state.host = 'camera'; render(); return; }
+
+    const avBtn = t.closest('[data-av-src]');
+    if (avBtn) { state.avSrc = avBtn.dataset.avSrc; render(); return; }
+
+    const sBtn = t.closest('[data-scene]');
+    if (sBtn) { state.scene = sBtn.dataset.scene; render(); return; }
+
+    const pBtn = t.closest('[data-period]');
+    if (pBtn) { state.period = pBtn.dataset.period; render(); return; }
+
+    const wBtn = t.closest('[data-wmode]');
+    if (wBtn) { state.wmode = wBtn.dataset.wmode; render(); return; }
+
+    // 资料卡控制
+    const wtBtn = t.closest('[data-wt-scene]');
+    if (wtBtn) { state.wtScene = wtBtn.dataset.wtScene; render(); return; }
+
+    const pstBtn = t.closest('[data-pcard-st]');
+    if (pstBtn) { state.pcardSt = pstBtn.dataset.pcardSt; render(); return; }
+
+    if (t.closest('#btn-p1-branch')) { state.p1BranchOpen = !state.p1BranchOpen; render(); return; }
+    if (t.closest('#btn-p2-branch')) { state.p2BranchOpen = !state.p2BranchOpen; render(); return; }
+    if (t.closest('#btn-toggle-subagent')) { state.subagentOpen = !state.subagentOpen; render(); return; }
+    if (t.closest('[data-toggle-mr]')) { state.mrOnlySwitch = !state.mrOnlySwitch; render(); return; }
+
+    // 点击外部刘海上的某个头像：若已展开则联动选中该 CLI Tab 并筛 Token；若收起则展开并选中它！
+    const notchCli = t.closest('[data-notch-cli]');
+    if (notchCli) {
+      e.stopPropagation();
+      const k = notchCli.dataset.notchCli;
+      if (!state.open) {
+        state.open = true;
+        state.n1Tab = k;
+        state.n3Active = k;
+      } else {
+        state.n1Tab = k;
+        state.n3Active = k;
+        const same = state.dimension === 'backend' && state.selected?.length === 1 && state.selected[0] === k;
+        state.dimension = 'backend';
+        state.selected = same ? null : [k];
+      }
+      render();
+      return;
+    }
+
+    if (t.closest('#notch-btn')) { state.open = !state.open; render(); return; }
+    if (t.closest('#btn-close')) { state.open = false; render(); return; }
+
+    const n1Tab = t.closest('[data-n1-tab]');
+    if (n1Tab) {
+      const k = n1Tab.dataset.n1Tab;
+      state.n1Tab = k;
+      if (k !== 'all') {
+        const same = state.dimension === 'backend' && state.selected?.length === 1 && state.selected[0] === k;
+        state.dimension = 'backend';
+        state.selected = same ? null : [k];
+      } else {
+        state.selected = null;
+      }
+      render();
+      return;
+    }
+
+    const n3Pick = t.closest('[data-n3-pick]');
+    if (n3Pick) {
+      const k = n3Pick.dataset.n3Pick;
+      state.n3Active = k;
+      const same = state.dimension === 'backend' && state.selected?.length === 1 && state.selected[0] === k;
+      state.dimension = 'backend';
+      state.selected = same ? null : [k];
+      render();
+      return;
+    }
+
+    const cliFilter = t.closest('[data-cli-filter]');
+    if (cliFilter) {
+      const k = cliFilter.dataset.cliFilter;
+      const same = state.dimension === 'backend' && state.selected?.length === 1 && state.selected[0] === k;
+      state.dimension = 'backend';
+      state.selected = same ? null : [k];
+      render();
+      return;
+    }
+
+    const pp = t.closest('[data-p]');
+    if (pp) {
+      state.period = pp.dataset.p;
+      state.showRange = (pp.dataset.p === 'custom');
+      render();
+      return;
+    }
+
+    const visT = t.closest('[data-vis-toggle]');
+    if (visT) {
+      state.chartMode[state.period] = visT.dataset.visToggle;
+      render();
+      return;
+    }
+
+    const dimTab = t.closest('[data-dim]');
+    if (dimTab) { state.dimension = dimTab.dataset.dim; state.selected = null; render(); return; }
+
+    if (t.closest('#btn-all-dims')) { state.selected = null; render(); return; }
+
+    const chip = t.closest('[data-chip]');
+    if (chip) {
+      const k = chip.dataset.chip;
+      const usage = buildUsage();
+      const set = new Set(state.selected ?? usage.groups.map(g => g.key));
+      if (set.has(k)) set.delete(k); else set.add(k);
+      state.selected = [...set];
+      render();
+      return;
+    }
+
+    const expRow = t.closest('[data-exp-row]');
+    if (expRow) {
+      const k = expRow.dataset.expRow;
+      state.expandedRows[k] = !state.expandedRows[k];
+      render();
+      return;
+    }
+
+    if (state.open && t.closest('#sim-bg')) { state.open = false; render(); }
+  });
+
+  document.addEventListener('change', e => {
+    if (e.target.id === 'inp-start') { state.startStr = e.target.value; state.period = 'custom'; render(); }
+    if (e.target.id === 'inp-end') { state.endStr = e.target.value; state.period = 'custom'; render(); }
+  });
+
+  document.addEventListener('toggle', e => {
+    if (e.target.id === 'tbl-details') state.tableOpen = e.target.open;
+  }, true);
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && state.open && state.module === 'notch') { state.open = false; render(); }
+  });
+
+  // ── Hover HUD 浮层 ───────────────────────────────────
+  const hudEl = document.getElementById('hud-pop');
+  document.addEventListener('pointermove', e => {
+    const holder = e.target.closest('[data-hud]');
+    if (!holder) { hudEl.hidden = true; return; }
+    hudEl.innerHTML = holder.dataset.hud;
+    hudEl.hidden = false;
+    const rect = hudEl.getBoundingClientRect();
+    const x = Math.min(window.innerWidth - rect.width - 10, e.clientX + 12);
+    const y = Math.min(window.innerHeight - rect.height - 10, e.clientY + 14);
+    hudEl.style.left = Math.max(8, x) + 'px';
+    hudEl.style.top = Math.max(8, y) + 'px';
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

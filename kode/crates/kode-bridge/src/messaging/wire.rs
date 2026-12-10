@@ -18,7 +18,7 @@ fn message(value: &Message) -> Value {
 }
 fn workspace(command: &Command) -> Value {
     match command {
-        Command::SessionImage { .. } => unreachable!("session images use messaging v2"),
+        Command::AgentConfiguration | Command::DelegationConfiguration { .. } | Command::SessionImage { .. } | Command::ArchiveSession { .. } => unreachable!("request requires a negotiated messaging v2 capability"),
         Command::SessionCatalog { offset } => json!({"action":"session-catalog","offset":offset}),
         Command::List => json!({"action":"list"}),
         Command::Create { path, title } => json!({"action":"create","path":path,"title":title}),
@@ -52,6 +52,7 @@ pub(super) fn encode(frame: &Frame, version: u32) -> Result<String> {
         Frame::WorkspaceResponse { id, value, error } => {
             json!({"type":"workspace_response","id":id,"value":value,"error":error})
         }
+        Frame::Heartbeat { .. } => bail!("heartbeat frame requires negotiated v2 capability"),
         _ => bail!("frame requires negotiated v2 capability"),
     };
     Ok(serde_json::to_string(&value)?)
@@ -128,10 +129,16 @@ mod tests {
                 node_id: "node".into(),
                 version: 2,
             },
+            Frame::Heartbeat { seq: 1, ts: 2 },
         ] {
             assert!(encode(&frame, 1).is_err());
             assert!(encode(&frame, 2).is_ok());
         }
+        assert_eq!(
+            serde_json::from_str::<Value>(&encode(&Frame::Heartbeat { seq: 7, ts: 99 }, 2).unwrap())
+                .unwrap(),
+            json!({"type": "heartbeat", "seq": 7, "ts": 99})
+        );
         for command in [
             Command::List,
             Command::SessionCatalog { offset: 4 },
@@ -171,5 +178,24 @@ mod tests {
                 serde_json::to_value(frame).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn peer_frames_ignore_unknown_fields_for_forward_compat() {
+        let frame: Frame = serde_json::from_value(json!({
+            "type": "heartbeat", "seq": 7, "ts": 99, "future_extension_field": true
+        }))
+        .unwrap();
+        assert!(matches!(frame, Frame::Heartbeat { seq: 7, ts: 99 }));
+        let directory: Frame = serde_json::from_value(json!({
+            "type": "directory", "sessions": [], "future_extension_field": 1
+        }))
+        .unwrap();
+        assert!(matches!(directory, Frame::Directory { sessions } if sessions.is_empty()));
+        // Inbound addressing/commands keep the strict boundary.
+        assert!(serde_json::from_value::<Address>(json!({
+            "node_id": "local", "session_id": "worker", "unexpected": 1
+        }))
+        .is_err());
     }
 }

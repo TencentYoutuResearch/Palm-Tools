@@ -187,8 +187,15 @@
       h('span', null, h('strong', null, '记忆审批', pending > 0 && h(SettingsTag, { tone: 'warning' }, kodeT('{n} 条待审', { n: pending })))),
       h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => openMemoryPage?.() }, '打开审批'))
   }
-  // The effective rule is always visible; editing is a separate state so 保存/恢复默认 never sit beside a read-only view.
-  function SessionNamingSettings({ prompt, defaultPrompt, maxWords = 4, busy, update }) {
+  function SessionNamingSettings({ maxWords = 4, ...props }) {
+    return h(SessionRuleSettings, { ...props, setting: 'session_naming_prompt', labelId: 'kode-session-naming-label',
+      title: '自定义会话命名规则', editTitle: '编辑自定义会话命名规则',
+      note: kodeT('用于新会话的 AI 命名 · 最多 {n} 词', { n: maxWords }),
+      editHint: '。用自然语言描述格式与示例；与默认相同即使用默认。',
+    })
+  }
+  // Editing is separate from the read-only view for both model-facing rules.
+  function SessionRuleSettings({ setting, labelId, title, editTitle, note, editHint, prompt, defaultPrompt, busy, update }) {
     const [draft, setDraft] = useState(null), [saved, setSaved] = useState(false), field = useRef(null), editButton = useRef(null)
     const custom = prompt.trim(), effective = custom || defaultPrompt || ''
     const editing = draft !== null, value = draft ?? effective
@@ -198,30 +205,74 @@
     const finish = () => { setDraft(null); requestAnimationFrame(() => editButton.current?.focus()) }
     const save = async text => {
       setSaved(false)
-      if (await update({ action: 'configure', settings: { session_naming_prompt: text } })) { finish(); setSaved(true) }
+      if (await update({ action: 'configure', settings: { [setting]: text } })) { finish(); setSaved(true) }
     }
-    const note = kodeT('用于 Agent 创建的会话 · 最多 {n} 词', { n: maxWords })
     if (!editing) return h('div', { className: 'kode-session-naming' },
       h('div', { className: 'kode-session-naming-head' },
-        h('span', { className: 'kode-session-naming-title' }, h('strong', { id: 'kode-session-naming-label' }, '自定义会话命名规则'),
+        h('span', { className: 'kode-session-naming-title' }, h('strong', { id: labelId }, title),
           h(SettingsTag, { tone: custom ? 'custom' : 'kind' }, custom ? '自定义' : '默认')),
         saved && h('span', { className: 'kode-saved', role: 'status' }, '已保存'),
         h(Button, { ref: editButton, size: 'sm', variant: 'outline', disabled: busy, onClick: () => { setSaved(false); setDraft(effective) } }, '编辑规则')),
       h('p', { className: 'kode-config-note' }, note),
-      effective ? h('pre', { className: 'kode-session-naming-rule', 'aria-labelledby': 'kode-session-naming-label', tabIndex: 0 }, effective)
+      effective ? h('pre', { className: 'kode-session-naming-rule', 'aria-labelledby': labelId, tabIndex: 0 }, effective)
         : h('p', { className: 'kode-config-note' }, '使用此主机 Kode 服务内置的默认规则。'))
     return h('form', { className: 'kode-session-naming', 'data-editing': '', onSubmit: event => { event.preventDefault(); if (dirty && !busy && value.trim()) void save(next) },
       onKeyDown: event => { if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); finish() } } },
       h('label', { className: 'kode-field' },
-        h('span', { className: 'kode-session-naming-title' }, h('strong', null, '编辑自定义会话命名规则'),
+        h('span', { className: 'kode-session-naming-title' }, h('strong', null, editTitle),
           h(SettingsTag, { tone: custom ? 'custom' : 'kind' }, custom ? '自定义' : '默认')),
-        h('span', { className: 'kode-config-note' }, note, '。用自然语言描述格式与示例；与默认相同即使用默认。'),
+        h('span', { className: 'kode-config-note' }, note, editHint),
         h('textarea', { ref: field, rows: Math.min(10, Math.max(4, value.split('\n').length + 1)), value, maxLength: 2000, disabled: busy, spellCheck: false,
           onChange: event => { setDraft(event.target.value); setSaved(false) } })),
       h('div', { className: 'kode-session-naming-actions' },
         custom && h(Button, { type: 'button', variant: 'outline', className: 'kode-session-naming-reset', disabled: busy, onClick: () => void save('') }, '恢复默认'),
         h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: finish }, '取消'),
         h(Button, { type: 'submit', variant: 'primary', disabled: busy || !dirty || !value.trim() }, busy ? '保存中…' : '保存规则')))
+  }
+  // Mirrors kode-bridge's session_lifecycle::Policy::validate: the service
+  // rejects values outside these bounds, so never send them from the UI.
+  const SESSION_LIFECYCLE_FIELDS = [
+    { key: 'session_idle_minutes', label: '空闲释放时长', unit: '分钟', note: '空闲超过此时长后停止 Agent 进程，保留会话记录。', min: 1, max: 10080, fallback: 1440 },
+    { key: 'session_archive_retention_days', label: '归档保留期', unit: '天', note: '超过保留期后仍需显式执行清理才会删除记录。', min: 1, max: 3650, fallback: 30 },
+    { key: 'session_max_children', label: '并发子会话上限', unit: '个', note: '达到上限后新的子任务进入队列。', min: 1, max: 64, fallback: 10 },
+    { key: 'session_recent_days', label: '最近会话窗口', unit: '天', note: '默认列表只显示在线和该窗口内的会话。', min: 1, max: 3650, fallback: 7 },
+  ]
+  function lifecycleNumber(field, value) {
+    const text = String(value ?? '').trim(), number = Number(text)
+    return /^\d+$/.test(text) && Number.isSafeInteger(number) && number >= field.min && number <= field.max ? number : null
+  }
+  function SessionLifecycleSettings({ data, busy, update }) {
+    const [drafts, setDrafts] = useState({}), [saved, setSaved] = useState(''), [error, setError] = useState('')
+    const enabled = data?.settings?.session_lifecycle_enabled ?? true
+    const configured = field => lifecycleNumber(field, data?.settings?.[field.key]) ?? field.fallback
+    const save = async (field, text) => {
+      const value = lifecycleNumber(field, text)
+      setError('')
+      if (value === null) { setError(kodeT('{label} 需为 {min}–{max} 之间的整数', { label: field.label, min: field.min, max: field.max })); return }
+      if (await update({ action: 'configure', settings: { [field.key]: value } })) {
+        setDrafts(prior => { const next = { ...prior }; delete next[field.key]; return next })
+        setSaved(field.key)
+      }
+    }
+    return h(React.Fragment, null,
+      h('label', { className: 'kode-integration-row' },
+        h('span', null, h('strong', null, '会话生命周期'),
+          h('span', { className: 'kode-config-note' }, '按空闲时长释放进程、归档旧会话；默认只归档，不删除记录。')),
+        h('input', { type: 'checkbox', role: 'switch', checked: enabled, disabled: busy || !data, 'data-pending': !data || undefined,
+          onChange: event => { setSaved(''); void update({ action: 'configure', settings: { session_lifecycle_enabled: event.target.checked } }) } })),
+      ...SESSION_LIFECYCLE_FIELDS.map(field => h('form', { key: field.key, className: 'kode-integration-row kode-settings-select-row',
+        onSubmit: event => { event.preventDefault(); if (!busy && data) void save(field, drafts[field.key] ?? configured(field)) } },
+        h('span', null,
+          h('strong', null, `${field.label}（${field.unit}）`, saved === field.key && h('span', { className: 'kode-saved', role: 'status' }, '已保存')),
+          h('span', { className: 'kode-config-note' }, field.note)),
+        h('div', { className: 'kode-settings-row-control kode-account-inline-field' },
+          h('input', { type: 'number', inputMode: 'numeric', className: 'kode-account-input', 'aria-label': field.label, min: field.min, max: field.max, step: 1,
+            style: { width: '84px', flex: '0 0 84px' },
+            value: drafts[field.key] ?? configured(field), disabled: busy || !data, 'data-pending': !data || undefined,
+            onChange: event => { setDrafts(prior => ({ ...prior, [field.key]: event.target.value })); setSaved(''); setError('') } }),
+          h(Button, { type: 'submit', size: 'sm', variant: 'outline',
+            disabled: busy || !data || drafts[field.key] === undefined || String(drafts[field.key]) === String(configured(field)) }, '保存')))),
+      error && h('p', { className: 'kode-config-note', role: 'status' }, error))
   }
   function SessionBehaviorSettings({ host, slots }) {
     const settings = useIntegrationSettings(host), { data, busy, error, update } = settings
@@ -232,7 +283,16 @@
         !data && h(LoadingStatus, { label: '正在读取会话配置' }),
         h('label', { className: 'kode-integration-row' },
           h('span', null, h('strong', null, '重启后自动续接'), h('span', { className: 'kode-config-note' }, '自动继续因重启或异常退出而中断的任务；已完成、主动停止和已归档的会话不续接。')),
-          h('input', { type: 'checkbox', role: 'switch', checked: data?.settings.auto_resume_interrupted ?? false, disabled: busy || !data, 'data-pending': !data || undefined, onChange: event => void update({ action: 'configure', settings: { auto_resume_interrupted: event.target.checked } }) }))) : null,
+          h('input', { type: 'checkbox', role: 'switch', checked: data?.settings.auto_resume_interrupted ?? false, disabled: busy || !data, 'data-pending': !data || undefined, onChange: event => void update({ action: 'configure', settings: { auto_resume_interrupted: event.target.checked } }) })),
+        h('label', { className: 'kode-integration-row' },
+          h('span', null, h('strong', null, '自动清理会话'), h('span', { className: 'kode-config-note' },
+            data && typeof data.settings.auto_archive_delegated_sessions !== 'boolean'
+              ? '更新 Kode 服务后即可设置。'
+              : '协作任务完成且本会话处理过回报后，自动归档空闲的协作会话。置顶会话会保留，归档后可从侧栏恢复。')),
+          h('input', { type: 'checkbox', role: 'switch', 'aria-label': '自动清理会话', checked: data?.settings.auto_archive_delegated_sessions === true,
+            disabled: busy || typeof data?.settings.auto_archive_delegated_sessions !== 'boolean', 'data-pending': !data || undefined,
+            onChange: event => void update({ action: 'configure', settings: { auto_archive_delegated_sessions: event.target.checked } }) })),
+        h(SessionLifecycleSettings, { data, busy, update })) : null,
       h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots }))
   }
   const DEFAULT_WORKTREE_ROOT_PLACEHOLDER = '~/.local/share/kode/worktrees'

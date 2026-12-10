@@ -1,16 +1,17 @@
 /** Executed on the SSH Host from an uploaded, checksum-verified private staging directory. */
 import { spawn, execFileSync } from 'node:child_process'
 import { createServer } from 'node:net'
-import { chmod, cp, mkdir, open, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, open, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
 const staging = dirname(fileURLToPath(import.meta.url)), base = join(homedir(), '.local/share/kode/dsh-host')
+const connectionFile = join(homedir(), '.config/kode/workbench-connection.json')
 const data = join(base, 'state'), stateFile = join(base, 'deployment.json'), lock = join(base, 'install.lock')
 const request = JSON.parse(await readFile(join(staging, 'request.json'), 'utf8'))
-if (!/^[a-zA-Z0-9_.:-]{1,160}$/.test(request.localNode) || !/^[a-f0-9]{64}$/.test(request.linkToken) || !/^[a-f0-9]{64}$/.test(request.revision)) throw new Error('Invalid deployment request')
+if (!/^[a-f0-9]{64}$/.test(request.revision) || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(request.dshVersion ?? '')) throw new Error('Invalid deployment request')
 const stop = new AbortController(), children = new Set()
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { stop.abort(new Error('部署已取消。')); for (const child of children) child.kill('SIGTERM') })
 const progress = (step, status, message) => process.stdout.write(JSON.stringify({ step, status, message }) + '\n')
@@ -32,7 +33,7 @@ async function web(state, path, body) {
   if (!response.ok) throw new Error('远端 dsh 尚未就绪。')
   return response.json()
 }
-async function healthy(state) { if (!state?.token || !alive(state.webPid)) return false; try { const node = await backend(state, 'node'); await web(state, '/api/kode/agents'); return node.node_id === state.nodeId && node.managed_peers } catch { return false } }
+async function healthy(state, { requireProjectHosts = true } = {}) { if (!state?.token || !alive(state.webPid)) return false; try { const node = await backend(state, 'node'); await web(state, '/api/kode/agents'); if (requireProjectHosts) await web(state, '/api/kode/project-hosts'); return node.node_id === state.nodeId && node.managed_peers } catch { return false } }
 async function waitFor(check, message, recovering = false) {
   for (let i = 0; i < 120; i++) { if (!recovering) stop.signal.throwIfAborted(); try { return await check() } catch {} await sleep(500) }
   throw new Error(message)
@@ -65,46 +66,32 @@ async function startService(argv, logPath, env) {
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) }); child.unref(); return child.pid
   } finally { await log.close() }
 }
-async function sharedBackend(state, upgrade = false, recovering = false) {
-  const binary = join(staging, 'bin/kode')
-  await chmod(binary, 0o700)
-  const output = await new Promise((resolve, reject) => {
-    const child = spawn(binary, ['--kode-workbench-server', '--bootstrap-workbench', '--local-node', request.localNode, '--link-token', request.linkToken, ...(upgrade ? ['--upgrade'] : [])], { stdio: ['ignore', 'pipe', 'pipe'], signal: recovering ? undefined : stop.signal })
-    let stdout = '', stderr = ''
-    children.add(child)
-    child.stdout.on('data', chunk => { stdout += chunk })
-    child.stderr.on('data', chunk => { stderr += chunk })
-    child.once('error', reject)
-    child.once('close', code => {
-      children.delete(child)
-      code === 0 ? resolve(stdout) : reject(new Error(`共享 Kode 后端连接失败。${stderr.slice(0, 1000)}`))
-    })
-  })
-  const ready = JSON.parse(output.trim())
-  const connection = await readJson(ready.connection_file)
-  if (!connection) throw new Error('共享 Kode 后端连接配置缺失。')
-  state.nodeId = ready.node_id
-  state.backendPort = ready.remote_port
+/** The shared core installed the workbench; DSH only reads its connection. */
+async function sharedBackend(state) {
+  const connection = await readJson(connectionFile)
+  if (!connection?.url || !connection.token_file) throw new Error('共享 Kode 后端连接配置缺失。')
+  const port = Number(new URL(connection.url).port)
+  if (!Number.isInteger(port) || port < 1) throw new Error('远端服务健康检查失败。')
+  state.backendPort = port
   state.adminToken = (await readFile(connection.token_file, 'utf8')).trim()
-  state.backendConnection = ready.connection_file
-  state.links ??= {}
-  state.links[request.localNode] = ready.link_token
+  state.backendConnection = connectionFile
+  state.nodeId = (await backend(state, 'node')).node_id
   delete state.backendPid
   return connection
 }
 async function start(state, recovering = false) {
-  const connection = await sharedBackend(state, true, recovering)
+  const connection = await sharedBackend(state)
   if (state.webPort === state.backendPort) state.webPort = await port()
   const dshHome = join(data, 'dsh'), profile = join(dshHome, 'profiles/web')
-  const runtime = join(state.release, 'node_modules'), bin = join(state.release, 'bin')
+  const runtime = join(state.release, 'node_modules')
   await mkdir(profile, { recursive: true, mode: 0o700 })
   await save(join(profile, 'package.json'), { name: 'kode-managed-dsh-web', private: true, dependencies: { '@kode/dsh': `file:${join(state.release, 'plugin')}` }, dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@kode/dsh'] } } })
   const modules = join(profile, 'node_modules')
   // This link belongs exclusively to the managed profile, never to a user's existing dsh home.
   await rm(modules, { force: true }); await symlink(runtime, modules, 'dir')
-  const patch = [{ id: 'kode', config: { url: `http://127.0.0.1:${state.backendPort}`, tokenFile: connection.token_file, serverConfig: connection.server_config, serverCommand: connection.server_command, serverArgs: connection.server_args ?? [], sshTunnelCommand: join(bin, 'kode'), sshTunnelArgs: ['--kode-ssh-tunnel'], sharedBackendState: true, publishWorkbenchConnection: false, stateFile: join(data, 'owners.json'), agentProfilesFile: join(data, 'agents.json'), projectHostsFile: join(data, 'ssh-hosts.json') } }, { id: 'directory-picker', disabled: true }, { insert: [{ id: 'kode-directory-browse-host', name: '@deepseek-ai/dsh-host-directory-picker-browse' }] }]
+  const patch = [{ id: 'kode', config: { url: connection.url, tokenFile: connection.token_file, serverConfig: connection.server_config, serverCommand: connection.server_command, serverArgs: connection.server_args ?? [], sshTunnelCommand: connection.server_command, sshTunnelArgs: ['--kode-ssh-tunnel'], sharedBackendState: true, publishWorkbenchConnection: false, stateFile: join(data, 'owners.json'), agentProfilesFile: join(data, 'agents.json'), projectHostsFile: join(data, 'ssh-hosts.json') } }, { id: 'directory-picker', disabled: true }, { insert: [{ id: 'kode-directory-browse-host', name: '@deepseek-ai/dsh-host-directory-picker-browse' }] }]
   await save(join(data, 'kode.patch.yml'), patch)
-  const env = { ...process.env, DSH_HOME: dshHome, DSH_TELEMETRY_DISABLED: '1', PATH: `${dirname(process.execPath)}:${bin}:${process.env.PATH}` }
+  const env = { ...process.env, DSH_HOME: dshHome, DSH_TELEMETRY_DISABLED: '1', PATH: `${dirname(process.execPath)}:${process.env.PATH}` }
   for (const key of Object.keys(env)) if (key.startsWith('KODE_')) delete env[key]
   const webLog = join(data, 'web.log'); const before = (await readFile(webLog, 'utf8').catch(() => '')).length
   state.webPid = await startService([process.execPath, join(runtime, '@deepseek-ai/dsh/lib/bin.js'), 'web', '--patch', join(data, 'kode.patch.yml'), '--host', '127.0.0.1', '--port', String(state.webPort), '--no-open'], webLog, env)
@@ -115,15 +102,12 @@ async function start(state, recovering = false) {
     if (!match) throw new Error('Starting')
     state.token = new URL(match[1]).searchParams.get('token')
     await web(state, '/api/kode/agents')
+    await web(state, '/api/kode/project-hosts')
   }, '远端 dsh 启动超时；请查看 ~/.local/share/kode/dsh-host/state/web.log。', recovering)
 }
 async function pair(state) {
-  await sharedBackend(state)
-  state.links ??= {}
-  const token = state.links[request.localNode] ?? request.linkToken
-  state.links[request.localNode] = token
   await save(stateFile, state)
-  process.stdout.write(JSON.stringify({ kind: 'ready', nodeId: state.nodeId, webPort: state.webPort, backendPort: state.backendPort, token: state.token, linkToken: token }) + '\n')
+  process.stdout.write(JSON.stringify({ kind: 'ready', nodeId: state.nodeId, webPort: state.webPort, backendPort: state.backendPort, token: state.token }) + '\n')
 }
 
 await mkdir(data, { recursive: true, mode: 0o700 })
@@ -142,13 +126,12 @@ try {
     progress('dependencies', 'done', '复用已安装的服务'); progress('start', 'done', '远端服务正在运行'); progress('health', 'done', '健康检查通过'); await pair(previous)
   } else {
     if (previous && alive(previous.webPid)) {
-      if (!await healthy(previous)) throw new Error('已有远端服务状态异常，未覆盖；请检查其运行状态后重试。')
+      if (!await healthy(previous, { requireProjectHosts: false })) throw new Error('已有远端服务状态异常，未覆盖；请检查其运行状态后重试。')
       const listing = await web(previous, '/api/session/list', { type: 'client-request', rpcId: randomUUID(), method: 'session/list', payload: { args: { _request: {} } } })
       if (!listing.result?.ok || listing.result.value.items.some(row => row.running || Object.values(row.projections?.values?.inbox ?? {}).some(queue => Array.isArray(queue) && queue.length))) throw new Error('远端有运行中或排队的会话，请在其结束后重试。')
     }
     const release = join(base, 'releases', request.revision)
-    await mkdir(release, { recursive: true, mode: 0o700 }); await cp(join(staging, 'plugin'), join(release, 'plugin'), { recursive: true }); await cp(join(staging, 'bin'), join(release, 'bin'), { recursive: true })
-    await chmod(join(release, 'bin', 'kode'), 0o700)
+    await mkdir(release, { recursive: true, mode: 0o700 }); await cp(join(staging, 'plugin'), join(release, 'plugin'), { recursive: true })
     const pluginPkg = JSON.parse(await readFile(join(release, 'plugin', 'package.json'), 'utf8'))
     const pinnedPeers = Object.fromEntries(
       Object.keys(pluginPkg.peerDependencies ?? {})
@@ -165,7 +148,7 @@ try {
       if (!listing.result?.ok || listing.result.value.items.some(row => row.running || Object.values(row.projections?.values?.inbox ?? {}).some(queue => Array.isArray(queue) && queue.length))) throw new Error('远端会话已开始运行，安装包已准备，服务未重启；请在其结束后重试。')
       await stopOwned(previous.webPid); replacing = true
     }
-    next = { ...previous, nodeId: previous?.nodeId ?? 'ssh-' + randomBytes(8).toString('hex'), adminToken: previous?.adminToken ?? randomBytes(32).toString('hex'), webPort: previous?.webPort ?? await port(), backendPort: previous?.backendPort ?? await port(), release, revision: request.revision, links: previous?.links ?? {} }
+    next = { ...previous, webPort: previous?.webPort ?? await port(), release, revision: request.revision }
     if (next.webPort === next.backendPort) next.webPort = await port()
     delete next.webPid; delete next.backendPid
     progress('start', 'running', '连接共享 Kode 后端并启动 dsh'); await start(next); progress('start', 'done', '服务已启动')

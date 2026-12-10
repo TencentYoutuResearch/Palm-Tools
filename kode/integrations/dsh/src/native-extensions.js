@@ -1,9 +1,11 @@
 /** Launch parameters supplied by Kode's backend-owned extension catalog. */
 import { isAbsolute, join, normalize } from 'node:path'
 
+const nativeEnv = { claude: 'CLAUDE_CONFIG_DIR', codebuddy: 'CODEBUDDY_CONFIG_DIR', cursor: '' }
+export const usesNativePluginArgs = profile => Object.hasOwn(nativeEnv, profile.type)
+
 export function withNativePlugins(profile, sources, profileTargets, targets) {
-  const nativeEnv = { claude: 'CLAUDE_CONFIG_DIR', codebuddy: 'CODEBUDDY_CONFIG_DIR', cursor: '' }
-  if (!Object.hasOwn(nativeEnv, profile.type)) return profile
+  if (!usesNativePluginArgs(profile)) return profile
   const target = profileTargets ? profileTargets[profile.id] : profile.type
   if (!target) return profile
   const explicit = profile.env?.KODE_SKILLS_DIR, config = profile.env?.[nativeEnv[profile.type]]

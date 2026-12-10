@@ -539,13 +539,13 @@ impl AgentUpdates {
 
     pub(super) async fn execute(
         &self,
-        hub: &Hub,
+        hub: &std::sync::Arc<Hub>,
         request: Request,
     ) -> Result<HashMap<String, Status>> {
         if request.profile_ids.len() > 100 {
             bail!("Agent 列表过长");
         }
-        let state = hub.store.document("agents")?;
+        let state = super::agent_authority::document(hub).await?;
         let profiles: Vec<Profile> = serde_json::from_value(state["value"]["profiles"].clone())?;
         let home = &hub.extensions.home;
         let root = hub.extensions.root.join("cli-versions");

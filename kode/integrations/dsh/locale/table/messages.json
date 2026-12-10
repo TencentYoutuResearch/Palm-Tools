@@ -5377,6 +5377,38 @@
       "pt": "Sessão concluiu um turno",
       "ru": "Ход сессии завершён"
     },
+    "自动清理会话": {
+      "en": "Automatically archive delegated sessions",
+      "ja": "委任したセッションの自動アーカイブ"
+    },
+    "更新 Kode 服务后即可设置。": {
+      "en": "Update the Kode service to change this setting.",
+      "ja": "設定を変更するには Kode サービスを更新してください。"
+    },
+    "委派触发规则": {
+      "en": "Delegation trigger rule",
+      "ja": "委任の開始ルール"
+    },
+    "编辑委派触发规则": {
+      "en": "Edit delegation trigger rule",
+      "ja": "委任の開始ルールを編集"
+    },
+    "正在读取委派触发规则": {
+      "en": "Loading delegation trigger rule",
+      "ja": "委任の開始ルールを読み込み中"
+    },
+    "决定何时按职责委派。保存后，新任务和运行中插入的用户指令都会使用新规则。": {
+      "en": "Controls when to delegate to a role. The saved rule applies to new tasks and instructions you add while a task is running.",
+      "ja": "役割に作業を委任する条件を設定します。保存したルールは、新しいタスクと実行中に追加した指示に適用されます。"
+    },
+    "用自然语言说明何时委派，以及哪些情况由当前会话处理。": {
+      "en": "Describe when to delegate and when the current session should handle the task itself.",
+      "ja": "作業を委任する条件と、現在のセッションで対応する条件を自然言語で記述します。"
+    },
+    "协作任务完成且本会话处理过回报后，自动归档空闲的协作会话。置顶会话会保留，归档后可从侧栏恢复。": {
+      "en": "Archive idle helper sessions after their work is complete and this conversation has processed their report. Pinned sessions stay visible. Restore archived sessions from the sidebar.",
+      "ja": "委任した作業の完了報告をこの会話が処理した後、待機中のセッションをアーカイブします。ピン留めしたセッションは対象外です。サイドバーから復元できます。"
+    },
     "会话行为": {
       "en": "Session behavior",
       "de": "Session-Verhalten",
@@ -14089,14 +14121,14 @@
       "ru": "{n} элементов можно очистить",
       "pt": "{n} itens para limpar"
     },
-    "用于 Agent 创建的会话 · 最多 {n} 词": {
-      "en": "For sessions created by Agent · up to {n} words",
-      "ja": "Agent が作成するセッション用 · 最大 {n} 語",
-      "es": "Para sesiones creadas por Agent · máximo {n} palabras",
-      "fr": "Pour les sessions créées par Agent · {n} mots maximum",
-      "de": "Für von Agent erstellte Sitzungen · maximal {n} Wörter",
-      "ru": "Для сеансов, созданных Agent · не более {n} слов",
-      "pt": "Para sessões criadas pelo Agent · até {n} palavras"
+    "用于新会话的 AI 命名 · 最多 {n} 词": {
+      "en": "AI naming for new sessions · up to {n} words",
+      "ja": "新規セッションの AI 命名 · 最大 {n} 語",
+      "es": "Nombres con IA para sesiones nuevas · máximo {n} palabras",
+      "fr": "Nommage par IA des nouvelles sessions · {n} mots maximum",
+      "de": "KI-Namen für neue Sitzungen · maximal {n} Wörter",
+      "ru": "Названия новых сеансов от ИИ · не более {n} слов",
+      "pt": "Nomes de novas sessões com IA · até {n} palavras"
     },
     "已自动复用本机全局配置（{source}），无需额外填写": {
       "en": "Reusing the machine-wide config ({source}); no additional input needed",
@@ -16401,6 +16433,723 @@
       "de": "{author} · {n} Mal abgerufen",
       "ru": "{author} · Найдена {n} раз",
       "pt": "{author} · Recuperada {n} vezes"
+    },
+    "Node.js 校验失败。": {
+      "en": "Node.js verification failed.",
+      "ja": "Node.js の検証に失敗しました。",
+      "es": "La verificación de Node.js falló.",
+      "fr": "La vérification de Node.js a échoué.",
+      "de": "Node.js-Prüfung fehlgeschlagen.",
+      "ru": "Проверка Node.js не пройдена.",
+      "pt": "Falha na verificação do Node.js."
+    },
+    "Node.js 运行环境已就绪": {
+      "en": "Node.js runtime ready",
+      "ja": "Node.js 実行環境の準備ができました",
+      "es": "Entorno de ejecución de Node.js listo",
+      "fr": "Environnement d’exécution Node.js prêt",
+      "de": "Node.js-Laufzeitumgebung bereit",
+      "ru": "Среда выполнения Node.js готова",
+      "pt": "Ambiente de execução do Node.js pronto"
+    },
+    "SSH 端口必须在 1–65535 之间。": {
+      "en": "SSH port must be between 1 and 65535.",
+      "ja": "SSH ポートは 1–65535 の範囲で指定してください。",
+      "es": "El puerto SSH debe estar entre 1–65535.",
+      "fr": "Le port SSH doit être compris entre 1–65535.",
+      "de": "Der SSH-Port muss im Bereich 1–65535 liegen.",
+      "ru": "Порт SSH должен быть в диапазоне 1–65535.",
+      "pt": "A porta SSH deve estar entre 1–65535."
+    },
+    "SSH 连接已断开，请重新连接。": {
+      "en": "SSH connection lost; reconnect.",
+      "ja": "SSH 接続が切断されました。再接続してください。",
+      "es": "Se perdió la conexión SSH; vuelve a conectarte.",
+      "fr": "La connexion SSH a été interrompue ; reconnectez-vous.",
+      "de": "SSH-Verbindung getrennt. Bitte verbinde dich erneut.",
+      "ru": "Соединение SSH прервано. Подключитесь заново.",
+      "pt": "Conexão SSH perdida; reconecte."
+    },
+    "SSH 连接正常": {
+      "en": "SSH connection OK",
+      "ja": "SSH 接続は正常",
+      "es": "Conexión SSH correcta",
+      "fr": "Connexion SSH OK",
+      "de": "SSH-Verbindung OK",
+      "ru": "Соединение SSH в норме",
+      "pt": "Conexão SSH OK"
+    },
+    "SSH 连接超时，请检查 SSH 配置及远端 dsh。": {
+      "en": "SSH connection timed out; check your SSH config and the remote dsh.",
+      "ja": "SSH 接続がタイムアウトしました。SSH 設定とリモート dsh を確認してください。",
+      "es": "Se agotó el tiempo de espera de la conexión SSH; comprueba la configuración SSH y el dsh remoto.",
+      "fr": "Délai de connexion SSH dépassé ; vérifiez la configuration SSH et le dsh distant.",
+      "de": "Zeitüberschreitung der SSH-Verbindung; prüfe die SSH-Konfiguration und das entfernte dsh.",
+      "ru": "Время ожидания соединения SSH истекло; проверьте конфигурацию SSH и удалённый dsh.",
+      "pt": "A conexão SSH expirou; verifique a configuração do SSH e o dsh remoto."
+    },
+    "上传服务安装包": {
+      "en": "Uploading service package",
+      "ja": "サービスパッケージをアップロード中",
+      "es": "Subiendo el paquete de instalación del servicio",
+      "fr": "Envoi du package d’installation du service",
+      "de": "Installationspaket des Diensts hochladen",
+      "ru": "Отправка установочного пакета сервиса",
+      "pt": "Enviando o pacote de instalação do serviço"
+    },
+    "主机不存在，请刷新后重试。": {
+      "en": "Host not found; refresh and retry.",
+      "ja": "ホストが存在しません。更新してからもう一度お試しください。",
+      "es": "El host no existe; actualiza y vuelve a intentarlo.",
+      "fr": "L’hôte n’existe pas ; actualisez puis réessayez.",
+      "de": "Host nicht gefunden. Aktualisiere und versuche es erneut.",
+      "ru": "Хост не найден; обновите список и повторите попытку.",
+      "pt": "O host não existe; atualize e tente novamente."
+    },
+    "主机已连接，可以选择远端项目": {
+      "en": "Host connected; you can choose a remote project",
+      "ja": "ホストに接続しました。リモートプロジェクトを選択できます",
+      "es": "Host conectado; ya puedes elegir un proyecto remoto",
+      "fr": "Hôte connecté ; vous pouvez choisir un projet distant",
+      "de": "Host verbunden; Remote-Projekt kann ausgewählt werden",
+      "ru": "Хост подключён; можно выбрать удалённый проект",
+      "pt": "Host conectado; você pode escolher um projeto remoto"
+    },
+    "会话服务已配对": {
+      "en": "Session service paired",
+      "ja": "セッションサービスはペアリング済み",
+      "es": "Servicio de sesiones emparejado",
+      "fr": "Service de sessions appairé",
+      "de": "Sitzungsdienste gekoppelt",
+      "ru": "Сервис сессий сопряжён",
+      "pt": "Serviço de sessão pareado"
+    },
+    "依赖安装失败；详细信息保存在 ~/.local/share/kode/dsh-host/state/install.log。": {
+      "en": "Dependency installation failed; details are in ~/.local/share/kode/dsh-host/state/install.log.",
+      "ja": "依存関係のインストールに失敗しました。詳細は ~/.local/share/kode/dsh-host/state/install.log に保存されています。",
+      "es": "Falló la instalación de dependencias; los detalles están en ~/.local/share/kode/dsh-host/state/install.log.",
+      "fr": "L’installation des dépendances a échoué ; les détails sont enregistrés dans ~/.local/share/kode/dsh-host/state/install.log.",
+      "de": "Installation der Abhängigkeiten fehlgeschlagen; Details findest du in ~/.local/share/kode/dsh-host/state/install.log.",
+      "ru": "Не удалось установить зависимости; подробности в ~/.local/share/kode/dsh-host/state/install.log.",
+      "pt": "Falha na instalação das dependências; os detalhes estão em ~/.local/share/kode/dsh-host/state/install.log."
+    },
+    "保存主机并检查连接": {
+      "en": "Saving host and checking the connection",
+      "ja": "ホストを保存して接続を確認中",
+      "es": "Guardando el host y comprobando la conexión",
+      "fr": "Enregistrement de l’hôte et vérification de la connexion",
+      "de": "Host speichern und Verbindung prüfen",
+      "ru": "Сохранение хоста и проверка соединения",
+      "pt": "Salvando o host e verificando a conexão"
+    },
+    "健康检查通过": {
+      "en": "Health check passed",
+      "ja": "ヘルスチェック成功",
+      "es": "Comprobación de estado correcta",
+      "fr": "Contrôle de santé réussi",
+      "de": "Zustandsprüfung bestanden",
+      "ru": "Проверка работоспособности пройдена",
+      "pt": "Verificação de integridade aprovada"
+    },
+    "共享 Kode 后端连接配置缺失。": {
+      "en": "Shared Kode backend connection config is missing.",
+      "ja": "共有 Kode バックエンドの接続設定がありません。",
+      "es": "Falta la configuración de conexión del backend Kode compartido.",
+      "fr": "La configuration de connexion au backend Kode partagé est absente.",
+      "de": "Verbindungskonfiguration des gemeinsamen Kode-Backends fehlt.",
+      "ru": "Конфигурация подключения к общему бэкенду Kode отсутствует.",
+      "pt": "A configuração de conexão com o backend compartilhado do Kode está ausente."
+    },
+    "准备与远端系统匹配的服务和插件": {
+      "en": "Preparing the service and plugins for the remote system",
+      "ja": "リモートシステムに合ったサービスとプラグインを準備中",
+      "es": "Preparando el servicio y los complementos compatibles con el sistema remoto",
+      "fr": "Préparation du service et des plugins adaptés au système distant",
+      "de": "Passenden Dienst und Plugins für das Remote-System vorbereiten",
+      "ru": "Подготовка сервиса и плагинов для удалённой системы",
+      "pt": "Preparando o serviço e os plugins para o sistema remoto"
+    },
+    "历史会话不属于此主机，请刷新列表。": {
+      "en": "This saved session does not belong to this host; refresh the list.",
+      "ja": "この保存済みセッションはこのホストに属していません。一覧を更新してください。",
+      "es": "La sesión guardada no pertenece a este host; actualiza la lista.",
+      "fr": "Cette session enregistrée n’appartient pas à cet hôte ; actualisez la liste.",
+      "de": "Die gespeicherte Sitzung gehört nicht zu diesem Host; aktualisiere die Liste.",
+      "ru": "Сохранённая сессия не относится к этому хосту; обновите список.",
+      "pt": "A sessão salva não pertence a este host; atualize a lista."
+    },
+    "复用已安装的服务": {
+      "en": "Reusing the installed service",
+      "ja": "インストール済みのサービスを再利用しました",
+      "es": "Reutilizando el servicio instalado",
+      "fr": "Réutilisation du service déjà installé",
+      "de": "Installierten Dienst wiederverwenden",
+      "ru": "Повторное использование установленного сервиса",
+      "pt": "Reutilizando o serviço instalado"
+    },
+    "安装包上传完成": {
+      "en": "Package uploaded",
+      "ja": "パッケージのアップロードが完了しました",
+      "es": "Paquete de instalación subido",
+      "fr": "Package d’installation envoyé",
+      "de": "Installationspaket hochgeladen",
+      "ru": "Установочный пакет отправлен",
+      "pt": "Envio do pacote de instalação concluído"
+    },
+    "安装包已准备": {
+      "en": "Installation package ready",
+      "ja": "インストールパッケージの準備ができました",
+      "es": "Paquete de instalación preparado",
+      "fr": "Package d’installation prêt",
+      "de": "Installationspaket bereit",
+      "ru": "Установочный пакет готов",
+      "pt": "Pacote de instalação pronto"
+    },
+    "安装包校验失败。": {
+      "en": "Installation package verification failed.",
+      "ja": "インストールパッケージの検証に失敗しました。",
+      "es": "La verificación del paquete de instalación falló.",
+      "fr": "La vérification du package d’installation a échoué.",
+      "de": "Prüfung des Installationspakets fehlgeschlagen.",
+      "ru": "Проверка установочного пакета не пройдена.",
+      "pt": "Falha na verificação do pacote de instalação."
+    },
+    "安装官方 dsh 和 Kode 插件依赖": {
+      "en": "Installing official dsh and Kode plugin dependencies",
+      "ja": "公式の dsh と Kode プラグインの依存関係をインストール中",
+      "es": "Instalando las dependencias de los complementos oficiales de dsh y Kode",
+      "fr": "Installation des dépendances des plugins officiels dsh et Kode",
+      "de": "Abhängigkeiten des offiziellen dsh und des Kode-Plugins installieren",
+      "ru": "Установка зависимостей официальных плагинов dsh и Kode",
+      "pt": "Instalando as dependências dos plugins oficiais dsh e Kode"
+    },
+    "已保存的会话": {
+      "en": "Saved session",
+      "ja": "保存済みセッション",
+      "es": "Sesión guardada",
+      "fr": "Session enregistrée",
+      "de": "Gespeicherte Sitzung",
+      "ru": "Сохранённая сессия",
+      "pt": "Sessão salva"
+    },
+    "已有多个主机正在部署，请稍后重试。": {
+      "en": "Several hosts are being deployed; try again later.",
+      "ja": "複数のホストでデプロイが進行中です。しばらくしてからもう一度お試しください。",
+      "es": "Ya se están desplegando varios hosts; inténtalo de nuevo más tarde.",
+      "fr": "Plusieurs hôtes sont en cours de déploiement ; réessayez plus tard.",
+      "de": "Mehrere Hosts werden gerade bereitgestellt. Bitte versuche es später erneut.",
+      "ru": "Несколько хостов уже развёртываются; повторите попытку позже.",
+      "pt": "Vários hosts estão sendo implantados; tente novamente mais tarde."
+    },
+    "已有远端服务状态异常，未覆盖；请检查其运行状态后重试。": {
+      "en": "The existing remote service is unhealthy and was left untouched; check its state and retry.",
+      "ja": "既存のリモートサービスが異常なため、上書きしていません。状態を確認してから再試行してください。",
+      "es": "El servicio remoto existente presenta un estado anómalo y no se sobrescribió; comprueba su estado y vuelve a intentarlo.",
+      "fr": "Le service distant existant est dans un état anormal et n’a pas été écrasé ; vérifiez son état de fonctionnement puis réessayez.",
+      "de": "Der vorhandene entfernte Dienst ist nicht intakt und wurde nicht überschrieben; prüfe seinen Status und versuche es erneut.",
+      "ru": "Существующий удалённый сервис работает некорректно, он оставлен без изменений; проверьте его состояние и повторите попытку.",
+      "pt": "O serviço remoto existente está em estado anormal e não foi sobrescrito; verifique seu estado e tente novamente."
+    },
+    "找不到此次服务重启，请重新连接。": {
+      "en": "Could not find this service restart; reconnect.",
+      "ja": "今回のサービスの再起動が見つかりません。再接続してください。",
+      "es": "No se encontró este reinicio del servicio; vuelve a conectarte.",
+      "fr": "Redémarrage du service introuvable ; reconnectez-vous.",
+      "de": "Dieser Neustart des Diensts wurde nicht gefunden; verbinde dich erneut.",
+      "ru": "Не удалось найти этот перезапуск сервиса; подключитесь заново.",
+      "pt": "Reinicialização do serviço não encontrada; reconecte."
+    },
+    "无效 SSH 配置路径。": {
+      "en": "Invalid SSH config path.",
+      "ja": "SSH 設定のパスが無効です。",
+      "es": "Ruta de configuración SSH no válida.",
+      "fr": "Chemin de configuration SSH invalide.",
+      "de": "Ungültiger SSH-Konfigurationspfad.",
+      "ru": "Недопустимый путь к конфигурации SSH.",
+      "pt": "Caminho de configuração do SSH inválido."
+    },
+    "无效会话或项目。": {
+      "en": "Invalid session or project.",
+      "ja": "セッションまたはプロジェクトが無効です。",
+      "es": "Sesión o proyecto no válidos.",
+      "fr": "Session ou projet invalide.",
+      "de": "Ungültige Sitzung oder ungültiges Projekt.",
+      "ru": "Недействительная сессия или проект.",
+      "pt": "Sessão ou projeto inválido."
+    },
+    "无法识别远端系统；目前支持 Linux 和 macOS。": {
+      "en": "Unrecognized remote system; Linux and macOS are supported.",
+      "ja": "リモートシステムを認識できません。現在は Linux と macOS に対応しています。",
+      "es": "No se reconoce el sistema remoto; por ahora se admiten Linux y macOS.",
+      "fr": "Système distant non reconnu ; Linux et macOS sont actuellement pris en charge.",
+      "de": "Remote-System nicht erkannt; derzeit werden Linux und macOS unterstützt.",
+      "ru": "Не удалось распознать удалённую систему; поддерживаются Linux и macOS.",
+      "pt": "Não foi possível identificar o sistema remoto; atualmente há suporte para Linux e macOS."
+    },
+    "服务已启动": {
+      "en": "Service started",
+      "ja": "サービスを起動しました",
+      "es": "Servicio iniciado",
+      "fr": "Service démarré",
+      "de": "Dienst gestartet",
+      "ru": "Сервис запущен",
+      "pt": "Serviço iniciado"
+    },
+    "服务正在准备重启，请稍候。": {
+      "en": "Service is preparing to restart; please wait.",
+      "ja": "サービスは再起動の準備中です。しばらくお待ちください。",
+      "es": "El servicio se está preparando para reiniciarse; espera un momento.",
+      "fr": "Le service se prépare à redémarrer ; veuillez patienter.",
+      "de": "Neustart des Diensts wird vorbereitet. Bitte einen Moment.",
+      "ru": "Сервис готовится к перезапуску; подождите.",
+      "pt": "O serviço está se preparando para reiniciar; aguarde."
+    },
+    "检查远端认证、插件和会话接口": {
+      "en": "Checking remote auth, plugins and session APIs",
+      "ja": "リモートの認証、プラグイン、セッション API を確認中",
+      "es": "Comprobando la autenticación remota, los complementos y las API de sesiones",
+      "fr": "Vérification à distance de l’authentification, des plugins et des API de session",
+      "de": "Remote-Authentifizierung, Plugins und Sitzungs-APIs prüfen",
+      "ru": "Проверка аутентификации, плагинов и API сессий на удалённом хосте",
+      "pt": "Verificando a autenticação remota, os plugins e as APIs de sessão"
+    },
+    "此主机已有部署任务，请稍后重试。": {
+      "en": "A deployment for this host is already running; try again later.",
+      "ja": "このホストではデプロイがすでに実行中です。しばらくしてからもう一度お試しください。",
+      "es": "Ya hay un despliegue en curso para este host; inténtalo de nuevo más tarde.",
+      "fr": "Un déploiement est déjà en cours pour cet hôte ; réessayez plus tard.",
+      "de": "Für diesen Host läuft bereits eine Bereitstellung; bitte versuche es später erneut.",
+      "ru": "Для этого хоста уже выполняется развёртывание; повторите попытку позже.",
+      "pt": "Já há uma implantação em andamento neste host; tente novamente mais tarde."
+    },
+    "访问链接需要包含 token，请复制远端 dsh 输出的完整链接。": {
+      "en": "The link must include a token; copy the full link printed by remote dsh.",
+      "ja": "アクセスリンクには token を含める必要があります。リモート dsh が出力したリンク全体をコピーしてください。",
+      "es": "El enlace debe incluir un token; copia el enlace completo que muestra el dsh remoto.",
+      "fr": "Le lien d’accès doit contenir un token ; copiez le lien complet affiché par le dsh distant.",
+      "de": "Der Zugriffslink muss ein token enthalten; kopiere den vollständigen Link, den das entfernte dsh ausgibt.",
+      "ru": "Ссылка доступа должна содержать token; скопируйте полную ссылку, выведенную удалённым dsh.",
+      "pt": "O link de acesso precisa incluir um token; copie o link completo exibido pelo dsh remoto."
+    },
+    "请从本机 dsh 重新连接此主机。": {
+      "en": "Reconnect this host from local dsh.",
+      "ja": "ローカルの dsh からこのホストに再接続してください。",
+      "es": "Vuelve a conectar este host desde el dsh local.",
+      "fr": "Reconnectez cet hôte depuis le dsh local.",
+      "de": "Verbinde diesen Host vom lokalen dsh aus erneut.",
+      "ru": "Подключите этот хост заново из локального dsh.",
+      "pt": "Reconecte este host a partir do dsh local."
+    },
+    "请先切换到此计算机，再移除当前主机。": {
+      "en": "Switch to this computer before removing the current host.",
+      "ja": "先にこのコンピューターに切り替えてから、現在のホストを削除してください。",
+      "es": "Cambia a este equipo antes de eliminar el host actual.",
+      "fr": "Basculez d’abord sur cet ordinateur avant de supprimer l’hôte actuel.",
+      "de": "Wechsle zuerst zu diesem Computer, bevor du den aktuellen Host entfernst.",
+      "ru": "Переключитесь на этот компьютер, прежде чем удалить текущий хост.",
+      "pt": "Alterne para este computador antes de remover o host atual."
+    },
+    "请先切换到此计算机，再编辑当前主机。": {
+      "en": "Switch to this computer before editing the current host.",
+      "ja": "先にこのコンピューターに切り替えてから、現在のホストを編集してください。",
+      "es": "Cambia a este equipo antes de editar el host actual.",
+      "fr": "Basculez d’abord sur cet ordinateur avant de modifier l’hôte actuel.",
+      "de": "Wechsle zuerst zu diesem Computer, bevor du den aktuellen Host bearbeitest.",
+      "ru": "Переключитесь на этот компьютер, прежде чем изменить текущий хост.",
+      "pt": "Alterne para este computador antes de editar o host atual."
+    },
+    "请先更新本机 Kode 服务，以支持自动配对 SSH 主机。": {
+      "en": "Update the local Kode service to support automatic SSH host pairing.",
+      "ja": "SSH ホストの自動ペアリングに対応するため、先にローカルの Kode サービスを更新してください。",
+      "es": "Actualiza primero el servicio Kode local para admitir el emparejamiento automático de hosts SSH.",
+      "fr": "Mettez d’abord à jour le service Kode local pour permettre l’appairage automatique des hôtes SSH.",
+      "de": "Aktualisiere zuerst den lokalen Kode-Dienst, um automatisches Pairing von SSH-Hosts zu unterstützen.",
+      "ru": "Сначала обновите локальную службу Kode для поддержки автоматического сопряжения SSH-хостов.",
+      "pt": "Atualize o serviço Kode local para dar suporte ao pareamento automático de hosts SSH."
+    },
+    "请求已取消，服务未重启。": {
+      "en": "Request cancelled; the service was not restarted.",
+      "ja": "リクエストがキャンセルされました。サービスは再起動されていません。",
+      "es": "Solicitud cancelada; el servicio no se reinició.",
+      "fr": "Requête annulée ; le service n’a pas été redémarré.",
+      "de": "Anfrage abgebrochen; der Dienst wurde nicht neu gestartet.",
+      "ru": "Запрос отменён; сервис не был перезапущен.",
+      "pt": "Solicitação cancelada; o serviço não foi reiniciado."
+    },
+    "请粘贴远端 dsh 输出的本机 HTTP 访问链接，连接只通过 SSH。": {
+      "en": "Paste the local HTTP link printed by remote dsh; connections go through SSH only.",
+      "ja": "リモート dsh が出力したローカル HTTP アクセスリンクを貼り付けてください。接続は SSH 経由のみです。",
+      "es": "Pega el enlace de acceso HTTP local que muestra el dsh remoto; la conexión se realiza solo por SSH.",
+      "fr": "Collez le lien d’accès HTTP local affiché par le dsh distant ; la connexion passe uniquement par SSH.",
+      "de": "Füge den lokalen HTTP-Zugriffslink ein, den das entfernte dsh ausgibt; die Verbindung läuft ausschließlich über SSH.",
+      "ru": "Вставьте локальную HTTP-ссылку, выведенную удалённым dsh; соединение устанавливается только через SSH.",
+      "pt": "Cole o link de acesso HTTP local exibido pelo dsh remoto; a conexão é feita apenas por SSH."
+    },
+    "请输入主机名称和有效 SSH 地址。": {
+      "en": "Enter a host name and a valid SSH address.",
+      "ja": "ホスト名と有効な SSH アドレスを入力してください。",
+      "es": "Introduce el nombre del host y una dirección SSH válida.",
+      "fr": "Saisissez un nom d’hôte et une adresse SSH valide.",
+      "de": "Gib einen Hostnamen und eine gültige SSH-Adresse ein.",
+      "ru": "Укажите имя хоста и корректный SSH-адрес.",
+      "pt": "Informe o nome do host e um endereço SSH válido."
+    },
+    "请返回此计算机后添加或部署 SSH 主机。": {
+      "en": "Return to this computer before adding or deploying an SSH host.",
+      "ja": "このコンピューターに戻ってから SSH ホストを追加またはデプロイしてください。",
+      "es": "Vuelve a este equipo antes de añadir o desplegar un host SSH.",
+      "fr": "Revenez sur cet ordinateur avant d’ajouter ou de déployer un hôte SSH.",
+      "de": "Kehre zu diesem Computer zurück, bevor du einen SSH-Host hinzufügst oder bereitstellst.",
+      "ru": "Вернитесь на этот компьютер, чтобы добавить или развернуть SSH-хост.",
+      "pt": "Volte para este computador antes de adicionar ou implantar um host SSH."
+    },
+    "运行依赖已安装": {
+      "en": "Runtime dependencies installed",
+      "ja": "実行時依存関係をインストールしました",
+      "es": "Dependencias de ejecución instaladas",
+      "fr": "Dépendances d’exécution installées",
+      "de": "Laufzeitabhängigkeiten installiert",
+      "ru": "Зависимости среды выполнения установлены",
+      "pt": "Dependências de execução instaladas"
+    },
+    "远端 Kode 服务健康检查失败。": {
+      "en": "Remote Kode service health check failed.",
+      "ja": "リモート Kode サービスのヘルスチェックに失敗しました。",
+      "es": "La comprobación de estado del servicio Kode remoto falló.",
+      "fr": "Échec du contrôle de santé du service Kode distant.",
+      "de": "Zustandsprüfung des entfernten Kode-Diensts fehlgeschlagen.",
+      "ru": "Проверка работоспособности удалённой службы Kode не пройдена.",
+      "pt": "Falha na verificação de integridade do serviço Kode remoto."
+    },
+    "远端 dsh 启动超时；请查看 ~/.local/share/kode/dsh-host/state/web.log。": {
+      "en": "Remote dsh start timed out; see ~/.local/share/kode/dsh-host/state/web.log.",
+      "ja": "リモート dsh の起動がタイムアウトしました。~/.local/share/kode/dsh-host/state/web.log を確認してください。",
+      "es": "El inicio del dsh remoto agotó el tiempo de espera; consulta ~/.local/share/kode/dsh-host/state/web.log.",
+      "fr": "Délai de démarrage du dsh distant dépassé ; consultez ~/.local/share/kode/dsh-host/state/web.log.",
+      "de": "Zeitüberschreitung beim Start des entfernten dsh; sieh in ~/.local/share/kode/dsh-host/state/web.log nach.",
+      "ru": "Время ожидания запуска удалённого dsh истекло; см. ~/.local/share/kode/dsh-host/state/web.log.",
+      "pt": "Tempo limite esgotado ao iniciar o dsh remoto; consulte ~/.local/share/kode/dsh-host/state/web.log."
+    },
+    "远端 dsh 尚未就绪。": {
+      "en": "Remote dsh is not ready yet.",
+      "ja": "リモート dsh はまだ準備ができていません。",
+      "es": "El dsh remoto aún no está listo.",
+      "fr": "Le dsh distant n’est pas encore prêt.",
+      "de": "Das entfernte dsh ist noch nicht bereit.",
+      "ru": "Удалённый dsh ещё не готов.",
+      "pt": "O dsh remoto ainda não está pronto."
+    },
+    "远端 dsh 认证失败。": {
+      "en": "Remote dsh authentication failed.",
+      "ja": "リモート dsh の認証に失敗しました。",
+      "es": "La autenticación del dsh remoto falló.",
+      "fr": "Échec de l’authentification du dsh distant.",
+      "de": "Authentifizierung des entfernten dsh fehlgeschlagen.",
+      "ru": "Ошибка аутентификации удалённого dsh.",
+      "pt": "Falha na autenticação do dsh remoto."
+    },
+    "远端 dsh 认证失败，服务重启后请更新访问链接。": {
+      "en": "Remote dsh authentication failed; update the access link after the service restarts.",
+      "ja": "リモート dsh の認証に失敗しました。サービスの再起動後にアクセスリンクを更新してください。",
+      "es": "La autenticación del dsh remoto falló; actualiza el enlace de acceso después de que se reinicie el servicio.",
+      "fr": "Échec de l’authentification du dsh distant ; mettez à jour le lien d’accès après le redémarrage du service.",
+      "de": "Authentifizierung des entfernten dsh fehlgeschlagen; aktualisiere den Zugriffslink nach dem Neustart des Diensts.",
+      "ru": "Ошибка аутентификации удалённого dsh; обновите ссылку доступа после перезапуска сервиса.",
+      "pt": "Falha na autenticação do dsh remoto; atualize o link de acesso após a reinicialização do serviço."
+    },
+    "远端 dsh 需要安装同版本 @kode/dsh 插件，请先完成远端配置。": {
+      "en": "Remote dsh needs the same @kode/dsh plugin version; finish the remote setup first.",
+      "ja": "リモート dsh には同じバージョンの @kode/dsh プラグインが必要です。先にリモートの設定を完了してください。",
+      "es": "El dsh remoto necesita instalar la misma versión del complemento @kode/dsh; completa primero la configuración remota.",
+      "fr": "Le dsh distant nécessite la même version du plugin @kode/dsh ; terminez d’abord la configuration distante.",
+      "de": "Das entfernte dsh benötigt das @kode/dsh-Plugin in derselben Version; schließe zuerst die Remote-Konfiguration ab.",
+      "ru": "Удалённому dsh нужен плагин @kode/dsh той же версии; сначала завершите настройку на удалённом хосте.",
+      "pt": "O dsh remoto precisa do plugin @kode/dsh na mesma versão; conclua primeiro a configuração remota."
+    },
+    "远端主机不存在。": {
+      "en": "Remote host not found.",
+      "ja": "リモートホストが存在しません。",
+      "es": "El host remoto no existe.",
+      "fr": "L’hôte distant n’existe pas.",
+      "de": "Remote-Host nicht gefunden.",
+      "ru": "Удалённый хост не найден.",
+      "pt": "O host remoto não existe."
+    },
+    "远端会话已开始运行，安装包已准备，服务未重启；请在其结束后重试。": {
+      "en": "Remote sessions started and the package is ready, but the service was not restarted; retry after they finish.",
+      "ja": "リモートセッションが開始され、インストールパッケージは準備できていますが、サービスは再起動していません。セッションの終了後に再試行してください。",
+      "es": "Han comenzado sesiones remotas y el paquete de instalación está preparado, pero el servicio no se reinició; inténtalo de nuevo cuando terminen.",
+      "fr": "Des sessions distantes ont démarré, le package d’installation est prêt et le service n’a pas été redémarré ; réessayez une fois qu’elles seront terminées.",
+      "de": "Remote-Sitzungen wurden gestartet, das Installationspaket ist vorbereitet, der Dienst wurde nicht neu gestartet; versuche es erneut, nachdem sie beendet sind.",
+      "ru": "Удалённые сессии запущены, установочный пакет готов, сервис не перезапущен; повторите попытку после их завершения.",
+      "pt": "Sessões remotas iniciadas e pacote de instalação pronto, mas o serviço não foi reiniciado; tente novamente quando elas terminarem."
+    },
+    "远端操作失败。": {
+      "en": "Remote operation failed.",
+      "ja": "リモート操作に失敗しました。",
+      "es": "La operación remota falló.",
+      "fr": "L’opération distante a échoué.",
+      "de": "Remote-Vorgang fehlgeschlagen.",
+      "ru": "Не удалось выполнить удалённую операцию.",
+      "pt": "Falha na operação remota."
+    },
+    "远端有运行中或排队的会话，请在其结束后重试。": {
+      "en": "Remote sessions are running or queued; retry after they finish.",
+      "ja": "実行中またはキュー待ちのリモートセッションがあります。終了後に再試行してください。",
+      "es": "Hay sesiones remotas en ejecución o en cola; inténtalo de nuevo cuando terminen.",
+      "fr": "Des sessions distantes sont en cours d’exécution ou en attente ; réessayez une fois qu’elles seront terminées.",
+      "de": "Remote-Sitzungen laufen oder stehen in der Warteschlange; versuche es erneut, nachdem sie beendet sind.",
+      "ru": "На удалённом хосте есть выполняющиеся или ожидающие в очереди сессии; повторите попытку после их завершения.",
+      "pt": "Há sessões remotas em execução ou na fila; tente novamente quando terminarem."
+    },
+    "远端服务健康检查失败。": {
+      "en": "Remote service health check failed.",
+      "ja": "リモートサービスのヘルスチェックに失敗しました。",
+      "es": "La comprobación de estado del servicio remoto falló.",
+      "fr": "Échec du contrôle de santé du service distant.",
+      "de": "Zustandsprüfung des entfernten Diensts fehlgeschlagen.",
+      "ru": "Проверка работоспособности удалённого сервиса не пройдена.",
+      "pt": "Falha na verificação de integridade do serviço remoto."
+    },
+    "远端服务尚未结束，请稍后重试。": {
+      "en": "The remote service has not stopped yet; try again later.",
+      "ja": "リモートサービスはまだ停止していません。しばらくしてからもう一度お試しください。",
+      "es": "El servicio remoto aún no se ha detenido; inténtalo de nuevo más tarde.",
+      "fr": "Le service distant n’est pas encore arrêté ; réessayez plus tard.",
+      "de": "Der entfernte Dienst ist noch nicht beendet; bitte versuche es später erneut.",
+      "ru": "Удалённый сервис ещё не остановлен; повторите попытку позже.",
+      "pt": "O serviço remoto ainda não foi encerrado; tente novamente mais tarde."
+    },
+    "远端服务已就绪": {
+      "en": "Remote service ready",
+      "ja": "リモートサービスの準備ができました",
+      "es": "Servicio remoto listo",
+      "fr": "Service distant prêt",
+      "de": "Entfernter Dienst bereit",
+      "ru": "Удалённый сервис готов",
+      "pt": "Serviço remoto pronto"
+    },
+    "远端服务未返回有效的连接信息。": {
+      "en": "Remote service did not return valid connection info.",
+      "ja": "リモートサービスが有効な接続情報を返しませんでした。",
+      "es": "El servicio remoto no devolvió información de conexión válida.",
+      "fr": "Le service distant n’a pas renvoyé d’informations de connexion valides.",
+      "de": "Der entfernte Dienst hat keine gültigen Verbindungsinformationen zurückgegeben.",
+      "ru": "Удалённый сервис не вернул корректные данные для подключения.",
+      "pt": "O serviço remoto não retornou informações de conexão válidas."
+    },
+    "远端服务正在运行": {
+      "en": "Remote service is running",
+      "ja": "リモートサービスは実行中",
+      "es": "El servicio remoto está en ejecución",
+      "fr": "Le service distant est en cours d’exécution",
+      "de": "Entfernter Dienst läuft",
+      "ru": "Удалённый сервис работает",
+      "pt": "Serviço remoto em execução"
+    },
+    "远端目录不可用，请更新 Kode 插件。": {
+      "en": "Remote directory unavailable; update the Kode plugin.",
+      "ja": "リモートディレクトリを利用できません。Kode プラグインを更新してください。",
+      "es": "El directorio remoto no está disponible; actualiza el complemento Kode.",
+      "fr": "Le répertoire distant n’est pas disponible ; mettez à jour le plugin Kode.",
+      "de": "Remote-Verzeichnis nicht verfügbar; aktualisiere das Kode-Plugin.",
+      "ru": "Удалённый каталог недоступен; обновите плагин Kode.",
+      "pt": "O diretório remoto não está disponível; atualize o plugin Kode."
+    },
+    "远端进程身份不匹配，未停止该进程。": {
+      "en": "Remote process identity did not match; the process was not stopped.",
+      "ja": "リモートプロセスの識別情報が一致しないため、停止しませんでした。",
+      "es": "La identidad del proceso remoto no coincidió; el proceso no se detuvo.",
+      "fr": "L’identité du processus distant ne correspond pas ; le processus n’a pas été arrêté.",
+      "de": "Die Identität des Remote-Prozesses stimmt nicht überein; der Prozess wurde nicht gestoppt.",
+      "ru": "Идентификатор удалённого процесса не совпал; процесс не был остановлен.",
+      "pt": "A identidade do processo remoto não corresponde; o processo não foi encerrado."
+    },
+    "远端需要 curl 下载 Node.js。": {
+      "en": "The remote host needs curl to download Node.js.",
+      "ja": "Node.js のダウンロードにはリモート側に curl が必要です。",
+      "es": "El host remoto necesita curl para descargar Node.js.",
+      "fr": "L’hôte distant a besoin de curl pour télécharger Node.js.",
+      "de": "Auf dem Remote-Host wird curl benötigt, um Node.js herunterzuladen.",
+      "ru": "На удалённом хосте нужен curl для загрузки Node.js.",
+      "pt": "O host remoto precisa de curl para baixar o Node.js."
+    },
+    "连接 SSH 并检查远端系统": {
+      "en": "Connecting over SSH and checking the remote system",
+      "ja": "SSH 経由で接続し、リモートシステムを確認中",
+      "es": "Conectando por SSH y comprobando el sistema remoto",
+      "fr": "Connexion SSH et vérification du système distant",
+      "de": "Per SSH verbinden und Remote-System prüfen",
+      "ru": "Подключение по SSH и проверка удалённой системы",
+      "pt": "Conectando via SSH e verificando o sistema remoto"
+    },
+    "连接共享 Kode 后端并启动 dsh": {
+      "en": "Connecting to the shared Kode backend and starting dsh",
+      "ja": "共有 Kode バックエンドに接続して dsh を起動中",
+      "es": "Conectando al backend Kode compartido e iniciando dsh",
+      "fr": "Connexion au backend Kode partagé et démarrage du dsh",
+      "de": "Mit dem gemeinsamen Kode-Backend verbinden und dsh starten",
+      "ru": "Подключение к общему бэкенду Kode и запуск dsh",
+      "pt": "Conectando ao backend compartilhado do Kode e iniciando o dsh"
+    },
+    "连接失败，点击重试": {
+      "en": "Connection failed; click to retry",
+      "ja": "接続に失敗しました。クリックして再試行",
+      "es": "Error de conexión; haz clic para reintentar",
+      "fr": "Échec de la connexion ; cliquez pour réessayer",
+      "de": "Verbindung fehlgeschlagen, zum Wiederholen klicken",
+      "ru": "Не удалось подключиться; нажмите, чтобы повторить",
+      "pt": "Falha na conexão; clique para tentar novamente"
+    },
+    "部署任务不存在。": {
+      "en": "Deployment job not found.",
+      "ja": "デプロイタスクが見つかりません。",
+      "es": "No se encontró la tarea de despliegue.",
+      "fr": "La tâche de déploiement n’existe pas.",
+      "de": "Bereitstellungsauftrag nicht gefunden.",
+      "ru": "Задача развёртывания не найдена.",
+      "pt": "Tarefa de implantação não encontrada."
+    },
+    "部署任务不存在，请重新连接。": {
+      "en": "Deployment job not found; reconnect.",
+      "ja": "デプロイタスクが見つかりません。再接続してください。",
+      "es": "No se encontró la tarea de despliegue; vuelve a conectarte.",
+      "fr": "La tâche de déploiement n’existe pas ; reconnectez-vous.",
+      "de": "Bereitstellungsauftrag nicht gefunden; verbinde dich erneut.",
+      "ru": "Задача развёртывания не найдена; подключитесь заново.",
+      "pt": "Tarefa de implantação não encontrada; reconecte."
+    },
+    "部署安装包中包含不支持的符号链接。": {
+      "en": "The deployment package contains an unsupported symlink.",
+      "ja": "デプロイパッケージにサポートされていないシンボリックリンクが含まれています。",
+      "es": "El paquete de despliegue contiene un enlace simbólico no admitido.",
+      "fr": "Le package de déploiement contient un lien symbolique non pris en charge.",
+      "de": "Das Bereitstellungspaket enthält einen nicht unterstützten symbolischen Link.",
+      "ru": "Установочный пакет развёртывания содержит неподдерживаемую символьную ссылку.",
+      "pt": "O pacote de implantação contém um link simbólico não suportado."
+    },
+    "部署已取消。": {
+      "en": "Deployment cancelled.",
+      "ja": "デプロイをキャンセルしました。",
+      "es": "Despliegue cancelado.",
+      "fr": "Déploiement annulé.",
+      "de": "Bereitstellung abgebrochen.",
+      "ru": "Развёртывание отменено.",
+      "pt": "Implantação cancelada."
+    },
+    "部署已取消；已下载的资源可在重试时复用。": {
+      "en": "Deployment cancelled; downloaded resources can be reused on retry.",
+      "ja": "デプロイをキャンセルしました。ダウンロード済みのリソースは再試行時に再利用できます。",
+      "es": "Despliegue cancelado; los recursos descargados se pueden reutilizar al reintentar.",
+      "fr": "Déploiement annulé ; les ressources déjà téléchargées pourront être réutilisées lors d’une nouvelle tentative.",
+      "de": "Bereitstellung abgebrochen; heruntergeladene Ressourcen können beim erneuten Versuch wiederverwendet werden.",
+      "ru": "Развёртывание отменено; загруженные ресурсы можно использовать повторно при следующей попытке.",
+      "pt": "Implantação cancelada; os recursos já baixados podem ser reutilizados na próxima tentativa."
+    },
+    "部署超时。": {
+      "en": "Deployment timed out.",
+      "ja": "デプロイがタイムアウトしました。",
+      "es": "Se agotó el tiempo de espera del despliegue.",
+      "fr": "Délai de déploiement dépassé.",
+      "de": "Zeitüberschreitung bei der Bereitstellung.",
+      "ru": "Время ожидания развёртывания истекло.",
+      "pt": "Tempo limite da implantação esgotado."
+    },
+    "配对本机和远端会话服务": {
+      "en": "Pairing local and remote session services",
+      "ja": "ローカルとリモートのセッションサービスをペアリング中",
+      "es": "Emparejando los servicios de sesiones local y remoto",
+      "fr": "Appairage des services de session local et distant",
+      "de": "Lokalen und entfernten Sitzungsdienst koppeln",
+      "ru": "Сопряжение локального и удалённого сервисов сессий",
+      "pt": "Pareando os serviços de sessão local e remoto"
+    },
+    "配置过长。": {
+      "en": "Configuration is too long.",
+      "ja": "設定が長すぎます。",
+      "es": "La configuración es demasiado larga.",
+      "fr": "La configuration est trop longue.",
+      "de": "Konfiguration zu lang.",
+      "ru": "Конфигурация слишком длинная.",
+      "pt": "A configuração é muito longa."
+    },
+    "检查 Node.js 运行环境": {
+      "en": "Checking the Node.js runtime",
+      "ja": "Node.js 実行環境を確認中",
+      "es": "Comprobando el entorno de ejecución de Node.js",
+      "fr": "Vérification de l’environnement d’exécution Node.js",
+      "de": "Node.js-Laufzeitumgebung prüfen",
+      "ru": "Проверка среды выполнения Node.js",
+      "pt": "Verificando o ambiente de execução do Node.js"
+    },
+    "同步服务": {
+      "en": "Sync server",
+      "ja": "同期サーバー",
+      "es": "Servidor de sincronización",
+      "fr": "Serveur de synchronisation",
+      "de": "Sync-Server",
+      "ru": "Сервер синхронизации",
+      "pt": "Servidor de sincronização"
+    },
+    "直连": {
+      "en": "Direct",
+      "ja": "直接接続",
+      "es": "Conexión directa",
+      "fr": "Connexion directe",
+      "de": "Direktverbindung",
+      "ru": "Прямое подключение",
+      "pt": "Conexão direta"
+    },
+    "切换其他节点与设备": {
+      "en": "Switch to another node or device",
+      "ja": "別のノード・デバイスに切り替え",
+      "es": "Cambiar a otro nodo o dispositivo",
+      "fr": "Basculer vers un autre nœud ou appareil",
+      "de": "Zu einem anderen Knoten oder Gerät wechseln",
+      "ru": "Переключиться на другой узел или устройство",
+      "pt": "Alternar para outro nó ou dispositivo"
+    },
+    "暂无其他节点，连接 SSH、直连或同步服务后即可切换": {
+      "en": "No other nodes yet; connect SSH, direct or a sync server to switch here",
+      "ja": "他のノードはありません。SSH・直接接続・同期サーバーを接続すると切り替えられます",
+      "es": "Aún no hay otros nodos; conecta SSH, directo o un servidor de sincronización para cambiar aquí",
+      "fr": "Aucun autre nœud ; connectez SSH, un accès direct ou un serveur de synchronisation pour basculer ici",
+      "de": "Noch keine anderen Knoten; verbinde SSH, Direktverbindung oder Sync-Server zum Wechseln",
+      "ru": "Других узлов пока нет; подключите SSH, прямое соединение или сервер синхронизации",
+      "pt": "Ainda não há outros nós; conecte SSH, direto ou um servidor de sincronização para alternar"
+    },
+    "请更新并重新配对此 SSH 主机，以使用本机 Kode 的 Agent 配置。": {
+      "en": "Update and pair this SSH host again to use this computer's Kode Agent configuration."
+    },
+    "请求过大": {
+      "en": "Request too large"
+    },
+    "请先更新远端 Kode 插件，以支持按职责编排或指定推理强度。": {
+      "en": "Update the remote Kode plugin to delegate by role or select a reasoning effort."
+    },
+    "{label} 需为 {min}–{max} 之间的整数": {
+      "en": "{label} must be an integer between {min} and {max}"
+    },
+    "更多会话": {
+      "en": "More sessions"
+    },
+    "云端": {
+      "en": "Cloud"
+    },
+    "本机": {
+      "en": "This computer"
+    },
+    "更多远程会话": {
+      "en": "More remote sessions"
+    },
+    "全部会话": {
+      "en": "All sessions"
+    },
+    "远程会话": {
+      "en": "Remote sessions"
+    },
+    "· {n} 个子会话": {
+      "en": "· {n} child sessions"
     }
   }
 }

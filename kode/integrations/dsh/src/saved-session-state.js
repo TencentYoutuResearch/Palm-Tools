@@ -73,6 +73,24 @@ async function edit(client, key, change) {
     try { return await document.write(value) } catch (error) { if (attempt === 5 || !/configuration changed/.test(error.message)) throw error }
   }
 }
+export function syncOpenSessionTitle(index, row) {
+  let changed = false
+  for (const open of index.gui?.tabs ?? []) {
+    if (!local(open) || open.backend_key !== row.backend_key) continue
+    if (open.session_id !== row.session_id && (!row.dsh_session_id || open.dsh_session_id !== row.dsh_session_id)) continue
+    if (open.title !== row.title || !open.title_pinned) {
+      open.title = row.title
+      open.title_pinned = true
+      changed = true
+    }
+  }
+  if (index.gui && index.gui.session_titles?.[row.session_id] !== row.title) {
+    index.gui.session_titles ??= {}
+    index.gui.session_titles[row.session_id] = row.title
+    changed = true
+  }
+  return changed
+}
 export async function savedSessionOperation(client, input) {
   const { backend_key, session_id } = input.nativeSession ?? {}, operation = input.operation
   if (!['archive-session', 'unarchive-session', 'pin-session', 'unpin-session', 'rename-session', 'session-avatar'].includes(operation)) throw new Error('不支持此历史会话操作。')
@@ -96,11 +114,17 @@ export async function savedSessionOperation(client, input) {
     let row = index.native_sessions.find(row => row.backend_key === backend_key && row.session_id === session_id && local(row))
     if (!row) { row = { ...tab }; index.native_sessions.push(row) }
     row.dsh_session_id = id
+    if (operation === 'unarchive-session' && !(index.gui?.tabs ?? []).some(open => openTabKey(open) === openTabKey(row))) {
+      // A terminal archive closes its open tab. Restore the saved reference
+      // so it appears in the sidebar without launching a CLI.
+      index.gui = { ...index.gui, tabs: [...(index.gui?.tabs ?? []), { ...row }] }
+    }
     if (operation === 'rename-session') {
       const title = String(input.args?.title ?? '').trim()
       if (!title || title.length > 512) throw new Error('会话名称不能为空，且不能超过 512 个字符。')
       const result = await client.call('/api/v1/messaging/workbench/native-title', { backend_key, session_id, cwd: tab.cwd, title })
       row.title = title; row.title_pinned = true
+      syncOpenSessionTitle(index, row)
       if (result.updated) row.native_title = title
     }
     if (operation === 'session-avatar') {

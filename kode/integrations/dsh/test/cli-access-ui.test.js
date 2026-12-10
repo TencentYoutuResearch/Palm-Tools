@@ -279,8 +279,8 @@ test('composed client registers the shared authorization dock and source styles'
   assert.match(source, /function CliAuthorizationDialog/)
   assert.match(source, /\.kode-cli-access-dialog\{--kode-dialog-min:440px/)
   assert.match(source, /accessButton\(profile\)/)
-  assert.match(source, /useEffect\(\(\) => setAccessTarget\(null\), \[settingsHost\]\)/)
-  assert.match(source, /accessTarget\?\.host === settingsHost && data\?\.profiles\.find/)
+  assert.match(source, /useEffect\(\(\) => setAccessTarget\(null\), \[cliHost\]\)/)
+  assert.match(source, /accessTarget\?\.host === cliHost && data\?\.profiles\.find/)
 })
 
 

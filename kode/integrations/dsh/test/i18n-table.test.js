@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
-import { check, dictionaries, readTable, templateDisplayTexts } from '../scripts/i18n-table.js'
+import { check, deployDisplayTexts, dictionaries, readTable, templateDisplayTexts } from '../scripts/i18n-table.js'
 
 const table = await readTable()
 const source = await readAgentClientSource()
@@ -147,6 +147,21 @@ test('partner template display copy is part of the same language table', async (
   for (const row of glyphs) assert.match(table.messages[row.text].en, /^[A-Z]{2}$/, `${row.text} has a Latin monogram`)
   assert.equal(table.messages['审'].en, 'CR')
   assert.equal(table.messages['审'].ja, '審')
+})
+
+test('SSH deploy progress and error copy is translated at the display boundary', async () => {
+  const rows = await deployDisplayTexts()
+  assert.ok(rows.length >= 70, 'deploy progress messages and errors are walked in the Host sources')
+  for (const row of rows) {
+    assert.ok(table.messages[row.text], `${row.file}: "${row.text}" is missing`)
+    assert.ok(table.messages[row.text].en)
+  }
+  assert.doesNotMatch(JSON.stringify(rows), /\{"step"/, 'wire JSON payloads are not dictionary keys')
+  assert.equal(table.messages['SSH 连接正常'].en, 'SSH connection OK')
+  assert.equal(table.messages['安装包已准备'].en, 'Installation package ready')
+  assert.equal(table.messages['健康检查通过'].en, 'Health check passed')
+  assert.equal(table.messages['保存主机并检查连接'].en, 'Saving host and checking the connection')
+  assert.match(table.messages['远端 dsh 需要安装同版本 @kode/dsh 插件，请先完成远端配置。'].en, /@kode\/dsh/)
 })
 
 test('the package ships localized plugin metadata for every declared language', async () => {

@@ -1,21 +1,27 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, mkdir, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
-import { binaryFor, deploymentHost, sshArgs, shellQuote, bootstrapScript, runProcess, deployRemote } from '../src/remote-deploy.js'
+import { CORE_STEP_MAP, deploymentHost, shellQuote, bootstrapScript, runProcess, deployRemote, DEPLOY_STEPS } from '../src/remote-deploy.js'
 import { ProjectHosts } from '../src/project-hosts.js'
+import { UnifiedHosts, hostFromRecord } from '../src/unified-hosts.js'
 
-test('SSH deployment validates targets, verifies host keys non-interactively and quotes shell data', () => {
+test('DSH validates its own inputs while SSH argv lives only in the Rust core', async () => {
   const host = deploymentHost({ name: 'Builder', host: 'user@builder.example', port: 2200, configFile: '/example/ssh.conf' })
-  assert.ok(sshArgs(host).includes('StrictHostKeyChecking=accept-new'))
-  assert.ok(sshArgs(host).includes('BatchMode=yes'))
-  assert.equal(sshArgs(host).at(-1), host.host)
+  assert.equal(host.port, 2200)
+  assert.equal(host.config_file, '/example/ssh.conf')
   for (const value of ['-oProxyCommand=bad', 'bad\nhost', 'user host']) assert.throws(() => deploymentHost({ name: 'Bad', host: value }))
   assert.throws(() => deploymentHost({ name: 'Bad', host: 'builder.example', port: 65536 }))
   assert.equal(shellQuote("a'b"), "'a'\\''b'")
-  assert.throws(() => bootstrapScript('bad;id', 'a'.repeat(64), {}))
+  assert.throws(() => bootstrapScript('bad;id', 'a'.repeat(64), {}, '/tmp/kode-dsh-abc'))
+  assert.throws(() => bootstrapScript('abc', 'a'.repeat(64), {}, '/etc/evil'))
+  const source = await readFile(new URL('../src/remote-deploy.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /StrictHostKeyChecking|spawn\('ssh'|sshArgs/)
+  assert.deepEqual(Object.keys(CORE_STEP_MAP).sort(), ['bootstrap', 'package', 'probe', 'register_peer', 'save_host', 'upload'])
+  assert.ok(Object.values(CORE_STEP_MAP).every(step => DEPLOY_STEPS.includes(step)))
 })
 
 test('deployment cancellation terminates its owned process and reports cancellation', async () => {
@@ -23,6 +29,109 @@ test('deployment cancellation terminates its owned process and reports cancellat
   const result = runProcess(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { signal: controller.signal })
   controller.abort(new Error('cancelled by owner'))
   await assert.rejects(result, /cancelled by owner/)
+})
+
+const readyEvent = { kind: 'ready', nodeId: 'remote-test', webPort: 47980, backendPort: 47870, token: 'private-web-token' }
+function mockClient(log, { fail = false } = {}) {
+  return {
+    async request(method, path, body) { log.push({ method, path, body }); return {} },
+    async call(path, body) {
+      log.push({ method: body === undefined ? 'GET' : 'POST', path, body })
+      if (path === '/api/v1/hosts/deploy') return { id: 'job-1', upgrade: false, status: 'pending', steps: [] }
+      if (path === '/api/v1/hosts/deploy/job-1') return fail
+        ? { status: 'failed', steps: [{ step: 'bootstrap', status: 'failed', message: 'failed' }], error: 'bootstrap failed' }
+        : { status: 'succeeded', node_id: 'remote-test', steps: [
+          { step: 'probe', status: 'done', message: '' }, { step: 'package', status: 'done', message: '' },
+          { step: 'upload', status: 'done', message: '' }, { step: 'bootstrap', status: 'done', message: '' },
+          { step: 'register_peer', status: 'done', message: '' }, { step: 'save_host', status: 'done', message: '' },
+        ] }
+      if (path.endsWith('/exec') && body?.stdin_base64) {
+        return { code: 0, stdout_base64: Buffer.from(`${JSON.stringify({ step: 'health', status: 'done', message: 'ok' })}\n${JSON.stringify(readyEvent)}\n`).toString('base64'), stderr_base64: '' }
+      }
+      if (path.endsWith('/exec') || path.endsWith('/upload')) return { code: 0, stdout_base64: '', stderr_base64: '' }
+      if (path.endsWith('/cancel')) return { status: 'cancelled' }
+      return {}
+    },
+  }
+}
+
+test('GUI and DSH deploy through the same bridge admin API and shared primitives', async () => {
+  const log = [], steps = []
+  const config = { backendClient: mockClient(log) }
+  const run = async (command, args, options = {}) => {
+    if (command === 'tar' && args[0] === '-czf') await writeFile(args[1], 'fixture archive')
+    if (command === 'tar' && args[0] === '-xzf') {
+      const plugin = args.at(-1)
+      await mkdir(join(plugin, 'packages/private-ui'), { recursive: true })
+      await writeFile(join(plugin, 'package.json'), JSON.stringify({ dependencies: { '@kode/private-ui': '0.1.0' }, bundledDependencies: ['@kode/private-ui'] }))
+      await writeFile(join(plugin, 'packages/private-ui/package.json'), JSON.stringify({ name: '@kode/private-ui', version: '0.1.0' }))
+    }
+    if (options.input && typeof options.input !== 'string') for await (const _chunk of options.input) {}
+    return ''
+  }
+  const result = await deployRemote(deploymentHost({ name: 'Builder', host: 'builder.example' }), config, { run, progress: (step, status) => steps.push([step, status]) })
+  assert.equal(result.node_id, 'remote-test')
+  assert.equal(result.id, 'remote-test')
+  assert.equal(result.remote_port, 47980)
+  assert.equal(result.token, 'private-web-token')
+  const paths = log.map(row => row.path)
+  assert.ok(paths.includes('/api/v1/hosts/deploy'))
+  assert.ok(paths.includes('/api/v1/hosts/deploy/job-1'))
+  assert.ok(paths.some(path => path === '/api/v1/hosts/remote-test/upload'))
+  assert.ok(paths.some(path => path === '/api/v1/hosts/remote-test/exec'))
+  assert.ok(log.some(row => row.method === 'PATCH' && row.path === '/api/v1/hosts/remote-test' && row.body.services.dsh_web.token === 'private-web-token'))
+  assert.ok(!paths.some(path => path.includes('workbench/peers')))
+  assert.ok(steps.some(([step]) => step === 'connect'))
+  assert.ok(steps.some(([step]) => step === 'save_host') === false)
+  assert.ok(steps.some(([step]) => step === 'save'))
+  const install = log.find(row => row.path.endsWith('/exec') && row.body?.stdin_base64)
+  const script = Buffer.from(install.body.stdin_base64, 'base64').toString('utf8')
+  const request = JSON.parse(Buffer.from(/'([A-Za-z0-9+/=]+)'\nexec /.exec(script)[1], 'base64').toString('utf8'))
+  assert.equal(request.dshVersion, JSON.parse(await readFile(new URL('../kode-extension/package.json', import.meta.url), 'utf8')).kodeNewUi.dsh)
+  assert.ok(log.some(row => row.body?.op_id))
+  assert.ok(log.every(row => !JSON.stringify(row.body ?? {}).includes('StrictHostKeyChecking')))
+})
+
+test('failed shared jobs stop before the DSH install step', async () => {
+  const log = []
+  await assert.rejects(deployRemote(deploymentHost({ name: 'Builder', host: 'builder.example' }), { backendClient: mockClient(log, { fail: true }) }, { progress() {} }), /bootstrap failed/)
+  assert.ok(!log.some(row => row.path.endsWith('/upload')))
+  assert.ok(!log.some(row => row.method === 'PATCH'))
+})
+
+test('cancelling a DSH deployment cancels the shared job and the running operation', async () => {
+  const log = [], controller = new AbortController()
+  const client = mockClient(log)
+  client.call = async (path, body) => {
+    log.push({ method: body === undefined ? 'GET' : 'POST', path, body })
+    if (path === '/api/v1/hosts/deploy') { controller.abort(new Error('取消')); return { id: 'job-1' } }
+    return { status: 'pending', steps: [] }
+  }
+  await assert.rejects(deployRemote(deploymentHost({ name: 'Builder', host: 'builder.example' }), { backendClient: client }, { signal: controller.signal, progress() {} }))
+  assert.ok(log.some(row => row.path === '/api/v1/hosts/deploy/job-1/cancel'))
+  assert.ok(log.some(row => row.path.startsWith('/api/v1/hosts/ops/') && row.path.endsWith('/cancel')))
+})
+
+test('unified host records replace the ssh-hosts document after one migration', async () => {
+  const log = []
+  const record = { node_id: 'ssh-peer', display_name: 'marx-cvm', ssh: { host: 'cvm.example', port: 2222 }, aliases: ['marx-cvm'], services: { dsh_web: { remote_port: 33995, token: 'web-token' } } }
+  const client = {
+    async call(path, body) {
+      log.push({ method: body === undefined ? 'GET' : 'POST', path, body })
+      if (path.endsWith('/documents/ssh-hosts')) return { revision: 1, value: [{ id: 'marx-cvm', name: 'marx-cvm', host: 'cvm.example', port: 2222, remote_port: 33995, token: 'web-token' }] }
+      if (path === '/api/v1/hosts') return { hosts: [record] }
+      return {}
+    },
+    async request(method, path, body) { log.push({ method, path, body }); return {} },
+  }
+  const hosts = new UnifiedHosts(client)
+  assert.deepEqual(await hosts.read(), [hostFromRecord(record)])
+  await hosts.read()
+  assert.equal(log.filter(row => row.path.endsWith('/documents/ssh-hosts')).length, 1)
+  assert.equal(log.filter(row => row.path === '/api/v1/hosts/migrate').length, 1)
+  assert.equal(log.filter(row => row.path === '/api/v1/hosts').length, 2)
+  assert.equal((await hosts.read())[0].name, 'marx-cvm')
+  assert.equal(hostFromRecord({ ...record, services: {} }), undefined)
 })
 
 test('deployment jobs deduplicate work, stream metadata, persist private credentials and permit retry', async () => {
@@ -62,96 +171,39 @@ test('failed and cancelled deployments never register an incomplete Host', async
   } finally { await manager.close(); await rm(root, { recursive: true, force: true }) }
 })
 
-
-test('installed plugin deployment packages published files and pairs the shared Kode backend', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'kode-published-deploy-'))
-  const artifacts = join(root, 'linux-x64')
-  await mkdir(artifacts)
-  await writeFile(join(artifacts, 'kode'), 'fixture binary, never executed')
-  const packed = [], paired = []
-  let stagedManifest, stagedClient, bootstrapRequest
-  const config = {
-    remoteArtifactsDirectory: root,
-    backendClient: { async call(path, input) {
-      if (path.endsWith('/node')) return { node_id: 'desktop-test', managed_peers: true }
-      paired.push(input)
-    } },
-  }
-  const run = async (command, args, options = {}) => {
-    if (command === 'tar' && args[0] === '-xzf') {
-      const plugin = args.at(-1)
-      await mkdir(join(plugin, 'packages/private-ui'), { recursive: true })
-      await writeFile(join(plugin, 'package.json'), JSON.stringify({ dependencies: { '@kode/private-ui': '0.1.0' }, bundledDependencies: ['@kode/private-ui'] }))
-      await writeFile(join(plugin, 'packages/private-ui/package.json'), JSON.stringify({ name: '@kode/private-ui', version: '0.1.0' }))
-    }
-    if (command === 'tar' && args[0] === '-czf') {
-      if (!args.includes('package.json')) {
-        const plugin = join(args[args.indexOf('-C') + 1], 'plugin')
-        stagedManifest = JSON.parse(await readFile(join(plugin, 'package.json'), 'utf8'))
-        stagedClient = await readFile(join(plugin, 'lib/agent-client.js'), 'utf8')
-      }
-      packed.push(args)
-      await writeFile(args[1], 'fixture archive')
-    }
-    if (typeof options.input === 'string' && options.input.includes('request.json')) {
-      const encoded = /'([A-Za-z0-9+/=]+)'\nexec /.exec(options.input)?.[1]
-      if (encoded) bootstrapRequest = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'))
-    }
-    if (options.input && typeof options.input !== 'string') for await (const _chunk of options.input) {}
-    if (options.onLine) options.onLine(JSON.stringify({ kind: 'ready', nodeId: 'remote-test', webPort: 47980, backendPort: 47870, token: 'private-web-token', linkToken: 'private-pairing-token-at-least-32-bytes' }))
-    return command === 'ssh' && args.at(-1).includes('KODE_PLATFORM') ? 'KODE_PLATFORM=Linux:x86_64' : ''
-  }
-  try {
-    const result = await deployRemote(deploymentHost({ name: 'Builder', host: 'builder.example' }), config, { run, progress() {} })
-    assert.equal(result.node_id, 'remote-test')
-    const expectedDsh = JSON.parse(await readFile(new URL('../kode-extension/package.json', import.meta.url), 'utf8')).kodeNewUi.dsh
-    assert.equal(bootstrapRequest.dshVersion, expectedDsh)
-    assert.equal(stagedManifest.dependencies['@kode/private-ui'], 'file:packages/private-ui')
-    assert.equal(stagedManifest.bundledDependencies, undefined)
-    const source = packed.find(args => args.includes('package.json'))
-    assert.ok(source)
-    assert.ok(source.includes('scripts/build-agent-client.js'))
-    assert.ok(!source.includes('package-lock.json'))
-    assert.equal(stagedClient, await readAgentClientSource())
-    assert.equal(paired[0].node_id, 'remote-test')
-    assert.equal(paired[0].ssh.remote_port, 47870)
-    assert.equal(result.remote_port, 47980)
-  } finally { await rm(root, { recursive: true, force: true }) }
-})
-
-test('Linux x64 fallback extracts the unified kode from KODE_REMOTE_BRIDGE_BUNDLE', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'kode-bridge-fallback-'))
-  const previous = process.env.KODE_REMOTE_BRIDGE_BUNDLE
-  t.after(async () => {
-    if (previous === undefined) delete process.env.KODE_REMOTE_BRIDGE_BUNDLE
-    else process.env.KODE_REMOTE_BRIDGE_BUNDLE = previous
-    await rm(root, { recursive: true, force: true })
-  })
-  const archive = join(root, 'bridge.tar.gz'), work = join(root, 'extract')
-  await mkdir(join(root, 'bin')); await mkdir(work)
-  await writeFile(join(root, 'bin/kode'), 'musl fixture')
-  process.env.KODE_REMOTE_BRIDGE_BUNDLE = archive
-  for (const entry of ['./bin/kode', 'bin/kode']) {
-    await runProcess('tar', ['-czf', archive, '-C', root, entry])
-    const path = await binaryFor('linux', 'x64', {}, work, runProcess, join(root, 'isolated/plugin'))
-    assert.equal(await readFile(path, 'utf8'), 'musl fixture')
-    await rm(path)
-  }
-})
-
 test('ProjectHosts.openTunnel falls back to KODE_SSH_TUNNEL_COMMAND with --kode-ssh-tunnel', async t => {
   const previous = process.env.KODE_SSH_TUNNEL_COMMAND
-  t.after(() => {
-    if (previous === undefined) delete process.env.KODE_SSH_TUNNEL_COMMAND
-    else process.env.KODE_SSH_TUNNEL_COMMAND = previous
-  })
+  t.after(() => { if (previous === undefined) delete process.env.KODE_SSH_TUNNEL_COMMAND; else process.env.KODE_SSH_TUNNEL_COMMAND = previous })
   process.env.KODE_SSH_TUNNEL_COMMAND = '/Applications/kode.app/Contents/MacOS/kode-gui'
   const seen = []
-  const manager = new ProjectHosts({}, {}, async (command, host, args) => {
-    seen.push({ command, host, args })
-    return { url: 'http://127.0.0.1:1', close() {} }
-  })
+  const manager = new ProjectHosts({}, {}, async (command, host, args) => { seen.push({ command, host, args }); return { url: 'http://127.0.0.1:1', close() {} } })
   await manager.openTunnel({ host: 'builder.example' })
   assert.deepEqual(seen[0].command, '/Applications/kode.app/Contents/MacOS/kode-gui')
   assert.deepEqual(seen[0].args, ['--kode-ssh-tunnel'])
+})
+
+test('SSH deployment plugin archive can load project-hosts.js and unified-hosts.js in isolation', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-deploy-archive-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const extracted = join(root, 'extracted')
+  await mkdir(extracted)
+  let sourceArgs
+  const run = async (command, args) => {
+    if (command === 'tar' && args[0] === '-czf' && args.includes('package.json')) { sourceArgs = args; return runProcess(command, args) }
+    if (command === 'tar' && args[0] === '-xzf') return runProcess(command, args)
+    if (command === 'tar' && args[0] === '-czf') { await writeFile(args[1], 'fixture'); return '' }
+    return ''
+  }
+  const log = []
+  await deployRemote(deploymentHost({ name: 'Builder', host: 'builder.example' }), { backendClient: mockClient(log) }, { run, progress() {} })
+  assert.ok(sourceArgs)
+  const archive = join(root, 'plugin.tar.gz')
+  const replay = sourceArgs.slice(); replay[1] = archive
+  await runProcess('tar', replay)
+  await runProcess('tar', ['-xzf', archive, '-C', extracted])
+  await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(extracted, 'node_modules'), 'dir')
+  const mod = await import(pathToFileURL(join(extracted, 'src/project-hosts.js')).href)
+  assert.equal(typeof mod.registerProjectHosts, 'function')
+  const unified = await import(pathToFileURL(join(extracted, 'src/unified-hosts.js')).href)
+  assert.equal(typeof unified.UnifiedHosts, 'function')
 })

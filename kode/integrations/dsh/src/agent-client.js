@@ -18,6 +18,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include agent-controls.js
   // @include host-settings.js
   // @include integration-hub.js
+  // @include agy-mcp-terminal.js
   // @include cli-access-ui.js
   // @include goal.js
   // @include desktop-navigation.js
@@ -30,11 +31,14 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include tapd-settings.js
   // @include memory-page.js
   // @include desktop-panels.js
+  // @include delegation-settings.js
   // @include settings-page.js
   // @include agent-appearance-and-model.js
+  // @include session-lifecycle-tree.js
   // @include workspace-sidebar.js
   // @include worktrees-page.js
   // @include input-presentation.js
+  // @include mentions.js
   // @include shared-conversation.js
   // @include account-devices.js
   // @include internal-messages.js
@@ -70,6 +74,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         const unsubscribe = transport.subscribe(() => {
           if (current === transport.current) return
           current = transport.current; stagedAgent = undefined; connect()
+          resetMentionsCache(current)
           void refreshWorkspaceDirectory(); refreshProjectHostReaders()
         })
         connect()
@@ -91,6 +96,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       return () => { unsubscribe(); for (const [entry, { native, wrapper }] of adapted) if (entry.component === wrapper) entry.component = native }
     })
     installInputPresentation(ctx)
+    installMentionsEnhancement(ctx)
     for (const seat of ['conversation.input.dock', 'conversation.composer.bar']) ctx.slots.inject(seat, () => {
       const adapted = new Map()
       const install = () => {
@@ -215,7 +221,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     ctx.effect(() => { const timer = setInterval(() => { if (nameListeners.size && !document.hidden) void refreshNames() }, 10000); return () => clearInterval(timer) }, 'kode.session-names')
     // @include styles.js
     ctx.slots.inject('conversation.hero.agentPreset', () => ctx.slots.register({ name: 'conversation.hero.agentPreset', id: 'kode-agent', inject: sessionId => ({ sessionId, sessions: ctx.sessions, remote: ctx.remote, slots: ctx.slots }) }, AgentControl))
-    ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, KodeBrandMark))
+    ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, HeroBrandMark))
     ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark' }, SidebarBrandMark))
     ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name' }, KodeBrandName))
     ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: 'agent-presets', order: 5, label: () => kodeT('Kode 设置'), inject: () => ({ sessions: ctx.sessions, slots: ctx.slots }) }, KodeSettings))

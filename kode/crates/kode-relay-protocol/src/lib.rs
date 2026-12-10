@@ -55,10 +55,16 @@ pub const IMAGE_CHUNK_BYTES: usize = 1024 * 1024;
 /// Event delivered to mobile clients over `/ws` and in `/history` responses.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CloudEnvelope {
+    #[serde(default = "default_protocol")]
     pub protocol_version: String,
+    #[serde(default = "default_schema")]
     pub schema_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
+    /// Desktop `BridgeBus` seq preserved across the relay hop so mobile clients
+    /// can reconcile against the original producer cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_seq: Option<u64>,
     pub session_id: i64,
     pub ts: u64,
     #[serde(rename = "type")]
@@ -69,15 +75,64 @@ pub struct CloudEnvelope {
 impl CloudEnvelope {
     pub fn new(session_id: i64, kind: impl Into<String>, payload: Value, ts: u64) -> Self {
         Self {
-            protocol_version: "v1".into(),
-            schema_version: 1,
+            protocol_version: default_protocol(),
+            schema_version: default_schema(),
             seq: None,
+            upstream_seq: None,
             session_id,
             ts,
             kind: kind.into(),
             payload,
         }
     }
+
+    pub fn with_upstream_seq(mut self, seq: u64) -> Self {
+        self.upstream_seq = Some(seq);
+        self
+    }
+
+    pub fn from_heartbeat(payload: kode_protocol::HeartbeatPayload) -> Self {
+        let ts = payload.ts;
+        Self::new(
+            0,
+            kode_protocol::STREAM_HEARTBEAT_EVENT,
+            serde_json::to_value(payload).unwrap_or_default(),
+            ts,
+        )
+    }
+
+    pub fn from_missed(payload: kode_protocol::MissedPayload) -> Self {
+        Self::new(
+            0,
+            kode_protocol::STREAM_MISSED_EVENT,
+            serde_json::to_value(payload).unwrap_or_default(),
+            crate_now_ms(),
+        )
+    }
+
+    /// Projects this mobile wire event into the canonical L1 stream envelope.
+    pub fn to_stream_envelope(&self) -> kode_protocol::StreamEnvelope {
+        let mut env = kode_protocol::StreamEnvelope::new(
+            self.seq.unwrap_or(0),
+            self.ts,
+            self.kind.clone(),
+            self.payload.clone(),
+        )
+        .with_session(self.session_id.to_string());
+        env.protocol_version = self.protocol_version.clone();
+        env.schema_version = self.schema_version;
+        if let Some(seq) = self.upstream_seq {
+            env = env.with_upstream_seq(seq);
+        }
+        env
+    }
+}
+
+fn crate_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 /// Frames sent by the desktop agent to the center.
@@ -111,6 +166,9 @@ pub enum AgentFrame {
     },
     #[serde(rename = "ping")]
     Ping,
+    /// Lightweight liveness/sequence watermark frame; older agents ignore it.
+    #[serde(rename = "heartbeat")]
+    Heartbeat { seq: u64, ts: u64 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,6 +184,10 @@ pub struct AgentEnvelope {
     pub protocol_version: String,
     #[serde(default = "default_schema")]
     pub schema_version: u32,
+    /// Semantic `BridgeBus` seq emitted by the desktop. PTY byte frames never
+    /// carry one, so this stays optional for full wire compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
     pub session_id: u64,
     pub ts: u64,
     #[serde(rename = "type")]
@@ -177,12 +239,117 @@ pub enum ServerFrame {
     },
     #[serde(rename = "pong")]
     Pong,
+    /// Optional stream heartbeat (`stream.heartbeat` capability); `ping`/`pong`
+    /// remain the frozen compatibility pair.
+    #[serde(rename = "heartbeat")]
+    Heartbeat { seq: u64, ts: u64 },
+}
+
+impl AgentFrame {
+    pub fn heartbeat(payload: kode_protocol::HeartbeatPayload) -> Self {
+        Self::Heartbeat {
+            seq: payload.seq,
+            ts: payload.ts,
+        }
+    }
+}
+
+impl ServerFrame {
+    pub fn heartbeat(payload: kode_protocol::HeartbeatPayload) -> Self {
+        Self::Heartbeat {
+            seq: payload.seq,
+            ts: payload.ts,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn seq_and_upstream_seq_survive_the_desktop_to_mobile_hop() {
+        // The desktop `EventEnvelope` now carries `seq`; deserialization must
+        // not silently discard it.
+        let event: AgentEnvelope = serde_json::from_value(json!({
+            "protocol_version": "v1",
+            "schema_version": 1,
+            "seq": 91,
+            "session_id": 7,
+            "ts": 1234,
+            "type": "message",
+            "payload": {"text": "hello"}
+        }))
+        .unwrap();
+        assert_eq!(event.seq, Some(91));
+        let legacy: AgentEnvelope = serde_json::from_value(json!({
+            "session_id": 7, "ts": 1, "type": "meta", "payload": {}
+        }))
+        .unwrap();
+        assert_eq!(legacy.seq, None);
+        assert_eq!(legacy.protocol_version, "v1");
+
+        let mut cloud = CloudEnvelope::new(0, "connection.hello", json!({}), 55)
+            .with_upstream_seq(91);
+        cloud.seq = Some(12);
+        let raw = serde_json::to_value(&cloud).unwrap();
+        assert_eq!(raw["upstream_seq"], 91);
+        let parsed: CloudEnvelope = serde_json::from_value(raw).unwrap();
+        assert_eq!(parsed, cloud);
+        let stream = parsed.to_stream_envelope();
+        assert_eq!(stream.seq, 12);
+        assert_eq!(stream.upstream_seq, Some(91));
+        assert_eq!(stream.session_id.as_deref(), Some("0"));
+
+        let legacy_cloud: CloudEnvelope = serde_json::from_value(json!({
+            "session_id": 1, "ts": 1, "type": "meta", "payload": {}
+        }))
+        .unwrap();
+        assert_eq!(legacy_cloud.protocol_version, "v1");
+        assert_eq!(legacy_cloud.schema_version, 1);
+        assert_eq!(legacy_cloud.upstream_seq, None);
+    }
+
+    #[test]
+    fn heartbeat_frames_are_optional_and_ping_pong_stay_frozen() {
+        let payload = kode_protocol::HeartbeatPayload { seq: 7, ts: 99 };
+        assert_eq!(
+            serde_json::to_value(AgentFrame::heartbeat(payload.clone())).unwrap(),
+            json!({"type": "heartbeat", "seq": 7, "ts": 99})
+        );
+        assert_eq!(
+            serde_json::to_value(ServerFrame::heartbeat(payload)).unwrap(),
+            json!({"type": "heartbeat", "seq": 7, "ts": 99})
+        );
+        assert_eq!(
+            serde_json::to_value(AgentFrame::Ping).unwrap(),
+            json!({"type": "ping"})
+        );
+        assert_eq!(
+            serde_json::to_value(ServerFrame::Pong).unwrap(),
+            json!({"type": "pong"})
+        );
+        assert_eq!(
+            serde_json::to_value(CloudEnvelope::from_heartbeat(kode_protocol::HeartbeatPayload {
+                seq: 7,
+                ts: 99
+            }))
+            .unwrap()["type"],
+            kode_protocol::STREAM_HEARTBEAT_EVENT
+        );
+        assert_eq!(
+            serde_json::to_value(CloudEnvelope::from_missed(kode_protocol::MissedPayload {
+                missed_count: 3,
+                snapshot_seq: 7,
+                reason: "retention_pruned".into(),
+                active_sessions: None,
+                snapshot: None,
+            }))
+            .unwrap()["payload"]["snapshot_seq"],
+            7
+        );
+    }
 
     #[test]
     fn server_frames_keep_the_sync_server_wire_tags() {
@@ -233,3 +400,13 @@ pub const SETUP_KIND_MEMORY_REVIEW: &str = "memory_review";
 pub const SETUP_KIND_MEMORY_SEARCH: &str = "memory_search";
 
 pub const SETUP_KIND_MEMORY_RECENT: &str = "memory_recent";
+
+pub const SETUP_KIND_BOT_WATCHES: &str = "bot_watches";
+
+pub const SETUP_KIND_BOT_TASKS_LIST: &str = "bot_tasks_list";
+
+pub const SETUP_KIND_BOT_TASKS_CHANGE: &str = "bot_tasks_change";
+
+pub const SETUP_KIND_SESSION_CURSOR_GET: &str = "session_cursor_get";
+
+pub const SETUP_KIND_SESSION_CURSOR_ADVANCE: &str = "session_cursor_advance";

@@ -9,17 +9,41 @@
     worktree_auto_cleanup?: boolean
     worktree_cleanup_ttl_hours?: number
     worktree_auto_prune?: boolean
+    session_lifecycle_enabled?: boolean
+    session_idle_minutes?: number
+    session_archive_retention_days?: number
+    session_max_children?: number
+    session_recent_days?: number
   }
+  type LifecycleNumberKey = 'session_idle_minutes' | 'session_archive_retention_days' | 'session_max_children' | 'session_recent_days'
+  type LifecycleField = { key: LifecycleNumberKey; min: number; max: number; fallback: number; label: string }
+  /** Bounds and defaults mirror `session_lifecycle::Policy::validate` / `Settings::default`. */
+  const LIFECYCLE_FIELDS: LifecycleField[] = [
+    { key: 'session_idle_minutes', min: 1, max: 10080, fallback: 1440, label: 'idleMinutes' },
+    { key: 'session_archive_retention_days', min: 1, max: 3650, fallback: 30, label: 'archiveRetentionDays' },
+    { key: 'session_max_children', min: 1, max: 64, fallback: 10, label: 'maxChildren' },
+    { key: 'session_recent_days', min: 1, max: 3650, fallback: 7, label: 'recentDays' },
+  ]
   let settings: Settings | null = $state(null)
   let rootDirDraft = $state('')
   let rootDirDirty = $state(false)
+  let lifecycleDrafts: Record<LifecycleNumberKey, string> = $state({
+    session_idle_minutes: '1440',
+    session_archive_retention_days: '30',
+    session_max_children: '10',
+    session_recent_days: '7',
+  })
+  let lifecycleDirty: Record<string, boolean> = $state({})
   let busy = $state(false), error = $state('')
   let revision = 0
   let outcomes: { backend: string; success: boolean; error?: string }[] = $state([])
-  const tr = (key: string) => { $currentLocale; return t(key) }
+  const tr = (key: string, params?: Parameters<typeof t>[1]) => { $currentLocale; return t(key, params) }
   function applyLoaded(next: Settings) {
     settings = next
     if (!rootDirDirty) rootDirDraft = next.worktree_root_dir ?? ''
+    for (const field of LIFECYCLE_FIELDS) {
+      if (!lifecycleDirty[field.key]) lifecycleDrafts[field.key] = String(next[field.key] ?? field.fallback)
+    }
   }
   async function refresh() {
     busy = true; error = ''
@@ -38,12 +62,29 @@
     } catch (e) { error = String(e) }
     finally { busy = false }
   }
-  async function toggle(key: 'messaging_enabled' | 'memory_enabled' | 'worktree_auto_cleanup' | 'worktree_auto_prune') {
+  async function toggle(key: 'messaging_enabled' | 'memory_enabled' | 'worktree_auto_cleanup' | 'worktree_auto_prune' | 'session_lifecycle_enabled') {
     if (!settings || busy) return
-    const current = key === 'worktree_auto_cleanup' || key === 'worktree_auto_prune'
+    const current = key === 'worktree_auto_cleanup' || key === 'worktree_auto_prune' || key === 'session_lifecycle_enabled'
       ? (settings[key] ?? true)
       : Boolean(settings[key])
     await patchSettings({ [key]: !current })
+  }
+  async function saveLifecycleNumber(field: LifecycleField) {
+    const raw = lifecycleDrafts[field.key].trim()
+    const value = Number(raw)
+    if (!raw || !Number.isInteger(value) || value < field.min || value > field.max) {
+      error = tr('settings.lifecycle.invalidValue', { min: field.min, max: field.max })
+      return
+    }
+    if (value === (settings?.[field.key] ?? field.fallback)) {
+      lifecycleDirty[field.key] = false
+      return
+    }
+    error = ''
+    await patchSettings({ [field.key]: value })
+    // Only drop the draft once the backend confirms the new value; a failed
+    // configure must not silently discard what the user typed.
+    if ((settings?.[field.key] ?? field.fallback) === value) lifecycleDirty[field.key] = false
   }
   async function saveRootDir(nextValue?: string) {
     const value = (nextValue ?? rootDirDraft).trim()
@@ -135,6 +176,40 @@
       </div>
     </div>
     <div class="setup">
+      <h3>{tr('settings.lifecycle.settingsTitle')}</h3>
+      <p class="description">{tr('settings.lifecycle.settingsDescription')}</p>
+      <div class="feature">
+        <div>
+          <h3 id="integration-session_lifecycle_enabled">{tr('settings.lifecycle.enabled')}</h3>
+          <p>{tr('settings.lifecycle.enabledDescription')}</p>
+        </div>
+        <button class="toggle" class:enabled={settings.session_lifecycle_enabled ?? true} type="button" role="switch" aria-checked={settings.session_lifecycle_enabled ?? true} aria-labelledby="integration-session_lifecycle_enabled" disabled={busy} onclick={() => toggle('session_lifecycle_enabled')}><span></span></button>
+      </div>
+      {#each LIFECYCLE_FIELDS as field (field.key)}
+        <div class="feature">
+          <div>
+            <h3 id={`integration-${field.key}`}>{tr(`settings.lifecycle.${field.label}`)}</h3>
+            <p>{tr(`settings.lifecycle.${field.label}Description`)}</p>
+            <p class="range">{tr('settings.lifecycle.range', { min: field.min, max: field.max, default: field.fallback })}</p>
+          </div>
+          <div class="number-row">
+            <input
+              class="number-input"
+              type="number"
+              min={field.min}
+              max={field.max}
+              step="1"
+              aria-labelledby={`integration-${field.key}`}
+              value={lifecycleDrafts[field.key]}
+              disabled={busy}
+              oninput={(e) => { lifecycleDrafts[field.key] = (e.currentTarget as HTMLInputElement).value; lifecycleDirty[field.key] = true }}
+            />
+            <button class="retry" type="button" disabled={busy || !lifecycleDirty[field.key]} onclick={() => saveLifecycleNumber(field)}>{tr('settings.lifecycle.save')}</button>
+          </div>
+        </div>
+      {/each}
+    </div>
+    <div class="setup">
       <h3>{tr('settings.integrations.agentAccess')}</h3>
       <p class="description">{tr('settings.integrations.agentAccessDescription')}</p>
       <button class="retry" type="button" disabled={busy} onclick={setupAgents}>{tr(busy ? 'settings.integrations.configuring' : 'settings.integrations.configureAgents')}</button>
@@ -163,6 +238,9 @@
   .feature.stack { flex-direction: column; align-items: stretch; gap: 12px; }
   .feature > div { min-width: 0; }
   .path-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .number-row { flex: none; display: flex; gap: 8px; align-items: center; }
+  .number-input { width: 82px; padding: 6px 10px; border: 1px solid var(--bd-default); border-radius: 6px; background: var(--bg-elevated); color: inherit; font-size: 13px; }
+  .feature p.range { margin-top: 6px; font-size: 12px; color: var(--fg-tertiary); }
   .path-input { flex: 1 1 280px; min-width: 0; padding: 6px 10px; border: 1px solid var(--bd-default); border-radius: 6px; background: var(--bg-elevated); color: inherit; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
   .ttl-select { flex: none; padding: 6px 10px; border: 1px solid var(--bd-default); border-radius: 6px; background: var(--bg-elevated); color: inherit; font-size: 13px; }
   h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; }

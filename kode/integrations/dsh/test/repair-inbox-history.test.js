@@ -6,14 +6,14 @@ import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createTestSession } from './session-fixture.js'
 import { encodeHistoryArtifact } from '../src/native-history.js'
 const run = promisify(execFile)
 test('maintenance repairs under writer lock, backs up log/cache, preserves input and is idempotent', async () => {
   const home = await mkdtemp(join(tmpdir(), 'kode-inbox-maintenance-')), id = 'session-inbox-fixture'
   const directory = join(home, 'sessions', 'workspace', id), path = join(directory, 'session.v4.jsonl.zstd')
   const cache = join(home, 'storages/session_projcache/sessions', id + '.json')
-  const session = Session.create(id), input = { id: 'pending', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Original input' }] }
+  const session = createTestSession(id), input = { id: 'pending', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Original input' }] }
   const events = ['next-turn', 'next-step'].map((target, seq) => ({ type: 'agent/inbox/spliced', seq, time: seq, data: { target, start: 0, removedCount: 0, inserted: [input] } }))
   events.push({ type: 'plugin:kode/model-fast', seq: events.length, time: 2, data: { provider: 'fixture', model: 'fixture', fast: true } })
   const original = encodeHistoryArtifact({ type: 'session', ...session.header }, events)

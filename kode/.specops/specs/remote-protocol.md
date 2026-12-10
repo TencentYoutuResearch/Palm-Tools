@@ -14,6 +14,8 @@ paths:
 
 # kode 远程协议(v1)
 
+> **L1/L2 权威声明**：本文只规范各自 L3 业务端点与鉴权模型；所有 L1/L2 公共信封（`StreamEnvelope`/`upstream_seq`）、握手（`ProtocolHello`）、流控（`stream.heartbeat` / `stream.missed` / `StreamTracker`）与 `after_seq` 历史补拉，一律以 [`.specops/specs/json-protocol-stack.md`](./json-protocol-stack.md) 与 `crates/kode-protocol` 为唯一权威。本文不重复、不覆盖这些公共契约，也不删改原有业务细节。
+
 > **目标读者**:Rust 桥(`apps/gui/src-tauri/src/bridge/`)与 Go server(`kode-server-go`)的实现者,以及 Flutter App(`kode-mobile`)的调用方。
 >
 > **本文是契约**。两端独立实现、互为黑盒,但都按本文实现。**任何不一致都是 bug**。
@@ -58,18 +60,65 @@ paths:
 - Rust 桥**不实现** `/login`(token 由 GUI 生成,直接 bearer)。
 - Go server 实现:配置文件 `username + password_hash` → 校验通过返回 JWT。`expires_at` 为 RFC3339 字符串或 `null`(永不过期)。
 
-### 3.2 SSH 工作区的共享后端配对
+### 3.2 SSH 主机记录与共享后端部署
 
-GUI 与 DSH 的 SSH 部署统一调用 Kode 服务的 `--bootstrap-workbench` 入口，
-使用远端 `kode/workbench-connection.json` 发现服务并完成双向 peer 注册。
-既有 GUI endpoint 首次访问工作区时也执行该配对。
-`--upgrade` 在核验进程启动参数后升级共享服务，保留数据库路径和 node identity。
+GUI 与 DSH 只是前端，底层共用 `crates/kode-bridge` 的 `remote_hosts` 核心。
+远端只有一个权威服务：`~/.config/kode/bin/kode --kode-workbench-server`，
+由 `--bootstrap-workbench [--upgrade]` 安装/升级（动态端口，写入远端
+`~/.config/kode/workbench-connection.json`）。不再部署旧的 `kode headless`/9870
+服务，也不把远端 admin token 交给本地前端。
+
+**统一主机记录**以 `node_id` 为主键，落盘在
+`~/.config/kode/unified-hosts.json`（0600、临时文件 + rename 原子写）：
+`display_name`、`ssh{host,port,config_file,use_config_port}`、`remote_port`、
+`aliases`、`services{dsh_web{remote_port,token},attachment_dir}`。
+`node_directory` 的显示名和旧 id 解析都来自这里。凭据按用途分开：link_token
+只存 `managed-peers` 文档（节点代理凭据），dsh web token 只存
+`services.dsh_web.token`，401 回退用的旧 endpoint token 仅作内部标记且不下发。
+
+一次性、幂等的迁移：GUI `state.json` 的 `endpoints`、dsh 的 `ssh-hosts` 文档
+和 hub peer 按 `(host,port)` 合并成一条记录，旧 id 登记为 aliases；迁移状态
+写在同一文件里，完成后运行时不再读写旧文档（旧文档保留不删除）。
+
+**管理端 API**（仅 bridge 管理员 bearer；peer link_token 一律 401）：
+- `GET /api/v1/hosts`、`POST /api/v1/hosts`、
+  `GET|PATCH|DELETE /api/v1/hosts/:node`；
+- `POST /api/v1/hosts/deploy` 创建作业，`GET /api/v1/hosts/deploy/:id` 查进度，
+  `POST /api/v1/hosts/deploy/:id/cancel` 取消。作业步骤固定为
+  `probe → package → upload → bootstrap → register_peer → save_host`；
+  重复部署即 `--upgrade`，不新建记录；
+- `POST /api/v1/hosts/:node/exec`（stdin 用 `stdin_base64`）、
+  `POST /api/v1/hosts/:node/upload`（`local_path` 或 `content_base64`）、
+  `POST /api/v1/hosts/ops/:id/cancel`：只允许管理员、只作用于已登记 node，
+  请求体不接受任意 host/port/config，支持超时与取消，日志不带 token；
+- `POST /api/v1/hosts/migrate` 供前端推送一次性迁移输入。
+
+SSH 参数（`BatchMode=yes`、`StrictHostKeyChecking=accept-new`、
+`ConnectTimeout=8`、`ServerAliveInterval=15`、`ServerAliveCountMax=3`、
+`-F config_file`、`-p/-P`、`use_config_port`）只在
+`crates/kode-bridge/src/remote_hosts/ssh.rs` 定义一次；隧道、远程执行、上传
+都从同一处构造。dsh 专属的「安装远端 dsh web」只通过上面的 exec/upload
+原语完成，并把 `services.dsh_web` 写回统一记录。
+
+安装时 `--agent-authority` 在执行节点记录已配对的控制端。节点自报
+`agent_configuration_authority: true`；管理员可读取 `/workbench/agent-authority`
+核对控制端的 node ID。已登记的执行节点不接受 Agent 配置写入。新会话通过协商的
+`agent_configuration_v1` peer 能力读取最新的 Agent ID、默认 Agent 和模型偏好。
+投影不含本机环境变量、会话绑定或本机 MCP 安装配置；远端按命令名查找本机安装的 CLI。
+控制端不可达时新会话报错；已有会话使用执行节点保存的绑定，不回读旧 Agent 配置。
+`/workbench/agent-bindings` 仅供管理员读取或更新执行节点自己的绑定，写入带期望版本。
+SSH GUI 创建终端会话时携带 `agent_authority_node_id`，不匹配时返回 409。
 
 `GET /api/v1/messaging/workbench/peers` 返回管理员可见的 `{"peers":[...]}`，
 包括重连所需的 peer 配置和 link token。仅管理员 bearer 可读取，普通会话凭据返回 403。
 写入仍通过 `POST /api/v1/messaging/workbench/peers`，重复的相同配置保持幂等。
+删除主机时 peer、记录与附属信息一起删除。
 `GET /api/v1/messaging/workbench/workspaces/hosts` 的 host 行新增 `ssh_port`，
 与 `ssh_host` 一起区分 SSH 账号及端口。旧客户端可忽略该字段。
+
+GUI 远端会话统一经本机 bridge 的 `/api/v1/nodes/:node/...` 代理（以及
+`/api/v1/nodes/:node/ws` 的 PTY WebSocket 代理），带 `x-kode-node` 与 peer
+link_token；401 时回退旧 endpoint 凭据的能力保留到迁移稳定后再评估。
 
 ## 4. REST 端点
 
@@ -451,7 +500,10 @@ WS 是**只读的**(server → client)。客户端要写数据走 REST `POST /in
 }
 ```
 
-`protocol_features` 是新端点的能力探测数组。客户端用来决定是否启用对应 UI。空数组 / 字段缺失视为只支持 v1 基础端点。`"sessions.history"` 表示 server 支持 §4.12 的历史 session 列表端点;`"memory"` 表示 server 支持 §4.13-4.15 的 memory 审核端点。
+`protocol_features` 是新端点的能力探测数组。客户端用来决定是否启用对应 UI。空数组 / 字段缺失视为只支持 v1 基础端点。`"sessions.history"` 表示 server 支持 §4.12 的历史 session 列表端点;`"memory"` 表示 server 支持 §4.13-4.15 的 memory 审核端点;统一
+`--kode-workbench-server` 与旧 headless 路由集合相同(都由
+`build_router_with_pairings` 组装),dsh 的 `/api/v1/messaging/memory/*` 工具
+端点也由同一服务提供。
 
 #### `session.created` / `session.updated` / `session.exited`
 payload 同 4.1 的 session 对象。`session.exited` 多带 `exit_code: number | null`。
@@ -560,9 +612,20 @@ REST 一律 JSON:
 
 ## 7. 部署假设
 
-- **Rust 桥**:监听 `127.0.0.1:9870`,只做联调用;**不**直接面向公网,公网走 Tailscale 反代到桌面。
-- **Go server**:监听 `0.0.0.0:9870`,容器化;HTTPS 由前置 caddy 解决。
-- 端口 9870 是默认值,两端都从环境变量 `KODE_BRIDGE_PORT` 覆盖。
+- **统一服务**:远端 `~/.config/kode/bin/kode --kode-workbench-server`,
+  监听 `127.0.0.1` 的动态端口(由 `--bootstrap-workbench` 写入
+  `workbench-connection.json`),只做 loopback;跨节点访问一律经本机 bridge
+  的 `/api/v1/nodes/:node/...` 代理。旧的 `kode headless`/9870/systemd
+  `kode-bridge.service` 已停用,`9870` 不再是部署目标。
+- **本机 bridge**:默认 `127.0.0.1:47870`,`KODE_BRIDGE_PORT` / `KODE_BRIDGE_BIND`
+  覆盖;`/api/v1/hosts*` 管理面只接受管理员 bearer。
+- **Go server**(历史实现):`0.0.0.0:9870` + caddy 的假设仅适用于旧协议文档
+  描述的联调环境;新部署流程不依赖它。
+- 统一服务启动时把 `KODE_MEMORY_ROOT` 固定为 `~/.kode-memory`(或继承显式
+  配置),vault 在启动时打开,因此 §4.13-4.15 的 memory 审核接口、
+  `memory.pending` 事件与 `/api/v1/host/status` 计数都由它提供;
+  部署作业在 `--bootstrap-workbench` 之后调用 `--kode-setup-memory-mcp`
+  刷新远端 Agent 的 `memory_propose` 通道。
 
 ## 8. 未决事项
 
@@ -619,6 +682,23 @@ its existing administrator bearer; session-scoped agent credentials receive 403.
   operation is never automatically re-executed with another identity. Source
   history is preserved. Tools, hidden reasoning and peer-originated input are
   excluded; attachments are not transferred.
+- `POST /api/v1/messaging/workbench/handoff/history` accepts the same identity
+  fields and `history: {cwd, title, transcript, truncated}` for DSH to DSH
+  handoffs. The authenticated Host reads the source conversation without
+  resuming its Agent, then sends up to 48,000 UTF-8 bytes of recent user and
+  assistant text, reserving room for the latest user request. The target drafts
+  a brief and continues in the same workspace.
+  Both transcript routes share a request identity and keep the first snapshot
+  on retries. A legacy DSH creation receipt can be recovered from its published
+  session when the deterministic ID, workspace and Agent match. The response
+  includes `existingConversation: true` if that session already has activity
+  and did not need a new prompt.
+- `GET /api/v1/messaging/workbench/handoff/pending?source_session_id=…&cwd=…`
+  lists pending DSH handoff identities and target names for the source. `POST`
+  to `/api/v1/messaging/workbench/handoff/retry` with
+  `{source:{source_session_id,cwd},request_id}` retries the stored request using
+  the same target, model, context and input identity. The Host can do this
+  without starting the source Agent or reading its history again.
 - `POST /api/v1/messaging/workbench/handoff/skill` accepts the same fields
   and a required nonblank Markdown `brief` of up to 12,000 UTF-8 bytes.
   DSH runs the bundled handoff skill in the source session before calling this
@@ -656,6 +736,9 @@ archive and unarchive operations retain the original runtime identity.
 `timeline` 为按查看者时区聚合的 `{date, rows}` 数组，rows 保留 backend/model 及输入、输出、缓存、总量。today 按小时（YYYY-MM-DDTHH:00）、month 按日、all 按月，从相应范围起点截至现在；缺失桶由客户端补零。daily 同样仅包含所选范围，不固定截断为 84 天。Agent/model 多选在客户端按 rows 的对应维度聚合，同时过滤图、活跃度及明细；不把未知时间的记录猜配到某一天。
 
 `GET/POST /api/v1/messaging/integrations` 新增持久化布尔项 `auto_resume_interrupted`，默认 true，旧配置缺失字段时采用默认值。修改仍要求 owner/admin 身份。DSH Host 独立保存上次运行中的会话 ID（非打开的 tab），启动时以冷查询核对最后一轮是否未闭合或因 disposed 中断，忽略已完成、用户停止、错误、归档及已有活动的会话，使用 SessionController 恢复原 Agent/模型/权限并排入一个续接输入。已有待处理输入直接恢复而不重复插入。主动停止用 ignorable plugin record 标识，关闭开关会清除此前候选；不自动接受权限请求。
+
+`GET/POST /api/v1/messaging/integrations` 支持 `delegation_trigger_prompt`：缺省或空白采用内置规则，自定义规则最多 2000 个 Unicode 码点，写入仍需 owner/admin。GET 返回 `default_delegation_trigger_prompt`，供设置页显示默认文案。DSH 在新一轮直接用户任务和用户插入到运行中轮次的指令中读取当前规则；子会话中继任务、回复、内部续跑及命令不触发。DSH 与终端 MCP 的 `kode_sessions_list` 均以 `delegationTrigger.prompt` 返回当前生效规则。
+登记了 Agent 配置控制端的 SSH Host 通过已协商的 `delegation_configuration_v1` 从控制端实时读取此规则和 `delegation-roles`；职责按 revision 分页，不接受在 SSH Host 上改写两项设置。控制端不可达时不使用执行节点的旧规则或职责，其余主机集成设置仍可读取。
 
 
 ### Session 通信的有界模型读取

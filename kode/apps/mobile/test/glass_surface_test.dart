@@ -49,6 +49,7 @@ class PreviewApi extends ApiClient {
     int id, {
     int? fromMs,
     int? limit,
+    int? afterSeq,
   }) async => [
     Envelope(
       protocolVersion: 'v1',

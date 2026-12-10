@@ -1,8 +1,10 @@
 <p align="center">
-  <img src="kode/apps/gui/src-tauri/icons/icon.png" alt="kode app icon" width="112" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="kode/docs/images/kode-brand-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="kode/docs/images/kode-brand-light.svg" />
+    <img src="kode/docs/images/kode-brand-dark.svg" alt="KODE. HARNESS" width="440" />
+  </picture>
 </p>
-
-<h1 align="center">kode</h1>
 
 <p align="center">
   <em>Named after <strong>Kill la Code</strong> — a nod to <strong>Kill la Kill</strong>.</em>

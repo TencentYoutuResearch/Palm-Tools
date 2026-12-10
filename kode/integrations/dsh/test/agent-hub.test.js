@@ -40,13 +40,33 @@ test('publications retain provenance for backend filtering and exclude hidden re
   const assistant = projectSessionEvent({ seq: 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Visible' }, { type: 'reasoning', text: 'Hidden' }] } } })[0]
   assert.equal(assistant.payload.text, 'Visible')
 })
-test('HTTP adapter authenticates owners and delegates shared operations to the backend after publishing history', async t => {
+test('HTTP adapter authenticates owners and migrates a cold session without starting its Agent', async t => {
   const calls = [], events = [{ type: 'plugin:kode/goal-state', data: { goal: { objective: 'durable', status: 'paused' } } }]
-  let publishConflict = false
-  let handler, resumed = 0, closed = 0, published = false; const controlled = []
-  const backend = { call: async (path, input) => { calls.push({ path, input }); if (path.includes('/workbench/handoff')) { assert.equal(published, true); return { sessionId: 'target' } } return { sources: [], keepAwake: false, power: { active: false } } }, asset: async path => { calls.push({ path }); return { contentType: 'image/png', body: Buffer.from([0x89, 0x50, 0x4e, 0x47]) } } }
+  let sourceAvailable = false, legacyBackend = false
+  let handler, resumed = 0, reads = 0, closed = 0; const controlled = []
+  const migrationPath = '/api/v1/messaging/workbench/handoff/history'
+  const backend = { call: async (path, input) => {
+    calls.push({ path, input })
+    if (path === migrationPath && legacyBackend) throw Object.assign(new Error('Missing history route'), { status: 404 })
+    if (path.startsWith('/api/v1/messaging/workbench/handoff/pending?')) return { pending: [{ requestId: 'old-request', targetName: 'Claude' }] }
+    if (path.includes('/workbench/handoff')) return { sessionId: 'target' }
+    return { sources: [], keepAwake: false, power: { active: false } }
+  }, asset: async path => { calls.push({ path }); return { contentType: 'image/png', body: Buffer.from([0x89, 0x50, 0x4e, 0x47]) } } }
   const hub = new ExtensionHub(backend)
   const brief = '# Goal\nResume verification on the current branch.'
+  const human = text => ({ id: 'prompt', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] })
+  const cold = [
+    { seq: 0, type: 'user/message', data: human('Cleared context') },
+    { seq: 1, type: 'user/message', data: { ...human(''), source: { kind: 'kode-session-clear' } } },
+    { seq: 2, type: 'turn/start' },
+    { seq: 3, type: 'user/message', data: human('Replaced context') },
+    { seq: 4, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Replaced answer' }] } } },
+    { seq: 5, type: 'turn/start' },
+    { seq: 6, type: 'user/message', surfaceOp: { op: 'replace', startSeq: 3, endSeq: 4 }, data: { ...human('Current task'), id: 'history-edit-3-' + 'a'.repeat(64) } },
+    { seq: 7, type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: 'Hidden context' }, { type: 'text', text: 'Current answer' }] } } },
+    { seq: 8, type: 'user/message', data: { ...human('Private peer context'), source: { kind: 'agent-message' } } },
+    { seq: 9, type: 'tool/result', data: { content: [{ type: 'text', text: 'Tool payload' }] } },
+  ]
   let generations = 0, activity = Promise.resolve(), reply = brief
   const agent = {
     id: 'source', status: 'idle', session: { snapshotEvents: () => events },
@@ -68,9 +88,11 @@ test('HTTP adapter authenticates owners and delegates shared operations to the b
     webServer: { register: route => { handler = route.handler; return () => {} } },
     connection: { admit: req => req.headers['x-role'] === 'owner' ? { peer: { principal: { kind: 'owner' } } } : { rejection: 401 } },
     agents: { get: () => null }, get: name => ({
-      sessionController: { list: async () => ({ items: [{ sessionId: 'source', cwd: tmpdir() }] }), resolveAgent: async () => { resumed++; return { agent } } },
+      sessionController: { list: async () => ({ items: [{ sessionId: 'source', cwd: tmpdir(), title: 'Cold source' }] }),
+        inspect: async id => { assert.equal(id, 'source'); reads++; return { header: { cwd: tmpdir() }, events: cold } },
+        resolveAgent: async () => { resumed++; return sourceAvailable ? { agent } : { error: { message: 'Source CLI unavailable' } } } },
       sessionPersistence: { open: async () => ({ read: async () => ({ events }), close: async () => { closed++ } }) },
-      kodeRuntimeBridge: { publish: async () => { if (publishConflict) throw new Error("Another Host already owns this runtime; stop it before reconnecting"); published = true } },
+      kodeRuntimeBridge: { publish: async () => assert.fail('handoff must not publish the full session directory') },
     })[name],
   }
   const service = { hasRuntime: () => true, profiles: { binding: () => ({ profile: { type: 'codex' } }), list: () => [{ id: 'target-agent', type: 'claude' }] }, adapter: { catalogs: new Map(), live: new Map([['source', { goal() {} }]]), controlGoal: async (_agent, input) => { controlled.push(input) } } }
@@ -84,10 +106,38 @@ test('HTTP adapter authenticates owners and delegates shared operations to the b
   assert.equal((await request({ action: 'unknown' })).status, 400)
   assert.equal((await request({ action: 'sync-source', id: 'team' })).status, 200)
   assert.deepEqual(calls.at(-1), { path: HUB_PATH, input: { action: 'sync-source', id: 'team' } })
-  assert.equal((await request({ action: 'handoff', sessionId: 'source', profileId: 'target-agent', requestId: 'fixture-request' })).status, 200)
-  assert.deepEqual(calls.at(-1), { path: '/api/v1/messaging/workbench/handoff', input: { source_session_id: 'source', source_runtime: 'dsh', profile_id: 'target-agent', target_runtime: 'dsh', request_id: 'fixture-request' } })
+  const migrate = { action: 'handoff', sessionId: 'source', profileId: 'target-agent', requestId: 'fixture-request' }
+  const identity = { source_session_id: 'source', source_runtime: 'dsh', profile_id: 'target-agent', target_runtime: 'dsh', request_id: 'fixture-request' }
+  assert.deepEqual(await (await request({ action: 'handoff-pending', sessionId: 'source' })).json(), { pending: [{ requestId: 'old-request', targetName: 'Claude' }] })
+  const query = new URLSearchParams(calls.at(-1).path.split('?')[1])
+  assert.equal(query.get('source_session_id'), 'source')
+  assert.equal(query.get('cwd'), tmpdir())
+  const retried = await request({ action: 'handoff-retry', sessionId: 'source', requestId: 'old-request' })
+  assert.equal(retried.status, 200)
+  assert.deepEqual(calls.at(-1), { path: '/api/v1/messaging/workbench/handoff/retry', input: { source: { source_session_id: 'source', cwd: tmpdir() }, request_id: 'old-request' } })
+  assert.equal(reads, 0); assert.equal(resumed, 0)
+  assert.equal((await request(migrate)).status, 200)
+  assert.deepEqual(calls.at(-1), { path: migrationPath, input: { ...identity,
+    history: { cwd: tmpdir(), title: 'Cold source', transcript: 'USER: Current task\n\nASSISTANT: Current answer', truncated: false } } })
+  const huge = '界😀'.repeat(12000)
+  cold.push({ seq: 10, type: 'user/message', data: human(huge + ' Latest task') })
+  assert.equal((await request({ ...migrate, requestId: 'long-history' })).status, 200)
+  const bounded = calls.at(-1).input.history
+  assert.equal(bounded.truncated, true)
+  assert.ok(Buffer.byteLength(bounded.transcript) <= 48000)
+  assert.match(bounded.transcript, /^USER: [界😀]+ Latest task$/u)
+  cold.push({ seq: 11, type: 'user/message', data: human('The user asked to keep going') },
+    { seq: 12, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: huge + ' Last response' }] } } })
+  assert.equal((await request({ ...migrate, requestId: 'long-answer' })).status, 200)
+  const tail = calls.at(-1).input.history
+  assert.ok(Buffer.byteLength(tail.transcript) <= 48000)
+  assert.match(tail.transcript, /^USER: The user asked to keep going\n\nASSISTANT: [界😀]+ Last response$/u)
+  legacyBackend = true
+  assert.equal((await request(migrate)).status, 404)
+  assert.equal(calls.at(-1).path, migrationPath)
   const response = await request(undefined, '?session_id=source')
   assert.equal((await response.json()).goal.objective, 'durable'); assert.equal(resumed, 0); assert.equal(closed, 1)
+  sourceAvailable = true
   assert.equal((await request({ action: 'goal', sessionId: 'source', command: 'pause' })).status, 200)
   assert.deepEqual(controlled, ['pause']); assert.equal(resumed, 1)
   assert.equal((await request({ action: 'goal', sessionId: 'source', command: 'x'.repeat(4001) })).status, 400)
@@ -121,7 +171,6 @@ test('HTTP adapter authenticates owners and delegates shared operations to the b
   const last = calls.at(-1)
   assert.equal(last.path, '/api/v1/messaging/workbench/handoff/skill')
   assert.equal(last.input.brief, brief)
-  publishConflict = true
   assert.equal((await request({ ...skill, model: 'fixture', reasoningEffort: 'high' })).status, 200)
   assert.equal(calls.at(-1).input.reasoning_effort, 'high')
   assert.equal(calls.at(-1).input.source_cwd, tmpdir())

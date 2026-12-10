@@ -147,6 +147,8 @@ export interface SessionMeta {
   id: SessionId
   model?: string
   title?: string
+  native_title?: boolean
+  title_pinned?: boolean
   /// jsonl 上报的真实 session uuid。codebuddy /clear 会切换到新 uuid。
   session_id?: string | null
   tokens_reset?: boolean
@@ -248,8 +250,8 @@ export interface ModelUsageSnapshot {
 
 export const modelUsageIpc = {
   quota: (force = false) => invoke<BackendQuotaSnapshot>("model_quota_snapshot", { force }),
-  snapshot: (period: ModelUsagePeriod) =>
-    invoke<ModelUsageSnapshot>('model_usage_snapshot', { period }),
+  snapshot: (period: ModelUsagePeriod, sinceMs?: number, untilMs?: number) =>
+    invoke<ModelUsageSnapshot>('model_usage_snapshot', { period, sinceMs, untilMs }),
 }
 
 export interface ModelMonitorLayout {
@@ -351,6 +353,7 @@ export const ipc = {
     term_theme?: 'light' | 'dark' | null,
     transport_kind?: 'acp' | 'pty' | 'runtime' | null,
     system_prompt?: string | null,
+    autoName = false,
   ) =>
     invoke<SpawnedSession>('spawn_session', {
       backendKey: backend_key,
@@ -366,6 +369,7 @@ export const ipc = {
       termTheme: term_theme ?? null,
       transportKind: transport_kind ?? null,
       systemPrompt: system_prompt ?? null,
+      autoName,
     }),
   /// 写入 PTY。**按 endpoint 自动分流**:
   ///   - Local → sync command `write_input`(顺序保证,见 commands.rs 注释)
@@ -385,8 +389,8 @@ export const ipc = {
     invoke<void>('resize_session', { id, cols, rows, endpointId: endpoint_id ?? null }),
   killSession: (id: SessionId, endpoint_id?: EndpointId | null) =>
     invoke<void>('kill_session', { id, endpointId: endpoint_id ?? null }),
-  setTitle: (id: SessionId, title: string) =>
-    invoke<void>('set_title', { id, title }),
+  setTitle: (id: SessionId, title: string, endpointId?: EndpointId | null) =>
+    invoke<void>('set_title', { id, title, endpointId: endpointId ?? null }),
   /**
    * 订阅高频字节流 —— 用 Tauri 2 的 Channel<Vec<u8>>(直接 typed array,无 base64 开销)。
    * 后端原子返回订阅前积累的原始 PTY 字节并安装 channel。channel 可能在 invoke
@@ -864,6 +868,8 @@ export interface RemoteBackendInfo {
   supports_cwd: boolean
   default_cwd: string | null
   model_flag?: string | null
+  default_model?: string | null
+  is_default?: boolean
   /// 远端 server 报告的 enabled 状态。**旧 server 不返回该字段** →
   /// 前端语义「缺失视为开启」,因此读时用 `b.enabled !== false`。
   enabled?: boolean
@@ -980,13 +986,11 @@ export interface DeployReq {
   ssh_host: string
   display_name?: string
   ssh_port: number
-  remote_port: number
 }
 
-/// 后端 `deploy::DeployResult` 镜像。
+/// 后端 `deploy::DeployResult` 镜像。远端 admin token 不下发给 GUI。
 export interface DeployResult {
   endpoint_id: string
-  bridge_token: string
   endpoint_created: boolean
 }
 

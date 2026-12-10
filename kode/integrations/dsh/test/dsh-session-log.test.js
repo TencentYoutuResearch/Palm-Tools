@@ -9,12 +9,15 @@ import { AgentProfiles } from '../src/agent-profiles.js'
 import { AgentRuntimeAdapter, profileRoute } from '../src/agent-runtime.js'
 const modules = process.env.KODE_TEST_DSH_NODE_MODULES
 for (const type of ['codex', 'cursor', 'custom']) test(`${type} tool activity forms a complete dsh log that its released reader can restore`, { skip: !modules }, async () => {
-  const { Session, KNOWN_SESSION_EVENT_TYPES, appendPluginRecord } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session/lib/index.js')))
+  const { KNOWN_SESSION_EVENT_TYPES, buildSessionHeader, checkSessionLog } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session/lib/index.js')))
+  const { ArraySessionData } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session-data/lib/index.js')))
+  const { Session, appendPluginRecord } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session-store/lib/index.js')))
+  const makeSession = (id, seed, header, inherited = 0) => Session.fromData(new ArraySessionData(checkSessionLog(id, header ?? buildSessionHeader(id), seed, inherited, 'snapshot')), { mode: 'create' })
   const { assertReleasedV4Relationships } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh-session-format-v3-to-v4/lib/index.js')))
   const root = await mkdtemp(join(tmpdir(), 'kode-dsh-log-'))
   const model = type === 'codex' ? 'fixture' : 'fixture-fast'
   const profiles = await new AgentProfiles(join(root, 'agents.json')).open([{ id: 'codex', name: 'Protocol fixture', type, executable: process.execPath, args: [fileURLToPath(new URL(type === 'codex' ? './fixture-codex-server.js' : './fixture-acp-server.js', import.meta.url))] }])
-  const raw = Session.create('native-tool-log'), events = []
+  const raw = makeSession('native-tool-log'), events = []
   let notify
   const session = { header: raw.header, append: (...args) => { const event = raw.append(...args); events.push(event); notify?.(session, event); return event }, requestHeader: () => raw.requestHeader() }
   const user = { id: 'input-one', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'TOOL read directory' }] }
@@ -43,7 +46,7 @@ for (const type of ['codex', 'cursor', 'custom']) test(`${type} tool activity fo
     session.append('step/end', { turn, step: 1 }); session.append('turn/end', { turn, reason: { kind: 'completed' } })
     const artifact = { header: raw.header, inheritedEventCount: 0, events }
     assert.doesNotThrow(() => assertReleasedV4Relationships(artifact, KNOWN_SESSION_EVENT_TYPES))
-    assert.doesNotThrow(() => Session.create(raw.id, events, raw.header, 0))
+    assert.doesNotThrow(() => makeSession(raw.id, events, raw.header, 0))
     const ids = events.filter(e => e.type === 'tool/call').map(e => e.data.callId)
     assert.equal(ids.length, 3)
     assert.equal(new Set(ids).size, 3, 'a restarted native process may reuse native call IDs')

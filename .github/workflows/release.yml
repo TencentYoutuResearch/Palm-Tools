@@ -342,6 +342,20 @@ jobs:
           fi
           bash deploy/build-macos-ci.sh
 
+      - name: Verify DMG Finder layout resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(kode/target/release/bundle/dmg/*.dmg)
+          [[ ${#dmgs[@]} -eq 1 ]]
+          mount_dir=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount_dir" "${dmgs[0]}"
+          trap 'hdiutil detach "$mount_dir"; rmdir "$mount_dir"' EXIT
+          test -s "$mount_dir/.DS_Store"
+          cmp kode/apps/gui/src-tauri/dmg/background.png "$mount_dir/.background/background.png"
+          [[ $(readlink "$mount_dir/Applications") == /Applications ]]
+
       - name: Verify complete app signature
         run: |
           codesign --verify --deep --strict --verbose=2 kode/target/release/bundle/macos/kode.app

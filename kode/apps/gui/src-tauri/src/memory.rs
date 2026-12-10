@@ -1020,92 +1020,25 @@ pub fn try_open() -> Option<Arc<MemoryHandle>> {
 
 // ============== Phase 10.18:远端 memory 审核(通过 REST 调远端 server) ==============
 
-/// 从 PersistedEndpoint 解析 base_url + token + SSH 隧道,构建 reqwest client。
-/// 复用 endpoints::endpoint_fs_list 的隧道模式。
-async fn remote_memory_client(
+/// GUI 是前端:远端 memory 审核一律经本机 bridge 的 node 代理,
+/// 用本机 admin token,不持有远端 token、也不起 SSH 隧道。
+async fn remote_memory_get(
     endpoint_id: &str,
-) -> Result<
-    (
-        reqwest::Client,
-        String,
-        Option<crate::transport::ssh_tunnel::SshTunnel>,
-    ),
-    String,
-> {
-    let persisted = crate::persistence::load();
-    let ep = persisted
-        .endpoints
-        .unwrap_or_default()
-        .into_iter()
-        .find(|e| e.id == endpoint_id)
-        .ok_or_else(|| format!("endpoint '{endpoint_id}' not found"))?;
-
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|e| format!("client build failed: {e}"))?;
-
-    let mut tunnel_guard: Option<crate::transport::ssh_tunnel::SshTunnel> = None;
-    let base = if ep.ssh_host.trim().is_empty() {
-        ep.base_url.trim_end_matches('/').to_string()
-    } else {
-        let host = ep.ssh_host.clone();
-        let ssh_port = ep.ssh_port;
-        let remote_port = if ep.ssh_remote_port == 0 {
-            9870
-        } else {
-            ep.ssh_remote_port
-        };
-        let t = tokio::task::spawn_blocking(move || {
-            crate::transport::ssh_tunnel::SshTunnel::spawn(&host, ssh_port, remote_port)
-        })
+    path: &str,
+    query: &[(&str, &str)],
+) -> Result<serde_json::Value, String> {
+    crate::hosts_client::node_send(reqwest::Method::GET, endpoint_id, path, query, None)
         .await
-        .map_err(|e| format!("ssh tunnel task: {e}"))?
-        .map_err(|e| format!("ssh tunnel failed: {e}"))?;
-        let local = format!("http://127.0.0.1:{}", t.local_port);
-        tunnel_guard = Some(t);
-        local
-    };
-
-    Ok((http, base, tunnel_guard))
+        .map_err(|e| format!("memory request: {e}"))
 }
 
-/// 远端 pending 列表。
 #[tauri::command]
 pub async fn memory_list_pending_remote(endpoint_id: String) -> Result<Vec<PendingDto>, String> {
-    let (http, base, _tunnel) = remote_memory_client(&endpoint_id).await?;
-    let resp = http
-        .get(format!("{base}/api/v1/memory/pending"))
-        .bearer_auth(
-            &crate::persistence::load()
-                .endpoints
-                .unwrap_or_default()
-                .into_iter()
-                .find(|e| e.id == endpoint_id)
-                .map(|e| e.token)
-                .unwrap_or_default(),
-        )
-        .send()
-        .await
-        .map_err(|e| format!("memory pending request: {e}"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let detail = resp.text().await.unwrap_or_default();
-        return Err(format!("memory pending {status}: {detail}"));
-    }
-    let body: serde_json::Value = resp.json().await.map_err(|e| format!("decode: {e}"))?;
-    let arr = body
-        .get("pending")
-        .and_then(|v| v.as_array())
+    let body = remote_memory_get(&endpoint_id, "/api/v1/memory/pending", &[]).await?;
+    let arr = body.get("pending").and_then(|v| v.as_array())
         .ok_or_else(|| "missing 'pending' array".to_string())?;
-    let mut out = Vec::new();
-    for item in arr {
-        let dto: PendingDto = serde_json::from_value(item.clone())
-            .map_err(|e| format!("pending item decode: {e}"))?;
-        out.push(dto);
-    }
-    Ok(out)
+    arr.iter().map(|item| serde_json::from_value(item.clone())
+        .map_err(|e| format!("pending item decode: {e}"))).collect()
 }
 
 /// 远端审核。
@@ -1119,47 +1052,23 @@ pub async fn memory_review_remote(
     id: String,
     verdict: VerdictDto,
 ) -> Result<ReviewResult, String> {
-    let (http, base, _tunnel) = remote_memory_client(&endpoint_id).await?;
-    let token = crate::persistence::load()
-        .endpoints
-        .unwrap_or_default()
-        .into_iter()
-        .find(|e| e.id == endpoint_id)
-        .map(|e| e.token)
-        .unwrap_or_default();
-    // Bridge 的 review 契约是 { "verdict": { "kind": ... } }。本地 Tauri
-    // command 直接接收 verdict 参数,两层入口的 JSON 形状并不相同。
     let body = remote_review_body(&verdict).map_err(|e| e.to_string())?;
-    let resp = http
-        .post(format!("{base}/api/v1/memory/pending/{id}/review"))
-        .bearer_auth(&token)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("memory review request: {e}"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let detail = resp.text().await.unwrap_or_default();
-        return Err(format!("memory review {status}: {detail}"));
-    }
-    let v: serde_json::Value = resp.json().await.map_err(|e| format!("decode: {e}"))?;
-    let outcome = v
-        .get("outcome")
-        .and_then(|x| x.as_str())
-        .unwrap_or("unknown")
-        .to_string();
-    let author_energy = v
-        .get("author_energy")
-        .and_then(|x| x.as_f64())
-        .unwrap_or(0.0) as f32;
+    let v = crate::hosts_client::node_send(
+        reqwest::Method::POST,
+        &endpoint_id,
+        &format!("/api/v1/memory/pending/{id}/review"),
+        &[],
+        Some(body),
+    )
+    .await
+    .map_err(|e| format!("memory review request: {e}"))?;
     Ok(ReviewResult {
-        outcome,
-        author_energy,
-        remaining_pending: 0, // 远端不跟踪
+        outcome: v.get("outcome").and_then(|x| x.as_str()).unwrap_or("unknown").to_string(),
+        author_energy: v.get("author_energy").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        remaining_pending: 0,
     })
 }
 
-/// 远端搜索。
 #[tauri::command]
 pub async fn memory_search_remote(
     endpoint_id: String,
@@ -1167,40 +1076,12 @@ pub async fn memory_search_remote(
     scope: Option<String>,
     top_k: Option<usize>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let (http, base, _tunnel) = remote_memory_client(&endpoint_id).await?;
-    let token = crate::persistence::load()
-        .endpoints
-        .unwrap_or_default()
-        .into_iter()
-        .find(|e| e.id == endpoint_id)
-        .map(|e| e.token)
-        .unwrap_or_default();
-    let mut req = http
-        .get(format!("{base}/api/v1/memory/search"))
-        .bearer_auth(&token)
-        .query(&[("q", query.as_str())]);
-    if let Some(s) = &scope {
-        req = req.query(&[("scope", s.as_str())]);
-    }
-    if let Some(k) = top_k {
-        req = req.query(&[("top_k", k.to_string().as_str())]);
-    }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("memory search request: {e}"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let detail = resp.text().await.unwrap_or_default();
-        return Err(format!("memory search {status}: {detail}"));
-    }
-    let body: serde_json::Value = resp.json().await.map_err(|e| format!("decode: {e}"))?;
-    let hits = body
-        .get("hits")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    Ok(hits)
+    let mut params: Vec<(&str, String)> = vec![("q", query)];
+    if let Some(s) = scope { params.push(("scope", s)); }
+    if let Some(k) = top_k { params.push(("top_k", k.to_string())); }
+    let pairs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let body = remote_memory_get(&endpoint_id, "/api/v1/memory/search", &pairs).await?;
+    Ok(body.get("hits").and_then(|v| v.as_array()).cloned().unwrap_or_default())
 }
 
 /// 远端「最近 fact」列表(Browse 面板远端来源、空 query 默认视图)。
@@ -1211,39 +1092,12 @@ pub async fn memory_list_recent_remote(
     scope: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let (http, base, _tunnel) = remote_memory_client(&endpoint_id).await?;
-    let token = crate::persistence::load()
-        .endpoints
-        .unwrap_or_default()
-        .into_iter()
-        .find(|e| e.id == endpoint_id)
-        .map(|e| e.token)
-        .unwrap_or_default();
-    let mut req = http
-        .get(format!("{base}/api/v1/memory/recent"))
-        .bearer_auth(&token);
-    if let Some(s) = &scope {
-        req = req.query(&[("scope", s.as_str())]);
-    }
-    if let Some(l) = limit {
-        req = req.query(&[("limit", l.to_string().as_str())]);
-    }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("memory recent request: {e}"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let detail = resp.text().await.unwrap_or_default();
-        return Err(format!("memory recent {status}: {detail}"));
-    }
-    let body: serde_json::Value = resp.json().await.map_err(|e| format!("decode: {e}"))?;
-    let hits = body
-        .get("hits")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    Ok(hits)
+    let mut params: Vec<(&str, String)> = Vec::new();
+    if let Some(s) = scope { params.push(("scope", s)); }
+    if let Some(l) = limit { params.push(("limit", l.to_string())); }
+    let pairs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let body = remote_memory_get(&endpoint_id, "/api/v1/memory/recent", &pairs).await?;
+    Ok(body.get("hits").and_then(|v| v.as_array()).cloned().unwrap_or_default())
 }
 
 #[cfg(test)]

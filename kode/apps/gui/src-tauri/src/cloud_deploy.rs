@@ -15,7 +15,8 @@ use uuid::Uuid;
 
 use crate::{
     cloud_sync::{normalize_server_url, CloudBackendSummary, CloudSyncManager},
-    deploy::{resolve_local_tarball, run_scp, run_ssh},
+    resources::resolve_local_tarball,
+    ssh_bridge::{run_scp, run_ssh},
 };
 
 const REMOTE_TARBALL: &str = "/tmp/kode-sync-server-deploy.tar.gz";

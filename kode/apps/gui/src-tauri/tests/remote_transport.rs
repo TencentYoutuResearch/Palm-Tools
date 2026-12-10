@@ -77,11 +77,11 @@ fn make_remote(
         token: token.into(),
         // 测试场景缩短重连等待,避免 tokio test 超 30s
         reconnect_backoff_secs: vec![1],
-        ssh: None,
+        node: None,
     };
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
-    let counter = Arc::new(AtomicU64::new(1));
+    let counter = Arc::new(AtomicU64::new(101));
     let alloc = Arc::new(move || counter.fetch_add(1, Ordering::Relaxed));
     let transport = Arc::new(RemoteTransport::new(cfg, tx, alloc));
     start_remote_tasks(&transport);
@@ -95,6 +95,7 @@ async fn spawn_then_write_then_kill_round_trip() {
 
     let spawned = t
         .spawn(SpawnSpec {
+            naming_prompt: None,
             backend_key: "echo".into(),
             cols: 80,
             rows: 24,
@@ -119,6 +120,9 @@ async fn spawn_then_write_then_kill_round_trip() {
     // resize 200/204 路径
     t.resize(spawned.id, 100, 30).await.expect("resize ok");
 
+    // The local tab ID is allocated independently from the server session ID.
+    t.rename_session(spawned.id, "远程标题").await.expect("remote rename");
+
     // kill 路径
     t.kill(spawned.id).await.expect("kill ok");
 
@@ -133,6 +137,7 @@ async fn ws_relays_pty_bytes_into_core_tx() {
 
     let spawned = t
         .spawn(SpawnSpec {
+            naming_prompt: None,
             backend_key: "echo".into(),
             cols: 80,
             rows: 24,
@@ -186,6 +191,7 @@ async fn ws_relays_session_exited_into_core_tx() {
 
     let spawned = t
         .spawn(SpawnSpec {
+            naming_prompt: None,
             backend_key: "echo".into(),
             cols: 80,
             rows: 24,
@@ -228,6 +234,7 @@ async fn unknown_backend_returns_bad_request() {
 
     let err = t
         .spawn(SpawnSpec {
+            naming_prompt: None,
             backend_key: "no-such-backend".into(),
             cols: 80,
             rows: 24,
@@ -259,6 +266,7 @@ async fn wrong_token_yields_internal_error_with_auth_prefix() {
 
     let err = t
         .spawn(SpawnSpec {
+            naming_prompt: None,
             backend_key: "echo".into(),
             cols: 80,
             rows: 24,
@@ -302,6 +310,7 @@ async fn resize_below_minimum_propagates_to_server_validation() {
 
     let spawned = t
         .spawn(SpawnSpec {
+            naming_prompt: None,
             backend_key: "echo".into(),
             cols: 80,
             rows: 24,

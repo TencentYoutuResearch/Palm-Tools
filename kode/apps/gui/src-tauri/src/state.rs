@@ -174,6 +174,7 @@ impl AppState {
             memory: kode_bridge::MemoryHandle::open(),
             node_hub: Default::default(),
             ssh_pool: Default::default(),
+            hosts: Default::default(),
             listen_addr: Arc::clone(&ctx.listen_addr),
             hook_relay_socket: hook_relay_socket.clone(),
         });
@@ -198,6 +199,7 @@ impl AppState {
         );
         // 后台任务:订阅 bus,把"需要用户操作"的事件 (ask_user_question / plan_proposed)
         // 转发到桌面 webview 触发 sidebar tab 动效。
+        tauri::async_runtime::spawn(kode_bridge::session_naming::observe(&protocol_ctx));
         spawn_attention_forwarder(
             app,
             Arc::clone(&bus),
@@ -357,6 +359,7 @@ fn spawn_event_router(
                     id,
                     model,
                     title,
+                    mut native_title,
                     session_uuid,
                     tokens_reset,
                     tokens,
@@ -371,7 +374,11 @@ fn spawn_event_router(
                         let mut g = sessions.lock();
                         match g.get_mut(&id) {
                             Some(s) => {
-                                title_pinned = s.state.title_pinned;
+                                native_title &= s.state.pending_native_title.is_none();
+                                if native_title && title.is_some() {
+                                    s.task_naming = None;
+                                }
+                                title_pinned = s.state.title_pinned && !native_title;
                                 let binding_changed = session_uuid
                                     .as_ref()
                                     .is_some_and(|sid| s.session_id.as_deref() != Some(sid));
@@ -379,7 +386,7 @@ fn spawn_event_router(
                                     s.state.model = m.clone();
                                 }
                                 if let Some(t) = title.as_ref() {
-                                    if !s.state.title_pinned {
+                                    if !title_pinned {
                                         s.state.title = t.clone();
                                     }
                                 }
@@ -428,10 +435,12 @@ fn spawn_event_router(
                     if let Some((backend, cwd, sid)) = semantic_retarget {
                         kode_bridge::semantic::spawn(id, backend, cwd, sid, Arc::clone(&bus));
                     }
+                    kode_bridge::messaging::native_title::retry_pending(&sessions, id);
                     let payload = serde_json::json!({
                         "id": id,
                         "model": model,
                         "title": title,
+                        "native_title": native_title,
                         "session_id": session_uuid,
                         "tokens_reset": tokens_reset,
                         "tokens": tokens,
@@ -911,6 +920,15 @@ fn spawn_prompt_scan_loop(
 ///   - `session.status`(scan_loop 同步的 starting/idle/busy/exited)→ 转发
 ///
 /// 注意:不要把 `tool_use` 等普通流量也广播进来 — 那会让 sidebar 一直在闪。
+
+/// GUI 内部重同步信号(kode.json/v1 `stream.missed` 的等价物):attention
+/// forwarder 的 broadcast ring 溢出时 emit 给前端,payload 为
+/// `{"missed_count": u64, "reason": "broadcast_lagged"}`。`missed_count` 是
+/// 被跳过的 bus 事件数,仅作诊断;前端可据此重拉 session / attention 状态,
+/// 不再因为静默丢弃而让 sidebar 一直停在旧状态。与 `Closed` 断开循环不同,
+/// Lagged 后继续消费后续事件。
+const STREAM_MISSED_EVENT: &str = "stream-missed";
+
 fn spawn_attention_forwarder(
     app: AppHandle,
     bus: Arc<crate::bridge::events::BridgeBus>,
@@ -936,6 +954,11 @@ fn spawn_attention_forwarder(
                         let _ = app.emit("acp-session-event", &env);
                     }
                     match env.r#type.as_str() {
+                        "meta" if env.payload["title_pinned"] == true => {
+                            let _ = app.emit("session-meta", serde_json::json!({
+                                "id":env.session_id, "title":env.payload["title"], "title_pinned":true
+                            }));
+                        }
                         "session.created" => {
                             tracing::info!(
                                 target: "bridge_forwarder",
@@ -1213,7 +1236,18 @@ fn spawn_attention_forwarder(
                         _ => continue,
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    // kode.json/v1:broadcast ring 溢出不再静默吞掉。
+                    tracing::warn!(target: "bridge_forwarder", skipped, "attention forwarder lagged behind bus; requesting resync");
+                    let _ = app.emit(
+                        STREAM_MISSED_EVENT,
+                        serde_json::json!({
+                            "missed_count": skipped,
+                            "reason": "broadcast_lagged",
+                        }),
+                    );
+                    continue;
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }

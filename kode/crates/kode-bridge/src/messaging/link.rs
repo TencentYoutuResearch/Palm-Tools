@@ -40,9 +40,12 @@ fn initial(hub: &Hub, version: u32) -> Frame {
 /// Links send when the store changes or a workspace request is queued; this
 /// tick only covers state without a change signal (cancellations, expiry).
 const FALLBACK_TICK: Duration = Duration::from_secs(2);
-/// The directory doubles as the heartbeat: resend it unchanged at least this
-/// often so the peer's 15 s timeout never fires on an idle link.
+/// Legacy v1/v2 peers without `stream.heartbeat` use the directory as their
+/// heartbeat: resend it unchanged at least this often so the peer's 15 s
+/// timeout never fires on an idle link.
 const DIRECTORY_KEEPALIVE: Duration = Duration::from_secs(5);
+/// Capable peers keep an idle link alive with a tiny `Frame::Heartbeat`.
+const HEARTBEAT_KEEPALIVE: Duration = Duration::from_secs(5);
 
 async fn wake(
     tick: &mut tokio::time::Interval,
@@ -56,25 +59,62 @@ async fn wake(
     }
 }
 
-/// Drops a directory frame identical to the last one sent, until keepalive.
+/// Drops a directory frame identical to the last one sent. When the peer
+/// negotiated `stream.heartbeat`, only a real directory change is sent and
+/// liveness is carried by `Frame::Heartbeat` instead.
 #[derive(Default)]
 struct DirectoryPacer {
     last: Option<(String, Instant)>,
+    heartbeat: bool,
+    last_heartbeat: Option<Instant>,
+    heartbeat_seq: u64,
 }
 impl DirectoryPacer {
+    fn new(heartbeat: bool) -> Self {
+        Self {
+            heartbeat,
+            ..Self::default()
+        }
+    }
+
     fn filter(&mut self, frames: Vec<Frame>) -> Vec<Frame> {
         frames
             .into_iter()
             .filter(|frame| {
                 let Frame::Directory { sessions } = frame else { return true };
                 let encoded = serde_json::to_string(sessions).unwrap_or_default();
-                if self.last.as_ref().is_some_and(|(prior, at)| *prior == encoded && at.elapsed() < DIRECTORY_KEEPALIVE) {
+                let unchanged = self.last.as_ref().is_some_and(|(prior, at)| {
+                    *prior == encoded && (self.heartbeat || at.elapsed() < DIRECTORY_KEEPALIVE)
+                });
+                if unchanged {
                     return false;
                 }
                 self.last = Some((encoded, Instant::now()));
                 true
             })
             .collect()
+    }
+
+    /// Builds the next lightweight heartbeat from `HeartbeatPayload` when an
+    /// idle capable link has nothing else to send.
+    fn heartbeat(&mut self) -> Option<Frame> {
+        if !self.heartbeat
+            || self
+                .last_heartbeat
+                .is_some_and(|at| at.elapsed() < HEARTBEAT_KEEPALIVE)
+        {
+            return None;
+        }
+        self.last_heartbeat = Some(Instant::now());
+        self.heartbeat_seq += 1;
+        let payload = kode_protocol::HeartbeatPayload {
+            seq: self.heartbeat_seq,
+            ts: now(),
+        };
+        Some(Frame::Heartbeat {
+            seq: payload.seq,
+            ts: payload.ts,
+        })
     }
 }
 
@@ -145,8 +185,17 @@ async fn incoming(
                 bail!("invalid workspace request")
             }
             let result = match command {
+                super::workspaces::Command::AgentConfiguration if delivery.agent_configuration => {
+                    super::agent_authority::serve(hub, peer)
+                }
+                super::workspaces::Command::DelegationConfiguration { offset, revision } if delivery.delegation_configuration => {
+                    super::agent_authority::serve_delegation(hub, peer, offset, revision)
+                }
                 super::workspaces::Command::SessionImage { message_id, id, offset } if delivery.session_images => {
                     hub.serve_peer_image(peer, &message_id, id, offset).await
+                }
+                super::workspaces::Command::ArchiveSession { source_session, session_id, completion } if delivery.session_archive => {
+                    super::session_archive::from_peer(hub, peer, source_session, session_id, completion).await
                 }
                 command => super::workspaces::execute(hub.clone(), command).await,
             };
@@ -177,6 +226,8 @@ async fn incoming(
             Ok(None)
         }
         Frame::Hello { .. } | Frame::Capabilities { .. } => bail!("unexpected handshake frame"),
+        // A negotiated keepalive; it carries no state and needs no response.
+        Frame::Heartbeat { .. } => Ok(None),
         Frame::Directory { mut sessions } => {
             if sessions.len() > 4096
                 || sessions.iter().any(|s| {
@@ -241,7 +292,10 @@ const CANCEL_FEATURE: &str = "input_cancellation_v1";
 const DELIVERY_FEATURE: &str = "delivery_observations_v1";
 const QUEUED_MESSAGE_FEATURE: &str = "queued_message_v1";
 const MESSAGE_TITLE_FEATURE: &str = "message_title_v1";
+const AGENT_CONFIGURATION_FEATURE: &str = "agent_configuration_v1";
+const DELEGATION_CONFIGURATION_FEATURE: &str = "delegation_configuration_v1";
 const SESSION_IMAGE_FEATURE: &str = "session_images_v1";
+const SESSION_ARCHIVE_FEATURE: &str = "session_archive_v1";
 #[derive(Default)]
 struct DeliveryLink {
     enabled: bool,
@@ -250,15 +304,25 @@ struct DeliveryLink {
     cancel_after: String,
     message_titles: bool,
     session_images: bool,
+    agent_configuration: bool,
+    delegation_configuration: bool,
+    session_archive: bool,
     queued_messages: bool,
+    heartbeat: bool,
 }
 impl DeliveryLink {
     fn negotiate(&mut self, features: &[String]) {
         self.enabled = features.iter().any(|feature| feature == DELIVERY_FEATURE);
         self.cancel_enabled = features.iter().any(|feature| feature == CANCEL_FEATURE);
         self.queued_messages = features.iter().any(|feature| feature == QUEUED_MESSAGE_FEATURE);
+        self.agent_configuration = features.iter().any(|feature| feature == AGENT_CONFIGURATION_FEATURE);
+        self.delegation_configuration = features.iter().any(|feature| feature == DELEGATION_CONFIGURATION_FEATURE);
         self.session_images = features.iter().any(|feature| feature == SESSION_IMAGE_FEATURE);
+        self.session_archive = features.iter().any(|feature| feature == SESSION_ARCHIVE_FEATURE);
         self.message_titles = features.iter().any(|feature| feature == MESSAGE_TITLE_FEATURE);
+        self.heartbeat = features
+            .iter()
+            .any(|feature| feature == kode_protocol::FEATURE_STREAM_HEARTBEAT);
     }
 
     fn frames(
@@ -268,6 +332,30 @@ impl DeliveryLink {
         sent: &mut HashMap<String, Status>,
     ) -> Result<Vec<Frame>> {
         let mut frames = frames(hub, peer, sent)?;
+        // Fail immediately on a connected older peer; never send it an
+        // unknown command or silently fall back to a similarly named session.
+        if !self.session_archive || !self.delegation_configuration {
+            let mut pending = hub.workspace_pending.lock();
+            frames.retain(|frame| {
+                let Frame::WorkspaceRequest { id, command } = frame else { return true };
+                let error = match command {
+                    super::workspaces::Command::ArchiveSession { .. } if !self.session_archive =>
+                        "Update the remote Kode service to archive its sessions",
+                    super::workspaces::Command::DelegationConfiguration { .. } if !self.delegation_configuration =>
+                        "Update the controlling Kode service to read its delegation policy",
+                    _ => return true,
+                };
+                if let Some((_, _, reply)) = pending.remove(id) {
+                    let _ = reply.send(Err(error.into()));
+                }
+                false
+            });
+        }
+        frames.retain(|frame| match frame {
+            Frame::WorkspaceRequest { command: super::workspaces::Command::AgentConfiguration, .. } => self.agent_configuration,
+            Frame::WorkspaceRequest { command: super::workspaces::Command::SessionImage { .. }, .. } => self.session_images,
+            _ => true,
+        });
         if !self.queued_messages {
             let mut supported = Vec::with_capacity(frames.len());
             for frame in frames {
@@ -326,7 +414,7 @@ impl DeliveryLink {
 }
 fn capabilities() -> Frame {
     Frame::Capabilities {
-        features: vec![DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into()],
+        features: vec![DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into(), AGENT_CONFIGURATION_FEATURE.into(), SESSION_ARCHIVE_FEATURE.into(), DELEGATION_CONFIGURATION_FEATURE.into(), kode_protocol::FEATURE_STREAM_HEARTBEAT.into()],
     }
 }
 fn check_capabilities(text: &str) -> Result<Vec<String>> {
@@ -429,12 +517,23 @@ async fn serve(
     let mut last_seen = Instant::now();
     let mut tick = tokio::time::interval(FALLBACK_TICK);
     let mut changed = hub.store.changed.subscribe();
-    let mut directory = DirectoryPacer::default();
+    let mut directory = DirectoryPacer::new(delivery.heartbeat);
+    if !delivery.heartbeat {
+        tracing::info!(
+            legacy_fallback = "peer_link.directory_keepalive",
+            peer = %peer,
+            "peer lacks stream.heartbeat; keeping DIRECTORY_KEEPALIVE"
+        );
+    }
     loop {
         tokio::select! {
             _=wake(&mut tick,&mut changed,&hub.link_wake)=>{
                 if hub.stopped.load(Ordering::Relaxed) || !hub.peer_allowed(peer, token){break}
-                if last_seen.elapsed()>Duration::from_secs(15){bail!("peer heartbeat timed out")} for f in directory.filter(delivery.frames(hub,peer,&mut sent)?) {tokio::time::timeout(Duration::from_secs(10),socket.send(AxMessage::Text(super::wire::encode(&f, version)?))).await??;}}
+                if last_seen.elapsed()>Duration::from_secs(15){bail!("peer heartbeat timed out")}
+                let mut out = directory.filter(delivery.frames(hub,peer,&mut sent)?);
+                if out.is_empty() { out.extend(directory.heartbeat()); }
+                for f in out {tokio::time::timeout(Duration::from_secs(10),socket.send(AxMessage::Text(super::wire::encode(&f, version)?))).await??;}
+            }
             msg=socket.recv()=>match msg {
                 Some(Ok(AxMessage::Text(text)))=>{if !hub.peer_allowed(peer,token){break} last_seen=Instant::now();if let Some(f)=incoming(hub,peer,&text,&mut delivery).await? {tokio::time::timeout(Duration::from_secs(10),socket.send(AxMessage::Text(super::wire::encode(&f, version)?))).await??;}},
                 Some(Ok(AxMessage::Ping(b)))=>socket.send(AxMessage::Pong(b)).await?,
@@ -534,12 +633,23 @@ async fn dial(hub: &Arc<Hub>, peer: &Peer, url: &str) -> Result<()> {
     let mut last_seen = Instant::now();
     let mut tick = tokio::time::interval(FALLBACK_TICK);
     let mut changed = hub.store.changed.subscribe();
-    let mut directory = DirectoryPacer::default();
+    let mut directory = DirectoryPacer::new(delivery.heartbeat);
+    if !delivery.heartbeat {
+        tracing::info!(
+            legacy_fallback = "peer_link.directory_keepalive",
+            peer = %peer.node_id,
+            "peer lacks stream.heartbeat; keeping DIRECTORY_KEEPALIVE"
+        );
+    }
     loop {
         tokio::select! {
             _=wake(&mut tick,&mut changed,&hub.link_wake)=>{
                 if hub.stopped.load(Ordering::Relaxed) || !hub.peer_allowed(&peer.node_id, &peer.link_token){break}
-                if last_seen.elapsed()>Duration::from_secs(15){bail!("peer heartbeat timed out")} for f in directory.filter(delivery.frames(hub,&peer.node_id,&mut sent)?) {tokio::time::timeout(Duration::from_secs(10),socket.send(TungMessage::Text(super::wire::encode(&f, version)?))).await??;}}
+                if last_seen.elapsed()>Duration::from_secs(15){bail!("peer heartbeat timed out")}
+                let mut out = directory.filter(delivery.frames(hub,&peer.node_id,&mut sent)?);
+                if out.is_empty() { out.extend(directory.heartbeat()); }
+                for f in out {tokio::time::timeout(Duration::from_secs(10),socket.send(TungMessage::Text(super::wire::encode(&f, version)?))).await??;}
+            }
             msg=socket.next()=>match msg {
                 Some(Ok(TungMessage::Text(text)))=>{if !hub.peer_allowed(&peer.node_id,&peer.link_token){break} last_seen=Instant::now();if let Some(f)=incoming(hub,&peer.node_id,&text,&mut delivery).await? {tokio::time::timeout(Duration::from_secs(10),socket.send(TungMessage::Text(super::wire::encode(&f, version)?))).await??;}},
                 Some(Ok(TungMessage::Ping(b)))=>socket.send(TungMessage::Pong(b)).await?,
@@ -601,9 +711,65 @@ mod protocol_tests {
         .is_err());
         assert_eq!(
             check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap(),
-            [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE]
+            [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
         );
+        let mut negotiated = DeliveryLink::default();
+        negotiated.negotiate(&check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap());
+        assert!(negotiated.heartbeat);
+        assert!(!DeliveryLink::default().heartbeat);
     }
+
+    #[test]
+    fn capable_peers_use_heartbeat_instead_of_repeating_the_directory() {
+        let directory = || Frame::Directory { sessions: vec![] };
+        let mut capable = DirectoryPacer::new(true);
+        assert_eq!(capable.filter(vec![directory()]).len(), 1);
+        assert!(capable.filter(vec![directory()]).is_empty());
+        assert!(capable.filter(vec![directory()]).is_empty());
+        let hb = capable.heartbeat().expect("capable peer gets a heartbeat");
+        assert!(matches!(hb, Frame::Heartbeat { seq: 1, ts } if ts > 0));
+        assert!(capable.heartbeat().is_none(), "heartbeat is paced");
+        // A real directory change is still sent immediately.
+        let changed = Frame::Directory {
+            sessions: vec![SessionInfo {
+                address: Address { node_id: "new".into(), session_id: "worker".into() },
+                title: "Worker".into(), runtime: "dsh".into(), online: true, updated_at: 1,
+            }],
+        };
+        assert_eq!(capable.filter(vec![changed.clone(), directory()]).len(), 2);
+
+        // Legacy peers keep the 5 s full-directory keepalive.
+        let mut legacy = DirectoryPacer::new(false);
+        assert_eq!(legacy.filter(vec![directory()]).len(), 1);
+        assert!(legacy.filter(vec![directory()]).is_empty());
+        assert!(legacy.heartbeat().is_none());
+    }
+
+    #[tokio::test]
+    async fn archive_command_is_sent_only_after_peer_negotiates_support() {
+        let (hub, _ctx, _root) = fixture();
+        let command = super::super::workspaces::Command::ArchiveSession {
+            source_session: "parent".into(),
+            session_id: "helper".into(),
+            completion: None,
+        };
+        let (reply, mut response) = tokio::sync::oneshot::channel();
+        hub.workspace_pending.lock().insert("legacy-archive".into(), ("old".into(), command.clone(), reply));
+        let mut peer = DeliveryLink::default();
+        let frames = peer.frames(&hub, "old", &mut HashMap::new()).unwrap();
+        assert!(!frames.iter().any(|frame| matches!(frame, Frame::WorkspaceRequest { .. })));
+        assert!(response.try_recv().unwrap().unwrap_err().contains("Update the remote Kode service"));
+
+        let (reply, _response) = tokio::sync::oneshot::channel();
+        hub.workspace_pending.lock().insert("supported-archive".into(), ("old".into(), command, reply));
+        peer.negotiate(&[SESSION_ARCHIVE_FEATURE.into()]);
+        let frames = peer.frames(&hub, "old", &mut HashMap::new()).unwrap();
+        assert!(frames.iter().any(|frame| matches!(frame,
+            Frame::WorkspaceRequest { id, command: super::super::workspaces::Command::ArchiveSession { session_id, .. } }
+                if id == "supported-archive" && session_id == "helper"
+        )));
+    }
+
     #[tokio::test]
     async fn reconnect_replays_terminal_receipts_without_redelivering_messages() {
         let (hub, _ctx, _root) = fixture();
@@ -806,7 +972,7 @@ mod protocol_tests {
                 let caps = ws.next().await.unwrap().unwrap().into_text().unwrap();
                 assert_eq!(
                     check_capabilities(&caps).unwrap(),
-                    [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE]
+                    [DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
                 );
                 assert!(tokio::time::timeout(Duration::from_millis(50), ws.next())
                     .await

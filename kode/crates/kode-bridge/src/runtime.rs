@@ -6,9 +6,23 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Arc, time::Duration};
 
 const FIRST_RUNTIME_ID: u64 = 1 << 40;
+
+/// Native identity for a GUI tab that survives a GUI restart: the backend plus
+/// the CLI thread uuid used by `--resume`. Returns `None` for tabs whose CLI
+/// has not reported a thread yet (they keep their process-local reservation).
+pub fn stable_gui_key(backend_key: &str, session_uuid: &str) -> Option<String> {
+    let backend = backend_key.trim();
+    let uuid = session_uuid.trim();
+    if backend.is_empty() || uuid.is_empty() {
+        return None;
+    }
+    let key = format!("gui:{backend}:{uuid}");
+    crate::messaging::model::valid_id(&key).then_some(key)
+}
 
 /// Event kinds a runtime may publish. Publishers filter with this list: one
 /// unknown kind rejects the whole publication, which also stalls the
@@ -70,7 +84,14 @@ pub struct Publication {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Projection {
+    /// Stable native identity. A GUI tab uses its backend + CLI thread uuid so
+    /// restoring the tab in a new process reuses the same public session id.
     pub session_id: String,
+    /// Legacy/transient native identities that already own a `runtime_sessions`
+    /// row (for example the `gui:<pid>:<id>` MCP reservation). The first match
+    /// is re-keyed to `session_id` instead of allocating another row.
+    #[serde(default)]
+    pub aliases: Vec<String>,
     pub dto: Value,
     #[serde(default)]
     pub events: Vec<ProjectedEvent>,
@@ -409,20 +430,42 @@ impl Registry {
             let mut last_event_ts: Option<u64> = None;
             for session in input.sessions {
                 if !crate::messaging::model::valid_id(&session.session_id)
+                    || session.aliases.len() > 16
+                    || session.aliases.iter().any(|alias| !crate::messaging::model::valid_id(alias))
                     || !session.dto.is_object()
                     || session.events.len() > 10000
                 {
                     bail!("invalid session projection")
                 }
-                let prior: Option<(u64, String)> = tx
-                    .query_row(
-                        "SELECT id,dto FROM runtime_sessions WHERE runtime=?1 AND native_id=?2",
-                        params![input.runtime, session.session_id],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?;
+                // Prefer the canonical key, then adopt one previous identity.
+                // Re-keying keeps the public id and its event history stable
+                // when a runtime restarts or a CLI thread becomes known.
+                let mut candidates = vec![session.session_id.clone()];
+                for alias in &session.aliases {
+                    if !candidates.contains(alias) {
+                        candidates.push(alias.clone());
+                    }
+                }
+                let mut prior: Option<(u64, String, String)> = None;
+                for candidate in &candidates {
+                    prior = tx
+                        .query_row(
+                            "SELECT id,native_id,dto FROM runtime_sessions WHERE runtime=?1 AND native_id=?2",
+                            params![input.runtime, candidate],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()?;
+                    if prior.is_some() {
+                        break;
+                    }
+                }
                 let id = match &prior {
-                    Some((id, _)) => *id,
+                    Some((id, native_id, _)) => {
+                        if *native_id != session.session_id {
+                            tx.execute("UPDATE runtime_sessions SET native_id=?2 WHERE id=?1",params![id,session.session_id])?;
+                        }
+                        *id
+                    }
                     None => {
                         tx.execute("INSERT INTO runtime_sessions(runtime,native_id,dto) VALUES(?1,?2,'{}')",params![input.runtime,session.session_id])?;
                         tx.last_insert_rowid() as u64
@@ -436,7 +479,7 @@ impl Registry {
                 if dto["status"] == "exited" {
                     let prev_exited = prior
                         .as_ref()
-                        .and_then(|(_, raw)| serde_json::from_str::<Value>(raw).ok())
+                        .and_then(|(_, _, raw)| serde_json::from_str::<Value>(raw).ok())
                         .and_then(|prev| prev["exited_at"].as_u64());
                     dto["exited_at"] = json!(prev_exited.unwrap_or_else(crate::now_ms));
                 } else if let Some(obj) = dto.as_object_mut() {
@@ -447,7 +490,7 @@ impl Registry {
                     "UPDATE runtime_sessions SET dto=?2 WHERE id=?1",
                     params![id, encoded],
                 )?;
-                if prior.as_ref().map(|(_, s)| s) != Some(&encoded) {
+                if prior.as_ref().map(|(_, _, s)| s) != Some(&encoded) {
                     emitted.push(EventEnvelope::new(
                         id,
                         if prior.is_some() {
@@ -517,6 +560,8 @@ impl Registry {
         let mut body = json!({"runtime":runtime,"id":request_id,"session_id":session,"kind":kind,"payload":payload});
         let fingerprint = serde_json::to_string(&body)?;
         body["expires_at"] = json!(crate::now_ms() + 30000);
+        let dsh_creation = runtime == "dsh" && kind == "create_session";
+        let handoff_creation = dsh_creation && request_id.starts_with("handoff:") && request_id.ends_with(":create");
         {
             let guard = self.db.lock();
             let db = guard.as_ref().context("runtime unavailable")?;
@@ -534,21 +579,22 @@ impl Registry {
                 if status == "done" {
                     let raw = result.as_deref().context("missing runtime result")?;
                     let receipt: Value = serde_json::from_str(raw)?;
-                    let malformed = invalid_dsh_creation(runtime, kind, &receipt["value"]);
-                    let failed = receipt["error"].is_string() || malformed;
-                    if runtime == "dsh" && kind == "create_session" && failed {
+                    if dsh_creation && (receipt["error"].is_string() || incomplete_creation(&receipt["value"])) {
+                        if handoff_creation {
+                            if let Some(recovered) = recover_dsh_creation(db, request_id, &payload, &receipt)? {
+                                return Ok(recovered);
+                            }
+                        }
                         // Creation submits no task and dsh derives its session ID from
-                        // this request ID. Only a new Host boot can recover a partial
-                        // creation, including legacy empty receipts. Complete successful
-                        // receipts and all other commands never replay.
+                        // this request ID. Without a published reservation, only a new
+                        // Host boot may finish the incomplete creation.
                         let (boot, seen): (String, u64) = db.query_row("SELECT boot,seen FROM runtime_hosts WHERE runtime=?1", [runtime], |r| Ok((r.get(0)?, r.get(1)?)))?;
                         if boot == prior_boot || crate::now_ms().saturating_sub(seen) > 15000 {
-                            if malformed { bail!("Incomplete dsh creation receipt; update and reconnect the Host, then retry the same request identity") }
-                            return decode_result(raw);
+                            return decode_result(receipt, dsh_creation);
                         }
                         db.execute("UPDATE runtime_commands SET boot=?2,body=?3,status='queued',result=NULL WHERE id=?1", params![request_id, boot, serde_json::to_string(&body)?])?;
                     } else {
-                        return decode_result(raw);
+                        return decode_result(receipt, dsh_creation);
                     }
                 }
             } else {
@@ -592,9 +638,13 @@ impl Registry {
                     |r| r.get(0),
                 )?;
                 if let Some(result) = result {
-                    let value = decode_result(&result)?;
-                    if invalid_dsh_creation(runtime, kind, &value) { bail!("runtime did not return the created session identity; retry with the same request after updating the Host") }
-                    return Ok(value);
+                    let receipt = serde_json::from_str(&result)?;
+                    if handoff_creation {
+                        if let Some(recovered) = recover_dsh_creation(db, request_id, &payload, &receipt)? {
+                            return Ok(recovered);
+                        }
+                    }
+                    return decode_result(receipt, dsh_creation);
                 }
             }
             let now = tokio::time::Instant::now();
@@ -611,6 +661,21 @@ impl Registry {
     pub fn find(&self, runtime: &str, native: &str) -> Option<u64> {
         let guard = self.db.lock();
         guard.as_ref()?.query_row("SELECT id FROM runtime_sessions WHERE runtime=?1 AND native_id=?2", [runtime, native], |r| r.get(0)).optional().ok().flatten()
+    }
+
+    /// Whether a recovered target has activity unrelated to its first input.
+    pub(crate) fn recovered_handoff_in_use(&self, id: u64, input_id: &str) -> Result<bool> {
+        let guard = self.db.lock();
+        let db = guard.as_ref().context("runtime unavailable")?;
+        // An already queued handoff resumes through its original input receipt.
+        // Other activity belongs to the person who opened the recovered target.
+        Ok(db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM runtime_commands WHERE id=?2)
+                AND (EXISTS(SELECT 1 FROM runtime_sessions WHERE id=?1 AND json_extract(dto, '$.status')='busy')
+                  OR EXISTS(SELECT 1 FROM runtime_events WHERE session_id=?1 AND kind IN ('message','tool_use')))",
+            params![id, input_id],
+            |row| row.get(0),
+        )?)
     }
 
     /// Resolve a session across TUI (`gui`) and `dsh` by native id, CLI
@@ -980,17 +1045,64 @@ impl Registry {
         }
     }
 }
-fn invalid_dsh_creation(runtime: &str, kind: &str, value: &Value) -> bool {
-    runtime == "dsh" && kind == "create_session"
-        && (value["id"].as_u64().is_none_or(|id| id == 0)
-            || value["runtime_session_id"].as_str().is_none_or(|id| id.is_empty()))
+fn incomplete_creation(value: &Value) -> bool {
+    value["id"].as_u64().is_none_or(|id| id == 0)
+        || value["runtime_session_id"].as_str().is_none_or(str::is_empty)
 }
-fn decode_result(raw: &str) -> Result<Value> {
-    let value: Value = serde_json::from_str(raw)?;
-    if let Some(error) = value["error"].as_str() {
+
+fn recover_dsh_creation(
+    db: &Connection,
+    request_id: &str,
+    payload: &Value,
+    receipt: &Value,
+) -> Result<Option<Value>> {
+    let value = &receipt["value"];
+    if let Some(error) = receipt["error"].as_str() {
+        // Older Hosts could settle with a 413 from a full publish after the
+        // target was configured and flushed. Earlier creation errors still fail.
+        if error != "Kode backend returned invalid JSON (HTTP 413, /api/v1/messaging/runtime/publish)"
+            && error != "Backend did not allocate the created session routing identity"
+            && error != "Partial session already has activity; inspect it before retrying creation"
+        {
+            return Ok(None);
+        }
+    } else if !incomplete_creation(value) {
+        return Ok(None);
+    }
+    let prefix = if payload["publish_empty_session"] == true { "mobile-open" } else { "mobile" };
+    let native = format!("{prefix}-{:x}", Sha256::digest(request_id.as_bytes()));
+    if value["runtime_session_id"].as_str().is_some_and(|id| !id.is_empty() && id != native) {
+        return Ok(None);
+    }
+    let published: Option<(u64, String)> = db
+        .query_row(
+            "SELECT id,dto FROM runtime_sessions WHERE runtime='dsh' AND native_id=?1",
+            [&native],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((id, dto)) = published else { return Ok(None) };
+    let dto: Value = serde_json::from_str(&dto)?;
+    if value["id"].as_u64().is_some_and(|prior| prior != 0 && prior != id) {
+        return Ok(None);
+    }
+    if payload["cwd"].as_str().is_none_or(|cwd| dto["cwd"] != cwd)
+        || payload["backend_key"].as_str().is_none_or(|key| dto["runtime_backend_key"] != key)
+    {
+        bail!("The recovered DSH session no longer matches the requested workspace or Agent");
+    }
+    Ok(Some(json!({"id":id,"runtime_session_id":native,"recovered":true})))
+}
+
+fn decode_result(receipt: Value, dsh_creation: bool) -> Result<Value> {
+    if let Some(error) = receipt["error"].as_str() {
         bail!("{error}")
-    };
-    Ok(value["value"].clone())
+    }
+    let value = receipt["value"].clone();
+    if dsh_creation && incomplete_creation(&value) {
+        bail!("Incomplete dsh creation receipt; reconnect the Host and retry the same request identity")
+    }
+    Ok(value)
 }
 
 pub async fn command(
@@ -1011,6 +1123,46 @@ mod tests {
     fn process_liveness_uses_a_real_pid_on_every_platform() {
         let me = std::process::id() as u64;
         assert_eq!(alive_pids(&[me, 0, u32::MAX as u64 + 1]), [me].into());
+    }
+
+    /// A GUI restart used to allocate a fresh public id for every restored tab
+    /// because its native key contained the pid. Stable keys plus alias adoption
+    /// must keep one row, one public id and its transcript history.
+    #[tokio::test]
+    async fn stable_gui_identity_survives_restart_and_adopts_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let dto = |status: &str| json!({"status":status,"backend_key":"codex","session_uuid":"uuid-1","native_runtime_id":1,"native_process_id":111,"cwd":"/tmp"});
+        // First boot: an MCP reservation uses the process-local key.
+        let reserved: Publication = serde_json::from_value(json!({
+            "runtime":"gui","boot_id":"gui-111",
+            "sessions":[{"session_id":"gui:111:1","dto":dto("starting"),"events":[]}]
+        })).unwrap();
+        let first = ctx.runtimes.publish(&ctx, reserved).unwrap()["sessions"][0]["id"].as_u64().unwrap();
+        let key = stable_gui_key("codex", "uuid-1").unwrap();
+        let published: Publication = serde_json::from_value(json!({
+            "runtime":"gui","boot_id":"gui-111",
+            "sessions":[{"session_id":key,"aliases":["gui:111:1"],"dto":dto("idle"),
+                "events":[{"key":"one","kind":"message","payload":{"text":"hello"}}]}]
+        })).unwrap();
+        let second = ctx.runtimes.publish(&ctx, published).unwrap()["sessions"][0]["id"].as_u64().unwrap();
+        assert_eq!(second, first, "a reservation must be re-keyed, not duplicated");
+        // Restart: a new pid and a new process-local id reuse the stable row.
+        // The boot lease is 15s, so tests keep the same boot id while changing
+        // the process-scoped identities that used to cause the duplication.
+        let restarted: Publication = serde_json::from_value(json!({
+            "runtime":"gui","boot_id":"gui-111",
+            "sessions":[{"session_id":key,"aliases":["gui:222:2"],"dto":dto("idle"),"events":[]}]
+        })).unwrap();
+        let third = ctx.runtimes.publish(&ctx, restarted).unwrap()["sessions"][0]["id"].as_u64().unwrap();
+        assert_eq!(third, first);
+        let snapshots = ctx.runtimes.snapshots();
+        assert_eq!(snapshots.len(), 1, "no duplicate runtime row after a restart");
+        assert_eq!(snapshots[0]["dto"]["runtime_session_id"], key);
+        assert_eq!(ctx.runtimes.history(first, 0, 10).unwrap().len(), 1, "transcript is retained");
+        assert_eq!(stable_gui_key("codex", ""), None);
+        assert_eq!(stable_gui_key("codex", "bad uuid"), None);
     }
 
     #[tokio::test]

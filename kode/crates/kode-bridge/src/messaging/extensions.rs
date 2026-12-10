@@ -1,5 +1,5 @@
 //! Single backend owner of plugin configuration, synchronization and idle inhibition.
-use super::{extension_files as files, extension_targets, Hub};
+use super::{extension_antigravity, extension_files as files, extension_targets, Hub};
 use anyhow::{bail, Context, Result};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -110,17 +110,22 @@ impl Extensions {
     pub fn close(&self) {
         self.power.lock().close()
     }
+    #[cfg(test)]
     pub fn view(&self, hub: &Hub) -> Result<Value> {
+        self.view_with_agents(hub, None)
+    }
+    pub fn view_with_agents(&self, hub: &Hub, agents: Option<&Value>) -> Result<Value> {
         let mut value = state(hub)?;
         value.as_object_mut().unwrap().remove("handoffs");
         value["revision"] = hub.store.document("agent-hub")?["revision"].clone();
-        let catalog = extension_targets::catalog(hub)?;
+        let catalog = extension_targets::catalog(hub, agents)?;
         value["targets"] = json!(catalog.paths);
         value["profileTargets"] = json!(catalog.profiles);
         value["capabilities"] = json!({"packageToggle": true});
         // Releases synced by older services already recorded the relative package path.
         // Expose that durable identity immediately, without re-cloning or reinstalling.
         for source in value["sources"].as_array_mut().into_iter().flatten() {
+            source.as_object_mut().unwrap().remove("antigravityInstalls");
             let disabled = source["disabledPackages"].as_array().cloned().unwrap_or_default();
             for package in source["packages"].as_array_mut().into_iter().flatten() {
                 if package["path"].is_string() {
@@ -132,7 +137,11 @@ impl Extensions {
         value["power"] = self.power.lock().status();
         Ok(value)
     }
+    #[cfg(test)]
     pub fn change(&self, hub: &Hub, input: Value) -> Result<Value> {
+        self.change_with_agents(hub, input, None)
+    }
+    pub fn change_with_agents(&self, hub: &Hub, input: Value, agents: Option<&Value>) -> Result<Value> {
         let _guard = self.gate.lock();
         let mut value = state(hub)?;
         match input["action"].as_str().context("action required")? {
@@ -145,7 +154,7 @@ impl Extensions {
                 self.power.lock().set(enabled);
             }
             "save-source" => {
-                let catalog = extension_targets::catalog(hub)?;
+                let catalog = extension_targets::catalog(hub, agents)?;
                 let sources = value["sources"].as_array_mut().unwrap();
                 let intent = input["intent"].as_str();
                 let prior = sources
@@ -189,7 +198,7 @@ impl Extensions {
                     .context("source not found")?;
                 let before = value["sources"][index].clone();
                 let operation = (|| -> Result<()> {
-                    let catalog = extension_targets::catalog(hub)?;
+                    let catalog = extension_targets::catalog(hub, agents)?;
                     let mut config = before.clone();
                     let (skills, plugins, revision, release, packages) = if action == "set-package-enabled" {
                         let release = before["release"].as_str().context("sync this source first")?;
@@ -207,8 +216,9 @@ impl Extensions {
                     } else {
                         files::snapshot(&self.root, &config)?
                     };
-                    let (previous, next) =
-                        files::plan_links(&self.root, &self.home, &before, &skills, &catalog.paths)?;
+                    let (previous, next) = files::plan_links(
+                        &self.root, &self.home, &before, &skills, &catalog.paths, &catalog.antigravity, &plugins,
+                    )?;
                     value["sources"][index]["disabledPackages"] = config["disabledPackages"].clone();
                     value["sources"][index]["syncedTargets"] = before["targets"].clone();
                     value["sources"][index]["links"] = json!(next);
@@ -232,6 +242,7 @@ impl Extensions {
                         &mut value["sources"][index],
                         &catalog.native_launch,
                     )?;
+                    extension_antigravity::sync(&self.root, &self.home, &mut value["sources"][index], &catalog.antigravity)?;
                     save(hub, &value)?;
                     Ok(())
                 })();
@@ -249,7 +260,10 @@ impl Extensions {
                     .iter()
                     .position(|row| row["id"].as_str() == Some(id))
                     .context("source not found")?;
-                if let Err(error) = files::native_remove(&self.root, &mut value["sources"][index]) {
+                let catalog = extension_targets::catalog(hub, agents)?;
+                let source = &mut value["sources"][index];
+                if let Err(error) = extension_antigravity::remove(source, &catalog.antigravity)
+                    .and_then(|_| files::native_remove(&self.root, source)) {
                     save(hub, &value)?;
                     return Err(error);
                 }
@@ -264,7 +278,7 @@ impl Extensions {
             _ => bail!("unknown extension operation"),
         }
         super::agents::refresh_launch_catalog(hub)?;
-        self.view(hub)
+        self.view_with_agents(hub, agents)
     }
 }
 pub fn state(hub: &Hub) -> Result<Value> {

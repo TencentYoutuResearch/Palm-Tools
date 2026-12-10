@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn register() {
+pub fn register() {
     let Some(binary) = kode_memory::hook_setup::resolve_named_binary("kode-memory-mcp") else {
         tracing::warn!("kode-memory-mcp was not found");
         return;

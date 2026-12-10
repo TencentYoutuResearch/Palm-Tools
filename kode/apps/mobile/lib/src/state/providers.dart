@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/account_client.dart';
 import '../api/api_client.dart';
+import '../protocol/bot_tasks.dart';
 import '../protocol/protocol.dart';
 import '../storage/account_storage.dart';
 import '../storage/device_name.dart';
@@ -430,6 +431,233 @@ final sessionUnreadCountProvider =
       SessionUnreadCountNotifier.new,
     );
 
+/// kode.json/v1 三游标账本 —— 按 messaging session id 缓存 `CursorState`。
+///
+/// `sessionUnreadProvider` 只由 `news - seen` 推导；已有基于 message 事件的
+/// `sessionUnreadCountProvider` 保持不动。旧 host 没有 cursor ledger(404)时
+/// 整表为空,UI 自然退回既有未读计数,不弹错、不破 UI。
+class SessionCursorNotifier extends Notifier<Map<String, CursorState>> {
+  /// 只有 `connection.hello` 广播了 `cursor_ledger` 的新 host 才有账本端点;
+  /// 旧 host 直接不发 REST,避免每次开会话都吃 404。
+  bool _ledgerAdvertised = false;
+  final _pendingLoads = <String>{};
+  final _pendingSeen = <String, int>{};
+
+  @override
+  Map<String, CursorState> build() {
+    ref.listen(endpointProvider, (_, _) {
+      _ledgerAdvertised = false;
+      _pendingLoads.clear();
+      _pendingSeen.clear();
+      state = const {};
+    });
+    ref.listen<AsyncValue<Envelope>>(eventStreamProvider, (_, event) {
+      event.whenData((env) {
+        if (env.type == connectionHelloEvent) {
+          _onHello(env);
+          return;
+        }
+        final seq = env.seq;
+        if (seq == null || env.sessionId == 0) return;
+        final id = env.sessionId.toString();
+        final current = state[id];
+        // 没拉过 ledger 的会话不臆造 news:news 是该会话的最高语义 seq,
+        // 而不是全局 event_cursor。
+        if (current == null) return;
+        final next = current.withNews(seq);
+        if (!identical(next, current)) state = {...state, id: next};
+      });
+    });
+    return const {};
+  }
+
+  /// 合并服务端权威状态(也用于测试注入)。
+  void apply(CursorState cursor) {
+    if (cursor.sessionId.isEmpty) return;
+    final current = state[cursor.sessionId];
+    if (current != null &&
+        current.news == cursor.news &&
+        current.seen == cursor.seen &&
+        current.noted == cursor.noted) {
+      return;
+    }
+    state = {...state, cursor.sessionId: cursor};
+  }
+
+  void _onHello(Envelope env) {
+    final payload = env.payload;
+    final advertised =
+        [
+          payload['features'],
+          payload['protocol_features'],
+          payload['capabilities'],
+        ].any((raw) => raw is List && raw.contains(cursorLedgerFeature)) ||
+        payload[cursorLedgerFeature] == true;
+    _ledgerAdvertised = advertised;
+    if (!advertised) {
+      // 旧 host 无 cursor ledger:保持本地账本(空),不发请求。
+      return;
+    }
+    // 重连 / 服务端重启后重新对账已跟踪会话,并补发连接前排队的动作。
+    final ids = {..._pendingLoads, ...state.keys};
+    _pendingLoads.clear();
+    for (final id in ids) {
+      unawaited(load(id));
+    }
+    final pendingSeen = Map<String, int>.from(_pendingSeen);
+    _pendingSeen.clear();
+    for (final entry in pendingSeen.entries) {
+      unawaited(markSeen(entry.key, entry.value));
+    }
+  }
+
+  Future<void> load(String sessionId) async {
+    if (!_ledgerAdvertised) {
+      _pendingLoads.add(sessionId);
+      return;
+    }
+    final api = ref.read(apiClientProvider);
+    if (api == null) return;
+    try {
+      apply(
+        (await api.getSessionCursor(sessionId)).copyWith(sessionId: sessionId),
+      );
+    } catch (_) {
+      // 旧 host 无 cursor ledger:404 / 非 2xx 静默降级。
+    }
+  }
+
+  /// 推进 seen(单调),并把服务端返回的权威账本写回本地。
+  Future<void> markSeen(String sessionId, int seq) async {
+    if (!_ledgerAdvertised) {
+      final previous = _pendingSeen[sessionId] ?? 0;
+      if (seq > previous) _pendingSeen[sessionId] = seq;
+      // 旧 host 无 cursor ledger:静默降级,不发请求。
+      final current = state[sessionId];
+      if (current != null) {
+        apply(current.advanceSeen(seq).copyWith(sessionId: sessionId));
+      }
+      return;
+    }
+    final api = ref.read(apiClientProvider);
+    if (api == null) return;
+    try {
+      apply(
+        (await api.advanceSessionCursor(
+          sessionId,
+          seen: seq,
+        )).copyWith(sessionId: sessionId),
+      );
+    } catch (_) {
+      // 旧 host 无 cursor ledger:404 / 非 2xx 静默降级,只推进本地账本。
+      final current = state[sessionId];
+      if (current != null) {
+        apply(current.advanceSeen(seq).copyWith(sessionId: sessionId));
+      }
+    }
+  }
+}
+
+final sessionCursorProvider =
+    NotifierProvider<SessionCursorNotifier, Map<String, CursorState>>(
+      SessionCursorNotifier.new,
+    );
+
+/// 未读态 = `CursorState.news - seen`。key 为 messaging session id(String),
+/// 与既有按云端数字 id 计数的 sessionUnreadCountProvider 互补。
+final sessionUnreadProvider = Provider<Map<String, int>>((ref) {
+  final cursors = ref.watch(sessionCursorProvider);
+  return {for (final entry in cursors.entries) entry.key: entry.value.unread};
+});
+
+/// 伙伴任务板:首屏读 watches 视图(含 tasks + revision),之后只靠
+/// `bot.board.updated` 的 revision 触发去抖增量刷新,不引入毫秒时间戳轮询。
+final botTasksProvider = AsyncNotifierProvider<BotTasksNotifier, List<BotTask>>(
+  BotTasksNotifier.new,
+);
+
+class BotTasksNotifier extends AsyncNotifier<List<BotTask>> {
+  static const _debounce = Duration(milliseconds: 120);
+
+  Timer? _debounceTimer;
+  int _generation = 0;
+  int _revision = 0;
+
+  @override
+  Future<List<BotTask>> build() async {
+    final api = ref.watch(apiClientProvider);
+    final generation = ++_generation;
+    ref.onDispose(() {
+      _debounceTimer?.cancel();
+      _debounceTimer = null;
+      ++_generation;
+    });
+    ref.listen<AsyncValue<Envelope>>(eventStreamProvider, (_, event) {
+      event.whenData((env) {
+        if (env.type != botBoardUpdatedEvent) return;
+        final revision = env.payload['revision'];
+        if (revision is num && revision.toInt() <= _revision) return;
+        _scheduleRefresh();
+      });
+    });
+    if (api == null) return const <BotTask>[];
+    final board = await api.getBotBoard();
+    if (generation == _generation) _observe(board);
+    return board.tasks;
+  }
+
+  void _observe(BotBoard board) {
+    if (board.revision > _revision) _revision = board.revision;
+  }
+
+  /// `hub.ext.watches.changed` 会在一次审批里连发多帧,沿用 live flush 的
+  /// 短去抖风格,只做一次 REST 对账。
+  void _scheduleRefresh() {
+    _debounceTimer?.cancel();
+    _debounceTimer = Timer(_debounce, () {
+      _debounceTimer = null;
+      unawaited(refresh());
+    });
+  }
+
+  Future<void> refresh() async {
+    final api = ref.read(apiClientProvider);
+    if (api == null) {
+      state = const AsyncData(<BotTask>[]);
+      return;
+    }
+    final generation = ++_generation;
+    final previous = state.valueOrNull;
+    try {
+      final board = await api.getBotBoard();
+      if (generation != _generation) return;
+      _observe(board);
+      state = AsyncData(board.tasks);
+    } catch (e, st) {
+      if (generation == _generation && previous == null) {
+        state = AsyncError(e, st);
+      }
+    }
+  }
+
+  /// 一键批准 / 拒绝;服务端 `Change::{Approve,Reject}` 返回更新后的 task,
+  /// 先乐观合并,再由 board 事件(revision 去重)做权威对账。
+  Future<void> review(String id, {required bool approve, String? note}) async {
+    final api = ref.read(apiClientProvider);
+    if (api == null) throw StateError('Desktop connection unavailable');
+    final task = await api.changeBotTask(id, approve: approve, note: note);
+    final current = state.valueOrNull;
+    if (task != null && current != null) {
+      state = AsyncData(
+        current
+            .map((item) => item.id == id ? task : item)
+            .toList(growable: false),
+      );
+    }
+    unawaited(refresh());
+  }
+}
+
 /// Unsubmitted composer text, isolated per session for the current app process.
 ///
 /// Navigating away from a detail route must not discard work. Drafts are
@@ -640,6 +868,18 @@ List<SessionDto> mergeSessionSnapshot(
 class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
   int _refreshGeneration = 0;
 
+  /// Highest kode.json/v1 seq accounted for (hello cursor, snapshot or a
+  /// delivered event). Heartbeats only reconcile when the producer outruns it.
+  int? _streamWatermark;
+  int? _reconciledAtSeq;
+
+  void _observeSeq(int? seq) {
+    if (seq == null) return;
+    if (_streamWatermark == null || seq > _streamWatermark!) {
+      _streamWatermark = seq;
+    }
+  }
+
   void _publish(List<SessionDto> next) {
     if (!identical(state.valueOrNull, next)) state = AsyncData(next);
   }
@@ -673,6 +913,11 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
       ev,
     ) {
       ev.whenData((env) async {
+        if (env.type != 'connection.hello' &&
+            env.type != 'stream.missed' &&
+            env.type != 'stream.heartbeat') {
+          _observeSeq(env.seq);
+        }
         switch (env.type) {
           case 'session.created':
           case 'session.updated':
@@ -690,7 +935,50 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
             // The WS stream is incremental and can miss metadata while iOS is
             // suspended. Every fresh/reconnected socket revalidates the full
             // authoritative list while keeping stale content visible.
+            final cursor =
+                env.payload['event_cursor'] ?? env.payload['event_seq'];
+            _streamWatermark = cursor is num ? cursor.toInt() : null;
+            _reconciledAtSeq = null;
             await refresh(showLoading: false);
+            break;
+          case 'stream.missed':
+            // bus lag: the producer already raised its snapshot floor, so any
+            // queued old frame gets filtered by WSClient. Apply the attached
+            // session snapshot (or refetch when an older host sends none).
+            final missed = MissedPayload.fromJson(env.payload);
+            _observeSeq(missed.snapshotSeq > 0 ? missed.snapshotSeq : env.seq);
+            final sessions = missed.snapshotSessions;
+            if (sessions != null) {
+              final rows = <SessionDto>[];
+              for (final raw in sessions) {
+                if (raw is! Map) continue;
+                try {
+                  rows.add(SessionDto.fromJson(Map<String, dynamic>.from(raw)));
+                } catch (_) {}
+              }
+              _publish(
+                _retainUnchangedSessions(
+                  state.valueOrNull ?? const <SessionDto>[],
+                  rows,
+                ),
+              );
+            } else {
+              await refresh(showLoading: false);
+            }
+            break;
+          case 'stream.heartbeat':
+            // Every 15s heartbeat is NOT a full refresh. Only a silent gap
+            // (producer seq ahead of every seq we actually saw) triggers one
+            // reconciliation, once per watermark.
+            final heartbeat = HeartbeatPayload.fromJson(env.payload);
+            final seq = heartbeat.seq ?? env.seq;
+            if (seq != null &&
+                seq > (_streamWatermark ?? 0) &&
+                seq != _reconciledAtSeq) {
+              _reconciledAtSeq = seq;
+              _observeSeq(seq);
+              await refresh(showLoading: false);
+            }
             break;
           case 'session.exited':
             removeLocal(env.sessionId);

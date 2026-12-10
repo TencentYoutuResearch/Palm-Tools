@@ -904,7 +904,8 @@ var ConnectionRecoveryConfigSchema = Schema.object({
   backoffFactor: Schema.number().min(1).max(Number.MAX_VALUE).default(2),
   backoffMaxMs: Schema.natural().min(1).max(MAX_TIMER_MS).default(1e4),
   generationReadyWarnMs: Schema.natural().min(1).max(MAX_TIMER_MS).default(3e3),
-  generationReadyTimeoutMs: Schema.natural().min(1).max(MAX_TIMER_MS).default(15e3)
+  generationReadyTimeoutMs: Schema.natural().min(1).max(MAX_TIMER_MS).default(15e3),
+  followBrowserNetwork: Schema.boolean().default(true)
 });
 function resolveConnectionConfig(config = {}) {
   const resolved = ConnectionRecoveryConfigSchema(config);
@@ -948,6 +949,10 @@ var ConnectionController = class {
     this.source = source;
     this.sinks = sinks;
     this.config = resolveConnectionConfig(config);
+  }
+  /** Whether browser network reports drive {@link ConnectionController.setNetworkAvailable} under the resolved recovery policy. */
+  get followsBrowserNetwork() {
+    return this.config.followBrowserNetwork;
   }
   /** Idempotent: begin the connect/pump/reconnect loop. */
   start() {
@@ -1403,7 +1408,8 @@ function installConnection(ctx, options = {}) {
         token,
         source,
         controller,
-        stopNetworkWatch: watchBrowserNetwork(controller)
+        stopNetworkWatch: controller.followsBrowserNetwork ? watchBrowserNetwork(controller) : () => {
+        }
       };
       owner = current;
       controller.start();
@@ -1459,15 +1465,18 @@ async function waitForSessionService(fetcher, signal, { timeoutMs = 15e3, retryM
 // packages/transport/model-catalog.js
 function createModelCatalogReader() {
   const pending = /* @__PURE__ */ new Map();
+  const catalogMethod = { "/api/models/catalog": "models/catalog", "/api/session/modelCatalog": "session/modelCatalog" };
   return async function read(input, init, host, send) {
-    if (init?.method !== "POST" || typeof init.body !== "string" || new URL(input, "http://localhost/").pathname !== "/api/session/modelCatalog") return send(input, init);
+    const pathname = init?.method === "POST" && typeof init.body === "string" ? new URL(input, "http://localhost/").pathname : "";
+    const expectedMethod = catalogMethod[pathname];
+    if (!expectedMethod) return send(input, init);
     let envelope;
     try {
       envelope = JSON.parse(init.body);
     } catch {
       return send(input, init);
     }
-    if (envelope?.type !== "client-request" || envelope.method !== "session/modelCatalog" || typeof envelope.rpcId !== "string") return send(input, init);
+    if (envelope?.type !== "client-request" || envelope.method !== expectedMethod || typeof envelope.rpcId !== "string") return send(input, init);
     init.signal?.throwIfAborted();
     const { rpcId, ...request } = envelope;
     const key = JSON.stringify([host, input, request, [...new Headers(init.headers).entries()], init.credentials]);

@@ -6,6 +6,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+pub(super) const DEFAULT_DELEGATION_TRIGGER_PROMPT: &str = concat!(
+    "When a direct user task clearly matches an enabled delegation role, delegate the matching work before doing it yourself, even when the user does not ask for a new session. ",
+    "For example, “分析这个 Bug” (analyze this bug) or “修复这个 Bug” (fix this bug) should go to the bug analysis and repair role.\n\n",
+    "Read the enabled delegationRoles with kode_sessions_list and use kode_sessions_create with the matching role_id, context, and expected result. ",
+    "Do not duplicate work you already delegated. Follow up and summarize the result for the user; delivery alone does not mean completion.\n\n",
+    "When the user assigns part of the work to a suitable Agent, such as independent feature verification, use a Kode session for that part. Prepare any requested tests, reproduction steps, or impact assessment before handing it over. ",
+    "Handle brief questions and clarifications yourself. Respect the user's explicit choices about delegation. ",
+    "If no role fits or dispatch fails, report it and continue with work the user has not reserved for another Agent."
+);
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -14,7 +24,11 @@ pub struct Settings {
     #[serde(default = "enabled_by_default")]
     pub auto_resume_interrupted: bool,
     #[serde(default)]
+    pub auto_archive_delegated_sessions: bool,
+    #[serde(default)]
     pub session_naming_prompt: String,
+    #[serde(default)]
+    pub delegation_trigger_prompt: String,
     #[serde(default)]
     pub worktree_root_dir: String,
     #[serde(default = "enabled_by_default")]
@@ -23,6 +37,18 @@ pub struct Settings {
     pub worktree_cleanup_ttl_hours: u64,
     #[serde(default = "enabled_by_default")]
     pub worktree_auto_prune: bool,
+    /// Session lifecycle master switch. Disabling it stops every automatic
+    /// release/archive/queue decision while keeping the read-only tree.
+    #[serde(default = "enabled_by_default")]
+    pub session_lifecycle_enabled: bool,
+    #[serde(default = "default_idle_minutes")]
+    pub session_idle_minutes: u64,
+    #[serde(default = "default_archive_retention_days")]
+    pub session_archive_retention_days: u64,
+    #[serde(default = "default_max_children")]
+    pub session_max_children: u64,
+    #[serde(default = "default_recent_days")]
+    pub session_recent_days: u64,
 }
 fn enabled_by_default() -> bool {
     true
@@ -30,18 +56,46 @@ fn enabled_by_default() -> bool {
 fn default_worktree_cleanup_ttl_hours() -> u64 {
     72
 }
+fn default_idle_minutes() -> u64 { 24 * 60 }
+fn default_archive_retention_days() -> u64 { 30 }
+fn default_max_children() -> u64 { 10 }
+fn default_recent_days() -> u64 { 7 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
             messaging_enabled: true,
             memory_enabled: true,
             auto_resume_interrupted: true,
+            auto_archive_delegated_sessions: false,
             session_naming_prompt: String::new(),
+            delegation_trigger_prompt: String::new(),
             worktree_root_dir: String::new(),
             worktree_auto_cleanup: true,
             worktree_cleanup_ttl_hours: default_worktree_cleanup_ttl_hours(),
             worktree_auto_prune: true,
+            session_lifecycle_enabled: true,
+            session_idle_minutes: default_idle_minutes(),
+            session_archive_retention_days: default_archive_retention_days(),
+            session_max_children: default_max_children(),
+            session_recent_days: default_recent_days(),
         }
+    }
+}
+
+impl Settings {
+    pub(super) async fn delegation_policy(&self, hub: &Arc<Hub>) -> Result<(String, String)> {
+        let Some(controller) = super::agent_authority::node(hub)? else {
+            return Ok((self.delegation_trigger_prompt.clone(), DEFAULT_DELEGATION_TRIGGER_PROMPT.into()));
+        };
+        let response = super::agent_authority::request_delegation(hub, &controller, None, None).await?;
+        let prompt = response["prompt"].as_str().context("invalid delegation policy")?;
+        let default = response["default_prompt"].as_str().filter(|s| !s.is_empty()).context("invalid default delegation policy")?;
+        Ok((prompt.into(), default.into()))
+    }
+
+    pub(super) async fn delegation_trigger(&self, hub: &Arc<Hub>) -> Result<String> {
+        let (prompt, default) = self.delegation_policy(hub).await?;
+        Ok(if prompt.trim().is_empty() { default } else { prompt })
     }
 }
 
@@ -65,11 +119,18 @@ pub struct Change {
     pub messaging_enabled: Option<bool>,
     pub memory_enabled: Option<bool>,
     pub auto_resume_interrupted: Option<bool>,
+    pub auto_archive_delegated_sessions: Option<bool>,
     pub session_naming_prompt: Option<String>,
+    pub delegation_trigger_prompt: Option<String>,
     pub worktree_root_dir: Option<String>,
     pub worktree_auto_cleanup: Option<bool>,
     pub worktree_cleanup_ttl_hours: Option<u64>,
     pub worktree_auto_prune: Option<bool>,
+    pub session_lifecycle_enabled: Option<bool>,
+    pub session_idle_minutes: Option<u64>,
+    pub session_archive_retention_days: Option<u64>,
+    pub session_max_children: Option<u64>,
+    pub session_recent_days: Option<u64>,
 }
 pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
     let _gate = hub.gate.lock();
@@ -83,12 +144,23 @@ pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
     if let Some(enabled) = patch.auto_resume_interrupted {
         value.auto_resume_interrupted = enabled;
     }
+    if let Some(enabled) = patch.auto_archive_delegated_sessions {
+        value.auto_archive_delegated_sessions = enabled;
+    }
     if let Some(prompt) = patch.session_naming_prompt {
         let prompt = prompt.trim();
         if prompt.contains('\0') || prompt.chars().count() > 2000 {
             bail!("会话命名提示词须在 2000 字以内");
         }
         value.session_naming_prompt = prompt.to_owned();
+    }
+    if let Some(prompt) = patch.delegation_trigger_prompt {
+        super::agent_authority::require_local_owner(hub)?;
+        let prompt = prompt.trim();
+        if prompt.contains('\0') || prompt.chars().count() > 2000 {
+            bail!("委派触发规则不能包含空字符，且须在 2000 字以内");
+        }
+        value.delegation_trigger_prompt = prompt.to_owned();
     }
     if let Some(root_dir) = patch.worktree_root_dir {
         value.worktree_root_dir = validate_worktree_root_dir(&root_dir)?;
@@ -105,6 +177,22 @@ pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
     if let Some(enabled) = patch.worktree_auto_prune {
         value.worktree_auto_prune = enabled;
     }
+    if let Some(enabled) = patch.session_lifecycle_enabled {
+        value.session_lifecycle_enabled = enabled;
+    }
+    if let Some(minutes) = patch.session_idle_minutes {
+        value.session_idle_minutes = minutes;
+    }
+    if let Some(days) = patch.session_archive_retention_days {
+        value.session_archive_retention_days = days;
+    }
+    if let Some(limit) = patch.session_max_children {
+        value.session_max_children = limit;
+    }
+    if let Some(days) = patch.session_recent_days {
+        value.session_recent_days = days;
+    }
+    crate::messaging::session_lifecycle::Policy::from_settings(&value).validate()?;
     let row = hub.store.document("integrations")?;
     hub.store.save_document(
         "integrations",
@@ -710,6 +798,52 @@ mod tests {
             .unwrap();
         assert_eq!(admin_ok.status(), reqwest::StatusCode::OK);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn lifecycle_settings_defaults_are_editable_and_validated() {
+        let def = Settings::default();
+        let policy = crate::messaging::session_lifecycle::Policy::from_settings(&def);
+        assert_eq!(
+            (policy.enabled, policy.idle_minutes, policy.archive_retention_days, policy.max_children, policy.recent_days),
+            (true, 1440, 30, 10, 7)
+        );
+        let legacy: Settings = serde_json::from_value(json!({
+            "messaging_enabled": true, "memory_enabled": false
+        }))
+        .unwrap();
+        assert_eq!(crate::messaging::session_lifecycle::Policy::from_settings(&legacy), policy);
+
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = Hub::open(
+            super::super::Config {
+                node_id: "lifecycle-settings-test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        let patched = change(
+            &hub,
+            Change {
+                session_lifecycle_enabled: Some(false),
+                session_idle_minutes: Some(45),
+                session_archive_retention_days: Some(14),
+                session_max_children: Some(3),
+                session_recent_days: Some(10),
+                ..Change::default()
+            },
+        )
+        .unwrap();
+        let updated = crate::messaging::session_lifecycle::Policy::from_settings(&patched);
+        assert_eq!((updated.enabled, updated.idle_minutes, updated.archive_retention_days, updated.max_children, updated.recent_days), (false, 45, 14, 3, 10));
+        assert_eq!(settings(&hub).unwrap(), patched);
+        assert!(change(&hub, Change { session_idle_minutes: Some(0), ..Change::default() }).is_err());
+        assert!(change(&hub, Change { session_max_children: Some(0), ..Change::default() }).is_err());
+        assert!(change(&hub, Change { session_archive_retention_days: Some(4000), ..Change::default() }).is_err());
+        assert_eq!(settings(&hub).unwrap(), patched, "rejected patches must not write");
     }
 
     #[tokio::test]

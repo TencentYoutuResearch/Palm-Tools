@@ -5,5 +5,6 @@ edition.workspace = true
 description = "Wire types shared by the kode desktop agent and the account relay"
 
 [dependencies]
+kode-protocol = { path = "../kode-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

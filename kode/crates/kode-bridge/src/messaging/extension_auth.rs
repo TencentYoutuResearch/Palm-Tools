@@ -1,9 +1,11 @@
 //! Check the selected CLI profile's own MCP registry; credentials stay in that CLI.
-use super::{extension_files, extension_targets, extensions, Hub};
+use super::{
+    agent_authority, extension_antigravity, extension_files, extension_targets, extensions, Hub,
+};
 use anyhow::{bail, Context, Result};
 use kode_core::process::HideConsole;
 use serde_json::{json, Value};
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
 use tokio::{process::Command, sync::Mutex, time::timeout};
 
 static LOGIN: Mutex<()> = Mutex::const_new(());
@@ -172,17 +174,44 @@ fn cursor_status(text: &str, name: &str) -> &'static str {
     }
 }
 
-pub(super) async fn execute(hub: &Hub, input: &Value) -> Result<Value> {
+pub(super) async fn execute(hub: &Arc<Hub>, input: &Value) -> Result<Value> {
     let login = input["action"] == "mcp-login";
+    let agents = if agent_authority::node(hub)?.is_some() {
+        agent_authority::document(hub).await?
+    } else {
+        hub.store.document("agents")?
+    };
+    let (source, profile, target) = source_and_profile(hub, &agents, input)?;
+    if profile["type"] == "antigravity" {
+        let home = hub.extensions.home.clone();
+        let rows = tokio::task::spawn_blocking(move || {
+            extension_antigravity::mcp_rows(&profile, &home, &target, &source)
+        })
+        .await??;
+        if login {
+            let plugin = rows
+                .iter()
+                .find(|row| {
+                    row["packageKey"] == input["packageKey"]
+                        && row["name"] == input["name"]
+                        && row["status"] == "interactive"
+                })
+                .and_then(|row| row["plugin"].as_str())
+                .context("未找到 agy 中已启用的 MCP")?;
+            return Ok(json!({"interactive":{"plugin":plugin}}));
+        }
+        return Ok(json!({"rows":rows}));
+    }
     let _lease = if login {
         Some(LOGIN.try_lock().context("另一个 MCP 授权正在进行")?)
     } else {
         None
     };
-    let rows = query(hub, input, login).await?;
+    let rows = query(hub, &source, &profile, input, login).await?;
     if login {
         // Login completion alone does not prove credentials were stored in this CLI profile.
-        let mut result = query(hub, input, false).await?;
+        let (source, profile, _) = source_and_profile(hub, &agents, input)?;
+        let mut result = query(hub, &source, &profile, input, false).await?;
         if input["partial"] == true {
             result["partial"] = json!(true);
         }
@@ -205,13 +234,12 @@ pub(super) async fn execute(hub: &Hub, input: &Value) -> Result<Value> {
     }
 }
 
-async fn query(hub: &Hub, input: &Value, login: bool) -> Result<Value> {
+fn source_and_profile(hub: &Hub, agents: &Value, input: &Value) -> Result<(Value, Value, String)> {
     let data = extensions::state(hub)?;
     let source = data["sources"]
         .as_array()
         .and_then(|s| s.iter().find(|s| s["id"] == input["id"]))
         .context("来源不存在")?;
-    let agents = hub.store.document("agents")?;
     // The desktop exposes its native DSH profile even before any profiles are saved.
     let native_dsh = json!({"id":"builtin-dsh","type":"dsh"});
     let profile = agents["value"]["profiles"]
@@ -227,6 +255,10 @@ async fn query(hub: &Hub, input: &Value, login: bool) -> Result<Value> {
     {
         bail!("此来源尚未同步到所选 Agent");
     }
+    Ok((source.clone(), profile.clone(), target))
+}
+
+async fn query(hub: &Hub, source: &Value, profile: &Value, input: &Value, login: bool) -> Result<Value> {
     let kind = profile["type"].as_str().unwrap_or("");
     let release_root = hub
         .extensions

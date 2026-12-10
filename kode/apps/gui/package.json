@@ -8,8 +8,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json && pnpm test",
-    "test": "pnpm test:git-graph && pnpm test:terminal-theme && pnpm test:terminal-output && pnpm test:terminal-settings && pnpm test:terminal-mouse && pnpm test:terminal-links && pnpm test:updates && pnpm test:diagnostics && pnpm test:session-input && pnpm test:chooser-history && pnpm test:file-drop && pnpm test:rename-sync && pnpm test:devices && pnpm test:monitor-groups && pnpm test:monitor-new-session && pnpm test:monitor-attachments && pnpm test:message-text && pnpm test:backend-matrix && pnpm test:runtime-switch",
+    "test": "pnpm test:git-graph && pnpm test:terminal-theme && pnpm test:terminal-output && pnpm test:terminal-settings && pnpm test:terminal-mouse && pnpm test:terminal-links && pnpm test:updates && pnpm test:diagnostics && pnpm test:session-input && pnpm test:chooser-history && pnpm test:file-drop && pnpm test:rename-sync && pnpm test:devices && pnpm test:monitor-groups && pnpm test:monitor-new-session && pnpm test:monitor-attachments && pnpm test:message-text && pnpm test:backend-matrix && pnpm test:runtime-switch && pnpm test:session-lifecycle",
     "test:runtime-switch": "node --experimental-strip-types --test tests/runtime_switch_batch.test.ts",
+    "test:session-lifecycle": "node --experimental-strip-types --test tests/runtime_stable_identity.test.ts tests/session_lifecycle_ui.test.ts",
     "test:backend-matrix": "node --experimental-strip-types --test tests/restore_tabs.test.ts tests/backend_matrix.test.ts tests/cold_restore.test.ts",
     "test:git-graph": "node --experimental-strip-types --test tests/git_graph_layout.test.ts",
     "test:updates": "node --experimental-strip-types --test tests/app_updates.test.ts",
@@ -25,10 +26,10 @@
     "test:rename-sync": "node --experimental-strip-types --test tests/rename_sync.test.ts",
     "test:devices": "node --experimental-strip-types --test tests/device_timeline.test.ts tests/device_transcript.test.ts tests/subagents.test.ts",
     "test:monitor-groups": "node --experimental-strip-types --test tests/monitor_groups.test.ts",
-    "test:monitor-new-session": "node --experimental-strip-types --test tests/monitor_new_session.test.ts",
     "test:monitor-attachments": "node --experimental-strip-types --test tests/monitor_attachments.test.ts",
     "test:message-text": "node --experimental-strip-types --test tests/message_text.test.ts",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test:monitor-new-session": "node --experimental-strip-types --test tests/monitor_new_session.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",
@@ -44,6 +45,7 @@
     "highlight.js": "^11.11.1",
     "marked": "^18.0.5",
     "mermaid": "^12.1.0",
+    "preact": "^10.29.8",
     "qrcode": "^1.5.4"
   },
   "devDependencies": {

@@ -162,3 +162,94 @@ test('high-density screenshots follow the scrolled CSS viewport instead of captu
   assert.equal(capture.optimizeForSpeed,true)
  }finally{await host.close()}
 })
+
+test('browser agent runs a fixed page operation on the existing sidebar tab with structured arguments', async () => {
+  const host = new SidebarBrowserHost(), calls = []
+  const expected = { url: 'https://sidebar.example/form', documentId: 123 }
+  const snapshotId = '4a73f059-e2ab-4544-a20e-af3aa45f74cb'
+  const value = { ok: true }
+  let loaderId = 'initial-loader'
+  host.rpc = {
+    async call(method, params, sessionId) {
+      calls.push({ method, params, sessionId })
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-frame', loaderId }, childFrames: [{ frame: { id: 'other-frame' } }] } }
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 4 }
+      if (method === 'Runtime.callFunctionOn') return { result: { value } }
+      return {}
+    }, socket: { close() {} },
+  }
+  host.pages.set('other-tab', { sessionId: 'other-guest', listeners: new Set() })
+  host.pages.set('sidebar-tab', { sessionId: 'sidebar-guest', listeners: new Set() })
+  try {
+    const command = { action: 'agent', id: 'sidebar-tab', kind: 'page' }
+    const input = { action: 'type', expected, text: '\"); globalThis.injected = true; (\"' }
+    assert.deepEqual(await host.action({ ...command, input }), value)
+    assert.deepEqual(calls.map(({ method, sessionId }) => [method, sessionId]), [
+      ['Page.getFrameTree', 'sidebar-guest'], ['Page.createIsolatedWorld', 'sidebar-guest'], ['Runtime.callFunctionOn', 'sidebar-guest'],
+    ])
+    assert.deepEqual(calls[1].params, { frameId: 'main-frame', worldName: 'kode-sidebar-browser-agent' })
+    assert.deepEqual(calls[2].params.arguments, [{ value: input }])
+    assert.equal(calls[2].params.executionContextId, 4)
+    assert.equal(calls[2].params.functionDeclaration.includes(input.text), false)
+
+    await host.action({ ...command, input: { action: 'snapshot', expected, snapshotId } })
+    await host.action({ ...command, input: { action: 'click', expected, ref: { index: 0, identity: 'control', snapshotId } } })
+    assert.equal(calls.filter(({ method }) => method === 'Page.createIsolatedWorld').length, 1)
+    loaderId = 'new-loader'
+    await host.action({ ...command, input: { action: 'snapshot', expected, snapshotId } })
+    assert.equal(calls.filter(({ method }) => method === 'Page.createIsolatedWorld').length, 2)
+  } finally { await host.close() }
+})
+
+test('browser agent rejects raw scripts, unscoped frames, and arbitrary keys before contacting Chromium', async () => {
+  const host = new SidebarBrowserHost(), calls = []
+  const expected = { url: 'https://sidebar.example/', documentId: 123 }
+  host.rpc = { async call(method) { calls.push(method); return {} }, socket: { close() {} } }
+  host.pages.set('sidebar-tab', { sessionId: 'sidebar-guest', listeners: new Set() })
+  const command = { action: 'agent', id: 'sidebar-tab' }
+  try {
+    for (const action of [
+      { kind: 'page', input: { action: 'eval', expected, expression: '1' } },
+      { kind: 'page', input: { action: 'snapshot', expected, frameId: 'any-frame' } },
+      { kind: 'page', input: { action: 'snapshot', expected: { url: 'file:///example' } } },
+      { kind: 'page', input: { action: 'snapshot', expected, snapshotId: 'invalid' } },
+      { kind: 'page', input: { action: 'click', expected, ref: { index: 100, identity: 'button', snapshotId: '4a73f059-e2ab-4544-a20e-af3aa45f74cb' } } },
+      { kind: 'screenshot', expected, selector: 'body' },
+      { kind: 'key', expected, keyCode: 'F12', phase: 'keyDown' },
+      { kind: 'key', expected, keyCode: 'Enter', phase: 'keyDown', modifiers: 4 },
+    ]) await assert.rejects(host.action({ ...command, ...action }))
+    assert.deepEqual(calls, [])
+  } finally { await host.close() }
+})
+
+test('browser agent screenshot and keyboard are limited to the expected page', async () => {
+  const host = new SidebarBrowserHost(), calls = []
+  const expected = { url: 'https://example.com/' }
+  let guards = []
+  host.rpc = {
+    async call(method, params, sessionId) {
+      calls.push({ method, params, sessionId })
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } }
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 1 }
+      if (method === 'Runtime.callFunctionOn') return { result: { value: guards.shift() } }
+      if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { pageX: 0, pageY: 70 } }
+      if (method === 'Page.captureScreenshot') return { data: 'png-data' }
+      return {}
+    }, socket: { close() {} },
+  }
+  host.pages.set('sidebar-tab', { sessionId: 'sidebar-guest', size: { width: 800, height: 600 }, listeners: new Set() })
+  const command = { action: 'agent', id: 'sidebar-tab', expected }
+  try {
+    guards = [{ ok: true }, { ok: true }]
+    assert.deepEqual(await host.action({ ...command, kind: 'screenshot' }), { data: 'png-data', mimeType: 'image/png' })
+    assert.deepEqual(calls.find(({ method }) => method === 'Page.captureScreenshot').params.clip, { x: 0, y: 70, width: 800, height: 600, scale: 1 })
+    guards = [{ ok: true }, { changed: true }]
+    assert.deepEqual(await host.action({ ...command, kind: 'screenshot' }), { changed: true })
+
+    guards = [{ ok: true }, { changed: true }]
+    assert.deepEqual(await host.action({ ...command, kind: 'key', keyCode: 'Enter', phase: 'keyDown' }), { ok: true })
+    assert.deepEqual(await host.action({ ...command, kind: 'key', keyCode: 'Enter', phase: 'keyUp' }), { ok: true })
+    const events = calls.filter(({ method }) => method === 'Input.dispatchKeyEvent')
+    assert.deepEqual(events, [{ method: 'Input.dispatchKeyEvent', sessionId: 'sidebar-guest', params: { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 } }])
+  } finally { await host.close() }
+})

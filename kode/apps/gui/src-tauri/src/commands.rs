@@ -97,6 +97,56 @@ async fn wait_for_bridge_addr(
     Err("kode bridge did not start; check whether KODE_BRIDGE_DISABLE is set".to_string())
 }
 
+/// P0.3 跨端三游标账本:GUI 切 tab 推 `seen`,Agent 消费推 `noted`。
+/// 统一走进程内 bridge 的 `/api/v1/messaging/sessions/:id/cursor`;
+/// 旧服务端 404 静默降级成 `null`(见 `transport/remote.rs`),不阻断 UI。
+#[tauri::command]
+pub async fn get_session_cursor(
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<kode_protocol::CursorState>, String> {
+    local_bridge_cursor(&state, &session_id, None).await
+}
+
+#[tauri::command]
+pub async fn advance_session_cursor(
+    session_id: String,
+    seen: Option<u64>,
+    noted: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<Option<kode_protocol::CursorState>, String> {
+    let body =
+        crate::transport::remote::cursor_advance_body(seen, noted).map_err(|e| e.to_string())?;
+    local_bridge_cursor(&state, &session_id, Some(body)).await
+}
+
+/// 进程内 bridge 的 client 只建一次:与 `RemoteTransport` 共用同一 builder。
+fn local_cursor_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(crate::transport::remote::cursor_http_client)
+}
+
+/// 与 `RemoteTransport` 共用同一套 reqwest client / bearer token 机制:
+/// GUI 进程内的 bridge 地址从 `listen_addr` 拿,token 从共享 `BridgeCtx` 拿。
+async fn local_bridge_cursor(
+    state: &State<'_, AppState>,
+    session_id: &str,
+    advance: Option<serde_json::Value>,
+) -> Result<Option<kode_protocol::CursorState>, String> {
+    let address = wait_for_bridge_addr(Arc::clone(&state.ctx.listen_addr)).await?;
+    let base = format!("http://127.0.0.1:{}", address.port());
+    let token = state.ctx.token.as_ref().clone();
+    crate::transport::remote::request_session_cursor(
+        local_cursor_http_client(),
+        &base,
+        &token,
+        session_id,
+        advance,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn specops_close(workspace: String, state: State<'_, AppState>) -> Result<(), String> {
     let manager = Arc::clone(&state.specops);
@@ -716,6 +766,7 @@ pub async fn spawn_session(
     term_theme: Option<String>,
     transport_kind: Option<String>,
     system_prompt: Option<String>,
+    auto_name: Option<bool>,
     memory_handle: State<'_, Arc<MemoryHandle>>,
     state: State<'_, AppState>,
 ) -> Result<SpawnedSession, String> {
@@ -809,7 +860,7 @@ pub async fn spawn_session(
         let id = state.protocol_ctx.alloc_id();
         let cwd = cwd_path.as_deref().ok_or("Working directory is required")?;
         crate::workbench_state::connection().await.map_err(|e|e.to_string())?;
-        kode_bridge::session_mcp::reserve_gui_session(id,&backend_key,cwd,model.as_deref()).await.map_err(|e|e.to_string())?;
+        kode_bridge::session_mcp::reserve_gui_session(id,&backend_key,cwd,model.as_deref(),resume_session_id.as_deref()).await.map_err(|e|e.to_string())?;
         backend.args = kode_core::session::inject_kode_memory_prompt(
             &backend.args,
             backend.protocol_key(&backend_key),
@@ -859,7 +910,14 @@ pub async fn spawn_session(
         state.ctx.bus.emit(kode_bridge::EventEnvelope::new(id, "session.created", serde_json::json!({"id":id,"backend_key":backend_key,"title":result.title,"model":result.model,"cwd":result.cwd,"session_uuid":result.session_id,"transport_kind":"acp","status":"idle"})));
         return Ok(result);
     }
+    // Resolve the same naming policy used by the DSH creator. Carry it to the
+    // execution host so SSH sessions use their own Agent and model.
+    let naming_prompt = if auto_name == Some(true) && resume_session_id.is_none() {
+        let settings = crate::backend_runtime::call("/integrations", None).await.ok();
+        Some(kode_bridge::session_naming::naming_rule(settings.as_ref().and_then(|s| s["session_naming_prompt"].as_str())).to_owned())
+    } else { None };
     let spec = SpawnSpec {
+        naming_prompt,
         backend_key: backend_key.clone(),
         cols: cols.unwrap_or(80),
         rows: rows.unwrap_or(24),
@@ -1041,8 +1099,9 @@ pub fn write_input(
         };
     }
     {
-        let g = state.ctx.sessions.lock();
-        let s = g.get(&id).ok_or_else(|| format!("no session {id}"))?;
+        let mut g = state.ctx.sessions.lock();
+        let s = g.get_mut(&id).ok_or_else(|| format!("no session {id}"))?;
+        if !bytes.is_empty() { s.note_text_submission(); }
         crate::terminal_audit::record_input(id, &s.backend_key, &s.backend_protocol, &bytes);
         s.write_input(&bytes);
     }
@@ -1178,68 +1237,26 @@ pub(crate) async fn end_sessions(
 pub async fn set_title(
     id: SessionId,
     title: String,
+    endpoint_id: Option<EndpointId>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let mut g = state.ctx.sessions.lock();
-    let s = g.get_mut(&id).ok_or_else(|| format!("no session {id}"))?;
-    s.state.title = title.clone();
-    s.state.title_pinned = true;
-    let session_id = s.session_id.clone();
-    let backend_key = s.backend_key.clone();
-    let cwd = s.cwd.clone();
-    drop(g);
-    // A desktop rename is authoritative session metadata. Emit it immediately
-    // so cloud/mobile consumers do not have to wait for a reconnect snapshot
-    // (and so backends that do not persist titles to transcripts still sync).
-    state.ctx.bus.emit(EventEnvelope::new(
-        id,
-        "meta",
-        serde_json::json!({ "title": title.clone() }),
-    ));
-    if let Some(sid) = session_id {
+    use kode_bridge::messaging::native_title;
+    if let Some(EndpointId::Remote { id: endpoint }) = endpoint_id {
+        let transport = crate::endpoints::lookup_remote_transport(&state, &endpoint)?;
+        transport.rename_session(id, &title).await?;
+        return Ok(());
+    }
+    if id >= (1u64 << 40) {
+        crate::backend_runtime::shared_command(id, "rename", serde_json::json!({"title":title})).await?;
+        return Ok(());
+    }
+    if let Some(sid) = native_title::pin(&state.protocol_ctx, id, &title).map_err(|e| e.to_string())? {
         let mut persisted = crate::persistence::load();
         persisted.session_titles.insert(sid.clone(), title.clone());
         state.persist.request_save(persisted);
-        persist_renamed_session_title_to_jsonl(&backend_key, &cwd, &sid, &title)?;
     }
+    native_title::flush(&state.ctx.sessions, id).await.map_err(|e| e.to_string())?;
     Ok(())
-}
-
-fn persist_renamed_session_title_to_jsonl(
-    backend_key: &str,
-    cwd: &std::path::Path,
-    session_id: &str,
-    title: &str,
-) -> Result<(), String> {
-    let Some(profile) = kode_core::session::backend::profile_for_key(backend_key) else {
-        return Ok(());
-    };
-    if !profile.persist_title_to_transcript() {
-        return Ok(());
-    }
-    let Some(path) = profile
-        .find_session_path(cwd, session_id)
-        .or_else(|| profile.session_path(cwd, session_id))
-    else {
-        return Ok(());
-    };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("create session dir {}: {e}", parent.display()))?;
-    }
-    let line = serde_json::json!({
-        "type": "ai-title",
-        "aiTitle": title,
-        "sessionId": session_id,
-        "source": "kode"
-    });
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|e| format!("open session jsonl {}: {e}", path.display()))?;
-    use std::io::Write;
-    writeln!(file, "{line}").map_err(|e| format!("write session title {}: {e}", path.display()))
 }
 
 #[tauri::command]
@@ -1416,7 +1433,7 @@ pub async fn acp_session_action(
         .ok_or("ACP session unavailable")?;
     match action.as_str() {
         "history" => Ok(
-            serde_json::to_value(state.protocol_ctx.bus.history_for(id, 0, 2000))
+            serde_json::to_value(state.protocol_ctx.bus.history_for(id, 0, 2000, None))
                 .map_err(|e| e.to_string())?,
         ),
         "input" => {
@@ -2015,7 +2032,7 @@ pub async fn list_sessions_for_cwd(
             .into_iter()
             .map(|s| SessionSummary {
                 session_id: s.session_id.clone(),
-                title: session_title_with_override(&s.session_id, s.title, &pinned_titles),
+                title: if s.native_title { s.title } else { session_title_with_override(&s.session_id, s.title, &pinned_titles) },
                 model: s.model,
                 total_tokens: s.total_tokens,
                 last_modified_secs: s.last_modified_secs,

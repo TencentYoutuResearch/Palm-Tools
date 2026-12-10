@@ -2804,6 +2804,7 @@ dependencies = [
  "kode-bridge",
  "kode-core",
  "kode-memory",
+ "kode-protocol",
  "local-ip-address",
  "objc2-app-kit",
  "objc2-foundation",
@@ -2895,6 +2896,7 @@ dependencies = [
 name = "kode-relay-protocol"
 version = "0.2.2-dev"
 dependencies = [
+ "kode-protocol",
  "serde",
  "serde_json",
 ]
@@ -2907,6 +2909,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "futures-util",
+ "kode-protocol",
  "kode-relay-protocol",
  "parking_lot",
  "reqwest 0.12.28",

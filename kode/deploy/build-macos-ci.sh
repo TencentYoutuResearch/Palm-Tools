@@ -4,6 +4,10 @@
 # never be retried or converted into successful releases.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# Tauri otherwise passes --skip-jenkins when CI=true, producing an image
+# without the configured background and Finder icon positions. Keep CI mode
+# for unattended signing and dependency installation, but enable DMG layout.
+export TAURI_BUNDLER_DMG_IGNORE_CI=true
 build_log=$(mktemp -t kode-macos-build.XXXXXX)
 trap 'rm -f "$build_log"' EXIT
 

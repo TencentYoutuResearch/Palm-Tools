@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/kode-brand-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="../../docs/images/kode-brand-light.svg" />
+    <img src="../../docs/images/kode-brand-dark.svg" alt="KODE. HARNESS" width="380" />
+  </picture>
+</p>
+
 # kode mobile
 
 iOS / Android 伴侣 App,实时观察并轻量操作桌面 GUI 上跑的 codebuddy / claude session。

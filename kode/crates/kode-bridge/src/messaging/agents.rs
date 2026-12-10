@@ -6,6 +6,7 @@ use kode_core::{config::McpSetupSpec, BackendConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Catalog {
@@ -13,6 +14,8 @@ pub struct Catalog {
     pub names: HashMap<String, String>,
     #[serde(default)]
     pub ids: HashMap<String, String>,
+    #[serde(default)]
+    pub active_ids: std::collections::HashSet<String>,
     #[serde(default)]
     pub bindings: Value,
     #[serde(default)]
@@ -24,12 +27,49 @@ pub struct Catalog {
     /// CLI never appears twice and older tabs still restore.
     #[serde(default)]
     pub aliases: HashMap<String, String>,
+    #[serde(default)]
+    pub default_profile_id: Option<String>,
+    #[serde(default)]
+    pub model_defaults: Value,
 }
 
 impl Catalog {
     /// Desktop key that actually launches `key`.
     pub fn canonical_key<'a>(&'a self, key: &'a str) -> &'a str {
         self.aliases.get(key).map(String::as_str).unwrap_or(key)
+    }
+
+    pub(crate) fn default_key(&self) -> Option<&str> {
+        self.default_profile_id.as_deref().and_then(|id| self.active_key(id))
+    }
+
+    pub(crate) fn active_key(&self, id: &str) -> Option<&str> {
+        self.ids.get(id).filter(|_| self.active_ids.contains(id)).map(String::as_str)
+    }
+
+    pub(crate) fn profile_id(&self, key: &str) -> Option<&str> {
+        if let Some(id) = self.default_profile_id.as_deref().filter(|id| {
+            self.active_key(id).is_some_and(|candidate| self.canonical_key(candidate) == key)
+        }) {
+            return Some(id);
+        }
+        self.ids.iter()
+            .filter(|(id, candidate)| self.active_ids.contains(*id) && candidate.as_str() == key)
+            .map(|(id, _)| id.as_str()).min()
+    }
+
+    pub(crate) fn default_selection(&self, key: &str) -> Option<&Value> {
+        let id = if self.active_key(key).is_some() { key } else { self.profile_id(self.canonical_key(key))? };
+        self.model_defaults.get(id)
+    }
+
+    pub(crate) fn history_backend(&self, key: &str) -> Option<BackendConfig> {
+        // Shared profiles may be absent from this node's old registry, or a
+        // historical key may refer to a different Agent there.
+        self.bindings.as_object().into_iter().flat_map(|rows| rows.values())
+            .filter(|binding| binding["backendKey"] == key)
+            .find_map(|binding| bound_config(self, key, binding).ok())
+            .or_else(|| self.backends.get(self.canonical_key(key)).cloned())
     }
 }
 
@@ -238,15 +278,114 @@ pub(super) fn initialize(hub: &Hub) -> Result<()> {
     publish(hub, &saved["value"])
 }
 
+pub(super) fn local_execution_document(hub: &Hub) -> Result<Value> {
+    let mut row = hub.store.document("agents")?;
+    let value = &mut row["value"];
+    let profiles = value["profiles"].as_array().context("invalid Agent profiles")?;
+    let configured = value["defaultProfileId"].as_str();
+    let legacy = hub.ctx.upgrade().map(|ctx| ctx.config.default_backend.clone());
+    let id_for = |profile: &Value| profile["id"].as_str().map(str::to_owned);
+    let fallback = || {
+        profiles.iter().find_map(|profile| {
+            let id = id_for(profile)?;
+            (legacy.is_some() && value["desktop_ids"][&id].as_str() == legacy.as_deref()).then_some(id)
+        }).or_else(|| {
+            // Resolve automatic selection here, once for all execution hosts.
+            // Prefer a configured executable available here, then the Codex family.
+            profiles.iter().filter(|profile| profile["origin"] != "builtin" ||
+                !profiles.iter().any(|candidate| candidate["type"] == profile["type"] &&
+                    candidate["id"].as_str().is_some_and(|id| value["desktop_ids"][id] == profile["type"])))
+                .min_by_key(|profile| {
+                    let installed = profile["type"] == "dsh" ||
+                        profile["executable"].as_str().and_then(crate::backend_probe::which).is_some();
+                    (!installed, profile["type"] != "codex", profile["type"] == "dsh", id_for(profile))
+                }).and_then(id_for)
+        })
+    };
+    value["executionDefaultProfileId"] = json!(configured.map(str::to_owned).or_else(fallback));
+    Ok(row)
+}
+
+fn execution_command(command: &str) -> &str {
+    // Paths on the controller do not describe the worker's installation.
+    if command.contains(['/', '\\']) || command.as_bytes().get(1) == Some(&b':') {
+        let name = command.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(command);
+        let name = name.get(2..).filter(|_| name.as_bytes().get(1) == Some(&b':')).unwrap_or(name);
+        if cfg!(unix) {
+            return name.strip_suffix(".exe").or_else(|| name.strip_suffix(".cmd")).unwrap_or(name);
+        }
+        name
+    } else {
+        command
+    }
+}
+
+pub(super) fn execution_configuration(value: &Value) -> Result<Value> {
+    let mut profiles = value["profiles"].as_array().context("invalid Agent profiles")?.clone();
+    for profile in &mut profiles {
+        profile.as_object_mut().context("invalid Agent profile")?.remove("env");
+        if let Some(command) = profile["executable"].as_str() {
+            profile["executable"] = json!(execution_command(command));
+        }
+    }
+    let mut backends = Map::new();
+    let mut ids = Map::new();
+    for item in &profiles {
+        let id = item["id"].as_str().context("invalid Agent id")?;
+        let key = value["desktop_ids"][id].as_str().context("missing desktop Agent key")?;
+        let previous: BackendConfig = serde_json::from_value(value["desktop_backends"][key].clone())?;
+        let mut projected = backend(item, Some(&previous))?;
+        // MCP registration is performed on the execution host, using its paths.
+        projected.mcp_setup = None;
+        backends.insert(key.into(), serde_json::to_value(projected)?);
+        ids.insert(id.into(), json!(key));
+    }
+    Ok(json!({"version":1,"dsh_migrated":true,"profiles":profiles,
+        "defaultProfileId":value["defaultProfileId"],"executionDefaultProfileId":value["executionDefaultProfileId"],
+        "modelDefaults":value["modelDefaults"].as_object().cloned().unwrap_or_default(),
+        "desktop_ids":ids,"desktop_backends":backends}))
+}
+
 pub(super) fn catalog(hub: &Hub) -> Result<Catalog> {
-    let value=hub.store.document("agents")?["value"].clone();
-    let mut catalog=catalog_value(&value)?;
+    if super::agent_authority::node(hub)?.is_some() {
+        // This process cache is only for existing bindings and legacy history.
+        catalog_document(hub, &hub.store.document("agents")?["value"])
+    } else {
+        catalog_document(hub, &local_execution_document(hub)?["value"])
+    }
+}
+
+pub(super) async fn execution_catalog(hub: &Arc<Hub>) -> Result<Catalog> {
+    let document = super::agent_authority::document(hub).await?;
+    catalog_document(hub, &document["value"])
+}
+
+fn catalog_document(hub: &Hub, value: &Value) -> Result<Catalog> {
+    let mut catalog=catalog_value(value)?;
     for profile in value["profiles"].as_array().into_iter().flatten(){
         if let Some(key) = profile["id"].as_str().and_then(|id| catalog.ids.get(id)) {
             catalog.extension_args.insert(key.clone(), super::extensions::launch_args(hub, profile)?);
         }
     }
     Ok(catalog)
+}
+
+/// Resolve an exact active profile ID. desktop_ids retains old IDs after
+/// deletion, so the mapping by itself cannot establish a current identity.
+pub(super) fn desktop_profile_key(value: &Value, id: &str) -> Result<String> {
+    let catalog = catalog_value(value)?;
+    let persisted = value["profiles"].as_array().into_iter().flatten().any(|p| p["id"] == id);
+    let key = if persisted {
+        catalog.ids.get(id).map(String::as_str)
+    } else {
+        // DSH synthesizes these built-ins before saving its first Agent document.
+        id.strip_prefix("builtin-").filter(|k| matches!(*k, "claude" | "codex" | "cursor" | "codebuddy" | "antigravity"))
+    }.with_context(|| format!("delegation Agent profile '{id}' is unavailable in the desktop runtime"))?;
+    let key = catalog.canonical_key(key);
+    if !catalog.backends.get(key).is_some_and(BackendConfig::is_enabled) {
+        bail!("delegation Agent profile '{id}' is not enabled in the desktop runtime")
+    }
+    Ok(key.to_owned())
 }
 
 fn catalog_value(value: &Value) -> Result<Catalog> {
@@ -278,6 +417,15 @@ fn catalog_value(value: &Value) -> Result<Catalog> {
             continue;
         };
         if backends.contains_key(kind) {
+            // The CLI-type row was probed once at first start; a host whose
+            // first start had a bare PATH marked it unavailable for good. The
+            // enabled built-in twin is the live probe, so adopt its launch.
+            if let Some(twin) = backends.get(key).filter(|twin| twin.is_enabled()).cloned() {
+                if let Some(row) = backends.get_mut(kind).filter(|row| !row.is_enabled()) {
+                    row.command = twin.command;
+                    row.enabled = Some(true);
+                }
+            }
             backends.remove(key);
             names.remove(key);
             read_only.remove(key);
@@ -288,10 +436,13 @@ fn catalog_value(value: &Value) -> Result<Catalog> {
         backends,
         names,
         ids: serde_json::from_value(value["desktop_ids"].clone())?,
+        active_ids: profiles.iter().filter_map(|p| p["id"].as_str().map(str::to_owned)).collect(),
         bindings: value["bindings"].clone(),
         extension_args: HashMap::new(),
         read_only,
         aliases,
+        default_profile_id: value["defaultProfileId"].as_str().or_else(|| value["executionDefaultProfileId"].as_str()).map(str::to_owned),
+        model_defaults: value["modelDefaults"].clone(),
     })
 }
 
@@ -299,17 +450,20 @@ pub(super) fn refresh_launch_catalog(hub: &Hub) -> Result<()> {
     if let Some(ctx) = hub.ctx.upgrade() { *ctx.agent_backends.write() = Some(catalog(hub)?); }
     Ok(())
 }
+
 fn publish(hub: &Hub, _value: &Value) -> Result<()> { refresh_launch_catalog(hub) }
 
 /// dsh edits the same document. Keep desktop projections and opaque migration
 /// metadata server-owned even when an older client submits only profiles/bindings.
 pub(super) fn save(hub: &Hub, revision: u64, mut next: Value) -> Result<Value> {
+    super::agent_authority::require_local_owner(hub)?;
     let previous = hub.store.document("agents")?;
     if previous["revision"].as_u64() != Some(revision) {
         bail!("configuration changed; reload before saving");
     }
     let old = &previous["value"];
     let object = next.as_object_mut().context("invalid Agent document")?;
+    object.remove("executionDefaultProfileId");
     for field in ["desktop_backends", "desktop_ids", "shared_registry_version"] {
         object.insert(field.into(), old[field].clone());
     }
@@ -402,6 +556,8 @@ pub(super) enum Change {
     },
     Bind {
         key: String,
+        #[serde(default)]
+        profile_id: Option<String>,
         thread_id: String,
         config: BackendConfig,
         cwd: String,
@@ -410,25 +566,34 @@ pub(super) enum Change {
     },
 }
 
-pub fn resolve(catalog: &Catalog, key: &str, thread_id: Option<&str>) -> Result<BackendConfig> {
-    if let Some(thread_id) = thread_id {
-        if let Some(binding) = catalog.bindings.as_object().and_then(|rows| {
-            rows.values().find(|binding| {
-                binding["threadId"].as_str() == Some(thread_id)
-                    && (binding["backendKey"].as_str() == Some(key)
-                        || binding["profile"]["id"]
-                            .as_str()
-                            .and_then(|id| catalog.ids.get(id))
-                            .map(String::as_str)
-                            == Some(key))
-            })
-        }) {
-            if let Some(config) = binding.get("desktopConfig") {
-                return Ok(serde_json::from_value(config.clone())?);
-            }
-            return backend(&binding["profile"], catalog.backends.get(key));
-        }
+fn bound_config(catalog: &Catalog, key: &str, binding: &Value) -> Result<BackendConfig> {
+    if let Some(config) = binding.get("desktopConfig") {
+        return Ok(serde_json::from_value(config.clone())?);
     }
+    backend(&binding["profile"], catalog.backends.get(key))
+}
+
+pub fn bound_backend(catalog: &Catalog, key: &str, thread_id: &str) -> Option<Result<BackendConfig>> {
+    let rows = catalog.bindings.as_object()?;
+    let native = rows.get(&format!("native:{key}:{thread_id}"));
+    let binding = native.or_else(|| rows.values().find(|binding| {
+        binding["threadId"].as_str() == Some(thread_id)
+            && (binding["backendKey"].as_str() == Some(key)
+                || binding["profile"]["id"].as_str().and_then(|id| catalog.ids.get(id)).map(String::as_str) == Some(key))
+    }))?;
+    Some(bound_config(catalog, key, binding))
+}
+
+pub(crate) fn bound_model(catalog: &Catalog, key: &str, thread_id: &str) -> Option<String> {
+    catalog.bindings.get(format!("native:{key}:{thread_id}"))?["model"].as_str().map(str::to_owned)
+}
+
+pub(crate) fn bound_profile_id(catalog: &Catalog, key: &str, thread_id: &str) -> Option<String> {
+    catalog.bindings.get(format!("native:{key}:{thread_id}"))?["profile"]["id"].as_str().map(str::to_owned)
+}
+
+pub fn resolve(catalog: &Catalog, key: &str, thread_id: Option<&str>) -> Result<BackendConfig> {
+    if let Some(bound) = thread_id.and_then(|id| bound_backend(catalog, key, id)) { return bound; }
     let key = catalog.canonical_key(key);
     let mut config=catalog.backends.get(key).cloned().context("Agent is not configured")?;
     config.args.extend(catalog.extension_args.get(key).cloned().unwrap_or_default());
@@ -438,6 +603,7 @@ pub fn resolve(catalog: &Catalog, key: &str, thread_id: Option<&str>) -> Result<
 pub(super) fn change(hub: &Hub, command: Change) -> Result<Catalog> {
     if let Change::Bind {
         key,
+        profile_id,
         thread_id,
         config,
         cwd,
@@ -450,19 +616,19 @@ pub(super) fn change(hub: &Hub, command: Change) -> Result<Catalog> {
         }
         let row = hub.store.document("agents")?;
         let mut value = row["value"].clone();
-        let id = value["desktop_ids"]
+        let id = profile_id.clone().filter(|id| super::model::valid_id(id)).or_else(|| value["desktop_ids"]
             .as_object()
             .and_then(|ids| {
                 ids.iter()
                     .find(|(_, v)| v.as_str() == Some(key))
                     .map(|(id, _)| id.clone())
-            })
+            }))
             .unwrap_or_else(|| format!("kode-{key}"));
         let binding_id = format!("native:{key}:{thread_id}");
         if value["bindings"].get(&binding_id).is_none() {
-            if let Some(mut item) = profile(key, config) {
+            if let Some(mut item) = profile(key, config).or_else(|| profile_id.as_ref().map(|_| launch_profile(key, config, "custom"))) {
                 item["id"] = json!(id);
-                value["bindings"][&binding_id] = json!({"threadId":thread_id,"profile":item,"runtime":"pty","backendKey":key,"desktopConfig":config,"seenInputs":[]});
+                value["bindings"][&binding_id] = json!({"threadId":thread_id,"profile":item,"runtime":"pty","backendKey":key,"desktopConfig":config,"model":model,"seenInputs":[]});
                 let saved =
                     hub.store
                         .save_document("agents", row["revision"].as_u64().unwrap(), value)?;
@@ -508,6 +674,7 @@ pub(super) fn change(hub: &Hub, command: Change) -> Result<Catalog> {
         }
         return catalog(hub);
     }
+    super::agent_authority::require_local_owner(hub)?;
     let row = hub.store.document("agents")?;
     let mut value = row["value"].clone();
     let key = match &command {
@@ -669,6 +836,26 @@ mod tests {
         assert_eq!(catalog.canonical_key("builtin-cursor"), "builtin-cursor");
     }
 
+    #[test]
+    fn enabled_builtin_twin_revives_a_stale_disabled_native_row() {
+        let mut stale = kode_core::Config::default().backends["codebuddy"].clone();
+        stale.enabled = Some(false);
+        let mut live = stale.clone();
+        live.command = "/home/example/.local/bin/codebuddy".into();
+        live.enabled = Some(true);
+        let value = json!({
+            "profiles": [{"id":"builtin-codebuddy","type":"codebuddy","name":"CodeBuddy","origin":"builtin"}],
+            "desktop_ids": {"builtin-codebuddy":"builtin-codebuddy"},
+            "desktop_backends": {"builtin-codebuddy":live,"codebuddy":stale},
+            "bindings": {},
+        });
+        let catalog = catalog_value(&value).unwrap();
+        let row = &catalog.backends["codebuddy"];
+        assert!(row.is_enabled());
+        assert_eq!(row.command, "/home/example/.local/bin/codebuddy");
+        assert_eq!(catalog.canonical_key("builtin-codebuddy"), "codebuddy");
+    }
+
     fn host() -> (tempfile::TempDir, Arc<crate::Ctx>, Arc<Hub>) {
         let root = tempfile::tempdir().unwrap();
         let mut config = kode_core::Config::default();
@@ -768,6 +955,7 @@ mod tests {
         change(
             &hub,
             Change::Bind {
+                profile_id: None,
                 key: "native-codex".into(),
                 thread_id: "thread-before-edit".into(),
                 config: old.clone(),

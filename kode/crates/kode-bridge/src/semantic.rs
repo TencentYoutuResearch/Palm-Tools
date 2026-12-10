@@ -852,10 +852,19 @@ fn parse_codex_event_msg(id: SessionId, v: &Value) -> Vec<EventEnvelope> {
     )]
 }
 
+/// Match CLI commands such as /model and /foo:bar, while retaining absolute
+/// paths at the beginning of a user's question.
+pub(crate) fn is_slash_command(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix('/') else { return false };
+    let Some(token) = rest.split_whitespace().next() else { return false };
+    rest.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && token.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_:-".contains(&c))
+}
+
 fn is_codex_control_message(role: &str, s: &str) -> bool {
     role == "user"
         && (s.starts_with('<')
-            || s.starts_with('/')
+            || is_slash_command(s)
             || s.starts_with("C-b")
             || s.starts_with("# AGENTS.md instructions")
             || s.starts_with("<environment_context>")
@@ -1881,6 +1890,13 @@ mod tests {
     }
 
     #[test]
+    fn codex_path_prefixed_task_reaches_the_transcript() {
+        let line = r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/tmp/app fix the workspace picker"}]}}"#;
+        assert_eq!(parse_line(19, Backend::Codex, line)[0].payload["text"], "/tmp/app fix the workspace picker");
+        assert!(is_codex_control_message("user", "/model gpt"));
+    }
+
+    #[test]
     fn codex_injected_startup_context_is_skipped() {
         let line = r##"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /tmp/p\n\n<INSTRUCTIONS>...</INSTRUCTIONS>"}]}}"##;
         let evs = parse_line(19, Backend::Codex, line);
@@ -1930,7 +1946,7 @@ mod tests {
         let task = tokio::spawn(run(42, Backend::Codebuddy, path.clone(), None, Arc::clone(&bus)));
         let events = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                let events = bus.history_for(42, 0, 10);
+                let events = bus.history_for(42, 0, 10, None);
                 if !events.is_empty() {
                     break events;
                 }
@@ -1972,7 +1988,7 @@ mod tests {
         tokio::fs::write(&path, format!("{line}\n")).await.unwrap();
         let events = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                let events = bus.history_for(43, 0, 10);
+                let events = bus.history_for(43, 0, 10, None);
                 if !events.is_empty() {
                     break events;
                 }
@@ -2011,7 +2027,7 @@ mod tests {
         let task = tokio::spawn(run(43, Backend::Codex, path.clone(), None, Arc::clone(&bus)));
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                if bus.history_for(43, 0, 10).iter().any(|event| {
+                if bus.history_for(43, 0, 10, None).iter().any(|event| {
                     event.r#type == "session.turn_started" && event.payload["turn_id"] == "two"
                 }) {
                     break;
@@ -2021,7 +2037,7 @@ mod tests {
         })
         .await
         .expect("unfinished Codex turn was not recovered");
-        let events = bus.history_for(43, 0, 10);
+        let events = bus.history_for(43, 0, 10, None);
         assert_eq!(events.len(), 1, "completed replay turns must stay inert");
 
         let mut file = tokio::fs::OpenOptions::new()
@@ -2035,7 +2051,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 if bus
-                    .history_for(43, 0, 10)
+                    .history_for(43, 0, 10, None)
                     .iter()
                     .any(|event| event.r#type == "session.turn_finished")
                 {

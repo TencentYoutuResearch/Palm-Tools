@@ -1,0 +1,1302 @@
+//! Shared session lifecycle policy. The decision core is pure so the GUI, dsh
+//! and every remote node use the same tree, archive and prune rules; only the
+//! owner-side HTTP handlers mutate durable state.
+//!
+//! Two distinct operations are deliberately kept apart: `ReleaseProcess` stops
+//! the agent while keeping the transcript (idle → resumable), whereas `Purge`
+//! removes the record after the archive retention period. Archiving only hides
+//! a session from the default list; archived sessions remain queryable and can
+//! be restored.
+use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Workbench document holding lifecycle state (revision-CAS via `Store`).
+pub const DOCUMENT: &str = "session-lifecycle";
+pub const DEFAULT_IDLE_MINUTES: u64 = 24 * 60;
+pub const MAX_IDLE_MINUTES: u64 = 7 * 24 * 60;
+pub const DEFAULT_ARCHIVE_RETENTION_DAYS: u64 = 30;
+pub const DEFAULT_MAX_CHILDREN: usize = 10;
+pub const DEFAULT_RECENT_DAYS: u64 = 7;
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+const MINUTE_MS: u64 = 60 * 1000;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Policy {
+    /// Master switch: when false no automatic recycling happens at all.
+    pub enabled: bool,
+    pub idle_minutes: u64,
+    pub archive_retention_days: u64,
+    pub max_children: usize,
+    pub recent_days: u64,
+}
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            idle_minutes: DEFAULT_IDLE_MINUTES,
+            archive_retention_days: DEFAULT_ARCHIVE_RETENTION_DAYS,
+            max_children: DEFAULT_MAX_CHILDREN,
+            recent_days: DEFAULT_RECENT_DAYS,
+        }
+    }
+}
+impl Policy {
+    pub fn from_settings(settings: &super::integrations::Settings) -> Self {
+        Self {
+            enabled: settings.session_lifecycle_enabled,
+            idle_minutes: settings.session_idle_minutes,
+            archive_retention_days: settings.session_archive_retention_days,
+            max_children: settings.session_max_children as usize,
+            recent_days: settings.session_recent_days,
+        }
+    }
+    pub fn idle_timeout_ms(&self) -> u64 {
+        self.idle_minutes.saturating_mul(MINUTE_MS)
+    }
+    pub fn archive_retention_ms(&self) -> u64 {
+        self.archive_retention_days.saturating_mul(DAY_MS)
+    }
+    pub fn recent_window_ms(&self) -> u64 {
+        self.recent_days.saturating_mul(DAY_MS)
+    }
+    pub fn validate(&self) -> Result<()> {
+        if !(1..=MAX_IDLE_MINUTES).contains(&self.idle_minutes) {
+            bail!("session_idle_minutes must be between 1 and {MAX_IDLE_MINUTES}");
+        }
+        if !(1..=3650).contains(&self.archive_retention_days) {
+            bail!("session_archive_retention_days must be between 1 and 3650");
+        }
+        if !(1..=64).contains(&self.max_children) {
+            bail!("session_max_children must be between 1 and 64");
+        }
+        if !(1..=3650).contains(&self.recent_days) {
+            bail!("session_recent_days must be between 1 and 3650");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Active,
+    Idle,
+    Done,
+    Archived,
+    Purged,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self::Active
+    }
+}
+/// `active → idle → done → archived → purged`, with resumable/restore edges.
+pub fn transition(from: State, to: State) -> Result<State> {
+    let allowed = match (from, to) {
+        (State::Purged, _) => false,
+        (a, b) if a == b => true,
+        (State::Active, State::Idle | State::Done | State::Archived) => true,
+        (State::Idle, State::Active | State::Done | State::Archived) => true,
+        (State::Done, State::Archived | State::Active) => true,
+        (State::Archived, State::Active | State::Purged) => true,
+        _ => false,
+    };
+    if !allowed {
+        bail!("invalid lifecycle transition {from:?} → {to:?}")
+    }
+    Ok(to)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Worktree {
+    pub path: String,
+    pub merged: bool,
+    pub dirty: bool,
+    pub unpushed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Session {
+    pub id: String,
+    pub title: String,
+    pub runtime: String,
+    pub backend: String,
+    pub cwd: String,
+    /// CLI thread uuid / stable native id, used for duplicate detection.
+    pub native_id: String,
+    pub online: bool,
+    pub updated_at: u64,
+    pub state: State,
+    pub state_changed_at: u64,
+    pub parent_id: Option<String>,
+    pub child_kind: Option<String>,
+    /// Bound bot task status (`done` / `cancelled` / …).
+    pub task_status: Option<String>,
+    pub pending_question: bool,
+    pub pending_plan: bool,
+    /// Long-lived main conversation of a Kode bot ("伙伴"): never automatically
+    /// archived, released, or purged by lifecycle policies.
+    pub bot_main: bool,
+    pub worktree: Option<Worktree>,
+    pub alias_of: Option<String>,
+}
+impl Session {
+    /// Sessions with unanswered questions, unapproved plans or unpushed work
+    /// must never be closed or archived automatically: only a reminder.
+    pub fn protected(&self) -> bool {
+        self.pending_question
+            || self.pending_plan
+            || self.worktree.as_ref().is_some_and(|w| w.dirty || w.unpushed)
+    }
+    pub fn duplicate_key(&self) -> (String, String, String, String) {
+        (
+            self.title.trim().to_owned(),
+            self.backend.trim().to_owned(),
+            self.cwd.trim().to_owned(),
+            self.native_id.trim().to_owned(),
+        )
+    }
+    pub fn incomplete(&self) -> bool {
+        !matches!(self.state, State::Archived | State::Purged | State::Done)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionKind {
+    ReleaseProcess,
+    Archive,
+    Purge,
+    QueueChild,
+    CleanupWorktree,
+    Remind,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Action {
+    pub kind: ActionKind,
+    pub category: String,
+    pub session_id: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_of: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeNode {
+    pub id: String,
+    pub title: String,
+    pub state: State,
+    pub online: bool,
+    pub updated_at: u64,
+    pub children: Vec<TreeNode>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeView {
+    /// Online sessions and the recent window, children folded under parents.
+    pub roots: Vec<TreeNode>,
+    /// Archived sessions live in their own column and stay queryable.
+    pub archived: Vec<TreeNode>,
+    pub folded_children: usize,
+    pub total: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    DryRun,
+    /// Default execution: release processes and archive, never delete.
+    Apply,
+    /// Explicit `--purge`: also remove records past the retention period.
+    Purge,
+}
+impl Mode {
+    pub fn writes(&self) -> bool {
+        !matches!(self, Mode::DryRun)
+    }
+    pub fn purges(&self) -> bool {
+        matches!(self, Mode::Purge)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    pub mode: String,
+    pub actions: Vec<Action>,
+    /// Category → number of affected sessions, for the dry-run inventory.
+    pub counts: BTreeMap<String, usize>,
+    pub tree: TreeView,
+}
+
+/// Admission decision for a new child session. `Queue` hands the request to the
+/// existing `kode_dispatch_task` queue rather than creating a second scheduler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    Start,
+    Queue,
+}
+pub fn admit(sessions: &[Session], parent: &str, policy: &Policy) -> Admission {
+    if !policy.enabled {
+        return Admission::Start;
+    }
+    let active = sessions
+        .iter()
+        .filter(|s| s.parent_id.as_deref() == Some(parent))
+        .filter(|s| s.online && matches!(s.state, State::Active | State::Idle))
+        .count();
+    if active >= policy.max_children {
+        Admission::Queue
+    } else {
+        Admission::Start
+    }
+}
+
+fn action(kind: ActionKind, category: &str, id: &str, reason: &str) -> Action {
+    Action {
+        kind,
+        category: category.into(),
+        session_id: id.into(),
+        reason: reason.into(),
+        alias_of: None,
+    }
+}
+fn push(actions: &mut Vec<Action>, counts: &mut BTreeMap<String, usize>, item: Action) {
+    *counts.entry(item.category.clone()).or_default() += 1;
+    actions.push(item);
+}
+
+/// The single decision core used by GUI, dsh and remote nodes. `plan` never
+/// touches the store: a dry-run is exactly the same list of actions that an
+/// apply would perform, minus the state-document write.
+pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan {
+    let mut actions = Vec::new();
+    let mut counts = BTreeMap::new();
+    let mut chosen: HashMap<String, String> = HashMap::new();
+    if policy.enabled && policy.validate().is_ok() {
+        duplicate_aliases(sessions, &mut actions, &mut counts, &mut chosen);
+        let by_id: HashMap<&str, &Session> =
+            sessions.iter().map(|s| (s.id.as_str(), s)).collect();
+        let mut archived: HashSet<String> = sessions
+            .iter()
+            .filter(|s| s.state == State::Archived)
+            .map(|s| s.id.clone())
+            .collect();
+        // Cascade follows the tree. Repeat until stable for nested children.
+        loop {
+            let mut changed = false;
+            for s in sessions {
+                if s.bot_main || s.state == State::Archived || s.state == State::Purged || archived.contains(&s.id) {
+                    continue;
+                }
+                let parent_done = s
+                    .parent_id
+                    .as_deref()
+                    .is_some_and(|p| archived.contains(p) || by_id.get(p).is_some_and(|parent| {
+                        parent.task_status.as_deref().is_some_and(|t| matches!(t, "done" | "cancelled"))
+                    }));
+                let task_done = s.task_status.as_deref().is_some_and(|t| matches!(t, "done" | "cancelled"));
+                if !parent_done && !task_done {
+                    continue;
+                }
+                if !safe_to_close(s) {
+                    push(&mut actions, &mut counts, action(ActionKind::Remind, "protected", &s.id, "pending question/plan or unmerged worktree"));
+                    continue;
+                }
+                archived.insert(s.id.clone());
+                push(&mut actions, &mut counts, action(ActionKind::Archive, "cascade", &s.id, "parent archived or task done/cancelled"));
+                if let Some(w) = s.worktree.as_ref().filter(|w| w.merged) {
+                    let mut item = action(ActionKind::CleanupWorktree, "worktree", &s.id, "merged worktree");
+                    item.alias_of = Some(w.path.clone());
+                    push(&mut actions, &mut counts, item);
+                }
+                changed = true;
+            }
+            if !changed {
+                break;
+            }
+        }
+        for s in sessions {
+            if s.bot_main || s.state == State::Archived || s.state == State::Purged || archived.contains(&s.id) {
+                continue;
+            }
+            if s.protected() {
+                if s.incomplete() {
+                    push(&mut actions, &mut counts, action(ActionKind::Remind, "protected", &s.id, "pending question/plan or unmerged worktree"));
+                }
+                continue;
+            }
+            if s.online
+                && matches!(s.state, State::Active)
+                && now.saturating_sub(s.updated_at) >= policy.idle_timeout_ms()
+            {
+                push(&mut actions, &mut counts, action(ActionKind::ReleaseProcess, "idle_release", &s.id, "idle timeout: stop the agent process, keep the transcript"));
+            }
+        }
+        // Stale finished sessions are archived (never deleted) after the
+        // retention window. This is the history-cleanup half of the tool.
+        for s in sessions.iter().filter(|s| s.state == State::Done) {
+            if s.bot_main || archived.contains(&s.id) || s.protected() || s.alias_of.is_some() {
+                continue;
+            }
+            if now.saturating_sub(s.updated_at) < policy.archive_retention_ms() {
+                continue;
+            }
+            let open_child = sessions.iter().any(|child| {
+                child.parent_id.as_deref() == Some(s.id.as_str()) && child.incomplete()
+            });
+            if open_child {
+                push(&mut actions, &mut counts, action(ActionKind::Remind, "protected", &s.id, "incomplete child session"));
+                continue;
+            }
+            archived.insert(s.id.clone());
+            push(&mut actions, &mut counts, action(ActionKind::Archive, "stale_archive", &s.id, "finished session past the retention window"));
+        }
+        // Archiving is the default; purging needs an explicit flag and an
+        // archived session with no incomplete descendants.
+        for s in sessions.iter().filter(|s| s.state == State::Archived) {
+            if s.bot_main {
+                continue;
+            }
+            let open_child = sessions.iter().any(|child| {
+                child.parent_id.as_deref() == Some(s.id.as_str()) && child.incomplete()
+            });
+            if open_child || now.saturating_sub(s.state_changed_at) < policy.archive_retention_ms() {
+                continue;
+            }
+            push(
+                &mut actions,
+                &mut counts,
+                action(
+                    if mode.purges() { ActionKind::Purge } else { ActionKind::Remind },
+                    if mode.purges() { "purge" } else { "purge_eligible" },
+                    &s.id,
+                    "archive retention elapsed",
+                ),
+            );
+        }
+        for (parent, count) in over_limit_children(sessions, policy) {
+            if count >= policy.max_children {
+                push(&mut actions, &mut counts, action(ActionKind::QueueChild, "queued", &parent, "at the concurrent child limit; use kode_dispatch_task queue"));
+            }
+        }
+    }
+    Plan {
+        mode: match mode {
+            Mode::DryRun => "dry_run",
+            Mode::Apply => "apply",
+            Mode::Purge => "purge",
+        }
+        .into(),
+        actions,
+        counts,
+        tree: tree(sessions, policy, now),
+    }
+}
+
+fn safe_to_close(s: &Session) -> bool {
+    !s.protected()
+        && s.worktree
+            .as_ref()
+            .is_none_or(|w| w.merged && !w.dirty && !w.unpushed)
+}
+
+/// Keep the newest GUI registration of (title, backend, cwd, native id);
+/// archive the rest and remember their alias so transcripts stay reachable.
+fn duplicate_aliases(
+    sessions: &[Session],
+    actions: &mut Vec<Action>,
+    counts: &mut BTreeMap<String, usize>,
+    chosen: &mut HashMap<String, String>,
+) {
+    let mut groups: BTreeMap<(String, String, String, String), Vec<&Session>> = BTreeMap::new();
+    for s in sessions.iter().filter(|s| s.runtime == "kode" || s.runtime == "gui") {
+        // A missing native id is not enough evidence to merge two sessions.
+        if s.bot_main || s.native_id.trim().is_empty() || s.protected() || s.state == State::Archived {
+            continue;
+        }
+        groups.entry(s.duplicate_key()).or_default().push(s);
+    }
+    for group in groups.values() {
+        if group.len() < 2 {
+            continue;
+        }
+        let keeper = group
+            .iter()
+            .max_by_key(|s| (s.updated_at, s.online))
+            .map(|s| s.id.as_str())
+            .unwrap_or_default();
+        for s in group.iter().filter(|s| s.id != keeper) {
+            let mut item = action(ActionKind::Archive, "duplicate_gui", &s.id, "duplicate GUI registration");
+            item.alias_of = Some(keeper.into());
+            chosen.insert(s.id.clone(), keeper.into());
+            push(actions, counts, item);
+        }
+    }
+}
+
+fn over_limit_children(sessions: &[Session], policy: &Policy) -> BTreeMap<String, usize> {
+    let mut active: BTreeMap<String, usize> = BTreeMap::new();
+    for s in sessions {
+        if let Some(parent) = s.parent_id.as_deref() {
+            if s.online && matches!(s.state, State::Active | State::Idle) {
+                *active.entry(parent.into()).or_default() += 1;
+            }
+        }
+    }
+    active.retain(|_, count| *count >= policy.max_children);
+    active
+}
+
+/// Default list: online + recent sessions, children folded under their parent,
+/// archived sessions in their own column. Remote nodes call the same function.
+pub fn tree(sessions: &[Session], policy: &Policy, now: u64) -> TreeView {
+    let recent_after = now.saturating_sub(policy.recent_window_ms());
+    let mut nodes: BTreeMap<String, TreeNode> = BTreeMap::new();
+    for s in sessions.iter().filter(|s| s.state != State::Purged) {
+        nodes.insert(
+            s.id.clone(),
+            TreeNode {
+                id: s.id.clone(),
+                title: s.title.clone(),
+                state: s.state,
+                online: s.online,
+                updated_at: s.updated_at,
+                children: Vec::new(),
+            },
+        );
+    }
+    let mut folded = 0;
+    for s in sessions.iter().filter(|s| s.state != State::Purged) {
+        let Some(parent) = s.parent_id.as_deref() else { continue };
+        if parent == s.id || !nodes.contains_key(parent) {
+            continue;
+        }
+        let Some(node) = nodes.remove(&s.id) else { continue };
+        if let Some(p) = nodes.get_mut(parent) {
+            p.children.push(node);
+            folded += 1;
+        }
+    }
+    let archived: Vec<_> = sessions
+        .iter()
+        .filter(|s| s.state == State::Archived)
+        .filter_map(|s| nodes.get(&s.id).cloned())
+        .collect();
+    let roots: Vec<_> = nodes
+        .into_values()
+        .filter(|node| node.state != State::Archived)
+        .filter(|node| node.online || node.updated_at >= recent_after)
+        .collect();
+    TreeView {
+        roots,
+        archived,
+        folded_children: folded,
+        total: sessions.len(),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StateRow {
+    pub state: State,
+    #[serde(default)]
+    pub state_changed_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_of: Option<String>,
+}
+pub fn state_document(value: &Value) -> BTreeMap<String, StateRow> {
+    value["sessions"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, row)| serde_json::from_value::<StateRow>(row.clone()).ok().map(|row| (id.clone(), row)))
+        .collect()
+}
+pub fn states_to_value(states: &BTreeMap<String, StateRow>) -> Value {
+    json!({"version":1,"sessions":states})
+}
+
+/// Apply the actions of a plan to the lifecycle document. Only archive/release
+/// happen by default; `Mode::Purge` is required for record removal. Returns the
+/// new document (the caller performs the revision-CAS save).
+pub fn apply(
+    states: &BTreeMap<String, StateRow>,
+    planned: &Plan,
+    now: u64,
+    mode: Mode,
+) -> Result<BTreeMap<String, StateRow>> {
+    if !mode.writes() {
+        return Ok(states.clone());
+    }
+    let mut next = states.clone();
+    for item in &planned.actions {
+        let to = match item.kind {
+            ActionKind::ReleaseProcess => State::Idle,
+            ActionKind::Archive => State::Archived,
+            ActionKind::Purge if mode.purges() => State::Purged,
+            _ => continue,
+        };
+        let from = next.get(&item.session_id).map(|r| r.state).unwrap_or_default();
+        let to = transition(from, to)?;
+        next.insert(
+            item.session_id.clone(),
+            StateRow { state: to, state_changed_at: now, alias_of: item.alias_of.clone() },
+        );
+    }
+    Ok(next)
+}
+
+/// Build the input rows from the runtime/messaging directory plus the lifecycle
+/// document and the session tree. Kept here so every node sees the same fields.
+pub fn sessions_from_directory(
+    runtime_sessions: &[Value],
+    states: &BTreeMap<String, StateRow>,
+    links: &Value,
+    archived_ids: &[String],
+    now: u64,
+) -> Vec<Session> {
+    let archived: HashSet<&str> = archived_ids.iter().map(String::as_str).collect();
+    let links = links["links"].as_object().cloned().unwrap_or_default();
+    runtime_sessions
+        .iter()
+        .map(|row| {
+            let dto = &row["dto"];
+            let id = row["local_id"].as_u64().map(|id| id.to_string())
+                .or_else(|| dto["id"].as_u64().map(|id| id.to_string()))
+                .unwrap_or_default();
+            let principal = format!("kode:runtime:gui:{id}");
+            let link = links.get(&principal).or_else(|| links.get(&id));
+            let stored = states.get(&principal).or_else(|| states.get(&id));
+            let state = stored.map(|r| r.state).unwrap_or_else(|| {
+                if archived.contains(principal.as_str()) || archived.contains(id.as_str()) {
+                    State::Archived
+                } else if dto["status"] == "exited" {
+                    State::Done
+                } else {
+                    State::Active
+                }
+            });
+            Session {
+                id: principal.clone(),
+                title: dto["title"].as_str().unwrap_or_default().into(),
+                runtime: dto["runtime"].as_str().unwrap_or("kode").into(),
+                backend: dto["backend_key"].as_str().unwrap_or_default().into(),
+                cwd: dto["cwd"].as_str().unwrap_or_default().into(),
+                native_id: dto["session_uuid"].as_str()
+                    .or_else(|| dto["runtime_session_id"].as_str())
+                    .unwrap_or_default().into(),
+                online: dto["owner_alive"] == true && dto["status"] != "exited",
+                updated_at: dto["updated_at"].as_u64().unwrap_or(now),
+                state,
+                state_changed_at: stored.map(|r| r.state_changed_at).unwrap_or(now),
+                parent_id: link.and_then(|l| l["parent"].as_str()).map(str::to_owned),
+                child_kind: link.and_then(|l| l["kind"].as_str()).map(str::to_owned),
+                ..Default::default()
+            }
+        })
+        .filter(|s| !s.id.is_empty() && s.id != "kode:runtime:gui:0")
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn session(id: &str) -> Session {
+        Session {
+            id: id.into(),
+            title: "Commit Code".into(),
+            runtime: "kode".into(),
+            backend: "codex".into(),
+            cwd: "/tmp/example".into(),
+            native_id: format!("native-{id}"),
+            online: true,
+            updated_at: 1_000,
+            state: State::Active,
+            state_changed_at: 1_000,
+            ..Default::default()
+        }
+    }
+    fn policy() -> Policy { Policy::default() }
+
+    #[test]
+    fn defaults_match_the_requested_policy() {
+        let p = policy();
+        assert!(p.enabled);
+        assert_eq!((p.idle_minutes, p.archive_retention_days, p.max_children, p.recent_days), (1440, 30, 10, 7));
+        assert_eq!(p.idle_timeout_ms(), 24 * 60 * 60 * 1000);
+        assert_eq!(p.archive_retention_ms(), 30 * DAY_MS);
+        assert_eq!(p.recent_window_ms(), 7 * DAY_MS);
+        p.validate().unwrap();
+        assert!(Policy { idle_minutes: 0, ..p.clone() }.validate().is_err());
+    }
+
+    #[test]
+    fn state_machine_separates_process_release_from_record_removal() {
+        assert_eq!(transition(State::Active, State::Idle).unwrap(), State::Idle);
+        assert_eq!(transition(State::Idle, State::Active).unwrap(), State::Active);
+        assert_eq!(transition(State::Idle, State::Done).unwrap(), State::Done);
+        assert_eq!(transition(State::Archived, State::Active).unwrap(), State::Active);
+        assert_eq!(transition(State::Archived, State::Purged).unwrap(), State::Purged);
+        assert!(transition(State::Active, State::Purged).is_err(), "records are not deleted without archiving");
+        assert!(transition(State::Purged, State::Active).is_err());
+    }
+
+    #[test]
+    fn dry_run_does_not_change_state_and_lists_categories() {
+        let now = 1_000_000;
+        let mut old = session("old");
+        old.updated_at = 10_000;
+        let mut new = session("new");
+        new.updated_at = 20_000;
+        new.native_id = old.native_id.clone();
+        old.native_id = new.native_id.clone();
+        let sessions = vec![old, new];
+        let planned = plan(&sessions, &policy(), now, Mode::DryRun);
+        assert!(planned.counts.get("duplicate_gui").is_some());
+        assert!(planned.actions.iter().any(|a| a.kind == ActionKind::Archive && a.alias_of.as_deref() == Some("new")));
+        let empty = BTreeMap::new();
+        assert_eq!(apply(&empty, &planned, now, Mode::DryRun).unwrap(), empty);
+        let applied = apply(&empty, &planned, now, Mode::Apply).unwrap();
+        assert_ne!(applied, empty, "an apply writes the state document");
+        assert_eq!(applied["old"].state, State::Archived);
+        assert_eq!(applied["old"].alias_of.as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn idle_timeout_releases_process_but_keeps_transcript_and_resumes() {
+        let now = 1_000 + (DEFAULT_IDLE_MINUTES + 1) * MINUTE_MS;
+        let sessions = vec![session("a")];
+        let planned = plan(&sessions, &policy(), now, Mode::Apply);
+        assert!(planned.actions.iter().any(|a| a.kind == ActionKind::ReleaseProcess));
+        let states = apply(&BTreeMap::new(), &planned, now, Mode::Apply).unwrap();
+        assert_eq!(states["a"].state, State::Idle);
+        let mut resumed = sessions[0].clone();
+        resumed.state = State::Idle;
+        assert_eq!(transition(resumed.state, State::Active).unwrap(), State::Active);
+    }
+
+    #[test]
+    fn exceptions_are_reminded_not_closed_or_archived() {
+        let now = 1_000 + 60 * MINUTE_MS;
+        let mut question = session("q");
+        question.pending_question = true;
+        let mut plan_pending = session("p");
+        plan_pending.pending_plan = true;
+        let mut dirty = session("d");
+        dirty.worktree = Some(Worktree { path: "/tmp/wt".into(), merged: false, dirty: true, unpushed: false });
+        let mut unpushed = session("u");
+        unpushed.worktree = Some(Worktree { path: "/tmp/wt2".into(), merged: true, dirty: false, unpushed: true });
+        let planned = plan(&[question, plan_pending, dirty, unpushed], &policy(), now, Mode::Apply);
+        assert_eq!(planned.counts.get("protected"), Some(&4));
+        assert!(!planned.actions.iter().any(|a| matches!(a.kind, ActionKind::ReleaseProcess | ActionKind::Archive)));
+        assert!(planned.actions.iter().all(|a| a.kind == ActionKind::Remind));
+    }
+
+    #[test]
+    fn parent_archive_and_finished_task_cascade_with_worktree_rule() {
+        let mut parent = session("parent");
+        parent.task_status = Some("done".into());
+        let mut child = session("child");
+        child.parent_id = Some("parent".into());
+        child.worktree = Some(Worktree { path: "/tmp/merged".into(), merged: true, ..Default::default() });
+        let mut grandchild = session("grandchild");
+        grandchild.parent_id = Some("child".into());
+        let planned = plan(&[parent, child, grandchild], &policy(), 1_000, Mode::Apply);
+        let archived: Vec<_> = planned.actions.iter().filter(|a| a.kind == ActionKind::Archive).collect();
+        assert_eq!(archived.len(), 3, "task completion archives the session and cascades to nested children");
+        assert!(planned.actions.iter().any(|a| a.kind == ActionKind::CleanupWorktree));
+        let mut archived_parent = session("parent");
+        archived_parent.state = State::Archived;
+        let mut child2 = session("child2");
+        child2.parent_id = Some("parent".into());
+        let planned2 = plan(&[archived_parent, child2], &policy(), 1_000, Mode::Apply);
+        assert!(planned2.actions.iter().any(|a| a.kind == ActionKind::Archive && a.category == "cascade"));
+    }
+
+    #[test]
+    fn concurrency_limit_queues_through_the_existing_dispatcher() {
+        let parent = "parent";
+        let mut sessions = vec![session("parent")];
+        for i in 0..DEFAULT_MAX_CHILDREN {
+            let mut child = session(&format!("c{i}"));
+            child.parent_id = Some(parent.into());
+            sessions.push(child);
+        }
+        assert_eq!(admit(&sessions, parent, &policy()), Admission::Queue);
+        let planned = plan(&sessions, &policy(), 1_000, Mode::DryRun);
+        assert_eq!(planned.counts.get("queued"), Some(&1));
+        assert!(planned.actions.iter().any(|a| a.kind == ActionKind::QueueChild));
+        sessions.pop();
+        assert_eq!(admit(&sessions, parent, &policy()), Admission::Start);
+        assert_eq!(admit(&sessions, parent, &Policy { enabled: false, ..policy() }), Admission::Start);
+    }
+
+    #[test]
+    fn purge_requires_explicit_flag_and_no_incomplete_children() {
+        let now = 31 * DAY_MS;
+        let mut archived = session("old");
+        archived.state = State::Archived;
+        archived.state_changed_at = 1_000;
+        archived.online = false;
+        let dry = plan(&[archived.clone()], &policy(), now, Mode::DryRun);
+        assert!(dry.counts.get("purge_eligible").is_some());
+        assert!(!dry.actions.iter().any(|a| a.kind == ActionKind::Purge));
+        let applied = plan(&[archived.clone()], &policy(), now, Mode::Apply);
+        assert!(!applied.actions.iter().any(|a| a.kind == ActionKind::Purge));
+        let purged = plan(&[archived.clone()], &policy(), now, Mode::Purge);
+        assert!(purged.actions.iter().any(|a| a.kind == ActionKind::Purge));
+        let states = apply(&BTreeMap::from([("old".into(), StateRow { state: State::Archived, state_changed_at: 1_000, alias_of: None })]), &purged, now, Mode::Purge).unwrap();
+        assert_eq!(states["old"].state, State::Purged);
+        let mut child = session("child");
+        child.parent_id = Some("old".into());
+        let blocked = plan(&[archived, child], &policy(), now, Mode::Purge);
+        assert!(!blocked.actions.iter().any(|a| a.kind == ActionKind::Purge), "incomplete child protects the record");
+    }
+
+    #[test]
+    fn stale_finished_sessions_archive_but_never_delete() {
+        let now = 40 * DAY_MS;
+        let mut stale = session("stale");
+        stale.state = State::Done;
+        stale.online = false;
+        stale.updated_at = 1_000;
+        let mut fresh = session("fresh");
+        fresh.state = State::Done;
+        fresh.online = false;
+        fresh.updated_at = now - DAY_MS;
+        let planned = plan(&[stale, fresh], &policy(), now, Mode::Apply);
+        assert_eq!(planned.counts.get("stale_archive"), Some(&1));
+        assert_eq!(planned.actions.iter().filter(|a| a.kind == ActionKind::Archive).count(), 1);
+        assert!(!planned.actions.iter().any(|a| a.kind == ActionKind::Purge));
+        let states = apply(&BTreeMap::new(), &planned, now, Mode::Apply).unwrap();
+        assert_eq!(states["stale"].state, State::Archived);
+        assert!(!states.contains_key("fresh"));
+    }
+
+    #[test]
+    fn master_switch_disables_all_automatic_actions() {
+        let now = 1_000 + 60 * MINUTE_MS;
+        let a = session("a");
+        let mut b = session("b");
+        b.native_id = a.native_id.clone();
+        b.updated_at = 2_000;
+        let planned = plan(&[a, b], &Policy { enabled: false, ..policy() }, now, Mode::Apply);
+        assert!(planned.actions.is_empty());
+        assert!(planned.counts.is_empty());
+        assert!(apply(&BTreeMap::new(), &planned, now, Mode::Apply).unwrap().is_empty());
+    }
+
+    #[test]
+    fn tree_folds_children_hides_archived_and_applies_recent_window() {
+        let now = 8 * DAY_MS;
+        let mut parent = session("parent");
+        parent.online = true;
+        let mut child = session("child");
+        child.parent_id = Some("parent".into());
+        let mut old = session("old");
+        old.online = false;
+        old.updated_at = 1_000;
+        let mut archived = session("archived");
+        archived.state = State::Archived;
+        archived.online = false;
+        let view = tree(&[parent, child, old, archived], &policy(), now);
+        assert_eq!(view.roots.len(), 1, "only online/recent roots");
+        assert_eq!(view.roots[0].children.len(), 1);
+        assert_eq!(view.folded_children, 1);
+        assert_eq!(view.archived.len(), 1);
+        assert_eq!(view.total, 4);
+    }
+
+    #[tokio::test]
+    async fn creation_admission_counts_only_live_children_of_this_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(
+            super::super::Config {
+                node_id: "admission-test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        let register = |id: &str| hub.store.register(super::super::model::RegisterRequest {
+            session_id: id.into(), title: "child".into(), runtime: "kode".into(), owner_token: None,
+        });
+        let mut links = serde_json::Map::new();
+        for i in 0..DEFAULT_MAX_CHILDREN {
+            let id = format!("child-{i}");
+            register(&id).unwrap();
+            links.insert(id, json!({"parent":"parent","kind":"subtask","title":"child"}));
+        }
+        register("other-parent-child").unwrap();
+        links.insert("other-parent-child".into(), json!({"parent":"other","kind":"subtask"}));
+        let doc = hub.store.document("session-tree").unwrap();
+        hub.store.save_document("session-tree", doc["revision"].as_u64().unwrap(), json!({"version":1,"links":links})).unwrap();
+        let (_, admission) = admission_for_parent(&hub, "parent");
+        assert_eq!(admission, Admission::Queue, "the eleventh child queues");
+        assert_eq!(admission_for_parent(&hub, "other").1, Admission::Start);
+        let doc = hub.store.document(DOCUMENT).unwrap();
+        hub.store.save_document(DOCUMENT, doc["revision"].as_u64().unwrap(), states_to_value(&BTreeMap::from([
+            ("child-0".into(), StateRow { state: State::Archived, state_changed_at: 1, alias_of: None }),
+        ]))).unwrap();
+        assert_eq!(admission_for_parent(&hub, "parent").1, Admission::Start, "an archived child frees a slot");
+    }
+
+    #[tokio::test]
+    async fn background_pass_writes_nothing_without_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(
+            super::super::Config {
+                node_id: "maintain-test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        assert!(maintain(&hub).unwrap().is_none());
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["revision"], 0);
+    }
+
+    #[test]
+    fn only_archive_and_release_count_as_background_work() {
+        let mut planned = plan(&[], &policy(), 1_000, Mode::DryRun);
+        assert!(!has_work(&planned));
+        planned.actions.push(action(ActionKind::Remind, "protected", "s", "pending"));
+        assert!(!has_work(&planned), "a reminder alone writes nothing");
+        planned.actions.push(action(ActionKind::Archive, "stale_archive", "s", "old"));
+        assert!(has_work(&planned));
+    }
+
+    #[test]
+    fn directory_rows_are_read_by_the_same_shape_on_every_node() {
+        let rows = vec![json!({"local_id":42,"dto":{"runtime":"gui","status":"idle","title":"Commit Code","backend_key":"codex","cwd":"/tmp/example","session_uuid":"uuid-42","owner_alive":true}})];
+        let links = json!({"links":{"kode:runtime:gui:42":{"parent":"session-root","kind":"subtask"}}});
+        let sessions = sessions_from_directory(&rows, &BTreeMap::new(), &links, &[], 1_000);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "kode:runtime:gui:42");
+        assert_eq!(sessions[0].native_id, "uuid-42");
+        assert_eq!(sessions[0].parent_id.as_deref(), Some("session-root"));
+    }
+
+    #[test]
+    fn bot_main_sessions_are_exempt_from_release_archive_and_purge() {
+        let now = 40 * DAY_MS;
+        let mut idle_main = session("bot-idle");
+        idle_main.bot_main = true;
+        idle_main.online = true;
+        idle_main.state = State::Active;
+        idle_main.updated_at = 1_000;
+
+        let mut done_main = session("bot-done");
+        done_main.bot_main = true;
+        done_main.online = false;
+        done_main.state = State::Done;
+        done_main.updated_at = 1_000;
+        done_main.task_status = Some("done".into());
+
+        let mut dup_main = session("bot-dup");
+        dup_main.bot_main = true;
+        dup_main.native_id = idle_main.native_id.clone();
+
+        let mut archived_main = session("bot-archived");
+        archived_main.bot_main = true;
+        archived_main.state = State::Archived;
+        archived_main.state_changed_at = 1_000;
+
+        let planned = plan(&[idle_main, done_main, dup_main, archived_main], &policy(), now, Mode::Purge);
+        assert!(planned.actions.is_empty(), "bot main sessions must not generate lifecycle actions: {:?}", planned.actions);
+    }
+
+    #[tokio::test]
+    async fn snapshot_marks_bot_main_session_and_native_aliases_as_bot_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(
+            super::super::Config {
+                node_id: "bot-main-test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        let bots_doc = hub.store.document("bots").unwrap();
+        hub.store.save_document(
+            "bots",
+            bots_doc["revision"].as_u64().unwrap(),
+            json!({
+                "bots": [{
+                    "id": "bot_pm",
+                    "name": "PM",
+                    "backend_key": "tclaude",
+                    "main_session": {"runtime": "dsh", "session_id": "session-bot-pm"}
+                }]
+            }),
+        ).unwrap();
+        let idx_doc = hub.store.document("session-index").unwrap();
+        hub.store.save_document(
+            "session-index",
+            idx_doc["revision"].as_u64().unwrap(),
+            json!({
+                "native_sessions": [{
+                    "session_id": "native-pm-thread",
+                    "dsh_session_id": "session-bot-pm",
+                    "backend_key": "tclaude"
+                }]
+            }),
+        ).unwrap();
+        hub.store.register(super::super::model::RegisterRequest {
+            session_id: "session-bot-pm".into(),
+            title: "PM".into(),
+            runtime: "dsh".into(),
+            owner_token: None,
+        }).unwrap();
+        hub.store.register(super::super::model::RegisterRequest {
+            session_id: "session-ordinary".into(),
+            title: "Ordinary".into(),
+            runtime: "dsh".into(),
+            owner_token: None,
+        }).unwrap();
+
+        let snap = snapshot(&hub, 100 * DAY_MS).unwrap();
+        let main = snap.sessions.iter().find(|s| s.id == "session-bot-pm").unwrap();
+        let ordinary = snap.sessions.iter().find(|s| s.id == "session-ordinary").unwrap();
+        assert!(main.bot_main, "bot main session must be flagged as bot_main");
+        assert!(!ordinary.bot_main, "ordinary session must not be flagged as bot_main");
+    }
+}
+
+// ---- owner-side snapshot and application ---------------------------------
+
+/// Cheap admission check used on session creation. Reads only the tree links,
+/// the lifecycle state document and the messaging registry — no git scans.
+pub fn admission_for_parent(hub: &super::Hub, parent: &str) -> (Policy, Admission) {
+    let policy = super::integrations::settings(hub)
+        .map(|settings| Policy::from_settings(&settings))
+        .unwrap_or_default();
+    if !policy.enabled {
+        return (policy, Admission::Start);
+    }
+    let links = hub.store.document("session-tree").map(|d| d["value"].clone()).unwrap_or_default();
+    let states = state_document(&hub.store.document(DOCUMENT).map(|d| d["value"].clone()).unwrap_or_default());
+    let online: HashSet<String> = hub.store.sessions().unwrap_or_default().into_iter()
+        .filter(|info| info.online).map(|info| info.address.session_id).collect();
+    let active: Vec<Session> = links["links"].as_object().into_iter().flatten()
+        .filter(|(_, link)| link["parent"].as_str() == Some(parent))
+        .filter(|(id, _)| online.contains(*id))
+        .filter(|(id, _)| !states.get(*id).is_some_and(|r| matches!(r.state, State::Archived | State::Purged | State::Done)))
+        .map(|(id, link)| Session {
+            id: id.clone(),
+            parent_id: Some(parent.into()),
+            child_kind: link["kind"].as_str().map(str::to_owned),
+            online: true,
+            state: states.get(id).map(|r| r.state).unwrap_or_default(),
+            ..Default::default()
+        })
+        .collect();
+    let decision = admit(&active, parent, &policy);
+    (policy, decision)
+}
+
+/// Everything the decision core needs, read from the same durable sources on
+/// every node (messaging registry, runtime projections, tree links, tasks and
+/// worktrees). Read-only: used by both the dry-run and the apply endpoints.
+pub struct Snapshot {
+    pub sessions: Vec<Session>,
+    pub states: BTreeMap<String, StateRow>,
+    pub policy: Policy,
+    pub revision: u64,
+}
+pub fn snapshot(hub: &super::Hub, now: u64) -> Result<Snapshot> {
+    let policy = Policy::from_settings(&super::integrations::settings(hub)?);
+    let doc = hub.store.document(DOCUMENT)?;
+    let revision = doc["revision"].as_u64().unwrap_or(0);
+    let states = state_document(&doc["value"]);
+    let links = hub.store.document("session-tree")?["value"].clone();
+    let workspaces = super::workspaces::ensure(hub)?;
+    let archived_ids: Vec<String> = workspaces["value"]["global"]["archivedSessionIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let archived_set: HashSet<&str> = archived_ids.iter().map(String::as_str).collect();
+    let link_rows = links["links"].as_object().cloned().unwrap_or_default();
+    let tasks: HashMap<String, String> = super::ext::tasks::view(hub, None)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|task| task.session_uuid.map(|id| (id, task.status)))
+        .collect();
+    let ctx = hub.ctx.upgrade();
+    let projections: HashMap<String, Value> = ctx
+        .as_ref()
+        .map(|ctx| {
+            ctx.runtimes
+                .snapshots()
+                .into_iter()
+                .filter_map(|row| {
+                    row["local_id"]
+                        .as_u64()
+                        .map(|id| (format!("kode:runtime:gui:{id}"), row["dto"].clone()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Worktree ledger is optional: a scan failure must not hide the inventory.
+    let worktree_rows: Vec<Value> = super::worktrees::scan(
+        hub,
+        &super::worktrees::ScanQuery { repo: None, session_id: None },
+    )
+    .ok()
+    .and_then(|value| value["repositories"].as_array().cloned())
+    .unwrap_or_default()
+    .into_iter()
+    .flat_map(|repo| repo["worktrees"].as_array().cloned().unwrap_or_default())
+    .collect();
+    let mut worktrees: HashMap<String, Worktree> = HashMap::new();
+    for row in &worktree_rows {
+        let Some(owner) = row["owner_session_id"].as_str() else { continue };
+        worktrees.insert(
+            owner.into(),
+            Worktree {
+                path: row["path"].as_str().unwrap_or_default().into(),
+                merged: matches!(row["lifecycle"].as_str(), Some("merged" | "merged_pending_sync" | "cleanable")),
+                dirty: row["dirty"] == true || row["dirty_count"].as_u64().unwrap_or(0) > 0,
+                unpushed: row["unpushed_count"].as_u64().unwrap_or(0) > 0,
+            },
+        );
+    }
+    let mut bot_main_ids: HashSet<String> = HashSet::new();
+    if let Ok((_, roster)) = super::bots::roster(hub) {
+        let mut raw_mains: HashSet<String> = HashSet::new();
+        for bot in roster.bots {
+            if let Some(main) = bot.main_session {
+                raw_mains.insert(main.session_id.clone());
+                bot_main_ids.insert(main.session_id.clone());
+                if let Some(local_id) = ctx
+                    .as_ref()
+                    .and_then(|ctx| ctx.runtimes.find(&main.runtime, &main.session_id))
+                {
+                    bot_main_ids.insert(format!("kode:runtime:gui:{local_id}"));
+                }
+            }
+        }
+        if !raw_mains.is_empty() {
+            if let Ok(index) = hub.store.document("session-index") {
+                if let Some(rows) = index["value"]["native_sessions"].as_array() {
+                    for row in rows {
+                        let dsh_id = row["dsh_session_id"].as_str().unwrap_or_default();
+                        let native_sid = row["session_id"].as_str().unwrap_or_default();
+                        if !dsh_id.is_empty() && raw_mains.contains(dsh_id) && !native_sid.is_empty() {
+                            bot_main_ids.insert(native_sid.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let is_bot_main = |id: &str, native_id: &str, dto: &Value| -> bool {
+        bot_main_ids.contains(id)
+            || (!native_id.is_empty() && bot_main_ids.contains(native_id))
+            || dto["runtime_session_id"]
+                .as_str()
+                .is_some_and(|r| bot_main_ids.contains(r))
+            || dto["session_uuid"]
+                .as_str()
+                .is_some_and(|u| bot_main_ids.contains(u))
+    };
+    let mut sessions: Vec<Session> = hub
+        .store
+        .sessions()?
+        .into_iter()
+        .map(|info| {
+            let id = info.address.session_id;
+            let dto = projections.get(&id).cloned().unwrap_or_default();
+            let native_id = dto["session_uuid"]
+                .as_str()
+                .or_else(|| dto["runtime_session_id"].as_str())
+                .unwrap_or_else(|| {
+                    id.strip_prefix("native:").unwrap_or("")
+                })
+                .to_owned();
+            let link = link_rows.get(&id);
+            let stored = states.get(&id);
+            let state = stored.map(|r| r.state).unwrap_or_else(|| {
+                if archived_set.contains(id.as_str()) || stored.map(|r| r.alias_of.is_some()).unwrap_or(false) {
+                    State::Archived
+                } else if !info.online {
+                    State::Done
+                } else {
+                    State::Active
+                }
+            });
+            let pending = ctx
+                .as_ref()
+                .and_then(|ctx| id.strip_prefix("kode:runtime:gui:").and_then(|n| n.parse::<u64>().ok()).map(|n| crate::pending_interaction(ctx, n)))
+                .flatten();
+            let task_status = tasks.get(&native_id).cloned().or_else(|| tasks.get(&id).cloned());
+            let bot_main = is_bot_main(&id, &native_id, &dto);
+            Session {
+                id: id.clone(),
+                title: info.title,
+                runtime: info.runtime,
+                backend: dto["backend_key"].as_str().unwrap_or_default().into(),
+                cwd: dto["cwd"].as_str().unwrap_or_default().into(),
+                native_id: native_id.clone(),
+                online: info.online,
+                updated_at: info.updated_at.max(dto["updated_at"].as_u64().unwrap_or(0)),
+                state,
+                state_changed_at: stored.map(|r| r.state_changed_at).unwrap_or(now),
+                parent_id: link.and_then(|l| l["parent"].as_str()).map(str::to_owned),
+                child_kind: link.and_then(|l| l["kind"].as_str()).map(str::to_owned),
+                task_status,
+                pending_question: pending.as_ref().is_some_and(|e| e.r#type == "ask_user_question"),
+                pending_plan: pending.as_ref().is_some_and(|e| e.r#type == "plan_proposed"),
+                bot_main,
+                worktree: worktrees.get(&id).cloned().or_else(|| worktrees.get(&native_id).cloned()),
+                alias_of: stored.and_then(|r| r.alias_of.clone()),
+            }
+        })
+        .collect();
+    // Runtime-only projections that never registered as messaging principals.
+    for (id, dto) in &projections {
+        if sessions.iter().any(|s| &s.id == id) {
+            continue;
+        }
+        let mut rows = sessions_from_directory(
+            &[json!({"local_id": id.trim_start_matches("kode:runtime:gui:"), "dto": dto})],
+            &states,
+            &links,
+            &archived_ids,
+            now,
+        );
+        if let Some(mut row) = rows.pop() {
+            row.bot_main = is_bot_main(&row.id, &row.native_id, dto);
+            sessions.push(row);
+        }
+    }
+    Ok(Snapshot { sessions, states, policy, revision })
+}
+
+/// Execute a plan: the state document and existing archive list are written
+/// only when `apply` is set; purge needs the explicit `Mode::Purge`. Process
+/// release / worktree cleanup are returned as effects for an explicit opt-in,
+/// never performed by the default archive-only run.
+pub fn execute(hub: &super::Hub, mode: Mode, release: bool, cleanup_worktrees: bool) -> Result<Value> {
+    let now = crate::now_ms();
+    let snapshot = snapshot(hub, now)?;
+    let planned = plan(&snapshot.sessions, &snapshot.policy, now, mode);
+    let mut written = false;
+    if mode.writes() {
+        let next = apply(&snapshot.states, &planned, now, mode)?;
+        hub.store.save_document(DOCUMENT, snapshot.revision, states_to_value(&next))?;
+        written = true;
+        let archived: Vec<String> = planned
+            .actions
+            .iter()
+            .filter(|a| a.kind == ActionKind::Archive)
+            .map(|a| a.session_id.clone())
+            .collect();
+        if !archived.is_empty() {
+            let doc = super::workspaces::ensure(hub)?;
+            let mut value = doc["value"].clone();
+            let list = value["global"]["archivedSessionIds"].as_array_mut();
+            let mut ids: Vec<Value> = if let Some(list) = list {
+                list.clone()
+            } else {
+                value["global"]["archivedSessionIds"] = json!([]);
+                value["global"]["archivedSessionIds"].as_array().cloned().unwrap_or_default()
+            };
+            for id in archived {
+                if !ids.iter().any(|v| v.as_str() == Some(id.as_str())) {
+                    ids.push(json!(id));
+                }
+            }
+            value["global"]["archivedSessionIds"] = json!(ids);
+            super::workspaces::validate(&value)?;
+            hub.store.save_document("workspaces", doc["revision"].as_u64().unwrap_or(0), value)?;
+        }
+    }
+    let mut effects: Vec<Value> = planned
+        .actions
+        .iter()
+        .filter(|a| {
+            (a.kind == ActionKind::ReleaseProcess && release)
+                || (a.kind == ActionKind::CleanupWorktree && cleanup_worktrees)
+        })
+        .map(|a| json!({"kind":a.kind,"session_id":a.session_id,"target":a.alias_of}))
+        .collect();
+    // Only merged, clean worktrees reach this branch; cleanup goes through the
+    // existing Kode worktree cleanup API rather than deleting directories here.
+    if cleanup_worktrees && mode.writes() {
+        for item in planned.actions.iter().filter(|a| a.kind == ActionKind::CleanupWorktree) {
+            let Some(path) = item.alias_of.as_deref() else { continue };
+            let outcome = match super::worktrees::cleanup(hub, super::worktrees::CleanupInput {
+                worktree_path: Some(path.into()), ..Default::default()
+            }) {
+                Ok(value) => json!({"kind":"cleanup_worktree","session_id":item.session_id,"target":path,"result":value}),
+                Err(error) => json!({"kind":"cleanup_worktree","session_id":item.session_id,"target":path,"error":error.to_string()}),
+            };
+            effects.push(outcome);
+        }
+    }
+    Ok(json!({
+        "mode": planned.mode,
+        "written": written,
+        "counts": planned.counts,
+        "actions": planned.actions,
+        "tree": planned.tree,
+        "effects": effects,
+        "release_requested": release,
+        "cleanup_worktrees_requested": cleanup_worktrees,
+    }))
+}
+
+/// First background pass after start, then the steady interval.
+pub const MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Background pass, as the lifecycle settings allow: archive and release idle
+/// processes like `prune --apply --release`. Never purges records or removes
+/// worktrees (those stay explicit) and writes nothing when there is no work.
+pub fn maintain(hub: &super::Hub) -> Result<Option<Value>> {
+    let now = crate::now_ms();
+    let snapshot = snapshot(hub, now)?;
+    let planned = plan(&snapshot.sessions, &snapshot.policy, now, Mode::DryRun);
+    if !has_work(&planned) {
+        return Ok(None);
+    }
+    execute(hub, Mode::Apply, true, false).map(Some)
+}
+
+fn has_work(planned: &Plan) -> bool {
+    planned
+        .actions
+        .iter()
+        .any(|a| matches!(a.kind, ActionKind::Archive | ActionKind::ReleaseProcess))
+}
+
+/// Explicitly release idle agent processes through the runtime command mailbox,
+/// keeping the transcript and the lifecycle record (resumable).
+pub async fn release_processes(ctx: &std::sync::Arc<crate::Ctx>, effects: &[Value]) -> Vec<Value> {
+    let mut results = Vec::new();
+    for effect in effects.iter().filter(|e| e["kind"] == "release_process") {
+        let id = effect["session_id"].as_str().unwrap_or_default()
+            .strip_prefix("kode:runtime:gui:")
+            .and_then(|n| n.parse::<u64>().ok());
+        let Some(id) = id else { continue };
+        let request_id = format!("lifecycle.release.{id}");
+        let result = ctx.runtimes.command_direct(id, "release", json!({}), &request_id).await;
+        results.push(match result {
+            Ok(value) => json!({"session_id":effect["session_id"],"released":true,"result":value}),
+            Err(error) => json!({"session_id":effect["session_id"],"released":false,"error":error.to_string()}),
+        });
+    }
+    results
+}

@@ -17,6 +17,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/io.dart';
 
 import '../protocol/attachments.dart';
+import '../protocol/bot_tasks.dart';
 import '../protocol/memory.dart';
 import '../protocol/protocol.dart';
 import '../protocol/session_setup.dart';
@@ -466,10 +467,18 @@ class ApiClient {
     }
   }
 
-  Future<List<Envelope>> getHistory(int id, {int? fromMs, int? limit}) async {
+  /// `fromMs` 是旧版毫秒游标,`afterSeq` 是 kode.json/v1 的排他 seq 游标;
+  /// 两者可同时传,服务端会各自按语义过滤。
+  Future<List<Envelope>> getHistory(
+    int id, {
+    int? fromMs,
+    int? limit,
+    int? afterSeq,
+  }) async {
     final qp = <String, dynamic>{};
     if (fromMs != null) qp['from'] = fromMs;
     if (limit != null) qp['limit'] = limit;
+    if (afterSeq != null) qp['after_seq'] = afterSeq;
     final resp = await _get(
       '/api/v1/sessions/$id/history',
       queryParameters: qp.isEmpty ? null : qp,
@@ -570,6 +579,71 @@ class ApiClient {
     }
     _check(response);
     return MemoryReviewResult.fromJson(response.data as Map<String, dynamic>);
+  }
+
+  /// kode.json/v1 §3.4 三游标账本。旧 host 没有 cursor ledger → 404,
+  /// 调用点必须静默降级(不要换成毫秒时间戳游标)。
+  Future<CursorState> getSessionCursor(String sessionId) async {
+    final resp = await _get(
+      '/api/v1/messaging/sessions/${Uri.encodeComponent(sessionId)}/cursor',
+    );
+    _checkQuiet(resp);
+    return CursorState.fromJson(resp.data as Map<String, dynamic>);
+  }
+
+  /// body 只带非空字段:服务端 `AdvanceCursorRequest` 用 deny_unknown_fields。
+  Future<CursorState> advanceSessionCursor(
+    String sessionId, {
+    int? seen,
+    int? noted,
+  }) async {
+    final resp = await _dio.post(
+      '/api/v1/messaging/sessions/${Uri.encodeComponent(sessionId)}/cursor',
+      data: {'seen': ?seen, 'noted': ?noted},
+    );
+    _checkQuiet(resp);
+    return CursorState.fromJson(resp.data as Map<String, dynamic>);
+  }
+
+  /// 伙伴看版:`/api/v1/messaging/workbench/watches` 的完整视图,
+  /// `tasks` 是 TaskRecord 列表,revision / event_cursor 用于事件去重。
+  Future<BotBoard> getBotBoard() async {
+    final resp = await _get('/api/v1/messaging/workbench/watches');
+    _check(resp);
+    return BotBoard.fromJson(resp.data as Map<String, dynamic>);
+  }
+
+  /// 只取任务列表的轻量端点 `GET /api/v1/messaging/workbench/bot-tasks`。
+  Future<List<BotTask>> listBotTasks({String? bot}) async {
+    final resp = await _get(
+      '/api/v1/messaging/workbench/bot-tasks',
+      queryParameters: {if (bot != null && bot.isNotEmpty) 'bot': bot},
+    );
+    _check(resp);
+    return BotTask.listFrom(resp.data['tasks']).toList(growable: false);
+  }
+
+  /// POST `tasks::Change` tagged enum:批准计划 / 拒绝计划或起草消息。
+  /// `note` 为空时省略(服务端 `#[serde(default)] note: String` 不接受 null)。
+  Future<BotTask?> changeBotTask(
+    String id, {
+    required bool approve,
+    String? note,
+  }) async {
+    final noteText = note?.trim() ?? '';
+    final resp = await _dio.post(
+      '/api/v1/messaging/workbench/bot-tasks',
+      data: {
+        'action': approve ? 'approve' : 'reject',
+        'id': id,
+        if (noteText.isNotEmpty) 'note': noteText,
+      },
+    );
+    _check(resp);
+    final task = resp.data is Map ? resp.data['task'] : null;
+    return task is Map
+        ? BotTask.fromJson(Map<String, dynamic>.from(task))
+        : null;
   }
 
   Future<Response<dynamic>> _get(
@@ -754,6 +828,21 @@ class ApiClient {
     return detail.contains('session is migrating between runtimes');
   }
 
+  /// 与 `_check` 相同的 ApiException,但不打日志:游标是可选的后台推进,
+  /// 旧 host 的 404 属于预期降级,不该在 stderr / UI 上制造噪音。
+  void _checkQuiet(Response resp) {
+    final code = resp.statusCode ?? 0;
+    if (code >= 200 && code < 300) return;
+    final body = resp.data;
+    final error = body is Map && body['error'] is String
+        ? body['error'] as String
+        : 'http_$code';
+    final detail = body is Map && body['detail'] is String
+        ? body['detail'] as String
+        : (body is Map ? '' : _plainErrorDetail(body));
+    throw ApiException(code, error, detail);
+  }
+
   void _check(Response resp) {
     final code = resp.statusCode ?? 0;
     if (code < 200 || code >= 300) {
@@ -800,6 +889,9 @@ String _idempotencyKey() {
 ///
 /// 协议 §5.2:WS 是只读的;手机端写入用 REST。本类只暴露 onEvent stream,
 /// 不支持发自定义消息(除了协议允许的可选 ping)。
+///
+/// kode.json/v1 的 seq 水位在 socket 入口统一处理:控制帧广播给下游,业务帧
+/// 按 `StreamTracker.shouldDeliver` 丢掉快照之前的过期帧。
 class WSClient {
   final Endpoint endpoint;
   late final GatewaySession _gateway = GatewaySession.forServer(
@@ -809,6 +901,9 @@ class WSClient {
   StreamSubscription? _sub;
   final _events = StreamController<Envelope>.broadcast();
   final _connState = StreamController<WSConnState>.broadcast();
+  final StreamTracker _tracker = StreamTracker();
+  DateTime? _lastHeartbeatAt;
+  int? _lastHeartbeatSeq;
   Timer? _reconnectTimer;
   Timer? _pingTimer;
   bool _disposed = false;
@@ -820,8 +915,56 @@ class WSClient {
   Stream<Envelope> get events => _events.stream;
   Stream<WSConnState> get connState => _connState.stream;
 
+  /// 当前 seq 水位与最近一次心跳,便于 UI/测试做静默 gap 对账。
+  StreamTracker get streamTracker => _tracker;
+  DateTime? get lastHeartbeatAt => _lastHeartbeatAt;
+  int? get lastHeartbeatSeq => _lastHeartbeatSeq;
+
   /// Inject one frame in tests. Production traffic only comes from the socket.
   void debugAddEvent(Envelope envelope) => _events.add(envelope);
+
+  /// Test-only injection that goes through the same control-frame handling as
+  /// a real socket frame (unlike [debugAddEvent], which bypasses filtering).
+  void debugHandleFrame(Map<String, dynamic> frame) => _handleFrame(frame);
+
+  /// 单帧解码后的统一入口:控制帧总是广播,业务帧按水位过滤。
+  void _handleFrame(Map<String, dynamic> j) {
+    // ping/pong 心跳:type:pong 自己消化,不抛
+    if (j['type'] == 'pong') return;
+    final env = Envelope.fromJson(j);
+    _connState.add(WSConnState.connected);
+    _backoff = const Duration(seconds: 1); // 健康收包就重置 backoff
+    switch (env.type) {
+      case 'connection.hello':
+        // 新 host 在 hello 里给出当前 seq 水位,旧别名为 event_seq。
+        // 每次新连接/服务端重启后 seq 可能归零,必须 reset 而非单调抬高。
+        final cursor = env.payload['event_cursor'] ?? env.payload['event_seq'];
+        _tracker.reset(cursor is num ? cursor.toInt() : 0);
+        _lastHeartbeatSeq = null;
+        _events.add(env);
+        break;
+      case 'stream.missed':
+        final missed = MissedPayload.fromJson(env.payload);
+        _tracker.onSnapshot(
+          missed.snapshotSeq > 0 ? missed.snapshotSeq : env.seq ?? 0,
+        );
+        // 控制帧必须送达下游,由 provider/正在看的会话做对账。
+        _events.add(env);
+        break;
+      case 'stream.heartbeat':
+        final heartbeat = HeartbeatPayload.fromJson(env.payload);
+        final seq = heartbeat.seq ?? env.seq;
+        if (seq != null) _tracker.observeSeq(seq);
+        _lastHeartbeatSeq = seq;
+        _lastHeartbeatAt = DateTime.now();
+        _events.add(env);
+        break;
+      default:
+        // seq == null 时 shouldDeliver 返回 true —— 旧服务端继续可用。
+        if (!_tracker.shouldDeliver(env.seq)) return;
+        _events.add(env);
+    }
+  }
 
   void connect() {
     unawaited(_connect());
@@ -855,11 +998,7 @@ class WSClient {
         if (raw is String) {
           try {
             final j = jsonDecode(raw) as Map<String, dynamic>;
-            // ping/pong 心跳:type:pong 自己消化,不抛
-            if (j['type'] == 'pong') return;
-            _events.add(Envelope.fromJson(j));
-            _connState.add(WSConnState.connected);
-            _backoff = const Duration(seconds: 1); // 健康收包就重置 backoff
+            _handleFrame(j);
           } catch (e) {
             // 不抛,只 log
             // ignore: avoid_print

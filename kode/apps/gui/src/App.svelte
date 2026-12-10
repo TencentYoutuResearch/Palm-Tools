@@ -36,6 +36,7 @@
   import { applyTabRename } from './lib/rename_sync'
   import ConfirmDialog from './lib/ConfirmDialog.svelte'
   import BackendChooser from './lib/BackendChooser.svelte'
+  import KodeBrandLockup from './lib/KodeBrandLockup.svelte'
   import PairingDialog from './lib/PairingDialog.svelte'
   import ActivityRail from './lib/ActivityRail.svelte'
   import type { Tab as SettingsTab } from './lib/SettingsPanel.svelte'
@@ -1234,7 +1235,7 @@
     if (v) void renameTabAndSync(id, v)
     editingId = null
   }
-  /** 重命名 tab:乐观更新前端,本地会话再同步到后端(set_title → bus meta → 手机)。 */
+  /** 乐观更新标签，再把名称同步给会话所在主机。 */
   function renameTabAndSync(id: SessionId, title: string) {
     const tab = $tabs.find((t) => t.id === id)
     return applyTabRename(id, tab?.endpointId, title, { renameTab, setTitle: ipc.setTitle })
@@ -2964,8 +2965,7 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="sidebar-traffic" data-tauri-drag-region onmousedown={onTitlebarMouseDown}>
       <div class="brand-text">
-        <span class="brand-name">Kill la Code</span>
-        <span class="brand-sub">Don't write your code.</span>
+        <KodeBrandLockup height={28} />
       </div>
       <button
         class="icon-btn"
@@ -3287,6 +3287,7 @@
         onSubmit={async (opts) => {
           try {
             await newTab(opts.backendKey, {
+              autoName: !opts.resumeSessionId,
               cwd: opts.cwd,
               permissionMode: opts.permissionMode,
               model: opts.model,
@@ -3877,9 +3878,9 @@
     height: 44px;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     /* The traffic lights start over the rail; leave room for the rest. */
-    padding: 0 8px 0 calc(78px - var(--rail-w));
+    padding: 0 6px 0 calc(76px - var(--rail-w));
     -webkit-app-region: drag;
     user-select: none;
     -webkit-user-select: none;
@@ -4024,36 +4025,15 @@
     user-select: none;
     -webkit-user-select: none;
   }
-  /* Kill la Code 文字:放在红绿灯右边、占中间弹性空间,把 + 推到最右 */
+  /* KODE. HARNESS 品牌标识:放在红绿灯右边、占中间弹性空间,把 + 推到最右 */
   .brand-text {
     flex: 1;
     min-width: 0;
     display: flex;
-    flex-direction: column;
-    gap: 1px;
-    line-height: 1.12;
-    -webkit-app-region: drag;
-    user-select: none;
-    -webkit-user-select: none;
-    cursor: default;
-  }
-  .brand-name {
-    font-size: 12.5px;
-    font-weight: var(--fw-semi);
-    color: var(--fg-primary);
-    letter-spacing: 0;
-    white-space: nowrap;
+    align-items: center;
     overflow: hidden;
-    text-overflow: ellipsis;
-    user-select: none;
-    -webkit-user-select: none;
-    cursor: default;
-  }
-  .brand-sub {
-    font-size: 10.5px;
-    color: var(--fg-tertiary);
-    letter-spacing: 0;
-    white-space: nowrap;
+    color: var(--fg-primary);
+    -webkit-app-region: drag;
     user-select: none;
     -webkit-user-select: none;
     cursor: default;

@@ -1,5 +1,6 @@
 """Check retry boundaries without compiling, mounting disks, or using keys."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
@@ -18,6 +19,7 @@ class MacosCiTests(unittest.TestCase):
             runner = root / "run.sh"
             runner.write_text(f'''#!/bin/bash
 [[ "$*" == "app --verbose" ]] || exit 99
+[[ "$CI" == "true" && "$TAURI_BUNDLER_DMG_IGNORE_CI" == "true" ]] || exit 98
 count=$(cat count 2>/dev/null || echo 0)
 count=$((count + 1))
 echo "$count" > count
@@ -27,7 +29,8 @@ if [[ $count -le {failures} ]]; then
 fi
 ''')
             runner.chmod(0o700)
-            result = subprocess.run(["bash", str(script)], capture_output=True)
+            result = subprocess.run(["bash", str(script)], capture_output=True,
+                                    env=dict(os.environ, CI="true", TAURI_BUNDLER_DMG_IGNORE_CI="false"))
             return result.returncode, int((root / "count").read_text())
 
     def test_success_runs_once(self):

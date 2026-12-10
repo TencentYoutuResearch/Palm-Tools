@@ -217,6 +217,103 @@ async fn archived_legacy_gui_tabs_need_no_adapter_and_are_restorable_without_los
     assert_eq!(s.hub.store.document("session-index").unwrap()["value"]["gui"]["tabs"].as_array().unwrap().len(),1);
 }
 
+/// Registration happens inside `runtime_publish`; the restart regression must
+/// go through HTTP so it also covers `store.register` / `kode:runtime:gui`.
+#[tokio::test]
+async fn gui_restart_reuses_runtime_principal_without_duplicate_registration() {
+    let s = server("gui-restart", vec![]).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/runtime/publish", s.url);
+    let publish = |pid: u64, aliases: Vec<&str>| {
+        let dto = json!({"status":"idle","backend_key":"codex","session_uuid":"uuid-restart","title":"Commit Code","native_runtime_id":1,"native_process_id":pid,"cwd":"/tmp/example"});
+        json!({"runtime":"gui","boot_id":"gui-test","sessions":[{
+            "session_id":"gui:codex:uuid-restart","aliases":aliases,"dto":dto,"events":[]
+        }]})
+    };
+    let first: Value = client.post(&url).bearer_auth("admin-test")
+        .json(&publish(111, vec!["gui:111:1"]))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let second: Value = client.post(&url).bearer_auth("admin-test")
+        .json(&publish(222, vec!["gui:222:2"]))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(first["sessions"][0]["id"], second["sessions"][0]["id"]);
+    let principals: Vec<_> = s.hub.store.sessions().unwrap().into_iter()
+        .filter(|row| row.address.session_id.starts_with("kode:runtime:gui:"))
+        .collect();
+    assert_eq!(principals.len(), 1, "one principal for one restored tab");
+    assert_eq!(s._ctx.runtimes.snapshots().len(), 1);
+}
+
+/// The owner-side admin API must be read-only until an explicit apply, and the
+/// default apply archives without ever purging a record.
+#[tokio::test]
+async fn lifecycle_dry_run_is_read_only_and_apply_archives_without_purge() {
+    let s = server("lifecycle-api", vec![]).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/session-lifecycle", s.url);
+    let publish = |id: &str| serde_json::from_value::<crate::runtime::Publication>(json!({
+        "runtime":"gui","boot_id":"gui-test",
+        "sessions":[{"session_id":id,"dto":{"status":"idle","title":"Commit Code","backend_key":"codex","cwd":"/tmp/example","session_uuid":"uuid-shared","native_process_id":std::process::id(),"owner_alive":true},"events":[]}]
+    })).unwrap();
+    for id in ["gui:1:1", "gui:1:2"] {
+        let result = s._ctx.runtimes.publish(&s._ctx, publish(id)).unwrap();
+        let public = result["sessions"][0]["id"].as_u64().unwrap();
+        let sid = format!("kode:runtime:gui:{public}");
+        s.hub.store.register(super::model::RegisterRequest {
+            session_id: sid.clone(), title: "Commit Code".into(), runtime: "kode".into(), owner_token: None,
+        }).unwrap();
+    }
+    let preview: Value = client.get(&url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(preview["plan"]["mode"], "dry_run");
+    assert_eq!(preview["plan"]["counts"]["duplicate_gui"], 1);
+    assert_eq!(preview["policy"]["idle_minutes"], 1440);
+    assert_eq!(preview["policy"]["max_children"], 10);
+    assert!(preview["tree"]["roots"].as_array().unwrap().len() >= 1);
+    assert!(s.hub.store.document("session-lifecycle").unwrap()["value"].is_null(), "GET must not write");
+    let again: Value = client.post(&url).bearer_auth("admin-test").json(&json!({"apply":false}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(again["plan"]["counts"], preview["plan"]["counts"]);
+    assert!(s.hub.store.document("session-lifecycle").unwrap()["value"].is_null(), "POST dry-run must not write");
+    let applied: Value = client.post(&url).bearer_auth("admin-test").json(&json!({"apply":true}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(applied["mode"], "apply");
+    assert_eq!(applied["written"], true);
+    assert!(applied["actions"].as_array().unwrap().iter().all(|a| a["kind"] != "purge"));
+    let doc = s.hub.store.document("session-lifecycle").unwrap();
+    let states = doc["value"]["sessions"].as_object().unwrap();
+    assert!(states.values().any(|row| row["state"] == "archived" && row["alias_of"].is_string()));
+    let archived = s.hub.store.document("workspaces").unwrap()["value"]["global"]["archivedSessionIds"].clone();
+    assert!(archived.as_array().unwrap().len() >= 1);
+}
+
+/// Explicit purge is the only path that removes a record past its retention.
+#[tokio::test]
+async fn lifecycle_purge_requires_an_explicit_flag() {
+    let s = server("lifecycle-purge", vec![]).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/session-lifecycle", s.url);
+    let doc = s.hub.store.document("session-lifecycle").unwrap();
+    s.hub.store.save_document("session-lifecycle", doc["revision"].as_u64().unwrap(), json!({
+        "version": 1,
+        "sessions": {"session-old": {"state": "archived", "state_changed_at": 1}}
+    })).unwrap();
+    s.hub.store.register(super::model::RegisterRequest {
+        session_id: "session-old".into(), title: "Old".into(), runtime: "dsh".into(), owner_token: None,
+    }).unwrap();
+    let preview: Value = client.get(&url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert!(preview["plan"]["counts"]["purge_eligible"].as_u64().unwrap_or(0) >= 1);
+    assert!(!preview["plan"]["actions"].as_array().unwrap().iter().any(|a| a["kind"] == "purge"));
+    let applied: Value = client.post(&url).bearer_auth("admin-test").json(&json!({"apply":true}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert!(!applied["actions"].as_array().unwrap().iter().any(|a| a["kind"] == "purge"));
+    assert_eq!(s.hub.store.document("session-lifecycle").unwrap()["value"]["sessions"]["session-old"]["state"], "archived");
+    let purged: Value = client.post(&url).bearer_auth("admin-test").json(&json!({"apply":true,"purge":true}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(purged["mode"], "purge");
+    assert!(purged["actions"].as_array().unwrap().iter().any(|a| a["kind"] == "purge"));
+    assert_eq!(s.hub.store.document("session-lifecycle").unwrap()["value"]["sessions"]["session-old"]["state"], "purged");
+}
+
 #[tokio::test]
 async fn runtime_directory_applies_archive_without_losing_history_or_identity() {
     let s = server("runtime-archive", vec![]).await;
@@ -1139,6 +1236,232 @@ async fn agent_hub_is_backend_owned_owner_only_and_shared_by_independent_clients
     assert!(second.post(&url).bearer_auth("admin-test").json(&json!({"action":"remove-source","id":"team"})).send().await.unwrap().status().is_success());
     assert!(!s.hub.extensions.home.join(".claude/skills/team--skills--example").exists());
 }
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires a recent Antigravity CLI on PATH; uses a disposable HOME"]
+async fn extension_antigravity_real_cli_syncs_native_and_claude_packages() {
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+
+    let executable = crate::backend_probe::which("agy").expect("install agy for this regression");
+    let s = server("agy-plugins", vec![]).await;
+    let home = s._root.path().join("agy-account");
+    fs::create_dir(&home).unwrap();
+    let cli = |args: &[&str]| {
+        let output = Command::new(&executable)
+            .args(args)
+            .env("HOME", &home)
+            .current_dir(s._root.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let installed =
+        || serde_json::from_slice::<Vec<Value>>(&cli(&["plugin", "list", "--json"])).unwrap();
+    let package = |name: &str, parent: &Path| {
+        let path = parent.join(name);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("plugin.json"),
+            json!({
+                "name":name,"version":"1.0.0","description":"Test plugin"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        path
+    };
+    let manual = package("fixture-manual", s._root.path());
+    cli(&["plugin", "install", manual.to_str().unwrap()]);
+
+    let agents = s.hub.store.document("agents").unwrap();
+    let mut config = agents["value"].clone();
+    config["profiles"].as_array_mut().unwrap().push(json!({
+        "id":"fixture-agy","name":"Antigravity test","type":"antigravity",
+        "executable":executable,"args":[],"env":{"HOME":home}
+    }));
+    super::agents::save(&s.hub, agents["revision"].as_u64().unwrap(), config).unwrap();
+
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/workbench/agent-hub", s.url);
+    let post = |payload: Value| {
+        client
+            .post(&url)
+            .bearer_auth("admin-test")
+            .json(&payload)
+            .send()
+    };
+    async fn success(response: reqwest::Response) -> Value {
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert!(status.is_success(), "{status}: {body}");
+        serde_json::from_str(&body).unwrap()
+    }
+    let view = success(
+        client
+            .get(&url)
+            .bearer_auth("admin-test")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let target = view["profileTargets"]["fixture-agy"].as_str().unwrap();
+    assert_eq!(
+        view["targets"][target],
+        json!(home.join(".gemini/config/skills"))
+    );
+    let origin = s._root.path().join("sources");
+    let native = package("fixture-native", &origin);
+    fs::write(
+        native.join("mcp_config.json"),
+        r#"{"mcpServers":{"remote-tool":{"serverUrl":"https://service.example/mcp"}}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(native.join("skills/inside")).unwrap();
+    fs::write(
+        native.join("skills/inside/SKILL.md"),
+        "---\nname: inside\ndescription: Test skill\n---\nTest",
+    )
+    .unwrap();
+    let claude = origin.join("claude");
+    fs::create_dir_all(claude.join(".claude-plugin")).unwrap();
+    fs::create_dir_all(claude.join("config")).unwrap();
+    fs::write(claude.join(".claude-plugin/plugin.json"), r#"{"name":"fixture-converted","version":"1.0.0","description":"Test conversion","mcpServers":"./config/tools.json"}"#).unwrap();
+    fs::write(claude.join("config/tools.json"), r#"{"mcpServers":{"external":{"type":"http","url":"https://service.example/converted"},"local-tool":{"command":"/bin/true"}}}"#).unwrap();
+    fs::create_dir_all(origin.join("loose")).unwrap();
+    fs::write(
+        origin.join("loose/SKILL.md"),
+        "---\nname: loose\ndescription: Test skill\n---\nTest",
+    )
+    .unwrap();
+
+    let source = |id, location: &Path, targets: Value| json!({"id":id,"kind":"local","location":location,"targets":targets});
+    success(post(json!({"action":"save-source","source":source("test-packages",&origin,json!([target]))})).await.unwrap()).await;
+    let sync = |id| json!({"action":"sync-source","id":id});
+    let synced = success(post(sync("test-packages")).await.unwrap()).await;
+    let record = &synced["sources"][0];
+    assert_eq!(record["nativeStatus"][target], "installed", "{record}");
+    assert!(record.get("antigravityInstalls").is_none());
+    let root = home.join(".gemini/config");
+    assert!(root.join("skills/test-packages--loose").is_symlink());
+    assert!(!root
+        .join("skills/test-packages--fixture-native--skills--inside")
+        .exists());
+    let rows = installed();
+    assert!(
+        rows.iter()
+            .any(|r| r["name"] == "fixture-native" && r["mcpServers"] == json!(["remote-tool"])),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|r| r["name"] == "fixture-converted"
+            && r["mcpServers"].as_array().is_some_and(
+                |v| v.contains(&json!("external")) && v.contains(&json!("local-tool"))
+            )),
+        "{rows:?}"
+    );
+
+    let status = || json!({"action":"mcp-status","id":"test-packages","profileId":"fixture-agy"});
+    let login = |name| json!({"action":"mcp-login","id":"test-packages","profileId":"fixture-agy","packageKey":"fixture-native","name":name});
+    let rows = success(post(status()).await.unwrap()).await;
+    assert!(
+        rows["rows"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"packageKey":"claude","name":"local-tool","status":"not-required"})),
+        "{rows}"
+    );
+    assert!(rows["rows"].as_array().unwrap().contains(&json!({
+        "packageKey":"claude","name":"external","status":"interactive","plugin":"fixture-converted"
+    })), "{rows}");
+    assert_eq!(
+        success(post(login("remote-tool")).await.unwrap()).await,
+        json!({"interactive":{"plugin":"fixture-native"}})
+    );
+    assert_eq!(post(login("wrong-name")).await.unwrap().status(), 400);
+
+    let toggle = |enabled| {
+        json!({
+            "action":"set-package-enabled","id":"test-packages","release":record["release"],"packageKey":"fixture-native","enabled":enabled
+        })
+    };
+    success(post(toggle(false)).await.unwrap()).await;
+    assert!(installed()
+        .iter()
+        .any(|row| row["name"] == "fixture-native" && row["enabled"] == false));
+    assert_eq!(post(login("remote-tool")).await.unwrap().status(), 400);
+    assert_eq!(
+        success(post(toggle(true)).await.unwrap()).await["sources"][0]["nativeStatus"][target],
+        "installed"
+    );
+    assert!(installed()
+        .iter()
+        .any(|row| row["name"] == "fixture-native" && row["enabled"] == true));
+    fs::write(
+        native.join("plugin.json"),
+        r#"{"name":"fixture-native","version":"1.1.0","description":"New release"}"#,
+    )
+    .unwrap();
+    success(post(sync("test-packages")).await.unwrap()).await;
+    assert!(installed()
+        .iter()
+        .any(|row| row["name"] == "fixture-native" && row["version"] == "1.1.0"));
+    let edited = success(
+        post(
+            json!({"action":"save-source","intent":"edit","expectedTargets":[target],
+        "source":source("test-packages",&origin,json!(["dsh"]))}),
+        )
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(edited["sources"][0]["syncedTargets"], json!([target]));
+    let removed_target = success(post(sync("test-packages")).await.unwrap()).await;
+    assert!(removed_target["sources"][0]["nativeStatus"]
+        .get(target)
+        .is_none());
+    assert!(!root.join("skills/test-packages--loose").exists());
+    assert!(!installed()
+        .iter()
+        .any(|r| r["name"] == "fixture-native" || r["name"] == "fixture-converted"));
+
+    let conflict = package("fixture-manual", &s._root.path().join("conflicting-source"));
+    success(
+        post(json!({"action":"save-source","source":source("conflict",&conflict,json!([target]))}))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let conflicted = success(post(sync("conflict")).await.unwrap()).await;
+    let source = conflicted["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "conflict")
+        .unwrap();
+    assert!(
+        source["nativeStatus"][target]
+            .as_str()
+            .unwrap()
+            .starts_with("failed:"),
+        "{source}"
+    );
+    success(
+        post(json!({"action":"remove-source","id":"conflict"}))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(installed().iter().any(|r| r["name"] == "fixture-manual"));
+}
+
 #[cfg(not(windows))]
 #[cfg(unix)]
 #[tokio::test]
@@ -1451,6 +1774,128 @@ async fn backend_handoff_skill_delivers_only_the_brief_and_rejects_conflicting_r
     backend_handoff_case("dsh", "dsh", Some("# Handoff brief\n\nFinish the small fixture.")).await;
 }
 
+#[tokio::test]
+async fn history_handoff_recovers_a_legacy_creation_receipt_without_replaying_work() {
+    use sha2::{Digest, Sha256};
+    use std::time::Duration;
+
+    let s = server_with_config("history-handoff", vec![], fixture_agent_config(&["codex"])).await;
+    let ctx = s._ctx.clone();
+    let config = s.hub.store.document("agents").unwrap();
+    let profile = config["value"]["profiles"].as_array().unwrap().iter()
+        .find(|profile| profile["type"] == "codex").unwrap();
+    let cwd = s._root.path();
+    let backend_key = format!("dsh:{}", profile["id"].as_str().unwrap());
+    let boot = "legacy-host";
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/messaging/workbench/handoff", s.url);
+    let send = |input: Value| {
+        let endpoint = if input.get("brief").is_some() { "skill" } else { "history" };
+        let request = client.post(format!("{url}/{endpoint}")).bearer_auth("admin-test").json(&input);
+        tokio::spawn(async move { request.send().await.unwrap() })
+    };
+    let source = json!({"source_session_id":"cold-source-without-backend-projection","cwd":cwd});
+    let list = || client.get(format!("{url}/pending")).bearer_auth("admin-test")
+        .query(&source).send();
+    let resume = |source: Value, request_id: &str| {
+        let request = client.post(format!("{url}/retry")).bearer_auth("admin-test")
+            .json(&json!({"source":source,"request_id":request_id}));
+        tokio::spawn(async move { request.send().await.unwrap() })
+    };
+    let publish = |sessions: Vec<Value>| {
+        ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": boot, "sessions": sessions
+        })).unwrap()).unwrap()
+    };
+    publish(vec![]);
+
+    for (request_id, existing) in [("recover-empty", false), ("recover-active", true)] {
+        let mut input = json!({
+            "source_session_id": "cold-source-without-backend-projection",
+            "source_runtime": "dsh", "profile_id": profile["id"],
+            "target_runtime": "dsh", "request_id": request_id,
+            "history": {"cwd": cwd, "title": "Cold source",
+                "transcript": "USER: Continue the saved task", "truncated": true}
+        });
+        if !existing {
+            let guest = register(&s, "history-guest").await;
+            assert_eq!(client.post(format!("{url}/history")).bearer_auth(&guest.owner_token).json(&input).send().await.unwrap().status(), 403);
+            assert_eq!(client.get(format!("{url}/pending")).bearer_auth(guest.owner_token).query(&source).send().await.unwrap().status(), 403);
+            let mut oversized = input.clone();
+            oversized["history"]["transcript"] = json!("界".repeat(16_001));
+            assert_eq!(send(oversized).await.unwrap().status(), 400);
+        } else {
+            input.as_object_mut().unwrap().remove("history");
+            input["source_cwd"] = json!(cwd);
+            input["brief"] = json!("The old Agent prepared this brief before it became unavailable.");
+        }
+        let request = send(input.clone());
+        let claimed = ctx.runtimes.claim_wait("dsh", boot, Duration::from_secs(3)).await.unwrap();
+        let create = &claimed["commands"][0];
+        let create_id = format!("handoff:{request_id}:create");
+        assert_eq!(create["id"], create_id);
+        assert_eq!(create["kind"], "create_session");
+        assert_eq!(create["payload"]["backend_key"], backend_key);
+        assert_eq!(create["payload"]["cwd"], json!(cwd));
+        let native = format!("mobile-{:x}", Sha256::digest(create_id.as_bytes()));
+
+        let receipt = if existing {
+            json!({"error": "Kode backend returned invalid JSON (HTTP 413, /api/v1/messaging/runtime/publish)"})
+        } else {
+            json!({"value": null})
+        };
+        ctx.runtimes.settle("dsh", boot, &create_id, receipt).unwrap();
+        let rejected = request.await.unwrap();
+        assert_eq!(rejected.status(), 400);
+        if !existing {
+            assert!(rejected.text().await.unwrap().contains("Incomplete dsh creation receipt"));
+        }
+
+        let events = if existing {
+            vec![json!({"key":"human","kind":"message","payload":{"id":"human","role":"user","text":"Already working here"}})]
+        } else {
+            Vec::new()
+        };
+        let target = publish(vec![json!({
+            "session_id":native, "dto":{"cwd":cwd,"backend_key":"Codex","runtime_backend_key":backend_key,
+            "status": if existing { "busy" } else { "exited" }}, "events":events
+        })]);
+        let target_id = &target["sessions"][0]["id"];
+
+        let pending: Value = list().await.unwrap().json().await.unwrap();
+        assert_eq!(pending, json!({"pending":[{"requestId":request_id,"targetName":profile["name"]}]}));
+        let mut different_source = source.clone();
+        different_source["source_session_id"] = json!("another-session");
+        assert_eq!(resume(different_source, request_id).await.unwrap().status(), 400);
+        // A reopened dialog can retry with just the original identity, even
+        // when the old Agent or its history can no longer be read.
+        let retry = resume(source.clone(), request_id);
+        if !existing {
+            let claimed = ctx.runtimes.claim_wait("dsh", boot, Duration::from_secs(3)).await.unwrap();
+            let command = &claimed["commands"][0];
+            assert_eq!(command["kind"], "input");
+            assert_eq!(command["session_id"], native);
+            assert_eq!(command["payload"]["only_if_blank"], true);
+            let text = command["payload"]["text"].as_str().unwrap();
+            assert!(text.contains("Continue the saved task"));
+            assert!(text.contains("Draft a short handoff brief") && text.contains("Earlier messages were omitted."));
+            ctx.runtimes.settle("dsh", boot, command["id"].as_str().unwrap(), json!({"value":{"accepted":true}})).unwrap();
+        }
+        let response = retry.await.unwrap();
+        assert!(response.status().is_success(), "{}", response.text().await.unwrap());
+        let result: Value = response.json().await.unwrap();
+        assert_eq!(result["sessionId"], native);
+        assert_eq!(&result["id"], target_id);
+        assert_eq!(result["existingConversation"] == true, existing);
+        if !existing {
+            input["history"]["transcript"] = json!("USER: A later message");
+        }
+        assert_eq!(send(input).await.unwrap().json::<Value>().await.unwrap(), result);
+        assert_eq!(list().await.unwrap().json::<Value>().await.unwrap(), json!({"pending":[]}));
+        assert!(ctx.runtimes.claim("dsh", boot).unwrap()["commands"].as_array().unwrap().is_empty());
+    }
+}
+
 async fn backend_handoff_case(source_runtime: &str, target_runtime: &str, brief: Option<&str>) {
     let s = server_with_config("handoff-test", vec![], fixture_agent_config(&["codex"])).await;
     let client = reqwest::Client::new();
@@ -1632,7 +2077,7 @@ async fn native_title_requires_admin_and_valid_native_identity() {
     let s = server("native-title", vec![]).await;
     let client = reqwest::Client::new();
     let url = format!("{}/api/v1/messaging/workbench/native-title", s.url);
-    let input = json!({"backend_key":"codex","session_id":"thread","cwd":std::env::temp_dir().join("project"),"title":"Renamed"});
+    let input = json!({"backend_key":"unknown-backend","session_id":"thread","cwd":std::env::temp_dir().join("project"),"title":"Renamed"});
     assert_eq!(client.post(&url).json(&input).send().await.unwrap().status(), 401);
     let result: Value = client.post(&url).bearer_auth("admin-test").json(&input).send().await.unwrap().json().await.unwrap();
     assert_eq!(result["supported"], false);
@@ -1695,7 +2140,7 @@ async fn session_message_images_are_persisted_and_scoped_to_the_receiving_peer()
     let images = ext::session_tools::register_send_images(&sender.hub, "source", json!([file, file])).await
         .map_err(|error| error.1).unwrap();
     assert_eq!(images.len(), 1);
-    let message = sender.hub.send_with_images("source", request("image-receiver", "target", "gif"), images).unwrap();
+    let message = sender.hub.send_with_images("source", request("image-receiver", "target", "gif"), images, false).unwrap();
     let stored = sender.hub.store.get(&message.id).unwrap().unwrap();
     assert_eq!(stored.images, message.images);
     assert!(native_message_body(&stored).contains("[Kode image attachments:"));
@@ -1868,6 +2313,15 @@ async fn protocol_schema_and_node_metadata_are_discoverable() {
         .unwrap();
     assert_eq!(node["protocol_version"], 1);
     assert_eq!(node["protocol_generation"], kode_protocol::PROTOCOL_GENERATION);
+    assert_eq!(node["protocol"], kode_protocol::PROTOCOL_NAME);
+    assert_eq!(node["server_kind"], "rust-bridge");
+    assert_eq!(node["node_id"], "schema-node");
+    assert!(node["event_cursor"].is_u64());
+    assert!(node["features"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(kode_protocol::FEATURE_SEQ_HISTORY)));
+    assert!(node["capabilities"].is_array());
     assert_eq!(node["stream_heartbeat"], true);
     assert_eq!(node["stream_missed"], true);
     assert_eq!(node["cursor_ledger"], true);
@@ -1921,6 +2375,15 @@ async fn bridge_ws_emits_stream_missed_when_bus_lags() {
     let hello: Value = serde_json::from_str(&hello_raw).unwrap();
     assert_eq!(hello["type"], "connection.hello");
     assert_eq!(hello["payload"]["protocol_generation"], kode_protocol::PROTOCOL_GENERATION);
+    assert_eq!(hello["payload"]["protocol"], kode_protocol::PROTOCOL_NAME);
+    assert_eq!(hello["payload"]["protocol_version"], 1);
+    assert_eq!(hello["payload"]["server_kind"], "rust-bridge");
+    assert!(hello["payload"]["event_cursor"].is_u64());
+    assert_eq!(hello["payload"]["event_seq"], hello["payload"]["event_cursor"]);
+    assert!(hello["payload"]["features"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(kode_protocol::FEATURE_SEQ_HISTORY)));
     let features = hello["payload"]["protocol_features"].as_array().unwrap();
     assert!(features.iter().any(|v| v == kode_protocol::FEATURE_STREAM_HEARTBEAT));
     assert!(features.iter().any(|v| v == kode_protocol::FEATURE_STREAM_MISSED));
@@ -1952,6 +2415,10 @@ async fn bridge_ws_emits_stream_missed_when_bus_lags() {
     let missed = missed_frame.expect("lagged bridge WS client must receive stream.missed");
     assert!(missed["payload"]["missed_count"].as_u64().unwrap() > 0);
     assert!(missed["payload"]["snapshot_seq"].as_u64().unwrap() >= 400);
+    assert!(
+        missed["payload"]["snapshot"]["sessions"].is_array(),
+        "stream.missed must carry a real session snapshot"
+    );
     task.abort();
 }
 

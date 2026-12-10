@@ -116,7 +116,7 @@ impl SessionTransport for LocalTransport {
 
         if self.use_persisted_memory_prompt_flag {
             crate::workbench_state::connection().await.map_err(|e|TransportError::BadRequest(e.to_string()))?;
-            kode_bridge::session_mcp::reserve_gui_session(id,&spec.backend_key,&cwd_path,spec.model.as_deref()).await.map_err(|e|TransportError::BadRequest(e.to_string()))?;
+            kode_bridge::session_mcp::reserve_gui_session(id,&spec.backend_key,&cwd_path,spec.model.as_deref(),spec.resume_session_uuid.as_deref()).await.map_err(|e|TransportError::BadRequest(e.to_string()))?;
         }
         // 构建 extra_env:
         // - KODE_HOST 是 memory/hook 的宿主激活开关；外部 CLI 不会拥有它。
@@ -178,6 +178,9 @@ impl SessionTransport for LocalTransport {
             None, // GUI does not use initial_prompt (user types interactively)
         )
         .map_err(|e| TransportError::Internal(format!("spawn failed: {e}")))?;
+        if spec.resume_session_uuid.is_none() {
+            session.task_naming = spec.naming_prompt.map(kode_core::session::TaskNaming::Waiting);
+        }
 
         let resume_session_id = session.session_id.clone();
         apply_resume_meta_snapshot(
@@ -356,6 +359,7 @@ mod tests {
 
         let spawned = transport
             .spawn(SpawnSpec {
+                naming_prompt: None,
                 backend_key: "echo".into(),
                 cols: 80,
                 rows: 24,
@@ -405,6 +409,7 @@ mod tests {
         let transport = LocalTransport::new_for_test(ctx);
         let err = transport
             .spawn(SpawnSpec {
+                naming_prompt: None,
                 backend_key: "nonexistent".into(),
                 cols: 80,
                 rows: 24,
@@ -450,6 +455,7 @@ mod tests {
         let transport = LocalTransport::new_for_test(Arc::clone(&ctx));
         let spawn = || {
             transport.spawn(SpawnSpec {
+                naming_prompt: None,
                 backend_key: "echo".into(),
                 cols: 80,
                 rows: 24,
@@ -482,6 +488,7 @@ mod tests {
 
         let spawned = transport
             .spawn(SpawnSpec {
+                naming_prompt: None,
                 backend_key: "echo".into(),
                 cols: 80,
                 rows: 24,

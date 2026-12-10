@@ -106,7 +106,7 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   vm.runInNewContext('setBotsCollapsed(false)', scope)
   const railExpandedList = scope.BotsNavTrailing({ wide: false })
   assert.equal(railExpandedList?.props?.className, 'kode-bot-badge')
-  assert.match(source, /\[data-sidebar-toggle\] \.kode-sidebar-brand-mark\{width:24px!important;height:24px!important;/)
+  assert.match(source, /\[data-sidebar-toggle\] \.kode-sidebar-brand-mark\{width:28px!important;height:28px!important;/)
   assert.match(source, /\[class\*="root"\]\[class\*="collapsed"\]:has\(\[data-sidebar-toggle\]\) \[class\*="panelEntry"\] \[class\*="panelRow"\]\{padding:0\}/)
   assert.match(source, /\[class\*="root"\]\[class\*="collapsed"\]:has\(\[data-sidebar-toggle\]\) \[class\*="scrollArea"\]\{[^}]*overflow-y:auto/)
 
@@ -222,21 +222,27 @@ test('Kode dialogs size to content between per-dialog bounds and go full width o
   assert.match(source, /@media\(max-width:600px\)\{[^@]*:is\(\.kode-project-dialog,[^)]*\)\{width:100%;min-width:0\}/)
 })
 
-test('the integrations GET exposes the built-in naming rule for display and editing', async () => {
+test('the integrations GET exposes the default rules and supports older services', async () => {
   let handler
+  const settings = { kode_version: '1.2.3', messaging_enabled: true }
   registerIntegrationApi({
     webServer: { register: route => { handler = route.handler } },
     connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
-  }, { call: async path => path.endsWith('/integrations') ? {kode_version:'1.2.3',messaging_enabled:true} : {} })
-  const req = Readable.from([]); req.method = 'GET'
+  }, { call: async path => path.endsWith('/integrations') ? settings : {} })
   let payload
   const res = { setHeader() {}, end: value => { payload = JSON.parse(value) } }
-  await handler(req, res)
+  const get = async () => { const req = Readable.from([]); req.method = 'GET'; await handler(req, res) }
+  await get()
   assert.equal(res.statusCode, 200)
   assert.equal(payload.kodeVersion,'1.2.3')
   assert.deepEqual(payload.settings,{messaging_enabled:true})
   assert.deepEqual(payload.sessionNaming, { defaultPrompt: sessionNamingPolicy().prompt, maxWords: sessionNamingPolicy().maxWords })
   assert.ok(payload.sessionNaming.defaultPrompt.length > 0)
+  assert.equal(payload.delegationTrigger, undefined)
+  Object.assign(settings, { delegation_trigger_prompt: 'Custom delegation rule', default_delegation_trigger_prompt: 'Built-in delegation rule' })
+  await get()
+  assert.deepEqual(payload.settings, { messaging_enabled: true, delegation_trigger_prompt: 'Custom delegation rule' })
+  assert.deepEqual(payload.delegationTrigger, { defaultPrompt: 'Built-in delegation rule' })
 })
 
 test('bot settings replace the 伙伴 page instead of opening a narrow dialog', () => {

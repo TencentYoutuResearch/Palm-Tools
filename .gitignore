@@ -52,3 +52,7 @@ kode/apps/build/
 
 # Local pnpm package cache
 /.pnpm-store/
+
+# Python 字节码缓存(deploy 下的脚本测试会生成),不入库
+__pycache__/
+*.pyc
