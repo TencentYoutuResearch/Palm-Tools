@@ -490,10 +490,6 @@ pub(crate) fn project_session_identity(
 /// Run workspace + bot + gallery artwork projection against a live `Ctx`
 /// for both Cloud Sync snapshots and direct `/api/v1/sessions` / `/ws` callers.
 pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
-    let ids: Vec<u64> = snapshots.iter()
-        .filter_map(|s| s["local_id"].as_u64().or_else(|| s["dto"]["id"].as_u64()))
-        .collect();
-    let activity = ctx.runtimes.activity(&ids);
     let mut archived: HashSet<String> = HashSet::new();
     let store = ctx.runtimes.workbench_store.lock().upgrade();
     if let Some(store) = store {
@@ -524,6 +520,16 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
             }
         }
         let keys = snapshot_session_keys(snapshots, &index);
+        // Only linked children and their parents need the runtime log read;
+        // an unlinked directory entry must not cost a scan on this hot path.
+        let rows = tree["value"]["links"].as_object().cloned().unwrap_or_default();
+        let mut linked: HashSet<String> = rows.keys().cloned().collect();
+        linked.extend(rows.values().filter_map(|row| row["parent"].as_str().map(str::to_owned)));
+        let ids: Vec<u64> = snapshots.iter().enumerate().filter_map(|(i, s)| {
+            let id = s["local_id"].as_u64().or_else(|| s["dto"]["id"].as_u64())?;
+            keys.get(i).into_iter().flatten().any(|key| linked.contains(key)).then_some(id)
+        }).collect();
+        let activity = ctx.runtimes.activity(&ids);
         super::session_tree::project(snapshots, &keys, &tree, &activity, &archived);
     }
     crate::session_subagents::project_ctx(ctx, snapshots);

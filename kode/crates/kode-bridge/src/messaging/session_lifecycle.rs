@@ -1025,6 +1025,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mark_done_never_resurrects_archived_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(super::super::Config {
+            node_id: "mark-done-test".into(), database: dir.path().join("backend.sqlite"), peers: vec![],
+        }, &ctx).unwrap();
+        let document = hub.store.document(DOCUMENT).unwrap();
+        hub.store.save_document(DOCUMENT, document["revision"].as_u64().unwrap(), states_to_value(&BTreeMap::from([
+            ("archived".into(), StateRow { state: State::Archived, state_changed_at: 1, alias_of: Some("keeper".into()) }),
+        ]))).unwrap();
+        assert!(!mark_done(&hub, &["archived".into()]).unwrap());
+        let revision = hub.store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap();
+        assert!(!mark_done(&hub, &["archived".into()]).unwrap(), "idempotent for an archived record");
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap(), revision);
+        let states = state_document(&hub.store.document(DOCUMENT).unwrap()["value"]);
+        assert_eq!(states["archived"].state, State::Archived, "archived rows must not become active again");
+        assert_eq!(states["archived"].alias_of.as_deref(), Some("keeper"));
+        assert!(mark_done(&hub, &["active".into()]).unwrap(), "an unfinished session can be marked done");
+        assert_eq!(state_document(&hub.store.document(DOCUMENT).unwrap()["value"])["active"].state, State::Done);
+    }
+
+    #[tokio::test]
     async fn completion_reply_marks_the_child_done_and_drives_the_existing_chain() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
@@ -1488,7 +1510,6 @@ fn expand_ids(hub: &super::Hub, ids: &[String]) -> Vec<String> {
                 .unwrap_or_default();
             if let Some(local) = snapshot["local_id"].as_u64() {
                 let principal = format!("kode:runtime:gui:{local}");
-                pairs.push((principal.clone(), format!("{local}")));
                 if !native.is_empty() {
                     pairs.push((principal, native.to_owned()));
                 }
@@ -1518,12 +1539,13 @@ pub fn mark_done(hub: &super::Hub, ids: &[String]) -> Result<bool> {
         let mut states = state_document(&document["value"]);
         let before = states.clone();
         for id in ids.iter().filter(|id| !id.is_empty()) {
-            let row = states.entry(id.clone()).or_default();
-            if let Ok(state) = transition(row.state, State::Done) {
-                if state != row.state {
-                    *row = StateRow { state, state_changed_at: now, alias_of: row.alias_of.clone() };
-                }
-            }
+            let prior = states.get(id.as_str());
+            let from = prior.map(|r| r.state).unwrap_or_default();
+            let Ok(state) = transition(from, State::Done) else { continue };
+            if state == from { continue; }
+            states.insert(id.clone(), StateRow {
+                state, state_changed_at: now, alias_of: prior.and_then(|r| r.alias_of.clone()),
+            });
         }
         if states == before {
             return Ok(false);
