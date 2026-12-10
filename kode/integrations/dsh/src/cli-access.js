@@ -4,7 +4,8 @@ import { readCodeBuddyLogin, startCodeBuddyLogin } from './cli-access-codebuddy.
 import { basename, isAbsolute } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { stripVTControlCharacters } from 'node:util'
-import { findExecutable } from './agent-defaults.js'
+import { mkdir } from 'node:fs/promises'
+import { findExecutable, unifiedCliPrefix } from './agent-defaults.js'
 import { spawnAgent } from './managed-agent-process.js'
 
 const cursor = { installer: 'https://cursor.com/install', login: ['login'], hosts: ['cursor.com', 'www.cursor.com', 'cursor.sh'] }
@@ -164,8 +165,10 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
       if (!automaticInstall) throw new Error('请使用此 CLI 的安装渠道并检查配置的路径。')
       if (recipe.pkg) {
         command = await locate('npm', env.PATH)
-        args = ['install', '--global', ...(recipe.registry ? ['--@tencent:registry=' + recipe.registry] : []), recipe.pkg]
         if (!command) throw new Error('目标主机缺少 npm。')
+        const prefix = !env.PATH ? unifiedCliPrefix() : undefined
+        if (prefix) await mkdir(prefix, { recursive: true })
+        args = ['install', '--global', ...(prefix ? ['--prefix', prefix] : []), ...(recipe.registry ? ['--@tencent:registry=' + recipe.registry] : []), recipe.pkg]
       } else {
         // Only the fixed vendor recipe may select the downloaded script.
         command = await locate('bash', env.PATH)

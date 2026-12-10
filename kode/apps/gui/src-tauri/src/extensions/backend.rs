@@ -665,6 +665,7 @@ fn discover_modern_node(data_dir: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
         {
             collect_versioned_nodes(&home.join(".nvm/versions/node"), &["bin", exe], &mut candidates);
             collect_versioned_nodes(&home.join(".fnm/node-versions"), &["installation", "bin", exe], &mut candidates);
+            collect_versioned_nodes(&home.join(".local/share/fnm/node-versions"), &["installation", "bin", exe], &mut candidates);
             collect_versioned_nodes(
                 &home.join("Library/Application Support/fnm/node-versions"),
                 &["installation", "bin", exe],

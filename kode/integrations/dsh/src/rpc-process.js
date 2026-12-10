@@ -2,12 +2,14 @@
 import { spawn } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { HOST_ONLY_ENV } from './agent-profiles.js'
+import { effectiveCliPath } from './agent-defaults.js'
 
 export class RpcProcess extends EventEmitter {
   constructor(profile, cwd) {
     super()
     this.nextId = 1; this.pending = new Map(); this.closed = false; this.buffer = ''; this.stderr = ''
     const env = { ...process.env, ...profile.env }
+    if (profile.env?.PATH === undefined) env.PATH = effectiveCliPath()
     for (const name of HOST_ONLY_ENV) delete env[name]
     this.child = spawn(profile.executable, [...(profile.args ?? []), 'app-server', '--listen', 'stdio://'], {
       cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: false,

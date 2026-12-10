@@ -82,29 +82,80 @@ struct Installation {
     installer: Option<Installer>,
 }
 
+fn fallback_cli_dirs(home: &Path) -> Vec<PathBuf> {
+    #[cfg(unix)]
+    {
+        let mut dirs = Vec::new();
+        let prefix = std::env::var_os("KODE_CLI_PREFIX")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local"));
+        dirs.push(prefix.join("bin"));
+        let data_root = if cfg!(target_os = "macos") {
+            home.join("Library/Application Support/kode/extensions/data/kode.new-ui")
+        } else {
+            std::env::var_os("XDG_DATA_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".local/share"))
+                .join("kode/extensions/data/kode.new-ui")
+        };
+        if let Ok(entries) = fs::read_dir(data_root.join("node-runtime")) {
+            let mut versions: Vec<PathBuf> = entries
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|ty| ty.is_dir()))
+                .map(|entry| entry.path().join("bin"))
+                .collect();
+            versions.sort();
+            versions.reverse();
+            dirs.extend(versions);
+        }
+        dirs.push(data_root.join("node-24/node_modules/node/bin"));
+        dirs
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = home;
+        Vec::new()
+    }
+}
+
+fn augment_path(base: OsString, home: &Path) -> OsString {
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&base).collect();
+    for candidate in fallback_cli_dirs(home) {
+        if !dirs.iter().any(|existing| existing == &candidate) {
+            dirs.push(candidate);
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or(base)
+}
+
+fn find_in_path(name: &Path, path: &OsString) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|candidate| executable(candidate))
+}
+
 fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
     let name = Path::new(profile.executable.as_deref()?);
-    let path = profile
-        .env
-        .get("PATH")
-        .map(OsString::from)
-        .or_else(|| std::env::var_os("PATH"))?;
+    let path = match profile.env.get("PATH") {
+        Some(explicit) => OsString::from(explicit),
+        None => augment_path(std::env::var_os("PATH").unwrap_or_default(), home),
+    };
     let command = if name.is_absolute() {
         name.to_owned()
     } else {
         if name.components().count() != 1 {
             return None;
         }
-        std::env::split_paths(&path)
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(name))
-            .find(|path| executable(path))?
+        find_in_path(name, &path)?
     };
     if !executable(&command) {
         return None;
     }
     let canonical = fs::canonicalize(&command).ok()?;
-    let installer = npm_installation(&command, &canonical)
+    let installer = npm_installation(&command, &canonical, &path)
         .or_else(|| brew_installation(&canonical))
         .or_else(|| {
             if command == home.join(".local/bin/codex")
@@ -150,7 +201,7 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-fn npm_installation(command: &Path, canonical: &Path) -> Option<Installer> {
+fn npm_installation(command: &Path, canonical: &Path, path: &OsString) -> Option<Installer> {
     const PACKAGES: &[&str] = &[
         "@openai/codex",
         "@anthropic-ai/claude-code",
@@ -163,10 +214,12 @@ fn npm_installation(command: &Path, canonical: &Path) -> Option<Installer> {
     if bin.file_name()?.to_str()? != "bin" {
         return None;
     }
-    let npm = bin.join("npm");
-    if !executable(&npm) {
-        return None;
-    }
+    let sibling_npm = bin.join("npm");
+    let npm = if executable(&sibling_npm) {
+        sibling_npm
+    } else {
+        find_in_path(Path::new("npm"), path)?
+    };
     let root = prefix.join("lib/node_modules");
     let package = PACKAGES
         .iter()
@@ -681,6 +734,91 @@ mod tests {
         assert!(
             matches!(installation.installer, Some(Installer::Npm { prefix, package: "@openai/codex", .. }) if prefix == root.path().canonicalize().unwrap())
         );
-        assert!(npm_installation(&command, &bin.join("another-command")).is_none());
+        assert!(npm_installation(&command, &bin.join("another-command"), &OsString::new()).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn npm_detection_supports_unified_prefix_with_npm_on_path() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let prefix = root.path().join(".local");
+        let bin = prefix.join("bin");
+        let package = prefix.join("lib/node_modules/@openai/codex");
+        let npm_bin = root.path().join("node/bin");
+        let command = bin.join("codex");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&package).unwrap();
+        fs::create_dir_all(&npm_bin).unwrap();
+        let target = package.join("codex.js");
+        let npm = npm_bin.join("npm");
+        fs::write(&target, "").unwrap();
+        fs::write(&npm, "").unwrap();
+        fs::write(package.join("package.json"), r#"{"name":"@openai/codex"}"#).unwrap();
+        for path in [&target, &npm] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        symlink(&target, &command).unwrap();
+        let search_path = std::env::join_paths([&bin, &npm_bin]).unwrap();
+        let installation = resolve(
+            &Profile {
+                id: "codex".into(),
+                executable: Some("codex".into()),
+                env: HashMap::from([("PATH".into(), search_path.to_string_lossy().into())]),
+            },
+            root.path(),
+        )
+        .unwrap();
+        assert!(matches!(
+            installation.installer,
+            Some(Installer::Npm {
+                npm: ref found_npm,
+                prefix: ref found_prefix,
+                package: "@openai/codex",
+            }) if found_npm == &npm && found_prefix == &prefix.canonicalize().unwrap()
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_discovers_legacy_kode_node_runtime_cli() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let home = tempfile::tempdir().unwrap();
+        let runtime_root = if cfg!(target_os = "macos") {
+            home.path()
+                .join("Library/Application Support/kode/extensions/data/kode.new-ui/node-runtime/v24.22.3")
+        } else {
+            home.path()
+                .join(".local/share/kode/extensions/data/kode.new-ui/node-runtime/v24.22.3")
+        };
+        let bin = runtime_root.join("bin");
+        let package = runtime_root.join("lib/node_modules/@tencent-ai/codebuddy-code");
+        let command = bin.join("codebuddy");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&package).unwrap();
+        let target = package.join("cli.js");
+        let npm = bin.join("npm");
+        fs::write(&target, "").unwrap();
+        fs::write(&npm, "").unwrap();
+        fs::write(
+            package.join("package.json"),
+            r#"{"name":"@tencent-ai/codebuddy-code"}"#,
+        )
+        .unwrap();
+        for path in [&target, &npm] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        symlink(&target, &command).unwrap();
+        let path = augment_path(OsString::from("/nonexistent"), home.path());
+        let found = find_in_path(Path::new("codebuddy"), &path).unwrap();
+        assert_eq!(found, command);
+        let canonical = fs::canonicalize(&found).unwrap();
+        assert!(matches!(
+            npm_installation(&found, &canonical, &path),
+            Some(Installer::Npm {
+                package: "@tencent-ai/codebuddy-code",
+                ..
+            })
+        ));
     }
 }
