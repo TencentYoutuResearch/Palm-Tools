@@ -41,6 +41,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include mentions.js
   // @include shared-conversation.js
   // @include account-devices.js
+  // @include attachment-previews.js
   // @include internal-messages.js
   // @include session-images-view.js
   // @include session-messaging.js

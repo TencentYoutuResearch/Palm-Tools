@@ -3442,3 +3442,35 @@ test('$ menu follows caret-only commits with the native track but never reseeds 
   assert.equal(calls.at(-1)[0], 'toggle', 'a real content change still refreshes the menu')
   for (const dispose of c.disposers) dispose()
 })
+
+test('phone attachment lines become inline media previews instead of host paths', () => {
+  const slice = source.slice(source.indexOf('  /** Phone attachments arrive'), source.indexOf('  const internalTags = {'))
+  const scope = { URLSearchParams, document: { createElement: () => ({ style: {} }), body: { append() {} } },
+    h: (type, props, ...children) => ({ type, props, children }) }
+  vm.runInNewContext(slice, scope)
+  const path = 'Attached file: /var/folders/gg/T/kode-attachments/upload-1234/image_picker_A6B84695.png'
+  const split = scope.splitAttachmentText('look at these\n\n' + path + '\nAttached file: /var/folders/gg/T/kode-attachments/upload-1234/clip.mov\nAttached file: /var/folders/gg/T/kode-attachments/upload-1234/notes.zip')
+  assert.equal(split.text, 'look at these')
+  assert.deepEqual(Array.from(split.attachments, row => `${row.kind}:${row.name}`), ['image:image_picker_A6B84695.png', 'video:clip.mov', 'file:notes.zip'])
+  assert.equal(split.attachments[0].src, '/api/kode/attachment?upload_id=upload-1234&name=image_picker_A6B84695.png')
+  assert.deepEqual(Array.from(scope.splitAttachmentText('Attached file: see notes.txt').attachments), [])
+  const view = scope.AttachmentPreviews({ attachments: split.attachments })
+  assert.equal(view.props.className, 'kode-attachment-previews')
+  assert.deepEqual(Array.from(view.children, child => child.type), ['button', 'video', 'span'])
+  assert.equal(view.children[0].children[0].props.src, split.attachments[0].src)
+  assert.doesNotMatch(JSON.stringify(view), /kode-attachments|\/var\/folders/)
+})
+
+test('the chat adapter strips attachment lines and appends the preview grid', () => {
+  const c = client()
+  const path = 'Attached file: /var/folders/gg/T/kode-attachments/upload-1234/shot.png'
+  const { tree } = internalTree(c, 'user', '这几个页面上面留了很多空白\n\n' + path)
+  const stack = findNode(tree, node => node.props?.className === 'kode-internal-stack')
+  assert.ok(stack, 'the adapter wraps the node with previews')
+  assert.ok(findNode(expand(stack), node => node.props?.className === 'kode-attachment-previews'))
+  const nativeNode = findNode(stack, node => node.props?.node?.data?.content)
+  assert.ok(nativeNode)
+  const text = nativeNode.props.node.data.content.map(block => block.text ?? '').join('')
+  assert.doesNotMatch(text, /Attached file:|kode-attachments/)
+  assert.match(text, /这几个页面上面留了很多空白/)
+})

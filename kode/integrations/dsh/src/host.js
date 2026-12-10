@@ -38,6 +38,7 @@ import { botTools, draftOutbound, sessionBot, taskAssignment } from './bot-tools
 import { linkCreatedSession } from './session-tree-link.js'
 import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-agent-broker.js'
 import { registerBrowserAgentTools } from './browser-agent-tools.js'
+import { registerAttachmentPreviewApi } from './attachment-preview-api.js'
 
 export const name = 'kode'
 export const inject = ['agents', 'tools', 'sessions']
@@ -106,6 +107,7 @@ export async function apply(ctx, config = {}) {
   const browserAgent = createBrowserAgentBroker()
   ctx.effect(() => () => browserAgent.close(), 'kode.browser-agent-lifetime')
   ctx.inject?.(['webServer', 'connection'], scope => scope.effect(() => registerBrowserAgentApi(scope, browserAgent), 'kode.browser-agent-api'))
+  ctx.inject?.(['webServer', 'connection'], scope => scope.effect(() => registerAttachmentPreviewApi(scope), 'kode.attachment-preview-api'))
   if (node.session_archive === true) ctx.effect(() => installSessionCleanup(ctx, admin, id => active.get(id)), 'kode.session-cleanup')
   const installing = new Map()
   const stop = new AbortController()
