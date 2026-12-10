@@ -194,6 +194,28 @@ impl Hub {
                 tokio::time::sleep(worktrees::MAINTENANCE_INTERVAL).await;
             }
         });
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            // Archive and release idle sessions in the background, as the
+            // lifecycle settings allow (disabled settings plan no work).
+            tokio::time::sleep(session_lifecycle::MAINTENANCE_DELAY).await;
+            while let Some(hub) = weak.upgrade().filter(|hub| !hub.stopped.load(Ordering::Relaxed)) {
+                let pass = hub.clone();
+                match tokio::task::spawn_blocking(move || session_lifecycle::maintain(&pass)).await {
+                    Ok(Ok(Some(result))) => {
+                        if let Some(ctx) = hub.ctx.upgrade() {
+                            let effects = result["effects"].as_array().cloned().unwrap_or_default();
+                            session_lifecycle::release_processes(&ctx, &effects).await;
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(e)) => tracing::warn!(error=%e,"session lifecycle maintenance failed"),
+                    Err(e) => tracing::warn!(error=%e,"session lifecycle maintenance panicked"),
+                }
+                drop(hub);
+                tokio::time::sleep(session_lifecycle::MAINTENANCE_INTERVAL).await;
+            }
+        });
         for peer in self
             .peers()
             .iter()

@@ -62,6 +62,13 @@ GUI、dsh 与远端节点共用 `crates/kode-bridge/src/messaging/session_lifecy
 - 超过并发上限的新子会话写成 `kode_dispatch_task` 同形的 queued 信封，交给既有 bot 任务板与
   `scheduler::tick` 重试；`scheduler::run_queued` 在父会话腾出槽位前继续顺延。
 
+## 后台自检
+
+总开关打开时，bridge 在启动 5 分钟后做第一次自检，之后每小时一次，效果等同
+`kode sessions prune --apply --release`：按策略归档、停止空闲超时的进程。
+受保护的会话（待回答问题、待审批 plan、未合入 worktree）只提醒。自检**不 purge、
+不清理 worktree**（worktree 由现有的 worktree 维护负责），没有待处理动作时不写数据。
+
 ## 管理员 CLI
 
 ```

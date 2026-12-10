@@ -840,6 +840,33 @@ mod tests {
         assert_eq!(admission_for_parent(&hub, "parent").1, Admission::Start, "an archived child frees a slot");
     }
 
+    #[tokio::test]
+    async fn background_pass_writes_nothing_without_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(
+            super::super::Config {
+                node_id: "maintain-test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        assert!(maintain(&hub).unwrap().is_none());
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["revision"], 0);
+    }
+
+    #[test]
+    fn only_archive_and_release_count_as_background_work() {
+        let mut planned = plan(&[], &policy(), 1_000, Mode::DryRun);
+        assert!(!has_work(&planned));
+        planned.actions.push(action(ActionKind::Remind, "protected", "s", "pending"));
+        assert!(!has_work(&planned), "a reminder alone writes nothing");
+        planned.actions.push(action(ActionKind::Archive, "stale_archive", "s", "old"));
+        assert!(has_work(&planned));
+    }
+
     #[test]
     fn directory_rows_are_read_by_the_same_shape_on_every_node() {
         let rows = vec![json!({"local_id":42,"dto":{"runtime":"gui","status":"idle","title":"Commit Code","backend_key":"codex","cwd":"/tmp/example","session_uuid":"uuid-42","owner_alive":true}})];
@@ -1094,6 +1121,30 @@ pub fn execute(hub: &super::Hub, mode: Mode, release: bool, cleanup_worktrees: b
         "release_requested": release,
         "cleanup_worktrees_requested": cleanup_worktrees,
     }))
+}
+
+/// First background pass after start, then the steady interval.
+pub const MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Background pass, as the lifecycle settings allow: archive and release idle
+/// processes like `prune --apply --release`. Never purges records or removes
+/// worktrees (those stay explicit) and writes nothing when there is no work.
+pub fn maintain(hub: &super::Hub) -> Result<Option<Value>> {
+    let now = crate::now_ms();
+    let snapshot = snapshot(hub, now)?;
+    let planned = plan(&snapshot.sessions, &snapshot.policy, now, Mode::DryRun);
+    if !has_work(&planned) {
+        return Ok(None);
+    }
+    execute(hub, Mode::Apply, true, false).map(Some)
+}
+
+fn has_work(planned: &Plan) -> bool {
+    planned
+        .actions
+        .iter()
+        .any(|a| matches!(a.kind, ActionKind::Archive | ActionKind::ReleaseProcess))
 }
 
 /// Explicitly release idle agent processes through the runtime command mailbox,
