@@ -26,7 +26,12 @@ pub fn observe(ctx: &Arc<Ctx>) -> impl std::future::Future<Output = ()> + Send +
         loop {
             let event = match events.recv().await {
                 Ok(event) => event,
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    // Naming is best effort, but a slow consumer must leave a
+                    // visible trace instead of silently dropping the events.
+                    tracing::warn!(skipped, "session naming observer lagged");
+                    continue;
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             };
             if !matches!(
