@@ -19,8 +19,10 @@ import { extensions, sessionViews, viewForRuntime, type SessionViewTarget } from
 import {
   batchCurrentStep,
   createLimiter,
+  isProtectedBotMain,
   openIdentityKeys,
   partitionTuiTargets,
+  protectedBotMainIds,
   reorderAfterBatch,
   runPool,
   shouldLogMoveBatch,
@@ -296,9 +298,9 @@ export async function alignSharedTabs(expected: OpenIdentity[]) {
   // must survive that even when no tab had it open, or the bot starts a new one.
   const roster = await ipc.listBots().catch(() => null)
   if (!roster) return
-  const botMains = new Set(roster.bots.flatMap((bot) => bot.main_session?.session_id ?? []))
+  const botMains = protectedBotMainIds(roster)
   const extra = get(tabs).filter((tab) => tab.sharedRuntime && settled(tab)
-    && !(tab.dshSessionId && botMains.has(tab.dshSessionId))
+    && !isProtectedBotMain(tab, botMains)
     && !openIdentityKeys({ backend_key: tab.backendKey, session_id: tab.sessionId, dsh_session_id: tab.dshSessionId }).some((key) => open.has(key)))
   await Promise.all(extra.map((tab) => closeTab(tab.id).catch((error) => console.warn('closing a session the open list no longer has failed:', error))))
 }
@@ -570,6 +572,15 @@ async function moveAll(mode: UiMode, announce: boolean, target: SessionViewTarge
   if (mode === 'view') {
     const present = await Promise.all(due.map(hasTranscript))
     due = due.filter((_, index) => present[index])
+  } else {
+    // Bot ("伙伴") main sessions are DSH-hosted conversations driven by watches
+    // and connectors. Moving them to TUI archives them in DSH and breaks the
+    // bot's main_session binding; skip them (and fail safe if the roster is
+    // temporarily unreachable).
+    const roster = await ipc.listBots().catch(() => null)
+    if (!roster) return
+    const botMains = protectedBotMainIds(roster)
+    due = due.filter((tab) => !isProtectedBotMain(tab, botMains))
   }
   if (shouldLogMoveBatch(due.length, announce)) {
     diag('info', 'switch', 'moving conversations', { to: mode, count: due.length, announce })

@@ -792,6 +792,13 @@ export class RuntimeBridge {
       return accepted
     }
     if (kind === 'interrupt') return controller.cancel({ sessionId })
+    if (kind === 'release') {
+      // Release the idle native CLI process without archiving the conversation
+      // so the session stays visible and resumable on its next turn.
+      await this.service('kodeNativeFactory')?.release?.(sessionId)
+      if (!deferPublish) await this.publish({ coldLimit: 0 })
+      return { accepted: true }
+    }
     if (kind === 'archive_session') {
       const result = await archiveDshSession(this.ctx, sessionId, payload, this.stop.signal)
       if (result.archived) {
@@ -900,7 +907,7 @@ export class RuntimeBridge {
     // and publishes once per batch while preserving strict order across kinds.
     const runs = []
     for (const command of commands) {
-      const batchable = command.kind === 'import_session' || command.kind === 'delete'
+      const batchable = command.kind === 'import_session' || command.kind === 'delete' || command.kind === 'release'
       const prev = runs.at(-1)
       if (batchable && prev && prev.kind === command.kind) prev.items.push(command)
       else runs.push({ kind: batchable ? command.kind : null, items: [command] })
@@ -935,7 +942,7 @@ export class RuntimeBridge {
           let result
           try { result = { value: await this.execute(command) } } catch (error) { result = { error: error.message } }
           await this.settleOne(command.id, result)
-          lastPublished = command.kind === 'import_session' || command.kind === 'delete' || command.kind === 'create_session'
+          lastPublished = command.kind === 'import_session' || command.kind === 'delete' || command.kind === 'release' || command.kind === 'create_session'
         }
       }
     }

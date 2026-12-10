@@ -221,6 +221,38 @@ export interface OpenIdentityLike {
   dsh_session_id?: string | null
 }
 
+export interface BotRosterLike {
+  bots: readonly { id: string; main_session?: { session_id?: string | null } | null }[]
+  main_aliases?: Record<string, readonly string[] | undefined> | null
+}
+
+/**
+ * Collect every session identifier (dsh session id or aliased native thread id)
+ * belonging to a bot's main conversation so runtime switches and tab alignment
+ * never archive or evict a bot's main session.
+ */
+export function protectedBotMainIds(roster: BotRosterLike): Set<string> {
+  const ids = new Set<string>()
+  for (const bot of roster.bots) {
+    const mainId = bot.main_session?.session_id
+    if (mainId) ids.add(mainId)
+    for (const alias of roster.main_aliases?.[bot.id] ?? []) {
+      if (alias) ids.add(alias)
+    }
+  }
+  return ids
+}
+
+export function isProtectedBotMain(
+  tab: { dshSessionId?: string | null; sessionId?: string | null },
+  protectedIds: ReadonlySet<string>,
+): boolean {
+  return Boolean(
+    (tab.dshSessionId && protectedIds.has(tab.dshSessionId))
+    || (tab.sessionId && protectedIds.has(tab.sessionId)),
+  )
+}
+
 /**
  * Compute matching keys for an open conversation across TUI and runtime views.
  * Includes a backend-independent `dsh-id:` key when `dsh_session_id` is known,

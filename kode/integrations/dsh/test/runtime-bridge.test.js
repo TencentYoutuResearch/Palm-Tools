@@ -463,6 +463,46 @@ test('tick executes consecutive delete commands concurrently with one batched pu
   assert.equal(publishSnapshots, 2)
 })
 
+test('RuntimeBridge release command stops the native CLI process without archiving the session', async () => {
+  const archived = []
+  const released = []
+  const settled = []
+  const services = {
+    sessionController: {
+      list: async () => ({ items: [{ sessionId: 's-bot-main', cwd: '/repo', updatedAt: 100 }] }),
+      inspect: async () => ({ events: [] }),
+    },
+    agents: { get: () => undefined },
+    kodeAgents: { profiles: { binding: () => undefined } },
+    workspaceRegistry: {
+      get archivedSessionIds() { return archived },
+      archiveSession: async id => { archived.push(id) },
+    },
+    kodeNativeFactory: { release: async id => { released.push(id) } },
+  }
+  const commands = [{ id: 'lifecycle.release.42', kind: 'release', session_id: 's-bot-main', payload: {} }]
+  let claims = 0
+  const backend = {
+    call: async (path, body) => {
+      if (path.endsWith('/cloud/status')) return { sync_enabled: false, binding_count: 0 }
+      if (path.split('?')[0].endsWith('/sessions')) return { sessions: [], runtimes: { gui: true } }
+      if (path.endsWith('/documents/session-index')) return { revision: 0, value: { version: 1, gui: { tabs: [] } } }
+      if (path.endsWith('/claim')) { claims++; return { commands: claims === 1 ? commands : [] } }
+      if (path.endsWith('/settle')) { settled.push(body); return { ok: true } }
+      if (path.endsWith('/publish')) return { sessions: (body.sessions ?? []).map((row, i) => ({ session_id: row.session_id, id: 100 + i })) }
+      return {}
+    },
+  }
+  const bridge = new RuntimeBridge({ get: key => services[key] }, backend, { intervalMs: 500 })
+  await bridge.publish()
+  const outcome = await bridge.tick()
+  assert.equal(outcome.hadCommands, true)
+  assert.deepEqual(released, ['s-bot-main'])
+  assert.deepEqual(archived, [], 'release must never archive the session')
+  assert.equal(settled.length, 1)
+  assert.equal(settled[0].result.value?.accepted, true)
+})
+
 test('claimCommands falls back cleanly when an older backend rejects wait_ms', async () => {
   const calls = []
   const backend = {
