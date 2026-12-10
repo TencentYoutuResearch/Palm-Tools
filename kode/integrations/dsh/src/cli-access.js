@@ -54,18 +54,21 @@ async function readLogin(profile, executable, launch) {
   if (['claude', 'tclaude', 'tcodex'].includes(name)) args = ['auth', 'status']
   else if (['agent', 'cursor-agent'].includes(name)) args = ['status', '--format', 'json']
   else if (name === 'codex') args = ['login', 'status']
-  else if (name === 'agy') args = ['models']
+  else if (name === 'agy') args = ['usage', '--json']
   else return 'unknown'
   const proc = launch(executable, args, homedir(), profile.env)
   let stdout = '', stderr = ''
-  proc.child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-8192) })
+  proc.child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-16384) })
   proc.child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8192) })
   const timer = setTimeout(() => { void proc.close().catch(() => {}) }, 6000)
   try {
-    await new Promise(resolve => proc.child.once('close', resolve))
+    const code = await new Promise(resolve => proc.child.once('close', resolve))
     if (name === 'agy') {
-      if (/please sign in to view available models/i.test(stdout + stderr)) return 'signed-out'
-      // Models may be cached. Only an explicit authentication result can confirm sign-in.
+      if (/please sign in to view (?:account usage|available models)/i.test(stdout + stderr)) return 'signed-out'
+      if (code === 0) {
+        const json = JSON.parse(stdout)
+        if (json?.status === 'SUCCESS' && json?.command?.name === 'usage') return 'signed-in'
+      }
       return 'unknown'
     }
     if (name === 'codex') {

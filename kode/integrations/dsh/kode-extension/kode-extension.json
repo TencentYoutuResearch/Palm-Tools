@@ -37,7 +37,7 @@
           "antigravity"
         ],
         "dragRegion": {
-          "selector": "html[data-kode-platform=\"macos\"] :is([data-window-drag], :has(> [data-shell-overlay]) > [class$=\"_centerCol\"]:has(> [data-global-panel]))",
+          "selector": "html[data-kode-platform=\"macos\"] :is([data-window-drag], [data-slot=\"root\"] > [class$=\"_frame\"] > [class$=\"_centerCol\"]:has(> [data-global-panel]))",
           "exclude": "[data-window-drag-controls], [data-global-panel], [role=\"menuitem\"], [role=\"switch\"], [draggable=\"true\"]"
         }
       }

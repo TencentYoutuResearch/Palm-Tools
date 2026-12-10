@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { Session, appendPluginRecord } from '@deepseek-ai/dsh-session'
+import SessionStore, { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { createTestSession } from './session-fixture.js'
 import { encodeHistoryArtifact } from '../src/native-history.js'
 import { installSessionRecovery, recoveryLocation } from '../src/session-recovery.js'
 
@@ -67,7 +68,7 @@ test('released persistence automatically repairs on history load, then resumes t
   const fiber = await ctx.plugin(Jsonl, { root })
   let release
   try {
-    const session = Session.create(id, [], { ...Session.create(id).header, cwd: '/tmp' })
+    const session = createTestSession(id, [], { ...createTestSession(id).header, cwd: '/tmp' })
     session.append('turn/start', { turn: 1 })
     session.append('request/header', { header: { config: { provider: 'kode-agent-test', model: 'test' } }, reason: 'initial' })
     session.append('step/start', { turn: 1, step: 1 })

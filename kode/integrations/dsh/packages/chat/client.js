@@ -3821,11 +3821,13 @@ var module = { exports: {} };
 			const hookContext = (0, react.useMemo)(() => ({
 				turnData,
 				disclosureReset,
-				useGroupAction
+				useGroupAction,
+				usePresentation
 			}), [
 				turnData,
 				disclosureReset,
-				useGroupAction
+				useGroupAction,
+				usePresentation
 			]);
 			(0, react.useEffect)(() => {
 				if (processMember && processHidden && wrapperRef.current !== null && hiddenOrCollapsing(wrapperRef.current)) disclosureReset.set(disclosureReset.getSnapshot() + 1);
@@ -13266,28 +13268,32 @@ const icon = (0, react_jsx_runtime.jsxs)("svg", { width: 18, height: 18, viewBox
 				foldCompletedTurns: true,
 				stepGrouping: "collapsed",
 				liveProcessDetail: false,
-				settledReasoningPreview: false
+				settledReasoningPreview: false,
+				programCallsOpen: false
 			},
 			standard: {
 				mode: "standard",
 				foldCompletedTurns: true,
 				stepGrouping: "collapsed",
 				liveProcessDetail: true,
-				settledReasoningPreview: true
+				settledReasoningPreview: true,
+				programCallsOpen: false
 			},
 			detailed: {
 				mode: "detailed",
 				foldCompletedTurns: true,
 				stepGrouping: "history",
 				liveProcessDetail: true,
-				settledReasoningPreview: true
+				settledReasoningPreview: true,
+				programCallsOpen: false
 			},
 			verbose: {
 				mode: "verbose",
 				foldCompletedTurns: false,
 				stepGrouping: "none",
 				liveProcessDetail: false,
-				settledReasoningPreview: true
+				settledReasoningPreview: true,
+				programCallsOpen: true
 			}
 		};
 		function withTiming(collapseTiming) {
@@ -13642,7 +13648,8 @@ const icon = (0, react_jsx_runtime.jsxs)("svg", { width: 18, height: 18, viewBox
 				return useTurnDataValue(turnData, key);
 			},
 			disclosure: (_standard, { disclosureReset }) => bindDisclosure(disclosureReset),
-			groupAction: (_standard, { useGroupAction }) => useGroupAction
+			groupAction: (_standard, { useGroupAction }) => useGroupAction,
+			presentation: (_standard, { usePresentation }) => usePresentation
 		} };
 		/** Services required by the Chat target and its presentation registrations. */
 		const inject = [

@@ -53,6 +53,33 @@ test('wrapper auth status is read-only and returns only a tri-state', async () =
   }
 })
 
+test('agy auth status distinguishes signed-in, signed-out, and unknown via usage --json', async () => {
+  for (const [stdout, stderr, code, expected] of [
+    ['{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}', '', 0, 'signed-in'],
+    ['', 'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.', 1, 'signed-out'],
+    ['', 'Error: network timeout', 1, 'unknown'],
+    ['{"status":"ERROR","command":{"name":"usage"}}', '', 0, 'unknown'],
+  ]) {
+    const access = createCliAccess({
+      locate: async () => '/local/bin/agy',
+      launch(command, args) {
+        assert.equal(command, '/local/bin/agy')
+        assert.deepEqual(args, ['usage', '--json'])
+        const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
+        queueMicrotask(() => {
+          if (stdout) child.stdout.write(stdout)
+          if (stderr) child.stderr.write(stderr)
+          child.emit('close', code)
+        })
+        return { child }
+      },
+    })
+    const state = await access.run({ id: 'antigravity', executable: 'agy' }, 'cli-auth-status')
+    assert.equal(state.login, expected)
+    access.close()
+  }
+})
+
 test('only a capability for the current Host login accepts a one-time code', async () => {
   for (const [executable, args, url] of [
     ['agy', ['acp', '--login'], 'https://accounts.google.com/o/oauth2/auth?state=a'],
@@ -98,12 +125,13 @@ test('Codex generic server errors and MCP sign-in errors do not summon a CLI dia
 
 test('a login error from the active CLI reaches the native DSH session record', async () => {
   const { Context } = await import('@deepseek-ai/cordis')
-  const { default: Sessions } = await import('@deepseek-ai/dsh-session')
+  const { default: Sessions } = await import('@deepseek-ai/dsh-session-store')
   const { default: Projections } = await import('@deepseek-ai/dsh-session-projection')
+  const { prepareTestSession } = await import('./session-fixture.js')
   const { AgentRuntimeAdapter, profileRoute } = await import('../src/agent-runtime.js')
   const ctx = new Context()
   const projections = await ctx.plugin(Projections), sessions = await ctx.plugin(Sessions)
-  const session = ctx.sessions.prepare('needs-cli-login')
+  const session = prepareTestSession(ctx.sessions, 'needs-cli-login')
   const leave = ctx.sessions.enter(session)
   ctx.sessions.announce(session)
   const profile = { id: 'remote-account', name: 'Remote', type: 'cursor' }
