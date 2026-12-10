@@ -39,13 +39,15 @@ pub const EVENT_KINDS: &[&str] = &[
     "session.mode_changed",
 ];
 
-/// Descending `session.status=busy` timestamps → start of the previous turn.
-/// Status flips within a turn (projection grace window) do not count as a new
-/// turn; without two boundaries the dock stays conservative and shows all.
-pub fn recent_turn_floor(busy: &[u64]) -> Option<u64> {
+/// Descending user-message timestamps → start of the previous turn.
+///
+/// A turn begins with a user message, so those timestamps are the conversation's
+/// own turn boundaries and need no inference. Status flips inside one turn are
+/// not turns. Without two boundaries the dock stays conservative and shows all.
+pub fn recent_turn_floor(user_messages: &[u64]) -> Option<u64> {
     let mut accepted: Vec<u64> = Vec::new();
-    for ts in busy {
-        if accepted.last().is_none_or(|last| last.saturating_sub(*ts) >= 1500) {
+    for ts in user_messages {
+        if accepted.last().is_none_or(|last| *last != *ts) {
             accepted.push(*ts);
             if accepted.len() == 2 {
                 return Some(*ts);
@@ -382,9 +384,10 @@ impl Registry {
     }
 
 /// One bounded read of the runtime log for the given public session ids.
-/// `recent_turn_floor` uses `session.status=busy` transitions, which every
-/// runtime publishes at the start of a turn, ignoring status flips within
-/// the projection's completion grace window.
+/// `recent_turn_floor` uses the conversation's own turn boundaries: the user
+/// messages, which every runtime records in the same log. Only human turns
+/// count — an agent relayed report also arrives as `role: user` with
+/// `source_kind: agent-message` and must not move the window.
 pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
     let mut out: HashMap<u64, Activity> = HashMap::new();
     let guard = self.db.lock();
@@ -400,12 +403,15 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 }
             }
         }
-        let turns = format!("SELECT session_id, ts, payload FROM runtime_events WHERE session_id IN ({marks}) AND kind='session.status' ORDER BY ts DESC LIMIT 4000");
+        let turns = format!("SELECT session_id, ts, payload FROM runtime_events WHERE session_id IN ({marks}) AND kind='message' ORDER BY ts DESC LIMIT 4000");
         let mut starts: HashMap<u64, Vec<u64>> = HashMap::new();
         if let Ok(mut stmt) = db.prepare(&turns) {
             if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?, r.get::<_, String>(2)?))) {
                 for (id, ts, payload) in rows.flatten() {
-                    if serde_json::from_str::<Value>(&payload).ok().is_some_and(|v| v["status"] == "busy") {
+                    let Some(value) = serde_json::from_str::<Value>(&payload).ok() else { continue };
+                    let human = value["role"] == "user"
+                        && value["source_kind"].as_str().is_none_or(|kind| kind == "user");
+                    if human {
                         starts.entry(id).or_default().push(ts);
                     }
                 }
@@ -1231,10 +1237,12 @@ mod tests {
     }
 
     #[test]
-    fn recent_turn_floor_ignores_status_flips_inside_one_turn() {
-        assert_eq!(recent_turn_floor(&[90_000, 89_500, 10_000]), Some(10_000));
+    fn recent_turn_floor_is_the_previous_user_message() {
+        assert_eq!(recent_turn_floor(&[90_000, 80_000, 10_000]), Some(80_000));
         assert_eq!(recent_turn_floor(&[90_000]), None, "only one turn boundary known");
         assert_eq!(recent_turn_floor(&[]), None);
+        // One user message seen twice is still a single boundary.
+        assert_eq!(recent_turn_floor(&[90_000, 90_000]), None);
     }
 
     #[tokio::test]
@@ -1250,7 +1258,7 @@ mod tests {
             .unwrap()["sessions"][0]["id"].as_u64().unwrap();
         let act = ctx.runtimes.activity(&[id])[&id];
         assert!(act.started_at > 0 && act.last_active_at >= act.started_at, "{act:?}");
-        assert_eq!(act.recent_turn_floor, None);
+        assert_eq!(act.recent_turn_floor, None, "one user message is one turn");
         assert!(ctx.runtimes.activity(&[id + 999]).is_empty());
     }
 
