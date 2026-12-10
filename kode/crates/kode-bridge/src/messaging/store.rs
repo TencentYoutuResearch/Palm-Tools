@@ -278,6 +278,19 @@ impl Store {
             .optional()?;
         body.map(|b| Ok(serde_json::from_str(&b)?)).transpose()
     }
+    /// The first reply that names `id` as its request, if any.
+    pub fn reply_to(&self, id: &str) -> Result<Option<Message>> {
+        let body: Option<String> = self
+            .db
+            .lock()
+            .query_row(
+                "SELECT body FROM messages WHERE json_extract(body,'$.in_reply_to')=?1 ORDER BY rowid LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        body.map(|b| Ok(serde_json::from_str(&b)?)).transpose()
+    }
     /// Insert or deduplicate under one database lock. Changed payloads never reuse an id/key.
     pub fn insert(&self, m: Message) -> Result<Message> {
         self.insert_message(m, false)

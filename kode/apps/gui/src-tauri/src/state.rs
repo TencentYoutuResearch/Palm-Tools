@@ -173,6 +173,7 @@ impl AppState {
             shells: Arc::new(kode_bridge::ShellManager::new()),
             memory: kode_bridge::MemoryHandle::open(),
             node_hub: Default::default(),
+            peer_relay: Default::default(),
             ssh_pool: Default::default(),
             hosts: Default::default(),
             listen_addr: Arc::clone(&ctx.listen_addr),

@@ -47,6 +47,11 @@ pub struct NodeInfo {
     pub preferred_transport: String,
     pub transports: NodeTransports,
     pub sources: Vec<String>,
+    /// Messaging address of this node when session messages can reach it
+    /// (local hub, direct/SSH hub peer, or a `peer.link.v1` cloud route).
+    /// Absent means messages cannot be delivered and replies cannot return.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messaging_node_id: Option<String>,
 }
 pub(crate) struct ResolvedNode {
     info: NodeInfo,
@@ -70,6 +75,7 @@ impl ResolvedNode {
                 preferred_transport: "offline".into(),
                 transports: Default::default(),
                 sources: vec![],
+                messaging_node_id: None,
             },
             direct: None,
             ssh: None,
@@ -134,6 +140,7 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
         .map(|h| h.node_id().to_owned())
         .unwrap_or_else(|| cloud.installation_id());
     let mut local = ResolvedNode::new(&id, &cloud_sync::host_name());
+    local.info.messaging_node_id = hub.map(|h| h.node_id().to_owned());
     local.info.is_local = true;
     local.info.transports.local = true;
     local.source("local");
@@ -201,6 +208,7 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
                 peer.ssh.as_ref().map(|s| (s.host.as_str(), s.port)),
             );
             n.source("hub_peer");
+            n.info.messaging_node_id = Some(peer.node_id.clone());
             // Hub peers are the live directory: their transport and link token
             // override the (possibly stale) GUI endpoint credentials.
             if let Some(s) = &peer.ssh {
@@ -267,6 +275,23 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
             "worker_id",
             &v,
         );
+    }
+    // Cloud routes are announced by the device itself; fold them onto the cloud
+    // node so a device id and its messaging node id resolve to one entry.
+    if let Some(hub) = hub {
+        for route in hub.cloud_routes() {
+            let index = nodes.iter().position(|n| {
+                n.info.node_id == route.device_id || n.aliases.iter().any(|a| a == &route.device_id)
+            });
+            let Some(index) = index else { continue };
+            let n = &mut nodes[index];
+            if n.info.messaging_node_id.is_none() {
+                n.info.messaging_node_id = Some(route.node_id.clone());
+            }
+            if n.info.node_id != route.node_id && !n.aliases.iter().any(|a| a == &route.node_id) {
+                n.aliases.push(route.node_id.clone());
+            }
+        }
     }
     for n in &mut nodes {
         let transport = if n.info.is_local {
@@ -399,6 +424,39 @@ pub(crate) async fn ws_endpoint(ctx: &Arc<Ctx>, name: &str) -> Option<(String, S
         .await
         .ok()
         .map(|url| (url, token.clone()))
+}
+
+/// Where the live events of a node's sessions can be subscribed.
+pub(crate) enum StreamEndpoint {
+    /// The remote bridge's `/ws` bus (direct or SSH); envelopes carry the
+    /// remote's local session ids.
+    Bridge { base: String, token: String },
+    /// The account relay's viewer socket for one device; envelopes carry the
+    /// relay's cloud session ids. Opening it also opens the viewer gate, so the
+    /// desktop streams while someone watches.
+    Relay { base: String, token: String, device_id: String },
+}
+
+/// Same transport order as the REST proxy: direct, SSH, then the account relay.
+/// Self-hosted Workers expose no per-device viewer socket here.
+pub(crate) async fn stream_endpoint(ctx: &Arc<Ctx>, name: &str) -> Option<StreamEndpoint> {
+    let hub = ctx.node_hub.lock().upgrade();
+    let nodes = collect_nodes(ctx, hub.as_ref()).await;
+    let n = lookup(&nodes, name)?;
+    if n.info.is_local {
+        return None;
+    }
+    if let Some((base, token)) = &n.direct {
+        return Some(StreamEndpoint::Bridge { base: base.clone(), token: token.clone() });
+    }
+    if let Some((cfg, token)) = &n.ssh {
+        if let Ok(base) = ctx.ssh_pool.acquire(cfg, true).await {
+            return Some(StreamEndpoint::Bridge { base, token: token.clone() });
+        }
+    }
+    let cloud = n.info.transports.cloud.as_ref().filter(|c| n.cloud_online && c.kind == "account_relay")?;
+    let (base, token, _) = CloudSyncManager::new(ctx.clone()).account_viewer().await.ok()?;
+    Some(StreamEndpoint::Relay { base, token, device_id: cloud.device_id.clone() })
 }
 
 pub(crate) async fn list_public_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec<NodeInfo> {

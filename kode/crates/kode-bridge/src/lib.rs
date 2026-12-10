@@ -84,6 +84,8 @@ pub struct Ctx {
     pub shells: Arc<ShellManager>,
     pub memory: Option<Arc<MemoryHandle>>,
     pub node_hub: Arc<Mutex<std::sync::Weak<messaging::Hub>>>,
+    /// Messaging links tunnelled through the cloud agent socket (`peer.link.v1`).
+    pub peer_relay: Arc<messaging::PeerRelay>,
     pub ssh_pool: Arc<ssh_pool::SshTunnelPool>,
     pub hosts: Arc<remote_hosts::records::HostStore>,
     pub listen_addr: Arc<Mutex<Option<SocketAddr>>>,
@@ -571,6 +573,7 @@ where
         shells: Arc::new(ShellManager::new()),
         memory: MemoryHandle::open(),
         node_hub: Default::default(),
+        peer_relay: Default::default(),
         ssh_pool: Default::default(),
         hosts: Default::default(),
         listen_addr: Arc::new(Mutex::new(None)),
@@ -789,6 +792,7 @@ fn build_runtime_ctx_with_hooks(config: Config, token: String, relay: Option<Hoo
         // observe the same opened handle once a memory request arrives.
         memory: None,
         node_hub: Default::default(),
+        peer_relay: Default::default(),
         ssh_pool: Default::default(),
         hosts: Default::default(),
         listen_addr: Arc::new(Mutex::new(None)),

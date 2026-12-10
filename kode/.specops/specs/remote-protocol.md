@@ -120,6 +120,17 @@ GUI 远端会话统一经本机 bridge 的 `/api/v1/nodes/:node/...` 代理（�
 `/api/v1/nodes/:node/ws` 的 PTY WebSocket 代理），带 `x-kode-node` 与 peer
 link_token；401 时回退旧 endpoint 凭据的能力保留到迁移稳定后再评估。
 
+`GET /api/v1/nodes/:node/sessions/:sid/stream` 以 SSE 推送远端单个会话的语义事件
+（`{seq, ts, type, session_id, payload}`，不含 `pty_bytes`），取代按秒轮询 history：
+direct/SSH 节点读远端 bridge 的 `/ws`（peer link_token），account relay 节点读 relay 的
+`/ws?device_id=`（同时打开 viewer gate，桌面在有人观看时才上传）。`:sid` 是该传输下的会话 id
+（relay 为 cloud 数字 id）；`stream.missed` 原样转发，客户端据此从 history 补齐。自建 sync-server
+节点与本机节点返回 501，客户端退回 history 轮询并打 `legacy_fallback` 标记。
+
+跨设备派发走 `POST /api/v1/messaging/messages`，回执进度由
+`GET /api/v1/messaging/messages/:id/progress?wait=<≤25s>&seen=<state>` 在本地存储上长轮询：
+`queued → delivered → working → replied`，失败为 `failed`。它从不访问对端。
+
 ## 4. REST 端点
 
 所有端点都需要 `Authorization: Bearer`(`/auth/login` 除外)。
