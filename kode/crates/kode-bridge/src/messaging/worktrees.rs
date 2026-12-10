@@ -1691,8 +1691,60 @@ pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
     Ok(json!({"pruned": pruned, "removed": removed, "skipped": skipped}))
 }
 
+/// Owner sessions nobody will return to. Their lifecycle state, the archive
+/// list and closed board tasks are all durable evidence of completion; the
+/// cleanup TTL is a grace period for unclaimed worktrees only.
+fn finished_owners(hub: &Hub) -> HashSet<String> {
+    let mut finished = HashSet::new();
+    if let Ok(document) = hub.store.document(super::session_lifecycle::DOCUMENT) {
+        for (id, row) in super::session_lifecycle::state_document(&document["value"]) {
+            if matches!(row.state, super::session_lifecycle::State::Done | super::session_lifecycle::State::Archived | super::session_lifecycle::State::Purged) {
+                finished.insert(id);
+            }
+        }
+    }
+    if let Ok(document) = hub.store.document("workspaces") {
+        let mut archived: Vec<String> = document["value"]["global"]["archivedSessionIds"]
+            .as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        archived.extend(document["value"]["tables"]["workspaces"].as_object().into_iter().flatten()
+            .flat_map(|(_, table)| table["archivedSessionIds"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned))));
+        finished.extend(archived);
+    }
+    for task in super::ext::tasks::view(hub, None).unwrap_or_default() {
+        if matches!(task.status.as_str(), "done" | "cancelled") {
+            finished.extend(task.session_uuid);
+        }
+    }
+    // The lifecycle document keys principals, worktrees are bound to native or
+    // dsh ids; the session index translates between the two.
+    if let Ok(document) = hub.store.document("session-index") {
+        if let Some(rows) = document["value"]["native_sessions"].as_array() {
+            for row in rows {
+                let dsh = row["dsh_session_id"].as_str().unwrap_or_default();
+                let native = row["session_id"].as_str().unwrap_or_default();
+                if !dsh.is_empty() && !native.is_empty() {
+                    if finished.contains(dsh) { finished.insert(native.to_owned()); }
+                    if finished.contains(native) { finished.insert(dsh.to_owned()); }
+                }
+            }
+        }
+    }
+    finished
+}
+
+/// Automatic cleanup only touches cleanable, Kode-managed leaves. A completed
+/// owner needs no grace period; the TTL stays for unclaimed worktrees (no
+/// owner, or an owner with no completion signal yet).
+fn auto_cleanup_ready(worktree: &Worktree, at: u64, ttl: u64, finished: &HashSet<String>) -> bool {
+    worktree.cleanable
+        && worktree.children.is_empty()
+        && worktree.is_kode_managed
+        && (worktree.owner_session_id.as_deref().is_some_and(|owner| finished.contains(owner))
+            || worktree.updated_at.is_some_and(|u| at.saturating_sub(u) >= ttl))
+}
+
 /// One background pass: prune, then reclaim Kode-managed worktrees that are
-/// cleanable and unchanged for the configured TTL.
+/// cleanable and either owned by a finished session or unchanged for the TTL.
 pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
     let recovered = creation::recover_creations(hub)?;
     let migration = fold_workspaces_once(hub).unwrap_or_else(|error| {
@@ -1708,6 +1760,7 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
     let mut pruned = vec![];
     let mut removed = vec![];
     let ttl = settings.worktree_cleanup_ttl_hours.saturating_mul(3_600_000);
+    let finished = finished_owners(hub);
     for view in views(hub, None)? {
         let dir = view.repo.dir().to_path_buf();
         let mut changed = false;
@@ -1721,8 +1774,11 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
         }
         let view = if changed { view_of(hub, &dir)? } else { view };
         // A parent with children is never reclaimed by the automatic pass.
-        for worktree in view.worktrees.iter().filter(|w| w.cleanable && w.children.is_empty() && w.is_kode_managed && w.updated_at.is_some_and(|u| at.saturating_sub(u) >= ttl)) {
-            match removal::remove(hub, &view, worktree, Force::None) {
+        // Only ignored files (build artifacts, dependencies) may be thrown
+        // away here: `auto_cleanup_ready` guarantees no uncommitted or
+        // unpushed work, and `Force::All` stays reserved for confirm_discard.
+        for worktree in view.worktrees.iter().filter(|w| auto_cleanup_ready(w, at, ttl, &finished)) {
+            match removal::remove(hub, &view, worktree, Force::Ignored) {
                 Ok(done) => removed.push(done),
                 Err(reason) => tracing::debug!(path = %worktree.path, %reason, "worktree kept"),
             }
