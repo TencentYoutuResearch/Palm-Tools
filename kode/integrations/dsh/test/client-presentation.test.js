@@ -3367,3 +3367,55 @@ test('visible animated avatars share one ticker and release it when the last ava
   a(); tick(); assert.deepEqual([first, second], [1, 2]); assert.equal(stops, 0)
   b(); assert.equal(stops, 1)
 })
+
+test('git diff signatures ignore silent status polls but follow real file changes', () => {
+  const scope = {}
+  vm.runInNewContext(source.slice(source.indexOf('  function gitDiffSignature('), source.indexOf('  function GitDiffView(')), scope)
+  const selection = { scope: 'unstaged', path: 'src/a.js' }
+  const status = added => ({ git: { commit: 'head-1' }, staged: [], untracked: [],
+    unstaged: [{ path: 'src/a.js', scope: 'unstaged', status: 'M', added, removed: 1, binary: false }] })
+  const signature = added => scope.gitDiffSignature(selection, status(added), 's1', 'local')
+  assert.equal(signature(2), signature(2), 'an unchanged silent poll must not refetch the diff')
+  assert.notEqual(signature(2), signature(3), 'a changed file must refresh the diff')
+  assert.notEqual(signature(2), scope.gitDiffSignature(selection, { ...status(2), git: { commit: 'head-2' } }, 's1', 'local'))
+  const commitSelection = { scope: 'commit', commit: 'abc', path: 'src/a.js' }
+  assert.equal(scope.gitDiffSignature(commitSelection, status(2), 's1', 'local'),
+    scope.gitDiffSignature(commitSelection, status(9), 's1', 'local'), 'commit diffs are immutable')
+  assert.equal(scope.gitDiffSignature(null, status(2), 's1', 'local'), '')
+})
+
+test('git diff preview keeps its scroll position while the status refreshes', () => {
+  const effects = [], refs = []
+  let cursor = 0
+  const scope = {
+    h: (type, props, ...children) => ({ type, props, children }),
+    Failure: 'failure', GIT_SCOPE_LABELS: { staged: '暂存区', unstaged: '工作区' },
+    React: { useLayoutEffect: fn => effects.push(fn) }, useEffect() {},
+    // Mirror React: refs are stable across renders of the same component.
+    useRef: value => (refs[cursor++] ??= { current: value }),
+  }
+  vm.runInNewContext(source.slice(source.indexOf('  function gitDiffSignature('), source.indexOf('  function GitTreeSection(')), scope)
+  const selection = { scope: 'unstaged', path: 'src/a.js' }
+  const loading = { loading: true, data: { diff: '@@ -1 +1 @@\n-old\n+new' } }
+  const render = (diffState, current = selection) => {
+    cursor = 0
+    const view = scope.GitDiffView({ selection: current, diffState, busy: false, onAction() {}, onClose() {} })
+    return findNode(view, node => node.props?.className === 'kode-git-diff-body')
+  }
+  const body = render(loading)
+  assert.ok(body?.props.ref, 'the scroll container has a ref')
+  assert.equal(typeof body.props.onScroll, 'function')
+  assert.ok(findNode(body, node => node.props?.className === 'kode-git-diff-pre'),
+    'the existing <pre> stays mounted while the diff refreshes')
+  effects.at(-1)() // initial mount
+  body.props.onScroll({ currentTarget: { scrollTop: 120 } })
+  const refreshed = render({ loading: false, data: loading.data })
+  refreshed.props.ref.current = { scrollTop: 0 }
+  effects.at(-1)()
+  assert.equal(refreshed.props.ref.current.scrollTop, 120, 'refresh restores the scroll offset')
+  const other = render({ loading: false, data: { diff: '+b' } }, { scope: 'unstaged', path: 'src/b.js' })
+  other.props.ref.current = { scrollTop: 120 }
+  effects.at(-1)()
+  assert.equal(other.props.ref.current.scrollTop, 0, 'a new file starts at the top')
+  assert.ok(findNode(other, node => node.props?.className === 'kode-git-diff-pre'))
+})

@@ -173,7 +173,26 @@
       'Git 变更')
   }
 
+  /** A silent status poll with the same file stats must not refetch the diff:
+   * the body would be torn down and scroll back to the top. */
+  function gitDiffSignature(selection, status, sessionId, host) {
+    if (!selection) return ''
+    const base = [sessionId, host, selection.scope, selection.commit ?? '', selection.path ?? '']
+    if (selection.commit || !status) return base.join('|')
+    const rows = [...(status.staged ?? []), ...(status.unstaged ?? []), ...(status.untracked ?? [])]
+    const row = rows.find(item => item.path === selection.path && item.scope === selection.scope)
+    return [...base, row?.status ?? '', row?.added ?? '', row?.removed ?? '', row?.binary ?? '', status.git?.commit ?? ''].join('|')
+  }
+
   function GitDiffView({ selection, diffState, busy, onAction, onClose }) {
+    const bodyRef = useRef(null), scrollRef = useRef(0), keyRef = useRef(null)
+    const key = selection ? `${selection.commit ?? ''}|${selection.scope}|${selection.path ?? ''}` : ''
+    // Keep the scroll offset across refreshes; only a new file resets it.
+    ;(React.useLayoutEffect ?? useEffect)(() => {
+      if (keyRef.current !== key) { keyRef.current = key; scrollRef.current = 0 }
+      const el = bodyRef.current
+      if (el && Math.abs(el.scrollTop - scrollRef.current) > 1) el.scrollTop = scrollRef.current
+    })
     if (!selection) return null
     const lines = (diffState?.data?.diff ?? '').split('\n')
     const hasDiff = Boolean(diffState?.data?.diff)
@@ -193,12 +212,15 @@
           onClick: () => void onAction({ action: 'stage', path: selection.path }),
         }, '+'),
         h('button', { type: 'button', className: 'kode-git-mini-btn', title: '关闭差异视图', onClick: onClose }, '×')),
-      h('div', { className: 'kode-git-diff-body' },
-        diffState?.loading && h('p', { className: 'kode-secondary kode-git-empty' }, '正在加载 Diff…'),
+      h('div', { className: 'kode-git-diff-body', ref: bodyRef,
+        onScroll: event => { scrollRef.current = event.currentTarget.scrollTop } },
+        // Keep the existing <pre> mounted while refreshing so the scroll
+        // container and its offset survive a silent status poll.
+        diffState?.loading && !hasDiff && h('p', { className: 'kode-secondary kode-git-empty' }, '正在加载 Diff…'),
         diffState?.error && h(Failure, { text: diffState.error }),
-        !diffState?.loading && !diffState?.error && diffState?.data?.binary && h('p', { className: 'kode-secondary kode-git-empty' }, '二进制文件，无法以文本方式展示差异。'),
-        !diffState?.loading && !diffState?.error && !diffState?.data?.binary && !hasDiff && h('p', { className: 'kode-secondary kode-git-empty' }, '暂无可显示的文本差异。'),
-        !diffState?.loading && !diffState?.error && hasDiff && h('pre', { className: 'kode-git-diff-pre' },
+        !hasDiff && !diffState?.loading && diffState?.data?.binary && h('p', { className: 'kode-secondary kode-git-empty' }, '二进制文件，无法以文本方式展示差异。'),
+        !hasDiff && !diffState?.loading && !diffState?.error && !diffState?.data?.binary && h('p', { className: 'kode-secondary kode-git-empty' }, '暂无可显示的文本差异。'),
+        hasDiff && h('pre', { className: 'kode-git-diff-pre' },
           ...lines.map((line, index) => {
             const cls = line.startsWith('@@') ? 'is-hunk'
               : line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git') || line.startsWith('index ') ? 'is-meta'
@@ -311,6 +333,7 @@
     const [loadingDetail, setLoadingDetail] = useState(null)
     const [selection, setSelection] = useState(null)
     const [diffState, setDiffState] = useState(null)
+    const [diffRevision, setDiffRevision] = useState(0)
     const commitLimitRef = useRef(COMMIT_PAGE_SIZE)
     const requestSeqRef = useRef(0)
     const alive = useRef(true)
@@ -321,7 +344,7 @@
       const requestedLimit = limit ?? commitLimitRef.current
       if (!silent) setLoading(true)
       // A silent poll keeps the current error line until it has an answer, so the line does not blink every cycle.
-      if (!silent) setError('')
+      if (!silent) { setError(''); setDiffRevision(prev => prev + 1) }
       try {
         const params = new URLSearchParams({ sessionId, commitLimit: String(requestedLimit) })
         const res = await fetchHost(`/api/kode/git-changes?${params}`, {
@@ -389,10 +412,16 @@
       })
     }, [sessions, sessionId, refresh])
 
+    const diffSignature = useMemo(
+      () => gitDiffSignature(selection, status, sessionId, host),
+      [selection, status, sessionId, host])
+
     useEffect(() => {
       if (!selection || !sessionId) { setDiffState(null); return }
       let cancelled = false
-      setDiffState({ loading: true, data: null, error: '' })
+      // Keep the previous diff mounted while loading; clearing it unmounts
+      // the <pre> and resets the scroll position on every status poll.
+      setDiffState(prev => ({ loading: true, data: prev?.data ?? null, error: '' }))
       const params = new URLSearchParams({ sessionId, diff: '1', scope: selection.scope })
       if (selection.commit) params.set('commit', selection.commit)
       if (selection.path) params.set('path', selection.path)
@@ -403,10 +432,10 @@
           if (!cancelled) setDiffState({ loading: false, data: value, error: '' })
         })
         .catch(failure => {
-          if (!cancelled) setDiffState({ loading: false, data: null, error: failure.message })
+          if (!cancelled) setDiffState(prev => ({ loading: false, data: prev?.data ?? null, error: failure.message }))
         })
       return () => { cancelled = true }
-    }, [selection, status, sessionId, host])
+    }, [diffSignature, diffRevision, selection, sessionId, host])
 
     const toggleCommit = async commit => {
       const key = `commit:${commit.hash}`
@@ -440,6 +469,7 @@
         if (!res.ok) throw new Error(value.error ?? 'Git 操作失败')
         if (alive.current) {
           setStatus(value)
+          setDiffRevision(prev => prev + 1)
           if (selection && !selection.commit) {
             const exists = [...(value.staged ?? []), ...(value.unstaged ?? []), ...(value.untracked ?? [])]
               .some(item => item.path === selection.path && item.scope === selection.scope)
