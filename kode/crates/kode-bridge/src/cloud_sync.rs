@@ -663,6 +663,33 @@ impl CloudSyncManager {
             .map_err(|error| format!("invalid Worker model catalogue: {error}"))
     }
 
+    pub async fn worker_directories(
+        &self,
+        worker_id: &str,
+        path: Option<&str>,
+        show_hidden: bool,
+    ) -> Result<Value, String> {
+        let (server_url, token, worker_id) = self.monitor_http_context(worker_id).await?;
+        let mut request = self
+            .inner
+            .client
+            .get(format!("{server_url}/api/v1/fs/list"))
+            .bearer_auth(token)
+            .header(WORKER_HEADER, &worker_id)
+            .query(&[("show_hidden", if show_hidden { "true" } else { "false" })]);
+        if let Some(path) = path.filter(|path| !path.trim().is_empty()) {
+            request = request.query(&[("path", path)]);
+        }
+        let response = request.send().await.map_err(friendly_network_error)?;
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
+        }
+        response
+            .json::<Value>()
+            .await
+            .map_err(|error| format!("invalid Worker directory response: {error}"))
+    }
+
     pub async fn worker_attachments(
         &self,
         worker_id: &str,
@@ -2638,6 +2665,75 @@ mod tests {
 
         let sessions = manager.worker_sessions("sibling").await.unwrap();
         assert_eq!(sessions["sessions"][0]["title"], "sibling session");
+    }
+
+    #[tokio::test]
+    async fn worker_directory_listing_uses_monitor_binding_and_query() {
+        use axum::{routing::get, Json, Router};
+
+        let app = Router::new().route(
+            "/api/v1/fs/list",
+            get(
+                |headers: axum::http::HeaderMap,
+                 query: axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                    let authorized = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .is_some_and(|value| value == "Bearer monitor-token")
+                        && headers
+                            .get("x-kode-worker-id")
+                            .is_some_and(|value| value == "sibling");
+                    let status = if authorized {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::UNAUTHORIZED
+                    };
+                    assert_eq!(query["path"], "D:\\work");
+                    assert_eq!(query["show_hidden"], "true");
+                    (
+                        status,
+                        Json(json!({
+                            "path": "D:\\work",
+                            "parent": "D:\\",
+                            "entries": [{"name":"repo","path":"D:\\work\\repo","is_dir":true}],
+                            "truncated": false
+                        })),
+                    )
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("cloud-sync.json");
+        std::fs::write(
+            &config_path,
+            json!({
+                "installation_id": "monitor-client",
+                "active_backend_id": "local",
+                "backends": [{
+                    "id": "local",
+                    "name": "Local",
+                    "server_url": base,
+                    "device_id": "self",
+                    "device_token": "device-token",
+                    "monitor_token": "monitor-token"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let manager = CloudSyncManager::with_config_path(
+            crate::build_test_ctx(kode_core::config::Config::default(), "monitor".into()),
+            config_path,
+        );
+
+        let listing = manager
+            .worker_directories("sibling", Some("D:\\work"), true)
+            .await
+            .unwrap();
+        assert_eq!(listing["entries"][0]["path"], "D:\\work\\repo");
     }
 
     #[tokio::test]

@@ -3,6 +3,22 @@ use std::path::PathBuf;
 
 use super::*;
 
+#[test]
+fn fs_list_strips_windows_verbatim_prefixes() {
+    assert_eq!(
+        display_fs_path(std::path::Path::new(r"\\?\C:\Users\dev\project")),
+        r"C:\Users\dev\project"
+    );
+    assert_eq!(
+        display_fs_path(std::path::Path::new(r"\\?\UNC\server\share\project")),
+        r"\\server\share\project"
+    );
+    assert_eq!(
+        display_fs_path(std::path::Path::new("/Users/dev/project")),
+        "/Users/dev/project"
+    );
+}
+
 #[tokio::test]
 async fn bridge_service_attaches_the_peer_address() {
     let router = axum::Router::new().route(

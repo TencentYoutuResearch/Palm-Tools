@@ -232,6 +232,7 @@ pub fn run() {
             cloud_sync::cloud_sync_worker_command,
             cloud_sync::cloud_sync_worker_backends,
             cloud_sync::cloud_sync_worker_models,
+            cloud_sync::cloud_sync_worker_directories,
             cloud_sync::cloud_sync_worker_attachments,
             cloud_sync::cloud_sync_worker_create_session,
             cloud_sync::cloud_account_send_code,
