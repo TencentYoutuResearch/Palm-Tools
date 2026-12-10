@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 const FIRST_RUNTIME_ID: u64 = 1 << 40;
 
@@ -38,6 +38,35 @@ pub const EVENT_KINDS: &[&str] = &[
     "session.status",
     "session.mode_changed",
 ];
+
+/// Descending `session.status=busy` timestamps → start of the previous turn.
+/// Status flips within a turn (projection grace window) do not count as a new
+/// turn; without two boundaries the dock stays conservative and shows all.
+pub fn recent_turn_floor(busy: &[u64]) -> Option<u64> {
+    let mut accepted: Vec<u64> = Vec::new();
+    for ts in busy {
+        if accepted.last().is_none_or(|last| last.saturating_sub(*ts) >= 1500) {
+            accepted.push(*ts);
+            if accepted.len() == 2 {
+                return Some(*ts);
+            }
+        }
+    }
+    None
+}
+
+/// Reliable activity bounds for the child-session pills. Directory mtimes and
+/// link creation times are not activity; the durable runtime event log is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Activity {
+    /// First event of this session (ms).
+    pub started_at: u64,
+    /// Last event of this session (ms).
+    pub last_active_at: u64,
+    /// Start of the previous turn: children older than this are outside the
+    /// "current + previous turn" dock window. `None` means no boundary known.
+    pub recent_turn_floor: Option<u64>,
+}
 
 #[derive(Default)]
 pub struct Registry {
@@ -351,6 +380,45 @@ impl Registry {
         })
         .collect()
     }
+
+/// One bounded read of the runtime log for the given public session ids.
+/// `recent_turn_floor` uses `session.status=busy` transitions, which every
+/// runtime publishes at the start of a turn, ignoring status flips within
+/// the projection's completion grace window.
+pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
+    let mut out: HashMap<u64, Activity> = HashMap::new();
+    let guard = self.db.lock();
+    let Some(db) = guard.as_ref() else { return out };
+    for chunk in ids.chunks(400).filter(|chunk| !chunk.is_empty()) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let bounds = format!("SELECT session_id, MIN(ts), MAX(ts) FROM runtime_events WHERE session_id IN ({marks}) GROUP BY session_id");
+        if let Ok(mut stmt) = db.prepare(&bounds) {
+            if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?, r.get::<_, u64>(2)?))) {
+                for row in rows.flatten() {
+                    out.entry(row.0).or_default().started_at = row.1;
+                    out.entry(row.0).or_default().last_active_at = row.2;
+                }
+            }
+        }
+        let turns = format!("SELECT session_id, ts, payload FROM runtime_events WHERE session_id IN ({marks}) AND kind='session.status' ORDER BY ts DESC LIMIT 4000");
+        let mut starts: HashMap<u64, Vec<u64>> = HashMap::new();
+        if let Ok(mut stmt) = db.prepare(&turns) {
+            if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?, r.get::<_, String>(2)?))) {
+                for (id, ts, payload) in rows.flatten() {
+                    if serde_json::from_str::<Value>(&payload).ok().is_some_and(|v| v["status"] == "busy") {
+                        starts.entry(id).or_default().push(ts);
+                    }
+                }
+            }
+        }
+        for (id, busy) in starts {
+            if let Some(floor) = recent_turn_floor(&busy) {
+                out.entry(id).or_default().recent_turn_floor = Some(floor);
+            }
+        }
+    }
+    out
+}
 
     /// Newest event cursor, so a new follower can start at "now".
     pub fn latest_event(&self) -> u64 {
@@ -1160,6 +1228,30 @@ mod tests {
 
     fn publication(boot: &str) -> Publication {
         serde_json::from_value(json!({"runtime":"dsh","boot_id":boot,"sessions":[{"session_id":"session-1","dto":{"title":"Shared conversation","status":"idle","backend_key":"codex"},"events":[{"key":"log:1","kind":"message","payload":{"id":"message-1","role":"assistant","text":"hello"}}]}]})).unwrap()
+    }
+
+    #[test]
+    fn recent_turn_floor_ignores_status_flips_inside_one_turn() {
+        assert_eq!(recent_turn_floor(&[90_000, 89_500, 10_000]), Some(10_000));
+        assert_eq!(recent_turn_floor(&[90_000]), None, "only one turn boundary known");
+        assert_eq!(recent_turn_floor(&[]), None);
+    }
+
+    #[tokio::test]
+    async fn activity_uses_first_and_last_runtime_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let events = vec![
+            json!({"key":"s1","kind":"session.status","payload":{"status":"busy"}}),
+            json!({"key":"m1","kind":"message","payload":{"id":"m1","role":"user","text":"hello","source_kind":"user"}}),
+        ];
+        let id = ctx.runtimes.publish(&ctx, projection("gui", "gui-boot", "gui:1:1", json!({"status":"busy"}), events))
+            .unwrap()["sessions"][0]["id"].as_u64().unwrap();
+        let act = ctx.runtimes.activity(&[id])[&id];
+        assert!(act.started_at > 0 && act.last_active_at >= act.started_at, "{act:?}");
+        assert_eq!(act.recent_turn_floor, None);
+        assert!(ctx.runtimes.activity(&[id + 999]).is_empty());
     }
 
     fn projection(runtime: &str, boot: &str, session: &str, dto: Value, events: Vec<Value>) -> Publication {

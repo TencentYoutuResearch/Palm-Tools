@@ -490,6 +490,11 @@ pub(crate) fn project_session_identity(
 /// Run workspace + bot + gallery artwork projection against a live `Ctx`
 /// for both Cloud Sync snapshots and direct `/api/v1/sessions` / `/ws` callers.
 pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
+    let ids: Vec<u64> = snapshots.iter()
+        .filter_map(|s| s["local_id"].as_u64().or_else(|| s["dto"]["id"].as_u64()))
+        .collect();
+    let activity = ctx.runtimes.activity(&ids);
+    let mut archived: HashSet<String> = HashSet::new();
     let store = ctx.runtimes.workbench_store.lock().upgrade();
     if let Some(store) = store {
         let workspaces = store.document("workspaces").unwrap_or_else(|error| {
@@ -508,8 +513,18 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
         let avatar_root = avatar_root_dir();
         project_session_identity(snapshots, &bots, &index, avatar_root.as_deref());
         let tree = store.document(super::session_tree::DOCUMENT).unwrap_or_else(|_| json!({"value": null}));
+        archived.extend(workspaces.pointer("/value/global/archivedSessionIds").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)));
+        archived.extend(workspaces.pointer("/value/tables/workspaces").and_then(Value::as_object).into_iter().flatten()
+            .flat_map(|(_, table)| table["archivedSessionIds"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned))));
+        if let Ok(document) = store.document(super::session_lifecycle::DOCUMENT) {
+            for (id, row) in super::session_lifecycle::state_document(&document["value"]) {
+                if matches!(row.state, super::session_lifecycle::State::Archived | super::session_lifecycle::State::Purged) {
+                    archived.insert(id);
+                }
+            }
+        }
         let keys = snapshot_session_keys(snapshots, &index);
-        super::session_tree::project(snapshots, &keys, &tree);
+        super::session_tree::project(snapshots, &keys, &tree, &activity, &archived);
     }
     crate::session_subagents::project_ctx(ctx, snapshots);
 }

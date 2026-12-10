@@ -12,7 +12,7 @@
 //! `watch`) to each child DTO. Each child is itself a full session, so the tree
 //! nests to any depth.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
@@ -88,7 +88,13 @@ pub(crate) fn link(store: &Store, link: Link) {
 
 /// Add `parent_session_id` / `child_kind` to the DTOs of linked children.
 /// `keys[i]` are the principals and aliases of `snapshots[i]`.
-pub(crate) fn project(snapshots: &mut [Value], keys: &[Vec<String>], tree_doc: &Value) {
+pub(crate) fn project(
+    snapshots: &mut [Value],
+    keys: &[Vec<String>],
+    tree_doc: &Value,
+    activity: &HashMap<u64, crate::runtime::Activity>,
+    archived: &HashSet<String>,
+) {
     let Some(links) = tree_doc.get("value").and_then(|v| v.get("links")).and_then(Value::as_object) else { return };
     if links.is_empty() {
         return;
@@ -119,6 +125,21 @@ pub(crate) fn project(snapshots: &mut [Value], keys: &[Vec<String>], tree_doc: &
         let dto = &mut snapshot["dto"];
         dto["parent_session_id"] = json!(parent);
         dto["child_kind"] = row["kind"].clone();
+        // Shared child-session view: real activity, archive state and the
+        // recent-turn window. Consumers must not invent their own clocks.
+        let act = activity.get(&id).copied().unwrap_or_default();
+        if act.started_at > 0 {
+            dto["child_started_at"] = json!(act.started_at);
+        }
+        if act.last_active_at > 0 {
+            dto["child_last_active_at"] = json!(act.last_active_at);
+        }
+        if let Some(floor) = activity.get(&parent).and_then(|a| a.recent_turn_floor) {
+            dto["child_recent_floor"] = json!(floor);
+        }
+        let is_archived = archived.contains(&id.to_string())
+            || keys.get(index).into_iter().flatten().any(|key| archived.contains(key));
+        dto["child_archived"] = json!(is_archived);
     }
 }
 
@@ -149,13 +170,46 @@ mod tests {
             vec!["session-other".to_string()],
             vec![],
         ];
-        project(&mut snapshots, &keys, &document);
+        project(&mut snapshots, &keys, &document, &HashMap::new(), &HashSet::new());
         assert_eq!(snapshots[1]["dto"]["parent_session_id"], 7);
         assert_eq!(snapshots[1]["dto"]["child_kind"], "subtask");
         assert_eq!(snapshots[2]["dto"]["parent_session_id"], 7);
         assert_eq!(snapshots[2]["dto"]["child_kind"], "watch");
         assert!(snapshots[0]["dto"]["parent_session_id"].is_null());
         assert!(snapshots[3]["dto"]["parent_session_id"].is_null());
+    }
+
+    #[test]
+    fn projection_exports_shared_child_activity_and_archive_state() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&store_dir.path().join("workbench.sqlite"), "node-a").unwrap();
+        link(&store, Link { child: "session-child", child_id: None, child_node_id: None,
+            parent: "session-parent", parent_id: None, kind: "helper", title: "调研" });
+        let document = store.document(DOCUMENT).unwrap();
+        let activity = HashMap::from([
+            (7u64, crate::runtime::Activity { started_at: 1_000, last_active_at: 5_000, recent_turn_floor: Some(2_000) }),
+            (9u64, crate::runtime::Activity { started_at: 500, last_active_at: 9_000, recent_turn_floor: None }),
+        ]);
+        let mut snapshots = vec![
+            json!({"local_id": 7, "dto": {"id": 7}}),
+            json!({"local_id": 9, "dto": {"id": 9}}),
+        ];
+        let keys = vec![vec!["session-parent".to_string()], vec!["session-child".to_string()]];
+        project(&mut snapshots, &keys, &document, &activity, &HashSet::new());
+        let child = &snapshots[1]["dto"];
+        assert_eq!(child["parent_session_id"], 7);
+        assert_eq!(child["child_started_at"], 500);
+        assert_eq!(child["child_last_active_at"], 9_000);
+        assert_eq!(child["child_recent_floor"], 2_000, "the parent's previous turn start");
+        assert_eq!(child["child_archived"], false);
+        project(&mut snapshots, &keys, &document, &activity, &HashSet::from(["session-child".to_string()]));
+        assert_eq!(snapshots[1]["dto"]["child_archived"], true);
+        // Without a runtime log there is no duration to display.
+        let mut empty = vec![json!({"local_id": 9, "dto": {"id": 9}})];
+        project(&mut empty, &keys, &document, &HashMap::new(), &HashSet::new());
+        assert!(empty[0]["dto"]["child_started_at"].is_null());
+        assert!(empty[0]["dto"]["child_last_active_at"].is_null());
+        assert!(empty[0]["dto"]["child_recent_floor"].is_null());
     }
 
     #[test]

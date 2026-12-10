@@ -890,7 +890,9 @@ async fn runtime_sessions(
     if matches!(query.runtimes_only.as_deref(), Some("1" | "true")) {
         return Ok(Json(json!({"sessions": [], "runtimes": runtimes})));
     }
-    let mut result = json!({"sessions":ctx.runtimes.snapshots_for(query.runtime.as_deref()).into_iter().map(|mut s|s["dto"].take()).collect::<Vec<_>>(),"runtimes":runtimes});
+    let mut snapshots = ctx.runtimes.snapshots_for(query.runtime.as_deref());
+    super::project_ctx_sessions(&ctx, &mut snapshots);
+    let mut result = json!({"sessions":snapshots.into_iter().map(|mut s|s["dto"].take()).collect::<Vec<_>>(),"runtimes":runtimes});
     super::filter_visible_runtime_sessions(&mut result, &hub.store.document("workspaces")?);
     Ok(Json(result))
 }

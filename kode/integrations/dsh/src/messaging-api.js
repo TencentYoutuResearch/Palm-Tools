@@ -111,6 +111,12 @@ export function sessionTreeLinks(value, { controllerItems = [], agents, profiles
         created: row.created,
         ...(status ? { status } : {}),
         ...(Number.isFinite(item?.updatedAt) ? { updated_at: item.updatedAt } : {}),
+        // Shared child-session view, projected by the bridge from the durable
+        // runtime log. `created` is only the link time, never a start time.
+        ...(Number.isFinite(rt?.child_started_at) ? { started_at: rt.child_started_at } : {}),
+        ...(Number.isFinite(rt?.child_last_active_at) ? { last_active_at: rt.child_last_active_at } : {}),
+        ...(Number.isFinite(rt?.child_recent_floor) ? { recent_floor: rt.child_recent_floor } : {}),
+        ...(rt?.child_archived === true ? { archived: true } : {}),
       }
     })
 }
