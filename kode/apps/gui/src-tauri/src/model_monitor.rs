@@ -16,7 +16,9 @@ use std::{
         Arc, LazyLock, Mutex,
     },
 };
-use tauri::{Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+#[cfg(not(target_os = "macos"))]
+use tauri::PhysicalPosition;
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const MODEL_MONITOR_LABEL_PREFIX: &str = "kode-model-monitor-";
 const MODEL_MONITOR_LAYOUT_EVENT: &str = "model-monitor-layout-changed";
@@ -28,7 +30,17 @@ const COLLAPSED_HOVER_WIDTH: f64 = 185.0;
 const COLLAPSED_HOVER_HEIGHT: f64 = 4.0;
 static MODEL_MONITOR_HIT_SIZES: LazyLock<Mutex<HashMap<String, (f64, f64)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MeasuredNotchCutout {
+    width: f64,
+    height: f64,
+    center_offset_x: f64,
+}
+static MEASURED_NOTCH_CUTOUTS: LazyLock<Mutex<HashMap<String, MeasuredNotchCutout>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 const SIMULATED_NOTCH_WIDTH: f64 = 185.0;
+const FALLBACK_CAMERA_NOTCH_WIDTH: f64 = 200.0;
+const FALLBACK_CAMERA_NOTCH_HEIGHT: f64 = 32.0;
 const EXPANDED_WIDTH: f64 = 656.0;
 // 展开动画先使用足够大的画布，稳定后由前端按真实内容高度调用
 // `model_monitor_fit_height` 收紧，避免透明窗口继续拦截面板下方点击。
@@ -107,11 +119,13 @@ fn create_model_monitor_for_display(
     .map_err(|error| format!("create model monitor window failed: {error}"))?;
 
     set_model_monitor_expanded(&window, false);
-    position_model_monitor_on_display(&window, monitor, true)?;
     window
         .set_ignore_cursor_events(true)
         .map_err(|error| format!("enable collapsed model monitor click-through failed: {error}"))?;
+    // Must elevate to NSStatusWindowLevel BEFORE positioning so AppKit never
+    // constrains the frame below the menu bar / hardware camera notch.
     configure_macos_status_window(&window)?;
+    position_model_monitor_on_display(&window, monitor, true)?;
     start_model_monitor_hover_tracking(&window);
     Ok(window)
 }
@@ -342,8 +356,7 @@ pub fn model_monitor_reposition(window: WebviewWindow) -> Result<ModelMonitorLay
 }
 
 fn reposition_model_monitor(window: &WebviewWindow) -> Result<ModelMonitorLayout, String> {
-    let monitor = target_monitor(window);
-    let Some(monitor) = monitor else {
+    let Some(monitor) = target_monitor(window) else {
         return Ok(ModelMonitorLayout {
             is_notched: false,
             notch_width: SIMULATED_NOTCH_WIDTH,
@@ -351,34 +364,7 @@ fn reposition_model_monitor(window: &WebviewWindow) -> Result<ModelMonitorLayout
             menu_bar_height: 24.0,
         });
     };
-    let size = window
-        .inner_size()
-        .map_err(|error| format!("read model monitor size failed: {error}"))?;
-    let x = monitor.position().x + ((monitor.size().width as i32 - size.width as i32) / 2).max(0);
-    let y = monitor.position().y;
-    let current_position = window
-        .outer_position()
-        .map_err(|error| format!("read model monitor position failed: {error}"))?;
-    if current_position.x != x || current_position.y != y {
-        window
-            .set_position(PhysicalPosition::new(x, y))
-            .map_err(|error| format!("reposition model monitor failed: {error}"))?;
-    }
-    // NSWindow.screen must be read after moving: otherwise the first poll after a
-    // cross-display move returns the old display's notch geometry.
-    let layout = model_monitor_layout(&window, &monitor);
-    let size = window
-        .inner_size()
-        .map_err(|error| format!("read model monitor size on target screen failed: {error}"))?;
-    let logical_width = size.width as f64 / monitor.scale_factor();
-    let logical_height = size.height as f64 / monitor.scale_factor();
-    let collapsed_height = layout.collapsed_height();
-    if is_collapsed_width(logical_width) && (logical_height - collapsed_height).abs() >= 1.0 {
-        window
-            .set_size(tauri::LogicalSize::new(COLLAPSED_WIDTH, collapsed_height))
-            .map_err(|error| format!("resize model monitor for target screen failed: {error}"))?;
-    }
-    Ok(layout)
+    position_model_monitor_on_display(window, &monitor, false)
 }
 
 fn sync_model_monitor_windows(app: &tauri::AppHandle) -> Result<(), String> {
@@ -386,6 +372,9 @@ fn sync_model_monitor_windows(app: &tauri::AppHandle) -> Result<(), String> {
         .available_monitors()
         .map_err(|error| format!("list displays for model monitors failed: {error}"))?;
     let desired_labels: HashSet<String> = monitors.iter().map(model_monitor_label).collect();
+    if let Ok(mut cutouts) = MEASURED_NOTCH_CUTOUTS.lock() {
+        cutouts.retain(|label, _| desired_labels.contains(label));
+    }
 
     for window in model_monitor_windows(app) {
         if !desired_labels.contains(window.label()) {
@@ -521,6 +510,227 @@ fn schedule_model_monitors_post_transition_refresh(
 ) {
 }
 
+fn resolve_notch_cutout(
+    screen_width: f64,
+    safe_top: f64,
+    aux_left_max_x_in_screen: Option<f64>,
+    aux_right_min_x_in_screen: Option<f64>,
+    previous: Option<MeasuredNotchCutout>,
+    is_builtin: bool,
+    menu_bar_height: f64,
+) -> (Option<MeasuredNotchCutout>, ModelMonitorLayout) {
+    // Unified with DSH's `screen-layout.m` + `desktop-shell.js`:
+    // 1) Measure physical camera housing from auxiliaryTopLeftArea..auxiliaryTopRightArea.
+    // 2) Full-screen Spaces may temporarily report empty auxiliary menu regions;
+    //    keep the last measured cutout until the physical display disappears.
+    // 3) If launched directly inside a full-screen Space on a built-in MacBook screen
+    //    with a >= 30pt menu bar, fall back to a 200x32 camera clearance.
+    let measured = match (aux_left_max_x_in_screen, aux_right_min_x_in_screen) {
+        (Some(left_edge), Some(right_edge))
+            if safe_top > 0.5 && right_edge > left_edge + 1.0 =>
+        {
+            Some(MeasuredNotchCutout {
+                width: (right_edge - left_edge + 4.0).max(0.0),
+                height: safe_top,
+                center_offset_x: (left_edge + right_edge) / 2.0,
+            })
+        }
+        _ => previous,
+    };
+
+    if let Some(cutout) = measured {
+        return (
+            Some(cutout),
+            ModelMonitorLayout {
+                is_notched: true,
+                notch_width: cutout.width,
+                notch_height: cutout.height,
+                menu_bar_height,
+            },
+        );
+    }
+
+    if is_builtin && menu_bar_height >= 30.0 {
+        let fallback = MeasuredNotchCutout {
+            width: FALLBACK_CAMERA_NOTCH_WIDTH,
+            height: FALLBACK_CAMERA_NOTCH_HEIGHT,
+            center_offset_x: screen_width / 2.0,
+        };
+        return (
+            None,
+            ModelMonitorLayout {
+                is_notched: true,
+                notch_width: fallback.width,
+                notch_height: fallback.height,
+                menu_bar_height,
+            },
+        );
+    }
+
+    (
+        None,
+        ModelMonitorLayout {
+            is_notched: false,
+            notch_width: SIMULATED_NOTCH_WIDTH,
+            notch_height: menu_bar_height.clamp(24.0, 32.0),
+            menu_bar_height,
+        },
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn is_builtin_macos_display(monitor: &tauri::Monitor) -> bool {
+    use core_graphics::display::CGDisplay;
+
+    let scale = monitor.scale_factor();
+    let target_x = monitor.position().x as f64 / scale;
+    let target_y = monitor.position().y as f64 / scale;
+    let target_w = monitor.size().width as f64 / scale;
+    let target_h = monitor.size().height as f64 / scale;
+    let Ok(ids) = CGDisplay::active_displays() else {
+        return false;
+    };
+    ids.into_iter().any(|id| {
+        let display = CGDisplay::new(id);
+        let bounds = display.bounds();
+        (bounds.origin.x - target_x).abs() < 2.0
+            && (bounds.origin.y - target_y).abs() < 2.0
+            && (bounds.size.width - target_w).abs() < 2.0
+            && (bounds.size.height - target_h).abs() < 2.0
+            && display.is_builtin()
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn position_model_monitor_on_display(
+    window: &WebviewWindow,
+    monitor: &tauri::Monitor,
+    initialize_size: bool,
+) -> Result<ModelMonitorLayout, String> {
+    #[allow(deprecated)]
+    use objc2_foundation::MainThreadMarker;
+    use objc2_app_kit::{NSScreen, NSWindow};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    let raw = window
+        .ns_window()
+        .map_err(|error| format!("get model monitor NSWindow failed: {error}"))?;
+    // SAFETY: Tauri owns the NSWindow and invokes positioning on the AppKit main thread.
+    let ns_window: &NSWindow = unsafe { &*raw.cast() };
+
+    let scale = monitor.scale_factor();
+    let target_x = monitor.position().x as f64 / scale;
+    let target_y = monitor.position().y as f64 / scale;
+    let target_w = monitor.size().width as f64 / scale;
+    let target_h = monitor.size().height as f64 / scale;
+
+    // Match NSScreen directly from NSScreen::screens by Quartz top-left geometry
+    // rather than `ns_window.screen()`, because tao's `window.set_position` dispatches
+    // `setFrameTopLeftPoint` asynchronously on the main queue and `ns_window.screen()`
+    // would otherwise still report whichever external monitor had focus at creation.
+    let matched_screen = MainThreadMarker::new().and_then(|mtm| {
+        let screens = NSScreen::screens(mtm);
+        let count = screens.count();
+        if count == 0 {
+            return None;
+        }
+        let primary_frame = screens.objectAtIndex(0).frame();
+        let primary_top = primary_frame.origin.y + primary_frame.size.height;
+        (0..count).find_map(|idx| {
+            let candidate = screens.objectAtIndex(idx);
+            let f = candidate.frame();
+            let quartz_y = primary_top - (f.origin.y + f.size.height);
+            if (f.origin.x - target_x).abs() < 2.0
+                && (quartz_y - target_y).abs() < 2.0
+                && (f.size.width - target_w).abs() < 2.0
+                && (f.size.height - target_h).abs() < 2.0
+            {
+                Some(candidate)
+            } else {
+                None
+            }
+        })
+    });
+
+    let Some(screen) = matched_screen.or_else(|| ns_window.screen()) else {
+        return Ok(ModelMonitorLayout::fallback(monitor));
+    };
+
+    let frame = screen.frame();
+    let visible = screen.visibleFrame();
+    let safe = screen.safeAreaInsets();
+    let left = screen.auxiliaryTopLeftArea();
+    let right = screen.auxiliaryTopRightArea();
+    let menu_bar_height =
+        ((frame.origin.y + frame.size.height) - (visible.origin.y + visible.size.height)).max(24.0);
+    let aux_left = (left.size.width > 0.5 && left.size.height > 0.5)
+        .then_some((left.origin.x + left.size.width) - frame.origin.x);
+    let aux_right = (right.size.width > 0.5 && right.size.height > 0.5)
+        .then_some(right.origin.x - frame.origin.x);
+    let previous = MEASURED_NOTCH_CUTOUTS
+        .lock()
+        .ok()
+        .and_then(|map| map.get(window.label()).copied());
+    let (to_cache, layout) = resolve_notch_cutout(
+        frame.size.width,
+        safe.top,
+        aux_left,
+        aux_right,
+        previous,
+        is_builtin_macos_display(monitor),
+        menu_bar_height,
+    );
+    if let Some(cutout) = to_cache {
+        if let Ok(mut map) = MEASURED_NOTCH_CUTOUTS.lock() {
+            map.insert(window.label().to_string(), cutout);
+        }
+    }
+
+    let center_offset = to_cache
+        .map(|c| c.center_offset_x)
+        .unwrap_or(frame.size.width / 2.0);
+    let center_x = frame.origin.x + center_offset;
+    let screen_top = frame.origin.y + frame.size.height;
+    let current = ns_window.frame();
+    let desired_width = if initialize_size
+        || is_model_monitor_expanded(window)
+        || !is_collapsed_width(current.size.width)
+    {
+        EXPANDED_WIDTH
+    } else {
+        COLLAPSED_WIDTH
+    };
+    let desired_height = if initialize_size {
+        EXPANDED_HEIGHT
+    } else if !is_model_monitor_expanded(window) && is_collapsed_width(current.size.width) {
+        layout.collapsed_height()
+    } else {
+        current.size.height
+    };
+    let desired_origin_x = (center_x - desired_width / 2.0)
+        .max(frame.origin.x)
+        .min(frame.origin.x + (frame.size.width - desired_width).max(0.0));
+    let desired_origin_y = screen_top - desired_height;
+    if (current.origin.x - desired_origin_x).abs() >= 0.5
+        || (current.origin.y - desired_origin_y).abs() >= 0.5
+        || (current.size.width - desired_width).abs() >= 0.5
+        || (current.size.height - desired_height).abs() >= 0.5
+    {
+        // Synchronous setFrame_display keeps the top edge flush with physical row 0
+        // (right across the camera cutout) without tao's async setFrameTopLeftPoint
+        // constraining the window below visibleFrame.
+        ns_window.setFrame_display(
+            NSRect::new(
+                NSPoint::new(desired_origin_x, desired_origin_y),
+                NSSize::new(desired_width, desired_height),
+            ),
+            true,
+        );
+    }
+    Ok(layout)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn position_model_monitor_on_display(
     window: &WebviewWindow,
     monitor: &tauri::Monitor,
@@ -540,7 +750,7 @@ fn position_model_monitor_on_display(
     window
         .set_position(PhysicalPosition::new(x, y))
         .map_err(|error| format!("position model monitor failed: {error}"))?;
-    let layout = model_monitor_layout(window, monitor);
+    let layout = ModelMonitorLayout::fallback(monitor);
     let logical_width = size.width as f64 / monitor.scale_factor();
     let logical_height = size.height as f64 / monitor.scale_factor();
     if !is_model_monitor_expanded(window) && is_collapsed_width(logical_width) {
@@ -552,56 +762,6 @@ fn position_model_monitor_on_display(
         }
     }
     Ok(layout)
-}
-
-fn model_monitor_layout(window: &WebviewWindow, monitor: &tauri::Monitor) -> ModelMonitorLayout {
-    platform_model_monitor_layout(window).unwrap_or_else(|| ModelMonitorLayout::fallback(monitor))
-}
-
-#[cfg(target_os = "macos")]
-fn platform_model_monitor_layout(window: &WebviewWindow) -> Option<ModelMonitorLayout> {
-    use objc2_app_kit::NSWindow;
-
-    // Each display owns its own overlay. Reading the main window's NSScreen here
-    // would give every overlay the geometry of whichever display contains `main`.
-    let raw = window.ns_window().ok()?;
-    // SAFETY: Tauri owns the NSWindow. This runs on the AppKit main thread and only
-    // reads its current NSScreen geometry.
-    let ns_window: &NSWindow = unsafe { &*raw.cast() };
-    let screen = ns_window.screen()?;
-    let frame = screen.frame();
-    let visible = screen.visibleFrame();
-    let safe = screen.safeAreaInsets();
-    let left = screen.auxiliaryTopLeftArea();
-    let right = screen.auxiliaryTopRightArea();
-    let menu_bar_height =
-        ((frame.origin.y + frame.size.height) - (visible.origin.y + visible.size.height)).max(24.0);
-    // NSScreen's auxiliary rectangles are the usable strips to the left and right
-    // of the camera housing. Their origins are not reliable across mixed display
-    // arrangements; subtract their widths from the full screen instead. The small
-    // overlap hides antialiasing seams at the two physical notch shoulders.
-    let notch_width = (frame.size.width - left.size.width - right.size.width + 4.0).max(0.0);
-    let is_notched = safe.top > 0.5 && notch_width > 1.0;
-
-    Some(ModelMonitorLayout {
-        is_notched,
-        notch_width: if is_notched {
-            notch_width
-        } else {
-            SIMULATED_NOTCH_WIDTH
-        },
-        notch_height: if is_notched {
-            safe.top
-        } else {
-            menu_bar_height.clamp(24.0, 32.0)
-        },
-        menu_bar_height,
-    })
-}
-
-#[cfg(not(target_os = "macos"))]
-fn platform_model_monitor_layout(_window: &WebviewWindow) -> Option<ModelMonitorLayout> {
-    None
 }
 
 fn target_monitor(window: &WebviewWindow) -> Option<tauri::Monitor> {
@@ -1001,5 +1161,44 @@ mod tests {
         assert!(!behavior.intersects(
             NSWindowCollectionBehavior::Primary | NSWindowCollectionBehavior::Auxiliary
         ));
+    }
+
+    #[test]
+    fn notch_cutout_resolution_matches_dsh_cache_and_builtin_fallback() {
+        // 1) Measured physical camera housing on 14" MacBook Pro (663..848 -> 185 + 4 = 189pt, center 755.5pt)
+        let (cached, layout) = resolve_notch_cutout(
+            1512.0,
+            32.0,
+            Some(663.0),
+            Some(848.0),
+            None,
+            true,
+            33.0,
+        );
+        assert!(layout.is_notched);
+        assert_eq!(layout.notch_width, 189.0);
+        assert_eq!(layout.notch_height, 32.0);
+        assert_eq!(cached.unwrap().center_offset_x, 755.5);
+
+        // 2) Full-screen Space temporarily reports zero safe_top & empty auxiliary rects: retain cached cutout
+        let (retained, fs_layout) =
+            resolve_notch_cutout(1512.0, 0.0, None, None, cached, true, 33.0);
+        assert!(fs_layout.is_notched);
+        assert_eq!(fs_layout.notch_width, 189.0);
+        assert_eq!(retained, cached);
+
+        // 3) Launched directly inside a full-screen Space on built-in MacBook with >= 30pt menu bar
+        let (no_cache, fallback_builtin) =
+            resolve_notch_cutout(1512.0, 0.0, None, None, None, true, 33.0);
+        assert!(no_cache.is_none());
+        assert!(fallback_builtin.is_notched);
+        assert_eq!(fallback_builtin.notch_width, FALLBACK_CAMERA_NOTCH_WIDTH);
+        assert_eq!(fallback_builtin.notch_height, FALLBACK_CAMERA_NOTCH_HEIGHT);
+
+        // 4) External 2560x1440 monitor without camera cutout stays un-notched
+        let (_, external_layout) =
+            resolve_notch_cutout(2560.0, 0.0, None, None, None, false, 24.0);
+        assert!(!external_layout.is_notched);
+        assert_eq!(external_layout.notch_width, SIMULATED_NOTCH_WIDTH);
     }
 }
