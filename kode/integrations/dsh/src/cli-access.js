@@ -70,13 +70,13 @@ async function readLogin(profile, executable, launch) {
   else return 'unknown'
   const proc = launch(executable, args, name === 'agy' ? tmpdir() : homedir(), profile.env)
   let stdout = '', stderr = ''
-  proc.child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-8192) })
+  proc.child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-16384) })
   proc.child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8192) })
   const timer = setTimeout(() => { void proc.close().catch(() => {}) }, name === 'agy' ? 10000 : 6000)
   try {
     const exitCode = await new Promise(resolve => proc.child.once('close', resolve))
     if (name === 'agy') {
-      if (/please sign in to view account usage/i.test(stripVTControlCharacters(stderr + '\n' + stdout))) return 'signed-out'
+      if (/please sign in to view (?:account usage|available models)/i.test(stripVTControlCharacters(stderr + '\n' + stdout))) return 'signed-out'
       if (exitCode === 0) {
         const result = JSON.parse(stdout)
         if (result?.status === 'SUCCESS' && result.command?.name === 'usage' &&

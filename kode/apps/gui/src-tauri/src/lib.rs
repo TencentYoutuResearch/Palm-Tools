@@ -422,6 +422,14 @@ pub fn run() {
             // sessions stay as they were; the Dock icon shows it again without
             // a reload (`ensure_main_window` finds it and restores it).
             #[cfg(target_os = "macos")]
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Resized(size),
+                ..
+            } if label == "main" => {
+                extensions::view::on_main_window_resized(app_handle, size);
+            }
+            #[cfg(target_os = "macos")]
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } if label == "main" => {
                 api.prevent_close();
                 if let Err(error) = commands::hide_main_window_handle(app_handle) {

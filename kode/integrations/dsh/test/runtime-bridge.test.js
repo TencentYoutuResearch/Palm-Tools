@@ -146,7 +146,7 @@ test('migration from a missing source CLI reaches a blank Claude target once thr
     assert.equal(creates, 1); assert.equal(inputs, 1)
   } finally { await bridge.close() }
 })
-import { Session } from '@deepseek-ai/dsh-session'
+import { createTestSession } from './session-fixture.js'
 
 test('empty ungrouped placeholders retire old publications without being inspected or republished',async()=>{
   const publications=[]
@@ -297,7 +297,7 @@ test('a rejected directory publication cannot fail a durable create_session', as
 
 test('mobile session creation applies the shared default model, effort and Fast', async () => {
   const profile = { id: 'worker', name: 'Worker', type: 'codex' }, selections = [], rows = [], probes = []
-  const initial = Session.create('mobile-defaults'), session = Session.create('mobile-defaults', [], { ...initial.header, cwd: '/tmp' })
+  const initial = createTestSession('mobile-defaults'), session = createTestSession('mobile-defaults', [], { ...initial.header, cwd: '/tmp' })
   const agent = { id: 'mobile-defaults', session, selectModel: route => selections.push(route), ctx: { sessions: { flush: async () => {} } } }
   const runtime = {
     profiles: { list: () => [profile], defaultModelFor: () => ({ model: 'fast-model', reasoningEffort: 'high', fast: true }), bind: async () => {}, binding: () => ({ profile }) },

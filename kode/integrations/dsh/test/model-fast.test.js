@@ -1,12 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createTestSession } from './session-fixture.js'
 import { appendFastPreference, cursorFastVariant, effectiveFast, fastPreference, fastProjection, fastServiceTier, withModelVariantFast } from '../src/model-fast.js'
 import { resolveDefaultSelection } from '../src/model-alias.js'
 
 test('Fast preferences are session-local, model-local and preserve explicit false', () => {
   let state = fastProjection.init()
-  const session = Session.create('fixture-fast-preferences')
+  const session = createTestSession('fixture-fast-preferences')
   const route = { provider: 'kode-agent-codex', model: 'gpt-fixture' }
   for (const fast of [true, false]) {
     const seq = appendFastPreference(session, route, fast, 'priority')
@@ -53,9 +53,9 @@ test('default model resolution validates effort and handles both Fast transports
 })
 
 test('Fast preference records can be restored by the released session reader', () => {
-  const session = Session.create('fixture-fast-reader')
+  const session = createTestSession('fixture-fast-reader')
   appendFastPreference(session, { provider: 'fixture', model: 'fixture' }, true)
   const events = session.snapshotEvents()
   assert.equal(events[0].ignorable, true)
-  assert.doesNotThrow(() => Session.create(session.id, events, session.header, 0))
+  assert.doesNotThrow(() => createTestSession(session.id, events, session.header, 0))
 })

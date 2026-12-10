@@ -14,7 +14,9 @@ for(const name of ['--home','--url','--token-file','--runtime-modules'])if(!args
 const home=option('--home'),modules=option('--runtime-modules'),apply=args.includes('--apply')
 const require=createRequire(join(modules,'@deepseek-ai/dsh-session-persistence-jsonl/package.json'))
 const {tryLockExclusive}=await import(pathToFileURL(require.resolve('@deepseek-ai/node-addon-system/flock')))
-const {Session,KNOWN_SESSION_EVENT_TYPES}=await import(pathToFileURL(join(modules,'@deepseek-ai/dsh-session/lib/index.js')))
+const {KNOWN_SESSION_EVENT_TYPES,checkSessionLog}=await import(pathToFileURL(join(modules,'@deepseek-ai/dsh-session/lib/index.js')))
+const {ArraySessionData}=await import(pathToFileURL(join(modules,'@deepseek-ai/dsh-session-data/lib/index.js')))
+const {Session}=await import(pathToFileURL(join(modules,'@deepseek-ai/dsh-session-store/lib/index.js')))
 const {assertReleasedV4Relationships}=await import(pathToFileURL(join(modules,'@deepseek-ai/dsh-session-format-v3-to-v4/lib/index.js')))
 const client=new BackendClient(option('--url'),(await readFile(option('--token-file'),'utf8')).trim())
 const index=(await client.call('/api/v1/messaging/workbench/documents/session-index')).value
@@ -60,7 +62,7 @@ for(const [id,record] of Object.entries(index?.imports??{})){
  }))
  repaired.push({type:'plugin:kode/history-repaired',seq:repaired.length,time:Date.now(),ignorable:true,data:{formatVersion:3,oldEventCount:events.length,source:'native-cli'}})
  assertReleasedV4Relationships({header,inheritedEventCount:0,events:repaired},KNOWN_SESSION_EVENT_TYPES)
- Session.create(id,repaired,header,0)
+ Session.fromData(new ArraySessionData(checkSessionLog(id,header,repaired,0,'snapshot')),{mode:'create'})
  console.log(id,apply?'repair':'would repair',`history=${seed.length} events, retained live=${suffix.length}, tools=${repaired.filter(event=>event.type==='tool/call').length}`)
  if(!apply)continue
  const lease=await open(join(directory,'session.lock'),'r+')

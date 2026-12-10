@@ -57,9 +57,12 @@ test('wrapper auth status is read-only and returns only a tri-state', async () =
 test('agy probes account usage on the selected Host and distinguishes auth from service failures', async () => {
   const results = [
     { stdout: '{"status":"SUCCESS","command":{"name":"usage","data":{"private":"hidden"}}}', expected: 'signed-in' },
+    { stdout: '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}', expected: 'signed-in' },
     { stderr: 'Please sign in to view account usage', code: 1, expected: 'signed-out' },
-    { stderr: 'network unavailable', code: 1, expected: 'unknown' },
+    { stderr: 'Error: Please sign in to view available models. Launch the CLI without arguments to sign in.', code: 1, expected: 'signed-out' },
+    { stderr: 'Error: network timeout', code: 1, expected: 'unknown' },
     { stdout: '{"status":"SUCCESS","command":{"name":"models","data":{}}}', expected: 'unknown' },
+    { stdout: '{"status":"ERROR","command":{"name":"usage"}}', expected: 'unknown' },
   ]
   for (const { stdout, stderr, code = 0, expected } of results) {
     const profile = { id: 'agy-profile', executable: 'agy', env: { PATH: '/fixture/bin', HOME: '/fixture/home' } }
@@ -136,12 +139,13 @@ test('Codex generic server errors and MCP sign-in errors do not summon a CLI dia
 
 test('a login error from the active CLI reaches the native DSH session record', async () => {
   const { Context } = await import('@deepseek-ai/cordis')
-  const { default: Sessions } = await import('@deepseek-ai/dsh-session')
+  const { default: Sessions } = await import('@deepseek-ai/dsh-session-store')
   const { default: Projections } = await import('@deepseek-ai/dsh-session-projection')
+  const { prepareTestSession } = await import('./session-fixture.js')
   const { AgentRuntimeAdapter, profileRoute } = await import('../src/agent-runtime.js')
   const ctx = new Context()
   const projections = await ctx.plugin(Projections), sessions = await ctx.plugin(Sessions)
-  const session = ctx.sessions.prepare('needs-cli-login')
+  const session = prepareTestSession(ctx.sessions, 'needs-cli-login')
   const leave = ctx.sessions.enter(session)
   ctx.sessions.announce(session)
   const profile = { id: 'remote-account', name: 'Remote', type: 'cursor' }

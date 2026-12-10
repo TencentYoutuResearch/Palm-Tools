@@ -459,8 +459,6 @@
       h(FilteredSubagentCatalog, { ...props, native }), h(NativeSubagentRows, props)))
     wrapSlot(ctx, 'conversation.session.panel.section.actions', entry => entry.options.key === 'subagents',
       native => props => h(FilteredSubagentCatalog, { ...props, native }))
-    wrapSlot(ctx, 'conversation.session.panel.indicator', entry => entry.options.id === 'subagents.running',
-      native => props => h(FilteredSubagentCatalog, { ...props, native }))
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-handoff-dialog', inject: () => ({ sessions: ctx.sessions }) }, HandoffOverlay))
     ctx.slots.inject('conversation.session.header.actions', function* () {
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-native-subagents', order: -110, inject: session }, legacyHeader(NativeSubagentActivity))
