@@ -190,9 +190,17 @@
       const decorate = (controller, sessionId, actx) => {
         if (adapted.has(controller)) return controller
         const track = methodOf(controller, 'track')
-        let previous = null, dollar = false
+        let previous = null, dollar = false, lastContent = null, lastCaret = null
         const wrapper = function(draft, caret, guard, draftRev) {
           if (!active) return track.call(this, draft, caret, guard, draftRev)
+          // Caret-only commits (→/←) must not reseed our launcher: native
+          // track already cleared it, so toggleSource would reopen/refresh the
+          // $ menu with stale items and extra rows every time the caret moves.
+          const content = `${draftRev}:${draft}`
+          if (content === lastContent && caret === lastCaret) return
+          const caretOnly = content === lastContent
+          lastContent = content; lastCaret = caret
+          if (caretOnly) return track.call(this, draft, caret, guard, draftRev)
           const profile = directory(sessionId).getSnapshot().data?.currentProfile
           const match = guard.tier === 'plain' && (!profile || profile.type === 'codex' || profile.protocol === 'codex') && /(?:^|\s)\$([a-zA-Z0-9_:-]*)$/.exec(draft.slice(0, caret))
           if (!match) { if (dollar) controller.dismiss(); dollar = false; previous = null; return track.call(this, draft, caret, guard, draftRev) }

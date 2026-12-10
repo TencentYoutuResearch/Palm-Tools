@@ -20,7 +20,7 @@
     live.current = { nodes, sessionId: props.sessionId, inputActions: props.inputActions }
     const recall = useMemo(() => {
       if (!keyboard) return undefined
-      const state = { nav: null, peak: keyboard.snapshot?.draft ?? '', arrow: null }
+      const state = { nav: null, peak: keyboard.snapshot?.draft ?? '', arrow: null, rightGuard: null }
       const label = () => {
         const root = keyboard.editor?.getRootElement?.(), text = composerRecallLabel(state.nav)
         if (text) root?.setAttribute('aria-description', text); else root?.removeAttribute('aria-description')
@@ -29,6 +29,7 @@
         const verdict = keyboard.arbitrate(key, composing), event = state.arrow
         state.arrow = null
         if (verdict !== 'pass' || composing || !event || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return verdict
+        if (key !== 'up' && key !== 'down') return verdict
         const input = keyboard.snapshot, draft = input?.draft ?? ''
         if (input?.phase !== 'plain') return verdict
         const step = composerRecallStep(state.nav, key, draft, keyboard.caretSpan(),
@@ -64,10 +65,30 @@
       const editor = keyboard.editor
       // The keymap hands arbitrate the key name only; modifiers come from the keydown itself.
       const capture = event => {
-        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') recall.state.arrow = editor?.getRootElement?.()?.contains(event.target) ? event : null
+        const root = editor?.getRootElement?.()
+        const inEditor = Boolean(root?.contains?.(event.target))
+        // Clear on every other key; a stale up/down event could otherwise make
+        // a later arbitrate recall history into the draft (e.g. after →).
+        recall.state.arrow = inEditor && (event.key === 'ArrowUp' || event.key === 'ArrowDown') ? event : null
+        // A bare right arrow only moves the caret. If Lexical's DOM
+        // reconciliation (ghost hint, chip release) turns that into text,
+        // restore the draft; IME composition and Cmd/Ctrl+Right keep their text.
+        if (event.key === 'ArrowRight' && inEditor && !event.isComposing && !event.metaKey && !event.ctrlKey
+          && !event.altKey && !root?.hasAttribute?.('data-composer-composing')) {
+          const guard = { draft: keyboard.snapshot?.draft ?? '' }
+          recall.state.rightGuard = guard
+          setTimeout(() => { if (recall.state.rightGuard === guard) recall.state.rightGuard = null }, 0)
+        }
       }
       document.addEventListener('keydown', capture, true)
-      const unregister = editor?.registerUpdateListener?.(() => queueMicrotask(recall.observe))
+      const unregister = editor?.registerUpdateListener?.(() => queueMicrotask(() => {
+        const guard = recall.state.rightGuard
+        if (guard) {
+          recall.state.rightGuard = null
+          if ((keyboard.snapshot?.draft ?? '') !== guard.draft) live.current.inputActions?.setDraft(guard.draft)
+        }
+        recall.observe()
+      }))
       return () => { document.removeEventListener('keydown', capture, true); unregister?.() }
     }, [recall])
     return h(native, { ...props, keyboard: recall?.keyboard ?? keyboard })

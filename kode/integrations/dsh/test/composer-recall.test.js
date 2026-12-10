@@ -12,7 +12,8 @@ function memoryStorage() {
 }
 function load(storage = memoryStorage()) {
   const scope = { sessionStorage: storage, queueMicrotask: fn => fn(), Proxy, Reflect, document: { addEventListener() {}, removeEventListener() {} },
-    h: (type, props) => ({ type, props }), useRef: () => ({}), useMemo: fn => fn(), useEffect: () => {} }
+    h: (type, props) => ({ type, props }), useRef: () => ({}), useMemo: fn => fn(), useEffect: () => {},
+    setTimeout: () => 0 }
   vm.runInNewContext(helpers + component, scope)
   return scope
 }
@@ -112,4 +113,43 @@ test('the inert composer renders without a keyboard', () => {
   const view = load().ComposerRecall({ native: 'bar', sessionId: 's1' })
   assert.equal(view.type, 'bar')
   assert.equal(view.props.keyboard, undefined)
+})
+
+
+test('a right arrow clears stale recall state and restores a draft changed by caret-only reconciliation', () => {
+  const storage = memoryStorage(), listeners = {}, updates = [], drafts = []
+  const scope = load(storage)
+  scope.document = { addEventListener: (type, fn) => { listeners[type] = fn }, removeEventListener() {} }
+  scope.useEffect = fn => fn()
+  const root = { contains: () => true, setAttribute() {}, removeAttribute() {}, hasAttribute: () => false }
+  const keyboard = {
+    snapshot: { phase: 'plain', draft: 'draft' }, caretSpan: () => ({ start: 5, end: 5 }),
+    editor: { getRootElement: () => root, registerUpdateListener: fn => { updates.push(fn); return () => {} } },
+    arbitrate: () => 'pass', submit() {}, steerQueue() {},
+  }
+  const view = scope.ComposerRecall({ native: 'bar', keyboard, sessionId: 's1',
+    inputActions: { setDraft: text => drafts.push(text) },
+    useChat: select => select({ nodes: { values: () => [user('earlier', 1)] } }) })
+  const wrapped = view.props.keyboard
+  // ↑ leaves a captured event; a following → must clear it.
+  listeners.keydown({ key: 'ArrowUp', target: root })
+  listeners.keydown({ key: 'ArrowRight', target: root })
+  assert.equal(wrapped.arbitrate('up', false), 'pass', 'no recall without its own keydown')
+  assert.equal(wrapped.arbitrate('enter', false), 'pass', 'non-arrow arbitration never recalls')
+  assert.deepEqual(drafts, [])
+  // Lexical DOM reconciliation inserting text on → is undone.
+  keyboard.snapshot = { phase: 'plain', draft: 'draft + ghost hint' }
+  updates.forEach(fn => fn())
+  assert.deepEqual(drafts, ['draft'])
+  // A second → with unchanged text must not rewrite anything.
+  drafts.length = 0
+  listeners.keydown({ key: 'ArrowRight', target: root })
+  updates.forEach(fn => fn())
+  assert.deepEqual(drafts, [])
+  // IME and Cmd+Right keep their text; no guard is armed.
+  listeners.keydown({ key: 'ArrowRight', target: root, isComposing: true })
+  listeners.keydown({ key: 'ArrowRight', target: root, metaKey: true })
+  keyboard.snapshot = { phase: 'plain', draft: 'committed text' }
+  updates.forEach(fn => fn())
+  assert.deepEqual(drafts, [])
 })

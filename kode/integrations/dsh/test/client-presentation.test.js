@@ -3419,3 +3419,26 @@ test('git diff preview keeps its scroll position while the status refreshes', ()
   assert.equal(other.props.ref.current.scrollTop, 0, 'a new file starts at the top')
   assert.ok(findNode(other, node => node.props?.className === 'kode-git-diff-pre'))
 })
+
+
+test('$ menu follows caret-only commits with the native track but never reseeds the launcher', async () => {
+  const calls = [], sources = []
+  const controller = { track(...args) { calls.push(['track', ...args]) }, toggleSource(name, hit) { calls.push(['toggle', name, hit]) }, dismiss() { calls.push(['dismiss']) } }
+  const input = { sessionOf: () => controller, registerSource: source => { sources.push(source); return () => sources.splice(sources.indexOf(source), 1) } }
+  const commands = { candidates: async () => [] }
+  const sessions = { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) }, sessionOf: () => ({ sessionId: 'example' }) }
+  const c = client(undefined, { skillFixtures: [] }, { inputTriggers: input, commandUi: commands, sessions, remote: { commands: { list: async () => ({ ok: true, value: { commands: [] } }) } } })
+  const active = input.sessionOf({})
+  active.track('$doc', 4, { tier: 'plain' }, 1)
+  assert.equal(calls.at(-1)[0], 'toggle')
+  calls.length = 0
+  // ArrowRight: same draft and revision, caret moved.
+  active.track('$doc', 3, { tier: 'plain' }, 1)
+  assert.deepEqual(calls.map(call => call[0]), ['track'], 'caret movement keeps native tracking, no launcher reseed')
+  calls.length = 0
+  active.track('$doc', 3, { tier: 'plain' }, 1)
+  assert.deepEqual(calls, [], 'an identical commit does nothing')
+  active.track('$docx', 5, { tier: 'plain' }, 2)
+  assert.equal(calls.at(-1)[0], 'toggle', 'a real content change still refreshes the menu')
+  for (const dispose of c.disposers) dispose()
+})
