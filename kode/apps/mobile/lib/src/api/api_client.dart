@@ -18,6 +18,7 @@ import 'package:web_socket_channel/io.dart';
 
 import '../protocol/attachments.dart';
 import '../protocol/bot_tasks.dart';
+import '../protocol/bot_roster.dart';
 import '../protocol/memory.dart';
 import '../protocol/protocol.dart';
 import '../protocol/session_setup.dart';
@@ -611,6 +612,18 @@ class ApiClient {
     final resp = await _get('/api/v1/messaging/workbench/watches');
     _check(resp);
     return BotBoard.fromJson(resp.data as Map<String, dynamic>);
+  }
+
+  /// 伙伴名册:`GET /api/v1/messaging/workbench/bots`。响应里除 `bots` 外还有
+  /// 桌面侧扩展键,只解析名字 / 头像 / tagline 等展示所需的字段。
+  Future<BotRoster> getBotRoster() async {
+    final resp = await _get('/api/v1/messaging/workbench/bots');
+    _check(resp);
+    return BotRoster.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
   }
 
   /// 只取任务列表的轻量端点 `GET /api/v1/messaging/workbench/bot-tasks`。
