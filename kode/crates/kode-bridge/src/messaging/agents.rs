@@ -278,6 +278,15 @@ fn catalog_value(value: &Value) -> Result<Catalog> {
             continue;
         };
         if backends.contains_key(kind) {
+            // The CLI-type row was probed once at first start; a host whose
+            // first start had a bare PATH marked it unavailable for good. The
+            // enabled built-in twin is the live probe, so adopt its launch.
+            if let Some(twin) = backends.get(key).filter(|twin| twin.is_enabled()).cloned() {
+                if let Some(row) = backends.get_mut(kind).filter(|row| !row.is_enabled()) {
+                    row.command = twin.command;
+                    row.enabled = Some(true);
+                }
+            }
             backends.remove(key);
             names.remove(key);
             read_only.remove(key);
@@ -667,6 +676,26 @@ mod tests {
         // Without a native twin the built-in stays the only entry for its CLI.
         assert!(catalog.backends.contains_key("builtin-cursor"));
         assert_eq!(catalog.canonical_key("builtin-cursor"), "builtin-cursor");
+    }
+
+    #[test]
+    fn enabled_builtin_twin_revives_a_stale_disabled_native_row() {
+        let mut stale = kode_core::Config::default().backends["codebuddy"].clone();
+        stale.enabled = Some(false);
+        let mut live = stale.clone();
+        live.command = "/home/example/.local/bin/codebuddy".into();
+        live.enabled = Some(true);
+        let value = json!({
+            "profiles": [{"id":"builtin-codebuddy","type":"codebuddy","name":"CodeBuddy","origin":"builtin"}],
+            "desktop_ids": {"builtin-codebuddy":"builtin-codebuddy"},
+            "desktop_backends": {"builtin-codebuddy":live,"codebuddy":stale},
+            "bindings": {},
+        });
+        let catalog = catalog_value(&value).unwrap();
+        let row = &catalog.backends["codebuddy"];
+        assert!(row.is_enabled());
+        assert_eq!(row.command, "/home/example/.local/bin/codebuddy");
+        assert_eq!(catalog.canonical_key("builtin-codebuddy"), "codebuddy");
     }
 
     fn host() -> (tempfile::TempDir, Arc<crate::Ctx>, Arc<Hub>) {
