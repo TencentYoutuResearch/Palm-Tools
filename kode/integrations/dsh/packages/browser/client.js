@@ -309,11 +309,12 @@ async function listen(sidebar, pages, selection) {
 }
 function installSidebarBrowserAgent(ctx, parseAddress) {
   const pages = /* @__PURE__ */ new Map();
-  let activeTransport;
-  ctx.inject(["uiSession", "kodeTransport"], (scope) => scope.effect(() => {
+  let activeTransport, resync;
+  ctx.inject(["uiSession", "uiSession.sessionStatus", "kodeTransport"], (scope) => scope.effect(() => {
     const { kodeTransport: transport } = scope;
     const current = scope.uiSession?.adapter?.current;
     if (!current || !transport) return;
+    const statusStore = scope.uiSession?.sessionStatus;
     activeTransport = transport;
     let selection;
     const clear = () => {
@@ -324,10 +325,17 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       void send(active, "release", {}, AbortSignal.timeout(5e3)).catch(() => {
       });
     };
+    const needsPoll = (sessionId) => {
+      if (!statusStore?.getSnapshot) return true;
+      if (pages.get(sessionId)?.size) return true;
+      const state = statusStore.getSnapshot()?.get?.(sessionId);
+      return Boolean(state?.running);
+    };
     const sync = () => {
       const host = transport.current;
       const browserVisible = document.visibilityState === "visible" && !transport.getSnapshot().switching;
-      const sessionId = browserVisible ? current.getSnapshot().key : void 0;
+      const candidate = browserVisible ? current.getSnapshot().key : void 0;
+      const sessionId = candidate && needsPoll(candidate) ? candidate : void 0;
       if (sessionId && selection?.sessionId === sessionId && selection.host === host) return;
       clear();
       if (!sessionId) return;
@@ -335,12 +343,16 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       selection = { controller, signal: controller.signal, clientId: crypto.randomUUID(), sessionId, host, transport, parseAddress };
       void listen(ctx.sidebarRight, pages, selection);
     };
+    resync = sync;
     const stopSession = current.subscribe(sync);
+    const stopStatus = statusStore?.subscribe?.(sync);
     const stopHost = transport.subscribe(sync);
     document.addEventListener("visibilitychange", sync);
     sync();
     return () => {
+      if (resync === sync) resync = void 0;
       stopSession();
+      stopStatus?.();
       stopHost();
       document.removeEventListener("visibilitychange", sync);
       clear();
@@ -353,10 +365,12 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
     if (!tabs) pages.set(sessionId, tabs = /* @__PURE__ */ new Map());
     const entry = { page, host: activeTransport?.current ?? "local" };
     tabs.set(tabId, entry);
+    resync?.();
     signal.addEventListener("abort", () => {
       if (tabs.get(tabId) !== entry) return;
       tabs.delete(tabId);
       if (!tabs.size) pages.delete(sessionId);
+      resync?.();
     }, { once: true });
     return page;
   };

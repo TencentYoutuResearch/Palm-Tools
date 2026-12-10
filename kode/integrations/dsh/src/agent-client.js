@@ -59,16 +59,23 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       if (!scope.kodeTransport) return
       transport = scope.kodeTransport
       scope.effect(() => {
-        let events
+        const onRuntimeChange = host => {
+          for (const [key, store] of stores) if (key.startsWith(`${host}:`)) store.refreshIfObserved()
+          void refreshWorkspaceDirectory()
+        }
+        const notifications = ctx.get?.('kodeNotifications') ?? ctx.kodeNotifications
+        let events, stopRuntimes
         const connect = () => {
-          events?.close()
+          events?.close(); events = undefined
+          if (stopRuntimes) return
+          if (typeof notifications?.onRuntimesChanged === 'function') {
+            stopRuntimes = notifications.onRuntimesChanged(host => { if (host === transport?.current) onRuntimeChange(host) })
+            return
+          }
           if (typeof EventSource === 'undefined') return
           const host = transport.current
           events = new EventSource(transport.path(`${API}/runtimes`))
-          events.onmessage = event => {
-            for (const [key, store] of stores) if (key.startsWith(`${host}:`)) store.refreshIfObserved()
-            void refreshWorkspaceDirectory()
-          }
+          events.onmessage = () => onRuntimeChange(host)
         }
         let current = transport.current
         const unsubscribe = transport.subscribe(() => {
@@ -78,7 +85,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           void refreshWorkspaceDirectory(); refreshProjectHostReaders()
         })
         connect()
-        return () => { events?.close(); unsubscribe(); transport = undefined }
+        return () => { events?.close(); stopRuntimes?.(); unsubscribe(); transport = undefined }
       }, 'kode.transport-binding')
     })
     ctx.slots.inject('conversation.input.activity', () => {

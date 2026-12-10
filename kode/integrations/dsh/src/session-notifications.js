@@ -46,6 +46,13 @@ export function registerSessionNotifications(ctx, { waitMs = 250 } = {}) {
       const event = finished.get(agent); finished.delete(agent)
       if (event && root(agent) && !agent.inbox.nextTurn.length && !agent.inbox.nextStep.length) publish({ kind: 'completed', sessionId: agent.id, title: title(agent), key: `${agent.id}:${event.seq}` })
     }),
+    ctx.on('kode/runtimes-changed', () => {
+      if (closed) return
+      const payload = `data: ${JSON.stringify({ kind: 'runtimes-changed' })}\n\n`
+      for (const res of streams) {
+        try { if (!res.write(payload)) res.end() } catch { streams.delete(res); res.end() }
+      }
+    }),
   ]
   for (const [event, kind] of [['user-questions/request', 'question'], ['approval/request', 'approval']]) {
     disposers.push(ctx.on(event, async (request, next) => {

@@ -3,6 +3,7 @@ import { createDeliveryTracker, deliveryInputId, DeliveryEvidenceUnavailable } f
 import { eventPage, isKodeNotice, messagePage, messageTitleParameter, relayInput, replyMessageTitle, sessionAssignmentTitle } from './message-pages.js'
 import { retainClientBatches } from './client-asset-retention.js'
 import { installConfigEditorCompat } from './config-editor-compat.js'
+import { installPluginMetaCache } from './plugin-meta-cache.js'
 import { randomUUID, createHash } from 'node:crypto'
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -10,7 +11,7 @@ import { homedir } from 'node:os'
 import { BackendClient } from './backend-client.js'
 import { connectBackend } from './service-launcher.js'
 import { searchSessions } from './session-search.js'
-import { installAgentRuntime } from './agent-runtime.js'
+import { installAgentRuntime, profileRoute } from './agent-runtime.js'
 import { prepareRuntimeConfig } from './bundle-runtime.js'
 import { registerIntegrationApi, memoryTools } from './integration-api.js'
 import { registerDelegationRolesApi } from './delegation-roles.js'
@@ -82,6 +83,9 @@ export async function apply(ctx, config = {}) {
   }
   const stateFile = runtimeConfig.stateFile ?? join(homedir(), '.config', 'kode', `dsh-${node.node_id}.json`)
   const stateDir = dirname(stateFile)
+  ctx.inject?.(['pluginPackages'], scope => scope.effect(() => installPluginMetaCache(scope.pluginPackages, {
+    ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-plugin-meta-cache.json') } : {}),
+  }), 'kode.plugin-meta-cache'))
   const wecom = runtimeConfig.wecomBridge === false ? null : new WeComBridge(admin, { logger: ctx.logger, storageFile: join(stateDir, 'dsh-wecom-bridge.json') })
   if (wecom) {
     void wecom.start().catch(error => ctx.logger?.warn?.('WeCom bridge start failed: %s', error.message))
@@ -146,8 +150,8 @@ export async function apply(ctx, config = {}) {
       }),
     }), 'kode.review-dismiss'))
     webCtx.effect(() => registerReviewStatusApi(webCtx), 'kode.review-status-api')
-    webCtx.effect(() => registerModelUsageApi(webCtx, admin), 'kode.model-usage-api')
-    webCtx.effect(() => registerModelQuotaApi(webCtx, admin), 'kode.model-quota-api')
+    webCtx.effect(() => registerModelUsageApi(webCtx, admin, { ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-usage-cache.json') } : {}) }), 'kode.model-usage-api')
+    webCtx.effect(() => registerModelQuotaApi(webCtx, admin, { warm: Boolean(runtimeConfig.sharedBackendState), ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-quota-cache.json') } : {}) }), 'kode.model-quota-api')
     webCtx.effect(() => registerSessionNotifications(webCtx), 'kode.session-notifications')
     webCtx.effect(() => registerNotificationSettings(webCtx), 'kode.notification-settings')
     webCtx.effect(() => registerSharedSessionApi(webCtx, admin), 'kode.shared-session-api')
@@ -622,7 +626,10 @@ export async function apply(ctx, config = {}) {
     await Promise.allSettled(entries.map(async entry => { await Promise.allSettled([entry.task, entry.controlTask]); await entry.client.call(`${PREFIX}sessions/${encodeURIComponent(entry.agent.id)}/offline`, {}) }))
     await saving
   }, 'kode.lifetime')
-  ctx.on('agent/created', async ({ agent }) => { await install(agent) })
+  const safeInstall = agent => install(agent).catch(error => {
+    if (!stop.signal.aborted) ctx.logger?.warn?.('Kode session messaging install failed for %s: %s', agent.id, error.message)
+  })
+  ctx.on('agent/created', async ({ agent }) => { await safeInstall(agent) })
   ctx.on('agent/disposed', ({ agent }) => {
     const entry = active.get(agent.id)
     if (!entry || entry.agent !== agent) return
@@ -630,16 +637,31 @@ export async function apply(ctx, config = {}) {
     for (const dispose of entry.tools) dispose()
     void entry.client.call(`${PREFIX}sessions/${encodeURIComponent(agent.id)}/offline`, {}).catch(() => {})
   })
-  for (const agent of ctx.agents.list()) await install(agent)
+  for (const agent of ctx.agents.list()) await safeInstall(agent)
   // Runtime profiles are independent from messaging; the Kode factory drives native protocols.
   // Minimal/headless Hosts may omit the model and Web capabilities entirely.
   if (runtimeConfig.agentRuntime !== false && ctx.inject) ctx.inject(['llm', 'sessionProjections'], async runtimeCtx => {
-    const service = await installAgentRuntime(runtimeCtx, { ...runtimeConfig, backendClient: admin, agentProfilesFile: runtimeConfig.agentProfilesFile ?? join(dirname(stateFile), `agents-${node.node_id}.json`) }).catch(error => { console.error('Kode Agent runtime initialization failed:', error.stack); throw error })
+    const service = await installAgentRuntime(runtimeCtx, { ...runtimeConfig, backendClient: admin, agentProfilesFile: runtimeConfig.agentProfilesFile ?? join(dirname(stateFile), `agents-${node.node_id}.json`), ...(runtimeConfig.sharedBackendState ? { modelCatalogCacheFile: join(stateDir, 'dsh-model-catalog-cache.json') } : {}) }).catch(error => { console.error('Kode Agent runtime initialization failed:', error.stack); throw error })
     const hub = new ExtensionHub(admin)
     service.adapter.extensionRevision = async () => (await hub.read()).revision
     const resolveProfile = service.adapter.resolveProfile
     service.adapter.resolveProfile = async (profile, agent) => hub.nativeProfile(await resolveProfile(profile, agent))
     runtimeReady = true
+    if (runtimeConfig.sharedBackendState) {
+      runtimeCtx.effect(() => {
+        let stopped = false
+        const timer = setTimeout(() => {
+          if (stopped) return
+          const profile = service.profiles.usesSharedRegistry
+            ? service.profiles.defaultLaunchProfile?.()
+            : service.profiles.list?.().find(p => p.id === service.profiles.defaultProfileId)
+          if (!profile || profile.type === 'dsh' || !service.hasRuntime?.(profile.type)) return
+          void service.adapter.listModels?.(profileRoute(profile.id), profile, service.profiles.defaultModelFor?.(profile.id)?.model ?? profile.defaultModel).catch(() => {})
+        }, 3000)
+        timer.unref?.()
+        return () => { stopped = true; clearTimeout(timer) }
+      }, 'kode.agent-model-warmup')
+    }
     runtimeCtx.inject(['webServer', 'connection', 'agentDefaultModel'], async webCtx => {
       const { registerAgentApi } = await import('./agent-api.js')
       webCtx.effect(() => registerAgentHubApi(webCtx, { hub, backend: admin, service }), 'kode.agent-hub-api')

@@ -1082,3 +1082,36 @@ test('native child observations persist balanced read-only cards without fake DS
     }
   } finally { await h.fiber.dispose(); await adapter.close(); await rm(root, { recursive: true, force: true }) }
 })
+
+test('native resume preserves original error when synchronous preload disposer runs on failure', async () => {
+  const h = await host({ closeSession: async () => {} })
+  try {
+    const { agent, dispose } = await h.ctx.agents.create(options)
+    await dispose()
+    const veto = h.ctx.on('agent/created', async () => { throw new Error('boom from listener') })
+    try {
+      await assert.rejects(
+        () => h.ctx.agents.resume({ resumeSessionId: agent.id, agentOptions: options.agentOptions }),
+        /boom from listener/,
+      )
+    } finally { veto() }
+  } finally { await h.fiber.dispose() }
+})
+
+test('native adapter omits streaming token deltas from persisted native-event records', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-native-delta-filter-'))
+  const h = await host({ closeSession: async () => {} })
+  const recorded = []
+  const profiles = await new AgentProfiles(join(root, 'profiles.json')).open([{ id: 'fixture', name: 'Fixture', type: 'codex', executable: process.execPath, args: [fileURLToPath(new URL('./fixture-codex-server.js', import.meta.url))] }])
+  const adapter = new AgentRuntimeAdapter(h.ctx, profiles, { recordNative: (_session, data) => recorded.push(data.event?.method) })
+  Object.assign(h.ctx.kodeAgents, { profiles, adapter, recordBinding() {} })
+  try {
+    const { agent } = await h.ctx.agents.create({ ...options, meta: { cwd: root } })
+    agent.followup(message('deltas', 'hello')); await agent.whenIdle()
+    assert.ok(recorded.includes('turn/started'), 'turn lifecycle events stay persisted')
+    assert.ok(recorded.includes('turn/completed'), 'turn completion stays persisted')
+    assert.ok(!recorded.includes('item/agentMessage/delta'), 'agentMessage deltas must not bloat durable logs')
+    assert.ok(!recorded.includes('item/reasoning/summaryTextDelta'), 'reasoning summary deltas must not bloat durable logs')
+    assert.ok(!recorded.includes('item/reasoning/textDelta'), 'reasoning text deltas must not bloat durable logs')
+  } finally { await h.fiber.dispose(); await adapter.close(); await rm(root, { recursive: true, force: true }) }
+})

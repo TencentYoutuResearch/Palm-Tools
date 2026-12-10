@@ -110,8 +110,9 @@
                     publish({ data: metadata, error: '' })
                     if (typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-metadata-loaded' : 'default-agent-metadata-loaded')
                   } else if (ticket === revision) {
-                    // Older hosts ignore the query and already return full data.
+                    // Older hosts or warm local caches already return full data.
                     publish({ data: metadata, error: '' })
+                    if (typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-model-loaded' : 'default-agent-model-loaded')
                     break
                   }
                 }

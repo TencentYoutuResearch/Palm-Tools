@@ -15,6 +15,7 @@ import { acpToolItem } from './native-tools.js'
 import { resolveAdvertisedModel } from './model-alias.js'
 import { modeAllowed } from './native-commands.js'
 import { ensureCursorAcpSession, ensureCursorCliChat } from './cursor-storage.js'
+import { findExecutable } from './agent-defaults.js'
 
 const flattenOptions = options => (options ?? []).flatMap(o => o.options ?? [o])
 const effortOption = state => state?.configOptions?.find(option => option.type === 'select' && (option.category === 'thought_level' || /(?:^|[_-])effort(?:$|[_-])/i.test(option.id)))
@@ -43,6 +44,9 @@ export class AcpSession {
   }
   async launch() {
     if (this.profile.type === 'claude') {
+      if (!await findExecutable(this.profile.executable, this.profile.env?.PATH ?? process.env.PATH ?? '', this.cwd)) {
+        throw new Error(`Executable not found: ${this.profile.executable}`)
+      }
       this.launchRoot = await mkdtemp(join(tmpdir(), 'kode-claude-launch-'))
       const launcher = join(this.launchRoot, 'cli.mjs')
       // The upstream bridge accepts a configurable Claude executable. This tiny

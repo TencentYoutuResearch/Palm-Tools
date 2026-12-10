@@ -180,9 +180,9 @@ export class NativeAgentFactory {
       await releasePreload()
       return await this.attachData(owner, owned, { ...options, mode: resume ? 'restore' : 'create' })
     } catch (error) {
-      await handle?.close().catch(() => {})
-      await data?.close().catch(() => {})
-      await releasePreload().catch(() => {})
+      await Promise.resolve().then(() => handle?.close?.()).catch(() => {})
+      await Promise.resolve().then(() => data?.close?.()).catch(() => {})
+      await Promise.resolve().then(() => releasePreload()).catch(() => {})
       throw error
     }
   }

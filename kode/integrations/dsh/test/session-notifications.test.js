@@ -202,3 +202,22 @@ test('Desktop uses the native carrier, reports failures and routes native clicks
   effects.forEach(fn => fn())
   assert.equal(disposed, true)
 })
+
+test('runtimes-changed events multiplex over the notification SSE stream without replaying on fresh connections', () => {
+  const h = host(), stream = h.open()
+  try {
+    h.ctx.emit('kode/runtimes-changed')
+    assert.deepEqual(stream.rows(), [{ kind: 'runtimes-changed' }])
+    assert.equal(h.open().rows().length, 0)
+  } finally { h.dispose() }
+  const b = browser(), seen = []
+  try {
+    const off = b.service.onRuntimesChanged(name => seen.push(name))
+    b.events[0].onmessage({ data: JSON.stringify({ kind: 'runtimes-changed' }) })
+    assert.deepEqual(seen, ['local'])
+    assert.equal(b.notifications.length, 0)
+    off()
+    b.events[0].onmessage({ data: JSON.stringify({ kind: 'runtimes-changed' }) })
+    assert.deepEqual(seen, ['local'])
+  } finally { b.dispose() }
+})
