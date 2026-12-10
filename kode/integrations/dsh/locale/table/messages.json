@@ -5377,6 +5377,38 @@
       "pt": "Sessão concluiu um turno",
       "ru": "Ход сессии завершён"
     },
+    "自动清理会话": {
+      "en": "Automatically archive delegated sessions",
+      "ja": "委任したセッションの自動アーカイブ"
+    },
+    "更新 Kode 服务后即可设置。": {
+      "en": "Update the Kode service to change this setting.",
+      "ja": "設定を変更するには Kode サービスを更新してください。"
+    },
+    "委派触发规则": {
+      "en": "Delegation trigger rule",
+      "ja": "委任の開始ルール"
+    },
+    "编辑委派触发规则": {
+      "en": "Edit delegation trigger rule",
+      "ja": "委任の開始ルールを編集"
+    },
+    "正在读取委派触发规则": {
+      "en": "Loading delegation trigger rule",
+      "ja": "委任の開始ルールを読み込み中"
+    },
+    "决定何时按职责委派。保存后，新任务和运行中插入的用户指令都会使用新规则。": {
+      "en": "Controls when to delegate to a role. The saved rule applies to new tasks and instructions you add while a task is running.",
+      "ja": "役割に作業を委任する条件を設定します。保存したルールは、新しいタスクと実行中に追加した指示に適用されます。"
+    },
+    "用自然语言说明何时委派，以及哪些情况由当前会话处理。": {
+      "en": "Describe when to delegate and when the current session should handle the task itself.",
+      "ja": "作業を委任する条件と、現在のセッションで対応する条件を自然言語で記述します。"
+    },
+    "协作任务完成且本会话处理过回报后，自动归档空闲的协作会话。置顶会话会保留，归档后可从侧栏恢复。": {
+      "en": "Archive idle helper sessions after their work is complete and this conversation has processed their report. Pinned sessions stay visible. Restore archived sessions from the sidebar.",
+      "ja": "委任した作業の完了報告をこの会話が処理した後、待機中のセッションをアーカイブします。ピン留めしたセッションは対象外です。サイドバーから復元できます。"
+    },
     "会话行为": {
       "en": "Session behavior",
       "de": "Session-Verhalten",
@@ -14089,14 +14121,14 @@
       "ru": "{n} элементов можно очистить",
       "pt": "{n} itens para limpar"
     },
-    "用于 Agent 创建的会话 · 最多 {n} 词": {
-      "en": "For sessions created by Agent · up to {n} words",
-      "ja": "Agent が作成するセッション用 · 最大 {n} 語",
-      "es": "Para sesiones creadas por Agent · máximo {n} palabras",
-      "fr": "Pour les sessions créées par Agent · {n} mots maximum",
-      "de": "Für von Agent erstellte Sitzungen · maximal {n} Wörter",
-      "ru": "Для сеансов, созданных Agent · не более {n} слов",
-      "pt": "Para sessões criadas pelo Agent · até {n} palavras"
+    "用于新会话的 AI 命名 · 最多 {n} 词": {
+      "en": "AI naming for new sessions · up to {n} words",
+      "ja": "新規セッションの AI 命名 · 最大 {n} 語",
+      "es": "Nombres con IA para sesiones nuevas · máximo {n} palabras",
+      "fr": "Nommage par IA des nouvelles sessions · {n} mots maximum",
+      "de": "KI-Namen für neue Sitzungen · maximal {n} Wörter",
+      "ru": "Названия новых сеансов от ИИ · не более {n} слов",
+      "pt": "Nomes de novas sessões com IA · até {n} palavras"
     },
     "已自动复用本机全局配置（{source}），无需额外填写": {
       "en": "Reusing the machine-wide config ({source}); no additional input needed",
@@ -17085,6 +17117,39 @@
       "de": "Noch keine anderen Knoten; verbinde SSH, Direktverbindung oder Sync-Server zum Wechseln",
       "ru": "Других узлов пока нет; подключите SSH, прямое соединение или сервер синхронизации",
       "pt": "Ainda não há outros nós; conecte SSH, direto ou um servidor de sincronização para alternar"
+    },
+    "请更新并重新配对此 SSH 主机，以使用本机 Kode 的 Agent 配置。": {
+      "en": "Update and pair this SSH host again to use this computer's Kode Agent configuration."
+    },
+    "请求过大": {
+      "en": "Request too large"
+    },
+    "请先更新远端 Kode 插件，以支持按职责编排或指定推理强度。": {
+      "en": "Update the remote Kode plugin to delegate by role or select a reasoning effort."
+    },
+    "{label} 需为 {min}–{max} 之间的整数": {
+      "en": "{label} must be an integer between {min} and {max}"
+    },
+    "更多会话": {
+      "en": "More sessions"
+    },
+    "云端": {
+      "en": "Cloud"
+    },
+    "本机": {
+      "en": "This computer"
+    },
+    "更多远程会话": {
+      "en": "More remote sessions"
+    },
+    "全部会话": {
+      "en": "All sessions"
+    },
+    "远程会话": {
+      "en": "Remote sessions"
+    },
+    "· {n} 个子会话": {
+      "en": "· {n} child sessions"
     }
   }
 }

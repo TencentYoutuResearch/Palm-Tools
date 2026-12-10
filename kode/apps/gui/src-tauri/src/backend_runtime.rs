@@ -305,6 +305,7 @@ async fn execute_via_gui_bridge(
                 .post(format!("{base}/{path}"))
                 .json(payload)
         }
+        "archive_terminal_session" => client.post(format!("{base}/archive-idle")).json(payload),
         "delete" | "release" => client.delete(&base),
         "rename" => client.patch(&base).json(payload),
         _ => return None,

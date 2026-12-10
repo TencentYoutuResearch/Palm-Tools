@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {Context} from '@deepseek-ai/cordis'
-import Sessions from '@deepseek-ai/dsh-session'
+import Sessions from '@deepseek-ai/dsh-session-store'
+import { prepareTestSession } from './session-fixture.js'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Questions from '@deepseek-ai/dsh-user-questions'
 import {questionHeaderTools} from '../src/codex-async-question.js'
@@ -16,7 +17,7 @@ test('Codex continues; DSH keeps one answerable native card and forwards a late 
   const root=await mkdtemp(join(tmpdir(),'kode-questions-'))
   const ctx=new Context()
   const projections=await ctx.plugin(Projections), sessions=await ctx.plugin(Sessions)
-  const session=ctx.sessions.prepare('async-question')
+  const session=prepareTestSession(ctx.sessions, 'async-question')
   const detach=ctx.sessions.enter(session)
   ctx.sessions.announce(session)
   let reply

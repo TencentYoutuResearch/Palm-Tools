@@ -199,6 +199,7 @@ impl AppState {
         );
         // 后台任务:订阅 bus,把"需要用户操作"的事件 (ask_user_question / plan_proposed)
         // 转发到桌面 webview 触发 sidebar tab 动效。
+        tauri::async_runtime::spawn(kode_bridge::session_naming::observe(&protocol_ctx));
         spawn_attention_forwarder(
             app,
             Arc::clone(&bus),
@@ -358,6 +359,7 @@ fn spawn_event_router(
                     id,
                     model,
                     title,
+                    mut native_title,
                     session_uuid,
                     tokens_reset,
                     tokens,
@@ -372,7 +374,11 @@ fn spawn_event_router(
                         let mut g = sessions.lock();
                         match g.get_mut(&id) {
                             Some(s) => {
-                                title_pinned = s.state.title_pinned;
+                                native_title &= s.state.pending_native_title.is_none();
+                                if native_title && title.is_some() {
+                                    s.task_naming = None;
+                                }
+                                title_pinned = s.state.title_pinned && !native_title;
                                 let binding_changed = session_uuid
                                     .as_ref()
                                     .is_some_and(|sid| s.session_id.as_deref() != Some(sid));
@@ -380,7 +386,7 @@ fn spawn_event_router(
                                     s.state.model = m.clone();
                                 }
                                 if let Some(t) = title.as_ref() {
-                                    if !s.state.title_pinned {
+                                    if !title_pinned {
                                         s.state.title = t.clone();
                                     }
                                 }
@@ -429,10 +435,12 @@ fn spawn_event_router(
                     if let Some((backend, cwd, sid)) = semantic_retarget {
                         kode_bridge::semantic::spawn(id, backend, cwd, sid, Arc::clone(&bus));
                     }
+                    kode_bridge::messaging::native_title::retry_pending(&sessions, id);
                     let payload = serde_json::json!({
                         "id": id,
                         "model": model,
                         "title": title,
+                        "native_title": native_title,
                         "session_id": session_uuid,
                         "tokens_reset": tokens_reset,
                         "tokens": tokens,
@@ -946,6 +954,11 @@ fn spawn_attention_forwarder(
                         let _ = app.emit("acp-session-event", &env);
                     }
                     match env.r#type.as_str() {
+                        "meta" if env.payload["title_pinned"] == true => {
+                            let _ = app.emit("session-meta", serde_json::json!({
+                                "id":env.session_id, "title":env.payload["title"], "title_pinned":true
+                            }));
+                        }
                         "session.created" => {
                             tracing::info!(
                                 target: "bridge_forwarder",

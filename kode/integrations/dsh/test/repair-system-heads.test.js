@@ -1,13 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Session, KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import { createTestSession } from './session-fixture.js'
 import { validateStoredEvents } from '@deepseek-ai/dsh-session-persistence'
 import { restoreReleasedV4Artifact } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { buildHistorySeed } from '../src/native-history.js'
 import { repairNativeSystemHeads } from '../src/repair-system-heads.js'
 
 function fixture(provider = 'kode-agent-fixture') {
-  const session = Session.create('native-system-head'), route = { provider, model: 'fixture' }
+  const session = createTestSession('native-system-head'), route = { provider, model: 'fixture' }
   const events = buildHistorySeed({ messages: [{ role: 'user', kind: 'text', text: 'Original user input' }, { role: 'assistant', kind: 'text', text: 'Original reply' }] }, route)
   const push = (type, data, surfaceOp) => events.push({ type, seq: events.length, time: 1, data, ...(surfaceOp ? { surfaceOp } : {}) })
   push('plugin:kode/native-event', { event: { method: 'turn/completed' } }); events.at(-1).ignorable = true
@@ -20,7 +21,7 @@ function fixture(provider = 'kode-agent-fixture') {
 const validate = ({ header, events }) => {
   validateStoredEvents(header, structuredClone(events))
   restoreReleasedV4Artifact({ header, events, inheritedEventCount: 0 }, KNOWN_SESSION_EVENT_TYPES)
-  Session.create(header.id, events, header, 0)
+  createTestSession(header.id, events, header, 0)
 }
 test('misplaced native system head is preserved verbatim as optional evidence and restores with the released reader', () => {
   const { header, events } = fixture()

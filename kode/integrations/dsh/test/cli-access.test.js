@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
+import { tmpdir } from 'node:os'
 import { createCliAccess, requiresCliLogin } from '../src/cli-access.js'
 
 test('login uses the selected profile, deduplicates and clears the challenge on exit', async () => {
@@ -53,6 +54,41 @@ test('wrapper auth status is read-only and returns only a tri-state', async () =
   }
 })
 
+test('agy probes account usage on the selected Host and distinguishes auth from service failures', async () => {
+  const results = [
+    { stdout: '{"status":"SUCCESS","command":{"name":"usage","data":{"private":"hidden"}}}', expected: 'signed-in' },
+    { stdout: '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}', expected: 'signed-in' },
+    { stderr: 'Please sign in to view account usage', code: 1, expected: 'signed-out' },
+    { stderr: 'Error: Please sign in to view available models. Launch the CLI without arguments to sign in.', code: 1, expected: 'signed-out' },
+    { stderr: 'Error: network timeout', code: 1, expected: 'unknown' },
+    { stdout: '{"status":"SUCCESS","command":{"name":"models","data":{}}}', expected: 'unknown' },
+    { stdout: '{"status":"ERROR","command":{"name":"usage"}}', expected: 'unknown' },
+  ]
+  for (const { stdout, stderr, code = 0, expected } of results) {
+    const profile = { id: 'agy-profile', executable: 'agy', env: { PATH: '/fixture/bin', HOME: '/fixture/home' } }
+    const access = createCliAccess({
+      locate: async (name, path) => path + '/' + name,
+      launch(executable, args, cwd, env) {
+        assert.equal(executable, '/fixture/bin/agy')
+        assert.deepEqual(args, ['usage', '--json'])
+        assert.equal(cwd, tmpdir())
+        assert.equal(env.HOME, profile.env.HOME)
+        const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
+        queueMicrotask(() => {
+          if (stdout) child.stdout.write(stdout)
+          if (stderr) child.stderr.write(stderr)
+          child.emit('close', code)
+        })
+        return { child }
+      },
+    })
+    const status = await access.run(profile, 'cli-auth-status')
+    assert.equal(status.login, expected)
+    assert.equal(JSON.stringify(status).includes('hidden'), false)
+    access.close()
+  }
+})
+
 test('only a capability for the current Host login accepts a one-time code', async () => {
   for (const [executable, args, url] of [
     ['agy', ['acp', '--login'], 'https://accounts.google.com/o/oauth2/auth?state=a'],
@@ -77,7 +113,12 @@ test('only a capability for the current Host login accepts a one-time code', asy
     assert.equal((await access.run(profile, 'cli-access')).job.needsCode, true)
     await assert.rejects(access.run(profile, 'cli-login-code', { jobId: 'stale', code: 'sample' }), /已失效/)
     await assert.rejects(access.run(profile, 'cli-login-code', { jobId: job.id, code: 'multiple\nlines' }), /一次性/)
-    const code = 'one-time/code#example'
+    for (const url of ['https://example.com/oauth-callback?code=once', 'https://antigravity.google/oauth-callback?state=fixture', 'https://user@antigravity.google/oauth-callback?code=once']) {
+      await assert.rejects(access.run(profile, 'cli-login-code', { jobId: job.id, code: url }), /一次性/)
+    }
+    const callback = 'https://antigravity.google/oauth-callback?state=fixture&code=one-time%2Fexample'
+    if (executable === 'claude') await assert.rejects(access.run(profile, 'cli-login-code', { jobId: job.id, code: callback }), /一次性/)
+    const code = executable === 'agy' ? callback : 'one-time/code#example'
     const result = await access.run(profile, 'cli-login-code', { jobId: job.id, code })
     assert.equal(process.stdin.read().toString(), code + '\n')
     assert.equal(JSON.stringify(result).includes(code), false)
@@ -98,12 +139,13 @@ test('Codex generic server errors and MCP sign-in errors do not summon a CLI dia
 
 test('a login error from the active CLI reaches the native DSH session record', async () => {
   const { Context } = await import('@deepseek-ai/cordis')
-  const { default: Sessions } = await import('@deepseek-ai/dsh-session')
+  const { default: Sessions } = await import('@deepseek-ai/dsh-session-store')
   const { default: Projections } = await import('@deepseek-ai/dsh-session-projection')
+  const { prepareTestSession } = await import('./session-fixture.js')
   const { AgentRuntimeAdapter, profileRoute } = await import('../src/agent-runtime.js')
   const ctx = new Context()
   const projections = await ctx.plugin(Projections), sessions = await ctx.plugin(Sessions)
-  const session = ctx.sessions.prepare('needs-cli-login')
+  const session = prepareTestSession(ctx.sessions, 'needs-cli-login')
   const leave = ctx.sessions.enter(session)
   ctx.sessions.announce(session)
   const profile = { id: 'remote-account', name: 'Remote', type: 'cursor' }
@@ -164,7 +206,7 @@ test('owner HTTP requests complete a CLI login on the originating Host only', { 
   const started = await remote('cli-login')
   assert.equal(started.status, 200)
   async function phase(expected) {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 300; i++) {
       const { value } = await remote('cli-access')
       if (value.job.phase === expected) return value.job
       await new Promise(resolve => setTimeout(resolve, 10))

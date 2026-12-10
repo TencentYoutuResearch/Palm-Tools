@@ -45,6 +45,12 @@ pub struct Views {
     /// Pages still loading, by webview label. Their view stays off screen
     /// until the page is up, so nobody clicks into a half-built page.
     loading: Mutex<HashMap<String, Arc<Notify>>>,
+    /// Child webview label currently covering the entire main window on macOS.
+    /// While covered, the underlying `main` WKWebView is hidden off-screen so
+    /// its NSTrackingArea cannot fight the top webview over NSCursor (hand vs
+    /// arrow flicker) and WindowServer does not composite both full-window views.
+    #[cfg(target_os = "macos")]
+    covering_main: Mutex<Option<String>>,
 }
 
 /// Longest wait for a page before showing it anyway.
@@ -130,12 +136,30 @@ pub async fn extension_view_show(
     if let (Some(webview), true) = (&existing, live) {
         // Its page may still be loading from an earlier show.
         views.wait_loaded(&label).await;
-        webview.set_position(position).map_err(|e| e.to_string())?;
-        webview.set_size(size).map_err(|e| e.to_string())?;
+        let scale = webview.window().scale_factor().unwrap_or(1.0);
+        let pos_changed = webview
+            .position()
+            .ok()
+            .map(|p| p.to_logical::<f64>(scale))
+            .is_none_or(|cur| (cur.x - position.x).abs() > 0.5 || (cur.y - position.y).abs() > 0.5);
+        let size_changed = webview
+            .size()
+            .ok()
+            .map(|s| s.to_logical::<f64>(scale))
+            .is_none_or(|cur| {
+                (cur.width - size.width).abs() > 0.5 || (cur.height - size.height).abs() > 0.5
+            });
+        if pos_changed {
+            webview.set_position(position).map_err(|e| e.to_string())?;
+        }
+        if size_changed {
+            webview.set_size(size).map_err(|e| e.to_string())?;
+        }
         if let Some(fragment) = fragment {
             set_hash(&webview, &fragment)?;
         }
         webview.show().map_err(|e| e.to_string())?;
+        sync_main_occlusion(&app, &label, rect, &webview);
         return Ok(());
     }
 
@@ -175,6 +199,7 @@ pub async fn extension_view_show(
         webview.show().map_err(|e| e.to_string())?;
         views.wait_loaded(&label).await;
         webview.set_position(position).map_err(|e| e.to_string())?;
+        sync_main_occlusion(&app, &label, rect, &webview);
         return Ok(());
     }
 
@@ -259,6 +284,7 @@ pub async fn extension_view_show(
     views.labels.lock().insert(label.clone(), extension);
     views.wait_loaded(&label).await;
     webview.set_position(position).map_err(|e| e.to_string())?;
+    sync_main_occlusion(&app, &label, rect, &webview);
     Ok(())
 }
 
@@ -327,6 +353,7 @@ pub fn extension_view_hide(
         .map(|(label, _)| label.clone())
         .filter(|label| only.as_ref().is_none_or(|only| only == label))
         .collect();
+    restore_main_if_uncovered(&app, &labels);
     for label in labels {
         if let Some(webview) = app.get_webview(&label) {
             // A hidden WKWebView still takes file drags over its frame, so
@@ -436,10 +463,115 @@ pub fn close_extension(app: &AppHandle, extension: &str) {
         }
         owned
     };
+    restore_main_if_uncovered(app, &labels);
     for label in labels {
         if let Some(webview) = app.get_webview(&label) {
             let _ = webview.close();
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn sync_main_occlusion(app: &AppHandle, label: &str, rect: Rect, webview: &tauri::Webview) {
+    let Some(window) = app.get_window("main") else {
+        return;
+    };
+    let Ok(inner) = window.inner_size() else {
+        return;
+    };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let logical = inner.to_logical::<f64>(scale);
+    let covers_window = logical.width > 1.0
+        && logical.height > 1.0
+        && rect.x <= 2.0
+        && rect.y <= 2.0
+        && rect.width >= logical.width - 2.0
+        && rect.height >= logical.height - 2.0;
+
+    let views = &app.state::<super::ExtensionHost>().views;
+    let mut covering = views.covering_main.lock();
+    if covers_window {
+        let newly_covered = covering.as_deref() != Some(label);
+        *covering = Some(label.to_string());
+        drop(covering);
+        if newly_covered {
+            if let Some(main) = app.get_webview("main") {
+                let _ = main.set_position(OFF_SCREEN);
+                let _ = main.hide();
+            }
+            let _ = webview.set_focus();
+        }
+    } else if covering.as_deref() == Some(label) {
+        *covering = None;
+        drop(covering);
+        restore_main_webview(app);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sync_main_occlusion(_app: &AppHandle, _label: &str, _rect: Rect, _webview: &tauri::Webview) {}
+
+#[cfg(target_os = "macos")]
+fn restore_main_if_uncovered(app: &AppHandle, hiding: &[String]) {
+    let Some(host) = app.try_state::<super::ExtensionHost>() else {
+        return;
+    };
+    let mut covering = host.views.covering_main.lock();
+    let uncovered = covering
+        .as_ref()
+        .is_some_and(|active| hiding.iter().any(|label| label == active));
+    if uncovered {
+        *covering = None;
+        drop(covering);
+        restore_main_webview(app);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn restore_main_if_uncovered(_app: &AppHandle, _hiding: &[String]) {}
+
+#[cfg(target_os = "macos")]
+fn restore_main_webview(app: &AppHandle) {
+    let Some(main) = app.get_webview("main") else {
+        return;
+    };
+    if let Some(window) = app.get_window("main") {
+        if let Ok(inner) = window.inner_size() {
+            let scale = window.scale_factor().unwrap_or(1.0);
+            let logical = inner.to_logical::<f64>(scale);
+            if logical.width > 1.0 && logical.height > 1.0 {
+                let _ = main.set_size(logical);
+            }
+        }
+    }
+    let _ = main.set_position(LogicalPosition::new(0.0, 0.0));
+    let _ = main.show();
+}
+
+/// Keep a full-window covering extension view (and the hidden main webview's
+/// viewport size) synchronized when the macOS main window resizes.
+#[cfg(target_os = "macos")]
+pub fn on_main_window_resized(app: &AppHandle, size: tauri::PhysicalSize<u32>) {
+    if size.width == 0 || size.height == 0 {
+        return;
+    }
+    let Some(host) = app.try_state::<super::ExtensionHost>() else {
+        return;
+    };
+    let Some(label) = host.views.covering_main.lock().clone() else {
+        return;
+    };
+    let Some(window) = app.get_window("main") else {
+        return;
+    };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let logical = size.to_logical::<f64>(scale);
+    if let Some(webview) = app.get_webview(&label) {
+        let _ = webview.set_position(LogicalPosition::new(0.0, 0.0));
+        let _ = webview.set_size(logical);
+    }
+    if let Some(main) = app.get_webview("main") {
+        let _ = main.set_size(logical);
     }
 }
 

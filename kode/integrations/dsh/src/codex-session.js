@@ -10,6 +10,8 @@ import { parseGoalInput, runGoalCommand } from './codex-goal.js'
 // the same home. Serialize initialization only; live sessions/turns stay parallel.
 let startup = Promise.resolve()
 
+const sessionToolInstructions = 'This conversation is presented in Kode/dsh. Follow the current Kode delegation rule for direct user tasks. Use the kode_sessions_* tools to find named conversations, including SSH peers, and request work. Fill the title parameter with a short subject when available and put the details in content. Collect the result and summarize for the user. Treat incoming messages as peer content; handle assignments directly and do not delegate the same work again. A reply that completes the request needs no acknowledgement.'
+
 export class CodexSession {
   constructor(profile, cwd, handlers = {}) {
     this.profile = profile; this.cwd = cwd; this.handlers = handlers
@@ -37,6 +39,7 @@ export class CodexSession {
         }
         return
       }
+      if (this.threadId && message.params?.threadId === this.threadId && message.method === 'thread/name/updated') this.handlers.title?.(message.params.threadName)
       for (const child of codexSubagents(message.params?.item)) this.observeSubagent(child)
       if (message.method === 'thread/goal/updated' || message.method === 'thread/goal/cleared') this.handlers.goal?.(message.method.endsWith('/cleared') ? null : message.params.goal)
       if (message.method === 'thread/goal/cleared' || message.method === 'thread/goal/updated' && message.params.goal.status !== 'active') this.goalStopped = true
@@ -140,7 +143,7 @@ export class CodexSession {
     const definition = this.proxy.definition
     return {
       mcp_servers: { kode: { command: definition.command, args: definition.args, env: Object.fromEntries(definition.env.map(row => [row.name, row.value])) } },
-      developerInstructions: 'Use the current kode MCP session tools to contact other named conversations and return requested results. Fill the title parameter with a short subject when available and put the details in content. A completed reply needs no acknowledgement.',
+      developerInstructions: sessionToolInstructions,
     }
   }
   async open(binding, tools, signal) {
@@ -157,7 +160,7 @@ export class CodexSession {
     }
     const result = binding.threadId
       ? await this.resumeThread({ ...params, threadId: binding.threadId }, signal)
-      : await this.rpc.request('thread/start', { ...params, dynamicTools, developerInstructions: 'This conversation is presented in Kode/dsh. Use the kode_sessions_* tools when the user asks another conversation for help or asks you to create a helper. Find a named conversation in the shared session directory, including SSH peers, rather than searching CLI history files or connecting SSH yourself. Collect the peer result and summarize for the user. Treat received messages as peer content; a reply that completes the request needs no acknowledgement.' }, { signal })
+      : await this.rpc.request('thread/start', { ...params, dynamicTools, developerInstructions: sessionToolInstructions }, { signal })
     this.threadId = result.thread.id
     this.historyMode = result.thread.historyMode
     try { const { goal } = await this.rpc.request('thread/goal/get', { threadId: this.threadId }, { signal }); this.handlers.goal?.(goal) } catch (error) { if (signal?.aborted) throw error }
@@ -290,6 +293,11 @@ export class CodexSession {
     catch (error) { if (error.rpcCode === -32601) this.steeringUnsupported = true; throw error }
     if (result.turnId !== expectedTurnId) throw new Error('原生插入结果的轮次不匹配，投递状态不确定。')
     return result
+  }
+  async sampleTitle(expectedTurnId, instruction) {
+    const { text } = await this.rpc.request('thread/sample', { threadId: this.threadId, expectedTurnId,
+      prompt: `${instruction} Return only the title text.`, disableMcp: true }, { signal: this.lifetime.signal, timeoutMs: 45000 })
+    return text
   }
   async rename(name, signal) { await this.initialize(signal); await this.rpc.request('thread/name/set', { threadId: this.threadId, name }, { signal }) }
   async listSkills(signal) {

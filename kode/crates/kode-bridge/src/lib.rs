@@ -60,6 +60,7 @@ pub mod semantic;
 pub mod session_images;
 mod file_preview;
 pub mod session_mcp;
+pub mod session_naming;
 mod session_relay;
 mod session_subagents;
 pub mod worker_inventory;
@@ -414,6 +415,59 @@ impl Ctx {
             .ok_or_else(|| anyhow::anyhow!("Agent is not configured"))
     }
 
+    /// Fresh configuration for Agent selection. The in-process catalog still
+    /// holds this execution machine's historical (including legacy) bindings.
+    async fn execution_agents(&self) -> anyhow::Result<Option<messaging::agents::Catalog>> {
+        let hub = self.node_hub.lock().upgrade();
+        if let Some(hub) = hub {
+            if hub.agent_authority()?.is_some() {
+                return Ok(Some(hub.execution_agents().await?));
+            }
+        }
+        Ok(self.agent_backends.read().clone())
+    }
+
+    fn agent_authority(&self) -> anyhow::Result<Option<String>> {
+        let hub = self.node_hub.lock().upgrade();
+        Ok(hub.map(|hub| hub.agent_authority()).transpose()?.flatten())
+    }
+
+    async fn launch_backend(&self, key: &str, thread: Option<&str>) -> anyhow::Result<(String, BackendConfig, Option<Value>, Option<String>)> {
+        if let Some(thread) = thread {
+            if let Some(catalog) = self.agent_backends.read().as_ref() {
+                if let Some(bound) = messaging::agents::bound_backend(catalog, key, thread) {
+                    let mut bound = bound?;
+                    if let Some(model) = messaging::agents::bound_model(catalog, key, thread) {
+                        bound.default_model = Some(model);
+                    }
+                    let profile_id = messaging::agents::bound_profile_id(catalog, key, thread);
+                    return Ok((key.into(), bound, None, profile_id));
+                }
+            }
+        }
+        let Some(catalog) = self.execution_agents().await? else {
+            let key = if key.is_empty() { &self.config.default_backend } else { key };
+            return Ok((key.into(), self.backend_for_session(key, thread)?, None, None));
+        };
+        let managed = self.agent_authority()?.is_some();
+        let key = if key.is_empty() {
+            match catalog.default_key() {
+                Some(key) => key,
+                None if !managed && catalog.default_profile_id.is_none() => &self.config.default_backend,
+                None => anyhow::bail!("No default Agent is available in the controlling Kode configuration; select a configured Agent"),
+            }
+        } else { key };
+        let default = if thread.is_none() { catalog.default_selection(key).cloned() } else { None };
+        let profile = catalog.active_key(key).map(|_| key.to_owned());
+        let key = catalog.canonical_key(catalog.active_key(key).unwrap_or(key));
+        let backend = messaging::agents::resolve(&catalog, key, thread)?;
+        if managed && (!backend.is_enabled() || backend.command == "dsh") {
+            anyhow::bail!("The configured Agent is not available in the terminal runtime; select another Agent or use DSH");
+        }
+        let profile = profile.or_else(|| catalog.profile_id(key).map(str::to_owned));
+        Ok((key.into(), backend, default, profile))
+    }
+
     pub fn backends(&self) -> HashMap<String, BackendConfig> {
         self.agent_backends
             .read()
@@ -712,6 +766,10 @@ fn build_session_env(
 /// Construct the shared runtime without installing hooks or changing GUI state.
 /// Used by the messaging service and isolated protocol tests.
 pub fn build_runtime_ctx(config: Config, token: String) -> Arc<Ctx> {
+    build_runtime_ctx_with_hooks(config, token, None)
+}
+
+fn build_runtime_ctx_with_hooks(config: Config, token: String, relay: Option<HookRelay>) -> Arc<Ctx> {
     let (core_tx, core_rx) = mpsc::unbounded_channel();
     let ctx = Arc::new(Ctx {
         runtimes: Default::default(),
@@ -734,12 +792,15 @@ pub fn build_runtime_ctx(config: Config, token: String) -> Arc<Ctx> {
         ssh_pool: Default::default(),
         hosts: Default::default(),
         listen_addr: Arc::new(Mutex::new(None)),
-        hook_relay_socket: None,
+        hook_relay_socket: relay.as_ref().map(|relay| relay.socket_path().to_path_buf()),
     });
     spawn_event_router(Arc::clone(&ctx), core_rx);
     spawn_status_ticker(Arc::clone(&ctx));
     spawn_turn_hold_from_bus(Arc::clone(&ctx));
     spawn_memory_pending_watcher(Arc::clone(&ctx));
+    if let Some(relay) = relay {
+        tokio::spawn(relay.run(ctx.bus.clone(), ctx.core_tx.clone()));
+    }
     ctx
 }
 
@@ -777,14 +838,8 @@ fn state_path() -> anyhow::Result<PathBuf> {
 
 pub fn load_or_init_bridge_token() -> anyhow::Result<String> {
     let path = state_path()?;
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        if let Ok(v) = serde_json::from_str::<Value>(&text) {
-            if let Some(t) = v.get("bridge_token").and_then(|x| x.as_str()) {
-                if !t.is_empty() {
-                    return Ok(t.to_string());
-                }
-            }
-        }
+    if let Some(token) = saved_bridge_token(&path) {
+        return Ok(token);
     }
     let token = uuid::Uuid::new_v4().simple().to_string();
     let value = json!({ "schema_version": 1, "bridge_token": token });
@@ -795,6 +850,11 @@ pub fn load_or_init_bridge_token() -> anyhow::Result<String> {
     file.write_all(&serde_json::to_vec_pretty(&value)?)?;
     file.persist(path)?;
     Ok(token)
+}
+
+fn saved_bridge_token(path: &FsPath) -> Option<String> {
+    let state: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    state["bridge_token"].as_str().filter(|token| !token.is_empty()).map(str::to_owned)
 }
 
 pub fn spawn_event_router(ctx: Arc<Ctx>, mut rx: mpsc::UnboundedReceiver<CoreEvent>) {
@@ -826,6 +886,7 @@ pub fn spawn_event_router(ctx: Arc<Ctx>, mut rx: mpsc::UnboundedReceiver<CoreEve
                     id,
                     model,
                     title,
+                    native_title,
                     session_uuid,
                     tokens,
                     input_tokens,
@@ -835,12 +896,17 @@ pub fn spawn_event_router(ctx: Arc<Ctx>, mut rx: mpsc::UnboundedReceiver<CoreEve
                     context_pct,
                     ..
                 } => {
+                    let mut title = title;
                     let semantic_retarget = {
                         let mut sessions = ctx.sessions.lock();
                         if let Some(s) = sessions.get_mut(&id) {
                             if let Some(m) = &model {
                                 s.state.model = m.clone();
                             }
+                            if native_title && title.is_some() && s.state.pending_native_title.is_none() {
+                                s.task_naming = None;
+                            }
+                            if s.state.title_pinned && (!native_title || s.state.pending_native_title.is_some()) { title = None; }
                             if let Some(t) = &title {
                                 s.state.title = t.clone();
                             }
@@ -877,12 +943,14 @@ pub fn spawn_event_router(ctx: Arc<Ctx>, mut rx: mpsc::UnboundedReceiver<CoreEve
                     if let Some((backend, cwd, sid)) = semantic_retarget {
                         semantic::spawn(id, backend, cwd, sid, Arc::clone(&ctx.bus));
                     }
+                    messaging::native_title::retry_pending(&ctx.sessions, id);
                     ctx.bus.emit(EventEnvelope::new(
                         id,
                         "meta",
                         json!({
                             "model": model,
                             "title": title,
+                            "native_title": native_title,
                             "session_uuid": session_uuid,
                             "tokens": tokens,
                             "input_tokens": input_tokens,
@@ -919,6 +987,7 @@ pub fn spawn_event_router(ctx: Arc<Ctx>, mut rx: mpsc::UnboundedReceiver<CoreEve
 /// GUI 端的 `spawn_prompt_scan_loop`(state.rs)做同样的事 —— bridge 端需要
 /// 独立 tick,因为 GUI 端没有 bridge sessions 的引用。
 fn spawn_status_ticker(ctx: Arc<Ctx>) {
+    tokio::spawn(session_naming::observe(&ctx));
     spawn_turn_hold_from_bus(Arc::clone(&ctx));
     tokio::spawn(async move {
         tracing::info!("status ticker started (200ms interval)");
@@ -1138,7 +1207,9 @@ pub(crate) fn build_router_with_pairings(
         .route("/api/v1/sessions/history", get(list_sessions_history))
         .route(
             "/api/v1/sessions/:id",
-            get(hosted_sessions::get_session_route).delete(hosted_sessions::kill_session_route),
+            get(hosted_sessions::get_session_route)
+                .patch(hosted_sessions::rename_session_route)
+                .delete(hosted_sessions::kill_session_route),
         )
         .route(
             "/api/v1/sessions/:id/history",
@@ -1152,6 +1223,7 @@ pub(crate) fn build_router_with_pairings(
             "/api/v1/sessions/:id/input",
             post(hosted_sessions::post_input_route),
         )
+        .route("/api/v1/sessions/:id/archive-idle", post(post_archive_idle))
         .route(
             "/api/v1/sessions/:id/interrupt",
             post(hosted_sessions::post_interrupt_route),
@@ -1477,8 +1549,14 @@ fn session_to_dto(s: &Session) -> SessionDto {
 
 #[derive(Deserialize)]
 struct CreateSessionReq {
+    #[serde(default)]
+    naming_prompt: Option<String>,
     transport: Option<String>,
+    #[serde(default)]
     backend_key: String,
+    /// SSH frontends pin new launches to the same workbench that supplied the catalog.
+    #[serde(default)]
+    agent_authority_node_id: Option<String>,
     cols: Option<u16>,
     rows: Option<u16>,
     cwd: Option<String>,
@@ -1505,12 +1583,28 @@ async fn create_session(
     Extension(ctx): Extension<Arc<Ctx>>,
     Json(mut req): Json<CreateSessionReq>,
 ) -> Result<Json<SessionDto>, ApiError> {
-    if let Some(catalog) = ctx.agent_backends.read().as_ref() {
-        req.backend_key = catalog.canonical_key(&req.backend_key).to_owned();
-    }
-    let mut backend = ctx
-        .backend_for_session(&req.backend_key, req.resume_session_uuid.as_deref())
+    let authority = ctx.agent_authority().map_err(|error| ApiError::Internal(error.to_string()))?;
+    let (key, mut backend, default, profile_id) = ctx.launch_backend(&req.backend_key, req.resume_session_uuid.as_deref()).await
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    req.backend_key = key;
+    if req.model.as_deref().is_none_or(|model| model.trim().is_empty()) {
+        if let Some(selection) = &default {
+            if selection["fast"] == true {
+                return Err(ApiError::BadRequest("This Agent defaults to Fast mode; use the DSH runtime or select a model for this terminal session".into()));
+            }
+            if let Some(model) = selection["model"].as_str() {
+                req.model = Some(model.into());
+                if authority.is_some() || selection["reasoningEffort"].is_string() {
+                    let advertised = model_discovery::discover_models_with_config_cached(&req.backend_key, &backend, false).await.map_err(ApiError::BadRequest)?;
+                    let selected = advertised.models.iter().find(|row| row.id == model)
+                        .ok_or_else(|| ApiError::BadRequest(format!("Configured model {model} is unavailable on this execution host")))?;
+                    if let Some(effort) = selection["reasoningEffort"].as_str() {
+                        backend.args.extend(mobile_setup::desktop_effort_args(backend.protocol_key(&req.backend_key), selected, effort)?);
+                    }
+                }
+            }
+        }
+    }
     // Append extra_args to the backend args (e.g. --add-dir for directory trust).
     if let Some(extra) = &req.extra_args {
         backend.args.extend(extra.iter().cloned());
@@ -1585,6 +1679,7 @@ async fn create_session(
         );
         session.backend_protocol = backend.protocol_key(&req.backend_key).into();
         session.launch_config = backend.clone();
+        session.agent_profile_id = profile_id;
         if let Some(requested_title) = req
             .title
             .as_deref()
@@ -1613,7 +1708,8 @@ async fn create_session(
         return Err(ApiError::BadRequest("Unknown session transport".into()));
     }
     let model = sanitize_requested_model(req.model.as_deref());
-    let extra_env = build_session_env(&ctx, id, &req.backend_key, req.term_theme.as_deref());
+    let mut extra_env = build_session_env(&ctx, id, &req.backend_key, req.term_theme.as_deref());
+    extra_env.push(("KODE_BACKEND_PROTOCOL".into(), backend.protocol_key(&req.backend_key).into()));
     let mut session = Session::new(
         id,
         &req.backend_key,
@@ -1633,6 +1729,10 @@ async fn create_session(
         req.prompt.as_deref(),
     )
     .map_err(|e| ApiError::Internal(format!("spawn failed: {e}")))?;
+    session.agent_profile_id = profile_id;
+    if req.resume_session_uuid.is_none() && req.title.is_none() {
+        session.task_naming = req.naming_prompt.map(kode_core::session::TaskNaming::Waiting);
+    }
     let resume_meta = resume_meta_snapshot(
         backend.protocol_key(&req.backend_key),
         &cwd,
@@ -1795,6 +1895,50 @@ pub fn delete_session_with_reason(ctx: &Ctx, id: SessionId, reason: Option<&str>
         json!({ "exit_code": null, "reason": reason.unwrap_or("deleted_by_api") }),
     ));
     Ok(())
+}
+
+/// Close only an idle terminal with a resumable conversation. The same
+/// session lock protects input admission and the final idle check.
+pub fn archive_idle_terminal(ctx: &Ctx, id: SessionId, expected_thread: &str) -> Result<(), String> {
+    let session = {
+        let mut sessions = ctx.sessions.lock();
+        let current = sessions.get(&id).ok_or("Terminal session is unavailable")?;
+        if expected_thread.is_empty() || current.session_id.as_deref() != Some(expected_thread) {
+            return Err("The terminal's saved conversation changed or is unavailable".into());
+        }
+        if !matches!(current.state.status, CoreStatus::Idle | CoreStatus::Exited(_))
+            || ctx.acp.get(id).is_some_and(|client| client.has_active_work())
+            || current.has_recent_text_submission()
+            || pending_interaction(ctx, id).is_some()
+        {
+            return Err("The target terminal still has active work".into());
+        }
+        sessions.remove(&id).expect("session checked under the same lock")
+    };
+    ctx.acp.remove(id);
+    if let Some(pty) = &session.pty {
+        pty.kill();
+    }
+    ctx.bus.emit(EventEnvelope::new(
+        id,
+        "session.exited",
+        json!({"exit_code":null,"reason":"archived"}),
+    ));
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct IdleArchiveReq {
+    session_uuid: String,
+}
+
+async fn post_archive_idle(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(id): Path<SessionId>,
+    Json(req): Json<IdleArchiveReq>,
+) -> Result<StatusCode, ApiError> {
+    archive_idle_terminal(&ctx, id, &req.session_uuid).map_err(ApiError::BadRequest)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn kill_session(
@@ -2196,7 +2340,15 @@ pub async fn submit_text_input(ctx: &Ctx, id: SessionId, text: &str) -> Result<(
             reason: Some("Resolve the pending question or plan before sending a message"),
         });
     }
-    if let Some(client) = ctx.acp.get(id) {
+    if let Some(client) = {
+        let mut sessions = ctx.sessions.lock();
+        let client = ctx.acp.get(id);
+        if client.is_some() {
+            let session = sessions.get_mut(&id).ok_or(TextInputError { session_id: id, reason: None })?;
+            session.note_text_submission();
+        }
+        client
+    } {
         return client.prompt(text.into()).map_err(|_| TextInputError {
             session_id: id,
             reason: Some("ACP input failed; refresh session state"),
@@ -2209,6 +2361,7 @@ pub async fn submit_text_input(ctx: &Ctx, id: SessionId, text: &str) -> Result<(
             session_id: id,
             reason: None,
         })?;
+        session.note_text_submission();
         session.mark_turn_start_fallback();
         if body.is_empty() {
             session.write_input(b"\r");
@@ -2304,10 +2457,11 @@ async fn post_input(
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(b64)
                 .map_err(|e| ApiError::BadRequest(format!("invalid base64: {e}")))?;
-            let sessions = ctx.sessions.lock();
+            let mut sessions = ctx.sessions.lock();
             let s = sessions
-                .get(&id)
+                .get_mut(&id)
                 .ok_or_else(|| ApiError::NotFound(format!("session {id}")))?;
+            s.note_text_submission();
             s.write_input(&bytes);
         }
         (None, Some(text)) => {
@@ -3191,6 +3345,7 @@ struct BackendInfo {
     display_name: String,
     supports_cwd: bool,
     default_cwd: Option<String>,
+    default_model: Option<String>,
     model_flag: Option<String>,
     /// 该 backend 是否对客户端可见。server 端在响应时会再过一遍 PATH:`is_enabled()`
     /// 且 `command` 实际可执行才会返回。所以这里始终为 `true`(过滤后才会进响应)。
@@ -3213,7 +3368,7 @@ fn bypass_label(key: &str, cfg: &BackendConfig) -> Option<&'static str> {
     }
 }
 
-async fn list_backends(Extension(ctx): Extension<Arc<Ctx>>) -> Json<Value> {
+async fn list_backends(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Value>, ApiError> {
     // 只返回 server 端 PATH 上**实际可执行**的 backend。
     // 背景:config.toml 里默认带一批预设 backend(codebuddy / claude / codex / ...),
     // 但远端机器不一定装了。`enabled` flag 只反映用户在 Settings 里的开关,不能用来
@@ -3222,18 +3377,26 @@ async fn list_backends(Extension(ctx): Extension<Arc<Ctx>>) -> Json<Value> {
     // 响应时即时探测一次,行为与本地一致:装了的才显示。
     //
     // PATH 扫描是 stat 调用,backend 数量通常 <10,放 spawn_blocking 不阻塞 runtime。
-    let backends_snapshot = ctx.backends();
+    let catalog = ctx.execution_agents().await.map_err(|error| ApiError::ServiceUnavailable(error.to_string()))?;
+    let default = catalog.as_ref().and_then(|catalog| catalog.default_key().map(|key| catalog.canonical_key(key).to_owned()));
+    let names = catalog.as_ref().map(|catalog| catalog.names.clone()).unwrap_or_default();
+    let selections: HashMap<_, _> = catalog.as_ref().into_iter().flat_map(|catalog| {
+        catalog.backends.keys().filter_map(|key| catalog.default_selection(key)
+            .and_then(|selection| selection["model"].as_str()).map(|model| (key.clone(), model.to_owned())))
+    }).collect();
+    let backends_snapshot = catalog.map(|catalog| catalog.backends).unwrap_or_else(|| ctx.backends());
     let out: Vec<BackendInfo> = tokio::task::spawn_blocking(move || {
         let mut v: Vec<BackendInfo> = backends_snapshot
             .iter()
             .filter(|(_, cfg)| {
-                cfg.is_enabled() && crate::backend_probe::which(&cfg.command).is_some()
+                cfg.command != "dsh" && cfg.is_enabled() && crate::backend_probe::which(&cfg.command).is_some()
             })
             .map(|(k, cfg)| BackendInfo {
                 key: k.clone(),
-                display_name: k.clone(),
+                display_name: names.get(k).cloned().unwrap_or_else(|| k.clone()),
                 supports_cwd: true,
                 default_cwd: None,
+                default_model: selections.get(k).cloned().or_else(|| cfg.default_model.clone()),
                 model_flag: cfg.model_flag.clone(),
                 enabled: true,
                 bypass_label: bypass_label(k, cfg),
@@ -3244,18 +3407,16 @@ async fn list_backends(Extension(ctx): Extension<Arc<Ctx>>) -> Json<Value> {
     })
     .await
     .unwrap_or_default();
-    Json(json!({ "backends": out }))
+    Ok(Json(json!({ "backends": out, "default_backend_key": default })))
 }
 
 async fn list_backend_models(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(key): Path<String>,
 ) -> Result<Json<model_discovery::ModelDiscoveryResult>, ApiError> {
-    let backends = ctx.backends();
-    let cfg = backends
-        .get(&key)
-        .ok_or_else(|| ApiError::NotFound(format!("backend {key}")))?;
-    model_discovery::discover_models_with_config_cached(&key, cfg, false)
+    let (key, cfg, _, _) = ctx.launch_backend(&key, None).await
+        .map_err(|error| ApiError::BadRequest(format!("Cannot probe Agent models: {error}")))?;
+    model_discovery::discover_models_with_config_cached(&key, &cfg, false)
         .await
         .map(Json)
         .map_err(ApiError::BadRequest)
@@ -3289,11 +3450,13 @@ async fn list_sessions_history(
     if !cwd.is_absolute() {
         return Err(ApiError::BadRequest("cwd must be absolute".into()));
     }
-    let backends = ctx.backends();
-    let protocol = backends
-        .get(&q.backend_key)
-        .map(|config| config.protocol_key(&q.backend_key))
-        .unwrap_or(&q.backend_key);
+    let catalog = ctx.execution_agents().await;
+    // History can use the recorded/legacy protocol when the owner is offline.
+    // That fallback is solely for transcript lookup; it cannot create a session.
+    let current = catalog.ok().flatten().and_then(|catalog| catalog.backends.get(catalog.canonical_key(&q.backend_key)).cloned());
+    let history = current.or_else(|| ctx.agent_backends.read().as_ref().and_then(|catalog| catalog.history_backend(&q.backend_key)))
+        .or_else(|| ctx.config.backends.get(&q.backend_key).cloned());
+    let protocol = history.as_ref().map(|cfg| cfg.protocol_key(&q.backend_key)).unwrap_or(&q.backend_key);
     let profile = kode_core::session::backend::profile_for_key(protocol)
         .ok_or_else(|| ApiError::BadRequest(format!("unsupported backend: {}", q.backend_key)))?;
     let (page, has_more) =

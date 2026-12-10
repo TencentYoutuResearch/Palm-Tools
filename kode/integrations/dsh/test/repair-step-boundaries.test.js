@@ -22,10 +22,10 @@ test('missing outcomes cannot be repaired by guessing and active logs are refuse
 })
 
 test('repaired files round-trip through the released persistence reader including its compressed framing', {skip:!process.env.KODE_TEST_DSH_NODE_MODULES}, async()=>{
- const {Context}=await import('@deepseek-ai/cordis'),{default:SessionStore,Session,appendPluginRecord}=await import('@deepseek-ai/dsh-session')
+ const {Context}=await import('@deepseek-ai/cordis'),{default:SessionStore,appendPluginRecord}=await import('@deepseek-ai/dsh-session-store'),{createTestSession}=await import('./session-fixture.js')
  const {mkdtemp,readdir,writeFile,rm}=await import('node:fs/promises'),{join}=await import('node:path'),{tmpdir}=await import('node:os'),{pathToFileURL}=await import('node:url')
  const {encodeHistoryArtifact}=await import('../src/native-history.js'),Jsonl=await import(pathToFileURL(join(process.env.KODE_TEST_DSH_NODE_MODULES,'@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js')))
- const session=Session.create('repair-roundtrip'),source={kind:'model',provider:'fixture',model:'fixture'},callId='kode:parallel'
+ const session=createTestSession('repair-roundtrip'),source={kind:'model',provider:'fixture',model:'fixture'},callId='kode:parallel'
  appendPluginRecord(session,'plugin:kode/native-event',{event:{method:'fixture'}})
  session.append('turn/start',{turn:1});session.append('request/header',{header:{config:{provider:'fixture',model:'fixture'}},reason:'initial'});session.append('step/start',{turn:1,step:1})
  session.append('assistant/message',{turn:1,step:1,message:{id:'call',role:'assistant',source,content:[{type:'tool-call',id:callId,name:'exec_command',arguments:'{}'}]},stream:[]},{surfaceOp:'append'})

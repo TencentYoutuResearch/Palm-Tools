@@ -338,7 +338,7 @@ pub(crate) async fn resolve_session_target(
                     }
                 }
             }
-            if op_kind.is_none() || op_kind == Some("delete") {
+            if matches!(op_kind, None | Some("delete" | "rename")) {
                 return Ok(SessionTarget::Local(num));
             }
         }
@@ -380,7 +380,7 @@ pub(crate) async fn resolve_session_target(
     }
 
     if let Some((id, _)) = local_by_uuid.last() {
-        if op_kind.is_none() || op_kind == Some("delete") {
+        if matches!(op_kind, None | Some("delete" | "rename")) {
             return Ok(SessionTarget::Local(*id));
         }
     }
@@ -404,12 +404,15 @@ pub(crate) async fn create_runtime_session(
         .strip_prefix("dsh:")
         .or_else(|| backend_key.strip_prefix("gui:"))
         .unwrap_or(backend_key);
-    let canonical = ctx
-        .agent_backends
-        .read()
-        .as_ref()
-        .map(|cat| cat.canonical_key(stripped).to_owned())
-        .unwrap_or_else(|| stripped.to_owned());
+    let managed = ctx.agent_authority().map_err(|error| ApiError::Internal(error.to_string()))?.is_some();
+    let canonical = if managed {
+        // A worker's pre-pairing aliases may point at unrelated Agent IDs.
+        stripped.to_owned()
+    } else {
+        ctx.agent_backends.read().as_ref()
+            .map(|cat| cat.canonical_key(stripped).to_owned())
+            .unwrap_or_else(|| stripped.to_owned())
+    };
     let dispatched_key = if backend_key.starts_with("dsh:") || backend_key.starts_with("gui:") {
         backend_key.to_owned()
     } else if runtime == "gui" {
@@ -525,6 +528,10 @@ pub(crate) async fn create_session_route(
     Extension(ctx): Extension<Arc<Ctx>>,
     Json(mut req): Json<CreateSessionReq>,
 ) -> Result<Json<Value>, ApiError> {
+    let authority = ctx.agent_authority().map_err(|error| ApiError::Internal(error.to_string()))?;
+    if req.agent_authority_node_id.as_ref().is_some_and(|expected| authority.as_ref() != Some(expected)) {
+        return Err(ApiError::Conflict("This SSH backend is not paired to the controlling Kode backend".into()));
+    }
     if req
         .runtime
         .as_deref()
@@ -532,12 +539,15 @@ pub(crate) async fn create_session_route(
     {
         req.headless = true;
     }
-    let target_runtime = select_target_runtime(
+    let target_runtime = if authority.is_some() && req.transport.as_deref() == Some("pty") {
+        // SSH terminals need this process to own the PTY and its byte stream.
+        None
+    } else { select_target_runtime(
         &ctx,
         req.runtime.as_deref(),
         &req.backend_key,
         req.headless,
-    )?;
+    )? };
 
     if let Some(runtime) = target_runtime {
         let cwd = req
@@ -609,6 +619,28 @@ pub(crate) async fn get_session_route(
             Ok(Json(snapshots[0]["dto"].take()))
         }
     }
+}
+
+pub(crate) async fn rename_session_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(target): Path<String>,
+    Json(input): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let title = input["title"].as_str().map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 200)
+        .ok_or_else(|| ApiError::BadRequest("expected a 1–200 character title".into()))?;
+    let payload = json!({"title":title});
+    match resolve_session_target(&ctx, &target, Some("rename")).await? {
+        SessionTarget::Local(id) => {
+            cloud_sync::execute_local_command(&ctx, id, "rename", payload).await
+                .map_err(ApiError::BadRequest)?;
+        }
+        SessionTarget::Runtime { id, .. } => {
+            ctx.runtimes.command(id, "rename", payload, &uuid::Uuid::new_v4().to_string()).await
+                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        }
+    }
+    Ok(Json(json!({"title":title})))
 }
 
 pub(crate) async fn kill_session_route(

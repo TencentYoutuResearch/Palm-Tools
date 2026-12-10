@@ -5,7 +5,9 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import SessionStore, { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import ProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { assistantStreamFirstTokenTime, expandAssistantStream } from '@deepseek-ai/dsh-llm'
 import * as factoryPlugin from '../src/native-agent-factory.js'
@@ -33,7 +35,7 @@ async function load(ctx, plugin, ...args) {
 }
 async function host(adapter, official = false, requests = false, fixture = {}) {
   const ctx = new Context(), stored = new Map(), writers = new Map()
-  await load(ctx,SessionStore); await load(ctx,AgentRegistry); await load(ctx,ProjectionRegistry)
+  await load(ctx,SessionStore); await load(ctx,PersistedSessionDataService); await load(ctx,AgentRegistry); await load(ctx,ProjectionRegistry)
   ctx.provide('tools', { getAll: () => [], schemas: () => [], resolve: async () => ({ tools: [], schemas: [], dispose() {} }) })
   ctx.provide('agentPresets', { register: async () => () => {} })
   ctx.provide('kodeAgents', { adapter, profiles: fixture.profiles })
@@ -57,7 +59,7 @@ async function host(adapter, official = false, requests = false, fixture = {}) {
     else { ctx.provide('llm', {}); ctx.provide('systemPrompt', { variable: () => () => {} }) }
     await load(ctx,AgentLoop, { agents: [], maxParallelToolCalls: 10 })
   } else {
-    ctx.agents.setFactory({ createAgent() { throw new Error('official create') }, resume() { throw new Error('official resume') } })
+    ctx.agents.setFactory({ createAgent() { throw new Error('official create') }, createFromData() { throw new Error('official createFromData') }, resume() { throw new Error('official resume') } })
     ctx.provide('agentLoop', {})
   }
   const fiber = await load(ctx,factoryPlugin)
@@ -732,15 +734,15 @@ test('configured resumeWith retains its native barrier across plugin reloads', a
     const count = h.stored.get(first.agent.id).events.length
     const restore = { resumeSessionId: first.agent.id, agentOptions: { provider: 'deepseek-official', model: 'fallback' } }
     await h.fiber.dispose()
-    await assert.rejects(h.ctx.agentLoop.resumeWith(h.ctx, h.ctx.sessionPersistence, restore), /保护历史/)
+    await assert.rejects(h.ctx.agentLoop.resumeWith(h.ctx, restore), /保护历史/)
     assert.equal(h.stored.get(first.agent.id).events.length, count)
     const other = await h.ctx.agents.create({ sessionId: 'configured-official', agentOptions: restore.agentOptions })
     other.agent.session.append('model/selection', restore.agentOptions); await other.dispose()
-    const official = await h.ctx.agentLoop.resumeWith(h.ctx, h.ctx.sessionPersistence, { resumeSessionId: other.agent.id, agentOptions: options.agentOptions })
+    const official = await h.ctx.agentLoop.resumeWith(h.ctx, { resumeSessionId: other.agent.id, agentOptions: options.agentOptions })
     assert.notEqual(official.agent.isKodeNativeAgent, true)
     await official.dispose()
     const reloaded = await load(h.ctx,factoryPlugin)
-    const resumed = await h.ctx.agentLoop.resumeWith(h.ctx, h.ctx.sessionPersistence, restore)
+    const resumed = await h.ctx.agentLoop.resumeWith(h.ctx, restore)
     assert.equal(resumed.agent.isKodeNativeAgent, true)
     resumed.agent.followup(message('next', 'Continue')); await resumed.agent.whenIdle()
     assert.equal(h.stored.get(first.agent.id).events.at(-1).data.reason.kind, 'completed')
@@ -759,7 +761,7 @@ test('bypassing native routing still rejects ordinary system prompt admission', 
     await first.dispose()
     const loop = h.ctx.agents.requireFactory().target
     const original = loop[Symbol.for('kode.native-factory.upstream')].resumeWith
-    const restored = await original.call(loop, h.ctx, h.ctx.sessionPersistence, { resumeSessionId: first.agent.id, agentOptions: options.agentOptions })
+    const restored = await original.call(loop, h.ctx, { resumeSessionId: first.agent.id, agentOptions: options.agentOptions })
     restored.agent.followup(message('next', 'Continue')); await restored.agent.whenIdle()
     const events = h.stored.get(first.agent.id).events
     assert.equal(events.some(event => event.type === 'system/message'), false)
@@ -861,7 +863,7 @@ test('early startup barrier rolls back an ordinary native restore before input o
     const count = h.stored.get(first.agent.id).events.length
     const loop = h.ctx.agents.requireFactory().target
     const original = loop[Symbol.for('kode.native-factory.upstream')].resumeWith
-    await assert.rejects(original.call(loop, h.ctx, h.ctx.sessionPersistence, { resumeSessionId: first.agent.id, agentOptions: options.agentOptions }), /阻止普通 dsh/)
+    await assert.rejects(original.call(loop, h.ctx, { resumeSessionId: first.agent.id, agentOptions: options.agentOptions }), /阻止普通 dsh/)
     assert.equal(h.ctx.agents.get(first.agent.id), undefined)
     assert.equal(h.writers.has(first.agent.id), false)
     // Released loops may seal an imported seed while opening the log.

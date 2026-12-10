@@ -41,6 +41,27 @@ test('ACP supports independent profiles, scoped MCP tools, permissions, models, 
     assert.equal(records.find(r => r.method === 'permission-result').params.outcome.optionId, 'deny')
   } finally { await Promise.all([a.close(), b.close(), resumed?.close()]); await rm(root, { recursive: true, force: true }) }
 })
+test('ACP receives a sidebar browser screenshot over its session-owned stdio MCP bridge', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-acp-browser-')), log = join(root, 'request.jsonl')
+  const profile = { type: 'custom', executable: process.execPath, args: [fixture], env: { KODE_ACP_FIXTURE_LOG: log } }
+  const session = new AcpSession(profile, root, { tool: async (request, signal) => {
+    assert.equal(request.tool, 'kode_browser')
+    assert.deepEqual(request.arguments, { action: 'screenshot' })
+    assert.equal(request.threadId, session.threadId)
+    signal.throwIfAborted()
+    return { success: true, contentItems: [
+      { type: 'inputText', text: 'Current tab' }, { type: 'inputImage', imageUrl: 'data:image/png;base64,iVBORw==' },
+    ] }
+  } })
+  try {
+    await session.open({}, [{ name: 'kode_browser', description: 'Operate the sidebar browser', parameters: { type: 'object' } }])
+    await collect(session.turn([{ type: 'text', text: 'BROWSER_TOOL' }], { signal: AbortSignal.timeout(5000) }))
+    const records = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+    assert.deepEqual(records.find(row => row.method === 'tool-result').params, { isError: false, content: [
+      { type: 'text', text: 'Current tab' }, { type: 'image', mimeType: 'image/png', data: 'iVBORw==' },
+    ] })
+  } finally { await session.close(); await rm(root, { recursive: true, force: true }) }
+})
 test('ACP cancellation closes the owned process and missing resume capability never starts a replacement', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-acp-cancel-'))
   const profile = { type: 'custom', executable: process.execPath, args: [fixture] }

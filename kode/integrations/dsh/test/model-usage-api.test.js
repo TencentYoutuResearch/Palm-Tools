@@ -200,3 +200,74 @@ test('quota endpoint requires owner and does not expose errors', async () => {
   async function request(method='GET') {let status;await handler({method,url:'/api/kode/model-quota?force=1'},{writeHead(s){status=s},end(){}});return status}
   assert.equal(await request(),403);owner=true;assert.equal(await request('POST'),405);assert.equal(await request(),200);assert.equal(calls,1)
 })
+
+test('a legacy device quota request only reads the local collector', async () => {
+  const quota = { fetched_at_ms: 123, backends: [
+    { backend: 'codex', source: 'local', plan: 'Pro', windows: [
+      { id: 'weekly', remaining_percent: 45, used: 55, limit: 100, resets_at_ms: 12345 },
+    ] },
+  ] }
+  let handler, result
+  const calls = []
+  registerModelQuotaApi({
+    get: () => assert.fail('quota must not read the SSH host manager'),
+    webServer: { register(route) { handler = route.handler } },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+  }, { call: async path => { calls.push(path); return quota } })
+  await handler({ method: 'GET', url: '/api/kode/model-quota?force=1&scope=devices' }, {
+    writeHead: code => assert.equal(code, 200), end: value => { result = JSON.parse(value) },
+  })
+  assert.deepEqual(calls, ['/api/v1/messaging/model-quota?force=1'])
+  assert.deepEqual(result, quota)
+})
+
+test('quota endpoint attaches custom DSH profile avatars without extra client requests', async () => {
+  const quota = { fetched_at_ms: 456, backends: [{ backend: 'codex', source: 'local', windows: [] }] }
+  let handler, result
+  const kodeAgents = {
+    appearance: {
+      profilesView: () => [
+        { id: 'builtin-codex', type: 'codex', name: '雪境机械犬', avatar: { id: 'gallery/husky', url: '/api/kode/avatars/media?avatar=gallery/husky' } },
+        { id: 'tcodex', type: 'codex', executable: 'tcodex', name: '极光赤狐', avatar: { id: 'gallery/fox', url: '/api/kode/avatars/media?avatar=gallery/fox' } },
+        { id: 'agy', type: 'antigravity', name: '极光机甲鸮', avatar: { id: 'gallery/owl', url: '/api/kode/avatars/media?avatar=gallery/owl' } },
+      ],
+    },
+  }
+  registerModelQuotaApi({
+    get: name => name === 'kodeAgents' ? kodeAgents : undefined,
+    webServer: { register(route) { handler = route.handler } },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+  }, { call: async () => quota })
+  await handler({ method: 'GET', url: '/api/kode/model-quota?force=0' }, {
+    writeHead: code => assert.equal(code, 200),
+    end: value => { result = JSON.parse(value) },
+  })
+  assert.deepEqual(result.avatars, {
+    codex: { id: 'gallery/husky', url: '/api/kode/avatars/media?avatar=gallery/husky', name: '雪境机械犬' },
+    tcodex: { id: 'gallery/fox', url: '/api/kode/avatars/media?avatar=gallery/fox', name: '极光赤狐' },
+    antigravity: { id: 'gallery/owl', url: '/api/kode/avatars/media?avatar=gallery/owl', name: '极光机甲鸮' },
+  })
+})
+
+test('quota endpoint coalesces concurrent non-forced reads and survives avatar lookup throws', async () => {
+  const quota = { fetched_at_ms: 789, backends: [{ backend: 'antigravity', source: 'local', windows: [] }] }
+  let handler, calls = 0, resolveBackend
+  registerModelQuotaApi({
+    get: () => { throw new Error('kodeAgents unavailable during boot') },
+    webServer: { register(route) { handler = route.handler } },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+  }, { call: () => { calls++; return new Promise(resolve => { resolveBackend = resolve }) } })
+  const responses = []
+  const req1 = handler({ method: 'GET', url: '/api/kode/model-quota?force=0' }, {
+    writeHead: code => responses.push(['s1', code]),
+    end: body => responses.push(['b1', JSON.parse(body)]),
+  })
+  const req2 = handler({ method: 'GET', url: '/api/kode/model-quota?force=0' }, {
+    writeHead: code => responses.push(['s2', code]),
+    end: body => responses.push(['b2', JSON.parse(body)]),
+  })
+  resolveBackend(quota)
+  await Promise.all([req1, req2])
+  assert.equal(calls, 1)
+  assert.deepEqual(responses, [['s1', 200], ['b1', quota], ['s2', 200], ['b2', quota]])
+})

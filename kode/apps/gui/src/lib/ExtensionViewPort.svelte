@@ -56,7 +56,17 @@
 
   function rect() {
     const box = host!.getBoundingClientRect()
-    return { x: box.left, y: box.top, width: box.width, height: box.height }
+    return {
+      x: Math.round(box.left),
+      y: Math.round(box.top),
+      width: Math.round(box.width),
+      height: Math.round(box.height),
+    }
+  }
+
+  let lastRect: { x: number; y: number; width: number; height: number } | null = null
+  function sameRect(a: typeof lastRect, b: { x: number; y: number; width: number; height: number }) {
+    return a !== null && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
   }
 
   /** Fragment this port last delivered; re-showing after an overlay must not
@@ -72,8 +82,10 @@
     const view = target.view.id
     diag('info', 'dsh', 'showing the view page', { extension: target.extension, view, attempt, session: sessionRef ?? null })
     try {
-      await extensionIpc.showView(target.extension, target.view.id, rect(), next === applied ? null : next)
+      const box = rect()
+      await extensionIpc.showView(target.extension, target.view.id, box, next === applied ? null : next)
       if (mine !== claim) return settleLate(mine)
+      lastRect = box
       applied = next
       phase = 'ready'
       error = ''
@@ -92,6 +104,7 @@
   function hide() {
     if (claim && claim === latestClaim) void extensionIpc.hideViews(target.extension).catch(() => {})
     claim = 0
+    lastRect = null
   }
 
   /** A show that lands after this port let go of the view (left the mode,
@@ -118,10 +131,16 @@
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
       if (host && claim && claim === latestClaim && phase === 'ready') {
+        const box = rect()
+        if (sameRect(lastRect, box)) return
+        lastRect = box
         const mine = claim
-        void extensionIpc.showView(target.extension, target.view.id, rect(), null)
+        void extensionIpc.showView(target.extension, target.view.id, box, null)
           .then(() => { if (mine !== claim) settleLate(mine) })
-          .catch((e) => diag('warn', 'dsh', 'placing the view page failed', { extension: target.extension, error: describeError(e) }))
+          .catch((e) => {
+            lastRect = null
+            diag('warn', 'dsh', 'placing the view page failed', { extension: target.extension, error: describeError(e) })
+          })
       }
     })
   }

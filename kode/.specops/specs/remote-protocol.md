@@ -100,6 +100,15 @@ SSH 参数（`BatchMode=yes`、`StrictHostKeyChecking=accept-new`、
 都从同一处构造。dsh 专属的「安装远端 dsh web」只通过上面的 exec/upload
 原语完成，并把 `services.dsh_web` 写回统一记录。
 
+安装时 `--agent-authority` 在执行节点记录已配对的控制端。节点自报
+`agent_configuration_authority: true`；管理员可读取 `/workbench/agent-authority`
+核对控制端的 node ID。已登记的执行节点不接受 Agent 配置写入。新会话通过协商的
+`agent_configuration_v1` peer 能力读取最新的 Agent ID、默认 Agent 和模型偏好。
+投影不含本机环境变量、会话绑定或本机 MCP 安装配置；远端按命令名查找本机安装的 CLI。
+控制端不可达时新会话报错；已有会话使用执行节点保存的绑定，不回读旧 Agent 配置。
+`/workbench/agent-bindings` 仅供管理员读取或更新执行节点自己的绑定，写入带期望版本。
+SSH GUI 创建终端会话时携带 `agent_authority_node_id`，不匹配时返回 409。
+
 `GET /api/v1/messaging/workbench/peers` 返回管理员可见的 `{"peers":[...]}`，
 包括重连所需的 peer 配置和 link token。仅管理员 bearer 可读取，普通会话凭据返回 403。
 写入仍通过 `POST /api/v1/messaging/workbench/peers`，重复的相同配置保持幂等。
@@ -673,6 +682,23 @@ its existing administrator bearer; session-scoped agent credentials receive 403.
   operation is never automatically re-executed with another identity. Source
   history is preserved. Tools, hidden reasoning and peer-originated input are
   excluded; attachments are not transferred.
+- `POST /api/v1/messaging/workbench/handoff/history` accepts the same identity
+  fields and `history: {cwd, title, transcript, truncated}` for DSH to DSH
+  handoffs. The authenticated Host reads the source conversation without
+  resuming its Agent, then sends up to 48,000 UTF-8 bytes of recent user and
+  assistant text, reserving room for the latest user request. The target drafts
+  a brief and continues in the same workspace.
+  Both transcript routes share a request identity and keep the first snapshot
+  on retries. A legacy DSH creation receipt can be recovered from its published
+  session when the deterministic ID, workspace and Agent match. The response
+  includes `existingConversation: true` if that session already has activity
+  and did not need a new prompt.
+- `GET /api/v1/messaging/workbench/handoff/pending?source_session_id=…&cwd=…`
+  lists pending DSH handoff identities and target names for the source. `POST`
+  to `/api/v1/messaging/workbench/handoff/retry` with
+  `{source:{source_session_id,cwd},request_id}` retries the stored request using
+  the same target, model, context and input identity. The Host can do this
+  without starting the source Agent or reading its history again.
 - `POST /api/v1/messaging/workbench/handoff/skill` accepts the same fields
   and a required nonblank Markdown `brief` of up to 12,000 UTF-8 bytes.
   DSH runs the bundled handoff skill in the source session before calling this
@@ -710,6 +736,9 @@ archive and unarchive operations retain the original runtime identity.
 `timeline` 为按查看者时区聚合的 `{date, rows}` 数组，rows 保留 backend/model 及输入、输出、缓存、总量。today 按小时（YYYY-MM-DDTHH:00）、month 按日、all 按月，从相应范围起点截至现在；缺失桶由客户端补零。daily 同样仅包含所选范围，不固定截断为 84 天。Agent/model 多选在客户端按 rows 的对应维度聚合，同时过滤图、活跃度及明细；不把未知时间的记录猜配到某一天。
 
 `GET/POST /api/v1/messaging/integrations` 新增持久化布尔项 `auto_resume_interrupted`，默认 true，旧配置缺失字段时采用默认值。修改仍要求 owner/admin 身份。DSH Host 独立保存上次运行中的会话 ID（非打开的 tab），启动时以冷查询核对最后一轮是否未闭合或因 disposed 中断，忽略已完成、用户停止、错误、归档及已有活动的会话，使用 SessionController 恢复原 Agent/模型/权限并排入一个续接输入。已有待处理输入直接恢复而不重复插入。主动停止用 ignorable plugin record 标识，关闭开关会清除此前候选；不自动接受权限请求。
+
+`GET/POST /api/v1/messaging/integrations` 支持 `delegation_trigger_prompt`：缺省或空白采用内置规则，自定义规则最多 2000 个 Unicode 码点，写入仍需 owner/admin。GET 返回 `default_delegation_trigger_prompt`，供设置页显示默认文案。DSH 在新一轮直接用户任务和用户插入到运行中轮次的指令中读取当前规则；子会话中继任务、回复、内部续跑及命令不触发。DSH 与终端 MCP 的 `kode_sessions_list` 均以 `delegationTrigger.prompt` 返回当前生效规则。
+登记了 Agent 配置控制端的 SSH Host 通过已协商的 `delegation_configuration_v1` 从控制端实时读取此规则和 `delegation-roles`；职责按 revision 分页，不接受在 SSH Host 上改写两项设置。控制端不可达时不使用执行节点的旧规则或职责，其余主机集成设置仍可读取。
 
 
 ### Session 通信的有界模型读取

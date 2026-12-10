@@ -24,7 +24,7 @@ use tokio::time::{timeout, Duration};
 
 const MODEL_CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 
-fn cli_command(program: &str) -> Command {
+pub(crate) fn cli_command(program: &str) -> Command {
     let resolved = kode_core::pty::resolve_spawn_command(program);
     #[cfg(windows)]
     if matches!(
@@ -51,6 +51,8 @@ pub struct DiscoveredModel {
     pub description: Option<String>,
     #[serde(default)]
     pub is_default: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -209,7 +211,7 @@ async fn read_json_for_id(
         Err("backend exited before responding".into())
     })
     .await
-    .map_err(|_| "model discovery timed out".to_string())?
+    .map_err(|_| "backend request timed out".to_string())?
 }
 
 fn parse_codex_models(result: &Value) -> Vec<DiscoveredModel> {
@@ -225,6 +227,9 @@ fn parse_codex_models(result: &Value) -> Vec<DiscoveredModel> {
                 .as_str()?
                 .to_string();
             Some(DiscoveredModel {
+                reasoning_efforts: m["supportedReasoningEfforts"].as_array().into_iter().flatten()
+                    .filter_map(|option| option["reasoningEffort"].as_str())
+                    .map(str::to_owned).collect(),
                 label: m
                     .get("displayName")
                     .and_then(Value::as_str)
@@ -241,12 +246,12 @@ fn parse_codex_models(result: &Value) -> Vec<DiscoveredModel> {
         .collect()
 }
 
-async fn discover_codex(
-    backend: &str,
-    command: &str,
-    args: &[String],
-) -> Result<ModelDiscoveryResult, String> {
-    let mut child = cli_command(command)
+async fn open_codex(
+    command: &str, args: &[String], cwd: Option<&std::path::Path>,
+) -> Result<(Child, tokio::io::Lines<BufReader<tokio::process::ChildStdout>>), String> {
+    let mut cmd = cli_command(command);
+    if let Some(directory) = cwd { cmd.current_dir(directory); }
+    let mut child = cmd
         .args(args)
         .args(["app-server", "--stdio"])
         .stdin(Stdio::piped())
@@ -260,6 +265,25 @@ async fn discover_codex(
     write_line(&mut child, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"kode","title":"Kode","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}})).await?;
     let _ = read_json_for_id(&mut lines, 1).await?;
     write_line(&mut child, json!({"jsonrpc":"2.0","method":"initialized"})).await?;
+    Ok((child, lines))
+}
+
+pub(crate) async fn rename_codex(
+    config: &BackendConfig, cwd: &std::path::Path, session_id: &str, title: &str,
+) -> Result<(), String> {
+    let (mut child, mut lines) = open_codex(&config.command, &config.args, Some(cwd)).await?;
+    write_line(&mut child, json!({"id":2,"method":"thread/name/set","params":{"threadId":session_id,"name":title}})).await?;
+    read_json_for_id(&mut lines, 2).await?;
+    let _ = child.kill().await;
+    Ok(())
+}
+
+async fn discover_codex(
+    backend: &str,
+    command: &str,
+    args: &[String],
+) -> Result<ModelDiscoveryResult, String> {
+    let (mut child, mut lines) = open_codex(command, args, None).await?;
     let mut request_id = 2_i64;
     let mut cursor: Option<String> = None;
     let mut models = Vec::new();
@@ -315,6 +339,7 @@ fn parse_codebuddy_models(result: &Value) -> Vec<DiscoveredModel> {
                 .as_str()?
                 .to_string();
             Some(DiscoveredModel {
+                reasoning_efforts: Vec::new(),
                 label: m
                     .get("name")
                     .and_then(Value::as_str)
@@ -406,9 +431,15 @@ async fn discover_claude(backend: &str, command: &str) -> Result<ModelDiscoveryR
             ),
         });
     }
+    let efforts: Vec<String> = help.lines()
+        .find(|line| line.trim_start().starts_with("--effort "))
+        .into_iter().flat_map(|line| line.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|word| matches!(*word, "low" | "medium" | "high" | "xhigh" | "max"))
+        .map(str::to_owned).collect();
     let models = ["default", "sonnet", "opus", "haiku"]
         .into_iter()
         .map(|id| DiscoveredModel {
+            reasoning_efforts: efforts.clone(),
             id: id.into(),
             label: id.into(),
             description: None,
@@ -535,6 +566,7 @@ fn parse_tclaude_models(text: &str) -> Vec<DiscoveredModel> {
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.:/[]".contains(&b))
         })
         .map(|id| DiscoveredModel {
+            reasoning_efforts: Vec::new(),
             id: id.into(),
             label: id.into(),
             description: None,
@@ -561,6 +593,7 @@ fn parse_cursor_models(text: &str) -> Vec<DiscoveredModel> {
                 .find_map(|suffix| label.strip_suffix(suffix))
                 .unwrap_or(label);
             Some(DiscoveredModel {
+                reasoning_efforts: Vec::new(),
                 id: id.into(),
                 label: label.into(),
                 description: None,
@@ -619,6 +652,7 @@ fn parse_antigravity_models(text: &str) -> Vec<DiscoveredModel> {
                 return None;
             }
             Some(DiscoveredModel {
+                reasoning_efforts: Vec::new(),
                 id: id.into(),
                 label: if label.is_empty() {
                     id.into()
@@ -790,6 +824,7 @@ printf '{"id":2,"result":{"data":[{"id":"%s","isDefault":true}]}}\n' "$KODE_MODE
         assert_eq!(
             models,
             vec![DiscoveredModel {
+                reasoning_efforts: Vec::new(),
                 id: "gpt-5.4".into(),
                 label: "GPT-5.4".into(),
                 description: Some("Fast".into()),

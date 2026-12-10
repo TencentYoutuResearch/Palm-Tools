@@ -1,7 +1,8 @@
 /** Edit a durable message in the same session using DSH's surface replacement. */
 import { isSessionClear } from './session-clear.js'
 import { createHash } from 'node:crypto'
-import { deriveEventMessage, foldSurface } from '@deepseek-ai/dsh-session'
+import { deriveEventMessage } from '@deepseek-ai/dsh-session'
+import { foldSurface } from '@deepseek-ai/dsh-session-store'
 import { z } from 'zod'
 
 export const HISTORY_EDIT = 'plugin:kode/history-edit' // Sessions made by the former branch editor.

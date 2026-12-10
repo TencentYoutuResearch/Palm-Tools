@@ -62,7 +62,7 @@ export class RestartResume {
     await this.persist()
   }
   async recover(signal) {
-    const enabled = async () => (await this.backend.call('/api/v1/messaging/integrations', undefined, signal)).auto_resume_interrupted
+    const enabled = async () => (await this.backend.call('/api/v1/messaging/integrations?delegation=false', undefined, signal)).auto_resume_interrupted
     const get = name => this.ctx.get?.(name) ?? this.ctx[name]
     const controller = get('sessionController'), inspect = sessionInspector(controller, get('sessionQuery'))
     const shouldResume = await enabled()

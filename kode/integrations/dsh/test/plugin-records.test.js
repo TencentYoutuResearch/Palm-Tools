@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Session, KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import { createTestSession } from './session-fixture.js'
 import { validateStoredEvents } from '@deepseek-ai/dsh-session-persistence'
 import { assertReleasedV4Relationships } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { zstdDecompressSync } from 'node:zlib'
@@ -10,7 +11,7 @@ import { encodeHistoryArtifact } from '../src/native-history.js'
 const route = { provider: 'kode-agent-fixture', model: 'fixture-model' }
 const validate = (header, events) => { validateStoredEvents(header, structuredClone(events)); assertReleasedV4Relationships({ header, events, inheritedEventCount: 0 }, KNOWN_SESSION_EVENT_TYPES) }
 test('Fast preferences survive the released V4 disk reader and retain their plugin projection', () => {
-  const session = Session.create('plugin-roundtrip')
+  const session = createTestSession('plugin-roundtrip')
   appendFastPreference(session, route, true, 'priority')
   appendFastPreference(session, route, false)
   const events = session.snapshotEvents()
@@ -18,12 +19,12 @@ test('Fast preferences survive the released V4 disk reader and retain their plug
   const [wire, ...restored] = zstdDecompressSync(encodeHistoryArtifact({ type: 'session', ...session.header }, events)).toString().trim().split('\n').map(JSON.parse)
   const header = { ...wire }; delete header.type
   validate(header, restored)
-  const reopened = Session.create(session.id, restored, header, 0)
+  const reopened = createTestSession(session.id, restored, header, 0)
   const projection = reopened.snapshotEvents().reduce(fastProjection.apply, fastProjection.init())
   assert.deepEqual(projection.preferences, [{ ...route, fast: false }])
 })
 test('legacy envelope repair fixes the exact reader rejection without rewriting history or hiding unknown events', () => {
-  const session = Session.create('legacy-plugin-record')
+  const session = createTestSession('legacy-plugin-record')
   session.append('plugin:kode/model-fast', { ...route, fast: true })
   session.append('plugin:kode/shared-interaction', { id: 'request', kind: 'ask_user_question', payload: { question: 'Fixture?' }, state: 'closed' })
   const events = session.snapshotEvents()
@@ -47,8 +48,8 @@ for (const seeded of [false, true]) for (const entry of ['repair-plugin-records'
   const { promisify } = await import('node:util')
   const root = await mkdtemp(join(tmpdir(), 'kode-plugin-migration-'))
   try {
-    const id = 'session-migration', initial = Session.create(id)
-    const session = seeded ? Session.create(id, [{ type: 'model/selection', seq: 0, time: 0, data: route }], { ...initial.header, isSeeded: true }, 1) : initial
+    const id = 'session-migration', initial = createTestSession(id)
+    const session = seeded ? createTestSession(id, [{ type: 'model/selection', seq: 0, time: 0, data: route }], { ...initial.header, isSeeded: true }, 1) : initial
     session.append('plugin:kode/model-fast', { ...route, fast: true })
     const directory = join(root, 'sessions/fixture', id), cache = join(root, 'storages/session_projcache/sessions')
     await mkdir(directory, { recursive: true }); await mkdir(cache, { recursive: true })

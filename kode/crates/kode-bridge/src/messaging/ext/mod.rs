@@ -86,7 +86,7 @@ const FINAL_MESSAGE_CHARS: usize = 16_000;
 const INITIAL_INPUT_TIMEOUT: Duration = Duration::from_secs(90);
 
 pub struct Gateway {
-    store: store::Store,
+    pub(super) store: store::Store,
     latest: tokio::sync::watch::Sender<u64>,
     stopped: AtomicBool,
     wake: tokio::sync::Notify,
@@ -914,8 +914,19 @@ pub(super) fn spawn_projector(hub: Arc<Hub>) {
         drop(ctx);
         while !gateway.stopped.load(Ordering::Relaxed) {
             let Some(ctx) = hub.ctx.upgrade() else { return };
-            if let Err(e) = project(gateway, &ctx, &mut machine, &mut cursor) {
-                tracing::warn!(error=%e, "extension event projection failed");
+            match project(gateway, &ctx, &mut machine, &mut cursor) {
+                Ok(completed) if !completed.is_empty() => {
+                    let hub = hub.clone();
+                    tokio::spawn(async move {
+                        for (id, cursor) in completed {
+                            if let Err(error) = super::session_archive::after_terminal_turn(&hub, id, cursor).await {
+                                tracing::debug!(%error, "terminal session cleanup unavailable");
+                            }
+                        }
+                    });
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "extension event projection failed"),
             }
             let wait = machine
                 .next_deadline()
@@ -951,7 +962,7 @@ fn project(
     ctx: &crate::Ctx,
     machine: &mut projector::Projector,
     cursor: &mut u64,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<(u64, u64)>> {
     let start = *cursor;
     loop {
         let batch = ctx.runtimes.events_after(*cursor, 500)?;
@@ -969,6 +980,7 @@ fn project(
     if *cursor != start {
         gateway.store.set_state("runtime_cursor", &json!(*cursor))?;
     }
+    let mut completed = Vec::new();
     for (id, turn) in machine.due(Instant::now()) {
         let history = ctx.runtimes.history(id, 0, 200)?;
         let message = projector::final_message(&history, FINAL_MESSAGE_CHARS);
@@ -977,6 +989,7 @@ fn project(
             "session.turn_completed",
             json!({"turn_id":turn,"outcome":"idle","final_message":message}),
         )?;
+        completed.push((id, *cursor));
     }
-    Ok(())
+    Ok(completed)
 }

@@ -1,4 +1,5 @@
 //! Backend-owned extension snapshots and native installers. No frontend runtime dependency.
+use super::extension_antigravity;
 use anyhow::{bail, Context, Result};
 use kode_core::process::HideConsole;
 use serde_json::{json, Value};
@@ -17,6 +18,7 @@ pub const TARGETS: &[(&str, &str)] = &[
     ("cursor", ".cursor/skills"),
     ("tcodex", ".tcodex/skills"),
     ("tclaude", ".tclaude/skills"),
+    ("antigravity", extension_antigravity::SKILLS),
 ];
 pub fn id(value: &str) -> bool {
     !value.is_empty()
@@ -159,7 +161,7 @@ pub(super) fn run_with_path(
     }
     Ok(text)
 }
-fn copy_tree(source: &Path, target: &Path, count: &mut usize, depth: usize) -> Result<()> {
+pub(super) fn copy_tree(source: &Path, target: &Path, count: &mut usize, depth: usize) -> Result<()> {
     if depth > 32 {
         bail!("extension source tree is too deep")
     }
@@ -351,7 +353,7 @@ fn collect_mcp(value: &Value, rows: &mut BTreeMap<String, String>) {
             continue;
         }
         let transport = display_text(&config["type"], 32).unwrap_or_else(|| {
-            if config.get("url").is_some() {
+            if config.get("url").is_some() || config.get("serverUrl").is_some() || config.get("httpUrl").is_some() {
                 "http".into()
             } else if config.get("command").is_some() {
                 "stdio".into()
@@ -378,13 +380,16 @@ fn referenced_json(path: &Path, reference: &str) -> Option<Value> {
     optional_json(&file)
 }
 // Match a plugin MCP with the actual CLI registry without exposing its URL or headers.
-pub(super) fn mcp_endpoint(path: &Path, kind: &str, name: &str) -> Option<String> {
+pub(super) fn plugin_mcp_config(path: &Path, kind: &str) -> Option<Value> {
     let manifest = referenced_json(path, &format!(".{kind}-plugin/plugin.json"))?;
-    let config = match manifest.get("mcpServers") {
+    Some(match manifest.get("mcpServers") {
         Some(Value::String(file)) => referenced_json(path, file)?,
-        Some(servers) => servers.clone(),
+        Some(servers) => json!({"mcpServers":servers}),
         None => referenced_json(path, ".mcp.json").or_else(|| referenced_json(path, "mcp.json"))?,
-    };
+    })
+}
+pub(super) fn mcp_endpoint(path: &Path, kind: &str, name: &str) -> Option<String> {
+    let config = plugin_mcp_config(path, kind)?;
     config.get("mcpServers").unwrap_or(&config)[name]["url"].as_str().map(str::to_owned)
 }
 fn mcp_preview(path: &Path, manifests: &[Value]) -> Value {
@@ -406,6 +411,11 @@ fn mcp_preview(path: &Path, manifests: &[Value]) -> Value {
             if let Some(value) = optional_json(&path.join(name)) {
                 collect_mcp(&value, &mut rows);
             }
+        }
+    }
+    if extension_antigravity::manifest(path).is_some() {
+        if let Some(value) = referenced_json(path, "mcp_config.json") {
+            collect_mcp(&value, &mut rows);
         }
     }
     rows.into_iter().map(|(name, kind)| json!({"name":name,"type":kind})).collect()
@@ -634,6 +644,16 @@ fn scan(
             manifests.push(value);
         }
     }
+    if let Some(file) = extension_antigravity::manifest(path) {
+        // A root plugin.json can also belong to an unrelated sibling tool;
+        // only treat a readable, named manifest as an Antigravity package.
+        if let Some(value) = referenced_json(path, file) {
+            if let Some(name) = value["name"].as_str() {
+                plugins["antigravity"].as_array_mut().unwrap().push(json!({"name":name,"path":path}));
+                manifests.push(value);
+            }
+        }
+    }
     let current_package = if !manifests.is_empty() || path.join("plugin.meta.json").is_file() {
         packages.push(package_preview(path, &manifests));
         Some(packages.len() - 1)
@@ -742,7 +762,7 @@ pub fn inspect_release(root: &Path, source: &Value, release_id: &str, revision: 
         bail!("子目录超出来源范围")
     }
     let mut skills = vec![];
-    let mut plugins = json!({"claude":[],"codebuddy":[],"cursor":[],"codex":[]});
+    let mut plugins = json!({"claude":[],"codebuddy":[],"cursor":[],"codex":[],"antigravity":[]});
     let mut packages = vec![];
     scan(&selected, &selected, 0, &mut 0, &mut skills, &mut plugins, &mut packages, None)?;
     if skills.is_empty()
@@ -804,21 +824,35 @@ pub fn plan_links(
     source: &Value,
     skills: &[Value],
     targets: &BTreeMap<String, String>,
+    antigravity_targets: &BTreeMap<String, Value>,
+    plugins: &Value,
 ) -> Result<(Vec<Value>, Vec<Value>)> {
     let source_id = source["id"].as_str().context("source id missing")?;
     let releases = fs::canonicalize(root.join("sources").join(source_id).join("releases"))?;
     let mut previous = source["links"].as_array().cloned().unwrap_or_default();
     let mut links = vec![];
     let mut seen = HashSet::new();
+    let native_agy = extension_antigravity::packages(plugins);
     for target in source["targets"].as_array().context("targets missing")? {
+        let target = target.as_str().context("invalid target")?;
         let directory = targets
-            .get(target.as_str().context("invalid target")?)
+            .get(target)
             .context("Agent 的技能目录已变更，请编辑此来源的同步目标。")?;
         let directory = home.join(directory);
         fs::create_dir_all(&directory)?;
         let directory = fs::canonicalize(directory)?;
         for skill in skills {
             let name = skill["name"].as_str().context("skill name missing")?;
+            // Native agy packages publish their own skills. Only loose skills
+            // need separate personal links on this target.
+            if (target == "antigravity" || antigravity_targets.contains_key(target))
+                && skill["path"].as_str().is_some_and(|path| native_agy.iter().any(|pkg|
+                    pkg["path"].as_str().is_some_and(|package| {
+                        let root = Path::new(package);
+                        Path::new(path).starts_with(root.join("skills"))
+                    }))) {
+                continue;
+            }
             let path = directory.join(format!("{source_id}--{name}"));
             if !seen.insert(path.clone()) {
                 continue;
