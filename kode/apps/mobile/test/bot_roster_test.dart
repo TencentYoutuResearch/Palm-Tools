@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
 import 'package:kode_mobile/src/protocol/bot_roster.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
+import 'package:kode_mobile/src/state/providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 Endpoint _endpoint(String url) => Endpoint(
   serverUrl: url,
@@ -64,6 +66,53 @@ void main() {
     expect(BotRoster.fromJson({}).bots, isEmpty);
   });
 
+  test('botAvatarImagesProvider resolves bot ids and gallery avatar ids', () async {
+    const image = SessionImageRef(
+      id: '0123456789abcdef0123456789abcdef',
+      mime: 'image/png',
+      size: 100,
+    );
+    final roster = BotRoster.fromJson({
+      'bots': [
+        {'id': 'fox', 'name': '小狐狸', 'avatar': 'gallery/fox'},
+        {'id': 'owl', 'name': '猫头鹰', 'avatar': 'gallery/owl'},
+      ],
+    });
+    final sessions = [
+      SessionDto(
+        id: 1,
+        backendKey: 'claude',
+        title: 'Fox main',
+        model: 'auto',
+        status: 'idle',
+        tokens: TokensDto(),
+        botId: 'fox',
+        avatarImage: image,
+      ),
+      // Old hosts leave avatar_id only; the roster gallery id finds the bot.
+      SessionDto(
+        id: 2,
+        backendKey: 'claude',
+        title: 'Owl adopted',
+        model: 'auto',
+        status: 'idle',
+        tokens: TokensDto(),
+        avatarId: 'gallery/owl',
+        avatarImage: image,
+      ),
+    ];
+    final container = ProviderContainer(
+      overrides: [
+        botRosterProvider.overrideWith((ref) async => roster),
+        sessionsProvider.overrideWith(() => _FakeSessions(sessions)),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(botRosterProvider.future);
+    await container.read(sessionsProvider.future);
+    expect(container.read(botAvatarImagesProvider), {'fox': image, 'owl': image});
+  });
+
   test('getBotRoster uses the workbench bots route', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
@@ -103,4 +152,12 @@ void main() {
     expect(roster.byId('bot_7424c117db55405f')?.name, '小狐狸');
     expect(roster.byId('bot_7424c117db55405f')?.tagline, '随行研发伙伴');
   });
+}
+
+class _FakeSessions extends SessionsNotifier {
+  _FakeSessions(this._rows);
+  final List<SessionDto> _rows;
+
+  @override
+  Future<List<SessionDto>> build() async => _rows;
 }
