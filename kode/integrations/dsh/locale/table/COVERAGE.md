@@ -145,7 +145,7 @@
 
 ### src/agent-client/workspace-sidebar.js
 
-- `160` 会话生命周期暂不可用
+- `176` 会话生命周期暂不可用
 
 
 ## 模板串（需占位字典行）
@@ -193,7 +193,7 @@
 | src/agent-client/session-appearance.js | 146 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
 | src/agent-client/agent-appearance-and-model.js | 180 | ${bot.name} · 伙伴（${base.name}） |
 | src/agent-client/mentions.js | 316 | ${botCount} 伙伴 |
-| src/agent-client/workspace-sidebar.js | 886 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
+| src/agent-client/workspace-sidebar.js | 902 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
 | src/agent-client/subagents-pill.js | 119 | ${cliSubagentEntries.length} 个 Subagent |
 | src/agent-client/bots-page.js | 190 | ${data.default_bot === bot.id ? kodeT('默认伙伴 · ') : ''}${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })} |
 | src/agent-client/remote-device-conversation.js | 178 | ${displayName} · 失败 |
@@ -205,7 +205,7 @@
 | src/agent-client/integration-hub.js | 398 | ${hostName ?? host ?? '本机'} 的 ${name} |
 | src/agent-client/cli-access-ui.js | 228 | ${hostName}（${host}） · SSH 主机 |
 | src/agent-client/cli-access-ui.js | 255 | ${info?.acceptsCallbackUrl ? '授权码或回调链接' : '授权码'}只提交到 ${hostName}，不会保存在 Kode 中。 |
-| src/agent-client/workspace-sidebar.js | 885 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
+| src/agent-client/workspace-sidebar.js | 901 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
 | src/agent-client/cli-access-ui.js | 102 | ${intent === 'install' ? '安装' : '登录'} ${profile.name} |
 | src/agent-client/remote-device-conversation.js | 426 | ${labels[0]}并${stripShared(labels[1])} |
 | src/agent-client/mentions.js | 567 | ${localBotCount} 位伙伴 |
@@ -231,7 +231,7 @@
 | src/agent-client/subagents-pill.js | 118 | ${runningSessions}/${sessionEntries.length} 子会话 |
 | src/agent-client/subagents-pill.js | 119 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
 | src/agent-client/agent-appearance-and-model.js | 65 | ${selected?.name ?? '默认图标'}的背景预览 |
-| src/agent-client/workspace-sidebar.js | 728 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
+| src/agent-client/workspace-sidebar.js | 744 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
 | src/agent-client/subagents-pill.js | 117 | ${sessionEntries.length} 个子会话 |
 | src/agent-client/subagents-pill.js | 118 | ${sessionEntries.length} 子会话 |
 | src/agent-client/agent-appearance-and-model.js | 100 | ${target?.profile?.name ?? 'Agent'} 默认外观 |
@@ -251,7 +251,7 @@
 | src/agent-client/settings-page.js | 250 | : `设置 ${profile.name} 默认模型`,  |
 | src/agent-client/agent-controls.js | 15 | : agent ? `Agent：${label}` : `模型：${label}`,  |
 | src/agent-client/mentions.js | 571 | @提及：伙伴 · 远程机器 · 文件 · 会话（${summaryParts.join('，')}；远程机器按 Tab 展开） |
-| src/agent-client/workspace-sidebar.js | 734 | [data-row-key=${cssString('session:'+id)}]>span:nth-child(3)::after{content:${cssString(kodeT('· {n} 个子会话', { n: count }))};font-size:10px;color:var(--dsw-alias-label-tertiary);margin-left:6px} |
+| src/agent-client/workspace-sidebar.js | 750 | [data-row-key=${cssString('session:'+id)}]>span:nth-child(3)::after{content:${cssString(kodeT('· {n} 个子会话', { n: count }))};font-size:10px;color:var(--dsw-alias-label-tertiary);margin-left:6px} |
 | src/agent-client/integration-hub.js | 437 | 一键授权 ${loginable.length} 项 |
 | src/agent-client/integration-hub.js | 412 | 一键授权完成：成功 ${ok.length} 项 |
 | src/agent-client/helpers.js | 95 | 主机返回了无效响应（HTTP ${response.status ?? '未知'}），请检查连接后重试。 |
