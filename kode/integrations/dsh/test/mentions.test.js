@@ -439,3 +439,20 @@ test('built agent-client bundle includes mentions enhancement cleanly', async ()
   assert.match(source, /kode-mention-trigger/)
   assert.match(source, /kode-ref-chip/)
 })
+
+test('an explicit main session outranks a subtask in the bot workspace', () => {
+  const node = { node_id: 'cloud-1', name: 'Mac-Studio', transport: 'cloud', online: true }
+  const rows = [
+    { id: 182, bot_id: 'bot_gm', bot_name: 'GameMaster', bot_kind: 'subtask', cwd: '/Users/dev/Projects/game' },
+    { id: 10, bot_id: 'bot_gm', bot_name: 'GameMaster', bot_kind: 'subtask', cwd: '/Users/dev/.kode/plugins/bots/bot_gm' },
+    { id: 7, bot_id: 'bot_gm', bot_name: 'GameMaster', bot_kind: 'main', cwd: '/Users/dev/.kode/plugins/bots/bot_gm' },
+  ]
+  const gm = extractRemoteBotsFromSessions(rows, node).find(bot => bot.id === 'bot_gm')
+  assert.equal(gm.main_session_id, '7', 'bot_kind=main wins over the path hint')
+  assert.equal(gm.latest_session_id, '182', 'latest stays the most recent session')
+  assert.equal(Object.hasOwn(gm, 'main_rank'), false, 'internal ranking does not leak into the catalog')
+  const noMain = extractRemoteBotsFromSessions([
+    { id: 10, bot_id: 'bot_gm', bot_name: 'GameMaster', bot_kind: 'subtask', cwd: '/Users/dev/Projects/game' },
+  ], node)[0]
+  assert.equal(noMain.main_session_id, '', 'no main candidate must not invent one')
+})

@@ -44,7 +44,10 @@ export function extractRemoteBotsFromSessions(sessions, node) {
     const sessionId = row.id != null ? String(row.id) : ''
     const cwd = typeof row.cwd === 'string' && row.cwd.trim() ? row.cwd.trim() : ''
     const backendKey = typeof row.backend_key === 'string' && row.backend_key.trim() ? row.backend_key.trim() : ''
-    const isMain = row.bot_kind === 'main' || isBotMainPath(cwd, id)
+    // `bot_kind: main` is authoritative. A bot workspace cwd is only a hint:
+    // subtask sessions often run in that same directory and must not win just
+    // because the session list happens to be ordered by recency.
+    const mainRank = row.bot_kind === 'main' ? 2 : isBotMainPath(cwd, id) ? 1 : 0
     const existing = byId.get(id)
     if (!existing) {
       byId.set(id, {
@@ -52,7 +55,8 @@ export function extractRemoteBotsFromSessions(sessions, node) {
         name,
         tagline,
         backend_key: backendKey,
-        main_session_id: isMain ? sessionId : '',
+        main_session_id: mainRank && sessionId ? sessionId : '',
+        main_rank: mainRank,
         latest_session_id: sessionId,
         cwd: isBotWorkspacePath(cwd) ? '' : cwd,
         node_id: node.node_id,
@@ -63,16 +67,17 @@ export function extractRemoteBotsFromSessions(sessions, node) {
       })
       continue
     }
-    if (!existing.main_session_id && isMain && sessionId) existing.main_session_id = sessionId
+    if (mainRank > existing.main_rank && sessionId) {
+      existing.main_session_id = sessionId
+      existing.main_rank = mainRank
+    }
+    if (Number(sessionId) > Number(existing.latest_session_id)) existing.latest_session_id = sessionId
     if (!existing.tagline && tagline) existing.tagline = tagline
     if (!existing.backend_key && backendKey) existing.backend_key = backendKey
     if (!existing.cwd && cwd && !isBotWorkspacePath(cwd)) existing.cwd = cwd
     if (row.owner_alive !== false && node.online) existing.online = true
   }
-  return [...byId.values()].map(bot => ({
-    ...bot,
-    main_session_id: bot.main_session_id || bot.latest_session_id,
-  }))
+  return [...byId.values()].map(({ main_rank, ...bot }) => bot)
 }
 
 /** Derive workspace entries from session working directories when no workspace catalog exists. */
