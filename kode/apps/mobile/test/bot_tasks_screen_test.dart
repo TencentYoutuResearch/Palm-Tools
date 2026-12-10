@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
 import 'package:kode_mobile/src/protocol/bot_tasks.dart';
+import 'package:kode_mobile/src/protocol/bot_roster.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/state/providers.dart';
 import 'package:kode_mobile/src/ui/bots/bot_tasks_screen.dart';
@@ -24,6 +25,16 @@ class _BoardApi extends ApiClient {
   int revision = 1;
   int boardCalls = 0;
   final changes = <Map<String, dynamic>>[];
+
+  @override
+  Future<BotRoster> getBotRoster() async => const BotRoster(
+    bots: [
+      BotRosterEntry(id: 'fox', name: '小狐狸', tagline: '随行研发伙伴'),
+    ],
+  );
+
+  @override
+  Future<List<SessionDto>> listSessions() async => const <SessionDto>[];
 
   @override
   Future<BotBoard> getBotBoard() async {

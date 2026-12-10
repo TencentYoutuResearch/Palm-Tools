@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../api/account_client.dart';
 import '../api/api_client.dart';
 import '../protocol/bot_tasks.dart';
+import '../protocol/bot_roster.dart';
 import '../protocol/protocol.dart';
 import '../storage/account_storage.dart';
 import '../storage/device_name.dart';
@@ -568,6 +569,37 @@ final sessionCursorProvider =
 final sessionUnreadProvider = Provider<Map<String, int>>((ref) {
   final cursors = ref.watch(sessionCursorProvider);
   return {for (final entry in cursors.entries) entry.key: entry.value.unread};
+});
+
+/// 伙伴名册:随 endpoint 变化重取一次,只用于任务板的名字 / 头像展示。
+/// 失败或空名册由 UI 回退到「伙伴」,不参与 `bot.board.updated` 刷新链路。
+final botRosterProvider = FutureProvider<BotRoster>((ref) async {
+  final api = ref.watch(apiClientProvider);
+  if (api == null) return BotRoster.empty;
+  return api.getBotRoster();
+});
+
+/// bot id → 桌面同步的头像图引用。`session_visibility` 会把名册里的 gallery
+/// 头像(`Bot.avatar`)投影成 `SessionDto.avatar_image`;新 host 还会带
+/// `bot_id`,旧 host 只有 `avatar_id`,两条线索都认,名册失败也不影响索引。
+final botAvatarImagesProvider = Provider<Map<String, SessionImageRef>>((ref) {
+  final sessions =
+      ref.watch(sessionsProvider).valueOrNull ?? const <SessionDto>[];
+  final roster = ref.watch(botRosterProvider).valueOrNull;
+  final galleryIds = <String, String>{
+    for (final bot in roster?.bots ?? const <BotRosterEntry>[])
+      if (bot.avatar.isNotEmpty && bot.id.isNotEmpty) bot.avatar: bot.id,
+  };
+  final images = <String, SessionImageRef>{};
+  for (final session in sessions) {
+    final image = session.avatarImage;
+    if (image == null) continue;
+    final botId = session.botId?.trim() ?? '';
+    if (botId.isNotEmpty) images.putIfAbsent(botId, () => image);
+    final gallery = galleryIds[session.avatarId?.trim() ?? ''];
+    if (gallery != null) images.putIfAbsent(gallery, () => image);
+  }
+  return images;
 });
 
 /// 伙伴任务板:首屏读 watches 视图(含 tasks + revision),之后只靠
