@@ -473,13 +473,13 @@ test('DSH dot matrix renders GitHub-style horizontal month/week columns and vert
   assert.ok(allMonths.includes('1月') && allMonths.includes('6月') && allMonths.includes('11月'), 'horizontal header displays month labels across the year')
   const allDow = findAll(renderedAll, n => n.props?.className === 'kode-heatmap-dow')
   assert.deepEqual(allDow.map(n => [n.props.style.gridRow, n.children.join('')]), [['3', '周一'], ['5', '周三'], ['7', '周五']])
-  // Guard against CSS specificity overriding [data-level="1..4"], cell size/gap, or square corners on .kode-heatmap-cell
+  // Guard against CSS specificity overriding [data-level="1..4"], cell size/gap, or GitHub-style 2px rounded corners on .kode-heatmap-cell
   assert.doesNotMatch(scope.usageIslandStyle, /\.kode-token-rail\[data-dsh=true\][^{]*\.kode-heatmap-cell\s*\{/)
   assert.doesNotMatch(scope.usageIslandStyle, /\.kode-token-period-days>span\{/)
   assert.match(scope.usageIslandStyle, /\.kode-token-period-days>span:not\(\.kode-heatmap-cell\)\{/)
   assert.match(scope.usageIslandStyle, /\.kode-heatmap-matrix[^{]*\{--dot-size:8px;--dot-gap:3px;/)
-  assert.match(scope.usageIslandStyle, /\.kode-heatmap-cell\{[^}]*border-radius:0;background:var\(--dot-bg,#161c24\)/)
-  assert.match(scope.usageIslandStyle, /\.kode-month-dots \.kode-heatmap-cell\{[^}]*border-radius:0\}/)
+  assert.match(scope.usageIslandStyle, /\.kode-heatmap-cell,\.kode-heatmap-matrix>\.kode-heatmap-cell\{[^}]*width:var\(--dot-size,8px\);height:var\(--dot-size,8px\);[^}]*border-radius:2px;corner-shape:round;background:var\(--dot-bg,#161c24\)/)
+  assert.match(scope.usageIslandStyle, /\.kode-month-dots \.kode-heatmap-cell\{[^}]*border-radius:2\.5px;corner-shape:round\}/)
   assert.match(scope.usageIslandStyle, /\.kode-heatmap-cell\[data-level="1"\][^{]*\{--dot-bg:#1b5a42;background:#1b5a42\}/)
   assert.match(scope.usageIslandStyle, /\.kode-heatmap-cell\[data-level="4"\][^{]*\{--dot-bg:var\(--island-green\);background:var\(--island-green\)\}/)
 })
