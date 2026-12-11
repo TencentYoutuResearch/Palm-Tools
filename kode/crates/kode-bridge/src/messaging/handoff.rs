@@ -1118,6 +1118,7 @@ mod tests {
             preferred_transport: "cloud".into(),
             transports: Default::default(),
             sources: vec![],
+            messaging_node_id: None,
         };
         let created = json!({"id": 42, "runtime_session_id": "remote-1", "runtime": "dsh"});
         let req = request(json!({"task_id": "task-1"}));

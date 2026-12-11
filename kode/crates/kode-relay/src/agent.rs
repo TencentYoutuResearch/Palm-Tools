@@ -154,10 +154,14 @@ async fn run(
             device.agent = None;
             device.sync_enabled = false;
             device.last_seen_ms = now_ms();
+            // The capability belongs to the connection; a stale `true` would
+            // make the roster advertise a device nobody can reach.
+            device.peer_link = false;
             // Waiters learn the desktop is gone instead of timing out.
             device.setup_pending.clear();
         }
     }
+    crate::peer::announce(&tenant, &device_id, false);
     tracing::info!(user = %caller.user_id, %device_id, "desktop agent disconnected");
 }
 
@@ -169,13 +173,46 @@ fn handle_frame(
 ) {
     let now = now_ms();
     let mut tenant = caller.tenant.lock();
-    let Some(device) = tenant.devices.get_mut(device_id) else {
-        return;
-    };
-    device.last_seen_ms = now;
+    {
+        // Touch `last_seen_ms` in its own borrow scope: the peer arms below need
+        // the whole tenant map, so no long-lived `&mut Device` may survive here.
+        let Some(device) = tenant.devices.get_mut(device_id) else {
+            return;
+        };
+        device.last_seen_ms = now;
+    }
     match frame {
-        AgentFrame::Hello { boot_id, sessions } => {
-            device.boot_id = Some(boot_id.clone());
+        AgentFrame::Hello {
+            boot_id,
+            sessions,
+            capabilities,
+            messaging_node_id,
+        } => {
+            let newly_declared = {
+                let device = tenant.devices.get_mut(device_id).expect("sender device");
+                device.boot_id = Some(boot_id.clone());
+                let declared = capabilities
+                    .iter()
+                    .any(|feature| feature == kode_relay_protocol::FEATURE_PEER_LINK);
+                let changed = declared != device.peer_link;
+                device.peer_link = declared;
+                if let Some(node_id) = messaging_node_id.filter(|id| crate::peer::valid_messaging_node_id(id)) {
+                    device.messaging_node_id = Some(node_id);
+                }
+                changed.then_some(declared)
+            };
+            match newly_declared {
+                Some(true) => {
+                    for frame in crate::peer::roster(&tenant, device_id) {
+                        let _ = tx.send(frame);
+                    }
+                    crate::peer::announce(&tenant, device_id, true);
+                }
+                // A withdrawn declaration reads as offline to every peer.
+                Some(false) => crate::peer::announce(&tenant, device_id, false),
+                None => {}
+            }
+            let device = tenant.devices.get_mut(device_id).expect("sender device");
             if !device.sync_enabled {
                 return;
             }
@@ -189,6 +226,9 @@ fn handle_frame(
             local_session_id,
             event,
         } => {
+            let Some(device) = tenant.devices.get_mut(device_id) else {
+                return;
+            };
             if !device.sync_enabled {
                 return;
             }
@@ -215,6 +255,9 @@ fn handle_frame(
             ) {
                 return;
             }
+            let Some(device) = tenant.devices.get_mut(device_id) else {
+                return;
+            };
             // Receipts are looked up inside this device only; an agent can
             // never settle a command addressed to another desktop.
             let Some(receipt) = device.commands.get_mut(&command_id) else {
@@ -240,7 +283,32 @@ fn handle_frame(
             boot_id,
             status,
             body,
-        } => setup::complete(device, &request_id, &boot_id, status, body, now),
+        } => {
+            let Some(device) = tenant.devices.get_mut(device_id) else {
+                return;
+            };
+            setup::complete(device, &request_id, &boot_id, status, body, now)
+        }
+        AgentFrame::PeerFrame {
+            to_device,
+            channel,
+            seq,
+            data,
+        } => {
+            if let Err((reason, detail)) =
+                crate::peer::forward(&mut tenant, device_id, &to_device, &channel, seq, data, now)
+            {
+                // Only unsupported/offline peers get a protocol reply; size,
+                // rate, and address failures stay local to the sender's log.
+                if matches!(
+                    reason,
+                    crate::peer::Reject::Unsupported | crate::peer::Reject::Offline
+                ) {
+                    let _ = tx.send(crate::peer::unsupported(&to_device, &channel, seq));
+                }
+                tracing::debug!(%device_id, ?reason, %detail, "peer frame dropped");
+            }
+        }
         AgentFrame::Ping => {
             let _ = tx.send(ServerFrame::Pong);
         }

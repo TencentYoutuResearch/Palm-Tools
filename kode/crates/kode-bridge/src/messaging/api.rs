@@ -167,6 +167,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         )
         .route("/api/v1/messaging/messages", post(send))
         .route("/api/v1/messaging/messages/:id", get(message).post(settle))
+        .route("/api/v1/messaging/messages/:id/progress", get(progress))
         .route("/api/v1/messaging/events", get(events))
         .route("/api/v1/messaging/link", get(super::link::upgrade))
         .layer(axum::extract::DefaultBodyLimit::max(128 * 1024))
@@ -780,6 +781,67 @@ async fn message(
         }
     }
     Ok(Json(m))
+}
+#[derive(Deserialize)]
+struct ProgressQuery {
+    /// Seconds to hold the request while nothing changed (at most 25).
+    #[serde(default)]
+    wait: u64,
+    /// The `state` the caller already shows; the reply waits for a different one.
+    #[serde(default)]
+    seen: Option<String>,
+}
+/// Receipt ladder for a sent request: queued → delivered → working → replied.
+/// Terminal failures surface as `failed` with the peer's detail.
+fn progress_state(message: &Message, replied: bool) -> &'static str {
+    if replied {
+        return "replied";
+    }
+    match message.status {
+        Status::Queued => "queued",
+        Status::Received => "delivered",
+        // The peer runtime took the message: it is working on it now.
+        Status::Delivering | Status::Accepted => "working",
+        Status::Uncertain | Status::Rejected | Status::Expired => "failed",
+    }
+}
+/// Long-polls the local store; it never contacts the peer. The link pushes
+/// receipts and the reply into this store, so a change wakes the request.
+async fn progress(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<ProgressQuery>,
+) -> Result<Json<serde_json::Value>> {
+    let principal = auth(&hub, &h)?;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(query.wait.min(25));
+    let mut changed = hub.store.changed.subscribe();
+    loop {
+        let m = hub
+            .store
+            .get(&id)?
+            .ok_or_else(|| Error(StatusCode::NOT_FOUND, "unknown message".into()))?;
+        if let Principal::Session(s) = &principal {
+            if !(m.source.node_id == hub.node_id() && &m.source.session_id == s) {
+                return Err(Error(StatusCode::FORBIDDEN, "foreign message".into()));
+            }
+        }
+        let reply = hub.store.reply_to(&id)?.filter(|r| r.source == m.target && r.target == m.source);
+        let state = progress_state(&m, reply.is_some());
+        if query.seen.as_deref() != Some(state) || tokio::time::Instant::now() >= deadline {
+            return Ok(Json(json!({
+                "id": m.id,
+                "state": state,
+                "status": m.status,
+                "detail": m.detail,
+                "reply_id": reply.map(|r| r.id),
+            })));
+        }
+        tokio::select! {
+            _ = changed.changed() => {}
+            _ = tokio::time::sleep_until(deadline) => {}
+        }
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

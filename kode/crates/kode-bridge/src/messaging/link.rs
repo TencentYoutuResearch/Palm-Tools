@@ -1,4 +1,5 @@
-//! One authenticated full-duplex link carries both directions, including behind ssh -L.
+//! One authenticated full-duplex link carries both directions, including behind
+//! ssh -L and through the cloud relay (`relay_link.rs`, same loop over `LinkIo`).
 use super::{api::Error, model::*, Hub, Peer};
 use anyhow::{bail, Result};
 use axum::{
@@ -297,7 +298,7 @@ const DELEGATION_CONFIGURATION_FEATURE: &str = "delegation_configuration_v1";
 const SESSION_IMAGE_FEATURE: &str = "session_images_v1";
 const SESSION_ARCHIVE_FEATURE: &str = "session_archive_v1";
 #[derive(Default)]
-struct DeliveryLink {
+pub(super) struct DeliveryLink {
     enabled: bool,
     sent_through: u64,
     cancel_enabled: bool,
@@ -434,12 +435,178 @@ fn check_capabilities(text: &str) -> Result<Vec<String>> {
     }
     Ok(features)
 }
-fn disconnected(hub: &Hub, peer: &str) {
+pub(super) fn disconnected(hub: &Hub, peer: &str) {
     if let Some(sessions) = hub.remote.lock().get_mut(peer) {
         for s in sessions {
             s.online = false;
         }
     }
+}
+
+/// One frame read from a link transport. Pings are surfaced so each transport
+/// can answer them on its own channel without blocking the shared loop.
+pub(super) enum LinkIn {
+    Text(String),
+    Ping(Vec<u8>),
+    Skip,
+}
+
+/// Byte transport under a messaging link. WebSocket (direct / `ssh -L`) and the
+/// cloud relay's `peer.link.v1` virtual channel share the same handshake,
+/// capability negotiation, message/receipt exchange and idempotent replay.
+pub(super) trait LinkIo: Send {
+    fn send(&mut self, text: String) -> impl std::future::Future<Output = Result<()>> + Send;
+    /// `None` once the transport is closed. Must be cancel safe: the link loop
+    /// races it against the outbound wake-up.
+    fn recv(&mut self) -> impl std::future::Future<Output = Option<Result<LinkIn>>> + Send;
+    fn pong(&mut self, payload: Vec<u8>) -> impl std::future::Future<Output = Result<()>> + Send;
+}
+
+struct ServerSocket(WebSocket);
+impl LinkIo for ServerSocket {
+    async fn send(&mut self, text: String) -> Result<()> {
+        Ok(self.0.send(AxMessage::Text(text)).await?)
+    }
+    async fn recv(&mut self) -> Option<Result<LinkIn>> {
+        Some(match self.0.recv().await? {
+            Ok(AxMessage::Text(text)) => Ok(LinkIn::Text(text)),
+            Ok(AxMessage::Ping(bytes)) => Ok(LinkIn::Ping(bytes)),
+            Ok(AxMessage::Pong(_)) => Ok(LinkIn::Skip),
+            Ok(_) => return None,
+            Err(error) => Err(error.into()),
+        })
+    }
+    async fn pong(&mut self, payload: Vec<u8>) -> Result<()> {
+        Ok(self.0.send(AxMessage::Pong(payload)).await?)
+    }
+}
+
+struct ClientSocket(
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+);
+impl LinkIo for ClientSocket {
+    async fn send(&mut self, text: String) -> Result<()> {
+        Ok(self.0.send(TungMessage::Text(text)).await?)
+    }
+    async fn recv(&mut self) -> Option<Result<LinkIn>> {
+        Some(match self.0.next().await? {
+            Ok(TungMessage::Text(text)) => Ok(LinkIn::Text(text)),
+            Ok(TungMessage::Ping(bytes)) => Ok(LinkIn::Ping(bytes)),
+            Ok(TungMessage::Pong(_)) => Ok(LinkIn::Skip),
+            Ok(_) => return None,
+            Err(error) => Err(error.into()),
+        })
+    }
+    async fn pong(&mut self, payload: Vec<u8>) -> Result<()> {
+        Ok(self.0.send(TungMessage::Pong(payload)).await?)
+    }
+}
+
+/// Next text frame within the handshake deadline; pings are answered.
+async fn handshake_text<I: LinkIo>(io: &mut I, what: &str) -> Result<String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match tokio::time::timeout_at(deadline, io.recv()).await? {
+            Some(Ok(LinkIn::Text(text))) => return Ok(text),
+            Some(Ok(LinkIn::Ping(bytes))) => io.pong(bytes).await?,
+            Some(Ok(LinkIn::Skip)) => {}
+            Some(Err(error)) => return Err(error),
+            None => bail!("missing {what}"),
+        }
+    }
+}
+
+/// Exchanges capabilities on a v2 link: ours first, then the peer's.
+async fn negotiate<I: LinkIo>(io: &mut I, version: u32) -> Result<DeliveryLink> {
+    let mut delivery = DeliveryLink::default();
+    if version == 2 {
+        io.send(super::wire::encode(&capabilities(), version)?).await?;
+        delivery.negotiate(&check_capabilities(&handshake_text(io, "capabilities").await?)?);
+    }
+    Ok(delivery)
+}
+
+/// The accepting side speaks first, so released v1 dialers keep working.
+pub(super) async fn accept_handshake<I: LinkIo>(
+    hub: &Hub,
+    peer: &str,
+    io: &mut I,
+    version: u32,
+) -> Result<DeliveryLink> {
+    io.send(super::wire::encode(&initial(hub, version), version)?).await?;
+    if hello(&handshake_text(io, "hello").await?, peer)? != version {
+        bail!("peer changed negotiated protocol")
+    }
+    negotiate(io, version).await
+}
+
+/// The dialing side waits for the accepter's version choice before replying.
+/// `first` carries a hello that was already read to route the channel.
+pub(super) async fn dial_handshake<I: LinkIo>(
+    hub: &Hub,
+    peer: &str,
+    io: &mut I,
+    first: Option<String>,
+) -> Result<(u32, DeliveryLink)> {
+    let text = match first {
+        Some(text) => text,
+        None => handshake_text(io, "hello").await?,
+    };
+    let version = hello(&text, peer)?;
+    io.send(super::wire::encode(&initial(hub, version), version)?).await?;
+    Ok((version, negotiate(io, version).await?))
+}
+
+/// The negotiated link loop shared by every transport. `allowed` is rechecked on
+/// each wake and each inbound frame, so revoking a peer closes its link.
+pub(super) async fn run_link<I: LinkIo>(
+    hub: &Arc<Hub>,
+    peer: &str,
+    io: &mut I,
+    version: u32,
+    mut delivery: DeliveryLink,
+    allowed: impl Fn(&Hub) -> bool + Send,
+) -> Result<()> {
+    hub.remember_cancel_peer(peer, delivery.cancel_enabled)?;
+    let mut sent = HashMap::new();
+    let mut last_seen = Instant::now();
+    let mut tick = tokio::time::interval(FALLBACK_TICK);
+    let mut changed = hub.store.changed.subscribe();
+    let mut directory = DirectoryPacer::new(delivery.heartbeat);
+    if !delivery.heartbeat {
+        tracing::info!(
+            legacy_fallback = "peer_link.directory_keepalive",
+            peer = %peer,
+            "peer lacks stream.heartbeat; keeping DIRECTORY_KEEPALIVE"
+        );
+    }
+    loop {
+        tokio::select! {
+            _ = wake(&mut tick, &mut changed, &hub.link_wake) => {
+                if hub.stopped.load(Ordering::Relaxed) || !allowed(hub) { break }
+                if last_seen.elapsed() > Duration::from_secs(15) { bail!("peer heartbeat timed out") }
+                let mut out = directory.filter(delivery.frames(hub, peer, &mut sent)?);
+                if out.is_empty() { out.extend(directory.heartbeat()); }
+                for f in out {
+                    tokio::time::timeout(Duration::from_secs(10), io.send(super::wire::encode(&f, version)?)).await??;
+                }
+            }
+            msg = io.recv() => match msg {
+                Some(Ok(LinkIn::Text(text))) => {
+                    if !allowed(hub) { break }
+                    last_seen = Instant::now();
+                    if let Some(f) = incoming(hub, peer, &text, &mut delivery).await? {
+                        tokio::time::timeout(Duration::from_secs(10), io.send(super::wire::encode(&f, version)?)).await??;
+                    }
+                }
+                Some(Ok(LinkIn::Ping(bytes))) => io.pong(bytes).await?,
+                Some(Ok(LinkIn::Skip)) => {}
+                Some(Err(error)) => return Err(error),
+                None => break,
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn upgrade(
@@ -479,70 +646,11 @@ async fn serve(
     peer: &str,
     token: &str,
     version: u32,
-    mut socket: WebSocket,
+    socket: WebSocket,
 ) -> Result<()> {
-    socket
-        .send(AxMessage::Text(super::wire::encode(
-            &initial(hub, version),
-            version,
-        )?))
-        .await?;
-    let first = tokio::time::timeout(Duration::from_secs(10), socket.recv())
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("missing hello"))??;
-    let AxMessage::Text(text) = first else {
-        bail!("expected hello")
-    };
-    if hello(&text, peer)? != version {
-        bail!("peer changed negotiated protocol")
-    }
-    let mut delivery = DeliveryLink::default();
-    if version == 2 {
-        socket
-            .send(AxMessage::Text(super::wire::encode(
-                &capabilities(),
-                version,
-            )?))
-            .await?;
-        let frame = tokio::time::timeout(Duration::from_secs(10), socket.recv())
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("missing capabilities"))??;
-        let AxMessage::Text(text) = frame else {
-            bail!("expected capabilities")
-        };
-        delivery.negotiate(&check_capabilities(&text)?);
-    }
-    hub.remember_cancel_peer(peer, delivery.cancel_enabled)?;
-    let mut sent = HashMap::new();
-    let mut last_seen = Instant::now();
-    let mut tick = tokio::time::interval(FALLBACK_TICK);
-    let mut changed = hub.store.changed.subscribe();
-    let mut directory = DirectoryPacer::new(delivery.heartbeat);
-    if !delivery.heartbeat {
-        tracing::info!(
-            legacy_fallback = "peer_link.directory_keepalive",
-            peer = %peer,
-            "peer lacks stream.heartbeat; keeping DIRECTORY_KEEPALIVE"
-        );
-    }
-    loop {
-        tokio::select! {
-            _=wake(&mut tick,&mut changed,&hub.link_wake)=>{
-                if hub.stopped.load(Ordering::Relaxed) || !hub.peer_allowed(peer, token){break}
-                if last_seen.elapsed()>Duration::from_secs(15){bail!("peer heartbeat timed out")}
-                let mut out = directory.filter(delivery.frames(hub,peer,&mut sent)?);
-                if out.is_empty() { out.extend(directory.heartbeat()); }
-                for f in out {tokio::time::timeout(Duration::from_secs(10),socket.send(AxMessage::Text(super::wire::encode(&f, version)?))).await??;}
-            }
-            msg=socket.recv()=>match msg {
-                Some(Ok(AxMessage::Text(text)))=>{if !hub.peer_allowed(peer,token){break} last_seen=Instant::now();if let Some(f)=incoming(hub,peer,&text,&mut delivery).await? {tokio::time::timeout(Duration::from_secs(10),socket.send(AxMessage::Text(super::wire::encode(&f, version)?))).await??;}},
-                Some(Ok(AxMessage::Ping(b)))=>socket.send(AxMessage::Pong(b)).await?,
-                Some(Ok(AxMessage::Pong(_)))=>{},
-                _=>break,
-            }
-        }
-    }
-    Ok(())
+    let mut io = ServerSocket(socket);
+    let delivery = accept_handshake(hub, peer, &mut io, version).await?;
+    run_link(hub, peer, &mut io, version, delivery, |hub| hub.peer_allowed(peer, token)).await
 }
 pub(super) fn connect(hub: Arc<Hub>, peer: Peer) {
     tokio::spawn(async move {
@@ -593,72 +701,18 @@ async fn dial(hub: &Arc<Hub>, peer: &Peer, url: &str) -> Result<()> {
         .headers_mut()
         .insert("x-kode-node", hub.node_id().parse()?);
     request.headers_mut().insert(PROTOCOL_HEADER, "2".parse()?);
-    let (mut socket, _) = tokio::time::timeout(
+    let (socket, _) = tokio::time::timeout(
         Duration::from_secs(10),
         tokio_tungstenite::connect_async(request),
     )
     .await??;
+    let mut io = ClientSocket(socket);
     // Released v1 servers send Hello first. Wait for their choice before replying.
-    let first = tokio::time::timeout(Duration::from_secs(10), socket.next())
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("missing hello"))??;
-    let TungMessage::Text(text) = first else {
-        bail!("expected hello")
-    };
-    let version = hello(&text, &peer.node_id)?;
-    socket
-        .send(TungMessage::Text(super::wire::encode(
-            &initial(hub, version),
-            version,
-        )?))
-        .await?;
-    let mut delivery = DeliveryLink::default();
-    if version == 2 {
-        socket
-            .send(TungMessage::Text(super::wire::encode(
-                &capabilities(),
-                version,
-            )?))
-            .await?;
-        let frame = tokio::time::timeout(Duration::from_secs(10), socket.next())
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("missing capabilities"))??;
-        let TungMessage::Text(text) = frame else {
-            bail!("expected capabilities")
-        };
-        delivery.negotiate(&check_capabilities(&text)?);
-    }
-    hub.remember_cancel_peer(&peer.node_id, delivery.cancel_enabled)?;
-    let mut sent = HashMap::new();
-    let mut last_seen = Instant::now();
-    let mut tick = tokio::time::interval(FALLBACK_TICK);
-    let mut changed = hub.store.changed.subscribe();
-    let mut directory = DirectoryPacer::new(delivery.heartbeat);
-    if !delivery.heartbeat {
-        tracing::info!(
-            legacy_fallback = "peer_link.directory_keepalive",
-            peer = %peer.node_id,
-            "peer lacks stream.heartbeat; keeping DIRECTORY_KEEPALIVE"
-        );
-    }
-    loop {
-        tokio::select! {
-            _=wake(&mut tick,&mut changed,&hub.link_wake)=>{
-                if hub.stopped.load(Ordering::Relaxed) || !hub.peer_allowed(&peer.node_id, &peer.link_token){break}
-                if last_seen.elapsed()>Duration::from_secs(15){bail!("peer heartbeat timed out")}
-                let mut out = directory.filter(delivery.frames(hub,&peer.node_id,&mut sent)?);
-                if out.is_empty() { out.extend(directory.heartbeat()); }
-                for f in out {tokio::time::timeout(Duration::from_secs(10),socket.send(TungMessage::Text(super::wire::encode(&f, version)?))).await??;}
-            }
-            msg=socket.next()=>match msg {
-                Some(Ok(TungMessage::Text(text)))=>{if !hub.peer_allowed(&peer.node_id,&peer.link_token){break} last_seen=Instant::now();if let Some(f)=incoming(hub,&peer.node_id,&text,&mut delivery).await? {tokio::time::timeout(Duration::from_secs(10),socket.send(TungMessage::Text(super::wire::encode(&f, version)?))).await??;}},
-                Some(Ok(TungMessage::Ping(b)))=>socket.send(TungMessage::Pong(b)).await?,
-                Some(Ok(TungMessage::Pong(_)))=>{},
-                _=>break,
-            }
-        }
-    }
-    Ok(())
+    let (version, delivery) = dial_handshake(hub, &peer.node_id, &mut io, None).await?;
+    run_link(hub, &peer.node_id, &mut io, version, delivery, |hub| {
+        hub.peer_allowed(&peer.node_id, &peer.link_token)
+    })
+    .await
 }
 
 #[cfg(test)]

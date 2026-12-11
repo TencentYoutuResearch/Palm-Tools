@@ -106,6 +106,41 @@
   function nodeApiPath(device, rest = 'sessions') {
     return '/api/kode/nodes/' + encodeURIComponent(device.device_id) + '/' + rest
   }
+  /**
+   * Live events of one node session over SSE, the push replacement for
+   * history polling. `onOpen` fires after every (re)connect so the caller can
+   * backfill the gap from history once. Reconnects back off up to 30 s; a
+   * stream that never opened three times in a row calls `onFail` (an older
+   * Kode service without the endpoint). Returns a disposer, or null when the
+   * runtime has no EventSource.
+   */
+  function openNodeSessionStream(url, { onEvent, onOpen, onFail } = {}) {
+    if (typeof EventSource === 'undefined') return null
+    let source = null, closed = false, timer = 0, failures = 0, opened = false
+    const connect = () => {
+      if (closed) return
+      source = new EventSource(url)
+      source.onopen = () => { failures = 0; opened = true; onOpen?.() }
+      source.onmessage = message => {
+        let value = null
+        try { value = JSON.parse(message.data) } catch { return }
+        if (value && typeof value === 'object') onEvent?.(value)
+      }
+      source.onerror = () => {
+        source?.close()
+        source = null
+        failures += 1
+        if (!opened && failures >= 3) { closed = true; onFail?.(); return }
+        timer = setTimeout(connect, Math.min(30000, 1000 * 2 ** Math.min(failures, 5)))
+      }
+    }
+    connect()
+    return () => { closed = true; clearTimeout(timer); source?.close() }
+  }
+  /** Stable identity of a semantic event across history pages and the live stream. */
+  function nodeEventKey(event) {
+    return `${event?.ts ?? ''}|${event?.type ?? ''}|${JSON.stringify(event?.payload ?? null)}`
+  }
   // Image and file_preview are relay-only endpoints; other transports get a
   // structured degradation (no preview) instead of a broken request.
   function relayDeviceId(device) {

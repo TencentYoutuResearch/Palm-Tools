@@ -22,6 +22,10 @@ mod delegation_roles;
 mod codebuddy_registry;
 mod link;
 mod peers;
+mod relay_link;
+#[cfg(test)]
+mod relay_link_tests;
+pub use relay_link::PeerRelay;
 pub mod model;
 mod ssh;
 pub use api::server_binary;
@@ -84,6 +88,8 @@ pub struct Hub {
     pub(crate) store: Arc<Store>,
     config: Config,
     peers: Mutex<Vec<Peer>>,
+    /// Cloud relay routes (`peer.link.v1`), shared with the cloud agent socket.
+    relay: Arc<PeerRelay>,
     ctx: Weak<crate::Ctx>,
     gate: Mutex<()>,
     remote: Mutex<HashMap<String, Vec<SessionInfo>>>,
@@ -161,6 +167,7 @@ impl Hub {
             store,
             config,
             peers: Mutex::new(peers),
+            relay: ctx.peer_relay.clone(),
             ctx: Arc::downgrade(ctx),
             gate: Mutex::new(()),
             remote: Mutex::new(HashMap::new()),
@@ -236,6 +243,15 @@ impl Hub {
         {
             link::connect(self.clone(), peer.clone());
         }
+        relay_link::spawn_supervisor(self, self.relay.clone());
+    }
+    /// A node is addressable when a direct/SSH peer or a cloud route owns it.
+    /// Direct and SSH always win: cloud routes skip node ids a peer owns.
+    pub(crate) fn routable(&self, node: &str) -> bool {
+        self.peers().iter().any(|p| p.node_id == node) || self.relay.route(self, node).is_some()
+    }
+    pub(crate) fn cloud_routes(&self) -> Vec<relay_link::CloudPeer> {
+        self.relay.routes(self)
     }
     fn reconcile_archive_visibility(&self, revision: &mut Option<u64>) -> Result<()> {
         let document = self.store.document("workspaces")?;
@@ -251,6 +267,7 @@ impl Hub {
     }
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::Relaxed);
+        self.relay.disable();
         // Links otherwise notice the stop only at their fallback tick.
         self.link_wake.notify_waiters();
         self.ext.stop();
@@ -270,7 +287,7 @@ impl Hub {
     }
     async fn workspace(self: &Arc<Self>, node: &str, command: workspaces::Command) -> Result<serde_json::Value> {
         if node == self.node_id() || node.is_empty() { return workspaces::execute(self.clone(), command).await }
-        if !self.peers().iter().any(|peer| peer.node_id == node) { bail!("unknown workspace execution node") }
+        if !self.routable(node) { bail!("unknown workspace execution node") }
         let timeout = std::time::Duration::from_secs(match command {
             workspaces::Command::AgentConfiguration | workspaces::Command::DelegationConfiguration { .. } => 5,
             workspaces::Command::ArchiveSession { .. } => 35,
@@ -360,12 +377,7 @@ impl Hub {
         {
             bail!("unknown source session")
         }
-        if req.target.node_id != self.node_id()
-            && !self
-                .peers()
-                .iter()
-                .any(|p| p.node_id == req.target.node_id)
-        {
+        if req.target.node_id != self.node_id() && !self.routable(&req.target.node_id) {
             bail!("unknown peer")
         }
         if self.archiving.lock().contains(&req.target) {

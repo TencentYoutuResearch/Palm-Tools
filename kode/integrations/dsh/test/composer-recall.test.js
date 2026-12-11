@@ -236,14 +236,21 @@ test('arrow control/PUA keys and beforeinput never insert tofu glyphs into the c
 
 test('remote @bot submissions dispatch to the bot session instead of answering locally', async () => {
   const listeners = {}, dispatches = [], receipts = []
-  const requests = []
+  // Each progress long-poll waits until the test releases it.
+  const gates = [], streams = []
   const scope = {
     sessionStorage: memoryStorage(), queueMicrotask: fn => fn(), Proxy, Reflect,
     document: { addEventListener: (type, fn) => { listeners[type] = fn }, removeEventListener() {} },
     React: { Fragment: 'fragment', useLayoutEffect: fn => fn() },
     IconPaperPlaneOutlineRegular: 'plane',
-    fetchHost: async (url, options, host) => { dispatches.push({ url, body: JSON.parse(options.body), host }); return { ok: true } },
-    parseHostJson: async () => ({ ok: true, target: { name: 'GameMaster', node: 'Mac-Studio' } }),
+    fetchHost: async (url, options, host) => {
+      dispatches.push({ url, body: options.body ? JSON.parse(options.body) : null, host })
+      return { ok: true, url }
+    },
+    parseHostJson: async response => response.url.startsWith('/api/kode/dispatch/progress')
+      ? new Promise(resolve => gates.push(state => resolve({ state })))
+      : { ok: true, message_id: 'msg-1', state: 'queued', reply_contract: true, target: { name: 'GameMaster', node: 'Mac-Studio', nodeId: 'node-1', session: '10' } },
+    openNodeSessionStream: (url, handlers) => { const stream = { url, handlers, closed: false }; streams.push(stream); return () => { stream.closed = true } },
     h: (type, props, ...children) => ({ type, props, children }),
     useRef: value => ({ current: value }), useMemo: fn => fn(), useEffect: fn => fn(),
     setTimeout: () => 0, clearTimeout() {},
@@ -252,27 +259,93 @@ test('remote @bot submissions dispatch to the bot session instead of answering l
   scope.useState = value => { const at = slots.length; slots[at] = value; return [slots[at], next => { slots[at] = next; receipts.push(next) }] }
   vm.runInNewContext(source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function VoiceProviderChoice')), scope)
   const chip = '<kode-ref kind="bot" name="GameMaster" id="bot_1" node="Mac-Studio" node_id="node-1" transport="cloud" session="10" />'
-  assert.equal(scope.composerBotDispatch(`${chip} 帮我分析下`).content, '帮我分析下')
+  assert.equal(scope.composerBotDispatch(`${chip} 帮我分析下`).content, '帮我分析下', 'legacy inline markup still parses')
   assert.equal(scope.composerBotDispatch('<kode-ref kind="bot" name="柚子PM" node="local" id="bot_2" session="s1" /> 你好'), null)
+  // The editor keeps the chip as a reference span; the draft holds only its clipboard text.
+  const payload = { kind: 'bot', name: 'GameMaster', id: 'bot_1', node: 'Mac-Studio', node_id: 'node-1', transport: 'cloud', session: '10', msession: 'kode:codex:t1' }
+  const clip = '@Mac-Studio/GameMaster'
+  const snapshot = {
+    phase: 'plain', draft: `${clip} 帮我分析下`,
+    references: [{ source: 'kode-mentions', ref: JSON.stringify(payload), offset: 0, length: clip.length, label: 'Mac-Studio / GameMaster', clipboardText: clip }],
+  }
+  const parsed = scope.composerBotDispatch(snapshot)
+  assert.equal(parsed.content, '帮我分析下')
+  assert.match(parsed.text, /^<kode-ref kind="bot" name="GameMaster" id="bot_1" node="Mac-Studio" node_id="node-1" transport="cloud" session="10" msession="kode:codex:t1" \/> 帮我分析下$/)
+  assert.equal(scope.composerBotDispatch({ ...snapshot, draft: clip }), null, 'a bare mention is not a task')
+  assert.equal(scope.composerBotDispatch({ draft: '帮我分析下', references: [{ source: 'kode-mentions', ref: JSON.stringify({ ...payload, node: 'local' }), offset: 0, length: 0, clipboardText: '' }] }), null)
   const drafts = [], submits = []
   const keyboard = {
-    snapshot: { phase: 'plain', draft: `${chip} 帮我分析下` }, caretSpan: () => ({ start: 0, end: 0 }),
+    snapshot, caretSpan: () => ({ start: 0, end: 0 }),
     editor: { getRootElement: () => ({ contains: () => true, setAttribute() {}, removeAttribute() {} }) },
     arbitrate: () => 'pass', submit: (...args) => submits.push(args), steerQueue() {},
   }
   const view = scope.ComposerRecall({ native: 'bar', keyboard, sessionId: 's1',
     inputActions: { setDraft: text => drafts.push(text) },
     useChat: select => select({ nodes: { values: () => [] } }) })
+  const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)) }
   view.props.keyboard.submit('enter')
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(dispatches.length, 1)
-  assert.equal(dispatches[0].url, '/api/kode/dispatch')
-  assert.equal(dispatches[0].host, 'local', 'dispatch always uses the local backend')
-  assert.match(dispatches[0].body.text, /帮我分析下/)
+  await flush()
+  assert.equal(streams.length, 1, 'the remote session is watched live')
+  assert.equal(streams[0].url, '/api/kode/nodes/node-1/sessions/10/stream')
+  gates.shift()('delivered')
+  await flush()
+  streams[0].handlers.onEvent({ type: 'message', payload: { role: 'user', text: 'ignored' } })
+  streams[0].handlers.onEvent({ type: 'message', payload: { role: 'assistant', text: '先看协议\n正在分析 relay 的转发帧' } })
+  await flush()
+  assert.deepEqual({ state: receipts.at(-1).state, snippet: receipts.at(-1).snippet }, { state: 'working', snippet: '正在分析 relay 的转发帧' })
+  gates.shift()('working')
+  await flush()
+  gates.shift()('replied')
+  await flush()
+  assert.equal(streams[0].closed, true, 'the stream closes once the reply arrives')
+  const posted = dispatches.filter(row => row.url === '/api/kode/dispatch')
+  assert.equal(posted.length, 1)
+  assert.equal(posted[0].host, 'local', 'dispatch always uses the local backend')
+  assert.equal(posted[0].body.text, parsed.text, 'the chip reaches the Host as kode-ref markup')
+  assert.equal(posted[0].body.source_session, 's1')
   assert.equal(Array.from(submits).length, 0, 'no local answer for a remote bot mention')
   assert.equal(Array.from(drafts).join('|'), '', 'the draft is cleared after the dispatch')
-  assert.ok(receipts.some(row => row?.state === 'sending'), 'a sending receipt is shown')
-  assert.ok(receipts.some(row => row?.state === 'done' && /GameMaster/.test(row.name ?? '')), 'a done receipt names the bot')
+  const polls = dispatches.filter(row => row.url.startsWith('/api/kode/dispatch/progress'))
+  assert.deepEqual(polls.map(row => row.url), [
+    '/api/kode/dispatch/progress?id=msg-1&seen=queued',
+    '/api/kode/dispatch/progress?id=msg-1&seen=delivered',
+    '/api/kode/dispatch/progress?id=msg-1&seen=working',
+  ], 'each wait resumes from the receipt already shown and stops once replied')
+  assert.deepEqual(receipts.map(row => row?.state), ['sending', 'queued', 'delivered', 'working', 'replied'])
+  assert.equal(gates.length, 0, 'no further long-poll after the reply')
+  assert.ok(receipts.every(row => /GameMaster/.test(row.name ?? '')), 'every receipt names the bot')
+})
+
+test('a dispatch to an older Kode shows that no report can come back', async () => {
+  const receipts = []
+  const scope = {
+    sessionStorage: memoryStorage(), queueMicrotask: fn => fn(), Proxy, Reflect,
+    document: { addEventListener() {}, removeEventListener() {} },
+    React: { Fragment: 'fragment', useLayoutEffect: fn => fn() }, IconPaperPlaneOutlineRegular: 'plane',
+    fetchHost: async url => ({ ok: true, url }),
+    parseHostJson: async () => ({ ok: true, degraded: true, reply_contract: false, notice: '对方 Kode 版本过旧，无法自动回报', target: { name: 'GameMaster', node: 'Mac-Studio' } }),
+    h: (type, props, ...children) => ({ type, props, children }),
+    useRef: value => ({ current: value }), useMemo: fn => fn(), useEffect: fn => fn(), setTimeout: () => 0, clearTimeout() {},
+  }
+  // Hook order is stable across renders, so a re-render reads the latest receipt.
+  const slots = []
+  let cursor = 0
+  scope.useState = value => { const at = cursor++; if (!(at in slots)) slots[at] = value; return [slots[at], next => { slots[at] = next; receipts.push(next) }] }
+  vm.runInNewContext(source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function VoiceProviderChoice')), scope)
+  const keyboard = {
+    snapshot: { phase: 'plain', draft: '<kode-ref kind="bot" name="GameMaster" node="Mac-Studio" node_id="n" session="10" /> 走查', references: [] },
+    caretSpan: () => ({ start: 0, end: 0 }), editor: { getRootElement: () => null }, arbitrate: () => 'pass', submit() {},
+  }
+  cursor = 0
+  const view = scope.ComposerRecall({ native: 'bar', keyboard, sessionId: 's1', inputActions: { setDraft() {} }, useChat: () => undefined })
+  view.props.keyboard.submit('enter')
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+  const last = receipts.at(-1)
+  assert.equal(last.state, 'degraded')
+  assert.equal(last.detail, '对方 Kode 版本过旧，无法自动回报')
+  cursor = 0
+  const rendered = scope.ComposerRecall({ native: 'bar', keyboard, sessionId: 's1', inputActions: { setDraft() {} }, useChat: () => undefined })
+  assert.ok(JSON.stringify(rendered).includes('对方 Kode 版本过旧，无法自动回报'), 'the receipt states the limitation')
 })
 
 function findReceipt(node) {

@@ -1670,6 +1670,18 @@ impl CloudSyncManager {
             status.state = idle_state(kind).into();
             status.last_error = None;
         }
+        let relay = Arc::clone(&self.inner.ctx.peer_relay);
+        // Every exit path (error, generation change) disconnects relay links.
+        struct Detach(Arc<crate::messaging::PeerRelay>);
+        impl Drop for Detach {
+            fn drop(&mut self) {
+                self.0.detach();
+            }
+        }
+        let mut peer_frames = relay.attach(&device_id);
+        let _detach = Detach(relay.clone());
+        let mut declared = relay.declaration();
+        let mut declarations = relay.subscribe();
         self.send_metadata_hello(&mut socket).await?;
         let mut setup_tasks = futures_util::stream::FuturesUnordered::<
             tokio::task::JoinHandle<(String, u16, Value)>,
@@ -1796,6 +1808,11 @@ impl CloudSyncManager {
                                 // Optional stream heartbeat (`stream.heartbeat`
                                 // capability); `ping`/`pong` remain frozen.
                                 ServerFrame::Heartbeat { .. } => {}
+                                frame @ (ServerFrame::PeerFrame { .. }
+                                | ServerFrame::PeerState { .. }
+                                | ServerFrame::PeerUnsupported { .. }) => {
+                                    relay.deliver(&frame);
+                                }
                             }
                         }
                         Message::Ping(value) => socket.send(Message::Pong(value)).await
@@ -1854,6 +1871,25 @@ impl CloudSyncManager {
                         }
                     }
                 }
+                Some(frame) = peer_frames.recv() => {
+                    let value = serde_json::to_value(&frame)
+                        .map_err(|error| format!("invalid peer frame: {error}"))?;
+                    send_json(&mut socket, &value).await?;
+                }
+                changed = declarations.changed() => {
+                    if changed.is_err() { return Err("peer relay closed".into()); }
+                    // A messaging hub that starts (or toggles cloud peers) after
+                    // this socket connected re-declares `peer.link.v1`.
+                    let current = relay.declaration();
+                    if current != declared {
+                        declared = current;
+                        if sync_enabled {
+                            snapshotted_session_ids = self.send_snapshot(&mut socket).await?;
+                        } else {
+                            self.send_metadata_hello(&mut socket).await?;
+                        }
+                    }
+                }
                 _ = heartbeat.tick() => {
                     if sync_enabled {
                         snapshotted_session_ids = self.send_snapshot(&mut socket).await?;
@@ -1889,11 +1925,23 @@ impl CloudSyncManager {
                 "kode_version": env!("CARGO_PKG_VERSION"),
                 "os": std::env::consts::OS,
                 "arch": std::env::consts::ARCH,
-                "capabilities": crate::worker_inventory::worker_capabilities(),
+                "capabilities": self.agent_capabilities(),
+                "messaging_node_id": self.inner.ctx.peer_relay.declaration(),
             }),
         )
         .await?;
         Ok(session_ids)
+    }
+
+    /// Capabilities declared in every agent hello. `peer.link.v1` is added only
+    /// while a messaging hub has enabled cloud peers, so a desktop without one
+    /// is never offered forwarded frames it cannot route.
+    fn agent_capabilities(&self) -> Vec<String> {
+        let mut capabilities = crate::worker_inventory::worker_capabilities();
+        if self.inner.ctx.peer_relay.declaration().is_some() {
+            capabilities.push(kode_relay_protocol::FEATURE_PEER_LINK.into());
+        }
+        capabilities
     }
 
     async fn send_metadata_hello<S>(&self, socket: &mut S) -> Result<(), String>
@@ -1910,7 +1958,8 @@ impl CloudSyncManager {
                 "kode_version": env!("CARGO_PKG_VERSION"),
                 "os": std::env::consts::OS,
                 "arch": std::env::consts::ARCH,
-                "capabilities": crate::worker_inventory::worker_capabilities(),
+                "capabilities": self.agent_capabilities(),
+                "messaging_node_id": self.inner.ctx.peer_relay.declaration(),
             }),
         )
         .await
@@ -2170,6 +2219,9 @@ pub fn session_snapshots(ctx: &crate::Ctx) -> Vec<Value> {
     );
     let mut snapshots = dedupe_session_snapshots(snapshots);
     project_mobile_workspaces(ctx, &mut snapshots);
+    if let Some(hub) = ctx.node_hub.lock().upgrade() {
+        hub.annotate_messaging_sessions(&mut snapshots);
+    }
     snapshots
 }
 

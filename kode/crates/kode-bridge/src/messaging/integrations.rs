@@ -49,6 +49,10 @@ pub struct Settings {
     pub session_max_children: u64,
     #[serde(default = "default_recent_days")]
     pub session_recent_days: u64,
+    /// Link same-account devices through the cloud relay (`peer.link.v1`) when
+    /// no direct or SSH peer is configured for them.
+    #[serde(default = "enabled_by_default")]
+    pub cloud_peers_enabled: bool,
 }
 fn enabled_by_default() -> bool {
     true
@@ -78,6 +82,7 @@ impl Default for Settings {
             session_archive_retention_days: default_archive_retention_days(),
             session_max_children: default_max_children(),
             session_recent_days: default_recent_days(),
+            cloud_peers_enabled: true,
         }
     }
 }
@@ -131,6 +136,7 @@ pub struct Change {
     pub session_archive_retention_days: Option<u64>,
     pub session_max_children: Option<u64>,
     pub session_recent_days: Option<u64>,
+    pub cloud_peers_enabled: Option<bool>,
 }
 pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
     let _gate = hub.gate.lock();
@@ -140,6 +146,9 @@ pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
     }
     if let Some(enabled) = patch.memory_enabled {
         value.memory_enabled = enabled;
+    }
+    if let Some(enabled) = patch.cloud_peers_enabled {
+        value.cloud_peers_enabled = enabled;
     }
     if let Some(enabled) = patch.auto_resume_interrupted {
         value.auto_resume_interrupted = enabled;

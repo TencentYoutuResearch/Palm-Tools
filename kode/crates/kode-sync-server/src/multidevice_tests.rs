@@ -107,6 +107,9 @@ async fn worker_directory_lists_same_server_workers_and_marks_the_viewer() {
                 arch: Some("arm64".into()),
                 capabilities: vec!["inventory.v1".into()],
                 sync_enabled: false,
+                peer_link: false,
+                messaging_node_id: None,
+                peer_rate: Default::default(),
             },
         );
     }
@@ -197,6 +200,9 @@ async fn desktop_monitor_setup_activates_the_target_before_dispatch() {
             arch: Some("aarch64".into()),
             capabilities: Vec::new(),
             sync_enabled: false,
+            peer_link: false,
+            messaging_node_id: None,
+            peer_rate: Default::default(),
         },
     );
     let mut headers = HeaderMap::new();
@@ -438,6 +444,9 @@ async fn monitor_request_enables_target_sync_until_its_lease_expires() {
             arch: Some("x86_64".into()),
             capabilities: Vec::new(),
             sync_enabled: false,
+            peer_link: false,
+            messaging_node_id: None,
+            peer_rate: Default::default(),
         },
     );
 
@@ -480,6 +489,7 @@ async fn monitor_request_enables_target_sync_until_its_lease_expires() {
             os: Some("windows".into()),
             arch: Some("x86_64".into()),
             capabilities: Vec::new(),
+            messaging_node_id: None,
         },
         &tx,
     )
@@ -540,6 +550,9 @@ async fn worker_inventory_rejects_legacy_and_cross_worker_access_by_default() {
             arch: Some("x86_64".into()),
             capabilities: Vec::new(),
             sync_enabled: false,
+            peer_link: false,
+            messaging_node_id: None,
+            peer_rate: Default::default(),
         },
     );
     let mut headers = HeaderMap::new();
@@ -594,6 +607,9 @@ async fn worker_inventory_relays_a_typed_setup_result_to_an_online_worker() {
             arch: Some("x86_64".into()),
             capabilities: vec!["inventory.v1".into()],
             sync_enabled: false,
+            peer_link: false,
+            messaging_node_id: None,
+            peer_rate: Default::default(),
         },
     );
     let mut headers = HeaderMap::new();
@@ -672,6 +688,9 @@ async fn independent_devices_share_server_without_sharing_sessions_or_commands()
                 arch: Some("arm64".into()),
                 capabilities: vec!["inventory.v1".into()],
                 sync_enabled: true,
+                peer_link: false,
+                messaging_node_id: None,
+                peer_rate: Default::default(),
             },
         );
         agents.push(rx);
@@ -833,6 +852,9 @@ async fn session_management_dispatches_rename_and_delete_to_the_owning_desktop()
             arch: Some("arm64".into()),
             capabilities: vec!["inventory.v1".into()],
             sync_enabled: true,
+            peer_link: false,
+            messaging_node_id: None,
+            peer_rate: Default::default(),
         },
     );
     sync_session_snapshot(
@@ -925,6 +947,9 @@ async fn executed_delete_cleans_up_a_stale_cloud_session() {
             arch: Some("aarch64".into()),
             capabilities: vec!["inventory.v1".into()],
             sync_enabled: true,
+            peer_link: false,
+            messaging_node_id: None,
+            peer_rate: Default::default(),
         },
     );
     sync_session_snapshot(
@@ -1215,6 +1240,9 @@ async fn online_worker_cannot_be_removed() {
             arch: Some("aarch64".into()),
             capabilities: vec!["inventory.v1".into()],
             sync_enabled: false,
+            peer_link: false,
+            messaging_node_id: None,
+            peer_rate: Default::default(),
         },
     );
     let mut headers = HeaderMap::new();
@@ -1550,4 +1578,84 @@ async fn desktop_bus_seq_reaches_mobile_as_upstream_seq() {
     let history = query_history(&harness.state.inner.db.lock(), cloud_id, 0, 100).unwrap();
     assert_eq!(history[0]["upstream_seq"], 91);
     assert!(history[0]["seq"].is_null(), "stored rows keep the old wire shape");
+}
+
+#[tokio::test]
+async fn peer_link_forwards_opaque_frames_only_between_declared_online_workers() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = ServerState::open(ServerConfig {
+        database_path: dir.path().join("sync.db"),
+        public_url: "https://sync.example.com".into(),
+    })
+    .unwrap();
+    let mut senders = HashMap::new();
+    let mut channels = HashMap::new();
+    for worker in ["office", "home", "legacy"] {
+        let (tx, rx) = mpsc::unbounded_channel();
+        state.inner.agents.lock().insert(
+            worker.into(),
+            AgentConnection {
+                connection_id: worker.into(),
+                tx: tx.clone(),
+                kode_version: None,
+                os: None,
+                arch: None,
+                capabilities: Vec::new(),
+                sync_enabled: false,
+                peer_link: false,
+                messaging_node_id: None,
+                peer_rate: Default::default(),
+            },
+        );
+        senders.insert(worker, tx);
+        channels.insert(worker, rx);
+    }
+    let hello = |node: Option<&str>, capabilities: Vec<String>| AgentFrame::Hello {
+        boot_id: "boot".into(),
+        sessions: vec![],
+        kode_version: None,
+        os: None,
+        arch: None,
+        capabilities,
+        messaging_node_id: node.map(str::to_owned),
+    };
+    let link = vec![kode_relay_protocol::FEATURE_PEER_LINK.to_string()];
+    let tx = |name: &str| senders[name].clone();
+    handle_agent_frame(&state, "office", hello(Some("node-office"), link.clone()), &tx("office")).unwrap();
+    handle_agent_frame(&state, "home", hello(Some("node-home"), link.clone()), &tx("home")).unwrap();
+    handle_agent_frame(&state, "legacy", hello(None, vec!["inventory.v1".into()]), &tx("legacy")).unwrap();
+    let drain = |rx: &mut mpsc::UnboundedReceiver<ServerFrame>| {
+        let mut out = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            out.push(frame);
+        }
+        out
+    };
+    // `home` learned `office` from the roster; `office` learned `home` by presence.
+    let home = drain(&mut channels.get_mut("home").unwrap());
+    assert!(home.iter().any(|f| matches!(f, ServerFrame::PeerState { device, online: true, messaging_node_id }
+        if device == "office" && messaging_node_id.as_deref() == Some("node-office"))));
+    let office = drain(&mut channels.get_mut("office").unwrap());
+    assert!(office.iter().any(|f| matches!(f, ServerFrame::PeerState { device, online: true, .. } if device == "home")));
+    assert!(drain(&mut channels.get_mut("legacy").unwrap()).is_empty(), "undeclared workers get no presence");
+
+    let frame = |to: &str, data: Value| AgentFrame::PeerFrame { to_device: to.into(), channel: "m.1".into(), seq: 4, data };
+    handle_agent_frame(&state, "office", frame("home", json!("opaque")), &tx("office")).unwrap();
+    assert!(matches!(drain(&mut channels.get_mut("home").unwrap()).as_slice(),
+        [ServerFrame::PeerFrame { from_device, channel, seq: 4, data }] if from_device == "office" && channel == "m.1" && data == "opaque"));
+
+    handle_agent_frame(&state, "office", frame("legacy", json!("x")), &tx("office")).unwrap();
+    assert!(matches!(drain(&mut channels.get_mut("office").unwrap()).as_slice(),
+        [ServerFrame::PeerUnsupported { to_device, seq: 4, .. }] if to_device == "legacy"));
+    assert!(drain(&mut channels.get_mut("legacy").unwrap()).is_empty());
+
+    let oversized = json!("x".repeat(kode_relay_protocol::MAX_PEER_FRAME_BYTES));
+    handle_agent_frame(&state, "office", frame("home", oversized), &tx("office")).unwrap();
+    handle_agent_frame(&state, "legacy", frame("home", json!("x")), &tx("legacy")).unwrap();
+    assert!(drain(&mut channels.get_mut("home").unwrap()).is_empty(), "oversized and undeclared senders are dropped");
+
+    // Withdrawing the capability reads as offline to the remaining peers.
+    handle_agent_frame(&state, "home", hello(Some("node-home"), vec![]), &tx("home")).unwrap();
+    assert!(drain(&mut channels.get_mut("office").unwrap()).iter().any(|f|
+        matches!(f, ServerFrame::PeerState { device, online: false, .. } if device == "home")));
 }

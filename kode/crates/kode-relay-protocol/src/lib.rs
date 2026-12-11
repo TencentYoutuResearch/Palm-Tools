@@ -39,6 +39,25 @@ pub const MAX_ATTACHMENT_REQUEST_BYTES: usize = MAX_ATTACHMENT_CHUNK_BYTES / 3 *
 /// cached under a content id named by a `message` or `tool_use` event.
 pub const SETUP_KIND_IMAGE: &str = "image";
 
+/// Agent capability that declares a device-to-device opaque relay channel.
+///
+/// A device that declares it in `hello.capabilities` may send `key` frames to
+/// and receive `key` frames from another device in the same tenant. The center
+/// neither parses nor persists `data`; it only checks identity, online state,
+/// and the size/rate limits below.
+pub const FEATURE_PEER_LINK: &str = "peer.link.v1";
+
+/// Largest opaque `data` payload a device may forward through the relay. The
+/// messaging link already caps whole frames at 128 KiB, so this leaves room for
+/// either transport to wrap a link frame without resizing the channel.
+pub const MAX_PEER_FRAME_BYTES: usize = 256 * 1024;
+
+/// Forwarded frames a single device may send per second.
+pub const PEER_FRAME_RATE: u32 = 120;
+
+/// Forwarded bytes a single device may send per second.
+pub const PEER_FRAME_BYTES_RATE: usize = 4 * 1024 * 1024;
+
 /// Read a chunk of a file in the selected session's workspace.
 pub const SETUP_KIND_FILE_PREVIEW: &str = "file_preview";
 
@@ -143,12 +162,30 @@ pub enum AgentFrame {
     Hello {
         boot_id: String,
         sessions: Vec<AgentSession>,
+        /// Declared capabilities; `FEATURE_PEER_LINK` opts into device-to-device
+        /// forwarding. Optional so older agents keep the same wire.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<String>,
+        /// Locally registered messaging node id, when the device runs Kode's
+        /// messaging hub. Peers address link frames by node id, so the center
+        /// lets other devices discover this mapping.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        messaging_node_id: Option<String>,
     },
     #[serde(rename = "event")]
     Event {
         boot_id: String,
         local_session_id: u64,
         event: AgentEnvelope,
+    },
+    /// Opaque device-to-device frame for `peer.link.v1`. `data` is never parsed
+    /// or persisted by the center.
+    #[serde(rename = "peer")]
+    PeerFrame {
+        to_device: String,
+        channel: String,
+        seq: u64,
+        data: Value,
     },
     #[serde(rename = "setup.result")]
     SetupResult {
@@ -239,6 +276,31 @@ pub enum ServerFrame {
     },
     #[serde(rename = "pong")]
     Pong,
+    /// A `peer.link.v1` frame forwarded from another device in the same tenant.
+    #[serde(rename = "peer")]
+    PeerFrame {
+        from_device: String,
+        channel: String,
+        seq: u64,
+        data: Value,
+    },
+    /// Presence of a `peer.link.v1` device in the same tenant. Sent to devices
+    /// that declared the capability when a peer connects or disconnects.
+    #[serde(rename = "peer.state")]
+    PeerState {
+        device: String,
+        online: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        messaging_node_id: Option<String>,
+    },
+    /// The addressed device has not declared `peer.link.v1`. The frame is
+    /// dropped; `seq` echoes the sender's cursor so it can fail the link.
+    #[serde(rename = "peer.unsupported")]
+    PeerUnsupported {
+        to_device: String,
+        channel: String,
+        seq: u64,
+    },
     /// Optional stream heartbeat (`stream.heartbeat` capability); `ping`/`pong`
     /// remain the frozen compatibility pair.
     #[serde(rename = "heartbeat")]
@@ -364,6 +426,46 @@ mod tests {
         let parsed: ServerFrame =
             serde_json::from_value(json!({"type":"pong"})).expect("pong frame");
         assert_eq!(parsed, ServerFrame::Pong);
+    }
+
+    #[test]
+    fn peer_link_frames_are_additive_and_tagged() {
+        // A released agent hello (no capabilities) still parses and does not
+        // grow new fields when re-serialized.
+        let legacy: AgentFrame = serde_json::from_value(json!({
+            "type": "hello", "boot_id": "b", "sessions": []
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap(),
+            json!({"type": "hello", "boot_id": "b", "sessions": []})
+        );
+        let declared: AgentFrame = serde_json::from_value(json!({
+            "type": "hello", "boot_id": "b", "sessions": [], "kode_version": "x",
+            "capabilities": [FEATURE_PEER_LINK], "messaging_node_id": "node-a"
+        }))
+        .unwrap();
+        assert!(matches!(declared, AgentFrame::Hello { capabilities, messaging_node_id, .. }
+            if capabilities == [FEATURE_PEER_LINK] && messaging_node_id.as_deref() == Some("node-a")));
+        assert_eq!(
+            serde_json::to_value(AgentFrame::PeerFrame {
+                to_device: "d2".into(), channel: "m.1".into(), seq: 3, data: json!("t")
+            })
+            .unwrap(),
+            json!({"type": "peer", "to_device": "d2", "channel": "m.1", "seq": 3, "data": "t"})
+        );
+        assert_eq!(
+            serde_json::to_value(ServerFrame::PeerState {
+                device: "d1".into(), online: true, messaging_node_id: None
+            })
+            .unwrap(),
+            json!({"type": "peer.state", "device": "d1", "online": true})
+        );
+        let bounced: ServerFrame = serde_json::from_value(json!({
+            "type": "peer.unsupported", "to_device": "d2", "channel": "m.1", "seq": 3
+        }))
+        .unwrap();
+        assert!(matches!(bounced, ServerFrame::PeerUnsupported { seq: 3, .. }));
     }
 
     #[test]
