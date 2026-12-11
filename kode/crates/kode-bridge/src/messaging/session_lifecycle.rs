@@ -524,7 +524,7 @@ pub fn tree(sessions: &[Session], policy: &Policy, now: u64) -> TreeView {
         );
     }
     let mut folded = 0;
-    for s in sessions.iter().filter(|s| s.state != State::Purged) {
+    for s in sessions.iter().filter(|s| !matches!(s.state, State::Archived | State::Purged)) {
         let Some(parent) = s.parent_id.as_deref() else { continue };
         if parent == s.id || !nodes.contains_key(parent) {
             continue;
@@ -574,6 +574,22 @@ pub fn states_to_value(states: &BTreeMap<String, StateRow>) -> Value {
     json!({"version":1,"sessions":states})
 }
 
+fn effective_state(stored: Option<&StateRow>, archived: bool, fallback: State) -> (State, Option<u64>) {
+    let state = stored.map_or(fallback, |row| row.state);
+    if archived && !matches!(state, State::Purged | State::Archived) {
+        // The archive index carries no timestamp for the retention calculation.
+        return (State::Archived, None);
+    }
+    (state, stored.map(|row| row.state_changed_at))
+}
+
+fn runtime_aliases(dto: &Value) -> impl Iterator<Item = &str> {
+    ["runtime_session_id", "session_uuid"]
+        .into_iter()
+        .filter_map(|key| dto[key].as_str())
+        .filter(|id| !id.is_empty())
+}
+
 /// Apply the actions of a plan to the lifecycle document. Only archive/release
 /// happen by default; `Mode::Purge` is required for record removal. Returns the
 /// new document (the caller performs the revision-CAS save).
@@ -608,35 +624,34 @@ pub fn apply(
 
 /// Build the input rows from the runtime/messaging directory plus the lifecycle
 /// document and the session tree. Kept here so every node sees the same fields.
-pub fn sessions_from_directory(
-    runtime_sessions: &[Value],
+pub fn sessions_from_directory<'a>(
+    runtime_sessions: impl IntoIterator<Item = &'a Value>,
     states: &BTreeMap<String, StateRow>,
     links: &Value,
     archived_ids: &[String],
     now: u64,
 ) -> Vec<Session> {
     let archived: HashSet<&str> = archived_ids.iter().map(String::as_str).collect();
-    let links = links["links"].as_object().cloned().unwrap_or_default();
+    let links = &links["links"];
     runtime_sessions
-        .iter()
-        .map(|row| {
+        .into_iter()
+        .filter_map(|row| {
             let dto = &row["dto"];
-            let id = row["local_id"].as_u64().map(|id| id.to_string())
-                .or_else(|| dto["id"].as_u64().map(|id| id.to_string()))
-                .unwrap_or_default();
+            let id = row["local_id"].as_u64().or_else(|| dto["id"].as_u64())?;
+            if id == 0 {
+                return None;
+            }
             let principal = format!("kode:runtime:gui:{id}");
+            let id = id.to_string();
             let link = links.get(&principal).or_else(|| links.get(&id));
             let stored = states.get(&principal).or_else(|| states.get(&id));
-            let state = stored.map(|r| r.state).unwrap_or_else(|| {
-                if archived.contains(principal.as_str()) || archived.contains(id.as_str()) {
-                    State::Archived
-                } else if dto["status"] == "exited" {
-                    State::Done
-                } else {
-                    State::Active
-                }
-            });
-            Session {
+            let is_archived = archived.contains(principal.as_str())
+                || archived.contains(id.as_str())
+                || runtime_aliases(dto).any(|alias| archived.contains(alias));
+            let online = dto["owner_alive"] == true && dto["status"] != "exited";
+            let fallback = if dto["status"] == "exited" { State::Done } else { State::Active };
+            let (state, state_changed_at) = effective_state(stored, is_archived, fallback);
+            Some(Session {
                 id: principal.clone(),
                 title: dto["title"].as_str().unwrap_or_default().into(),
                 runtime: dto["runtime"].as_str().unwrap_or("kode").into(),
@@ -645,16 +660,15 @@ pub fn sessions_from_directory(
                 native_id: dto["session_uuid"].as_str()
                     .or_else(|| dto["runtime_session_id"].as_str())
                     .unwrap_or_default().into(),
-                online: dto["owner_alive"] == true && dto["status"] != "exited",
+                online: online && !matches!(state, State::Archived | State::Purged),
                 updated_at: dto["updated_at"].as_u64().unwrap_or(now),
                 state,
-                state_changed_at: stored.map(|r| r.state_changed_at).unwrap_or(now),
+                state_changed_at: state_changed_at.unwrap_or(now),
                 parent_id: link.and_then(|l| l["parent"].as_str()).map(str::to_owned),
                 child_kind: link.and_then(|l| l["kind"].as_str()).map(str::to_owned),
                 ..Default::default()
-            }
+            })
         })
-        .filter(|s| !s.id.is_empty() && s.id != "kode:runtime:gui:0")
         .collect()
 }
 
@@ -900,11 +914,14 @@ mod tests {
         let mut archived = session("archived");
         archived.state = State::Archived;
         archived.online = false;
+        archived.parent_id = Some("parent".into());
         let view = tree(&[parent, child, old, archived], &policy(), now);
         assert_eq!(view.roots.len(), 1, "only online/recent roots");
         assert_eq!(view.roots[0].children.len(), 1);
+        assert_eq!(view.roots[0].children[0].id, "child");
         assert_eq!(view.folded_children, 1);
         assert_eq!(view.archived.len(), 1);
+        assert_eq!(view.archived[0].id, "archived");
         assert_eq!(view.total, 4);
     }
 
@@ -980,6 +997,126 @@ mod tests {
         assert_eq!(sessions[0].id, "kode:runtime:gui:42");
         assert_eq!(sessions[0].native_id, "uuid-42");
         assert_eq!(sessions[0].parent_id.as_deref(), Some("session-root"));
+    }
+
+    #[test]
+    fn directory_archive_aliases_take_precedence_over_done() {
+        let rows = [json!({"local_id":42,"dto":{
+            "runtime":"dsh", "runtime_session_id":"dsh-id", "session_uuid":"uuid",
+            "status":"exited", "owner_alive":true
+        }})];
+        for alias in ["dsh-id", "uuid"] {
+            let archived = [alias.to_owned()];
+            for (stored, expected) in [(State::Done, State::Archived), (State::Purged, State::Purged)] {
+                let states = BTreeMap::from([("kode:runtime:gui:42".into(), StateRow {
+                    state: stored,
+                    state_changed_at: 1,
+                    ..Default::default()
+                })]);
+                let sessions = sessions_from_directory(&rows, &states, &Value::Null, &archived, 100_000);
+                assert_eq!(sessions[0].state, expected, "archive alias {alias}");
+                assert!(!sessions[0].online);
+                if expected == State::Archived {
+                    assert_eq!(sessions[0].state_changed_at, 100_000);
+                    let restored = sessions_from_directory(&rows, &states, &Value::Null, &[], 100_000);
+                    assert_eq!(restored[0].state, State::Done);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_dedupes_runtime_aliases_and_separates_archived_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open_with_agent_home(
+            super::super::Config {
+                node_id: "archive-snapshot-test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+            dir.path().join("agent-home"),
+        ).unwrap();
+        for id in ["parent", "registered-dsh", "registered-uuid", "registered-purged"] {
+            hub.store.register(super::super::model::RegisterRequest {
+                session_id: id.into(), title: id.into(), runtime: "dsh".into(), owner_token: None,
+            }).unwrap();
+        }
+        hub.store.save_document(DOCUMENT, 0, states_to_value(&BTreeMap::from([
+            ("registered-dsh".into(), StateRow { state: State::Done, ..Default::default() }),
+            ("registered-uuid".into(), StateRow { state: State::Done, ..Default::default() }),
+            ("registered-purged".into(), StateRow { state: State::Purged, ..Default::default() }),
+        ]))).unwrap();
+        hub.store.save_document("session-tree", 0, json!({"version":1,"links":{
+            "registered-dsh":{"parent":"parent","kind":"helper"},
+            "registered-uuid":{"parent":"parent","kind":"helper"}
+        }})).unwrap();
+        let published = ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":"fixture","sessions":[
+                {"session_id":"registered-dsh","dto":{"status":"exited","session_uuid":"archive-by-uuid"}},
+                {"session_id":"archive-by-dsh","dto":{"status":"exited","session_uuid":"registered-uuid"}},
+                {"session_id":"only-projection","dto":{"status":"exited","session_uuid":"archive-only"}},
+                {"session_id":"ordinary-projection","dto":{"status":"idle"}},
+                {"session_id":"aliased-projection","dto":{"status":"idle","session_uuid":"aliased-uuid"}}
+            ]
+        })).unwrap()).unwrap();
+        let projection_id = |index: usize| format!("kode:runtime:gui:{}", published["sessions"][index]["id"]);
+        let now = crate::now_ms();
+        let workspaces = super::super::workspaces::ensure(&hub).unwrap();
+        let mut value = workspaces["value"].clone();
+        value["global"]["archivedSessionIds"] = json!([
+            "archive-by-uuid", "archive-by-dsh", "archive-only", "registered-purged"
+        ]);
+        let saved = hub.store.save_document("workspaces", workspaces["revision"].as_u64().unwrap(), value.clone()).unwrap();
+
+        let snapshot = read_snapshot(&hub, now, false).unwrap();
+        assert_eq!(snapshot.sessions.len(), 7);
+        let session = |id: &str| snapshot.sessions.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(session("registered-dsh").state, State::Archived);
+        assert_eq!(session("registered-uuid").state, State::Archived);
+        assert_eq!(session("registered-purged").state, State::Purged);
+        assert!(!session("registered-dsh").online);
+        let archived = inventory_tree(&hub, now).unwrap();
+        let ids = |rows: &[TreeNode]| rows.iter().map(|row| row.id.clone()).collect::<HashSet<_>>();
+        assert_eq!(ids(&archived.roots), HashSet::from(["parent".to_owned(), projection_id(3), projection_id(4)]));
+        assert_eq!(ids(&archived.archived), HashSet::from([
+            "registered-dsh".to_owned(), "registered-uuid".to_owned(), projection_id(2)
+        ]));
+        assert!(archived.roots.iter().all(|row| row.children.is_empty()));
+        assert_eq!(archived.folded_children, 0);
+
+        value["global"]["archivedSessionIds"] = json!([]);
+        hub.store.save_document("workspaces", saved["revision"].as_u64().unwrap(), value).unwrap();
+        hub.store.register(super::super::model::RegisterRequest {
+            session_id: "aliased-uuid".into(), title: "Aliased".into(), runtime: "dsh".into(), owner_token: None,
+        }).unwrap();
+        let restored = inventory_tree(&hub, now).unwrap();
+        let parent = restored.roots.iter().find(|row| row.id == "parent").unwrap();
+        assert!(restored.archived.is_empty());
+        assert_eq!(restored.folded_children, 2);
+        assert_eq!(ids(&parent.children), HashSet::from(["registered-dsh".into(), "registered-uuid".into()]));
+        assert!(parent.children.iter().all(|row| row.state == State::Done && row.online));
+        assert!(restored.roots.iter().any(|row| row.id == "aliased-uuid"));
+        assert!(!restored.roots.iter().any(|row| row.id == projection_id(4)));
+
+        let effects = [json!({"kind":"release_process","session_id":"aliased-uuid"})];
+        let (released, ()) = tokio::join!(release_processes(&ctx, &effects), async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                loop {
+                    let claimed = ctx.runtimes.claim("dsh", "fixture").unwrap();
+                    if let Some(command) = claimed["commands"].as_array().unwrap().first() {
+                        assert_eq!(command["session_id"], "aliased-projection");
+                        assert_eq!(command["kind"], "release");
+                        ctx.runtimes.settle("dsh", "fixture", command["id"].as_str().unwrap(),
+                            json!({"value":{"accepted":true}})).unwrap();
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+        });
+        assert_eq!(released[0]["released"], true);
     }
 
     #[test]
@@ -1280,11 +1417,21 @@ fn read_snapshot(hub: &super::Hub, now: u64, include_plan_inputs: bool) -> Resul
                 .filter_map(|row| {
                     row["local_id"]
                         .as_u64()
-                        .map(|id| (format!("kode:runtime:gui:{id}"), row["dto"].clone()))
+                        .map(|id| (format!("kode:runtime:gui:{id}"), row))
                 })
                 .collect()
         })
         .unwrap_or_default();
+    // A messaging registration may use a DSH id while the archive records
+    // the UUID or GUI principal of the same runtime projection (or vice versa).
+    let archived_aliases: HashSet<_> = projections
+        .iter()
+        .filter(|(id, row)| {
+            archived_set.contains(id.as_str())
+                || runtime_aliases(&row["dto"]).any(|alias| archived_set.contains(alias))
+        })
+        .flat_map(|(id, row)| std::iter::once(id.as_str()).chain(runtime_aliases(&row["dto"])))
+        .collect();
     let mut worktrees: HashMap<String, Worktree> = HashMap::new();
     if include_plan_inputs {
         // A scan failure must not hide the inventory. Decisions that can
@@ -1344,7 +1491,7 @@ fn read_snapshot(hub: &super::Hub, now: u64, include_plan_inputs: bool) -> Resul
         .into_iter()
         .map(|info| {
             let id = info.address.session_id;
-            let dto = projections.get(&id).cloned().unwrap_or_default();
+            let dto = projections.get(&id).map(|row| &row["dto"]).unwrap_or(&Value::Null);
             let native_id = dto["session_uuid"]
                 .as_str()
                 .or_else(|| dto["runtime_session_id"].as_str())
@@ -1354,15 +1501,9 @@ fn read_snapshot(hub: &super::Hub, now: u64, include_plan_inputs: bool) -> Resul
                 .to_owned();
             let link = link_rows.get(&id);
             let stored = states.get(&id);
-            let state = stored.map(|r| r.state).unwrap_or_else(|| {
-                if archived_set.contains(id.as_str()) || stored.map(|r| r.alias_of.is_some()).unwrap_or(false) {
-                    State::Archived
-                } else if !info.online {
-                    State::Done
-                } else {
-                    State::Active
-                }
-            });
+            let is_archived = archived_set.contains(id.as_str()) || archived_aliases.contains(id.as_str());
+            let fallback = if info.online { State::Active } else { State::Done };
+            let (state, state_changed_at) = effective_state(stored, is_archived, fallback);
             let pending = if include_plan_inputs {
                 ctx.as_ref().and_then(|ctx| {
                     let id = id.strip_prefix("kode:runtime:gui:")?.parse().ok()?;
@@ -1372,7 +1513,7 @@ fn read_snapshot(hub: &super::Hub, now: u64, include_plan_inputs: bool) -> Resul
                 None
             };
             let task_status = tasks.get(&native_id).cloned().or_else(|| tasks.get(&id).cloned());
-            let bot_main = is_bot_main(&id, &native_id, &dto);
+            let bot_main = is_bot_main(&id, &native_id, dto);
             Session {
                 id: id.clone(),
                 title: info.title,
@@ -1380,10 +1521,10 @@ fn read_snapshot(hub: &super::Hub, now: u64, include_plan_inputs: bool) -> Resul
                 backend: dto["backend_key"].as_str().unwrap_or_default().into(),
                 cwd: dto["cwd"].as_str().unwrap_or_default().into(),
                 native_id: native_id.clone(),
-                online: info.online,
+                online: info.online && !matches!(state, State::Archived | State::Purged),
                 updated_at: info.updated_at.max(dto["updated_at"].as_u64().unwrap_or(0)),
                 state,
-                state_changed_at: stored.map(|r| r.state_changed_at).unwrap_or(now),
+                state_changed_at: state_changed_at.unwrap_or(now),
                 parent_id: link.and_then(|l| l["parent"].as_str()).map(str::to_owned),
                 child_kind: link.and_then(|l| l["kind"].as_str()).map(str::to_owned),
                 task_status,
@@ -1395,24 +1536,18 @@ fn read_snapshot(hub: &super::Hub, now: u64, include_plan_inputs: bool) -> Resul
             }
         })
         .collect();
-    // Runtime-only projections that never registered as messaging principals.
-    let registered: HashSet<_> = sessions.iter().map(|s| s.id.clone()).collect();
-    for (id, dto) in &projections {
-        if registered.contains(id) {
-            continue;
-        }
-        let mut rows = sessions_from_directory(
-            &[json!({"local_id": id.trim_start_matches("kode:runtime:gui:"), "dto": dto})],
-            &states,
-            &links,
-            &archived_ids,
-            now,
-        );
-        if let Some(mut row) = rows.pop() {
-            row.bot_main = is_bot_main(&row.id, &row.native_id, dto);
-            sessions.push(row);
-        }
+    // Keep one inventory entry when a runtime projection also registered for messaging.
+    let registered: HashSet<_> = sessions.iter().map(|session| session.id.as_str()).collect();
+    let runtime_only = projections.iter().filter_map(|(id, row)| {
+        (!registered.contains(id.as_str())
+            && !runtime_aliases(&row["dto"]).any(|alias| registered.contains(alias)))
+            .then_some(row)
+    });
+    let mut runtime_only = sessions_from_directory(runtime_only, &states, &links, &archived_ids, now);
+    for row in &mut runtime_only {
+        row.bot_main = is_bot_main(&row.id, &row.native_id, &projections[&row.id]["dto"]);
     }
+    sessions.extend(runtime_only);
     Ok(Snapshot { sessions, states, policy, revision })
 }
 
@@ -1690,9 +1825,13 @@ fn has_work(planned: &Plan) -> bool {
 pub async fn release_processes(ctx: &std::sync::Arc<crate::Ctx>, effects: &[Value]) -> Vec<Value> {
     let mut results = Vec::new();
     for effect in effects.iter().filter(|e| e["kind"] == "release_process") {
-        let id = effect["session_id"].as_str().unwrap_or_default()
+        let Some(session_id) = effect["session_id"].as_str() else { continue };
+        // A DSH projection in the plan may now be represented by its
+        // messaging registration. Resolve the owner before sending release.
+        let id = session_id
             .strip_prefix("kode:runtime:gui:")
-            .and_then(|n| n.parse::<u64>().ok());
+            .and_then(|n| n.parse::<u64>().ok())
+            .or_else(|| ctx.runtimes.resolve_live("dsh", session_id, &[]));
         let Some(id) = id else { continue };
         let request_id = format!("lifecycle.release.{id}");
         // The reason travels through the runtime command mailbox so the exit
