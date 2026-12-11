@@ -167,6 +167,29 @@ test('the lifecycle proxy forwards GET to the shared backend view', async () => 
   assert.deepEqual(calls, [['/api/v1/messaging/session-lifecycle', undefined]])
 })
 
+test('sidebar GET requests only the tree and supports older bridges', async () => {
+  const calls = []
+  let oldBridge = false
+  const { handler } = proxy(async path => {
+    calls.push(path)
+    if (path.endsWith('/tree') && oldBridge) throw Object.assign(new Error('gone'), { status: 404 })
+    return { tree: tree() }
+  })
+  for (const legacy of [false, true]) {
+    oldBridge = legacy
+    const req = request('GET'), res = response()
+    req.url = '/api/kode/session-lifecycle?view=tree'
+    await handler('/api/kode/session-lifecycle')(req, res)
+    assert.equal(res.statusCode, 200)
+    assert.deepEqual(res.body, { tree: tree() })
+  }
+  assert.deepEqual(calls, [
+    '/api/v1/messaging/session-lifecycle/tree',
+    '/api/v1/messaging/session-lifecycle/tree',
+    '/api/v1/messaging/session-lifecycle',
+  ])
+})
+
 test('POST previews by default and requires an explicit purge', async () => {
   const calls = []
   const { handler } = proxy(async (path, body) => { calls.push([path, body]); return { plan: { counts: {} } } })
@@ -219,6 +242,6 @@ test('the client bundle includes the shared tree helper', async () => {
   assert.match(entry, /\/\/ @include session-lifecycle-tree\.js/)
   assert.match(source, /function applyLifecycleTree\(catalog, tree\)/)
   assert.match(source, /applyLifecycleTree\(merged\.sessions, lifecycleTree\)/)
-  assert.match(source, /'\/api\/kode\/session-lifecycle'/)
+  assert.match(source, /'\/api\/kode\/session-lifecycle\?view=tree'/)
   assert.match(source, /const SESSION_LIFECYCLE_FIELDS/)
 })

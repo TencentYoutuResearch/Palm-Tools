@@ -172,7 +172,7 @@
     read.promise = (async () => {
       let changed = false
       try {
-        const response = await fetchHost('/api/kode/session-lifecycle', { credentials: 'same-origin', cache: 'no-store' }, host)
+        const response = await fetchHost('/api/kode/session-lifecycle?view=tree', { credentials: 'same-origin', cache: 'no-store' }, host)
         const value = await parseHostJson(response)
         if (!response.ok) throw new Error(value.error ?? '会话生命周期暂不可用')
         const tree = value.tree ?? null

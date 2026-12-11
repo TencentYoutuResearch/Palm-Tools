@@ -539,7 +539,7 @@ pub(super) fn save(hub: &Hub, revision: u64, mut next: Value) -> Result<Value> {
     Ok(saved)
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub(super) enum Change {
     Save {

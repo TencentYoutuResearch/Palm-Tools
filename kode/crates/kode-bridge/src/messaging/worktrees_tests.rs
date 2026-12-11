@@ -31,7 +31,7 @@ impl Fixture {
         repo
     }
     fn scan(&self, repo: &Path) -> Value {
-        scan(&self.hub, &ScanQuery { repo: Some(repo.to_string_lossy().into()), session_id: None }).unwrap()
+        scan_fresh(&self.hub, &ScanQuery { repo: Some(repo.to_string_lossy().into()), session_id: None }).unwrap()
     }
     fn worktree(&self, repo: &Path, path: &Path) -> Value {
         let scanned = self.scan(repo);
@@ -1061,29 +1061,112 @@ async fn registered_managed_workspaces_are_folded_under_their_primary_project() 
     assert_eq!(ledger(&f)["migrations"]["worktree_workspaces"], true);
 }
 
-struct GitTraceGuard;
+struct GitTraceGuard(PathBuf);
 impl GitTraceGuard {
-    fn start() -> Self {
-        *GIT_TRACE.lock().unwrap_or_else(|p| p.into_inner()) = Some(Vec::new());
-        Self
+    fn start(root: PathBuf) -> Self {
+        GIT_TRACE.lock().unwrap_or_else(|p| p.into_inner()).insert(root.clone(), Vec::new());
+        Self(root)
     }
     fn take(&self) -> Vec<Vec<String>> {
         GIT_TRACE
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .as_mut()
+            .get_mut(&self.0)
             .map(std::mem::take)
             .unwrap_or_default()
     }
 }
 impl Drop for GitTraceGuard {
     fn drop(&mut self) {
-        *GIT_TRACE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        GIT_TRACE.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.0);
     }
 }
 
 fn count_subcommand(cmds: &[Vec<String>], subcommand: &str) -> usize {
     cmds.iter().filter(|args| args.first().map(String::as_str) == Some(subcommand)).count()
+}
+
+#[tokio::test]
+async fn concurrent_scans_share_views_status_and_config_reads() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/scan");
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let ready = std::sync::Barrier::new(6);
+    let read = |path: &Path| scan(&f.hub, &ScanQuery { repo: Some(key(path)), session_id: None }).unwrap();
+    let results = std::thread::scope(|scope| {
+        (0..6).map(|_| scope.spawn(|| {
+            ready.wait();
+            read(&repo)
+        })).collect::<Vec<_>>().into_iter().map(|worker| worker.join().unwrap()).collect::<Vec<_>>()
+    });
+    assert!(results.iter().all(|result| result == &results[0]));
+    let commands = trace.take();
+    assert_eq!(commands.iter().filter(|args| args.starts_with(&["worktree".into(), "list".into()])).count(), 1, "{commands:?}");
+    assert_eq!(count_subcommand(&commands, "status"), 2, "{commands:?}");
+    assert_eq!(commands.iter().filter(|args| args.starts_with(&["config".into(), "--worktree".into(), "--get-regexp".into()])).count(), 2, "{commands:?}");
+
+    assert_eq!(read(&path), results[0]);
+    assert_eq!(count_subcommand(&trace.take(), "status"), 0, "a second view reuses checkout status");
+
+    bind_owner(&f.hub, &path, "new-owner").unwrap();
+    let _ = trace.take();
+    let updated = read(&repo);
+    assert_eq!(updated["repositories"][0]["worktrees"][1]["owner_session_id"], "new-owner");
+    assert_eq!(count_subcommand(&trace.take(), "status"), 2);
+}
+
+#[tokio::test]
+async fn concurrent_view_keys_share_graph_counts() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/graph");
+    write(&path, "committed.txt", "work");
+    commit_all(&path, "feature");
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let ready = std::sync::Barrier::new(2);
+    let read = |anchor: &Path| {
+        ready.wait();
+        scan(&f.hub, &ScanQuery { repo: Some(key(anchor)), session_id: None }).unwrap()
+    };
+    let (primary, linked) = std::thread::scope(|scope| {
+        let primary = scope.spawn(|| read(&repo));
+        let linked = scope.spawn(|| read(&path));
+        (primary.join().unwrap(), linked.join().unwrap())
+    });
+    assert_eq!(primary, linked);
+    assert_eq!(primary["repositories"][0]["worktrees"][1]["unpushed_count"], 1);
+    let commands = trace.take();
+    for prefix in [["rev-list", "--count"], ["rev-list", "--left-right"]] {
+        assert_eq!(commands.iter().filter(|args| args.iter().map(String::as_str).take(2).eq(prefix)).count(), 1, "{commands:?}");
+    }
+}
+
+#[tokio::test]
+async fn lifecycle_tree_skips_git_and_full_snapshot_uses_fresh_worktree_state() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/lifecycle");
+    bind_owner(&f.hub, &path, "owner").unwrap();
+    f.hub.store.save_document("workspaces", 0, json!({
+        "version":2,"tables":{"workspaces":{}},
+        "global":{"initialized":true,"workspaceIds":[],"archivedSessionIds":[],"pinnedSessionIds":[]}
+    })).unwrap();
+    f.hub.store.register(super::super::model::RegisterRequest {
+        session_id: "owner".into(), title: "Owner".into(), runtime: "dsh".into(), owner_token: None,
+    }).unwrap();
+    let clean = scan(&f.hub, &ScanQuery::default()).unwrap();
+    assert_eq!(clean["repositories"][0]["worktrees"][1]["dirty"], false);
+    write(&path, "scratch.txt", "uncommitted work");
+
+    use super::super::session_lifecycle as lifecycle;
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
+    let at = crate::now_ms();
+    let tree = lifecycle::inventory_tree(&f.hub, at).unwrap();
+    assert!(trace.take().is_empty());
+    let full = lifecycle::snapshot(&f.hub, at).unwrap();
+    assert_eq!(tree, lifecycle::tree(&full.sessions, &full.policy, at));
+    assert!(full.sessions.iter().find(|s| s.id == "owner").unwrap().worktree.as_ref().unwrap().dirty);
 }
 
 #[tokio::test]
@@ -1098,7 +1181,7 @@ async fn merge_verdict_cache_skips_repeat_git_processes_and_respects_all_inputs(
     let main_v1 = head(&repo);
 
     // First scan evaluates cherry and merge-tree once.
-    let trace = GitTraceGuard::start();
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
     let w1 = f.worktree(&repo, &path);
     let first_cmds = trace.take();
     assert_eq!(w1["lifecycle"], "active", "{w1}");
@@ -1172,7 +1255,7 @@ async fn equal_trees_skip_merge_tree_after_ancestor_and_cherry_miss() {
     sh(&repo, &["merge", "-q", "--squash", "feat/equal-tree-squash"]);
     sh(&repo, &["commit", "-q", "-m", "squash equal-tree feature"]);
 
-    let trace = GitTraceGuard::start();
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
     let w = f.worktree(&repo, &path);
     let cmds = trace.take();
     assert_eq!(w["merge_evidence"], "merge_tree", "{w}");
@@ -1199,7 +1282,7 @@ async fn equal_trees_with_cherry_match_preserve_cherry_evidence() {
     assert!(!is_ancestor(&repo, &picked, &head(&repo)));
     assert_eq!(sh(&repo, &["rev-parse", "HEAD^{tree}"]), sh(&path, &["rev-parse", "HEAD^{tree}"]));
 
-    let trace = GitTraceGuard::start();
+    let trace = GitTraceGuard::start(normal(f.dir.path()));
     let w = f.worktree(&repo, &path);
     let cmds = trace.take();
     assert_eq!(w["merge_evidence"], "cherry", "{w}");

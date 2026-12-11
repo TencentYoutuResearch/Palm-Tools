@@ -7,13 +7,15 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
+use crate::scan_cache::ScanCache;
 use chrono::{Datelike, Duration as ChronoDuration, Local, TimeZone};
 use kode_core::session::backend::{self, UsageBucket, UsageEvent};
 use kode_core::session::cursor_usage::{self, CLOUD_FILE, HOOK_FILE};
 use serde::{Deserialize, Serialize};
 const MAX_HISTORY_FILES: usize = 50_000;
+const SNAPSHOT_TTL: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelUsageTotals {
@@ -76,7 +78,7 @@ pub struct ModelUsageDay {
     pub by_backend: HashMap<String, u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 struct FileFingerprint {
     len: u64,
     modified_ns: Option<u128>,
@@ -169,7 +171,7 @@ pub fn collect_snapshot(
     until_override: Option<i64>,
     timezone_offset_minutes: Option<i32>,
 ) -> Result<ModelUsageSnapshot, String> {
-    normalize_period(period)?;
+    let period = normalize_period(period)?;
     let home = dirs::home_dir().ok_or_else(|| "home directory is unavailable".to_string())?;
     crate::cursor_cloud_usage::refresh_if_due(&home);
     collect_snapshot_at(&home, backend::usage_sources(), period, since_override, until_override, timezone_offset_minutes)
@@ -178,91 +180,155 @@ pub fn collect_snapshot(
 fn collect_snapshot_at(
     home: &Path,
     sources: &[&dyn backend::UsageSource],
-    period: &str,
+    period: &'static str,
     since_override: Option<i64>,
     until_override: Option<i64>,
     timezone_offset_minutes: Option<i32>,
 ) -> Result<ModelUsageSnapshot, String> {
     let since_ms = since_override.or_else(|| period_start_ms(period));
+    let timezone_offset_minutes = timezone_offset_minutes.or_else(|| Some(Local::now().offset().local_minus_utc() / 60));
+    let range = UsageRange { period, since_ms, until_ms: until_override, timezone_offset_minutes };
+    let roots = sources.iter().map(|source| (source.usage_key(), source.usage_roots(home))).collect();
+    static CACHE: OnceLock<UsageCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| UsageCache::new(SNAPSHOT_TTL));
+    Ok((*cache.collect(roots, range, history_cache())).clone())
+}
+
+type UsageRoots = Vec<(&'static str, Vec<PathBuf>)>;
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct UsageRange {
+    period: &'static str,
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+    timezone_offset_minutes: Option<i32>,
+}
+
+struct UsageFile {
+    path: PathBuf,
+    source: &'static dyn backend::UsageSource,
+    fingerprint: Option<FileFingerprint>,
+}
+
+struct UsageInventory {
+    files: Vec<UsageFile>,
+    cursor_file: Option<usize>,
+    snapshots: ScanCache<(UsageRange, Option<String>, Option<FileFingerprint>), ModelUsageSnapshot>,
+}
+
+struct UsageCache {
+    inventories: ScanCache<UsageRoots, UsageInventory>,
+}
+
+impl UsageCache {
+    fn new(ttl: Duration) -> Self {
+        Self { inventories: ScanCache::new(ttl, 4) }
+    }
+
+    fn collect(&self, roots: UsageRoots, range: UsageRange, history: &Mutex<HistoryCache>) -> std::sync::Arc<ModelUsageSnapshot> {
+        // Explicit end times stay exact. Different end times can still share
+        // the same directory walk and file fingerprints for this interval.
+        let inventory = self.inventories.get_or_init(roots.clone(), || UsageInventory::read(roots));
+        let until_ms = range.until_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        let day = if range.until_ms.is_none() {
+            bucket_key(until_ms, "month", range.timezone_offset_minutes)
+        } else {
+            None
+        };
+        // Cursor can synchronize its cloud ledger while the inventory is warm.
+        // Refresh this fingerprint, including the hook ledger, on each read.
+        let cursor_fingerprint = inventory.cursor_file.and_then(|index| {
+            let path = &inventory.files[index].path;
+            cursor_usage::regular_file(path).then(|| file_fingerprint(path)).flatten()
+        });
+        inventory.snapshots.get_or_init((range, day, cursor_fingerprint), || {
+            aggregate_snapshot(range, until_ms, &inventory, cursor_fingerprint, history)
+        })
+    }
+}
+
+impl UsageInventory {
+    fn read(roots: UsageRoots) -> Self {
+        let mut files = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cursor_file = None;
+        'sources: for (key, roots) in roots {
+            let Some(&source) = backend::usage_sources().iter().find(|source| source.usage_key() == key) else { continue };
+            for root in roots {
+                if key == "cursor" {
+                    // The Cursor source supplies a single explicit ledger path.
+                    if seen.insert(root.clone()) {
+                        cursor_file = Some(files.len());
+                        files.push(UsageFile { path: root, source, fingerprint: None });
+                    }
+                    if files.len() >= MAX_HISTORY_FILES {
+                        break 'sources;
+                    }
+                    continue;
+                }
+                let mut paths = Vec::new();
+                collect_usage_files(&root, 0, &mut paths, source);
+                for path in paths {
+                    if seen.insert(path.clone()) {
+                        let fingerprint = file_fingerprint(&path);
+                        files.push(UsageFile { path, source, fingerprint });
+                        if files.len() >= MAX_HISTORY_FILES {
+                            break 'sources;
+                        }
+                    }
+                }
+            }
+        }
+        // Snapshots are scoped to this inventory and expire with it.
+        Self { files, cursor_file, snapshots: ScanCache::new(Duration::MAX, 24) }
+    }
+}
+
+fn aggregate_snapshot(
+    range: UsageRange,
+    until_ms: i64,
+    inventory: &UsageInventory,
+    cursor_fingerprint: Option<FileFingerprint>,
+    history: &Mutex<HistoryCache>,
+) -> ModelUsageSnapshot {
+    let UsageRange { period, since_ms, timezone_offset_minutes, .. } = range;
     let history_since_ms = since_ms.unwrap_or(i64::MIN);
     let mut timeline: HashMap<String, UsageMap> = HashMap::new();
     let mut daily_backend: HashMap<String, HashMap<String, u64>> = HashMap::new();
-    let until_ms = until_override.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
     let file_since_ms = since_ms.map(|since| since.min(history_since_ms));
     let mut usage = UsageMap::new();
     let mut daily = DailyMap::new();
     let mut scanned_files = 0usize;
-    let mut considered_files = 0usize;
-    let mut seen_paths = HashSet::new();
-    let mut history = history_cache()
+    let mut history = history
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-    for source in sources {
-        for root in source.usage_roots(home) {
-            let mut files = Vec::new();
-            collect_usage_files(&root, 0, &mut files, *source);
-            for path in files {
-                if considered_files >= MAX_HISTORY_FILES {
-                    break;
-                }
-                if !seen_paths.insert(path.clone()) {
-                    continue;
-                }
-                considered_files += 1;
-
-                let Some(fingerprint) = file_fingerprint(&path) else {
-                    continue;
-                };
-                if !file_can_overlap(fingerprint, file_since_ms) {
-                    continue;
-                }
-                scanned_files += 1;
-
-                refresh_history_file(&mut history, &path, *source, fingerprint);
-                if let Some(cached) = history.files.get(&path) {
-                    for event in &cached.events {
-                        if !event_in_range(event.timestamp_ms, since_ms, until_ms) {
-                            continue;
-                        }
-                        if let Some(at) = event
-                            .timestamp_ms
-                            .filter(|at| since_ms.is_none_or(|since| *at >= since))
-                        {
-                            if let Some(day) = bucket_key(at, "month", timezone_offset_minutes) {
-                                let count = daily_backend.entry(day).or_default().entry(event.backend.clone()).or_default();
-                                *count = count.saturating_add(event.usage.total);
-                            }
-                            if let Some(key) = bucket_key(at, period, timezone_offset_minutes) {
-                                add_usage(
-                                    timeline.entry(key).or_default(),
-                                    &event.backend,
-                                    &event.model,
-                                    event.usage.clone(),
-                                );
-                            }
-                        }
-                        aggregate_event(
-                            event,
-                            since_ms,
-                            history_since_ms,
-                            timezone_offset_minutes,
-                            &mut usage,
-                            &mut daily,
-                        );
-                    }
-                }
-            }
-            if considered_files >= MAX_HISTORY_FILES {
-                break;
-            }
+    let seen_paths: HashSet<_> = inventory.files.iter().map(|file| file.path.as_path()).collect();
+    for (index, file) in inventory.files.iter().enumerate() {
+        let fingerprint = if Some(index) == inventory.cursor_file { cursor_fingerprint } else { file.fingerprint };
+        let Some(fingerprint) = fingerprint else { continue };
+        if !file_can_overlap(fingerprint, file_since_ms) {
+            continue;
         }
-        if considered_files >= MAX_HISTORY_FILES {
-            break;
+        scanned_files += 1;
+        refresh_history_file(&mut history, &file.path, file.source, fingerprint);
+        for event in &history.files[&file.path].events {
+            if !event_in_range(event.timestamp_ms, since_ms, until_ms) {
+                continue;
+            }
+            if let Some(at) = event.timestamp_ms {
+                if let Some(day) = bucket_key(at, "month", timezone_offset_minutes) {
+                    let count = daily_backend.entry(day).or_default().entry(event.backend.clone()).or_default();
+                    *count = count.saturating_add(event.usage.total);
+                }
+                if let Some(key) = bucket_key(at, period, timezone_offset_minutes) {
+                    add_usage(timeline.entry(key).or_default(), &event.backend, &event.model, event.usage.clone());
+                }
+            }
+            aggregate_event(event, since_ms, history_since_ms, timezone_offset_minutes, &mut usage, &mut daily);
         }
     }
-
-    history.files.retain(|path, _| seen_paths.contains(path));
+    history.files.retain(|path, _| seen_paths.contains(path.as_path()));
+    drop(history);
 
     let mut snapshot =
         finish_snapshot(period, scanned_files, usage, daily.clone(), timezone_offset_minutes);
@@ -290,7 +356,7 @@ fn collect_snapshot_at(
         })
         .collect();
     snapshot.timeline.sort_by(|a, b| a.date.cmp(&b.date));
-    Ok(snapshot)
+    snapshot
 }
 
 fn collect_usage_files(root: &Path, depth: usize, out: &mut Vec<PathBuf>, source: &dyn backend::UsageSource) {
@@ -604,6 +670,50 @@ mod tests {
         assert_eq!(snapshot().totals.total_tokens, 71, "hook appends invalidate the joined snapshot");
         fs::remove_file(cloud).unwrap();
         assert_eq!(snapshot().totals.total_tokens, 52);
+    }
+
+    #[test]
+    fn usage_cache_coalesces_snapshots_and_keeps_explicit_end_times_exact() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = vec![("kode-ledger", vec![dir.path().to_owned()])];
+        let at = chrono::Utc::now().timestamp_millis() - 1000;
+        let event = |timestamp, tokens| serde_json::json!({
+            "timestamp":timestamp, "backend":"codex", "model":"fixture", "total_tokens":tokens
+        }).to_string();
+        fs::write(dir.path().join("first.jsonl"), format!("{}\n{}\n", event(at, 10), event(at + 1, 20))).unwrap();
+        let history = Mutex::new(HistoryCache::default());
+        let cache = UsageCache::new(SNAPSHOT_TTL);
+        let range = UsageRange { period: "all", since_ms: Some(at), until_ms: Some(at), timezone_offset_minutes: Some(0) };
+        let read = || cache.collect(roots.clone(), range, &history);
+        let ready = std::sync::Barrier::new(4);
+        let snapshots = std::thread::scope(|scope| {
+            (0..4).map(|_| scope.spawn(|| {
+                ready.wait();
+                read()
+            })).collect::<Vec<_>>().into_iter().map(|worker| worker.join().unwrap()).collect::<Vec<_>>()
+        });
+        assert!(snapshots.iter().all(|snapshot| std::sync::Arc::ptr_eq(snapshot, &snapshots[0])));
+        assert_eq!(snapshots[0].totals.total_tokens, 10);
+        fs::write(dir.path().join("second.jsonl"), format!("{}\n", event(at + 1, 40))).unwrap();
+        let later = UsageRange { until_ms: Some(at + 1), ..range };
+        let cached = cache.collect(roots.clone(), later, &history);
+        assert_eq!(cached.until_ms, later.until_ms);
+        assert_eq!(cached.totals.total_tokens, 30);
+        let fresh = UsageCache::new(Duration::ZERO).collect(roots, later, &history);
+        assert_eq!(fresh.totals.total_tokens, 70);
+    }
+
+    #[test]
+    fn usage_inventory_expires_between_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = vec![("kode-ledger", vec![dir.path().to_owned()])];
+        let at = chrono::Utc::now().timestamp_millis();
+        let history = Mutex::new(HistoryCache::default());
+        let cache = UsageCache::new(Duration::ZERO);
+        let range = UsageRange { period: "all", since_ms: None, until_ms: Some(at), timezone_offset_minutes: Some(0) };
+        assert_eq!(cache.collect(roots.clone(), range, &history).scanned_files, 0);
+        fs::write(dir.path().join("fixture.jsonl"), "").unwrap();
+        assert_eq!(cache.collect(roots, range, &history).scanned_files, 1);
     }
 
     #[test]

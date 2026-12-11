@@ -85,6 +85,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/model-quota", get(model_quota))
         .route("/api/v1/messaging/integrations", get(integration_status).post(integration_configure))
         .route("/api/v1/messaging/session-lifecycle", get(session_lifecycle_status).post(session_lifecycle_change))
+        .route("/api/v1/messaging/session-lifecycle/tree", get(session_lifecycle_tree))
         .route("/api/v1/messaging/worktrees", get(worktrees_scan))
         .route("/api/v1/messaging/worktrees/create", post(worktrees_create))
         .route("/api/v1/messaging/worktrees/set", post(worktrees_set))
@@ -504,19 +505,31 @@ async fn workbench_catalog(
     // peer page repeatedly read the same database and held the global gate.
     let catalog_hub = hub.clone();
     let native_tabs = tokio::task::spawn_blocking(move || super::session_catalog::local_all(&catalog_hub)).await.map_err(anyhow::Error::from)??;
+    fn identity(row: &serde_json::Value) -> (&serde_json::Value, &serde_json::Value) {
+        (&row["backend_key"], &row["session_id"])
+    }
+    let mut local_tabs = std::collections::HashMap::new();
+    for (index, row) in tabs.iter().enumerate().filter(|(_, row)| row["endpoint_id"].is_null() || row["endpoint_id"]["kind"] == "local") {
+        let (backend, session) = identity(row);
+        local_tabs.entry((backend.clone(), session.clone())).or_insert(index);
+    }
     for tab in native_tabs {
-        if let Some(index)=tabs.iter().position(|row|(row["endpoint_id"].is_null() || row["endpoint_id"]["kind"]=="local") && row["session_id"]==tab["session_id"] && row["backend_key"]==tab["backend_key"]) {
+        let (backend, session) = identity(&tab);
+        if let Some(&index) = local_tabs.get(&(backend.clone(), session.clone())) {
             if let (Some(row),Some(native))=(tabs[index].as_object_mut(),tab.as_object()){row.extend(native.clone());}
         } else {tabs.push(tab);}
     }
     let workspace_document=hub.store.document("workspaces")?;
-    let archived=workspace_document.pointer("/value/global/archivedSessionIds").and_then(serde_json::Value::as_array);
+    let mut archived = super::session_catalog::ArchiveLookup::new(&workspace_document);
+    let mut native_sessions = std::collections::HashMap::new();
+    for row in document.pointer("/value/native_sessions").and_then(serde_json::Value::as_array).into_iter().flatten() {
+        native_sessions.entry(identity(row)).or_insert(row);
+    }
     tabs.retain(|tab| {
         if !tab["endpoint_id"].is_null() && tab["endpoint_id"]["kind"]!="local" {return true}
-        let native=document.pointer("/value/native_sessions").and_then(serde_json::Value::as_array).and_then(|rows|rows.iter().find(|row|row["session_id"]==tab["session_id"] && row["backend_key"]==tab["backend_key"]));
+        let native = native_sessions.get(&identity(tab));
         let id=tab["dsh_session_id"].as_str().or_else(||native.and_then(|row|row["dsh_session_id"].as_str()));
-        !super::session_catalog::is_archived_local(tab, archived)
-            && !id.is_some_and(|id|archived.is_some_and(|rows|rows.iter().any(|row|row.as_str()==Some(id))))
+        !archived.contains_tab(tab) && !id.is_some_and(|id| archived.contains_id(id))
     });
     // This catalog is for saved tabs and their historic backend keys. Agent
     // selection has its own endpoint and requires the controlling node online.
@@ -1332,6 +1345,12 @@ async fn lifecycle_preview(hub: &Arc<Hub>, node: Option<&str>) -> Result<Json<se
 async fn session_lifecycle_status(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<LifecycleRequest>) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
     lifecycle_preview(&hub, query.node.as_deref()).await
+}
+async fn session_lifecycle_tree(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    let tree = tokio::task::spawn_blocking(move || super::session_lifecycle::inventory_tree(&hub, crate::now_ms()))
+        .await.map_err(anyhow::Error::from)??;
+    Ok(Json(json!({"tree":tree})))
 }
 async fn session_lifecycle_change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<LifecycleRequest>) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
