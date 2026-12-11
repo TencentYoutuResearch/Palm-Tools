@@ -8,8 +8,8 @@
     "start": "electron .",
     "test": "node --test test/*.test.mjs",
     "smoke": "node test/smoke.mjs",
-    "build": "bash build.sh",
-    "package": "bash build.sh --package"
+    "build": "node build.mjs",
+    "package": "node build.mjs --package"
   },
   "dependencies": {
     "ws": "8.21.0"

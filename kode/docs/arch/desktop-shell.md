@@ -74,16 +74,66 @@ integration remains separate.
 
 ## Build and run
 
-From `kode/`:
+Electron is the default desktop distribution. From `kode/` on macOS:
 
 ```sh
-./run.sh dev                 # existing Tauri shell (unchanged)
-./run.sh app                 # existing Tauri packaging
+./run.sh app                 # Electron release .app, DMG and app ZIP
+./run.sh open                # open the locally packaged Electron app
 ./run.sh electron-build      # shared Svelte bundle, engine, SpecOps and DSH
 ./run.sh electron            # launch an existing development build
 ./run.sh electron-dev        # build then launch Electron
-./run.sh electron-package    # package into target/electron-app
+./run.sh electron-package    # .app only, without constructing DMG/ZIP
+./run.sh tauri-app           # explicit legacy Tauri packaging
+./run.sh tauri-open          # open the Tauri bundle
+./run.sh tauri-dev           # existing Tauri dev/HMR (also ./run.sh dev)
 ```
+
+On Windows, run in PowerShell from `kode/`:
+
+```powershell
+./run-windows.ps1 -Command electron-package  # default, release portable app
+./run-windows.ps1 -Command electron-build
+./run-windows.ps1 -Command electron-dev
+./run-windows.ps1 -Command electron
+./run-windows.ps1 -Command tauri-package     # explicit legacy NSIS bundle
+./run-windows.ps1 -Command tauri-build
+./run-windows.ps1 -Command tauri-dev
+```
+
+npm `build` / `package` in `apps/shell-electron` also select the matching
+native build script. Output is `target/electron-app/Kode-darwin-arm64/Kode.app`
+(or `Kode-darwin-x64/Kode.app`) and `target/electron-app/Kode-win32-x64/Kode.exe`.
+The macOS `app` command also builds or consumes the Linux remote bridge
+resource, then stages the DMG and app ZIP under `target/electron-release`.
+For fast local testing, `KODE_ELECTRON_PACKAGE_PROFILE=dev` selects debug
+Rust artifacts. Both shells keep the same on-disk Kode configuration.
+
+### Remote CI and desktop releases
+
+Every desktop CI artifact is now Electron (macOS arm64 and Windows x64
+debug packages, with packaged smoke checks). The release tag workflow builds
+native Electron macOS arm64/x64 and Windows x64 packages, retaining the
+headless CLI and Linux remote bridge jobs. Tauri still has macOS workspace
+tests and Windows GUI build checks, but the remote workflows no longer
+publish Tauri installers.
+
+The same version stamp updates Cargo, the GUI, Tauri configuration, Electron
+package manifest and both Electron lockfile root versions. Release macOS
+artifacts are `.dmg` and `.app.zip`; Windows ships a portable `.zip`
+containing the complete Electron app and Rust/Bun sidecars. Bundled DSH
+resources are included; actual Windows DSH runtime behavior remains subject
+to Windows validation. The release also embeds the separately built Linux
+musl remote bridge.
+
+When configured, the macOS release imports the Developer ID certificate,
+uses Electron's nested signing support, checks every native sidecar and
+helper, and notarizes/staples the app and DMG using the complete Apple
+notarization credentials. Without the certificate it produces an ad-hoc
+signed local-use build. Windows portable bundles are not Authenticode-signed
+by this workflow. Electron has no automatic updater yet: these releases
+intentionally do not publish Tauri updater signatures or `latest.json`; existing
+Tauri installation upgrades are manual, not a cross-shell auto-update.
+Explicit Tauri local packaging still supports its original signing options.
 
 ### Troubleshooting a slow browser after an app upgrade
 
@@ -109,9 +159,8 @@ extension). Do not replace a user's development link silently. The live sync
 updates the actual bundled dependency as well as the source copy; client-HMR
 normally picks up the client change without restarting active sessions.
 
-For a development-profile package rather than a release build, set
-`KODE_ELECTRON_PACKAGE_PROFILE=dev`. Both shells use the same on-disk Kode configuration. Quit one desktop
-before opening the other unless using an isolated development profile.
+Quit one desktop before opening the other unless using an isolated
+development profile.
 
 To run the engine independently, build the CLI with the desktop feature:
 
@@ -147,7 +196,7 @@ cargo test -p kode-engine -p kode-gui -p kode-protocol -p kode-cli \
 The smoke launcher isolates memory, workbench, cloud, SSH host registry and
 extension data. Normal smoke exercises renderer RPC, a real PTY and native
 extension/panel/browser views; optional DSH smoke installs/starts the
-actual bundled runtime. Signing/notarization and the Electron in-app
-updater are release-specific work (Tauri's updater remains intact).
+actual bundled runtime. The release signing path is enabled by configured Apple credentials; the
+Electron in-app updater remains follow-up work.
 Native camera/dictation/notification authorization and multi-display notch
 behavior require manual macOS verification.

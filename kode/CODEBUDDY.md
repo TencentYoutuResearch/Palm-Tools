@@ -21,7 +21,7 @@
 
 1. **极致性能**:PTY 字节路径要合并/节流,避免高频 IPC 或无意义重绘。
 2. **零渲染问题**:不能丢字符、破坏颜色/光标/alt-screen,不能让子 TUI 黑屏。
-3. **macOS 优先**:Windows 不承诺。
+3. **桌面兼容性**:macOS + Windows 的 Electron 构建/发布与 Tauri 兼容性检查必须通过;平台专属原生功能按系统支持范围实现。
 4. **文件可维护性**:单个源码/文档文件尽量保持 2000 行以内;逼近上限时按职责拆分。
 
 ## 当前结构
@@ -155,7 +155,7 @@ Codex 的会话展示名优先读取 `~/.codex/state_5.sqlite` 中对应 `thread
 
 ## 常用命令
 
-优先用根目录 `./run.sh`。它会自动回到仓库根目录执行,并统一处理 Node 版本、pnpm 依赖、SpecOps sidecar 构建、Tauri resource、macOS 签名降级等细节。直接手敲 `cargo` / `pnpm tauri` 只适合排查脚本本身。
+优先用根目录 `./run.sh`。它会自动回到仓库根目录执行,并统一处理 Node 版本、pnpm 依赖、SpecOps sidecar 构建、Electron/Tauri resource、macOS 签名降级等细节。直接手敲 `cargo` / `pnpm tauri` 只适合排查脚本本身。
 
 ```bash
 # 查看脚本支持的全部入口
@@ -169,8 +169,11 @@ KODE_CWD=/path/to/project ./run.sh dev
 # 只重打前端 dist;已运行 .app 需要 quit + 重启或 ./run.sh open
 ./run.sh fe
 
-# macOS 打包 release .app + .dmg。无 Developer ID 证书时自动 ad-hoc 签名。
+# 默认 Electron release .app + DMG/ZIP，无 Developer ID 时 ad-hoc 签名。
 ./run.sh app
+# 快速本地测试或显式 Tauri 打包
+KODE_ELECTRON_PACKAGE_PROFILE=dev ./run.sh electron-package
+./run.sh tauri-app
 
 # 打开已打好的 bundle,会先 kill 旧实例
 ./run.sh open
@@ -211,13 +214,12 @@ flutter test
 
 打包注意事项:
 
-- `./run.sh app` 会先删除固定 DMG 路径,避免打包失败后误装上一次遗留的旧 DMG。
-- `apps/gui/src-tauri/resources/kode-remote-memory-bridge-linux-musl.tar.gz` 不存在时,脚本会跳过该 resource 继续打包;需要带上远端 memory bridge 时先跑 `bash deploy/build-remote-memory-bridge.sh --musl`。
-- 自助 SSH 云同步与远端桥接部署统一复用 `apps/gui/src-tauri/resources/kode-remote-memory-bridge-linux-musl.tar.gz`（内含统一 `bin/kode`）；发布前先跑 `bash deploy/build-remote-memory-bridge.sh --musl`，把 x86_64 Linux 静态包嵌入 App。缺少该包时 GUI 仍可连接已有服务，但不能执行自动部署。
-- 没有 Developer ID 证书的机器会自动走 ad-hoc 签名,默认仍生成 DMG。显式设置 `KODE_FORCE_DMG=0` 可仅生成 .app。
-- `./run.sh app` 优先使用 `TAURI_SIGNING_PRIVATE_KEY`,未设置时自动读取 `.tauri/kode-updater.key`;加密私钥还需提供 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。缺少密钥会在编译前报错。
-- GitHub Release 的应用内更新包使用独立的 Tauri minisign 密钥。公钥固化在 `tauri.conf.json`;私钥只保存在本机忽略目录 `.tauri/kode-updater.key`,并必须备份到安全的密码管理器后配置为仓库 Secret `TAURI_SIGNING_PRIVATE_KEY`。若未来改用带密码的私钥,同时配置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。丢失私钥会导致已安装版本无法再接受更新。
-- 推送 `v*` tag 时,Release workflow 会把 tag 写入 Cargo、GUI package 和 Tauri bundle 版本,为 arm64 / x86_64 生成签名更新包与 `latest.json`。不要手工上传未签名包覆盖这些资产。
+- `./run.sh app` 默认 Electron，产物位于 `target/electron-app/Kode-darwin-{arm64,x64}/Kode.app` 和 `target/electron-release/`；`./run.sh tauri-app` 保留原 Tauri 打包入口。Windows 默认 `./run-windows.ps1` 为 Electron，`-Command tauri-package` 明确选择 Tauri。
+- 自助 SSH 云同步与远端桥接部署仍复用 `apps/gui/src-tauri/resources/kode-remote-memory-bridge-linux-musl.tar.gz`（内含统一 `bin/kode`）；`./run.sh app` 和正式 Release 包含该资源。缺少资源时 GUI 仍可连接已有服务，但不能执行自动部署；快速 `electron-package` 可只打本地 App。
+- 远端 CI 的桌面安装产物全部由 Electron 出包，Release 支持 macOS arm64/x64 与 Windows x64。Tauri 仅保留本地可切换构建和 macOS/Windows 兼容性检查。
+- macOS Release 在配置 Developer ID 和完整 notarization credentials 时签名、公证，否则明确生成 ad-hoc 本地使用包。Electron 暂无自动 updater，新 Release 不发布 Tauri 的 `latest.json` 或签名更新包。
+- 显式 `./run.sh tauri-app` 优先使用 `TAURI_SIGNING_PRIVATE_KEY`，未设置时读取 `.tauri/kode-updater.key`；加密私钥还需 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。该签名路径仅用于 Tauri，不是 Electron Release 的前置条件。
+- 推送 `v*` tag 时，Release workflow 统一更新 Cargo、GUI、Tauri、Electron package 与 lockfile 版本。详细说明见 [desktop-shell.md](docs/arch/desktop-shell.md)。
 - `./run.sh dev` 会先构建 `apps/specops` 开发产物,确保 GUI 内嵌 SpecOps sidecar 可用。
 
 ## 修改前检查

@@ -129,49 +129,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Require updater signing key
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 != '' }}
-          HAS_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD != '' }}
-        run: |
-          if [[ -z "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
-            echo "::error::Set TAURI_SIGNING_PRIVATE_KEY in Actions secrets to the original key matching kode's updater public key."
-            exit 1
-          fi
-          if [[ "$HAS_APPLE_CERTIFICATE" != "$HAS_APPLE_CERTIFICATE_PASSWORD" ]]; then
-            echo "::error::Configure both APPLE_DEVELOPER_ID_P12_BASE64 and APPLE_DEVELOPER_ID_P12_PASSWORD."
-            exit 1
-          fi
-
-      - name: Keep previous Latest release active until assets publish
-        # Tauri updater fetches /releases/latest/download/latest.json. If a new
-        # GitHub Release was created without --draft before assets finish
-        # building, keep Latest pointed at the last complete release until
-        # publish-release atomically uploads latest.json and promotes the tag.
-        if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          latest_tag="$(gh api "repos/$REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
-          if [[ "$latest_tag" != "$RELEASE_TAG" ]]; then
-            exit 0
-          fi
-          has_manifest="$(gh api "repos/$REPOSITORY/releases/tags/$RELEASE_TAG" --jq '[.assets[].name] | index("latest.json") != null' 2>/dev/null || echo false)"
-          if [[ "$has_manifest" == "true" ]]; then
-            exit 0
-          fi
-          fallback_tag="$(gh api "repos/$REPOSITORY/releases?per_page=20" --jq '
-            [.[] | select((.draft | not) and (.prerelease | not) and (.tag_name != "'"$RELEASE_TAG"'") and ([.assets[].name] | index("latest.json") != null))][0].tag_name // empty
-          ')"
-          if [[ -n "$fallback_tag" ]]; then
-            echo "Keeping $fallback_tag as Latest while $RELEASE_TAG builds so updater latest.json stays reachable..."
-            gh release edit "$fallback_tag" -R "$REPOSITORY" --latest
-          fi
-
       - name: Cache musl Cargo dependencies and build artifacts
         uses: actions/cache@v6
         with:
@@ -219,9 +176,10 @@ jobs:
           if-no-files-found: error
 
   macos-app:
-    name: Build macOS app (${{ matrix.arch }})
+    name: Build Electron macOS app (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     needs: remote-memory-bridge
+    if: ${{ inputs.publish_cli_to_tag == '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -234,202 +192,8 @@ jobs:
             expected_macho: x86_64
     env:
       APPLE_SIGNING_AVAILABLE: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 != '' && secrets.APPLE_DEVELOPER_ID_P12_PASSWORD != '' }}
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.89"
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: kode
-          cache-on-failure: true
-
-      - uses: pnpm/action-setup@v6
-        with:
-          version: "11.2.2"
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-          cache: pnpm
-          cache-dependency-path: |
-            kode/apps/gui/pnpm-lock.yaml
-            kode/apps/specops/pnpm-lock.yaml
-            kode/apps/specops/frontend/pnpm-lock.yaml
-
-      - name: Install GUI dependencies
-        run: pnpm --dir kode/apps/gui install --frozen-lockfile
-
-      - name: Install bundled dsh extension dependencies
-        working-directory: kode/integrations/dsh
-        run: npm ci --ignore-scripts --omit=optional --no-audit --no-fund
-
-      - uses: actions/download-artifact@v6
-        with:
-          name: remote-memory-bridge
-          path: release-assets/remote-bridge
-
-      - name: Install remote bridge resource
-        run: |
-          set -euo pipefail
-          mkdir -p kode/apps/gui/src-tauri/resources
-          cp release-assets/remote-bridge/kode-remote-memory-bridge-linux-musl.tar.gz \
-            kode/apps/gui/src-tauri/resources/kode-remote-memory-bridge-linux-musl.tar.gz
-
-      - name: Import Apple signing certificate
-        if: env.APPLE_SIGNING_AVAILABLE == 'true'
-        uses: apple-actions/import-codesign-certs@v3
-        with:
-          p12-file-base64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
-          p12-password: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
-
-      - name: Set application version from tag
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          RELEASE_VERSION: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          version="${RELEASE_VERSION#v}"
-          VERSION="$version" python3 - <<'PY'
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          version = os.environ["VERSION"]
-          cargo = Path("kode/Cargo.toml")
-          cargo.write_text(re.sub(
-              r'(?ms)^(\[workspace\.package\]\n.*?^version = ")[^"]+(")',
-              rf'\g<1>{version}\2',
-              cargo.read_text(),
-              count=1,
-          ))
-          for filename in (
-              Path("kode/apps/gui/package.json"),
-              Path("kode/apps/gui/src-tauri/tauri.conf.json"),
-          ):
-              data = json.loads(filename.read_text())
-              data["version"] = version
-              filename.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-          PY
-
-      - name: Build macOS app
-        working-directory: kode
-        env:
-          KODE_FORCE_DMG: "1"
-          # These artifacts were built from this revision by the Linux job.
-          # Checkout/version stamping changes mtimes; macOS must not rebuild them.
-          KODE_USE_PREBUILT_LINUX_BUNDLES: "1"
-          CONFIGURED_APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          if [[ -n "$CONFIGURED_APPLE_SIGNING_IDENTITY" ]]; then
-            export APPLE_SIGNING_IDENTITY="$CONFIGURED_APPLE_SIGNING_IDENTITY"
-          fi
-          # Empty notarization variables must not count as configured credentials.
-          if [[ -z "$APPLE_ID" && -z "$APPLE_PASSWORD" && -z "$APPLE_TEAM_ID" ]]; then
-            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
-          elif [[ -z "$APPLE_ID" || -z "$APPLE_PASSWORD" || -z "$APPLE_TEAM_ID" ]]; then
-            echo "::error::Configure all three notarization secrets: APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID."
-            exit 1
-          fi
-          bash deploy/build-macos-ci.sh
-
-      - name: Verify DMG Finder layout resources
-        shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          dmgs=(kode/target/release/bundle/dmg/*.dmg)
-          [[ ${#dmgs[@]} -eq 1 ]]
-          mount_dir=$(mktemp -d)
-          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount_dir" "${dmgs[0]}"
-          trap 'hdiutil detach "$mount_dir"; rmdir "$mount_dir"' EXIT
-          test -s "$mount_dir/.DS_Store"
-          cmp kode/apps/gui/src-tauri/dmg/background.png "$mount_dir/.background/background.png"
-          [[ $(readlink "$mount_dir/Applications") == /Applications ]]
-
-      - name: Verify complete app signature
-        run: |
-          codesign --verify --deep --strict --verbose=2 kode/target/release/bundle/macos/kode.app
-          if [[ "$APPLE_SIGNING_AVAILABLE" == 'true' ]]; then
-            codesign -dv --verbose=4 kode/target/release/bundle/macos/kode.app 2>&1 | grep 'Authority=Developer ID Application:'
-          fi
-
-      - name: Verify bundled extensions
-        # run.sh app builds integrations/dsh into the app; Kode installs it on
-        # first start. A release without it would silently lose the dsh view.
-        run: |
-          set -euo pipefail
-          ext=kode/target/release/bundle/macos/kode.app/Contents/Resources/resources/extensions/kode-new-ui
-          for file in kode-extension.json bin/start.mjs package.json vendor/kode-dsh.tgz; do
-            test -s "$ext/$file" || { echo "error: bundled extension is missing $file" >&2; exit 1; }
-          done
-
-      - name: Install updater signature verifier
-        run: brew install minisign
-
-      - name: Verify updater package against embedded public key
-        working-directory: kode
-        run: python3 deploy/verify-updater.py target/release/bundle/macos/kode.app.tar.gz
-
-      - name: Verify macOS bundle architecture
-        env:
-          EXPECTED_MACHO: ${{ matrix.expected_macho }}
-        run: |
-          set -euo pipefail
-          app_dir=kode/target/release/bundle/macos/kode.app/Contents/MacOS
-          for binary in kode-gui kode-memory kode-memory-mcp specops; do
-            actual="$(lipo -archs "$app_dir/$binary")"
-            if [[ "$actual" != "$EXPECTED_MACHO" ]]; then
-              echo "error: $binary has architecture '$actual', expected '$EXPECTED_MACHO'" >&2
-              exit 1
-            fi
-          done
-
-      - name: Collect macOS assets
-        env:
-          RELEASE_VERSION: ${{ github.ref_name }}
-          RELEASE_ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          mkdir -p release-assets/macos
-          shopt -s nullglob
-          dmg_files=(kode/target/release/bundle/dmg/*.dmg)
-          if (( ${#dmg_files[@]} > 0 )); then
-            cp "${dmg_files[@]}" release-assets/macos/
-          else
-            ditto -c -k --sequesterRsrc --keepParent \
-              kode/target/release/bundle/macos/kode.app \
-              "release-assets/macos/kode-${GITHUB_REF_NAME:-dev}-macos-${RUNNER_ARCH}.app.zip"
-          fi
-          version="${RELEASE_VERSION#v}"
-          updater_base="kode_${version}_${RELEASE_ARCH}.app.tar.gz"
-          cp kode/target/release/bundle/macos/kode.app.tar.gz \
-            "release-assets/macos/$updater_base"
-          cp kode/target/release/bundle/macos/kode.app.tar.gz.sig \
-            "release-assets/macos/$updater_base.sig"
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: macos-app-${{ matrix.arch }}
-          path: release-assets/macos/*
-          if-no-files-found: error
-
-  windows-app:
-    name: Build Windows app
-    if: ${{ inputs.publish_cli_to_tag == '' }}
-    runs-on: windows-latest
-    env:
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 != '' }}
+      HAS_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD != '' }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -444,128 +208,140 @@ jobs:
           version: '11.2.2'
       - uses: actions/setup-node@v6
         with:
-          node-version: '22.13'
+          node-version: '24'
           cache: pnpm
           cache-dependency-path: |
             kode/apps/gui/pnpm-lock.yaml
             kode/apps/specops/pnpm-lock.yaml
             kode/apps/specops/frontend/pnpm-lock.yaml
-      - name: Install GUI dependencies
-        run: pnpm install --frozen-lockfile
-        working-directory: kode/apps/gui
-      - name: Cache Tauri NSIS toolchain
-        uses: actions/cache@v6
+      - uses: actions/download-artifact@v6
         with:
-          path: ~/AppData/Local/tauri/NSIS
-          key: tauri-nsis-3.11-utils-0.5.3-${{ hashFiles('kode/apps/gui/pnpm-lock.yaml') }}
-          restore-keys: |
-            tauri-nsis-3.11-utils-0.5.3-
-      - name: Prewarm Tauri NSIS toolchain with retry
-        # tauri-bundler downloads NSIS & nsis_tauri_utils.dll without retries
-        # after compiling Rust, so a transient GitHub CDN truncation wastes the
-        # entire build. Pre-fetching and SHA-1 verifying here fails fast and
-        # populates %LOCALAPPDATA%\tauri\NSIS for actions/cache.
+          name: remote-memory-bridge
+          path: release-assets/remote-bridge
+      - name: Install remote bridge resource
+        run: |
+          mkdir -p kode/apps/gui/src-tauri/resources
+          cp release-assets/remote-bridge/kode-remote-memory-bridge-linux-musl.tar.gz \
+            kode/apps/gui/src-tauri/resources/kode-remote-memory-bridge-linux-musl.tar.gz
+      - name: Validate Apple signing configuration
+        run: |
+          if [[ "$HAS_APPLE_CERTIFICATE" != "$HAS_APPLE_CERTIFICATE_PASSWORD" ]]; then
+            echo "::error::Configure both APPLE_DEVELOPER_ID_P12_BASE64 and APPLE_DEVELOPER_ID_P12_PASSWORD."
+            exit 1
+          fi
+      - name: Import Apple signing certificate
+        if: env.APPLE_SIGNING_AVAILABLE == 'true'
+        uses: apple-actions/import-codesign-certs@v3
+        with:
+          p12-file-base64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          p12-password: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+      - name: Stamp all desktop manifests from tag
+        if: startsWith(github.ref, 'refs/tags/')
+        working-directory: kode
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+        run: |
+          node deploy/stamp-desktop-version.mjs
+          cargo metadata --format-version 1 > /dev/null
+      - name: Build, sign, verify and package Electron
+        working-directory: kode
+        env:
+          EXPECTED_MACHO: ${{ matrix.expected_macho }}
+          CONFIGURED_APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KODE_ELECTRON_ASSETS_DIR: ${{ github.workspace }}/release-assets/macos
+        run: |
+          set -euo pipefail
+          if [[ "$APPLE_SIGNING_AVAILABLE" == 'true' ]]; then
+            if [[ -n "$CONFIGURED_APPLE_SIGNING_IDENTITY" ]]; then
+              export KODE_ELECTRON_SIGN_IDENTITY="$CONFIGURED_APPLE_SIGNING_IDENTITY"
+            else
+              export KODE_ELECTRON_SIGN_IDENTITY="$(security find-identity -v -p codesigning | awk '/Developer ID Application:/ && !found { print $2; found=1 }')"
+            fi
+            test -n "$KODE_ELECTRON_SIGN_IDENTITY"
+          else
+            echo "::warning::No Apple signing identity; building an ad-hoc signed local-use package."
+          fi
+          bash deploy/package-electron-macos.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: macos-app-${{ matrix.arch }}
+          path: release-assets/macos/*
+          if-no-files-found: error
+
+  windows-app:
+    name: Build Electron Windows x64 app
+    if: ${{ inputs.publish_cli_to_tag == '' }}
+    runs-on: windows-latest
+    needs: remote-memory-bridge
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.89'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kode
+          cache-on-failure: true
+      - uses: pnpm/action-setup@v6
+        with:
+          version: '11.2.2'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: |
+            kode/apps/gui/pnpm-lock.yaml
+            kode/apps/specops/pnpm-lock.yaml
+            kode/apps/specops/frontend/pnpm-lock.yaml
+      - uses: actions/download-artifact@v6
+        with:
+          name: remote-memory-bridge
+          path: release-assets/remote-bridge
+      - name: Install remote bridge resource
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $tauriDir = Join-Path $env:LOCALAPPDATA 'tauri'
-          $nsisDir = Join-Path $tauriDir 'NSIS'
-          $pluginDir = Join-Path $nsisDir 'Plugins\x86-unicode\additional'
-          $pluginDll = Join-Path $pluginDir 'nsis_tauri_utils.dll'
-          $nsisSha1 = 'EF7FF767E5CBD9EDD22ADD3A32C9B8F4500BB10D'
-          $utilsSha1 = '75197FEE3C6A814FE035788D1C34EAD39349B860'
-
-          function Download-Verified($url, $expectedSha1, $dest) {
-            for ($attempt = 1; $attempt -le 5; $attempt++) {
-              if (Test-Path $dest) { Remove-Item -Force $dest }
-              curl.exe --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-delay 2 -o $dest $url
-              if ($LASTEXITCODE -eq 0 -and (Test-Path $dest)) {
-                $actual = (Get-FileHash -Algorithm SHA1 -Path $dest).Hash.ToUpperInvariant()
-                if ($actual -eq $expectedSha1) {
-                  return
-                }
-                Write-Warning "Attempt ${attempt}: SHA1 mismatch for $url (got $actual, expected $expectedSha1)"
-              } else {
-                Write-Warning "Attempt ${attempt}: download failed for $url (exit $LASTEXITCODE)"
-              }
-              Start-Sleep -Seconds (2 * $attempt)
-            }
-            throw "Failed to download and verify $url after 5 attempts"
-          }
-
-          $required = @(
-            'makensis.exe',
-            'Bin\makensis.exe',
-            'Stubs\lzma-x86-unicode',
-            'Stubs\lzma_solid-x86-unicode',
-            'Include\MUI2.nsh',
-            'Include\FileFunc.nsh',
-            'Include\x64.nsh',
-            'Include\nsDialogs.nsh',
-            'Include\WinMessages.nsh',
-            'Include\Win\COM.nsh',
-            'Include\Win\Propkey.nsh',
-            'Include\Win\RestartManager.nsh'
-          )
-          $needsNsis = -not (Test-Path $nsisDir) -or ($required | Where-Object { -not (Test-Path (Join-Path $nsisDir $_)) }).Count -gt 0
-          if ($needsNsis) {
-            Write-Host 'Downloading NSIS 3.11 toolchain...'
-            New-Item -ItemType Directory -Force $tauriDir | Out-Null
-            $zipPath = Join-Path $env:RUNNER_TEMP 'nsis-3.11.zip'
-            Download-Verified 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip' $nsisSha1 $zipPath
-            if (Test-Path $nsisDir) { Remove-Item -Recurse -Force $nsisDir }
-            $extractDir = Join-Path $tauriDir 'nsis-3.11'
-            if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
-            Expand-Archive -Path $zipPath -DestinationPath $tauriDir -Force
-            Rename-Item -Path $extractDir -NewName 'NSIS'
-            Remove-Item -Force $zipPath
-          }
-
-          $needsUtils = -not (Test-Path $pluginDll) -or ((Get-FileHash -Algorithm SHA1 -Path $pluginDll).Hash.ToUpperInvariant() -ne $utilsSha1)
-          if ($needsUtils) {
-            Write-Host 'Downloading nsis_tauri_utils.dll...'
-            New-Item -ItemType Directory -Force $pluginDir | Out-Null
-            Download-Verified 'https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll' $utilsSha1 $pluginDll
-          }
-          Write-Host "Tauri NSIS toolchain ready at $nsisDir"
-      - name: Set application version from tag
+          New-Item -ItemType Directory -Force 'kode/apps/gui/src-tauri/resources' | Out-Null
+          Copy-Item 'release-assets/remote-bridge/kode-remote-memory-bridge-linux-musl.tar.gz' 'kode/apps/gui/src-tauri/resources/'
+      - name: Stamp all desktop manifests from tag
         if: startsWith(github.ref, 'refs/tags/')
+        working-directory: kode
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ github.ref_name }}
         run: |
-          $version = $env:RELEASE_VERSION.TrimStart('v')
-          $cargo = Join-Path $pwd 'kode/Cargo.toml'
-          $text = Get-Content -Raw $cargo
-          # Named captures prevent a numeric tag such as 0.2.2 from being
-          # parsed as the `$10` regular-expression backreference.
-          $text = [regex]::Replace($text, '(?ms)(?<prefix>\[workspace\.package\]\s.*?^version = ")[^"]+(?<suffix>")', "`${prefix}$version`${suffix}", 1)
-          Set-Content -Path $cargo -Value $text -NoNewline
-          foreach ($file in @('kode/apps/gui/package.json', 'kode/apps/gui/src-tauri/tauri.conf.json')) {
-            $json = Get-Content -Raw $file | ConvertFrom-Json
-            $json.version = $version
-            $json | ConvertTo-Json -Depth 20 | Set-Content -Path $file
-          }
-      - name: Build Windows bundle
-        # tauri.conf.json's beforeBuildCommand runs `bash ./build-sidecar.sh && pnpm build`
-        # after version stamping above, producing real sidecar binaries before cargo builds.
-        # No bundled extensions on Windows yet: the dsh view's launcher
-        # (integrations/dsh/kode-extension) is macOS/Linux only.
-        working-directory: kode/apps/gui
-        run: pnpm tauri build --bundles nsis
-      - name: Collect Windows assets
+          node deploy/stamp-desktop-version.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Version stamping failed' }
+          cargo metadata --format-version 1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo lockfile refresh failed' }
+      - name: Build Electron Windows package
+        working-directory: kode
+        shell: pwsh
+        run: ./run-windows.ps1 -Command electron-package
+      - name: Verify and collect Windows portable bundle
         shell: pwsh
         run: |
-          $version = (Get-Content -Raw 'kode/apps/gui/src-tauri/tauri.conf.json' | ConvertFrom-Json).version
+          $ErrorActionPreference = 'Stop'
+          $bundle = 'kode/target/electron-app/Kode-win32-x64'
+          $resources = Join-Path $bundle 'resources'
+          foreach ($file in @('Kode.exe','resources/bin/kode.exe','resources/bin/kode-memory.exe','resources/bin/kode-memory-mcp.exe','resources/bin/specops.exe')) {
+            $binary = Join-Path $bundle $file
+            $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead((Resolve-Path $binary).Path))
+            try {
+              $reader.BaseStream.Position = 0x3c
+              $reader.BaseStream.Position = $reader.ReadInt32()
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw "$binary is not an x64 PE executable" }
+            } finally { $reader.Dispose() }
+          }
+          foreach ($file in @('app.asar','gui/index.html','embed.js','resources/extensions/kode-new-ui/kode-extension.json','resources/extensions/kode-new-ui/vendor/kode-dsh.tgz','resources/kode-remote-memory-bridge-linux-musl.tar.gz')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $resources $file) -PathType Leaf)) { throw "Missing resource: $file" }
+          }
+          $version = (Get-Content -Raw 'kode/apps/shell-electron/package.json' | ConvertFrom-Json).version
           $out = 'release-assets/windows'
           New-Item -ItemType Directory -Force $out | Out-Null
-          # Tauri's NSIS updater signs the installer itself, not a .zip wrapper.
-          # Copy both required files strictly so a missing updater signature fails
-          # this build job instead of the later publication job.
-          $installer = "kode/target/release/bundle/nsis/kode_${version}_x64-setup.exe"
-          $signature = "$installer.sig"
-          Copy-Item $installer $out
-          Copy-Item $signature $out
+          Compress-Archive -Force -LiteralPath $bundle -DestinationPath "$out/kode_${version}_x64-windows.zip"
       - uses: actions/upload-artifact@v6
         with:
           name: windows-app
@@ -604,32 +380,12 @@ jobs:
           name: headless-release-bundle
           path: release-assets/headless
 
-      - name: Generate updater manifest
-        env:
-          RELEASE_VERSION: ${{ github.ref_name }}
-          REPOSITORY: ${{ github.repository }}
+      # The desktop artifacts are Electron, not Tauri updater packages.
+      # Do not generate a latest.json that would direct legacy Tauri clients
+      # to incompatible artifacts or require the former Tauri signing keys.
+      - name: Record updater availability
         run: |
-          set -euo pipefail
-          version="${RELEASE_VERSION#v}"
-          base="https://github.com/$REPOSITORY/releases/download/$RELEASE_VERSION"
-          arm_asset="kode_${version}_aarch64.app.tar.gz"
-          intel_asset="kode_${version}_x86_64.app.tar.gz"
-          jq -n \
-            --arg version "$version" \
-            --arg base "$base" \
-            --arg arm_url "$base/$arm_asset" \
-            --rawfile arm_sig "release-assets/macos/$arm_asset.sig" \
-            --arg intel_url "$base/$intel_asset" \
-            --rawfile intel_sig "release-assets/macos/$intel_asset.sig" \
-            --rawfile win_sig "release-assets/windows/kode_${version}_x64-setup.exe.sig" \
-            '{
-              version: $version,
-              platforms: {
-                "darwin-aarch64": { url: $arm_url, signature: ($arm_sig | rtrimstr("\n")) },
-                "darwin-x86_64": { url: $intel_url, signature: ($intel_sig | rtrimstr("\n")) },
-                "windows-x86_64": { url: ($base + "/kode_" + $version + "_x64-setup.exe"), signature: ($win_sig | rtrimstr("\n")) }
-              }
-            }' > release-assets/macos/latest.json
+          echo "Electron desktop packages require manual installation. No Tauri updater manifest is published with this release." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
