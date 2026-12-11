@@ -5,9 +5,9 @@
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
 - 字典收录源文案：**1918** 条（其中带占位符的模板 key 206 条）
-- 尚未收录的 UI 文案：**87** 条（出现 94 次）
-- 需人工判断的中文字符串：**126** 条（出现 127 次）
-- 其中仍是模板串（`${…}`）：**122** 条（出现 123 次）
+- 尚未收录的 UI 文案：**93** 条（出现 100 次）
+- 需人工判断的中文字符串：**129** 条（出现 130 次）
+- 其中仍是模板串（`${…}`）：**125** 条（出现 126 次）
 - 伙伴模板资产展示文案：**43** 条（未入字典 0 条）
 - SSH 部署进度/错误文案：**73** 条（未入字典 0 条）
 
@@ -24,12 +24,12 @@
 | --- | --- |
 | src/agent-client/delegation-settings.js | 24 / 28 |
 | src/agent-client/host-settings.js | 13 / 14 |
+| src/agent-client/settings-page.js | 10 / 10 |
 | src/agent-client/desktop-panels.js | 10 / 10 |
 | src/agent-client/mentions.js | 9 / 9 |
 | src/agent-client/agy-mcp-terminal.js | 8 / 8 |
 | src/agent-client/integration-hub.js | 8 / 8 |
 | src/agent-client/composer.js | 6 / 6 |
-| src/agent-client/settings-page.js | 4 / 4 |
 | src/agent-client/attachment-previews.js | 2 / 3 |
 | src/agent-client/cli-access-ui.js | 2 / 2 |
 | src/agent-client/session-lifecycle-tree.js | 1 / 1 |
@@ -153,9 +153,15 @@
 ### src/agent-client/settings-page.js
 
 - `56` 会话委派
-- `275` Agent 配置由连接此主机的 Kode 管理。
-- `275` 本机 Kode 的 Agent 配置用于本机和已配对的 SSH 主机。
-- `277` 检查 CLI 的主机
+- `256` 新会话保存在 ~/.kode/codex-home，不在 Codex 桌面端显示，共享登录与配置。
+- `257` 新会话保存在 ~/.kode/codebuddy-home，不在 CodeBuddy 中显示，共享登录与配置。
+- `258` 新会话保存在 ~/.kode/claude-home，与 Claude Code 原生历史隔离（macOS 首次可能需重新登录）。
+- `259` 新会话保存在 ~/.kode/cursor-home，与 cursor-agent CLI 历史隔离，共享配置。
+- `260` 新会话保存在 ~/.gemini/kode-antigravity，与 agy CLI 历史隔离，共享登录与配置。
+- `280` 独立会话存储
+- `316` Agent 配置由连接此主机的 Kode 管理。
+- `316` 本机 Kode 的 Agent 配置用于本机和已配对的 SSH 主机。
+- `318` 检查 CLI 的主机
 
 ### src/agent-client/workspace-sidebar.js
 
@@ -173,7 +179,7 @@
 | src/agent-client/integration-hub.js | 25 | 读取超时：CLI 未在 ${MCP_STATUS_TIMEOUT / 1000} 秒内返回 MCP 状态 / ${unavailable.join('、')} 暂不可选。${targetHelp} |
 | src/agent-client/mentions.js | 19 | 更多匹配会话 (+${hiddenCount}) / 展开更多会话 (+${hiddenCount}) |
 | src/agent-client/remote-device-conversation.js | 17 | 命令第 ${n} 行 / 信号 ${value} |
-| src/agent-client/settings-page.js | 10 | : `已安装 ${current}` }, `v${current}`) : h( / : `可更新到 ${latest}` }, `↑ ${latest}`) : current && issue && h |
+| src/agent-client/settings-page.js | 13 | : `已安装 ${current}` }, `v${current}`) : h( / : `可更新到 ${latest}` }, `↑ ${latest}`) : current && issue && h |
 | src/agent-client/cli-access-ui.js | 7 | 重试检查 ${profile.name} 登录状态 / ${intent === 'install' ? '安装' : '登录'} ${profile.name} |
 | src/agent-client/wecom-settings.js | 7 | 已获取 ${(res.sessions ?? []).length} 个企微会话 / 检查完成：扫描 ${res.checked_chats ?? 0} 个会话，发现 ${res.published ??  |
 | src/agent-client/subagents-pill.js | 6 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 / ${sessionEntries.length} 个子会话 |
@@ -240,6 +246,7 @@
 | src/agent-client/integration-hub.js | 309 | ${packages.length} 个插件 |
 | src/agent-client/integration-hub.js | 453 | ${pair.profile.name} 状态读取失败：${pair.state.error} |
 | src/agent-client/integration-hub.js | 452 | ${pair.profile.name} 登录失败：${pair.failure} |
+| src/agent-client/settings-page.js | 285 | ${profile.name} 独立会话存储 |
 | src/agent-client/wecom-settings.js | 121 | ${row.bot_id} · ${{ connected: '已连接', connecting: '连接中', disconnected: '已断开', error: '连接失败', delivery_error: '投递失败' }[row.phase] ?? '未连接'}${row.last_mention ?  |
 | src/agent-client/integration-hub.js | 410 | ${row.profile} 状态读取 |
 | src/agent-client/subagents-pill.js | 125 | ${runningSessions}/${sessionEntries.length} 个子会话运行中 |
@@ -261,7 +268,7 @@
 | src/agent-client/settings-page.js | 195 | : `已安装 ${current}` }, `v${current}`) : h( |
 | src/agent-client/integration-hub.js | 323 | : `更新并同步 ${source.id}`, onClick: () => void operate({ action:  |
 | src/agent-client/integration-hub.js | 320 | : `查看 ${source.id} 详情`, onClick: () => openPreview(source.id) },  |
-| src/agent-client/settings-page.js | 309 | : `编辑 ${p.name}`,  |
+| src/agent-client/settings-page.js | 350 | : `编辑 ${p.name}`,  |
 | src/agent-client/integration-hub.js | 321 | : `编辑 ${source.id}`,  |
 | src/agent-client/settings-page.js | 250 | : `设置 ${profile.name} 默认模型`,  |
 | src/agent-client/agent-controls.js | 15 | : agent ? `Agent：${label}` : `模型：${label}`,  |
@@ -276,7 +283,7 @@
 | src/agent-client/remote-device-conversation.js | 5 | 信号 ${value} |
 | src/agent-client/mentions.js | 437 | 共 ${node.session_count \|\| matchedSessions.length} 个会话 |
 | src/agent-client/mentions.js | 156 | 共 ${sessions.length} 个会话 · 按 Tab 或点击查看全部 |
-| src/agent-client/settings-page.js | 315 | 删除 ${draft.name}？ |
+| src/agent-client/settings-page.js | 356 | 删除 ${draft.name}？ |
 | src/agent-client/settings-page.js | 207 | 到 ${outcome.to} |
 | src/agent-client/remote-device-conversation.js | 762 | 发送到 ${device.name \|\| device.device_id} |
 | src/agent-client/settings-page.js | 208 | 可更新到 ${outcome.latest} |
@@ -292,6 +299,8 @@
 | src/agent-client/mentions.js | 436 | 展开更多远程会话 (+${hidden}) |
 | src/agent-client/mentions.js | 544 | 工作区: ${data.workspaces} |
 | src/agent-client/tapd-settings.js | 76 | 已保存并通过 ${res.verified.channel === 'mcp' ? 'TAPD MCP' : 'TAPD OpenAPI'} 验证（可访问 ${res.verified.workspace_count ?? 0} 个项目） |
+| src/agent-client/settings-page.js | 270 | 已在启动参数中自定义 ${spec.argFlag}，此开关不生效。 |
+| src/agent-client/settings-page.js | 270 | 已在环境变量中自定义 ${spec.envVar}，此开关不生效。 |
 | src/agent-client/remote-device-conversation.js | 403 | 已完成，用时 ${formatRemoteDuration(entry.durationMs)} |
 | src/agent-client/settings-page.js | 207 | 已更新${outcome.from ?  |
 | src/agent-client/wecom-settings.js | 48 | 已获取 ${(res.sessions ?? []).length} 个企微会话 |
@@ -310,9 +319,9 @@
 | src/agent-client/integration-hub.js | 324 | 移除 ${source.id} |
 | src/agent-client/agent-appearance-and-model.js | 169 | 编辑伙伴 ${bot.name} |
 | src/agent-client/agy-mcp-terminal.js | 89 | 若 agy 询问是否信任目录，可确认这次授权的临时空目录。在 /plugin 的 Installed 列表中展开插件，选择 Sign in。若未进入列表，输入 /plugin。 |
-| src/agent-client/settings-page.js | 307 | 设置 ${p.name} 默认头像 |
+| src/agent-client/settings-page.js | 348 | 设置 ${p.name} 默认头像 |
 | src/agent-client/agent-appearance-and-model.js | 169 | 设置 ${profile.name} 的头像与背景 |
-| src/agent-client/settings-page.js | 295 | 设置 ${profile.name} 默认头像 |
+| src/agent-client/settings-page.js | 336 | 设置 ${profile.name} 默认头像 |
 | src/agent-client/integration-hub.js | 399 | 请在 ${where} 配置中完成 ${row.name} 授权，完成后点击刷新状态 |
 | src/agent-client/integration-hub.js | 152 | 读取超时：CLI 未在 ${MCP_STATUS_TIMEOUT / 1000} 秒内返回 MCP 状态 |
 | src/agent-client/integration-hub.js | 413 | 跳过 ${skipped.length} 项（正在登录） |

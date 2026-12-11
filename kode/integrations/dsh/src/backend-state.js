@@ -1,7 +1,7 @@
 /** Shared Kode backend documents. Browser storage and frontend lifetimes own no configuration. */
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { AgentProfiles, normalizeModelDefaults } from './agent-profiles.js'
+import { AgentProfiles, normalizeModelDefaults, normalizeSessionIsolation } from './agent-profiles.js'
 
 export function isDocumentUnsupportedError(error) {
   const message = String(error?.message ?? '')
@@ -82,6 +82,7 @@ export class BackendAgentProfiles extends AgentProfiles {
     if (state?.version !== 1 || !Array.isArray(state.profiles) || !state.bindings || typeof state.bindings !== 'object') throw new Error('Invalid Kode Agent document')
     this.defaultProfileId = state.defaultProfileId ?? null
     this.modelDefaults = normalizeModelDefaults(state.modelDefaults)
+    this.sessionIsolation = normalizeSessionIsolation(state.sessionIsolation)
     this.sharedState = structuredClone(state)
     this.profiles = state.profiles; this.bindings = Object.assign(Object.create(null), state.bindings)
   }
@@ -102,7 +103,7 @@ export class BackendAgentProfiles extends AgentProfiles {
       const existing = state?.profiles ?? []
       state = await this.document.write({ ...state, version: 1,
         profiles: [...existing.filter(profile => !migrated.some(row => row.id === profile.id) && !names.has(`${profile.type}:${profile.name.toLocaleLowerCase()}`)), ...migrated],
-        bindings: { ...structuredClone(this.bindings), ...state?.bindings }, modelDefaults: { ...this.modelDefaults, ...normalizeModelDefaults(state?.modelDefaults) }, dsh_migrated: true })
+        bindings: { ...structuredClone(this.bindings), ...state?.bindings }, modelDefaults: { ...this.modelDefaults, ...normalizeModelDefaults(state?.modelDefaults) }, sessionIsolation: { ...this.sessionIsolation, ...normalizeSessionIsolation(state?.sessionIsolation) }, dsh_migrated: true })
     }
     this.adopt(state); return this
   }
@@ -133,6 +134,7 @@ export class BackendAgentProfiles extends AgentProfiles {
   remove(id) { this.assertConfigurationOwner(); return super.remove(id) }
   setDefaultProfile(id) { this.assertConfigurationOwner(); return super.setDefaultProfile(id) }
   setDefaultModel(id, selection) { this.assertConfigurationOwner(); return super.setDefaultModel(id, selection) }
+  setSessionIsolation(id, isolated) { this.assertConfigurationOwner(); return super.setSessionIsolation(id, isolated) }
   ensureBuiltins(profiles) { return this.authorityNodeId ? Promise.resolve() : super.ensureBuiltins(profiles) }
   async updateBindings(operation) {
     for (let attempt = 0; ; attempt++) {
@@ -167,7 +169,7 @@ export class BackendAgentProfiles extends AgentProfiles {
       // Shallow spread of the shared fields; the three collections are replaced
       // by the private copies below, so this document is cloned once per write
       // instead of twice.
-      const state = { ...this.sharedState, version: 1, modelDefaults: structuredClone(this.modelDefaults), profiles: this.list(), bindings: structuredClone(this.bindings) }
+      const state = { ...this.sharedState, version: 1, modelDefaults: structuredClone(this.modelDefaults), sessionIsolation: structuredClone(this.sessionIsolation), profiles: this.list(), bindings: structuredClone(this.bindings) }
       const result = operation(state)
       this.adopt(await this.document.write(state))
       return structuredClone(result)

@@ -250,6 +250,47 @@
     const modelButton = profile => h(Button, { size: 'sm', variant: 'outline', 'aria-label': `设置 ${profile.name} 默认模型`, 'aria-expanded': modelProfileId === profile.id, onClick: () => setModelProfileId(value => value === profile.id ? undefined : profile.id) }, '默认模型')
     // The Agent form already says edits apply to new sessions; while it is open the model editor does not repeat it.
     const modelEditor = profile => modelProfileId === profile.id && h(AgentModelDefaults, { key: profile.id, profile, note: !editing })
+    const isolationMeta = profile => {
+      const kind = profile.type === 'custom' && profile.protocol === 'codex' ? 'codex' : profile.type
+      const specs = {
+        codex: { envVar: 'CODEX_HOME', note: '新会话保存在 ~/.kode/codex-home，不在 Codex 桌面端显示，共享登录与配置。' },
+        codebuddy: { envVar: 'CODEBUDDY_CONFIG_DIR', note: '新会话保存在 ~/.kode/codebuddy-home，不在 CodeBuddy 中显示，共享登录与配置。' },
+        claude: { envVar: 'CLAUDE_CONFIG_DIR', note: '新会话保存在 ~/.kode/claude-home，与 Claude Code 原生历史隔离（macOS 首次可能需重新登录）。' },
+        cursor: { envVar: 'CURSOR_CONFIG_DIR', note: '新会话保存在 ~/.kode/cursor-home，与 cursor-agent CLI 历史隔离，共享配置。' },
+        antigravity: { argFlag: '--app-data-dir', note: '新会话保存在 ~/.gemini/kode-antigravity，与 agy CLI 历史隔离，共享登录与配置。' },
+      }
+      const spec = specs[kind]
+      if (!spec) return null
+      const customOverride = spec.envVar
+        ? Boolean(profile.env?.[spec.envVar]?.trim?.())
+        : Array.isArray(profile.args) && profile.args.some(arg => typeof arg === 'string' && /^--app[-_]data[-_]dir(?:=|$)/.test(arg))
+      return {
+        customOverride,
+        note: customOverride
+          ? (spec.envVar ? `已在环境变量中自定义 ${spec.envVar}，此开关不生效。` : `已在启动参数中自定义 ${spec.argFlag}，此开关不生效。`)
+          : spec.note,
+      }
+    }
+    const sessionIsolationControl = profile => {
+      const meta = isolationMeta(profile)
+      if (!meta) return null
+      const isolated = Boolean(data?.sessionIsolation?.[profile.id])
+      return h('div', { className: 'kode-agent-option-row' },
+        h('span', { className: 'kode-agent-option-copy' },
+          h('strong', null, '独立会话存储'),
+          h('span', { className: 'kode-config-note' }, meta.note)),
+        h(FastSwitch, {
+          checked: isolated,
+          disabled: busy || meta.customOverride || Boolean(data?.authorityNodeId),
+          label: `${profile.name} 独立会话存储`,
+          onChange: next => {
+            setSaved(false); setFormError('')
+            void store.operate({ action: 'set-session-isolation', profileId: profile.id, isolated: next })
+              .then(result => { if (result) setSaved(true) })
+              .catch(err => setFormError(err.message))
+          },
+        }))
+    }
     useEffect(() => { if (requestedProfile && data) { const profile = data.profiles.find(p => p.id === requestedProfile); if (profile) setDraft({ ...profile, argsText: JSON.stringify(profile.args ?? []), envText: JSON.stringify(profile.env ?? {}, null, 2) }); requestedProfile = undefined } }, [data])
     const editor = h(React.Fragment, null, h('form', { id: 'kode-agent-form', className: 'kode-config-form', onSubmit: e => {
           e.preventDefault(); setSaved(false); setFormError('')
@@ -293,7 +334,7 @@
         ...(data?.profiles ?? []).filter(profile => profile.origin === 'builtin' && profile.type !== 'dsh').map(profile => h('li', { className: 'kode-agent-row', key: profile.id },
           h('div', { className: 'kode-agent-row-head' },
             h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': `设置 ${profile.name} 默认头像`, onClick: () => openAvatarDialog({ profile, host: settingsHost }) }, h(EditableAgentAvatar, { profile, host: settingsHost })),
-            identity(profile), h('div', { className: 'kode-agent-row-actions' }, modelButton(profile), updateButton(profile), accessButton(profile))), updateStatus(profile), modelEditor(profile))),
+            identity(profile), h('div', { className: 'kode-agent-row-actions' }, modelButton(profile), updateButton(profile), accessButton(profile))), updateStatus(profile), sessionIsolationControl(profile), modelEditor(profile))),
         harness && h('li', { className: 'kode-agent-row' },
           h('div', { className: 'kode-agent-row-head' },
             h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': '设置 DeepSeek Harness 默认头像', onClick: () => openAvatarDialog({ profile: harness, host: settingsHost }) }, h(EditableAgentAvatar, { profile: harness, host: settingsHost })),
@@ -307,7 +348,7 @@
             h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': `设置 ${p.name} 默认头像`, onClick: () => openAvatarDialog({ profile: p, host: settingsHost }) }, h(EditableAgentAvatar, { profile: p, host: settingsHost })),
             identity(p, '自定义'), h('div', { className: 'kode-agent-row-actions' }, modelButton(p),
               h(Button, { size: 'sm', variant: 'outline', disabled: busy, 'aria-label': `编辑 ${p.name}`, 'aria-expanded': editing && draft.id === p.id, onClick: () => editing && draft.id === p.id ? setEditing(false) : edit(p) }, editing && draft.id === p.id ? '收起' : '编辑'), updateButton(p), accessButton(p))),
-          updateStatus(p), modelEditor(p), editing && draft.id === p.id && h('div', { className: 'kode-agent-editor' }, editor))),
+          updateStatus(p), sessionIsolationControl(p), modelEditor(p), editing && draft.id === p.id && h('div', { className: 'kode-agent-editor' }, editor))),
       ))),
       h(SettingsAddButton, { disabled: busy || !data || Boolean(data?.authorityNodeId), onClick: () => edit(newDraft(data?.types)) }, '添加 Agent'),
       editing && !draft.id && h('div', { className: 'kode-agent-editor' }, editor),

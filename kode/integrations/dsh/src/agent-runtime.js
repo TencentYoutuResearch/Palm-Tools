@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, writeFile, mkdir, rename, readdir, rm, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { AgentProfiles, profileRevision, profileRoute } from './agent-profiles.js'
+import { refreshIsolatedAgentHomeIfActive } from './agent-session-isolation.js'
 import { createNativeSession } from './native-session.js'
 import { agentDefaults, builtinProfiles } from './agent-defaults.js'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
@@ -409,6 +410,8 @@ export class AgentRuntimeAdapter {
     const callIdentity = (turnId, itemId) => `kode:${epoch}:${turnId}:${itemId}`
     const autoCompact = binding.profile.type === 'claude' ? agent.session.snapshotEvents?.().findLast(event => event.type === 'plugin:kode/autocompact') : undefined
     const resolved = await this.resolveProfile(binding.profile, agent)
+    try { refreshIsolatedAgentHomeIfActive(resolved) }
+    catch (error) { this.ctx.logger?.warn('Isolated Agent home refresh failed: %s', error.message) }
     const knownChildren = new Set((agent.session.snapshotEvents?.() ?? []).filter(event => event.type === 'plugin:kode/subagent-update').map(event => event.data.id))
     let childFlush
     const sessionStore = agent.ctx.sessions
