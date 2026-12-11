@@ -174,13 +174,16 @@ export class RuntimeBridge {
     this.longPoll = true; this.publishActive = null; this.publishQueued = null; this.initialPublishDone = false; this.coldRound = new Set(); this.warmColdNextAt = Date.now() + WARM_HISTORY_IDLE_MS; this.oldColdNextAt = Date.now() + COLD_HISTORY_IDLE_MS; this.dirty = true; this.lastPublishAt = 0
   }
   service(name) { return this.ctx.get?.(name) ?? this.ctx[name] }
+  get ownsRuntime() { return !this.stop.signal.aborted && Date.now() < (this.runtimeLeaseUntil ?? 0) }
   async call(name, body) {
+    const started = Date.now()
     try {
       const result = await this.backend.call(PREFIX + name, body, this.stop.signal)
-      if (name === 'publish') this.ownsRuntime = true
+      // Both operations renew the backend's 15-second lease.
+      if (name === 'publish' || name === 'claim') this.runtimeLeaseUntil = started + 15000
       return result
     } catch (error) {
-      if (name === 'publish') this.ownsRuntime = false
+      if (name === 'publish' || (name === 'claim' && /runtime ownership changed/.test(error.message))) this.runtimeLeaseUntil = 0
       throw error
     }
   }

@@ -1,4 +1,4 @@
-/** Recover the private Kode dsh profile from an installer whose owner exited. */
+/** Recover a Kode-owned dsh plugin installer whose launcher exited. */
 import { execFileSync } from 'node:child_process'
 import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -122,13 +122,13 @@ async function operationPids(pid, roots, io, platform) {
 /**
  * dsh records the pnpm run that owns a profile write. If the launcher that
  * started it exited first, the run can stay alive forever and every later
- * `dsh plugin` call refuses to touch the profile. Kode owns the complete
- * private profile, so stop a matching orphan before trying another install.
+ * `dsh plugin` call refuses to touch the profile. Only stop a matching orphan
+ * that belongs to this extension when the profile is in the shared home.
  *
  * A live PID whose command line does not belong to this profile is unrelated
  * (the stale record's PID was reused); removing the record is the safe repair.
  */
-export async function recoverStalePluginOperation({ data, dshHome, profile = 'kode', io = {} }) {
+export async function recoverStalePluginOperation({ data, dshHome, profile = 'kode', sharedHome = false, io = {} }) {
   const platform = io.platform ?? process.platform
   const record = join(dshHome, 'profiles', profile, '.plugin-manager', 'run.json')
   const read = io.read ?? (path => readFile(path, 'utf8'))
@@ -159,6 +159,7 @@ export async function recoverStalePluginOperation({ data, dshHome, profile = 'ko
     // dsh itself refuses an unparsable record; this private profile has one writer.
   }
   if (!tree) {
+    if (sharedHome) throw new Error('Invalid dsh plugin operation record; inspect the shared profile before retrying')
     await remove(record)
     return { recovered: true, reason: 'invalid-record' }
   }
@@ -167,9 +168,10 @@ export async function recoverStalePluginOperation({ data, dshHome, profile = 'ko
     return { recovered: true, reason: 'dead-run', pid: tree.pid }
   }
 
-  const roots = [data, dshHome]
+  const roots = sharedHome ? [data] : [data, dshHome]
   const command = getCommand(tree.pid)
   if (!ownsInstallRun(command, roots, platform)) {
+    if (sharedHome) throw new Error(`Cannot verify ownership of active dsh installer ${tree.pid}; wait for it before retrying`)
     await remove(record)
     return { recovered: true, reason: 'unrelated-process', pid: tree.pid }
   }
