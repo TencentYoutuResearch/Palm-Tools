@@ -169,9 +169,27 @@
     })()
     return sessionTreeStore.pending
   }
+  /** Direct children of `sessionId` in the session tree, without self links. */
+  function sessionTreeChildLinks(links, sessionId) {
+    return (links ?? []).filter(link => link && link.parent === sessionId && link.child && link.child !== sessionId)
+  }
+  /** Every descendant of `sessionId`, nearest first, deduplicated by child id and cycle-safe. */
+  function sessionTreeDescendantLinks(links, sessionId) {
+    const rows = [], seen = new Set([sessionId])
+    let frontier = sessionTreeChildLinks(links, sessionId)
+    while (frontier.length) {
+      const next = []
+      for (const link of frontier) {
+        if (seen.has(link.child)) continue
+        seen.add(link.child); rows.push(link)
+        next.push(...sessionTreeChildLinks(links, link.child))
+      }
+      frontier = next
+    }
+    return rows
+  }
   function LocalSubagentsPill({ sessionId, sessions, useProjection }) {
     const children = useProjection?.('kodeNativeSubagents')
-    const scoped = recentTurnChildren(children, useProjection?.('turnOutline'), sessionTreeStore.links)
     const [links, setLinks] = useState(sessionTreeStore.links)
     const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
     const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? (() => emptyLiveSessions))?.byId ?? {}
@@ -185,7 +203,7 @@
     }, [sessionId])
     const catalogSize = Object.keys(listed?.byId ?? {}).length
     useEffect(() => { if (catalogSize > 0) void refreshSessionTree() }, [catalogSize])
-    const childSessions = (links ?? []).filter(link => link.parent === sessionId && link.child !== sessionId).map(link => {
+    const childSessions = sessionTreeChildLinks(links, sessionId).map(link => {
       const row = listed?.byId?.[link.child]
       const statusState = statuses?.get?.(link.child)
       const liveSession = live[link.child]
@@ -209,6 +227,9 @@
         recent_floor: link.recent_floor,
       }
     })
+    // The recent-turn window is scoped to this session's own children; the whole
+    // roster's links would raise the floor and hide the current turn's children.
+    const scoped = recentTurnChildren(children, useProjection?.('turnOutline'), childSessions)
     const visibleSessions = childSessions.filter(row => {
       if (row.archived) return false
       // Running children are never hidden by the recent-turn window.
