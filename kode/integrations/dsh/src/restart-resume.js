@@ -64,7 +64,7 @@ export class RestartResume {
   async recover(signal) {
     const enabled = async () => (await this.backend.call('/api/v1/messaging/integrations?delegation=false', undefined, signal)).auto_resume_interrupted
     const get = name => this.ctx.get?.(name) ?? this.ctx[name]
-    const controller = get('sessionController'), inspect = sessionInspector(controller, get('sessionQuery'))
+    const controller = get('sessionController'), inspect = sessionInspector(controller, get('sessionQuery'), get('sessionPersistence'))
     const shouldResume = await enabled()
     signal.throwIfAborted()
     if (!shouldResume) { for (const id of this.previous) delete this.records[id]; await this.persist(); return }
@@ -77,7 +77,9 @@ export class RestartResume {
         const live = get('agents').get(id)
         if (live && !live.isKodeNativeAgent && live.options?.provider?.startsWith('kode-agent-')) throw new Error('会话仍由旧执行器持有，请重新启动 Desktop 以释放旧实例。')
         if (live?.status === 'running') return true
-        const storedEvents = live?.session.snapshotEvents() ?? events ?? (await inspect(id, signal)).events
+        const storedEvents = live?.session.snapshotEvents() ?? events ?? (await inspect(id, signal))?.events
+        // An oversized log keeps its durable intent for a later boot after compaction.
+        if (!storedEvents) return true
         if (!interruptedByRestart(storedEvents)) { delete this.records[id]; return true }
         // Re-read policy before every admission: turning off the switch stops the batch.
         if (!await enabled()) return false
@@ -121,12 +123,13 @@ export class RestartResume {
       const live = get('agents').get(id)
       if (live?.status === 'running') continue
       let events
-      try { events = live?.session.snapshotEvents() ?? (await inspect(id, signal)).events }
+      try { events = live?.session.snapshotEvents() ?? (await inspect(id, signal))?.events }
       catch (error) {
         signal.throwIfAborted()
         if (error.code !== 'ENOENT' && error.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') pending.push(id)
         continue
       }
+      if (!events) { pending.push(id); continue }
       const evidence = events.findLast(event => event.type === 'plugin:kode/restart-interrupted')
       const lastEnd = events.findLast(event => event.type === 'turn/end')
       const at = evidence?.data?.interruptedAt ?? lastEnd?.time ?? events.at(-1)?.time

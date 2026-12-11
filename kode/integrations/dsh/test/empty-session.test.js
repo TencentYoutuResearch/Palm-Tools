@@ -41,7 +41,31 @@ test('0.2.2 cold query observations hide sealed placeholders and release every r
  const inspect=sessionInspector({},query)
  controller.abort(new Error('cancelled'))
  await assert.rejects(inspect('empty',controller.signal),/cancelled/)
- assert.equal(disposed,4,'aborted reads release the retained observation too')
+ assert.equal(disposed,3,'an already aborted reader does not start a new observation')
+})
+
+test('sidebar shows an oversized metadata miss without opening its persisted log', async () => {
+ const { hostDirectory } = await import('../src/workspace-directory.js')
+ let inspections = 0, stats = 0
+ const row = { sessionId: 'large', blank: false, running: false, updatedAt: 100, cwd: '/srv/fixture' }
+ const services = {
+  workspaceRegistry: { list: () => [], archivedSessionIds: [] },
+  sessionController: { list: async () => ({ items: [row] }) },
+  sessionPersistence: { stat: async () => { stats++; return { sizeBytes: 11 * 1024 * 1024 } } },
+  sessionQuery: { observeSession: async () => { inspections++; throw new Error('must not decode the oversized log') } },
+ }
+ const ctx = { get: key => services[key] }
+ await hostDirectory(ctx, { deferCold: true })
+ let sidebar
+ for (let attempt = 0; attempt < 20; attempt++) {
+  await new Promise(resolve => setImmediate(resolve))
+  sidebar = await hostDirectory(ctx, { deferCold: true })
+  if (!sidebar.pendingSessionChecks) break
+ }
+ assert.deepEqual(sidebar.sessions.map(session => session.id), ['large'])
+ assert.deepEqual(sidebar.hiddenSessionIds, [])
+ assert.equal(stats, 1)
+ assert.equal(inspections, 0)
 })
 
 test('host directory hides setup-only sessions with default model selections on a cold metadata miss', async () => {

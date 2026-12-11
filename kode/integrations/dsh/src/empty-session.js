@@ -1,5 +1,7 @@
 import { symbols } from '@deepseek-ai/cordis'
 import { scheduler } from 'node:timers/promises'
+const MAX_AUTOMATIC_LOG_BYTES = 10 * 1024 * 1024
+export const COLD_INSPECTION_RETRY_MS = 60_000
 /** Cold list cache misses are unknown, not proof of an existing conversation. */
 const setupEvents = new Set(['permission/preset', 'sandbox/mode', 'approval/policy', 'model/selection'])
 export function needsEmptySessionCheck(row) {
@@ -19,7 +21,7 @@ export function setupOnlySession(inspection) {
 // the proxy object; keep the cache alive for the Host's whole lifecycle.
 const inspectionOwner = (controller, query) => query?.[symbols.original] ?? query ?? controller
 const inspected = new WeakMap()
-export function sessionInspector(controller, query) {
+export function sessionInspector(controller, query, persistence) {
   const owner = inspectionOwner(controller, query)
   if (!owner || typeof owner !== 'object') return
   const read = typeof controller?.inspect === 'function'
@@ -29,22 +31,33 @@ export function sessionInspector(controller, query) {
         const observation = await query.observeSession(id, { signal, projectionMode: 'none' })
         try {
           signal?.throwIfAborted()
-          return { header: observation.header, inheritedEventCount: observation.inheritedEventCount, events: [...observation.events] }
+          return { header: observation.header, inheritedEventCount: observation.inheritedEventCount, events: observation.events }
         } finally { observation[Symbol.dispose]() }
       } : null
   if (!read) return
-  let jobs = inspected.get(owner)
-  if (!jobs) { jobs = new Map(); inspected.set(owner, jobs) }
-  // Both the sidebar's blankness check and the runtime's cold projection use
-  // the same detached observation. Never retain a full historical log after
-  // its concurrent readers finish.
-  return async (id, signal) => {
+  let state = inspected.get(owner)
+  if (!state) {
+    state = { automatic: new Map(), requested: new Map(), tail: Promise.resolve() }
+    inspected.set(owner, state)
+  }
+  // The sidebar and runtime share one automatic read at a time. A large
+  // artifact stays out of both the prepared observation and persistence LRUs.
+  return async (id, signal, { priority = false } = {}) => {
+    signal?.throwIfAborted()
+    const jobs = priority ? state.requested : state.automatic
     let job = jobs.get(id)
     if (!job) {
       const stop = new AbortController()
       job = { stop, readers: 0 }
       const current = job
-      job.promise = Promise.resolve().then(() => read(id, stop.signal)).finally(() => {
+      const task = priority ? Promise.resolve().then(() => read(id, stop.signal)) : state.tail.then(async () => {
+        stop.signal.throwIfAborted()
+        const snapshot = await persistence?.stat?.(id, { signal: stop.signal })
+        stop.signal.throwIfAborted()
+        return snapshot?.sizeBytes > MAX_AUTOMATIC_LOG_BYTES ? null : read(id, stop.signal)
+      })
+      if (!priority) state.tail = task.then(() => {}, () => {})
+      job.promise = task.finally(() => {
         if (jobs.get(id) === current) jobs.delete(id)
       })
       jobs.set(id, job)
@@ -83,14 +96,25 @@ export function noteEmptySessionCheck(controller, query, row, observation) {
   cache.set(row.sessionId, { stamp, blank: setupOnlySession(observation) })
 }
 
-export async function classifyEmptySessions(controller, items, query, { deferCold = false } = {}) {
-  const inspect = sessionInspector(controller, query)
+export async function classifyEmptySessions(controller, items, query, { deferCold = false, persistence } = {}) {
+  const inspect = sessionInspector(controller, query, persistence)
   if (!inspect) return items
   const cacheOwner = inspectionOwner(controller, query)
   let cache = cacheOwner && typeof cacheOwner === 'object' ? emptySessionCache.get(cacheOwner) : undefined
   if (!cache && cacheOwner && typeof cacheOwner === 'object') {
     cache = new Map()
     emptySessionCache.set(cacheOwner, cache)
+  }
+  const cachedCheck = (id, stamp) => {
+    const cached = cache?.get(id)
+    if (cached?.stamp === stamp && (!cached.retryAt || cached.retryAt > Date.now())) return cached
+  }
+  const check = async (id, stamp) => {
+    let observation
+    try { observation = await inspect(id) } catch { /* Keep unreadable sessions visible. */ }
+    const blank = Boolean(observation && setupOnlySession(observation))
+    if (stamp !== null) cache.set(id, { stamp, blank, ...(!observation && { retryAt: Date.now() + COLD_INSPECTION_RETRY_MS }) })
+    return blank
   }
   // Sidebar startup may return confirmed rows before a cold log is needed.
   // Only versioned misses are deferred; they remain out of the sidebar until
@@ -101,9 +125,10 @@ export async function classifyEmptySessions(controller, items, query, { deferCol
     const result = []
     for (const row of items) {
       if (!needsEmptySessionCheck(row)) { result.push(row); continue }
-      const stamp = emptyCheckStamp(row), cached = cache.get(row.sessionId)
-      if (stamp === null) { result.push(...await classifyEmptySessions(controller, [row], query)); continue }
-      if (cached?.stamp === stamp && (!cached.retryAt || cached.retryAt > Date.now())) {
+      const stamp = emptyCheckStamp(row)
+      if (stamp === null) { result.push(await check(row.sessionId, stamp) ? { ...row, blank: true } : row); continue }
+      const cached = cachedCheck(row.sessionId, stamp)
+      if (cached) {
         result.push(cached.blank ? { ...row, blank: true } : row); continue
       }
       const key = JSON.stringify([row.sessionId, stamp])
@@ -118,9 +143,8 @@ export async function classifyEmptySessions(controller, items, query, { deferCol
             await scheduler.yield()
             const [key, job] = state.jobs.entries().next().value
             try {
-              if (cache.get(job.id)?.stamp !== job.stamp) cache.set(job.id, { stamp: job.stamp, blank: setupOnlySession(await inspect(job.id)) })
+              if (!cachedCheck(job.id, job.stamp)) await check(job.id, job.stamp)
             }
-            catch { cache.set(job.id, { stamp: job.stamp, blank: false, retryAt: Date.now() + 60_000 }) }
             finally { state.jobs.delete(key) }
           }
         } finally { state.running = false }
@@ -129,20 +153,12 @@ export async function classifyEmptySessions(controller, items, query, { deferCol
     return result
   }
   const result = []
-  // Bound cold reads; never activate an Agent and never hide a failed read.
-  for (let offset = 0; offset < items.length; offset += 4) result.push(...await Promise.all(items.slice(offset, offset + 4).map(async row => {
-    if (!needsEmptySessionCheck(row)) return row
+  for (const row of items) {
+    if (!needsEmptySessionCheck(row)) { result.push(row); continue }
     const stamp = cache ? emptyCheckStamp(row) : null
-    if (stamp !== null) {
-      const cached = cache.get(row.sessionId)
-      if (cached && cached.stamp === stamp && (!cached.retryAt || cached.retryAt > Date.now())) return cached.blank ? { ...row, blank: true } : row
-    }
-    try {
-      const blank = setupOnlySession(await inspect(row.sessionId))
-      if (stamp !== null) cache.set(row.sessionId, { stamp, blank })
-      return blank ? { ...row, blank: true } : row
-    } catch { return row }
-  })))
+    const blank = cachedCheck(row.sessionId, stamp)?.blank ?? await check(row.sessionId, stamp)
+    result.push(blank ? { ...row, blank: true } : row)
+  }
   if (cache && cache.size > items.length * 2 + 64) {
     const active = new Set(items.map(row => row.sessionId))
     for (const id of cache.keys()) if (!active.has(id)) cache.delete(id)

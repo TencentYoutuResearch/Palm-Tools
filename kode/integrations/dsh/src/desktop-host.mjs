@@ -29,44 +29,68 @@ const fetchSignal = (milliseconds, signal) => signal
   ? AbortSignal.any([signal, AbortSignal.timeout(milliseconds)])
   : AbortSignal.timeout(milliseconds)
 
-export async function existingDesktopHost(workbench, signal) {
+async function desktopHostRecord(workbench, signal) {
   const record = await readRecord(addressFile(workbench))
   const url = localWebUrl(record?.url)
   if (!url || !url.searchParams.get('token') || !Number.isSafeInteger(record.pid) || record.pid <= 1) return
+  try { process.kill(record.pid, 0) }
+  catch (error) { return error.code === 'ESRCH' ? { dead: true, bootId: record.bootId } : undefined }
   try {
-    process.kill(record.pid, 0)
     const response = await fetch(url, { redirect: 'manual', signal: fetchSignal(1000, signal) })
     await response.body?.cancel()
     if (response.status >= 300 && response.status < 400 && response.headers.has('set-cookie')) return { pid: record.pid, url: url.href }
   } catch { /* Host exited or has not finished starting. */ }
 }
 
-export async function activeDshRuntime(workbench, signal) {
+export async function existingDesktopHost(workbench, signal) {
+  const host = await desktopHostRecord(workbench, signal)
+  if (host?.pid) return host
+}
+
+async function callWorkbench(workbench, endpoint, signal, body) {
   try {
     const config = JSON.parse(await readFile(workbench, 'utf8'))
     const base = localWebUrl(config.url)
     if (!base) return
     const token = (await readFile(config.token_file, 'utf8')).trim()
-    const response = await fetch(new URL('/api/v1/messaging/runtime/sessions?runtimes_only=1', base), {
-      headers: { authorization: `Bearer ${token}` }, redirect: 'error', signal: fetchSignal(2000, signal),
+    const response = await fetch(new URL(`/api/v1/messaging/runtime/${endpoint}`, base), {
+      headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': 'application/json' }) },
+      method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), redirect: 'error', signal: fetchSignal(2000, signal),
     })
-    if (response.ok) return (await response.json()).runtimes?.dsh
+    if (response.ok) return await response.json()
+    await response.body?.cancel()
   } catch { /* The plugin can start an unavailable shared service. */ }
+}
+
+export async function activeDshRuntime(workbench, signal) {
+  return (await callWorkbench(workbench, 'sessions?runtimes_only=1', signal))?.runtimes?.dsh
 }
 
 export async function waitForDesktopHost(workbench, { signal, waitMs = 20000, pollMs = 500, onWait } = {}) {
   const deadline = Date.now() + waitMs
   let waiting = false
+  let releasedBootId
   for (;;) {
     signal?.throwIfAborted()
-    const host = await existingDesktopHost(workbench, signal)
+    const host = await desktopHostRecord(workbench, signal)
     signal?.throwIfAborted()
-    if (host) return host
+    if (host?.dead) {
+      // Release only the dead Desktop boot. The backend's guarded UPDATE
+      // leaves a newer owner untouched if it already took over.
+      if (typeof host.bootId !== 'string' || !/^[a-f0-9-]{36}$/.test(host.bootId)) return
+      if (host.bootId !== releasedBootId) {
+        const released = await callWorkbench(workbench, 'release', signal, { runtime: 'dsh', boot_id: host.bootId })
+        signal?.throwIfAborted()
+        if (released?.ok !== true) return
+        releasedBootId = host.bootId
+      }
+    }
+    if (host?.pid) return host
     const active = await activeDshRuntime(workbench, signal)
     signal?.throwIfAborted()
     if (active === false || (active !== true && !waiting)) return
-    // A dead owner can leave a backend lease for up to 15 seconds. Do not
-    // start another Host while it is live, even if a poll briefly fails.
+    // An unadvertised owner may still be starting. A failed poll gives no
+    // evidence that its lease expired.
     if (Date.now() >= deadline) throw new Error('DSH 后台已在运行，但尚未广播本机视图地址。请更新并重启 DeepSeek Harness 以与 Kode 共享同一后台。')
     if (!waiting) { waiting = true; onWait?.() }
     await delay(pollMs, undefined, { signal })
@@ -83,32 +107,34 @@ function entryUrl(ctx, origin) {
   return entries.find(entry => localWebUrl(entry?.url)?.searchParams.get('token'))?.url
 }
 
-export function announceDesktopHost(ctx, workbench, ownsRuntime = () => true) {
+export function announceDesktopHost(ctx, workbench, runtimeOwner = () => true) {
   const path = addressFile(workbench)
   const id = randomUUID()
   let stopped = false
   let current
-  let published = false
+  let publishedOwner
   const withdraw = async () => {
     if ((await readRecord(path))?.id === id) await unlink(path).catch(error => { if (error.code !== 'ENOENT') throw error })
-    published = false
+    publishedOwner = undefined
   }
   const refresh = async () => {
-    if (stopped || !ownsRuntime()) {
-      if (published) await withdraw()
+    const owner = runtimeOwner()
+    if (stopped || !owner) {
+      if (publishedOwner) await withdraw()
       return
     }
-    if (published) return
+    if (publishedOwner === owner) return
     const origin = localWebUrl(ctx.webServer.getOrigin?.())
     if (!origin) return
     const value = entryUrl(ctx, origin)
     if (!localWebUrl(value)?.searchParams.get('token')) return
     const temp = `${path}.${id}.tmp`
     try {
-      await writeFile(temp, JSON.stringify({ id, pid: process.pid, url: value }), { flag: 'wx', mode: 0o600 })
-      if (stopped || !ownsRuntime()) return
+      const bootId = typeof owner === 'string' ? owner : undefined
+      await writeFile(temp, JSON.stringify({ id, pid: process.pid, url: value, bootId }), { flag: 'wx', mode: 0o600 })
+      if (stopped || runtimeOwner() !== owner) return
       await rename(temp, path)
-      published = true
+      publishedOwner = owner
     } finally { await unlink(temp).catch(() => {}) }
   }
   const tick = () => {
@@ -121,6 +147,6 @@ export function announceDesktopHost(ctx, workbench, ownsRuntime = () => true) {
     stopped = true
     clearInterval(timer)
     await current
-    if (published) await withdraw()
+    if (publishedOwner) await withdraw()
   }
 }

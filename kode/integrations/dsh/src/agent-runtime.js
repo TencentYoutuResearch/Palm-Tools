@@ -3,6 +3,7 @@ import { CatalogDiscovery } from './catalog-discovery.js'
 import { firstTaskTitle, namingInstruction, nameSessionTool, sampleCliTitle } from './native-session-title.js'
 import { isSessionClear } from './session-clear.js'
 import { asyncQuestion } from './codex-async-question.js'
+import { isNativeStreamingDelta } from './native-streaming-delta.js'
 /** Native CLI protocols and model discovery; the Kode driver owns inbox scheduling and the shell renders canonical events. */
 import { nativeSubagentRecord } from './native-subagents.js'
 import { randomUUID } from 'node:crypto'
@@ -744,9 +745,7 @@ export class AgentRuntimeAdapter {
         // Skip persisting per-token streaming deltas to the durable session log:
         // completed assistant/message records already store the full output, while
         // hundreds of delta events bloat session logs and slow down reopen replay.
-        const isStreamingDelta = method === 'item/agentMessage/delta'
-          || method === 'item/reasoning/summaryTextDelta'
-          || method === 'item/reasoning/textDelta'
+        const isStreamingDelta = isNativeStreamingDelta(method)
         // Codex also emits a plaintext copy of a structured async question.
         // Its durable, answerable DSH tool row is the sole transcript entry.
         if (questions || (method === 'item/agentMessage/delta' && shownQuestions.has(params.itemId))

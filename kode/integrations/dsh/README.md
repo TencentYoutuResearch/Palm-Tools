@@ -1074,6 +1074,25 @@ scan, and validates released V4 envelopes, relationships, fork cuts and inbox
 prefixes. It reports artifacts changing during a read and exits nonzero on
 validation failures. It never repairs a log or replays a prompt.
 
+### Compact legacy streaming logs
+
+Stop DSH Desktop and Kode Hosts using the target home. Run the preview with the
+DSH Node runtime (24.22.3 or later) on macOS or Linux with `lsof` available.
+
+```sh
+node scripts/compact-dsh-logs.js --home <dsh-home>
+node scripts/compact-dsh-logs.js --home <dsh-home> --apply --offline --backup-dir <existing-directory> --runtime-modules <dsh-node-modules>
+```
+
+The preview reports candidates and their original SHA-256 hashes. Apply checks
+for open files and holds the DSH session writer lock through replacement. It
+validates the checksummed output with the released reader and saves the original
+bytes and both hashes in the backup directory. Each removed streaming delta
+leaves a small ignorable record at its original sequence so existing fork cuts,
+projection checkpoints, and Kode event IDs still refer to the same positions.
+The repository's installed DSH dev dependencies can supply the reader when
+`--runtime-modules` is omitted.
+
 
 Historical human messages (including admitted steering messages) have an **编辑并重发** action. Editing continues the same Kode conversation with its title, Agent, project, and attachments. The active transcript ends at the edited position and the replacement starts a new turn. The original events remain in the append-only log for validation and replay. The edit changes conversation context only. It does not roll back workspace files.
 
