@@ -383,17 +383,43 @@ pub fn expand_session_key(
     out
 }
 
+/// Every key of a bot's main conversation, expanded over the full runtime
+/// alias graph. `main_session` can point at an exited conversation after a
+/// restart, so the roster (`main_aliases`), DSH's `botsView` and the mobile
+/// session projection all resolve the live main conversation through these
+/// aliases instead of trusting the stored pointer alone.
+pub fn main_session_aliases(
+    roster: &Roster,
+    graph: &HashMap<String, HashSet<String>>,
+) -> HashMap<String, HashSet<String>> {
+    roster
+        .bots
+        .iter()
+        .filter_map(|bot| {
+            bot.main_session.as_ref().map(|main| {
+                (
+                    bot.id.clone(),
+                    expand_session_key(&main.session_id, graph)
+                        .into_iter()
+                        .collect(),
+                )
+            })
+        })
+        .collect()
+}
+
 pub fn roster_session_maps(
     roster: &Roster,
     graph: &HashMap<String, HashSet<String>>,
 ) -> (serde_json::Map<String, Value>, BTreeMap<String, String>) {
-    let mut main_aliases = serde_json::Map::new();
-    for bot in &roster.bots {
-        if let Some(main) = &bot.main_session {
-            let aliases = expand_session_key(&main.session_id, graph);
-            main_aliases.insert(bot.id.clone(), serde_json::json!(aliases));
-        }
-    }
+    let main_aliases: serde_json::Map<String, Value> = main_session_aliases(roster, graph)
+        .into_iter()
+        .map(|(bot_id, aliases)| {
+            let mut aliases: Vec<String> = aliases.into_iter().collect();
+            aliases.sort();
+            (bot_id, serde_json::json!(aliases))
+        })
+        .collect();
     let known: HashSet<&str> = roster.bots.iter().map(|b| b.id.as_str()).collect();
     let mut adopted_aliases = BTreeMap::new();
     for (session, bot_id) in &roster.adopted {
