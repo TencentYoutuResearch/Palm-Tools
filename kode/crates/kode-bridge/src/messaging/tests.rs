@@ -264,6 +264,10 @@ async fn lifecycle_dry_run_is_read_only_and_apply_archives_without_purge() {
         }).unwrap();
     }
     let preview: Value = client.get(&url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let tree_url = format!("{url}/tree");
+    assert_eq!(client.get(&tree_url).send().await.unwrap().status(), 401);
+    let tree: Value = client.get(&tree_url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(tree, json!({"tree":preview["tree"]}));
     assert_eq!(preview["plan"]["mode"], "dry_run");
     assert_eq!(preview["plan"]["counts"]["duplicate_gui"], 1);
     assert_eq!(preview["policy"]["idle_minutes"], 1440);
@@ -873,6 +877,51 @@ async fn existing_pty_session_receives_once_after_busy_and_approval_clear() {
     s._ctx.sessions.lock().remove(&77);
 }
 
+#[cfg(not(windows))]
+#[tokio::test]
+async fn tick_skips_steady_native_writes_and_repairs_edited_session_index() {
+    use kode_core::session::{state::Status as RuntimeStatus, Session};
+
+    let root = tempfile::tempdir().unwrap();
+    let ctx = crate::build_test_ctx(Default::default(), "admin-test".into());
+    let hub = Hub::open_with_agent_home(
+        Config { node_id: "tick-test".into(), database: root.path().join("messages.sqlite"), peers: vec![] },
+        &ctx,
+        root.path().join("agent-home"),
+    ).unwrap();
+    let mut backend = ctx.config.backends["codex"].clone();
+    backend.protocol = Some("raw".into());
+    backend.command = "/bin/cat".into();
+    backend.args.clear();
+    let mut session = Session::new(
+        77, "fixture", &backend, 100, 30, std::time::Duration::from_secs(1), 100,
+        root.path(), ctx.core_tx.clone(), None, None, None, false, None, &[], None,
+    ).unwrap();
+    session.session_id = Some("native-thread".into());
+    session.agent_profile_id = Some("fixture-agent".into());
+    session.state.status = RuntimeStatus::Idle;
+    ctx.sessions.lock().insert(77, session);
+    hub.tick().await.unwrap();
+    let changes = || hub.store.db.lock().query_row("SELECT total_changes()", [], |row| row.get::<_, u64>(0)).unwrap();
+    let first = changes();
+    hub.tick().await.unwrap();
+    hub.tick().await.unwrap();
+    assert_eq!(changes(), first);
+
+    ctx.sessions.lock().get_mut(&77).unwrap().state.title = "Renamed".into();
+    hub.tick().await.unwrap();
+    assert_eq!(hub.store.sessions().unwrap()[0].title, "Renamed");
+    let index = hub.store.document("session-index").unwrap();
+    assert_eq!(index["value"]["native_sessions"][0]["title"], "Renamed");
+    hub.store.save_document("session-index", index["revision"].as_u64().unwrap(), json!({"native_sessions":[]})).unwrap();
+    hub.tick().await.unwrap();
+    assert_eq!(hub.store.document("session-index").unwrap()["value"]["native_sessions"][0]["session_id"], "native-thread");
+
+    ctx.sessions.lock().get_mut(&77).unwrap().state.status = RuntimeStatus::Exited(None);
+    hub.tick().await.unwrap();
+    assert!(!hub.store.sessions().unwrap()[0].online);
+}
+
 #[tokio::test]
 async fn failed_receiver_reconnects_and_drains_durable_outbox_without_duplicates() {
     // Keep the remote store across a bridge restart, while the initiating node stays up.
@@ -1136,15 +1185,20 @@ async fn native_catalog_survives_opened_tab_saves_and_uses_workspace_titles() {
     let s=server("session-catalog-local",vec![]).await;
     let mut projects=empty_workspaces();
     projects["tables"]["workspaces"]["project"]=json!({"path":"/srv/project","title":"Named project","sessionIds":["inline-session"]});
-    projects["global"]["workspaceIds"]=json!(["project"]);
+    projects["tables"]["workspaces"]["project-z"]=json!({"path":"/srv/project","title":"Second project","sessionIds":[]});
+    projects["global"]["workspaceIds"]=json!(["project", "project-z"]);
     s.hub.store.save_document("workspaces",0,projects).unwrap();
     let tab=json!({"backend_key":"codex","cwd":"/srv/project","session_id":"native-thread","title":"Native helper","env":{"SECRET":"must-not-leak"}});
     s.hub.store.save_document("session-index",0,json!({"gui":{"tabs":[tab],"endpoints":[]}})).unwrap();
     let mut agents=s.hub.store.document("agents").unwrap();agents["value"]["bindings"]=json!({"inline-session":{"threadId":"native-thread","profile":{"env":{"SECRET":"must-not-leak"}}}});
     s.hub.store.save_document("agents",agents["revision"].as_u64().unwrap(),agents["value"].clone()).unwrap();
+    s.hub.store.register(RegisterRequest {
+        session_id: "inline-session".into(), title: "Directory title".into(), runtime: "dsh".into(), owner_token: None,
+    }).unwrap();
     let client=reqwest::Client::new();let url=format!("{}/api/v1/messaging/workbench/sessions",s.url);
     let first:Value=client.get(&url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(first["tabs"][0]["workspace_title"],"Named project");
+    assert_eq!(first["tabs"][0]["title"],"Directory title");
     assert_eq!(first["tabs"][0]["dsh_session_id"],"inline-session");
     assert!(!first.to_string().contains("must-not-leak"));
     let mut index=s.hub.store.document("session-index").unwrap();index["value"]["gui"]["tabs"]=json!([]);

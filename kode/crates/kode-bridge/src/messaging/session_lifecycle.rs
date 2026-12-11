@@ -1239,6 +1239,15 @@ pub struct Snapshot {
     pub revision: u64,
 }
 pub fn snapshot(hub: &super::Hub, now: u64) -> Result<Snapshot> {
+    read_snapshot(hub, now, true)
+}
+
+pub(super) fn inventory_tree(hub: &super::Hub, now: u64) -> Result<TreeView> {
+    let snapshot = read_snapshot(hub, now, false)?;
+    Ok(tree(&snapshot.sessions, &snapshot.policy, now))
+}
+
+fn read_snapshot(hub: &super::Hub, now: u64, include_plan_inputs: bool) -> Result<Snapshot> {
     let policy = Policy::from_settings(&super::integrations::settings(hub)?);
     let doc = hub.store.document(DOCUMENT)?;
     let revision = doc["revision"].as_u64().unwrap_or(0);
@@ -1253,11 +1262,15 @@ pub fn snapshot(hub: &super::Hub, now: u64) -> Result<Snapshot> {
         .collect();
     let archived_set: HashSet<&str> = archived_ids.iter().map(String::as_str).collect();
     let link_rows = links["links"].as_object().cloned().unwrap_or_default();
-    let tasks: HashMap<String, String> = super::ext::tasks::view(hub, None)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|task| task.session_uuid.map(|id| (id, task.status)))
-        .collect();
+    let tasks: HashMap<String, String> = if include_plan_inputs {
+        super::ext::tasks::view(hub, None)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|task| task.session_uuid.map(|id| (id, task.status)))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     let ctx = hub.ctx.upgrade();
     let projections: HashMap<String, Value> = ctx
         .as_ref()
@@ -1273,27 +1286,22 @@ pub fn snapshot(hub: &super::Hub, now: u64) -> Result<Snapshot> {
                 .collect()
         })
         .unwrap_or_default();
-    // Worktree ledger is optional: a scan failure must not hide the inventory.
-    let worktree_rows: Vec<Value> = super::worktrees::scan(
-        hub,
-        &super::worktrees::ScanQuery { repo: None, session_id: None },
-    )
-    .ok()
-    .and_then(|value| value["repositories"].as_array().cloned())
-    .unwrap_or_default()
-    .into_iter()
-    .flat_map(|repo| repo["worktrees"].as_array().cloned().unwrap_or_default())
-    .collect();
     let mut worktrees: HashMap<String, Worktree> = HashMap::new();
-    for row in &worktree_rows {
-        let Some(owner) = row["owner_session_id"].as_str() else { continue };
-        worktrees.insert(
-            owner.into(),
-            worktree_from_scan_row(row),
-        );
+    if include_plan_inputs {
+        // A scan failure must not hide the inventory. Decisions that can
+        // release or archive a session need current worktree state.
+        if let Ok(scanned) = super::worktrees::scan_fresh(hub, &Default::default()) {
+            for repo in scanned["repositories"].as_array().into_iter().flatten() {
+                for row in repo["worktrees"].as_array().into_iter().flatten() {
+                    if let Some(owner) = row["owner_session_id"].as_str() {
+                        worktrees.insert(owner.into(), worktree_from_scan_row(row));
+                    }
+                }
+            }
+        }
     }
     let mut bot_main_ids: HashSet<String> = HashSet::new();
-    if let Ok((_, roster)) = super::bots::roster(hub) {
+    if let Some((_, roster)) = include_plan_inputs.then(|| super::bots::roster(hub).ok()).flatten() {
         let mut raw_mains: HashSet<String> = HashSet::new();
         for bot in roster.bots {
             if let Some(main) = bot.main_session {
@@ -1356,10 +1364,14 @@ pub fn snapshot(hub: &super::Hub, now: u64) -> Result<Snapshot> {
                     State::Active
                 }
             });
-            let pending = ctx
-                .as_ref()
-                .and_then(|ctx| id.strip_prefix("kode:runtime:gui:").and_then(|n| n.parse::<u64>().ok()).map(|n| crate::pending_interaction(ctx, n)))
-                .flatten();
+            let pending = if include_plan_inputs {
+                ctx.as_ref().and_then(|ctx| {
+                    let id = id.strip_prefix("kode:runtime:gui:")?.parse().ok()?;
+                    crate::pending_interaction(ctx, id)
+                })
+            } else {
+                None
+            };
             let task_status = tasks.get(&native_id).cloned().or_else(|| tasks.get(&id).cloned());
             let bot_main = is_bot_main(&id, &native_id, &dto);
             Session {
@@ -1385,8 +1397,9 @@ pub fn snapshot(hub: &super::Hub, now: u64) -> Result<Snapshot> {
         })
         .collect();
     // Runtime-only projections that never registered as messaging principals.
+    let registered: HashSet<_> = sessions.iter().map(|s| s.id.clone()).collect();
     for (id, dto) in &projections {
-        if sessions.iter().any(|s| &s.id == id) {
+        if registered.contains(id) {
             continue;
         }
         let mut rows = sessions_from_directory(

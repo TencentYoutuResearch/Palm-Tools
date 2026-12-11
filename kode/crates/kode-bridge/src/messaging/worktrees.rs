@@ -40,6 +40,7 @@ pub use creation::{create, CreateInput};
 pub use lineage::{adopt, set, AdoptInput, SetInput};
 use removal::Force;
 pub use removal::RemovalState;
+use crate::scan_cache::ScanCache;
 use anyhow::{bail, Context, Result};
 use kode_core::process::HideConsole;
 use serde::{Deserialize, Serialize};
@@ -48,7 +49,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -59,6 +60,7 @@ const MAX_REQUESTS: usize = 1000;
 /// Automatic retries of a removal whose checkout was already moved aside.
 const MAX_REMOVAL_RETRIES: u32 = 3;
 const SCAN_CONCURRENCY: usize = 2;
+const VIEW_TTL: Duration = Duration::from_secs(2);
 /// Cap on in-process memo tables so a long-lived server does not grow without bound.
 const MAX_MEMO_ENTRIES: usize = 16_384;
 /// `git log -p` on the base and the branch-length cutoff for a combined
@@ -74,6 +76,38 @@ pub const MERGE_POLICIES: &[&str] = &["sync_primary", "mr_only"];
 static LEDGER_GATE: Mutex<()> = Mutex::new(());
 /// Full squash diffs are large. Concurrent scan workers must not run them at once.
 static SQUASH_DIFF_GATE: Mutex<()> = Mutex::new(());
+
+#[derive(Default)]
+pub(super) struct Cache(Mutex<Arc<ScanCaches>>);
+
+impl Cache {
+    fn current(&self) -> Arc<ScanCaches> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn invalidate(&self) {
+        // A scan already in progress keeps its generation until it finishes.
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Arc::default();
+    }
+}
+
+struct ScanCaches {
+    views: ScanCache<Option<PathBuf>, Vec<View>>,
+    status: ScanCache<(PathBuf, String), Vec<String>>,
+    divergence: ScanCache<(PathBuf, String, String), (u64, u64)>,
+    counts: ScanCache<(PathBuf, Vec<String>), u64>,
+}
+
+impl Default for ScanCaches {
+    fn default() -> Self {
+        Self {
+            views: ScanCache::new(VIEW_TTL, 32),
+            status: ScanCache::new(VIEW_TTL, MAX_MEMO_ENTRIES),
+            divergence: ScanCache::new(VIEW_TTL, MAX_MEMO_ENTRIES),
+            counts: ScanCache::new(VIEW_TTL, MAX_MEMO_ENTRIES),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct MergeCheckKey {
@@ -118,7 +152,8 @@ fn squash_memo() -> &'static Mutex<SquashMemo> {
 }
 
 #[cfg(test)]
-static GIT_TRACE: Mutex<Option<Vec<Vec<String>>>> = Mutex::new(None);
+static GIT_TRACE: std::sync::LazyLock<Mutex<HashMap<PathBuf, Vec<Vec<String>>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[cfg(test)]
 fn clear_scan_caches() {
@@ -176,8 +211,10 @@ impl Output {
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     #[cfg(test)]
-    if let Some(log) = GIT_TRACE.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
-        log.push(args.iter().map(|s| (*s).to_owned()).collect());
+    for (root, log) in GIT_TRACE.lock().unwrap_or_else(|p| p.into_inner()).iter_mut() {
+        if dir.starts_with(root) {
+            log.push(args.iter().map(|s| (*s).to_owned()).collect());
+        }
     }
     let mut command = Command::new("git").hide_console();
     command
@@ -244,15 +281,25 @@ fn is_ancestor(dir: &Path, commit: &str, of: &str) -> bool {
     git_ok(dir, &["merge-base", "--is-ancestor", commit, of])
 }
 
-fn count(dir: &Path, args: &[&str]) -> u64 {
-    git_opt(dir, args).and_then(|s| s.parse().ok()).unwrap_or(0)
+fn count(cache: Option<&ScanCaches>, dir: &Path, args: &[&str]) -> u64 {
+    let read = || -> Result<u64> { Ok(git(dir, args)?.parse()?) };
+    match cache {
+        Some(cache) => cache.counts.get_or_try_init((dir.to_owned(), args.iter().map(|arg| (*arg).to_owned()).collect()), read).map(|n| *n),
+        None => read(),
+    }.unwrap_or(0)
 }
 
 /// `(behind, ahead)` of `head` against `base`.
-fn divergence(dir: &Path, base: &str, head: &str) -> (u64, u64) {
-    let text = git_opt(dir, &["rev-list", "--left-right", "--count", &format!("{base}...{head}")]).unwrap_or_default();
-    let mut parts = text.split_whitespace().map(|n| n.parse().unwrap_or(0));
-    (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+fn divergence(cache: Option<&ScanCaches>, dir: &Path, base: &str, head: &str) -> (u64, u64) {
+    let read = || -> Result<(u64, u64)> {
+        let text = git(dir, &["rev-list", "--left-right", "--count", &format!("{base}...{head}")])?;
+        let mut counts = text.split_whitespace();
+        Ok((counts.next().context("missing behind count")?.parse()?, counts.next().context("missing ahead count")?.parse()?))
+    };
+    match cache {
+        Some(cache) => cache.divergence.get_or_try_init((dir.to_owned(), base.to_owned(), head.to_owned()), read).map(|counts| *counts),
+        None => read(),
+    }.unwrap_or((0, 0))
 }
 
 fn valid_branch(dir: &Path, branch: &str) -> Result<()> {
@@ -280,6 +327,14 @@ fn status_paths(dir: &Path) -> Result<Vec<String>> {
         }
     }
     Ok(paths)
+}
+
+fn scan_status(cache: Option<&ScanCaches>, entry: &Listed) -> Arc<Vec<String>> {
+    let read = || status_paths(&entry.path);
+    match cache {
+        Some(cache) => cache.status.get_or_try_init((entry.path.clone(), entry.head.clone()), read),
+        None => read().map(Arc::new),
+    }.unwrap_or_default()
 }
 
 /// Dirty paths the move from HEAD to `target` would overwrite. An untracked
@@ -777,12 +832,19 @@ fn read_ledger(hub: &Hub) -> Result<(u64, Value)> {
 }
 
 fn update_ledger<T>(hub: &Hub, change: impl FnOnce(&mut Value) -> T) -> Result<T> {
+    edit_ledger(hub, true, |ledger, _| change(ledger))
+}
+
+fn edit_ledger<T>(hub: &Hub, invalidate: bool, change: impl FnOnce(&mut Value, u64) -> T) -> Result<T> {
     let _gate = LEDGER_GATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (revision, mut value) = read_ledger(hub)?;
     let before = value.clone();
-    let result = change(&mut value);
+    let result = change(&mut value, revision);
     if value != before {
         hub.store.save_document(LEDGER, revision, value)?;
+        if invalidate {
+            hub.worktree_cache.invalidate();
+        }
     }
     Ok(result)
 }
@@ -808,45 +870,30 @@ fn matching_row(ledger: &Value, path: &Path, worktree_config: bool) -> Row {
 
 /// One-time `instance_id` migration and stale-row invalidation before a scan
 /// merges ledger rows into `git worktree list` output.
-fn reconcile_identities(hub: &Hub, views: &[(View, RepoRefs)]) -> Result<()> {
-    let listed: HashMap<String, (PathBuf, bool)> = views
-        .iter()
-        .flat_map(|(view, _)| view.repo.listed.iter().map(move |entry| (key(&entry.path), (entry.path.clone(), view.repo.worktree_config))))
-        .collect();
-    update_ledger(hub, |ledger| {
-        let rows: Vec<(String, Row)> = ledger["worktrees"]
-            .as_object()
-            .into_iter()
-            .flat_map(|table| table.iter())
-            .filter_map(|(path, value)| serde_json::from_value::<Row>(value.clone()).ok().map(|row| (path.clone(), row)))
-            .collect();
-        for (path, stored) in rows {
-            let Some((on_disk, worktree_config)) = listed.get(&path) else { continue };
-            // A prunable checkout has no config to compare; the ledger is the
-            // only place its metadata survives until prune removes the row.
-            if !on_disk.is_dir() { continue; }
-            if let Some(id) = stored.meta.instance_id.as_deref() {
-                if read_config(on_disk, *worktree_config).instance_id.as_deref() != Some(id) {
-                    // The path was reused: discard the old row (and its intent).
-                    if let Some(rows) = ledger["worktrees"].as_object_mut() { rows.remove(&path); }
-                }
-                continue;
+fn reconcile_identities(ledger: &mut Value, configs: &mut HashMap<PathBuf, (bool, Meta)>) {
+    for (path, (worktree_config, disk)) in configs {
+        let path_key = path.to_string_lossy();
+        let Some(mut stored) = row(ledger, &path_key) else { continue };
+        // A prunable checkout has no config to compare; the ledger is the
+        // only place its metadata survives until prune removes the row.
+        if !path.is_dir() { continue; }
+        if let Some(id) = stored.meta.instance_id.as_deref() {
+            if disk.instance_id.as_deref() != Some(id) {
+                // The path was reused: discard the old row (and its intent).
+                if let Some(rows) = ledger["worktrees"].as_object_mut() { rows.remove(path_key.as_ref()); }
             }
-            // Only Kode-managed rows get an id; external worktrees stay unmanaged.
-            let managed = !stored.meta.is_empty();
-            if !managed {
-                continue;
-            }
-            let mut meta = read_config(on_disk, *worktree_config).or(&stored.meta);
-            meta.instance_id = Some(uuid::Uuid::new_v4().to_string());
-            if write_config(on_disk, &meta).is_err() {
-                continue; // Retry on the next scan; never claim an id Git did not persist.
-            }
-            let mut current = row(ledger, &path).unwrap_or(stored);
-            current.meta = meta;
-            put_row(ledger, &path, &current);
+            continue;
         }
-    })
+        // Only Kode-managed rows get an id; external worktrees stay unmanaged.
+        if stored.meta.is_empty() { continue; }
+        let mut meta = disk.clone().or(&stored.meta);
+        meta.instance_id = Some(uuid::Uuid::new_v4().to_string());
+        if write_config_with_existing(path, &meta, worktree_config.then_some(&*disk)).is_ok() {
+            *disk = meta.clone();
+            stored.meta = meta;
+            put_row(ledger, &path_key, &stored);
+        }
+    }
 }
 
 fn read_config(dir: &Path, enabled: bool) -> Meta {
@@ -859,11 +906,15 @@ fn read_config(dir: &Path, enabled: bool) -> Meta {
 }
 
 fn write_config(dir: &Path, meta: &Meta) -> Result<()> {
+    write_config_with_existing(dir, meta, None)
+}
+
+fn write_config_with_existing(dir: &Path, meta: &Meta, existing: Option<&Meta>) -> Result<()> {
     git(dir, &["config", "extensions.worktreeConfig", "true"])?;
     // `--unset-all` is only worth a Git process when the key is actually set;
     // scans and creations otherwise spawn one process per unset field.
-    let existing = read_config(dir, true);
-    for ((name, value), (_, before)) in meta.pairs().into_iter().zip(existing.pairs()) {
+    let before = existing.map(Meta::pairs).unwrap_or_else(|| read_config(dir, true).pairs());
+    for ((name, value), (_, before)) in meta.pairs().into_iter().zip(before) {
         if value.is_none() && before.is_none() {
             continue;
         }
@@ -920,6 +971,7 @@ fn parse_list(text: &str) -> Vec<Listed> {
     rows
 }
 
+#[derive(Clone)]
 struct Repo {
     common_dir: PathBuf,
     primary_path: PathBuf,
@@ -938,13 +990,17 @@ impl Repo {
     fn open_known(path: &Path, common_dir: PathBuf) -> Result<Self> {
         let listed = parse_list(&git(path, &["worktree", "list", "--porcelain"])?);
         let primary_path = listed.first().map(|l| l.path.clone()).context("repository lists no worktree")?;
-        let worktree_config = git_opt(path, &["config", "--bool", "--get", "extensions.worktreeConfig"]).as_deref() == Some("true");
+        let worktree_config = has_worktree_config(path);
         Ok(Self { common_dir, primary_path, listed, worktree_config })
     }
     /// Where repository-wide git commands run.
     fn dir(&self) -> &Path {
         if self.primary_path.is_dir() && !self.listed.first().is_some_and(|l| l.bare) { &self.primary_path } else { &self.common_dir }
     }
+}
+
+fn has_worktree_config(dir: &Path) -> bool {
+    git_opt(dir, &["config", "--bool", "--get", "extensions.worktreeConfig"]).as_deref() == Some("true")
 }
 
 /// Directory of the repository `path` belongs to, also for a worktree whose
@@ -1122,13 +1178,14 @@ pub struct Worktree {
     pub creation_state: Option<String>,
 }
 
+#[derive(Clone)]
 struct View {
     repo: Repo,
     default_branch: String,
     expected_branch: String,
     primary: Primary,
     /// Every dirty path of the primary checkout (`primary.dirty_files` is capped).
-    primary_dirty: Vec<String>,
+    primary_dirty: Arc<Vec<String>>,
     worktrees: Vec<Worktree>,
 }
 impl View {
@@ -1315,15 +1372,16 @@ fn default_branch(dir: &Path, current: Option<&str>) -> String {
     current.unwrap_or("main").to_owned()
 }
 
-fn prepare_view(repo: Repo, ledger: &Value) -> (View, RepoRefs) {
+fn prepare_view(repo: Repo, ledger: &Value, cache: Option<&ScanCaches>) -> (View, RepoRefs) {
     let dir = repo.dir().to_path_buf();
     let refs = RepoRefs::collect(&dir);
     let common = key(&repo.common_dir);
     let first = repo.listed.first().cloned().unwrap_or_default();
     let default_branch = refs.default_branch(&dir, first.branch.as_deref());
     let expected_branch = ledger["repos"][&common]["expected_primary_branch"].as_str().filter(|b| !b.is_empty()).map(str::to_owned).unwrap_or_else(|| default_branch.clone());
-    let primary_dirty = if first.bare || !repo.primary_path.is_dir() { vec![] } else { status_paths(&repo.primary_path).unwrap_or_default() };
-    let (behind_upstream, ahead_upstream) = refs.upstream_of(first.branch.as_deref()).map(|up| divergence(&dir, &up, &first.head)).unwrap_or((0, 0));
+    let primary_dirty = if first.bare || !repo.primary_path.is_dir() { Arc::default() } else { scan_status(cache, &first) };
+    let (behind_upstream, ahead_upstream) = refs.upstream_of(first.branch.as_deref())
+        .map(|up| divergence(cache, &dir, refs.oids.get(&up).unwrap_or(&up), &first.head)).unwrap_or((0, 0));
     let primary = Primary {
         path: key(&repo.primary_path),
         branch: first.branch.clone(),
@@ -1339,11 +1397,20 @@ fn prepare_view(repo: Repo, ledger: &Value) -> (View, RepoRefs) {
     (View { repo, default_branch, expected_branch, primary, primary_dirty, worktrees }, refs)
 }
 
-fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, ledger: &Value, env: &Env) -> Worktree {
+struct ScanEnv<'a> {
+    env: Env,
+    ledger: &'a Value,
+    configs: &'a HashMap<PathBuf, (bool, Meta)>,
+    cache: Option<&'a ScanCaches>,
+}
+
+fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan: &ScanEnv<'_>) -> Worktree {
     let dir = view.repo.dir();
     let path = key(&entry.path);
+    let ScanEnv { env, ledger, configs, cache } = scan;
+    let cache = *cache;
     let ledger_row = row(ledger, &path).unwrap_or_default();
-    let meta = read_config(&entry.path, view.repo.worktree_config).or(&ledger_row.meta);
+    let meta = configs[&entry.path].1.clone().or(&ledger_row.meta);
     let removal = removal::state_for(ledger, &path);
     let prunable = entry.prunable.is_some() || !entry.path.is_dir();
     let dirty_count = if prunable || entry.bare {
@@ -1351,7 +1418,7 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, ledg
     } else if is_primary {
         view.primary_dirty.len()
     } else {
-        status_paths(&entry.path).map(|p| p.len()).unwrap_or(0)
+        scan_status(cache, entry).len()
     };
     let dirty = dirty_count > 0;
     let lock_owner = entry.locked.as_deref().and_then(|r| r.strip_prefix("kode:")).map(str::to_owned);
@@ -1372,7 +1439,7 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, ledg
     let head = entry.head.clone();
     let branch_upstream = refs.upstream_of(entry.branch.as_deref());
     let (behind_base, ahead_of_base) = match &base_ref {
-        Some(base_ref) if !is_primary && !head.is_empty() => divergence(dir, base_ref, &head),
+        Some(base_ref) if !is_primary && !head.is_empty() => divergence(cache, dir, base_ref_oid.as_deref().unwrap_or(base_ref), &head),
         _ => (0, 0),
     };
 
@@ -1384,8 +1451,8 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, ledg
         unpushed_count = view.primary.ahead_upstream;
         lifecycle = if dirty || unpushed_count > 0 { "active" } else { "clean" };
     } else {
-        let start = meta.base_commit.clone().or(base_ref_oid);
-        let unmodified = start.as_deref() == Some(head.as_str());
+        let start = meta.base_commit.as_deref().or(base_ref_oid.as_deref());
+        let unmodified = start == Some(head.as_str());
         if unmodified {
             // No commit of its own: nothing to merge, only uncommitted edits.
             unpushed_count = 0;
@@ -1431,9 +1498,12 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, ledg
             } else {
                 // Only unresolved work needs the potentially expensive history walk.
                 unpushed_count = match (&branch_upstream, &base_ref) {
-                    (Some(up), _) => count(dir, &["rev-list", "--count", &format!("{up}..{head}")]),
-                    (None, Some(base_ref)) => count(dir, &["rev-list", "--count", &head, "--not", "--remotes", base_ref]),
-                    (None, None) => count(dir, &["rev-list", "--count", &head, "--not", "--remotes"]),
+                    (Some(up), _) => {
+                        let up = refs.oids.get(up).unwrap_or(up);
+                        count(cache, dir, &["rev-list", "--count", &format!("{up}..{head}")])
+                    }
+                    (None, Some(base_ref)) => count(cache, dir, &["rev-list", "--count", &head, "--not", "--remotes", base_ref_oid.as_deref().unwrap_or(base_ref)]),
+                    (None, None) => count(cache, dir, &["rev-list", "--count", &head, "--not", "--remotes"]),
                 };
                 if mr.as_ref().is_some_and(|mr| matches!(mr.state.as_deref(), Some("opened" | "open" | "draft" | "locked"))) {
                     "mr_open"
@@ -1501,7 +1571,7 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, ledg
 /// worktrees their scanned repository no longer lists are dropped.
 fn record_seen(hub: &Hub, views: &mut [View]) -> Result<()> {
     let at = now();
-    let stamps = update_ledger(hub, |ledger| {
+    let stamps = edit_ledger(hub, false, |ledger, _| {
         let scanned: HashSet<String> = views.iter().map(|v| key(&v.repo.common_dir)).collect();
         let listed: HashSet<String> = views.iter().flat_map(|v| v.worktrees.iter().map(|w| w.path.clone())).collect();
         if let Some(rows) = ledger["worktrees"].as_object_mut() {
@@ -1513,7 +1583,7 @@ fn record_seen(hub: &Hub, views: &mut [View]) -> Result<()> {
             for worktree in view.worktrees.iter().filter(|w| w.is_kode_managed && !w.prunable) {
                 let mut current = row(ledger, &worktree.path).unwrap_or_default();
                 let changed = current.last_head.as_deref() != Some(&worktree.head) || current.last_lifecycle.as_deref() != Some(&worktree.lifecycle) || current.common_dir.is_none();
-                if changed {
+                if changed && (current.meta.instance_id.is_none() || current.meta.instance_id == worktree.instance_id) {
                     current.common_dir = Some(worktree.common_dir.clone());
                     current.primary_path = Some(worktree.primary_path.clone());
                     current.branch = worktree.branch.clone();
@@ -1535,10 +1605,10 @@ fn record_seen(hub: &Hub, views: &mut [View]) -> Result<()> {
     Ok(())
 }
 
-fn views(hub: &Hub, only: Option<&Path>) -> Result<Vec<View>> {
+fn read_views(hub: &Hub, only: Option<&Path>, cache: Option<&ScanCaches>) -> Result<Vec<View>> {
     let started = Instant::now();
     let env = Env { temps: temp_roots(), live: Live::collect(hub) };
-    let (_, ledger) = read_ledger(hub)?;
+    let (revision, ledger) = read_ledger(hub)?;
     let paths = match only {
         Some(path) => vec![repo_dir(hub, path)?],
         None => candidates(hub, &ledger),
@@ -1549,12 +1619,17 @@ fn views(hub: &Hub, only: Option<&Path>) -> Result<Vec<View>> {
     // repeats identical Git subprocesses and filesystem traversal.
     let identified = parallel_map(paths, |_, path| Repo::common_dir(&path).map(|common| (common, path)));
     let mut groups: Vec<(PathBuf, Vec<PathBuf>)> = vec![];
+    let mut group_indices = HashMap::new();
     for res in identified {
         match res {
-            Ok((common, path)) => match groups.iter_mut().find(|(dir, _)| *dir == common) {
-                Some((_, paths)) => paths.push(path),
-                None => groups.push((common, vec![path])),
-            },
+            Ok((common, path)) => {
+                let index = *group_indices.entry(common.clone()).or_insert(groups.len());
+                if index == groups.len() {
+                    groups.push((common, vec![path]));
+                } else {
+                    groups[index].1.push(path);
+                }
+            }
             Err(error) if only.is_some() => return Err(error),
             Err(_) => {}
         }
@@ -1579,19 +1654,39 @@ fn views(hub: &Hub, only: Option<&Path>) -> Result<Vec<View>> {
         }
     }
     let discovery_ms = started.elapsed().as_millis() as u64;
-    let prepared: Vec<(View, RepoRefs)> = parallel_map(repos, |_, repo| prepare_view(repo, &ledger));
-    reconcile_identities(hub, &prepared)?;
-    let (_, ledger) = read_ledger(hub)?;
+    let prepared: Vec<(View, RepoRefs)> = parallel_map(repos, |_, repo| prepare_view(repo, &ledger, cache));
     let tasks: Vec<(usize, usize)> = prepared
         .iter()
         .enumerate()
         .flat_map(|(ri, (view, _))| (0..view.repo.listed.len()).map(move |ei| (ri, ei)))
         .collect();
     let worktree_count = tasks.len();
+    let read_configs = |worktree_configs: &[bool]| {
+        parallel_map(tasks.clone(), |_, (ri, ei)| {
+            let repo = &prepared[ri].0.repo;
+            let path = &repo.listed[ei].path;
+            let enabled = worktree_configs[ri];
+            (path.clone(), (enabled, read_config(path, enabled)))
+        }).into_iter().collect()
+    };
+    let flags: Vec<_> = prepared.iter().map(|(view, _)| view.repo.worktree_config).collect();
+    let mut configs = read_configs(&flags);
+    let (ledger, configs) = edit_ledger(hub, false, |ledger, current| {
+        // A concurrent mutation may have replaced a checkout's identity after
+        // discovery. Recheck before reconciling that newer ledger revision.
+        if current != revision {
+            let flags: Vec<_> = prepared.iter().map(|(view, _)| has_worktree_config(view.repo.dir())).collect();
+            configs = read_configs(&flags);
+        }
+        reconcile_identities(ledger, &mut configs);
+        (ledger.clone(), configs)
+    })?;
+    let scan = ScanEnv { env, ledger: &ledger, configs: &configs, cache };
     let preparation_ms = started.elapsed().as_millis() as u64 - discovery_ms;
     let described = parallel_map(tasks, |_, (ri, ei)| {
         let (view, refs) = &prepared[ri];
-        (ri, describe(view, refs, &view.repo.listed[ei], ei == 0, &ledger, &env))
+        let entry = &view.repo.listed[ei];
+        (ri, describe(view, refs, entry, ei == 0, &scan))
     });
     let mut views: Vec<View> = prepared.into_iter().map(|(view, _)| view).collect();
     for (ri, worktree) in described {
@@ -1609,8 +1704,13 @@ fn views(hub: &Hub, only: Option<&Path>) -> Result<Vec<View>> {
     Ok(views)
 }
 
+fn views(hub: &Hub, repo: Option<&Path>) -> Result<Arc<Vec<View>>> {
+    let cache = hub.worktree_cache.current();
+    cache.views.get_or_try_init(repo.map(normal), || read_views(hub, repo, Some(&cache)))
+}
+
 fn view_of(hub: &Hub, path: &Path) -> Result<View> {
-    views(hub, Some(path))?.into_iter().next().context("repository not found")
+    read_views(hub, Some(path), None)?.into_iter().next().context("repository not found")
 }
 
 fn settings_json(settings: &integrations::Settings) -> Value {
@@ -1630,22 +1730,34 @@ pub struct ScanQuery {
 
 /// `GET /api/v1/messaging/worktrees`.
 pub fn scan(hub: &Hub, query: &ScanQuery) -> Result<Value> {
+    scan_with(hub, query, views)
+}
+
+pub(super) fn scan_fresh(hub: &Hub, query: &ScanQuery) -> Result<Value> {
+    scan_with(hub, query, |hub, repo| Ok(Arc::new(read_views(hub, repo, None)?)))
+}
+
+fn scan_with(hub: &Hub, query: &ScanQuery, read: impl FnOnce(&Hub, Option<&Path>) -> Result<Arc<Vec<View>>>) -> Result<Value> {
     let settings = integrations::settings(hub)?;
     let repo = query.repo.as_deref().map(str::trim).filter(|r| !r.is_empty()).map(PathBuf::from);
     if repo.as_ref().is_some_and(|r| !r.is_absolute()) {
         bail!("repo must be an absolute path");
     }
-    let mut views = views(hub, repo.as_deref())?;
-    if let Some(session) = query.session_id.as_deref().filter(|s| !s.is_empty()) {
-        for view in &mut views {
+    let views = read(hub, repo.as_deref())?;
+    let session = query.session_id.as_deref().filter(|s| !s.is_empty());
+    let repositories: Vec<_> = views.iter().filter_map(|view| {
+        if let Some(session) = session {
+            let mut view = view.clone();
             view.worktrees.retain(|w| w.owner_session_id.as_deref() == Some(session));
+            (!view.worktrees.is_empty()).then(|| view.json())
+        } else {
+            Some(view.json())
         }
-        views.retain(|v| !v.worktrees.is_empty());
-    }
+    }).collect();
     Ok(json!({
         "effective_root_dir": effective_root_dir(&settings),
         "settings": settings_json(&settings),
-        "repositories": views.iter().map(View::json).collect::<Vec<_>>(),
+        "repositories": repositories,
     }))
 }
 
@@ -1801,6 +1913,7 @@ pub fn sync_primary(hub: &Hub, input: SyncInput) -> Result<Value> {
         if let Err(error) = run_with_timeout(&dir, &["fetch", "--quiet", "--prune", "origin"], FETCH_TIMEOUT) {
             tracing::debug!(%error, "worktree sync fetch skipped");
         }
+        hub.worktree_cache.invalidate();
     }
     let view = view_of(hub, &repo_path)?;
     let base = view.expected_branch.clone();
@@ -1822,7 +1935,9 @@ pub fn sync_primary(hub: &Hub, input: SyncInput) -> Result<Value> {
     let primary = view.repo.primary_path.clone();
     // Ordinary porcelain status omits ignored files. Have Git itself
     // refuse to overwrite them when checking out the fast-forward target.
-    let merged = run(&primary, &["merge", "--ff-only", "--quiet", "--no-overwrite-ignore", &target_commit])?;
+    let merged = run(&primary, &["merge", "--ff-only", "--quiet", "--no-overwrite-ignore", &target_commit]);
+    hub.worktree_cache.invalidate();
+    let merged = merged?;
     let after = view_of(hub, &repo_path)?;
     if !merged.ok() {
         return Ok(refused(&format!("merge_failed: {}", merged.stderr), vec![], &after));
@@ -1858,7 +1973,9 @@ fn prune(hub: &Hub, view: &View) -> Result<Vec<String>> {
     for worktree in view.worktrees.iter().filter(|w| w.prunable && !w.session_online && w.lock_reason.as_deref().is_some_and(|r| r.starts_with("kode:"))) {
         let _ = run(dir, &["worktree", "unlock", &worktree.path]);
     }
-    git(dir, &["worktree", "prune"])?;
+    let result = git(dir, &["worktree", "prune"]);
+    hub.worktree_cache.invalidate();
+    result?;
     let still: HashSet<PathBuf> = parse_list(&git(dir, &["worktree", "list", "--porcelain"])?).into_iter().map(|l| l.path).collect();
     let pruned: Vec<String> = repo.listed.iter().filter(|l| !still.contains(&l.path)).map(|l| key(&l.path)).collect();
     if !pruned.is_empty() {
@@ -1889,8 +2006,8 @@ pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
         (false, false) => Force::None,
     };
     let targets = match &anchor {
-        Some(path) => views(hub, Some(path))?,
-        None => views(hub, None)?,
+        Some(path) => read_views(hub, Some(path), None)?,
+        None => read_views(hub, None, None)?,
     };
     let mut pruned = vec![];
     for view in &targets {
@@ -1995,7 +2112,7 @@ pub fn maintain(hub: &Hub, at: u64) -> Result<Value> {
     let mut removed = vec![];
     let ttl = settings.worktree_cleanup_ttl_hours.saturating_mul(3_600_000);
     let finished = finished_owners(hub);
-    for view in views(hub, None)? {
+    for view in read_views(hub, None, None)? {
         let dir = view.repo.dir().to_path_buf();
         let mut changed = false;
         if settings.worktree_auto_prune && view.worktrees.iter().any(|w| w.prunable) {
