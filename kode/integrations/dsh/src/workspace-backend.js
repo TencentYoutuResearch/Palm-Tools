@@ -23,6 +23,48 @@ export function mergeWorkspaceEdit(before, after, current) {
   }
   return structuredClone(after)
 }
+/**
+ * dsh refuses to start when registry order and the workspace table disagree
+ * (`validateStoredState` throws, and the whole host stays offline). A crashed
+ * delete can leave an order id whose row is already gone, or a row the order
+ * never gained. Drop dangling ids, drop duplicates, and append rows that are
+ * not part of an in-flight pending mutation. Returns null when nothing changed.
+ */
+export function repairWorkspaceCatalog(state) {
+  const tables = state?.tables?.workspaces
+  const ids = state?.global?.workspaceIds
+  if (state?.version !== 2 || !tables || typeof tables !== 'object' || !Array.isArray(ids)) return null
+  const pendingId = state.global.pendingMutation?.workspaceId
+  const seen = new Set()
+  const workspaceIds = []
+  for (const id of ids) {
+    if (typeof id !== 'string' || !Object.hasOwn(tables, id) || seen.has(id) || id === pendingId) continue
+    seen.add(id)
+    workspaceIds.push(id)
+  }
+  for (const id of Object.keys(tables)) {
+    if (seen.has(id) || id === pendingId) continue
+    seen.add(id)
+    workspaceIds.push(id)
+  }
+  if (workspaceIds.length === ids.length && workspaceIds.every((id, index) => id === ids[index])) return null
+  return { ...state, global: { ...state.global, workspaceIds } }
+}
+async function readConsistentCatalog(document) {
+  const state = await document.read()
+  if (state?.version !== 2) throw new Error('Unsupported Kode workspace catalog; upgrade the backend')
+  const repaired = repairWorkspaceCatalog(state)
+  if (!repaired) return state
+  try { await document.write(repaired) } catch (error) {
+    const latest = await document.read()
+    if (latest?.version !== 2) throw error
+    const again = repairWorkspaceCatalog(latest)
+    if (!again) return latest
+    try { await document.write(again) } catch { /* serve the healed catalog even if the save races */ }
+    return again
+  }
+  return repaired
+}
 export class KodeWorkspaceBackend {
   constructor(client) { this.client = client; this.units = new Set(); this.stopped = false }
   kv = { open: async descriptor => {
@@ -30,9 +72,7 @@ export class KodeWorkspaceBackend {
     if (descriptor.name !== 'workspace' || descriptor.version !== 2 || descriptor.tables.length !== 1 || descriptor.tables[0] !== 'workspaces') throw new Error('Kode workspace storage accepts only the workspace registry')
     if (this.units.size) throw new Error('Kode workspace catalog is already open')
     const document = new BackendDocument(this.client, 'workspaces')
-    const state = await document.read()
-    if (state?.version !== 2) throw new Error('Unsupported Kode workspace catalog; upgrade the backend')
-    let snapshot = state, closed = false, chain=Promise.resolve()
+    let snapshot = await readConsistentCatalog(document), closed = false, chain=Promise.resolve()
     const check = () => { if (closed || this.stopped) throw new Error('Kode workspace storage is closed') }
     const write = mutate => {
       const task=chain.then(async()=>{
@@ -43,7 +83,12 @@ export class KodeWorkspaceBackend {
           for(const id of Object.keys(before.tables.workspaces)) {
             if(next.tables.workspaces[id] && !same(before.tables.workspaces[id],next.tables.workspaces[id]) && !latest.tables.workspaces[id])throw new Error('Workspace was deleted; refresh before editing it')
           }
-          try {await document.write(mergeWorkspaceEdit(before,next,latest));snapshot=next;return}
+          try {
+            const merged = mergeWorkspaceEdit(before,next,latest)
+            await document.write(repairWorkspaceCatalog(merged) ?? merged)
+            snapshot=next
+            return
+          }
           catch(error){if(attempt===5 || !/configuration changed/.test(error.message))throw error}
         }
       })
