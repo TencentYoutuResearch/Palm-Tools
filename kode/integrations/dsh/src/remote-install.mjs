@@ -14,7 +14,12 @@ const request = JSON.parse(await readFile(join(staging, 'request.json'), 'utf8')
 if (!/^[a-f0-9]{64}$/.test(request.revision) || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(request.dshVersion ?? '')) throw new Error('Invalid deployment request')
 const stop = new AbortController(), children = new Set()
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { stop.abort(new Error('部署已取消。')); for (const child of children) child.kill('SIGTERM') })
-const progress = (step, status, message) => process.stdout.write(JSON.stringify({ step, status, message }) + '\n')
+let activeStep = null
+const progress = (step, status, message) => {
+  if (status === 'running') activeStep = step
+  else if (status === 'done' && activeStep === step) activeStep = null
+  process.stdout.write(JSON.stringify({ step, status, message }) + '\n')
+}
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const readJson = async path => { try { return JSON.parse(await readFile(path, 'utf8')) } catch (error) { if (error.code === 'ENOENT') return null; throw error } }
 async function save(path, value) { const tmp = `${path}.${process.pid}.tmp`; await writeFile(tmp, JSON.stringify(value, null, 2), { mode: 0o600 }); await rename(tmp, path) }
@@ -33,7 +38,25 @@ async function web(state, path, body) {
   if (!response.ok) throw new Error('远端 dsh 尚未就绪。')
   return response.json()
 }
-async function healthy(state, { requireProjectHosts = true } = {}) { if (!state?.token || !alive(state.webPid)) return false; try { const node = await backend(state, 'node'); await web(state, '/api/kode/agents'); if (requireProjectHosts) await web(state, '/api/kode/project-hosts'); return node.node_id === state.nodeId && node.managed_peers } catch { return false } }
+async function sessionItems(state) {
+  let listing
+  try {
+    listing = await web(state, '/api/session/list', { type: 'client-request', rpcId: randomUUID(), method: 'session/list', payload: { args: { _request: {} } } })
+  } catch { return null }
+  const items = listing.result?.ok ? listing.result.value?.items : undefined
+  return Array.isArray(items) ? items : null
+}
+// Probe only what the installed web service owns. Agent configuration is read
+// from the controlling Kode backend over the SSH link and can be unavailable
+// while the service itself is perfectly healthy.
+async function healthy(state) { if (!state?.token || !alive(state.webPid)) return false; try { const node = await backend(state, 'node'); await web(state, '/api/kode/project-hosts'); return await sessionItems(state) !== null && node.node_id === state.nodeId && node.managed_peers } catch { return false } }
+/** Replacing a service is unsafe only while conversations are running or queued.
+ *  Plugin health is what the upgrade repairs, so it must not block the repair. */
+async function sessionGuard(state) {
+  const items = await sessionItems(state)
+  if (!items) return 'unavailable'
+  return items.some(row => row.running || Object.values(row.projections?.values?.inbox ?? {}).some(queue => Array.isArray(queue) && queue.length)) ? 'active' : 'free'
+}
 async function waitFor(check, message, recovering = false) {
   for (let i = 0; i < 120; i++) { if (!recovering) stop.signal.throwIfAborted(); try { return await check() } catch {} await sleep(500) }
   throw new Error(message)
@@ -101,8 +124,8 @@ async function start(state, recovering = false) {
     const match = /dsh web: (http:\/\/[^\s]+)/.exec(text)
     if (!match) throw new Error('Starting')
     state.token = new URL(match[1]).searchParams.get('token')
-    await web(state, '/api/kode/agents')
     await web(state, '/api/kode/project-hosts')
+    if (!await sessionItems(state)) throw new Error('Starting')
   }, '远端 dsh 启动超时；请查看 ~/.local/share/kode/dsh-host/state/web.log。', recovering)
 }
 async function pair(state) {
@@ -126,9 +149,11 @@ try {
     progress('dependencies', 'done', '复用已安装的服务'); progress('start', 'done', '远端服务正在运行'); progress('health', 'done', '健康检查通过'); await pair(previous)
   } else {
     if (previous && alive(previous.webPid)) {
-      if (!await healthy(previous, { requireProjectHosts: false })) throw new Error('已有远端服务状态异常，未覆盖；请检查其运行状态后重试。')
-      const listing = await web(previous, '/api/session/list', { type: 'client-request', rpcId: randomUUID(), method: 'session/list', payload: { args: { _request: {} } } })
-      if (!listing.result?.ok || listing.result.value.items.some(row => row.running || Object.values(row.projections?.values?.inbox ?? {}).some(queue => Array.isArray(queue) && queue.length))) throw new Error('远端有运行中或排队的会话，请在其结束后重试。')
+      // An unhealthy service is the case an upgrade must repair: requiring the
+      // old plugins to be healthy deadlocks the deployment that would fix them.
+      const sessions = await sessionGuard(previous)
+      if (sessions === 'unavailable') throw new Error('远端服务无响应，无法确认是否有运行中会话，未覆盖原有服务；请查看 ~/.local/share/kode/dsh-host/state/web.log 与远端进程状态，或结束远端会话后重试部署。')
+      if (sessions === 'active') throw new Error('远端有运行中或排队的会话，请在其结束后重试。')
     }
     const release = join(base, 'releases', request.revision)
     await mkdir(release, { recursive: true, mode: 0o700 }); await cp(join(staging, 'plugin'), join(release, 'plugin'), { recursive: true })
@@ -144,8 +169,7 @@ try {
     if (previous && alive(previous.webPid)) {
       // Installation can take minutes. Recheck immediately before stopping the
       // old service so a conversation started during dependency setup survives.
-      const listing = await web(previous, '/api/session/list', { type: 'client-request', rpcId: randomUUID(), method: 'session/list', payload: { args: { _request: {} } } })
-      if (!listing.result?.ok || listing.result.value.items.some(row => row.running || Object.values(row.projections?.values?.inbox ?? {}).some(queue => Array.isArray(queue) && queue.length))) throw new Error('远端会话已开始运行，安装包已准备，服务未重启；请在其结束后重试。')
+      if (await sessionGuard(previous) !== 'free') throw new Error('远端会话已开始运行，安装包已准备，服务未重启；请在其结束后重试。')
       await stopOwned(previous.webPid); replacing = true
     }
     next = { ...previous, webPort: previous?.webPort ?? await port(), release, revision: request.revision }
@@ -163,5 +187,7 @@ try {
 } catch (error) {
   if (next) { await stopOwned(next.webPid).catch(() => {}) }
   if (replacing && previous) { await start(previous, true).catch(() => {}); await save(stateFile, previous) }
-  process.stderr.write(String(error.message).slice(0,1000) + '\n'); process.exitCode = 1
+  const message = String(error.message).slice(0, 1000)
+  if (activeStep) progress(activeStep, 'failed', message.slice(0, 300))
+  process.stderr.write(message + '\n'); process.exitCode = 1
 } finally { await rm(lock, { recursive: true, force: true }); await rm(staging, { recursive: true, force: true }) }

@@ -294,7 +294,17 @@ export class ProjectHosts {
     const job = { id: randomUUID(), host, status: 'running', controller: new AbortController(), listeners: new Set(), steps: new Map(DEPLOY_STEPS.map(step => [step, { step, status: 'pending', message: '' }])) }
     this.deployments.set(job.id, job)
     const notify = () => { for (const listener of job.listeners) { try { listener() } catch { job.listeners.delete(listener) } } }
-    const progress = (step, status, message) => { job.steps.set(step, { step, status, message }); notify() }
+    const order = [...job.steps.keys()]
+    // A failed step short circuits the pipeline: later steps may never turn
+    // green, even when another (core) deploy job reported them as done earlier.
+    const progress = (step, status, message) => {
+      if (job.status !== 'running') return
+      const index = order.indexOf(step)
+      if (index < 0) return
+      const failed = order.findIndex(name => job.steps.get(name).status === 'failed')
+      if ((failed >= 0 && index > failed) || (job.steps.get(step).status === 'failed' && status !== 'failed')) return
+      job.steps.set(step, { step, status, message }); notify()
+    }
     job.promise = (async () => {
       try {
         const deployed = await (this.config.deployRemote ?? deployRemote)(host, this.config, { signal: job.controller.signal, progress })
@@ -315,7 +325,12 @@ export class ProjectHosts {
       } catch (error) {
         job.status = job.controller.signal.aborted ? 'cancelled' : 'failed'
         job.error = String(job.controller.signal.aborted ? '部署已取消；已下载的资源可在重试时复用。' : error.message).replace(/([?&]token=)[^\s&]+/g, '$1[redacted]').slice(-800)
-        for (const [step, entry] of job.steps) if (entry.status === 'running') job.steps.set(step, { ...entry, status: 'failed' })
+        const failed = order.findIndex(step => job.steps.get(step).status === 'failed')
+        const running = order.findIndex(step => job.steps.get(step).status === 'running')
+        const incomplete = order.findIndex(step => job.steps.get(step).status !== 'done')
+        const index = failed >= 0 ? failed : running >= 0 ? running : incomplete >= 0 ? incomplete : order.length - 1
+        job.steps.set(order[index], { step: order[index], status: 'failed', message: job.error.slice(0, 300) })
+        for (const step of order.slice(index + 1)) job.steps.set(step, { step, status: 'pending', message: '' })
       } finally { notify() }
     })()
     return this.deploymentView(job)

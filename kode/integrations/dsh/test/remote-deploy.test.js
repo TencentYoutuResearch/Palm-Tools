@@ -32,7 +32,7 @@ test('deployment cancellation terminates its owned process and reports cancellat
 })
 
 const readyEvent = { kind: 'ready', nodeId: 'remote-test', webPort: 47980, backendPort: 47870, token: 'private-web-token' }
-function mockClient(log, { fail = false } = {}) {
+function mockClient(log, { fail = false, installFailure = null } = {}) {
   return {
     async request(method, path, body) { log.push({ method, path, body }); return {} },
     async call(path, body) {
@@ -46,6 +46,7 @@ function mockClient(log, { fail = false } = {}) {
           { step: 'register_peer', status: 'done', message: '' }, { step: 'save_host', status: 'done', message: '' },
         ] }
       if (path.endsWith('/exec') && body?.stdin_base64) {
+        if (installFailure) return { code: 1, stdout_base64: Buffer.from(installFailure.stdout ?? '').toString('base64'), stderr_base64: Buffer.from(installFailure.message).toString('base64') }
         return { code: 0, stdout_base64: Buffer.from(`${JSON.stringify({ step: 'health', status: 'done', message: 'ok' })}\n${JSON.stringify(readyEvent)}\n`).toString('base64'), stderr_base64: '' }
       }
       if (path.endsWith('/exec') || path.endsWith('/upload')) return { code: 0, stdout_base64: '', stderr_base64: '' }
@@ -55,10 +56,8 @@ function mockClient(log, { fail = false } = {}) {
   }
 }
 
-test('GUI and DSH deploy through the same bridge admin API and shared primitives', async () => {
-  const log = [], steps = []
-  const config = { backendClient: mockClient(log) }
-  const run = async (command, args, options = {}) => {
+function fixtureRun() {
+  return async (command, args, options = {}) => {
     if (command === 'tar' && args[0] === '-czf') await writeFile(args[1], 'fixture archive')
     if (command === 'tar' && args[0] === '-xzf') {
       const plugin = args.at(-1)
@@ -69,7 +68,12 @@ test('GUI and DSH deploy through the same bridge admin API and shared primitives
     if (options.input && typeof options.input !== 'string') for await (const _chunk of options.input) {}
     return ''
   }
-  const result = await deployRemote(deploymentHost({ name: 'Builder', host: 'builder.example' }), config, { run, progress: (step, status) => steps.push([step, status]) })
+}
+
+test('GUI and DSH deploy through the same bridge admin API and shared primitives', async () => {
+  const log = [], steps = []
+  const config = { backendClient: mockClient(log) }
+  const result = await deployRemote(deploymentHost({ name: 'Builder', host: 'builder.example' }), config, { run: fixtureRun(), progress: (step, status) => steps.push([step, status]) })
   assert.equal(result.node_id, 'remote-test')
   assert.equal(result.id, 'remote-test')
   assert.equal(result.remote_port, 47980)
@@ -97,6 +101,22 @@ test('failed shared jobs stop before the DSH install step', async () => {
   await assert.rejects(deployRemote(deploymentHost({ name: 'Builder', host: 'builder.example' }), { backendClient: mockClient(log, { fail: true }) }, { progress() {} }), /bootstrap failed/)
   assert.ok(!log.some(row => row.path.endsWith('/upload')))
   assert.ok(!log.some(row => row.method === 'PATCH'))
+})
+
+test('a failing remote installer replays its steps and marks the active step failed', async () => {
+  const log = [], steps = []
+  const stdout = `${JSON.stringify({ step: 'runtime', status: 'running', message: 'checking' })}\n${JSON.stringify({ step: 'runtime', status: 'done', message: 'ready' })}\n`
+  await assert.rejects(deployRemote(deploymentHost({ name: 'Builder', host: 'builder.example' }), { backendClient: mockClient(log, { installFailure: { message: '已有远端服务状态异常，未覆盖；请检查其运行状态后重试。', stdout } }) }, { progress: (...args) => steps.push(args), run: fixtureRun() }), /已有远端服务状态异常/)
+  assert.ok(steps.some(([step, status]) => step === 'runtime' && status === 'done'), 'installer stdout is still replayed')
+  assert.deepEqual(steps.filter(([, status]) => status === 'failed'), [['runtime', 'failed', '已有远端服务状态异常，未覆盖；请检查其运行状态后重试。']])
+  assert.ok(!log.some(row => row.method === 'PATCH'))
+})
+
+test('a failed step reported by the installer wins over the generic runtime failure', async () => {
+  const log = [], steps = []
+  const stdout = `${JSON.stringify({ step: 'dependencies', status: 'failed', message: '依赖安装失败' })}\n`
+  await assert.rejects(deployRemote(deploymentHost({ name: 'Builder', host: 'builder.example' }), { backendClient: mockClient(log, { installFailure: { message: 'install failed', stdout } }) }, { progress: (...args) => steps.push(args), run: fixtureRun() }), /install failed/)
+  assert.deepEqual(steps.filter(([, status]) => status === 'failed'), [['dependencies', 'failed', '依赖安装失败']])
 })
 
 test('cancelling a DSH deployment cancels the shared job and the running operation', async () => {
@@ -206,4 +226,55 @@ test('SSH deployment plugin archive can load project-hosts.js and unified-hosts.
   assert.equal(typeof mod.registerProjectHosts, 'function')
   const unified = await import(pathToFileURL(join(extracted, 'src/unified-hosts.js')).href)
   assert.equal(typeof unified.UnifiedHosts, 'function')
+})
+
+test('a failed deployment short circuits the step list instead of showing later green checks', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-deploy-steps-'))
+  // Reproduce the two merged pipelines: the core job finishes all six steps,
+  // then the DSH installer fails while preparing the remote runtime.
+  const manager = new ProjectHosts({}, { projectHostsFile: join(root, 'hosts.json'), deployRemote: async (_host, _config, { progress }) => {
+    for (const step of ['connect', 'package', 'upload', 'start', 'pair', 'save']) progress(step, 'done', 'core')
+    progress('health', 'done', '远端服务已就绪')
+    progress('runtime', 'running', '准备与远端系统匹配的服务和插件')
+    progress('runtime', 'failed', '已有远端服务状态异常，未覆盖；请检查其运行状态后重试。')
+    // Late core-job updates must never resurrect steps after the failure.
+    progress('start', 'done', 'core')
+    progress('pair', 'done', 'core')
+    throw new Error('已有远端服务状态异常，未覆盖；请检查其运行状态后重试。')
+  } })
+  manager.connect = async () => ({})
+  try {
+    const view = manager.startDeployment({ name: 'Builder', host: 'builder.example' })
+    const job = manager.deployments.get(view.id); await job.promise
+    assert.equal(job.status, 'failed')
+    const steps = manager.deploymentView(job).steps
+    assert.deepEqual(steps.map(step => step.status), ['done', 'done', 'done', 'failed', 'pending', 'pending', 'pending', 'pending', 'pending'])
+    assert.equal(steps[3].step, 'runtime')
+    assert.match(steps[3].message, /已有远端服务状态异常/)
+    assert.equal(steps.filter(step => step.status === 'done').length, 3, 'progress bar never counts steps after the failure')
+  } finally { await manager.close(); await rm(root, { recursive: true, force: true }) }
+})
+
+test('a failure with no failed step stops at the first incomplete step', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-deploy-steps-fallback-'))
+  const manager = new ProjectHosts({}, { projectHostsFile: join(root, 'hosts.json'), deployRemote: async (_host, _config, { progress }) => {
+    progress('connect', 'done', 'core'); progress('package', 'done', 'core'); progress('runtime', 'running', 'preparing')
+    throw new Error('安装包校验失败。')
+  } })
+  manager.connect = async () => ({})
+  try {
+    const view = manager.startDeployment({ name: 'Builder', host: 'builder.example' })
+    const job = manager.deployments.get(view.id); await job.promise
+    const steps = manager.deploymentView(job).steps
+    assert.deepEqual(steps.map(step => step.status), ['done', 'done', 'pending', 'failed', 'pending', 'pending', 'pending', 'pending', 'pending'])
+    assert.equal(steps[3].message, '安装包校验失败。')
+  } finally { await manager.close(); await rm(root, { recursive: true, force: true }) }
+})
+
+test('failed deployments explain the next action instead of asking for connection edits', async () => {
+  const source = await readFile(new URL('../src/agent-client/workspace-sidebar.js', import.meta.url), 'utf8')
+  const note = source.slice(source.indexOf("h('p', { role: 'status', 'aria-live': 'polite'"), source.indexOf(')) : h(React.Fragment'))
+  assert.doesNotMatch(note, /可以修正连接信息后重试/)
+  assert.match(note, /job.status === 'cancelled'/)
+  assert.match(note, /部署未完成；请按上方错误提示处理后点击「重试部署」/)
 })

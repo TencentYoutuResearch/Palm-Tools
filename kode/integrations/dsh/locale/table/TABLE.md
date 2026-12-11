@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1915 / 1915 | 100.0% |
-| en | English | 1915 / 1915 | 100.0% |
-| ja | 日本語 | 1904 / 1915 | 99.4% |
-| es | Español | 1896 / 1915 | 99.0% |
-| fr | Français | 1896 / 1915 | 99.0% |
-| de | Deutsch | 1896 / 1915 | 99.0% |
-| ru | Русский | 1896 / 1915 | 99.0% |
-| pt | Português (Brasil) | 1896 / 1915 | 99.0% |
+| zh | 中文 | 1918 / 1918 | 100.0% |
+| en | English | 1918 / 1918 | 100.0% |
+| ja | 日本語 | 1907 / 1918 | 99.4% |
+| es | Español | 1899 / 1918 | 99.0% |
+| fr | Français | 1899 / 1918 | 99.0% |
+| de | Deutsch | 1899 / 1918 | 99.0% |
+| ru | Русский | 1899 / 1918 | 99.0% |
+| pt | Português (Brasil) | 1899 / 1918 | 99.0% |
 
-源文案 1915 条；Client 源码中尚未收录的中文文案 81 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1918 条；Client 源码中尚未收录的中文文案 87 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -1943,3 +1943,6 @@
 | 全部会话 | All sessions | — | — | — | — | — | — |
 | 远程会话 | Remote sessions | — | — | — | — | — | — |
 | · {n} 个子会话 | · {n} child sessions | — | — | — | — | — | — |
+| 远端服务无响应，无法确认是否有运行中会话，未覆盖原有服务；请查看 ~/.local/share/kode/dsh-host/state/web.log 与远端进程状态，或结束远端会话后重试部署。 | The remote service did not respond, so active sessions could not be checked and the existing installation was left untouched; inspect ~/.local/share/kode/dsh-host/state/web.log and the remote process, or finish remote sessions, then retry the deployment. | リモートサービスが応答しないため、実行中のセッションを確認できず、既存のインストールは上書きしていません。~/.local/share/kode/dsh-host/state/web.log とリモートのプロセスを確認するか、リモートのセッションを終了してからデプロイを再試行してください。 | El servicio remoto no respondió, por lo que no se pudieron comprobar las sesiones activas y la instalación existente no se sobrescribió; revisa ~/.local/share/kode/dsh-host/state/web.log y el proceso remoto, o finaliza las sesiones remotas y vuelve a intentar el despliegue. | Le service distant n'a pas répondu : impossible de vérifier les sessions actives et l'installation existante n'a pas été écrasée ; consultez ~/.local/share/kode/dsh-host/state/web.log et le processus distant, ou terminez les sessions distantes puis relancez le déploiement. | Der entfernte Dienst hat nicht geantwortet, daher konnten laufende Sitzungen nicht geprüft werden und die vorhandene Installation wurde nicht überschrieben; prüfe ~/.local/share/kode/dsh-host/state/web.log und den entfernten Prozess oder beende die entfernten Sitzungen und versuche die Bereitstellung erneut. | Удалённый сервис не ответил, поэтому не удалось проверить активные сессии и существующая установка не была перезаписана; проверьте ~/.local/share/kode/dsh-host/state/web.log и удалённый процесс либо завершите удалённые сессии и повторите развёртывание. | O serviço remoto não respondeu, portanto não foi possível verificar as sessões ativas e a instalação existente não foi sobrescrita; verifique ~/.local/share/kode/dsh-host/state/web.log e o processo remoto, ou encerre as sessões remotas e tente o deploy novamente. |
+| 部署已取消；点击「重试部署」可重新开始。 | Deployment cancelled; choose Retry deployment to start over. | デプロイをキャンセルしました。「デプロイを再試行」で最初からやり直せます。 | Despliegue cancelado; elige «Reintentar despliegue» para empezar de nuevo. | Déploiement annulé ; choisissez « Relancer le déploiement » pour recommencer. | Bereitstellung abgebrochen; wähle „Bereitstellung erneut versuchen“, um neu zu starten. | Развёртывание отменено; выберите «Повторить развёртывание», чтобы начать заново. | Deploy cancelado; escolha «Tentar o deploy novamente» para recomeçar. |
+| 部署未完成；请按上方错误提示处理后点击「重试部署」，无需修改连接信息。 | Deployment did not finish; follow the error above, then choose Retry deployment — the connection details do not need changing. | デプロイが完了していません。上のエラーに従って処理し、「デプロイを再試行」を選択してください。接続情報の変更は不要です。 | El despliegue no terminó; sigue el error anterior y elige «Reintentar despliegue»; no hace falta cambiar los datos de conexión. | Le déploiement n'est pas terminé ; suivez l'erreur ci-dessus, puis choisissez « Relancer le déploiement » : inutile de modifier les informations de connexion. | Bereitstellung nicht abgeschlossen; behebe den oben angezeigten Fehler und wähle „Bereitstellung erneut versuchen“ – die Verbindungsdaten müssen nicht geändert werden. | Развёртывание не завершено; устраните ошибку, указанную выше, затем выберите «Повторить развёртывание» — менять данные подключения не нужно. | O deploy não terminou; siga o erro acima e escolha «Tentar o deploy novamente» — não é necessário alterar os dados de conexão. |
