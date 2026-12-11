@@ -100,7 +100,8 @@
   import type { DndEvent } from 'svelte-dnd-action'
   import { longpressGate, TAB_DRAG_LONG_PRESS_MS } from './lib/longpress_gate'
   import { outsidePressClose } from './lib/outside_close'
-  import { ipc, endpointIpc, backendAdminIpc, type BackendInfo, type BotRecord, type BotRoster, type EndpointSummary, type PersistedTab, type SessionId, type SpecOpsSession, type ThemeMode, type LocaleMode, type WorkerDirectoryEntry, type WorkerSessionDto } from './lib/ipc'
+  import { ipc, endpointIpc, backendAdminIpc, type BackendInfo, type BotNotificationClick, type BotRecord, type BotRoster, type EndpointSummary, type PersistedTab, type SessionId, type SpecOpsSession, type ThemeMode, type LocaleMode, type WorkerDirectoryEntry, type WorkerSessionDto } from './lib/ipc'
+  import { applyBotNotificationUi, botMainSessionTab, notificationBot, startBotNotificationClicks } from './lib/bot_notifications'
   import { memoryIpc, memoryMcpIpc } from './lib/ipc'
   import { watchCloudStatus } from './lib/cloud_status_watch'
   import { shortModelName, compactModelName, modelAbbr, backendChip, formatTokens } from './lib/model_alias'
@@ -117,7 +118,7 @@
   import { pushToast } from './lib/toast'
   import { extensionIpc, type ExtensionRect, type ExtensionViewAction } from './lib/ipc'
   import ExtensionViewPort from './lib/ExtensionViewPort.svelte'
-  import { autostartRuntimeHosts, extensionProgress, extensions, panelBadges, panelKey, panels, sessionViews, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
+  import { autostartRuntimeHosts, extensionProgress, extensions, onBotNotifications, panelBadges, panelKey, panels, sessionViews, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
   import { alignSharedTabs, alignWhenOnline, loadUiMode, migrationFailures, openInView, prepareViewRestore, movableToTui, movableToView, nativeKey, retryMigration, setUiMode, startModeWatch, switchProgress, uiMode, type SwitchProgress, type UiMode } from './lib/runtime_switch'
   import SwitchProgressOverlay from './lib/SwitchProgressOverlay.svelte'
   import SwitchFailureDialog from './lib/SwitchFailureDialog.svelte'
@@ -228,7 +229,7 @@
     )
   })
 
-  async function openBot(bot: BotRecord) {
+  async function openBot(bot: BotRecord): Promise<boolean> {
     deviceView = null
     panelView = null
     chooserOpen = false
@@ -238,11 +239,12 @@
       if (existing.sharedRuntime && dshView && $uiMode !== 'view') {
         await switchMode('view')
       }
-      return
+      return true
     }
     if (dshView && $uiMode === 'view') {
+      // The view takes over from here; nothing on screen confirms the conversation opened.
       postToHost({ type: 'kode-open-bot', botId: bot.id })
-      return
+      return false
     }
     try {
       const prepared = await ipc.mutateBots({ action: 'prepare_home', id: bot.id }).catch(() => null)
@@ -279,6 +281,8 @@
           console.warn('[bots] set_main_session failed:', err)
         })
       }
+      void markBotNotificationsRead(bot.id)
+      return true
     } catch (e) {
       pushToast({
         severity: 'error',
@@ -286,7 +290,51 @@
         detail: e instanceof Error ? e.message : String(e),
         durationMs: 5000,
       })
+      return false
     }
+  }
+
+  /** A bot's unread notifications only clear once one of its sessions is on screen. */
+  const markingBotsRead = new Set<string>()
+  async function markBotNotificationsRead(botId: string) {
+    if (markingBotsRead.has(botId)) return
+    markingBotsRead.add(botId)
+    try {
+      await ipc.mutateBots({ action: 'mark_notifications_read', id: botId })
+      botRoster = {
+        ...botRoster,
+        bots: (botRoster.bots ?? []).map((bot) => (bot.id === botId ? { ...bot, notification_unread: 0 } : bot)),
+      }
+    } catch (e) {
+      console.warn('[bots] mark_notifications_read failed:', e)
+    } finally {
+      markingBotsRead.delete(botId)
+    }
+  }
+
+  /** Selecting a tab by hand reads that bot's notifications; ordinary sessions keep their own unread. */
+  function noteBotSessionOpened(tab: TabInfo | undefined) {
+    if (!tab) return
+    const bot = (botRoster.bots ?? []).find((candidate) => tabMatchesBot(tab, candidate))
+    if (bot) void markBotNotificationsRead(bot.id)
+  }
+
+  /**
+   * A native notification click names a bot; its queued `session_id` may already
+   * be stale, so the bot's current main session decides where we go.
+   */
+  async function openBotNotification(click: BotNotificationClick): Promise<boolean> {
+    const bot = notificationBot(botRoster.bots ?? [], click)
+    if (!bot) return false
+    const mainTab = botMainSessionTab($tabs, botMainAliases(bot))
+    if (mainTab) {
+      activateTab(mainTab.id)
+      if (mainTab.sharedRuntime && dshView && $uiMode !== 'view') {
+        await switchMode('view')
+      }
+      return true
+    }
+    return await openBot(bot)
   }
 
   async function manageBots() {
@@ -396,6 +444,12 @@
     deviceView = null
     panelView = null
     selectTab(id)
+    noteBotSessionOpened($tabs.find((t) => t.id === id))
+  }
+  /** Keyboard tab switching selects a session by hand too. */
+  function selectTabByUser(id: number) {
+    selectTab(id)
+    noteBotSessionOpened($tabs.find((t) => t.id === id))
   }
   /// An extension panel (team channels, …) in the main area, beside the
   /// session sidebar. Picking any session leaves it.
@@ -1770,7 +1824,7 @@
       const ref = String(event.params.session ?? '')
       diag('info', 'dsh', 'view requested switch back to terminal', { action: event.action, session: ref || null })
       const tab = $tabs.find((t) => t.sharedRuntime && t.dshSessionId === ref)
-      if (tab) selectTab(tab.id)
+      if (tab) selectTabByUser(tab.id)
       return switchMode('tui')
     }
     // The view's sidebar picked a conversation still running in a Kode
@@ -1783,7 +1837,7 @@
         return
       }
       terminalPeek = tab.id
-      selectTab(tab.id)
+      selectTabByUser(tab.id)
       if (dshView && movableToView(tab, dshView) && tab.status !== 'idle') {
         pushToast({ severity: 'info', title: tr('extensions.switch.pendingView', { name: dshView.view.title }), durationMs: 5000 })
       }
@@ -2051,6 +2105,25 @@
 
   onMount(async () => {
     try {
+      // A native notification click can arrive before this webview exists, so the
+      // listener goes first and the queue is drained right after it (and on every
+      // event). Routing always resolves the bot's current main session by bot id.
+      // Not awaited: draining may spawn a session, which must not hold the boot.
+      void startBotNotificationClicks({
+        listen: (cb) => ipc.onBotNotificationClicked(cb),
+        takeClicks: () => ipc.takeBotNotificationClicks(),
+        open: async (click) => {
+          await refreshBots()
+          return await openBotNotification(click)
+        },
+        markRead: markBotNotificationsRead,
+        onError: (error) => console.warn('[bots] notification click failed:', error),
+      }).then((stop) => { botNotificationStop = stop })
+        .catch((error) => console.warn('[bots] notification clicks unavailable:', error))
+      // Absolute unread counts ride the same `extension-ui` feed as the toasts.
+      botNotificationsUnlisten = onBotNotifications((message) => {
+        botRoster = { ...botRoster, bots: applyBotNotificationUi(botRoster.bots ?? [], message) }
+      })
       // File drop must not depend on optional startup services or tab restoration.
       await installNativeFileDropListeners()
       // theme 优先 — 在拉 backends 前加载,避免页面闪 dark→light
@@ -2233,6 +2306,9 @@
   let remoteMemoryUnlisten: (() => void) | null = null
   /** backend 开关/增删变更 unlisten — 同上 */
   let backendsUnlisten: (() => void) | null = null
+  /** Native bot-notification clicks and the unread feed. */
+  let botNotificationStop: (() => void) | null = null
+  let botNotificationsUnlisten: (() => void) | null = null
   let fileDropUnlisten: (() => void) | null = null
   let fileDropWindowUnlisten: (() => void) | null = null
   /** 文件正在拖入窗口(用于终端区高亮提示) */
@@ -2249,6 +2325,8 @@
     memoryUnlisten?.()
     remoteMemoryUnlisten?.()
     backendsUnlisten?.()
+    botNotificationStop?.()
+    botNotificationsUnlisten?.()
     fileDropUnlisten?.()
     fileDropWindowUnlisten?.()
     screenshotSettingsUnlisten?.()
@@ -2477,18 +2555,18 @@
       e.preventDefault()
       const arr = $tabs
       const idx = arr.findIndex((t) => t.id === $activeId)
-      if (idx >= 0 && arr.length > 1) selectTab(arr[(idx + 1) % arr.length].id)
+      if (idx >= 0 && arr.length > 1) selectTabByUser(arr[(idx + 1) % arr.length].id)
     } else if (k === '[') {
       e.preventDefault()
       const arr = $tabs
       const idx = arr.findIndex((t) => t.id === $activeId)
       if (idx >= 0 && arr.length > 1)
-        selectTab(arr[(idx - 1 + arr.length) % arr.length].id)
+        selectTabByUser(arr[(idx - 1 + arr.length) % arr.length].id)
     } else if (/^[1-9]$/.test(k)) {
       e.preventDefault()
       const n = Number(k) - 1
       const t = $tabs[n]
-      if (t) selectTab(t.id)
+      if (t) selectTabByUser(t.id)
     } else if (k === 'p' || k === 'P') {
       e.preventDefault()
       paletteOpen = true

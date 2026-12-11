@@ -8,6 +8,7 @@
  */
 import { derived, get, writable } from 'svelte/store'
 import { pushToast } from './toast'
+import { isBotNotificationUiMessage, type BotNotificationUiMessage } from './bot_notifications'
 import { extensionIpc, type ExtensionInfo, type ExtensionPanel, type ExtensionUiMessage, type ExtensionProgress, type ExtensionSessionView, type ExtensionViewAction, type PersistedTab } from './ipc'
 
 export const extensions = writable<ExtensionInfo[]>([])
@@ -96,7 +97,21 @@ export async function startExtensionWatch(onViewAction: (action: ExtensionViewAc
 /** Badges go to the rail (and dsh's sidebar); notifications become toasts
  *  named after the extension, and only for enabled extensions. Extension id
  *  `kode` is reserved for Kode's own notices. */
+type BotNotificationListener = (message: BotNotificationUiMessage) => void
+const botNotificationListeners = new Set<BotNotificationListener>()
+
+/** Absolute unread counts for the bots, as the backend publishes them. */
+export function onBotNotifications(cb: BotNotificationListener): () => void {
+  botNotificationListeners.add(cb)
+  return () => botNotificationListeners.delete(cb)
+}
+
 function onUiMessage(message: ExtensionUiMessage) {
+  // Absolute unread counts for the bots ride the same feed as the notices.
+  if (isBotNotificationUiMessage(message)) {
+    for (const listener of botNotificationListeners) listener(message)
+    return
+  }
   // Kode's own notices (a bot's watch run finished or needs you).
   if (message.extension === 'kode') {
     if (message.type === 'notify') pushToast({ severity: message.severity, title: message.title, detail: message.body || undefined, durationMs: 8000 })
