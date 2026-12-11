@@ -5,7 +5,7 @@
    * enabling, disabling and removing all apply immediately; nothing here
    * requires restarting Kode.
    */
-  import { open } from '@tauri-apps/plugin-dialog'
+  import { open } from './host_bridge.ts'
   import { extensionIpc, type ExtensionInfo } from './ipc'
   import { extensions, refreshExtensions } from './extensions'
   import { currentLocale, t } from './i18n'

@@ -228,7 +228,7 @@ validate_updater_signing_key() {
   printf 'kode updater signing preflight\n' > "$signing_probe_dir/probe"
   if ! "${PNPM_CMD[@]}" --dir "$GUI_DIR" tauri signer sign "$signing_probe_dir/probe" >/dev/null 2>&1; then
     rm -rf "$signing_probe_dir"
-    error "更新签名预检失败:请确认私钥有效且 TAURI_SIGNING_PRIVATE_KEY_PASSWORD 正确。可在交互终端运行 ./run.sh app 并输入密码。"
+    error "更新签名预检失败:请确认私钥有效且 TAURI_SIGNING_PRIVATE_KEY_PASSWORD 正确。可在交互终端运行 ./run.sh tauri-app 并输入密码。"
   fi
   rm -rf "$signing_probe_dir"
 }
@@ -237,10 +237,25 @@ CMD="${1:-help}"
 shift || true
 
 case "$CMD" in
+  electron-build)
+    bash "$ROOT_DIR/apps/shell-electron/build.sh"
+    ;;
+  electron-dev)
+    export KODE_CWD="${1:-${KODE_CWD:-$INVOKE_PWD}}"
+    bash "$ROOT_DIR/apps/shell-electron/build.sh"
+    (cd "$ROOT_DIR/apps/shell-electron" && npm start)
+    ;;
+  electron)
+    export KODE_CWD="${1:-${KODE_CWD:-$INVOKE_PWD}}"
+    (cd "$ROOT_DIR/apps/shell-electron" && npm start)
+    ;;
+  electron-package)
+    bash "$ROOT_DIR/apps/shell-electron/build.sh" --package
+    ;;
   # ===========================================================
   # 开发循环
   # ===========================================================
-  dev)
+  dev|tauri-dev)
     ensure_node_modules
     build_specops_dev
     # session 的 cwd 优先级:
@@ -264,7 +279,7 @@ case "$CMD" in
     export KODE_CWD="$KODE_CWD_RESOLVED"
     cd "$GUI_DIR"
     # --features devtools:启用 WKWebView devtools(右键 Inspect / F12 / Cmd+Opt+I)。
-    # release 打包(./run.sh app)不传该 feature,最终用户机器上彻底关闭调试器。
+    # Tauri release 打包(./run.sh tauri-app)不传该 feature,最终用户机器上彻底关闭调试器。
     # `--` 后的参数会转发给 Cargo；Tauri 自身的 --config 必须放在它前面。
     exec "${PNPM_CMD[@]}" tauri dev \
       ${TAURI_RESOURCE_ARGS[@]+"${TAURI_RESOURCE_ARGS[@]}"} \
@@ -288,6 +303,13 @@ case "$CMD" in
   # 打包 / 安装
   # ===========================================================
   app|release)
+    # Electron is the default app distribution. Tauri remains explicitly
+    # buildable, including its original updater signing settings.
+    ensure_remote_bridge_bundle
+    bash "$ROOT_DIR/deploy/package-electron-macos.sh"
+    ;;
+
+  tauri-app|tauri-release)
     set_updater_signing_key
     ensure_node_modules
     validate_updater_signing_key
@@ -319,9 +341,9 @@ case "$CMD" in
         for dmg in "${DMG_FILES[@]}"; do
           info "安装包 → $dmg"
         done
-        hint "挂载 DMG 后把 kode.app 拖到 Applications,或 ./run.sh open 直接运行 bundle"
+        hint "挂载 DMG 后把 kode.app 拖到 Applications,或 ./run.sh tauri-open 直接运行 bundle"
       else
-        hint "ad-hoc 签名,未打 DMG。./run.sh open 直接运行,或手动拷到 /Applications"
+        hint "ad-hoc 签名,未打 DMG。./run.sh tauri-open 直接运行,或手动拷到 /Applications"
       fi
       du -sh "$APP_PATH" 2>/dev/null | awk '{ printf "  '${D}'.app size: %s'${N}'\n", $1 }'
     else
@@ -332,9 +354,19 @@ case "$CMD" in
     ;;
 
   open)
+    ELECTRON_ARCH="$(node -p 'process.arch')"
+    APP_PATH="$ROOT_DIR/target/electron-app/Kode-darwin-$ELECTRON_ARCH/Kode.app"
+    [ -d "$APP_PATH" ] || error "没找到 $APP_PATH。先跑 ./run.sh app"
+    info "打开 Electron $APP_PATH(自动 kill 旧实例)"
+    pkill -f '[Kk]ode\.app/Contents/MacOS/(Kode|kode-gui)$' 2>/dev/null || true
+    sleep 0.2
+    open "$APP_PATH"
+    ;;
+
+  tauri-open)
     APP_PATH="$ROOT_DIR/target/release/bundle/macos/kode.app"
     if [ ! -d "$APP_PATH" ]; then
-      error "没找到 $APP_PATH。先跑 ./run.sh app"
+      error "没找到 $APP_PATH。先跑 ./run.sh tauri-app"
     fi
     info "打开 $APP_PATH(自动 kill 旧实例)"
     pkill -f "kode.app/Contents/MacOS/kode" 2>/dev/null || true
@@ -432,11 +464,12 @@ case "$CMD" in
     hdr "Frontend build outputs"
     [ -d "$GUI_DIR/dist" ] && du -sh "$GUI_DIR/dist" 2>/dev/null || echo "  (no dist/)"
     [ -d "$GUI_DIR/node_modules" ] && du -sh "$GUI_DIR/node_modules" 2>/dev/null || echo "  (no node_modules/)"
-    APP_PATH="$ROOT_DIR/target/release/bundle/macos/kode.app"
-    if [ -d "$APP_PATH" ]; then
-      hdr "Release app"
-      du -sh "$APP_PATH"
-    fi
+    for APP_PATH in "$ROOT_DIR"/target/electron-app/Kode-darwin-*/Kode.app "$ROOT_DIR/target/release/bundle/macos/kode.app"; do
+      if [ -d "$APP_PATH" ]; then
+        hdr "Desktop app"
+        du -sh "$APP_PATH"
+      fi
+    done
     ;;
 
   deps)
@@ -452,22 +485,8 @@ case "$CMD" in
       error "用法: ./run.sh version <版本号>  例: ./run.sh version 0.2.1-dev"
     fi
     hdr "更新版本号 → $NEW_VERSION"
-    # 1. Cargo workspace version
-    sed -i.bak 's/^version = ".*"/version = "'"$NEW_VERSION"'"/' "$ROOT_DIR/Cargo.toml"
-    rm -f "$ROOT_DIR/Cargo.toml.bak"
-    info "  Cargo.toml [workspace.package] → $NEW_VERSION"
-    # 2. GUI package.json
-    sed -i.bak 's/"version": *"[^"]*"/"version": "'"$NEW_VERSION"'"/' "$GUI_DIR/package.json"
-    rm -f "$GUI_DIR/package.json.bak"
-    info "  apps/gui/package.json → $NEW_VERSION"
-    # 3. Tauri config
-    sed -i.bak 's/"version": *"[^"]*"/"version": "'"$NEW_VERSION"'"/' "$TAURI_DIR/tauri.conf.json"
-    rm -f "$TAURI_DIR/tauri.conf.json.bak"
-    info "  apps/gui/src-tauri/tauri.conf.json → $NEW_VERSION"
-    # 4. Refresh Cargo.lock
-    cargo update -p kode-core --precise "$NEW_VERSION" 2>/dev/null || true
-    cargo update -p kode-bridge --precise "$NEW_VERSION" 2>/dev/null || true
-    cargo update -p kode-gui --precise "$NEW_VERSION" 2>/dev/null || true
+    node "$ROOT_DIR/deploy/stamp-desktop-version.mjs" "$NEW_VERSION"
+    cargo metadata --format-version 1 >/dev/null
     info "  Cargo.lock 已刷新"
     hint "git diff 确认后 commit"
     ;;
@@ -491,16 +510,22 @@ case "$CMD" in
     ;;
 
   help|--help|-h|"")
-    printf '%skode run.sh%s  — 仓库统一脚本入口 (Rust workspace + GUI + Tauri)\n\n' "$B" "$N"
+    printf '%skode run.sh%s  — 仓库统一脚本入口 (Rust workspace + GUI + Electron/Tauri)\n\n' "$B" "$N"
     printf '%s开发循环%s\n' "$C" "$N"
+    printf '  %s./run.sh electron-build%s   Build Rust, GUI, and bundled DSH for Electron\n' "$G" "$N"
+    printf '  %s./run.sh electron-dev%s     Build and launch Electron\n' "$G" "$N"
+    printf '  %s./run.sh electron%s         Launch an existing Electron build\n' "$G" "$N"
+    printf '  %s./run.sh electron-package%s Package the Electron desktop application\n' "$G" "$N"
     printf '  %s./run.sh dev [cwd]%s     起 vite + tauri dev(HMR,最常用)\n' "$G" "$N"
     printf '                       %s└ cwd 默认 = 调用 run.sh 时的 PWD%s\n' "$D" "$N"
     printf '  %s./run.sh fe%s             只重打前端 dist/(快,需重启 .app)\n' "$G" "$N"
     printf '  %s./run.sh tui [args...]%s  跑 TUI 版(v0.1 冻结)\n\n' "$G" "$N"
 
     printf '%s打包 / 安装%s\n' "$C" "$N"
-    printf '  %s./run.sh app%s            打 release .app(macOS bundle)\n' "$G" "$N"
-    printf '  %s./run.sh open%s           打开当前 .app(自动 kill 旧实例)\n' "$G" "$N"
+    printf '  %s./run.sh app%s            打 Electron .app + DMG/ZIP(macOS)\n' "$G" "$N"
+    printf '  %s./run.sh open%s           打开 Electron .app(自动 kill 旧实例)\n' "$G" "$N"
+    printf '  %s./run.sh tauri-app%s      可选 Tauri .app/DMG\n' "$G" "$N"
+    printf '  %s./run.sh tauri-open%s     打开 Tauri .app\n' "$G" "$N"
     printf '  %s./run.sh install-tui%s    把 TUI 装到 ~/.cargo/bin/kode\n\n' "$G" "$N"
 
     printf '%s构建%s\n' "$C" "$N"
@@ -523,7 +548,7 @@ case "$CMD" in
     printf '  %s./run.sh deps%s           列依赖\n\n' "$G" "$N"
 
     printf '%s版本%s\n' "$C" "$N"
-    printf '  %s./run.sh version <ver>%s  更新所有版本号(Cargo + package.json + tauri.conf.json)\n\n' "$G" "$N"
+    printf '  %s./run.sh version <ver>%s  更新所有版本号(Cargo + Electron + GUI + Tauri)\n\n' "$G" "$N"
 
     printf '%s信息%s\n' "$C" "$N"
     printf '  %s./run.sh status%s         git/toolchain/workspace 摘要\n\n' "$G" "$N"

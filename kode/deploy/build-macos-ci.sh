@@ -13,7 +13,7 @@ trap 'rm -f "$build_log"' EXIT
 
 for attempt in 1 2; do
   set +e
-  ./run.sh app --verbose 2>&1 | tee "$build_log"
+  ./run.sh tauri-app --verbose 2>&1 | tee "$build_log"
   pipeline_status=("${PIPESTATUS[@]}")
   set -e
   build_status=${pipeline_status[0]}

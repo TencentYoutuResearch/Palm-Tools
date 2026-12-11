@@ -46,7 +46,10 @@ try {
     pkg.bundledDependencies.push(name)
   }
   await writeFile(path, JSON.stringify(pkg, null, 2) + '\n')
-  const packed = spawnSync('npm', ['pack', '--json', '--pack-destination', staging], { cwd: packageRoot, encoding: 'utf8' })
+  // npm.cmd cannot be spawned directly on Windows. npm run supplies the
+  // real JS entry point, which Node can execute without a command shell.
+  const npm = process.env.npm_execpath
+  const packed = spawnSync(npm ? process.execPath : 'npm', [...(npm ? [npm] : []), 'pack', '--json', '--pack-destination', staging], { cwd: packageRoot, encoding: 'utf8' })
   if (packed.status !== 0) throw new Error(`npm pack failed:\n${packed.stderr}`)
   const [{ filename }] = JSON.parse(packed.stdout)
 

@@ -1,0 +1,140 @@
+import { execFileSync } from 'node:child_process'
+import { Menu, Notification, screen, shell } from 'electron'
+import { islandLayout } from './island-layout.mjs'
+
+/** Native-only DSH integration. Each notice and panel is owned by the exact
+ * extension WebContents which created it; browsing pages cannot call it. */
+export class Desktop {
+  constructor(window, screenLayout) {
+    this.window = window
+    this.islands = new Map()
+    this.notices = new Map()
+    this.screenLayout = screenLayout
+    this.cutouts = new Map()
+    this.readGeometry()
+    const refresh = () => this.refresh()
+    for (const event of ['move', 'resize', 'show', 'hide', 'minimize', 'restore', 'enter-full-screen', 'leave-full-screen']) window.on(event, refresh)
+    const geometryChanged = () => { this.readGeometry(); refresh() }
+    for (const event of ['display-metrics-changed', 'display-added', 'display-removed']) screen.on(event, geometryChanged)
+    window.on('closed', () => {
+      for (const event of ['display-metrics-changed', 'display-added', 'display-removed']) screen.off(event, geometryChanged)
+    })
+  }
+  readGeometry() {
+    if (process.platform !== 'darwin' || !this.screenLayout) return
+    try {
+      // The existing DSH AppKit helper is shipped with the shell. Retain the
+      // last valid cutout through transient full-screen Spaces geometry.
+      const rows = JSON.parse(execFileSync(this.screenLayout, [], { encoding: 'utf8', timeout: 1500, stdio: ['ignore','pipe','ignore'] }))
+      this.cutouts = new Map(rows.flatMap(row => {
+        const cutout = Number.isFinite(row.left) && Number.isFinite(row.right) && row.right > row.left ? row : this.cutouts.get(row.id)
+        return cutout ? [[row.id, cutout]] : []
+      }))
+    } catch { /* A platform without the helper uses conservative geometry. */ }
+  }
+  dictate(owner) {
+    if (process.platform !== 'darwin' || !owner.visible || !this.window.isFocused() || !owner.view.webContents.isFocused())
+      throw new Error('Focus the conversation input first')
+    Menu.sendActionToFirstResponder('startDictation:')
+  }
+  notificationSettings() {
+    if (process.platform !== 'darwin') throw new Error('System notification settings are available on macOS')
+    new Notification({ title: 'Kode' })
+    return shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension')
+  }
+  notify(owner, data) {
+    if (typeof data?.key !== 'string' || data.key.length > 300) throw new Error('Invalid notification key')
+    const key = owner.view.webContents.id + ':' + data.key
+    this.notices.get(key)?.note.close()
+    this.notices.delete(key)
+    if (data.close) return
+    if (!Notification.isSupported() || typeof data.title !== 'string' || typeof data.body !== 'string') throw new Error('Native notification unavailable')
+    const note = new Notification({ title: data.title.slice(0, 180), body: data.body.slice(0, 160) })
+    this.notices.set(key, { note, owner })
+    note.on('click', () => {
+      if (this.window.isDestroyed() || owner.view.webContents.isDestroyed()) return
+      this.window.show(); this.window.focus()
+      if (owner.visible) owner.view.webContents.focus()
+      owner.view.webContents.send('kode-desktop:notification-click', data.key)
+    })
+    note.once('close', () => { if (this.notices.get(key)?.note === note) this.notices.delete(key) })
+    return new Promise(resolve => {
+      const timer = setTimeout(() => resolve({ status: 'pending' }), 5000)
+      note.once('show', () => { clearTimeout(timer); resolve({ status: 'shown' }) })
+      note.once('failed', (_event, error) => { clearTimeout(timer); resolve({ status: 'failed', error: String(error) }) })
+      note.show()
+    })
+  }
+  windowOpen(owner, details) {
+    if (process.platform !== 'darwin' || owner.extension !== 'kode.new-ui' || owner.name !== 'dsh' ||
+        details.frameName !== 'kode-token-island' || details.url !== 'about:blank') return null
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        type: 'panel', enableLargerThanScreen: true, width: 250, height: 28, show: false, frame: false,
+        transparent: true, roundedCorners: false, resizable: false, minimizable: false, maximizable: false,
+        fullscreenable: false, skipTaskbar: true, hasShadow: false,
+        webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, preload: undefined },
+      },
+    }
+  }
+  childCreated(owner, child, details) {
+    if (details.frameName !== 'kode-token-island') { child.close(); return }
+    this.islands.get(owner)?.child.close()
+    const record = { child, width: 250, height: 28, wing: 116 }
+    this.islands.set(owner, record)
+    child.setAlwaysOnTop(true, 'pop-up-menu')
+    child.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
+    child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    child.webContents.on('will-navigate', event => event.preventDefault())
+    child.once('closed', () => { if (this.islands.get(owner) === record) this.islands.delete(owner) })
+    // AppKit may resize or move a panel during Space transitions. Reassert
+    // requested native bounds without treating those events as expansion.
+    const correctBounds = () => this.refresh()
+    for (const event of ['move', 'resize', 'show']) child.on(event, correctBounds)
+    child.webContents.on('did-finish-load', () => { record.layout = undefined; this.refresh() })
+    this.refresh()
+  }
+  resizeIsland(owner, size) {
+    const island = this.islands.get(owner)
+    if (!island || !Number.isFinite(size?.width) || !Number.isFinite(size?.height)) return
+    island.width = Math.max(250, Math.min(760, Math.round(size.width)))
+    island.height = Math.max(28, Math.min(900, Math.round(size.height)))
+    if (Number.isFinite(size.wing)) island.wing = Math.max(116, Math.min(280, Math.round(size.wing)))
+    this.refresh()
+  }
+  refresh() {
+    if (this.window.isDestroyed()) return
+    for (const [owner, island] of this.islands) {
+      const { child } = island
+      if (child.isDestroyed() || island.positioning) continue
+      if (!owner.visible || !this.window.isVisible() || this.window.isMinimized()) { child.hide(); continue }
+      island.positioning = true
+      try {
+        const display = screen.getDisplayMatching(this.window.getBounds())
+        const { rect, camera, gap, wing, menuHeight, cameraCenter } = islandLayout(display, this.cutouts.get(display.id), island)
+        const previous = child.getBounds()
+        if (Object.keys(rect).some(key => previous[key] !== rect[key])) child.setBounds(rect)
+        const layout = JSON.stringify([camera, gap, wing, menuHeight, cameraCenter])
+        if (island.layout !== layout && !child.webContents.isLoadingMainFrame()) {
+          island.layout = layout
+          void child.webContents.executeJavaScript(`{
+            const root = document.documentElement;
+            root.dataset.kodeMenuCamera = '${camera}';
+            root.style.setProperty('--kode-camera-gap', '${gap}px');
+            root.style.setProperty('--kode-camera-center', '${cameraCenter}px');
+            root.style.setProperty('--kode-wing-width', '${wing}px');
+            root.style.setProperty('--kode-menu-height', '${menuHeight}px');
+          }`).catch(() => { if (island.layout === layout) island.layout = undefined })
+        }
+        if (!child.isVisible()) child.showInactive()
+      } finally { island.positioning = false }
+    }
+  }
+  hideOwner(owner) { this.islands.get(owner)?.child.hide() }
+  closeOwner(owner) {
+    this.islands.get(owner)?.child.close()
+    this.islands.delete(owner)
+    for (const [key, record] of this.notices) if (record.owner === owner) { record.note.close(); this.notices.delete(key) }
+  }
+}

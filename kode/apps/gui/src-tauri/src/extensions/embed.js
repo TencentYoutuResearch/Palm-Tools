@@ -18,7 +18,8 @@
 //   window "kode-host" CustomEvent: messages from Kode. Kode draws its own
 //     notifications on top of the view, so views need not handle "toast".
 (() => {
-  if (window.top !== window || window.kodeHost) return
+  if (window.top !== window || window.__kodeHostReceive) return
+  const nativeHost = window.kodeHost
   const config = __KODE_EMBED_CONFIG__
   const root = document.documentElement
   root.setAttribute('data-kode-embed', '1')
@@ -28,14 +29,14 @@
 
   // View → host. A hidden frame navigation is intercepted by Kode and never
   // loads; the page itself does not navigate.
-  const request = (action, params) => {
+  const request = nativeHost ? (action, params) => nativeHost.request(action, params).catch(console.warn) : (action, params) => {
     const frame = document.createElement('iframe')
     frame.hidden = true
     frame.src = `kode-host://${encodeURIComponent(action)}?params=${encodeURIComponent(JSON.stringify(params ?? {}))}`
     root.appendChild(frame)
     setTimeout(() => frame.remove(), 2000)
   }
-  Object.defineProperty(window, 'kodeHost', { value: Object.freeze({ version: 1, request }) })
+  if (!nativeHost) Object.defineProperty(window, 'kodeHost', { value: Object.freeze({ version: 1, request }) })
 
   // macOS: Cmd+W hides the main window without quitting Kode, matching the
   // main webview and red close button even if the key reaches the child page.
@@ -45,7 +46,7 @@
           (event.code === 'KeyW' || event.key === 'w' || event.key === 'W')) {
         event.preventDefault()
         event.stopImmediatePropagation()
-        if (document.querySelector('form#token-form input[name="token"]')) {
+        if (!nativeHost && document.querySelector('form#token-form input[name="token"]')) {
           window.location.assign('kode-host://hide-window')
         } else {
           request('hide-window')
@@ -75,7 +76,7 @@
     reportDiag('error', 'unhandledrejection', reason)
   })
 
-  if (config.localDsh) window.addEventListener('DOMContentLoaded', () => {
+  const initializeLocalDsh = () => {
     const form = document.querySelector('form#token-form input[name="token"]')?.form
     if (!form) {
       setTimeout(() => {
@@ -86,7 +87,7 @@
     }
     // The sign-in page blocks child frames. Kode intercepts top-level actions
     // in the same navigation handler and cancels them before the page changes.
-    const loginAction = action => window.location.assign(`kode-host://${action}`)
+    const loginAction = action => nativeHost ? request(action) : window.location.assign(`kode-host://${action}`)
     const controls = document.createElement('p')
     for (const [text, action] of [['重新连接本机 Kode', 'reconnect-local-dsh'], ['返回 Kode', 'leave']]) {
       const button = document.createElement('button')
@@ -101,9 +102,13 @@
       sessionStorage.setItem(key, String(Date.now()))
       loginAction('reconnect-local-dsh')
     } else {
-      window.location.assign(`kode-host://view-diag?params=${encodeURIComponent(JSON.stringify({ level: 'warn', event: 'token-form-cooldown', message: 'dsh landed on token sign-in page again within 30s cooldown' }))}`)
+      if (!nativeHost) window.location.assign(`kode-host://view-diag?params=${encodeURIComponent(JSON.stringify({ level: 'warn', event: 'token-form-cooldown', message: 'dsh landed on token sign-in page again within 30s cooldown' }))}`)
     }
-  }, { once: true })
+  }
+  if (config.localDsh) {
+    if (document.readyState === 'loading' || !nativeHost) window.addEventListener('DOMContentLoaded', initializeLocalDsh, { once: true })
+    else initializeLocalDsh()
+  }
 
   // Host → view.
   let layer = null
@@ -158,7 +163,10 @@
   })
 
   // Window dragging: the view covers Kode's titlebar.
-  if (config.drag) {
+  if (config.drag && nativeHost) {
+    const style = document.createElement("style"); style.textContent = `${config.drag.selector} { -webkit-app-region: drag; } ${config.drag.exclude ?? "[data-window-drag-controls]"}, button, input, textarea, a, select { -webkit-app-region: no-drag; }`; root.appendChild(style)
+  }
+  if (config.drag && !nativeHost) {
     const interactive = 'button,a,input,textarea,select,summary,[role=button],[role=tab],[contenteditable]'
     const skip = config.drag.exclude ? `${interactive},${config.drag.exclude}` : interactive
     const inRegion = target => target instanceof Element && target.closest(config.drag.selector) && !target.closest(skip)

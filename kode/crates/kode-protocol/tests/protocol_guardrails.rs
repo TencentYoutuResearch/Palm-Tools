@@ -189,6 +189,7 @@ fn control_frames_use_shared_protocol_constants() {
         "crates/kode-bridge/src",
         "crates/kode-relay/src",
         "crates/kode-sync-server/src",
+        "crates/kode-engine/src",
         "apps/gui/src-tauri/src",
     ] {
         files.extend(rust_files(&root.join(dir)));
@@ -305,11 +306,11 @@ fn legacy_fallback_observation_markers_are_present() {
         ("crates/kode-relay/src/tenant.rs", "agent_envelope.without_seq"),
         ("crates/kode-sync-server/src/lib.rs", "agent_envelope.without_seq"),
         (
-            "apps/gui/src-tauri/src/transport/remote.rs",
+            "crates/kode-engine/src/transport/remote.rs",
             "remote_history.from_only",
         ),
         (
-            "apps/gui/src-tauri/src/transport/remote.rs",
+            "crates/kode-engine/src/transport/remote.rs",
             "remote_stream.without_seq",
         ),
     ] {

@@ -1,5 +1,7 @@
 param(
-  [switch]$SkipSidecars
+  [switch]$SkipSidecars,
+  [ValidateSet('tauri-package','tauri-dev','tauri-build','electron','electron-build','electron-dev','electron-package')]
+  [string]$Command = 'electron-package'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,6 +28,26 @@ if (-not (Get-Command pnpm.cmd -ErrorAction SilentlyContinue)) {
   throw 'pnpm.cmd was not found. Install Node.js and pnpm first.'
 }
 
+if ($Command.StartsWith('electron')) {
+  $shellDir = Join-Path $workspaceRoot 'apps/shell-electron'
+  if ($Command -in @('electron-build','electron-dev','electron-package')) {
+    if ($Command -eq 'electron-package') { & (Join-Path $shellDir 'build.ps1') -Package }
+    else { & (Join-Path $shellDir 'build.ps1') }
+  }
+  if ($Command -in @('electron','electron-dev')) {
+    if (-not $env:KODE_CWD) { $env:KODE_CWD = (Get-Location).Path }
+    Push-Location $shellDir
+    try { Invoke-Checked 'npm.cmd' @('start') } finally { Pop-Location }
+  }
+  return
+}
+
+if ($Command -eq 'tauri-dev') {
+  Invoke-Checked 'pnpm.cmd' @('--dir',$guiDir,'install','--frozen-lockfile')
+  Invoke-Checked 'pnpm.cmd' @('--dir',$guiDir,'tauri','dev')
+  return
+}
+
 if (-not $SkipSidecars) {
   $bash = Join-Path $gitBin 'bash.exe'
   if (-not (Test-Path -LiteralPath $bash)) {
@@ -35,8 +57,10 @@ if (-not $SkipSidecars) {
   Invoke-Checked $bash @('-lc', "cd '$rootForBash' && bash apps/gui/build-sidecar.sh")
 }
 
+Invoke-Checked 'pnpm.cmd' @('--dir', $guiDir, 'install', '--frozen-lockfile')
 Invoke-Checked 'pnpm.cmd' @('--dir', $guiDir, 'build')
 Invoke-Checked 'cargo.exe' @('build', '--release', '-p', 'kode-gui', '--manifest-path', (Join-Path $workspaceRoot 'Cargo.toml'))
+if ($Command -eq 'tauri-build') { return }
 $bundleArgs = @('--dir', $guiDir, 'tauri', 'bundle', '--bundles', 'nsis')
 $localBundleConfig = $null
 if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {

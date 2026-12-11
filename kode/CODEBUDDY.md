@@ -4,7 +4,7 @@
 
 > 2026-07 当前方向:`kode` 已从 TUI v0.1 切到 **独立 GUI 应用**。TUI 只保留 P0 bugfix,不要在旧 TUI UI 上加新功能。
 >
-> - 当前主线:`apps/gui` = Tauri 2 + xterm.js + Svelte 5
+> - 当前主线:`apps/gui` = xterm.js + Svelte 5,可由 Tauri 2 或 Electron shell 承载
 > - 共享核心:`crates/kode-core`
 > - 远端/手机协议:`crates/kode-bridge` + `apps/mobile`
 > - 共享记忆:`crates/kode-memory`
@@ -21,7 +21,7 @@
 
 1. **极致性能**:PTY 字节路径要合并/节流,避免高频 IPC 或无意义重绘。
 2. **零渲染问题**:不能丢字符、破坏颜色/光标/alt-screen,不能让子 TUI 黑屏。
-3. **macOS 优先**:Windows 不承诺。
+3. **桌面兼容性**:macOS + Windows 的 Electron 构建/发布与 Tauri 兼容性检查必须通过;平台专属原生功能按系统支持范围实现。
 4. **文件可维护性**:单个源码/文档文件尽量保持 2000 行以内;逼近上限时按职责拆分。
 
 ## 当前结构
@@ -30,6 +30,7 @@
 kode/
 ├── crates/
 │   ├── kode-core/       PTY、Session、Config、cost、model alias、CoreEvent
+│   ├── kode-engine/     与桌面 shell 无关的服务、扩展宿主、本地 desktop RPC
 │   ├── kode-protocol/   kode.json/v1 唯一协议源码:L1 信封/握手/control、L2 状态机/游标、Schema 基线守卫
 │   ├── kode-bridge/     纯 axum HTTP/WS bridge、协议路由、语义事件解析、headless bridge bin
 │   ├── kode-sync-server/中心化 session 镜像、一次性绑定、在线命令路由
@@ -38,7 +39,8 @@ kode/
 │   ├── kode-memory/     shared memory store、MCP server、CLI、hooks、git sync
 │   └── kode-tui/        legacy TUI,已冻结,只修 P0
 ├── apps/
-│   ├── gui/             当前桌面主线:Tauri 2 后端 + Svelte 5/xterm.js 前端
+│   ├── gui/             共用 Svelte 5/xterm.js 前端 + Tauri 原生适配层
+│   ├── shell-electron/  Electron 原生适配层(Chromium / WebContentsView)
 │   ├── mobile/          Flutter 手机/桌面伴侣
 │   └── specops/         TypeScript/Bun SpecOps sidecar + Web console
 ├── packages/
@@ -48,7 +50,7 @@ kode/
 └── .specops/specs/      roadmap、协议、memory、SpecOps 规范
 ```
 
-Cargo workspace 只包含 Rust crate 和 `apps/gui/src-tauri`。`apps/mobile`、`apps/specops` 是独立 Flutter / pnpm 项目。
+Cargo workspace 只包含 Rust crate 和 `apps/gui/src-tauri`。Electron shell 通过 `kode desktop-engine` 连接同一 Rust engine；[架构和运行方式](docs/arch/desktop-shell.md)。`apps/mobile`、`apps/specops` 是独立 Flutter / pnpm 项目。
 
 ## JSON 协议栈规范(`kode.json/v1`)
 
@@ -66,12 +68,12 @@ Cargo workspace 只包含 Rust crate 和 `apps/gui/src-tauri`。`apps/mobile`、
 - `crates/kode-core/src/pty/`:portable-pty spawn/read/kill。
 - `crates/kode-bridge/src/lib.rs`:headless HTTP/WS bridge 的共享 router/context。
 - `crates/kode-bridge/src/semantic.rs`:codebuddy/claude jsonl → message/tool_use/ask/plan 等语义事件。Codex 语义解析目前仍是空实现。
-- `apps/gui/src-tauri/src/lib.rs`:Tauri 后端入口,注册 commands、启动 bridge、memory、hook relay、SpecOps。
-- `apps/gui/src-tauri/src/state.rs`:GUI AppState、CoreEvent 路由、PTY 字节 coalesce、transport 注册。
-- `apps/gui/src-tauri/src/transport/`:local/remote session transport。
-- `apps/gui/src-tauri/src/backend_admin.rs`:Manage backends 写盘,用 `toml_edit` 保留用户注释。
-- `apps/gui/src-tauri/src/memory*.rs`:GUI memory 审核/搜索/MCP setup。
-- `apps/gui/src/lib/`:Svelte 组件和 IPC glue。
+- `apps/gui/src-tauri/src/lib.rs`:Tauri 原生窗口、命令转发和 engine 初始化。
+- `crates/kode-engine/src/state.rs`:GUI AppState、CoreEvent 路由、PTY 字节 coalesce、transport 注册。
+- `crates/kode-engine/src/transport/`:local/remote session transport。
+- `crates/kode-engine/src/backend_admin.rs`:Manage backends 写盘,用 `toml_edit` 保留用户注释。
+- `crates/kode-engine/src/memory*.rs`:GUI memory 审核/搜索/MCP setup。
+- `apps/gui/src/lib/`:Svelte 组件和 IPC glue(`host_bridge.ts` 是唯一 shell 抽象)。
 - `docs/DESIGN.md` / `docs/UX-CONTRACT.md`:GUI 视觉意图与行为契约。
 
 ## Backend 规则
@@ -141,19 +143,19 @@ Codex 的会话展示名优先读取 `~/.codex/state_5.sqlite` 中对应 `thread
 - `crates/kode-bridge` 是可独立运行的 headless bridge,默认端口 `47870`。
 - GUI 内也启动同协议 bridge,共享 sessions/bus/token。
 - `apps/mobile` 通过中心服务看 session、历史、输入、状态,不再发现 LAN bridge 或读取桌面永久 token。
-- `apps/gui/src-tauri/src/cloud_sync.rs` 只建立出站 WSS;未扫码绑定时中心服务不接受 session 上传。
-- Phase 11 已有 remote endpoint / SSH tunnel / remote workspace 支持;优先走 `apps/gui/src-tauri/src/transport/remote.rs` 和 `endpoints.rs`。
+- `crates/kode-engine/src/cloud_sync.rs` 只建立出站 WSS;未扫码绑定时中心服务不接受 session 上传。
+- Phase 11 已有 remote endpoint / SSH tunnel / remote workspace 支持;优先走 `crates/kode-engine/src/transport/remote.rs` 和 `endpoints.rs`。
 
 ## SpecOps
 
 - 入口:`apps/specops`
-- GUI 通过 `apps/gui/src-tauri/src/specops.rs` 管理 sidecar。
+- GUI 通过 `crates/kode-engine/src/specops.rs` 管理 sidecar。
 - 相关规范在 `.specops/specs/specops-*.md`。
 - SpecOps Run 的隔离原则:在平台缓存目录独立 git worktree 执行,绑定 immutable base commit,不要直接污染用户主工作区。
 
 ## 常用命令
 
-优先用根目录 `./run.sh`。它会自动回到仓库根目录执行,并统一处理 Node 版本、pnpm 依赖、SpecOps sidecar 构建、Tauri resource、macOS 签名降级等细节。直接手敲 `cargo` / `pnpm tauri` 只适合排查脚本本身。
+优先用根目录 `./run.sh`。它会自动回到仓库根目录执行,并统一处理 Node 版本、pnpm 依赖、SpecOps sidecar 构建、Electron/Tauri resource、macOS 签名降级等细节。直接手敲 `cargo` / `pnpm tauri` 只适合排查脚本本身。
 
 ```bash
 # 查看脚本支持的全部入口
@@ -167,8 +169,11 @@ KODE_CWD=/path/to/project ./run.sh dev
 # 只重打前端 dist;已运行 .app 需要 quit + 重启或 ./run.sh open
 ./run.sh fe
 
-# macOS 打包 release .app + .dmg。无 Developer ID 证书时自动 ad-hoc 签名。
+# 默认 Electron release .app + DMG/ZIP，无 Developer ID 时 ad-hoc 签名。
 ./run.sh app
+# 快速本地测试或显式 Tauri 打包
+KODE_ELECTRON_PACKAGE_PROFILE=dev ./run.sh electron-package
+./run.sh tauri-app
 
 # 打开已打好的 bundle,会先 kill 旧实例
 ./run.sh open
@@ -209,13 +214,12 @@ flutter test
 
 打包注意事项:
 
-- `./run.sh app` 会先删除固定 DMG 路径,避免打包失败后误装上一次遗留的旧 DMG。
-- `apps/gui/src-tauri/resources/kode-remote-memory-bridge-linux-musl.tar.gz` 不存在时,脚本会跳过该 resource 继续打包;需要带上远端 memory bridge 时先跑 `bash deploy/build-remote-memory-bridge.sh --musl`。
-- 自助 SSH 云同步与远端桥接部署统一复用 `apps/gui/src-tauri/resources/kode-remote-memory-bridge-linux-musl.tar.gz`（内含统一 `bin/kode`）；发布前先跑 `bash deploy/build-remote-memory-bridge.sh --musl`，把 x86_64 Linux 静态包嵌入 App。缺少该包时 GUI 仍可连接已有服务，但不能执行自动部署。
-- 没有 Developer ID 证书的机器会自动走 ad-hoc 签名,默认仍生成 DMG。显式设置 `KODE_FORCE_DMG=0` 可仅生成 .app。
-- `./run.sh app` 优先使用 `TAURI_SIGNING_PRIVATE_KEY`,未设置时自动读取 `.tauri/kode-updater.key`;加密私钥还需提供 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。缺少密钥会在编译前报错。
-- GitHub Release 的应用内更新包使用独立的 Tauri minisign 密钥。公钥固化在 `tauri.conf.json`;私钥只保存在本机忽略目录 `.tauri/kode-updater.key`,并必须备份到安全的密码管理器后配置为仓库 Secret `TAURI_SIGNING_PRIVATE_KEY`。若未来改用带密码的私钥,同时配置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。丢失私钥会导致已安装版本无法再接受更新。
-- 推送 `v*` tag 时,Release workflow 会把 tag 写入 Cargo、GUI package 和 Tauri bundle 版本,为 arm64 / x86_64 生成签名更新包与 `latest.json`。不要手工上传未签名包覆盖这些资产。
+- `./run.sh app` 默认 Electron，产物位于 `target/electron-app/Kode-darwin-{arm64,x64}/Kode.app` 和 `target/electron-release/`；`./run.sh tauri-app` 保留原 Tauri 打包入口。Windows 默认 `./run-windows.ps1` 为 Electron，`-Command tauri-package` 明确选择 Tauri。
+- 自助 SSH 云同步与远端桥接部署仍复用 `apps/gui/src-tauri/resources/kode-remote-memory-bridge-linux-musl.tar.gz`（内含统一 `bin/kode`）；`./run.sh app` 和正式 Release 包含该资源。缺少资源时 GUI 仍可连接已有服务，但不能执行自动部署；快速 `electron-package` 可只打本地 App。
+- 远端 CI 的桌面安装产物全部由 Electron 出包，Release 支持 macOS arm64/x64 与 Windows x64。Tauri 仅保留本地可切换构建和 macOS/Windows 兼容性检查。
+- macOS Release 在配置 Developer ID 和完整 notarization credentials 时签名、公证，否则明确生成 ad-hoc 本地使用包。Electron 暂无自动 updater，新 Release 不发布 Tauri 的 `latest.json` 或签名更新包。
+- 显式 `./run.sh tauri-app` 优先使用 `TAURI_SIGNING_PRIVATE_KEY`，未设置时读取 `.tauri/kode-updater.key`；加密私钥还需 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。该签名路径仅用于 Tauri，不是 Electron Release 的前置条件。
+- 推送 `v*` tag 时，Release workflow 统一更新 Cargo、GUI、Tauri、Electron package 与 lockfile 版本。详细说明见 [desktop-shell.md](docs/arch/desktop-shell.md)。
 - `./run.sh dev` 会先构建 `apps/specops` 开发产物,确保 GUI 内嵌 SpecOps sidecar 可用。
 
 ## 修改前检查

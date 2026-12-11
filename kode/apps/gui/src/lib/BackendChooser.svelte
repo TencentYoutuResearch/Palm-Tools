@@ -35,7 +35,7 @@
   import { rememberBypass, rememberedBypass } from './project_permission'
   import { rememberedSelection, rememberSelection, sameEndpoint } from './chooser_preferences'
   import { onMount, onDestroy } from 'svelte'
-  import { open } from '@tauri-apps/plugin-dialog'
+  import { open } from './host_bridge.ts'
   import RemoteCwdPicker from './RemoteCwdPicker.svelte'
   import Combobox from './Combobox.svelte'
   import BackendIcon from './BackendIcon.svelte'

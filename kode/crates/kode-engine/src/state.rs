@@ -15,7 +15,7 @@ use kode_core::{
     config::Config, session::Session, CoreEvent, EndpointId, SessionId, SessionTransport,
 };
 use parking_lot::Mutex;
-use tauri::{ipc::Channel, AppHandle, Emitter};
+use crate::host::{Channel, AppHandle};
 use tokio::sync::{mpsc, Notify};
 
 use crate::bridge::ctx::BridgeCtx;
@@ -200,7 +200,7 @@ impl AppState {
         );
         // 后台任务:订阅 bus,把"需要用户操作"的事件 (ask_user_question / plan_proposed)
         // 转发到桌面 webview 触发 sidebar tab 动效。
-        tauri::async_runtime::spawn(kode_bridge::session_naming::observe(&protocol_ctx));
+        crate::runtime::spawn(kode_bridge::session_naming::observe(&protocol_ctx));
         spawn_attention_forwarder(
             app,
             Arc::clone(&bus),
@@ -242,7 +242,7 @@ impl AppState {
 }
 
 #[cfg(test)]
-pub(crate) fn build_test_ctx(config: Config, token: String) -> Arc<BridgeCtx> {
+pub fn build_test_ctx(config: Config, token: String) -> Arc<BridgeCtx> {
     let (core_tx, core_rx) = mpsc::unbounded_channel::<CoreEvent>();
     let byte_buffers = Arc::new(Mutex::new(HashMap::new()));
     let sessions: Arc<Mutex<HashMap<SessionId, Session>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -480,7 +480,7 @@ fn spawn_event_router(
         }
     };
     if has_app {
-        tauri::async_runtime::spawn(task);
+        crate::runtime::spawn(task);
     } else {
         tokio::spawn(task);
     }
@@ -617,7 +617,7 @@ fn spawn_coalesce_loop(
     byte_buffers: Arc<Mutex<HashMap<SessionId, SessionByteBuffer>>>,
     bytes_ready: Arc<Notify>,
 ) {
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         loop {
             bytes_ready.notified().await;
             tokio::time::sleep(Duration::from_millis(COALESCE_TICK_MS)).await;
@@ -905,9 +905,9 @@ fn spawn_prompt_scan_loop(
             }
         }
     };
-    // 用 tauri::async_runtime::spawn — 跟其它后台 task 一样,setup 钩子里没有
+    // 用 crate::runtime::spawn — 跟其它后台 task 一样,setup 钩子里没有
     // tokio current-thread runtime,直接 tokio::spawn 会 panic("there is no reactor running")
-    tauri::async_runtime::spawn(task);
+    crate::runtime::spawn(task);
 }
 
 /// 订阅 BridgeBus,把"需要用户操作"的事件转发到桌面 webview。
@@ -936,7 +936,7 @@ fn spawn_attention_forwarder(
     prompt_states: Arc<Mutex<HashMap<SessionId, PromptState>>>,
     sessions: Arc<Mutex<HashMap<SessionId, Session>>>,
 ) {
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         let mut rx = bus.subscribe();
         loop {
             match rx.recv().await {

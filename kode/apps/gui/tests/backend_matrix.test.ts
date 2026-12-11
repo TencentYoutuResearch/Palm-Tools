@@ -27,7 +27,7 @@ const BACKEND_KEYS = [
 ]
 
 const adminSource = await readFile(
-  new URL('../src-tauri/src/backend_admin.rs', import.meta.url),
+  new URL('../../../crates/kode-engine/src/backend_admin.rs', import.meta.url),
   'utf8',
 )
 const appSource = await readFile(new URL('../src/App.svelte', import.meta.url), 'utf8')

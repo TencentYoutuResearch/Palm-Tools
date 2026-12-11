@@ -6,7 +6,7 @@ use std::time::Duration;
 
 /// Create/upgrade a shared workbench through `/api/v1/hosts/deploy`.
 /// Returns the canonical node_id (same value the GUI exposes as endpoint id).
-pub(crate) async fn pair(
+pub async fn pair(
     _client: &reqwest::Client,
     _base: &str,
     _token: &str,

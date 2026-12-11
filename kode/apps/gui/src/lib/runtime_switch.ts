@@ -11,7 +11,7 @@
  * stays where it is and follows once its turn ends.
  */
 import { get, writable } from 'svelte/store'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from './host_bridge.ts'
 import { diag, diagError, flushDiag } from './diagnostics'
 import { ENDPOINT_LOCAL, extensionIpc, ipc, type PersistedTab, type SessionId } from './ipc'
 import { activeId, adoptColdTab, closeTab, mountedIds, newTab, selectTab, syncSharedSessions, tabs, type TabInfo } from './sessions'

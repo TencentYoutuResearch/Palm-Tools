@@ -3,8 +3,8 @@
    * CLI/model token 灵动岛。聚合本机与已连接 bridge 的历史。
    */
   import { onMount, onDestroy } from 'svelte'
-  import { cursorPosition, getCurrentWindow } from '@tauri-apps/api/window'
-  import type { UnlistenFn } from '@tauri-apps/api/event'
+  import { cursorPosition, getCurrentWindow } from './host_bridge.ts'
+  import type { UnlistenFn } from './host_bridge.ts'
   import { modelMonitorIpc, type ModelMonitorLayout } from './ipc'
   import { mountUsageIsland, nativeIslandStyle } from './desktop_usage_island'
   const panelWindowGutter = 14

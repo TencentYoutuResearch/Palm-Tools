@@ -324,7 +324,7 @@ fn specops_command() -> Result<Command, String> {
     // dependency and exercises the same discovery path as a release app.
     if cfg!(debug_assertions) && !is_app_bundle {
         let script =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../specops/dist/cli/main.js");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/specops/dist/cli/main.js");
         if script.is_file() {
             let mut command = Command::new("node").hide_console();
             command.arg(script);

@@ -2751,8 +2751,10 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "fix-path-env",
  "kode-bridge",
  "kode-core",
+ "kode-engine",
  "kode-memory",
  "kode-sync-server",
  "qrcode",
@@ -2787,7 +2789,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kode-gui"
+name = "kode-engine"
 version = "0.2.2-dev"
 dependencies = [
  "anyhow",
@@ -2796,9 +2798,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
- "core-graphics",
  "dirs 5.0.1",
- "fix-path-env",
  "futures-util",
  "image",
  "kode-bridge",
@@ -2814,14 +2814,6 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-os",
- "tauri-plugin-process",
- "tauri-plugin-single-instance",
- "tauri-plugin-updater",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.23.1",
@@ -2833,6 +2825,44 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "kode-gui"
+version = "0.2.2-dev"
+dependencies = [
+ "arboard",
+ "axum",
+ "base64 0.22.1",
+ "core-graphics",
+ "dirs 5.0.1",
+ "fix-path-env",
+ "futures-util",
+ "image",
+ "kode-bridge",
+ "kode-core",
+ "kode-engine",
+ "kode-protocol",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "parking_lot",
+ "reqwest 0.12.28",
+ "semver",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-os",
+ "tauri-plugin-process",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-updater",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.23.1",
+ "tracing",
+ "url",
 ]
 
 [[package]]
