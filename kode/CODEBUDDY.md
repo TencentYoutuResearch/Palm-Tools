@@ -4,7 +4,7 @@
 
 > 2026-07 当前方向:`kode` 已从 TUI v0.1 切到 **独立 GUI 应用**。TUI 只保留 P0 bugfix,不要在旧 TUI UI 上加新功能。
 >
-> - 当前主线:`apps/gui` = Tauri 2 + xterm.js + Svelte 5
+> - 当前主线:`apps/gui` = xterm.js + Svelte 5,可由 Tauri 2 或 Electron shell 承载
 > - 共享核心:`crates/kode-core`
 > - 远端/手机协议:`crates/kode-bridge` + `apps/mobile`
 > - 共享记忆:`crates/kode-memory`
@@ -30,6 +30,7 @@
 kode/
 ├── crates/
 │   ├── kode-core/       PTY、Session、Config、cost、model alias、CoreEvent
+│   ├── kode-engine/     与桌面 shell 无关的服务、扩展宿主、本地 desktop RPC
 │   ├── kode-protocol/   kode.json/v1 唯一协议源码:L1 信封/握手/control、L2 状态机/游标、Schema 基线守卫
 │   ├── kode-bridge/     纯 axum HTTP/WS bridge、协议路由、语义事件解析、headless bridge bin
 │   ├── kode-sync-server/中心化 session 镜像、一次性绑定、在线命令路由
@@ -38,7 +39,8 @@ kode/
 │   ├── kode-memory/     shared memory store、MCP server、CLI、hooks、git sync
 │   └── kode-tui/        legacy TUI,已冻结,只修 P0
 ├── apps/
-│   ├── gui/             当前桌面主线:Tauri 2 后端 + Svelte 5/xterm.js 前端
+│   ├── gui/             共用 Svelte 5/xterm.js 前端 + Tauri 原生适配层
+│   ├── shell-electron/  Electron 原生适配层(Chromium / WebContentsView)
 │   ├── mobile/          Flutter 手机/桌面伴侣
 │   └── specops/         TypeScript/Bun SpecOps sidecar + Web console
 ├── packages/
@@ -48,7 +50,7 @@ kode/
 └── .specops/specs/      roadmap、协议、memory、SpecOps 规范
 ```
 
-Cargo workspace 只包含 Rust crate 和 `apps/gui/src-tauri`。`apps/mobile`、`apps/specops` 是独立 Flutter / pnpm 项目。
+Cargo workspace 只包含 Rust crate 和 `apps/gui/src-tauri`。Electron shell 通过 `kode desktop-engine` 连接同一 Rust engine；[架构和运行方式](docs/arch/desktop-shell.md)。`apps/mobile`、`apps/specops` 是独立 Flutter / pnpm 项目。
 
 ## JSON 协议栈规范(`kode.json/v1`)
 
@@ -66,12 +68,12 @@ Cargo workspace 只包含 Rust crate 和 `apps/gui/src-tauri`。`apps/mobile`、
 - `crates/kode-core/src/pty/`:portable-pty spawn/read/kill。
 - `crates/kode-bridge/src/lib.rs`:headless HTTP/WS bridge 的共享 router/context。
 - `crates/kode-bridge/src/semantic.rs`:codebuddy/claude jsonl → message/tool_use/ask/plan 等语义事件。Codex 语义解析目前仍是空实现。
-- `apps/gui/src-tauri/src/lib.rs`:Tauri 后端入口,注册 commands、启动 bridge、memory、hook relay、SpecOps。
-- `apps/gui/src-tauri/src/state.rs`:GUI AppState、CoreEvent 路由、PTY 字节 coalesce、transport 注册。
-- `apps/gui/src-tauri/src/transport/`:local/remote session transport。
-- `apps/gui/src-tauri/src/backend_admin.rs`:Manage backends 写盘,用 `toml_edit` 保留用户注释。
-- `apps/gui/src-tauri/src/memory*.rs`:GUI memory 审核/搜索/MCP setup。
-- `apps/gui/src/lib/`:Svelte 组件和 IPC glue。
+- `apps/gui/src-tauri/src/lib.rs`:Tauri 原生窗口、命令转发和 engine 初始化。
+- `crates/kode-engine/src/state.rs`:GUI AppState、CoreEvent 路由、PTY 字节 coalesce、transport 注册。
+- `crates/kode-engine/src/transport/`:local/remote session transport。
+- `crates/kode-engine/src/backend_admin.rs`:Manage backends 写盘,用 `toml_edit` 保留用户注释。
+- `crates/kode-engine/src/memory*.rs`:GUI memory 审核/搜索/MCP setup。
+- `apps/gui/src/lib/`:Svelte 组件和 IPC glue(`host_bridge.ts` 是唯一 shell 抽象)。
 - `docs/DESIGN.md` / `docs/UX-CONTRACT.md`:GUI 视觉意图与行为契约。
 
 ## Backend 规则
@@ -141,13 +143,13 @@ Codex 的会话展示名优先读取 `~/.codex/state_5.sqlite` 中对应 `thread
 - `crates/kode-bridge` 是可独立运行的 headless bridge,默认端口 `47870`。
 - GUI 内也启动同协议 bridge,共享 sessions/bus/token。
 - `apps/mobile` 通过中心服务看 session、历史、输入、状态,不再发现 LAN bridge 或读取桌面永久 token。
-- `apps/gui/src-tauri/src/cloud_sync.rs` 只建立出站 WSS;未扫码绑定时中心服务不接受 session 上传。
-- Phase 11 已有 remote endpoint / SSH tunnel / remote workspace 支持;优先走 `apps/gui/src-tauri/src/transport/remote.rs` 和 `endpoints.rs`。
+- `crates/kode-engine/src/cloud_sync.rs` 只建立出站 WSS;未扫码绑定时中心服务不接受 session 上传。
+- Phase 11 已有 remote endpoint / SSH tunnel / remote workspace 支持;优先走 `crates/kode-engine/src/transport/remote.rs` 和 `endpoints.rs`。
 
 ## SpecOps
 
 - 入口:`apps/specops`
-- GUI 通过 `apps/gui/src-tauri/src/specops.rs` 管理 sidecar。
+- GUI 通过 `crates/kode-engine/src/specops.rs` 管理 sidecar。
 - 相关规范在 `.specops/specs/specops-*.md`。
 - SpecOps Run 的隔离原则:在平台缓存目录独立 git worktree 执行,绑定 immutable base commit,不要直接污染用户主工作区。
 

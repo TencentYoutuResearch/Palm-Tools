@@ -237,6 +237,21 @@ CMD="${1:-help}"
 shift || true
 
 case "$CMD" in
+  electron-build)
+    bash "$ROOT_DIR/apps/shell-electron/build.sh"
+    ;;
+  electron-dev)
+    export KODE_CWD="${1:-${KODE_CWD:-$INVOKE_PWD}}"
+    bash "$ROOT_DIR/apps/shell-electron/build.sh"
+    (cd "$ROOT_DIR/apps/shell-electron" && npm start)
+    ;;
+  electron)
+    export KODE_CWD="${1:-${KODE_CWD:-$INVOKE_PWD}}"
+    (cd "$ROOT_DIR/apps/shell-electron" && npm start)
+    ;;
+  electron-package)
+    bash "$ROOT_DIR/apps/shell-electron/build.sh" --package
+    ;;
   # ===========================================================
   # 开发循环
   # ===========================================================
@@ -460,6 +475,20 @@ case "$CMD" in
     sed -i.bak 's/"version": *"[^"]*"/"version": "'"$NEW_VERSION"'"/' "$GUI_DIR/package.json"
     rm -f "$GUI_DIR/package.json.bak"
     info "  apps/gui/package.json → $NEW_VERSION"
+    # Electron has the same app version and npm's root lock entry must agree.
+    node - "$ROOT_DIR/apps/shell-electron" "$NEW_VERSION" <<'NODE'
+const fs = require('node:fs')
+const path = require('node:path')
+const [dir, version] = process.argv.slice(2)
+for (const name of ['package.json', 'package-lock.json']) {
+  const file = path.join(dir, name)
+  const json = JSON.parse(fs.readFileSync(file, 'utf8'))
+  json.version = version
+  if (json.packages?.['']) json.packages[''].version = version
+  fs.writeFileSync(file, JSON.stringify(json, null, 2) + '\n')
+}
+NODE
+    info "  apps/shell-electron/package.json → $NEW_VERSION"
     # 3. Tauri config
     sed -i.bak 's/"version": *"[^"]*"/"version": "'"$NEW_VERSION"'"/' "$TAURI_DIR/tauri.conf.json"
     rm -f "$TAURI_DIR/tauri.conf.json.bak"
@@ -493,6 +522,10 @@ case "$CMD" in
   help|--help|-h|"")
     printf '%skode run.sh%s  — 仓库统一脚本入口 (Rust workspace + GUI + Tauri)\n\n' "$B" "$N"
     printf '%s开发循环%s\n' "$C" "$N"
+    printf '  %s./run.sh electron-build%s   Build Rust, GUI, and bundled DSH for Electron\n' "$G" "$N"
+    printf '  %s./run.sh electron-dev%s     Build and launch Electron\n' "$G" "$N"
+    printf '  %s./run.sh electron%s         Launch an existing Electron build\n' "$G" "$N"
+    printf '  %s./run.sh electron-package%s Package the Electron desktop application\n' "$G" "$N"
     printf '  %s./run.sh dev [cwd]%s     起 vite + tauri dev(HMR,最常用)\n' "$G" "$N"
     printf '                       %s└ cwd 默认 = 调用 run.sh 时的 PWD%s\n' "$D" "$N"
     printf '  %s./run.sh fe%s             只重打前端 dist/(快,需重启 .app)\n' "$G" "$N"

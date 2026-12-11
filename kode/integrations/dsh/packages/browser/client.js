@@ -378,6 +378,7 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
 
 // packages/browser/page-source.js
 function createBrowserPage(options) {
+  if (globalThis.kodeDesktop?.browser) return createNativeBrowserPage(options, globalThis.kodeDesktop.browser);
   const id = crypto.randomUUID(), listeners = /* @__PURE__ */ new Set();
   let snapshot = { target: void 0, address: "empty", loading: false, canGoBack: false, canGoForward: false, error: void 0, sandboxEnabled: void 0 };
   let ready = false, creating, disposed = false, host, root, image, input, stream, observer, size = { width: 800, height: 900, pixelRatio: Math.max(1, Math.min(2, globalThis.devicePixelRatio || 1)) }, revision = 0, inputChain = Promise.resolve(), inputQueue = [], drainingInput = false, navigationChain = Promise.resolve(), frameRequest, moveData, resizeTimer, densityQuery, densityListener, recovering, touch, frameViewport, feedback, feedbackTimer, composing = false;
@@ -759,6 +760,139 @@ function createBrowserPage(options) {
     if (ready) {
       void api("heartbeat").then(connect).catch((error) => error.code === "BROWSER_TAB_GONE" ? recoverPage() : failure(error));
     } else connect();
+    return detach;
+  } };
+  return { frame, presentation };
+}
+function createNativeBrowserPage(options, native) {
+  const id = crypto.randomUUID(), listeners = /* @__PURE__ */ new Set();
+  let snapshot = { target: void 0, address: "empty", loading: false, canGoBack: false, canGoForward: false, error: void 0, sandboxEnabled: true };
+  let host, disposed = false, created = false, chain = Promise.resolve(), revision = 0, frameRequest, observer, mutations, intersection, lastRect;
+  const publish = (patch) => {
+    snapshot = { ...snapshot, ...patch };
+    for (const listener of listeners) listener();
+  };
+  const failure = (error) => publish({ loading: false, error: { code: -1, description: error.message || String(error) } });
+  function update(value) {
+    if (!value || disposed) return;
+    if (value.focusAddress) {
+      host?.parentElement?.querySelector("input")?.focus();
+      return;
+    }
+    let target;
+    try {
+      const url = new URL(value.url);
+      if (["http:", "https:"].includes(url.protocol)) target = { kind: url.protocol === "https:" ? "https" : "http", url: url.href, title: value.title || url.hostname };
+    } catch {
+    }
+    publish({ target: target ?? snapshot.target, address: target ? "observed" : snapshot.address, loading: Boolean(value.loading), canGoBack: Boolean(value.canGoBack), canGoForward: Boolean(value.canGoForward), error: value.error ? { code: -1, description: value.error } : void 0 });
+    if (target) options.persist({ entries: [target], index: 0, request: { revision: ++revision, target }, navigation: { status: "known", revision }, failure: void 0 });
+  }
+  const stop = native.onState((value) => {
+    if (value.id === id) update(value);
+  });
+  const request = (action, data = {}) => native.request(action, { id, ...data });
+  function command(action, data = {}) {
+    chain = chain.catch(() => {
+    }).then(async () => {
+      if (!disposed && created) update(await request(action, data));
+    }).catch(failure);
+    return chain;
+  }
+  function measure() {
+    frameRequest = void 0;
+    if (!host || !created || disposed) return;
+    const r = host.getBoundingClientRect();
+    const visible = r.width > 0 && r.height > 0 && host.isConnected && !document.hidden && getComputedStyle(host).visibility !== "hidden" && host.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    const rect = visible ? { x: r.left, y: r.top, width: r.width, height: r.height } : null;
+    const key = JSON.stringify(rect);
+    if (key === lastRect) return;
+    lastRect = key;
+    void request(rect ? "bounds" : "hide", { rect }).catch(failure);
+  }
+  function schedule() {
+    if (frameRequest == null) frameRequest = requestAnimationFrame(measure);
+  }
+  function detach() {
+    observer?.disconnect();
+    mutations?.disconnect();
+    intersection?.disconnect();
+    window.removeEventListener("resize", schedule);
+    window.removeEventListener("scroll", schedule, true);
+    document.removeEventListener("visibilitychange", schedule);
+    if (frameRequest != null) cancelAnimationFrame(frameRequest);
+    frameRequest = void 0;
+    host = void 0;
+    lastRect = void 0;
+    if (created) void request("hide").catch(() => {
+    });
+  }
+  const frame = {
+    getSnapshot: () => snapshot,
+    // This native user-facing browser has no agent-control privileges.
+    get agentReady() {
+      return false;
+    },
+    agent() {
+      throw new Error("Agent control is unavailable for the native sidebar browser.");
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    loadUrl(target) {
+      publish({ target, address: "requested", loading: true, error: void 0 });
+      chain = chain.catch(() => {
+      }).then(async () => {
+        if (disposed) return;
+        if (!created) {
+          const value = await request("create", { url: target.url });
+          if (disposed) {
+            await request("close");
+            return;
+          }
+          created = true;
+          update(value);
+          schedule();
+        } else update(await request("navigate", { url: target.url }));
+      }).catch(failure);
+    },
+    goBack: () => {
+      void command("back");
+    },
+    goForward: () => {
+      void command("forward");
+    },
+    reload: () => {
+      if (created) void command("reload");
+      else if (snapshot.target) frame.loadUrl(snapshot.target);
+    },
+    async dispose() {
+      if (disposed) return;
+      disposed = true;
+      stop();
+      detach();
+      listeners.clear();
+      await chain.catch(() => {
+      });
+      if (created) await request("close").catch(() => {
+      });
+    }
+  };
+  const presentation = { mount(viewportId) {
+    detach();
+    host = document.getElementById(viewportId);
+    if (!host) throw new Error("\u6D4F\u89C8\u5668\u89C6\u56FE\u5C1A\u672A\u6302\u8F7D\u3002");
+    observer = new ResizeObserver(schedule);
+    observer.observe(host);
+    intersection = new IntersectionObserver(schedule);
+    intersection.observe(host);
+    mutations = new MutationObserver(schedule);
+    mutations.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "aria-hidden"] });
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, true);
+    document.addEventListener("visibilitychange", schedule);
+    schedule();
     return detach;
   } };
   return { frame, presentation };
