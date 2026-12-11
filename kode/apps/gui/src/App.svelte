@@ -117,7 +117,7 @@
   import { pushToast } from './lib/toast'
   import { extensionIpc, type ExtensionRect, type ExtensionViewAction } from './lib/ipc'
   import ExtensionViewPort from './lib/ExtensionViewPort.svelte'
-  import { autostartRuntimeHosts, extensionProgress, panelBadges, panelKey, panels, sessionViews, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
+  import { autostartRuntimeHosts, extensionProgress, extensions, panelBadges, panelKey, panels, sessionViews, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
   import { alignSharedTabs, alignWhenOnline, loadUiMode, migrationFailures, openInView, prepareViewRestore, movableToTui, movableToView, nativeKey, retryMigration, setUiMode, startModeWatch, switchProgress, uiMode, type SwitchProgress, type UiMode } from './lib/runtime_switch'
   import SwitchProgressOverlay from './lib/SwitchProgressOverlay.svelte'
   import SwitchFailureDialog from './lib/SwitchFailureDialog.svelte'
@@ -308,6 +308,7 @@
   function advanceBoot(step: number) {
     bootStep = step
     bootSessionProgress = ''
+    diag('info', 'dsh', 'boot step', { step })
   }
   let sessionStartError: string | null = $state(null)
 
@@ -2075,6 +2076,15 @@
       }
       // Before tabs come back: a Kode quit in dsh reopens straight in dsh.
       await loadUiMode()
+      // Kick the dsh backend before the remaining boot IPC chain. Rust starts
+      // it in a blocking task, so install validation and dsh's own boot can
+      // overlap with subscriptions, backends, endpoints and memory reads.
+      if ($uiMode === 'view') void (async () => {
+        const list = await extensionIpc.list().catch(() => [])
+        extensions.set(list)
+        const dsh = list.find((ext) => ext.enabled && ext.manifest?.contributes.sessionViews.some((v) => v.runtime === 'dsh'))
+        if (dsh) await extensionIpc.start(dsh.id).catch(() => {})
+      })()
       mql = window.matchMedia('(prefers-color-scheme: dark)')
       systemPrefersDark = mql.matches
       mql.addEventListener('change', onSystemThemeChange)

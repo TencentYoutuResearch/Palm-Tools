@@ -1,4 +1,5 @@
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { startupTrace } from './startup-trace.js'
 import { loginBlocksSelection } from './cli-access.js'
 import { admitHostRequest } from './host-admission.js'
 /** Owner-only Agent configuration API over dsh's existing authenticated Web carrier. */
@@ -12,6 +13,14 @@ import { resolveAdvertisedModel, resolveDefaultSelection } from './model-alias.j
 import { appendFastPreference, effectiveFast } from './model-fast.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
 const PATH = '/api/kode/agents'
+/** A cold native model probe may spawn a CLI that takes minutes on a loaded
+ *  host. The view only needs the cached catalog to render and send; probing
+ *  continues in the background and the client polls for it. */
+const COLD_MODEL_BUDGET_MS = 1200
+const presentModels = rows => rows.map(model => model.reasoning || !model.reasoningEfforts?.length ? model : {
+  ...model,
+  reasoning: { efforts: model.reasoningEfforts, ...(model.defaultReasoningEffort ? { defaultEffort: model.defaultReasoningEffort } : {}) },
+})
 const json = (res, status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
 export function registerAgentApi(ctx, service) {
   const streams = new Set(), historyEditor = new HistoryEditor(ctx)
@@ -237,14 +246,30 @@ export function registerAgentApi(ctx, service) {
               }
             } else {
               if (profiles.authorityNodeId && !binding) await requireProfileExecutable(profile, cwd)
-              models = await modelsFor(profile, catalog, modelHint)
+              const probe = modelsFor(profile, catalog, modelHint)
+              void probe.catch(() => {})
+              if (query.get('refresh') === '1') {
+                models = await probe
+              } else {
+                const settled = await Promise.race([
+                  probe.then(rows => ({ rows })).catch(error => ({ error: error.message })),
+                  new Promise(resolve => setTimeout(resolve, COLD_MODEL_BUDGET_MS)).then(() => ({ deferred: true })),
+                ])
+                if (settled.rows) models = settled.rows
+                else if (settled.error) modelError = settled.error
+                else {
+                  modelsPending = true
+                  models = presentModels(await adapter.warmModels?.(profileRoute(profile.id), profile, modelHint) ?? [])
+                  startupTrace('agent-directory models-deferred', { type: profile?.type ?? 'none', cached: models.length })
+                }
+              }
             }
           } else if (metadataOnly) {
             modelsPending = true
           }
         } catch (error) { modelError = error.message }
         const modelsMs = Math.round(performance.now()-modelStarted)
-        if (modelsMs >= 250) ctx.logger?.info?.('[kode-startup] agent-directory model-discovery ms=%d total_ms=%d type=%s', modelsMs, Math.round(performance.now()-started), profile?.type ?? 'none')
+        if (modelsMs >= 250) { startupTrace('agent-directory model-discovery', { ms: modelsMs, type: profile?.type ?? 'none', pending: Boolean(modelsPending) }); ctx.logger?.info?.('[kode-startup] agent-directory model-discovery ms=%d total_ms=%d type=%s', modelsMs, Math.round(performance.now()-started), profile?.type ?? 'none') }
         if (!binding && profile && !available(profile)) modelError = '所选 Agent 的执行插件未安装。'
         if (!binding && !profilesOnly && !probeModel && profile && models.length) {
           try { defaultModelSelection = resolveDefaultSelection(models, defaultPreference, profile.defaultModel) }
