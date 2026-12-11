@@ -109,7 +109,8 @@ try {
   // workbench service is asked to stop; retry the disposable profile cleanup.
   for (let attempt = 0; ; attempt++) {
     try { await rm(dir, { recursive: true, force: true }); break } catch (error) {
-      if (!['EBUSY', 'EPERM'].includes(error.code) || attempt >= 10) throw error
+      if (!['EBUSY', 'EPERM'].includes(error.code)) throw error
+      if (attempt >= 10) { console.warn('Smoke profile still locked, leaving it for the OS to clean up:', error.code); break }
       await new Promise(resolve => setTimeout(resolve, 200))
     }
   }
