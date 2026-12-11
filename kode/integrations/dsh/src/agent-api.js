@@ -15,8 +15,7 @@ import { readNativeSessionSummary } from './native-session-summary.js'
 const PATH = '/api/kode/agents'
 /** A cold native model probe may spawn a CLI that takes minutes on a loaded
  *  host. The view only needs the cached catalog to render and send; probing
- *  continues in the background and the client polls for it. */
-const COLD_MODEL_BUDGET_MS = 1200
+ *  is scheduled after the response and the client polls for the result. */
 const presentModels = rows => rows.map(model => model.reasoning || !model.reasoningEfforts?.length ? model : {
   ...model,
   reasoning: { efforts: model.reasoningEfforts, ...(model.defaultReasoningEffort ? { defaultEffort: model.defaultReasoningEffort } : {}) },
@@ -244,25 +243,25 @@ export function registerAgentApi(ctx, service) {
               } else {
                 modelsPending = true
               }
-            } else {
+            } else if (query.get('refresh') === '1' || configurationOnly) {
+              // Only explicit refresh / Agent settings wait for a probe.
               if (profiles.authorityNodeId && !binding) await requireProfileExecutable(profile, cwd)
-              const probe = modelsFor(profile, catalog, modelHint)
-              void probe.catch(() => {})
-              if (query.get('refresh') === '1') {
-                models = await probe
-              } else {
-                const settled = await Promise.race([
-                  probe.then(rows => ({ rows })).catch(error => ({ error: error.message })),
-                  new Promise(resolve => setTimeout(resolve, COLD_MODEL_BUDGET_MS)).then(() => ({ deferred: true })),
-                ])
-                if (settled.rows) models = settled.rows
-                else if (settled.error) modelError = settled.error
-                else {
-                  modelsPending = true
-                  models = presentModels(await adapter.warmModels?.(profileRoute(profile.id), profile, modelHint) ?? [])
-                  startupTrace('agent-directory models-deferred', { type: profile?.type ?? 'none', cached: models.length })
-                }
+              models = await modelsFor(profile, catalog, modelHint)
+            } else {
+              // Never start a native CLI on the request path. The cached
+              // catalog is enough to render and send; seed the probe after
+              // the response so a blocked event loop cannot hold this request.
+              const warm = await adapter.warmModels?.(profileRoute(profile.id), profile, modelHint)
+              models = presentModels(warm ?? [])
+              if (!models.length) {
+                modelsPending = true
+                startupTrace('agent-directory models-deferred', { type: profile?.type ?? 'none', cached: 0 })
               }
+              const timer = setTimeout(() => {
+                if (profiles.authorityNodeId && !binding) void requireProfileExecutable(profile, cwd).catch(() => {})
+                void modelsFor(profile, catalog, modelHint).catch(() => {})
+              }, 0)
+              timer.unref?.()
             }
           } else if (metadataOnly) {
             modelsPending = true

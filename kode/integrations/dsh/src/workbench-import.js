@@ -1,5 +1,6 @@
 import { readSessionList } from './session-list-read.js'
 import { startupTrace } from './startup-trace.js'
+import { scheduler } from 'node:timers/promises'
 import { readNativeSessionSummary } from './native-session-summary.js'
 import { freshImportIdentity, savedImportIdentity, syncOpenSessionTitle } from './saved-session-state.js'
 import { savedSessionProfile } from './saved-session-profile.js'
@@ -357,10 +358,15 @@ function fetchTranscript(client, tab, window = {}) {
 async function reloadNativeTurns(ctx, client, tab, id) {
   const factory = ctx.get('kodeNativeFactory')
   if (!factory?.appendHistory) return null
+  // A full CLI transcript can be tens of megabytes. Parsing and projecting it
+  // synchronously blocks every other request on this Host (avatars, roster,
+  // session directory), so bound the window and yield between stages.
+  const started = performance.now()
   try {
-    for (const tail of [undefined, 64 * 1024 * 1024]) {
-      const transcript = await fetchTranscript(client, tab, { limit: 1000, ...(tail ? { tail_bytes: tail } : {}) })
+    for (const tail of [undefined, 1024 * 1024]) {
+      const transcript = await fetchTranscript(client, tab, { limit: 200, ...(tail ? { tail_bytes: tail } : {}) })
       if (!transcript.available) return null
+      await scheduler.yield()
       let aligned = false
       const appended = await factory.appendHistory(id, events => {
         const delta = nativeDelta(transcript.timeline ?? [], events)
@@ -369,6 +375,8 @@ async function reloadNativeTurns(ctx, client, tab, id) {
         aligned = true
         return delta.rows.length ? buildHistorySeed({ timeline: delta.rows }, selection, { firstTurn: delta.lastTurn + 1 }) : null
       })
+      await scheduler.yield()
+      startupTrace('restore native-history', { ms: performance.now() - started, rows: (transcript.timeline ?? []).length, appended: appended ?? 0 })
       if (aligned) return { aligned, appended }
       if (!transcript.history_window?.truncated) break
     }

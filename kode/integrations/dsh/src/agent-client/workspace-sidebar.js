@@ -648,6 +648,21 @@
       window.addEventListener('kode-resume-session', resume)
       return () => { window.removeEventListener('kode-session-avatar', show); window.removeEventListener('kode-resume-session', resume) }
     }, [merged])
+    // A native transcript refresh can parse megabytes of history on the Host.
+    // Opening a restored conversation must not hold the composer inert while
+    // that runs: open the local record first, refresh history in the background.
+    const nativeRefreshes = new Map()
+    const refreshNativeLater = (hostId, sessionId) => {
+      const key = `${hostId}:${sessionId}`
+      if (nativeRefreshes.has(key)) return
+      const task = nativeSessionRequest(hostId, { input: { sessionId } })
+        .then(() => { void refreshWorkspaceDirectory() })
+        .catch(error => {
+          if (error.code !== 'KODE_SERVICE_UPDATE_REQUIRED') notify('暂时无法同步原生历史，已打开本地记录。', true)
+        })
+        .finally(() => nativeRefreshes.delete(key))
+      nativeRefreshes.set(key, task)
+    }
     const navigate = async (id, target) => {
       if (opening.current) return false
       opening.current = true
@@ -658,15 +673,7 @@
         let imported, historyNotice, historyWarning = false
         if (target.selection) imported = await nativeSessionRequest(id, { input: { selection: target.selection } })
         else if (target.sessionId?.startsWith('saved:')) imported = await projectCall({ action: 'import-saved', sessionId: target.sessionId })
-        else if (target.refreshNative) {
-          try { imported = await nativeSessionRequest(id, { input: { sessionId: target.sessionId } }) }
-          catch (error) {
-            if (error.code !== 'KODE_SERVICE_UPDATE_REQUIRED') {
-              historyNotice = '暂时无法同步原生历史，已打开本地记录。'
-              historyWarning = true
-            }
-          }
-        }
+        else if (target.refreshNative) refreshNativeLater(id, target.sessionId)
         if (imported) {
           id = imported.hostId ?? id
           const shared = imported.sharedSession

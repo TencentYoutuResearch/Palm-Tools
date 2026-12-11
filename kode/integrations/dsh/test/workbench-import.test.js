@@ -288,7 +288,7 @@ test('resume widens a truncated transcript and reopens one stored session withou
   assert.equal(opened.sessionId, h.id)
   assert.equal(opened.reloaded, true)
   assert.equal(repeated.historyPending, false)
-  assert.deepEqual(windows, [undefined, 64 * 1024 * 1024, undefined])
+  assert.deepEqual(windows, [undefined, 1024 * 1024, undefined])
   assert.deepEqual(stored.filter(row => row.type === 'user/message').map(row => row.data.content[0].text), ['before', 'after'])
   assert.deepEqual(h.calls.find(row => row[0] === 'rename'), ['rename', { sessionId: h.id, title: 'From CLI' }])
   assert.ok(!h.calls.some(row => ['session', 'seed'].includes(row[0])))

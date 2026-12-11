@@ -10,7 +10,7 @@ import { registerAgentApi } from '../src/agent-api.js'
 import { createTestSession } from './session-fixture.js'
 
 /** A cold native CLI probe that takes far longer than the startup budget. */
-async function harness() {
+async function harness({ cachedModels = true } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'kode-agent-startup-'))
   const profiles = await new AgentProfiles(join(root, 'profiles.json')).open([{ id: 'native', name: 'dsh', type: 'dsh' }])
   const selection = { provider: 'kode-agent-native', model: 'cached-model' }
@@ -30,7 +30,7 @@ async function harness() {
     profiles,
     adapter: {
       listModels: async () => { probes++; await new Promise(resolve => setTimeout(resolve, 3000)); return [{ id: 'fresh-model' }] },
-      warmModels: async () => cached,
+      warmModels: async () => cachedModels ? cached : null,
     },
   }
   registerAgentApi(ctx, service)
@@ -44,16 +44,30 @@ async function harness() {
   }
 }
 
-test('a cold model probe is bounded on the startup path and the cached catalog is returned', async () => {
+test('a cold model probe never runs on the startup request path', async () => {
   const h = await harness()
   try {
     const started = Date.now()
     const value = await h.get('?session_id=conversation')
-    assert.ok(Date.now() - started < 2500, `directory answered in ${Date.now() - started}ms`)
-    assert.equal(value.modelsPending, true, 'the probe continues in the background')
+    assert.ok(Date.now() - started < 500, `directory answered in ${Date.now() - started}ms`)
+    assert.equal(value.modelsPending, undefined, 'a cached catalog is complete')
     assert.equal(value.models[0].id, 'cached-model', 'the last known model is usable immediately')
     assert.equal(value.models[0].reasoning.efforts[0].id, 'medium')
-    assert.equal(h.probes(), 1)
+    for (let i = 0; i < 20 && h.probes() === 0; i++) await new Promise(resolve => setTimeout(resolve, 25))
+    assert.equal(h.probes(), 1, 'the probe seeds the catalog in the background')
+  } finally { h.close() }
+})
+
+test('without a cached catalog the directory answers immediately with modelsPending', async () => {
+  const h = await harness({ cachedModels: false })
+  try {
+    const started = Date.now()
+    const value = await h.get('?session_id=conversation')
+    assert.ok(Date.now() - started < 500, `directory answered in ${Date.now() - started}ms`)
+    assert.equal(value.modelsPending, true)
+    assert.deepEqual(value.models, [])
+    for (let i = 0; i < 20 && h.probes() === 0; i++) await new Promise(resolve => setTimeout(resolve, 25))
+    assert.equal(h.probes(), 1, 'the probe runs after the response')
   } finally { h.close() }
 })
 
