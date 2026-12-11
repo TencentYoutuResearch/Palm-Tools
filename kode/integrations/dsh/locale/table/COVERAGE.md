@@ -5,7 +5,7 @@
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
 - 字典收录源文案：**1933** 条（其中带占位符的模板 key 216 条）
-- 尚未收录的 UI 文案：**139** 条（出现 146 次）
+- 尚未收录的 UI 文案：**138** 条（出现 145 次）
 - 需人工判断的中文字符串：**129** 条（出现 130 次）
 - 其中仍是模板串（`${…}`）：**125** 条（出现 126 次）
 - 伙伴模板资产展示文案：**43** 条（未入字典 0 条）
@@ -34,7 +34,6 @@
 | src/agent-client/composer.js | 6 / 6 |
 | src/agent-client/attachment-previews.js | 2 / 3 |
 | src/agent-client/cli-access-ui.js | 2 / 2 |
-| src/agent-client/session-lifecycle-tree.js | 1 / 1 |
 | src/agent-client/workspace-sidebar.js | 1 / 1 |
 
 ## 未收录文案
@@ -186,10 +185,6 @@
 - `536`  · 离线
 - `536`  · 在线
 
-### src/agent-client/session-lifecycle-tree.js
-
-- `93` 已归档会话
-
 ### src/agent-client/session-panel.js
 
 - `27` 主对话
@@ -272,7 +267,7 @@
 | src/agent-client/session-appearance.js | 167 | ${bot.name} · ${backgroundOnly ? '生成头像背景' : '生成头像与背景'} |
 | src/agent-client/agent-appearance-and-model.js | 180 | ${bot.name} · 伙伴（${base.name}） |
 | src/agent-client/mentions.js | 316 | ${botCount} 伙伴 |
-| src/agent-client/workspace-sidebar.js | 981 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
+| src/agent-client/workspace-sidebar.js | 1012 | ${branch.ref.startsWith('refs/remotes/') ? '远端' : '本地'} · ${branch.commit.slice(0,8)} |
 | src/agent-client/subagents-pill.js | 127 | ${cliSubagentEntries.length} 个 Subagent |
 | src/agent-client/bots-page.js | 190 | ${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })} |
 | src/agent-client/remote-device-conversation.js | 178 | ${displayName} · 失败 |
@@ -284,7 +279,7 @@
 | src/agent-client/integration-hub.js | 398 | ${hostName ?? host ?? '本机'} 的 ${name} |
 | src/agent-client/cli-access-ui.js | 228 | ${hostName}（${host}） · SSH 主机 |
 | src/agent-client/cli-access-ui.js | 255 | ${info?.acceptsCallbackUrl ? '授权码或回调链接' : '授权码'}只提交到 ${hostName}，不会保存在 Kode 中。 |
-| src/agent-client/workspace-sidebar.js | 980 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
+| src/agent-client/workspace-sidebar.js | 1011 | ${info?.branch \|\| '分离的 HEAD'} · ${info?.commit?.slice(0,8) ?? ''} |
 | src/agent-client/cli-access-ui.js | 102 | ${intent === 'install' ? '安装' : '登录'} ${profile.name} |
 | src/agent-client/remote-device-conversation.js | 426 | ${labels[0]}并${stripShared(labels[1])} |
 | src/agent-client/integration-hub.js | 450 | ${name} 在各 Agent 的授权状态 |
@@ -308,7 +303,7 @@
 | src/agent-client/subagents-pill.js | 126 | ${runningSessions}/${sessionEntries.length} 子会话 |
 | src/agent-client/subagents-pill.js | 127 | ${runningSubagents}/${cliSubagentEntries.length} 个 Subagent 运行中 |
 | src/agent-client/agent-appearance-and-model.js | 65 | ${selected?.name ?? '默认图标'}的背景预览 |
-| src/agent-client/workspace-sidebar.js | 820 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
+| src/agent-client/workspace-sidebar.js | 851 | ${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible} |
 | src/agent-client/subagents-pill.js | 125 | ${sessionEntries.length} 个子会话 |
 | src/agent-client/subagents-pill.js | 126 | ${sessionEntries.length} 子会话 |
 | src/agent-client/agent-appearance-and-model.js | 100 | ${target?.profile?.name ?? 'Agent'} 默认外观 |
