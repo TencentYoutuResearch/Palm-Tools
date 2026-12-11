@@ -117,7 +117,7 @@
   import { pushToast } from './lib/toast'
   import { extensionIpc, type ExtensionRect, type ExtensionViewAction } from './lib/ipc'
   import ExtensionViewPort from './lib/ExtensionViewPort.svelte'
-  import { autostartRuntimeHosts, extensionProgress, panelBadges, panelKey, panels, sessionViews, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
+  import { autostartRuntimeHosts, extensionProgress, extensions, panelBadges, panelKey, panels, sessionViews, startExtensionWatch, viewForRuntime, type PanelTarget } from './lib/extensions'
   import { alignSharedTabs, alignWhenOnline, loadUiMode, migrationFailures, openInView, prepareViewRestore, movableToTui, movableToView, nativeKey, retryMigration, setUiMode, startModeWatch, switchProgress, uiMode, type SwitchProgress, type UiMode } from './lib/runtime_switch'
   import SwitchProgressOverlay from './lib/SwitchProgressOverlay.svelte'
   import SwitchFailureDialog from './lib/SwitchFailureDialog.svelte'
@@ -308,6 +308,7 @@
   function advanceBoot(step: number) {
     bootStep = step
     bootSessionProgress = ''
+    diag('info', 'dsh', 'boot step', { step })
   }
   let sessionStartError: string | null = $state(null)
 
@@ -2075,10 +2076,30 @@
       }
       // Before tabs come back: a Kode quit in dsh reopens straight in dsh.
       await loadUiMode()
+      // Kick the dsh backend before the remaining boot IPC chain. Rust starts
+      // it in a blocking task, so install validation and dsh's own boot can
+      // overlap with subscriptions, backends, endpoints and memory reads.
+      if ($uiMode === 'view') void (async () => {
+        const list = await extensionIpc.list().catch(() => [])
+        extensions.set(list)
+        const dsh = list.find((ext) => ext.enabled && ext.manifest?.contributes.sessionViews.some((v) => v.runtime === 'dsh'))
+        if (dsh) await extensionIpc.start(dsh.id).catch(() => {})
+      })()
       mql = window.matchMedia('(prefers-color-scheme: dark)')
       systemPrefersDark = mql.matches
       mql.addEventListener('change', onSystemThemeChange)
       advanceBoot(1)
+      // The view's backend install + boot is the longest cold-start path.
+      // Start it here so it runs alongside the remaining boot steps instead
+      // of after them, and let the view page come up before restored
+      // conversations are probed or imported (84 saved tabs can take minutes).
+      await startExtensionWatch(onExtensionViewAction)
+      const viewRestore = $uiMode === 'view'
+        ? prepareViewRestore((detail) => {
+            switchFailure = { reason: 'error', message: detail }
+            pushToast({ severity: 'error', title: tr('extensions.switch.failed'), detail, durationMs: 10_000 })
+          }).catch((e) => { console.warn('view runtime restore failed:', e); return null })
+        : null
       await syncScreenshotShortcutRegistration()
       screenshotSettingsUnlisten = onScreenshotSettingsChanged((detail) => {
         screenshotSettings = detail
@@ -2156,44 +2177,46 @@
         // 无持久化或失败 — 静默,Browse 自带空默认
       }
       advanceBoot(6)
-      await startExtensionWatch(onExtensionViewAction)
       const persisted = await ipc.getPersistedTabs()
-      // Reopening in the view: its runtime comes up first, so conversations
-      // open there directly instead of as terminals that then move over.
-      const viewBackends = $uiMode === 'view'
-        ? await prepareViewRestore((detail) => {
-            switchFailure = { reason: 'error', message: detail }
-            pushToast({ severity: 'error', title: tr('extensions.switch.failed'), detail, durationMs: 10_000 })
-          })
-        : null
-      if (persisted && !viewBackends) autostartRuntimeHosts(persisted)
-      if (persisted && persisted.length > 0) {
-        const localRestoredIds: SessionId[] = []
-        await restoreTabs(persisted, (tab) => {
-          if (!tab.endpointId || tab.endpointId.kind === 'local') localRestoredIds.push(tab.id)
-        }, (progress) => {
-          bootSessionProgress = tr('app.startup.sessionProgress', {
-            current: progress.current, total: progress.total, name: progress.name,
-          })
-        }, viewBackends ? { backends: viewBackends, open: openInView } : undefined)
-        bootWaitingIds = localRestoredIds
-        advanceBoot(7)
-        await waitForRestoredTabsReady(localRestoredIds)
-      }
-      // One open list for both modes: runtime sessions the saved list does not
-      // have (closed while the other mode was in front) are closed too.
-      // An empty list may only be an unreadable state file; never close
-      // everything because of it.
-      if (persisted?.length && viewBackends) {
-        await alignSharedTabs(persisted)
-        setSharedPersistEnabled(true)
-      } else if (persisted?.some((tab) => tab.transport_kind === 'runtime')) {
-        alignWhenOnline(persisted, () => setSharedPersistEnabled(true))
-      } else {
-        setSharedPersistEnabled(true)
-      }
-      // After restore: restored tabs follow the session view mode too.
-      startModeWatch(migrationFailed)
+      // Restoring saved conversations is background work: transcript probes,
+      // runtime imports and open-list alignment must not hold the view page
+      // (and its composer) behind the cold workbench service.
+      void (async () => {
+        const viewBackends = viewRestore ? await viewRestore.catch(() => null) : null
+        // Saved conversations can involve dozens of transcript probes and
+        // runtime imports. Let the view page (and its composer) come up first.
+        if (viewBackends) for (let waited = 0; waited < 30_000 && extPhase === 'starting'; waited += 100) {
+          await new Promise(resolve => setTimeout(resolve, 100))
+        }
+        if (persisted && !viewBackends) autostartRuntimeHosts(persisted)
+        if (persisted && persisted.length > 0) {
+          const localRestoredIds: SessionId[] = []
+          await restoreTabs(persisted, (tab) => {
+            if (!tab.endpointId || tab.endpointId.kind === 'local') localRestoredIds.push(tab.id)
+          }, (progress) => {
+            bootSessionProgress = tr('app.startup.sessionProgress', {
+              current: progress.current, total: progress.total, name: progress.name,
+            })
+          }, viewBackends ? { backends: viewBackends, open: openInView } : undefined)
+          bootWaitingIds = localRestoredIds
+          advanceBoot(7)
+          await waitForRestoredTabsReady(localRestoredIds)
+        }
+        // One open list for both modes: runtime sessions the saved list does not
+        // have (closed while the other mode was in front) are closed too.
+        // An empty list may only be an unreadable state file; never close
+        // everything because of it.
+        if (persisted?.length && viewBackends) {
+          await alignSharedTabs(persisted)
+          setSharedPersistEnabled(true)
+        } else if (persisted?.some((tab) => tab.transport_kind === 'runtime')) {
+          alignWhenOnline(persisted, () => setSharedPersistEnabled(true))
+        } else {
+          setSharedPersistEnabled(true)
+        }
+        // After restore: restored tabs follow the session view mode too.
+        startModeWatch(migrationFailed)
+      })().catch((e) => console.warn('background session restore failed:', e))
       // Reopening in the view: cover Kode until the view is up.
       if ($uiMode === 'view') coverModeSwitch('view')
       // 没有上次状态时再展示 BackendChooser；恢复不需要额外确认。

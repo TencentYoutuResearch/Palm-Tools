@@ -138,7 +138,10 @@ test('Agent configuration API admits only the dsh owner and preserves identity w
     assert.equal(selected.at(-1).model, 'fixture', 'select an advertised model instead of a synthetic CLI default')
     assert.equal(selected.at(-1).reasoningEffort,'high','an unbound draft inherits configured defaults even when the global provider already matches')
     assert.equal(fastEvents().at(-1).fast,true)
+    // The startup path serves the cached catalog; it never probes the CLI.
+    service.adapter.warmModels = async () => [{ id: 'fixture', reasoningEfforts: [{ id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }], defaultReasoningEffort: 'medium', fastCapability: { transport: 'config-option', defaultEnabled: false } }]
     const catalog = await (await request()).json()
+    assert.equal(catalog.modelsPending, undefined)
     assert.deepEqual(catalog.models.map(m => m.id), ['fixture'])
     assert.equal((await request({ action: 'select', profileId: two.profile.id, sessionId: agent.id, model: 'nonexistent' })).status, 400)
     assert.equal(catalog.canChangeAgent, true, 'official sessions ignore Kode turn boundaries')

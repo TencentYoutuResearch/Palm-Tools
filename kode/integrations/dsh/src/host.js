@@ -1,4 +1,6 @@
 import { createDeliveryTracker, deliveryInputId, DeliveryEvidenceUnavailable } from './delivery-tracker.js'
+import { startupTrace } from './startup-trace.js'
+import { armStartupPriority } from './startup-priority.js'
 /** Kode Host integration: durable backend messaging and independently owned native Agent execution. */
 import { eventPage, isKodeNotice, messagePage, messageTitleParameter, relayInput, replyMessageTitle, sessionAssignmentTitle } from './message-pages.js'
 import { retainClientBatches } from './client-asset-retention.js'
@@ -57,6 +59,13 @@ const output = {
 }
 
 export async function apply(ctx, config = {}) {
+  startupTrace('host apply-start')
+  armStartupPriority()
+  // Service activation is the cold-start dependency chain: a pending entry
+  // here also delays the first /api/kode/bots view.
+  if (ctx.inject) for (const service of ['storageDomain', 'sessionPersistence', 'sessionProjections', 'sessionController', 'workspaceRegistry', 'kodeAgents', 'webServer']) {
+    ctx.inject([service], () => startupTrace(`service ${service}`))
+  }
   ctx.inject?.(['clientModules'], scope => retainClientBatches(scope.clientModules))
   ctx.inject?.(['configEditor'], scope => scope.effect(() => installConfigEditorCompat(scope.configEditor), 'kode.config-editor-compat'))
   installNativeStartupBarrier(ctx)
@@ -647,7 +656,15 @@ export async function apply(ctx, config = {}) {
   if (runtimeConfig.agentRuntime !== false && ctx.inject) ctx.inject(['llm', 'sessionProjections'], async runtimeCtx => {
     const service = await installAgentRuntime(runtimeCtx, { ...runtimeConfig, backendClient: admin, agentProfilesFile: runtimeConfig.agentProfilesFile ?? join(dirname(stateFile), `agents-${node.node_id}.json`), ...(runtimeConfig.sharedBackendState ? { modelCatalogCacheFile: join(stateDir, 'dsh-model-catalog-cache.json') } : {}) }).catch(error => { console.error('Kode Agent runtime initialization failed:', error.stack); throw error })
     const hub = new ExtensionHub(admin)
-    service.adapter.extensionRevision = async () => (await hub.read()).revision
+    // The hub revision only changes when native plugins are toggled; reading
+    // the workbench document on every model-catalog lookup adds a serial
+    // dependency to the startup path and churns the catalog cache key.
+    let revision = { value: 0, at: 0 }
+    service.adapter.extensionRevision = async () => {
+      if (Date.now() - revision.at < 5000) return revision.value
+      revision = { value: (await hub.read()).revision, at: Date.now() }
+      return revision.value
+    }
     const resolveProfile = service.adapter.resolveProfile
     service.adapter.resolveProfile = async (profile, agent) => hub.nativeProfile(await resolveProfile(profile, agent))
     runtimeReady = true

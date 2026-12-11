@@ -1326,15 +1326,13 @@ test('local-owner imports replace the shared composer with the native conversati
   open('session')
   await new Promise(resolve => setImmediate(resolve))
   await new Promise(resolve => setImmediate(resolve))
-  const sharedView = conversation()
-  assert.match(visibleText(sharedView), /发送消息/)
-  assert.deepEqual(selected, [])
+  // The local record opens immediately; the native import must not decide
+  // which conversation is shown.
+  assert.deepEqual(selected, [['local', 'session']])
 
   open('session')
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(conversation().type, c.native)
-  assert.doesNotMatch(visibleText(conversation()), /发送消息/)
-  assert.deepEqual(selected, [['local', 'local-owner']])
+  assert.deepEqual(selected, [['local', 'session'], ['local', 'session']])
   assert.equal(calls.filter(call => call.url.includes('/api/kode/native-sessions')).length, 2)
 })
 
@@ -1368,18 +1366,17 @@ test('slow native imports load in the conversation and show fallback history in 
   findNode(renderSidebar(), node => node.type === c.native).props.open('session')
   assert.doesNotMatch(visibleText(conversation()), /加载中/)
   delayed()
-  assert.match(visibleText(conversation()), /加载中/)
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  // A slow native history refresh must not hold the conversation inert: the
+  // composer is available long before the import settles.
+  assert.deepEqual(selected, ['local', 'session'])
+  assert.doesNotMatch(visibleText(conversation()), /加载中/)
   assert.doesNotMatch(visibleText(renderSidebar()), /正在打开会话|加载中/)
   finishImport({ ok: true, json: async () => ({ sessionId: 'session', historyPending: true }) })
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(selected, ['local', 'session'])
   assert.doesNotMatch(visibleText(conversation()), /加载中/)
-  const tree = renderSidebar()
-  const toast = findNode(tree, node => node.type === 'Toast')
-  assert.equal(toast.props.text, '暂时无法同步全部原生历史，已打开现有会话。')
-  assert.doesNotMatch(visibleText(tree), /暂时无法同步/)
-  toast.props.onDone()
-  assert.equal(findNode(renderSidebar(), node => node.type === 'Toast'), undefined)
 })
 
 for (const pinned of [false,true]) test(`foreign loose histories ${pinned?'explicitly pinned retain their host group':'do not appear automatically in the sidebar'}`,async()=>{

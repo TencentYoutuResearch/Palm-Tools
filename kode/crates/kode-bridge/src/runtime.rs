@@ -104,6 +104,18 @@ impl std::fmt::Display for ResolveTargetError {
 /// Longest a host may hold one claim open.
 pub const MAX_CLAIM_WAIT: Duration = Duration::from_secs(25);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Streaming fragments and unbounded tool output made `runtime_events` the
+/// dominant startup cost (a 1.1GB DB on one Host). Keep live delivery intact,
+/// but bound what is persisted for replay.
+const RUNTIME_OUTPUT_LIMIT: usize = 64 * 1024;
+const RECENT_TURN_WINDOW_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+fn bounded_runtime_payload(payload: &mut Value) {
+    let Some(output) = payload.get("output").and_then(Value::as_str) else { return };
+    if output.len() <= RUNTIME_OUTPUT_LIMIT { return }
+    let mut end = RUNTIME_OUTPUT_LIMIT;
+    while !output.is_char_boundary(end) { end -= 1 }
+    payload["output"] = json!(format!("{}… [truncated {} bytes]", &output[..end], output.len() - end));
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -404,10 +416,13 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 }
             }
         }
-        let turns = format!("SELECT session_id, ts, payload FROM runtime_events WHERE session_id IN ({marks}) AND kind='message' ORDER BY ts DESC LIMIT 4000");
+        let turns = format!("SELECT session_id, ts, payload FROM runtime_events WHERE session_id IN ({marks}) AND kind='message' AND ts>=? ORDER BY ts DESC LIMIT 4000");
         let mut starts: HashMap<u64, Vec<u64>> = HashMap::new();
         if let Ok(mut stmt) = db.prepare(&turns) {
-            if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?, r.get::<_, String>(2)?))) {
+            let recent = crate::now_ms().saturating_sub(RECENT_TURN_WINDOW_MS);
+            let mut args: Vec<rusqlite::types::Value> = chunk.iter().map(|id| rusqlite::types::Value::Integer(*id as i64)).collect();
+            args.push(rusqlite::types::Value::Integer(recent as i64));
+            if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(args), |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?, r.get::<_, String>(2)?))) {
                 for (id, ts, payload) in rows.flatten() {
                     let Some(value) = serde_json::from_str::<Value>(&payload).ok() else { continue };
                     let human = value["role"] == "user"
@@ -600,8 +615,19 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     let mut env = EventEnvelope::new(id, event.kind, event.payload);
                     crate::session_relay::annotate(&mut env);
                     crate::session_subagents::annotate_report(&mut env);
-                    let changed=tx.execute("INSERT OR IGNORE INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES(?1,?2,?3,?4,?5)",params![id,event.key,env.r#type,serde_json::to_string(&env.payload)?,timestamp])?;
-                    if changed > 0 {
+                    let streaming = env.r#type == "message" && env.payload.get("streaming").and_then(Value::as_bool) == Some(true);
+                    let mut stored = serde_json::to_string(&env.payload)?;
+                    if env.r#type == "tool_use" && stored.len() > RUNTIME_OUTPUT_LIMIT {
+                        let mut bounded = env.payload.clone();
+                        bounded_runtime_payload(&mut bounded);
+                        stored = serde_json::to_string(&bounded)?;
+                    }
+                    // A streaming fragment is live-only: replaying it later
+                    // duplicates a message that already has a final event.
+                    let changed = if streaming { 0 } else {
+                        tx.execute("INSERT OR IGNORE INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES(?1,?2,?3,?4,?5)",params![id,event.key,env.r#type,stored,timestamp])?
+                    };
+                    if streaming || changed > 0 {
                         last_event_ts = Some(timestamp);
                         env.ts = timestamp;
                         emitted.push(env);
@@ -1313,6 +1339,41 @@ mod tests {
         assert_eq!(recent_turn_floor(&[]), None);
         // One user message seen twice is still a single boundary.
         assert_eq!(recent_turn_floor(&[90_000, 90_000]), None);
+    }
+
+    #[test]
+    fn bounded_runtime_payload_keeps_small_output_intact() {
+        let mut small = json!({"id":"t1","output":"short"});
+        bounded_runtime_payload(&mut small);
+        assert_eq!(small["output"], "short");
+        let big = "x".repeat(100_000);
+        let mut large = json!({"id":"t2","output":big});
+        bounded_runtime_payload(&mut large);
+        let stored = large["output"].as_str().unwrap();
+        assert!(stored.len() < RUNTIME_OUTPUT_LIMIT + 80, "{}", stored.len());
+        assert!(stored.ends_with("bytes]"));
+    }
+
+    #[tokio::test]
+    async fn streaming_fragments_are_live_only_and_tool_output_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let published = projection("dsh", "dsh-boot", "session-1", json!({"status":"idle","backend_key":"codex"}), vec![
+            json!({"key":"stream:1","kind":"message","payload":{"id":"m1","role":"assistant","streaming":true,"text":"partial"}}),
+            json!({"key":"log:1","kind":"tool_use","payload":{"id":"t1","output":"x".repeat(100_000)}}),
+            json!({"key":"log:2","kind":"message","payload":{"id":"m1","role":"assistant","text":"final"}}),
+        ]);
+        ctx.runtimes.publish(&ctx, published).unwrap();
+        let guard = ctx.runtimes.db.lock();
+        let db = guard.as_ref().unwrap();
+        let kinds: Vec<String> = db.prepare("SELECT kind FROM runtime_events ORDER BY cursor").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().map(|v| v.unwrap()).collect();
+        assert_eq!(kinds, vec!["tool_use", "message"], "streaming fragments are not persisted");
+        let raw: String = db.query_row("SELECT payload FROM runtime_events WHERE kind='tool_use'", [], |r| r.get(0)).unwrap();
+        let output = serde_json::from_str::<Value>(&raw).unwrap();
+        let output = output["output"].as_str().unwrap();
+        assert!(output.len() < RUNTIME_OUTPUT_LIMIT + 80, "{}", output.len());
     }
 
     #[tokio::test]

@@ -288,7 +288,7 @@ test('resume widens a truncated transcript and reopens one stored session withou
   assert.equal(opened.sessionId, h.id)
   assert.equal(opened.reloaded, true)
   assert.equal(repeated.historyPending, false)
-  assert.deepEqual(windows, [undefined, 64 * 1024 * 1024, undefined])
+  assert.deepEqual(windows, [undefined, 1024 * 1024, undefined])
   assert.deepEqual(stored.filter(row => row.type === 'user/message').map(row => row.data.content[0].text), ['before', 'after'])
   assert.deepEqual(h.calls.find(row => row[0] === 'rename'), ['rename', { sessionId: h.id, title: 'From CLI' }])
   assert.ok(!h.calls.some(row => ['session', 'seed'].includes(row[0])))
@@ -787,4 +787,28 @@ test('saved non-JSONL ACP sessions without history replay still open cleanly wit
   assert.equal(result.sessionId, h.id)
   assert.equal(result.imported, true)
   assert.equal(result.historyPending, true)
+})
+
+test('a saved tab with no transcript fails on the first read instead of blocking the boot restore', async () => {
+  const calls = []
+  const tab = { backend_key: 'tclaude', session_id: 'missing-thread', cwd: '/srv/missing', title: 'Empty' }
+  const client = { call: async (path, body) => {
+    calls.push([path, body])
+    if (path.endsWith('/transcript')) return { available: false, messages: [], timeline: [] }
+    throw new Error(`unexpected backend call ${path}`)
+  } }
+  await assert.rejects(importSavedSession({ get: () => ({}) }, client, tab, { fresh: true }), /Native CLI transcript is unavailable on this Host/)
+  assert.deepEqual(calls, [['/api/v1/messaging/workbench/transcript', { backend_key: 'tclaude', session_id: 'missing-thread', cwd: '/srv/missing', limit: 1 }]])
+})
+
+test('an available transcript keeps the normal fresh-import path', async () => {
+  const h = importFixture({ available: true })
+  await importSavedSession(h.ctx, h.client, h.tab, { fresh: true }).catch(() => {})
+  // The probe asked without a tail window, then the import walked the published directory.
+  const paths = []
+  const original = h.client.call
+  h.client.call = async (path, body) => { paths.push([path, body]); return original(path, body) }
+  await importSavedSession(h.ctx, h.client, h.tab, { fresh: true }).catch(() => {})
+  assert.ok(paths.some(([path]) => path === '/api/v1/messaging/runtime/sessions'), 'a real transcript is imported')
+  assert.ok(paths.some(([path, body]) => path.endsWith('/transcript') && body?.limit === 1 && !('tail_bytes' in body)), 'the probe uses no tail window')
 })

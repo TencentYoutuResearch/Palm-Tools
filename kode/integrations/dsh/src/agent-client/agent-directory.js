@@ -87,6 +87,22 @@
   async function saveDefaultAgent(host, profile) {
     return directory(undefined, host, true).operate({ action: 'set-default', profileId: profile?.id ?? null })
   }
+  // A cold model probe is no longer on the startup path: the host answers
+  // with its cached catalog and `modelsPending`, then finishes the probe in
+  // the background. Poll that store until the complete catalog arrives.
+  const modelPolls = new WeakMap()
+  function followModelsPending(store, data) {
+    if (!data?.modelsPending || modelPolls.has(store)) return
+    let attempts = 0
+    const timer = setInterval(() => {
+      if (++attempts > 12 || !store.getSnapshot().data?.modelsPending) {
+        clearInterval(timer); modelPolls.delete(store); return
+      }
+      void store.load()
+    }, 1500)
+    timer.unref?.()
+    modelPolls.set(store, timer)
+  }
   function directory(id, host = transport?.current ?? 'local', configurationOnly = false, profileId, modelHint, profilesOnly = false) {
     if (modelHint === true) { profilesOnly = true; modelHint = undefined }
     const key = `${host}:${profilesOnly ? `profiles:${id ?? ''}` : configurationOnly ? `settings:${profileId ?? ''}` : id ?? ''}${modelHint ? `/model/${encodeURIComponent(modelHint)}` : ''}`
@@ -109,6 +125,7 @@
                   if (ticket === revision && metadata.modelsPending) {
                     publish({ data: metadata, error: '' })
                     if (typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-metadata-loaded' : 'default-agent-metadata-loaded')
+                    followModelsPending(store, metadata)
                   } else if (ticket === revision) {
                     // Older hosts or warm local caches already return full data.
                     publish({ data: metadata, error: '' })
@@ -117,7 +134,7 @@
                   }
                 }
                 const data = await call(undefined, id, refresh, host, configurationOnly, profileId, modelHint)
-                if (ticket === revision) { publish({ data, error: '' }); if (!configurationOnly && !profilesOnly && typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-model-loaded' : 'default-agent-model-loaded') }
+                if (ticket === revision) { publish({ data, error: '' }); if (!configurationOnly && !profilesOnly && typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-model-loaded' : 'default-agent-model-loaded'); followModelsPending(store, data) }
                 break
               } catch (error) {
                 // Desktop can serve the page before the Kode Agent route is mounted.

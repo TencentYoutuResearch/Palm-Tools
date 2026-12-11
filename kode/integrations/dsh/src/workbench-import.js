@@ -1,4 +1,6 @@
 import { readSessionList } from './session-list-read.js'
+import { startupTrace } from './startup-trace.js'
+import { scheduler } from 'node:timers/promises'
 import { readNativeSessionSummary } from './native-session-summary.js'
 import { freshImportIdentity, savedImportIdentity, syncOpenSessionTitle } from './saved-session-state.js'
 import { savedSessionProfile } from './saved-session-profile.js'
@@ -207,6 +209,16 @@ export async function importSavedSession(ctx, client, tab, options = {}) {
 
 async function importSession(ctx, client, tab, { fresh = false, discovered = false, localSessionId, refreshOnly = false } = {}) {
   if (!tab.session_id || !tab.cwd || !tab.backend_key) throw new Error('Saved session is missing its native identity')
+  if (fresh) {
+    // Kode's startup restore probes the transcript with a tail window, which
+    // reports a missing file as available but truncated. Ask the same
+    // unbounded question this importer uses before walking the native session
+    // directory: a saved tab without a transcript then fails in one cheap
+    // round trip instead of blocking the whole boot behind cold-start IO.
+    const probe = await fetchTranscript(client, tab, { limit: 1 })
+    startupTrace('restore transcript-probe', { available: Boolean(probe?.available), backend: tab.backend_key })
+    if (!probe?.available) throw new Error('Native CLI transcript is unavailable on this Host')
+  }
   const published = await client.call('/api/v1/messaging/runtime/sessions')
   const live = (published.sessions ?? []).find(row => row.backend_key === tab.backend_key
     && (row.runtime === 'gui' && row.session_uuid === tab.session_id || row.runtime === 'dsh' && row.native_thread_id === tab.session_id)
@@ -346,10 +358,15 @@ function fetchTranscript(client, tab, window = {}) {
 async function reloadNativeTurns(ctx, client, tab, id) {
   const factory = ctx.get('kodeNativeFactory')
   if (!factory?.appendHistory) return null
+  // A full CLI transcript can be tens of megabytes. Parsing and projecting it
+  // synchronously blocks every other request on this Host (avatars, roster,
+  // session directory), so bound the window and yield between stages.
+  const started = performance.now()
   try {
-    for (const tail of [undefined, 64 * 1024 * 1024]) {
-      const transcript = await fetchTranscript(client, tab, { limit: 1000, ...(tail ? { tail_bytes: tail } : {}) })
+    for (const tail of [undefined, 1024 * 1024]) {
+      const transcript = await fetchTranscript(client, tab, { limit: 200, ...(tail ? { tail_bytes: tail } : {}) })
       if (!transcript.available) return null
+      await scheduler.yield()
       let aligned = false
       const appended = await factory.appendHistory(id, events => {
         const delta = nativeDelta(transcript.timeline ?? [], events)
@@ -358,6 +375,8 @@ async function reloadNativeTurns(ctx, client, tab, id) {
         aligned = true
         return delta.rows.length ? buildHistorySeed({ timeline: delta.rows }, selection, { firstTurn: delta.lastTurn + 1 }) : null
       })
+      await scheduler.yield()
+      startupTrace('restore native-history', { ms: performance.now() - started, rows: (transcript.timeline ?? []).length, appended: appended ?? 0 })
       if (aligned) return { aligned, appended }
       if (!transcript.history_window?.truncated) break
     }

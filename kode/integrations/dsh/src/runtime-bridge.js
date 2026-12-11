@@ -1,5 +1,7 @@
 import { archiveDshSession } from './session-archive.js'
 import { readSessionList } from './session-list-read.js'
+import { startupTrace } from './startup-trace.js'
+import { coldHistoryBudget } from './startup-priority.js'
 import { requireProfileExecutable } from './agent-defaults.js'
 import { relayImages } from './message-pages.js'
 import { creationModelPreference, resolveDefaultSelection } from './model-alias.js'
@@ -208,7 +210,7 @@ export class RuntimeBridge {
     this.dirty = false
     this.lastPublishAt = Date.now()
     const initial = !this.initialPublishDone
-    const started = performance.now(), mark = (stage, count) => { if (initial) this.ctx.logger?.info?.('[kode-startup] runtime %s ms=%d count=%d', stage, Math.round(performance.now()-started), count) }
+    const started = performance.now(), mark = (stage, count) => { if (initial) { startupTrace(`runtime ${stage}`, { ms: performance.now() - started, count }); this.ctx.logger?.info?.('[kode-startup] runtime %s ms=%d count=%d', stage, Math.round(performance.now()-started), count) } }
     const controller = this.service('sessionController'), directory = await readSessionList(controller, this.stop.signal)
     mark('session-list', directory.items.length)
     // Empty composer placeholders are not saved conversations. Retire older
@@ -602,7 +604,9 @@ export class RuntimeBridge {
     if (firstError) { this.dirty = true; throw firstError }
     if (this.startupHistoryStartedAt !== undefined) {
       const remaining = work.filter(item => item.deferred || item.failed).length
-      this.ctx.logger?.info?.('[kode-startup] history batch ms=%d processed=%d remaining=%d', Math.round(performance.now()-this.startupHistoryStartedAt), cold.length, remaining)
+      const elapsed = Math.round(performance.now()-this.startupHistoryStartedAt)
+      startupTrace('runtime history-batch', { ms: elapsed, processed: cold.length, remaining })
+      this.ctx.logger?.info?.('[kode-startup] history batch ms=%d processed=%d remaining=%d', elapsed, cold.length, remaining)
       if (!remaining) this.startupHistoryStartedAt = undefined
     }
     await this.syncOpenList(listed, archived)
@@ -947,9 +951,11 @@ export class RuntimeBridge {
       }
     }
     if (!commands.length) {
-      if (this.needsPublish()) await this.publish({ coldLimit: BACKGROUND_COLD_BATCH })
+      if (this.needsPublish()) await this.publish({ coldLimit: coldHistoryBudget(BACKGROUND_COLD_BATCH) })
     } else if (!lastPublished) {
-      await this.publish({ coldLimit: BACKGROUND_COLD_BATCH })
+      // Commands already ran: keep their follow-up publication, but do not
+      // start inspecting cold histories while the owner view is still loading.
+      await this.publish({ coldLimit: coldHistoryBudget(BACKGROUND_COLD_BATCH) })
     }
     return { hadCommands: commands.length > 0, elapsed: Date.now() - started }
   }

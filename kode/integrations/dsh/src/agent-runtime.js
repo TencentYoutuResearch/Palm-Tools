@@ -6,7 +6,7 @@ import { asyncQuestion } from './codex-async-question.js'
 /** Native CLI protocols and model discovery; the Kode driver owns inbox scheduling and the shell renders canonical events. */
 import { nativeSubagentRecord } from './native-subagents.js'
 import { randomUUID } from 'node:crypto'
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, rename, readdir, rm, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { AgentProfiles, profileRevision, profileRoute } from './agent-profiles.js'
 import { createNativeSession } from './native-session.js'
@@ -60,6 +60,7 @@ export class AgentRuntimeAdapter {
     this.diskCatalogSaving = Promise.resolve()
     this.refreshingCatalogs = new Set()
     this.refreshTimers = new Set()
+    this.retiredProviders = new Set()
     // Titles may arrive before a native thread has its first durable turn.
     const pendingTitles = new Map()
     ctx.on?.('session/event', (session, event) => {
@@ -111,6 +112,9 @@ export class AgentRuntimeAdapter {
     throw new Error('Kode 原生 Agent 会话被普通 dsh 执行器接管，已在写入系统提示前停止。请等待原生执行器就绪后重新打开会话。')
   }
   invalidateModels(provider) {
+    // Remember the removal until the disk write lands: a merge with the old
+    // on-disk file must not resurrect an explicitly invalidated catalog.
+    this.retiredProviders.add(provider)
     for (const key of this.catalogs.keys()) if (key === provider || key.startsWith(`${provider}:`)) this.catalogs.delete(key)
     let changed = false
     for (const key of this.diskCatalog.keys()) {
@@ -118,23 +122,80 @@ export class AgentRuntimeAdapter {
     }
     if (changed) this.persistDiskCatalog()
   }
-  loadDiskCatalog() {
-    if (!this.modelCatalogCacheFile) return Promise.resolve()
-    return this.diskCatalogLoaded ??= readFile(this.modelCatalogCacheFile, 'utf8').then(text => {
-      const data = JSON.parse(text)
-      if (data?.version !== 1 || !data.entries || typeof data.entries !== 'object') return
-      const now = Date.now()
-      for (const [key, row] of Object.entries(data.entries)) {
-        if (!row || !Number.isFinite(row.savedAt) || now - row.savedAt >= this.modelCatalogDiskTtlMs || !Array.isArray(row.models) || !row.models.length) continue
-        this.diskCatalog.set(key, row)
-      }
-    }).catch(() => {})
+  /** The advertised model list does not depend on the model hint; the hint
+   *  only selects which reasoning efforts ACP reports. Treat every key with
+   *  the same provider/profile/revision prefix as one catalog family. */
+  catalogFamily(key) { return key.slice(0, key.lastIndexOf(':') + 1) }
+  isRetired(key) { return [...this.retiredProviders].some(provider => key === provider || key.startsWith(`${provider}:`)) }
+  familyEntry(map, prefix) {
+    let best = null
+    for (const [key, row] of map) {
+      if (!key.startsWith(prefix) || !row || !Array.isArray(row.models) || !row.models.length) continue
+      if (!Number.isFinite(row.savedAt) || Date.now() - row.savedAt >= this.modelCatalogDiskTtlMs) continue
+      if (!best || (row.savedAt ?? 0) > (best.savedAt ?? 0)) best = row
+    }
+    return best
   }
-  persistDiskCatalog() {
+  /** Old cache files can hold dozens of hint variants of one identical model
+   *  list; keep only the newest entry of each provider family. */
+  keepNewestFamily(map, key, row) {
+    const family = this.catalogFamily(key)
+    for (const existing of map.keys()) {
+      if (existing === key || !existing.startsWith(family)) continue
+      if ((map.get(existing)?.savedAt ?? 0) > (row.savedAt ?? 0)) return false
+      map.delete(existing)
+    }
+    map.set(key, row)
+    return true
+  }
+  async mergeDiskEntries(data) {
+    if (data?.version !== 1 || !data.entries || typeof data.entries !== 'object') return
+    for (const [key, row] of Object.entries(data.entries)) {
+      if (this.isRetired(key)) continue
+      if (!row || !Number.isFinite(row.savedAt) || Date.now() - row.savedAt >= this.modelCatalogDiskTtlMs || !Array.isArray(row.models) || !row.models.length) continue
+      const previous = this.diskCatalog.get(key)
+      if (!previous || row.savedAt >= previous.savedAt) this.keepNewestFamily(this.diskCatalog, key, row)
+    }
+  }
+  async loadDiskCatalog() {
+    if (!this.modelCatalogCacheFile) return
+    return this.diskCatalogLoaded ??= (async () => {
+      // A killed launcher can leave half-written pid tmp files. Merge the
+      // recent ones back, then retire all of them before the next write.
+      let names = []
+      try { names = await readdir(dirname(this.modelCatalogCacheFile)) } catch { return }
+      const prefix = `${this.modelCatalogCacheFile.split('/').at(-1)}.`
+      for (const name of names) {
+        if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue
+        const path = `${dirname(this.modelCatalogCacheFile)}/${name}`
+        const age = await stat(path).then(row => Date.now() - row.mtimeMs, () => Infinity)
+        if (age < 60_000) continue // another live launcher may still be writing
+        try { await this.mergeDiskEntries(JSON.parse(await readFile(path, 'utf8'))) } catch {}
+        await rm(path, { force: true }).catch(() => {})
+      }
+      try { await this.mergeDiskEntries(JSON.parse(await readFile(this.modelCatalogCacheFile, 'utf8'))) } catch {}
+    })()
+  }
+  async persistDiskCatalog() {
     if (!this.modelCatalogCacheFile) return
     const snapshot = Object.fromEntries(this.diskCatalog)
     this.diskCatalogSaving = this.diskCatalogSaving.then(async () => {
       await mkdir(dirname(this.modelCatalogCacheFile), { recursive: true, mode: 0o700 })
+      // Another process may have written a newer catalog; merge before the
+      // atomic rename instead of clobbering its entries.
+      const onDisk = await readFile(this.modelCatalogCacheFile, 'utf8').then(text => JSON.parse(text)).catch(() => null)
+      if (onDisk?.entries && typeof onDisk.entries === 'object') {
+        const merged = new Map(Object.entries(snapshot))
+        for (const [key, row] of Object.entries(onDisk.entries)) {
+          if (this.isRetired(key)) continue
+          if (!row || !Array.isArray(row.models) || !row.models.length || !Number.isFinite(row.savedAt)) continue
+          if (Date.now() - row.savedAt >= this.modelCatalogDiskTtlMs) continue
+          const previous = merged.get(key)
+          if (!previous || row.savedAt >= previous.savedAt) this.keepNewestFamily(merged, key, row)
+        }
+        for (const key of Object.keys(snapshot)) delete snapshot[key]
+        Object.assign(snapshot, Object.fromEntries(merged))
+      }
       const tmp = `${this.modelCatalogCacheFile}.${process.pid}.tmp`
       await writeFile(tmp, JSON.stringify({ version: 1, entries: snapshot }), { mode: 0o600 })
       await rename(tmp, this.modelCatalogCacheFile)
@@ -142,10 +203,13 @@ export class AgentRuntimeAdapter {
   }
   saveDiskCatalogEntry(key, row) {
     if (!this.modelCatalogCacheFile || !Array.isArray(row?.models) || !row.models.length) return
-    this.diskCatalog.delete(key)
+    // One entry per provider family; hint variants would fill the cache limit.
+    this.retiredProviders.delete(key.slice(0, key.indexOf(':')))
+    const family = this.catalogFamily(key)
+    for (const existing of this.diskCatalog.keys()) if (existing.startsWith(family)) this.diskCatalog.delete(existing)
     this.diskCatalog.set(key, { ...row, savedAt: Date.now() })
     while (this.diskCatalog.size > MAX_DISK_MODEL_CATALOGS) this.diskCatalog.delete(this.diskCatalog.keys().next().value)
-    this.persistDiskCatalog()
+    void this.persistDiskCatalog()
   }
   /** One probe per Agent configuration and model hint, whatever directory asked.
    *  The directory only shapes the skill scan, which runs per caller below. */
@@ -160,16 +224,19 @@ export class AgentRuntimeAdapter {
     const profile = profileOverride ?? this.profile(provider)
     const revision = await this.extensionRevision?.() ?? 0
     const key = this.catalogKey(provider, profile, revision, modelHint)
+    const prefix = this.catalogFamily(key)
     const entry = this.catalogs.get(key)
     if (entry) {
       try { return (await entry.models).models } catch { return null }
     }
+    const family = [...this.catalogs].find(([candidate]) => candidate.startsWith(prefix))?.[1]
+    if (family) {
+      try { return (await family.models).models } catch {}
+    }
     if (this.modelCatalogCacheFile) {
       await this.loadDiskCatalog()
-      const diskEntry = this.diskCatalog.get(key)
-      if (diskEntry && Date.now() - diskEntry.savedAt < this.modelCatalogDiskTtlMs && diskEntry.models.length) {
-        return diskEntry.models
-      }
+      const diskEntry = this.diskCatalog.get(key) ?? this.familyEntry(this.diskCatalog, prefix)
+      if (diskEntry?.models.length) return diskEntry.models
     }
     return null
   }
@@ -247,8 +314,8 @@ export class AgentRuntimeAdapter {
     if (!this.catalogs.has(key)) {
       if (this.modelCatalogCacheFile) {
         await this.loadDiskCatalog()
-        const diskEntry = this.diskCatalog.get(key)
-        if (!this.catalogs.has(key) && diskEntry && Date.now() - diskEntry.savedAt < this.modelCatalogDiskTtlMs && diskEntry.models.length) {
+        const diskEntry = this.diskCatalog.get(key) ?? this.familyEntry(this.diskCatalog, this.catalogFamily(key))
+        if (!this.catalogs.has(key) && diskEntry?.models.length) {
           const seeded = {
             models: Promise.resolve({ models: diskEntry.models, modes: diskEntry.modes ?? [] }),
             probe: null,
