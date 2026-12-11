@@ -169,14 +169,9 @@ fn codex_parse(backend: &str, v: &Value) -> Option<BackendQuota> {
 fn agy_parse(v: &Value) -> Option<BackendQuota> {
     let mut q = quota("antigravity", "cli");
     let data = v.pointer("/command/data").unwrap_or(v);
-    q.plan = string(&data["plan"]).or_else(|| string(&data["tier"]));
-    if q.plan.is_none() {
-        let description = data["description"].as_str().unwrap_or("").to_lowercase();
-        q.plan = ["AI Ultra", "AI Pro", "Pro", "Free"]
-            .into_iter()
-            .find(|p| description.contains(&p.to_lowercase()))
-            .map(str::to_owned);
-    }
+    q.plan = ["plan", "tier", "plan_name", "subscription_tier"]
+        .into_iter()
+        .find_map(|field| string(&data[field]));
     let credit = &data["credits"];
     if credit.is_object() {
         q.credits = Some(QuotaCredits {
@@ -821,6 +816,46 @@ mod tests {
         assert_eq!(q.windows.len(), 2);
         assert_eq!(q.windows[0].used_percent, 50.);
         assert_eq!(q.windows[1].used_percent, 100.);
+    }
+    #[test]
+    fn agy_leaves_plan_unknown_for_usage_description() {
+        // Trimmed from agy 1.5.28 usage output with a normalized quota value.
+        let q = agy_parse(&json!({
+            "command": {"data": {
+                "description": concat!(
+                    "Within each group, models share a weekly limit and a 5-hour limit. ",
+                    "Quota is consumed proportionally to the cost of the tokens. Thus, limits ",
+                    "will last longer with shorter tasks or using more cost-effective models. ",
+                    "The 5-hour limit smooths out aggregate demand to fairly distribute global ",
+                    "capacity across all users, while your weekly limit is tied directly to ",
+                    "your individual tier."
+                ),
+                "groups": [{
+                    "name": "Gemini Models",
+                    "buckets": [{
+                        "id": "gemini-weekly",
+                        "name": "Weekly Limit Remaining",
+                        "remaining_fraction": 0.75
+                    }]
+                }]
+            }}
+        }))
+        .unwrap();
+        assert_eq!(q.plan, None);
+        assert_eq!(q.windows[0].remaining_percent, 75.);
+    }
+    #[test]
+    fn agy_reads_explicit_plan_fields() {
+        for field in ["plan", "tier", "plan_name", "subscription_tier"] {
+            let q = agy_parse(&json!({
+                "command": {"data": {
+                    (field): "AI Ultra",
+                    "buckets": [{"remaining_fraction": 1.0}]
+                }}
+            }))
+            .unwrap();
+            assert_eq!(q.plan.as_deref(), Some("AI Ultra"), "{field}");
+        }
     }
     #[test]
     fn other_provider_shapes() {
