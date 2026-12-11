@@ -45,10 +45,10 @@ function placeWorkbenchJobs(ctx) {
 }
 function installWorkbenchUi(ctx) {
   placeWorkbenchJobs(ctx)
-  // Tauri has a separate monitor window. Electron hosts this same component
-  // in a native popup owned by the extension view instead.
+  // Tauri has a separate monitor window. Electron leaves this component in
+  // DSH, which can host it in a native popup when the platform supports one.
   const embedded = typeof document !== 'undefined' && document.documentElement?.hasAttribute('data-kode-embed')
-  if (!embedded || globalThis.kodeDesktop?.island) {
+  if (!embedded || globalThis.kodeDesktop) {
     ctx.inject(['kodeActivity', 'kodeInterface'], scope => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'kode-token-island', order: 10, inject: () => ({ activity: scope.get('kodeActivity'), appearance: scope.get('kodeInterface') }) }, KodeTokenIsland)))
   }
   ctx.effect(() => {

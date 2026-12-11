@@ -370,13 +370,15 @@ test('token island is registered once on the application overlay rather than ins
   })
   embeddedInstall({ inject(names, fn) { fn(this) }, get: () => null, effect: fn => fn(), slots: { inject: (seat, fn) => { if (seat === 'shell.overlay') fn() }, register: (options, component) => { embeddedEntries.push({ options, component }); return () => {} } } })
   assert.equal(embeddedEntries.length, 0, 'embedded kode.new-ui delegates to Kode Desktop screen-top usage island')
-  const electronEntries = []
-  const electronInstall = vm.runInNewContext(source + '\ninstallWorkbenchUi', {
-    document: { ...document, documentElement: { hasAttribute: name => name === 'data-kode-embed' } },
-    kodeDesktop: { island: true },
-  })
-  electronInstall({ inject(names, fn) { fn(this) }, get: () => null, effect: fn => fn(), slots: { inject: (seat, fn) => { if (seat === 'shell.overlay') fn() }, register: options => { electronEntries.push(options); return () => {} } } })
-  assert.deepEqual(electronEntries.map(entry => entry.id), ['kode-token-island'], 'Electron renders the shared native popup')
+  for (const island of [true, false]) {
+    const electronEntries = []
+    const electronInstall = vm.runInNewContext(source + '\ninstallWorkbenchUi', {
+      document: { ...document, documentElement: { hasAttribute: name => name === 'data-kode-embed' } },
+      kodeDesktop: { island },
+    })
+    electronInstall({ inject(names, fn) { fn(this) }, get: () => null, effect: fn => fn(), slots: { inject: (seat, fn) => { if (seat === 'shell.overlay') fn() }, register: options => { electronEntries.push(options); return () => {} } } })
+    assert.deepEqual(electronEntries.map(entry => entry.id), ['kode-token-island'], 'Electron owns the shared island with or without a native popup')
+  }
   const build = await readFile(new URL('../scripts/build-chat.js', import.meta.url), 'utf8')
   assert.doesNotMatch(build, /react\.createElement\(KodeTokenIsland/)
 })

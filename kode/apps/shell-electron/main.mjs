@@ -64,7 +64,7 @@ function trustedGui(event) {
   return window && !window.isDestroyed() && event.sender === window.webContents &&
     event.senderFrame === event.sender.mainFrame && event.senderFrame.url.startsWith('kode-app://gui/')
 }
-const viewActions = new Set(['switch-view', 'open-session', 'leave', 'panels', 'panel-show', 'panel-hide', 'badge', 'notify', 'close', 'open-account', 'bots-changed', 'view-diag', 'reconnect-local-dsh', 'hide-window'])
+const viewActions = new Set(['switch-view', 'open-session', 'leave', 'panels', 'panel-show', 'panel-hide', 'badge', 'notify', 'close', 'open-account', 'bots-changed', 'view-diag', 'reconnect-local-dsh', 'hide-window', 'interface-preferences-changed'])
 async function start() {
   protocol.handle('kode-app', async request => {
     const url = new URL(request.url)
@@ -162,6 +162,11 @@ async function start() {
   ipcMain.handle('kode:view-request', async (event, action, params = {}) => {
     const owner = own(event)
     if (!viewActions.has(action) || !params || typeof params !== 'object' || Array.isArray(params)) throw new Error('Unsupported view request')
+    if (action === 'interface-preferences-changed') {
+      if (owner.extension !== 'kode.new-ui' || owner.name !== 'dsh') throw new Error('DSH view required')
+      // The DSH renderer already applies these preferences to its popup.
+      return
+    }
     if (action === 'hide-window') { window.hide(); return }
     if (action === 'view-diag') { console.info('extension', owner.extension, String(params.message ?? '').slice(0, 500)); return }
     if (action === 'reconnect-local-dsh') {
@@ -220,6 +225,7 @@ async function smoke(contents, browser, desktop) {
     const dsh = views.get('kode.new-ui', 'dsh')
     const data = await dsh.view.webContents.executeJavaScript(`({ host: !!window.kodeHost?.request, desktop: !!window.kodeDesktop?.browser, embedded: document.documentElement.dataset.kodeEmbed, privileged: !!window.kodeShell })`)
     if (!data.host || !data.desktop || data.embedded !== '1' || data.privileged) throw new Error('Extension preload boundary failed: ' + JSON.stringify(data))
+    await dsh.view.webContents.executeJavaScript("window.kodeHost.request('interface-preferences-changed', {tokenIsland:true,tokenPeriod:'today'})")
     // Exercise the real Promise bridge from the extension renderer, and a
     // Chromium page sandbox with no Kode desktop API.
     const nativePage = new URL('/browser', dsh.origin).href
