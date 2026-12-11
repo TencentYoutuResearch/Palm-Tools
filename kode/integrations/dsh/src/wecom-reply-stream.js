@@ -165,7 +165,9 @@ export class WeComReplyStreams {
       if (record.live && now - record.openedAt >= this.windowMs) {
         record.live = false
         clearTimeout(record.timer)
-        const note = record.agentId ? '内容还在生成，完成后会单独发给你。' : '已收到，正在排队处理，完成后会单独回复你。'
+        // No 伙伴 claimed the mention: say so instead of promising an answer
+        // from a queue that has no consumer (the run never started).
+        const note = record.agentId ? '内容还在生成，完成后会单独发给你。' : '已收到，但暂时没有伙伴接手；请检查机器人的关注任务或主对话绑定。'
         const content = record.text && !record.draft ? `${record.text}\n\n> ${note}` : note
         Promise.resolve().then(() => record.connection.replyStream(record.frame, record.streamId, clipBytes(content), true)).catch(() => {})
       }

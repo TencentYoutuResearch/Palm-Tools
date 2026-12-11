@@ -894,6 +894,72 @@ async fn delegation_role_catalog_and_creation_follow_an_exact_profile_and_surviv
 }
 
 #[tokio::test]
+async fn an_unclaimed_run_message_does_not_hold_the_bots_other_watches() {
+    let s = server().await;
+    let _host = host(s.ctx.clone(), Arc::new(Mutex::new(Recorded::default())));
+    let http = reqwest::Client::new();
+    let work = tempfile::tempdir().unwrap();
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
+    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let published: Value = http.post(format!("{}/api/v1/messaging/runtime/publish", s.url)).bearer_auth(ADMIN)
+        .json(&json!({"runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":"gui:main","dto":{"title":"Kit","backend_key":"claude","status":"idle","cwd":work.path()},"events":[]}]}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let main = published["sessions"][0]["id"].as_u64().unwrap();
+    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
+    watches(&s, json!({"action":"upsert","bot":kit_id,"spec":{"name":"Mentions","on":{"topic":"kode.team/mention"},"do":"Answer the mention.","policy":{"coalesce_secs":0}}})).await;
+    watches(&s, json!({"action":"upsert","bot":kit_id,"spec":{"name":"Alerts","on":{"topic":"kode.team/alert"},"do":"Look at the alert.","policy":{"coalesce_secs":0}}})).await;
+
+    // A busy (or stale) main conversation never claims the run's message.
+    publish_as(&s.ctx, "gui:main", "claude", "busy", json!([]));
+    let team = grant(&s, "kode.team", &["events.publish"]).await;
+    let publish_event = |name: &str, payload: Value| http.post(format!("{}/api/ext/v1/events/publish", s.url)).bearer_auth(&team).json(&json!({"name":name,"payload":payload})).send();
+    publish_event("mention", json!({"text":"@Kit check the build"})).await.unwrap().error_for_status().unwrap();
+    let view = until(&s, "the run to start", |v| v["runs"].as_array().unwrap().iter().any(|r| r["status"] == "running")).await;
+    assert_eq!(view["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(view["runs"][0]["session_id"], main);
+    let stuck = messages_to(&s, &format!("kode:runtime:gui:{main}"), "the unclaimed run", |m| m.content.contains("@Kit check the build")).await;
+    assert_eq!(stuck.status, kode_protocol::Status::Received);
+
+    // Once the delivery patience passes, the open run is retired and a batch
+    // waiting for another watch reaches the main conversation.
+    tokio::time::sleep(std::time::Duration::from_millis(1_300)).await;
+    publish_event("alert", json!({"text":"disk almost full"})).await.unwrap().error_for_status().unwrap();
+    let view = until(&s, "the unclaimed run to retire and the alert run to start", |v| {
+        let runs = v["runs"].as_array().unwrap();
+        runs.len() == 2 && runs[0]["status"] == "running" && runs[1]["status"] == "failed"
+    }).await;
+    assert!(view["runs"][1]["error"].as_str().unwrap().contains("没有被主对话接收"));
+    let alerts = view["watches"].as_array().unwrap().iter()
+        .find(|watch| watch["spec"]["name"] == "Alerts").unwrap()["id"].as_str().unwrap().to_owned();
+    assert_eq!(view["runs"][0]["watch_id"], alerts);
+    assert_eq!(view["runs"][0]["session_id"], main);
+}
+
+#[tokio::test]
+async fn an_exited_main_conversation_does_not_swallow_a_watch_run() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","permission_ceiling":"default"}})).await;
+    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    publish_as(&s.ctx, "gui:main", "claude", "idle", json!([]));
+    let main = s.ctx.runtimes.find("gui", "gui:main").unwrap();
+    bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
+    watches(&s, json!({"action":"upsert","bot":kit_id,"spec":{"name":"Mentions","on":{"topic":"kode.team/mention"},"do":"Answer the mention.","policy":{"coalesce_secs":0}}})).await;
+    // runtimes.find still knows an exited session; no runtime will claim a
+    // message addressed to it, so the run must go to its own session.
+    publish_as(&s.ctx, "gui:main", "claude", "exited", json!([]));
+    let team = grant(&s, "kode.team", &["events.publish"]).await;
+    reqwest::Client::new().post(format!("{}/api/ext/v1/events/publish", s.url)).bearer_auth(&team)
+        .json(&json!({"name":"mention","payload":{"text":"@Kit check the build"}}))
+        .send().await.unwrap().error_for_status().unwrap();
+    let view = until(&s, "the run to start", |v| v["runs"].as_array().unwrap().iter().any(|r| r["status"] == "running")).await;
+    assert_ne!(view["runs"][0]["session_id"], main);
+    assert!(s.hub.store.messages().unwrap().iter().all(|m| m.target.session_id != format!("kode:runtime:gui:{main}")));
+    assert!(inputs_containing(&recorded, "@Kit check the build").await.contains("Answer the mention."));
+}
+
+#[tokio::test]
 async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     let s = server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));

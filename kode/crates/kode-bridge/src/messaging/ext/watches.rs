@@ -48,6 +48,12 @@ const START_PATIENCE: usize = 5;
 const CATCH_UP_MS: i64 = 12 * 3_600_000;
 /// How often stalled and late tasks, and held notifications, are looked at.
 const TASK_CHECK: Duration = Duration::from_secs(60);
+/// A run posted to the main conversation is retired when its message has not
+/// been claimed for this long; otherwise it holds every watch of the bot back.
+#[cfg(not(test))]
+const RUN_DELIVERY_PATIENCE_MS: u64 = 90_000;
+#[cfg(test)]
+const RUN_DELIVERY_PATIENCE_MS: u64 = 1_000;
 /// Wire spellings of the shared bot watch run lifecycle (store.rs stays untouched).
 const RUN_STARTING: &str = RunStatus::Starting.as_str();
 const RUN_RUNNING: &str = RunStatus::Running.as_str();
@@ -480,8 +486,37 @@ fn notify(hub: &Hub, run: &RunRecord, status: &str, text: &str, policy: &str) {
     super::attention::notify(hub, &run.bot, title, text, severity, run.session_id);
 }
 
+/// A run's message into the main conversation can stay unclaimed when that
+/// conversation is stale: no turn ever follows it, `follow_run` keeps waiting,
+/// and `fire` would hold this bot's every other watch behind an open run.
+/// Retire those runs and let the batches already waiting go instead.
+fn retire_undelivered(hub: &Arc<Hub>, state: &mut Dispatcher) {
+    let Ok(runs) = hub.ext.store.open_runs() else { return };
+    let now = crate::now_ms();
+    let mut freed = HashSet::new();
+    for run in runs {
+        let message = hub.ext.store.state(&run_message_key(&run.id)).ok().flatten()
+            .and_then(|value| value.as_str().map(str::to_owned));
+        let Some(message) = message else { continue };
+        if super::relay::delivered(hub, &message) || now.saturating_sub(run.started) < RUN_DELIVERY_PATIENCE_MS { continue }
+        let error = "关注任务的消息没有被主对话接收";
+        if hub.ext.store.finish_run(&run.id, RUN_FAILED, "", Some(error)).is_err() { continue }
+        freed.insert(run.bot.clone());
+        state.settle(&run.bot, run.workspace.as_deref());
+        notify(hub, &run, RUN_FAILED, error, "attention");
+    }
+    if freed.is_empty() { return }
+    for (id, batch) in state.pending.iter_mut() {
+        if state.watches.iter().any(|watch| watch.id == *id && freed.contains(&watch.bot)) {
+            batch.due = Instant::now();
+        }
+    }
+    hub.ext.watches.changed(hub);
+}
+
 /// Start runs for batches whose window closed, within each watch's budget.
 async fn fire(hub: &Arc<Hub>, state: &mut Dispatcher) {
+    retire_undelivered(hub, state);
     let now = Instant::now();
     let due: Vec<String> = state.pending.iter().filter(|(_, b)| b.due <= now).map(|(id, _)| id.clone()).collect();
     for id in due {
@@ -576,8 +611,13 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
     run.workspace = Some(workspace.to_string_lossy().into_owned());
     store.insert_run(&run)?;
     // A bot with a main conversation takes the run there as a session message
-    // from the watch, which waits for the conversation to be free.
-    let main_id = bot.main_session.as_ref().zip(hub.ctx.upgrade()).and_then(|(main, ctx)| ctx.runtimes.find(&main.runtime, &main.session_id));
+    // from the watch, which waits for the conversation to be free. An exited
+    // main conversation cannot be woken: dsh resolves the bot's live main from
+    // its aliases when the run starts a fresh session instead.
+    let main_id = bot.main_session.as_ref().zip(hub.ctx.upgrade()).and_then(|(main, ctx)| {
+        let id = ctx.runtimes.find(&main.runtime, &main.session_id)?;
+        ctx.runtimes.snapshot(id).filter(|dto| dto["status"] != "exited").map(|_| id)
+    });
     if let Some(main_id) = main_id {
         if let Some(message) = super::relay::post_run(hub, &bot, watch, &spec.name, &run_text(spec, &events, dropped, None), &run_id) {
             store.set_state(&run_message_key(&run_id), &json!(message.id))?;

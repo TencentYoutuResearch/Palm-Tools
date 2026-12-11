@@ -67,6 +67,11 @@ fn main_principal(hub: &Hub, bot: &Bot) -> Option<String> {
     let ctx = hub.ctx.upgrade()?;
     let mut keys = expand(hub, &ctx, vec![main.session_id.clone()]);
     if let Some(id) = ctx.runtimes.find(&main.runtime, &main.session_id) {
+        // An exited session is not an unloaded dsh conversation: no runtime
+        // will claim a message addressed to it.
+        if ctx.runtimes.snapshot(id).is_some_and(|dto| dto["status"] == "exited") {
+            return None;
+        }
         keys.extend(session_keys(hub, &ctx, id));
     }
     let (id, online) = principal(hub, &keys)?;
