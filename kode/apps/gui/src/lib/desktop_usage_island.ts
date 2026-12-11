@@ -16,6 +16,8 @@ export interface WindowControls {
   panelRef: (panel: HTMLElement | null) => void
   onPanelAnimationEnd: (event: AnimationEvent) => void
   onMetrics?: (metrics: { width: number; wing: number }) => void
+  /** Collapsed HUD needs the native window to grow; `height` is 0 when it closes. */
+  onHudHeight?: (metrics: { width: number; height: number }) => void
 }
 
 export interface ResolvedDesktopAvatar {

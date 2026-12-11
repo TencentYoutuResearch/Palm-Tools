@@ -3,16 +3,21 @@ import { IslandHistory, IslandRawDetails, readIslandUsage } from './usage-island
 const defaultIslandAppearance = { tokenIsland: true, tokenPeriod: 'today' }
 const desktopIdleActivity = { state: 'idle', label: 'Kode 用量' }
 const idleIslandActivity = { state: 'idle', label: '全局：所有会话空闲' }
+// Trailing room below the HUD so its rounded corners and shadow are never clipped.
+const hudGutter = 8
 
 // The native window has square corners; CSS owns only the two bottom corners.
 // Paint through the camera clearance, so the real cutout and wings form one bar.
 // The notch button never becomes the 3-column grid itself: WebKit degrades a
 // `<button>` grid container, so an inner `.kode-token-notch-grid` owns the layout.
+// Collapsed non-camera windows are sized by the host, so the bar must fill them
+// exactly instead of being clamped by a viewport-relative max-width.
 export const nativeIslandStyle = `
 *,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;min-height:100%;overflow:hidden;background:transparent;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
 .kode-token-rail,.kode-token-rail[data-dsh=true]{width:100%;height:var(--kode-menu-height,28px);min-height:var(--kode-menu-height,28px)}
-.kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:250px;width:max-content;max-width:calc(100vw - 8px);height:min(var(--kode-menu-height,28px),100dvh);border-radius:0 0 8px 8px;background:#000;box-shadow:none}
+.kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:250px;width:max-content;max-width:100%;height:min(var(--kode-menu-height,28px),100dvh);border-radius:0 0 8px 8px;background:#000;box-shadow:none}
+html:not([data-kode-menu-camera=true]) .kode-token-rail .kode-token-notch[aria-expanded=false],html:not([data-kode-menu-camera=true]) .kode-token-rail[data-dsh=true] .kode-token-notch[aria-expanded=false]{width:100%;max-width:100%}
 .kode-token-notch{-webkit-appearance:none;appearance:none;margin:0;border:0}
 .kode-token-notch-grid{display:flex;align-items:center;justify-content:space-between;width:100%;height:100%;gap:inherit}
 .kode-island-camera-gap{display:none}
@@ -750,20 +755,33 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const leftHalos = haloItems.slice(0, leftCount), rightHalos = haloItems.slice(leftCount)
   const collapsedWidth = Math.max(250, 88 + haloItems.length * 28)
   const collapsedWing = Math.max(116, 24 + leftHalos.length * 28, 66 + rightHalos.length * 28)
+  // The native window is sized by its host, so the collapsed HUD must be measured
+  // from the window top edge and reported back before it gets clipped away.
+  const hudNode = react.useRef(null)
+  const [hudHeight, setHudHeight] = react.useState(0)
+  react.useEffect(() => {
+    const bottom = hudState ? hudNode.current?.getBoundingClientRect?.()?.bottom : null
+    setHudHeight(Number.isFinite(bottom) ? Math.ceil(bottom) + hudGutter : 0)
+  }, [hudState])
   react.useEffect(() => {
     if (enabled && desktop?.onMetrics) {
       desktop.onMetrics({ width: collapsedWidth, wing: collapsedWing })
     }
   }, [enabled, collapsedWidth, collapsedWing])
   react.useEffect(() => {
-    if (enabled && nativeWindow) {
+    if (!enabled) return
+    // The host only grows the collapsed window; expanded state keeps its own height.
+    const hud = open ? 0 : hudHeight
+    if (desktop?.onHudHeight) desktop.onHudHeight({ width: open ? 640 : collapsedWidth, height: hud })
+    if (nativeWindow) {
       globalThis.kodeDesktop?.resizeIsland({
         width: open ? 640 : collapsedWidth,
         wing: collapsedWing,
         height: open ? Math.min(820, nativeWindow.screen.availHeight - 32) : 28,
+        hudHeight: hud,
       })
     }
-  }, [enabled, nativeWindow, open, collapsedWidth, collapsedWing])
+  }, [enabled, nativeWindow, open, collapsedWidth, collapsedWing, hudHeight])
   react.useEffect(() => {
     if (desktop) return
     if (open) { setPresent(true); return }
@@ -914,7 +932,6 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   }
   const tokenNotchHud = `${tokenPeriodLabel} Token 汇总（本机 + SSH）\n总计 ${exact(meter?.totals?.total_tokens)} tokens`
   const content = h('div', { className: 'kode-token-rail', 'data-dsh': 'true', ref: root,
-    style: desktop ? undefined : { '--kode-wing-width': `${collapsedWing}px` },
     onPointerOver: updateHud,
     onPointerLeave: () => setHudState(null),
     onKeyDown: event => {
@@ -981,7 +998,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
         snapshot.warnings?.length > 0 && h('details', { className: 'kode-token-disclosure' },
           h('summary', null, '统计状态', h('small', null, snapshot.warnings.length + ' 条提示')),
           ...snapshot.warnings.map((warning, i) => h('p', { key: i, className: 'kode-token-error' }, warning))))),
-    hudState && h('div', { className: 'kode-island-hud', role: 'tooltip', style: { left: hudState.left + 'px', top: hudState.top + 'px' } },
+    hudState && h('div', { ref: hudNode, className: 'kode-island-hud', role: 'tooltip', style: { left: hudState.left + 'px', top: hudState.top + 'px' } },
       ...hudState.text.split('\n').map((line, index) => h('div', { key: index, className: index === 0 ? 'kode-island-hud-title' : 'kode-island-hud-line' }, line))))
   return !enabled ? null : nativeWindow ? react_dom.createPortal(h(react.Fragment, null, h('style', { 'data-kode-native-island': '' }, (document.querySelector('[data-kode-workbench]')?.textContent ?? '') + nativeIslandStyle), content), nativeWindow.document.body) : content
 }

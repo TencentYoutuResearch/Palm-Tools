@@ -172,6 +172,8 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   assert.equal(resizes.at(-1).width, 250)
   assert.equal(resizes.at(-1).wing, 116)
   assert.equal(resizes.at(-1).height, 28)
+  assert.equal(resizes.at(-1).hudHeight, 0, 'a closed HUD keeps the collapsed window at its exact height')
+  assert.equal(find(tree, node => node.props.className === 'kode-token-rail').props.style, undefined, 'the DSH popup leaves --kode-wing-width to the host that also owns --kode-camera-center')
   assert.equal(find(tree, node => node.type === 'i').props['data-state'], 'awaiting')
   activityState = { state: 'ongoing', label: '全局：1 个会话正在运行' }; tree = render()
   assert.equal(find(tree, node => node.type === 'i').props['data-state'], 'ongoing')
@@ -199,6 +201,7 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   assert.ok(find(tree, node => node.props['aria-label'] === 'Token 用量'))
   assert.equal(resizes.at(-1).width, 640)
   assert.equal(resizes.at(-1).height, 820)
+  assert.equal(resizes.at(-1).hudHeight, 0, 'an expanded island never grows the window for a tooltip')
   assert.equal(find(tree, node => node.props.className === 'kode-token-activity'), undefined, 'DSH has one history presentation')
   assert.ok(find(tree, node => node.props.className === 'kode-token-stack'), 'today keeps its area chart')
   assert.ok(find(tree, node => node.props.className === 'kode-dsh-filter-head'), 'Agent/Model/Device filters sit above visuals')
@@ -305,6 +308,18 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   await settle(); assert.equal(requests.length, beforeSwitch)
   find(tree, node => typeof node.props.onKeyDown === 'function').props.onKeyDown({ key: 'Escape', preventDefault() {}, stopPropagation() {} }); tree = render()
   assert.equal(find(tree, node => node.props['aria-label'] === 'Token 用量').props['aria-hidden'], true)
+  // Collapsed again: hovering a HUD target asks the Electron host for extra room.
+  const collapsedRail = find(tree, node => node.props.className === 'kode-token-rail')
+  const hoverHud = () => collapsedRail.props.onPointerOver({ target: { closest: () => ({ getAttribute: () => '剩余额度\n80%', getBoundingClientRect: () => ({ left: 0, bottom: 28, width: 24 }) }) } })
+  hoverHud(); tree = render()
+  const hud = find(tree, node => node.props.className === 'kode-island-hud')
+  assert.ok(hud, 'the collapsed popup renders its floating HUD tooltip')
+  hud.props.ref.current = { getBoundingClientRect: () => ({ bottom: 88.2 }) }
+  hoverHud(); tree = render(); tree = render()
+  assert.equal(resizes.at(-1).height, 28, 'collapsed height stays put while the HUD grows the transparent window')
+  assert.equal(resizes.at(-1).hudHeight, 97, 'Electron receives the measured HUD bottom plus its gutter')
+  collapsedRail.props.onPointerLeave(); tree = render(); tree = render()
+  assert.equal(resizes.at(-1).hudHeight, 0, 'closing the HUD restores the collapsed window')
   assert.equal(popups.length, 1); assert.equal(popups[0].closed, false)
   enabled = false; assert.equal(render(), null); await settle()
   assert.equal(popups[0].closed, true)
@@ -454,6 +469,7 @@ test('Tauri desktop monitor and DSH share the unified symmetrical C2/N1 usage is
   tree = run()
   assert.equal(tree.props['data-dsh'], 'true')
   assert.equal(tree.props.style, undefined, 'Tauri desktop host never writes an inline --kode-wing-width before the native window resize lands')
+  assert.equal(find(tree, n => n.props?.className === 'kode-token-rail').props.style, undefined, 'no host writes an inline --kode-wing-width ahead of its own --kode-camera-center sync')
   const notch = find(tree, n => n.props?.className === 'kode-token-notch')
   const notchGrid = find(notch, n => n.props?.className === 'kode-token-notch-grid')
   assert.ok(notchGrid, 'the notch button wraps its wings in an inner grid container instead of being the grid itself')
@@ -564,3 +580,69 @@ test('all icon and avatar status dots opt into corner-shape:round so global supe
     assert.match(client, new RegExp(`${selector}\\{[^}]*border-radius:50%[^}]*corner-shape:round`), `${selector} must use circular corner-shape:round`)
   }
 })
+
+test('collapsed hover HUD reports its measured bottom to the native hosts and restores them when it closes', async () => {
+  const state = [], effects = []
+  let cursor = 0
+  const react = {
+    Fragment: 'fragment',
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter(v => v !== false && v != null) }),
+    useState(initial) { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next }] },
+    useEffect(fn, deps) { const i = cursor++, prior = state[i]; if (!prior || !deps || deps.some((v, idx) => !Object.is(v, prior.deps?.[idx]))) effects.push(() => { prior?.cleanup?.(); state[i] = { deps, cleanup: fn() } }) },
+    useRef(initial) { const i = cursor++; return state[i] ??= { current: initial } },
+    useId: () => 'hud-panel',
+    useSyncExternalStore: (_sub, get) => get(),
+  }
+  const scope = { react, react_dom: { createPortal: c => c }, document: { querySelector: () => null, hidden: false, addEventListener() {}, removeEventListener() {} }, AbortController, setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {}, Intl }
+  const renderUsageIsland = vm.runInNewContext(source + '\nrenderUsageIsland', scope)
+  const find = (node, pred) => node && typeof node === 'object' ? pred(node) ? node : (node.children ?? []).map(c => find(c, pred)).find(Boolean) : undefined
+  const hudReports = [], resizes = []
+  let isOpen = false
+  const desktopControls = {
+    get open() { return isOpen },
+    get present() { return isOpen },
+    setOpen(next) { isOpen = next },
+    panelRef() {},
+    onPanelAnimationEnd() {},
+    onMetrics() {},
+    onHudHeight(metrics) { hudReports.push(metrics) },
+    readUsage: async () => ({ totals: { total_tokens: 0 }, devices: [], rows: [], timeline: [] }),
+    readQuota: async () => ({ fetched_at_ms: 0, backends: [] }),
+  }
+  const run = () => { cursor = 0; const t = renderUsageIsland(react, scope.react_dom, {}, { desktop: desktopControls }); effects.splice(0).forEach(fn => fn()); return t }
+  let tree = run()
+  await new Promise(resolve => setImmediate(resolve))
+  tree = run()
+  assert.equal(hudReports.at(-1).width, 250)
+  assert.equal(hudReports.at(-1).height, 0, 'a closed HUD reports zero so the host restores the collapsed window')
+
+  // Hovering a `[data-kode-hud]` target opens the tooltip below the collapsed bar.
+  const rail = find(tree, n => n.props?.className === 'kode-token-rail')
+  const hover = () => rail.props.onPointerOver({ target: { closest: () => ({ getAttribute: () => '剩余额度\n80%', getBoundingClientRect: () => ({ left: 0, bottom: 28, width: 24 }) }) } })
+  hover(); tree = run()
+  const hud = find(tree, n => n.props?.className === 'kode-island-hud')
+  assert.ok(hud, 'the collapsed island renders its floating HUD tooltip')
+  // React attaches the ref before the measure effect runs; emulate the layout box.
+  hud.props.ref.current = { getBoundingClientRect: () => ({ bottom: 96.4 }) }
+  hover(); tree = run(); tree = run()
+  assert.equal(hudReports.at(-1).height, 105, 'HUD height is the measured bottom plus the shadow gutter')
+  assert.equal(hudReports.at(-1).width, 250)
+
+  // Expanded state keeps its own native height, so the HUD must not grow it further.
+  isOpen = true; tree = run()
+  assert.equal(hudReports.at(-1).height, 0, 'an expanded island never requests extra HUD room')
+
+  isOpen = false; tree = run()
+  rail.props.onPointerLeave(); tree = run(); tree = run()
+  assert.equal(find(tree, n => n.props?.className === 'kode-island-hud'), undefined)
+  assert.equal(hudReports.at(-1).height, 0, 'closing the HUD restores the collapsed native window')
+  for (const value of state) value?.cleanup?.()
+})
+
+test('the collapsed bar fills its host-sized window instead of clamping to a 250px min-width', () => {
+  const style = vm.runInNewContext(source + '\nnativeIslandStyle')
+  assert.doesNotMatch(style, /max-width:calc\(100vw - 8px\)/, 'the viewport-relative clamp no longer conflicts with min-width:250px on narrow windows')
+  assert.match(style, /max-width:100%;height:min\(var\(--kode-menu-height,28px\),100dvh\)/, 'the native bar is clamped by its own window instead')
+  assert.match(style, /html:not\(\[data-kode-menu-camera=true\]\)[^{]*\.kode-token-notch\[aria-expanded=false\][^{]*\{width:100%;max-width:100%\}/, 'a collapsed non-camera bar spans the exact host window width so 6+ rings no longer render 250px inside a 256px window')
+})
+

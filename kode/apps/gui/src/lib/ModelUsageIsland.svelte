@@ -4,9 +4,11 @@
    */
   import { onMount, onDestroy } from 'svelte'
   import { getCurrentWindow } from '@tauri-apps/api/window'
+  import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
   import type { UnlistenFn } from '@tauri-apps/api/event'
   import { modelMonitorIpc, type ModelMonitorLayout, type ModelMonitorPreferences } from './ipc'
   import { mountUsageIsland, nativeIslandStyle } from './desktop_usage_island'
+  import { isMacPlatform } from './platform'
 
   const panelWindowGutter = 8
   const panelOpenDurationMs = 340
@@ -17,6 +19,7 @@
   let panelMounted = $state(false)
   let panelClosing = $state(false)
   let focusUnlisten: UnlistenFn | null = null
+  let dismissUnlisten: UnlistenFn | null = null
   let layoutUnlisten: UnlistenFn | null = null
   let preferencesUnlisten: UnlistenFn | null = null
   let resizeSequence = 0
@@ -27,6 +30,7 @@
   let panelSettled = false
   let lastReportedWidth = 0
   let lastReportedWing = 0
+  let lastReportedHudHeight = -1
   let monitorLayout: ModelMonitorLayout = $state({
     isNotched: false,
     notchWidth: 185,
@@ -62,6 +66,19 @@
     })
   }
 
+  function onHudHeight({ width, height }: { width: number; height: number }) {
+    const nextHeight = Math.max(0, Math.ceil(height))
+    const nextWidth = Math.max(0, Math.round(width))
+    if (!Number.isFinite(nextHeight) || !Number.isFinite(nextWidth)) return
+    if (nextHeight === lastReportedHudHeight) return
+    lastReportedHudHeight = nextHeight
+    // Width stays owned by `setMetrics`; only the extra HUD room is requested here.
+    void modelMonitorIpc.setHitSize(nextWidth, nextHeight).catch((err) => {
+      lastReportedHudHeight = -1
+      console.warn('[model-monitor]', err)
+    })
+  }
+
   function panelRef(node: HTMLElement | null) {
     panelObserver?.disconnect()
     contentObserver?.disconnect()
@@ -86,6 +103,7 @@
         panelRef,
         onPanelAnimationEnd,
         onMetrics,
+        onHudHeight,
       })
     }
   })
@@ -227,10 +245,19 @@
     void modelMonitorIpc.onPreferencesChanged(applyPreferences)
       .then((unlisten) => { preferencesUnlisten = unlisten })
       .catch((err) => { console.warn('[model-monitor]', err) })
-    void getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-      if (!focused && !opening && open) dismiss()
-    }).then((unlisten) => { focusUnlisten = unlisten })
+    // macOS dismisses through the native monitor: an outside press or a hidden
+    // owner window. Blur is unusable there because native popups (e.g. the
+    // `datetime-local` picker) steal focus without the user leaving the island.
+    void getCurrentWebviewWindow().listen<null>('model-monitor-dismiss-requested', () => {
+      dismiss()
+    }).then((unlisten) => { dismissUnlisten = unlisten })
       .catch(() => {})
+    if (!isMacPlatform(navigator.userAgent)) {
+      void getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+        if (!focused && !opening && open) dismiss()
+      }).then((unlisten) => { focusUnlisten = unlisten })
+        .catch(() => {})
+    }
     return () => style.remove()
   })
 
@@ -249,6 +276,7 @@
     if (panelCloseTimer != null) window.clearTimeout(panelCloseTimer)
     if (panelFitFrame != null) window.cancelAnimationFrame(panelFitFrame)
     focusUnlisten?.()
+    dismissUnlisten?.()
     layoutUnlisten?.()
     preferencesUnlisten?.()
   })
