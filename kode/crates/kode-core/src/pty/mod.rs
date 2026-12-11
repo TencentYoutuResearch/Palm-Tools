@@ -64,23 +64,9 @@ impl PtyHost {
         // opencode 等按 $PWD 记录会话目录,必须和真实 cwd 一致。
         cmd.env("PWD", cwd);
 
-        // PTY 子进程必须有 TERM/COLORTERM,否则 codebuddy/claude 等子 CLI
-        // 会判定终端不支持颜色,输出全部退化为无色 → 视觉上"右边没颜色"。
-        //
-        // 双击 .app 启动 vs `pnpm dev`(从终端启动)的差异:
-        //   - 终端启动:进程继承 shell 的 TERM=xterm-256color / COLORTERM=truecolor
-        //   - 双击 .app:launchd 不设这两个环境变量,CommandBuilder 拿到的
-        //     `std::env::vars_os()` 也就没有它们,子进程默认无色
-        //
-        // 父进程没有 TERM 时兜底；仅 Windows 额外处理空值和 TERM=dumb。
-        // Windows GUI/宿主进程可能会注入 TERM=dumb；继续透传会让 Codex
-        // 拒绝启动交互 TUI。其它有效值仍保持不变。
-        if terminal_type_needs_fallback(std::env::var_os("TERM").as_deref()) {
-            cmd.env("TERM", "xterm-256color");
-        }
-        if std::env::var_os("COLORTERM").is_none() {
-            cmd.env("COLORTERM", "truecolor");
-        }
+        // A Kode PTY is an xterm-compatible terminal even when the outer
+        // launcher is a GUI, CI process or nested agent session.
+        sanitize_terminal_env(&mut cmd);
 
         // TUI 主题提示:cursor-agent / Claude `theme: auto` / OpenCode / bat / vim
         // 都会读这些变量。GUI 通过 extra_env 传入 Kode xterm 的真实 light/dark;
@@ -212,16 +198,43 @@ fn process_is_alive(pid: u32) -> bool {
 /// Whether an inherited TERM value cannot describe the xterm-compatible PTY
 /// that kode creates for its child process.
 fn terminal_type_needs_fallback(term: Option<&std::ffi::OsStr>) -> bool {
-    #[cfg(not(windows))]
-    return term.is_none();
-
-    #[cfg(windows)]
     match term {
         None => true,
         Some(value) => {
             let value = value.to_string_lossy();
             value.is_empty() || value.eq_ignore_ascii_case("dumb")
         }
+    }
+}
+
+/// Remove launcher-only terminal and nested Claude session markers without
+/// mutating the parent process. Apply before explicitly requested backend env.
+pub fn sanitize_terminal_env(cmd: &mut CommandBuilder) {
+    if terminal_type_needs_fallback(cmd.get_env("TERM")) {
+        cmd.env("TERM", "xterm-256color");
+    }
+    if cmd.get_env("COLORTERM").is_none_or(|value| value.is_empty()) {
+        cmd.env("COLORTERM", "truecolor");
+    }
+    cmd.env_remove("NO_COLOR");
+    if cmd.get_env("FORCE_COLOR").is_some_and(|value| {
+        let value = value.to_string_lossy();
+        value.is_empty() || value == "0" || value.eq_ignore_ascii_case("false")
+    }) {
+        cmd.env_remove("FORCE_COLOR");
+    }
+    for marker in [
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDECODE",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_SESSION_ATTENDED",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_PID",
+        "CLAUDE_AGENT_SDK_VERSION",
+    ] {
+        cmd.env_remove(marker);
     }
 }
 
@@ -452,31 +465,66 @@ mod tests {
         assert!(cwd.is_dir());
     }
 
-    #[cfg(windows)]
     #[test]
     fn terminal_type_falls_back_for_missing_empty_or_dumb_values() {
         assert!(terminal_type_needs_fallback(None));
-        assert!(terminal_type_needs_fallback(Some(std::ffi::OsStr::new(""))));
-        assert!(terminal_type_needs_fallback(Some(std::ffi::OsStr::new(
-            "dumb"
-        ))));
-        assert!(terminal_type_needs_fallback(Some(std::ffi::OsStr::new(
-            "DUMB"
-        ))));
-        assert!(!terminal_type_needs_fallback(Some(std::ffi::OsStr::new(
-            "xterm-256color"
-        ))));
+        for value in ["", "dumb", "DUMB"] {
+            assert!(terminal_type_needs_fallback(Some(std::ffi::OsStr::new(value))));
+        }
+        for value in ["xterm-256color", "vt100"] {
+            assert!(!terminal_type_needs_fallback(Some(std::ffi::OsStr::new(value))));
+        }
     }
 
-    #[cfg(not(windows))]
     #[test]
-    fn terminal_type_preserves_existing_unix_values() {
-        assert!(terminal_type_needs_fallback(None));
-        for value in ["", "dumb", "DUMB", "xterm-256color", "vt100"] {
-            assert!(!terminal_type_needs_fallback(Some(std::ffi::OsStr::new(
-                value
-            ))));
+    fn sanitizes_inherited_terminal_and_nested_session_env() {
+        for disabled in ["", "0", "false", "FALSE"] {
+            let mut cmd = CommandBuilder::new("fixture");
+            for (key, value) in [
+                ("TERM", "dumb"),
+                ("COLORTERM", ""),
+                ("NO_COLOR", "1"),
+                ("FORCE_COLOR", disabled),
+                ("CLAUDE_CODE_CHILD_SESSION", "1"),
+                ("CLAUDECODE", "1"),
+                ("CLAUDE_CODE_SESSION_ID", "fixture"),
+                ("CLAUDE_CODE_ENTRYPOINT", "sdk-ts"),
+                ("CLAUDE_CODE_SESSION_ATTENDED", "0"),
+                ("CLAUDE_CODE_MESSAGING_SOCKET", "fixture"),
+                ("CLAUDE_CODE_MESSAGING_TOKEN", "fixture"),
+                ("CLAUDE_PID", "1"),
+                ("CLAUDE_AGENT_SDK_VERSION", "fixture"),
+                ("CLAUDE_CONFIG_DIR", "custom"),
+                ("CLAUDE_CODE_AUTO_MODE_MODEL", "custom"),
+            ] {
+                cmd.env(key, value);
+            }
+            sanitize_terminal_env(&mut cmd);
+            assert_eq!(cmd.get_env("TERM"), Some(std::ffi::OsStr::new("xterm-256color")));
+            assert_eq!(cmd.get_env("COLORTERM"), Some(std::ffi::OsStr::new("truecolor")));
+            for key in [
+                "NO_COLOR", "FORCE_COLOR", "CLAUDE_CODE_CHILD_SESSION",
+                "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT",
+                "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_MESSAGING_SOCKET",
+                "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_PID", "CLAUDE_AGENT_SDK_VERSION",
+            ] {
+                assert!(cmd.get_env(key).is_none(), "{key} was inherited");
+            }
+            for key in ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_AUTO_MODE_MODEL"] {
+                assert_eq!(cmd.get_env(key), Some(std::ffi::OsStr::new("custom")));
+            }
+            // Explicit backend env is applied after sanitization.
+            cmd.env("NO_COLOR", "1");
+            assert_eq!(cmd.get_env("NO_COLOR"), Some(std::ffi::OsStr::new("1")));
         }
+        let mut cmd = CommandBuilder::new("fixture");
+        cmd.env("TERM", "vt100");
+        cmd.env("COLORTERM", "24bit");
+        cmd.env("FORCE_COLOR", "3");
+        sanitize_terminal_env(&mut cmd);
+        assert_eq!(cmd.get_env("TERM"), Some(std::ffi::OsStr::new("vt100")));
+        assert_eq!(cmd.get_env("COLORTERM"), Some(std::ffi::OsStr::new("24bit")));
+        assert_eq!(cmd.get_env("FORCE_COLOR"), Some(std::ffi::OsStr::new("3")));
     }
 
     #[test]

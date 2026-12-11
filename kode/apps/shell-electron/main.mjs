@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, globalShortcut, ipcMain, net, protocol, ses
 import { resolve, join, dirname, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { EngineClient } from './engine-client.mjs'
+import { daemonEnvironment } from './daemon-env.mjs'
 import { Views } from './views.mjs'
 import { SidebarBrowser } from './browser.mjs'
 import { Desktop } from './native-desktop.mjs'
@@ -88,7 +89,7 @@ async function start() {
     console.error(error)
     if (!quitting) dialog.showErrorBox('Kode engine disconnected', 'The desktop connection ended. Quit and reopen Kode before continuing.')
   })
-  await engine.start(paths.engine, { ...process.env, KODE_ENGINE_RESOURCES: paths.resources,
+  await engine.start(paths.engine, { ...daemonEnvironment(process.env), KODE_ENGINE_RESOURCES: paths.resources,
     KODE_ENGINE_LOG_DIR: process.env.KODE_ENGINE_LOG_DIR ?? join(app.getPath('logs'), 'engine'),
     ...(app.isPackaged ? { KODE_SPECOPS_BIN: join(process.resourcesPath, process.platform === 'win32' ? 'bin/specops.exe' : 'bin/specops') } : { KODE_SPECOPS_BIN: process.env.KODE_SPECOPS_BIN ?? join(root, 'target/electron-sidecars', process.platform === 'win32' ? 'specops.exe' : 'specops') }),
   })
@@ -176,7 +177,11 @@ async function smoke(contents, browser, desktop) {
   const cwd = process.env.KODE_ELECTRON_SMOKE_CWD
   if (!cwd) throw new Error('Smoke requires an isolated test workspace')
   await new Promise(resolve => setTimeout(resolve, 1500))
-  const shellCommand = "printf 'kode_%s\\n' 'thin_shell'\n"
+  const shellCommand = process.platform === 'win32'
+    ? 'if not defined NO_COLOR if not defined CLAUDE_CODE_CHILD_SESSION echo KODE_TERM=%TERM% KODE_CT=%COLORTERM% KODE_ENV_OK\r'
+    : "printf 'KODE_TERM=%s KODE_CT=%s KODE_NC=[%s] KODE_CHILD=[%s]\\n' \"$TERM\" \"$COLORTERM\" \"${NO_COLOR-}\" \"${CLAUDE_CODE_CHILD_SESSION-}\"\n"
+  const expectedTerminal = 'KODE_TERM=xterm-256color KODE_CT=truecolor'
+  const expectedClean = process.platform === 'win32' ? 'KODE_ENV_OK' : 'KODE_NC=[] KODE_CHILD=[]'
   const result = await contents.executeJavaScript(`(async () => {
     const native = window.kodeShell
     const backends = (await native.invoke('list_backends')).length
@@ -187,8 +192,8 @@ async function smoke(contents, browser, desktop) {
       await native.invoke('subscribe_shell_bytes', {id, endpointId: null, onBytes: 65530})
       await native.invoke('write_shell', {id, endpointId: null, bytes: [...new TextEncoder().encode(${JSON.stringify(shellCommand)})]})
       const until = Date.now() + 5000
-      while (!output.includes('kode_thin_shell') && Date.now() < until) await new Promise(r => setTimeout(r, 20))
-      return { host: Boolean(native), backends, root: Boolean(document.querySelector('#app')?.children.length), pty: output.includes('kode_thin_shell') }
+      while (!(output.includes(${JSON.stringify(expectedTerminal)}) && output.includes(${JSON.stringify(expectedClean)})) && Date.now() < until) await new Promise(r => setTimeout(r, 20))
+      return { host: Boolean(native), backends, root: Boolean(document.querySelector('#app')?.children.length), pty: output.includes(${JSON.stringify(expectedTerminal)}) && output.includes(${JSON.stringify(expectedClean)}) }
     } finally { stop(); await native.invoke('kill_shell', {id, endpointId: null}) }
   })()`)
   if (!result.host || !result.root || !result.pty || !Number.isInteger(result.backends)) throw new Error('Electron renderer failed smoke test: ' + JSON.stringify(result))

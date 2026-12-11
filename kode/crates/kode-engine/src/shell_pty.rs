@@ -154,18 +154,19 @@ pub async fn spawn_shell(
         .openpty(size)
         .map_err(|e| format!("openpty: {e}"))?;
 
-    // Resolve shell: $SHELL > /bin/zsh
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    // Native GUI launch may not provide a SHELL (notably on Windows).
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| {
+        if cfg!(windows) {
+            std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())
+        } else {
+            "/bin/zsh".into()
+        }
+    });
     let mut cmd = CommandBuilder::new(&shell);
     cmd.cwd(kode_core::pty::simplify_windows_path(Path::new(&cwd)));
 
-    // TERM/COLORTERM/locale fallbacks (same logic as PtyHost::spawn)
-    if std::env::var_os("TERM").is_none() {
-        cmd.env("TERM", "xterm-256color");
-    }
-    if std::env::var_os("COLORTERM").is_none() {
-        cmd.env("COLORTERM", "truecolor");
-    }
+    // Same terminal defaults and nested-agent isolation as session PTYs.
+    kode_core::pty::sanitize_terminal_env(&mut cmd);
     let has_locale = std::env::var_os("LC_ALL").is_some()
         || std::env::var_os("LANG").is_some()
         || std::env::var_os("LC_CTYPE").is_some();

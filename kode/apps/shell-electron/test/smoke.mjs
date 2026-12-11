@@ -43,7 +43,10 @@ try {
     KODE_WORKBENCH_CONNECTION: workbench, KODE_UNIFIED_HOSTS_PATH: join(dir, 'unified-hosts.json'),
     KODE_CLOUD_SYNC_CONFIG: join(dir, 'cloud-sync.json'), KODE_BRIDGE_PORT: '0',
     HOME: dir, DSH_HOME: join(dir, 'dsh-home'), XDG_CONFIG_HOME: join(dir, 'config'), XDG_DATA_HOME: join(dir, 'data'), KODE_ELECTRON_USER_DATA: join(dir, 'profile'),
-    KODE_ENGINE_LOG_DIR: join(dir, 'logs'), SHELL: '/bin/sh',
+    KODE_ENGINE_LOG_DIR: join(dir, 'logs'),
+    SHELL: process.platform === 'win32' ? (process.env.ComSpec || process.env.COMSPEC || 'cmd.exe') : '/bin/sh',
+    TERM: 'dumb', COLORTERM: '', NO_COLOR: '1', FORCE_COLOR: '0', CLAUDE_CODE_CHILD_SESSION: '1',
+    ...(process.platform === 'win32' ? { USERPROFILE: dir, APPDATA: join(dir, 'appdata'), LOCALAPPDATA: join(dir, 'localappdata') } : {}),
     ...(actualDsh ? {} : { KODE_BUNDLED_EXTENSIONS_DIR: join(dir, 'empty-bundle') }),
   }
   // Do not attach to or publish an externally supplied daemon connection.
@@ -61,7 +64,7 @@ try {
     env.KODE_ENGINE_ATTACH = connection
   }
   const packaged = process.env.KODE_ELECTRON_SMOKE_APP
-  child = spawn(packaged ?? join(shell, 'node_modules', '.bin', process.platform === 'win32' ? 'electron.cmd' : 'electron'), packaged ? [] : ['.'], {
+  child = spawn(packaged ?? (process.platform === 'win32' ? join(shell, 'node_modules/electron/dist/electron.exe') : join(shell, 'node_modules/.bin/electron')), packaged ? [] : ['.'], {
     cwd: shell, env, stdio: ['ignore', 'pipe', 'inherit'],
   })
   let output = ''
