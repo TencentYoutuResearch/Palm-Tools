@@ -556,6 +556,17 @@ async fn local(
             .await
             .context("The DSH execution Host could not archive the session")?;
         if value["archived"] == true {
+            // A cold session may still have a lease from before the archive.
+            // Serialize with re-registration and recheck in case it was restored.
+            let _gate = hub.gate.lock();
+            let workspaces = hub.store.document("workspaces")?;
+            let archived = super::session_catalog::ArchiveLookup::new(&workspaces);
+            if [session, archive_id, stable_id].into_iter().any(|id| archived.contains_id(id)) {
+                hub.store.offline(session)?;
+                if archive_id != session {
+                    hub.store.offline(archive_id)?;
+                }
+            }
             return Ok(json!({"address":target,"archived":true}));
         }
         if let Some(reason) = value["skipped"]
@@ -1026,6 +1037,39 @@ mod tests {
             json!({"address":f.address("child"),"archived":true})
         );
     }
+    #[tokio::test]
+    async fn dsh_archive_marks_the_registration_offline_until_reactivation() {
+        let f = Fixture::new("local", vec![]);
+        f.register("parent", "dsh");
+        let owner_token = f.register("child", "dsh");
+        f.dsh_host();
+        let target = f.address("child");
+        let (result, saved) = tokio::join!(route(&f.hub, target.clone(), "parent", None), async {
+            let command = f.next_command().await;
+            assert_eq!(command["kind"], "archive_session");
+            let workspaces = super::super::workspaces::ensure(&f.hub).unwrap();
+            let mut value = workspaces["value"].clone();
+            value["global"]["archivedSessionIds"] = json!(["child"]);
+            let saved = f.hub.store.save_document("workspaces", workspaces["revision"].as_u64().unwrap(), value).unwrap();
+            f.ctx.runtimes.settle("dsh", "fixture", command["id"].as_str().unwrap(),
+                json!({"value":{"archived":true}})).unwrap();
+            saved
+        });
+        assert_eq!(result.unwrap(), json!({"address":target,"archived":true}));
+        let online = |id: &str| f.hub.store.sessions().unwrap().iter()
+            .find(|info| info.address.session_id == id).unwrap().online;
+        assert!(!online("child"));
+        assert!(online("parent"));
+
+        let mut value = saved["value"].clone();
+        value["global"]["archivedSessionIds"] = json!([]);
+        f.hub.store.save_document("workspaces", saved["revision"].as_u64().unwrap(), value).unwrap();
+        f.hub.store.register(RegisterRequest {
+            session_id: "child".into(), title: "child".into(), runtime: "dsh".into(), owner_token: Some(owner_token),
+        }).unwrap();
+        assert!(online("child"));
+    }
+
     #[tokio::test]
     async fn idle_terminal_archive_preserves_saved_identity_and_refuses_busy_or_changed_threads() {
         let f = Fixture::new("local", vec![]);
