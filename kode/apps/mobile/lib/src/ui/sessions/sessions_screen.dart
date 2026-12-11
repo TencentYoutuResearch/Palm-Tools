@@ -79,9 +79,14 @@ List<_BotGroup> _buildBotGroups(List<SessionDto> sessions) {
       buckets.entries.map((entry) {
           final sorted = [...entry.value]
             ..sort((a, b) {
-              final aMain = a.botKind == 'main' ? 0 : 1;
-              final bMain = b.botKind == 'main' ? 0 : 1;
-              if (aMain != bMain) return aMain.compareTo(bMain);
+              // A bot card stands for its main conversation. When the roster's
+              // main pointer is stale the bridge may not mark any session as
+              // `main`; never fall through to an adopted helper/subtask (which
+              // would label the card as a collaboration session), prefer a
+              // root conversation before any linked child.
+              final aRank = _botPrimaryRank(a);
+              final bRank = _botPrimaryRank(b);
+              if (aRank != bRank) return aRank.compareTo(bRank);
               return b.id.compareTo(a.id);
             });
           final primary = sorted.first;
@@ -99,6 +104,11 @@ List<_BotGroup> _buildBotGroups(List<SessionDto> sessions) {
         }).toList()
         ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
   return groups;
+}
+
+int _botPrimaryRank(SessionDto s) {
+  if (s.botKind == 'main') return 0;
+  return s.parentSessionId == null ? 1 : 2;
 }
 
 List<_SessionGroup> _buildGroups(List<SessionDto> sessions) {
