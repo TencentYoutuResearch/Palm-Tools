@@ -9,8 +9,9 @@ import { findExecutable, requireProfileExecutable } from './agent-defaults.js'
 import { AGENT_TYPES } from './agent-profiles.js'
 import { profileRoute } from './agent-runtime.js'
 import { SUPPORTED_AGENT_TYPES } from './native-session.js'
-import { resolveAdvertisedModel, resolveDefaultSelection } from './model-alias.js'
-import { appendFastPreference, effectiveFast } from './model-fast.js'
+import { cursorModelVariant, resolveAdvertisedModel, resolveDefaultSelection, resolveModelIntent } from './model-alias.js'
+import { appendFastPreference, effectiveFast, fastPreference } from './model-fast.js'
+import { appendModelConfigPreference, effectiveModelConfig, modelConfigPreference, validateModelConfig } from './model-config.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
 const PATH = '/api/kode/agents'
 /** A cold native model probe may spawn a CLI that takes minutes on a loaded
@@ -59,7 +60,7 @@ export function registerAgentApi(ctx, service) {
     return state?.pending ?? state?.next ?? state?.lastUsed ?? ctx.agentDefaultModel.currentSelection()
   }
   const modelsFor = async (profile, catalog, modelHint) => profile
-    ? (adapter.listModels ? await adapter.listModels(profileRoute(profile.id), profile, modelHint) : catalog.groups.find(g => g.id === profileRoute(profile.id))?.models ?? []).filter(m => m.id !== 'default' || m.fastCapability)
+    ? (adapter.listModels ? await adapter.listModels(profileRoute(profile.id), profile, modelHint) : catalog.groups.find(g => g.id === profileRoute(profile.id))?.models ?? []).filter(m => m.id !== 'default' || m.fastCapability || m.modelConfigOptions?.length)
     : catalog.groups.filter(g => !g.id.startsWith('kode-agent-')).flatMap(g => g.models.map(m => ({ ...m, provider: g.id })))
   const defaultProfile = () => {
     if (profiles.usesSharedRegistry) return profiles.defaultLaunchProfile()
@@ -89,7 +90,8 @@ export function registerAgentApi(ctx, service) {
       if (positionOf(agent)?.lastTurn > 0 || agent.status !== 'idle') throw new Error('Start a new conversation to change its Agent; the current conversation retains its history and runtime.')
     }
     if (replacingDraft) assertIdleDraft()
-    let provider, model, reasoningEffort, selectedModel, fast, requestedFast
+    const cursor = profile.type === 'cursor'
+    let provider, model, reasoningEffort, selectedModel, fast, requestedFast, modelConfig, upgradedVariant
     {
       provider = profileRoute(profile.id)
       const prior = initialDefault ? undefined : selected(agent), inheritDefaults = input.model === undefined && (resetModel || !binding || currentProfileId !== profile.id || prior?.provider !== provider || !prior.model || prior.model === 'default')
@@ -106,7 +108,8 @@ export function registerAgentApi(ctx, service) {
         throw error
       }
       model = input.model ?? (!resetModel && prior?.provider === provider && prior.model !== 'default' ? prior.model : undefined) ?? defaults?.model ?? profile.defaultModel ?? models.find(m => m.isDefault)?.id ?? models[0].id
-      model = resolveAdvertisedModel(models, model)
+      const intent = resolveModelIntent(models, model, { cursor })
+      model = intent.model
       selectedModel = models.find(row => row.id === model)
       if (requestedFast !== undefined) {
         if (typeof requestedFast !== 'boolean') throw new Error('Fast 必须是布尔值。')
@@ -118,13 +121,21 @@ export function registerAgentApi(ctx, service) {
         }
       }
       const efforts = selectedModel.reasoningEfforts ?? []
-      const sameModel = !inheritDefaults && prior?.provider === provider && (prior.model === model || requestedFast !== undefined && prior.model === input.model)
-      reasoningEffort = input.reasoningEffort ?? (sameModel ? prior.reasoningEffort : undefined) ?? defaults?.reasoningEffort ?? selectedModel.defaultReasoningEffort
+      const priorVariant = cursor && prior?.provider === provider ? cursorModelVariant(prior.model) : undefined
+      const sameModel = !inheritDefaults && prior?.provider === provider && (prior.model === model || priorVariant?.model === model || requestedFast !== undefined && prior.model === input.model)
+      const legacy = intent.parameters ? intent : sameModel && priorVariant?.model === model ? priorVariant : undefined
+      const legacyEffort = efforts.some(row => row.id === legacy?.reasoningEffort) ? legacy.reasoningEffort : undefined
+      reasoningEffort = input.reasoningEffort ?? (sameModel ? prior.reasoningEffort : undefined) ?? defaults?.reasoningEffort ?? legacyEffort ?? selectedModel.defaultReasoningEffort
       if (reasoningEffort && !efforts.some(row => row.id === reasoningEffort)) {
         if (input.reasoningEffort || defaults?.reasoningEffort) throw new Error('此模型未公布该推理强度，请重新选择。')
-        reasoningEffort = selectedModel.defaultReasoningEffort
+        reasoningEffort = legacyEffort ?? selectedModel.defaultReasoningEffort
       }
-      fast = effectiveFast(ctx.sessionProjections.stateOf(agent.session, 'kodeFast'), { provider, model }, selectedModel)
+      const route = { provider, model }, fastState = ctx.sessionProjections.stateOf(agent.session, 'kodeFast')
+      fast = effectiveFast(fastState, route, selectedModel, (sameModel ? fastPreference(fastState, prior) : undefined) ?? legacy?.fast)
+      upgradedVariant = Boolean(legacy && selectedModel.fastCapability?.transport === 'config-option')
+      const configState = ctx.sessionProjections.stateOf(agent.session, 'kodeModelConfig')
+      const explicitConfig = input.modelConfig === undefined ? undefined : validateModelConfig(selectedModel, input.modelConfig)
+      modelConfig = effectiveModelConfig(selectedModel, explicitConfig, defaults?.modelConfig, intent.modelConfig, modelConfigPreference(configState, route), sameModel ? modelConfigPreference(configState, prior) : undefined, legacy?.modelConfig)
     }
     // Verify the route before committing the profile binding; no executable is
     // launched by changing the selector (only bounded model discovery runs).
@@ -154,11 +165,12 @@ export function registerAgentApi(ctx, service) {
       }
       await profiles.bind(agent.id, profile.id, profile)
       const selection = agent.selectModel(selectedRoute)
-      if (typeof requestedFast === 'boolean' && selectedModel.fastCapability.transport !== 'model-variant') appendFastPreference(agent.session, selectedRoute, requestedFast, selectedModel.fastCapability.tier)
       fast = requestedFast ?? fast
+      if ((typeof requestedFast === 'boolean' || upgradedVariant) && selectedModel.fastCapability.transport !== 'model-variant') appendFastPreference(agent.session, selectedRoute, fast, selectedModel.fastCapability.tier)
+      if (modelConfig) appendModelConfigPreference(agent.session, selectedRoute, modelConfig)
       service.recordBinding?.(agent, profile)
       await agent.ctx?.parallel?.('session/flush', agent.session)
-      return { ...selection, ...(fast === undefined ? {} : { fast }), ...(rebound ? {rebound:true} : {}) }
+      return { ...selection, ...(fast === undefined ? {} : { fast }), ...(modelConfig ? { modelConfig } : {}), ...(rebound ? {rebound:true} : {}) }
     }
     return allowAgentSwitch ? agent.runMaintenance(applySelection) : applySelection()
   }
@@ -240,10 +252,7 @@ export function registerAgentApi(ctx, service) {
             if (metadataOnly) {
               const warm = await adapter.warmModels?.(profileRoute(profile.id), profile, modelHint)
               if (warm?.length) {
-                models = warm.filter(m => m.id !== 'default' || m.fastCapability).map(model => model.reasoning || !model.reasoningEfforts?.length ? model : {
-                  ...model,
-                  reasoning: { efforts: model.reasoningEfforts, ...(model.defaultReasoningEffort ? { defaultEffort: model.defaultReasoningEffort } : {}) },
-                })
+                models = presentModels(warm.filter(m => m.id !== 'default' || m.fastCapability || m.modelConfigOptions?.length))
               } else {
                 modelsPending = true
               }
@@ -284,21 +293,28 @@ export function registerAgentApi(ctx, service) {
         if (modelsMs >= 250) { startupTrace('agent-directory model-discovery', { ms: modelsMs, type: profile?.type ?? 'none', pending: Boolean(modelsPending) }); ctx.logger?.info?.('[kode-startup] agent-directory model-discovery ms=%d total_ms=%d type=%s', modelsMs, Math.round(performance.now()-started), profile?.type ?? 'none') }
         if (!binding && profile && !available(profile)) modelError = '所选 Agent 的执行插件未安装。'
         if (!binding && !profilesOnly && !probeModel && profile && models.length) {
-          try { defaultModelSelection = resolveDefaultSelection(models, defaultPreference, profile.defaultModel) }
+          try { defaultModelSelection = resolveDefaultSelection(models, defaultPreference, profile.defaultModel, { cursor: profile.type === 'cursor' }) }
           catch (error) { modelError = error.message }
         }
         const policy = agent?.ctx?.get('sandboxPolicy')?.resolve({ session: agent.session })
         const visibleProfile = profile && (service.appearance?.profileView(profile, sessionId, appearanceIndex) ?? profile)
         const skills = !profilesOnly && query.get('skills') === '1' && profile && available(profile) ? await adapter.listSkills(profileRoute(profile.id), profile, cwd) : undefined
         const fastState = agent ? ctx.sessionProjections.stateOf(agent.session, 'kodeFast') : storedRow?.projections?.values?.kodeFast
-        const selection = !binding && canChangeAgent && launchDefault && defaultModelSelection
-          ? { provider: profileRoute(profile.id), model: defaultModelSelection.model, reasoningEffort: defaultModelSelection.reasoningEffort }
+        const configState = agent ? ctx.sessionProjections.stateOf(agent.session, 'kodeModelConfig') : storedRow?.projections?.values?.kodeModelConfig
+        const draftDefault = !binding && canChangeAgent && launchDefault ? defaultModelSelection : undefined
+        const selection = draftDefault
+          ? { provider: profileRoute(profile.id), model: draftDefault.model, reasoningEffort: draftDefault.reasoningEffort }
           : current
-        const selectedModel = models.find(row => row.id === selection?.model || row.aliases?.includes(selection?.model))
-        const displaySelection = selectedModel ? { ...selection, model: selectedModel.id } : selection
-        const fast = effectiveFast(fastState, selection, selectedModel)
+        const variant = profile?.type === 'cursor' ? cursorModelVariant(selection?.model) : undefined
+        const selectedModel = models.find(row => row.id === selection?.model) ?? models.find(row => row.id === variant?.model || row.aliases?.includes(selection?.model))
+        const legacy = selectedModel?.id === variant?.model ? variant : undefined
+        const reasoningEffort = selection?.reasoningEffort ?? legacy?.reasoningEffort
+        const displaySelection = selectedModel ? { ...selection, model: selectedModel.id, ...(reasoningEffort ? { reasoningEffort } : {}) } : selection
+        const fast = effectiveFast(fastState, selection, selectedModel, draftDefault?.fast ?? legacy?.fast)
+        const savedConfig = modelConfigPreference(configState, selection)
+        const modelConfig = effectiveModelConfig(selectedModel, draftDefault?.modelConfig, savedConfig, legacy?.modelConfig) ?? (!selectedModel ? savedConfig ?? variant?.modelConfig : undefined)
         json(res, 200, { types: service.types ?? AGENT_TYPES, profiles: installed, defaultProfileId: launchDefault?.id ?? installed.find(p => p.type === 'codex')?.id ?? installed[0]?.id, configuredDefaultProfileId: configuredDefault?.id ?? null, backendDefaultProfileId: profiles.usesSharedRegistry ? launchDefault?.id : undefined, currentProfile: profile && available(profile) ? visibleProfile : null, unavailableRuntime: Boolean(profile && !available(profile)), binding: binding ? { profileId: binding.profile.id, name: visibleProfile.name, type: binding.profile.type } : null,
-          selectedProfileId, selection: displaySelection, defaultModelSelection, catalog, models, modelError, configurationError, authorityNodeId: profiles.authorityNodeId ?? null, ...(modelsPending ? { modelsPending: true } : {}), ...(fast === undefined ? {} : { fast }), ...(skills ? { skills: skills.skills, skillErrors: skills.errors } : {}),
+          selectedProfileId, selection: displaySelection, defaultModelSelection, catalog, models, modelError, configurationError, authorityNodeId: profiles.authorityNodeId ?? null, ...(modelsPending ? { modelsPending: true } : {}), ...(fast === undefined ? {} : { fast }), ...(modelConfig ? { modelConfig } : {}), ...(skills ? { skills: skills.skills, skillErrors: skills.errors } : {}),
           canChangeAgent,
           workspace: agent?.session.header?.cwd, policy, supportedTypes: SUPPORTED_AGENT_TYPES })
         return
@@ -323,7 +339,9 @@ export function registerAgentApi(ctx, service) {
         if (!available(profile)) throw new Error('此 Agent 的执行插件尚未安装。')
         const models = await modelsFor(profile, { groups: [] }, input.model)
         if (!models.length) throw new Error('无法读取此 Agent 的模型，请检查可执行文件和登录状态后重试。')
-        const selection = resolveDefaultSelection(models, { model: input.model, reasoningEffort: input.reasoningEffort, fast: input.fast }, profile.defaultModel)
+        const selection = resolveDefaultSelection(models, { model: input.model, reasoningEffort: input.reasoningEffort, fast: input.fast, modelConfig: input.modelConfig }, profile.defaultModel, {
+          cursor: profile.type === 'cursor', previous: profiles.defaultModelFor?.(profile.id),
+        })
         json(res, 200, await profiles.setDefaultModel(profile.id, selection)); return
       }
       if (input.action === 'agent-avatar') {

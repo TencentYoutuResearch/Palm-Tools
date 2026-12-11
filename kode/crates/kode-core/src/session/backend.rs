@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 
 use super::codex_title;
 use super::cursor_tail;
+use super::cursor_usage;
 use super::jsonl_tail::{self, Backend};
 use super::kimi_tail;
 use super::opencode_tail;
@@ -562,13 +563,26 @@ impl BackendProfile for CursorProfile {
             .collect()
     }
     fn usage_roots(&self, home: &Path) -> Vec<PathBuf> {
-        vec![home.join(".kode/usage")]
+        let root = home.join(".kode/usage");
+        let cloud = root.join(cursor_usage::CLOUD_FILE);
+        if cursor_usage::regular_file(&cloud) {
+            vec![cloud]
+        } else {
+            vec![root.join(cursor_usage::HOOK_FILE)]
+        }
     }
     fn usage_file_matches(&self, path: &Path) -> bool {
-        path.file_name().and_then(|s| s.to_str()) == Some("cursor.jsonl")
+        matches!(
+            path.file_name().and_then(|s| s.to_str()),
+            Some(cursor_usage::HOOK_FILE | cursor_usage::CLOUD_FILE)
+        )
     }
     fn parse_usage_file(&self, path: &Path, fallback_ms: Option<i64>) -> Vec<UsageEvent> {
-        cursor_file_events(path, fallback_ms)
+        if path.file_name().and_then(|name| name.to_str()) == Some(cursor_usage::CLOUD_FILE) {
+            cursor_usage::combined_events(path)
+        } else {
+            cursor_file_events(path, fallback_ms)
+        }
     }
     fn parse_hook_usage(&self, event: &str, doc: &Value) -> Option<HookUsage> {
         if !matches!(event, "afterAgentResponse" | "stop" | "Stop") {
@@ -1377,7 +1391,7 @@ pub(crate) fn usage_delta(current: &UsageBucket, previous: &UsageBucket) -> Usag
     }
 }
 
-fn for_each_json_line(path: &Path, mut visit: impl FnMut(&Value)) {
+pub(super) fn for_each_json_line(path: &Path, mut visit: impl FnMut(&Value)) {
     let Ok(file) = File::open(path) else {
         return;
     };
@@ -1400,7 +1414,7 @@ fn for_each_json_line(path: &Path, mut visit: impl FnMut(&Value)) {
     }
 }
 
-fn event_timestamp_ms(value: &Value) -> Option<i64> {
+pub(super) fn event_timestamp_ms(value: &Value) -> Option<i64> {
     let raw = value
         .get("timestamp")
         .or_else(|| value.get("created_at"))

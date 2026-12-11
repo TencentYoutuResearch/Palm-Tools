@@ -6,6 +6,7 @@ import { requireProfileExecutable } from './agent-defaults.js'
 import { profileRoute } from './agent-profiles.js'
 import { creationModelPreference, resolveDefaultSelection } from './model-alias.js'
 import { appendFastPreference } from './model-fast.js'
+import { appendModelConfigPreference } from './model-config.js'
 import { readDelegationRoles, catalogDelegationRoles } from './delegation-roles.js'
 
 function parseWorktreeInput(raw) {
@@ -207,9 +208,8 @@ export function installSessionCreator(ctx, backend, nodeId) {
       const requestedModel = record.role?.model ?? modelRequest
       const preference = record.selection ?? creationModelPreference(runtime.profiles.defaultModelFor?.(profile.id), requestedModel ?? record.model, record.role?.reasoningEffort ?? effortRequest)
       const modelHint = preference?.model ?? record.model ?? profile.defaultModel
-      const models = (await runtime.adapter.listModels(provider, profile, modelHint)).filter(row => row.id !== 'default' || row.fastCapability)
-      if (record.role?.model && !models.some(row => row.id === record.role.model)) throw new Error('The delegation role model is no longer advertised by this Agent on this Host')
-      const selection = resolveDefaultSelection(models, preference, record.model ?? profile.defaultModel), model = selection.model
+      const models = (await runtime.adapter.listModels(provider, profile, modelHint)).filter(row => row.id !== 'default' || row.fastCapability || row.modelConfigOptions?.length)
+      const selection = resolveDefaultSelection(models, preference, record.model ?? profile.defaultModel, { cursor: profile.type === 'cursor', exact: Boolean(record.role?.model) }), model = selection.model
       const selectedModel = models.find(row => row.id === model), route = { provider, model, ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}) }
       await update(state => { state.creations[key].model = model; state.creations[key].selection = selection })
       let launchWorkspace = workspace
@@ -271,6 +271,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
       }
       agent.selectModel(route)
       if (selection.fast !== undefined && selectedModel.fastCapability.transport !== 'model-variant') appendFastPreference(agent.session, route, selection.fast, selectedModel.fastCapability.tier)
+      if (selection.modelConfig) appendModelConfigPreference(agent.session, route, selection.modelConfig)
       await runtime.profiles.bind(agent.id, profile.id, profile); runtime.recordBinding(agent, profile)
       await ctx.get('sessionController').rename({ sessionId: agent.id, title })
       const delegated = Boolean(source || input.requester)
@@ -283,6 +284,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
         agent: profile.name,
         model,
         ...(selection.reasoningEffort ? { reasoning_effort: selection.reasoningEffort } : {}),
+        ...(selection.modelConfig ? { model_config: selection.modelConfig } : {}),
         ...(record.role ? { role_id: record.role.id, profile_id: profile.id } : {}),
         workspace: { id: launchWorkspace.id, name: launchWorkspace.title, path: launchWorkspace.path },
         cwd: agent.session.header.cwd,

@@ -5,6 +5,7 @@ mod codex_runtime;
 mod codex_status;
 mod codex_title;
 pub mod cursor_tail;
+pub mod cursor_usage;
 pub mod heuristic;
 mod invocation;
 pub mod jsonl_tail;

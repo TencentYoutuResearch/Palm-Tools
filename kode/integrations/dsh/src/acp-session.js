@@ -12,19 +12,40 @@ import { spawnAgent } from './managed-agent-process.js'
 import { createToolProxy } from './tool-proxy.js'
 import { askAcpForm } from './acp-questions.js'
 import { acpToolItem } from './native-tools.js'
-import { resolveAdvertisedModel } from './model-alias.js'
+import { cursorModelVariant, resolveAdvertisedModel, resolveModelIntent } from './model-alias.js'
 import { modeAllowed } from './native-commands.js'
 import { ensureCursorAcpSession, ensureCursorCliChat } from './cursor-storage.js'
 import { findExecutable } from './agent-defaults.js'
 
 const flattenOptions = options => (options ?? []).flatMap(o => o.options ?? [o])
-const effortOption = state => state?.configOptions?.find(option => option.type === 'select' && (option.category === 'thought_level' || /(?:^|[_-])effort(?:$|[_-])/i.test(option.id)))
-const fastOption = state => state?.configOptions?.find(option => /^(?:fast|fast[_-]mode)$/i.test(option.id))
+const isEffortOption = option => option.type === 'select' && (option.category === 'thought_level' || /(?:^|[_-])effort(?:$|[_-])/i.test(option.id))
+const isFastOption = option => /^(?:fast|fast[_-]mode)$/i.test(option.id)
+const effortOption = state => state?.configOptions?.find(isEffortOption)
+const fastOption = state => state?.configOptions?.find(isFastOption)
+const modelOption = state => state?.configOptions?.find(option => option.category === 'model' || option.id === 'model')
+const isModelConfigOption = option => option.category === 'model_config' && option.type === 'select' && !isEffortOption(option) && !isFastOption(option)
+const optionAllows = (option, value) => option && flattenOptions(option.options).some(row => row.value === value)
 const fastValue = value => [true, 'true', 'on', 'fast', 'enabled'].includes(value) ? true : [false, 'false', 'off', 'standard', 'disabled'].includes(value) ? false : undefined
 function requestedFastValue(option, fast) {
   if (option.type === 'boolean') return fast
   const rows = flattenOptions(option.options)
   return rows.find(row => fastValue(row.value) === fast)?.value
+}
+function modelCapabilities(state, includeModelConfig) {
+  const effort = effortOption(state), fast = fastOption(state)
+  const modelConfigOptions = includeModelConfig ? state.configOptions?.filter(isModelConfigOption).flatMap(option => {
+    const options = flattenOptions(option.options).filter(row => typeof row.value === 'string').map(({ value, name, description }) => ({ value, name, ...(description ? { description } : {}) }))
+    return options.length ? [{
+      id: option.id, name: option.name, ...(option.description ? { description: option.description } : {}),
+      ...(options.some(row => row.value === option.currentValue) ? { defaultValue: option.currentValue } : {}),
+      options,
+    }] : []
+  }) : undefined
+  return {
+    ...(effort ? { reasoningEfforts: flattenOptions(effort.options).map(value => ({ id: value.value, name: value.name, description: value.description })), defaultReasoningEffort: effort.currentValue } : {}),
+    ...(fast ? { fastCapability: { transport: 'config-option', defaultEnabled: fastValue(fast.currentValue) ?? false } } : {}),
+    ...(modelConfigOptions?.length ? { modelConfigOptions } : {}),
+  }
 }
 function abortable(task, signal) {
   signal.throwIfAborted()
@@ -107,7 +128,10 @@ export class AcpSession {
     return this.initialized ??= (async () => {
       this.lifetime.signal.throwIfAborted(); signal?.throwIfAborted()
       await this.launch()
-      this.info = await this.request('initialize', { protocolVersion: PROTOCOL_VERSION, clientInfo: { name: 'kode-dsh', version: '0.1.0' }, clientCapabilities: { elicitation: { form: {} }, ...(this.profile.type === 'claude' ? { _meta: { jetbrains: { air: { version: 1, capabilities: ['sessionIndex', 'nativeSubagentSessions'] } } } } : {}) } }, signal, this.profile.startupTimeoutMs ?? 15000)
+      const clientCapabilities = { elicitation: { form: {} } }
+      if (this.profile.type === 'claude') clientCapabilities._meta = { jetbrains: { air: { version: 1, capabilities: ['sessionIndex', 'nativeSubagentSessions'] } } }
+      if (this.profile.type === 'cursor') clientCapabilities._meta = { parameterizedModelPicker: true }
+      this.info = await this.request('initialize', { protocolVersion: PROTOCOL_VERSION, clientInfo: { name: 'kode-dsh', version: '0.1.0' }, clientCapabilities }, signal, this.profile.startupTimeoutMs ?? 15000)
       if (this.info.protocolVersion !== 1) throw new Error('Agent did not negotiate ACP v1')
     })()
   }
@@ -342,13 +366,41 @@ export class AcpSession {
     await this.request('_session/rename', { sessionId: this.threadId, title }, signal)
   }
   async listModels(signal, { model } = {}) {
-    await this.open({}, [], signal)
+    const cursor = this.profile.type === 'cursor'
+    let cursorModels
+    if (cursor) {
+      await this.initialize(signal)
+      try {
+        const result = await this.request('cursor/list_available_models', {}, signal)
+        if (Array.isArray(result?.models)) cursorModels = result.models.filter(row => typeof row?.value === 'string' && row.value && Array.isArray(row.configOptions))
+      } catch (error) {
+        signal?.throwIfAborted()
+        this.lifetime.signal.throwIfAborted()
+        if (this.rpc.closed) throw error
+      }
+    }
+    if (!this.threadId) await this.open({}, [], signal)
     await this.waitForCommands(signal)
-    if (model && model !== 'default') await this.selectModel(model, signal)
-    const option = this.state.configOptions?.find(o => o.category === 'model' || o.id === 'model')
-    const effort = effortOption(this.state), fast = fastOption(this.state), current = option?.currentValue ?? this.state.models?.currentModelId
-    const models = option ? flattenOptions(option.options).map(m => ({ id: m.value, model: m.value, displayName: m.name, isDefault: m.value === current })) : (this.state.models?.availableModels ?? []).map(m => ({ id: m.modelId, model: m.modelId, displayName: m.name, isDefault: m.modelId === current }))
-    return models.map(row => ({ ...row, ...(model && row.id === current && model !== current ? { aliases: [model] } : {}), inputModalities: this.info.agentCapabilities?.promptCapabilities?.image || this.profile.type === 'claude' ? ['text', 'image'] : ['text'], ...(effort && row.id === current ? { reasoningEfforts: flattenOptions(effort.options).map(value => ({ id: value.value, name: value.name, description: value.description })), defaultReasoningEffort: effort.currentValue } : {}), ...(fast && row.id === current ? { fastCapability: { transport: 'config-option', defaultEnabled: fastValue(fast.currentValue) ?? false } } : {}) }))
+    const inputModalities = this.info.agentCapabilities?.promptCapabilities?.image || this.profile.type === 'claude' ? ['text', 'image'] : ['text']
+    const currentModel = () => modelOption(this.state)?.currentValue ?? this.state.models?.currentModelId
+    if (cursorModels?.length) {
+      const current = currentModel(), currentId = cursorModelVariant(current)?.model ?? current
+      return cursorModels.map(row => ({ id: row.value, model: row.value, displayName: row.name ?? row.value, isDefault: row.value === currentId, inputModalities, ...modelCapabilities(row, true) }))
+    }
+    const sessionModels = () => {
+      const option = modelOption(this.state)
+      return option ? flattenOptions(option.options).map(row => ({ id: row.value, displayName: row.name }))
+        : (this.state.models?.availableModels ?? []).map(row => ({ id: row.modelId, displayName: row.name }))
+    }
+    if (model && model !== 'default') {
+      const requested = cursor ? resolveModelIntent(sessionModels(), model, { cursor }).model : model
+      await this.selectModel(requested, signal)
+    }
+    const current = currentModel()
+    return sessionModels().map(row => ({
+      ...row, model: row.id, isDefault: row.id === current, inputModalities,
+      ...(row.id === current ? { ...modelCapabilities(this.state, cursor), ...(model && row.id !== model ? { aliases: [model] } : {}) } : {}),
+    }))
   }
   async waitForCommands(signal = this.lifetime.signal) {
     // Claude sends its authoritative commands after the setup response.
@@ -356,7 +408,7 @@ export class AcpSession {
     try { await abortable(Promise.race([this.commandsReady.promise, new Promise(resolve => { timer = setTimeout(resolve, 1500) })]), signal ?? this.lifetime.signal) }
     finally { clearTimeout(timer) }
   }
-  async configure(model, signal, effort, fast) {
+  async configure(model, signal, effort, fast, modelConfig) {
     const policy = this.handlers.policy?.() ?? { mode: 'read-only' }
     if (this.profile.fixedPolicy && (policy.mode !== this.profile.fixedPolicy.mode || (this.handlers.approvalPolicy?.() ?? 'ask') !== this.profile.fixedPolicy.approval)) throw new Error('此 dsh ACP 版本不支持运行中修改权限，请新建会话应用新的权限。')
     const available = this.state.modes?.availableModes ?? []
@@ -368,30 +420,50 @@ export class AcpSession {
       await this.request('session/set_mode', { sessionId: this.threadId, modeId: mode.id }, signal)
       this.state.modes.currentModeId = mode.id
     }
-    await this.selectModel(model, signal)
-    if (effort) {
-      const option = effortOption(this.state)
-      if (!option || !flattenOptions(option.options).some(value => value.value === effort)) throw new Error('当前 Agent 未公布此推理强度，请刷新模型列表。')
-      const result = await this.request('session/set_config_option', { sessionId: this.threadId, configId: option.id, value: effort }, signal)
-      if (result.configOptions) this.state.configOptions = result.configOptions
-      else option.currentValue = effort
+    let legacy
+    if (this.profile.type === 'cursor') {
+      const variant = cursorModelVariant(model)
+      const option = modelOption(this.state)
+      const models = option ? flattenOptions(option.options).map(row => row.value) : this.state.models?.availableModels?.map(row => row.modelId)
+      if (variant && models?.includes(variant.model) && !models.includes(model)) {
+        legacy = variant
+        model = variant.model
+      }
     }
+    await this.selectModel(model, signal)
+    const setConfig = async (option, value) => {
+      const result = await this.request('session/set_config_option', { sessionId: this.threadId, configId: option.id, value }, signal)
+      if (result.configOptions) this.state.configOptions = result.configOptions
+      else option.currentValue = value
+    }
+    const getOption = id => this.state.configOptions?.find(option => option.id === id && isModelConfigOption(option))
+    const inherited = Object.entries(legacy?.modelConfig ?? {}).filter(([id, value]) => optionAllows(getOption(id), value))
+    for (const [id, value] of Object.entries({ ...Object.fromEntries(inherited), ...modelConfig })) {
+      const option = getOption(id)
+      if (!optionAllows(option, value)) throw new Error(`当前 Agent 未公布参数 ${id} 的值，请刷新模型列表。`)
+      if (option.currentValue !== value) await setConfig(option, value)
+    }
+    const thought = effortOption(this.state)
+    const legacyEffort = legacy?.parameters[thought?.id] ?? legacy?.reasoningEffort
+    effort ??= optionAllows(thought, legacyEffort) ? legacyEffort : undefined
+    if (effort) {
+      if (!optionAllows(thought, effort)) throw new Error('当前 Agent 未公布此推理强度，请刷新模型列表。')
+      if (this.profile.type !== 'cursor' || thought.currentValue !== effort) await setConfig(thought, effort)
+    }
+    if (fast === undefined && legacy && fastOption(this.state)) fast = legacy.fast
     if (fast !== undefined) {
       const option = fastOption(this.state), value = option && requestedFastValue(option, fast)
       if (!option || value === undefined) throw new Error('当前 Agent 未公布此 Fast 模式，请刷新模型列表。')
-      if (fastValue(option.currentValue) !== fast) {
-        const result = await this.request('session/set_config_option', { sessionId: this.threadId, configId: option.id, value }, signal)
-        if (result.configOptions) this.state.configOptions = result.configOptions
-        else option.currentValue = value
-      }
+      if (fastValue(option.currentValue) !== fast) await setConfig(option, value)
     }
   }
   async selectModel(model, signal) {
     if (model && model !== 'default') {
-      const option = this.state.configOptions?.find(o => o.category === 'model' || o.id === 'model')
+      const option = modelOption(this.state)
       if (option) {
         // Claude's bridge resolves native aliases, including provider models and context suffixes.
         if (this.profile.type !== 'claude' && model !== option.currentValue) model = resolveAdvertisedModel(flattenOptions(option.options), model)
+        if (this.profile.type === 'cursor' && model === option.currentValue) return
         const result = await this.request('session/set_config_option', { sessionId: this.threadId, configId: option.id, value: model }, signal)
         if (result.configOptions) this.state.configOptions = result.configOptions
         else option.currentValue = model
@@ -558,7 +630,7 @@ export class AcpSession {
     } catch (error) { active.end(error); throw error }
     finally { active.restarting = false }
   }
-  async *turn(input, { model, signal = this.lifetime.signal, command, effort, fast } = {}) {
+  async *turn(input, { model, signal = this.lifetime.signal, command, effort, fast, modelConfig } = {}) {
     if (this.active) throw new Error('ACP conversation already has an active turn')
     const fused = AbortSignal.any([signal, this.lifetime.signal]), queue = []
     const active = { turnId: randomUUID(), turnSignal: signal, signal: fused, tools: new Map(), done: false, error: undefined,
@@ -582,7 +654,7 @@ export class AcpSession {
     active.rebind(fused)
     try {
       this.validateInput(input)
-      await this.configure(model === 'default' ? this.profile.defaultModel : model, fused, effort, fast)
+      await this.configure(model === 'default' ? this.profile.defaultModel : model, fused, effort, fast, modelConfig)
       if (command) await this.waitForCommands(fused)
       if (command && !this.commands.some(row => row.name === command.name)) throw new Error(`此 Agent 未公布 /${command.name}，请使用 /help 查看可用命令。`)
       this.startPrompt(active, input)

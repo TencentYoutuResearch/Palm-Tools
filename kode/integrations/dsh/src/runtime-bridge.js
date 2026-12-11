@@ -4,8 +4,9 @@ import { startupTrace } from './startup-trace.js'
 import { coldHistoryBudget } from './startup-priority.js'
 import { requireProfileExecutable } from './agent-defaults.js'
 import { relayImages } from './message-pages.js'
-import { creationModelPreference, resolveDefaultSelection } from './model-alias.js'
+import { creationModelPreference, cursorModelVariant, resolveDefaultSelection } from './model-alias.js'
 import { appendFastPreference } from './model-fast.js'
+import { appendModelConfigPreference, normalizeModelConfig } from './model-config.js'
 import { needsEmptySessionCheck, setupOnlySession, sessionInspector, noteEmptySessionCheck } from './empty-session.js'
 /** Project the existing dsh runtime into Kode. Never run a second Agent loop. */
 import { randomUUID, createHash } from 'node:crypto'
@@ -653,7 +654,7 @@ export class RuntimeBridge {
       const profile = runtime.profiles.list().find(profile => `dsh:${profile.id}` === payload.backend_key)
       if (!profile) throw new Error('Agent configuration unavailable')
       const models = await runtime.adapter.listModels(profileRoute(profile.id), profile)
-      return { models: models.map(model => ({ id: model.id, label: model.name })), custom_allowed: true }
+      return { models: models.map(model => ({ id: model.id, label: model.name, ...(model.modelConfigOptions?.length ? { modelConfigOptions: model.modelConfigOptions } : {}) })), custom_allowed: true }
     }
     if (kind === 'create_session') {
       await runtime.profiles.reload?.()
@@ -669,7 +670,8 @@ export class RuntimeBridge {
       if (!isAbsolute(payload.cwd ?? '') || !(await stat(payload.cwd)).isDirectory()) throw new Error('Choose an existing absolute directory on the execution Host')
       const provider = profileRoute(profile.id)
       if (payload.strict_selection || runtime.profiles.authorityNodeId) await requireProfileExecutable(profile, payload.cwd)
-      const preference = creationModelPreference(runtime.profiles.defaultModelFor?.(profile.id), payload.model ?? undefined, payload.reasoning_effort ?? undefined)
+      let preference = creationModelPreference(runtime.profiles.defaultModelFor?.(profile.id), payload.model ?? undefined, payload.reasoning_effort ?? undefined)
+      if (payload.model_config !== undefined) preference = { ...preference, modelConfig: { ...preference?.modelConfig, ...normalizeModelConfig(payload.model_config) } }
       const hint = preference?.model ?? profile.defaultModel
       // Creating a conversation must not wait for a cold native CLI probe.
       // Reuse a catalog this Host already read; otherwise give the probe a short
@@ -678,9 +680,8 @@ export class RuntimeBridge {
       // finish in the background. The first turn resolves the advertised model
       // and fails there if it is unknown.
       let models = (await runtime.adapter.warmModels?.(provider, profile, hint)) ?? null
-      if (payload.strict_selection || runtime.profiles.authorityNodeId) {
+      if (payload.strict_selection || runtime.profiles.authorityNodeId || payload.model_config !== undefined) {
         models ??= await runtime.adapter.listModels(provider, profile, hint)
-        if (payload.model && !models.some(row => row.id === payload.model)) throw new Error('The selected model is no longer advertised by this Agent on this Host')
       } else if (!models && hint) {
         const pending = Promise.resolve(runtime.adapter.listModels?.(provider, profile, hint))
         pending.catch(error => { this.ctx.logger?.warn?.('Kode runtime: warming the model catalog after create_session failed: %s', error.message) })
@@ -693,7 +694,9 @@ export class RuntimeBridge {
         // only way to know what this Agent advertises.
         models = await runtime.adapter.listModels(provider, profile, undefined)
       }
-      const selection = models ? resolveDefaultSelection(models, preference, profile.defaultModel) : null
+      const selection = models ? resolveDefaultSelection(models, preference, profile.defaultModel, {
+        cursor: profile.type === 'cursor', exact: Boolean(payload.model && (payload.strict_selection || runtime.profiles.authorityNodeId)),
+      }) : null
       const selectedModel = selection ? models.find(row => row.id === selection.model) : undefined
       const route = selection
         ? { provider, model: selection.model, ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}) }
@@ -717,7 +720,11 @@ export class RuntimeBridge {
         agent = await factory.promote(agent, route)
       }
       agent.selectModel(route)
-      if (selection?.fast !== undefined && selectedModel?.fastCapability?.transport !== 'model-variant') appendFastPreference(agent.session, route, selection.fast, selectedModel.fastCapability.tier)
+      const fast = selection ? selection.fast
+        : profile.type === 'cursor' && cursorModelVariant(route.model)?.fast !== preference?.fast ? preference?.fast : undefined
+      if (fast !== undefined && selectedModel?.fastCapability?.transport !== 'model-variant') appendFastPreference(agent.session, route, fast, selectedModel?.fastCapability?.tier)
+      const modelConfig = selection ? selection.modelConfig : preference?.modelConfig
+      if (modelConfig) appendModelConfigPreference(agent.session, route, modelConfig)
       await runtime.profiles.bind(agent.id, profile.id, profile); runtime.recordBinding(agent, profile)
       if (typeof payload.title === 'string' && payload.title.trim()) {
         await controller.rename?.({ sessionId: agent.id, title: payload.title.trim().slice(0, 120) }).catch(() => {})
@@ -748,6 +755,7 @@ export class RuntimeBridge {
         this.ctx.logger?.warn?.('Kode runtime: publishing after create_session failed; the directory will be republished: %s', error.message)
       })
       return { id: publicId, runtime_session_id: created.sessionId,
+        ...(modelConfig ? { model_config: modelConfig } : {}),
         ...(payload.strict_selection ? { profile_id: profile.id, model: route.model, ...(route.reasoningEffort ? { reasoning_effort: route.reasoningEffort } : {}) } : {}) }
     }
     if (kind === 'bot_run') {
@@ -844,6 +852,9 @@ export class RuntimeBridge {
     if (kind === 'model') {
       const profile = runtime.profiles.binding(sessionId)?.profile
       if (!profile) throw new Error('Session Agent configuration unavailable')
+      if (payload.model_config !== undefined) return runtime.selectConversation({
+        sessionId, profileId: profile.id, model: payload.model, modelConfig: payload.model_config,
+      })
       const result = agent.selectModel({ provider: profileRoute(profile.id), model: payload.model })
       await agent.ctx.sessions.flush(agent.session); return result
     }

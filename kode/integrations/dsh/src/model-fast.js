@@ -1,6 +1,7 @@
 /** Session-local Fast preferences; canonical model selection remains upstream-compatible. */
 import { z } from 'zod'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { cursorModelVariant } from './model-alias.js'
 
 const preferenceSchema = z.object({ provider: z.string().min(1), model: z.string().min(1), fast: z.boolean(), serviceTier: z.string().min(1).optional() })
 const schema = z.object({ preferences: z.array(preferenceSchema) })
@@ -26,9 +27,9 @@ export function fastServiceTier(state, selection) {
   return state?.preferences?.findLast(row => sameRoute(row, selection))?.serviceTier
 }
 
-export function effectiveFast(state, selection, model) {
+export function effectiveFast(state, selection, model, fallback) {
   if (!model?.fastCapability) return undefined
-  return fastPreference(state, selection) ?? model.fastCapability.defaultEnabled ?? false
+  return fastPreference(state, selection) ?? fallback ?? model.fastCapability.defaultEnabled ?? false
 }
 
 export function appendFastPreference(session, selection, fast, serviceTier) {
@@ -36,12 +37,8 @@ export function appendFastPreference(session, selection, fast, serviceTier) {
 }
 
 export function cursorFastVariant(id, fast) {
-  const start = id.lastIndexOf('[')
-  if (start < 0 || !id.endsWith(']')) return undefined
-  const parts = id.slice(start + 1, -1).split(','), index = parts.findIndex(part => /^fast=(?:true|false)$/.test(part))
-  if (index < 0) return undefined
-  parts[index] = `fast=${fast}`
-  return `${id.slice(0, start)}[${parts.join(',')}]`
+  if (cursorModelVariant(id)?.fast === undefined) return undefined
+  return id.replace(/([\[,])fast=(?:true|false)(?=[,\]])/, `$1fast=${fast}`)
 }
 
 /** Only pair variants that were both advertised by the Agent. */

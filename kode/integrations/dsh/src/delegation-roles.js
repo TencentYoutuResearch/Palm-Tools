@@ -63,8 +63,7 @@ async function validateSelections(ctx, roles, previous) {
     const key = JSON.stringify([profile.id, role.model])
     if (!scans.has(key)) scans.set(key, await runtime.adapter.listModels(profileRoute(profile.id), profile, role.model))
     const models = scans.get(key)
-    if (!models.some(item => item.id === role.model)) throw failure(400, '此 Agent 未公布该模型，请从模型列表重新选择。')
-    try { resolveDefaultSelection(models, role, profile.defaultModel) }
+    try { resolveDefaultSelection(models, role, profile.defaultModel, { cursor: profile.type === 'cursor', exact: true }) }
     catch (error) { throw failure(400, error.message) }
   }
 }

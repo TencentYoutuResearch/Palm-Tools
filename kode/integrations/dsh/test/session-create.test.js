@@ -188,6 +188,26 @@ test('new sessions apply the configured default model, effort and Fast preferenc
   assert.deepEqual(Object.values(h.state().creations)[0].selection, { model: 'fast-model', reasoningEffort: 'high', fast: true })
 })
 
+test('new Cursor sessions apply parameters from a saved bracketed default', async () => {
+  const h = fixture(), { profiles, adapter } = h.services.kodeAgents
+  profiles.list()[0].type = 'cursor'
+  profiles.defaultProfileId = 'worker'
+  profiles.defaultModelFor = () => ({ model: 'grok[context=500k,reasoning_effort=high,fast=false]' })
+  adapter.listModels = async () => [{ id: 'grok', reasoningEfforts: [{ id: 'high' }], fastCapability: { transport: 'config-option', defaultEnabled: true }, modelConfigOptions: [{
+    id: 'context', defaultValue: '256k', options: [{ value: '256k' }, { value: '500k' }],
+  }] }]
+  const initial = createTestSession('cursor-default-session')
+  h.agent.session = createTestSession(initial.id, [], { ...initial.header, cwd: '/example/project' })
+  const result = await h.create({ title: 'Helper', task: 'Inspect', idempotency_key: 'cursor-config' })
+  assert.equal(result.model, 'grok')
+  assert.equal(result.reasoning_effort, 'high')
+  assert.deepEqual(result.model_config, { context: '500k' })
+  assert.deepEqual(h.agent.session.snapshotEvents().find(event => event.type === 'plugin:kode/model-config').data, {
+    provider: 'kode-agent-worker', model: 'grok', modelConfig: { context: '500k' },
+  })
+  assert.equal(h.agent.session.snapshotEvents().find(event => event.type === 'plugin:kode/model-fast').data.fast, false)
+})
+
 test('a partial native session with new activity cannot replay the creation task', async () => {
   const h = fixture(), input = { title: 'Helper', task: 'Inspect', idempotency_key: 'already-used' }
   h.services.sessionController.rename = async () => { throw new Error('fixture rename failed') }

@@ -3,6 +3,7 @@ import { contextUsageProjection } from './context-usage.js'
 import { nativeSubagentsProjection } from './native-subagents.js'
 import { sessionPanelProjection } from './session-panel-data.js'
 import { fastProjection } from './model-fast.js'
+import { modelConfigProjection } from './model-config.js'
 import { historyEditProjection } from './history-edit.js'
 /** Cordis-owned Agent factory. Storage and lifecycle are independent of dsh's LLM loop. */
 import { buildSessionHeader, checkSessionLog, interruptedTurnClosers } from '@deepseek-ai/dsh-session'
@@ -510,6 +511,7 @@ export async function apply(ctx) {
     yield ctx.sessionProjections.register(historyEditProjection)
     yield ctx.sessionProjections.register(contextUsageProjection)
     yield ctx.sessionProjections.register(fastProjection)
+    yield ctx.sessionProjections.register(modelConfigProjection)
     yield ctx.sessionProjections.register(nativeSubagentsProjection)
     yield ctx.sessionProjections.register(sessionPanelProjection)
     yield () => factory.close()

@@ -54,6 +54,18 @@ test('hint variants do not fill or split the disk catalog', async () => {
   } finally { await f.cleanup() }
 })
 
+test('a warm lookup never waits for an in-flight native discovery', async () => {
+  const f = await fixture()
+  try {
+    const adapter = f.adapter()
+    const profile = f.profiles.get('cursor'), provider = profileRoute(profile.id)
+    const key = adapter.catalogKey(provider, profile, 0, 'cursor-model')
+    adapter.catalogs.set(key, { models: new Promise(() => {}) })
+    assert.equal(await adapter.warmModels(provider, profile, 'cursor-model'), null)
+    assert.equal(await adapter.warmModels(provider, profile, 'other-model'), null)
+  } finally { await f.cleanup() }
+})
+
 test('a leftover pid tmp catalog is merged and retired on load', async () => {
   const f = await fixture()
   try {

@@ -24,6 +24,7 @@ import { forkHistoryInput, isParentStillAtBoundary } from './session-fork.js'
 import { nativeInput } from './native-input.js'
 import { SessionAppearance } from './session-appearance.js'
 import { fastPreference, withModelVariantFast } from './model-fast.js'
+import { cursorModelVariant } from './model-alias.js'
 import { delegationTriggerInput, shouldReadDelegationTrigger } from './delegation-trigger.js'
 import { memoryPromptInput } from './memory-prompt.js'
 
@@ -215,7 +216,8 @@ export class AgentRuntimeAdapter {
    *  The directory only shapes the skill scan, which runs per caller below. */
   catalogKey(provider, profile, extensionRevision, modelHint) {
     const hint = profile.type === 'codex' || profile.protocol === 'codex' ? '' : modelHint ?? ''
-    return `${provider}:${profileRevision(profile)}:${extensionRevision}:${hint}`
+    const revision = profile.type === 'cursor' ? `${extensionRevision}.parameterized` : extensionRevision
+    return `${provider}:${profileRevision(profile)}:${revision}:${hint}`
   }
   /** Advertised models already probed in this process (or persisted from a
    *  recent run), or null. Never starts a native CLI: the creation path takes a
@@ -226,13 +228,9 @@ export class AgentRuntimeAdapter {
     const key = this.catalogKey(provider, profile, revision, modelHint)
     const prefix = this.catalogFamily(key)
     const entry = this.catalogs.get(key)
-    if (entry) {
-      try { return (await entry.models).models } catch { return null }
-    }
-    const family = [...this.catalogs].find(([candidate]) => candidate.startsWith(prefix))?.[1]
-    if (family) {
-      try { return (await family.models).models } catch {}
-    }
+    if (entry?.readyModels?.length) return entry.readyModels
+    const family = [...this.catalogs].find(([candidate, value]) => candidate.startsWith(prefix) && value.readyModels?.length)?.[1]
+    if (family) return family.readyModels
     if (this.modelCatalogCacheFile) {
       await this.loadDiskCatalog()
       const diskEntry = this.diskCatalog.get(key) ?? this.familyEntry(this.diskCatalog, prefix)
@@ -268,8 +266,18 @@ export class AgentRuntimeAdapter {
         const models = await session.listModels(AbortSignal.any([this.stop.signal, AbortSignal.timeout(45000)]), { model: modelHint })
         // `waitForCommands` inside listModels is what fills the command table.
         entry.nativeCommands = session.commands ?? []
-        const rows = models.filter(m => (m.model ?? m.id) !== 'default' || m.fastCapability).map(m => ({ provider, id: m.model ?? m.id, name: m.displayName ?? m.model ?? m.id, ...(m.aliases ? { aliases: m.aliases } : {}), isDefault: Boolean(m.isDefault), inputModalities: profile.type === 'codex' || profile.protocol === 'codex' || profile.type === 'claude' ? ['text', 'image'] : m.inputModalities ?? ['text'], reasoningEfforts: m.reasoningEfforts ?? (m.supportedReasoningEfforts ?? []).map(effort => ({ id: effort.reasoningEffort, name: effort.reasoningEffort, description: effort.description })), ...(m.defaultReasoningEffort ? { defaultReasoningEffort: m.defaultReasoningEffort } : {}), ...(m.fastCapability ? { fastCapability: m.fastCapability } : {}), ...(profile.type === 'codex' || profile.protocol === 'codex' ? { fastCapability: codexFastCapability(m) } : {}) }))
+        const rows = models.filter(m => (m.model ?? m.id) !== 'default' || m.fastCapability || m.modelConfigOptions?.length).map(m => ({
+          provider, id: m.model ?? m.id, name: m.displayName ?? m.model ?? m.id,
+          ...(m.aliases ? { aliases: m.aliases } : {}), isDefault: Boolean(m.isDefault),
+          inputModalities: profile.type === 'codex' || profile.protocol === 'codex' || profile.type === 'claude' ? ['text', 'image'] : m.inputModalities ?? ['text'],
+          reasoningEfforts: m.reasoningEfforts ?? (m.supportedReasoningEfforts ?? []).map(effort => ({ id: effort.reasoningEffort, name: effort.reasoningEffort, description: effort.description })),
+          ...(m.defaultReasoningEffort ? { defaultReasoningEffort: m.defaultReasoningEffort } : {}),
+          ...(m.fastCapability ? { fastCapability: m.fastCapability } : {}),
+          ...(m.modelConfigOptions?.length ? { modelConfigOptions: m.modelConfigOptions } : {}),
+          ...(profile.type === 'codex' || profile.protocol === 'codex' ? { fastCapability: codexFastCapability(m) } : {}),
+        }))
         const modelCatalog = { models: profile.type === 'cursor' ? withModelVariantFast(rows) : rows, modes: session.state?.modes?.availableModes ?? [] }
+        entry.readyModels = modelCatalog.models
         ready.resolve(modelCatalog)
         this.saveDiskCatalogEntry(key, { models: modelCatalog.models, modes: modelCatalog.modes, nativeCommands: entry.nativeCommands })
         // Skills ride the same handshake; keep the probe session alive until
@@ -318,6 +326,7 @@ export class AgentRuntimeAdapter {
         if (!this.catalogs.has(key) && diskEntry?.models.length) {
           const seeded = {
             models: Promise.resolve({ models: diskEntry.models, modes: diskEntry.modes ?? [] }),
+            readyModels: diskEntry.models,
             probe: null,
             commands: new Map(),
             nativeCommands: diskEntry.nativeCommands ?? [],
@@ -367,12 +376,14 @@ export class AgentRuntimeAdapter {
   async compatibleEffort(profile, options) {
     if (!options.reasoningEffort) return options
     const models = await this.listModels(options.provider, profile, options.model)
-    const selected = models.find(row => row.id === options.model)
+    const variant = profile.type === 'cursor' ? cursorModelVariant(options.model) : undefined
+    const selected = models.find(row => row.id === options.model) ?? models.find(row => row.id === variant?.model)
     if (!selected) return options
     const efforts = selected.reasoningEfforts ?? []
     if (efforts.some(row => row.id === options.reasoningEffort)) return options
     const fallback = selected.defaultReasoningEffort
-    return { ...options, reasoningEffort: fallback && efforts.some(row => row.id === fallback) ? fallback : undefined }
+    const legacyEffort = variant?.reasoningEffort
+    return { ...options, reasoningEffort: efforts.some(row => row.id === legacyEffort) ? legacyEffort : fallback && efforts.some(row => row.id === fallback) ? fallback : undefined }
   }
   async listCommands(provider, profile) { return (await this.capabilities(provider, profile)).commands }
   async listSkills(provider, profile, cwd) {
@@ -702,7 +713,7 @@ export class AgentRuntimeAdapter {
         text = ''; reasoning = ''; textIndex = undefined; reasoningIndex = undefined; textItemId = undefined
         if (options.onAssistantMessageBoundary) nextIndex = 0
       }
-      for await (const event of runtime.turn(input, { model: options.model, effort: options.reasoningEffort, fast, serviceTier, signal, command, skillNames, observe: options.nativeContinuation })) {
+      for await (const event of runtime.turn(input, { model: options.model, effort: options.reasoningEffort, fast, modelConfig: options.modelConfig, serviceTier, signal, command, skillNames, observe: options.nativeContinuation })) {
         const { method, params } = event
         if (firstTitle && method === 'turn/completed' && params.turn?.status === 'completed' && firstTitle.accepts(true)) {
           const instruction = namingInstruction(settings)
