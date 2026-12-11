@@ -59,7 +59,9 @@ export async function hostDirectory(ctx, config = {}, indexRead) {
   const controller = sessionController(ctx)
   const client = config.backendClient
   const [items, metadata] = await Promise.all([
-    readSessionList(controller).then(page => classifyEmptySessions(controller, page.items, ctx.get?.('sessionQuery'), { deferCold: config.deferCold === true })),
+    readSessionList(controller).then(page => classifyEmptySessions(controller, page.items, ctx.get?.('sessionQuery'), {
+      deferCold: config.deferCold === true, persistence: ctx.get?.('sessionPersistence'),
+    })),
     client ? Promise.all([indexRead ?? new BackendDocument(client, 'session-index').read(), new BackendDocument(client, 'workspaces').read(), client.call('/api/v1/messaging/node')]) : null,
   ])
   const runtime = ctx.get('kodeAgents'), profiles = runtime?.profiles

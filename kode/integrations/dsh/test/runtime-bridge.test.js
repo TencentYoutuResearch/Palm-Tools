@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { RuntimeBridge, projectSessionEvent, permissionSnapshot } from '../src/runtime-bridge.js'
 import { BackendClient } from '../src/backend-client.js'
@@ -715,7 +715,7 @@ test('initial publishSnapshot registers all cold conversations atomically in the
   }
   const bridge = new RuntimeBridge({ get: key => services[key] }, backend)
   await bridge.publish()
-  assert.ok(peakInspects >= 2, 'cold sessions are inspected concurrently on startup')
+  assert.equal(peakInspects, 1, 'startup holds at most one automatic cold inspection')
   assert.equal(publications.length, 1, 'initial snapshot publishes all sessions in a single atomic batch')
   assert.deepEqual(publications[0].sessions.map(s => s.session_id), ['s1', 's2', 's3', 's4'])
 
@@ -761,12 +761,129 @@ test('startup publishes usable metadata and claims commands before bounded cold 
   assert.equal(bridge.initialPublishDone, true)
   assert.deepEqual(publications[0].sessions.map(row => row.session_id), ['a','b','c','d','e'])
   assert.ok(publications[0].sessions.every(row => row.events.length === 0))
-  assert.equal(reads.length, 2, 'only a small cold batch starts')
+  assert.equal(reads.length, 1, 'only one cold history starts')
   release(); await turn
-  await bridge.tick(); await bridge.tick()
+  for (let i = 1; i < rows.length; i++) await bridge.tick()
   assert.deepEqual(reads, ['a','b','c','d','e','unknown-blank'])
   assert.equal(records.has('unknown-blank'), false, 'unverified blank draft is never published')
   assert.ok(['a','b','c','d','e'].every(id => records.get(id)?.cold_stamp))
+})
+
+test('legacy cold stamps skip startup replay and take previews from the catalog when available', async () => {
+  const preview = { text: 'last reply', role: 'assistant', ts: 2 }
+  const rows = [
+    { sessionId: 'legacy', blank: false, updatedAt: 1 },
+    { sessionId: 'projected', blank: false, updatedAt: 2, projections: { values: { kodeMessagePreview: preview } } },
+    { sessionId: 'large', blank: false, updatedAt: 3 },
+    { sessionId: 'unreadable', blank: false, updatedAt: 4 },
+    { sessionId: 'maintenance', blank: false, updatedAt: 3 },
+  ]
+  const coldStamp = row => createHash('sha256').update(JSON.stringify([row, null, null])).digest('hex').slice(0, 16)
+  const records = rows.map((row, index) => ({
+    id: index + 1, runtime: 'dsh', runtime_session_id: row.sessionId, cold_stamp: coldStamp(row), cold_cursor: 10, status: 'idle',
+  }))
+  const inspected = [], published = []
+  const ctx = {
+    sessionController: { list: async () => ({ items: rows }), inspect: async id => {
+      inspected.push(id)
+      if (id === 'unreadable') throw new Error('unreadable log')
+      return { events: [{ seq: 8, time: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'filled on demand' }] } }] }
+    } },
+    sessionPersistence: { stat: async id => ({ sizeBytes: id === 'large' ? 11 * 1024 * 1024 : 1024 }) },
+    kodeAgents: { profiles: { binding: () => undefined } },
+  }
+  const bridge = new RuntimeBridge(ctx, { call: async (path, body) => {
+    if (path.includes('/sessions')) return { sessions: records }
+    if (path.endsWith('/publish')) published.push(...body.sessions)
+    return {}
+  } })
+  await bridge.publish({ directoryOnly: true })
+  await bridge.publish({ coldLimit: 1 })
+  assert.deepEqual(inspected, [])
+  assert.equal(bridge.ids.get('legacy'), 1)
+  assert.equal(bridge.cursors.get('legacy'), 10)
+  assert.equal(published.length, 1)
+  assert.deepEqual(published[0].dto.preview, preview)
+  assert.equal(published[0].dto.cold_cursor, 10)
+
+  await bridge.publish({ coldLimit: 0, priorityIds: ['legacy'] })
+  assert.deepEqual(inspected, ['legacy'])
+  assert.deepEqual(published.at(-1).dto.preview, { text: 'filled on demand', role: 'user', ts: 1 })
+  assert.deepEqual(published.at(-1).events, [], 'a preview refresh keeps the existing history cursor')
+
+  for (let slot = 0; slot < 3; slot++) {
+    bridge.legacyPreviewNextAt = 0
+    await bridge.publish({ coldLimit: 1 })
+  }
+  assert.deepEqual(inspected, ['legacy', 'unreadable', 'maintenance'])
+  assert.deepEqual(published.map(entry => entry.session_id), ['projected', 'legacy', 'maintenance'])
+  for (const row of rows.slice(2, 4)) {
+    assert.equal(bridge.known.get(row.sessionId).cold_stamp, coldStamp(row))
+    assert.equal(bridge.cursors.get(row.sessionId), 10)
+  }
+  assert.equal(published.at(-1).dto.cold_cursor, 10)
+})
+
+test('automatic replay stats oversized logs before decode and keeps their directory entries', async () => {
+  const now = Date.now()
+  const rows = [
+    { sessionId: 'large', blank: false, updatedAt: now },
+    { sessionId: 'small', title: 'Small', blank: false, updatedAt: now - 1 },
+  ]
+  const inspected = [], stats = [], publications = []
+  const ctx = {
+    sessionController: { list: async () => ({ items: rows }) },
+    sessionPersistence: { stat: async id => { stats.push(id); return { sizeBytes: id === 'large' ? 11 * 1024 * 1024 : 1024 } } },
+    sessionQuery: { observeSession: async id => {
+      inspected.push(id)
+      return { events: [{ seq: 0, type: 'user/message', data: { content: [{ type: 'text', text: id }] } }], [Symbol.dispose]() {} }
+    } },
+    kodeAgents: { profiles: { binding: () => undefined } },
+  }
+  const bridge = new RuntimeBridge(ctx, { call: async (path, body) => {
+    if (path.includes('/sessions')) return { sessions: [] }
+    if (path.endsWith('/publish')) publications.push(...body.sessions)
+    return {}
+  } })
+  await bridge.publish({ directoryOnly: true })
+  for (let pass = 0; pass < 3; pass++) await bridge.publish({ coldLimit: 1 })
+  assert.deepEqual(stats, ['large', 'small'])
+  assert.deepEqual(inspected, ['small'])
+  const large = publications.find(entry => entry.session_id === 'large')
+  assert.equal(large.dto.status, 'idle')
+  assert.equal(large.dto.cold_stamp, undefined)
+  assert.deepEqual(large.events, [])
+  await bridge.publish({ coldLimit: 0, priorityIds: ['large'] })
+  assert.deepEqual(inspected, ['small', 'large'])
+  assert.equal(publications.at(-1).events[0].payload.text, 'large')
+})
+
+test('startup lease conflicts poll only status and reuse the directory when ownership becomes free', async () => {
+  let scans = 0, ownerLive = true, backends = 0, claims = 0, firstPublishes = 0
+  const row = { sessionId: 's', title: 'Synced', blank: false, updatedAt: 1 }
+  const ctx = {
+    sessionController: { list: async () => { scans++; return { items: [row] } } },
+    kodeAgents: { profiles: { binding: () => undefined } },
+  }
+  const bridge = new RuntimeBridge(ctx, { call: async (path, body) => {
+    if (path.includes('runtimes_only')) return { runtimes: { dsh: ownerLive } }
+    if (path.includes('/sessions?runtime=')) { backends++; return { sessions: [] } }
+    if (path.endsWith('/publish')) {
+      firstPublishes++
+      if (ownerLive) throw new Error('Another Host already owns this runtime; stop it before reconnecting')
+      return { sessions: body.sessions.map(row => ({ session_id: row.session_id, id: 1 })) }
+    }
+    if (path.endsWith('/claim')) { claims++; return { commands: [] } }
+    return {}
+  } })
+  await assert.rejects(bridge.tick(), /Another Host/)
+  for (let attempt = 0; attempt < 4; attempt++) await bridge.tick()
+  assert.deepEqual({ scans, backends, firstPublishes, claims }, { scans: 1, backends: 1, firstPublishes: 1, claims: 0 })
+  ownerLive = false
+  bridge.needsPublish = () => false
+  await bridge.tick()
+  assert.deepEqual({ scans, backends, firstPublishes, claims }, { scans: 1, backends: 2, firstPublishes: 2, claims: 1 })
+  assert.equal(bridge.startupDirectory, null)
 })
 
 test('a failed first publication is retried before claiming, and one unreadable conversation does not block the directory', async () => {

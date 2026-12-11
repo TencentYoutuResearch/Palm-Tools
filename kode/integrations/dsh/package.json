@@ -28,6 +28,7 @@
     "scripts/install-desktop-shell.js",
     "scripts/build-desktop-screen.js",
     "scripts/audit-history.js",
+    "scripts/compact-dsh-logs.js",
     "scripts/migrate-dsh-sessions.js",
     "scripts/repair-inbox-history.js",
     "scripts/repair-inbox-history.py",
@@ -115,6 +116,7 @@
   "devDependencies": {
     "@deepseek-ai/dsh-bash-local": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-session-data-persisted": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-session-persistence-jsonl": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-subprocess-local": "0.2.3-alpha.4",
     "esbuild": "^0.25.12",
     "node": "24.22.3"

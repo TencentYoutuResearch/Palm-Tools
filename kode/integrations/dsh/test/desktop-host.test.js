@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, stat, chmod, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, stat, chmod, readFile, rm, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -102,6 +104,51 @@ test('Kode waits out an unadvertised runtime lease without treating a transient 
   await assert.rejects(waitForDesktopHost(workbench, { signal: lifetime.signal, onWait: () => lifetime.abort() }), { name: 'AbortError' })
 })
 
+test('a dead Desktop boot releases its lease without waiting for the TTL', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'kode-desktop-dead-lease-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const workbench = join(folder, 'workbench.json'), tokenFile = join(folder, 'token')
+  const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' })
+  await once(child, 'exit')
+  const bootId = 'a33f1bbe-1136-4f4a-8582-9ba839273d11'
+  let lease = bootId, releases = 0, polls = 0
+  const server = createServer(async (req, res) => {
+    assert.equal(req.headers.authorization, 'Bearer fixture')
+    res.setHeader('content-type', 'application/json')
+    if (req.method === 'POST') {
+      assert.equal(req.url, '/api/v1/messaging/runtime/release')
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      const args = JSON.parse(Buffer.concat(chunks))
+      assert.deepEqual(args, { runtime: 'dsh', boot_id: bootId })
+      if (args.boot_id === lease) lease = undefined
+      releases++
+      res.end('{"ok":true}')
+    } else {
+      polls++
+      res.end(JSON.stringify({ runtimes: { dsh: Boolean(lease) } }))
+    }
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const origin = `http://127.0.0.1:${server.address().port}/`
+  await writeFile(tokenFile, 'fixture')
+  await writeFile(workbench, JSON.stringify({ url: origin, token_file: tokenFile }))
+  const path = `${workbench}.dsh-view.json`
+  const record = { pid: child.pid, url: `${origin}?token=fixture` }
+  await writeFile(path, JSON.stringify({ ...record, bootId }), { mode: 0o600 })
+  assert.equal(await waitForDesktopHost(workbench, { waitMs: 0 }), undefined)
+  assert.deepEqual({ lease, releases, polls }, { lease: undefined, releases: 1, polls: 1 })
+
+  lease = 'a-new-live-boot'
+  await assert.rejects(waitForDesktopHost(workbench, { waitMs: 0 }), /尚未广播/)
+  assert.equal(lease, 'a-new-live-boot')
+
+  await writeFile(path, JSON.stringify(record))
+  assert.equal(await waitForDesktopHost(workbench, { waitMs: 0 }), undefined)
+  assert.deepEqual({ releases, polls }, { releases: 2, polls: 2 }, 'a legacy record starts without releasing an unknown boot')
+})
+
 test('Desktop advertises only while it owns the runtime, and re-advertises after recovery', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'kode-desktop-ownership-'))
   t.after(() => rm(folder, { recursive: true, force: true }))
@@ -121,8 +168,9 @@ test('Desktop advertises only while it owns the runtime, and re-advertises after
     }
   }
   await expected(false)
-  owner = true
+  owner = 'a33f1bbe-1136-4f4a-8582-9ba839273d11'
   await expected(true)
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).bootId, owner)
   owner = false
   await expected(false)
   owner = true

@@ -151,8 +151,10 @@ export async function apply(ctx, config = {}) {
   }
   if (ctx.inject) ctx.inject(['webServer', 'connection'], async webCtx => {
     if (runtimeConfig.workbenchConnectionFile && runtimeConfig.sharedBackendState && !process.env.KODE_EXTENSION_ID && !process.env.KODE_DSH_HOME) {
-      webCtx.effect(() => announceDesktopHost(webCtx, runtimeConfig.workbenchConnectionFile,
-        () => Boolean(ctx.get('kodeRuntimeBridge')?.ownsRuntime)), 'kode.desktop-view')
+      webCtx.effect(() => announceDesktopHost(webCtx, runtimeConfig.workbenchConnectionFile, () => {
+        const bridge = ctx.get('kodeRuntimeBridge')
+        return bridge?.ownsRuntime ? bridge.bootId : undefined
+      }), 'kode.desktop-view')
     }
     webCtx.effect(() => registerIntegrationApi(webCtx, admin), 'kode.integration-api')
     webCtx.effect(() => registerDelegationRolesApi(webCtx, admin), 'kode.delegation-roles-api')
