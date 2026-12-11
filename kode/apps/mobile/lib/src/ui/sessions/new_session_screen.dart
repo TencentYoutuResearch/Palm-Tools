@@ -435,7 +435,9 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                                               backendKey: backend.key,
                                               size: 24,
                                             ),
-                                            label: Text(backend.label),
+                                            label: Text(
+                                              backendIdentity(backend.key).label,
+                                            ),
                                             selected:
                                                 _backend?.key == backend.key,
                                             onSelected: _locked
@@ -569,7 +571,7 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Text(
-                                '${_backend!.label} · ${_custom
+                                '${backendIdentity(_backend!.key).label} · ${_custom
                                     ? _customModel.text
                                     : _model.isEmpty
                                     ? "Backend default"

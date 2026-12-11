@@ -38,6 +38,193 @@ pub(crate) fn desktop_effort_args(protocol: &str, model: &model_discovery::Disco
     }
 }
 
+fn api_error_detail(error: ApiError) -> String {
+    match error {
+        ApiError::ServiceUnavailable(d) | ApiError::BadRequest(d) | ApiError::Conflict(d)
+        | ApiError::NotFound(d) | ApiError::Internal(d) => d,
+        ApiError::Unauthorized => "unauthorized".into(),
+    }
+}
+
+/// One selectable backend on the phone. Runtime prefixes (`dsh:`, `gui:`),
+/// DSH profile prefixes (`kode-`, `builtin-`) and Agent display names are
+/// routing details: the phone shows a single canonical key and never picks a
+/// runtime.
+fn canonical_backend_key(key: &str) -> Option<String> {
+    let raw = key.trim();
+    let bare = match raw.split_once(':') {
+        Some(("dsh" | "gui", rest)) => rest.trim(),
+        _ => raw,
+    };
+    // DSH built-in runtimes are not user-selectable CLI backends.
+    if bare.is_empty() || bare.starts_with("builtin-") || bare == "dsh" {
+        return None;
+    }
+    let canonical = bare.strip_prefix("kode-").unwrap_or(bare).to_ascii_lowercase();
+    if canonical.is_empty()
+        || !canonical
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    Some(canonical)
+}
+
+#[derive(Clone, Debug)]
+struct BackendRoute {
+    /// None means the standalone bridge spawns the CLI itself (headless/TUI).
+    runtime: Option<&'static str>,
+    /// The runtime's own key, without its `dsh:`/`gui:` prefix.
+    key: String,
+    bypass_label: Option<String>,
+    model_flag: Option<String>,
+}
+
+fn push_backend_route(
+    routes: &mut std::collections::BTreeMap<String, Vec<BackendRoute>>,
+    canonical: String,
+    route: BackendRoute,
+) {
+    let entries = routes.entry(canonical).or_default();
+    if !entries.iter().any(|entry| entry.runtime == route.runtime && entry.key == route.key) {
+        entries.push(route);
+    }
+}
+
+fn push_backend_rows(
+    routes: &mut std::collections::BTreeMap<String, Vec<BackendRoute>>,
+    runtime: Option<&'static str>,
+    rows: &[Value],
+) {
+    for row in rows {
+        let Some(key) = row["key"].as_str() else { continue };
+        if row["enabled"] == false { continue };
+        let Some(canonical) = canonical_backend_key(key) else { continue };
+        // DSH advertises `dsh:kode-codebuddy`, Kode advertises `gui:codebuddy`.
+        // `create_runtime_session` needs the runtime's own key, not ours.
+        let bare = key.split_once(':').map(|(_, rest)| rest).unwrap_or(key);
+        push_backend_route(routes, canonical, BackendRoute {
+            runtime,
+            key: bare.to_owned(),
+            bypass_label: row["bypass_label"].as_str().map(str::to_owned),
+            model_flag: row["model_flag"].as_str().map(str::to_owned),
+        });
+    }
+}
+
+/// Backends this standalone bridge (or a GUI runtime's own bridge) can spawn
+/// directly. A runtime command handler must not ask the attached runtimes for
+/// their catalogues here: the GUI answers `backends` by calling `execute`, so
+/// asking it again would wait for a command the GUI cannot claim until this
+/// reply is settled.
+async fn local_backend_routes(
+    ctx: &Arc<Ctx>,
+) -> Result<std::collections::BTreeMap<String, Vec<BackendRoute>>, ApiError> {
+    let Json(value) = list_backends(Extension(ctx.clone())).await?;
+    let mut routes = std::collections::BTreeMap::new();
+    push_backend_rows(&mut routes, None, value["backends"].as_array().map(Vec::as_slice).unwrap_or_default());
+    Ok(routes)
+}
+
+/// Ask one attached frontend for its backends. A stale host (heartbeat without
+/// a claim loop) must not block a healthy one or the phone's create path.
+async fn runtime_backend_rows(ctx: &Arc<Ctx>, runtime: &'static str) -> Option<Vec<Value>> {
+    if !ctx.runtimes.available(runtime) {
+        return None;
+    }
+    match ctx.runtimes
+        .request(runtime, None, "backends", json!({}), &uuid::Uuid::new_v4().to_string())
+        .await
+    {
+        Ok(value) => Some(value["backends"].as_array().cloned().unwrap_or_default()),
+        Err(error) => {
+            tracing::debug!(runtime, %error, "runtime backends catalogue unavailable");
+            None
+        }
+    }
+}
+
+/// Fold every attached frontend's catalogue into canonical backend routes.
+/// Both requests run at once so one 30 s timeout cannot add to the other.
+async fn backend_routes(
+    ctx: &Arc<Ctx>,
+) -> Result<std::collections::BTreeMap<String, Vec<BackendRoute>>, ApiError> {
+    let (dsh, gui) = tokio::join!(
+        runtime_backend_rows(ctx, "dsh"),
+        runtime_backend_rows(ctx, "gui"),
+    );
+    if (ctx.runtimes.available("dsh") || ctx.runtimes.available("gui"))
+        && dsh.is_none() && gui.is_none()
+    {
+        return Err(ApiError::ServiceUnavailable(
+            "No attached frontend answered the backends request".into(),
+        ));
+    }
+    let mut routes = std::collections::BTreeMap::new();
+    if let Some(rows) = &dsh {
+        push_backend_rows(&mut routes, Some("dsh"), rows);
+    }
+    if let Some(rows) = &gui {
+        push_backend_rows(&mut routes, Some("gui"), rows);
+    }
+    Ok(routes)
+}
+
+/// Stable, prefix-free rows for `/api/v1/backends`. `routes` mirrors the
+/// desktop's internal routing table for diagnostics; the phone ignores it.
+fn backend_catalog(routes: &std::collections::BTreeMap<String, Vec<BackendRoute>>) -> Vec<Value> {
+    routes
+        .iter()
+        .map(|(canonical, entries)| {
+            json!({
+                "key": canonical,
+                "display_name": canonical,
+                "enabled": true,
+                "model_flag": entries.iter().find_map(|route| route.model_flag.clone()),
+                "bypass_label": entries.iter().find_map(|route| route.bypass_label.clone()),
+                "routes": entries
+                    .iter()
+                    .map(|route| json!({ "runtime": route.runtime, "key": route.key }))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
+/// Pick the route that owns a canonical backend. A Kode desktop in dsh (view)
+/// mode prefers dsh; a TUI desktop prefers its GUI runtime; an explicit request
+/// can still target the standalone bridge's own local route when it exists.
+fn resolve_backend_route(
+    routes: &std::collections::BTreeMap<String, Vec<BackendRoute>>,
+    canonical: &str,
+    requested: Option<&str>,
+) -> Result<BackendRoute, ApiError> {
+    let Some(entries) = routes.get(canonical) else {
+        return Err(ApiError::BadRequest(format!("Unknown backend '{canonical}'")));
+    };
+    let preferred = if crate::host_discovery::preferred_session_view() == "view" {
+        "dsh"
+    } else {
+        "gui"
+    };
+    let order: Vec<Option<&str>> = match requested.map(str::trim).filter(|s| !s.is_empty()) {
+        Some("headless" | "local") => vec![None],
+        Some("dsh" | "view") => vec![Some("dsh")],
+        Some("gui" | "tui") => vec![Some("gui"), None],
+        Some("auto") | None => vec![Some(preferred), Some(if preferred == "dsh" { "gui" } else { "dsh" }), None],
+        Some(other) => return Err(ApiError::BadRequest(format!("unsupported runtime '{other}'"))),
+    };
+    for runtime in order {
+        if let Some(route) = entries.iter().find(|route| route.runtime == runtime) {
+            return Ok(route.clone());
+        }
+    }
+    Err(ApiError::ServiceUnavailable(format!(
+        "No attached frontend provides backend '{canonical}'"
+    )))
+}
+
 pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) {
     if kind == kode_relay_protocol::SETUP_KIND_FILE_PREVIEW {
         return crate::file_preview::read(&ctx, payload).await;
@@ -71,33 +258,31 @@ pub async fn execute_hosted(ctx:Arc<Ctx>,kind:&str,mut payload:Value)->(u16,Valu
         return history(&ctx,&payload);
     }
     if kind=="backends"{
-        let mut rows=vec![];
-        for runtime in ["dsh","gui"].into_iter().filter(|runtime|ctx.runtimes.available(runtime)){
-            match ctx.runtimes.request(runtime,None,"backends",json!({}),&uuid::Uuid::new_v4().to_string()).await{
-                Ok(value)=>rows.extend(value["backends"].as_array().into_iter().flatten().cloned()),
-                Err(error)=>return (503,json!({"error":"runtime_unavailable","detail":error.to_string()})),
-            }
-        }
-        return (200,json!({"backends":rows,"home":dirs::home_dir().map(|path|path.to_string_lossy().into_owned())}));
+        let routes=match backend_routes(&ctx).await{
+            Ok(routes)=>routes,
+            Err(error)=>return (503,json!({"error":"runtime_unavailable","detail":api_error_detail(error)})),
+        };
+        return (200,json!({"backends":backend_catalog(&routes),"home":dirs::home_dir().map(|path|path.to_string_lossy().into_owned())}));
     }
     if matches!(kind,"models"|"create_session"){
         let key=payload["backend_key"].as_str().unwrap_or_default().to_owned();
+        // Legacy prefixed keys keep working for older phones and direct callers.
         if !key.starts_with("dsh:") && !key.starts_with("gui:"){
-            let requested = payload["runtime"].as_str();
-            match crate::hosted_sessions::select_target_runtime(&ctx, requested, &key, false) {
-                Ok(Some(runtime)) => {
-                    payload["backend_key"] = json!(format!("{runtime}:{key}"));
-                }
-                Ok(None) => {
-                    return (503,json!({"error":"runtime_unavailable","detail":"Open Kode GUI or dsh on this Host before creating a session."}));
-                }
-                Err(err) => {
-                    let detail = match err {
-                        ApiError::ServiceUnavailable(d) | ApiError::BadRequest(d) | ApiError::Conflict(d) | ApiError::NotFound(d) | ApiError::Internal(d) => d,
-                        ApiError::Unauthorized => "unauthorized".into(),
-                    };
-                    return (503,json!({"error":"runtime_unavailable","detail":detail}));
-                }
+            let canonical=match canonical_backend_key(&key){
+                Some(canonical)=>canonical,
+                None=>return (400,json!({"error":"bad_request","detail":format!("Unknown backend '{key}'")})),
+            };
+            let routes=match backend_routes(&ctx).await{
+                Ok(routes)=>routes,
+                Err(error)=>return (503,json!({"error":"runtime_unavailable","detail":api_error_detail(error)})),
+            };
+            match resolve_backend_route(&routes,&canonical,payload["runtime"].as_str()) {
+                Ok(route)=>payload["backend_key"]=match route.runtime{
+                    Some(runtime)=>json!(format!("{runtime}:{}",route.key)),
+                    None=>json!(route.key),
+                },
+                Err(ApiError::BadRequest(detail))=>return (400,json!({"error":"bad_request","detail":detail})),
+                Err(err)=>return (503,json!({"error":"runtime_unavailable","detail":api_error_detail(err)})),
             }
         }
     }
@@ -267,13 +452,11 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
         }
         "worker_inventory" => Ok(crate::worker_inventory::collect(ctx).await),
         "backends" => {
-            let Json(mut value) = list_backends(Extension(ctx.clone())).await?;
-            value["home"] = json!(dirs::home_dir().map(|path| path.to_string_lossy().into_owned()));
-            for runtime in ["dsh","gui"].into_iter().filter(|runtime|ctx.runtimes.available(runtime)) {
-                let external=ctx.runtimes.request(runtime,None,"backends",json!({}),&uuid::Uuid::new_v4().to_string()).await.map_err(|e|ApiError::BadRequest(e.to_string()))?;
-                if let (Some(current),Some(extra))=(value["backends"].as_array_mut(),external["backends"].as_array()) {current.extend(extra.iter().cloned());}
-            }
-            Ok(value)
+            let routes = local_backend_routes(&ctx).await?;
+            Ok(json!({
+                "backends": backend_catalog(&routes),
+                "home": dirs::home_dir().map(|path| path.to_string_lossy().into_owned()),
+            }))
         }
         "models" => {
             let key = payload["backend_key"]
@@ -438,6 +621,113 @@ fn map_ext_error(err: crate::messaging::ext::Error) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonical_backend_key_folds_runtime_prefixes_and_hides_builtins() {
+        assert_eq!(canonical_backend_key("codebuddy").as_deref(), Some("codebuddy"));
+        assert_eq!(canonical_backend_key("gui:codebuddy").as_deref(), Some("codebuddy"));
+        assert_eq!(canonical_backend_key("dsh:kode-codebuddy").as_deref(), Some("codebuddy"));
+        assert_eq!(canonical_backend_key("dsh:kode-tclaude").as_deref(), Some("tclaude"));
+        assert_eq!(canonical_backend_key("builtin-dsh"), None);
+        assert_eq!(canonical_backend_key("dsh:builtin-claude"), None);
+        assert_eq!(canonical_backend_key("gui:"), None);
+        assert_eq!(canonical_backend_key("bad key/../x"), None);
+    }
+
+    #[test]
+    fn backend_catalog_shows_one_row_per_backend_with_internal_routes() {
+        let mut routes = std::collections::BTreeMap::new();
+        for (canonical, route) in [
+            ("codebuddy", BackendRoute { runtime: None, key: "codebuddy".into(), bypass_label: Some("Full access".into()), model_flag: None }),
+            ("codebuddy", BackendRoute { runtime: Some("gui"), key: "codebuddy".into(), bypass_label: None, model_flag: Some("--model".into()) }),
+            ("codebuddy", BackendRoute { runtime: Some("dsh"), key: "kode-codebuddy".into(), bypass_label: None, model_flag: Some("--model".into()) }),
+            ("codex", BackendRoute { runtime: Some("gui"), key: "codex".into(), bypass_label: None, model_flag: None }),
+            ("codex", BackendRoute { runtime: Some("dsh"), key: "kode-codex".into(), bypass_label: None, model_flag: None }),
+        ] {
+            push_backend_route(&mut routes, canonical.into(), route);
+        }
+        let rows = backend_catalog(&routes);
+        assert_eq!(rows.len(), 2, "dsh, gui and headless entries collapse into one backend");
+        assert_eq!(rows[0]["key"], "codebuddy");
+        assert_eq!(rows[0]["display_name"], "codebuddy");
+        assert_eq!(rows[0]["routes"].as_array().unwrap().len(), 3);
+        assert_eq!(rows[0]["bypass_label"], "Full access");
+        assert_eq!(rows[0]["model_flag"], "--model");
+        assert_eq!(rows[1]["model_flag"], Value::Null, "backends without model support stay quiet");
+        assert!(rows.iter().all(|row| !row["key"].as_str().unwrap().contains(':')));
+        assert!(rows.iter().all(|row| !row["display_name"].as_str().unwrap().contains('·')));
+    }
+
+    #[test]
+    fn runtime_rows_keep_their_own_key_and_launch_flags() {
+        let mut routes = std::collections::BTreeMap::new();
+        push_backend_rows(&mut routes, Some("dsh"), &[
+            json!({"key":"dsh:kode-codebuddy","display_name":"CodeBuddy · dsh","enabled":true,"model_flag":"--model"}),
+            json!({"key":"dsh:builtin-dsh","enabled":true,"model_flag":"--model"}),
+        ]);
+        push_backend_rows(&mut routes, Some("gui"), &[
+            json!({"key":"gui:codebuddy","display_name":"CodeBuddy · Kode","enabled":true,"model_flag":"--model","bypass_label":"Bypass permissions"}),
+        ]);
+        assert_eq!(routes.len(), 1, "built-ins never reach the phone");
+        let entries = &routes["codebuddy"];
+        assert_eq!(entries.len(), 2);
+        assert_eq!((entries[0].runtime, entries[0].key.as_str()), (Some("dsh"), "kode-codebuddy"));
+        assert_eq!((entries[1].runtime, entries[1].key.as_str()), (Some("gui"), "codebuddy"));
+        let row = &backend_catalog(&routes)[0];
+        assert_eq!(row["bypass_label"], "Bypass permissions");
+        assert_eq!(row["model_flag"], "--model");
+        assert_eq!(row["routes"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn resolve_backend_route_follows_the_desktop_view_and_falls_back() {
+        let mut routes = std::collections::BTreeMap::new();
+        push_backend_route(&mut routes, "codebuddy".into(), BackendRoute { runtime: Some("dsh"), key: "kode-codebuddy".into(), bypass_label: None, model_flag: None });
+        push_backend_route(&mut routes, "codebuddy".into(), BackendRoute { runtime: Some("gui"), key: "codebuddy".into(), bypass_label: None, model_flag: None });
+        push_backend_route(&mut routes, "codex".into(), BackendRoute { runtime: Some("gui"), key: "codex".into(), bypass_label: None, model_flag: None });
+        // Auto routing follows the desktop's own view setting, whatever the
+        // test host happens to have saved.
+        let preferred = if crate::host_discovery::preferred_session_view() == "view" {
+            "dsh"
+        } else {
+            "gui"
+        };
+        assert_eq!(resolve_backend_route(&routes, "codebuddy", None).unwrap().runtime, Some(preferred));
+        assert_eq!(resolve_backend_route(&routes, "codebuddy", Some("auto")).unwrap().runtime, Some(preferred));
+        // A backend only one frontend advertises still resolves to that frontend.
+        assert_eq!(resolve_backend_route(&routes, "codex", Some("auto")).unwrap().runtime, Some("gui"));
+        assert_eq!(
+            resolve_backend_route(&routes, "codebuddy", Some("dsh")).unwrap().key,
+            "kode-codebuddy"
+        );
+        assert!(resolve_backend_route(&routes, "codex", Some("dsh")).is_err());
+        assert!(resolve_backend_route(&routes, "builtin-dsh", None).is_err());
+        assert!(resolve_backend_route(&routes, "unknown", None).is_err());
+    }
+
+    #[tokio::test]
+    async fn runtime_backends_reply_never_requests_another_catalogue() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = build_test_ctx(Config::default(), "test-backends-recursion".into());
+        ctx.runtimes.open(&dir.path().join("runtimes.db")).unwrap();
+        ctx.runtimes
+            .publish(
+                &ctx,
+                serde_json::from_value::<crate::runtime::Publication>(
+                    json!({"runtime":"gui","boot_id":"gui-test","sessions":[]}),
+                ).unwrap(),
+            )
+            .unwrap();
+        assert!(ctx.runtimes.available("gui"));
+        let (status, body) = tokio::time::timeout(
+            Duration::from_secs(3),
+            execute(ctx.clone(), "backends", json!({})),
+        )
+        .await
+        .expect("a GUI backends reply must not wait for a runtime command it cannot claim");
+        assert_eq!(status, 200, "{body}");
+        assert!(body["backends"].as_array().unwrap().iter().all(|row| !row["key"].as_str().unwrap().contains(':')));
+    }
 
     #[test]
     fn delegation_native_effort_uses_protocol_flags_and_only_advertised_levels() {
