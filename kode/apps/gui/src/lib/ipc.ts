@@ -237,9 +237,15 @@ export interface QuotaWindow { id: string; label: string; group?: string | null;
 export interface QuotaCredits { unlimited: boolean; balance?: string | null; used?: number | null; limit?: number | null }
 export interface BackendQuota { backend: string; source: string; plan?: string | null; status: string; method: string; windows: QuotaWindow[]; credits?: QuotaCredits | null; message?: string | null; updated_at_ms: number }
 export interface BackendQuotaSnapshot { fetched_at_ms: number; backends: BackendQuota[] }
+export interface ModelUsageDevice {
+  id: string
+  name: string
+}
+
 export interface ModelUsageSnapshot {
   period: ModelUsagePeriod
   scanned_files: number
+  devices?: ModelUsageDevice[]
   rows: ModelUsageRow[]
   totals: ModelUsageTotals
   daily: ModelUsageDay[]
@@ -250,6 +256,7 @@ export interface ModelUsageSnapshot {
 
 export const modelUsageIpc = {
   quota: (force = false) => invoke<BackendQuotaSnapshot>("model_quota_snapshot", { force }),
+  agentAvatars: () => invoke<Record<string, string>>('model_usage_agent_avatars'),
   snapshot: (period: ModelUsagePeriod, sinceMs?: number, untilMs?: number) =>
     invoke<ModelUsageSnapshot>('model_usage_snapshot', { period, sinceMs, untilMs }),
 }
@@ -259,13 +266,17 @@ export interface ModelMonitorLayout {
   notchWidth: number
   notchHeight: number
   menuBarHeight: number
+  cameraCenter: number
+  wingWidth: number
 }
 
 export const modelMonitorIpc = {
   setHitSize: (width: number, height: number) =>
     invoke<void>('model_monitor_set_hit_size', { width, height }),
+  setMetrics: (collapsedWidth: number, wingWidth: number) =>
+    invoke<ModelMonitorLayout>('model_monitor_set_metrics', { collapsedWidth, wingWidth }),
   setExpanded: (expanded: boolean) =>
-    invoke<void>('model_monitor_set_expanded', { expanded }),
+    invoke<ModelMonitorLayout>('model_monitor_set_expanded', { expanded }),
   fitHeight: (height: number) =>
     invoke<void>('model_monitor_fit_height', { height }),
   reposition: () => invoke<ModelMonitorLayout>('model_monitor_reposition'),

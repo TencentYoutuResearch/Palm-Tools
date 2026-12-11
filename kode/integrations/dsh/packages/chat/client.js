@@ -5943,8 +5943,7 @@ const idleIslandActivity = { state: 'idle', label: '全局：所有会话空闲'
 const nativeIslandStyle = `
 *,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;min-height:100%;overflow:hidden;background:transparent;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
-.kode-token-rail,.kode-token-rail[data-dsh=true]{width:min(640px,calc(100vw - 16px));height:var(--kode-menu-height,28px);min-height:var(--kode-menu-height,28px)}
-html:not([data-window=model-monitor]) .kode-token-rail,html:not([data-window=model-monitor]) .kode-token-rail[data-dsh=true]{width:100%}
+.kode-token-rail,.kode-token-rail[data-dsh=true]{width:100%;height:var(--kode-menu-height,28px);min-height:var(--kode-menu-height,28px)}
 .kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:250px;width:max-content;max-width:calc(100vw - 8px);height:min(var(--kode-menu-height,28px),100dvh);border-radius:0 0 8px 8px;background:#000;box-shadow:none}
 .kode-token-panel{max-height:calc(100dvh - 4px);box-shadow:none}
 button,input{font:inherit}
@@ -6681,6 +6680,11 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
   const collapsedWidth = Math.max(250, 92 + haloItems.length * 27)
   const collapsedWing = Math.max(116, 22 + leftHalos.length * 27, 74 + rightHalos.length * 27)
   react.useEffect(() => {
+    if (enabled && desktop?.onMetrics) {
+      desktop.onMetrics({ width: collapsedWidth, wing: collapsedWing })
+    }
+  }, [enabled, collapsedWidth, collapsedWing])
+  react.useEffect(() => {
     if (enabled && nativeWindow) {
       globalThis.kodeDesktop?.resizeIsland({
         width: open ? 640 : collapsedWidth,
@@ -6956,7 +6960,11 @@ function placeWorkbenchJobs(ctx) {
 }
 function installWorkbenchUi(ctx) {
   placeWorkbenchJobs(ctx)
-  ctx.inject(['kodeActivity', 'kodeInterface'], scope => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'kode-token-island', order: 10, inject: () => ({ activity: scope.get('kodeActivity'), appearance: scope.get('kodeInterface') }) }, KodeTokenIsland)))
+  // When embedded inside Kode Desktop (`html[data-kode-embed]`), Kode's own
+  // native screen-top usage island serves both TUI and dsh views.
+  if (typeof document === 'undefined' || !document.documentElement?.hasAttribute('data-kode-embed')) {
+    ctx.inject(['kodeActivity', 'kodeInterface'], scope => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'kode-token-island', order: 10, inject: () => ({ activity: scope.get('kodeActivity'), appearance: scope.get('kodeInterface') }) }, KodeTokenIsland)))
+  }
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.kodeWorkbench = ''

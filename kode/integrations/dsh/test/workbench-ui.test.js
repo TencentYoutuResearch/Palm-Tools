@@ -155,7 +155,7 @@ for (const initialPeriod of ['today', 'follow']) test(`token island (${initialPe
   let tree = render(); await settle(); tree = render()
   const nativeStyle = find(tree, node => node.type === 'style' && Object.hasOwn(node.props, 'data-kode-native-island')).children.join('')
   assert.match(nativeStyle, /margin:0/)
-  assert.ok(nativeStyle.lastIndexOf('html:not([data-window=model-monitor]) .kode-token-rail,html:not([data-window=model-monitor]) .kode-token-rail[data-dsh=true]{width:100%}') > nativeStyle.lastIndexOf('.kode-token-rail[data-dsh=true]{width:min(640px'), 'native expansion uses the full 640px window while Tauri model-monitor centers 640px inside 656px')
+  assert.ok(nativeStyle.lastIndexOf('.kode-token-rail,.kode-token-rail[data-dsh=true]{width:100%') > nativeStyle.lastIndexOf('.kode-token-rail[data-dsh=true]{width:min(640px'), 'both DSH native popup and Tauri model-monitor use exact-sized 100% rail windows')
   assert.equal(find(tree, node => node.type === 'strong').children[0], '1.8K')
   const hostWing = find(tree, node => node.props.className === 'kode-island-host')
   const usageWing = find(tree, node => node.props.className === 'kode-island-usage')
@@ -349,6 +349,12 @@ test('token island is registered once on the application overlay rather than ins
   install({ inject(names, fn) { fn(this) }, get: () => null, effect: fn => fn(), slots: { inject: (seat, fn) => { seats.push(seat); if (seat === 'shell.overlay') fn() }, register: (options, component) => { entries.push({ options, component }); return () => {} } } })
   assert.equal(seats.filter(seat => seat === 'shell.overlay').length, 1)
   assert.equal(entries.length, 1); assert.equal(entries[0].options.id, 'kode-token-island')
+  const embeddedEntries = []
+  const embeddedInstall = vm.runInNewContext(source + '\ninstallWorkbenchUi', {
+    document: { documentElement: { hasAttribute: name => name === 'data-kode-embed' }, createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } },
+  })
+  embeddedInstall({ inject(names, fn) { fn(this) }, get: () => null, effect: fn => fn(), slots: { inject: (seat, fn) => { if (seat === 'shell.overlay') fn() }, register: (options, component) => { embeddedEntries.push({ options, component }); return () => {} } } })
+  assert.equal(embeddedEntries.length, 0, 'embedded kode.new-ui delegates to Kode Desktop screen-top usage island')
   const build = await readFile(new URL('../scripts/build-chat.js', import.meta.url), 'utf8')
   assert.doesNotMatch(build, /react\.createElement\(KodeTokenIsland/)
 })

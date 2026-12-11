@@ -9,8 +9,7 @@ const idleIslandActivity = { state: 'idle', label: '全局：所有会话空闲'
 export const nativeIslandStyle = `
 *,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;min-height:100%;overflow:hidden;background:transparent;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
-.kode-token-rail,.kode-token-rail[data-dsh=true]{width:min(640px,calc(100vw - 16px));height:var(--kode-menu-height,28px);min-height:var(--kode-menu-height,28px)}
-html:not([data-window=model-monitor]) .kode-token-rail,html:not([data-window=model-monitor]) .kode-token-rail[data-dsh=true]{width:100%}
+.kode-token-rail,.kode-token-rail[data-dsh=true]{width:100%;height:var(--kode-menu-height,28px);min-height:var(--kode-menu-height,28px)}
 .kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:250px;width:max-content;max-width:calc(100vw - 8px);height:min(var(--kode-menu-height,28px),100dvh);border-radius:0 0 8px 8px;background:#000;box-shadow:none}
 .kode-token-panel{max-height:calc(100dvh - 4px);box-shadow:none}
 button,input{font:inherit}
@@ -746,6 +745,11 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const leftHalos = haloItems.slice(0, leftCount), rightHalos = haloItems.slice(leftCount)
   const collapsedWidth = Math.max(250, 92 + haloItems.length * 27)
   const collapsedWing = Math.max(116, 22 + leftHalos.length * 27, 74 + rightHalos.length * 27)
+  react.useEffect(() => {
+    if (enabled && desktop?.onMetrics) {
+      desktop.onMetrics({ width: collapsedWidth, wing: collapsedWing })
+    }
+  }, [enabled, collapsedWidth, collapsedWing])
   react.useEffect(() => {
     if (enabled && nativeWindow) {
       globalThis.kodeDesktop?.resizeIsland({
