@@ -10,13 +10,16 @@
 //! 3. 收起态按实际可见刘海尺寸精确裁剪原生窗口，直接响应点击（无需鼠标穿透轮询或
 //!    1 秒悬停自动弹开）；展开态切至 640pt 面板画布并在动画完成后按面板真实高度收紧。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+#[cfg(target_os = "macos")]
+use std::collections::HashMap;
 use std::{
-    collections::HashMap,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, LazyLock, Mutex,
     },
+    time::{Duration, Instant},
 };
 #[cfg(not(target_os = "macos"))]
 use tauri::PhysicalPosition;
@@ -24,12 +27,16 @@ use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const MODEL_MONITOR_LABEL: &str = "kode-model-monitor";
 const MODEL_MONITOR_LAYOUT_EVENT: &str = "model-monitor-layout-changed";
+const MODEL_MONITOR_PREFERENCES_EVENT: &str = "model-monitor-preferences-changed";
+const PREFERENCES_POLL_INTERVAL: Duration = Duration::from_secs(3);
+const EMBEDDED_PREFERENCES_GRACE: Duration = Duration::from_secs(15);
 
 const DEFAULT_COLLAPSED_WIDTH: f64 = 250.0;
 const DEFAULT_WING_WIDTH: f64 = 116.0;
 const MAX_WING_WIDTH: f64 = 280.0;
 const DEFAULT_PLAIN_HEIGHT: f64 = 28.0;
 const SIMULATED_NOTCH_WIDTH: f64 = 185.0;
+const MIN_CAMERA_NOTCH_WIDTH: f64 = 80.0;
 const FALLBACK_CAMERA_NOTCH_WIDTH: f64 = 200.0;
 const FALLBACK_CAMERA_NOTCH_HEIGHT: f64 = 32.0;
 const EXPANDED_WIDTH: f64 = 640.0;
@@ -45,13 +52,77 @@ struct MeasuredNotchCutout {
     center_offset_x: f64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelMonitorPreferences {
+    pub token_island: bool,
+    pub token_period: String,
+}
+
+impl Default for ModelMonitorPreferences {
+    fn default() -> Self {
+        Self {
+            token_island: true,
+            token_period: "today".into(),
+        }
+    }
+}
+
+impl ModelMonitorPreferences {
+    fn from_document(interface: &Value) -> Self {
+        Self {
+            token_island: interface["tokenIsland"].as_bool().unwrap_or(true),
+            token_period: interface["tokenPeriod"]
+                .as_str()
+                .filter(|period| valid_token_period(period))
+                .unwrap_or("today")
+                .into(),
+        }
+    }
+
+    pub(crate) fn has_valid_period(&self) -> bool {
+        valid_token_period(&self.token_period)
+    }
+}
+
+fn valid_token_period(period: &str) -> bool {
+    matches!(period, "today" | "month" | "all" | "follow")
+}
+
+#[derive(Default)]
+struct PreferencesPatch {
+    token_island: Option<bool>,
+    token_period: Option<String>,
+}
+
+impl PreferencesPatch {
+    fn is_empty(&self) -> bool {
+        self.token_island.is_none() && self.token_period.is_none()
+    }
+
+    fn apply_to(&self, before: ModelMonitorPreferences) -> ModelMonitorPreferences {
+        ModelMonitorPreferences {
+            token_island: self.token_island.unwrap_or(before.token_island),
+            token_period: self.token_period.clone().unwrap_or(before.token_period),
+        }
+    }
+
+    fn merge(&mut self, newer: Self) {
+        self.token_island = newer.token_island.or(self.token_island);
+        self.token_period = newer.token_period.or(self.token_period.take());
+    }
+}
+
 struct MonitorState {
     expanded: bool,
     fitted_height: Option<f64>,
     collapsed_width: f64,
     wing_width: f64,
     last_emitted: Option<ModelMonitorLayout>,
+    preferences: ModelMonitorPreferences,
+    preferences_generation: u64,
+    pending_preferences: PreferencesPatch,
+    embedded_preferences_until: Option<Instant>,
 }
 
 impl Default for MonitorState {
@@ -62,14 +133,89 @@ impl Default for MonitorState {
             collapsed_width: DEFAULT_COLLAPSED_WIDTH,
             wing_width: DEFAULT_WING_WIDTH,
             last_emitted: None,
+            preferences: ModelMonitorPreferences::default(),
+            preferences_generation: 0,
+            pending_preferences: PreferencesPatch::default(),
+            embedded_preferences_until: None,
         }
+    }
+}
+
+impl MonitorState {
+    fn set_expanded(&mut self, expanded: bool) {
+        self.expanded = expanded && self.preferences.token_island;
+        self.fitted_height = None;
+    }
+
+    fn update_preferences(&mut self, preferences: &ModelMonitorPreferences) -> Option<bool> {
+        if self.preferences == *preferences {
+            return None;
+        }
+        let visibility_changed = self.preferences.token_island != preferences.token_island;
+        self.preferences = preferences.clone();
+        if !preferences.token_island {
+            self.set_expanded(false);
+        }
+        Some(visibility_changed)
+    }
+
+    fn update_from_workbench(
+        &mut self,
+        preferences: &ModelMonitorPreferences,
+        generation: u64,
+        now: Instant,
+    ) -> Option<bool> {
+        if self.preferences_generation != generation {
+            return None;
+        }
+        // The embedded DSH view sends its immediate update before its HTTP PUT.
+        if self
+            .embedded_preferences_until
+            .is_some_and(|until| now < until)
+            && self.preferences != *preferences
+        {
+            return None;
+        }
+        self.embedded_preferences_until = None;
+        self.update_preferences(preferences)
     }
 }
 
 static MONITOR_STATE: LazyLock<Mutex<MonitorState>> =
     LazyLock::new(|| Mutex::new(MonitorState::default()));
-static MEASURED_NOTCH_CUTOUTS: LazyLock<Mutex<HashMap<String, MeasuredNotchCutout>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static PREFERENCES_SYNC: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct NotchCutoutCache {
+    by_id: HashMap<u32, MeasuredNotchCutout>,
+    by_name: HashMap<String, MeasuredNotchCutout>,
+}
+
+#[cfg(target_os = "macos")]
+impl NotchCutoutCache {
+    fn remember(&mut self, display_id: Option<u32>, name: String, cutout: MeasuredNotchCutout) {
+        if let Some(id) = display_id {
+            self.by_id.insert(id, cutout);
+        }
+        self.by_name.insert(name, cutout);
+    }
+
+    fn get(
+        &self,
+        display_id: Option<u32>,
+        name: impl FnOnce() -> String,
+    ) -> Option<MeasuredNotchCutout> {
+        match display_id {
+            Some(id) => self.by_id.get(&id).copied(),
+            None => self.by_name.get(&name()).copied(),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+static MEASURED_NOTCH_CUTOUTS: LazyLock<Mutex<NotchCutoutCache>> =
+    LazyLock::new(|| Mutex::new(NotchCutoutCache::default()));
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,13 +245,21 @@ impl ModelMonitorLayout {
     }
 }
 
+pub fn init(app: &tauri::AppHandle) -> Result<(), String> {
+    start_interface_preferences_sync(app);
+    create_model_monitor(app)
+}
+
 pub fn create_model_monitor(app: &tauri::AppHandle) -> Result<(), String> {
     let coexisting = std::env::var("KODE_DISABLE_SINGLE_INSTANCE").as_deref() == Ok("1");
     if coexisting && std::env::var("KODE_MODEL_MONITOR").as_deref() != Ok("1") {
         return Ok(());
     }
     if let Ok(mut state) = MONITOR_STATE.lock() {
-        *state = MonitorState::default();
+        state.set_expanded(false);
+        state.collapsed_width = DEFAULT_COLLAPSED_WIDTH;
+        state.wing_width = DEFAULT_WING_WIDTH;
+        state.last_emitted = None;
     }
     let window = if let Some(existing) = app.get_webview_window(MODEL_MONITOR_LABEL) {
         existing
@@ -128,6 +282,7 @@ pub fn create_model_monitor(app: &tauri::AppHandle) -> Result<(), String> {
         .visible_on_all_workspaces(true)
         .skip_taskbar(true)
         .focused(false)
+        .visible(false)
         .build()
         .map_err(|error| format!("create model monitor window failed: {error}"))?
     };
@@ -141,6 +296,185 @@ pub fn create_model_monitor(app: &tauri::AppHandle) -> Result<(), String> {
 
 fn is_model_monitor_window(window: &WebviewWindow) -> bool {
     window.label() == MODEL_MONITOR_LABEL
+}
+
+#[tauri::command]
+pub fn model_monitor_get_preferences(_app: tauri::AppHandle) -> ModelMonitorPreferences {
+    MONITOR_STATE
+        .lock()
+        .map(|state| state.preferences.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn model_monitor_set_preferences(
+    app: tauri::AppHandle,
+    token_island: Option<bool>,
+    token_period: Option<String>,
+) -> Result<ModelMonitorPreferences, String> {
+    if token_period
+        .as_deref()
+        .is_some_and(|period| !valid_token_period(period))
+    {
+        return Err("invalid tokenPeriod".into());
+    }
+    let patch = PreferencesPatch {
+        token_island,
+        token_period,
+    };
+    if patch.is_empty() {
+        return Ok(model_monitor_get_preferences(app));
+    }
+    let (preferences, visibility_changed) = {
+        let mut state = MONITOR_STATE.lock().map_err(|error| error.to_string())?;
+        let preferences = patch.apply_to(state.preferences.clone());
+        state.pending_preferences.merge(patch);
+        state.preferences_generation += 1;
+        state.embedded_preferences_until = None;
+        let visibility_changed = state.update_preferences(&preferences);
+        (preferences, visibility_changed)
+    };
+    if let Some(visibility_changed) = visibility_changed {
+        publish_preferences(&app, &preferences, visibility_changed);
+    }
+    PREFERENCES_SYNC.notify_one();
+    Ok(preferences)
+}
+
+pub(crate) fn apply_interface_preferences(
+    app: &tauri::AppHandle,
+    preferences: ModelMonitorPreferences,
+) {
+    let visibility_changed = MONITOR_STATE.lock().ok().and_then(|mut state| {
+        let visibility_changed = state.update_preferences(&preferences)?;
+        state.preferences_generation += 1;
+        state.embedded_preferences_until = Some(Instant::now() + EMBEDDED_PREFERENCES_GRACE);
+        Some(visibility_changed)
+    });
+    if let Some(visibility_changed) = visibility_changed {
+        publish_preferences(app, &preferences, visibility_changed);
+    }
+}
+
+fn publish_preferences(
+    app: &tauri::AppHandle,
+    preferences: &ModelMonitorPreferences,
+    visibility_changed: bool,
+) {
+    if visibility_changed {
+        let _ = sync_model_monitor_with_main(app);
+    }
+    let _ = app.emit(MODEL_MONITOR_PREFERENCES_EVENT, preferences);
+}
+
+fn merge_document_preferences(value: &mut Value, preferences: &ModelMonitorPreferences) {
+    if !value.is_object() {
+        *value = json!({"version": 1});
+    }
+    let presentation = &mut value["presentation"];
+    if !presentation.is_object() {
+        *presentation = json!({});
+    }
+    let interface = &mut presentation["interface"];
+    if !interface.is_object() {
+        *interface = json!({});
+    }
+    interface["tokenIsland"] = json!(preferences.token_island);
+    interface["tokenPeriod"] = json!(preferences.token_period);
+}
+
+async fn sync_interface_preferences(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    pending: &PreferencesPatch,
+) -> anyhow::Result<ModelMonitorPreferences> {
+    for _ in 0..6 {
+        let mut row: Value = client
+            .get(url)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let interface = &row["value"]["presentation"]["interface"];
+        let preferences = pending.apply_to(ModelMonitorPreferences::from_document(interface));
+        if pending.is_empty()
+            || (interface["tokenIsland"].as_bool() == Some(preferences.token_island)
+                && interface["tokenPeriod"].as_str() == Some(preferences.token_period.as_str()))
+        {
+            return Ok(preferences);
+        }
+
+        merge_document_preferences(&mut row["value"], &preferences);
+        let response = client
+            .post(url)
+            .bearer_auth(token)
+            .json(&json!({"expected_revision": row["revision"], "value": row["value"]}))
+            .send()
+            .await?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(preferences);
+        }
+        let body = response.text().await?;
+        if status != reqwest::StatusCode::CONFLICT && !body.contains("configuration changed") {
+            anyhow::bail!("interface preferences update failed (HTTP {status})");
+        }
+    }
+    anyhow::bail!("shared session index changed repeatedly")
+}
+
+fn start_interface_preferences_sync(app: &tauri::AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut connection = None;
+        let mut timer = tokio::time::interval(PREFERENCES_POLL_INTERVAL);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = timer.tick() => {},
+                _ = PREFERENCES_SYNC.notified() => {},
+            }
+            if connection.is_none() {
+                connection = crate::workbench_state::connection().await.ok();
+            }
+            let Some((client, url, token)) = &connection else {
+                continue;
+            };
+            let (generation, mut pending) = {
+                let Ok(mut state) = MONITOR_STATE.lock() else {
+                    break;
+                };
+                (
+                    state.preferences_generation,
+                    std::mem::take(&mut state.pending_preferences),
+                )
+            };
+            match sync_interface_preferences(client, url, token, &pending).await {
+                Ok(preferences) => {
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        let visibility_changed = MONITOR_STATE.lock().ok().and_then(|mut state| {
+                            state.update_from_workbench(&preferences, generation, Instant::now())
+                        });
+                        if let Some(visibility_changed) = visibility_changed {
+                            publish_preferences(&handle, &preferences, visibility_changed);
+                        }
+                    });
+                }
+                Err(error) => {
+                    if let Ok(mut state) = MONITOR_STATE.lock() {
+                        pending.merge(std::mem::take(&mut state.pending_preferences));
+                        state.pending_preferences = pending;
+                    }
+                    connection = None;
+                    tracing::debug!(%error, "interface preferences sync failed");
+                }
+            }
+        }
+    });
 }
 
 fn install_model_monitor_main_window_listener(app: &tauri::AppHandle) {
@@ -273,10 +607,13 @@ pub fn model_monitor_set_expanded(
         return Err("model monitor resize is only available to its own window".into());
     }
     let _ = window.set_ignore_cursor_events(false);
-    if let Ok(mut state) = MONITOR_STATE.lock() {
-        state.expanded = expanded;
-        state.fitted_height = None;
-    }
+    let expanded = MONITOR_STATE
+        .lock()
+        .map(|mut state| {
+            state.set_expanded(expanded);
+            state.expanded
+        })
+        .unwrap_or(false);
     let layout = sync_model_monitor_with_main(window.app_handle())?;
     if expanded {
         let _ = window.set_focus();
@@ -328,65 +665,60 @@ fn fitted_expanded_height(height: f64) -> f64 {
     height.clamp(EXPANDED_MIN_HEIGHT, EXPANDED_HEIGHT)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn measure_notch_cutout(
+    safe_top: f64,
+    left_edge: f64,
+    right_edge: f64,
+) -> Option<MeasuredNotchCutout> {
+    let width = right_edge - left_edge;
+    (width >= MIN_CAMERA_NOTCH_WIDTH).then_some(MeasuredNotchCutout {
+        width,
+        height: safe_top,
+        center_offset_x: (left_edge + right_edge) / 2.0,
+    })
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn resolve_notch_cutout(
     screen_width: f64,
     safe_top: f64,
-    aux_left_max_x_in_screen: Option<f64>,
-    aux_right_min_x_in_screen: Option<f64>,
-    previous: Option<MeasuredNotchCutout>,
-    is_builtin: bool,
+    cutout: Option<MeasuredNotchCutout>,
+    builtin_panel_size: Option<(f64, f64)>,
+    is_fullscreen: bool,
     raw_menu_bar_height: f64,
-) -> (Option<MeasuredNotchCutout>, ModelMonitorLayout) {
-    // 100% aligned with DSH's `screen-layout.m` + `desktop-shell.js`:
-    // 1) Physical camera housing gap = right_edge - left_edge (no synthetic +4 padding).
-    // 2) Cache across Full-Screen Space transitions where auxiliary areas report empty.
-    // 3) Built-in MacBook screen launched directly in full-screen with >=30pt menu bar
-    //    falls back to 200x32 camera clearance.
-    // 4) Un-notched external screens use a 28pt pill height (`menuHeight || 28` in DSH).
+) -> ModelMonitorLayout {
     let effective_menu_height = if raw_menu_bar_height < 1.0 {
         DEFAULT_PLAIN_HEIGHT
     } else {
         raw_menu_bar_height.max(22.0)
     };
-    let measured = match (aux_left_max_x_in_screen, aux_right_min_x_in_screen) {
-        (Some(left_edge), Some(right_edge))
-            if safe_top > 0.5 && right_edge > left_edge + 1.0 =>
-        {
-            Some(MeasuredNotchCutout {
-                width: (right_edge - left_edge).max(0.0),
-                height: safe_top,
-                center_offset_x: (left_edge + right_edge) / 2.0,
-            })
-        }
-        _ => previous,
-    };
-
-    if let Some(cutout) = measured {
-        return (
-            Some(cutout),
-            ModelMonitorLayout {
-                is_notched: true,
-                notch_width: cutout.width,
-                notch_height: cutout.height,
-                menu_bar_height: effective_menu_height,
-                camera_center: cutout.center_offset_x,
-                wing_width: DEFAULT_WING_WIDTH,
-            },
-        );
+    if let Some(cutout) = cutout {
+        return ModelMonitorLayout {
+            is_notched: true,
+            notch_width: cutout.width,
+            notch_height: cutout.height.max(FALLBACK_CAMERA_NOTCH_HEIGHT),
+            menu_bar_height: effective_menu_height,
+            camera_center: cutout.center_offset_x,
+            wing_width: DEFAULT_WING_WIDTH,
+        };
     }
 
-    if is_builtin && raw_menu_bar_height >= 30.0 {
-        return (
-            None,
-            ModelMonitorLayout {
-                is_notched: true,
-                notch_width: FALLBACK_CAMERA_NOTCH_WIDTH,
-                notch_height: FALLBACK_CAMERA_NOTCH_HEIGHT,
-                menu_bar_height: effective_menu_height,
-                camera_center: screen_width / 2.0,
-                wing_width: DEFAULT_WING_WIDTH,
-            },
-        );
+    if builtin_panel_size.is_some_and(|(width, height)| {
+        // Notched MacBook panels are approximately 1.54:1. Older built-in
+        // 16:10 panels should keep the plain layout when the menu bar is hidden.
+        raw_menu_bar_height >= 30.0
+            || safe_top >= 30.0
+            || (is_fullscreen && (1.52..=1.57).contains(&(width / height)))
+    }) {
+        return ModelMonitorLayout {
+            is_notched: true,
+            notch_width: FALLBACK_CAMERA_NOTCH_WIDTH,
+            notch_height: safe_top.max(FALLBACK_CAMERA_NOTCH_HEIGHT),
+            menu_bar_height: effective_menu_height,
+            camera_center: screen_width / 2.0,
+            wing_width: DEFAULT_WING_WIDTH,
+        };
     }
 
     let plain_height = if raw_menu_bar_height < 1.0 {
@@ -394,17 +726,14 @@ fn resolve_notch_cutout(
     } else {
         raw_menu_bar_height.clamp(22.0, DEFAULT_PLAIN_HEIGHT)
     };
-    (
-        None,
-        ModelMonitorLayout {
-            is_notched: false,
-            notch_width: SIMULATED_NOTCH_WIDTH,
-            notch_height: plain_height,
-            menu_bar_height: effective_menu_height,
-            camera_center: screen_width / 2.0,
-            wing_width: DEFAULT_WING_WIDTH,
-        },
-    )
+    ModelMonitorLayout {
+        is_notched: false,
+        notch_width: SIMULATED_NOTCH_WIDTH,
+        notch_height: plain_height,
+        menu_bar_height: effective_menu_height,
+        camera_center: screen_width / 2.0,
+        wing_width: DEFAULT_WING_WIDTH,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -431,32 +760,54 @@ fn run_on_appkit_main_thread<T: Send + 'static>(
 }
 
 #[cfg(target_os = "macos")]
-fn is_builtin_macos_display_for_quartz_rect(
-    quartz_x: f64,
-    quartz_y: f64,
-    width: f64,
-    height: f64,
-) -> bool {
-    use core_graphics::display::CGDisplay;
+fn macos_display_id(screen: &objc2_app_kit::NSScreen) -> Option<u32> {
+    use objc2_foundation::{ns_string, NSNumber};
 
-    let Ok(ids) = CGDisplay::active_displays() else {
-        return false;
+    let number = screen
+        .deviceDescription()
+        .objectForKey(ns_string!("NSScreenNumber"))?
+        .downcast::<NSNumber>()
+        .ok()?;
+    let id = number.unsignedIntValue();
+    (id != 0).then_some(id)
+}
+
+#[cfg(target_os = "macos")]
+fn scan_macos_notch_cutouts(screens: &objc2_foundation::NSArray<objc2_app_kit::NSScreen>) {
+    let Ok(mut cache) = MEASURED_NOTCH_CUTOUTS.lock() else {
+        return;
     };
-    ids.into_iter().any(|id| {
-        let display = CGDisplay::new(id);
-        let bounds = display.bounds();
-        (bounds.origin.x - quartz_x).abs() < 2.0
-            && (bounds.origin.y - quartz_y).abs() < 2.0
-            && (bounds.size.width - width).abs() < 2.0
-            && (bounds.size.height - height).abs() < 2.0
-            && display.is_builtin()
-    })
+    for screen in screens {
+        let left = screen.auxiliaryTopLeftArea();
+        let right = screen.auxiliaryTopRightArea();
+        if left.size.width <= 0.5
+            || left.size.height <= 0.5
+            || right.size.width <= 0.5
+            || right.size.height <= 0.5
+        {
+            continue;
+        }
+        let origin_x = screen.frame().origin.x;
+        if let Some(cutout) = measure_notch_cutout(
+            screen.safeAreaInsets().top,
+            left.origin.x + left.size.width - origin_x,
+            right.origin.x - origin_x,
+        ) {
+            cache.remember(
+                macos_display_id(&screen),
+                screen.localizedName().to_string(),
+                cutout,
+            );
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
 fn sync_model_monitor_with_main(app: &tauri::AppHandle) -> Result<ModelMonitorLayout, String> {
     let handle = app.clone();
-    run_on_appkit_main_thread(app, move |mtm| sync_model_monitor_on_main_thread(&handle, mtm))
+    run_on_appkit_main_thread(app, move |mtm| {
+        sync_model_monitor_on_main_thread(&handle, mtm)
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -464,121 +815,105 @@ fn sync_model_monitor_on_main_thread(
     app: &tauri::AppHandle,
     mtm: objc2_foundation::MainThreadMarker,
 ) -> Result<ModelMonitorLayout, String> {
-    use objc2_app_kit::{NSScreen, NSWindow, NSWindowOrderingMode};
+    use core_graphics::display::CGDisplay;
+    use objc2_app_kit::{NSScreen, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-    let (expanded, fitted_height, collapsed_width, wing_width) = MONITOR_STATE
-        .lock()
-        .map(|s| (s.expanded, s.fitted_height, s.collapsed_width, s.wing_width))
-        .unwrap_or((false, None, DEFAULT_COLLAPSED_WIDTH, DEFAULT_WING_WIDTH));
+    let screens = NSScreen::screens(mtm);
+    scan_macos_notch_cutouts(&screens);
 
+    let (token_island, expanded, fitted_height, collapsed_width, wing_width) = MONITOR_STATE
+        .lock()
+        .map(|s| {
+            (
+                s.preferences.token_island,
+                s.expanded,
+                s.fitted_height,
+                s.collapsed_width,
+                s.wing_width,
+            )
+        })
+        .unwrap_or((
+            true,
+            false,
+            None,
+            DEFAULT_COLLAPSED_WIDTH,
+            DEFAULT_WING_WIDTH,
+        ));
+    let fallback = || ModelMonitorLayout::fallback_plain(collapsed_width, wing_width);
     let Some(monitor_win) = app.get_webview_window(MODEL_MONITOR_LABEL) else {
-        return Ok(ModelMonitorLayout::fallback_plain(
-            collapsed_width,
-            wing_width,
-        ));
-    };
-    let Some(main_win) = app.get_window("main") else {
-        return Ok(ModelMonitorLayout::fallback_plain(
-            collapsed_width,
-            wing_width,
-        ));
+        return Ok(fallback());
     };
 
     let monitor_raw = monitor_win
         .ns_window()
         .map_err(|error| format!("get model monitor NSWindow failed: {error}"))?;
+    // SAFETY: The pointer belongs to a live Tauri window on the AppKit main thread.
+    let monitor_ns: &NSWindow = unsafe { &*monitor_raw.cast() };
+    if !token_island {
+        monitor_ns.orderOut(None);
+        return Ok(fallback());
+    }
+
+    let Some(main_win) = app.get_window("main") else {
+        monitor_ns.orderOut(None);
+        return Ok(fallback());
+    };
     let main_raw = main_win
         .ns_window()
         .map_err(|error| format!("get main NSWindow failed: {error}"))?;
-    // SAFETY: Both pointers belong to live Tauri windows and we are guaranteed
-    // to be executing on the AppKit main thread via `MainThreadMarker`.
-    let monitor_ns: &NSWindow = unsafe { &*monitor_raw.cast() };
+    // SAFETY: The pointer belongs to a live Tauri window on the AppKit main thread.
     let main_ns: &NSWindow = unsafe { &*main_raw.cast() };
 
     // Match DSH `desktop-shell.js`: hide the island when the owner window is hidden or minimized.
     if !main_ns.isVisible() || main_ns.isMiniaturized() {
-        if let Some(parent) = monitor_ns.parentWindow() {
-            parent.removeChildWindow(monitor_ns);
-        }
         monitor_ns.orderOut(None);
         if let Ok(mut state) = MONITOR_STATE.lock() {
-            state.expanded = false;
-            state.fitted_height = None;
+            state.set_expanded(false);
         }
-        return Ok(ModelMonitorLayout::fallback_plain(
-            collapsed_width,
-            wing_width,
-        ));
+        return Ok(fallback());
     }
 
-    let screens = NSScreen::screens(mtm);
-    if screens.count() == 0 {
-        return Ok(ModelMonitorLayout::fallback_plain(
-            collapsed_width,
-            wing_width,
-        ));
-    }
-    let primary_frame = screens.objectAtIndex(0).frame();
-    let primary_top = primary_frame.origin.y + primary_frame.size.height;
-
-    // Follow whichever display the main Kode window currently lives on!
-    let screen = main_ns
+    let Some(screen) = main_ns
         .screen()
         .or_else(|| NSScreen::mainScreen(mtm))
-        .unwrap_or_else(|| screens.objectAtIndex(0));
+        .or_else(|| screens.firstObject())
+    else {
+        return Ok(fallback());
+    };
 
     let frame = screen.frame();
     let visible = screen.visibleFrame();
-    let safe = screen.safeAreaInsets();
-    let left = screen.auxiliaryTopLeftArea();
-    let right = screen.auxiliaryTopRightArea();
+    let display_id = macos_display_id(&screen);
     let raw_menu_height =
         ((frame.origin.y + frame.size.height) - (visible.origin.y + visible.size.height)).max(0.0);
-    let quartz_y = primary_top - (frame.origin.y + frame.size.height);
-    let screen_key = format!(
-        "x{}-y{}-w{}-h{}",
-        frame.origin.x.round() as i64,
-        quartz_y.round() as i64,
-        frame.size.width.round() as i64,
-        frame.size.height.round() as i64
-    );
-
-    let aux_left = (left.size.width > 0.5 && left.size.height > 0.5)
-        .then_some((left.origin.x + left.size.width) - frame.origin.x);
-    let aux_right = (right.size.width > 0.5 && right.size.height > 0.5)
-        .then_some(right.origin.x - frame.origin.x);
-    let previous = MEASURED_NOTCH_CUTOUTS
+    let cutout = MEASURED_NOTCH_CUTOUTS
         .lock()
         .ok()
-        .and_then(|map| map.get(&screen_key).copied());
-    let is_builtin = is_builtin_macos_display_for_quartz_rect(
-        frame.origin.x,
-        quartz_y,
-        frame.size.width,
-        frame.size.height,
-    );
+        .and_then(|cache| cache.get(display_id, || screen.localizedName().to_string()));
+    let builtin_panel_size = display_id
+        .map(CGDisplay::new)
+        .filter(CGDisplay::is_builtin)
+        .map(|display| {
+            let size = display.screen_size();
+            if size.width > 0.0 && size.height > 0.0 {
+                (size.width, size.height)
+            } else {
+                (frame.size.width, frame.size.height)
+            }
+        });
 
-    let (to_cache, mut layout) = resolve_notch_cutout(
+    let mut layout = resolve_notch_cutout(
         frame.size.width,
-        safe.top,
-        aux_left,
-        aux_right,
-        previous,
-        is_builtin,
+        screen.safeAreaInsets().top,
+        cutout,
+        builtin_panel_size,
+        main_ns.styleMask().contains(NSWindowStyleMask::FullScreen),
         raw_menu_height,
     );
-    if let Some(cutout) = to_cache {
-        if let Ok(mut map) = MEASURED_NOTCH_CUTOUTS.lock() {
-            map.insert(screen_key, cutout);
-        }
-    }
 
     let wing = wing_width.clamp(DEFAULT_WING_WIDTH, MAX_WING_WIDTH);
-    let center_offset = to_cache
-        .map(|c| c.center_offset_x)
-        .unwrap_or(frame.size.width / 2.0);
-    let center_x = frame.origin.x + center_offset;
+    let center_x = frame.origin.x + layout.camera_center;
     let screen_top = frame.origin.y + frame.size.height;
 
     let (desired_width, desired_height, raw_desired_x) = if !expanded {
@@ -616,26 +951,6 @@ fn sync_model_monitor_on_main_thread(
     layout.camera_center = center_x - desired_origin_x;
     layout.wing_width = wing;
 
-    // Attach as child window only while main is in a native fullscreen Space so
-    // FullScreenAuxiliary pulls the overlay into the fullscreen Space.
-    let should_attach = main_win.is_fullscreen().unwrap_or(false);
-    let current_parent = monitor_ns.parentWindow();
-    if should_attach {
-        if !current_parent
-            .as_deref()
-            .is_some_and(|parent| std::ptr::eq(parent, main_ns))
-        {
-            if let Some(parent) = current_parent {
-                parent.removeChildWindow(monitor_ns);
-            }
-            unsafe {
-                main_ns.addChildWindow_ordered(monitor_ns, NSWindowOrderingMode::Above);
-            }
-        }
-    } else if let Some(parent) = current_parent {
-        parent.removeChildWindow(monitor_ns);
-    }
-
     configure_macos_status_window_ns(monitor_ns);
 
     let current = monitor_ns.frame();
@@ -651,7 +966,12 @@ fn sync_model_monitor_on_main_thread(
             ),
             true,
         );
+        if let Some(view) = monitor_ns.contentView() {
+            view.setNeedsLayout(true);
+            view.layoutSubtreeIfNeeded();
+        }
     }
+    monitor_ns.orderFrontRegardless();
 
     let should_emit = MONITOR_STATE
         .lock()
@@ -677,14 +997,13 @@ fn sync_model_monitor_on_main_thread(
 
 #[cfg(target_os = "macos")]
 fn configure_macos_status_window_ns(ns_window: &objc2_app_kit::NSWindow) {
-    use objc2_app_kit::NSStatusWindowLevel;
+    use objc2_app_kit::NSPopUpMenuWindowLevel;
 
-    ns_window.setLevel(NSStatusWindowLevel);
+    ns_window.setLevel(NSPopUpMenuWindowLevel);
     ns_window.setHidesOnDeactivate(false);
     ns_window.setCanHide(false);
     ns_window.setAcceptsMouseMovedEvents(true);
     ns_window.setCollectionBehavior(model_monitor_collection_behavior());
-    ns_window.orderFrontRegardless();
 }
 
 #[cfg(target_os = "macos")]
@@ -700,16 +1019,37 @@ fn model_monitor_collection_behavior() -> objc2_app_kit::NSWindowCollectionBehav
 
 #[cfg(not(target_os = "macos"))]
 fn sync_model_monitor_with_main(app: &tauri::AppHandle) -> Result<ModelMonitorLayout, String> {
-    let (expanded, fitted_height, collapsed_width, wing_width) = MONITOR_STATE
+    let (token_island, expanded, fitted_height, collapsed_width, wing_width) = MONITOR_STATE
         .lock()
-        .map(|s| (s.expanded, s.fitted_height, s.collapsed_width, s.wing_width))
-        .unwrap_or((false, None, DEFAULT_COLLAPSED_WIDTH, DEFAULT_WING_WIDTH));
+        .map(|s| {
+            (
+                s.preferences.token_island,
+                s.expanded,
+                s.fitted_height,
+                s.collapsed_width,
+                s.wing_width,
+            )
+        })
+        .unwrap_or((
+            true,
+            false,
+            None,
+            DEFAULT_COLLAPSED_WIDTH,
+            DEFAULT_WING_WIDTH,
+        ));
     let Some(monitor_win) = app.get_webview_window(MODEL_MONITOR_LABEL) else {
         return Ok(ModelMonitorLayout::fallback_plain(
             collapsed_width,
             wing_width,
         ));
     };
+    if !token_island {
+        let _ = monitor_win.hide();
+        return Ok(ModelMonitorLayout::fallback_plain(
+            collapsed_width,
+            wing_width,
+        ));
+    }
     let Some(main_win) = app.get_window("main") else {
         return Ok(ModelMonitorLayout::fallback_plain(
             collapsed_width,
@@ -793,48 +1133,183 @@ mod tests {
         assert!(behavior.contains(NSWindowCollectionBehavior::CanJoinAllSpaces));
         assert!(behavior.contains(NSWindowCollectionBehavior::CanJoinAllApplications));
         assert!(behavior.contains(NSWindowCollectionBehavior::FullScreenAuxiliary));
+        assert!(behavior.contains(NSWindowCollectionBehavior::Stationary));
+        assert!(behavior.contains(NSWindowCollectionBehavior::IgnoresCycle));
         assert!(!behavior.intersects(
             NSWindowCollectionBehavior::Primary | NSWindowCollectionBehavior::Auxiliary
         ));
     }
 
     #[test]
-    fn notch_cutout_resolution_matches_dsh_desktop_shell_geometry() {
-        // 1) Measured physical camera housing on 14" MacBook Pro (663..848 -> exact 185pt gap, center 755.5pt, height 32pt)
-        let (cached, layout) = resolve_notch_cutout(
-            1512.0,
-            32.0,
-            Some(663.0),
-            Some(848.0),
-            None,
-            true,
-            33.0,
+    fn measured_cutout_survives_hidden_menu_bar_and_fullscreen() {
+        assert!(measure_notch_cutout(32.0, 663.0, 742.0).is_none());
+        let cutout = measure_notch_cutout(29.0, 663.0, 848.0).unwrap();
+        for (safe_top, fullscreen, menu_height) in
+            [(29.0, false, 33.0), (0.0, false, 0.0), (0.0, true, 0.0)]
+        {
+            let layout = resolve_notch_cutout(
+                1512.0,
+                safe_top,
+                Some(cutout),
+                None,
+                fullscreen,
+                menu_height,
+            );
+            assert!(layout.is_notched);
+            assert_eq!(layout.notch_width, 185.0);
+            assert_eq!(layout.notch_height, 32.0);
+            assert_eq!(layout.camera_center, 755.5);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn prescanned_cutout_uses_display_identity_across_space_changes() {
+        let cutout = measure_notch_cutout(32.0, 663.0, 848.0).unwrap();
+        let mut cache = NotchCutoutCache::default();
+        cache.remember(Some(42), "Built-in Display".into(), cutout);
+        assert_eq!(
+            cache.get(Some(42), || panic!("ID lookup took the name fallback")),
+            Some(cutout)
         );
-        assert!(layout.is_notched);
-        assert_eq!(layout.notch_width, 185.0);
-        assert_eq!(layout.notch_height, 32.0);
-        assert_eq!(cached.unwrap().center_offset_x, 755.5);
+        assert_eq!(cache.get(Some(43), || "Built-in Display".into()), None);
+        assert_eq!(cache.get(None, || "Built-in Display".into()), Some(cutout));
+    }
 
-        // 2) Full-screen Space temporarily reports zero safe_top & empty auxiliary rects: retain cached cutout
-        let (retained, fs_layout) =
-            resolve_notch_cutout(1512.0, 0.0, None, None, cached, true, 33.0);
-        assert!(fs_layout.is_notched);
-        assert_eq!(fs_layout.notch_width, 185.0);
-        assert_eq!(retained, cached);
+    #[test]
+    fn camera_fallback_requires_a_builtin_panel_and_evidence_of_a_notch() {
+        let macbook_panel = Some((302.0, 196.0));
+        for (safe_top, fullscreen, menu_height) in
+            [(0.0, true, 0.0), (0.0, false, 33.0), (32.0, false, 0.0)]
+        {
+            let layout = resolve_notch_cutout(
+                1512.0,
+                safe_top,
+                None,
+                macbook_panel,
+                fullscreen,
+                menu_height,
+            );
+            assert!(layout.is_notched);
+            assert_eq!(layout.notch_width, FALLBACK_CAMERA_NOTCH_WIDTH);
+            assert_eq!(layout.notch_height, FALLBACK_CAMERA_NOTCH_HEIGHT);
+        }
+        for panel in [None, Some((286.0, 179.0))] {
+            // Use the same logical dimensions, including for an external display.
+            let layout = resolve_notch_cutout(1512.0, 0.0, None, panel, true, 0.0);
+            assert!(!layout.is_notched);
+            assert_eq!(layout.notch_height, 28.0);
+        }
+    }
 
-        // 3) Launched directly inside a full-screen Space on built-in MacBook with >= 30pt menu bar
-        let (no_cache, fallback_builtin) =
-            resolve_notch_cutout(1512.0, 0.0, None, None, None, true, 33.0);
-        assert!(no_cache.is_none());
-        assert!(fallback_builtin.is_notched);
-        assert_eq!(fallback_builtin.notch_width, FALLBACK_CAMERA_NOTCH_WIDTH);
-        assert_eq!(fallback_builtin.notch_height, FALLBACK_CAMERA_NOTCH_HEIGHT);
+    #[test]
+    fn interface_preferences_normalize_legacy_values_and_serialize_in_camel_case() {
+        assert_eq!(
+            ModelMonitorPreferences::from_document(&Value::Null),
+            ModelMonitorPreferences::default()
+        );
+        assert_eq!(
+            ModelMonitorPreferences::from_document(
+                &json!({"tokenIsland":"false","tokenPeriod":"week"})
+            ),
+            ModelMonitorPreferences::default()
+        );
+        for period in ["today", "month", "all", "follow"] {
+            let wire = json!({"tokenIsland": false, "tokenPeriod": period});
+            let prefs = ModelMonitorPreferences::from_document(&wire);
+            assert_eq!(serde_json::to_value(&prefs).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<ModelMonitorPreferences>(wire).unwrap(),
+                prefs
+            );
+        }
+    }
 
-        // 4) External 2560x1440 monitor (even with hidden menu bar raw=0.0) uses DSH's 28pt pill height
-        let (_, external_layout) =
-            resolve_notch_cutout(2560.0, 0.0, None, None, None, false, 0.0);
-        assert!(!external_layout.is_notched);
-        assert_eq!(external_layout.notch_width, SIMULATED_NOTCH_WIDTH);
-        assert_eq!(external_layout.notch_height, 28.0);
+    #[test]
+    fn interface_preferences_merge_keeps_other_session_index_fields() {
+        let mut value = json!({
+            "gui": {"tabs": []},
+            "presentation": {
+                "agentAvatars": {"codex": "gallery/one"},
+                "interface": {"tokenIsland": true, "tokenPeriod": "follow", "theme": "dark"}
+            }
+        });
+        let mut pending = PreferencesPatch {
+            token_island: Some(true),
+            ..Default::default()
+        };
+        pending.merge(PreferencesPatch {
+            token_island: Some(false),
+            ..Default::default()
+        });
+        let preferences = pending.apply_to(ModelMonitorPreferences::from_document(
+            &value["presentation"]["interface"],
+        ));
+        merge_document_preferences(&mut value, &preferences);
+        assert_eq!(value["gui"], json!({"tabs": []}));
+        assert_eq!(
+            value["presentation"]["agentAvatars"],
+            json!({"codex": "gallery/one"})
+        );
+        assert_eq!(
+            value["presentation"]["interface"],
+            json!({
+                "tokenIsland": false, "tokenPeriod": "follow", "theme": "dark"
+            })
+        );
+    }
+
+    #[test]
+    fn disabling_the_island_resets_expansion_until_reenabled() {
+        let mut state = MonitorState {
+            expanded: true,
+            fitted_height: Some(480.0),
+            ..Default::default()
+        };
+        let mut prefs = ModelMonitorPreferences {
+            token_island: false,
+            token_period: "month".into(),
+        };
+        assert_eq!(state.update_preferences(&prefs), Some(true));
+        assert!(!state.expanded);
+        assert_eq!(state.fitted_height, None);
+        state.set_expanded(true);
+        assert!(!state.expanded);
+        assert_eq!(state.update_preferences(&prefs), None);
+        prefs.token_period = "all".into();
+        assert_eq!(state.update_preferences(&prefs), Some(false));
+        prefs.token_island = true;
+        assert_eq!(state.update_preferences(&prefs), Some(true));
+        assert!(!state.expanded);
+        state.set_expanded(true);
+        assert!(state.expanded);
+    }
+
+    #[test]
+    fn polling_preserves_an_embedded_update_until_it_is_saved_or_the_grace_expires() {
+        let now = Instant::now();
+        let previous = ModelMonitorPreferences::default();
+        let embedded = ModelMonitorPreferences {
+            token_island: false,
+            token_period: "month".into(),
+        };
+        let mut state = MonitorState {
+            preferences: embedded.clone(),
+            preferences_generation: 1,
+            embedded_preferences_until: Some(now + EMBEDDED_PREFERENCES_GRACE),
+            ..Default::default()
+        };
+        assert_eq!(state.update_from_workbench(&previous, 0, now), None);
+        assert_eq!(state.update_from_workbench(&previous, 1, now), None);
+        assert_eq!(state.preferences, embedded);
+        assert_eq!(state.update_from_workbench(&embedded, 1, now), None);
+        assert_eq!(state.update_from_workbench(&previous, 1, now), Some(true));
+
+        state.update_preferences(&embedded);
+        state.embedded_preferences_until = Some(now + EMBEDDED_PREFERENCES_GRACE);
+        assert_eq!(
+            state.update_from_workbench(&previous, 1, now + EMBEDDED_PREFERENCES_GRACE),
+            Some(true)
+        );
     }
 }
