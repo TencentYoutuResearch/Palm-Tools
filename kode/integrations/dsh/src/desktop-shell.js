@@ -20,7 +20,7 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
     })
     return { windowOpen: () => null, childCreated() {} }
   }
-  const islands = new Map(), notices = new Map(), layouts = new WeakMap(), requestedSizes = new WeakMap(), positioning = new WeakSet(), noticeOwners = new WeakSet()
+  const islands = new Map(), notices = new Map(), layouts = new WeakMap(), layoutInjections = new WeakMap(), requestedSizes = new WeakMap(), positioning = new WeakSet(), noticeOwners = new WeakSet()
   let cutouts = new Map()
   const readGeometry = () => {
     if (process.platform !== 'darwin') return
@@ -33,18 +33,47 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
     const window = BrowserWindow.fromWebContents(event.sender)
     return window && !window.isDestroyed() && event.senderFrame === event.sender.mainFrame && event.sender.getURL().startsWith('dsh-app://app/') ? window : null
   }
-  const position = (parent, child) => {
+  const syncLayout = async (child, camera, gap, center, menuHeight, wing, force) => {
+    const contents = child.webContents
+    // The initial about:blank can report idle before the main frame commits.
+    if (!contents.getURL() || (!force && contents.isLoadingMainFrame())) return
+    const layout = JSON.stringify([camera, gap, center, menuHeight, wing])
+    const pending = layoutInjections.get(child)
+    if (!force && (pending?.layout ?? layouts.get(child)) === layout) return
+    const injection = { layout }
+    layoutInjections.set(child, injection)
+    layouts.delete(child)
+    try {
+      const applied = await contents.executeJavaScript(`(() => {
+        const root = document.documentElement;
+        if (!root) return false;
+        root.dataset.kodeMenuCamera = '${camera}';
+        root.style.setProperty('--kode-camera-gap', '${gap}px');
+        root.style.setProperty('--kode-camera-center', '${center}px');
+        root.style.setProperty('--kode-wing-width', '${wing}px');
+        root.style.setProperty('--kode-menu-height', '${menuHeight}px');
+        return true;
+      })()`)
+      if (applied === true && layoutInjections.get(child) === injection) layouts.set(child, layout)
+    } catch {
+      // A later refresh retries if the document went away during injection.
+    } finally {
+      if (layoutInjections.get(child) === injection) layoutInjections.delete(child)
+    }
+  }
+  const position = (parent, child, forceLayout = false) => {
     if (positioning.has(child)) return
     positioning.add(child)
     try {
       // AppKit may move/resize a panel during a Space or application switch.
       // Only renderer IPC may change expansion state; native bounds are output.
-      const size = requestedSizes.get(child) ?? { width: 250, height: 28, wing: 116 }
+      const size = requestedSizes.get(child) ?? { width: 250, height: 28, wing: 116, hudHeight: 0 }
       const display = screen.getDisplayMatching(parent.getBounds())
-      const menuHeight = display.workArea.y - display.bounds.y
+      const menuInset = display.workArea.y - display.bounds.y
       const cutout = cutouts.get(display.id)
-      const camera = !!cutout || (display.internal && menuHeight >= 30)
-      const gap = cutout ? cutout.right - cutout.left : 200
+      const camera = Boolean(cutout || (display.internal && menuInset >= 30))
+      const menuHeight = cutout?.height ?? (camera ? menuInset : 28)
+      const gap = cutout ? cutout.right - cutout.left : 185
       const collapsed = size.height <= 40
       const wing = collapsed && camera ? Math.max(116, size.wing ?? Math.ceil((size.width - gap) / 2)) : 116
       const leftWing = wing, rightWing = wing
@@ -52,21 +81,14 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
       const width = collapsed ? (camera ? leftWing + gap + rightWing : Math.max(250, size.width)) : size.width
       const desiredX = collapsed && camera ? center - gap / 2 - leftWing : center - width / 2
       const x = Math.round(Math.max(display.bounds.x, Math.min(desiredX, display.bounds.x + display.bounds.width - width)))
-      const height = collapsed ? (cutout?.height ?? Math.max(22, Math.min(28, menuHeight || 28))) : Math.min(size.height, display.workArea.height)
+      const collapsedHeight = camera ? menuHeight : Math.max(22, Math.min(menuHeight, menuInset || menuHeight))
+      const hudHeight = size.hudHeight > menuHeight ? size.hudHeight : 0
+      const height = collapsed
+        ? Math.max(collapsedHeight, Math.min(hudHeight, display.workArea.height))
+        : Math.min(size.height, display.workArea.height)
       const bounds = { x, y: display.bounds.y, width, height }, previous = child.getBounds()
       if (!previous || Object.keys(bounds).some(key => previous[key] !== bounds[key])) child.setBounds(bounds)
-      const layout = JSON.stringify([camera, gap, center - x, height, wing])
-      if (layouts.get(child) !== layout && !child.webContents.isLoadingMainFrame()) {
-        layouts.set(child, layout)
-        void child.webContents.executeJavaScript(`{
-          const root = document.documentElement;
-          root.dataset.kodeMenuCamera = '${camera ? 'true' : 'false'}';
-          root.style.setProperty('--kode-camera-gap', '${gap}px');
-          root.style.setProperty('--kode-camera-center', '${center - x}px');
-          root.style.setProperty('--kode-wing-width', '${wing}px');
-          root.style.setProperty('--kode-menu-height', '${cutout?.height ?? 28}px');
-        }`).catch(() => {})
-      }
+      void syncLayout(child, camera, gap, center - x, menuHeight, wing, forceLayout)
     } finally { positioning.delete(child) }
   }
   const refresh = () => {
@@ -130,7 +152,8 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
     const parent = owner(event), child = parent && islands.get(parent)
     if (!child || !Number.isFinite(size?.width) || !Number.isFinite(size?.height)) return
     const wing = Number.isFinite(size?.wing) ? Math.max(116, Math.min(280, Math.round(size.wing))) : undefined
-    requestedSizes.set(child, { width: Math.max(250, Math.min(760, Math.round(size.width))), height: Math.max(28, Math.min(900, Math.round(size.height))), wing })
+    const hudHeight = Number.isFinite(size.hudHeight) ? Math.max(0, Math.min(900, Math.ceil(size.hudHeight))) : 0
+    requestedSizes.set(child, { width: Math.max(250, Math.min(760, Math.round(size.width))), height: Math.max(28, Math.min(900, Math.round(size.height))), wing, hudHeight })
     refresh()
   })
   return {
@@ -161,7 +184,17 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
       for (const event of ['hide', 'show', 'minimize', 'restore']) parent.on(event, refresh)
       parent.once('closed', () => { if (!child.isDestroyed()) child.close() })
       child.once('closed', () => { for (const event of ['move', 'moved', 'resize', 'show']) child.removeListener(event, move); for (const event of ['move', 'moved', 'resize']) parent.removeListener(event, move); parent.removeListener('enter-full-screen', fullScreenChanged); parent.removeListener('leave-full-screen', fullScreenChanged); for (const event of ['hide', 'show', 'minimize', 'restore']) parent.removeListener(event, refresh); islands.delete(parent) })
-      child.webContents.once('did-finish-load', refresh)
+      child.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+        if (isMainFrame && !isSameDocument) {
+          layouts.delete(child)
+          layoutInjections.delete(child)
+        }
+      })
+      child.webContents.on('did-finish-load', () => {
+        if (parent.isDestroyed() || child.isDestroyed()) return
+        position(parent, child, true)
+        refresh()
+      })
       position(parent, child)
       refresh()
     },

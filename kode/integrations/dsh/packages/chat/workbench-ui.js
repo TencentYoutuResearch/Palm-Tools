@@ -45,7 +45,11 @@ function placeWorkbenchJobs(ctx) {
 }
 function installWorkbenchUi(ctx) {
   placeWorkbenchJobs(ctx)
-  ctx.inject(['kodeActivity', 'kodeInterface'], scope => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'kode-token-island', order: 10, inject: () => ({ activity: scope.get('kodeActivity'), appearance: scope.get('kodeInterface') }) }, KodeTokenIsland)))
+  // When embedded inside Kode Desktop (`html[data-kode-embed]`), Kode's own
+  // native screen-top usage island serves both TUI and dsh views.
+  if (typeof document === 'undefined' || !document.documentElement?.hasAttribute('data-kode-embed')) {
+    ctx.inject(['kodeActivity', 'kodeInterface'], scope => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'kode-token-island', order: 10, inject: () => ({ activity: scope.get('kodeActivity'), appearance: scope.get('kodeInterface') }) }, KodeTokenIsland)))
+  }
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.kodeWorkbench = ''

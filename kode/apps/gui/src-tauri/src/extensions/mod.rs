@@ -461,6 +461,10 @@ impl ExtensionHost {
         self.backends.logs(id)
     }
 
+    pub fn running_status(&self, id: &str) -> Option<Running> {
+        self.backends.status(id)
+    }
+
     pub fn shutdown(&self) {
         self.backends.stop_all();
     }

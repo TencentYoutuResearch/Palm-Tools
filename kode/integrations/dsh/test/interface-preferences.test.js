@@ -1,7 +1,168 @@
-import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { Readable } from 'node:stream'
+import test from 'node:test'
+import { registerInterfacePreferencesApi, SessionAppearance } from '../src/session-appearance.js'
 import { installInterfacePreferences } from '../packages/transport/interface.js'
 import { fetchWithLocalAppearance } from '../packages/transport/preferences.js'
+
+const path = '/api/kode/interface-preferences'
+const documentPath = '/api/v1/messaging/workbench/documents/session-index'
+const defaults = { tokenIsland: true, tokenPeriod: 'today' }
+
+async function fixture(t, initial = null) {
+  let value = initial, revision = 0
+  const backend = {
+    reads: 0,
+    writes: 0,
+    beforeWrite: undefined,
+    change(next) { value = structuredClone(next); revision++ },
+    async call(requestPath, body) {
+      assert.equal(requestPath, documentPath)
+      if (body) {
+        this.writes++
+        this.beforeWrite?.(this.writes)
+        if (revision !== body.expected_revision) throw new Error('configuration changed; reload before saving')
+        this.change(body.value)
+      } else {
+        this.reads++
+      }
+      return { value: structuredClone(value), revision }
+    },
+  }
+  let route
+  const appearance = new SessionAppearance(backend, {})
+  const dispose = () => {}
+  assert.equal(registerInterfacePreferencesApi({
+    webServer: { register(value) { route = value; return dispose } },
+    connection: {
+      admit(request) {
+        return request.headers['x-test-principal']
+          ? { peer: { principal: { kind: request.headers['x-test-principal'] } } }
+          : { rejection: 401 }
+      },
+    },
+  }, appearance), dispose)
+  assert.equal(route.kind, 'exact')
+  assert.equal(route.path, path)
+  const server = createServer((req, res) => route.handler(req, res))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  })
+  const request = async (method = 'GET', body, principal = 'owner') => {
+    const headers = { 'content-type': 'application/json' }
+    if (principal) headers['x-test-principal'] = principal
+    const response = await fetch(`http://127.0.0.1:${server.address().port}${path}`, {
+      method, headers, body,
+      ...(body instanceof Readable ? { duplex: 'half' } : {}),
+    })
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    return { status: response.status, body: await response.json() }
+  }
+  return { backend, request, value: () => value }
+}
+
+test('interface preferences require a Host owner for reads and writes', async t => {
+  const { backend, request } = await fixture(t)
+  for (const principal of [null, 'agent']) {
+    assert.equal((await request('GET', undefined, principal)).status, 403)
+    assert.equal((await request('PUT', '{"tokenIsland":false}', principal)).status, 403)
+    assert.equal((await request('POST', '{"tokenIsland":false}', principal)).status, 403)
+  }
+  assert.equal((await request('DELETE')).status, 405)
+  assert.equal(backend.reads, 0)
+  assert.equal(backend.writes, 0)
+})
+
+test('GET applies defaults field by field and reflects subsequent document changes', async t => {
+  const { backend, request } = await fixture(t)
+  assert.deepEqual(await request(), { status: 200, body: defaults })
+  backend.change({ presentation: { interface: { tokenIsland: false, tokenPeriod: 'week' } } })
+  assert.deepEqual((await request()).body, { tokenIsland: false, tokenPeriod: 'today' })
+  for (const tokenPeriod of ['today', 'month', 'all', 'follow']) {
+    backend.change({ presentation: { interface: { tokenIsland: 'false', tokenPeriod } } })
+    assert.deepEqual((await request()).body, { tokenIsland: true, tokenPeriod })
+  }
+  assert.equal(backend.writes, 0)
+})
+
+test('PUT and POST merge partial preferences alongside existing session data', async t => {
+  const initial = {
+    gui: { tabs: [{ session_id: 'example' }] },
+    presentation: {
+      agentAvatars: { codex: 'gallery/example' },
+      interface: { tokenPeriod: 'month', theme: 'dark' },
+    },
+  }
+  const { backend, request, value } = await fixture(t, initial)
+  assert.deepEqual(await request('PUT', '{"tokenIsland":false}'), {
+    status: 200,
+    body: { tokenIsland: false, tokenPeriod: 'month' },
+  })
+  assert.deepEqual(await request('POST', '{"tokenPeriod":"follow"}'), {
+    status: 200,
+    body: { tokenIsland: false, tokenPeriod: 'follow' },
+  })
+  assert.deepEqual((await request()).body, { tokenIsland: false, tokenPeriod: 'follow' })
+  assert.deepEqual((await request('PUT', '{}')).body, { tokenIsland: false, tokenPeriod: 'follow' })
+  assert.equal((await request('PUT', '{"tokenPeriod":"follow"}')).status, 200)
+  assert.equal(backend.writes, 2)
+  assert.deepEqual(value(), {
+    gui: initial.gui,
+    presentation: {
+      agentAvatars: initial.presentation.agentAvatars,
+      interface: { tokenIsland: false, tokenPeriod: 'follow', theme: 'dark' },
+    },
+  })
+})
+
+test('writes validate JSON fields and bound both fixed-length and streamed bodies', async t => {
+  const { backend, request } = await fixture(t)
+  for (const body of ['', '{', 'null', '[]', '{"tokenIsland":null}', '{"tokenIsland":"false"}',
+    '{"tokenPeriod":null}', '{"tokenPeriod":"week"}', '{"other":true}']) {
+    assert.equal((await request('PUT', body)).status, 400, body)
+  }
+  assert.equal((await request('PUT', ' '.repeat(4097))).status, 413)
+  const first = Buffer.from('{"padding":"')
+  const second = Buffer.from('日'.repeat(1366) + '"}')
+  assert.equal((await request('POST', Readable.from([first, second]))).status, 413)
+  assert.equal(backend.reads, 0)
+  assert.equal(backend.writes, 0)
+  const patch = '{"tokenPeriod":"all"}'
+  assert.deepEqual(await request('PUT', patch.padEnd(4096)), {
+    status: 200,
+    body: { tokenIsland: true, tokenPeriod: 'all' },
+  })
+})
+
+test('optimistic writes reread on conflict and preserve changes from another client', async t => {
+  const { backend, request, value } = await fixture(t)
+  backend.beforeWrite = attempt => {
+    if (attempt < 6) backend.change({
+      native_sessions: [{ session_id: 'new-session' }],
+      presentation: { interface: { tokenPeriod: 'all' } },
+    })
+  }
+  assert.deepEqual(await request('PUT', '{"tokenIsland":false}'), {
+    status: 200,
+    body: { tokenIsland: false, tokenPeriod: 'all' },
+  })
+  assert.equal(backend.reads, 6)
+  assert.equal(backend.writes, 6)
+  assert.deepEqual(value().native_sessions, [{ session_id: 'new-session' }])
+})
+
+test('optimistic writes report a conflict after six stale revisions', async t => {
+  const { backend, request, value } = await fixture(t)
+  backend.beforeWrite = () => backend.change({ version: 1 })
+  assert.equal((await request('PUT', '{"tokenIsland":false}')).status, 409)
+  assert.equal(backend.reads, 6)
+  assert.equal(backend.writes, 6)
+  assert.deepEqual(value(), { version: 1 })
+})
+
 const init = (method, args = {}) => ({ method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'example', method, payload: { args } }) })
 const response = namespaces => new Response(JSON.stringify({ type: 'server-response', rpcId: 'example', result: { ok: true, value: { writable: true, namespaces } } }), { headers: { 'content-type': 'application/json' } })
 test('SSH reads retain local theme and fonts while execution settings remain remote', async () => {

@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json && pnpm test",
-    "test": "pnpm test:boot-order && pnpm test:git-graph && pnpm test:terminal-theme && pnpm test:terminal-output && pnpm test:terminal-settings && pnpm test:terminal-mouse && pnpm test:terminal-links && pnpm test:updates && pnpm test:diagnostics && pnpm test:session-input && pnpm test:chooser-history && pnpm test:file-drop && pnpm test:rename-sync && pnpm test:devices && pnpm test:monitor-groups && pnpm test:monitor-new-session && pnpm test:monitor-attachments && pnpm test:message-text && pnpm test:backend-matrix && pnpm test:runtime-switch && pnpm test:session-lifecycle && pnpm test:bot-notifications",
+    "test": "pnpm test:boot-order && pnpm test:git-graph && pnpm test:terminal-theme && pnpm test:terminal-output && pnpm test:terminal-settings && pnpm test:terminal-mouse && pnpm test:terminal-links && pnpm test:updates && pnpm test:diagnostics && pnpm test:session-input && pnpm test:chooser-history && pnpm test:file-drop && pnpm test:rename-sync && pnpm test:devices && pnpm test:monitor-groups && pnpm test:monitor-new-session && pnpm test:monitor-attachments && pnpm test:message-text && pnpm test:backend-matrix && pnpm test:runtime-switch && pnpm test:session-lifecycle && pnpm test:bot-notifications && pnpm test:model-usage-island",
     "test:boot-order": "node --experimental-strip-types --test tests/boot_restore_order.test.ts",
     "test:runtime-switch": "node --experimental-strip-types --test tests/runtime_switch_batch.test.ts",
     "test:session-lifecycle": "node --experimental-strip-types --test tests/runtime_stable_identity.test.ts tests/session_lifecycle_ui.test.ts",
@@ -21,7 +21,7 @@
     "test:terminal-settings": "node --experimental-strip-types --test tests/terminal_settings.test.ts",
     "test:terminal-mouse": "node --experimental-strip-types --test tests/codex_mouse_selection.test.ts tests/conversation_focus.test.ts tests/terminal_mouse_reports.test.ts tests/terminal_mouse_tracking.test.ts",
     "test:terminal-links": "node --experimental-strip-types --test tests/terminal_links.test.ts tests/terminal_path_links.test.ts",
-    "test:session-input": "node --experimental-strip-types --test tests/consecutive_ctrl_c_guard.test.ts tests/conpty_cursor.test.ts tests/terminal_clipboard.test.ts tests/terminal_ctrl_c_policy.test.ts tests/terminal_ime.test.ts tests/remote_attachments.test.ts tests/session_metadata.test.ts tests/session_exit_guard.test.ts tests/model_alias.test.ts tests/model_usage_history.test.ts tests/model_usage_view.test.ts tests/session_launch_model.test.ts tests/project_permission.test.ts tests/chooser_preferences.test.ts",
+    "test:session-input": "node --experimental-strip-types --test tests/consecutive_ctrl_c_guard.test.ts tests/conpty_cursor.test.ts tests/terminal_clipboard.test.ts tests/terminal_ctrl_c_policy.test.ts tests/terminal_ime.test.ts tests/remote_attachments.test.ts tests/session_metadata.test.ts tests/session_exit_guard.test.ts tests/model_alias.test.ts tests/session_launch_model.test.ts tests/project_permission.test.ts tests/chooser_preferences.test.ts",
     "test:chooser-history": "node --experimental-strip-types --test tests/backend_chooser_history.test.ts",
     "test:file-drop": "node --experimental-strip-types --test tests/file_drop.test.ts tests/platform_drag_config.test.ts tests/window_close.test.ts tests/workspace_drop.test.ts tests/workspace_drag.test.ts",
     "test:rename-sync": "node --experimental-strip-types --test tests/rename_sync.test.ts",
@@ -31,7 +31,8 @@
     "test:message-text": "node --experimental-strip-types --test tests/message_text.test.ts",
     "tauri": "tauri",
     "test:monitor-new-session": "node --experimental-strip-types --test tests/monitor_new_session.test.ts",
-    "test:bot-notifications": "node --experimental-strip-types --test tests/bot_notifications.test.ts"
+    "test:bot-notifications": "node --experimental-strip-types --test tests/bot_notifications.test.ts",
+    "test:model-usage-island": "node --experimental-strip-types --test tests/model_usage_island.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

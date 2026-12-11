@@ -180,7 +180,7 @@ pub fn run() {
                     tracing::warn!(error = %e, "resolve_pending_enabled failed");
                 }
             }
-            if let Err(error) = crate::model_monitor::create_model_monitor(&handle) {
+            if let Err(error) = crate::model_monitor::init(&handle) {
                 tracing::warn!(%error, "model monitor window unavailable");
             }
             Ok(())
@@ -294,7 +294,11 @@ pub fn run() {
             commands::list_sessions_for_cwd,
             model_usage::model_usage_snapshot,
             model_usage::model_quota_snapshot,
+            model_usage::model_usage_agent_avatars,
+            model_monitor::model_monitor_get_preferences,
+            model_monitor::model_monitor_set_preferences,
             model_monitor::model_monitor_set_expanded,
+            model_monitor::model_monitor_set_metrics,
             model_monitor::model_monitor_set_hit_size,
             model_monitor::model_monitor_fit_height,
             model_monitor::model_monitor_reposition,

@@ -1,4 +1,4 @@
-/** Frontend avatar resources and canonical, per-session appearance metadata. */
+/** Frontend avatar resources, session appearance, and shared interface preferences. */
 import { admitHostRequest } from './host-admission.js'
 import { readdir, readFile, stat, realpath, lstat, rename } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -6,14 +6,25 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { avatarGenerationPrompt } from './avatar-generation.js'
 import { importBackgroundVideo, MAX_BACKGROUND_VIDEO_BYTES, streamBackgroundVideo } from './avatar-background.js'
-import { BackendDocument } from './backend-state.js'
+import { BackendDocument, isDocumentConflictError } from './backend-state.js'
 import { profilePresentations } from './agent-presentation.js'
 import { importedSessionId } from './saved-session-state.js'
 import { writePrivateJson } from './agent-profiles.js'
 
 const states = new Set(['idle', 'running', 'awaiting', 'error'])
+const tokenPeriods = new Set(['today', 'month', 'all', 'follow'])
+const MAX_INTERFACE_PREFERENCES_BYTES = 4096
 const icons = { brand: 'kode-logo.png', 'brand-ink': 'kode-wordmark-ink.png', 'brand-red': 'kode-wordmark-red.png', dsh: 'kode.png', kode: 'kode.png', codex: 'codex.png', claude: 'claudecode.png', codebuddy: 'codebuddy.png', cursor: 'cursor.png', antigravity: 'antigravity.png' }
 const validAvatarId = id => typeof id === 'string' && /^gallery\/[^/\\\x00]+$/.test(id) && !id.includes('..')
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+function interfacePreferences(value) {
+  const preferences = value?.presentation?.interface
+  return {
+    tokenIsland: typeof preferences?.tokenIsland === 'boolean' ? preferences.tokenIsland : true,
+    tokenPeriod: tokenPeriods.has(preferences?.tokenPeriod) ? preferences.tokenPeriod : 'today',
+  }
+}
 function resolveGalleryId(id, catalog) {
   const seen = new Set()
   while (catalog.renamed?.[id]) { if (seen.has(id) || seen.size >= 32) return; seen.add(id); id = catalog.renamed[id] }
@@ -28,6 +39,27 @@ export class SessionAppearance {
   }
   profilesView() { return profilePresentations(this.profiles.list(), this.profiles.sharedState).map(profile => ({ ...profile, avatar: this.avatarForSession(undefined, profile.type, this.index, profile.id) })) }
   async load() { return this.index = await new BackendDocument(this.client, 'session-index').read() ?? { version: 1 } }
+  async getInterfacePreferences() {
+    return interfacePreferences(await new BackendDocument(this.client, 'session-index').read())
+  }
+  async setInterfacePreferences(patch) {
+    if (!Object.keys(patch).length) return this.getInterfacePreferences()
+    const document = new BackendDocument(this.client, 'session-index')
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const current = await document.read()
+      const preferences = { ...interfacePreferences(current), ...patch }
+      const value = isObject(current) ? current : { version: 1 }
+      if (!isObject(value.presentation)) value.presentation = {}
+      const previous = value.presentation.interface
+      if (previous?.tokenIsland === preferences.tokenIsland && previous?.tokenPeriod === preferences.tokenPeriod) return preferences
+      value.presentation.interface = { ...(isObject(previous) ? previous : {}), ...preferences }
+      try {
+        return interfacePreferences(await document.write(value))
+      } catch (error) {
+        if (attempt === 5 || !isDocumentConflictError(error)) throw error
+      }
+    }
+  }
   avatarForSession(sessionId, type, index = this.index, profileId) {
     const local = row => !row.endpoint_id || row.endpoint_id.kind === 'local'
     const native = sessionId && index?.native_sessions?.find(row => local(row) && (row.dsh_session_id === sessionId || importedSessionId(row) === sessionId))
@@ -219,6 +251,58 @@ export class SessionAppearance {
     }
   }
 }
+
+export function registerInterfacePreferencesApi(ctx, appearance) {
+  return ctx.webServer.register({
+    kind: 'exact',
+    path: '/api/kode/interface-preferences',
+    async handler(req, res, peer) {
+      const send = (status, value) => {
+        res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+        res.end(JSON.stringify(value))
+      }
+      const admitted = admitHostRequest(ctx, req, peer)
+      if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') return send(403, { error: 'Host owner required' })
+      let patch
+      if (req.method === 'PUT' || req.method === 'POST') {
+        if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) return send(400, { error: 'JSON body required' })
+        if (Number(req.headers['content-length']) > MAX_INTERFACE_PREFERENCES_BYTES) return send(413, { error: 'Request too large' })
+        try {
+          const chunks = []
+          let bytes = 0
+          for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+            bytes += chunk.length
+            if (bytes > MAX_INTERFACE_PREFERENCES_BYTES) {
+              req.resume()
+              return send(413, { error: 'Request too large' })
+            }
+            chunks.push(chunk)
+          }
+          patch = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        } catch {
+          return send(400, { error: 'Invalid JSON body' })
+        }
+        if (!isObject(patch)
+          || Object.keys(patch).some(key => key !== 'tokenIsland' && key !== 'tokenPeriod')
+          || (Object.hasOwn(patch, 'tokenIsland') && typeof patch.tokenIsland !== 'boolean')
+          || (Object.hasOwn(patch, 'tokenPeriod') && !tokenPeriods.has(patch.tokenPeriod))) {
+          return send(400, { error: 'Invalid interface preferences' })
+        }
+      } else if (req.method !== 'GET') {
+        return send(405, { error: 'GET, PUT or POST required' })
+      }
+      try {
+        return send(200, patch
+          ? await appearance.setInterfacePreferences(patch)
+          : await appearance.getInterfacePreferences())
+      } catch (error) {
+        if (isDocumentConflictError(error)) return send(409, { error: 'Interface preferences changed; retry the update' })
+        return send(503, { error: 'Workbench interface preferences unavailable' })
+      }
+    },
+  })
+}
+
 export function registerAvatarApi(ctx, appearance) {
   return ctx.webServer.register({ kind: 'prefix', path: '/api/kode/avatars', handler: async (req, res, peer) => {
     const admitted = admitHostRequest(ctx, req, peer), send = (status, value) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)) }

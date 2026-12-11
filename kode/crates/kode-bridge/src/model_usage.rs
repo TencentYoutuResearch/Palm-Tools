@@ -38,12 +38,20 @@ pub struct ModelUsageRow {
     pub requests: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelUsageDevice {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelUsageSnapshot {
     pub period: String,
     #[serde(default)]
     pub until_ms: Option<i64>,
     pub scanned_files: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<ModelUsageDevice>,
     pub rows: Vec<ModelUsageRow>,
     pub totals: ModelUsageTotals,
     pub daily: Vec<ModelUsageDay>,
@@ -511,6 +519,7 @@ fn finish_snapshot(
         period: period.to_string(),
         until_ms: None,
         scanned_files,
+        devices: Vec::new(),
         rows,
         totals,
         daily,

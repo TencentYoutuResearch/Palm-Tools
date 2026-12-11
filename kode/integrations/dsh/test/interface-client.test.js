@@ -1,0 +1,98 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { installInterfacePreferences } from '../packages/transport/interface.js'
+
+const endpoint = '/api/kode/interface-preferences'
+
+function harness({ stored = null, remote = null, failing = false } = {}) {
+  let value = stored, cleanup
+  const listeners = new Map(), requests = [], notifications = []
+  const env = {
+    localStorage: { getItem: () => value ?? null, setItem: (_key, next) => { value = next } },
+    window: {
+      addEventListener: (type, fn) => { listeners.set(type, fn) },
+      removeEventListener: (type, fn) => { if (listeners.get(type) === fn) listeners.delete(type) },
+      kodeHost: { request: (action, params) => { notifications.push({ action, params }); return Promise.resolve() } },
+    },
+    fetch: async (path, options) => {
+      requests.push({ path, options })
+      if (failing) throw new Error('offline')
+      if (options?.method === 'PUT') return { ok: true, json: async () => JSON.parse(options.body) }
+      return remote === null ? { ok: false, status: 404, json: async () => ({}) } : { ok: true, json: async () => remote }
+    },
+  }
+  const ctx = { provide(name, service) { this[name] = service }, effect(fn) { cleanup = fn() } }
+  const service = installInterfacePreferences(ctx, env)
+  return {
+    service, env, requests, notifications,
+    get stored() { return value },
+    focus: () => listeners.get('focus')?.(),
+    cleanup: () => cleanup(),
+    get listenerCount() { return listeners.size },
+  }
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve))
+
+test('remote preferences hydrate localStorage, subscribers and the kode.app host', async () => {
+  const h = harness({ remote: { tokenIsland: false, tokenPeriod: 'month' } })
+  assert.deepEqual(h.service.getSnapshot(), { tokenIsland: true, tokenPeriod: 'today' }, 'first paint stays synchronous from localStorage')
+  let updates = 0
+  h.service.subscribe(() => updates++)
+  await settle(); await settle()
+  assert.equal(h.requests[0].path, endpoint)
+  assert.equal(h.requests[0].options.credentials, 'same-origin')
+  assert.equal(h.requests[0].options.method, undefined, 'hydration is a plain GET')
+  assert.deepEqual(h.service.getSnapshot(), { tokenIsland: false, tokenPeriod: 'month' })
+  assert.deepEqual(JSON.parse(h.stored), { tokenIsland: false, tokenPeriod: 'month' })
+  assert.equal(updates, 1)
+  assert.deepEqual(h.notifications.at(-1), { action: 'interface-preferences-changed', params: { tokenIsland: false, tokenPeriod: 'month' } })
+  h.cleanup()
+})
+
+test('local updates notify the host synchronously and persist to the shared workbench', () => {
+  const h = harness()
+  h.service.update({ tokenIsland: false, tokenPeriod: 'all' })
+  assert.deepEqual(h.service.getSnapshot(), { tokenIsland: false, tokenPeriod: 'all' })
+  assert.deepEqual(JSON.parse(h.stored), { tokenIsland: false, tokenPeriod: 'all' })
+  assert.deepEqual(h.notifications.at(-1), { action: 'interface-preferences-changed', params: { tokenIsland: false, tokenPeriod: 'all' } })
+  const put = h.requests.at(-1)
+  assert.equal(put.path, endpoint)
+  assert.equal(put.options.method, 'PUT')
+  assert.equal(put.options.credentials, 'same-origin')
+  assert.equal(put.options.headers['content-type'], 'application/json')
+  assert.deepEqual(JSON.parse(put.options.body), { tokenIsland: false, tokenPeriod: 'all' })
+  h.cleanup()
+})
+
+test('window focus refreshes remote state and invalid or failing responses keep the local snapshot', async () => {
+  const h = harness({ stored: '{"tokenIsland":true,"tokenPeriod":"month"}', remote: { tokenIsland: true, tokenPeriod: 'bad' } })
+  await settle(); await settle()
+  assert.deepEqual(h.service.getSnapshot(), { tokenIsland: true, tokenPeriod: 'month' }, 'an invalid remote payload never overrides a valid local snapshot')
+  assert.equal(h.notifications.length, 0)
+  const before = h.requests.length
+  h.focus(); await settle(); await settle()
+  assert.equal(h.requests.length, before + 1, 'focusing the window re-reads the shared preference')
+  h.cleanup()
+  assert.equal(h.listenerCount, 0, 'focus and storage listeners are both released')
+
+  const offline = harness({ stored: '{"tokenIsland":false}', failing: true })
+  await settle(); await settle()
+  assert.deepEqual(offline.service.getSnapshot(), { tokenIsland: false, tokenPeriod: 'today' })
+  assert.equal(offline.notifications.length, 0)
+  offline.service.update({ tokenPeriod: 'follow' })
+  assert.deepEqual(offline.service.getSnapshot(), { tokenIsland: false, tokenPeriod: 'follow' })
+  offline.cleanup()
+})
+
+test('invalid patches are rejected before any local, host or remote write', async () => {
+  const h = harness()
+  await settle(); await settle()
+  const before = h.requests.length
+  assert.throws(() => h.service.update({ tokenIsland: 'false' }), /无效/)
+  assert.throws(() => h.service.update({ tokenPeriod: 'weekly' }), /无效/)
+  assert.deepEqual(h.service.getSnapshot(), { tokenIsland: true, tokenPeriod: 'today' })
+  assert.equal(h.notifications.length, 0)
+  assert.equal(h.requests.length, before, 'a rejected patch issues no PUT')
+  h.cleanup()
+})

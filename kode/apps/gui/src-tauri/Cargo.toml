@@ -80,7 +80,7 @@ fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs" }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSUserDefaults"] }
-objc2-app-kit = { version = "0.3", features = ["NSGraphics", "NSPasteboard", "NSPasteboardItem", "NSScreen", "NSWindow"] }
+objc2-app-kit = { version = "0.3", features = ["block2", "NSEvent", "NSGraphics", "NSPasteboard", "NSPasteboardItem", "NSScreen", "NSWindow"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 core-graphics = "0.25"
 
