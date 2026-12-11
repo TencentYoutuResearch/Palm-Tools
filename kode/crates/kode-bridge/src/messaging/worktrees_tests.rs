@@ -195,6 +195,22 @@ async fn squash_merge_is_found_even_after_later_edits_to_same_files() {
     assert_eq!(w["cleanable"], true);
 }
 
+#[tokio::test]
+async fn conflicting_unmerged_branch_stays_active() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/conflict");
+    write(&path, "src/c.rs", "fn c() { from_feature(); }\n");
+    commit_all(&path, "feature edit");
+    write(&repo, "src/c.rs", "fn c() { from_main(); }\n");
+    commit_all(&repo, "main edit");
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["lifecycle"], "active", "{w}");
+    assert!(w["merge_evidence"].is_null(), "{w}");
+    assert_eq!(w["primary_synced"], false);
+    assert_eq!(w["cleanable"], false);
+}
+
 /// `app` with an `origin` bare remote and a second clone `other` that pushes.
 fn with_remote(f: &Fixture) -> (PathBuf, PathBuf) {
     let repo = f.repo("app");
