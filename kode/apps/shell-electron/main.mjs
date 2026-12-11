@@ -178,7 +178,10 @@ async function smoke(contents, browser, desktop) {
   if (!cwd) throw new Error('Smoke requires an isolated test workspace')
   await new Promise(resolve => setTimeout(resolve, 1500))
   const shellCommand = process.platform === 'win32'
-    ? 'if not defined NO_COLOR if not defined CI if not defined CLAUDE_CODE_CHILD_SESSION echo KODE_TERM=%TERM% KODE_CT=%COLORTERM% KODE_ENV_OK\r\n'
+    // portable-pty creates ConPTY with INHERIT_CURSOR, so it emits a DSR
+    // (\x1b[6n) and waits for a cursor position report before accepting input.
+    // A raw engine smoke has no terminal emulator to answer that handshake.
+    ? '\x1b[1;1Rif not defined NO_COLOR if not defined CI if not defined CLAUDE_CODE_CHILD_SESSION echo KODE_TERM=%TERM% KODE_CT=%COLORTERM% KODE_ENV_OK\r\n'
     : "printf 'KODE_TERM=%s KODE_CT=%s KODE_NC=[%s] KODE_CI=[%s] KODE_CHILD=[%s]\\n' \"$TERM\" \"$COLORTERM\" \"${NO_COLOR-}\" \"${CI-}\" \"${CLAUDE_CODE_CHILD_SESSION-}\"\n"
   const expectedTerminal = 'KODE_TERM=xterm-256color KODE_CT=truecolor'
   const expectedClean = process.platform === 'win32' ? 'KODE_ENV_OK' : 'KODE_NC=[] KODE_CI=[] KODE_CHILD=[]'
