@@ -109,6 +109,44 @@
     if (!stores.has(key)) {
       let snapshot = { data: undefined, busy: false, error: '' }, pending, revision = 0
       const listeners = new Set(), publish = patch => { snapshot = { ...snapshot, ...patch }; for (const fn of listeners) fn() }
+      // A fast startup can publish the default model before this conversation's
+      // projection arrives. The owner-local journal restores that choice for the
+      // first paint; the Host's authoritative selection later replaces it. Both
+      // paths are synchronous or background work, never a startup await.
+      let confirmationTimer, confirmationAttempts = 0
+      const stopConfirmation = () => { confirmationAttempts = 0; if (confirmationTimer) { clearTimeout(confirmationTimer); confirmationTimer = undefined } }
+      const confirmSelection = () => {
+        if (confirmationTimer || confirmationAttempts >= 2) return
+        confirmationAttempts++
+        confirmationTimer = setTimeout(() => {
+          confirmationTimer = undefined
+          const current = store.getSnapshot().data?.selection
+          if (typeof current?.provider === 'string' && current.provider.startsWith('kode-agent-') && current.model) { stopConfirmation(); return }
+          void store.load()
+        }, confirmationAttempts === 1 ? 1200 : 2500)
+        confirmationTimer.unref?.()
+      }
+      const reconcileSelection = data => {
+        if (!data || configurationOnly || profilesOnly) return data
+        const target = data.binding?.profileId ?? data.currentProfile?.id ?? data.selectedProfileId
+        // Any native route from the Host is authoritative, including `default`:
+        // a deliberate default must not inherit another conversation's model.
+        const route = data.selection
+        if (typeof route?.provider === 'string' && route.provider.startsWith('kode-agent-') && typeof route.model === 'string' && route.model) {
+          const authoritative = kodeSelectionRoute(route)
+          if (authoritative) saveKodeModelSelection(host, id, target, authoritative)
+          else forgetKodeModelSelection(host, id)
+          stopConfirmation()
+          return data
+        }
+        const remembered = readKodeModelSelection(host, id, target)
+        if (!remembered) return data
+        confirmSelection()
+        return { ...data,
+          selection: { provider: remembered.provider, model: remembered.model, ...(remembered.reasoningEffort ? { reasoningEffort: remembered.reasoningEffort } : {}) },
+          ...(data.fast === undefined && typeof remembered.fast === 'boolean' ? { fast: remembered.fast } : {}) }
+      }
+      const publishSelection = data => publish({ data: reconcileSelection(data), error: '' })
       const store = {
         subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, getSnapshot: () => snapshot,
         refreshIfObserved() { if (listeners.size) void store.load() },
@@ -123,18 +161,18 @@
                 if (!configurationOnly && !profilesOnly && !refresh && !snapshot.data) {
                   const metadata = await call(undefined, id, false, host, false, undefined, undefined, false, true)
                   if (ticket === revision && metadata.modelsPending) {
-                    publish({ data: metadata, error: '' })
+                    publishSelection(metadata)
                     if (typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-metadata-loaded' : 'default-agent-metadata-loaded')
                     followModelsPending(store, metadata)
                   } else if (ticket === revision) {
                     // Older hosts or warm local caches already return full data.
-                    publish({ data: metadata, error: '' })
+                    publishSelection(metadata)
                     if (typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-model-loaded' : 'default-agent-model-loaded')
                     break
                   }
                 }
                 const data = await call(undefined, id, refresh, host, configurationOnly, profileId, modelHint)
-                if (ticket === revision) { publish({ data, error: '' }); if (!configurationOnly && !profilesOnly && typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-model-loaded' : 'default-agent-model-loaded'); followModelsPending(store, data) }
+                if (ticket === revision) { publishSelection(data); if (!configurationOnly && !profilesOnly && typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-model-loaded' : 'default-agent-model-loaded'); followModelsPending(store, data) }
                 break
               } catch (error) {
                 // Desktop can serve the page before the Kode Agent route is mounted.
@@ -150,6 +188,12 @@
           publish({ busy: true, error: '' })
           try {
             const result = await call(body, id, false, host)
+            if (body.action === 'select' && body.model && body.profileId) {
+              // Record the choice before the Host's cold directory can answer
+              // with its global default. A failed selection never gets here.
+              saveKodeModelSelection(host, body.sessionId ?? id, body.profileId,
+                { provider: `kode-agent-${body.profileId}`, model: body.model, ...(body.reasoningEffort ? { reasoningEffort: body.reasoningEffort } : {}) })
+            }
             if (result.rebound) await restoreReboundSession(id, host)
             await pending
             await store.load()
