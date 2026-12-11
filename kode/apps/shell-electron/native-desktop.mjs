@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { Menu, Notification, screen, shell } from 'electron'
+import { islandLayout } from './island-layout.mjs'
 
 /** Native-only DSH integration. Each notice and panel is owned by the exact
  * extension WebContents which created it; browsing pages cannot call it. */
@@ -87,7 +88,11 @@ export class Desktop {
     child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     child.webContents.on('will-navigate', event => event.preventDefault())
     child.once('closed', () => { if (this.islands.get(owner) === record) this.islands.delete(owner) })
-    child.webContents.once('did-finish-load', () => this.refresh())
+    // AppKit may resize or move a panel during Space transitions. Reassert
+    // requested native bounds without treating those events as expansion.
+    const correctBounds = () => this.refresh()
+    for (const event of ['move', 'resize', 'show']) child.on(event, correctBounds)
+    child.webContents.on('did-finish-load', () => { record.layout = undefined; this.refresh() })
     this.refresh()
   }
   resizeIsland(owner, size) {
@@ -101,34 +106,29 @@ export class Desktop {
   refresh() {
     if (this.window.isDestroyed()) return
     for (const [owner, island] of this.islands) {
-      const { child, width, height, wing } = island
-      if (child.isDestroyed()) continue
+      const { child } = island
+      if (child.isDestroyed() || island.positioning) continue
       if (!owner.visible || !this.window.isVisible() || this.window.isMinimized()) { child.hide(); continue }
-      const display = screen.getDisplayMatching(this.window.getBounds())
-      const { bounds, workArea } = display
-      const menuHeight = workArea.y - bounds.y
-      const cutout = this.cutouts.get(display.id)
-      const camera = Boolean(cutout) || (display.internal && menuHeight >= 30)
-      const collapsed = height <= 40
-      const gap = cutout ? cutout.right - cutout.left : camera ? 200 : 0
-      const desiredWidth = collapsed && camera ? wing * 2 + gap : width
-      const desiredHeight = collapsed ? (cutout?.height ?? Math.max(22, Math.min(menuHeight || 28, 40))) : Math.min(height, workArea.height)
-      const center = bounds.x + (cutout ? (cutout.left + cutout.right) / 2 : bounds.width / 2)
-      const rect = { x: Math.round(Math.max(bounds.x, Math.min(center - desiredWidth / 2, bounds.x + bounds.width - desiredWidth))), y: bounds.y, width: desiredWidth, height: desiredHeight }
-      if (Object.keys(rect).some(key => child.getBounds()[key] !== rect[key])) child.setBounds(rect)
-      const layout = JSON.stringify([camera, gap, wing, desiredHeight, center - rect.x])
-      if (island.layout !== layout) {
-        island.layout = layout
-        void child.webContents.executeJavaScript(`{
-          const root = document.documentElement;
-          root.dataset.kodeMenuCamera = '${camera}';
-          root.style.setProperty('--kode-camera-gap', '${gap}px');
-          root.style.setProperty('--kode-camera-center', '${center - rect.x}px');
-          root.style.setProperty('--kode-wing-width', '${wing}px');
-          root.style.setProperty('--kode-menu-height', '${desiredHeight}px');
-        }`).catch(() => {})
-      }
-      if (!child.isVisible()) child.showInactive()
+      island.positioning = true
+      try {
+        const display = screen.getDisplayMatching(this.window.getBounds())
+        const { rect, camera, gap, wing, menuHeight, cameraCenter } = islandLayout(display, this.cutouts.get(display.id), island)
+        const previous = child.getBounds()
+        if (Object.keys(rect).some(key => previous[key] !== rect[key])) child.setBounds(rect)
+        const layout = JSON.stringify([camera, gap, wing, menuHeight, cameraCenter])
+        if (island.layout !== layout && !child.webContents.isLoadingMainFrame()) {
+          island.layout = layout
+          void child.webContents.executeJavaScript(`{
+            const root = document.documentElement;
+            root.dataset.kodeMenuCamera = '${camera}';
+            root.style.setProperty('--kode-camera-gap', '${gap}px');
+            root.style.setProperty('--kode-camera-center', '${cameraCenter}px');
+            root.style.setProperty('--kode-wing-width', '${wing}px');
+            root.style.setProperty('--kode-menu-height', '${menuHeight}px');
+          }`).catch(() => { if (island.layout === layout) island.layout = undefined })
+        }
+        if (!child.isVisible()) child.showInactive()
+      } finally { island.positioning = false }
     }
   }
   hideOwner(owner) { this.islands.get(owner)?.child.hide() }

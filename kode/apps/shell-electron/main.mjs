@@ -213,6 +213,8 @@ async function smoke(contents, browser, desktop) {
     await views.show({ extension: 'kode.new-ui', view: 'panel', hostExtension: 'kode.new-ui', hostView: 'dsh', rect: {x:10,y:100,width:300,height:400}, restack: true })
     if (!(await views.get('kode.new-ui','panel').view.webContents.executeJavaScript("document.querySelector('#smoke')?.textContent === '/panel'"))) throw new Error('Extension panel failed to load')
     if (process.platform === 'darwin') {
+      // The normal smoke is hidden; the native island only positions on-screen.
+      window.showInactive()
       const popup = await dsh.view.webContents.executeJavaScript(`(() => {
         const panel = window.open('about:blank', 'kode-token-island', 'popup,width=250,height=28')
         if (!panel) return false
@@ -221,9 +223,20 @@ async function smoke(contents, browser, desktop) {
         return true
       })()`, true)
       await new Promise(resolve => setTimeout(resolve, 100))
-      if (!popup || !desktop.islands.get(dsh)?.child || desktop.islands.get(dsh).child.isDestroyed())
-        throw new Error('Native token island did not open')
+      const island = desktop.islands.get(dsh)?.child
+      if (!popup || !island || island.isDestroyed()) throw new Error('Native token island did not open')
+      const railHeight = () => island.webContents.executeJavaScript("parseInt(document.documentElement.style.getPropertyValue('--kode-menu-height'), 10)")
+      const before = await railHeight()
+      await dsh.view.webContents.executeJavaScript('window.kodeDesktop.resizeIsland({width:640,height:820,wing:116})')
+      await new Promise(resolve => setTimeout(resolve, 100))
+      const expanded = await railHeight()
+      if (!(before >= 22 && before <= 40 && expanded === before && island.getBounds().height > 40))
+        throw new Error('Native island rail expanded with panel: ' + JSON.stringify({ before, expanded, bounds: island.getBounds() }))
+      await dsh.view.webContents.executeJavaScript('window.kodeDesktop.resizeIsland({width:420,height:28,wing:116})')
+      await new Promise(resolve => setTimeout(resolve, 100))
+      if (island.getBounds().height > 40 || await railHeight() !== before) throw new Error('Native island did not collapse')
       result.island = true
+      window.hide()
     }
     views.closeExtension('kode.new-ui')
     result.extension = true; result.browser = true; result.panel = true
