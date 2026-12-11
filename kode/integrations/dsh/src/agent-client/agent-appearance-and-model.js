@@ -231,6 +231,8 @@
     const models = data?.models ?? []
     const selected = selectedCatalogModel(models, data?.selection)
     const efforts = selected?.reasoningEfforts ?? [], effort = data?.selection?.reasoningEffort ?? selected?.defaultReasoningEffort
+    // Only a model that advertises parameters gets rows; switching back to one without them hides the rows again.
+    const configOptions = selected?.modelConfigOptions ?? [], config = data?.modelConfig ?? {}
     const effortLabel = efforts.find(row => row.id === effort)?.name ?? effort
     const label = [selected?.name ?? selected?.id ?? (data?.modelsPending ? data.selection?.model ?? '正在读取模型…' : data ? '选择模型' : '正在读取模型…'), effortLabel, data?.fast && !/\bfast\b/i.test(selected?.name ?? '') ? 'Fast' : undefined].filter(Boolean).join(' · ')
     const close = () => setOpen(false)
@@ -244,6 +246,11 @@
     if (efforts.length) items.push({ id: 'effort', disabled: efforts.length < 2, label: option('推理强度', effortLabel ?? '默认'),
       submenu: efforts.map(row => choice(`effort:${row.id}`, row.name ?? row.id, row.id === effort)) })
     if (selected?.fastCapability) items.push({ id: 'fast', label: h('span', { className: 'kode-option' }, h('span', null, 'Fast'), h(FastSwitch, { checked: data?.fast, disabled: busy, onChange: fast => operate({ provider: selected.provider, model: selected.id, reasoningEffort: effort, fast }) })) })
+    for (const [index, parameter] of configOptions.entries()) {
+      const choices = parameter.options ?? [], value = config[parameter.id] ?? parameter.defaultValue
+      items.push({ id: `config:${index}`, disabled: choices.length < 2, label: option(parameter.name ?? parameter.id, choices.find(row => row.value === value)?.name ?? value ?? '默认'),
+        submenu: choices.map((row, choiceIndex) => choice(`config:${index}:${choiceIndex}`, row.name ?? row.value, row.value === value)) })
+    }
     items.push({ type: 'separator' }, { id: 'reload', label: '重新读取模型' })
     return h('div', { className: 'kode-model-control' }, h(Menu, { open, onClose: close, items, side: 'top', align: 'end', portal: true, listClassName: 'kode-model-menu', submenuBackLabel: '模型与参数',
       onSelect: value => {
@@ -251,6 +258,11 @@
         chosen.current = document.activeElement?.getAttribute?.('role') === 'menuitem' ? document.activeElement : null
         if (value.startsWith('model:')) { const model = models[Number(value.slice(6))]; if (model && model !== selected) operate({ provider: model.provider, model: model.id }); return }
         if (value.startsWith('effort:') && value.slice(7) !== effort) operate({ provider: selected.provider, model: selected.id, reasoningEffort: value.slice(7) })
+        // Only the changed parameter is sent; the backend keeps the rest of this model's saved values.
+        if (value.startsWith('config:')) {
+          const [index, choiceIndex] = value.slice(7).split(':').map(Number), parameter = configOptions[index], row = parameter?.options?.[choiceIndex]
+          if (row && row.value !== (config[parameter.id] ?? parameter.defaultValue)) operate({ provider: selected.provider, model: selected.id, modelConfig: { [parameter.id]: row.value } })
+        }
       },
       anchor: h(Trigger, { model: true, label, open, disabled: busy || !id || !current, onClick: () => setOpen(!open) }),
       footer: error || data?.modelError ? [{ id: 'model-error', disabled: true, label: h('div', { className: 'kode-menu-note', role: 'alert' }, error || '请检查 Agent 的安装与登录状态。') }] : undefined,

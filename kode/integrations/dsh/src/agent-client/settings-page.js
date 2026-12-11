@@ -112,11 +112,17 @@
     const selection = data?.defaultModelSelection, models = data?.models ?? []
     if (!selection || !data?.selectedProfileId) return null
     const selected = models.find(model => model.id === selection.model), efforts = selected?.reasoningEfforts ?? []
+    // Only a model that advertises parameters gets rows; a model without them renders the plain fields alone.
+    const configOptions = selected?.modelConfigOptions ?? [], config = selection.modelConfig ?? {}
     const save = patch => onChange({ action: 'set-default-model', profileId: data.selectedProfileId, ...patch })
     return h('section', { className: 'kode-default-models', 'aria-label': '默认模型配置' },
       h(SelectField, { label: '默认模型', labelHeading: true, value: selection.model, disabled, options: models.map(model => ({ value: model.id, label: model.name ?? model.id })), onChange: model => save({ model }) }),
       efforts.length > 0 && h(SelectField, { label: '推理强度', value: selection.reasoningEffort ?? selected?.defaultReasoningEffort ?? '', disabled: disabled || efforts.length < 2, options: efforts.map(effort => ({ value: effort.id, label: effort.name ?? effort.id })), onChange: reasoningEffort => save({ model: selection.model, reasoningEffort, fast: selection.fast }) }),
       selected?.fastCapability && h('div', { className: 'kode-default-fast' }, h('span', null, 'Fast'), h(FastSwitch, { checked: selection.fast, disabled, onChange: fast => save({ model: selection.model, reasoningEffort: selection.reasoningEffort, fast }) })),
+      // Only the changed parameter is sent; the backend keeps this model's other saved defaults.
+      ...configOptions.map(parameter => h(SelectField, { key: parameter.id, label: parameter.name ?? parameter.id, value: config[parameter.id] ?? parameter.defaultValue ?? '',
+        disabled: disabled || (parameter.options?.length ?? 0) < 2, options: (parameter.options ?? []).map(row => ({ value: row.value, label: row.name ?? row.value })),
+        onChange: value => save({ model: selection.model, modelConfig: { [parameter.id]: value } }) })),
       note && h('p', { className: 'kode-config-note' }, '仅用于新会话。'))
   }
   function AgentModelDefaults({ profile, note }) {
