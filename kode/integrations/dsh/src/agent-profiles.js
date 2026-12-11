@@ -2,6 +2,7 @@
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
+import { applySessionIsolation, supportsSessionIsolation } from './agent-session-isolation.js'
 
 export const AGENT_TYPES = Object.freeze({
   dsh: { name: 'DeepSeek Harness', executable: null },
@@ -66,8 +67,18 @@ export function normalizeModelDefaults(input) {
     return [id, selection]
   }))
 }
+export function normalizeSessionIsolation(input) {
+  if (input === undefined) return {}
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('invalid session isolation configuration')
+  const normalized = {}
+  for (const [id, value] of Object.entries(input)) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$/.test(id) || typeof value !== 'boolean') throw new Error('invalid session isolation configuration')
+    if (value) normalized[id] = true
+  }
+  return normalized
+}
 export class AgentProfiles {
-  constructor(path) { this.path = path; this.defaultProfileId = null; this.modelDefaults = {}; this.profiles = []; this.bindings = Object.create(null); this.chain = Promise.resolve() }
+  constructor(path) { this.path = path; this.defaultProfileId = null; this.modelDefaults = {}; this.sessionIsolation = {}; this.profiles = []; this.bindings = Object.create(null); this.chain = Promise.resolve() }
   async open(initial = []) {
     let fresh = false
     try {
@@ -76,6 +87,7 @@ export class AgentProfiles {
       this.profiles = stored.profiles.map(p => ({ ...normalizeProfile(p), ...(p.origin === 'builtin' && p.id === `builtin-${p.type}` && p.type !== 'custom' ? { origin: 'builtin' } : {}) }))
       this.defaultProfileId = stored.defaultProfileId ?? null
       this.modelDefaults = normalizeModelDefaults(stored.modelDefaults)
+      this.sessionIsolation = normalizeSessionIsolation(stored.sessionIsolation)
       this.bindings = Object.assign(Object.create(null), stored.bindings)
     } catch (e) {
       if (e.code !== 'ENOENT') throw e
@@ -84,7 +96,7 @@ export class AgentProfiles {
     }
     const ids = new Set()
     for (const p of this.profiles) { if (ids.has(p.id)) throw new Error(`duplicate Agent profile ID: ${p.id}`); ids.add(p.id) }
-    if (fresh) await writePrivateJson(this.path, { version: 1, profiles: this.profiles, bindings: this.bindings, modelDefaults: this.modelDefaults })
+    if (fresh) await writePrivateJson(this.path, { version: 1, profiles: this.profiles, bindings: this.bindings, modelDefaults: this.modelDefaults, sessionIsolation: this.sessionIsolation })
     return this
   }
   list() { return structuredClone(this.profiles) }
@@ -92,11 +104,12 @@ export class AgentProfiles {
   binding(sessionId) { return this.bindings[sessionId] ? structuredClone(this.bindings[sessionId]) : undefined }
   update(operation) {
     const task = this.chain.then(async () => {
-      const state = { version: 1, defaultProfileId: this.defaultProfileId, modelDefaults: structuredClone(this.modelDefaults), profiles: this.list(), bindings: structuredClone(this.bindings) }
+      const state = { version: 1, defaultProfileId: this.defaultProfileId, modelDefaults: structuredClone(this.modelDefaults), sessionIsolation: structuredClone(this.sessionIsolation), profiles: this.list(), bindings: structuredClone(this.bindings) }
       const result = operation(state)
       await writePrivateJson(this.path, state)
       this.defaultProfileId = state.defaultProfileId ?? null
       this.modelDefaults = structuredClone(state.modelDefaults ?? {})
+      this.sessionIsolation = normalizeSessionIsolation(state.sessionIsolation)
       this.profiles = state.profiles; this.bindings = Object.assign(Object.create(null), state.bindings)
       return structuredClone(result)
     })
@@ -119,6 +132,18 @@ export class AgentProfiles {
     })
   }
   defaultModelFor(id) { const selection = this.modelDefaults[id]; return selection ? structuredClone(selection) : undefined }
+  setSessionIsolation(id, isolated) {
+    const profile = this.get(id)
+    if (!supportsSessionIsolation(profile)) throw new Error('此 Agent 不支持独立会话存储。')
+    if (typeof isolated !== 'boolean') throw new Error('独立会话存储开关必须是布尔值。')
+    return this.update(state => {
+      state.sessionIsolation ??= {}
+      if (isolated) state.sessionIsolation[id] = true
+      else delete state.sessionIsolation[id]
+      return { profileId: id, isolated }
+    })
+  }
+  sessionIsolationFor(id) { return Boolean(this.sessionIsolation[id]) }
   save(input) {
     const p = normalizeProfile(input)
     return this.update(state => {
@@ -135,6 +160,7 @@ export class AgentProfiles {
     state.profiles = state.profiles.filter(p => p.id !== id)
     if (state.defaultProfileId === id) state.defaultProfileId = null
     delete state.modelDefaults?.[id]
+    delete state.sessionIsolation?.[id]
     return { removed: id }
   }) }
   ensureBuiltins(profiles) { return this.update(state => {
@@ -151,7 +177,9 @@ export class AgentProfiles {
       }
       const profile = selectedProfile?.id === profileId ? selectedProfile : state.profiles.find(p => p.id === profileId)
       if (!profile) throw new Error('unknown Agent profile')
-      const binding = { profile, revision: profileRevision(profile), seenInputs: [] }
+      const isolated = Boolean(state.sessionIsolation?.[profile.id] ?? this.sessionIsolation[profile.id])
+      const boundProfile = applySessionIsolation(profile, isolated)
+      const binding = { profile: boundProfile, revision: profileRevision(boundProfile), seenInputs: [] }
       Object.defineProperty(state.bindings, sessionId, { value: binding, enumerable: true, configurable: true, writable: true })
       return binding
     })
@@ -162,8 +190,10 @@ export class AgentProfiles {
       if (previous && previous.profile.id !== previousProfileId) throw new Error('会话 Agent 已变更，请重新保存。')
       const profile = selectedProfile?.id === profileId ? selectedProfile : state.profiles.find(row => row.id === profileId)
       if (!profile) throw new Error('unknown Agent profile')
+      const isolated = Boolean(state.sessionIsolation?.[profile.id] ?? this.sessionIsolation[profile.id])
+      const boundProfile = applySessionIsolation(profile, isolated)
       const supersededThreads = [...new Set([...(previous?.supersededThreads ?? []), previous?.threadId].filter(Boolean))]
-      const binding = { profile, revision: profileRevision(profile), seenInputs: previous?.seenInputs ?? [], agentSwitchBootstrap: true, supersededThreads }
+      const binding = { profile: boundProfile, revision: profileRevision(boundProfile), seenInputs: previous?.seenInputs ?? [], agentSwitchBootstrap: true, supersededThreads }
       Object.defineProperty(state.bindings, sessionId, { value: binding, enumerable: true, configurable: true, writable: true })
       return binding
     })

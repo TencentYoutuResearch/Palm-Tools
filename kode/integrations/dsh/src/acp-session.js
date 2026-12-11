@@ -55,7 +55,14 @@ export class AcpSession {
       this.lifetime.signal.throwIfAborted()
       this.process = spawnAgent(process.execPath, [fileURLToPath(import.meta.resolve('@agentclientprotocol/claude-agent-acp/dist/index.js'))], this.cwd, { ...this.profile.env, CLAUDE_CODE_EXECUTABLE: launcher })
     } else {
-      this.process = spawnAgent(this.profile.executable, [...(this.profile.args ?? []), ...(this.profile.type === 'cursor' || this.profile.type === 'antigravity' ? ['acp'] : this.profile.type==='codebuddy'?['--acp']:[])], this.cwd, this.profile.env)
+      const subcommandArgs = this.profile.type === 'antigravity'
+        ? ['acp', ...(this.profile.isolatedAppDataDir ? ['--app-data-dir', this.profile.isolatedAppDataDir] : [])]
+        : this.profile.type === 'cursor'
+          ? ['acp']
+          : this.profile.type === 'codebuddy'
+            ? ['--acp']
+            : []
+      this.process = spawnAgent(this.profile.executable, [...(this.profile.args ?? []), ...subcommandArgs], this.cwd, this.profile.env)
     }
     const app = client({ name: 'kode-dsh' })
     // Preserve native extension updates alongside the standard ACP updates.
