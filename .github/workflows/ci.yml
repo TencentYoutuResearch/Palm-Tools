@@ -85,6 +85,7 @@ jobs:
 
   rust:
     name: macOS Tauri workspace build and tests
+    timeout-minutes: 90
     runs-on: macos-15
     defaults:
       run:
@@ -244,8 +245,30 @@ jobs:
       - name: Test shared PTY behavior
         run: |
           cargo test --locked -p kode-core --lib pty::tests:: -- --test-threads=1
-      - name: Test desktop engine and CLI feature
+      - name: Build SpecOps node bundle
+        # kode-engine's SpecOps discovery test resolves the debug Node bundle;
+        # the Tauri rust job builds it before its own cargo test step.
+        if: runner.os == 'macOS'
+        working-directory: kode/apps/specops
+        run: pnpm install --frozen-lockfile && pnpm -C frontend install --frozen-lockfile && pnpm build
+      - name: Test desktop engine and CLI feature (macOS)
+        if: runner.os == 'macOS'
         run: cargo test --locked -p kode-engine -p kode-cli --features kode-cli/desktop-engine -- --test-threads=1
+      - name: Test desktop engine and CLI feature (Windows)
+        if: runner.os == 'Windows'
+        # These kode-engine unit tests assume POSIX paths, HOME, /bin/sh and
+        # Windows-illegal filenames; the macOS rust/electron jobs cover them.
+        run: >-
+          cargo test --locked -p kode-engine -p kode-cli --features kode-cli/desktop-engine -- --test-threads=1
+          --skip backend_admin::tests::which_finds_windows_executable_via_pathext
+          --skip commands::avatar_generation_tests::avatar_prompt_is_single_line_and_contains_required_context
+          --skip memory_mcp::tests::is_configured_for_spec_claude_uses_effective_user_config
+          --skip memory_mcp::tests::is_configured_for_spec_codebuddy_reads_both_legacy_and_v2_paths
+          --skip specops::tests::debug_build_prefers_the_node_bundle_over_a_sibling_sidecar
+          --skip transport::local::tests::spawn_emits_session_created_on_bus
+          --skip transport::local::tests::spawn_then_write_then_kill_round_trip
+          --skip workspace::tests::git_untracked_preview_handles_special_paths_and_missing_files
+          --skip workspace::tests::search_ranks_exact_names_and_keeps_same_named_paths_distinct
       - name: Install Electron and test shell
         working-directory: kode/apps/shell-electron
         run: npm ci --no-audit --no-fund
