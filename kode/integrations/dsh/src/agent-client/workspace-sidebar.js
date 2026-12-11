@@ -122,6 +122,23 @@
   let workspaceSnapshot = { current: 'local', hosts: [], error: '' }, workspacePending, workspaceRetry, workspaceRetryCount = 0
   const workspaceListeners = new Set()
   const workspaceDirectoryStore = { subscribe: fn => { workspaceListeners.add(fn); return () => workspaceListeners.delete(fn) }, getSnapshot: () => workspaceSnapshot }
+  // Every poll returns a freshly built object graph, so identity alone cannot
+  // tell a real catalog change from an idle read. Compare the content instead;
+  // `checkedAt` only stamps when a remote Host was last reached, so it stays
+  // out of the comparison and is refreshed in place on the published snapshot.
+  const workspacePrintOf = snapshot => JSON.stringify(snapshot, (key, value) => key === 'checkedAt' ? undefined : value)
+  let workspaceSnapshotPrint = workspacePrintOf(workspaceSnapshot)
+  function settleWorkspaceSnapshot(next) {
+    const print = workspacePrintOf(next)
+    if (print !== workspaceSnapshotPrint) { workspaceSnapshotPrint = print; return next }
+    for (const row of workspaceSnapshot.hosts ?? []) {
+      const fresh = next.hosts?.find(candidate => candidate.id === row.id)
+      if (!fresh) continue
+      if (Object.hasOwn(fresh, 'checkedAt')) row.checkedAt = fresh.checkedAt
+      else delete row.checkedAt
+    }
+    return workspaceSnapshot
+  }
   async function refreshWorkspaceDirectory() {
     const host = transport?.current ?? 'local'
     if (workspacePending?.host === host) return workspacePending.promise
@@ -129,12 +146,15 @@
     const read = { host }
     workspacePending = read
     read.promise = (async () => {
+      let changed = false
       try {
         const response = await fetch(`/api/kode/project-hosts?view=directory&current=${encodeURIComponent(host)}&fast=1`, { credentials: 'same-origin', cache: 'no-store' })
         if (!response.ok) throw new Error(kodeT('会话目录暂不可用'))
         const value = await parseHostJson(response)
         if (workspacePending === read) {
-          workspaceSnapshot = { ...value, settledHost: host, error: '' }
+          const next = settleWorkspaceSnapshot({ ...value, settledHost: host, error: '' })
+          changed = next !== workspaceSnapshot
+          workspaceSnapshot = next
           if (host === 'local' && typeof markDshStartup === 'function') markDshStartup('session-directory-loaded')
           if (value.hosts?.some(row => row.pendingSessionChecks)) {
             const delay = Math.min(5000, 300 * 2 ** Math.min(workspaceRetryCount++, 4))
@@ -145,12 +165,21 @@
           }
         }
       } catch (error) {
-        if (workspacePending === read) workspaceSnapshot = { ...workspaceSnapshot, settledHost: host, error: error.message }
+        if (workspacePending === read) {
+          const next = settleWorkspaceSnapshot({ ...workspaceSnapshot, settledHost: host, error: error.message })
+          changed = next !== workspaceSnapshot
+          workspaceSnapshot = next
+        }
       } finally {
         if (workspacePending === read) {
           workspacePending = undefined
-          for (const listener of workspaceListeners) listener()
-          void refreshSessionLifecycle(host)
+          // An idle poll keeps the published reference, so the sidebar tree, its
+          // MutationObserver scan and the status portals are not rebuilt.
+          if (changed) for (const listener of workspaceListeners) listener()
+          // The lifecycle view is a second backend read. Follow the catalog only
+          // when it actually moved; otherwise wait for the slow safety beat so a
+          // quiet poll cannot stack one lifecycle request on every directory read.
+          if (changed || Date.now() - lifecycleRequestedAt >= LIFECYCLE_IDLE_MS) void refreshSessionLifecycle(host)
         }
       }
     })()
@@ -162,13 +191,15 @@
   }
   // The shared lifecycle view is host-scoped and read-only here; on older or
   // unreachable services the sidebar keeps its ordinary catalog untouched.
-  let lifecycleSnapshot = { tree: null, settledHost: null, error: '' }, lifecyclePending, lifecycleSettledAt = 0
+  let lifecycleSnapshot = { tree: null, settledHost: null, error: '' }, lifecyclePending, lifecycleSettledAt = 0, lifecycleRequestedAt = 0
+  const LIFECYCLE_IDLE_MS = 30000
   const lifecycleListeners = new Set()
   async function refreshSessionLifecycle(host = transport?.current ?? 'local', force = false) {
     if (lifecyclePending?.host === host) return lifecyclePending.promise
     if (!force && lifecycleSnapshot.settledHost === host && !lifecycleSnapshot.error && Date.now() - lifecycleSettledAt < 500) return
     const read = { host }
     lifecyclePending = read
+    lifecycleRequestedAt = Date.now()
     read.promise = (async () => {
       let changed = false
       try {

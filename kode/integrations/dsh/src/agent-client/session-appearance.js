@@ -57,13 +57,33 @@
   }
   function avatarAnimationStatus(status) { return status === 'running' ? 'awaiting' : status }
   const avatarAnimationListeners = new Set()
-  let avatarAnimationTimer
+  let avatarAnimationTimer, avatarAnimationVisibility
+  // The ticker drives every animated avatar's frame swap, and each swap decodes
+  // a new frame. Keep it off while the document is hidden: no visible target can
+  // need a frame then, and each avatar already unsubscribes when it leaves the
+  // viewport or the user asks for reduced motion.
+  function syncAvatarAnimationTimer() {
+    if (avatarAnimationListeners.size && !document.hidden) {
+      avatarAnimationTimer ??= setInterval(() => { for (const tick of avatarAnimationListeners) tick() }, 180)
+    } else if (avatarAnimationTimer !== undefined) {
+      clearInterval(avatarAnimationTimer)
+      avatarAnimationTimer = undefined
+    }
+  }
   function subscribeAvatarAnimation(listener) {
     avatarAnimationListeners.add(listener)
-    avatarAnimationTimer ??= setInterval(() => { for (const tick of avatarAnimationListeners) tick() }, 180)
+    if (!avatarAnimationVisibility) {
+      avatarAnimationVisibility = () => syncAvatarAnimationTimer()
+      document.addEventListener('visibilitychange', avatarAnimationVisibility)
+    }
+    syncAvatarAnimationTimer()
     return () => {
       avatarAnimationListeners.delete(listener)
-      if (!avatarAnimationListeners.size) { clearInterval(avatarAnimationTimer); avatarAnimationTimer = undefined }
+      if (!avatarAnimationListeners.size) {
+        syncAvatarAnimationTimer()
+        document.removeEventListener('visibilitychange', avatarAnimationVisibility)
+        avatarAnimationVisibility = undefined
+      }
     }
   }
   function AgentAvatar({ profile, host, size = 20, status = 'idle', preview = false }) {

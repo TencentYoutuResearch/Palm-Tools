@@ -330,15 +330,17 @@ body[data-ds-dark-theme] .kode-agent-avatar[data-avatar-state=done]{--kode-avata
 .kode-agent-avatar[data-avatar-state=awaiting]>.kode-agent-avatar-dot{background:transparent;box-shadow:inset 0 0 0 1.75px var(--kode-avatar-ring)}
 .kode-agent-avatar[data-avatar-state=running]>.kode-agent-avatar-face{animation:kode-avatar-ring-fade 2200ms ease-in-out infinite}
 .kode-agent-avatar[data-avatar-state=running]>.kode-agent-avatar-dot{animation:kode-avatar-dot-fade 2200ms ease-in-out infinite}
-@keyframes kode-avatar-ring-fade{0%,100%{border-color:var(--kode-avatar-ring)}50%{border-color:color-mix(in srgb,var(--kode-avatar-ring) 50%,transparent)}}
+/* The ring fades with opacity, not border-color: a color-mix() keyframe repaints the masked ring on the main thread every frame, while opacity is composited. */
+@keyframes kode-avatar-ring-fade{0%,100%{opacity:1}50%{opacity:.5}}
 @keyframes kode-avatar-dot-fade{0%,100%{opacity:1}50%{opacity:.55}}
 .kode-status-avatar-body::after{content:none}
 .kode-motion-paused .kode-agent-avatar>.kode-agent-avatar-face,.kode-motion-paused .kode-agent-avatar>.kode-agent-avatar-dot{animation-play-state:paused}
 .kode-unified-workspaces [data-kode-workspace-status]{position:relative}
 .kode-workspace-status{position:absolute;right:-3px;bottom:-2px;z-index:2;box-sizing:border-box;width:10px;height:10px;border:2px solid var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));border-radius:50%;corner-shape:round}
+/* Only the live states pulse, and only through opacity; a completed dot is already settled and stays static. */
 .kode-workspace-status[data-status=ongoing]{background:#3b82f6;animation:kode-workspace-status-pulse 2000ms ease-in-out infinite}
 .kode-workspace-status[data-status=awaiting]{background:#f0bd55;animation:kode-workspace-status-pulse 2000ms ease-in-out infinite}
-.kode-workspace-status[data-status=done]{background:#65c799;opacity:.85;animation:kode-workspace-status-pulse 2000ms ease-in-out infinite}
+.kode-workspace-status[data-status=done]{background:#65c799;opacity:.85}
 .kode-motion-paused .kode-workspace-status{animation-play-state:paused}
 .kode-pending-badge{flex:none;padding:0 6px;border-radius:999px;background:color-mix(in srgb,#f0b232 20%,var(--dsw-alias-bg-layer-1,#1e1f22));color:#f0b232;font-size:11px;font-weight:600;line-height:16px;white-space:nowrap}.kode-pending-badge[data-kind=plan-review]{background:color-mix(in srgb,#3d6ff5 20%,var(--dsw-alias-bg-layer-1,#1e1f22));color:#6b93ff}.kode-pending-badge[data-kind=question]{background:color-mix(in srgb,#a970ff 20%,var(--dsw-alias-bg-layer-1,#1e1f22));color:#b98aff}
 [data-row-key^="session:"] span:has(.kode-pending-badge)>span[aria-hidden="true"]:first-child{display:none}
