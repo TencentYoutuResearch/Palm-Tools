@@ -14,6 +14,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   const markdownLabels = { code: { get copyLabel() { return kodeT('复制') }, get copiedLabel() { return kodeT('已复制') }, toolbarLabels: markdownToolbarLabels }, get footnotes() { return kodeT('脚注') } }
   // @include agent-directory.js
   // @include composer.js
+  // @include composer-arrow-guard.js
   // @include session-appearance.js
   // @include agent-controls.js
   // @include host-settings.js
@@ -51,6 +52,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include git-changes.js
   return { inject: ['slots', 'locale', 'sessions', 'remote', 'remote.agentPresets', 'kodeNotifications', 'uiSession', 'uiSession.sessionStatus'], apply(ctx) {
     installKodeLocale(ctx)
+    composerArrowGuard.install(ctx)
     ctx.provide('kodeActivity', globalActivity)
     installGlobalActivitySubscriptions(ctx)
     avatarContext = ctx

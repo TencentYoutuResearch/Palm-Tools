@@ -104,6 +104,9 @@ function composerArrowName(event) {
   }
   return null
 }
+function composerArrowOfGlyph(text) {
+  return typeof text === 'string' && text.length === 1 ? (COMPOSER_ARROW_KEYS[text] ?? null) : null
+}
 function stripComposerControlChars(text) {
   if (typeof text !== 'string' || !text) return text
   COMPOSER_CONTROL_OR_FUNCTION_KEY_RE.lastIndex = 0
