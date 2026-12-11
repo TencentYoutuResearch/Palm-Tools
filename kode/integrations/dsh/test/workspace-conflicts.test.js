@@ -24,3 +24,47 @@ test('workspace writes retry CAS conflicts without losing concurrent membership 
   assert.deepEqual(new Set(value.global.pinnedSessionIds),new Set(['local-session','remote-session']))
   await backend.close()
 })
+
+test('startup accounts stored sessions in one write without moving existing or archived memberships', async () => {
+  let writes = 0
+  let value = { version: 2, tables: { workspaces: {
+    a: { path: '/a', sessionIds: ['stays'] },
+    b: { path: '/b', sessionIds: ['other'] },
+    pending: { path: '/pending', sessionIds: [] },
+  } }, global: { archivedSessionIds: ['retired'], pendingMutation: { workspaceId: 'pending' } } }
+  const backend = new KodeWorkspaceBackend({ call: async (_path, update) => {
+    if (update) { assert.equal(update.expected_revision, writes); writes++; value = structuredClone(update.value) }
+    return { value: structuredClone(value), revision: writes }
+  } })
+  const groups = new Map([['/a', ['new', 'new', 'newer', 'other', 'retired']], ['/b', ['another']],
+    ['/pending', ['pending-session']], ['/missing', ['unassigned']]])
+  await backend.restoreSessionMembership(groups)
+  await backend.restoreSessionMembership(groups)
+  assert.equal(writes, 1)
+  assert.deepEqual(value.tables.workspaces.a.sessionIds, ['newer', 'new', 'stays'])
+  assert.deepEqual(value.tables.workspaces.b.sessionIds, ['another', 'other'])
+  assert.deepEqual(value.tables.workspaces.pending.sessionIds, [])
+  assert.deepEqual(value.global.archivedSessionIds, ['retired'])
+})
+
+test('startup accounting retries with the latest workspace revision and archive policy', async () => {
+  let attempts = 0, revision = 3
+  let value = { version: 2, tables: { workspaces: { a: { path: '/a', title: 'Original', sessionIds: [] } } },
+    global: { archivedSessionIds: [] } }
+  const backend = new KodeWorkspaceBackend({ call: async (_path, update) => {
+    if (update) {
+      assert.equal(update.expected_revision, revision++)
+      if (++attempts === 1) {
+        value.tables.workspaces.a = { ...value.tables.workspaces.a, title: 'Renamed', sessionIds: ['concurrent'] }
+        value.global.archivedSessionIds.push('archived-during-write')
+        throw Object.assign(new Error('Conflict'), { status: 409 })
+      }
+      value = structuredClone(update.value)
+    }
+    return { value: structuredClone(value), revision }
+  } })
+  await backend.restoreSessionMembership(new Map([['/a', ['migrated', 'archived-during-write']]]))
+  assert.equal(attempts, 2)
+  assert.equal(value.tables.workspaces.a.title, 'Renamed')
+  assert.deepEqual(value.tables.workspaces.a.sessionIds, ['migrated', 'concurrent'])
+})

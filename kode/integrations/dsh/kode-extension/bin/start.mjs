@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * kode-new-ui backend: runs `dsh web` with the @kode/dsh integration and
- * reports its private URL to Kode.
+ * kode-new-ui backend: attaches to Desktop when possible; otherwise runs
+ * `dsh web` with the @kode/dsh integration using the shared session store.
  *
  * Kode extension backend contract (kode.extension/v1):
  * - print exactly one `{"type":"kode.extension.ready",...}` line on stdout;
@@ -10,8 +10,6 @@
  *
  * State lives in $KODE_EXTENSION_DATA:
  * - runtime/   pinned @deepseek-ai/dsh install
- * - dsh-home/  DSH_HOME with a private `kode` profile, so this never touches
- *              the user's own dsh profiles
  * - plugin.stamp  which vendored @kode/dsh build is installed
  *
  * @kode/dsh joins the Kode workbench service named by
@@ -51,7 +49,7 @@ if (!connection) fail('Kode did not pass KODE_WORKBENCH_CONNECTION')
 const desktopHostUrl = existsSync(join(here, 'bin', 'desktop-host.mjs'))
   ? new URL('./desktop-host.mjs', import.meta.url)
   : new URL('../../src/desktop-host.mjs', import.meta.url)
-const { existingDesktopHost, activeDshRuntime } = await import(desktopHostUrl)
+const { waitForDesktopHost } = await import(desktopHostUrl)
 
 // Kode holds stdin open from spawn, including while another launcher owns the
 // install lock or while attached to an externally owned DSH Host.
@@ -62,17 +60,7 @@ process.stdin.on('close', stop)
 process.stdin.resume()
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, stop)
 
-let attached = await existingDesktopHost(connection)
-if (!attached && await activeDshRuntime(connection)) {
-  for (let attempt = 0; attempt < 6 && !attached && !lifetime.signal.aborted; attempt++) {
-    await new Promise(resolve => {
-      const timer = setTimeout(resolve, 500)
-      lifetime.signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
-    })
-    if (!lifetime.signal.aborted) attached = await existingDesktopHost(connection)
-  }
-}
-if (attached) {
+async function attach(attached) {
   process.stdout.write(JSON.stringify({ type: 'kode.extension.ready', protocol_version: 1, url: attached.url }) + '\n')
   // Leave the externally owned Host running when Kode closes the view.
   const watch = setInterval(() => {
@@ -85,12 +73,9 @@ if (attached) {
   clearInterval(watch)
   process.exit(0)
 }
-if (await activeDshRuntime(connection)) {
-  fail('DSH 后台已在运行，但尚未广播本机视图地址。请更新并重启 DeepSeek Harness 以与 Kode 共享同一后台。')
-}
 
 const runtime = join(data, 'runtime')
-const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+const dshHome = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
 // CI keeps pnpm (driven by `dsh plugin`) from waiting on interactive prompts.
 const env = { ...process.env, DSH_HOME: dshHome, CI: '1' }
 // @kode/dsh only auto-joins the Kode workbench when it owns no private home.
@@ -98,7 +83,12 @@ delete env.KODE_DSH_HOME
 delete env.KODE_BRIDGE_TOKEN
 
 let dsh
+const sharedHost = () => waitForDesktopHost(connection, {
+  signal: lifetime.signal, onWait: () => progress(1, '正在等待共享 DSH 后台'),
+})
 try {
+  const existing = await sharedHost()
+  if (existing) await attach(existing)
   dsh = await withInstallLock(data, async () => {
     await ensureNode()
     await mkdir(runtime, { recursive: true })
@@ -107,6 +97,9 @@ try {
     await ensurePlugin(bin)
     return bin
   }, { signal: lifetime.signal, onWait: () => progress(1, '正在等待另一个 Kode 进程完成 dsh 安装') })
+  // Desktop may have finished booting while the runtime was being installed.
+  const startedDuringInstall = await sharedHost()
+  if (startedDuringInstall) await attach(startedDuringInstall)
   lifetime.signal.throwIfAborted()
   serve()
 } catch (error) {
@@ -169,10 +162,10 @@ async function ensureProfile(dsh) {
 }
 
 async function ensurePlugin(dsh) {
-  const recovered = await recoverStalePluginOperation({ data, dshHome, profile: PROFILE })
+  const recovered = await recoverStalePluginOperation({ data, dshHome, profile: PROFILE, sharedHome: true })
   if (recovered.recovered) {
     const pids = recovered.pids?.length ? `, pids ${recovered.pids.join(', ')}` : recovered.pid ? `, pid ${recovered.pid}` : ''
-    log(`recovered the private dsh profile (${recovered.reason}${pids})`)
+    log(`recovered a Kode dsh plugin operation (${recovered.reason}${pids})`)
   }
   const tgz = join(here, 'vendor/kode-dsh.tgz')
   if (!existsSync(tgz)) throw new Error('vendor/kode-dsh.tgz is missing; run `npm run build:kode-extension (in integrations/dsh)`')

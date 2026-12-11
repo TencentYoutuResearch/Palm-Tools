@@ -1,17 +1,34 @@
 /** Kode owns workspace identities and durability. The dsh registry is an in-memory domain view. */
-import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
+import { stat } from 'node:fs/promises'
+import WorkspaceRegistry, { realpathNormalize } from '@deepseek-ai/dsh-workspace'
 import { Service } from '@deepseek-ai/cordis'
+import { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
+
+const storage = storageBackendServiceKey('kode-workspaces')
+
 export default class KodeWorkspaceRegistry extends WorkspaceRegistry {
+  static inject = [...WorkspaceRegistry.inject, storage]
+
   async [Service.init]() {
-    await super[Service.init]()
-    // Re-account known session paths, without creating projects from dsh history.
-    const headers = (await this.ctx.sessionPersistence.list()).map(row => row.header)
-    for (const header of headers) {
-      if (!header.cwd) continue
-      let workspace
-      try { workspace = await this.resolveByPath(header.cwd) } catch { continue }
-      if (workspace && !workspace.sessionIds.includes(header.id)) await workspace.attachSession(header.id)
+    const groups = new Map(), paths = new Map()
+    for (const { header: { cwd, id } } of await this.ctx.sessionPersistence.list()) {
+      if (!cwd) continue
+      if (!paths.has(cwd)) {
+        let path
+        try {
+          const canonical = await realpathNormalize(cwd)
+          if ((await stat(canonical)).isDirectory()) path = canonical
+        } catch { /* Sessions with missing or invalid directories are unassigned. */ }
+        paths.set(cwd, path)
+      }
+      const path = paths.get(cwd)
+      if (!path) continue
+      if (!groups.has(path)) groups.set(path, [])
+      groups.get(path).push(id)
     }
+    // One revision restores all memberships before the registry snapshots the catalog.
+    await this.ctx.get(storage).restoreSessionMembership(groups)
+    await super[Service.init]()
   }
   async initializeDefault() { return undefined }
 }

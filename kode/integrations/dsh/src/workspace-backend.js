@@ -1,6 +1,6 @@
 /** Storage facet for Kode's canonical workspace document. No filesystem medium or fallback. */
 import { storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
-import { BackendDocument } from './backend-state.js'
+import { BackendDocument, isDocumentConflictError } from './backend-state.js'
 export const name = 'kode-workspace-backend'
 export const inject = ['kodeBackend', 'storage']
 const same = (left,right) => JSON.stringify(left) === JSON.stringify(right)
@@ -25,6 +25,36 @@ export function mergeWorkspaceEdit(before, after, current) {
 }
 export class KodeWorkspaceBackend {
   constructor(client) { this.client = client; this.units = new Set(); this.stopped = false }
+  async restoreSessionMembership(groups) {
+    if (this.stopped) throw new Error('Kode workspace storage is closed')
+    if (!groups.size) return
+    const document = new BackendDocument(this.client, 'workspaces')
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const state = await document.read()
+      if (state?.version !== 2) throw new Error('Unsupported Kode workspace catalog; upgrade the backend')
+      const archived = new Set(state.global.archivedSessionIds)
+      const accounted = new Set(Object.values(state.tables.workspaces).flatMap(workspace => workspace.sessionIds))
+      let changed = false
+      for (const [key, workspace] of Object.entries(state.tables.workspaces)) {
+        if (key === state.global.pendingMutation?.workspaceId) continue
+        const candidates = groups.get(workspace.path)
+        if (!candidates) continue
+        const missing = []
+        for (const id of candidates) {
+          if (accounted.has(id) || archived.has(id)) continue
+          accounted.add(id)
+          missing.push(id)
+        }
+        if (!missing.length) continue
+        workspace.sessionIds = [...missing.reverse(), ...workspace.sessionIds]
+        workspace.updatedAt = new Date().toISOString()
+        changed = true
+      }
+      if (!changed) return
+      try { await document.write(state); return }
+      catch (error) { if (attempt === 5 || !isDocumentConflictError(error)) throw error }
+    }
+  }
   kv = { open: async descriptor => {
     if (this.stopped) throw new Error('Kode workspace storage is closed')
     if (descriptor.name !== 'workspace' || descriptor.version !== 2 || descriptor.tables.length !== 1 || descriptor.tables[0] !== 'workspaces') throw new Error('Kode workspace storage accepts only the workspace registry')

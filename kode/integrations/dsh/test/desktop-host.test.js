@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, stat, chmod, rm } from 'node:fs/promises'
+import { mkdtemp, stat, chmod, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { announceDesktopHost, existingDesktopHost, localWebUrl } from '../src/desktop-host.mjs'
+import { setTimeout as delay } from 'node:timers/promises'
+import { announceDesktopHost, existingDesktopHost, localWebUrl, waitForDesktopHost } from '../src/desktop-host.mjs'
 
 test('the Kode view attaches to the existing local Host using its normal browser login', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'kode-desktop-host-'))
@@ -73,4 +74,59 @@ test('announceDesktopHost resolves entry URLs via webserver/entry-url on dsh 0.2
   assert.deepEqual(await existingDesktopHost(workbench), { pid: process.pid, url: `${origin}/?token=alpha3` })
   await dispose()
   assert.equal(await existingDesktopHost(workbench), undefined)
+})
+
+test('Kode waits out an unadvertised runtime lease without treating a transient failure as expiry', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'kode-desktop-lease-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const workbench = join(folder, 'workbench.json'), tokenFile = join(folder, 'token')
+  const states = [true, null, true, false]
+  const server = createServer((req, res) => {
+    assert.equal(req.url, '/api/v1/messaging/runtime/sessions?runtimes_only=1')
+    assert.equal(req.headers.authorization, 'Bearer fixture')
+    const state = states.shift()
+    res.writeHead(state === null ? 503 : 200, { 'content-type': 'application/json' }).end(JSON.stringify({ runtimes: { dsh: state } }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  await writeFile(tokenFile, 'fixture')
+  await writeFile(workbench, JSON.stringify({ url: `http://127.0.0.1:${server.address().port}`, token_file: tokenFile }))
+  let waited = 0
+  assert.equal(await waitForDesktopHost(workbench, { pollMs: 5, waitMs: 1000, onWait: () => waited++ }), undefined)
+  assert.deepEqual(states, [])
+  assert.equal(waited, 1)
+  states.push(true)
+  await assert.rejects(waitForDesktopHost(workbench, { waitMs: 0 }), /尚未广播/)
+  states.push(true)
+  const lifetime = new AbortController()
+  await assert.rejects(waitForDesktopHost(workbench, { signal: lifetime.signal, onWait: () => lifetime.abort() }), { name: 'AbortError' })
+})
+
+test('Desktop advertises only while it owns the runtime, and re-advertises after recovery', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'kode-desktop-ownership-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const workbench = join(folder, 'workbench.json'), path = workbench + '.dsh-view.json'
+  let owner = false
+  const dispose = announceDesktopHost({
+    webServer: { getOrigin: () => 'http://127.0.0.1:12345/' },
+    connection: { authenticatedUrl: url => url + '?token=fixture' },
+  }, workbench, () => owner)
+  t.after(dispose)
+  const published = () => stat(path).then(() => true, () => false)
+  async function expected(value) {
+    const deadline = Date.now() + 3000
+    while (await published() !== value) {
+      assert.ok(Date.now() < deadline, 'unexpected rendezvous state')
+      await delay(20)
+    }
+  }
+  await expected(false)
+  owner = true
+  await expected(true)
+  owner = false
+  await expected(false)
+  owner = true
+  await expected(true)
+  await dispose()
+  await expected(false)
 })
