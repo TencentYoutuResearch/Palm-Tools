@@ -11,9 +11,9 @@
  * files and needs --apply to write anything.
  */
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,6 +26,12 @@ export const WATCH_FILES = [
   'src/remote-install.mjs',
   'src/agent-client/workspace-sidebar.js',
   'lib/agent-client.js',
+]
+// The vendored package includes a source copy and a separate bundled
+// dependency. DSH loads the dependency's client, not the source copy.
+export const BROWSER_CLIENT_FILES = [
+  'packages/browser/client.js',
+  'node_modules/@kode/dsh-browser/client.js',
 ]
 const sourceRoot = fileURLToPath(new URL('..', import.meta.url))
 
@@ -42,6 +48,9 @@ export function livePluginPaths({ env = process.env, home = homedir(), profile =
     dshHomeSource: env.DSH_HOME ? 'DSH_HOME' : 'default',
     pluginRoot: join(dshHome, 'profiles', profile, 'node_modules', '@kode', 'dsh'),
     staleHomes,
+    extensionRegistry: env.KODE_EXTENSION_DATA
+      ? join(dirname(dirname(env.KODE_EXTENSION_DATA)), 'registry.json')
+      : undefined,
   }
 }
 
@@ -65,13 +74,24 @@ export async function hashFile(path) {
   return { sha256: createHash('sha256').update(await readFile(path)).digest('hex'), size: info.size, mtime: info.mtime.toISOString() }
 }
 
-export async function statusReport(paths, { files = WATCH_FILES, running = runningDshHome, stampPath } = {}) {
+export async function statusReport(paths, { files = [...WATCH_FILES, ...BROWSER_CLIENT_FILES], running = runningDshHome, stampPath } = {}) {
   const manifest = existsSync(join(paths.pluginRoot, 'package.json'))
   const hashes = {}
   for (const file of files) hashes[file] = await hashFile(join(paths.pluginRoot, file))
   const runningHome = running === undefined ? null : running()
   let stamp = null
   if (stampPath && existsSync(stampPath)) stamp = (await readFile(stampPath, 'utf8')).trim() || null
+  let extension = null
+  if (paths.extensionRegistry) {
+    try {
+      const registry = JSON.parse(await readFile(paths.extensionRegistry, 'utf8'))
+      const entry = registry.extensions?.['kode.new-ui']
+      if (entry?.source?.kind === 'link') {
+        const archive = await hashFile(join(entry.source.path, 'vendor/kode-dsh.tgz'))
+        extension = { linked: entry.source.path, archive: archive?.sha256 ?? null }
+      }
+    } catch { /* Registry may not exist outside Kode. */ }
+  }
   return {
     dshHome: paths.dshHome,
     dshHomeSource: paths.dshHomeSource,
@@ -81,6 +101,7 @@ export async function statusReport(paths, { files = WATCH_FILES, running = runni
     manifest,
     staleHomes: paths.staleHomes,
     stamp,
+    extension,
     files: hashes,
   }
 }
@@ -101,7 +122,8 @@ export async function syncPlan({ source = sourceRoot, pluginRoot, files, bundle 
   const names = normalizeFiles(files)
   const plan = []
   for (const file of names) {
-    const from = bundle && file === 'lib/agent-client.js' ? bundle : join(source, file)
+    const sourceFile = file === BROWSER_CLIENT_FILES[1] ? BROWSER_CLIENT_FILES[0] : file
+    const from = bundle && file === 'lib/agent-client.js' ? bundle : join(source, sourceFile)
     const after = await hashFile(from)
     if (!after) throw new Error(`缺少源文件：${from}`)
     plan.push({ file, from, before: await hashFile(join(pluginRoot, file)), after })
@@ -115,7 +137,13 @@ export async function applyPlan(plan, pluginRoot) {
     if (entry.before?.sha256 === entry.after.sha256) continue
     const destination = join(pluginRoot, entry.file)
     await mkdir(dirname(destination), { recursive: true })
-    await copyFile(entry.from, destination)
+    // Atomic replacement avoids partial reads by client-hmr and does not
+    // overwrite a package-manager hardlink's underlying shared inode.
+    const staged = destination + '.' + randomUUID() + '.tmp'
+    try {
+      await copyFile(entry.from, staged)
+      await rename(staged, destination)
+    } finally { await rm(staged, { force: true }) }
     applied.push(entry.file)
   }
   return applied
@@ -124,7 +152,7 @@ export async function applyPlan(plan, pluginRoot) {
 /** Client bundles hot-reload; server modules are cached until the host restarts. */
 export function reloadHint(plan) {
   const serverSide = plan.filter(entry => entry.before?.sha256 !== entry.after.sha256 && entry.file.startsWith('src/') && !entry.file.startsWith('src/agent-client/')).map(entry => entry.file)
-  const hotReload = plan.some(entry => entry.before?.sha256 !== entry.after.sha256 && entry.file === 'lib/agent-client.js')
+  const hotReload = plan.some(entry => entry.before?.sha256 !== entry.after.sha256 && (entry.file === 'lib/agent-client.js' || BROWSER_CLIENT_FILES.includes(entry.file)))
   return { serverSide, hotReload, restartRequired: serverSide.length > 0 }
 }
 
@@ -184,6 +212,10 @@ function formatStatus(report) {
     `插件目录:        ${report.pluginRoot}${report.manifest ? '' : '  ⚠ 未安装'}`,
     `plugin.stamp:    ${report.stamp ?? '无'}`,
   ]
+  if (report.extension?.linked) {
+    lines.push(`开发链接（优先于 App 内置扩展）: ${report.extension.linked}`)
+    lines.push(`链接 tarball SHA256: ${report.extension.archive ?? '缺失'}`)
+  }
   for (const home of report.staleHomes) lines.push(`旧版残留目录（不会加载）: ${home}`)
   for (const [file, hash] of Object.entries(report.files)) lines.push(`${file}: ${hash?.sha256.slice(0, 16) ?? '缺失'}${hash ? ` ${hash.mtime}` : ''}`)
   return lines.join('\n') + '\n'
@@ -194,7 +226,7 @@ function formatSync(result) {
   for (const home of result.staleHomes) lines.push(`旧版残留目录（不会加载）: ${home}`)
   if (!result.changes.length) lines.push('没有需要同步的文件。')
   for (const change of result.changes) lines.push(`${result.applied.includes(change.file) ? '已同步' : '待同步'} ${change.file}: ${change.before?.slice(0, 16) ?? '缺失'} -> ${change.after.slice(0, 16)}`)
-  if (result.hotReload) lines.push('lib/agent-client.js 会由 client-hmr 热加载（必要时按 Cmd+R）。')
+  if (result.hotReload) lines.push('客户端 bundle 会由 client-hmr 热加载（必要时按 Cmd+R）。')
   if (result.restartRequired) lines.push(`以下服务端文件需要重启 dsh host 才会生效: ${result.serverSide.join(', ')}`)
   if (!result.applied.length && result.changes.length) lines.push('这是预览；加 --apply 才写入。')
   return lines.join('\n') + '\n'

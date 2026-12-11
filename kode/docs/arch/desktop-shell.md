@@ -85,6 +85,30 @@ From `kode/`:
 ./run.sh electron-package    # package into target/electron-app
 ```
 
+### Troubleshooting a slow browser after an app upgrade
+
+A desktop upgrade does not overwrite an explicitly linked extension. A stale
+`kode.new-ui` development link can therefore keep serving the old screenshot
+client even when the packaged app contains the native Chromium bridge. Check
+the active profile, development link, plugin stamp and both installed browser
+client hashes before diagnosing Chromium performance:
+
+```sh
+cd integrations/dsh
+node scripts/live-plugin.js status
+# From the desired source checkout, refresh the browser client without
+# restarting the shared DSH host; preview before applying.
+npm run build:browser
+node scripts/live-plugin.js sync --files packages/browser/client.js,node_modules/@kode/dsh-browser/client.js
+node scripts/live-plugin.js sync --files packages/browser/client.js,node_modules/@kode/dsh-browser/client.js --apply
+```
+
+Rebuild the linked extension's own `dist/kode-extension` from the intended
+checkout for subsequent launches (or deliberately switch back to the bundled
+extension). Do not replace a user's development link silently. The live sync
+updates the actual bundled dependency as well as the source copy; client-HMR
+normally picks up the client change without restarting active sessions.
+
 For a development-profile package rather than a release build, set
 `KODE_ELECTRON_PACKAGE_PROFILE=dev`. Both shells use the same on-disk Kode configuration. Quit one desktop
 before opening the other unless using an isolated development profile.

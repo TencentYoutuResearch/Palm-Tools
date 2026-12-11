@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { applyPlan, hashFile, livePluginPaths, normalizeFiles, reloadHint, runningDshHome, statusReport, syncPlan, DEFAULT_PROFILE, WATCH_FILES } from '../scripts/live-plugin.js'
+import { applyPlan, hashFile, livePluginPaths, normalizeFiles, reloadHint, runningDshHome, statusReport, syncPlan, DEFAULT_PROFILE, WATCH_FILES, BROWSER_CLIENT_FILES } from '../scripts/live-plugin.js'
 
 const sha = value => createHash('sha256').update(value).digest('hex')
 async function file(path, content) {
@@ -124,4 +124,37 @@ test('reload hint separates hot-reloaded client code from cached server modules'
   assert.deepEqual(reloadHint(plan), { serverSide: ['src/remote-install.mjs'], hotReload: true, restartRequired: true })
   assert.deepEqual(reloadHint(plan.filter(entry => entry.file === 'src/agent-client/workspace-sidebar.js')), { serverSide: [], hotReload: false, restartRequired: false })
   assert.equal((await hashFile(join(pluginRoot, 'src/remote-install.mjs'))).size, 'src/remote-install.mjs:old'.length)
+})
+
+test('browser sync updates the actual bundled dependency as well as its source copy', async t => {
+  const { source, pluginRoot } = await fixture(t)
+  const [sourceCopy, installedClient] = BROWSER_CLIENT_FILES
+  await file(join(source, sourceCopy), 'native-browser')
+  await file(join(pluginRoot, sourceCopy), 'old-source')
+  await file(join(pluginRoot, installedClient), 'old-active-client')
+  const plan = await syncPlan({ source, pluginRoot, files: BROWSER_CLIENT_FILES })
+  assert.equal(plan[0].from, plan[1].from)
+  assert.equal(reloadHint(plan).hotReload, true)
+  assert.equal(reloadHint(plan).restartRequired, false)
+  assert.deepEqual(await applyPlan(plan, pluginRoot), BROWSER_CLIENT_FILES)
+  for (const path of BROWSER_CLIENT_FILES) {
+    assert.equal(await readFile(join(pluginRoot, path), 'utf8'), 'native-browser')
+  }
+})
+
+test('status identifies the explicitly linked extension and both browser bundles', async t => {
+  const { root, home, pluginRoot } = await fixture(t)
+  const extensionRoot = join(root, 'extensions')
+  const data = join(extensionRoot, 'data', 'kode.new-ui')
+  const linked = join(root, 'linked')
+  await file(join(extensionRoot, 'registry.json'), JSON.stringify({
+    extensions: { 'kode.new-ui': { source: { kind: 'link', path: linked } } },
+  }))
+  await file(join(linked, 'vendor/kode-dsh.tgz'), 'stale-archive')
+  await file(join(pluginRoot, BROWSER_CLIENT_FILES[0]), 'new-source')
+  await file(join(pluginRoot, BROWSER_CLIENT_FILES[1]), 'old-active-client')
+  const report = await statusReport(livePluginPaths({ env: { KODE_EXTENSION_DATA: data }, home }), { running: () => null })
+  assert.deepEqual(report.extension, { linked, archive: sha('stale-archive') })
+  assert.equal(report.files[BROWSER_CLIENT_FILES[0]].sha256, sha('new-source'))
+  assert.equal(report.files[BROWSER_CLIENT_FILES[1]].sha256, sha('old-active-client'))
 })
