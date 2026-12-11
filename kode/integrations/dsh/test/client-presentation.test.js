@@ -1526,6 +1526,12 @@ test('running sessions use one steady avatar marker for default and custom artwo
  assert.match(css,/\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-face,\.kode-motion-paused \.kode-agent-avatar>\.kode-agent-avatar-dot\{animation-play-state:paused\}/)
  assert.match(css,/\.kode-status-avatar-body::after\{content:none\}/,'the sidebar overlay adds no second frame')
  assert.match(css,/\.kode-workspace-status\[data-status=ongoing\]\{background:#3b82f6;/,'workspace summary dots keep their own semantics')
+ // Every running marker animates a composited property only: a border-color or
+ // color-mix() keyframe repaints the masked ring on the main thread every frame.
+ assert.doesNotMatch(css,/@keyframes kode-avatar-ring-fade\{[^}]*border-color/)
+ assert.doesNotMatch(css,/@keyframes kode-avatar-ring-fade\{[^}]*color-mix/)
+ assert.match(css,/@keyframes kode-avatar-ring-fade\{0%,100%\{opacity:1\}50%\{opacity:\.5\}\}/,'the running ring fades through opacity')
+ assert.match(css,/\.kode-workspace-status\[data-status=done\]\{background:#65c799;opacity:\.85\}/,'a completed workspace dot no longer pulses')
  assert.match(source,/marked && h\('span', \{ className: 'kode-agent-avatar-dot' \}\)/,'the dot is a sibling of the clipped face, so the circle never hides it')
 })
 
@@ -3355,14 +3361,23 @@ test('runtime changes re-read the observed Agent directory and leave prior sessi
   assert.deepEqual(calls, ['two', 'one'])
 })
 
-test('visible animated avatars share one ticker and release it when the last avatar leaves', () => {
+test('visible animated avatars share one ticker, pause it while hidden and release it when the last avatar leaves', () => {
   let tick, starts = 0, stops = 0, first = 0, second = 0
-  const scope = { setInterval(callback, delay) { assert.equal(delay, 180); tick = callback; starts++; return 1 }, clearInterval(id) { assert.equal(id, 1); stops++ } }
+  const listeners = new Set(), document = { hidden: false, addEventListener(type, fn) { assert.equal(type, 'visibilitychange'); listeners.add(fn) }, removeEventListener(type, fn) { assert.equal(type, 'visibilitychange'); listeners.delete(fn) } }
+  const scope = { document, setInterval(callback, delay) { assert.equal(delay, 180); tick = callback; starts++; return starts }, clearInterval(id) { assert.ok(id >= 1); stops++ } }
   vm.runInNewContext(source.slice(source.indexOf('  const avatarAnimationListeners'), source.indexOf('  function AgentAvatar(')), scope)
   const a = scope.subscribeAvatarAnimation(() => first++), b = scope.subscribeAvatarAnimation(() => second++)
   assert.equal(starts, 1); tick(); assert.deepEqual([first, second], [1, 1])
-  a(); tick(); assert.deepEqual([first, second], [1, 2]); assert.equal(stops, 0)
-  b(); assert.equal(stops, 1)
+  assert.equal(listeners.size, 1, 'one visibility listener covers the shared ticker')
+  document.hidden = true
+  for (const fn of listeners) fn()
+  assert.equal(stops, 1, 'a hidden document stops decoding frames nobody can see')
+  document.hidden = false
+  for (const fn of listeners) fn()
+  assert.equal(starts, 2, 'the ticker resumes when the document is visible again')
+  tick(); assert.deepEqual([first, second], [2, 2])
+  a(); assert.equal(stops, 1); assert.equal(listeners.size, 1)
+  b(); assert.equal(stops, 2); assert.equal(listeners.size, 0, 'the visibility listener is released with the last avatar')
 })
 
 test('git diff signatures ignore silent status polls but follow real file changes', () => {
