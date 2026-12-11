@@ -10,10 +10,10 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 // factory), so load it the same way the other client-side pure-function tests do.
 const helper = await readFile(new URL('../src/agent-client/session-lifecycle-tree.js', import.meta.url), 'utf8')
 const scope = vm.createContext({})
-vm.runInContext(`${helper}\nglobalThis.__lifecycle = { applyLifecycleTree, LIFECYCLE_ARCHIVED_GROUP }`, scope)
-const { applyLifecycleTree, LIFECYCLE_ARCHIVED_GROUP } = scope.__lifecycle
+vm.runInContext(`${helper}\nglobalThis.__lifecycle = { applyLifecycleTree }`, scope)
+const { applyLifecycleTree } = scope.__lifecycle
 // Convert the vm realm's objects back before using strict cross-realm assertions.
-const apply = (catalog, tree) => JSON.parse(JSON.stringify(applyLifecycleTree(catalog, tree)))
+const apply = (catalog, tree, archivedFilter) => JSON.parse(JSON.stringify(applyLifecycleTree(catalog, tree, archivedFilter)))
 
 const node = (id, extra = {}) => ({ id, title: `Title ${id}`, state: 'active', online: true, updated_at: 1000, children: [], ...extra })
 const row = (id, extra = {}) => ({ id, displayTitle: `Title ${id}`, blank: false, ...extra })
@@ -35,15 +35,13 @@ const tree = () => ({
   total: 5,
 })
 
-test('archived sessions get their own column and children fold under their parent', () => {
+test('archived sessions join the native archive set and children fold under their parent', () => {
   const input = catalog(), view = tree()
   const before = JSON.stringify(input), beforeTree = JSON.stringify(view)
   const result = apply(input, view)
   assert.equal(result.enabled, true)
   assert.deepEqual(result.archivedIds, ['45'])
-  assert.equal(result.archivedGroup.workspaceId, LIFECYCLE_ARCHIVED_GROUP)
-  assert.equal(result.archivedGroup.title, '已归档会话')
-  assert.deepEqual(result.archivedGroup.sessionIds, ['45'])
+  assert.equal(result.archivedGroup, undefined, 'the sidebar never gets an extra archived workspace')
   assert.equal(result.sessions.ids.includes('45'), false, 'archived sessions leave the default column')
   assert.equal(result.sessions.byId['45'].lifecycle_archived, true)
   assert.deepEqual(result.foldedChildren.map(item => [item.id, item.parent_session_id]), [['43', '42']])
@@ -54,6 +52,34 @@ test('archived sessions get their own column and children fold under their paren
   assert.equal(result.sessions.byId['43'].lifecycle_state, 'active')
   assert.equal(JSON.stringify(input), before, 'dry-run never mutates the catalog')
   assert.equal(JSON.stringify(view), beforeTree, 'dry-run never mutates the tree')
+})
+
+test('a truncated principal the catalog does not own never becomes a row', () => {
+  const input = catalog()
+  delete input.byId['45']
+  input.ids = input.ids.filter(id => id !== '45')
+  const response = { settings: {}, policy: {}, plan: { counts: {}, actions: [] }, tree: tree() }
+  const result = apply(input, response)
+  assert.deepEqual(result.archivedIds, [], 'an unknown principal cannot join the archived set')
+  assert.equal(result.sessions.byId['45'], undefined, 'no synthesized row for kode:runtime:gui:45')
+  assert.equal(result.sessions.byId['kode:runtime:gui:45'], undefined)
+  assert.ok(!result.sessions.ids.includes('45'))
+  assert.deepEqual(Object.keys(result.sessions.byId).sort(), Object.keys(input.byId).sort(), 'the tree adds no row of its own')
+  // A native principal whose suffix the catalog does not own stays invisible too.
+  const native = apply(catalog(), { roots: [], archived: [node('native:tclaude:11111111-2222-3333-4444-555555555555', { state: 'archived', online: false })], folded_children: 0 })
+  assert.deepEqual(native.archivedIds, [])
+  assert.equal(native.sessions.byId['11111111-2222-3333-4444-555555555555'], undefined)
+})
+
+test('show and only keep archived rows in the catalog for the native filter', () => {
+  const input = catalog()
+  for (const filter of ['show', 'only']) {
+    const result = apply(input, tree(), filter)
+    assert.deepEqual(result.archivedIds, ['45'])
+    assert.ok(result.sessions.ids.includes('45'), `${filter} keeps the archived row in the catalog`)
+    assert.equal(result.sessions.byId['45'].lifecycle_archived, true)
+    assert.ok(result.hiddenIds.includes('46'), 'a stale row the tree never observed still leaves the list')
+  }
 })
 
 test('the default list only shows online/recent roots and keeps foreign ids and live rows', () => {
@@ -79,24 +105,12 @@ test('a missing or empty tree leaves the sidebar catalog as it was', () => {
     const before = JSON.stringify(input)
     const result = apply(input, view)
     assert.equal(result.enabled, false)
-    assert.equal(result.archivedGroup, null)
+    assert.deepEqual(result.archivedIds, [])
     assert.deepEqual(result.foldedChildren, [])
     assert.deepEqual(result.sessions.ids, input.ids)
     assert.equal(JSON.stringify(input), before)
   }
   assert.notEqual(apply(input, null).sessions, input, 'returns a detached catalog')
-})
-
-test('the helper accepts a full lifecycle response and synthesizes archived rows', () => {
-  const input = catalog()
-  delete input.byId['45']
-  input.ids = input.ids.filter(id => id !== '45')
-  const response = { settings: {}, policy: {}, plan: { counts: {}, actions: [] }, tree: tree() }
-  const result = apply(input, response)
-  assert.deepEqual(result.archivedIds, ['45'])
-  assert.equal(result.sessions.byId['45'].displayTitle, 'Title kode:runtime:gui:45')
-  assert.equal(result.sessions.byId['45'].lifecycle_state, 'archived')
-  assert.equal(result.sessions.byId['45'].blank, false)
 })
 
 // The settings section is another agent-client include; exercise its pure
@@ -240,8 +254,9 @@ test('the client bundle includes the shared tree helper', async () => {
   const entry = await readFile(new URL('../src/agent-client.js', import.meta.url), 'utf8')
   const source = await readAgentClientSource()
   assert.match(entry, /\/\/ @include session-lifecycle-tree\.js/)
-  assert.match(source, /function applyLifecycleTree\(catalog, tree\)/)
-  assert.match(source, /applyLifecycleTree\(merged\.sessions, lifecycleTree\)/)
+  assert.match(source, /function applyLifecycleTree\(catalog, tree, archivedFilter = 'default'\)/)
+  assert.match(source, /applyLifecycleTree\(merged\.sessions, lifecycleTree, archivedFilter\)/)
+  assert.doesNotMatch(source, /kode-lifecycle-archived|LIFECYCLE_ARCHIVED_GROUP|lifecycleLocalId/, 'the archived pseudo-workspace is gone')
   assert.match(source, /'\/api\/kode\/session-lifecycle\?view=tree'/)
   assert.match(source, /const SESSION_LIFECYCLE_FIELDS/)
 })
