@@ -2650,7 +2650,7 @@ test('the 伙伴 page lists bots as an avatar rail and registers the kode-bot pr
   vm.runInNewContext(source.slice(source.indexOf('  // The roster as a row of avatars'), source.indexOf('  function BotProfilePopover')), scope)
   const picks = [], hovers = []
   let created = 0, hoverEnded = 0
-  const rail = scope.BotsRail({ bots: [{ id: 'b1', name: 'Kit', tagline: '审 PR' }, { id: 'b2', name: 'Rex' }], selected: 'b1', defaultBot: 'b2', unseen: { b2: 3 }, onSelect: (...args) => picks.push(args), onHover: (...args) => hovers.push(args), onHoverEnd: () => hoverEnded++, onCreate: () => created++ })
+  const rail = scope.BotsRail({ bots: [{ id: 'b1', name: 'Kit', tagline: '审 PR' }, { id: 'b2', name: 'Rex' }], selected: 'b1', unseen: { b2: 3 }, onSelect: (...args) => picks.push(args), onHover: (...args) => hovers.push(args), onHoverEnd: () => hoverEnded++, onCreate: () => created++ })
   assert.equal(rail.props['aria-label'], '我的伙伴')
   const [kit, rex, add] = rail.children
   assert.equal(kit.props['aria-pressed'], true)
@@ -2661,10 +2661,14 @@ test('the 伙伴 page lists bots as an avatar rail and registers the kode-bot pr
   kit.props.onClick({ currentTarget: 'el' }); rex.props.onClick({ currentTarget: 'el2' })
   assert.deepEqual(picks, [[null, 'el'], ['b2', 'el2']], 'clicking the open bot closes its card')
   assert.match(source, /kode-bot-popover\$\{floatingStyle \? ' is-floating' : ''\}/)
-  assert.match(source, /onMouseEnter: event => scheduleHoverOpen\(bot\.id, event\.currentTarget\)/)
+  assert.match(source, /onMouseEnter: event => scheduleHoverOpen\(row\.bot\.id, event\.currentTarget\)/)
   const rexAvatar = rex.children[1]
-  assert.ok(rexAvatar.children.some(child => child?.props?.title === '默认伙伴'))
+  assert.ok(!rexAvatar.children.some(child => child?.props?.title === '默认伙伴'), 'no default-partner star anywhere')
   assert.ok(rexAvatar.children.some(child => child?.props?.className === 'kode-bot-badge'))
+  // The UI and its logic are gone; only the generated locale dictionary may still carry the old strings.
+  const rosterCode = source.slice(source.indexOf('  // The roster as a row of avatars'), source.indexOf('  function KodeBotsPage('))
+  assert.doesNotMatch(rosterCode, /默认伙伴|设为默认|kode-bot-rail-star|default_bot|defaultBot|set_default/)
+  assert.doesNotMatch(source.slice(source.indexOf('  const BOT_CEILINGS'), source.indexOf('  function BotsRoot(')), /默认伙伴|设为默认|default_bot|set_default/)
   add.props.onClick(); assert.equal(created, 1)
 
   const c = client(undefined, undefined, { layout: { selectPanel() {} } })
@@ -2741,7 +2745,7 @@ test('a proposal parses connectors, creation binds connectors and greets, and th
   assert.match(source, /function BotConnectorsPanel/)
   assert.match(source, /function BotQuickCreateForm/)
   assert.match(source, /\['connectors', '连接器'\]/)
-  assert.match(source, /\['tasks', '看板'\]/)
+  assert.match(source, /\['automation', '自动化与看板'\]/)
 })
 
 test('the inbox gathers plans, drafted messages, tasks and runs that need the user', () => {
@@ -3184,9 +3188,9 @@ test('trimmed copy, second batch: explanations that restate the UI are gone; gui
   // Memory: a query or a scope filter with no results is a no-match, not an empty library.
   assert.match(source, /factsQuery\.trim\(\) \|\| factsScope \? '没有匹配的记忆' : '记忆库还是空的'/)
   assert.match(source, /!factsQuery\.trim\(\) && !factsScope && h\('p'/)
-  // Partners: the draft explanation follows the draft choice; the settings pointer only shows without in-place generation.
+  // Partners: the draft explanation follows the draft choice; the inline avatar picker always generates in place.
   assert.match(source, /draft\.outbound === 'draft' && h\('span', \{ className: 'kode-config-note' \}, '伙伴要发出去的消息/)
-  assert.match(source, /library\.loaded && !library\.avatars\.length && !bot/)
+  assert.match(source, /library\.loaded && !library\.avatars\.length && h\('span', \{ className: 'kode-config-note' \}/)
   // Consequence notes stay.
   assert.match(source, /运行中的远端会话会受到保护/); assert.match(chat, /不等同于当前对话上下文占用/); assert.match(source, /它的会话、伙伴空间里的文件和记忆都会保留/)
 })
@@ -3215,8 +3219,9 @@ test('sidebar session rows show a colored pending badge in place of the timestam
 })
 
 test('bot rows surface the pending badge of any bot session and jump to it', () => {
-  assert.match(source, /pending\.length > 0 && h\(PendingBadge, \{ kind: pending\[0\]\.kind, count: pending\.length, onClick: event => \{ event\.stopPropagation\(\); clearHoverTimers\(\); setHovered\(null\); openSession\(pending\[0\]\.id\) \} \}\)/)
-  assert.match(source, /h\(PendingBadge, \{ kind: statuses\.get\(row\.id\)\?\.pendingInteraction\?\.kind \}\)/)
+  assert.match(source, /row\.pending\.length > 0 && h\(PendingBadge, \{ kind: row\.pending\[0\]\.kind, count: row\.pending\.length, onClick: event => \{ event\.stopPropagation\(\); clearHoverTimers\(\); setHovered\(null\); openSession\(row\.pending\[0\]\.id\) \} \}\)/)
+  // The profile card's subtask rows carry the same waiting state as a round dot on their semantic glyph.
+  assert.match(source, /panelSymbolState\(row\.status, \{ pending: status\?\.pendingInteraction, running: status\?\.running \}\)/)
   const scope = {}
   vm.runInNewContext(`${source.slice(source.indexOf('  /** The bot\'s sessions waiting on you'), source.indexOf('  function BotsNavTrailing('))}
 const pendingBadges = { approval: {}, 'plan-review': {}, question: {} }
@@ -3288,7 +3293,7 @@ test('bot avatars and pending badges aggregate side sessions and fresh bot-home 
     },
   }
   vm.runInNewContext(`${source.slice(source.indexOf('  function useSessionStatuses('), source.indexOf('  function BotsNavTrailing('))}
-${source.slice(source.indexOf('  function botProfile('), source.indexOf('  function BotAvatarPicker('))}
+${source.slice(source.indexOf('  function botProfile('), source.indexOf('  function BotsNest('))}
 ${source.slice(source.indexOf('  const emptyLocalStatuses'), source.indexOf('  function SharedConversation('))}
 Object.assign(globalThis, { botPendingSessions, BotAvatar, LocalApprovals })`, scope)
 
@@ -3305,10 +3310,16 @@ Object.assign(globalThis, { botPendingSessions, BotAvatar, LocalApprovals })`, s
   assert.equal(scope.BotAvatar({ bot }).props.status, 'awaiting')
 
   statuses = new Map([['watch-1', { running: true }]])
+  assert.equal(scope.BotAvatar({ bot }).props.status, 'delegating', 'an idle main session with a working child wears the violet orbit')
+
+  statuses = new Map([['main', { running: true }]])
   assert.equal(scope.BotAvatar({ bot }).props.status, 'running')
 
+  // A child session finishing on its own never raises a partner badge.
   statuses = new Map([['watch-1', { completionUnread: true, running: false }]])
-  assert.equal(scope.BotAvatar({ bot }).props.status, 'done')
+  assert.equal(scope.BotAvatar({ bot }).props.status, 'idle')
+  assert.doesNotMatch(source.slice(source.indexOf('  function useSessionStatuses('), source.indexOf('  function BotsNavTrailing(')), /completionUnread/)
+  assert.doesNotMatch(source.slice(source.indexOf('  function botProfile('), source.indexOf('  function BotsNest(')), /completionUnread/)
 
   statuses = new Map([['main', { pendingInteraction: { kind: 'approval' } }]])
   assert.equal(scope.LocalApprovals({ sessionId: 'main' }), null, 'yields to DSH native ApprovalPanel when pendingInteraction is active')

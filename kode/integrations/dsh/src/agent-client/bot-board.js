@@ -80,14 +80,16 @@
     const [botFilter, setBotFilter] = useState(singleBot?.id ?? 'all')
     const [query, setQuery] = useState('')
     const [newTitle, setNewTitle] = useState('')
-    const [newBotId, setNewBotId] = useState(() => singleBot?.id ?? data.default_bot ?? data.bots[0]?.id ?? '')
+    const [newBotId, setNewBotId] = useState(() => singleBot?.id ?? data.bots[0]?.id ?? '')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
 
+    // A new task belongs to the filtered partner, else the first partner that exists. There is no default bot.
     useEffect(() => {
-      if (singleBot) { setBotFilter(singleBot.id); setNewBotId(singleBot.id) }
-      else if (!data.bots.some(row => row.id === newBotId)) setNewBotId(data.default_bot ?? data.bots[0]?.id ?? '')
-    }, [singleBot?.id, data.bots.length])
+      if (singleBot) { setBotFilter(singleBot.id); setNewBotId(singleBot.id); return }
+      if (botFilter !== 'all' && data.bots.some(row => row.id === botFilter)) { setNewBotId(botFilter); return }
+      if (!data.bots.some(row => row.id === newBotId)) setNewBotId(data.bots[0]?.id ?? '')
+    }, [singleBot?.id, botFilter, data.bots.length])
 
     const act = async body => {
       setBusy(true); setError('')

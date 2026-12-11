@@ -172,6 +172,24 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       const unsubscribe=ctx.slots.subscribe('conversation.view',install);install()
       return()=>{unsubscribe();restore()}
     })
+    // The 设置 view exists only while a partner conversation is open: the partner's main
+    // session and its child sessions share one settings page. Ordinary sessions never see the tab.
+    ctx.slots.inject('conversation.view', () => {
+      let dispose
+      const sync = () => {
+        const byId = ctx.sessions?.list?.getSnapshot?.()?.byId ?? {}
+        const current = Object.values(byId).find(row => (row?.retainedBy?.mainView ?? 0) > 0)
+        const wanted = (transport?.current ?? 'local') === 'local' && Boolean(current && botOfSession(botsSnapshot.data, current.id))
+        if (wanted === Boolean(dispose)) return
+        dispose?.(); dispose = undefined
+        if (!wanted) return
+        dispose = ctx.slots.register({ name: 'conversation.view', id: 'kode-bot-settings', order: 20, label: () => kodeT('设置'), inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, BotSessionSettingsView)
+      }
+      const unsubscribeBots = botsStore.subscribe(sync)
+      const unsubscribeSessions = ctx.sessions?.list?.subscribe?.(sync)
+      sync()
+      return () => { unsubscribeBots(); unsubscribeSessions?.(); dispose?.(); dispose = undefined }
+    })
     // Keep each native seat's injections, locale, reasoning/image children and
     // actions. This also upgrades already imported history without rewriting it.
     ctx.slots.inject('conversation.chat.node', () => {

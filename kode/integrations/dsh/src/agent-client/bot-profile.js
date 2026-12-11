@@ -87,6 +87,8 @@
   function navIcon(size = sidebarIconSize, ...children) {
     return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: navigationStrokeWidth * 24 / size, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, ...children)
   }
+  // Lucide Pin (ISC), https://lucide.dev/icons/pin — the sidebar's own stroke weight.
+  const IconPinGlyph = ({ size = sidebarIconSize } = {}) => navIcon(size, h('path', { d: 'M12 17v5' }), h('path', { d: 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v1a1 1 0 0 0 1 1 1 1 0 0 1 1 1z' }))
   const pluginMask = encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="1 1 22 22" fill="none" stroke="black" stroke-width="${navigationStrokeWidth * 22 / sidebarIconSize}" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5 M15 8V2 M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z M9 8V2"/></svg>`)
   // Lucide Timer (ISC), https://lucide.dev/icons/timer
   const automationMask = encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="${navigationStrokeOn24Grid}" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15.5" y1="13" y2="9.5"/><circle cx="12" cy="13" r="9"/></svg>`)
@@ -121,6 +123,79 @@
     for (const listener of botsCollapseListeners) listener()
   }
   function useBotsCollapsed() { return useSyncExternalStore(botsCollapseStore.subscribe, botsCollapseStore.getSnapshot) }
+  // Sidebar display style: `sections` (方案二, explicit pinned/regular sections with rich two-line
+  // cards) or `rail` (方案三, a horizontal pinned avatar rail above a compact time-ordered list).
+  const BOTS_STYLE_KEY = 'kode.dsh.botsSidebarStyle'
+  const BOTS_STYLES = ['sections', 'rail']
+  let botsSidebarStyle = (() => { try { const value = typeof localStorage !== 'undefined' ? localStorage.getItem(BOTS_STYLE_KEY) : null; return BOTS_STYLES.includes(value) ? value : 'sections' } catch { return 'sections' } })()
+  const botsStyleListeners = new Set()
+  const botsStyleStore = { subscribe: fn => { botsStyleListeners.add(fn); return () => botsStyleListeners.delete(fn) }, getSnapshot: () => botsSidebarStyle }
+  function setBotsSidebarStyle(next) {
+    botsSidebarStyle = BOTS_STYLES.includes(next) ? next : 'sections'
+    try { localStorage?.setItem(BOTS_STYLE_KEY, botsSidebarStyle) } catch { /* ignore */ }
+    for (const listener of botsStyleListeners) listener()
+  }
+  function toggleBotsSidebarStyle() { setBotsSidebarStyle(botsSidebarStyle === 'sections' ? 'rail' : 'sections') }
+  function useBotsSidebarStyle() { return useSyncExternalStore(botsStyleStore.subscribe, botsStyleStore.getSnapshot) }
+  // Pinned bots. The roster's own `pinned` field wins whenever the backend returns it;
+  // until then the sidebar keeps the choice locally so the entry works either way.
+  const BOTS_PINNED_KEY = 'kode.dsh.botsPinned'
+  let botsLocalPins = (() => { try { const value = JSON.parse(localStorage?.getItem(BOTS_PINNED_KEY) ?? '[]'); return Array.isArray(value) ? value.filter(id => typeof id === 'string') : [] } catch { return [] } })()
+  const botsPinListeners = new Set()
+  const botsPinStore = { subscribe: fn => { botsPinListeners.add(fn); return () => botsPinListeners.delete(fn) }, getSnapshot: () => botsLocalPins }
+  function setBotLocalPinned(id, pinned) {
+    const next = pinned ? [...new Set([...botsLocalPins, id])] : botsLocalPins.filter(row => row !== id)
+    if (next.length === botsLocalPins.length && next.every((row, index) => row === botsLocalPins[index])) return
+    botsLocalPins = next
+    try { localStorage?.setItem(BOTS_PINNED_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+    for (const listener of botsPinListeners) listener()
+  }
+  function useBotsLocalPins() { return useSyncExternalStore(botsPinStore.subscribe, botsPinStore.getSnapshot) }
+  function botIsPinned(bot, localPins) {
+    if (typeof bot?.pinned === 'boolean') return bot.pinned
+    return (localPins ?? botsLocalPins).includes(bot?.id)
+  }
+  /** 2A: pinning is a server action. The local pin only covers services without `set_pinned`. */
+  function setBotPinned(bot, pinned) {
+    if (!bot?.id) return
+    setBotLocalPinned(bot.id, pinned)
+    void botsCall({ action: 'set_pinned', id: bot.id, pinned })
+      .then(value => {
+        const saved = value?.bots?.find?.(row => row.id === bot.id)
+        // Once the service owns the field, the local copy must not outlive it.
+        if (typeof saved?.pinned === 'boolean') setBotLocalPinned(bot.id, false)
+        if (value?.bots) publishBots({ data: value, error: '' })
+      })
+      .catch(() => { /* An older service has no set_pinned; the local pin keeps working. */ })
+  }
+  /** Latest activity across the bot's sessions, falling back to the roster's own stamp. */
+  function botLastActiveAt(bot) {
+    const stamps = [bot?.last_active_at, bot?.updated_at, ...(bot?.sessions ?? []).map(row => row?.last_active_at ?? row?.updated_at)]
+      .map(value => Number(value)).filter(value => Number.isFinite(value) && value > 0)
+    return stamps.length ? Math.max(...stamps) : 0
+  }
+  function botShortTime(at) {
+    if (!at) return ''
+    const date = new Date(at), now = new Date()
+    const sameDay = date.toDateString() === now.toDateString()
+    if (sameDay) return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1)
+    if (date.toDateString() === yesterday.toDateString()) return kodeT('昨天')
+    return date.toLocaleDateString([], { month: 'numeric', day: 'numeric' })
+  }
+  /** One line of the most recent conversation: the server preview, else an older preview field, else the main session's title. */
+  function botLastSnippet(bot, catalogById) {
+    const preview = bot?.last_message_preview
+    if (preview && typeof preview.text === 'string' && preview.text.trim()) {
+      const text = preview.text.trim()
+      return preview.role === 'user' ? kodeT('你：{text}', { text }) : text
+    }
+    const legacy = [bot?.last_message, bot?.last_preview, bot?.preview, bot?.snippet].find(value => typeof value === 'string' && value.trim())
+    if (legacy) return legacy.trim()
+    const main = bot?.main_session_id ? catalogById?.[bot.main_session_id] : undefined
+    const title = main?.title ?? main?.projections?.values?.title ?? (bot?.sessions ?? []).find(row => row.id === bot?.main_session_id)?.title
+    return typeof title === 'string' && title.trim() ? title.trim() : (bot?.tagline ?? '')
+  }
   /** Everything waiting for you across bots: plans, drafted messages, tasks
    *  and runs that need you. */
   function inboxItems(watches) {
@@ -133,10 +208,30 @@
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
     return useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, source?.getSnapshot ?? emptyAvatarSnapshot)
   }
-  /** The bot's sessions holding a reply you have not read yet, main first.
-   *  A running turn keeps its old unread flag, so it does not count as new. */
-  function botUnreadSessionIds(bot, statuses, catalogById) {
-    return botSessionIds(bot, catalogById).filter(id => { const status = statuses?.get?.(id); return status?.completionUnread && !status.running })
+  /** Unread bot notifications, only when the roster or the notification feed
+   *  carries an explicit unread field. A child session finishing on its own
+   *  never raises a badge. */
+  function explicitUnread(value) {
+    const count = Number(value)
+    return Number.isFinite(count) && count > 0 ? count : 0
+  }
+  function botNotificationUnread(bot, watches) {
+    return Math.max(
+      explicitUnread(bot?.notification_unread),
+      explicitUnread(bot?.unread_notifications),
+      explicitUnread(watches?.notification_unread?.[bot?.id]),
+      explicitUnread(watches?.unread_notifications?.[bot?.id]),
+    )
+  }
+  /** 3A: opening a partner clears all of its unread notifications on the server. */
+  const markingRead = new Set()
+  function markBotNotificationsRead(bot) {
+    if (!bot?.id || markingRead.has(bot.id) || botNotificationUnread(bot) <= 0) return
+    markingRead.add(bot.id)
+    void botsCall({ action: 'mark_notifications_read', id: bot.id })
+      .then(value => { if (value?.bots) publishBots({ data: value, error: '' }) })
+      .catch(() => { /* The badge stays until the service confirms; the next open retries. */ })
+      .finally(() => markingRead.delete(bot.id))
   }
   /** The bot's sessions waiting on you (approval, plan review, question), main first. */
   function botSessionIds(bot, catalogById) {
@@ -157,6 +252,7 @@
   }
   function BotsNavTrailing({ wide = true, openSession } = {}) {
     const collapsed = useBotsCollapsed()
+    const style = useBotsSidebarStyle()
     const { data, error } = useBots()
     const watches = useWatches().data
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
@@ -171,10 +267,10 @@
     // Native list updates for unrelated sessions no longer rerender the nest.
     useSyncExternalStore(subscribe, () => {
       const statuses = readStatuses(), rows = readCatalog()
-      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botUnreadSessionIds(bot, statuses, rows), botPendingSessions(bot, statuses, rows)]))
+      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botNotificationUnread(bot, watches), botPendingSessions(bot, statuses, rows)]))
     })
     const statuses = readStatuses(), catalogById = readCatalog()
-    const totalUnseen = (data?.bots ?? []).reduce((sum, bot) => sum + botUnreadSessionIds(bot, statuses, catalogById).length, 0)
+    const totalUnseen = (data?.bots ?? []).reduce((sum, bot) => sum + botNotificationUnread(bot, watches), 0)
     const pending = (data?.bots ?? []).flatMap(bot => botPendingSessions(bot, statuses, catalogById))
     const pendingBadge = pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length })
     const anchor = useRef(null), [host, setHost] = useState(null)
@@ -207,16 +303,25 @@
     }, [wide])
     if (!wide) {
       return pendingBadge || (totalUnseen > 0
-        ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 个会话有新回复', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen))
+        ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen))
         : null)
     }
+    // Two lightweight icon buttons on the 伙伴 title row: create, and switch the display style.
+    const styleLabel = style === 'rail' ? '切换为分区卡片样式' : '切换为置顶头像轨样式'
     return h('span', { ref: anchor, className: 'kode-bots-trailing' },
       collapsed && pendingBadge,
-      collapsed && totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 个会话有新回复', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
-      host && createPortal(h('button', {
-        type: 'button', className: 'kode-bots-settings', title: '伙伴配置', 'aria-label': '伙伴配置',
-        onClick: event => { event.stopPropagation(); openBotsPage?.() },
-      }, '⋯'), host.entry),
+      collapsed && totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
+      host && createPortal(h('span', { className: 'kode-bots-header-actions' },
+        h('button', {
+          type: 'button', className: 'kode-bots-header-button', title: '新建伙伴', 'aria-label': '新建伙伴',
+          onClick: event => { event.stopPropagation(); openBotStart(null) },
+        }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })),
+        h('button', {
+          type: 'button', className: 'kode-bots-header-button', title: styleLabel, 'aria-label': styleLabel, 'aria-pressed': style === 'rail',
+          onClick: event => { event.stopPropagation(); toggleBotsSidebarStyle() },
+        }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+          h('rect', { x: 4, y: 4, width: 6.5, height: 6.5, rx: 1.4 }), h('rect', { x: 13.5, y: 4, width: 6.5, height: 6.5, rx: 1.4 }),
+          h('rect', { x: 4, y: 13.5, width: 6.5, height: 6.5, rx: 1.4 }), h('rect', { x: 13.5, y: 13.5, width: 6.5, height: 6.5, rx: 1.4 })))), host.entry),
       host && createPortal(h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession }), host.box))
   }
   function botBannerStyle(library, bot) {
@@ -253,9 +358,12 @@
     return useSyncExternalStore(subscribe, () => {
       const statuses = source?.getSnapshot?.(), byId = catalog?.getSnapshot?.()?.byId ?? {}
       const ids = botSessionIds(bot, byId)
+      const running = id => (byId[id]?.running ?? statuses?.get?.(id)?.running) === true
       if (ids.some(id => statuses?.get?.(id)?.pendingInteraction)) return 'awaiting'
-      if (ids.some(id => (byId[id]?.running ?? statuses?.get?.(id)?.running) === true)) return 'running'
-      if (ids.some(id => { const status = statuses?.get?.(id); return status?.completionUnread && !status.running })) return 'done'
+      if (bot?.main_session_id && running(bot.main_session_id)) return 'running'
+      // The main conversation is idle while a subtask, watch run or side
+      // session works: the violet orbit half ring.
+      if (ids.some(id => id !== bot?.main_session_id && running(id))) return 'delegating'
       return 'idle'
     })
   }
@@ -263,58 +371,20 @@
     const status = useBotAvatarStatus(bot)
     return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size, status: status ?? 'idle', preview })
   }
-  function BotAvatarPicker({ draft, bot, busy, onChange }) {
-    const library = useAvatarLibrary(), [display, setDisplay] = useBackgroundPreference(), showBackground = display !== 'off', [assetError, setAssetError] = useState('')
-    const profile = botProfile(draft), art = botArtwork(library, draft), background = art?.banner ?? art?.background
-    const banner = botBannerStyle(library, draft)
-    const bannerValue = draft.banner ?? 'auto'
-    const customColor = /^color:#[0-9a-fA-F]{6}$/.test(bannerValue) ? bannerValue.slice(6) : '#5865f2'
-    const nameplateStyle = banner?.kind === 'image'
-      ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
-      : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined
-    return h('div', { className: 'kode-field kode-bot-media-field' },
-      h('div', { className: 'kode-bot-asset-previews' },
-      h('div', { className: 'kode-bot-nameplate-preview-wrap' },
-        h('div', { className: `kode-bot-row kode-bot-nameplate-preview${banner ? ` has-banner is-${banner.kind}` : ''}`, style: nameplateStyle },
-          h('span', { className: 'kode-bot-avatar-frame' }, h(AgentAvatar, { profile, host: 'local', size: 32, preview: true })),
-          h('span', { className: 'kode-bot-meta' },
-            h('span', { className: 'kode-bot-name' }, draft.name?.trim() || '伙伴预览'),
-            h('span', { className: 'kode-bot-sub' }, banner?.kind === 'image' ? '头像配套横幅' : banner?.kind === 'gradient' ? '自定义主题背景' : '简洁背景')))),
-      h('div', { className: 'kode-avatar-preview kode-bot-scene-preview', 'data-has-background': Boolean(background && showBackground) },
-        background && showBackground ? h('img', { src: sceneUrl(background), alt: '', 'aria-hidden': true }) : h('span', null, background ? '背景显示已关闭' : draft.avatar ? '这个头像没有配套背景，可选下方主题或让 AI 生成' : '选一个带背景的头像，或在下方挑选主题背景'),
-        h('span', { className: 'kode-bot-scene-avatar' }, h(AgentAvatar, { profile, host: 'local', size: 44, preview: true })))),
-      h('div', { className: 'kode-bot-banner-picker', 'aria-label': '侧边栏背景风格' },
-        h('button', { type: 'button', className: 'kode-banner-chip', 'aria-pressed': !draft.banner || draft.banner === 'auto', disabled: busy, onClick: () => onChange({ ...draft, banner: null }) }, '跟随头像背景'),
-        h('button', { type: 'button', className: 'kode-banner-chip', 'aria-pressed': draft.banner === 'none', disabled: busy, onClick: () => onChange({ ...draft, banner: 'none' }) }, '无背景'),
-        ...BOT_BANNER_PRESETS.map(preset => h('button', {
-          type: 'button',
-          key: preset.id,
-          className: 'kode-banner-chip kode-banner-swatch',
-          'aria-pressed': draft.banner === preset.id,
-          disabled: busy,
-          title: preset.label,
-          style: { backgroundImage: preset.css },
-          onClick: () => onChange({ ...draft, banner: preset.id }),
-        }, preset.label)),
-        h('label', { className: 'kode-banner-chip kode-banner-color', title: '自定义主题色' },
-          h('input', { type: 'color', value: customColor, disabled: busy, onChange: event => onChange({ ...draft, banner: `color:${event.target.value}` }) }),
-          h('span', null, '自定义色'))),
-      h('div', { className: 'kode-bot-subhead' }, '头像'),
-      h('div', { className: 'kode-avatar-grid kode-bot-avatar-grid', 'aria-label': '伙伴头像' },
-        h('button', { type: 'button', className: 'kode-avatar-choice', 'aria-pressed': !draft.avatar, disabled: busy, onClick: () => onChange({ ...draft, avatar: null }) }, h(AgentAvatar, { profile: { ...profile, avatar: null }, host: 'local', size: 36 }), h('span', { className: 'kode-avatar-caption' }, 'Agent 图标')),
-        ...library.avatars.map(avatar => h('button', { type: 'button', key: avatar.id, className: 'kode-avatar-choice', 'aria-pressed': draft.avatar === avatar.id, disabled: busy, title: avatar.name, onClick: () => onChange({ ...draft, avatar: avatar.id }) }, h(AgentAvatar, { profile: { ...profile, avatar }, host: 'local', size: 36, preview: true }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name)))),
-        ...(!library.loaded ? [0, 1, 2].map(index => h('span', { className: 'kode-avatar-choice kode-skeleton', key: 'pending-' + index, 'aria-hidden': true }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '36' }), h('span', { className: 'kode-avatar-caption' }, h(SkeletonBar, { width: '3em' })))) : [])),
-      bot && h('div', { className: 'kode-bot-asset-actions' },
-        h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => void stageAvatarPrompt(undefined, 'local', false, null, bot).catch(error => setAssetError(error.message)) }, 'AI 生成头像与背景'),
-        draft.avatar && h(Button, { type: 'button', variant: 'ghost', disabled: busy, onClick: () => void stageAvatarPrompt(undefined, 'local', true, draft.avatar, bot).catch(error => setAssetError(error.message)) }, '只生成背景与横幅')),
-      h(Failure, { text: assetError }),
-      h('label', { className: 'kode-avatar-background-toggle' }, h('input', { type: 'checkbox', checked: showBackground, onChange: event => setDisplay(event.target.checked ? 'still' : 'off') }), '在对话里显示背景（所有会话共用这个开关）'),
-      !library.loaded && h(LoadingStatus, { label: '正在读取头像' }),
-      library.loaded && !library.avatars.length && !bot && h('span', { className: 'kode-config-note' }, '还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。'),
-      h(Failure, { text: library.error }))
+  /** The session currently shown in the conversation view, when the catalog reports one. */
+  function useCurrentSessionId() {
+    const catalog = avatarContext?.sessions?.list
+    return useSyncExternalStore(catalog?.subscribe ?? emptyAvatarSubscribe, () => {
+      const byId = catalog?.getSnapshot?.()?.byId ?? {}
+      for (const [id, row] of Object.entries(byId)) if ((row?.retainedBy?.mainView ?? 0) > 0) return id
+      return undefined
+    })
   }
   function BotsNest({ collapsed, data, error, watches, statuses, catalogById, openSession }) {
     const library = useAvatarLibrary(Boolean(data?.bots?.some(bot => bot.avatar)))
+    const style = useBotsSidebarStyle()
+    const localPins = useBotsLocalPins()
+    const currentSessionId = useCurrentSessionId()
     const [hovered, setHovered] = useState(null)
     const [hoverBusy, setHoverBusy] = useState(false)
     const openTimer = useRef(null), closeTimer = useRef(null), listRoot = useRef(null)
@@ -324,6 +394,9 @@
     }
     useEffect(() => () => clearHoverTimers(), [])
     useEffect(() => { if (collapsed) { clearHoverTimers(); setHovered(null) } }, [collapsed])
+    // 3A: switching to a partner's main conversation or one of its child sessions clears its notifications.
+    const currentBot = currentSessionId ? (data?.bots ?? []).find(row => row.main_session_id === currentSessionId || (row.sessions ?? []).some(item => item.id === currentSessionId)) : undefined
+    useEffect(() => { if (currentBot) markBotNotificationsRead(currentBot) }, [currentBot?.id, currentBot?.notification_unread])
     useEffect(() => {
       if (collapsed || !data || !listRoot.current || typeof markDshStartup !== 'function') return
       markDshStartup('partners-rendered', `count=${data.bots.length}`)
@@ -377,6 +450,7 @@
     const hoveredBot = hovered && data.bots.find(row => row.id === hovered.id)
     const openHoverChat = async target => {
       clearHoverTimers(); setHovered(null)
+      markBotNotificationsRead(target)
       if (target.main_session_id) { await openSession(target.main_session_id); return }
       if (hoverBusy) return
       setHoverBusy(true)
@@ -394,36 +468,88 @@
       openBotsPage?.()
       window.dispatchEvent(new CustomEvent(eventName))
     }
-    return h('div', { ref: listRoot, className: 'kode-bots-list', onClick: event => event.stopPropagation() },
-      ...data.bots.map(bot => {
-        const main = bot.main_session_id
-        // Subtasks, watch runs and other sessions live in the session panel, not here.
-        const unread = botUnreadSessionIds(bot, statuses, catalogById), pending = botPendingSessions(bot, statuses, catalogById)
-        const banner = botBannerStyle(library, bot)
-        const bannerStyle = banner?.kind === 'image'
+    const openBot = bot => { clearHoverTimers(); setHovered(null); markBotNotificationsRead(bot); if (bot.main_session_id) openSession(bot.main_session_id); else start(bot) }
+    const rows = data.bots.map(bot => {
+      const main = bot.main_session_id
+      const pending = botPendingSessions(bot, statuses, catalogById)
+      const banner = botBannerStyle(library, bot)
+      return {
+        bot, main, pending, banner,
+        bannerStyle: banner?.kind === 'image'
           ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
-          : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined
-        const isBusy = watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status))
-        return h('div', { key: bot.id, className: 'kode-bot-line' }, h('button', {
-          type: 'button',
-          className: `kode-bot-row kode-bot-item${banner ? ` has-banner is-${banner.kind}` : ''}`,
-          style: bannerStyle,
-          'aria-label': bot.name,
-          onMouseEnter: event => scheduleHoverOpen(bot.id, event.currentTarget),
-          onMouseLeave: scheduleHoverClose,
-          onClick: () => { clearHoverTimers(); setHovered(null); if (main) openSession(main); else start(bot) },
-        },
-          h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot, size: 32 })),
-          h('span', { className: 'kode-bot-meta' },
-            h('span', { className: 'kode-bot-name' }, bot.name),
-            (bot.tagline || bot.agent || !main) && h('span', { className: 'kode-bot-sub' }, bot.tagline || (!main ? '点击开始对话' : bot.agent))),
-          data.default_bot === bot.id && h('span', { className: 'kode-bot-tag' }, '默认'),
+          : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined,
+        pinned: botIsPinned(bot, localPins),
+        // Only an explicit unread notification field raises a badge; a child session
+        // finishing on its own must stay silent.
+        unread: botNotificationUnread(bot, watches),
+        time: botShortTime(botLastActiveAt(bot)),
+        snippet: botLastSnippet(bot, catalogById),
+        selected: Boolean(currentSessionId) && (main === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId)),
+        busy: Boolean(watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status))),
+      }
+    })
+    const byActivity = (a, b) => botLastActiveAt(b.bot) - botLastActiveAt(a.bot)
+    // 2A: the service already orders the roster (pinned by `pinned_at`, then by `last_active_at`).
+    // Only a service without those fields falls back to the local ordering.
+    const serverOrdered = data.bots.some(bot => bot?.pinned_at != null || Number.isFinite(Number(bot?.last_active_at)))
+    const ordered = serverOrdered ? rows : [...rows].sort(byActivity)
+    const pinnedRows = ordered.filter(row => row.pinned)
+    const regularRows = ordered.filter(row => !row.pinned)
+    const pinButton = row => h('button', {
+      type: 'button',
+      className: `kode-bot-pin${row.pinned ? ' is-active' : ''}`,
+      title: row.pinned ? '取消置顶' : '置顶此伙伴',
+      'aria-label': row.pinned ? kodeT('取消置顶 {name}', { name: row.bot.name }) : kodeT('置顶 {name}', { name: row.bot.name }),
+      'aria-pressed': row.pinned,
+      onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); setBotPinned(row.bot, !row.pinned) },
+    }, h(IconPinGlyph, { size: 13 }))
+    const card = (row, avatarSize) => h('div', { key: row.bot.id, className: 'kode-bot-line' }, h('button', {
+      type: 'button',
+      className: `kode-bot-row kode-bot-item${row.banner ? ` has-banner is-${row.banner.kind}` : ''}${row.pinned ? ' is-pinned' : ''}${row.selected ? ' is-selected' : ''}`,
+      style: row.bannerStyle,
+      'aria-label': row.bot.name,
+      'aria-current': row.selected ? 'page' : undefined,
+      onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
+      onMouseLeave: scheduleHoverClose,
+      onClick: () => openBot(row.bot),
+    },
+      h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: avatarSize })),
+      h('span', { className: 'kode-bot-meta' },
+        h('span', { className: 'kode-bot-meta-top' },
+          h('span', { className: 'kode-bot-name' }, row.bot.name),
+          h('span', { className: 'kode-bot-meta-trailing' },
+            row.time && h('span', { className: 'kode-bot-time' }, row.time),
+            pinButton(row))),
+        h('span', { className: 'kode-bot-meta-bottom' },
+          h('span', { className: 'kode-bot-sub' }, row.snippet || (!row.main ? '点击开始对话' : row.bot.agent ?? '')),
           // Waiting on you outranks unread: click goes straight to the session holding the prompt.
-          pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(pending[0].id) } }),
-          unread.length > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 个会话有新回复', { n: unread.length }), onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(unread[0]) } }, unread.length > 99 ? '99+' : unread.length),
-          isBusy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })))
-      }),
-      h('button', { type: 'button', className: 'kode-bot-row kode-bot-new', onClick: () => start(null) }, h('span', { className: 'kode-bot-avatar' }, h(IconPlusOutlineRegular, { size: 12 })), h('span', { className: 'kode-bot-name' }, data.bots.length ? '新建伙伴' : '创建第一个伙伴')),
+          row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }),
+          row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
+          row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })))))
+    const railItem = row => h('div', {
+      key: row.bot.id,
+      className: `kode-bot-rail-item${row.selected ? ' is-selected' : ''}`,
+      title: [row.bot.name, row.time, row.snippet].filter(Boolean).join(' · '),
+      onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
+      onMouseLeave: scheduleHoverClose,
+    },
+      h('button', { type: 'button', className: 'kode-bot-rail-open', 'aria-label': row.bot.name, 'aria-current': row.selected ? 'page' : undefined, onClick: () => openBot(row.bot) },
+        h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 36 })),
+        row.unread > 0 && h('span', { className: 'kode-bot-badge' }, row.unread > 99 ? '99+' : row.unread),
+        h('span', { className: 'kode-bot-rail-name' }, row.bot.name)),
+      pinButton(row))
+    const groupLabel = (text, count) => h('div', { className: 'kode-bot-group-label' }, h('span', null, kodeT('{label} · {n}', { label: text, n: count })))
+    const body = style === 'rail'
+      ? [
+        pinnedRows.length > 0 && h('div', { key: 'rail', className: 'kode-bot-pin-rail', role: 'toolbar', 'aria-label': '已置顶伙伴快捷轨' }, ...pinnedRows.map(railItem)),
+        ...(regularRows.length ? regularRows : pinnedRows).map(row => card(row, 26)),
+      ]
+      : [
+        pinnedRows.length > 0 && h(React.Fragment, { key: 'pinned' }, groupLabel('已置顶', pinnedRows.length), ...pinnedRows.map(row => card(row, 32))),
+        regularRows.length > 0 && h(React.Fragment, { key: 'regular' }, groupLabel(pinnedRows.length ? '其他伙伴' : '全部伙伴', regularRows.length), ...regularRows.map(row => card(row, 32))),
+      ]
+    return h('div', { ref: listRoot, className: `kode-bots-list is-${style}`, onClick: event => event.stopPropagation() },
+      ...body,
       hoveredBot && typeof BotProfilePopover === 'function' && typeof document !== 'undefined' && document.body && createPortal(h(BotProfilePopover, {
         bot: hoveredBot,
         data,
@@ -682,26 +808,130 @@
       h('div', { className: 'kode-settings-footer' }, saved && h('span', { className: 'kode-secondary', role: 'status' }, '已保存'), h(Button, { variant: 'primary', disabled: busy, onClick: () => void save() }, '保存')),
       h(Failure, { text: error }))
   }
-  const BOT_SETTINGS_TABS = [['profile', '资料'], ['persona', '角色说明'], ['connectors', '连接器'], ['tasks', '看板'], ['watches', '关注与定时'], ['skills', '技能'], ['run', '运行方式'], ['advanced', '高级']]
   const BOT_OUTBOUND = [{ value: 'direct', label: '直接发送' }, { value: 'draft', label: '先起草，我确认后再发' }]
-  // A bot's settings take over the whole 伙伴 page: sections on the left.
-  function BotSettingsPage({ bot, data, initialTab = 'profile', ui, onClose, onDeleted }) {
-    const [tab, setTab] = useState(initialTab), [draft, setDraft] = useState(() => ({ ...bot })), [busy, setBusy] = useState(false), [error, setError] = useState('')
-    useEffect(() => { setDraft({ ...bot }); setTab(initialTab) }, [bot.id, initialTab])
-    const editable = ['profile', 'persona', 'run'].includes(tab)
+  // Horizontal segments; 头像、背景与资料卡横幅 lives in its own 个性化设置 section.
+  const BOT_SETTINGS_TABS = [['identity', '身份与人设'], ['appearance', '个性化设置'], ['runtime', '运行与权限'], ['connectors', '连接器'], ['automation', '自动化与看板'], ['skills', '技能与高级']]
+  const BOT_SETTINGS_TAB_IDS = { profile: 'identity', persona: 'identity', run: 'runtime', tasks: 'automation', watches: 'automation', advanced: 'skills' }
+  const MAIN_MISMATCHES = [
+    ['main_agent_mismatch', '主对话还在用旧的 Agent'],
+    ['main_model_mismatch', '主对话还在用旧的模型'],
+    ['main_workspace_mismatch', '主对话的工作区与伙伴设置不一致'],
+    ['main_prompt_mismatch', '主对话还没收到最新的角色与连接器说明'],
+  ]
+  /** Inline 头像 + 对话背景 picker: choosing an avatar switches the bot's avatar
+   *  and its linked conversation background immediately, with no dialog. */
+  function BotAppearanceInline({ bot, draft, busy, onChange }) {
+    const library = useAvatarLibrary(), [display, setDisplay] = useBackgroundPreference(), [error, setError] = useState(''), [saving, setSaving] = useState('')
+    const picker = useRef(null)
+    const profile = botProfile(draft)
+    const selected = botArtwork(library, draft)
+    const still = localArtworkUrl(selected?.background), video = localArtworkUrl(selected?.backgroundVideo)
+    const mode = display === 'motion' && !video ? 'still' : display
+    const choose = avatarId => {
+      if (busy || saving) return
+      setError(''); setSaving('avatar')
+      onChange({ avatar: avatarId ?? null })
+        .catch(failure => setError(failure.message))
+        .finally(() => setSaving(''))
+    }
+    const importVideo = event => {
+      const file = event.currentTarget.files?.[0]
+      event.currentTarget.value = ''
+      if (!file || !selected) return
+      if (!/\.mp4$/i.test(file.name) || file.size === 0 || file.size > 100 * 1024 * 1024) { setError('请选择 100 MB 以内的 MP4 视频。'); return }
+      setError(''); setSaving('video')
+      void fetchHost(`/api/kode/avatars/background?avatar=${encodeURIComponent(selected.id)}`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'video/mp4' }, body: file }, 'local')
+        .then(async response => { if (!response.ok) throw new Error((await parseHostJson(response)).error ?? '无法保存背景视频。'); await loadAvatars(true); setDisplay('motion') })
+        .catch(failure => setError(failure.message))
+        .finally(() => setSaving(''))
+    }
+    const generate = backgroundOnly => {
+      setError(''); setSaving('generate')
+      void stageAvatarPrompt(undefined, 'local', backgroundOnly, selected?.id, bot)
+        .catch(failure => setError(failure.message))
+        .finally(() => setSaving(''))
+    }
+    const working = Boolean(busy || saving)
+    return h('div', { className: 'kode-avatar-editor kode-bot-appearance-inline' },
+      h('div', { className: 'kode-avatar-content' },
+        h('div', { className: 'kode-avatar-preview-identity' },
+          h(AgentAvatar, { profile: selected ? { ...profile, avatar: selected } : profile, host: 'local', size: 48, preview: true }),
+          h('span', { className: 'kode-avatar-preview-name' }, h('span', null, selected?.name ?? 'Agent 图标')),
+          h(SettingsTag, { tone: video ? 'info' : 'kind' }, video ? '动态背景' : still ? '静态背景' : '无配套背景')),
+        h('div', { className: 'kode-avatar-preview', role: 'img', 'aria-label': kodeT('{name} 的对话背景预览', { name: selected?.name ?? 'Agent 图标' }), 'data-has-background': Boolean(mode !== 'off' && (still || video)) },
+          mode !== 'off' && video ? h(BackgroundVideo, { key: video, src: video, poster: still, animate: mode === 'motion' })
+            : mode !== 'off' && still ? h('img', { src: still, alt: '', 'aria-hidden': true })
+              : h('span', null, mode === 'off' ? '背景显示已关闭' : '此头像暂无配套背景')),
+        h('div', { className: 'kode-background-controls' },
+          h('div', { className: 'kode-background-mode', role: 'group', 'aria-label': '背景显示模式' },
+            ...[['off', '关闭'], ['still', '静态'], ['motion', '动态']].map(([id, label]) =>
+              h('button', { key: id, type: 'button', 'aria-pressed': mode === id, disabled: working || (id === 'motion' && !video), onClick: () => setDisplay(id) }, label))),
+          selected && h(Button, { type: 'button', variant: 'outline', disabled: working, onClick: () => picker.current?.click(), title: 'H.264 MP4，最大 100 MB' }, video ? '替换视频' : '导入视频'),
+          h('input', { ref: picker, type: 'file', hidden: true, accept: 'video/mp4,.mp4', onChange: importVideo })),
+        h('div', { className: 'kode-avatar-grid kode-bot-avatar-grid', 'aria-label': '伙伴头像与配套背景' },
+          h('button', { type: 'button', className: 'kode-avatar-choice', 'aria-pressed': !draft.avatar, disabled: working, onClick: () => choose(null) },
+            h(AgentAvatar, { profile: { ...profile, avatar: null }, host: 'local', size: 36 }), h('span', { className: 'kode-avatar-caption' }, 'Agent 图标')),
+          ...library.avatars.map(avatar => h('button', { type: 'button', key: avatar.id, className: 'kode-avatar-choice', 'aria-pressed': draft.avatar === avatar.id, disabled: working, title: avatar.name, onClick: () => choose(avatar.id) },
+            h(AgentAvatar, { profile: { ...profile, avatar }, host: 'local', size: 36, preview: true }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name)))),
+          ...(!library.loaded ? [0, 1, 2].map(index => h('span', { className: 'kode-avatar-choice kode-skeleton', key: 'pending-' + index, 'aria-hidden': true }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '36' }), h('span', { className: 'kode-avatar-caption' }, h(SkeletonBar, { width: '3em' })))) : [])),
+        h('div', { className: 'kode-avatar-actions' },
+          h(Button, { variant: 'outline', disabled: working, onClick: () => generate(false) }, h(IconPlusOutlineRegular, { size: 16 }), '创建头像与背景'),
+          selected && h(Button, { variant: 'ghost', disabled: working, onClick: () => generate(true) }, '生成背景'),
+          h(Button, { variant: 'ghost', disabled: working, onClick: () => void loadAvatars(true) }, '刷新')),
+        !library.loaded && h(LoadingStatus, { label: '正在读取头像' }),
+        library.loaded && !library.avatars.length && h('span', { className: 'kode-config-note' }, '还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。'),
+        h(Failure, { text: error || library.error })))
+  }
+  /** 资料卡横幅: only the right-hand profile card and the hover nameplate. */
+  function BotBannerCard({ draft, busy, onChange }) {
+    const bannerValue = draft.banner ?? 'auto'
+    const customColor = /^color:#[0-9a-fA-F]{6}$/.test(bannerValue) ? bannerValue.slice(6) : '#7c3aed'
+    return h('section', { className: 'kode-bot-pane-card' },
+      h('h4', null, '资料卡横幅（Banner）'),
+      h('span', { className: 'kode-secondary' }, '只作用于右侧资料卡与悬浮名片的顶部横幅，不改变对话背景。'),
+      h('div', { className: 'kode-bot-banner-picker', 'aria-label': '资料卡横幅风格' },
+        h('button', { type: 'button', className: 'kode-banner-chip', 'aria-pressed': bannerValue === 'auto', disabled: busy, onClick: () => onChange({ ...draft, banner: null }) }, '跟随头像背景'),
+        h('button', { type: 'button', className: 'kode-banner-chip', 'aria-pressed': bannerValue === 'none', disabled: busy, onClick: () => onChange({ ...draft, banner: 'none' }) }, '无横幅'),
+        ...BOT_BANNER_PRESETS.map(preset => h('button', {
+          type: 'button', key: preset.id, className: 'kode-banner-chip kode-banner-swatch', 'aria-pressed': bannerValue === preset.id,
+          disabled: busy, title: preset.label, style: { backgroundImage: preset.css }, onClick: () => onChange({ ...draft, banner: preset.id }),
+        }, preset.label)),
+        h('label', { className: 'kode-banner-chip kode-banner-color', title: '自定义资料卡横幅颜色' },
+          h('input', { type: 'color', value: customColor, disabled: busy, onChange: event => onChange({ ...draft, banner: `color:${event.target.value}` }) }),
+          h('span', null, '自定义色'))))
+  }
+  // A bot's settings take over the whole 伙伴 page, or the conversation's 设置 view.
+  function BotSettingsPage({ bot, data, initialTab = 'identity', ui, onClose, onDeleted, embedded = false }) {    const requestedTab = BOT_SETTINGS_TAB_IDS[initialTab] ?? initialTab
+    const [tab, setTab] = useState(BOT_SETTINGS_TABS.some(([id]) => id === requestedTab) ? requestedTab : 'identity')
+    const [draft, setDraft] = useState(() => ({ ...bot })), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('')
+    useEffect(() => { setDraft({ ...bot }) }, [bot.id])
+    useEffect(() => { setTab(BOT_SETTINGS_TABS.some(([id]) => id === requestedTab) ? requestedTab : 'identity') }, [bot.id, requestedTab])
+    const editable = ['identity', 'appearance', 'runtime'].includes(tab)
     const openTasks = (useWatches().data?.tasks ?? []).filter(task => task.bot === bot.id && task.kind === 'task' && !task.closed).length
     const activeConnectors = (bot.connectors ?? []).filter(row => row.enabled !== false).length
     const dirty = ['name', 'tagline', 'avatar', 'banner', 'persona', 'tone', 'tone_note', 'backend_key', 'model', 'permission_ceiling', 'default_cwd', 'outbound'].some(key => (draft[key] ?? null) !== (bot[key] ?? null))
     const run = async (body, close = false) => {
       setBusy(true); setError('')
-      try { const value = await botsCall(body); if (Array.isArray(value.bots)) publishBots({ data: value, error: '' }); if (close) onClose(); return value }
+      try { const value = await botsCall(body); if (Array.isArray(value.bots)) publishBots({ data: value, error: '' }); if (close) onClose?.(); return value }
       catch (failure) { setError(failure.message) } finally { setBusy(false) }
     }
-    // Skills change on their own; saving the profile keeps the latest ones.
-    const needsAgentSync = tab === 'run' && bot.main_agent_mismatch
+    const mismatches = MAIN_MISMATCHES.filter(([key]) => bot[key])
+    const needsAgentSync = tab === 'runtime' && mismatches.length > 0
+    const workspaceChanged = (draft.default_cwd ?? null) !== (bot.default_cwd ?? null)
     const save = async () => {
       const next = await run({ action: 'upsert', bot: { ...storedBotFields(draft), skills: bot.skills ?? [] } })
       if (next && bot.main_session_id) await directory(bot.main_session_id, 'local').load(true)
+      if (next && workspaceChanged && bot.main_session_id) {
+        setNotice('默认工作区已改。主对话仍在旧目录，如需在新目录继续请点「在新工作区重开对话」。')
+      }
+    }
+    const syncMain = async () => {
+      const next = await run({ action: 'sync_main', id: bot.id, session_id: bot.main_session_id ?? undefined })
+      if (next) { setNotice('已把最新配置同步到主对话。'); if (bot.main_session_id) await directory(bot.main_session_id, 'local').load(true) }
+    }
+    const reopenFresh = async () => {
+      const result = await run({ action: 'greet', id: bot.id, fresh: true, force: true, idempotency_key: `bot-greet-fresh-${bot.id}-${Date.now()}` })
+      if (result?.sessionId) { void refreshBots(); await ui?.()?.openSession(result.sessionId) }
     }
     const set = patch => setDraft({ ...draft, ...patch })
     const field = (label, key, props = {}) => h('label', { className: 'kode-field' }, h('span', null, label), h(props.rows ? 'textarea' : 'input', { value: draft[key] ?? '', disabled: busy, onChange: event => set({ [key]: event.target.value }), ...props }))
@@ -709,64 +939,79 @@
     if (draft.backend_key && !agents.some(agent => agent.value === draft.backend_key)) agents.push({ value: draft.backend_key, label: kodeT('{name}（此电脑不可用）', { name: draft.backend_key }) })
     const places = [{ value: '', label: kodeT('伙伴自己的空间（{name}）', { name: bot.home ?? `${data.root}/${bot.id}` }) }, ...data.workspaces.map(row => ({ value: row.path, label: row.title }))]
     if (draft.default_cwd && !places.some(row => row.value === draft.default_cwd)) places.push({ value: draft.default_cwd, label: draft.default_cwd })
-    const body = tab === 'profile' ? h('div', { className: 'kode-bot-pane-columns' },
-      h('section', { className: 'kode-bot-pane-card' },
-        h('h4', null, '基本资料'),
-        field('名字', 'name', { maxLength: 80, required: true }),
-        field('一句话简介', 'tagline', { maxLength: 120, placeholder: '显示在头像卡和侧栏，例如：逐条审 PR，指出风险' }),
-        h('div', { className: 'kode-field' },
-          h('span', null, '语气风格（告别“人机味”）'),
-          h(BotTonePicker, { tone: draft.tone ?? 'colleague', toneNote: draft.tone_note ?? '', presets: data.tone_presets, disabled: busy, onChange: next => set(next) })),
-        field('角色说明（摘要显示在资料卡上）', 'persona', { rows: 6, placeholder: '这个伙伴负责什么、按什么标准做事、什么时候问你' })),
-      h('section', { className: 'kode-bot-pane-card kode-bot-pane-media' },
-        h('h4', null, '头像与背景'),
-        h(BotAvatarPicker, { bot, draft: { ...draft, agent_type: data.agents.find(agent => agent.backend_key === draft.backend_key)?.type ?? draft.agent_type }, busy, onChange: next => set({ avatar: next.avatar, banner: next.banner }) })))
-      : tab === 'persona' ? h('section', { className: 'kode-bot-pane-card' },
-        h('h4', null, '语气风格与角色说明'),
-        h('span', { className: 'kode-secondary' }, '改完后下次新对话或点「重新打招呼」生效。'),
-        h(BotTonePicker, { tone: draft.tone ?? 'colleague', toneNote: draft.tone_note ?? '', presets: data.tone_presets, disabled: busy, onChange: next => set(next) }),
-        field('角色说明', 'persona', { rows: 14, placeholder: '这个伙伴负责什么、按什么标准做事、什么时候问你' }))
-      : tab === 'run' ? h('div', { className: 'kode-bot-run-form' },
+    const appearanceDraft = { ...draft, agent_type: data.agents.find(agent => agent.backend_key === draft.backend_key)?.type ?? draft.agent_type }
+    const body = tab === 'identity' ? h('section', { className: 'kode-bot-pane-card' },
+      h('h4', null, '名称、语气风格与职责说明'),
+      field('名字', 'name', { maxLength: 80, required: true }),
+      field('一句话定位', 'tagline', { maxLength: 120, placeholder: '显示在头像卡和侧栏，例如：逐条审 PR，指出风险' }),
+      h('div', { className: 'kode-field' },
+        h('span', null, '语气风格（告别“人机味”）'),
+        h(BotTonePicker, { tone: draft.tone ?? 'colleague', toneNote: draft.tone_note ?? '', presets: data.tone_presets, disabled: busy, onChange: next => set(next) })),
+      field('角色说明（摘要显示在资料卡上）', 'persona', { rows: 8, placeholder: '这个伙伴负责什么、按什么标准做事、什么时候问你' }))
+      : tab === 'appearance' ? h(React.Fragment, null,
+        h('section', { className: 'kode-bot-pane-card kode-bot-pane-media' },
+          h('h4', null, '头像与对话背景'),
+          h('span', { className: 'kode-secondary' }, '点一个头像就立即切换伙伴头像与配套对话背景；对话背景的关闭 / 静态 / 动态三态对所有会话共用。'),
+          h(BotAppearanceInline, { bot, draft: appearanceDraft, busy, onChange: async next => { set(next); await run({ action: 'upsert', bot: { ...storedBotFields({ ...draft, ...next }), skills: bot.skills ?? [] } }) } })),
+        h(BotBannerCard, { draft, busy, onChange: next => set({ banner: next.banner }) }))
+      : tab === 'runtime' ? h('div', { className: 'kode-bot-run-form' },
         h(SelectField, { label: 'Agent', value: draft.backend_key, options: agents, disabled: busy, onChange: value => set({ backend_key: value, model: null }) }),
         h(BotModelPicker, { profileId: data.agents.find(agent => agent.backend_key === draft.backend_key)?.profile_id, model: draft.model, disabled: busy, onChange: value => set({ model: value || null }) }),
-        (needsAgentSync || draft.backend_key !== bot.backend_key) && h('span', { className: 'kode-config-note' }, '保存后，伙伴会在原对话里使用所选 Agent 和模型继续。'),
         h(SelectField, { label: '权限上限', value: draft.permission_ceiling, options: BOT_CEILINGS, disabled: busy, onChange: value => set({ permission_ceiling: value }) }),
         h(SelectField, { label: '默认工作区', value: draft.default_cwd ?? '', options: places, disabled: busy, onChange: value => set({ default_cwd: value || null }) }),
         h(SelectField, { label: '对外消息（企业微信等）', value: draft.outbound ?? 'direct', options: BOT_OUTBOUND, disabled: busy, onChange: value => set({ outbound: value === 'direct' ? null : value }) }),
-        draft.outbound === 'draft' && h('span', { className: 'kode-config-note' }, '伙伴要发出去的消息会先放进伙伴页的「待你处理」，你改好、点发送才会发出。'))
+        draft.outbound === 'draft' && h('span', { className: 'kode-config-note' }, '伙伴要发出去的消息会先放进伙伴页的「待你处理」，你改好、点发送才会发出。'),
+        mismatches.length > 0 && h('div', { className: 'kode-bot-sync-notice', role: 'status' },
+          h('strong', null, '主对话还没跟上这些设置'),
+          h('ul', null, ...mismatches.map(([key, label]) => h('li', { key }, label))),
+          bot.main_session_id
+            ? h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => void syncMain() }, '一键同步到主对话')
+            : h('span', { className: 'kode-secondary' }, '这个伙伴还没有主对话，开始一次对话即可。')),
+        workspaceChanged && bot.main_session_id && h('div', { className: 'kode-bot-sync-notice', role: 'status' },
+          h('strong', null, '默认工作区已改'),
+          h('span', { className: 'kode-secondary' }, '保存后主对话仍留在原目录；要换到新目录请重开对话。'),
+          h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void reopenFresh() }, '在新工作区重开对话')))
       : tab === 'connectors' ? h(BotConnectorsPanel, { bot, data })
-      : tab === 'tasks' ? h(BotsKanbanBoard, { data, ui, singleBot: bot })
-      : tab === 'skills' ? h(BotSkillsPanel, { bot })
-      : tab === 'watches' ? h(BotWatches, { bot, workspaces: data.workspaces, ui, routines: data.routines ?? [], onOpenConnectors: () => setTab('connectors') })
+      : tab === 'automation' ? h(React.Fragment, null,
+        h(BotsKanbanBoard, { data, ui, singleBot: bot }),
+        h(BotWatches, { bot, workspaces: data.workspaces, ui, routines: data.routines ?? [], onOpenConnectors: () => setTab('connectors') }))
       : h('div', { className: 'kode-bot-advanced' },
+        h(BotSkillsPanel, { bot }),
         h('p', { className: 'kode-secondary' }, kodeT('记忆范围 bot:{id}', { id: bot.id })),
         h('p', { className: 'kode-secondary' }, kodeT('伙伴空间 {home}', { home: bot.home ?? '—' })),
         h('div', { className: 'kode-bot-actions' },
-          data.default_bot !== bot.id && h(Button, { disabled: busy, onClick: () => void run({ action: 'set_default', id: bot.id }) }, '设为默认伙伴'),
           h(Button, {
             disabled: busy || !bot.agent,
             onClick: async () => {
               const result = await run({ action: 'greet', id: bot.id, force: true, idempotency_key: `bot-greet-retry-${bot.id}-${Date.now()}` })
-              if (result?.sessionId) { void refreshBots(); await ui()?.openSession(result.sessionId) }
+              if (result?.sessionId) { void refreshBots(); await ui?.()?.openSession(result.sessionId) }
             },
           }, '重新打招呼'),
           bot.main_session_id && h(Button, { disabled: busy, onClick: () => void run({ action: 'forget', id: bot.id }) }, '下次开始新对话')),
         h('div', { className: 'kode-bot-danger' },
           h('span', null, h('strong', null, '删除伙伴'), h('span', { className: 'kode-secondary' }, '它的会话、伙伴空间里的文件和记忆都会保留。')),
-          h(Button, { variant: 'outline', disabled: busy, onClick: async () => { if (confirm(kodeT('删除「{name}」？', { name: bot.name })) && await run({ action: 'delete', id: bot.id })) { onDeleted?.(); onClose() } } }, '删除')))
-    const leave = () => { if (!dirty || confirm('有未保存的修改，确定离开？')) onClose() }
-    return h('div', { className: 'kode-bot-settings' },
-      h('header', { className: 'kode-bot-settings-head' },
+          h(Button, { variant: 'outline', disabled: busy, onClick: async () => { if (confirm(kodeT('删除「{name}」？', { name: bot.name })) && await run({ action: 'delete', id: bot.id })) { onDeleted?.(); onClose?.() } } }, '删除')))
+    const leave = () => { if (!dirty || confirm('有未保存的修改，确定离开？')) onClose?.() }
+    return h('div', { className: `kode-bot-settings${embedded ? ' is-embedded' : ''}` },
+      !embedded && h('header', { className: 'kode-bot-settings-head' },
         h(Button, { variant: 'ghost', size: 'sm', onClick: leave }, '‹ 伙伴'),
         h(BotAvatar, { bot: draft, size: 32 }),
         h('h2', null, bot.name, h('span', { className: 'kode-secondary' }, ' · 伙伴设置'))),
       h('div', { className: 'kode-bot-settings-body' },
-        h('nav', { className: 'kode-bot-settings-nav', 'aria-label': '设置分类' }, ...BOT_SETTINGS_TABS.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': tab === id ? 'page' : undefined, onClick: () => setTab(id) }, label, id === 'skills' && bot.skills?.length ? h('span', { className: 'kode-bot-nav-count' }, bot.skills.length) : id === 'tasks' && openTasks ? h('span', { className: 'kode-bot-nav-count' }, openTasks) : id === 'connectors' && activeConnectors ? h('span', { className: 'kode-bot-nav-count' }, activeConnectors) : null))),
-        h('div', { className: 'kode-bot-settings-pane' }, body, h(Failure, { text: error }))),
+        h('nav', { className: 'kode-bot-settings-nav', 'aria-label': '设置分类' }, ...BOT_SETTINGS_TABS.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': tab === id ? 'page' : undefined, onClick: () => setTab(id) }, label, id === 'skills' && bot.skills?.length ? h('span', { className: 'kode-bot-nav-count' }, bot.skills.length) : id === 'automation' && openTasks ? h('span', { className: 'kode-bot-nav-count' }, openTasks) : id === 'connectors' && activeConnectors ? h('span', { className: 'kode-bot-nav-count' }, activeConnectors) : null))),
+        h('div', { className: 'kode-bot-settings-pane' }, body, notice && h('p', { className: 'kode-config-note', role: 'status' }, notice), h(Failure, { text: error }))),
       editable && h('footer', { className: 'kode-bot-settings-foot' },
         dirty && h('span', { className: 'kode-secondary' }, '有未保存的修改'),
         h(Button, { variant: 'outline', disabled: busy || !dirty, onClick: () => setDraft({ ...bot }) }, '撤销修改'),
         h(Button, { variant: 'primary', disabled: busy || (!dirty && !needsAgentSync) || !draft.name?.trim() || !draft.backend_key, onClick: () => void save() }, busy ? '保存中…' : needsAgentSync && !dirty ? '同步到原对话' : '保存')))
+  }
+  /** The in-conversation 设置 view: a partner's main session and its children edit one shared settings page. */
+  function BotSessionSettingsView({ sessionId }) {
+    const { data, error } = useBots()
+    const bot = botOfSession(data, sessionId)
+    if (!bot) return error ? h('div', { className: 'kode-bot-settings-view' }, h(Failure, { text: error })) : null
+    return h('div', { className: 'kode-bot-settings-view' },
+      h(BotSettingsPage, { key: bot.id, bot, data, embedded: true, ui: () => avatarContext?.get?.('uiWorkspace') }))
   }
   // Where bots without a chosen workspace keep their own folder.
   function BotsRoot({ data, busy, act }) {

@@ -252,10 +252,23 @@
     if (status?.running ?? row.running) return 'ongoing'
     if (status?.completionUnread ?? row.completed) return 'done'
   }
-  function sessionStateMap(rows, statuses) {
+  const rowIsWorking = (row, status) => Boolean(status ? status.pendingInteraction : row?.pendingInteraction) || (status?.running ?? row?.running) === true
+  /** Parents that are themselves idle while one of their children is working: the violet orbit half ring. */
+  function delegatingParentIds(rows, statuses, links) {
+    const parents = new Set()
+    for (const link of links) {
+      const { parent, child } = link ?? {}
+      if (!parent || !child || parent === child) continue
+      if (!rowIsWorking(rows?.[child], statuses.get(child))) continue
+      if (rowIsWorking(rows?.[parent], statuses.get(parent))) continue
+      parents.add(parent)
+    }
+    return parents
+  }
+  function sessionStateMap(rows, statuses, delegating) {
     const states = new Map()
     for (const [id, row] of Object.entries(rows)) {
-      const state = rowActivityState(row, statuses.get(id))
+      const state = rowActivityState(row, statuses.get(id)) ?? (delegating?.has(id) ? 'delegating' : undefined)
       if (state) states.set(id, state)
     }
     return states
@@ -345,7 +358,7 @@
     const live = useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, source?.getSnapshot ?? emptyAvatarSnapshot).get(sessionId)?.pendingInteraction?.kind
     return h(PendingBadge, { kind: rendered ?? live })
   }
-  function SessionStatusAvatars({ root, rows, workspaces = [], statuses = new Map(), archivedSessionIds = [] }) {
+  function SessionStatusAvatars({ root, rows, workspaces = [], statuses = new Map(), archivedSessionIds = [], links = [] }) {
     const [targets, setTargets] = useState([]), [workspaceTargets, setWorkspaceTargets] = useState([])
     const profileKey = Object.entries(rows).filter(([, row]) => row.agent).map(([id, row]) => `${id}:${row.agent.type}:${row.agent.avatar?.id}:${row.agent.avatar?.url}`).sort().join('|')
     const workspaceKey = workspaces.map(item => `${item.workspaceId}:${item.sessionIds.join(',')}`).join('|')
@@ -353,7 +366,7 @@
     // Children also live outside the workspace tree, in their parent's view.
     const archived = new Set(archivedSessionIds)
     const trackedRows = Object.fromEntries(Object.entries(rows).filter(([id, row]) => !archived.has(id) && !row.blank && row.origin !== 'subagent'))
-    const sessionStates = sessionStateMap(trackedRows, statuses)
+    const sessionStates = sessionStateMap(trackedRows, statuses, delegatingParentIds(rows, statuses, links))
     const statusKey = JSON.stringify([...sessionStates].sort())
     useEffect(() => {
       const scope = root.current
@@ -394,7 +407,7 @@
     }, [root, profileKey, workspaceKey, statusKey])
     return h(React.Fragment, null,
       ...targets.filter(item => rows[item.id]?.agent).map((item, index) => createPortal(
-        h('span', { className: 'kode-status-avatar-overlay', 'aria-hidden': true }, h('span', { className: 'kode-status-avatar-body', 'data-status': item.state }, h(AgentAvatar, { profile: rows[item.id].agent, size: 20, status: item.state === 'ongoing' ? 'running' : item.state === 'awaiting' ? 'awaiting' : 'done' }))), item.seat, `${item.id}:${index}`)),
+        h('span', { className: 'kode-status-avatar-overlay', 'aria-hidden': true }, h('span', { className: 'kode-status-avatar-body', 'data-status': item.state }, h(AgentAvatar, { profile: rows[item.id].agent, size: 20, status: item.state === 'ongoing' ? 'running' : item.state === 'awaiting' ? 'awaiting' : item.state === 'delegating' ? 'delegating' : 'done' }))), item.seat, `${item.id}:${index}`)),
       ...workspaceTargets.map(item => {
         const label = [item.awaiting ? kodeT('{n} 个会话等待审核', { n: item.awaiting }) : '', item.done ? kodeT('{n} 个会话已完成', { n: item.done }) : '', item.ongoing ? kodeT('{n} 个会话进行中', { n: item.ongoing }) : ''].filter(Boolean).join(' · ')
         return createPortal(h('span', { className: 'kode-workspace-status', 'data-status': preferredAvatarState(item.ongoing ? 'ongoing' : undefined, item.done ? 'done' : undefined, item.awaiting ? 'awaiting' : undefined), role: 'img', 'aria-label': label, title: label }), item.seat, `workspace:${item.id}`)
@@ -776,16 +789,19 @@
       return `${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible}`
     }).join('\n')
     const foldedCss = decorated.foldedChildren.map(row => `[data-row-key=${cssString('session:'+row.id)}]{display:none}`).join('\n')
-    const foldedByParent = new Map()
-    for (const row of decorated.foldedChildren) foldedByParent.set(row.parent_session_id, (foldedByParent.get(row.parent_session_id) ?? 0) + 1)
-    const parentCss = [...foldedByParent].map(([id, count]) =>
-      `[data-row-key=${cssString('session:'+id)}]>span:nth-child(3)::after{content:${cssString(kodeT('· {n} 个子会话', { n: count }))};font-size:10px;color:var(--dsw-alias-label-tertiary);margin-left:6px}`).join('\n')
+    // Parent → child pairs for the idle-parent/busy-child orbit: the folded
+    // lifecycle children plus every link the session tree knows about.
+    const treeLinks = typeof sessionTreeStore === 'object' && sessionTreeStore ? sessionTreeStore.links ?? [] : []
+    const parentChildLinks = [
+      ...decorated.foldedChildren.map(row => ({ parent: row.parent_session_id, child: row.id })),
+      ...treeLinks.map(link => ({ parent: link.parent, child: link.child })),
+    ]
     const waitingForTree = !firstPaint && !activeRemoteDevice && props.wide !== false
     return h('div', { className: 'kode-unified-workspaces', 'aria-busy': busy || waitingForTree, 'data-kode-tree-pending': waitingForTree || undefined, ref: treeRoot },
       waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
       !activeRemoteDevice && h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
-        archivedSessionIds: merged.workspaces.archivedSessionIds }),
-      !activeRemoteDevice && h('style', null, remoteCss + savedCss + foldedCss + parentCss),
+        archivedSessionIds: merged.workspaces.archivedSessionIds, links: parentChildLinks }),
+      !activeRemoteDevice && h('style', null, remoteCss + savedCss + foldedCss),
       notice && h(Toast, { key: notice.id, text: notice.text, icon: notice.warning ? h(IconWarningOutlineRegular) : undefined,
         onDone: () => setNotice(current => current?.id === notice.id ? null : current) }),
       activeRemoteDevice

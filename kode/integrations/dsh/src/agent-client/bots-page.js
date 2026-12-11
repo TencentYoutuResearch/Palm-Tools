@@ -53,7 +53,8 @@
     const before = new Set((botsSnapshot.data?.bots ?? (await botsCall()).bots).map(row => row.id))
     const view = await botsCall({ action: 'upsert', bot })
     publishBots({ data: view, error: '' })
-    const created = view.bots.find(row => !before.has(row.id))
+    // `saved_id` names the stored bot exactly; fall back to the roster diff on older services.
+    const created = (view.saved_id && view.bots.find(row => row.id === view.saved_id)) ?? view.bots.find(row => !before.has(row.id))
     if (!created) throw new Error('伙伴已保存，但没能确认它的编号，请到伙伴页查看。')
     const failed = []
     for (const [index, skill] of skills.entries()) {
@@ -151,12 +152,11 @@
         children))
   }
   // The roster as a row of avatars; the selected one shows its profile card.
-  function BotsRail({ bots, selected, defaultBot, unseen, onSelect, onHover, onHoverEnd, onCreate }) {
+  function BotsRail({ bots, selected, unseen, onSelect, onHover, onHoverEnd, onCreate }) {
     return h('div', { className: 'kode-bot-rail', role: 'toolbar', 'aria-label': '我的伙伴' },
       ...bots.map(bot => h('button', { key: bot.id, type: 'button', className: 'kode-bot-rail-item', 'aria-pressed': selected === bot.id, title: bot.tagline ? `${bot.name} · ${bot.tagline}` : bot.name, onMouseEnter: event => onHover?.(bot.id, event.currentTarget), onMouseLeave: () => onHoverEnd?.(), onClick: event => onSelect(selected === bot.id ? null : bot.id, event.currentTarget) },
         h('span', { className: 'kode-bot-rail-pill', 'aria-hidden': true }),
         h('span', { className: 'kode-bot-rail-avatar' }, h(BotAvatar, { bot, size: 56 }),
-          defaultBot === bot.id && h('span', { className: 'kode-bot-rail-star', title: '默认伙伴' }, '★'),
           unseen?.[bot.id] > 0 && h('span', { className: 'kode-bot-badge' }, unseen[bot.id] > 99 ? '99+' : unseen[bot.id])),
         h('span', { className: 'kode-bot-rail-name' }, bot.name))),
       h('button', { type: 'button', className: 'kode-bot-rail-item kode-bot-rail-add', title: '新建伙伴', onClick: onCreate },
@@ -187,13 +187,14 @@
     },
       h('div', { role: 'button', tabIndex: 0, className: 'kode-bot-popover-edit', title: '点击编辑资料', onClick: onEdit, onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onEdit() } } },
         h(BotNameplate, { bot, library, live: true },
-          h('p', { className: 'kode-secondary' }, `${data.default_bot === bot.id ? kodeT('默认伙伴 · ') : ''}${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })}`))),
+          h('p', { className: 'kode-secondary' }, `${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })}`))),
       onWatches && (waiting > 0 || fresh > 0) && h('button', { type: 'button', className: 'kode-bot-popover-notice', onClick: () => onWatches(waiting) },
         [waiting ? kodeT('{n} 件事等你处理', { n: waiting }) : '', fresh ? kodeT('{n} 条新的关注动态', { n: fresh }) : ''].filter(Boolean).join(' · ')),
+      // An empty board or connector list hides its block here; 设置 always keeps the entry.
       h('div', { className: 'kode-bot-popover-actions' },
         h(Button, { variant: 'primary', disabled: busy || !bot.agent, onClick: onMessage }, bot.main_session_id ? '继续对话' : '开始对话'),
-        h(Button, { variant: 'outline', disabled: busy, onClick: onBoard }, '看板'),
-        h(Button, { variant: 'outline', disabled: busy, onClick: onConnectors }, '连接器'),
+        open > 0 && h(Button, { variant: 'outline', disabled: busy, onClick: onBoard }, '看板'),
+        conns > 0 && h(Button, { variant: 'outline', disabled: busy, onClick: onConnectors }, '连接器'),
         h(Button, { variant: 'ghost', disabled: busy, onClick: onEdit }, h(IconEditOutlineRegular, { size: 14 }), '设置')))
   }
   // Orca-style quick scratch creator (mirrors NewBotDialog + BotTemplatesDialog prefill):
@@ -323,7 +324,7 @@
           }, h(ConnectorIcon, { type: 'mcp', appId: app.id, size: 17, compact: true }), app.name)))),
       data.routines?.length > 0 && h('div', { className: 'kode-field' },
         h('span', null, '日常节奏（可选）'),
-        h('div', { className: 'kode-bot-banner-picker' }, ...data.routines.map(routine =>
+        h('div', { className: 'kode-bot-routine-picks' }, ...data.routines.map(routine =>
           h('button', {
             key: routine.id,
             type: 'button',
@@ -493,7 +494,7 @@
             h(Button, { variant: 'primary', disabled: Boolean(busy) || !data.agents.length, onClick: () => void build(null) }, busy === 'builder' ? '正在打开…' : '对话定制')))),
       h('section', { ref: rosterRef, className: 'kode-bots-section kode-bots-roster' },
         h('h3', { className: 'kode-bots-section-title' }, data.bots.length ? kodeT('我的伙伴 · {n}', { n: data.bots.length }) : '我的伙伴'),
-        h(BotsRail, { bots: data.bots, selected: activeBotId, defaultBot: data.default_bot, unseen: Object.fromEntries(data.bots.map(bot => [bot.id, (watchState.data?.unseen?.[bot.id] ?? 0) + inboxItems(watchState.data).filter(item => item.bot === bot.id).length])), onHover: scheduleRailHover, onHoverEnd: scheduleRailLeave, onSelect: (id, element) => { clearRailTimers(); setHovered(null); setSelected(selected === id ? null : id); setStarting(null); setQuickCreate(false); setQuickTemplate(null); setAnchor(element ? element.offsetLeft + element.offsetWidth / 2 : null) }, onCreate: () => { clearRailTimers(); setHovered(null); openQuickForm(null) } }),
+        h(BotsRail, { bots: data.bots, selected: activeBotId, unseen: Object.fromEntries(data.bots.map(bot => [bot.id, (watchState.data?.unseen?.[bot.id] ?? 0) + inboxItems(watchState.data).filter(item => item.bot === bot.id).length])), onHover: scheduleRailHover, onHoverEnd: scheduleRailLeave, onSelect: (id, element) => { clearRailTimers(); setHovered(null); setSelected(selected === id ? null : id); setStarting(null); setQuickCreate(false); setQuickTemplate(null); setAnchor(element ? element.offsetLeft + element.offsetWidth / 2 : null) }, onCreate: () => { clearRailTimers(); setHovered(null); openQuickForm(null) } }),
         !data.bots.length && !quickCreate && h('p', { className: 'kode-secondary' }, '还没有伙伴。可以点右上角「快速创建」直接上手，或从下面的模板与「对话定制」开始。'),
         quickCreate && h(BotQuickCreateForm, { key: quickTemplate?.id ?? 'blank', data, busy: Boolean(busy), initialTemplate: quickTemplate, onSubmit: quickSave, onCancel: () => { setQuickCreate(false); setQuickTemplate(null) } }),
         selectedBot && h(BotProfilePopover, {
