@@ -56,6 +56,7 @@ pub mod net;
 pub mod remote_devices;
 pub mod remote_hosts;
 pub mod runtime;
+pub mod runtime_retention;
 pub mod semantic;
 pub mod session_images;
 mod file_preview;

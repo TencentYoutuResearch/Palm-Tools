@@ -17,6 +17,7 @@ mod extension_files;
 mod extension_targets;
 mod handoff;
 mod integrations;
+pub(crate) use integrations::{settings as integration_settings, Settings as IntegrationSettings};
 pub mod agents;
 mod delegation_roles;
 mod codebuddy_registry;
@@ -234,6 +235,21 @@ impl Hub {
                 }
                 drop(hub);
                 tokio::time::sleep(session_lifecycle::MAINTENANCE_INTERVAL).await;
+            }
+        });
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            // Keep the runtime event store bounded. Archiving happens on a
+            // slow background pass, never while the view is starting.
+            tokio::time::sleep(crate::runtime_retention::MAINTENANCE_DELAY).await;
+            while let Some(hub) = weak.upgrade().filter(|hub| !hub.stopped.load(Ordering::Relaxed)) {
+                let path = hub.config.database.with_extension("runtime.sqlite");
+                match tokio::task::spawn_blocking(move || crate::runtime_retention::maintain(&hub, &path)).await {
+                    Ok(Ok(report)) => tracing::debug!(%report, "runtime event retention pass"),
+                    Ok(Err(e)) => tracing::warn!(error=%e, "runtime event retention pass failed; retrying next interval"),
+                    Err(e) => tracing::warn!(error=%e, "runtime event retention pass panicked"),
+                }
+                tokio::time::sleep(crate::runtime_retention::MAINTENANCE_INTERVAL).await;
             }
         });
         for peer in self
