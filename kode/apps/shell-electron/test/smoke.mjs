@@ -1,6 +1,6 @@
 /** Real Electron/engine smoke in a disposable profile, no live Kode data. */
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
-import { join, dirname } from 'node:path'
+import { join, dirname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { spawn } from 'node:child_process'
@@ -110,7 +110,7 @@ try {
     const doc = JSON.parse(await readFile(workbench, 'utf8'))
     const url = new URL(doc.url)
     assert.equal(url.hostname, '127.0.0.1')
-    assert.ok(doc.token_file.startsWith(dir + '/'))
+    assert.ok(resolve(doc.token_file).startsWith(resolve(dir) + sep))
     const token = (await readFile(doc.token_file, 'utf8')).trim()
     const response = await fetch(new URL('/api/v1/messaging/node', url), { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(1000) })
     const status = await response.json()
