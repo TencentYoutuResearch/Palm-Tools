@@ -53,6 +53,20 @@ pub struct Settings {
     /// no direct or SSH peer is configured for them.
     #[serde(default = "enabled_by_default")]
     pub cloud_peers_enabled: bool,
+    /// Automatic `runtime_events` retention: export expired rows to a dated
+    /// archive before deleting them, from the background maintenance pass.
+    #[serde(default = "enabled_by_default")]
+    pub runtime_events_retention_enabled: bool,
+    #[serde(default = "default_archive_retention_days")]
+    pub runtime_events_retention_days: u64,
+    #[serde(default = "default_runtime_events_archive_max_bytes")]
+    pub runtime_events_archive_max_bytes: u64,
+    /// 0 = unlimited; only a warning is emitted when the cap is exceeded.
+    #[serde(default)]
+    pub runtime_events_archive_total_cap_bytes: u64,
+    /// Explicit opt-in to delete the oldest generated archives over the cap.
+    #[serde(default)]
+    pub runtime_events_archive_prune_enabled: bool,
 }
 fn enabled_by_default() -> bool {
     true
@@ -64,6 +78,7 @@ fn default_idle_minutes() -> u64 { 24 * 60 }
 fn default_archive_retention_days() -> u64 { 30 }
 fn default_max_children() -> u64 { 10 }
 fn default_recent_days() -> u64 { 7 }
+fn default_runtime_events_archive_max_bytes() -> u64 { 512 * 1024 * 1024 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -83,6 +98,11 @@ impl Default for Settings {
             session_max_children: default_max_children(),
             session_recent_days: default_recent_days(),
             cloud_peers_enabled: true,
+            runtime_events_retention_enabled: true,
+            runtime_events_retention_days: default_archive_retention_days(),
+            runtime_events_archive_max_bytes: default_runtime_events_archive_max_bytes(),
+            runtime_events_archive_total_cap_bytes: 0,
+            runtime_events_archive_prune_enabled: false,
         }
     }
 }
@@ -137,6 +157,11 @@ pub struct Change {
     pub session_max_children: Option<u64>,
     pub session_recent_days: Option<u64>,
     pub cloud_peers_enabled: Option<bool>,
+    pub runtime_events_retention_enabled: Option<bool>,
+    pub runtime_events_retention_days: Option<u64>,
+    pub runtime_events_archive_max_bytes: Option<u64>,
+    pub runtime_events_archive_total_cap_bytes: Option<u64>,
+    pub runtime_events_archive_prune_enabled: Option<bool>,
 }
 pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
     let _gate = hub.gate.lock();
@@ -201,7 +226,13 @@ pub fn change(hub: &Hub, patch: Change) -> Result<Settings> {
     if let Some(days) = patch.session_recent_days {
         value.session_recent_days = days;
     }
+    if let Some(enabled) = patch.runtime_events_retention_enabled { value.runtime_events_retention_enabled = enabled; }
+    if let Some(days) = patch.runtime_events_retention_days { value.runtime_events_retention_days = days; }
+    if let Some(bytes) = patch.runtime_events_archive_max_bytes { value.runtime_events_archive_max_bytes = bytes; }
+    if let Some(bytes) = patch.runtime_events_archive_total_cap_bytes { value.runtime_events_archive_total_cap_bytes = bytes; }
+    if let Some(enabled) = patch.runtime_events_archive_prune_enabled { value.runtime_events_archive_prune_enabled = enabled; }
     crate::messaging::session_lifecycle::Policy::from_settings(&value).validate()?;
+    crate::runtime_retention::Policy::from_settings(&value).validate()?;
     let row = hub.store.document("integrations")?;
     hub.store.save_document(
         "integrations",
@@ -852,6 +883,9 @@ mod tests {
         assert!(change(&hub, Change { session_idle_minutes: Some(0), ..Change::default() }).is_err());
         assert!(change(&hub, Change { session_max_children: Some(0), ..Change::default() }).is_err());
         assert!(change(&hub, Change { session_archive_retention_days: Some(4000), ..Change::default() }).is_err());
+        assert!(change(&hub, Change { runtime_events_retention_days: Some(4000), ..Change::default() }).is_err());
+        assert!(change(&hub, Change { runtime_events_archive_max_bytes: Some(1), ..Change::default() }).is_err());
+        assert_eq!(crate::runtime_retention::Policy::from_settings(&def).retention_days, 30);
         assert_eq!(settings(&hub).unwrap(), patched, "rejected patches must not write");
     }
 

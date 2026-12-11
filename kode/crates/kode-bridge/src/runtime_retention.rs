@@ -1,0 +1,378 @@
+//! Automatic retention for `runtime_events`.
+//!
+//! Every published runtime event stays queryable for the configured retention
+//! window. Older rows are copied into a dated archive (full payload, plus the
+//! session-id mapping) before anything is deleted, and the archived row count
+//! is verified inside the same transaction as the DELETE. A failed pass leaves
+//! the online database untouched and records the error for the next pass.
+//!
+//! This runs on a slow background interval, never on the startup path: the
+//! archive/delete is done on a separate connection with a busy timeout so a
+//! loaded workbench is never blocked by our mutexes.
+
+use anyhow::{bail, Context, Result};
+use chrono::Local;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{fs, path::{Path, PathBuf}, sync::Arc, time::Duration};
+
+/// First pass after start, then the steady interval. Both are outside startup.
+pub const MAINTENANCE_DELAY: Duration = Duration::from_secs(5 * 60);
+pub const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+const VACUUM_MIN_RECLAIM_PERCENT: u64 = 15;
+const VACUUM_MIN_INTERVAL_MS: u64 = 7 * DAY_MS;
+const ARCHIVE_GENERATOR: &str = "kode-bridge/runtime_retention";
+const STATE_FILE: &str = "runtime-retention-state.json";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Policy {
+    pub enabled: bool,
+    pub retention_days: u64,
+    pub archive_max_bytes: u64,
+    pub archive_total_cap_bytes: u64,
+    pub archive_prune_enabled: bool,
+}
+impl Policy {
+    pub fn from_settings(s: &crate::messaging::IntegrationSettings) -> Self {
+        Self {
+            enabled: s.runtime_events_retention_enabled,
+            retention_days: s.runtime_events_retention_days,
+            archive_max_bytes: s.runtime_events_archive_max_bytes,
+            archive_total_cap_bytes: s.runtime_events_archive_total_cap_bytes,
+            archive_prune_enabled: s.runtime_events_archive_prune_enabled,
+        }
+    }
+    pub fn validate(&self) -> Result<()> {
+        if !(1..=3650).contains(&self.retention_days) {
+            bail!("runtime_events_retention_days must be between 1 and 3650");
+        }
+        if !(64 * 1024 * 1024..=8 * 1024 * 1024 * 1024).contains(&self.archive_max_bytes) {
+            bail!("runtime_events_archive_max_bytes must be between 64MiB and 8GiB");
+        }
+        if self.archive_total_cap_bytes != 0 && self.archive_total_cap_bytes < self.archive_max_bytes {
+            bail!("runtime_events_archive_total_cap_bytes must be 0 (unlimited) or at least archive_max_bytes");
+        }
+        Ok(())
+    }
+    pub fn cutoff(&self, now_ms: u64) -> u64 {
+        now_ms.saturating_sub(self.retention_days.saturating_mul(DAY_MS))
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct State {
+    #[serde(default)]
+    pub last_vacuum_ms: u64,
+    #[serde(default)]
+    pub last_success_ms: u64,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+impl State {
+    fn load(dir: &Path) -> Self {
+        fs::read(dir.join(STATE_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+    fn save(&self, dir: &Path) -> Result<()> {
+        fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!("{}.{}.tmp", STATE_FILE, std::process::id()));
+        fs::write(&tmp, serde_json::to_vec(self)?)?;
+        fs::rename(tmp, dir.join(STATE_FILE))?;
+        Ok(())
+    }
+}
+
+fn data_dir() -> PathBuf {
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("kode")
+}
+fn archive_dir() -> PathBuf { data_dir().join("archives") }
+fn sql_quote(value: &str) -> String { format!("'{}'", value.replace('\'', "''")) }
+
+/// A dated archive, rotated when the current file reaches the size limit.
+fn archive_path(dir: &Path, max_bytes: u64) -> PathBuf {
+    let date = Local::now().format("%Y%m%d");
+    let base = format!("workbench.runtime-events-{}.sqlite", date);
+    let first = dir.join(&base);
+    if fs::metadata(&first).map(|m| m.len()).unwrap_or(0) < max_bytes {
+        return first;
+    }
+    for index in 2..1000 {
+        let path = dir.join(format!("workbench.runtime-events-{}-{}.sqlite", date, index));
+        if fs::metadata(&path).map(|m| m.len()).unwrap_or(0) < max_bytes {
+            return path;
+        }
+    }
+    dir.join(format!("workbench.runtime-events-{}-overflow.sqlite", uuid::Uuid::new_v4()))
+}
+
+fn open_source(path: &Path) -> Result<Connection> {
+    let db = Connection::open(path)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    Ok(db)
+}
+
+/// Archive every expired event, verify the copy, then delete exactly the
+/// verified rows. `INSERT OR IGNORE` + the verification query make repeated
+/// passes idempotent even if a previous pass archived but stopped before the
+/// DELETE (or a rotated archive already holds some of the rows).
+pub fn archive_expired(db: &mut Connection, dir: &Path, policy: &Policy, now_ms: u64) -> Result<Value> {
+    let cutoff = policy.cutoff(now_ms);
+    let expired: i64 = db.query_row(
+        "SELECT count(*) FROM runtime_events WHERE ts < ?1",
+        params![cutoff as i64], |r| r.get(0),
+    )?;
+    if expired == 0 {
+        return Ok(json!({"cutoff_ms": cutoff, "expired": 0, "archived": 0, "deleted": 0, "archive": null}));
+    }
+    fs::create_dir_all(dir)?;
+    let path = archive_path(dir, policy.archive_max_bytes);
+    db.execute_batch(&format!("ATTACH DATABASE {} AS archive", sql_quote(&path.to_string_lossy())))?;
+    let result = archive_and_delete(db, &path, cutoff, expired);
+    // DETACH even when the pass failed: the next pass may pick a new file.
+    if let Err(error) = db.execute_batch("DETACH DATABASE archive") {
+        tracing::warn!(error = %error, "runtime retention could not detach the archive");
+    }
+    result
+}
+
+fn archive_and_delete(db: &mut Connection, path: &Path, cutoff: u64, expired: i64) -> Result<Value> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS archive.runtime_events(cursor INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, ts INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS archive.runtime_sessions(id INTEGER PRIMARY KEY, runtime TEXT NOT NULL, native_id TEXT NOT NULL, dto TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS archive.runtime_events_ts ON runtime_events(ts);",
+    )?;
+    let tx = db.transaction()?;
+    let inserted = tx.execute(
+        "INSERT OR IGNORE INTO archive.runtime_events(cursor, session_id, event_key, kind, payload, ts)
+         SELECT cursor, session_id, event_key, kind, payload, ts FROM main.runtime_events WHERE ts < ?1",
+        params![cutoff as i64],
+    )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO archive.runtime_sessions(id, runtime, native_id, dto)
+         SELECT id, runtime, native_id, dto FROM main.runtime_sessions", [],
+    )?;
+    let missing: i64 = tx.query_row(
+        "SELECT count(*) FROM main.runtime_events e WHERE e.ts < ?1
+         AND NOT EXISTS (SELECT 1 FROM archive.runtime_events a WHERE a.cursor = e.cursor)",
+        params![cutoff as i64], |r| r.get(0),
+    )?;
+    if missing != 0 {
+        bail!("archive verification failed: {} expired rows are missing from the archive", missing);
+    }
+    let (min_ts, max_ts): (i64, i64) = tx.query_row(
+        "SELECT COALESCE(min(ts),0), COALESCE(max(ts),0) FROM archive.runtime_events", [], |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let manifest = json!({
+        "generator": ARCHIVE_GENERATOR,
+        "rows_missing": missing,
+        "expired": expired,
+        "inserted": inserted,
+        "ts_min": min_ts,
+        "ts_max": max_ts,
+        "cutoff_ms": cutoff,
+        "source": "workbench.runtime.sqlite",
+        "archive": path.to_string_lossy(),
+    });
+    // Manifest before DELETE: a failed write rolls the whole pass back.
+    fs::write(path.with_extension("json"), serde_json::to_vec_pretty(&manifest)?)?;
+    let deleted = tx.execute("DELETE FROM main.runtime_events WHERE ts < ?1", params![cutoff as i64])?;
+    if deleted as i64 != expired {
+        bail!("archive/delete count mismatch: archived {} rows but deleted {}", expired, deleted);
+    }
+    tx.commit()?;
+    let bytes = fs::metadata(path)?.len();
+    Ok(json!({"cutoff_ms": cutoff, "expired": expired, "archived": inserted, "deleted": deleted, "archive": path.to_string_lossy(), "archive_bytes": bytes}))
+}
+
+/// VACUUM only when at least 15% of the file is a free list and a week has
+/// passed since the last one; it is never on the startup path.
+pub fn maybe_vacuum(db: &Connection, path: &Path, state: &mut State, now_ms: u64) -> Result<bool> {
+    if now_ms.saturating_sub(state.last_vacuum_ms) < VACUUM_MIN_INTERVAL_MS {
+        return Ok(false);
+    }
+    let freelist: i64 = db.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+    let page_size: i64 = db.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    let size = fs::metadata(path)?.len() as i64;
+    if size == 0 || (freelist * page_size) as u64 * 100 < size as u64 * VACUUM_MIN_RECLAIM_PERCENT {
+        return Ok(false);
+    }
+    db.execute_batch("VACUUM")?;
+    state.last_vacuum_ms = now_ms;
+    Ok(true)
+}
+
+/// Total size of archives we generated. Over the cap we only warn unless the
+/// explicit prune switch is on; the switch never touches manual archives.
+fn enforce_archive_cap(dir: &Path, policy: &Policy) -> Result<u64> {
+    let mut files: Vec<(u64, PathBuf)> = Vec::new();
+    let mut total = 0u64;
+    for entry in fs::read_dir(dir)?.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if !name.starts_with("workbench.runtime-events-") || !name.ends_with(".sqlite") { continue }
+        let manifest = path.with_extension("json");
+        let ours = fs::read(&manifest)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|value| value["generator"] == ARCHIVE_GENERATOR);
+        if !ours { continue }
+        let size = entry.metadata()?.len();
+        total = total.saturating_add(size);
+        files.push((entry.metadata()?.modified().ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64).unwrap_or(0), path));
+    }
+    if policy.archive_total_cap_bytes == 0 || total <= policy.archive_total_cap_bytes {
+        return Ok(total);
+    }
+    tracing::warn!(total, cap = policy.archive_total_cap_bytes, "runtime event archives exceed the configured cap");
+    if policy.archive_prune_enabled {
+        files.sort_by_key(|(modified, _)| *modified);
+        for (_, path) in files {
+            if total <= policy.archive_total_cap_bytes { break }
+            let size = fs::metadata(&path)?.len();
+            fs::remove_file(&path)?;
+            let _ = fs::remove_file(path.with_extension("json"));
+            total = total.saturating_sub(size);
+        }
+    }
+    Ok(total)
+}
+
+/// One background pass. Returns a small JSON report for tracing.
+pub fn maintain(hub: &Arc<crate::messaging::Hub>, db_path: &Path) -> Result<Value> {
+    let policy = Policy::from_settings(&crate::messaging::integration_settings(hub)?);
+    policy.validate()?;
+    if !policy.enabled {
+        return Ok(json!({"skipped": "disabled"}));
+    }
+    let dir = archive_dir();
+    let mut state = State::load(&dir);
+    let now = crate::now_ms();
+    let mut db = open_source(db_path).context("runtime event database unavailable")?;
+    let mut report = archive_expired(&mut db, &dir, &policy, now)
+        .or_else(|error| {
+            state.last_error = Some(error.to_string());
+            let _ = state.save(&dir);
+            Err(error)
+        })?;
+    let vacuumed = maybe_vacuum(&db, db_path, &mut state, now)?;
+    report["vacuumed"] = json!(vacuumed);
+    report["archive_total_bytes"] = json!(enforce_archive_cap(&dir, &policy)?);
+    state.last_success_ms = now;
+    state.last_error = None;
+    state.save(&dir)?;
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    fn fixture() -> (tempfile::TempDir, PathBuf, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workbench.runtime.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE runtime_events(cursor INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, ts INTEGER NOT NULL, UNIQUE(session_id,event_key));
+             CREATE INDEX runtime_events_ts ON runtime_events(ts);
+             CREATE TABLE runtime_sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, runtime TEXT NOT NULL, native_id TEXT NOT NULL, dto TEXT NOT NULL);
+             INSERT INTO runtime_sessions VALUES(1,'dsh','native-1','{}');",
+        ).unwrap();
+        (dir, path, db)
+    }
+    fn add(db: &Connection, cursor: i64, ts: i64) {
+        db.execute("INSERT INTO runtime_events(cursor, session_id, event_key, kind, payload, ts) VALUES(?1, 1, ?2, 'message', '{}', ?3)",
+            params![cursor, format!("k{}", cursor), ts]).unwrap();
+    }
+    fn policy() -> Policy {
+        Policy { enabled: true, retention_days: 30, archive_max_bytes: 64 * 1024 * 1024, archive_total_cap_bytes: 0, archive_prune_enabled: false }
+    }
+    fn count(db: &Connection) -> i64 {
+        db.query_row("SELECT count(*) FROM runtime_events", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn archive_count_must_match_delete_count() {
+        let (dir, _, mut db) = fixture();
+        let now = 100 * DAY_MS;
+        let cutoff = policy().cutoff(now);
+        add(&db, 1, (cutoff - 1000) as i64);
+        add(&db, 2, (cutoff - 500) as i64);
+        add(&db, 3, (cutoff + 1) as i64);
+        let report = archive_expired(&mut db, &dir.path().join("archives"), &policy(), now).unwrap();
+        assert_eq!(report["expired"], 2);
+        assert_eq!(report["deleted"], 2);
+        assert_eq!(count(&db), 1, "only expired rows are deleted");
+        let archive = PathBuf::from(report["archive"].as_str().unwrap());
+        let copy = Connection::open(&archive).unwrap();
+        assert_eq!(copy.query_row("SELECT count(*) FROM runtime_events", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        assert_eq!(copy.query_row("SELECT count(*) FROM runtime_sessions", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert!(archive.with_extension("json").exists(), "manifest written before DELETE");
+    }
+
+    #[test]
+    fn a_failed_archive_leaves_the_online_database_intact() {
+        let (dir, _, mut db) = fixture();
+        let now = 100 * DAY_MS;
+        add(&db, 1, (policy().cutoff(now) - 10) as i64);
+        // An unwritable archive location makes ATTACH fail.
+        let blocked = dir.path().join("missing-parent-is-a-file");
+        fs::write(&blocked, b"not a directory").unwrap();
+        let result = archive_expired(&mut db, &blocked.join("archives"), &policy(), now);
+        assert!(result.is_err());
+        assert_eq!(count(&db), 1, "no rows deleted on failure");
+    }
+
+    #[test]
+    fn retention_boundary_is_strict_and_repeated_passes_are_idempotent() {
+        let (dir, _, mut db) = fixture();
+        let now = 100 * DAY_MS;
+        let cutoff = policy().cutoff(now);
+        add(&db, 1, cutoff as i64);      // exactly at the boundary is retained
+        add(&db, 2, (cutoff - 1) as i64);
+        let archives = dir.path().join("archives");
+        let first = archive_expired(&mut db, &archives, &policy(), now).unwrap();
+        assert_eq!(first["expired"], 1);
+        let second = archive_expired(&mut db, &archives, &policy(), now).unwrap();
+        assert_eq!(second["expired"], 0);
+        assert_eq!(count(&db), 1);
+        let archive = PathBuf::from(first["archive"].as_str().unwrap());
+        let copy = Connection::open(&archive).unwrap();
+        assert_eq!(copy.query_row("SELECT count(*) FROM runtime_events", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "no duplicate archive rows");
+    }
+
+    #[test]
+    fn vacuum_requires_both_reclaim_and_cooldown() {
+        let (_dir, path, db) = fixture();
+        for cursor in 1..500 { add(&db, cursor, 1) }
+        db.execute("DELETE FROM runtime_events", []).unwrap();
+        let mut state = State { last_vacuum_ms: 100 * DAY_MS - VACUUM_MIN_INTERVAL_MS + 1, ..Default::default() };
+        assert!(!maybe_vacuum(&db, &path, &mut state, 100 * DAY_MS).unwrap(), "inside the 7 day cooldown");
+        state.last_vacuum_ms = 100 * DAY_MS - VACUUM_MIN_INTERVAL_MS;
+        assert!(maybe_vacuum(&db, &path, &mut state, 100 * DAY_MS).unwrap(), "large free list crosses 15%");
+        assert_eq!(state.last_vacuum_ms, 100 * DAY_MS);
+        let (_dir2, path2, db2) = fixture();
+        add(&db2, 1, 1);
+        let mut state2 = State::default();
+        assert!(!maybe_vacuum(&db2, &path2, &mut state2, 100 * DAY_MS).unwrap(), "small free list stays below 15%");
+    }
+
+    #[test]
+    fn settings_validation_rejects_unreasonable_retention() {
+        assert!(policy().validate().is_ok());
+        let mut p = policy();
+        p.retention_days = 0;
+        assert!(p.validate().is_err());
+        let mut p = policy();
+        p.archive_max_bytes = 1024;
+        assert!(p.validate().is_err());
+        assert_eq!(policy().cutoff(100 * DAY_MS), 70 * DAY_MS);
+    }
+}
