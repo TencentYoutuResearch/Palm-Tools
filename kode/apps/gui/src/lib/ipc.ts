@@ -73,13 +73,17 @@ export interface BotRecord {
   permission_ceiling?: string
   default_cwd?: string | null
   main_session?: BotMainSession | null
+  /** Sidebar pin state; `pinned_at` orders the pinned bots (newest first). */
+  pinned?: boolean
+  pinned_at?: number | null
+  /** Unread partner notifications, as an absolute count from the backend. */
+  notification_unread?: number
   created_at?: number
   updated_at?: number
 }
 
 export interface BotRoster {
   bots: BotRecord[]
-  default_bot?: string | null
   root?: string | null
   adopted?: Record<string, string>
   homes?: Record<string, string>
@@ -88,6 +92,20 @@ export interface BotRoster {
   effective_prompts?: Record<string, string>
   main_aliases?: Record<string, string[]>
   adopted_aliases?: Record<string, string>
+}
+
+/// `kode-bridge`'s `bots::Change`; unknown fields are rejected there.
+export type BotChange =
+  | { action: 'prepare_home'; id: string }
+  | { action: 'set_main_session'; id: string; session: BotMainSession | null }
+  | { action: 'set_pinned'; id: string; pinned: boolean }
+  | { action: 'mark_notifications_read'; id: string }
+
+/// `bot_notifications::ClickRoute` — a native notification click to route.
+export interface BotNotificationClick {
+  bot: string
+  session_id: string | null
+  notification_id: string
 }
 
 export interface AvatarLibrary {
@@ -333,7 +351,12 @@ export const ipc = {
   listAllBackends: () => invoke<BackendListItem[]>('list_all_backends'),
   listAvatarLibrary: () => invoke<AvatarLibrary>('list_avatar_library'),
   listBots: () => invoke<BotRoster>('list_bots'),
-  mutateBots: (change: Record<string, unknown>) => invoke<BotRoster>('mutate_bots', { change }),
+  mutateBots: (change: BotChange) => invoke<BotRoster>('mutate_bots', { change }),
+  /** Clicks queued by the native notification centre, including ones from before this webview loaded. */
+  takeBotNotificationClicks: () => invoke<BotNotificationClick[]>('take_bot_notification_clicks'),
+  /** Wake-up only: the payload's `session_id` may be stale, so drain the queue instead of routing it. */
+  onBotNotificationClicked: (cb: (click: BotNotificationClick) => void) =>
+    listen<BotNotificationClick>('bot-notification-clicked', (e) => cb(e.payload)),
   getAvatarGenerationPrompt: (locale?: 'en' | 'zh-CN') =>
     invoke<AvatarGenerationPrompt>('get_avatar_generation_prompt', { locale: locale ?? null }),
   spawnSession: (
@@ -1768,6 +1791,8 @@ export type ExtensionProgress = { id: string; message: string; step: number | nu
 export type ExtensionUiMessage =
   | { type: 'badge'; extension: string; panel: string; count: number }
   | { type: 'notify'; extension: string; title: string; body: string; severity: 'info' | 'success' | 'warning' | 'error'; panel: string | null }
+  | { type: 'bot-notifications-updated'; extension: 'kode'; bot: string; notification_unread: number }
+  | { type: 'bot-notifications-snapshot'; extension: 'kode'; unread_by_bot: Record<string, number> }
 export type ExtensionViewAction = { extension: string; view: string; action: string; params: Record<string, unknown> }
 export const extensionIpc = {
   list: () => invoke<ExtensionInfo[]>('extension_list'),

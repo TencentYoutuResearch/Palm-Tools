@@ -100,11 +100,24 @@
                   {#if entry.sessionCount > 1}
                     <span class="bot-sessions">{entry.sessionCount}</span>
                   {/if}
+                  {#if (entry.bot.notification_unread ?? 0) > 0}
+                    <span
+                      class="bot-unread"
+                      title={`${entry.bot.notification_unread} 条未读通知`}
+                      aria-label={`${entry.bot.notification_unread} 条未读通知`}
+                    >{entry.bot.notification_unread! > 99 ? '99+' : entry.bot.notification_unread}</span>
+                  {/if}
                 </span>
                 <span class="bot-sub">
                   {entry.bot.tagline?.trim() || entry.bot.backend_key}
                 </span>
               </span>
+            {:else if (entry.bot.notification_unread ?? 0) > 0}
+              <span
+                class="bot-unread compact"
+                title={`${entry.bot.notification_unread} 条未读通知`}
+                aria-label={`${entry.bot.notification_unread} 条未读通知`}
+              >{entry.bot.notification_unread! > 99 ? '99+' : entry.bot.notification_unread}</span>
             {/if}
           </button>
         {/each}
@@ -283,6 +296,24 @@
     background: rgba(128, 128, 128, 0.2);
     color: var(--text-muted, #9ca3af);
     flex-shrink: 0;
+  }
+  .bot-unread {
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 15px;
+    min-width: 15px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--accent, #5b8def);
+    color: #fff;
+    text-align: center;
+    flex-shrink: 0;
+  }
+  .bot-unread.compact {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    z-index: 1;
   }
   .bot-sub {
     font-size: 11px;
