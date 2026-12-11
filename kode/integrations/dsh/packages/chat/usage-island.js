@@ -6,20 +6,25 @@ const idleIslandActivity = { state: 'idle', label: '全局：所有会话空闲'
 
 // The native window has square corners; CSS owns only the two bottom corners.
 // Paint through the camera clearance, so the real cutout and wings form one bar.
+// The notch button never becomes the 3-column grid itself: WebKit degrades a
+// `<button>` grid container, so an inner `.kode-token-notch-grid` owns the layout.
 export const nativeIslandStyle = `
 *,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;min-height:100%;overflow:hidden;background:transparent;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
 .kode-token-rail,.kode-token-rail[data-dsh=true]{width:100%;height:var(--kode-menu-height,28px);min-height:var(--kode-menu-height,28px)}
 .kode-token-rail .kode-token-notch,.kode-token-rail .kode-token-notch:hover,.kode-token-rail[data-dsh=true] .kode-token-notch,.kode-token-rail[data-dsh=true] .kode-token-notch:hover{min-width:250px;width:max-content;max-width:calc(100vw - 8px);height:min(var(--kode-menu-height,28px),100dvh);border-radius:0 0 8px 8px;background:#000;box-shadow:none}
+.kode-token-notch{-webkit-appearance:none;appearance:none;margin:0;border:0}
+.kode-token-notch-grid{display:flex;align-items:center;justify-content:space-between;width:100%;height:100%;gap:inherit}
+.kode-island-camera-gap{display:none}
 .kode-token-panel{max-height:calc(100dvh - 4px);box-shadow:none}
 button,input{font:inherit}
-html[data-kode-menu-camera=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-notch:hover,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch:hover{display:grid;grid-template-columns:var(--kode-wing-width,116px) var(--kode-camera-gap,200px) var(--kode-wing-width,116px);position:absolute;top:0;left:calc(var(--kode-camera-center,216px) - var(--kode-camera-gap,200px)/2 - var(--kode-wing-width,116px));width:calc(var(--kode-camera-gap,200px) + var(--kode-wing-width,116px)*2);min-width:0;max-width:none;gap:0;padding:0;background:#000}
+html[data-kode-menu-camera=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-notch:hover,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-token-notch:hover{display:block;position:absolute;top:0;left:calc(var(--kode-camera-center,216px) - var(--kode-camera-gap,185px)/2 - var(--kode-wing-width,116px));width:calc(var(--kode-camera-gap,185px) + var(--kode-wing-width,116px)*2);min-width:0;max-width:none;height:min(var(--kode-menu-height,32px),100dvh);gap:0;padding:0;background:#000}
+html[data-kode-menu-camera=true] .kode-token-notch-grid{display:grid;grid-template-columns:var(--kode-wing-width,116px) var(--kode-camera-gap,185px) var(--kode-wing-width,116px);align-items:center;width:100%;height:100%}
 html[data-kode-menu-camera=true] .kode-island-name{display:none}
-html[data-kode-menu-camera=true] .kode-token-notch::before{content:"";grid-column:2;grid-row:1}
-html[data-kode-menu-camera=true] .kode-island-host,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-host{grid-column:1;grid-row:1;justify-content:flex-end;height:100%;gap:5px;padding:0 9px}
-html[data-kode-menu-camera=true] .kode-island-usage,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-usage{grid-column:3;grid-row:1;align-items:center;justify-content:flex-start;height:100%;margin:0;padding:0 20px 0 9px;gap:5px}
+html[data-kode-menu-camera=true] .kode-island-host,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-host{grid-column:1;grid-row:1;min-width:0;overflow:hidden;justify-content:flex-end;height:100%;gap:5px;padding:0 9px}
+html[data-kode-menu-camera=true] .kode-island-camera-gap{display:block;grid-column:2;grid-row:1;width:var(--kode-camera-gap,185px);height:100%;pointer-events:none}
+html[data-kode-menu-camera=true] .kode-island-usage,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-usage{grid-column:3;grid-row:1;min-width:0;overflow:hidden;align-items:center;justify-content:flex-start;height:100%;margin:0;padding:0 9px;gap:5px}
 html[data-kode-menu-camera=true] .kode-island-period-label,html[data-kode-menu-camera=true] .kode-token-rail[data-dsh=true] .kode-island-period-label{display:block}
-html[data-kode-menu-camera=true] .kode-token-notch>svg{position:absolute;right:8px;top:calc(50% - 6px)}
 `
 
 function usageNumber(value) {
@@ -659,7 +664,7 @@ function renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, un
 
 export function renderUsageIsland(react, react_dom, icons, { activity, appearance, desktop } = {}) {
   const resolveAvatar = desktop?.resolveAvatar ?? null
-  const h = react.createElement, { IconChevronDownOutlineRegular, IconCloseOutlineRegular } = icons
+  const h = react.createElement
   const preferences = react.useSyncExternalStore(appearance?.subscribe ?? (() => () => {}), appearance?.getSnapshot ?? (() => defaultIslandAppearance))
   const enabled = preferences.tokenIsland, tokenPeriod = preferences.tokenPeriod ?? 'today'
   const followRange = tokenPeriod === 'follow'
@@ -743,8 +748,8 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const haloItems = buildQuotaHaloItems(quota, snapshot?.rows ?? meter?.rows ?? [])
   const leftCount = Math.ceil(haloItems.length / 2)
   const leftHalos = haloItems.slice(0, leftCount), rightHalos = haloItems.slice(leftCount)
-  const collapsedWidth = Math.max(250, 92 + haloItems.length * 27)
-  const collapsedWing = Math.max(116, 22 + leftHalos.length * 27, 74 + rightHalos.length * 27)
+  const collapsedWidth = Math.max(250, 88 + haloItems.length * 28)
+  const collapsedWing = Math.max(116, 24 + leftHalos.length * 28, 66 + rightHalos.length * 28)
   react.useEffect(() => {
     if (enabled && desktop?.onMetrics) {
       desktop.onMetrics({ width: collapsedWidth, wing: collapsedWing })
@@ -909,7 +914,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   }
   const tokenNotchHud = `${tokenPeriodLabel} Token 汇总（本机 + SSH）\n总计 ${exact(meter?.totals?.total_tokens)} tokens`
   const content = h('div', { className: 'kode-token-rail', 'data-dsh': 'true', ref: root,
-    style: { '--kode-wing-width': `${collapsedWing}px` },
+    style: desktop ? undefined : { '--kode-wing-width': `${collapsedWing}px` },
     onPointerOver: updateHud,
     onPointerLeave: () => setHudState(null),
     onKeyDown: event => {
@@ -919,16 +924,17 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
       onClick: onNotchClick,
       title: `本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`,
       'aria-label': `${status.label}；${tokenPeriodLabel} tokens：${usageNumber(meter?.totals?.total_tokens)}${compactQuotaLabel}` },
-      h('span', { className: 'kode-island-host' },
-        h('i', { 'data-state': status.state, role: 'img', 'aria-label': status.label, title: status.label }),
-        haloItems.length === 0 && h('span', { className: 'kode-island-name' }, 'Kode'),
-        ...leftHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar))),
-      h('span', { className: 'kode-island-usage' },
-        ...rightHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar)),
-        h('span', { className: 'kode-island-token-stack', 'data-kode-hud': tokenNotchHud },
-          h('strong', null, usageNumber(meter?.totals?.total_tokens)),
-          h('span', { className: 'kode-island-period-label' }, tokenPeriodLabel))),
-      h(IconChevronDownOutlineRegular, { size: 12, style: { transform: open ? 'rotate(180deg)' : undefined } })),
+      h('span', { className: 'kode-token-notch-grid' },
+        h('span', { className: 'kode-island-host' },
+          h('i', { 'data-state': status.state, role: 'img', 'aria-label': status.label, title: status.label }),
+          haloItems.length === 0 && h('span', { className: 'kode-island-name' }, 'Kode'),
+          ...leftHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar))),
+        h('span', { className: 'kode-island-camera-gap', 'aria-hidden': 'true' }),
+        h('span', { className: 'kode-island-usage' },
+          ...rightHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar)),
+          h('span', { className: 'kode-island-token-stack', 'data-kode-hud': tokenNotchHud },
+            h('strong', null, usageNumber(meter?.totals?.total_tokens)),
+            h('span', { className: 'kode-island-period-label' }, tokenPeriodLabel))))),
     present && h('section', { id: panelId, ref: desktop?.panelRef, onAnimationEnd: desktop?.onPanelAnimationEnd, className: 'kode-token-panel', 'data-open': open, inert: !open ? '' : undefined, 'aria-hidden': !open || undefined, 'aria-label': 'Token 用量', 'aria-busy': loading },
       renderQuota(h, quota, quotaFailed, selectQuotaBackend, quotaBackend, snapshot?.rows ?? [], quotaTab, setQuotaTab, quotaLoading, () => setRefresh(value => value + 1), resolveAvatar),
       h('div', { className: 'kode-token-toolbar' },
@@ -944,7 +950,9 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
         h('div', { className: 'kode-token-actions' },
           h('button', { type: 'button', className: 'kode-token-info-btn', 'aria-label': '统计说明', 'data-kode-hud': infoHudText, title: infoHudText }, 'ⓘ'),
           h('button', { className: 'kode-token-refresh', type: 'button', disabled: loading, onClick: () => setRefresh(value => value + 1) }, '刷新'),
-          h('button', { type: 'button', className: 'kode-token-close', 'aria-label': '收起 token 统计', onClick: () => { setOpen(false); trigger.current?.focus() } }, h(IconCloseOutlineRegular, { size: 14 })))),
+          h('button', { type: 'button', className: 'kode-token-close', 'aria-label': '收起 token 统计', onClick: () => { setOpen(false); trigger.current?.focus() } },
+            h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+              h('path', { d: 'M18 6 6 18M6 6l12 12' }))))),
       h('div', { id: panelId + '-range', className: 'kode-token-start', role: 'group', 'aria-label': '统计时间范围', hidden: !(showRange || period === 'custom') },
         ...[['start', '开始时间', startInput], ['end', '结束时间', endInput]].map(([edge, label, value]) => h('label', { key: edge }, label,
           h('input', { type: 'datetime-local', step: 1, value, onChange: event => changeRange(edge, event.target.value), 'aria-label': label, 'aria-invalid': !rangeValid || undefined }))),

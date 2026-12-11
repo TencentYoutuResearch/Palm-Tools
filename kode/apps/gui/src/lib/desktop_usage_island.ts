@@ -3,7 +3,7 @@ import { h, render } from 'preact'
 import { invoke } from '@tauri-apps/api/core'
 import { findGalleryAvatar } from './avatars'
 import { backendIconProfile } from './backend_icons'
-import { ipc, modelUsageIpc, type BackendQuotaSnapshot } from './ipc'
+import { ipc, modelUsageIpc, modelMonitorIpc, type BackendQuotaSnapshot, type ModelMonitorPreferences } from './ipc'
 import { renderUsageIsland, nativeIslandStyle } from '../../../../integrations/dsh/packages/chat/usage-island.js'
 import '../../../../integrations/dsh/packages/chat/usage-island.css'
 
@@ -159,6 +159,43 @@ const desktopActivityStore = {
   },
 }
 
+// Shared notch visibility + statistics period, mirrored from the DSH workbench
+// `session-index` so kode.app and DSH always agree.
+let appearanceSnapshot: ModelMonitorPreferences = { tokenIsland: true, tokenPeriod: 'today' }
+const appearanceListeners = new Set<() => void>()
+let appearanceUnlisten: (() => void) | null = null
+let appearanceGeneration = 0
+
+function publishAppearance(next: ModelMonitorPreferences) {
+  if (next.tokenIsland === appearanceSnapshot.tokenIsland && next.tokenPeriod === appearanceSnapshot.tokenPeriod) return
+  appearanceSnapshot = next
+  for (const fn of appearanceListeners) fn()
+}
+
+function startAppearanceSync() {
+  const generation = ++appearanceGeneration
+  void modelMonitorIpc.getPreferences().then(publishAppearance).catch(() => {})
+  void modelMonitorIpc.onPreferencesChanged(publishAppearance)
+    .then((unlisten) => { if (generation === appearanceGeneration) appearanceUnlisten = unlisten; else unlisten() })
+    .catch(() => {})
+}
+
+export const desktopAppearanceStore = {
+  getSnapshot: () => appearanceSnapshot,
+  subscribe: (listener: () => void) => {
+    appearanceListeners.add(listener)
+    if (appearanceListeners.size === 1) startAppearanceSync()
+    return () => {
+      appearanceListeners.delete(listener)
+      if (appearanceListeners.size === 0) {
+        appearanceGeneration++
+        appearanceUnlisten?.()
+        appearanceUnlisten = null
+      }
+    }
+  },
+}
+
 function strokeIcon(path: string) {
   return ({ size, style }: { size: number; style?: object }) => h('svg', {
     width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
@@ -174,6 +211,7 @@ const icons = {
 function DesktopUsageIsland(controls: WindowControls) {
   return renderUsageIsland(react, react, icons, {
     activity: desktopActivityStore,
+    appearance: desktopAppearanceStore,
     desktop: {
       ...controls,
       readUsage: modelUsageIpc.snapshot,

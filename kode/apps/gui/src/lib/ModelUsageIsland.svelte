@@ -5,7 +5,7 @@
   import { onMount, onDestroy } from 'svelte'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import type { UnlistenFn } from '@tauri-apps/api/event'
-  import { modelMonitorIpc, type ModelMonitorLayout } from './ipc'
+  import { modelMonitorIpc, type ModelMonitorLayout, type ModelMonitorPreferences } from './ipc'
   import { mountUsageIsland, nativeIslandStyle } from './desktop_usage_island'
 
   const panelWindowGutter = 8
@@ -18,6 +18,7 @@
   let panelClosing = $state(false)
   let focusUnlisten: UnlistenFn | null = null
   let layoutUnlisten: UnlistenFn | null = null
+  let preferencesUnlisten: UnlistenFn | null = null
   let resizeSequence = 0
   let panelSettleTimer: number | null = null
   let panelCloseTimer: number | null = null
@@ -56,7 +57,9 @@
     if (nextWidth === lastReportedWidth && nextWing === lastReportedWing) return
     lastReportedWidth = nextWidth
     lastReportedWing = nextWing
-    void modelMonitorIpc.setMetrics(nextWidth, nextWing).then(applyLayout).catch(() => {})
+    void modelMonitorIpc.setMetrics(nextWidth, nextWing).then(applyLayout).catch((err) => {
+      console.warn('[model-monitor]', err)
+    })
   }
 
   function panelRef(node: HTMLElement | null) {
@@ -191,13 +194,20 @@
     }
   }
 
-  async function syncMonitorLayout() {
+  async function syncMonitorLayout(retried = false) {
     try {
       const next = await modelMonitorIpc.reposition()
       applyLayout(next)
-    } catch {
-      // Optional outside Tauri and on unsupported desktops.
+    } catch (err) {
+      console.warn('[model-monitor]', err)
+      // Optional outside Tauri and on unsupported desktops; one retry covers a
+      // window that was not ready yet during the first mount.
+      if (!retried) window.setTimeout(() => void syncMonitorLayout(true), 250)
     }
+  }
+
+  function applyPreferences(prefs: ModelMonitorPreferences) {
+    if (prefs.tokenIsland === false && (open || opening)) void setOpen(false)
   }
 
   onMount(() => {
@@ -210,7 +220,13 @@
     void syncMonitorLayout()
     void modelMonitorIpc.onLayoutChanged(applyLayout)
       .then((unlisten) => { layoutUnlisten = unlisten })
-      .catch(() => {})
+      .catch((err) => { console.warn('[model-monitor]', err) })
+    void modelMonitorIpc.getPreferences().then(applyPreferences).catch((err) => {
+      console.warn('[model-monitor]', err)
+    })
+    void modelMonitorIpc.onPreferencesChanged(applyPreferences)
+      .then((unlisten) => { preferencesUnlisten = unlisten })
+      .catch((err) => { console.warn('[model-monitor]', err) })
     void getCurrentWindow().onFocusChanged(({ payload: focused }) => {
       if (!focused && !opening && open) dismiss()
     }).then((unlisten) => { focusUnlisten = unlisten })
@@ -234,6 +250,7 @@
     if (panelFitFrame != null) window.cancelAnimationFrame(panelFitFrame)
     focusUnlisten?.()
     layoutUnlisten?.()
+    preferencesUnlisten?.()
   })
 </script>
 

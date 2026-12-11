@@ -270,6 +270,11 @@ export interface ModelMonitorLayout {
   wingWidth: number
 }
 
+export interface ModelMonitorPreferences {
+  tokenIsland: boolean
+  tokenPeriod: 'today' | 'month' | 'all' | 'follow'
+}
+
 export const modelMonitorIpc = {
   setHitSize: (width: number, height: number) =>
     invoke<void>('model_monitor_set_hit_size', { width, height }),
@@ -280,6 +285,14 @@ export const modelMonitorIpc = {
   fitHeight: (height: number) =>
     invoke<void>('model_monitor_fit_height', { height }),
   reposition: () => invoke<ModelMonitorLayout>('model_monitor_reposition'),
+  getPreferences: () => invoke<ModelMonitorPreferences>('model_monitor_get_preferences'),
+  setPreferences: (patch: Partial<ModelMonitorPreferences>) =>
+    invoke<ModelMonitorPreferences>('model_monitor_set_preferences', {
+      tokenIsland: patch.tokenIsland,
+      tokenPeriod: patch.tokenPeriod,
+    }),
+  onPreferencesChanged: (handler: (prefs: ModelMonitorPreferences) => void) =>
+    listen<ModelMonitorPreferences>('model-monitor-preferences-changed', (event) => handler(event.payload)),
   onLayoutChanged: (cb: (layout: ModelMonitorLayout) => void) =>
     getCurrentWebviewWindow().listen<ModelMonitorLayout>(
       'model-monitor-layout-changed',

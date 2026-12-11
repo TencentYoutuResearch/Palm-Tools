@@ -408,7 +408,10 @@ test('stacked area boundaries add each selected series and support a single data
 test('Tauri desktop monitor and DSH share the unified symmetrical C2/N1 usage island without legacy Kode notch code', async () => {
   assert.doesNotMatch(source, /const dsh = !desktop/, 'legacy non-DSH Kode notch branch is completely removed')
   assert.doesNotMatch(source, /renderUsageBreakdown|renderUsageSummary|kode-quota-table|kode-token-activity/, 'legacy Kode notch layout helpers are deleted')
-  assert.match(source, /grid-template-columns:var\(--kode-wing-width,116px\) var\(--kode-camera-gap,200px\) var\(--kode-wing-width,116px\)/)
+  assert.doesNotMatch(source, /IconChevronDownOutlineRegular/, 'collapsed notch has no dropdown chevron so kode.app and DSH stay identical')
+  assert.doesNotMatch(source, /IconCloseOutlineRegular/, 'panel close button uses a self-contained inline SVG instead of the sprite icon')
+  assert.match(source, /\.kode-token-notch-grid\{display:grid;grid-template-columns:var\(--kode-wing-width,116px\) var\(--kode-camera-gap,185px\) var\(--kode-wing-width,116px\)/, 'the inner grid wrapper owns the strict 3-column camera layout')
+  assert.match(source, /html\[data-kode-menu-camera=true\] \.kode-island-camera-gap\{display:block;grid-column:2;grid-row:1;width:var\(--kode-camera-gap,185px\);height:100%;pointer-events:none\}/, 'the physical camera cutout column is a real empty element')
   assert.match(source, /html\[data-kode-menu-camera=true\] \.kode-island-period-label,html\[data-kode-menu-camera=true\] \.kode-token-rail\[data-dsh=true\] \.kode-island-period-label\{display:block\}/)
   // Verify Tauri desktop mode renders C2 quota halos, custom/masked backend icons, N1 tabs, and year heatmap
   const state = [], effects = []
@@ -450,6 +453,16 @@ test('Tauri desktop monitor and DSH share the unified symmetrical C2/N1 usage is
   await new Promise(resolve => setImmediate(resolve))
   tree = run()
   assert.equal(tree.props['data-dsh'], 'true')
+  assert.equal(tree.props.style, undefined, 'Tauri desktop host never writes an inline --kode-wing-width before the native window resize lands')
+  const notch = find(tree, n => n.props?.className === 'kode-token-notch')
+  const notchGrid = find(notch, n => n.props?.className === 'kode-token-notch-grid')
+  assert.ok(notchGrid, 'the notch button wraps its wings in an inner grid container instead of being the grid itself')
+  assert.deepEqual(notchGrid.children.map(child => child.props?.className), ['kode-island-host', 'kode-island-camera-gap', 'kode-island-usage'], 'the inner grid holds exactly host / camera gap / usage')
+  assert.equal(find(notch, n => n.props?.className === 'kode-island-camera-gap').props['aria-hidden'], 'true')
+  assert.equal(notch.children.some(child => child.type === 'chevron'), false, 'collapsed notch renders no dropdown chevron')
+  const close = find(tree, n => n.props?.className === 'kode-token-close')
+  assert.equal(close.children[0].type, 'svg', 'panel close button renders a self-contained inline SVG')
+  assert.equal(close.children[0].children[0].props.d, 'M18 6 6 18M6 6l12 12')
   const halo = find(tree, n => n.props?.className === 'kode-c2-halo' && n.props['data-backend'] === 'cursor')
   assert.ok(halo, 'Tauri desktop monitor renders C2 concentric quota halo')
   const maskNode = find(halo, n => n.props?.className === 'kode-cli-avatar-mask')
