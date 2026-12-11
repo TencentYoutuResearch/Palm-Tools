@@ -656,7 +656,15 @@ export async function apply(ctx, config = {}) {
   if (runtimeConfig.agentRuntime !== false && ctx.inject) ctx.inject(['llm', 'sessionProjections'], async runtimeCtx => {
     const service = await installAgentRuntime(runtimeCtx, { ...runtimeConfig, backendClient: admin, agentProfilesFile: runtimeConfig.agentProfilesFile ?? join(dirname(stateFile), `agents-${node.node_id}.json`), ...(runtimeConfig.sharedBackendState ? { modelCatalogCacheFile: join(stateDir, 'dsh-model-catalog-cache.json') } : {}) }).catch(error => { console.error('Kode Agent runtime initialization failed:', error.stack); throw error })
     const hub = new ExtensionHub(admin)
-    service.adapter.extensionRevision = async () => (await hub.read()).revision
+    // The hub revision only changes when native plugins are toggled; reading
+    // the workbench document on every model-catalog lookup adds a serial
+    // dependency to the startup path and churns the catalog cache key.
+    let revision = { value: 0, at: 0 }
+    service.adapter.extensionRevision = async () => {
+      if (Date.now() - revision.at < 5000) return revision.value
+      revision = { value: (await hub.read()).revision, at: Date.now() }
+      return revision.value
+    }
     const resolveProfile = service.adapter.resolveProfile
     service.adapter.resolveProfile = async (profile, agent) => hub.nativeProfile(await resolveProfile(profile, agent))
     runtimeReady = true

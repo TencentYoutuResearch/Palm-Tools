@@ -53,8 +53,8 @@ test('a cold model probe never runs on the startup request path', async () => {
     assert.equal(value.modelsPending, undefined, 'a cached catalog is complete')
     assert.equal(value.models[0].id, 'cached-model', 'the last known model is usable immediately')
     assert.equal(value.models[0].reasoning.efforts[0].id, 'medium')
-    for (let i = 0; i < 20 && h.probes() === 0; i++) await new Promise(resolve => setTimeout(resolve, 25))
-    assert.equal(h.probes(), 1, 'the probe seeds the catalog in the background')
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.equal(h.probes(), 0, 'a warm catalog needs no native CLI probe')
   } finally { h.close() }
 })
 
@@ -77,5 +77,17 @@ test('an explicit refresh still waits for the complete model catalog', async () 
     const value = await h.get('?session_id=conversation&refresh=1')
     assert.equal(value.modelsPending, undefined)
     assert.equal(value.models[0].id, 'fresh-model')
+  } finally { h.close() }
+})
+
+test('polling a pending catalog does not spawn a probe per request', async () => {
+  const h = await harness({ cachedModels: false })
+  try {
+    for (let i = 0; i < 5; i++) {
+      const value = await h.get('?session_id=conversation')
+      assert.equal(value.modelsPending, true)
+    }
+    for (let i = 0; i < 20 && h.probes() === 0; i++) await new Promise(resolve => setTimeout(resolve, 25))
+    assert.equal(h.probes(), 1, 'the background probe has a cooldown')
   } finally { h.close() }
 })

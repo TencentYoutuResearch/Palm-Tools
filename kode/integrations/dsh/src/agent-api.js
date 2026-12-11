@@ -23,6 +23,10 @@ const presentModels = rows => rows.map(model => model.reasoning || !model.reason
 const json = (res, status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
 export function registerAgentApi(ctx, service) {
   const streams = new Set(), historyEditor = new HistoryEditor(ctx)
+  // The client polls while `modelsPending`; without a cooldown every poll
+  // would seed another native CLI probe on a loaded Host.
+  const modelProbes = new Map()
+  const MODEL_PROBE_COOLDOWN_MS = 30_000
   const controller = () => { const value = ctx.get ? ctx.get('sessionController') : ctx.sessionController; if (!value) throw new Error('会话服务暂不可用，请稍后重试。'); return value }
   const { profiles, adapter } = service
   // Reuse the filesystem lookup, never the session-specific profile or selection.
@@ -257,17 +261,26 @@ export function registerAgentApi(ctx, service) {
                 modelsPending = true
                 startupTrace('agent-directory models-deferred', { type: profile?.type ?? 'none', cached: 0 })
               }
-              const timer = setTimeout(() => {
-                if (profiles.authorityNodeId && !binding) void requireProfileExecutable(profile, cwd).catch(() => {})
-                void modelsFor(profile, catalog, modelHint).catch(() => {})
-              }, 0)
-              timer.unref?.()
+              if (modelsPending) {
+                const key = `${profileRoute(profile?.id ?? '')}:${modelHint ?? ''}`
+                const now = Date.now()
+                if (now - (modelProbes.get(key) ?? 0) > MODEL_PROBE_COOLDOWN_MS) {
+                  modelProbes.set(key, now)
+                  startupTrace('agent-directory probe-scheduled', { key: profile?.type ?? 'none' })
+                  const timer = setTimeout(() => {
+                    if (profiles.authorityNodeId && !binding) void requireProfileExecutable(profile, cwd).catch(() => {})
+                    void modelsFor(profile, catalog, modelHint).catch(() => {})
+                  }, 0)
+                  timer.unref?.()
+                }
+              }
             }
           } else if (metadataOnly) {
             modelsPending = true
           }
         } catch (error) { modelError = error.message }
         const modelsMs = Math.round(performance.now()-modelStarted)
+        if (modelsMs >= 250) startupTrace('agent-directory model-read', { ms: modelsMs, pre_ms: Math.round(modelStarted - started), pending: Boolean(modelsPending), type: profile?.type ?? 'none' })
         if (modelsMs >= 250) { startupTrace('agent-directory model-discovery', { ms: modelsMs, type: profile?.type ?? 'none', pending: Boolean(modelsPending) }); ctx.logger?.info?.('[kode-startup] agent-directory model-discovery ms=%d total_ms=%d type=%s', modelsMs, Math.round(performance.now()-started), profile?.type ?? 'none') }
         if (!binding && profile && !available(profile)) modelError = '所选 Agent 的执行插件未安装。'
         if (!binding && !profilesOnly && !probeModel && profile && models.length) {

@@ -95,7 +95,7 @@
     if (!data?.modelsPending || modelPolls.has(store)) return
     let attempts = 0
     const timer = setInterval(() => {
-      if (++attempts > 20 || !store.getSnapshot().data?.modelsPending) {
+      if (++attempts > 12 || !store.getSnapshot().data?.modelsPending) {
         clearInterval(timer); modelPolls.delete(store); return
       }
       void store.load()
