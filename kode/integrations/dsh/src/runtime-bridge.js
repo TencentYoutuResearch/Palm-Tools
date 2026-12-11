@@ -171,7 +171,16 @@ export class RuntimeBridge {
     this.longPoll = true; this.publishActive = null; this.publishQueued = null; this.initialPublishDone = false; this.coldRound = new Set(); this.warmColdNextAt = Date.now() + WARM_HISTORY_IDLE_MS; this.oldColdNextAt = Date.now() + COLD_HISTORY_IDLE_MS; this.dirty = true; this.lastPublishAt = 0
   }
   service(name) { return this.ctx.get?.(name) ?? this.ctx[name] }
-  call(name, body) { return this.backend.call(PREFIX + name, body, this.stop.signal) }
+  async call(name, body) {
+    try {
+      const result = await this.backend.call(PREFIX + name, body, this.stop.signal)
+      if (name === 'publish') this.ownsRuntime = true
+      return result
+    } catch (error) {
+      if (name === 'publish') this.ownsRuntime = false
+      throw error
+    }
+  }
   projection(row, agent) {
     const selection = agent?.session.requestHeader?.()?.config ?? row.projections?.values?.modelSelection?.lastUsed ?? {}
     const binding = this.service('kodeAgents').profiles.binding(row.sessionId)

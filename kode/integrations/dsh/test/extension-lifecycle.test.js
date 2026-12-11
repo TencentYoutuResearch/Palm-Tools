@@ -47,7 +47,7 @@ test('host EOF stops a lock waiter and the installer tree, then releases the ins
   `, 0o755)
   function launch() {
     const child = spawn(process.execPath, [launcher], {
-      env: { ...process.env, KODE_EXTENSION_DATA: data, KODE_WORKBENCH_CONNECTION: 'fixture', KODE_NEW_UI_DSH_VERSION: kodeNewUi.dsh },
+      env: { ...process.env, DSH_HOME: join(data, 'dsh-home'), KODE_EXTENSION_DATA: data, KODE_WORKBENCH_CONNECTION: 'fixture', KODE_NEW_UI_DSH_VERSION: kodeNewUi.dsh },
       stdio: ['pipe', 'pipe', 'ignore'],
     })
     t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
