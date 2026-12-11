@@ -232,6 +232,18 @@ pub async fn extension_view_show(
                     }
                     return false;
                 }
+                if action == "interface-preferences-changed" {
+                    if action_extension == "kode.new-ui" && action_view == "dsh" {
+                        if let Ok(prefs) = serde_json::from_value::<
+                            crate::model_monitor::ModelMonitorPreferences,
+                        >(params) {
+                            if prefs.has_valid_period() {
+                                crate::model_monitor::apply_interface_preferences(&actions, prefs);
+                            }
+                        }
+                    }
+                    return false;
+                }
                 if action == "reconnect-local-dsh" {
                     tracing::warn!(target: "extension", extension = %action_extension, view = %action_view, "dsh view hit token sign-in page; reconnecting with fresh URL");
                     if action_extension == "kode.new-ui" && action_view == "dsh" {

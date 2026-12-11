@@ -670,7 +670,11 @@ export async function apply(ctx, config = {}) {
       const { registerAgentApi } = await import('./agent-api.js')
       webCtx.effect(() => registerAgentHubApi(webCtx, { hub, backend: admin, service }), 'kode.agent-hub-api')
       webCtx.effect(() => registerAgentApi(webCtx, service), 'kode.agent-api')
-      if (service.appearance) { const { registerAvatarApi } = await import('./session-appearance.js'); webCtx.effect(() => registerAvatarApi(webCtx, service.appearance), 'kode.avatar-api') }
+      if (service.appearance) {
+        const { registerAvatarApi, registerInterfacePreferencesApi } = await import('./session-appearance.js')
+        webCtx.effect(() => registerAvatarApi(webCtx, service.appearance), 'kode.avatar-api')
+        webCtx.effect(() => registerInterfacePreferencesApi(webCtx, service.appearance), 'kode.interface-preferences-api')
+      }
       webCtx.inject(['sessionController', 'kodeNativeFactory'], async scope => {
         await scope.kodeNativeFactory.ready
         const { installRestartResume } = await import('./restart-resume.js')
