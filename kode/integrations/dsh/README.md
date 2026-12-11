@@ -96,6 +96,32 @@ started by the plugin is stopped on exit. Set
 `serverCommand`, and `stateFile` explicitly to keep an existing backend setup.
 Explicit configuration always takes precedence over automatic provisioning.
 
+### Live Kode app plugin
+
+`kode-extension/bin/start.mjs` installs the vendored plugin into
+`$DSH_HOME/profiles/kode/node_modules/@kode/dsh`, where `DSH_HOME` defaults to
+`~/.dsh`. Older builds used `$KODE_EXTENSION_DATA/dsh-home`; that directory can
+survive an upgrade but the app no longer loads it. The deploy job also builds
+its remote payload from the *loaded* plugin: `remote-deploy.js` derives
+`pluginRoot` from its own module URL and copies `./remote-install.mjs` from
+there, so patching a stale profile leaves the retry on the old installer.
+
+```sh
+# print the resolved home, the host's DSH_HOME, plugin.stamp and file hashes
+node scripts/live-plugin.js status
+# preview copying only the files you changed (plus a clean client bundle)
+node scripts/live-plugin.js sync --source /path/to/integrations/dsh \
+  --files src/remote-install.mjs,src/project-hosts.js --bundle /path/to/agent-client.js
+# add --apply to write
+```
+
+`status` also cross-checks the running host's `DSH_HOME` and reports legacy
+directories it would ignore. `lib/agent-client.js` is hot-reloaded by
+`client-hmr` (Cmd+R if the page still looks stale); changes to `src/` outside
+`src/agent-client/` are cached by the host until it restarts, so tell the user
+to restart instead of doing it silently. Never build the client bundle from a
+shared working tree with other sessions' unfinished files.
+
 ### Source checkout
 
 ```sh

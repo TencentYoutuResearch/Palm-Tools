@@ -8,11 +8,13 @@
  * - exit when stdin reaches EOF (Kode closed or disabled the extension).
  * Everything else goes to stderr, which Kode shows in Settings → Extensions.
  *
- * State lives in $KODE_EXTENSION_DATA:
- * - runtime/   pinned @deepseek-ai/dsh install
- * - dsh-home/  DSH_HOME with a private `kode` profile, so this never touches
- *              the user's own dsh profiles
- * - plugin.stamp  which vendored @kode/dsh build is installed
+ * State lives in two places:
+ * - $KODE_EXTENSION_DATA: runtime/ (pinned @deepseek-ai/dsh), packages/ and
+ *   plugin.stamp (which vendored @kode/dsh build is installed).
+ * - $DSH_HOME (default ~/.dsh): the `kode` profile and its installed plugins,
+ *   including @kode/dsh. An older build used $KODE_EXTENSION_DATA/dsh-home;
+ *   that directory may still exist but is no longer loaded. Check
+ *   `node scripts/live-plugin.js status` before verifying or patching a plugin.
  *
  * @kode/dsh joins the Kode workbench service named by
  * $KODE_WORKBENCH_CONNECTION, which Kode passes because the manifest asks for
