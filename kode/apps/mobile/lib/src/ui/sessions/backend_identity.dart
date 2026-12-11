@@ -163,10 +163,17 @@ BackendIdentity backendIdentity(String backendKey) {
       .toLowerCase()
       .replaceFirst(RegExp(r'\.(cmd|exe|sh|zsh|bash)$'), '')
       .replaceAll(RegExp(r'[_\s]+'), '-');
+  // Runtime prefixes and DSH Agent profile prefixes are routing details, not
+  // part of a backend's visual identity. Strip them before looking up a profile
+  // so a legacy `dsh:kode-codebuddy` key renders the same icon as `codebuddy`.
+  final bare = base
+      .replaceFirst(RegExp(r'^(dsh|gui):'), '')
+      .replaceFirst(RegExp(r'^kode-'), '');
   final candidates = <String>{
     base,
-    base.replaceFirst(RegExp(r'-internal$'), ''),
-    base.replaceFirst(RegExp(r'-cli$'), ''),
+    bare,
+    bare.replaceFirst(RegExp(r'-internal$'), ''),
+    bare.replaceFirst(RegExp(r'-cli$'), ''),
   };
   for (final candidate in candidates) {
     final profile = switch (candidate) {
@@ -179,7 +186,7 @@ BackendIdentity backendIdentity(String backendKey) {
     if (profile != null) return profile;
   }
 
-  final parts = base.split('-').where((part) => part.isNotEmpty).toList();
+  final parts = bare.split('-').where((part) => part.isNotEmpty).toList();
   final fallback = parts.length >= 2
       ? '${parts.first[0]}${parts[1][0]}'.toUpperCase()
       : (parts.isEmpty

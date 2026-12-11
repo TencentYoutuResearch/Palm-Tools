@@ -254,6 +254,39 @@ async fn view_mode_creates_directly_in_dsh_and_drives_multi_turn_commands() {
     let inputs_clone = received_inputs.clone();
     let answers_clone = received_answers.clone();
 
+    // A GUI runtime only answers the catalogue probe; in `view` mode auto
+    // placement must still pick dsh even though both runtimes are online.
+    let gui_ctx = ctx.clone();
+    let gui_worker = tokio::spawn(async move {
+        loop {
+            let claimed = gui_ctx
+                .runtimes
+                .claim_wait("gui", "gui-boot-1", Duration::from_millis(200))
+                .await
+                .unwrap();
+            let Some(cmds) = claimed["commands"].as_array() else {
+                continue;
+            };
+            for cmd in cmds {
+                if cmd["kind"] != "backends" {
+                    continue;
+                }
+                gui_ctx
+                    .runtimes
+                    .settle(
+                        "gui",
+                        "gui-boot-1",
+                        cmd["id"].as_str().unwrap(),
+                        json!({"value": {"backends": [{
+                            "key": "gui:claude", "display_name": "Claude · Kode",
+                            "enabled": true, "model_flag": "--model"
+                        }]}}),
+                    )
+                    .unwrap();
+            }
+        }
+    });
+
     let dsh_worker = tokio::spawn(async move {
         let mut current_sid = String::new();
         'worker: loop {
@@ -269,6 +302,22 @@ async fn view_mode_creates_directly_in_dsh_and_drives_multi_turn_commands() {
                 let cmd_id = cmd["id"].as_str().unwrap().to_owned();
                 let kind = cmd["kind"].as_str().unwrap();
                 match kind {
+                    "backends" => {
+                        // Mirror runtime-bridge.js: DSH profiles are addressed
+                        // by `dsh:<profile.id>`, never by the canonical CLI key.
+                        worker_ctx
+                            .runtimes
+                            .settle(
+                                "dsh",
+                                "dsh-boot-1",
+                                &cmd_id,
+                                json!({"value": {"backends": [{
+                                    "key": "dsh:kode-claude", "display_name": "Claude · dsh",
+                                    "enabled": true, "model_flag": "--model"
+                                }]}}),
+                            )
+                            .unwrap();
+                    }
                     "create_session" => {
                         current_sid = format!("mobile-{cmd_id}");
                         // Mirror `runtime-bridge.js`: blank reservation starts with
@@ -474,6 +523,7 @@ async fn view_mode_creates_directly_in_dsh_and_drives_multi_turn_commands() {
         .unwrap();
     assert_eq!(resp.status(), 204);
     dsh_worker.await.unwrap();
+    gui_worker.abort();
 }
 
 #[tokio::test]

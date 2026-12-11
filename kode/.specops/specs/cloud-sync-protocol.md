@@ -188,6 +188,24 @@ slow model discovery does not block heartbeats or session events. The REST call
 waits up to 50 seconds for a response. Older desktop/center installations must
 be upgraded together to expose this feature.
 
+`backends` returns one row per canonical CLI backend: keys carry no `dsh:`,
+`gui:`, `kode-` or `builtin-` prefix, and display names carry no runtime
+suffix (`· dsh` / `· Kode`). The desktop asks each attached frontend for its
+own catalogue and folds it into these rows; a runtime host answering `backends`
+must never ask the desktop for another catalogue, since the desktop's reply is
+the one being waited on. Each row also carries `routes` (runtime plus that
+runtime's own key) for the desktop's internal use; the phone ignores it and
+never offers a runtime choice.
+
+`models` and `create_session` accept that canonical `backend_key`. The desktop
+resolves the route from the GUI `state.json` `session_view` (`view` prefers
+`dsh`, otherwise `gui`), falls back to the other attached frontend when only it
+advertises the backend, and rewrites the key to the frontend's own profile key
+before delegating. Explicit `runtime` values remain an owner-only escape hatch,
+and legacy `dsh:` / `gui:` prefixed keys keep working. Cloud creation always
+lands in an attached frontend; a standalone headless bridge with no attached
+frontend still creates its own local session.
+
 Create receipts are persisted in SQLite by binding and idempotency key before
 dispatch; they are never queued or replayed on reconnect. The desktop also
 records acceptance before execution. A retry with the same payload/key returns

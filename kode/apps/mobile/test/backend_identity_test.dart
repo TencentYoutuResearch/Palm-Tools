@@ -21,12 +21,29 @@ void main() {
     }
   });
 
+  test('runtime-prefixed agent keys keep their canonical identity', () {
+    for (final key in [
+      'dsh:kode-codebuddy',
+      'gui:codebuddy',
+      'kode-codebuddy',
+    ]) {
+      expect(backendIdentity(key), same(backendIdentity('codebuddy')));
+    }
+    expect(
+      backendIdentity('dsh:kode-tclaude'),
+      same(backendIdentity('tclaude')),
+    );
+    expect(backendIdentity('gui:codex'), same(backendIdentity('codex')));
+  });
+
   test('unknown backends receive a readable monogram fallback', () {
     final identity = backendIdentity('my_custom-agent');
 
     expect(identity.asset, isNull);
     expect(identity.fallback, 'MC');
     expect(identity.label, 'my_custom-agent');
+    // Prefixes are not part of the visual identity, even for unknown agents.
+    expect(backendIdentity('dsh:kode-my_custom-agent').fallback, 'MC');
   });
 
   test('Tencent wrappers resolve to distinct family identities', () {
