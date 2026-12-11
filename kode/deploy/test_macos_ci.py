@@ -18,7 +18,7 @@ class MacosCiTests(unittest.TestCase):
             script.write_text(source)
             runner = root / "run.sh"
             runner.write_text(f'''#!/bin/bash
-[[ "$*" == "app --verbose" ]] || exit 99
+[[ "$*" == "tauri-app --verbose" ]] || exit 99
 [[ "$CI" == "true" && "$TAURI_BUNDLER_DMG_IGNORE_CI" == "true" ]] || exit 98
 count=$(cat count 2>/dev/null || echo 0)
 count=$((count + 1))

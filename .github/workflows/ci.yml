@@ -84,6 +84,7 @@ jobs:
           & (Join-Path $binDir 'kode.exe') sync-server --help | Out-Null
 
   rust:
+    name: macOS Tauri workspace build and tests
     runs-on: macos-15
     defaults:
       run:
@@ -126,7 +127,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --omit=optional --no-audit --no-fund
           npm test
-          node scripts/build-kode-extension.js
+          npm run build:kode-extension
         working-directory: kode/integrations/dsh
       - run: cargo test -- --test-threads=1
 
@@ -162,7 +163,7 @@ jobs:
         run: node kode/apps/specops/dist/cli/main.js gate --base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}" --verify specops
 
   windows:
-    name: Windows GUI build check
+    name: Windows Tauri GUI build check
     runs-on: windows-latest
     defaults:
       run:
@@ -193,7 +194,7 @@ jobs:
       - name: Stage sidecar placeholders for Tauri externalBin check
         # cargo check 只需要 tauri-build 的存在性校验通过;binaries/ 不入库,
         # macOS rust job 用 build-sidecar.sh 产真件,这里用占位文件避免整条
-        # cargo+bun 构建链。发布产物由 release.yml 的 windows-app 走真 sidecar。
+        # cargo+bun 构建链。本地 Tauri 安装包仍由 run-windows.ps1 构建真 sidecar。
         shell: pwsh
         working-directory: kode/apps/gui/src-tauri
         run: |
@@ -206,3 +207,91 @@ jobs:
       - name: Check GUI frontend
         run: pnpm check
         working-directory: kode/apps/gui
+
+
+  electron:
+    name: Electron desktop engine and package (${{ matrix.os }})
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: kode
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.89'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kode
+          cache-on-failure: true
+          key: electron-${{ matrix.os }}
+      - uses: pnpm/action-setup@v6
+        with:
+          version: '11.2.2'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: |
+            kode/apps/gui/pnpm-lock.yaml
+            kode/apps/specops/pnpm-lock.yaml
+            kode/apps/specops/frontend/pnpm-lock.yaml
+      - name: Test shared PTY behavior
+        run: |
+          cargo test --locked -p kode-core --lib pty::tests:: -- --test-threads=1
+      - name: Test desktop engine and CLI feature
+        run: cargo test --locked -p kode-engine -p kode-cli --features kode-cli/desktop-engine -- --test-threads=1
+      - name: Install Electron and test shell
+        working-directory: kode/apps/shell-electron
+        run: npm ci --no-audit --no-fund
+      - name: Electron unit tests
+        working-directory: kode/apps/shell-electron
+        run: npm test
+      - name: Build macOS Electron debug package
+        if: runner.os == 'macOS'
+        env:
+          KODE_ELECTRON_PACKAGE_PROFILE: dev
+        run: bash apps/shell-electron/build.sh --package
+      - name: Build Windows Electron debug package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          KODE_ELECTRON_PACKAGE_PROFILE: dev
+        run: ./run-windows.ps1 -Command electron-package
+      - name: Smoke packaged macOS Electron
+        if: runner.os == 'macOS'
+        working-directory: kode/apps/shell-electron
+        shell: bash
+        run: |
+          export KODE_ELECTRON_SMOKE_APP="$(cd ../../target/electron-app/Kode-darwin-arm64/Kode.app/Contents/MacOS && pwd)/Kode"
+          npm run smoke
+      - name: Smoke packaged Windows Electron
+        if: runner.os == 'Windows'
+        working-directory: kode/apps/shell-electron
+        shell: pwsh
+        run: |
+          $env:KODE_ELECTRON_SMOKE_APP = (Resolve-Path '../../target/electron-app/Kode-win32-x64/Kode.exe').Path
+          npm run smoke
+
+      - name: Collect downloadable macOS Electron app
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p target/ci-electron
+          ditto -c -k --sequesterRsrc --keepParent target/electron-app/Kode-darwin-arm64/Kode.app target/ci-electron/kode-macos-arm64.app.zip
+      - name: Collect downloadable Windows Electron app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force target/ci-electron | Out-Null
+          Compress-Archive -Force -LiteralPath target/electron-app/Kode-win32-x64 -DestinationPath target/ci-electron/kode-windows-x64.zip
+      - uses: actions/upload-artifact@v6
+        with:
+          name: electron-desktop-${{ matrix.os }}
+          path: kode/target/ci-electron/*
+          if-no-files-found: error

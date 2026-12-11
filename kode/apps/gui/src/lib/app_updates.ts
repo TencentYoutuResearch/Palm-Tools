@@ -1,7 +1,7 @@
-import { invoke } from '@tauri-apps/api/core'
-import { getVersion } from '@tauri-apps/api/app'
-import { relaunch } from '@tauri-apps/plugin-process'
-import { Update } from '@tauri-apps/plugin-updater'
+import { invoke } from './host_bridge.ts'
+import { getVersion } from './host_bridge.ts'
+import { relaunch } from './host_bridge.ts'
+import { createUpdate, type UpdateHandle } from './host_bridge.ts'
 import { get, writable } from 'svelte/store'
 
 const preferenceKey = 'kode.updates.beta'
@@ -14,7 +14,7 @@ export const updates = writable({
   // Deliberately session-only: test downgrade must be opted into after launch.
   ignoreVersion: false,
   currentVersion: '',
-  update: null as Update | null,
+  update: null as UpdateHandle | null,
   phase: 'idle' as 'idle' | 'checking' | 'downloading' | 'installing' | 'installed',
   checked: false,
   pendingVersion: null as string | null,
@@ -24,8 +24,8 @@ export const updates = writable({
 })
 
 let generation = 0
-type Metadata = ConstructorParameters<typeof Update>[0]
-const close = (update: Update | null) => { void update?.close().catch(console.info) }
+type Metadata = unknown
+const close = (update: UpdateHandle | null) => { void update?.close().catch(console.info) }
 
 export async function checkForUpdates(): Promise<void> {
   const state = get(updates)
@@ -40,7 +40,7 @@ export async function checkForUpdates(): Promise<void> {
     const result = await invoke<{ update: Metadata | null; pendingVersion: string | null }>(
       'check_app_update', { beta: state.beta, ignoreVersion: state.ignoreVersion },
     )
-    const update = result.update ? new Update(result.update) : null
+    const update = result.update ? createUpdate(result.update) : null
     if (request !== generation) { close(update); return }
     updates.update(s => ({ ...s, update, pendingVersion: result.pendingVersion, checked: true, phase: 'idle' }))
   } catch (error) {

@@ -31,7 +31,12 @@ use tauri::{
 use tokio::sync::Notify;
 
 use super::manifest::ViewSpec;
-use super::{app_version, host};
+use kode_engine::extensions::ExtensionHost;
+fn host(app: &AppHandle) -> Result<kode_engine::host::State<ExtensionHost>, String> {
+    crate::engine(app).require::<ExtensionHost>()
+}
+fn app_version(app: &AppHandle) -> String { crate::engine(app).version().to_string() }
+
 
 /// `{ extension, view, action, params }` from `kodeHost.request`.
 pub const ACTION_EVENT: &str = "extension-view-action";
@@ -128,11 +133,11 @@ pub async fn extension_view_show(
     let live = existing.as_ref().is_some_and(|webview| {
         let served = host(&app)
             .ok()
-            .and_then(|h| h.backends.status(&extension))
+            .and_then(|h| h.backend_status(&extension))
             .map(|r| origin(&r.url));
         served.is_some() && served == webview.url().ok().map(|url| origin(url.as_str()))
     });
-    let views = &app.state::<super::ExtensionHost>().views;
+    let views = app.state::<Views>();
     if let (Some(webview), true) = (&existing, live) {
         // Its page may still be loading from an earlier show.
         views.wait_loaded(&label).await;
@@ -214,7 +219,7 @@ pub async fn extension_view_show(
         .initialization_script(embed_script(&contribution, extension == "kode.new-ui" && view == "dsh"))
         .on_page_load(move |webview, payload| {
             if payload.event() == PageLoadEvent::Finished {
-                loads.state::<super::ExtensionHost>().views.finish_loading(webview.label());
+                loads.state::<Views>().finish_loading(webview.label());
             }
         })
         // Loopback pages only; anything else opens in the system browser.
@@ -251,7 +256,7 @@ pub async fn extension_view_show(
                         let label = recovery_label.clone();
                         tauri::async_runtime::spawn(async move {
                             let Some(webview) = app.get_webview(&label) else { return };
-                            let Some(running) = app.state::<super::ExtensionHost>().backends.status("kode.new-ui") else { return };
+                            let Some(running) = crate::engine(&app).state::<ExtensionHost>().backend_status("kode.new-ui") else { return };
                             let Ok(url) = super::backend::validate_url(&running.url) else { return };
                             if webview.url().is_ok_and(|here| here.origin() == url.origin()) {
                                 let _ = webview.navigate(url);
@@ -328,8 +333,7 @@ pub async fn extension_view_show_in(
     if restack {
         let own = label(&extension, &view);
         if let Some(existing) = app.get_webview(&own) {
-            app.state::<super::ExtensionHost>()
-                .views
+            app.state::<Views>()
                 .labels
                 .lock()
                 .remove(&own);
@@ -351,13 +355,12 @@ pub fn extension_view_hide(
     extension: Option<String>,
     view: Option<String>,
 ) -> Result<(), String> {
-    let host = host(&app)?;
+    let views = app.state::<Views>();
     let only = extension
         .as_deref()
         .zip(view.as_deref())
         .map(|(e, v)| label(e, v));
-    let labels: Vec<_> = host
-        .views
+    let labels: Vec<_> = views
         .labels
         .lock()
         .iter()
@@ -460,11 +463,11 @@ fn embed_script(view: &ViewSpec, local_dsh: bool) -> String {
 
 /// Close every view of an extension (disable, uninstall, restart).
 pub fn close_extension(app: &AppHandle, extension: &str) {
-    let Some(host) = app.try_state::<super::ExtensionHost>() else {
+    let Some(views) = app.try_state::<Views>() else {
         return;
     };
     let labels: Vec<_> = {
-        let mut labels = host.views.labels.lock();
+        let mut labels = views.labels.lock();
         let owned: Vec<_> = labels
             .iter()
             .filter(|(_, owner)| owner.as_str() == extension)
@@ -500,7 +503,7 @@ fn sync_main_occlusion(app: &AppHandle, label: &str, rect: Rect, webview: &tauri
         && rect.width >= logical.width - 2.0
         && rect.height >= logical.height - 2.0;
 
-    let views = &app.state::<super::ExtensionHost>().views;
+    let views = app.state::<Views>();
     let mut covering = views.covering_main.lock();
     if covers_window {
         let newly_covered = covering.as_deref() != Some(label);
@@ -525,10 +528,10 @@ fn sync_main_occlusion(_app: &AppHandle, _label: &str, _rect: Rect, _webview: &t
 
 #[cfg(target_os = "macos")]
 fn restore_main_if_uncovered(app: &AppHandle, hiding: &[String]) {
-    let Some(host) = app.try_state::<super::ExtensionHost>() else {
+    let Some(views) = app.try_state::<Views>() else {
         return;
     };
-    let mut covering = host.views.covering_main.lock();
+    let mut covering = views.covering_main.lock();
     let uncovered = covering
         .as_ref()
         .is_some_and(|active| hiding.iter().any(|label| label == active));
@@ -567,10 +570,10 @@ pub fn on_main_window_resized(app: &AppHandle, size: tauri::PhysicalSize<u32>) {
     if size.width == 0 || size.height == 0 {
         return;
     }
-    let Some(host) = app.try_state::<super::ExtensionHost>() else {
+    let Some(views) = app.try_state::<Views>() else {
         return;
     };
-    let Some(label) = host.views.covering_main.lock().clone() else {
+    let Some(label) = views.covering_main.lock().clone() else {
         return;
     };
     let Some(window) = app.get_window("main") else {

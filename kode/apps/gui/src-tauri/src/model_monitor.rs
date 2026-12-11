@@ -460,7 +460,7 @@ fn start_interface_preferences_sync(app: &tauri::AppHandle) {
                 _ = PREFERENCES_SYNC.notified() => {},
             }
             if connection.is_none() {
-                connection = crate::workbench_state::connection().await.ok();
+                connection = kode_engine::workbench_state::connection().await.ok();
             }
             let Some((client, url, token)) = &connection else {
                 continue;

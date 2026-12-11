@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { compileFunction } from 'node:vm'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 const source = await readFile(new URL('../kode-extension/bin/start.mjs', import.meta.url), 'utf8')
 const body = source.slice(source.indexOf('async function ensurePlugin('), source.indexOf('function serve()'))
 function fixture(saved, installed = true, fail = () => false) {
@@ -67,4 +67,19 @@ test('Node 22.23.2 can bootstrap the extension', () => {
   const result = spawnSync(process.execPath, ['-e', script, launcher], { env, encoding: 'utf8' })
   assert.equal(result.status, 1)
   assert.match(result.stderr, /Kode did not pass KODE_WORKBENCH_CONNECTION/)
+})
+
+test('Windows launcher invokes npm and the pinned DSH JS entrypoint directly, without .cmd shells', () => {
+  const start = source.indexOf('function launchCommand(')
+  const end = source.indexOf('async function run(', start)
+  const mock = compileFunction(source.slice(start, end) + '; return launchCommand', [
+    'process', 'dirname', 'env', 'delimiter', 'join', 'existsSync',
+  ])({ platform: 'win32', execPath: '/node/node.exe' }, p => p.slice(0, p.lastIndexOf('/')),
+    { PATH: '/another-node' }, ';', posix.join, path => path === '/node/node_modules/npm/bin/npm-cli.js')
+  assert.deepEqual(mock('npm', ['install', '--prefix', 'path with spaces']), [
+    'node.exe', ['/node/node_modules/npm/bin/npm-cli.js', 'install', '--prefix', 'path with spaces'],
+  ])
+  assert.deepEqual(mock('/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', ['--profile', 'kode']), [
+    'node.exe', ['/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', '--profile', 'kode'],
+  ])
 })

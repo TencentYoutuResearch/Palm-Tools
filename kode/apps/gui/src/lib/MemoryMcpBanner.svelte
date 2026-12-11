@@ -16,7 +16,7 @@
    */
   import { onMount, onDestroy } from 'svelte'
   import { memoryMcpIpc, type MemoryMcpCheckResult, type MemoryMcpAutoSetupReport } from './ipc'
-  import type { UnlistenFn } from '@tauri-apps/api/event'
+  import type { UnlistenFn } from './host_bridge.ts'
   import Icon from './Icon.svelte'
   import { t } from './i18n'
 

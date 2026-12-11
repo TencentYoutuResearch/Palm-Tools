@@ -1,6 +1,6 @@
 <script lang="ts">
   /** Cloud relay deployment, backend selection, and one-time mobile pairing. */
-  import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+  import { listen, type UnlistenFn } from './host_bridge.ts'
   import { onDestroy, onMount } from 'svelte'
   import {
     ipc,

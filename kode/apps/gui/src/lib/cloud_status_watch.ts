@@ -4,7 +4,7 @@
  * sign-in, sign-out, profile updates). Surfaces that show it subscribe here
  * instead of reading status only when they open.
  */
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { listen, type UnlistenFn } from './host_bridge.ts'
 import type { CloudSyncStatus } from './ipc'
 
 /** Calls `listener` with every pushed status until the returned stop runs. */

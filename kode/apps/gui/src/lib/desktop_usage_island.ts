@@ -1,6 +1,6 @@
 import * as react from 'preact/compat'
 import { h, render } from 'preact'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from './host_bridge.ts'
 import { findGalleryAvatar } from './avatars'
 import { backendIconProfile } from './backend_icons'
 import { ipc, modelUsageIpc, modelMonitorIpc, type BackendQuotaSnapshot, type ModelMonitorPreferences } from './ipc'

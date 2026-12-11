@@ -41,6 +41,16 @@ enum Command {
         #[arg(long)]
         public_url: Option<String>,
     },
+    /// Run the shell-agnostic desktop engine on a private loopback origin.
+    #[cfg(feature = "desktop-engine")]
+    DesktopEngine {
+        /// Publish a private connection document for an independently managed daemon.
+        #[arg(long, required_unless_present = "stdio_ready", conflicts_with = "stdio_ready")]
+        connection_file: Option<std::path::PathBuf>,
+        /// Private parent/child bootstrap; the engine exits when stdin closes.
+        #[arg(long, hide = true)]
+        stdio_ready: bool,
+    },
     #[command(visible_aliases = ["serve", "up"])]
     Headless {
         #[arg(long)]
@@ -400,6 +410,11 @@ async fn main() -> Result<()> {
         command,
     } = Cli::parse();
     let command = match command {
+        #[cfg(feature = "desktop-engine")]
+        Command::DesktopEngine { connection_file, stdio_ready } => {
+            let _ = fix_path_env::fix();
+            return kode_engine::rpc::run(connection_file, stdio_ready).await;
+        }
         Command::SyncServer { bind, database, public_url } => {
             let (bind, database, url) = kode_sync_server::resolve_config(bind, database, public_url)?;
             return kode_sync_server::run_server(bind, database, url).await;
@@ -455,6 +470,8 @@ async fn main() -> Result<()> {
     let bridge = Bridge::connect(host, node, ssh, ssh_port, remote_port).await?;
     match command {
         Command::Headless { .. } | Command::SyncServer { .. } => unreachable!(),
+        #[cfg(feature = "desktop-engine")]
+        Command::DesktopEngine { .. } => unreachable!(),
         Command::Login { relay, palm } => {
             let cloud = local_cloud();
             let relay = cloud.relay_url(relay).map_err(anyhow::Error::msg)?;

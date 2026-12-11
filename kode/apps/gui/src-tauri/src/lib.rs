@@ -15,58 +15,46 @@ mod app_updates;
 mod attachments;
 mod backend_admin;
 mod backend_install;
-mod bridge;
+mod backend_runtime;
 mod cloud_deploy;
 mod cloud_sync;
-mod backend_runtime;
-mod shared_services;
 mod commands;
-mod diagnostics;
 mod deploy;
+mod diagnostics;
 mod drag_paths;
 mod endpoints;
-mod hosts_client;
 mod extensions;
 mod memory;
 mod memory_mcp;
 mod model_monitor;
 mod model_usage;
 mod palm_capture;
-mod persistence;
 mod plugins;
 mod screenshot;
+mod shared_services;
 mod shell_pty;
-mod specops;
-mod state;
-mod terminal_audit;
-mod term_theme;
-mod transport;
 mod workspace;
-mod workbench_state;
-mod remote_workbench;
-mod resources;
-mod ssh_bridge;
-mod shared_agents;
 
 // 集成测试入口(`tests/bridge_e2e.rs` 等)。生产代码请用 `run()` 启动。
 #[doc(hidden)]
-pub use crate::bridge::BridgeCtx;
-#[doc(hidden)]
-pub use crate::transport::{start_remote_tasks, LocalTransport, RemoteConfig, RemoteTransport};
-#[doc(hidden)]
 pub use kode_bridge::{bridge_service, build_router, build_test_ctx};
+#[doc(hidden)]
+pub use kode_engine::bridge::BridgeCtx;
+#[doc(hidden)]
+pub use kode_engine::transport::{
+    start_remote_tasks, LocalTransport, RemoteConfig, RemoteTransport,
+};
 
 use tauri::Manager;
 
-use std::sync::Arc;
-
-use crate::bridge::{spawn_bridge, BridgeConfig};
-use crate::state::AppState;
-use kode_bridge::HookRelay;
+use kode_engine::host::AppHandle as EngineHost;
+fn engine(app: &tauri::AppHandle) -> EngineHost {
+    app.state::<EngineHost>().inner().clone()
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    std::env::set_var("KODE_GUI_RUNTIME","1");
+    std::env::set_var("KODE_GUI_RUNTIME", "1");
     // Logging starts in `setup`, once the app can say where its log directory is.
 
     // 修双击 .app 启动时 PATH 只有 launchd 最小集(`/usr/bin:/bin:...`)的问题。
@@ -105,11 +93,10 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            match diagnostics::log_dir(app.handle()).and_then(|dir| diagnostics::init_logging(&dir).map(|guard| (dir, guard))) {
-                Ok((dir, guard)) => {
-                    app.manage(guard);
-                    tracing::info!(dir = %dir.display(), "logging to file");
-                }
+            let log_dir = app.path().app_log_dir()?;
+            let resources = app.path().resource_dir().ok();
+            match kode_engine::diagnostics::init_logging(&log_dir) {
+                Ok(guard) => { app.manage(guard); },
                 Err(error) => eprintln!("file logging unavailable: {error}"),
             }
             #[cfg(windows)]
@@ -117,69 +104,29 @@ pub fn run() {
                 window.set_decorations(false)?;
             }
             let handle = app.handle().clone();
-
-            // 创建 HookRelay(Unix Domain Socket),用于接收 codebuddy/claude hook 事件。
-            let hook_relay = tauri::async_runtime::block_on(HookRelay::new()).ok();
-            let hook_relay_socket = hook_relay.as_ref().map(|r| r.socket_path().to_path_buf());
-
-            let app_state = AppState::new(handle.clone(), hook_relay_socket);
-
-            // HookRelay 需要 BridgeBus(AppState 内部创建的),所以 AppState 创建后再 spawn relay task。
-            if let Some(relay) = hook_relay {
-                let bus = Arc::clone(&app_state.ctx.bus);
-                let core_tx = app_state.ctx.core_tx.clone();
-                tauri::async_runtime::spawn(async move {
-                    relay.run(bus, core_tx).await;
-                });
-            }
-            // CodeBuddy / Claude 启动时只读取一次 hooks；必须在前端能 spawn tab 前
-            // 完成注入，不能等下面延迟 800ms 的 MCP probe。
-            if std::env::var("KODE_DISABLE_AUTO_SETUP").as_deref()!=Ok("1"){crate::memory_mcp::install_managed_hooks(&app_state);}
-            let ctx_for_bridge = std::sync::Arc::clone(&app_state.protocol_ctx);
-            let cloud_sync = crate::cloud_sync::CloudSyncManager::new(std::sync::Arc::clone(
-                &app_state.protocol_ctx,
-            ));
-            cloud_sync.start_saved();
-            crate::cloud_sync::start_status_feed(handle.clone());
-            if std::env::var("KODE_DISABLE_AUTO_SETUP").as_deref()!=Ok("1"){shared_services::start_saved(app_state.ctx.backend_configs.read().clone());}
-            app.manage(app_state);
-            app.manage(cloud_sync);
-            app.manage(shell_pty::ShellPtyManager::new());
-            match extensions::ExtensionHost::new() {
-                Ok(host) => {
-                    host.attach(handle.clone());
-                    app.manage(host);
-                    extensions::seed_bundled_in_background(handle.clone());
-                    extensions::ui_feed::start(handle.clone());
-                }
-                Err(error) => tracing::warn!(%error, "extension host unavailable"),
-            }
-            // Phase 9.1:启动本地协议桥(127.0.0.1:47870 默认)
-            spawn_bridge(ctx_for_bridge, BridgeConfig::default());
-            // M4:memory review queue —— 共享 ~/.kode-memory(env KODE_MEMORY_ROOT 可覆盖),
-            // 与 CLI / MCP 子进程同一份数据;打不开就静默降级,GUI 仍能跑。
-            if let Some(mem) = crate::memory::try_open() {
-                crate::memory::spawn_pending_watcher(std::sync::Arc::clone(&mem), handle.clone());
-                // Phase 10.13:每小时把 metrics.jsonl 的 recall_clicked 聚到 facts 表
-                crate::memory::spawn_recall_aggregator(std::sync::Arc::clone(&mem));
-                // Phase 10.17:启动时 git pull→reconcile 一次(去中心化跨机同步)
-                crate::memory::spawn_sync_task(std::sync::Arc::clone(&mem));
-                app.manage(mem);
-            }
-            // M4.1:启动后 800ms 检测 codebuddy MCP 配置;没配且未 dismiss 就 emit
-            // banner 事件让前端弹横幅。stdio 模型下 kode 不主动 spawn server —
-            // codebuddy 各 tab 自己 spawn,生命周期跟 tab 一致。
-            if std::env::var("KODE_DISABLE_AUTO_SETUP").as_deref()!=Ok("1"){crate::memory_mcp::spawn_startup_probe(handle.clone());}
-
-            // 2026-06:首次启动把 enabled==None 的 backend 按 PATH 探测落地为
-            // Some(true/false)。只改 None 项,用户手改过的 Some 不动。冷快照限制下
-            // 这次写盘不影响当前进程的 BackendChooser,但下次重启就只显示已安装的。
-            // 失败静默降级(探测不了就保持 None = 全展示,不阻断启动)。
-            if let Some(state) = app.try_state::<crate::state::AppState>() {
-                if let Err(e) = crate::backend_admin::resolve_pending_enabled(&state) {
-                    tracing::warn!(error = %e, "resolve_pending_enabled failed");
-                }
-            }
+            app.manage(extensions::view::Views::default());
+            let events = handle.clone();
+            let host = EngineHost::new(
+                app.package_info().version.to_string(), resources, log_dir,
+                move |target, event, payload| {
+                    use tauri::Emitter;
+                    if event == "extension-views-close" {
+                        if let Some(id) = payload.as_str() { extensions::view::close_extension(&events, id); }
+                    }
+                    if event == "theme-changed" || event == "locale-changed" {
+                        commands::notify_specops(&events, event, &payload);
+                    }
+                    if event == kode_engine::extensions::ui_feed::UI_EVENT {
+                        extensions::bot_notifications::show_from_feed(&events, &payload);
+                    }
+                    match target {
+                        Some(target) => events.emit_to(target, event, payload),
+                        None => events.emit(event, payload),
+                    }.map_err(|e| e.to_string())
+                },
+            );
+            app.manage(host.clone());
+            kode_engine::initialize(&host);
             if let Err(error) = crate::model_monitor::init(&handle) {
                 tracing::warn!(%error, "model monitor window unavailable");
             }
@@ -451,17 +398,14 @@ pub fn run() {
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main" => {
                 let app = app_handle.clone();
                 tauri::async_runtime::spawn(async move {
-                    commands::end_local_sessions(&app).await;
-                    shell_pty::end_shells(&app).await;
+                    kode_engine::commands::end_local_sessions(&engine(&app)).await;
+                    kode_engine::shell_pty::end_shells(&engine(&app)).await;
                 });
             }
             tauri::RunEvent::Exit => {
-                let state = app_handle.state::<AppState>();
-                state.persist.begin_quit();
-                state.specops.shutdown_all();
-                if let Some(host) = app_handle.try_state::<extensions::ExtensionHost>() {
-                    host.shutdown();
-                }
+                let host = engine(app_handle);
+                kode_engine::freeze(&host);
+                kode_engine::stop_sidecars(&host);
             }
             // macOS 点击 Dock 图标会触发 Reopen。即使 model monitor 等辅助窗口
             // 仍可见，也必须显式恢复 main；否则最小化后的主窗口不会重新出现。
@@ -480,9 +424,7 @@ pub fn run() {
 /// Quitting: freeze the tab list before any CLI ends with Kode, so the next
 /// launch restores the tabs open when the user quit.
 fn freeze_for_quit(app_handle: &tauri::AppHandle) {
-    use tauri::Emitter;
-    let _ = app_handle.emit("app-quitting", ());
-    app_handle.state::<AppState>().persist.begin_quit();
+    kode_engine::freeze(&engine(app_handle));
 }
 
 /// 关闭 macOS 长按字母重音菜单(press-and-hold accent popup)。

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-const runtime = readFileSync(new URL('../src-tauri/src/backend_runtime.rs', import.meta.url), 'utf8')
+const runtime = readFileSync(new URL('../../../crates/kode-engine/src/backend_runtime.rs', import.meta.url), 'utf8')
 const reserve = readFileSync(new URL('../../../crates/kode-bridge/src/session_mcp.rs', import.meta.url), 'utf8')
 
 test('GUI publish derives a stable key from backend + session_uuid', () => {

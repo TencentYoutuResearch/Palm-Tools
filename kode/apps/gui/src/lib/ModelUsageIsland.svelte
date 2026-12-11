@@ -3,9 +3,7 @@
    * 系统级 CLI/model token 与订阅额度刘海窗口（与 DSH Desktop 共享同一套组件、布局与屏幕跟随语义）。
    */
   import { onMount, onDestroy } from 'svelte'
-  import { getCurrentWindow } from '@tauri-apps/api/window'
-  import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
-  import type { UnlistenFn } from '@tauri-apps/api/event'
+  import { getCurrentWindow, getCurrentWebviewWindow, type UnlistenFn } from './host_bridge.ts'
   import { modelMonitorIpc, type ModelMonitorLayout, type ModelMonitorPreferences } from './ipc'
   import { mountUsageIsland, nativeIslandStyle } from './desktop_usage_island'
   import { isMacPlatform } from './platform'

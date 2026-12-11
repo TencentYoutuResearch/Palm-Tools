@@ -37,7 +37,7 @@
     MemoryMcpCheckResult,
     LocaleMode,
   } from './ipc'
-  import type { UnlistenFn } from '@tauri-apps/api/event'
+  import type { UnlistenFn } from './host_bridge.ts'
   import ExtensionsSettings from './ExtensionsSettings.svelte'
   import BackendIcon from './BackendIcon.svelte'
   import BackendAddPicker from './BackendAddPicker.svelte'

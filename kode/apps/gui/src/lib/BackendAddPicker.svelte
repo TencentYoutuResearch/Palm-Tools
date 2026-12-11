@@ -7,7 +7,7 @@
    * (macOS/Linux 登录 shell vs Windows PowerShell)由后端 `backend_install` 决定。
    */
   import { onMount, onDestroy, tick } from 'svelte'
-  import type { UnlistenFn } from '@tauri-apps/api/event'
+  import type { UnlistenFn } from './host_bridge.ts'
   import { backendAdminIpc, type BackendCatalogEntry, type BackendConfigureOutcome } from './ipc'
   import BackendIcon from './BackendIcon.svelte'
   import ConfirmDialog from './ConfirmDialog.svelte'

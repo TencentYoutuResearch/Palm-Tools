@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { invoke } from '@tauri-apps/api/core'
+  import { invoke } from './host_bridge.ts'
   import { currentLocale, t } from './i18n'
   type Settings = {
     messaging_enabled: boolean

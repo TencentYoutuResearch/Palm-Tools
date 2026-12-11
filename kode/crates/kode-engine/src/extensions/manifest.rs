@@ -141,6 +141,7 @@ pub struct DragRegion {
     pub exclude: Option<String>,
 }
 
+#[derive(Serialize)]
 pub struct ViewSpec {
     pub path: String,
     pub html_attributes: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
@@ -350,7 +351,7 @@ mod tests {
     #[test]
     fn bundled_dsh_extension_manifest_is_valid() {
         let manifest: Manifest = serde_json::from_str(include_str!(
-            "../../../../../integrations/dsh/kode-extension/kode-extension.json"
+            "../../../../integrations/dsh/kode-extension/kode-extension.json"
         ))
         .unwrap();
         manifest.validate().unwrap();
@@ -381,7 +382,7 @@ mod tests {
     #[test]
     fn extension_api_capabilities_are_accepted_and_separated() {
         let example: Manifest = serde_json::from_str(include_str!(
-            "../../../../../integrations/ext-sample/kode-extension.json"
+            "../../../../integrations/ext-sample/kode-extension.json"
         ))
         .unwrap();
         example.validate().unwrap();

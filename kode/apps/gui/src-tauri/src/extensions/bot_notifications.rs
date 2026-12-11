@@ -35,7 +35,13 @@ pub fn take_bot_notification_clicks(
     Ok(clicks.0.lock().drain(..).collect())
 }
 
-pub(super) struct Notice {
+pub fn show_from_feed(app: &AppHandle, message: &Value) {
+    if let Some(notice) = Notice::from_feed(message) {
+        notice.show(app);
+    }
+}
+
+struct Notice {
     pub route: ClickRoute,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     title: String,
@@ -44,7 +50,7 @@ pub(super) struct Notice {
 }
 
 impl Notice {
-    pub(super) fn from_feed(message: &Value) -> Option<Self> {
+    fn from_feed(message: &Value) -> Option<Self> {
         if message["extension"] != "kode" || message["type"] != "notify" {
             return None;
         }
@@ -59,7 +65,7 @@ impl Notice {
         })
     }
 
-    pub(super) fn show(self, app: &AppHandle) {
+    fn show(self, app: &AppHandle) {
         #[cfg(target_os = "macos")]
         macos::show(app, self);
         #[cfg(not(target_os = "macos"))]

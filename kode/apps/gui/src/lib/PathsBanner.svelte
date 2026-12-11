@@ -21,7 +21,7 @@
    */
   import { onMount } from 'svelte'
   import { ipc, type PathsConfig, type ThemeMode } from './ipc'
-  import { open } from '@tauri-apps/plugin-dialog'
+  import { open } from './host_bridge.ts'
   import Icon from './Icon.svelte'
 
   type Props = {

@@ -1,9 +1,9 @@
 /**
  * Tauri IPC wrapper —— 把后端 commands 包成强类型函数。
  */
-import { invoke, Channel } from '@tauri-apps/api/core'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { invoke, Channel } from './host_bridge.ts'
+import { listen, type UnlistenFn } from './host_bridge.ts'
+import { getCurrentWebviewWindow } from './host_bridge.ts'
 import type { SubagentRecord } from './subagents'
 
 export type SessionId = number
@@ -463,11 +463,13 @@ export const ipc = {
         queued.push(bytes)
       }
     }
-    const initial = await invoke<number[]>('subscribe_session_bytes', {
-      id,
-      onBytes: ch,
-      subscriptionId,
-    })
+    let initial: number[]
+    try {
+      initial = await invoke<number[]>('subscribe_session_bytes', { id, onBytes: ch, subscriptionId })
+    } catch (error) {
+      ch.dispose()
+      throw error
+    }
     return {
       initialBytes: new Uint8Array(initial),
       start: () => {
@@ -476,8 +478,7 @@ export const ipc = {
         for (const bytes of queued) onBytes(bytes)
         queued.length = 0
       },
-      unsubscribe: () =>
-        invoke<void>('unsubscribe_session_bytes', { id, subscriptionId }),
+      unsubscribe: async () => { try { await invoke<void>('unsubscribe_session_bytes', { id, subscriptionId }) } finally { ch.dispose() } },
     }
   },
   // 低频事件 —— emit 即可
@@ -698,7 +699,7 @@ export const ipc = {
       })
     } finally {
       settled = true
-      channel.onmessage = () => {}
+      channel.dispose()
     }
   },
 
@@ -1112,8 +1113,9 @@ export const shellIpc = {
   ): Promise<() => Promise<void>> => {
     const ch = new Channel<number[]>()
     ch.onmessage = (data) => onBytes(new Uint8Array(data))
-    await invoke<void>('subscribe_shell_bytes', { id, endpointId: endpoint_id ?? null, onBytes: ch })
-    return () => invoke<void>('unsubscribe_shell_bytes', { id, endpointId: endpoint_id ?? null })
+    try { await invoke<void>('subscribe_shell_bytes', { id, endpointId: endpoint_id ?? null, onBytes: ch }) }
+    catch (error) { ch.dispose(); throw error }
+    return async () => { try { await invoke<void>('unsubscribe_shell_bytes', { id, endpointId: endpoint_id ?? null }) } finally { ch.dispose() } }
   },
 }
 

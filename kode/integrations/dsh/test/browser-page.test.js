@@ -52,3 +52,46 @@ test('pointer bursts retain the latest position and wheel distance without delay
  assert.deepEqual(calls.filter(c=>['pointer','key'].includes(c.action)).slice(-4).map(c=>c.type),['mousePressed','mouseReleased','keyDown','keyUp'])
  await page.frame.dispose()
 })
+
+test('Electron sidebar mounts native pages without a frame stream and releases their views', async () => {
+  const calls = [], state = new Set()
+  const host = {
+    isConnected: true,
+    getBoundingClientRect: () => ({ left: 12, top: 30, width: 440, height: 620 }),
+    contains: node => node === host,
+  }
+  const callbacks = []
+  const desktop = {
+    async request(action, data) {
+      calls.push({ action, ...data })
+      return { id: data.id, url: data.url ?? 'https://example.com/', title: 'Example', loading: false }
+    },
+    onState(fn) { state.add(fn); return () => state.delete(fn) },
+  }
+  class Observer { constructor(fn) { this.fn = fn } observe() {} disconnect() {} }
+  const scope = vm.createContext({
+    crypto, URL, Promise, console, kodeDesktop: { browser: desktop },
+    fetch() { throw Error('native browser must not start the screenshot transport') },
+    EventSource: class { constructor() { throw Error('native browser must not open SSE') } },
+    document: { getElementById: () => host, elementFromPoint: () => host, body: {}, hidden: false, addEventListener() {}, removeEventListener() {} },
+    window: { addEventListener() {}, removeEventListener() {} },
+    getComputedStyle: () => ({ visibility: 'visible' }),
+    ResizeObserver: Observer, IntersectionObserver: Observer, MutationObserver: Observer,
+    requestAnimationFrame: fn => (callbacks.push(fn), callbacks.length),
+    cancelAnimationFrame() {},
+  })
+  vm.runInContext(source, scope)
+  const page = scope.createBrowserPage({ persist() {}, openRequested() {} })
+  const detach = page.presentation.mount('viewport')
+  page.frame.loadUrl({ kind: 'https', url: 'https://example.com/' })
+  await tick(); await tick()
+  callbacks.splice(0).forEach(fn => fn())
+  assert.equal(calls.filter(call => call.action === 'create').length, 1)
+  assert.ok(calls.some(call => call.action === 'bounds' && call.rect.width === 440))
+  assert.equal(page.frame.agentReady, false)
+  detach()
+  await page.frame.dispose()
+  assert.ok(calls.some(call => call.action === 'hide'))
+  assert.ok(calls.some(call => call.action === 'close'))
+  assert.equal(state.size, 0)
+})

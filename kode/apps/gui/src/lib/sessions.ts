@@ -1,5 +1,5 @@
 import { writable, get, derived } from 'svelte/store'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from './host_bridge.ts'
 import {
   ipc,
   endpointIpc,

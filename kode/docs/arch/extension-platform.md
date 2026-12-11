@@ -397,3 +397,7 @@ dsh 全屏时 Kode 的导航栏是隐藏的，面板改由 dsh 承载：
 见 9.6。已做：分发器、文件与 Git 事件、`events.publish`、dsh `bot_run`、伙伴页的「关注」与「动态」、侧栏未读数和进行中提示、GUI 通知（扩展 id `kode` 保留给 Kode 自己）、kode-team 发布团队事件、SDK `publish()`。
 
 尚未做：IM/邮件等外部来源、关注里直接引用"上一次运行的会话"继续对话、手机上的关注管理。
+
+### P0-c：桌面扩展宿主下沉
+
+扩展 registry、backend lifecycle、manifest validation、UI feed 以及 workbench/session 服务已迁移到 `crates/kode-engine`。Tauri 原生子 webview 与 Electron 的 `WebContentsView` 只负责布局和页面消息。带 `desktop-engine` feature 的 `kode desktop-engine` 可以不创建任何窗口运行这套服务。详见 [Desktop Shell](desktop-shell.md)。独立 daemon 的生命周期与 shell 分离；默认 Desktop 启动方式仍遵守关闭应用时结束本地会话的既有行为。

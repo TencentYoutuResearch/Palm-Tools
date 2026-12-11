@@ -136,14 +136,18 @@ async function ensureNode() {
       await mkdir(nodeHome, { recursive: true })
       await run('npm', ['install', '--no-audit', '--no-fund', '--engine-strict=false', '--prefix', nodeHome, `node@${fallbackNode}`])
     }
-    env.PATH = [nodeBin, env.PATH].filter(Boolean).join(delimiter)
+    env.PATH = [nodeBin, env.PATH ?? env.Path].filter(Boolean).join(delimiter)
   } else {
-    env.PATH = [dirname(process.execPath), env.PATH].filter(Boolean).join(delimiter)
+    env.PATH = [dirname(process.execPath), env.PATH ?? env.Path].filter(Boolean).join(delimiter)
   }
 }
 
 async function ensureDsh() {
-  const bin = join(runtime, 'node_modules/.bin/dsh')
+  // Windows npm creates a .cmd shim, which cannot be passed directly to
+  // spawn() without a shell. Use the pinned package's Node entry point.
+  const bin = process.platform === 'win32'
+    ? join(runtime, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
+    : join(runtime, 'node_modules/.bin/dsh')
   const installed = join(runtime, 'node_modules/@deepseek-ai/dsh/package.json')
   const current = await readPackageVersion(installed)
   if (current !== dshVersion || !existsSync(bin) || !existsSync(join(runtime, 'install.complete'))) {
@@ -219,7 +223,8 @@ async function ensurePlugin(dsh) {
 
 function serve() {
   progress(4, '正在启动 dsh')
-  const child = spawn(dsh, ['--profile', PROFILE, '--no-open', '--host', '127.0.0.1', '--port', '0'], {
+  const [program, args] = launchCommand(dsh, ['--profile', PROFILE, '--no-open', '--host', '127.0.0.1', '--port', '0'])
+  const child = spawn(program, args, {
     env,
     stdio: ['ignore', 'pipe', 'inherit'],
   })
@@ -258,13 +263,27 @@ function serve() {
   })
 }
 
+// Node's Windows installer ships npm alongside node.exe. Resolve npm-cli.js
+// instead of running arbitrary command-line shell syntax or .cmd shims.
+function launchCommand(command, args) {
+  if (process.platform !== 'win32') return [command, args]
+  if (command === 'npm') {
+    const dirs = [dirname(process.execPath), ...(env.PATH ?? env.Path ?? '').split(delimiter)]
+    const npm = dirs.map(dir => join(dir, 'node_modules/npm/bin/npm-cli.js')).find(existsSync)
+    if (!npm) throw new Error('npm-cli.js was not found next to the Windows Node installation')
+    return ['node.exe', [npm, ...args]]
+  }
+  return ['node.exe', [command, ...args]]
+}
+
 async function run(command, args, { quiet = false } = {}) {
   const { signal } = lifetime
   signal.throwIfAborted()
   // dsh plugin forks the package manager, which can itself fork install scripts.
   // Own the installation process group so all writers stop before we unlock.
   const ownGroup = process.platform !== 'win32'
-  const child = spawn(command, args, { env, detached: ownGroup, stdio: ['ignore', quiet ? 'ignore' : process.stderr, process.stderr] })
+  const [program, argv] = launchCommand(command, args)
+  const child = spawn(program, argv, { env, detached: ownGroup, stdio: ['ignore', quiet ? 'ignore' : process.stderr, process.stderr] })
   function terminate(sig) {
     if (!child.pid) return
     try {

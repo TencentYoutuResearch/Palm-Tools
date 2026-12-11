@@ -2751,8 +2751,10 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "fix-path-env",
  "kode-bridge",
  "kode-core",
+ "kode-engine",
  "kode-memory",
  "kode-sync-server",
  "qrcode",
@@ -2787,7 +2789,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kode-gui"
+name = "kode-engine"
 version = "0.2.2-dev"
 dependencies = [
  "anyhow",
@@ -2795,11 +2797,8 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
- "block2",
  "chrono",
- "core-graphics",
  "dirs 5.0.1",
- "fix-path-env",
  "futures-util",
  "image",
  "kode-bridge",
@@ -2807,12 +2806,50 @@ dependencies = [
  "kode-memory",
  "kode-protocol",
  "local-ip-address",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "parking_lot",
+ "portable-pty",
+ "reqwest 0.12.28",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.23.1",
+ "toml_edit 0.22.27",
+ "tower 0.4.13",
+ "tower-http 0.5.2",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "kode-gui"
+version = "0.2.2-dev"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "axum",
+ "base64 0.22.1",
+ "block2",
+ "core-graphics",
+ "dirs 5.0.1",
+ "fix-path-env",
+ "futures-util",
+ "image",
+ "kode-bridge",
+ "kode-core",
+ "kode-engine",
+ "kode-protocol",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-user-notifications",
  "parking_lot",
- "portable-pty",
  "reqwest 0.12.28",
  "semver",
  "serde",
@@ -2828,14 +2865,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.23.1",
- "toml_edit 0.22.27",
- "tower 0.4.13",
- "tower-http 0.5.2",
  "tracing",
- "tracing-appender",
- "tracing-subscriber",
  "url",
- "uuid",
 ]
 
 [[package]]

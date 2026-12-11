@@ -1,0 +1,39 @@
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
+const request = (action, params = {}) => ipcRenderer.invoke('kode:view-request', action, params)
+const listen = (channel, callback) => {
+  const handler = (_event, value) => callback(value)
+  ipcRenderer.on(channel, handler)
+  return () => ipcRenderer.removeListener(channel, handler)
+}
+contextBridge.exposeInMainWorld('kodeHost', { version: 1, request })
+contextBridge.exposeInMainWorld('kodeDesktop', {
+  island: process.platform === 'darwin',
+  dictate: () => ipcRenderer.invoke('kode-desktop:dictate'),
+  notify: data => ipcRenderer.invoke('kode-desktop:notification', data),
+  openNotificationSettings: () => ipcRenderer.invoke('kode-desktop:notification-settings'),
+  onNotificationClick: cb => listen('kode-desktop:notification-click', cb),
+  resizeIsland: size => ipcRenderer.send('kode-desktop:island-size', size),
+  browser: {
+    request: (action, data = {}) => ipcRenderer.invoke('kode-browser:request', action, data),
+    onState: cb => listen('kode-browser:state', cb),
+  },
+  filePath: file => webUtils.getPathForFile(file),
+})
+
+// Mark the document before DSH's own startup script checks embedding mode.
+const mark = () => {
+  if (!document.documentElement) return false
+  document.documentElement.setAttribute('data-kode-embed', '1')
+  const prefix = '--kode-embed-attributes='
+  const encoded = process.argv.find(arg => arg.startsWith(prefix))?.slice(prefix.length)
+  if (encoded) try {
+    for (const [name, value] of Object.entries(JSON.parse(Buffer.from(encoded, 'base64url').toString())))
+      if (name.startsWith('data-') && typeof value === 'string') document.documentElement.setAttribute(name, value)
+  } catch {}
+  document.documentElement.setAttribute('data-kode-platform', process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux')
+  return true
+}
+if (!mark()) {
+  const observer = new MutationObserver(() => { if (mark()) observer.disconnect() })
+  observer.observe(document, { childList: true })
+}

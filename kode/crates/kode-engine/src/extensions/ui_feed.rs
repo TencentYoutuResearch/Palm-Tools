@@ -16,14 +16,12 @@ use kode_protocol::{
     HeartbeatPayload, MissedPayload, StreamTracker, STREAM_HEARTBEAT_EVENT, STREAM_MISSED_EVENT,
 };
 use serde_json::Value;
-use tauri::{AppHandle, Emitter};
-
-use super::bot_notifications::Notice;
+use crate::host::AppHandle;
 
 pub const UI_EVENT: &str = "extension-ui";
 
 pub fn start(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         let mut delay = Duration::from_secs(2);
         let mut notices = SeenNotices::default();
         loop {
@@ -67,11 +65,8 @@ async fn follow(app: &AppHandle, notices: &mut SeenNotices) -> Result<(), String
     let mut buffer = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
         for message in dispatch_chunk(&mut buffer, &chunk, &mut tracker)? {
-            if let Some(notice) = Notice::from_feed(&message) {
-                if !notices.record(&notice.route.notification_id) {
-                    continue;
-                }
-                notice.show(app);
+            if !notices.should_forward(&message) {
+                continue;
             }
             let _ = app.emit_to("main", UI_EVENT, message);
         }
@@ -83,7 +78,13 @@ async fn follow(app: &AppHandle, notices: &mut SeenNotices) -> Result<(), String
 struct SeenNotices(VecDeque<String>);
 
 impl SeenNotices {
-    fn record(&mut self, id: &str) -> bool {
+    fn should_forward(&mut self, message: &Value) -> bool {
+        let Some(id) = message["notification_id"].as_str().filter(|id| !id.is_empty()) else {
+            return true;
+        };
+        if message["type"] != "notify" || message["extension"] != "kode" {
+            return true;
+        }
         if self.0.iter().any(|seen| seen == id) {
             return false;
         }
@@ -279,10 +280,10 @@ mod tests {
         let messages = dispatch_chunk(&mut buffer, last, &mut tracker).unwrap();
         assert!(buffer.is_empty());
         assert_eq!(messages[0]["title"], "伙伴");
-        let notice = Notice::from_feed(&messages[0]).unwrap();
         let mut notices = SeenNotices::default();
-        assert!(notices.record(&notice.route.notification_id));
-        assert!(!notices.record(&notice.route.notification_id));
+        assert!(notices.should_forward(&messages[0]));
+        assert!(!notices.should_forward(&messages[0]));
+        assert!(notices.should_forward(&json!({"type":"bot-notifications-updated","extension":"kode","bot":"kit","notification_unread":2})));
     }
 
     #[test]
