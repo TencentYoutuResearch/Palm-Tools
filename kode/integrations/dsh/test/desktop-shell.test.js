@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { runInNewContext } from 'node:vm'
 import { installDesktopShell, screenCutouts } from '../src/desktop-shell.js'
 
 function fixture() {
@@ -12,12 +13,21 @@ function fixture() {
     : { internal: true, bounds: { x: 0, y: 0, width: 1512, height: 982 }, workArea: { x: 0, y: 33, width: 1512, height: 949 } }
   const parent = new EventEmitter(), child = new EventEmitter()
   const frame = {}, sender = { mainFrame: frame, getURL: () => 'dsh-app://app/', send: (...args) => { sender.sent = args } }
+  const contents = Object.assign(new EventEmitter(), {
+    url: 'about:blank', loading: false, dataset: {}, styles: new Map(), executions: 0,
+    setWindowOpenHandler() {}, getURL() { return this.url }, isLoadingMainFrame() { return this.loading },
+    async executeJavaScript(source) {
+      this.executions++
+      const root = { dataset: this.dataset, style: { setProperty: (key, value) => this.styles.set(key, value) } }
+      return runInNewContext(source, { document: { documentElement: root } })
+    },
+  })
   Object.assign(parent, { id: 1, webContents: sender, isVisible: () => true, isMinimized: () => false, isDestroyed: () => false, getBounds: () => ({ x: 0, y: 50, width: 900, height: 600 }), show() { this.shown = true }, focus() { this.focused = true } })
-  Object.assign(child, { webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, isLoadingMainFrame: () => false, executeJavaScript: async () => {} }), isDestroyed: () => false, isVisible() { return !!this.visible }, setBounds(bounds) { this.bounds = bounds }, getBounds() { return this.bounds }, setAlwaysOnTop(flag, level) { this.level = level }, setVisibleOnAllWorkspaces(flag, options) { this.workspaces = { flag, options } }, showInactive() { this.visible = true }, hide() { this.visible = false }, close() { this.emit('closed') } })
+  Object.assign(child, { webContents: contents, isDestroyed: () => false, isVisible() { return !!this.visible }, setBounds(bounds) { this.bounds = bounds }, getBounds() { return this.bounds }, setAlwaysOnTop(flag, level) { this.level = level }, setVisibleOnAllWorkspaces(flag, options) { this.workspaces = { flag, options } }, showInactive() { this.visible = true }, hide() { this.visible = false }, close() { this.emit('closed') } })
   let focused = parent
   class Notification extends EventEmitter { constructor(data) { super(); this.data = data; notes.push(this) } show() { this.emit('show') } close() { this.emit('close') } }
   const bridge = installDesktopShell({ app, screen, BrowserWindow: { fromWebContents: s => s === sender ? parent : null, getFocusedWindow: () => focused }, ipcMain: { handle: (key, fn) => handlers.set(key, fn), on: (key, fn) => listeners.set(key, fn) }, Notification, shell: { openExternal: async () => {} } })
-  return { bridge, parent, child, app, notes, handlers, listeners, event: { sender, senderFrame: frame }, focus: window => { focused = window; app.emit('browser-window-focus') } }
+  return { bridge, parent, child, contents, app, notes, handlers, listeners, event: { sender, senderFrame: frame }, focus: window => { focused = window; app.emit('browser-window-focus') } }
 }
 test('one native panel follows the owning display, avoids the camera and stays on the owning display when DSH loses focus', () => {
   const f = fixture()
@@ -29,7 +39,7 @@ test('one native panel follows the owning display, avoids the camera and stays o
   }
   assert.equal(f.bridge.windowOpen(f.parent, { frameName: 'kode-token-island', url: 'https://example.com' }), null)
   f.bridge.childCreated(f.parent, f.child, { frameName: 'kode-token-island' })
-  assert.deepEqual(f.child.bounds, { x: 540, y: 0, width: 432, height: 28 })
+  assert.deepEqual(f.child.bounds, { x: 548, y: 0, width: 417, height: 33 })
   assert.equal(f.child.visible, true)
   assert.equal(f.child.level, 'pop-up-menu')
   f.child.hide()
@@ -104,10 +114,10 @@ test('app switching leaves the owner panel stable while minimize and hide still 
   f.parent.getBounds = () => ({ x: 1700, y: 100, width: 900, height: 600 })
   f.parent.emit('resize'); assert.equal(f.child.bounds.x, 2435)
   f.parent.getBounds = () => ({ x: 0, y: 50, width: 900, height: 600 })
-  f.parent.emit('moved'); assert.equal(f.child.bounds.x, 540)
+  f.parent.emit('moved'); assert.equal(f.child.bounds.x, 548)
   const resize = f.listeners.get('kode-desktop:island-size')
   resize(f.event, { width: 308, wing: 182, height: 28 })
-  assert.deepEqual(f.child.bounds, { x: 474, y: 0, width: 564, height: 28 }, 'symmetrical camera wings widen equally around screen center')
+  assert.deepEqual(f.child.bounds, { x: 482, y: 0, width: 549, height: 33 }, 'symmetrical camera wings widen equally around screen center')
   f.child.close()
   for (const event of ['move', 'moved', 'resize']) assert.equal(f.parent.listenerCount(event), 0)
 })
@@ -136,4 +146,100 @@ test('Space transitions cannot turn native panel drift into a new expansion size
   assert.deepEqual(f.child.bounds, collapsed, 'showing a panel reasserts the menu-bar position')
   f.child.close()
   for (const event of ['move', 'moved', 'resize', 'show']) assert.equal(f.child.listenerCount(event), 0)
+})
+
+test('the committed popup receives the camera layout on every completed load', async () => {
+  const f = fixture(), c = f.contents
+  c.url = ''
+  f.bridge.childCreated(f.parent, f.child, { frameName: 'kode-token-island' })
+  assert.equal(c.executions, 0, 'an idle pre-commit frame has no document to cache')
+
+  c.url = 'about:blank'
+  c.loading = true
+  f.parent.emit('move')
+  assert.equal(c.executions, 0)
+  c.emit('did-finish-load')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(c.dataset, { kodeMenuCamera: 'true' })
+  assert.deepEqual(Object.fromEntries(c.styles), {
+    '--kode-camera-gap': '185px', '--kode-camera-center': '208px', '--kode-wing-width': '116px', '--kode-menu-height': '33px',
+  })
+  c.loading = false
+  f.parent.emit('move')
+  assert.equal(c.executions, 1)
+
+  c.dataset = {}; c.styles.clear()
+  c.emit('did-finish-load')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(c.executions, 2)
+  assert.equal(c.dataset.kodeMenuCamera, 'true')
+  assert.equal(c.styles.get('--kode-menu-height'), '33px')
+})
+
+test('rejected or unapplied camera injections are retried on the next refresh', async () => {
+  const f = fixture(), c = f.contents
+  const execute = c.executeJavaScript.bind(c)
+  let attempts = 0
+  c.executeJavaScript = source => {
+    attempts++
+    if (attempts === 1) return Promise.reject(new Error('frame replaced'))
+    if (attempts === 2) return Promise.resolve(false)
+    return execute(source)
+  }
+  f.bridge.childCreated(f.parent, f.child, { frameName: 'kode-token-island' })
+  assert.equal(attempts, 1, 'refreshes coalesce during injection')
+  for (let attempt = 2; attempt <= 3; attempt++) {
+    await new Promise(resolve => setImmediate(resolve))
+    f.parent.emit('move')
+    assert.equal(attempts, attempt)
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  f.parent.emit('move')
+  assert.equal(attempts, 3)
+  assert.equal(c.dataset.kodeMenuCamera, 'true')
+})
+
+test('a late acknowledgement from the prior popup document cannot cache its layout', async () => {
+  const f = fixture(), c = f.contents
+  const execute = c.executeJavaScript.bind(c)
+  let finishOldInjection, attempts = 0
+  c.executeJavaScript = source => {
+    attempts++
+    if (attempts === 1) return new Promise(resolve => { finishOldInjection = resolve })
+    if (attempts === 2) return Promise.reject(new Error('new document not ready'))
+    return execute(source)
+  }
+  f.bridge.childCreated(f.parent, f.child, { frameName: 'kode-token-island' })
+  c.loading = true
+  c.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+  c.loading = false
+  c.emit('did-finish-load')
+  await new Promise(resolve => setImmediate(resolve))
+  finishOldInjection(true)
+  await new Promise(resolve => setImmediate(resolve))
+
+  f.parent.emit('move')
+  assert.equal(attempts, 3)
+  assert.equal(c.dataset.kodeMenuCamera, 'true')
+})
+
+test('a collapsed HUD temporarily extends the window below the menu without changing its layout', async () => {
+  const f = fixture(), c = f.contents
+  f.bridge.childCreated(f.parent, f.child, { frameName: 'kode-token-island' })
+  await new Promise(resolve => setImmediate(resolve))
+  const collapsed = { ...f.child.bounds }
+  const resize = f.listeners.get('kode-desktop:island-size')
+  resize(f.event, { width: 250, height: 28, hudHeight: 33 })
+  assert.deepEqual(f.child.bounds, collapsed)
+  resize(f.event, { width: 250, height: 28, hudHeight: 102.25 })
+  assert.deepEqual(f.child.bounds, { ...collapsed, height: 103 })
+  assert.equal(c.executions, 1)
+  assert.equal(c.styles.get('--kode-menu-height'), '33px')
+
+  resize(f.event, { width: 250, height: 28 })
+  assert.deepEqual(f.child.bounds, collapsed)
+  resize(f.event, { width: 640, height: 420, hudHeight: 700 })
+  assert.equal(f.child.bounds.height, 420)
+  resize(f.event, { width: 250, height: 28, hudHeight: 0 })
+  assert.deepEqual(f.child.bounds, collapsed)
 })

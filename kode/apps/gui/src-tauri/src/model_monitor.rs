@@ -7,8 +7,8 @@
 //!    `auxiliaryTopLeftArea..auxiliaryTopRightArea` 与 `safeAreaInsets.top`，把
 //!    真实摄像头缺口居中留白，左右两翼对称排布在菜单栏安全区；无刘海显示器使用
 //!    28pt 紧凑顶部胶条。
-//! 3. 收起态按实际可见刘海尺寸精确裁剪原生窗口，直接响应点击（无需鼠标穿透轮询或
-//!    1 秒悬停自动弹开）；展开态切至 640pt 面板画布并在动画完成后按面板真实高度收紧。
+//! 3. 收起态按实际可见刘海尺寸精确裁剪原生窗口，悬停 HUD 临时向下扩展窗口；
+//!    展开态切至 640pt 面板画布并在动画完成后按面板真实高度收紧。
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -42,6 +42,7 @@ const FALLBACK_CAMERA_NOTCH_HEIGHT: f64 = 32.0;
 const EXPANDED_WIDTH: f64 = 640.0;
 const EXPANDED_HEIGHT: f64 = 820.0;
 const EXPANDED_MIN_HEIGHT: f64 = 120.0;
+const MAX_HUD_HEIGHT: f64 = 900.0;
 #[cfg(target_os = "macos")]
 const FULLSCREEN_REFRESH_DELAYS_MS: [u64; 2] = [180, 720];
 
@@ -116,6 +117,7 @@ impl PreferencesPatch {
 struct MonitorState {
     expanded: bool,
     fitted_height: Option<f64>,
+    hud_height: f64,
     collapsed_width: f64,
     wing_width: f64,
     last_emitted: Option<ModelMonitorLayout>,
@@ -130,6 +132,7 @@ impl Default for MonitorState {
         Self {
             expanded: false,
             fitted_height: None,
+            hud_height: 0.0,
             collapsed_width: DEFAULT_COLLAPSED_WIDTH,
             wing_width: DEFAULT_WING_WIDTH,
             last_emitted: None,
@@ -145,6 +148,16 @@ impl MonitorState {
     fn set_expanded(&mut self, expanded: bool) {
         self.expanded = expanded && self.preferences.token_island;
         self.fitted_height = None;
+        self.hud_height = 0.0;
+    }
+
+    fn set_hud_height(&mut self, height: f64) -> bool {
+        let height = height.ceil().clamp(0.0, MAX_HUD_HEIGHT);
+        if self.expanded || !self.preferences.token_island || self.hud_height == height {
+            return false;
+        }
+        self.hud_height = height;
+        true
     }
 
     fn update_preferences(&mut self, preferences: &ModelMonitorPreferences) -> Option<bool> {
@@ -240,8 +253,9 @@ impl ModelMonitorLayout {
         }
     }
 
-    fn collapsed_height(self) -> f64 {
-        self.notch_height.ceil()
+    fn collapsed_window_height(self, hud_height: f64, available_height: f64) -> f64 {
+        let base = self.notch_height.ceil();
+        hud_height.clamp(base, available_height.max(base))
     }
 }
 
@@ -281,12 +295,20 @@ pub fn create_model_monitor(app: &tauri::AppHandle) -> Result<(), String> {
         .always_on_top(true)
         .visible_on_all_workspaces(true)
         .skip_taskbar(true)
+        .accept_first_mouse(true)
         .focused(false)
         .visible(false)
         .build()
         .map_err(|error| format!("create model monitor window failed: {error}"))?
     };
 
+    #[cfg(target_os = "macos")]
+    window.on_window_event(|event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            macos_dismiss::stop();
+        }
+    });
+    #[cfg(not(target_os = "macos"))]
     let _ = window.set_ignore_cursor_events(false);
     let _ = sync_model_monitor_with_main(app)?;
     install_model_monitor_main_window_listener(app);
@@ -570,11 +592,22 @@ fn schedule_model_monitors_post_transition_refresh(
 #[tauri::command]
 pub fn model_monitor_set_hit_size(
     window: WebviewWindow,
-    _width: f64,
-    _height: f64,
+    width: f64,
+    height: f64,
 ) -> Result<(), String> {
     if !is_model_monitor_window(&window) {
         return Err("model monitor hit size is only available to its own window".into());
+    }
+    if !width.is_finite() || !height.is_finite() {
+        return Err("model monitor hit size must be finite".into());
+    }
+    // Metrics own the collapsed width and wing placement. Hit size adds room for the HUD.
+    let changed = MONITOR_STATE
+        .lock()
+        .map_err(|error| error.to_string())?
+        .set_hud_height(height);
+    if changed {
+        sync_model_monitor_with_main(window.app_handle())?;
     }
     Ok(())
 }
@@ -606,16 +639,13 @@ pub fn model_monitor_set_expanded(
     if !is_model_monitor_window(&window) {
         return Err("model monitor resize is only available to its own window".into());
     }
-    let _ = window.set_ignore_cursor_events(false);
-    let expanded = MONITOR_STATE
+    MONITOR_STATE
         .lock()
-        .map(|mut state| {
-            state.set_expanded(expanded);
-            state.expanded
-        })
-        .unwrap_or(false);
+        .map_err(|error| error.to_string())?
+        .set_expanded(expanded);
     let layout = sync_model_monitor_with_main(window.app_handle())?;
-    if expanded {
+    #[cfg(not(target_os = "macos"))]
+    if MONITOR_STATE.lock().is_ok_and(|state| state.expanded) {
         let _ = window.set_focus();
     }
     Ok(layout)
@@ -822,26 +852,30 @@ fn sync_model_monitor_on_main_thread(
     let screens = NSScreen::screens(mtm);
     scan_macos_notch_cutouts(&screens);
 
-    let (token_island, expanded, fitted_height, collapsed_width, wing_width) = MONITOR_STATE
-        .lock()
-        .map(|s| {
-            (
-                s.preferences.token_island,
-                s.expanded,
-                s.fitted_height,
-                s.collapsed_width,
-                s.wing_width,
-            )
-        })
-        .unwrap_or((
-            true,
-            false,
-            None,
-            DEFAULT_COLLAPSED_WIDTH,
-            DEFAULT_WING_WIDTH,
-        ));
+    let (token_island, expanded, fitted_height, hud_height, collapsed_width, wing_width) =
+        MONITOR_STATE
+            .lock()
+            .map(|s| {
+                (
+                    s.preferences.token_island,
+                    s.expanded,
+                    s.fitted_height,
+                    s.hud_height,
+                    s.collapsed_width,
+                    s.wing_width,
+                )
+            })
+            .unwrap_or((
+                true,
+                false,
+                None,
+                0.0,
+                DEFAULT_COLLAPSED_WIDTH,
+                DEFAULT_WING_WIDTH,
+            ));
     let fallback = || ModelMonitorLayout::fallback_plain(collapsed_width, wing_width);
     let Some(monitor_win) = app.get_webview_window(MODEL_MONITOR_LABEL) else {
+        macos_dismiss::stop();
         return Ok(fallback());
     };
 
@@ -851,11 +885,13 @@ fn sync_model_monitor_on_main_thread(
     // SAFETY: The pointer belongs to a live Tauri window on the AppKit main thread.
     let monitor_ns: &NSWindow = unsafe { &*monitor_raw.cast() };
     if !token_island {
+        macos_dismiss::stop();
         monitor_ns.orderOut(None);
         return Ok(fallback());
     }
 
     let Some(main_win) = app.get_window("main") else {
+        macos_dismiss::stop();
         monitor_ns.orderOut(None);
         return Ok(fallback());
     };
@@ -867,9 +903,13 @@ fn sync_model_monitor_on_main_thread(
 
     // Match DSH `desktop-shell.js`: hide the island when the owner window is hidden or minimized.
     if !main_ns.isVisible() || main_ns.isMiniaturized() {
+        macos_dismiss::stop();
         monitor_ns.orderOut(None);
         if let Ok(mut state) = MONITOR_STATE.lock() {
             state.set_expanded(false);
+        }
+        if expanded {
+            macos_dismiss::request(&monitor_win);
         }
         return Ok(fallback());
     }
@@ -922,7 +962,7 @@ fn sync_model_monitor_on_main_thread(
         } else {
             collapsed_width.max(DEFAULT_COLLAPSED_WIDTH)
         };
-        let height = layout.collapsed_height();
+        let height = layout.collapsed_window_height(hud_height, visible.size.height);
         let x = if layout.is_notched {
             center_x - layout.notch_width / 2.0 - wing
         } else {
@@ -972,6 +1012,11 @@ fn sync_model_monitor_on_main_thread(
         }
     }
     monitor_ns.orderFrontRegardless();
+    if expanded {
+        macos_dismiss::start(app);
+    } else {
+        macos_dismiss::stop();
+    }
 
     let should_emit = MONITOR_STATE
         .lock()
@@ -1002,6 +1047,7 @@ fn configure_macos_status_window_ns(ns_window: &objc2_app_kit::NSWindow) {
     ns_window.setLevel(NSPopUpMenuWindowLevel);
     ns_window.setHidesOnDeactivate(false);
     ns_window.setCanHide(false);
+    ns_window.setIgnoresMouseEvents(false);
     ns_window.setAcceptsMouseMovedEvents(true);
     ns_window.setCollectionBehavior(model_monitor_collection_behavior());
 }
@@ -1017,26 +1063,174 @@ fn model_monitor_collection_behavior() -> objc2_app_kit::NSWindowCollectionBehav
         | NSWindowCollectionBehavior::IgnoresCycle
 }
 
+#[cfg(target_os = "macos")]
+mod macos_dismiss {
+    use super::{MODEL_MONITOR_LABEL, MONITOR_STATE};
+    use block2::RcBlock;
+    use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker};
+    use objc2_app_kit::{NSEvent, NSEventMask, NSWindow};
+    use objc2_foundation::{NSPoint, NSPointInRect, NSRect};
+    use std::{cell::RefCell, ptr::NonNull};
+    use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
+
+    struct MouseMonitors {
+        local: Option<Retained<AnyObject>>,
+        global: Option<Retained<AnyObject>>,
+    }
+
+    impl Drop for MouseMonitors {
+        fn drop(&mut self) {
+            for token in [&self.local, &self.global].into_iter().flatten() {
+                // SAFETY: The token was returned by NSEvent on this AppKit thread.
+                unsafe { NSEvent::removeMonitor(token) };
+            }
+        }
+    }
+
+    thread_local! {
+        static MOUSE_MONITORS: RefCell<Option<MouseMonitors>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn start(app: &AppHandle) {
+        MOUSE_MONITORS.with_borrow_mut(|monitors| {
+            if monitors.is_some() {
+                return;
+            }
+            let mask = NSEventMask::LeftMouseDown
+                | NSEventMask::RightMouseDown
+                | NSEventMask::OtherMouseDown;
+            let local_app = app.clone();
+            let local_handler = RcBlock::new(move |event: NonNull<NSEvent>| {
+                // SAFETY: AppKit keeps the event alive for the duration of the callback.
+                mouse_down(&local_app, unsafe { event.as_ref() });
+                event.as_ptr()
+            });
+            let global_app = app.clone();
+            let global_handler = RcBlock::new(move |event: NonNull<NSEvent>| {
+                // SAFETY: AppKit keeps the event alive for the duration of the callback.
+                mouse_down(&global_app, unsafe { event.as_ref() });
+            });
+            // SAFETY: The local block returns the same valid event pointer AppKit provided.
+            let local = unsafe {
+                NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local_handler)
+            };
+            let global =
+                NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global_handler);
+            if local.is_none() || global.is_none() {
+                tracing::warn!(
+                    local = local.is_some(),
+                    global = global.is_some(),
+                    "model monitor mouse handler unavailable"
+                );
+            }
+            *monitors = Some(MouseMonitors { local, global });
+        });
+    }
+
+    pub(super) fn stop() {
+        MOUSE_MONITORS.with_borrow_mut(|monitors| {
+            monitors.take();
+        });
+    }
+
+    pub(super) fn request(window: &WebviewWindow) {
+        let _ = window.emit_to(
+            EventTarget::webview_window(MODEL_MONITOR_LABEL),
+            "model-monitor-dismiss-requested",
+            (),
+        );
+    }
+
+    fn mouse_down(app: &AppHandle, event: &NSEvent) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        if !MONITOR_STATE.lock().is_ok_and(|state| state.expanded) {
+            return;
+        }
+        let Some(window) = app.get_webview_window(MODEL_MONITOR_LABEL) else {
+            return;
+        };
+        let Ok(raw) = window.ns_window() else { return };
+        // SAFETY: The pointer belongs to the live Tauri window on AppKit's main thread.
+        let monitor: &NSWindow = unsafe { &*raw.cast() };
+        if !monitor.isVisible() {
+            return;
+        }
+        let target = event.window(mtm);
+        let point = event.locationInWindow();
+        let screen_point = target
+            .as_ref()
+            .map_or(point, |target| target.convertPointToScreen(point));
+
+        // Clear corner/gutter pixels can target an underlying window. An owned AppKit
+        // popup can be outside the frame altogether (e.g. WebKit's date picker).
+        if should_dismiss(
+            screen_point,
+            monitor.frame(),
+            target.is_some_and(|target| belongs_to(target, monitor)),
+        ) {
+            request(&window);
+        }
+    }
+
+    fn belongs_to(mut target: Retained<NSWindow>, monitor: &NSWindow) -> bool {
+        loop {
+            if std::ptr::eq(&*target, monitor) {
+                return true;
+            }
+            let Some(parent) = target.parentWindow().or_else(|| target.sheetParent()) else {
+                return false;
+            };
+            target = parent;
+        }
+    }
+
+    fn should_dismiss(point: NSPoint, frame: NSRect, owned_window: bool) -> bool {
+        !owned_window && !NSPointInRect(point, frame)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use objc2_foundation::NSSize;
+
+        #[test]
+        fn outside_click_excludes_clear_edges_and_native_child_windows() {
+            let frame = NSRect::new(NSPoint::new(-500.0, 300.0), NSSize::new(640.0, 480.0));
+            assert!(!should_dismiss(NSPoint::new(-250.0, 500.0), frame, true));
+            assert!(!should_dismiss(NSPoint::new(-498.0, 302.0), frame, false));
+            assert!(!should_dismiss(NSPoint::new(-180.0, 304.0), frame, false));
+            assert!(!should_dismiss(NSPoint::new(170.0, 270.0), frame, true));
+            assert!(should_dismiss(NSPoint::new(170.0, 270.0), frame, false));
+            assert!(should_dismiss(NSPoint::new(-180.0, 299.0), frame, false));
+        }
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 fn sync_model_monitor_with_main(app: &tauri::AppHandle) -> Result<ModelMonitorLayout, String> {
-    let (token_island, expanded, fitted_height, collapsed_width, wing_width) = MONITOR_STATE
-        .lock()
-        .map(|s| {
-            (
-                s.preferences.token_island,
-                s.expanded,
-                s.fitted_height,
-                s.collapsed_width,
-                s.wing_width,
-            )
-        })
-        .unwrap_or((
-            true,
-            false,
-            None,
-            DEFAULT_COLLAPSED_WIDTH,
-            DEFAULT_WING_WIDTH,
-        ));
+    let (token_island, expanded, fitted_height, hud_height, collapsed_width, wing_width) =
+        MONITOR_STATE
+            .lock()
+            .map(|s| {
+                (
+                    s.preferences.token_island,
+                    s.expanded,
+                    s.fitted_height,
+                    s.hud_height,
+                    s.collapsed_width,
+                    s.wing_width,
+                )
+            })
+            .unwrap_or((
+                true,
+                false,
+                None,
+                0.0,
+                DEFAULT_COLLAPSED_WIDTH,
+                DEFAULT_WING_WIDTH,
+            ));
     let Some(monitor_win) = app.get_webview_window(MODEL_MONITOR_LABEL) else {
         return Ok(ModelMonitorLayout::fallback_plain(
             collapsed_width,
@@ -1081,24 +1275,17 @@ fn sync_model_monitor_with_main(app: &tauri::AppHandle) -> Result<ModelMonitorLa
     } else {
         collapsed_width.max(DEFAULT_COLLAPSED_WIDTH)
     };
+    let layout = ModelMonitorLayout::fallback_plain(width, wing_width);
     let height = if expanded {
         fitted_height.unwrap_or(EXPANDED_HEIGHT)
     } else {
-        DEFAULT_PLAIN_HEIGHT
+        layout.collapsed_window_height(hud_height, f64::from(monitor.size().height) / scale)
     };
     let _ = monitor_win.set_size(tauri::LogicalSize::new(width, height));
     let phys_w = (width * scale).round() as i32;
     let x = monitor.position().x + ((monitor.size().width as i32 - phys_w) / 2).max(0);
     let y = monitor.position().y;
     let _ = monitor_win.set_position(PhysicalPosition::new(x, y));
-    let layout = ModelMonitorLayout {
-        is_notched: false,
-        notch_width: SIMULATED_NOTCH_WIDTH,
-        notch_height: DEFAULT_PLAIN_HEIGHT,
-        menu_bar_height: DEFAULT_PLAIN_HEIGHT,
-        camera_center: width / 2.0,
-        wing_width: wing_width.max(DEFAULT_WING_WIDTH),
-    };
     let _ = monitor_win.emit_to(
         tauri::EventTarget::webview_window(MODEL_MONITOR_LABEL),
         MODEL_MONITOR_LAYOUT_EVENT,
@@ -1122,6 +1309,54 @@ mod tests {
         assert_eq!(fitted_expanded_height(486.0), 486.0);
         assert_eq!(fitted_expanded_height(40.0), EXPANDED_MIN_HEIGHT);
         assert_eq!(fitted_expanded_height(900.0), EXPANDED_HEIGHT);
+    }
+
+    #[test]
+    fn collapsed_hud_extends_the_frame_without_changing_menu_geometry() {
+        let mut layout =
+            ModelMonitorLayout::fallback_plain(DEFAULT_COLLAPSED_WIDTH, DEFAULT_WING_WIDTH);
+        for base in [28.0, 32.0] {
+            layout.notch_height = base;
+            layout.menu_bar_height = base;
+            let mut state = MonitorState::default();
+            assert_eq!(
+                layout.collapsed_window_height(state.hud_height, 600.0),
+                base
+            );
+            assert!(state.set_hud_height(95.2));
+            assert!(!state.set_hud_height(95.7));
+            assert_eq!(
+                layout.collapsed_window_height(state.hud_height, 600.0),
+                96.0
+            );
+            assert_eq!(layout.collapsed_window_height(state.hud_height, 70.0), 70.0);
+            assert_eq!(layout.notch_height, base);
+            assert_eq!(layout.menu_bar_height, base);
+            assert!(state.set_hud_height(0.0));
+            assert_eq!(
+                layout.collapsed_window_height(state.hud_height, 600.0),
+                base
+            );
+        }
+    }
+
+    #[test]
+    fn expanded_or_disabled_islands_discard_collapsed_hud_height() {
+        let mut state = MonitorState::default();
+        assert!(state.set_hud_height(1000.0));
+        assert_eq!(state.hud_height, MAX_HUD_HEIGHT);
+        state.set_expanded(true);
+        assert_eq!(state.hud_height, 0.0);
+        assert!(!state.set_hud_height(120.0));
+        state.set_expanded(false);
+        assert_eq!(state.hud_height, 0.0);
+        assert!(state.set_hud_height(120.0));
+        state.update_preferences(&ModelMonitorPreferences {
+            token_island: false,
+            ..Default::default()
+        });
+        assert_eq!(state.hud_height, 0.0);
+        assert!(!state.set_hud_height(120.0));
     }
 
     #[cfg(target_os = "macos")]
