@@ -9,7 +9,7 @@
    * is never transferred; this is the semantic timeline only.
    */
   import { onMount, tick } from 'svelte'
-  import { open } from '@tauri-apps/plugin-dialog'
+  import { open } from './host_bridge.ts'
   import {
     ipc,
     workspaceFiles,

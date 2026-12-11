@@ -6,7 +6,7 @@
   import { workspaceDropTarget, type WorkspaceDrop } from './workspace_drop'
   import { workspaceFileDrag } from './workspace_drag'
   import { htmlDroppedPaths } from './file_drop'
-  import { open } from '@tauri-apps/plugin-dialog'
+  import { open } from './host_bridge.ts'
   import { currentLocale, t } from './i18n'
   import { renderWorkspaceMarkdown, workspaceDiagrams } from './workspace_markdown'
   import { findPreviewRanges, revealPreviewRange } from './preview_find'

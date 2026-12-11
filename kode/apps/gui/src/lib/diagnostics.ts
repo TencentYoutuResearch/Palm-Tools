@@ -2,7 +2,7 @@
  * The app's diagnostics from the frontend side: its events go into the app
  * log, and a report of everything can be saved for an issue.
  */
-import { save } from '@tauri-apps/plugin-dialog'
+import { save } from './host_bridge.ts'
 import { createDiagLogger, errorText, type DiagLevel } from './diag_log'
 import { diagIpc } from './ipc'
 

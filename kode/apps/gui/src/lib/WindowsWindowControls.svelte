@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { getCurrentWindow } from '@tauri-apps/api/window'
+  import { getCurrentWindow } from './host_bridge.ts'
 
   let maximized = $state(false)
   const win = getCurrentWindow()

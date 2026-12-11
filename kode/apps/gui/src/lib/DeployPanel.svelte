@@ -9,7 +9,7 @@
    * 成功后返回 node_id,用户可直接在 BackendChooser 选 Remote 用。
    */
   import { onMount, onDestroy } from 'svelte'
-  import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+  import { listen, type UnlistenFn } from './host_bridge.ts'
   import { deployIpc, endpointIpc, type DeployProgress, type DeployResult } from './ipc'
   import Icon from './Icon.svelte'
   import Combobox from './Combobox.svelte'

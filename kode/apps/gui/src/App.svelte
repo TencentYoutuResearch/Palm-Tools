@@ -24,10 +24,10 @@
     PhysicalPosition,
     PhysicalSize,
     type Monitor,
-  } from '@tauri-apps/api/window'
-  import { getCurrentWebview } from '@tauri-apps/api/webview'
-  import { open } from '@tauri-apps/plugin-dialog'
-  import { register, unregister } from '@tauri-apps/plugin-global-shortcut'
+  } from './lib/host_bridge.ts'
+  import { getCurrentWebview } from './lib/host_bridge.ts'
+  import { open } from './lib/host_bridge.ts'
+  import { register, unregister } from './lib/host_bridge.ts'
   import StartupProgress from './lib/StartupProgress.svelte'
   import Terminal from './lib/Terminal.svelte'
   import StructuredSession from './lib/StructuredSession.svelte'

@@ -1,8 +1,8 @@
 <script lang="ts">
   import SessionImages from "./SessionImages.svelte"
   import { onMount, tick } from 'svelte'
-  import { invoke } from '@tauri-apps/api/core'
-  import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+  import { invoke } from './host_bridge.ts'
+  import { listen, type UnlistenFn } from './host_bridge.ts'
   import { currentLocale, t } from './i18n'
   import DeviceSubagentsPill from './DeviceSubagentsPill.svelte'
   import { reportOf, subagentsFromEvents } from './subagents'

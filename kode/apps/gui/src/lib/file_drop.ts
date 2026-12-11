@@ -1,3 +1,5 @@
+import { hostBridge } from './host_bridge.ts'
+
 type DroppedFile = Pick<File, 'name'> & { path?: string }
 
 function withoutWindowsVerbatimPrefix(path: string): string {
@@ -104,7 +106,7 @@ export async function htmlDroppedPaths(
   data: DataTransfer,
   readPasteboard: () => Promise<readonly string[]> = async () => (await import('./ipc')).ipc.dragPasteboardPaths(),
 ): Promise<string[]> {
-  const files = Array.from(data.files as ArrayLike<DroppedFile>)
+  const files = Array.from(data.files, file => ({ name: file.name, path: hostBridge().filePath(file) }))
   const paths = absoluteDroppedFilePaths(files, data.getData('text/uri-list'), data.getData('text/plain'))
   if (paths.length > 0 || files.length === 0) return paths
   try { return pasteboardPathsForDrop(files, await readPasteboard()) } catch { return [] }
