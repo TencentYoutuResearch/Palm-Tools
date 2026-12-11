@@ -355,15 +355,120 @@ fn path_within(child: &str, parent: &Path) -> bool {
     child_path == parent || child_path.starts_with(parent)
 }
 
+/// The roster's runtime-wide main aliases. `/api/v1/messaging/workbench/bots`
+/// serves the same expansion (`main_aliases`), and DSH uses it to resolve a
+/// bot's live main conversation when `main_session` points at an exited one.
+/// Cached by the publications and documents that can change it so WS events
+/// and `/api/v1/sessions` do not rescan thousands of cold runtime rows.
+static MAIN_ALIAS_CACHE: OnceLock<
+    Mutex<Option<((u64, u64, u64, u64), HashMap<String, HashSet<String>>)>>,
+> = OnceLock::new();
+
+fn main_aliases_for(
+    ctx: &crate::Ctx,
+    bots_doc: &Value,
+    index_doc: &Value,
+) -> HashMap<String, HashSet<String>> {
+    let key = (
+        ctx.runtimes.identity_key(),
+        bots_doc["revision"].as_u64().unwrap_or(0),
+        index_doc["revision"].as_u64().unwrap_or(0),
+        ctx.runtimes.generation(),
+    );
+    let cache = MAIN_ALIAS_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached, aliases)) = guard.as_ref() {
+            if *cached == key {
+                return aliases.clone();
+            }
+        }
+    }
+    let roster: Roster = bots_doc
+        .get("value")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let graph = crate::messaging::bot_prompt::build_session_aliases(
+        index_doc,
+        &ctx.runtimes.identity_snapshots(),
+    );
+    let aliases = crate::messaging::bot_prompt::main_session_aliases(&roster, &graph);
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((key, aliases.clone()));
+    }
+    aliases
+}
+
+/// Choose at most one live main conversation per bot. The stored pointer wins
+/// when it is still listed; otherwise the alias expansion (which bridges cold
+/// runtime rows sharing a CLI thread to the live successor) resolves it. Only
+/// one owner per bot is kept, so adopted helpers and historical rows never
+/// become `main` on a phone.
+fn main_conversation_owners(
+    snapshots: &[Value],
+    roster: &Roster,
+    main_aliases: &HashMap<String, HashSet<String>>,
+    alias_graph: &HashMap<String, HashSet<String>>,
+) -> HashMap<usize, String> {
+    // bot id -> (rank, public id, snapshot index); highest wins.
+    let mut best: HashMap<&str, (u8, u64, usize)> = HashMap::new();
+    for (index, snapshot) in snapshots.iter().enumerate() {
+        let dto = &snapshot["dto"];
+        if !dto.is_object() {
+            continue;
+        }
+        let seed_keys = seed_session_keys(dto, snapshot.get("local_id").and_then(Value::as_u64));
+        let session_keys = expand_keys(&seed_keys, alias_graph);
+        let id = dto["id"]
+            .as_u64()
+            .or_else(|| snapshot["local_id"].as_u64())
+            .unwrap_or(0);
+        let live = dto["status"] != "exited";
+        let runtime = dto["runtime"].as_str().unwrap_or("gui");
+        for bot in &roster.bots {
+            let Some(aliases) = main_aliases.get(&bot.id) else {
+                continue;
+            };
+            let Some(main) = &bot.main_session else {
+                continue;
+            };
+            let bridged = session_keys.len() > seed_keys.len();
+            // An "exact" match means the row itself carries the stored
+            // pointer, not merely an alias that expands to it.
+            let exact = seed_keys.iter().any(|key| key == &main.session_id)
+                && (main.runtime.is_empty() || main.runtime == runtime || bridged);
+            if !exact && !(bridged && session_keys.iter().any(|key| aliases.contains(key))) {
+                continue;
+            }
+            // A live conversation wins over an exited pointer, an exact
+            // pointer wins over an alias successor; newer sessions win ties.
+            let rank = u8::from(live) * 4 + u8::from(exact) * 2 + u8::from(bridged);
+            let candidate = (rank, id, index);
+            if best
+                .get(bot.id.as_str())
+                .is_none_or(|current| *current < candidate)
+            {
+                best.insert(bot.id.as_str(), candidate);
+            }
+        }
+    }
+    best.into_iter()
+        .map(|(bot_id, (_, _, index))| (index, bot_id.to_string()))
+        .collect()
+}
+
 /// Attach bot identity (`bot_id`, `bot_name`, `bot_tagline`, `bot_kind`, `banner`)
 /// and synced gallery artwork (`avatar_id`, `avatar_image`, `background_image`,
 /// `banner_image`) to session DTOs so mobile clients and remote desktops receive
 /// the same partner identity, avatars, and backgrounds as desktop GUI/DSH.
+/// `main_aliases` is the roster's runtime-wide alias expansion: DSH resolves a
+/// bot's main conversation through it when `main_session` goes stale.
 pub(crate) fn project_session_identity(
     snapshots: &mut [Value],
     bots_doc: &Value,
     index_doc: &Value,
     avatar_root: Option<&Path>,
+    main_aliases: &HashMap<String, HashSet<String>>,
 ) {
     let roster: Roster = bots_doc
         .get("value")
@@ -378,17 +483,14 @@ pub(crate) fn project_session_identity(
         .collect();
     let renamed = avatar_root.map(load_gallery_renames).unwrap_or_default();
     let alias_graph = crate::messaging::bot_prompt::build_session_aliases(index_doc, snapshots);
+    let main_owners = main_conversation_owners(snapshots, &roster, main_aliases, &alias_graph);
 
-    for snapshot in snapshots {
+    for (index, snapshot) in snapshots.iter_mut().enumerate() {
         let local_id = snapshot.get("local_id").and_then(Value::as_u64);
         let dto = &mut snapshot["dto"];
         if !dto.is_object() {
             continue;
         }
-        let runtime = dto
-            .get("runtime")
-            .and_then(Value::as_str)
-            .unwrap_or("gui");
         let seed_keys = seed_session_keys(dto, local_id);
         let session_keys = expand_keys(&seed_keys, &alias_graph);
         let exec_cwd = dto
@@ -397,20 +499,14 @@ pub(crate) fn project_session_identity(
             .or_else(|| dto.get("cwd").and_then(Value::as_str))
             .unwrap_or("");
 
-        // 1. Resolve owning bot: main_session -> adopted -> bot home directory.
-        // Cross-runtime aliases keep bot ownership intact across TUI <-> DSH switches.
-        let mut matched_bot: Option<(&crate::messaging::bots::Bot, &'static str)> = None;
-        for bot in &roster.bots {
-            if let Some(main) = &bot.main_session {
-                let same_or_bridged = main.runtime.is_empty()
-                    || main.runtime == runtime
-                    || session_keys.len() > seed_keys.len();
-                if same_or_bridged && session_keys.iter().any(|k| k == &main.session_id) {
-                    matched_bot = Some((bot, "main"));
-                    break;
-                }
-            }
-        }
+        // 1. Resolve owning bot: main conversation -> adopted -> bot home
+        // directory. Cross-runtime aliases keep bot ownership intact across
+        // TUI <-> DSH switches, and a stale `main_session` pointer still finds
+        // its live successor through the roster's `main_aliases`.
+        let mut matched_bot: Option<(&crate::messaging::bots::Bot, &'static str)> = main_owners
+            .get(&index)
+            .and_then(|bot_id| bots_by_id.get(bot_id.as_str()))
+            .map(|bot| (*bot, "main"));
         if matched_bot.is_none() {
             for key in &session_keys {
                 if let Some(bot_id) = roster.adopted.get(key) {
@@ -507,7 +603,14 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
         });
         project_mobile_workspaces(snapshots, &workspaces, &index);
         let avatar_root = avatar_root_dir();
-        project_session_identity(snapshots, &bots, &index, avatar_root.as_deref());
+        let main_aliases = main_aliases_for(ctx, &bots, &index);
+        project_session_identity(
+            snapshots,
+            &bots,
+            &index,
+            avatar_root.as_deref(),
+            &main_aliases,
+        );
         let tree = store.document(super::session_tree::DOCUMENT).unwrap_or_else(|_| json!({"value": null}));
         archived.extend(workspaces.pointer("/value/global/archivedSessionIds").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)));
         archived.extend(workspaces.pointer("/value/tables/workspaces").and_then(Value::as_object).into_iter().flatten()
@@ -539,6 +642,19 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The projection normally receives the runtime-wide expansion from
+    /// `main_aliases_for`; tests build it from their own snapshots so the
+    /// fixture states exactly which aliases the roster would have served.
+    fn test_main_aliases(
+        bots_doc: &Value,
+        index_doc: &Value,
+        snapshots: &[Value],
+    ) -> HashMap<String, HashSet<String>> {
+        let roster: Roster = serde_json::from_value(bots_doc["value"].clone()).unwrap_or_default();
+        let graph = crate::messaging::bot_prompt::build_session_aliases(index_doc, snapshots);
+        crate::messaging::bot_prompt::main_session_aliases(&roster, &graph)
+    }
 
     #[test]
     fn mobile_uses_current_workspace_and_worktree_parent_without_changing_execution_paths() {
@@ -655,7 +771,14 @@ mod tests {
             json!({"local_id":5,"dto":{"runtime":"gui","session_uuid":"g-1","backend_key":"codex","cwd":"/work"}}),
         ];
 
-        project_session_identity(&mut snapshots, &bots_doc, &index_doc, Some(dir.path()));
+        let main_aliases = test_main_aliases(&bots_doc, &index_doc, &snapshots);
+        project_session_identity(
+            &mut snapshots,
+            &bots_doc,
+            &index_doc,
+            Some(dir.path()),
+            &main_aliases,
+        );
 
         assert_eq!(snapshots[0]["dto"]["bot_id"], "assistant");
         assert_eq!(snapshots[0]["dto"]["bot_name"], "小狐狸");
@@ -680,5 +803,176 @@ mod tests {
 
         assert!(snapshots[4]["dto"].get("bot_id").is_none());
         assert_eq!(snapshots[4]["dto"]["avatar_id"], "gallery/fox");
+    }
+
+    #[test]
+    fn stale_main_pointer_resolves_the_live_main_without_promoting_children() {
+        let bots_doc = json!({"value": {
+            "root": "/bots",
+            "bots": [
+                {"id": "fox", "name": "小狐狸", "backend_key": "claude",
+                 "main_session": {"runtime": "dsh", "session_id": "s-fox-exited"}},
+                {"id": "owl", "name": "猫头鹰", "backend_key": "codex",
+                 "main_session": {"runtime": "gui", "session_id": "s-owl-exited"}}
+            ],
+            "adopted": {"s-helper": "fox", "node-b:s-remote": "fox"}
+        }});
+        let index_doc = json!({"value": {"native_sessions": []}});
+        // Cold + live runtime rows: a stale main pointer and its live successor
+        // share one native CLI thread, which is how the roster bridges them.
+        let wide = vec![
+            json!({"local_id": 10, "dto": {"runtime": "dsh", "runtime_session_id": "s-fox-exited",
+                "session_uuid": "s-fox-exited", "native_thread_id": "thread-fox", "backend_key": "claude"}}),
+            json!({"local_id": 11, "dto": {"runtime": "dsh", "runtime_session_id": "s-fox-live",
+                "session_uuid": "s-fox-live", "native_thread_id": "thread-fox", "backend_key": "claude"}}),
+            json!({"local_id": 20, "dto": {"runtime": "gui", "runtime_session_id": "gui:999:1",
+                "session_uuid": "s-owl-exited", "native_thread_id": "thread-owl", "backend_key": "codex"}}),
+            json!({"local_id": 21, "dto": {"runtime": "gui", "runtime_session_id": "gui:999:2",
+                "session_uuid": "s-owl-live", "native_thread_id": "thread-owl", "backend_key": "codex"}}),
+        ];
+        let roster: Roster = serde_json::from_value(bots_doc["value"].clone()).unwrap();
+        let graph = crate::messaging::bot_prompt::build_session_aliases(&index_doc, &wide);
+        let aliases = crate::messaging::bot_prompt::main_session_aliases(&roster, &graph);
+        assert!(
+            aliases["fox"].contains("s-fox-live"),
+            "cold rows bridge the stale pointer"
+        );
+        assert!(aliases["owl"].contains("s-owl-live"));
+
+        let mut snapshots = vec![
+            // The bot's real main conversation: stale pointer -> `subtask` before this fix.
+            json!({"local_id": 11, "dto": {"id": 11, "runtime": "dsh", "runtime_session_id": "s-fox-live",
+                "session_uuid": "s-fox-live", "native_thread_id": "thread-fox", "backend_key": "claude",
+                "cwd": "/bots/fox", "status": "idle", "title": "小狐狸"}}),
+            // A genuine collaboration helper (session-tree projected fields).
+            json!({"local_id": 12, "dto": {"id": 12, "runtime": "dsh", "runtime_session_id": "s-helper",
+                "backend_key": "tclaude", "cwd": "/work", "status": "busy",
+                "parent_session_id": 11, "child_kind": "helper"}}),
+            // A plain session in the bot's home folder.
+            json!({"local_id": 13, "dto": {"id": 13, "runtime": "dsh", "runtime_session_id": "s-home",
+                "backend_key": "claude", "cwd": "/bots/fox/task"}}),
+            // Another bot, another runtime/backend, bridged by its own aliases.
+            json!({"local_id": 21, "dto": {"id": 21, "runtime": "gui", "runtime_session_id": "gui:999:2",
+                "session_uuid": "s-owl-live", "native_thread_id": "thread-owl", "backend_key": "codex",
+                "cwd": "/bots/owl", "status": "idle"}}),
+            // A dispatch child hosted on another node.
+            json!({"local_id": 22, "dto": {"id": 22, "runtime": "dsh", "runtime_session_id": "node-b:s-remote",
+                "backend_key": "codex", "cwd": "/work", "node_id": "node-b",
+                "parent_session_id": 11, "child_kind": "subtask"}}),
+            // The stale pointer itself, still published as an exited runtime row.
+            json!({"local_id": 10, "dto": {"id": 10, "runtime": "dsh", "runtime_session_id": "s-fox-exited",
+                "session_uuid": "s-fox-exited", "native_thread_id": "thread-fox", "backend_key": "claude",
+                "cwd": "/bots/fox", "status": "exited"}}),
+        ];
+        project_session_identity(&mut snapshots, &bots_doc, &index_doc, None, &aliases);
+
+        assert_eq!(snapshots[0]["dto"]["bot_id"], "fox");
+        assert_eq!(
+            snapshots[0]["dto"]["bot_kind"], "main",
+            "live main wins over the stale pointer"
+        );
+        assert!(snapshots[0]["dto"].get("parent_session_id").is_none());
+
+        assert_eq!(snapshots[1]["dto"]["bot_id"], "fox");
+        assert_eq!(snapshots[1]["dto"]["bot_kind"], "adopted");
+        assert_eq!(
+            snapshots[1]["dto"]["parent_session_id"], 11,
+            "a real helper keeps its tree link"
+        );
+        assert_eq!(
+            snapshots[1]["dto"]["child_kind"], "helper",
+            "mobile still renders 协作会话 for it"
+        );
+
+        assert_eq!(snapshots[2]["dto"]["bot_kind"], "subtask");
+
+        assert_eq!(snapshots[3]["dto"]["bot_id"], "owl");
+        assert_eq!(
+            snapshots[3]["dto"]["bot_kind"], "main",
+            "another backend/runtime resolves independently"
+        );
+
+        assert_eq!(snapshots[4]["dto"]["bot_kind"], "adopted");
+        assert_eq!(snapshots[4]["dto"]["node_id"], "node-b");
+        assert_eq!(snapshots[4]["dto"]["child_kind"], "subtask");
+
+        assert_ne!(
+            snapshots[5]["dto"]["bot_kind"], "main",
+            "an exited pointer is not a main conversation"
+        );
+    }
+
+    #[test]
+    fn exact_live_main_pointer_still_wins_over_alias_candidates() {
+        let bots_doc = json!({"value": {
+            "root": "/bots",
+            "bots": [{"id": "fox", "name": "小狐狸", "backend_key": "claude",
+                      "main_session": {"runtime": "dsh", "session_id": "s-main"}}],
+            "adopted": {}
+        }});
+        let index_doc = json!({"value": {}});
+        let mut snapshots = vec![
+            json!({"local_id": 1, "dto": {"id": 1, "runtime": "dsh", "runtime_session_id": "s-main",
+                "native_thread_id": "thread", "backend_key": "claude", "cwd": "/bots/fox", "status": "idle"}}),
+            json!({"local_id": 2, "dto": {"id": 2, "runtime": "dsh", "runtime_session_id": "s-other",
+                "native_thread_id": "thread", "backend_key": "claude", "cwd": "/work", "status": "idle"}}),
+        ];
+        let aliases = test_main_aliases(&bots_doc, &index_doc, &snapshots);
+        project_session_identity(&mut snapshots, &bots_doc, &index_doc, None, &aliases);
+        assert_eq!(snapshots[0]["dto"]["bot_kind"], "main");
+        assert_ne!(
+            snapshots[1]["dto"]["bot_kind"], "main",
+            "only one main conversation per bot"
+        );
+    }
+
+    #[tokio::test]
+    async fn main_alias_cache_follows_runtime_publications_and_document_revisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes
+            .open(&dir.path().join("runtime.sqlite"))
+            .unwrap();
+        let bots_doc = json!({"revision": 1, "value": {"bots": [
+            {"id": "fox", "name": "小狐狸", "backend_key": "claude",
+             "main_session": {"runtime": "dsh", "session_id": "session-stale"}}
+        ]}});
+        let index_doc = json!({"revision": 0, "value": {}});
+        let publish = |session_id: &str, thread: &str| {
+            let input: crate::runtime::Publication = serde_json::from_value(json!({
+                "runtime": "dsh", "boot_id": "boot-1",
+                "sessions": [{"session_id": session_id, "dto": {
+                    "runtime_session_id": session_id, "session_uuid": session_id,
+                    "native_thread_id": thread, "backend_key": "claude", "status": "exited"
+                }, "events": []}]
+            }))
+            .unwrap();
+            ctx.runtimes.publish(&ctx, input).unwrap();
+        };
+        // The stale pointer and its live successor share one CLI thread.
+        publish("session-stale", "thread-fox");
+        publish("session-live", "thread-fox");
+        let aliases = main_aliases_for(&ctx, &bots_doc, &index_doc);
+        assert!(
+            aliases["fox"].contains("session-live"),
+            "cold runtime rows bridge the stale pointer"
+        );
+        let generation = ctx.runtimes.generation();
+
+        // A later publication invalidates the cached alias expansion.
+        publish("session-new", "thread-fox");
+        assert!(ctx.runtimes.generation() > generation);
+        let refreshed = main_aliases_for(&ctx, &bots_doc, &index_doc);
+        assert!(refreshed["fox"].contains("session-new"));
+        assert_eq!(ctx.runtimes.identity_snapshots().len(), 3);
+
+        // A bots document revision is part of the cache key too.
+        let changed = json!({"revision": 2, "value": {"bots": [
+            {"id": "owl", "name": "猫头鹰", "backend_key": "codex",
+             "main_session": {"runtime": "gui", "session_id": "session-live"}}
+        ]}});
+        let moved = main_aliases_for(&ctx, &changed, &index_doc);
+        assert!(moved.contains_key("owl"));
+        assert!(!moved.contains_key("fox"));
     }
 }

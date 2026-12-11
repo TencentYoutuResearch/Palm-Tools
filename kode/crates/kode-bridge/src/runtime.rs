@@ -7,7 +7,15 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 const FIRST_RUNTIME_ID: u64 = 1 << 40;
 
@@ -77,6 +85,10 @@ pub struct Registry {
     /// Cached `(id, dto)` rows from `runtime_sessions`, invalidated on write.
     /// Always acquired after `db` to preserve lock ordering.
     session_cache: Mutex<Option<Vec<(u64, Value)>>>,
+    /// Bumped with every `session_cache` invalidation so alias caches can be
+    /// checked without rescanning thousands of cold runtime rows.
+    generation: AtomicU64,
+    identity_key: std::sync::OnceLock<u64>,
     pub(crate) workbench_store: Mutex<std::sync::Weak<crate::messaging::Store>>,
     extra_admin_tokens: parking_lot::RwLock<Vec<String>>,
     lazy_memory: Mutex<Option<Arc<crate::MemoryHandle>>>,
@@ -200,12 +212,65 @@ impl Registry {
         }
         db.execute("UPDATE runtime_hosts SET seen=0", [])?;
         *guard = Some(db);
-        *self.session_cache.lock() = None;
+        self.invalidate_session_cache();
         Ok(())
     }
 
     pub fn snapshots(&self) -> Vec<Value> {
         self.snapshots_for(None)
+    }
+
+    /// Invalidate the cached rows and let alias readers see new publications.
+    fn invalidate_session_cache(&self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        *self.session_cache.lock() = None;
+    }
+
+    /// Cheap stamp for caches built from the runtime's identity rows.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
+    /// Process-unique identity for per-registry caches. A raw pointer can be
+    /// reused after a registry is dropped (tests create many short-lived ones).
+    pub fn identity_key(&self) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        *self
+            .identity_key
+            .get_or_init(|| NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// All published rows (cold and live) as snapshots for alias expansion.
+    /// Unlike [`Registry::snapshots`] this skips liveness probes and online
+    /// decoration: the alias graph only needs identity fields, and older rows
+    /// are the bridge between a stale bot main pointer and its live successor.
+    pub fn identity_snapshots(&self) -> Vec<Value> {
+        let guard = self.db.lock();
+        let Some(db) = guard.as_ref() else {
+            return vec![];
+        };
+        let mut statement = match db
+            .prepare("SELECT id,dto FROM runtime_sessions WHERE runtime!='_reserved' ORDER BY id")
+        {
+            Ok(statement) => statement,
+            Err(error) => {
+                tracing::debug!(%error, "runtime identity rows unavailable");
+                return vec![];
+            }
+        };
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
+            })
+            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>());
+        let Ok(rows) = rows else {
+            return vec![];
+        };
+        rows.into_iter()
+            .filter_map(|(id, dto)| {
+                Some(json!({"local_id": id, "dto": serde_json::from_str::<Value>(&dto).ok()?}))
+            })
+            .collect()
     }
 
     pub fn snapshots_for(&self, runtime: Option<&str>) -> Vec<Value> {
@@ -321,7 +386,7 @@ impl Registry {
             }
             tx.commit()?;
             if !emitted.is_empty() {
-                *self.session_cache.lock() = None;
+                self.invalidate_session_cache();
             }
         }
         for event in emitted { ctx.bus.emit(event); }
@@ -637,7 +702,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
             }
             tx.commit()?;
             if !mapped.is_empty() {
-                *self.session_cache.lock() = None;
+                self.invalidate_session_cache();
             }
         }
         for event in emitted {
