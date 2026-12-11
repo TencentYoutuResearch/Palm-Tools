@@ -1294,6 +1294,69 @@ async fn quiet_hours_hold_bot_notifications_and_release_them_as_one() {
 }
 
 #[tokio::test]
+async fn quiet_hours_release_a_complete_digest_for_each_partner() {
+    let s = server().await;
+    let mut partners = Vec::new();
+    for (name, main, total) in [("Kit", "session-kit", 9), ("Rex", "session-rex", 2), ("Mia", "session-mia", 2)] {
+        let saved = bots(&s, json!({"action":"upsert","bot":{"name":name,"backend_key":"claude"}})).await;
+        let id = saved["saved_id"].as_str().unwrap().to_owned();
+        bots(&s, json!({"action":"set_main_session","id":id,"session":{"runtime":"dsh","session_id":main}})).await;
+        partners.push((name, id, main, total));
+    }
+    use chrono::Timelike;
+    let now = chrono::Local::now();
+    let start = format!("{:02}:{:02}", (now.hour() + 23) % 24, now.minute());
+    let end = format!("{:02}:{:02}", (now.hour() + 1) % 24, now.minute());
+    bots(&s, json!({"action":"set_quiet_hours","quiet_hours":{"start":start,"end":end}})).await;
+
+    let mut feed = s.hub.ext.ui.subscribe();
+    for (name, id, _, total) in &partners {
+        for index in 1..=*total {
+            let severity = if *name == "Kit" && index == 1 { "warning" } else { "success" };
+            let title = format!("{name} message {index}");
+            super::attention::notify(&s.hub, id, &title, title.clone(), "details", severity, None);
+            let update = feed.try_recv().unwrap();
+            assert_eq!(update["type"], "bot-notifications-updated");
+            assert_eq!(update["bot"], *id);
+            assert_eq!(update["notification_unread"], index);
+        }
+    }
+    super::attention::release_held(&s.hub);
+    assert!(matches!(feed.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+
+    let db = rusqlite::Connection::open(s._root.path().join("messages.ext.sqlite")).unwrap();
+    let held_count = || db.query_row("SELECT count(*) FROM bot_notifications WHERE held=1", [], |row| row.get::<_, u64>(0)).unwrap();
+    assert_eq!(held_count(), 13);
+    bots(&s, json!({"action":"set_quiet_hours","quiet_hours":null})).await;
+    super::attention::release_held(&s.hub);
+    assert_eq!(held_count(), 0);
+
+    let mut digests = std::collections::HashMap::new();
+    let mut notification_ids = std::collections::HashSet::new();
+    for _ in &partners {
+        let digest = feed.try_recv().expect("one digest for every partner");
+        assert_eq!(digest["type"], "notify");
+        assert!(notification_ids.insert(digest["notification_id"].as_str().unwrap().to_owned()));
+        assert!(digests.insert(digest["bot"].as_str().unwrap().to_owned(), digest).is_none());
+    }
+    for (name, id, main, total) in partners {
+        let digest = &digests[&id];
+        assert_eq!(digest["session_id"], main);
+        assert_eq!(digest["title"], format!("免打扰期间伙伴有 {total} 条消息"));
+        assert_eq!(digest["severity"], if name == "Kit" { "warning" } else { "info" });
+        let body = digest["body"].as_str().unwrap();
+        let first = if total > 8 { 2 } else { 1 };
+        let mut expected: Vec<_> = (first..=total).rev().map(|i| format!("• {name} message {i}")).collect();
+        if total > 8 {
+            expected.push("……另有 1 条".into());
+        }
+        assert_eq!(body, expected.join("\n"));
+    }
+    super::attention::release_held(&s.hub);
+    assert!(matches!(feed.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+}
+
+#[tokio::test]
 async fn bot_notice_unread_is_owner_only_and_clears_every_notice_for_that_bot() {
     let s = server().await;
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;

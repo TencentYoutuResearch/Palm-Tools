@@ -111,7 +111,7 @@ pub struct Roster {
     /// session id → bot id.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub adopted: std::collections::BTreeMap<String, String>,
-    /// Bot notifications in this local-time window wait and arrive as one.
+    /// Bot notifications in this local-time window wait and arrive as one digest per bot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_hours: Option<QuietHours>,
 }

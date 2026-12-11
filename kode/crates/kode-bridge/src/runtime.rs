@@ -110,8 +110,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const RUNTIME_OUTPUT_LIMIT: usize = 64 * 1024;
 const RECENT_TURN_WINDOW_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const ACTIVITY_CHUNK_SIZE: usize = 400;
-const HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
-    WHERE session_id=?1 AND ts>=?2 ORDER BY cursor DESC LIMIT ?3";
+const RECENT_HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
+    WHERE session_id=?1 AND ts>=?2 ORDER BY ts DESC LIMIT ?3";
+const INCREMENTAL_HISTORY_SQL: &str = "SELECT ts,kind,payload FROM runtime_events
+    WHERE session_id=?1 AND ts>=?2 ORDER BY ts LIMIT ?3";
 
 fn activity_turns_sql(session_count: usize) -> String {
     // A compound SELECT lets SQLite merge the ordered index ranges while
@@ -203,7 +205,8 @@ impl Registry {
             CREATE TABLE IF NOT EXISTS runtime_sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, runtime TEXT NOT NULL, native_id TEXT NOT NULL, dto TEXT NOT NULL, UNIQUE(runtime,native_id));
             CREATE TABLE IF NOT EXISTS runtime_events(cursor INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, ts INTEGER NOT NULL, UNIQUE(session_id,event_key));
             CREATE INDEX IF NOT EXISTS runtime_events_ts ON runtime_events(ts);
-            CREATE INDEX IF NOT EXISTS runtime_events_session_cursor ON runtime_events(session_id,cursor);
+            CREATE INDEX IF NOT EXISTS runtime_events_session_ts ON runtime_events(session_id,ts);
+            DROP INDEX IF EXISTS runtime_events_session_cursor;
             CREATE INDEX IF NOT EXISTS runtime_events_session_kind_ts ON runtime_events(session_id,kind,ts);
             CREATE TABLE IF NOT EXISTS runtime_commands(id TEXT PRIMARY KEY, runtime TEXT NOT NULL, boot TEXT NOT NULL, fingerprint TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL, result TEXT);")?;
         db.execute("INSERT OR IGNORE INTO runtime_sessions(id,runtime,native_id,dto) VALUES(?1,'_reserved','_reserved','null')", [FIRST_RUNTIME_ID])?;
@@ -355,12 +358,14 @@ impl Registry {
         .unwrap_or(false)
     }
 
+    /// Load the most recent page at `from == 0`, or page forward from an inclusive `ts`.
     pub fn history(&self, id: u64, from: u64, limit: usize) -> Result<Vec<EventEnvelope>> {
         let guard = self.db.lock();
         let Some(db) = guard.as_ref() else {
             return Ok(vec![]);
         };
-        let mut stmt = db.prepare_cached(HISTORY_SQL)?;
+        let sql = if from == 0 { RECENT_HISTORY_SQL } else { INCREMENTAL_HISTORY_SQL };
+        let mut stmt = db.prepare_cached(sql)?;
         let rows = stmt.query_map(params![id, from, limit.min(10000)], |r| {
             Ok((
                 r.get::<_, u64>(0)?,
@@ -380,7 +385,9 @@ impl Registry {
             crate::session_subagents::annotate_report(&mut event);
             events.push(event);
         }
-        events.reverse();
+        if from == 0 {
+            events.reverse();
+        }
         Ok(events)
     }
 
@@ -1432,11 +1439,12 @@ mod tests {
         registry.open(&path).unwrap();
         let events = registry.history(1, 102, 2).unwrap();
         assert_eq!(events.iter().map(|event| event.ts).collect::<Vec<_>>(), vec![103, 104]);
-        assert_eq!(registry.history(1, 100, 1).unwrap()[0].ts, 104);
+        assert_eq!(registry.history(1, 0, 1).unwrap()[0].ts, 104);
         let guard = registry.db.lock();
         let db = guard.as_ref().unwrap();
         for (sql, index, args) in [
-            (HISTORY_SQL, "runtime_events_session_cursor", vec![1, 2, 3]),
+            (RECENT_HISTORY_SQL, "runtime_events_session_ts", vec![1, 0, 3]),
+            (INCREMENTAL_HISTORY_SQL, "runtime_events_session_ts", vec![1, 2, 3]),
             (&activity_turns_sql(ACTIVITY_CHUNK_SIZE), "runtime_events_session_kind_ts", (0..=ACTIVITY_CHUNK_SIZE as u64).collect()),
         ] {
             let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
@@ -1445,6 +1453,50 @@ mod tests {
             assert!(plan.iter().any(|line| line.contains(index)), "{plan:?}");
             assert!(plan.iter().all(|line| !line.contains("TEMP B-TREE") && !line.contains("SCAN runtime_events")), "{plan:?}");
         }
+    }
+
+    #[test]
+    fn upgraded_runtime_history_pages_using_persisted_millisecond_cursors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runtime.sqlite");
+        let start = 1_765_000_000_000_u64;
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("CREATE TABLE runtime_events(cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL,
+                payload TEXT NOT NULL, ts INTEGER NOT NULL, UNIQUE(session_id,event_key));
+                CREATE INDEX runtime_events_ts ON runtime_events(ts);").unwrap();
+            let tx = db.unchecked_transaction().unwrap();
+            for (offset, session, text) in [
+                (0, 1, "before"), (1, 2, "other one"), (2, 1, "first"),
+                (3, 1, "second"), (4, 2, "other two"), (5, 1, "third"), (6, 1, "fourth"),
+            ] {
+                tx.execute("INSERT INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES(?1,?2,'message',?3,?4)",
+                    params![session, text, json!({"role":"assistant","text":text}).to_string(), start + offset]).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+
+        let registry = Registry::default();
+        registry.open(&path).unwrap();
+        let timestamps = |events: &[EventEnvelope]| events.iter().map(|event| event.ts).collect::<Vec<_>>();
+        let first = registry.history(1, start + 2, 2).unwrap();
+        assert_eq!(timestamps(&first), [start + 2, start + 3]);
+        assert_eq!(first[0].payload["text"], "first");
+        let next = registry.history(1, first.last().unwrap().ts + 1, 2).unwrap();
+        assert_eq!(timestamps(&next), [start + 5, start + 6]);
+        assert_eq!(next[0].payload["text"], "third");
+        assert!(registry.history(1, next.last().unwrap().ts + 1, 2).unwrap().is_empty());
+        assert_eq!(timestamps(&registry.history(1, 0, 2).unwrap()), timestamps(&next));
+
+        let global = registry.events_after(first.last().unwrap().ts, 2).unwrap();
+        assert_eq!(timestamps(&global), [start + 4, next[0].ts]);
+        assert_eq!(global[0].session_id, 2);
+        assert_eq!(global[1].session_id, 1);
+        let remainder = registry.events_after(global.last().unwrap().ts, 2).unwrap();
+        assert_eq!(timestamps(&remainder), [next[1].ts]);
+        assert_eq!(remainder[0].session_id, 1);
+        assert!(registry.events_after(remainder[0].ts, 2).unwrap().is_empty());
     }
 
     #[test]

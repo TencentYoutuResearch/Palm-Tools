@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::{btree_map::Entry, BTreeMap}, path::Path};
 
 /// Derived events kept for replay; older rows are pruned on insert.
 const EVENT_RETENTION: u64 = 100_000;
@@ -49,7 +49,6 @@ pub(super) struct BotNotification<'a> {
 
 pub(super) struct HeldNotifications {
     pub id: String,
-    pub bot: String,
     pub total: u64,
     pub titles: Vec<String>,
     pub warning: bool,
@@ -138,28 +137,34 @@ impl Store {
         Ok(self.db.lock().execute("UPDATE bot_notifications SET read=1 WHERE bot=?1 AND read=0", [bot])? > 0)
     }
 
-    pub(super) fn release_bot_notifications(&self, active_bots: &[String]) -> Result<Option<HeldNotifications>> {
+    pub(super) fn release_bot_notifications(&self, active_bots: &[&str]) -> Result<BTreeMap<String, HeldNotifications>> {
         let mut db = self.db.lock();
         let tx = db.transaction()?;
-        let notes = {
+        let mut notes = BTreeMap::new();
+        {
             let mut stmt = tx.prepare(
-                "SELECT id, bot, title, count(*) OVER (), max(severity != 'success') OVER ()
-                 FROM bot_notifications WHERE held=1 AND read=0 AND bot IN (SELECT value FROM json_each(?1))
-                 ORDER BY created_at DESC, rowid DESC LIMIT 8",
+                "WITH ranked AS (
+                    SELECT id, bot, title, count(*) OVER (PARTITION BY bot) AS total,
+                           max(severity != 'success') OVER (PARTITION BY bot) AS warning,
+                           row_number() OVER (PARTITION BY bot ORDER BY created_at DESC, rowid DESC) AS rank
+                    FROM bot_notifications WHERE held=1 AND read=0 AND bot IN (SELECT value FROM json_each(?1))
+                 )
+                 SELECT id, bot, title, total, warning FROM ranked WHERE rank<=8 ORDER BY bot, rank",
             )?;
             let mut rows = stmt.query([serde_json::to_string(active_bots)?])?;
-            if let Some(row) = rows.next()? {
-                let mut notes = HeldNotifications {
-                    id: row.get(0)?, bot: row.get(1)?, titles: vec![row.get(2)?], total: row.get(3)?, warning: row.get(4)?,
+            while let Some(row) = rows.next()? {
+                let digest = match notes.entry(row.get(1)?) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(HeldNotifications {
+                        id: row.get(0)?,
+                        titles: Vec::new(),
+                        total: row.get(3)?,
+                        warning: row.get(4)?,
+                    }),
                 };
-                while let Some(row) = rows.next()? {
-                    notes.titles.push(row.get(2)?);
-                }
-                Some(notes)
-            } else {
-                None
+                digest.titles.push(row.get(2)?);
             }
-        };
+        }
         tx.execute("UPDATE bot_notifications SET held=0 WHERE held=1", [])?;
         tx.commit()?;
         Ok(notes)
@@ -820,12 +825,13 @@ mod notification_tests {
         {
             let store = Store::open(&file).unwrap();
             assert_eq!(store.unread_bot_notifications().unwrap().get("kit"), Some(&1));
-            let digest = store.release_bot_notifications(&["kit".into()]).unwrap().unwrap();
+            let digests = store.release_bot_notifications(&["kit"]).unwrap();
+            let digest = &digests["kit"];
             assert_eq!(digest.total, 1);
             assert_eq!(digest.titles, ["Pending"]);
         }
         let store = Store::open(&file).unwrap();
         assert_eq!(store.unread_bot_notifications().unwrap().get("kit"), Some(&1));
-        assert!(store.release_bot_notifications(&["kit".into()]).unwrap().is_none());
+        assert!(store.release_bot_notifications(&["kit"]).unwrap().is_empty());
     }
 }
