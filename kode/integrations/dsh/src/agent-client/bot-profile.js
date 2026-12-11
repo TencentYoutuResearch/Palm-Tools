@@ -40,6 +40,50 @@
     botsPending = botsCall().then(data => publishBots({ data, error: '' }), error => publishBots({ ...botsSnapshot, error: error.message })).finally(() => { botsPending = undefined })
     return botsPending
   }
+  // Real-time partner notification badges. Both events carry absolute counts, so a
+  // partner missing from a snapshot reads as zero. An older transport has no
+  // `onBotNotifications`; the roster poll keeps working either way.
+  const unreadCount = value => Math.max(0, Math.trunc(Number(value)) || 0)
+  /** Apply one pushed event to the published roster. Returns whether anything changed. */
+  function applyBotNotificationEvent(event) {
+    const data = botsSnapshot.data, bots = data?.bots
+    if (!bots?.length) return false
+    if (event?.kind === 'bot-notifications-updated') {
+      const id = event.bot
+      if (!bots.some(row => row.id === id)) return false
+      const count = unreadCount(event.notification_unread)
+      if (bots.find(row => row.id === id)?.notification_unread === count) return false
+      publishBots({ ...botsSnapshot, data: { ...data, bots: bots.map(row => row.id === id ? { ...row, notification_unread: count } : row) } })
+      return true
+    }
+    if (event?.kind === 'bot-notifications-snapshot') {
+      const unread = event.unread_by_bot ?? {}
+      let changed = false
+      const next = bots.map(row => {
+        const count = unreadCount(unread?.[row.id])
+        if (row.notification_unread === count) return row
+        changed = true
+        return { ...row, notification_unread: count }
+      })
+      if (!changed) return false
+      publishBots({ ...botsSnapshot, data: { ...data, bots: next } })
+      return true
+    }
+    return false
+  }
+  let botNotificationsCleanup
+  /** Subscribe once; a transport without the method is simply not subscribed. */
+  function followBotNotifications() {
+    if (botNotificationsCleanup) return botNotificationsCleanup
+    const service = avatarContext?.get?.('kodeNotifications') ?? avatarContext?.kodeNotifications
+    if (typeof service?.onBotNotifications !== 'function') return undefined
+    // System-notification clicks are routed by the transport; this only keeps the badge live.
+    botNotificationsCleanup = service.onBotNotifications((host, event) => {
+      if (host && host !== 'local') return
+      applyBotNotificationEvent(event)
+    }) ?? undefined
+    return botNotificationsCleanup
+  }
   // Avatars change outside this view (Kode settings, a generation session,
   // another window): a bot wearing one the library has not seen reloads it,
   // and coming back to the window rereads both the roster and the library.
@@ -77,7 +121,7 @@
   function useBotsData() { return useSyncExternalStore(botsStore.subscribe, botsStore.getSnapshot).data }
   function useBots() {
     const snapshot = useSyncExternalStore(botsStore.subscribe, botsStore.getSnapshot)
-    useEffect(() => { followBotsFreshness(); void refreshBots() }, [])
+    useEffect(() => { followBotsFreshness(); followBotNotifications(); void refreshBots() }, [])
     return snapshot
   }
   // Lucide Heart, Users and Plug, rendered at the sidebar's native icon size.

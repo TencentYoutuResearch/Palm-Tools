@@ -15,6 +15,79 @@ Object.assign(globalThis, { botIsPinned, setBotPinned, botLastActiveAt, botShort
   return scope
 }
 
+/** The roster store plus the pushed-notification handlers, with no React and no network. */
+function pushScope({ bots = [], service } = {}) {
+  const scope = {
+    fetchHost: async () => { throw new Error('no network in this scope') },
+    parseHostJson: response => response.json(),
+    kodeEmbedded: () => false,
+    stopBotsPartialPoll() {}, followBotsPartial() {},
+    avatarContext: { get: name => name === 'kodeNotifications' ? service : undefined },
+  }
+  vm.runInNewContext(`${source.slice(source.indexOf('  let botsSnapshot = {'), source.indexOf('  async function refreshBots('))}
+${source.slice(source.indexOf('  const unreadCount = value =>'), source.indexOf('  // Avatars change outside this view'))}
+Object.assign(globalThis, { publishBots, botsStore, applyBotNotificationEvent, followBotNotifications })`, scope)
+  scope.publishBots({ data: { bots }, error: '' })
+  let publishes = 0
+  scope.botsStore.subscribe(() => publishes++)
+  return { ...scope, publishes: () => publishes }
+}
+
+test('a pushed bot-notifications-updated event sets that partner to the absolute count', () => {
+  const { applyBotNotificationEvent, publishes, botsStore } = pushScope({ bots: [{ id: 'b1', notification_unread: 4 }, { id: 'b2', notification_unread: 1 }] })
+  assert.equal(applyBotNotificationEvent({ kind: 'bot-notifications-updated', bot: 'b1', notification_unread: 0 }), true)
+  assert.deepEqual(botsStore.getSnapshot().data.bots.map(row => row.notification_unread), [0, 1], 'only the named partner moves, and 0 is a real value')
+  assert.equal(publishes(), 1)
+  assert.equal(applyBotNotificationEvent({ kind: 'bot-notifications-updated', bot: 'b1', notification_unread: 0 }), false, 'an unchanged count publishes nothing')
+  assert.equal(applyBotNotificationEvent({ kind: 'bot-notifications-updated', bot: 'missing', notification_unread: 3 }), false, 'an unknown partner is ignored')
+  assert.equal(applyBotNotificationEvent({ kind: 'something-else' }), false)
+  assert.equal(applyBotNotificationEvent(undefined), false)
+  assert.equal(publishes(), 1, 'nothing else republishes the roster')
+})
+
+test('a pushed bot-notifications-snapshot event syncs every partner, and absence means zero', () => {
+  const { applyBotNotificationEvent, botsStore } = pushScope({ bots: [{ id: 'b1', notification_unread: 4 }, { id: 'b2', notification_unread: 1 }, { id: 'b3' }] })
+  assert.equal(applyBotNotificationEvent({ kind: 'bot-notifications-snapshot', unread_by_bot: { b1: 2 } }), true)
+  assert.deepEqual(botsStore.getSnapshot().data.bots.map(row => row.notification_unread), [2, 0, 0], 'a partner missing from the snapshot reads as 0')
+  assert.equal(applyBotNotificationEvent({ kind: 'bot-notifications-snapshot', unread_by_bot: { b1: 2 } }), false, 'an identical snapshot publishes nothing')
+  assert.equal(applyBotNotificationEvent({ kind: 'bot-notifications-snapshot' }), true, 'an empty snapshot clears every partner')
+  assert.deepEqual(botsStore.getSnapshot().data.bots.map(row => row.notification_unread), [0, 0, 0])
+})
+
+test('a pushed count never becomes negative or fractional', () => {
+  const { applyBotNotificationEvent, botsStore } = pushScope({ bots: [{ id: 'b1', notification_unread: 1 }] })
+  applyBotNotificationEvent({ kind: 'bot-notifications-updated', bot: 'b1', notification_unread: -5 })
+  assert.equal(botsStore.getSnapshot().data.bots[0].notification_unread, 0)
+  applyBotNotificationEvent({ kind: 'bot-notifications-updated', bot: 'b1', notification_unread: 2.7 })
+  assert.equal(botsStore.getSnapshot().data.bots[0].notification_unread, 2)
+  applyBotNotificationEvent({ kind: 'bot-notifications-updated', bot: 'b1', notification_unread: 'oops' })
+  assert.equal(botsStore.getSnapshot().data.bots[0].notification_unread, 0)
+})
+
+test('the subscription is installed once, tolerates a missing method and ignores other hosts', () => {
+  const handlers = []
+  let subscriptions = 0
+  const service = { onBotNotifications: handler => { subscriptions++; handlers.push(handler); return () => { handlers.length = 0 } } }
+  const { followBotNotifications, botsStore } = pushScope({ bots: [{ id: 'b1', notification_unread: 1 }], service })
+  followBotNotifications()
+  followBotNotifications()
+  assert.equal(subscriptions, 1, 'one subscription for the whole client')
+  handlers[0]('local', { kind: 'bot-notifications-updated', bot: 'b1', notification_unread: 7 })
+  assert.equal(botsStore.getSnapshot().data.bots[0].notification_unread, 7)
+  handlers[0]('ssh/m4', { kind: 'bot-notifications-updated', bot: 'b1', notification_unread: 9 })
+  assert.equal(botsStore.getSnapshot().data.bots[0].notification_unread, 7, 'another host never touches this roster')
+  handlers[0](undefined, { kind: 'bot-notifications-snapshot', unread_by_bot: { b1: 3 } })
+  assert.equal(botsStore.getSnapshot().data.bots[0].notification_unread, 3)
+
+  // An older transport simply has no method; nothing throws and nothing subscribes.
+  const bare = pushScope({ bots: [{ id: 'b1' }], service: {} })
+  assert.equal(bare.followBotNotifications(), undefined)
+  const absent = pushScope({ bots: [{ id: 'b1' }] })
+  assert.equal(absent.followBotNotifications(), undefined)
+  assert.match(source, /useEffect\(\(\) => \{ followBotsFreshness\(\); followBotNotifications\(\); void refreshBots\(\) \}, \[\]\)/)
+  assert.doesNotMatch(source, /onBotNotificationClick|notification\.onclick/, 'system-notification clicks stay owned by the transport')
+})
+
 test('1A: the default partner is gone from every client include', () => {
   const client = source.slice(source.indexOf('  const BOT_CEILINGS'), source.indexOf('  // @include bot-watches.js'))
   assert.doesNotMatch(client, /default_bot|defaultBot|set_default|默认伙伴|设为默认|kode-bot-rail-star/)
