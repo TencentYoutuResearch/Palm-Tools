@@ -1,8 +1,8 @@
 //! How bots get the user's attention: notifications (held during quiet hours
-//! and released as one) and messages queued into a bot's main conversation.
+//! and released as one digest per bot) and messages queued into a bot's main conversation.
 use super::store::BotNotification;
 use crate::messaging::{bots, Hub};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use chrono::{Local, Timelike};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -73,7 +73,7 @@ pub(super) fn notify(hub: &Hub, bot: &str, key: &str, title: String, body: &str,
     }
 }
 
-/// After quiet hours, everything that waited arrives as one notification.
+/// After quiet hours, send one digest per bot with unread held notifications.
 pub fn release_held(hub: &Hub) {
     let _gate = hub.ext.notification_gate.lock();
     if let Err(error) = release(hub) {
@@ -86,19 +86,21 @@ fn release(hub: &Hub) -> Result<()> {
     if quiet_now(&roster) {
         return Ok(());
     }
-    let active = roster.bots.iter().map(|bot| bot.id.clone()).collect::<Vec<_>>();
-    let Some(held) = hub.ext.store.release_bot_notifications(&active)? else { return Ok(()) };
-    let target = roster.bots.iter().find(|bot| bot.id == held.bot).context("unknown digest bot")?;
-    let lines = held.titles.iter().map(|title| format!("• {title}")).collect::<Vec<_>>();
-    let remaining = held.total.saturating_sub(lines.len() as u64);
-    let more = if remaining > 0 { format!("\n……另有 {remaining} 条") } else { String::new() };
-    hub.ext.ui.send(json!({
-        "type":"notify", "extension":"kode", "panel":null, "bot":held.bot,
-        "notification_id":format!("digest-{}", held.id),
-        "title":format!("免打扰期间伙伴有 {} 条消息", held.total),
-        "body":format!("{}{more}", lines.join("\n")), "severity":if held.warning { "warning" } else { "info" },
-        "session_id":target.main_session.as_ref().map(|main| &main.session_id),
-    }));
+    let active = roster.bots.iter().map(|bot| bot.id.as_str()).collect::<Vec<_>>();
+    let digests = hub.ext.store.release_bot_notifications(&active)?;
+    for target in &roster.bots {
+        let Some(held) = digests.get(&target.id) else { continue };
+        let lines = held.titles.iter().map(|title| format!("• {title}")).collect::<Vec<_>>();
+        let remaining = held.total.saturating_sub(lines.len() as u64);
+        let more = if remaining > 0 { format!("\n……另有 {remaining} 条") } else { String::new() };
+        hub.ext.ui.send(json!({
+            "type":"notify", "extension":"kode", "panel":null, "bot":target.id,
+            "notification_id":format!("digest-{}", held.id),
+            "title":format!("免打扰期间伙伴有 {} 条消息", held.total),
+            "body":format!("{}{more}", lines.join("\n")), "severity":if held.warning { "warning" } else { "info" },
+            "session_id":target.main_session.as_ref().map(|main| &main.session_id),
+        }));
+    }
     Ok(())
 }
 

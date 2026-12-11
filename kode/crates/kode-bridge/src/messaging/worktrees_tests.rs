@@ -1117,6 +1117,84 @@ async fn concurrent_scans_share_views_status_and_config_reads() {
 }
 
 #[tokio::test]
+async fn worktree_scan_cache_expires_after_external_add_and_remove() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let external = f.path("external");
+    let scan = || views(&f.hub, Some(&repo)).unwrap();
+    assert_eq!(VIEW_TTL, Duration::from_secs(2));
+
+    let before_add = scan();
+    assert!(before_add[0].find(&external).is_none());
+    sh(&repo, &["worktree", "add", "--detach", "-q", external.to_str().unwrap()]);
+    assert!(Arc::ptr_eq(&before_add, &scan()), "external add should wait for the TTL");
+    std::thread::sleep(VIEW_TTL);
+    let after_add = scan();
+    assert!(after_add[0].find(&external).is_some());
+
+    sh(&repo, &["worktree", "remove", external.to_str().unwrap()]);
+    assert!(Arc::ptr_eq(&after_add, &scan()), "external remove should wait for the TTL");
+    std::thread::sleep(VIEW_TTL);
+    assert!(scan()[0].find(&external).is_none());
+}
+
+#[tokio::test]
+async fn cleanup_prunes_using_fresh_worktree_state_and_invalidates_scan_cache() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/prune-cached");
+    bind_owner(&f.hub, &path, "offline-owner").unwrap();
+    let scan = || views(&f.hub, Some(&repo)).unwrap();
+    let cached = scan();
+    let generation = f.hub.worktree_cache.current();
+    let checkout = cached[0].find(&path).unwrap();
+    assert!(checkout.locked && !checkout.prunable);
+
+    std::fs::remove_dir_all(&path).unwrap();
+    assert!(Arc::ptr_eq(&cached, &scan()));
+    let cleaned = cleanup(&f.hub, CleanupInput {
+        repo_path: Some(key(&repo)),
+        prune_only: true,
+        ..Default::default()
+    }).unwrap();
+    assert_eq!(cleaned["pruned"], json!([key(&path)]), "{cleaned}");
+    assert!(!Arc::ptr_eq(&generation, &f.hub.worktree_cache.current()));
+    assert!(scan()[0].find(&path).is_none());
+}
+
+#[tokio::test]
+async fn sync_uses_fresh_primary_status_and_invalidates_scan_cache_on_fast_forward() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/sync-cached");
+    write(&path, "README.md", "incoming change\n");
+    let target = commit_all(&path, "update readme");
+    let scan = || views(&f.hub, Some(&repo)).unwrap();
+    let sync = || sync_primary(&f.hub, SyncInput {
+        repo_path: key(&repo),
+        source_ref: Some(target.clone()),
+    }).unwrap();
+    let cached = scan();
+    assert!(!cached[0].primary.dirty);
+
+    write(&repo, "README.md", "local change\n");
+    assert!(Arc::ptr_eq(&cached, &scan()));
+    let refused = sync();
+    assert_eq!(refused["reason"], "dirty_conflict", "{refused}");
+    assert_eq!(refused["conflicting_dirty_files"], json!(["README.md"]));
+    assert_eq!(head(&repo), cached[0].primary.head);
+
+    sh(&repo, &["checkout", "--", "README.md"]);
+    let cached = scan();
+    assert_ne!(cached[0].primary.head, target);
+    let generation = f.hub.worktree_cache.current();
+    let synced = sync();
+    assert_eq!(synced["reason"], "fast_forwarded", "{synced}");
+    assert!(!Arc::ptr_eq(&generation, &f.hub.worktree_cache.current()));
+    assert_eq!(scan()[0].primary.head, target);
+}
+
+#[tokio::test]
 async fn concurrent_view_keys_share_graph_counts() {
     let f = Fixture::new();
     let repo = f.repo("app");
