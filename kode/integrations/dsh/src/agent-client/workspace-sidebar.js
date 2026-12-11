@@ -529,6 +529,10 @@
     const workspaceSource = ownsNativeCatalog ? nativeWorkspaces : emptyNativeWorkspaces
     const priorSessionIds = hostState?.priorSessionIds
     const previousMembers = React.useRef(null)
+    // Ids this sidebar explicitly unarchived. The directory stays authoritative:
+    // once it stops listing an id, a native store that has not caught up must
+    // not resurrect it as archived.
+    const unarchivedIds = React.useRef(new Set())
     const firstPaint = useWorkspaceFirstPaint(currentHost, source, workspaceSource, data)
     const rememberHost = ownsNativeCatalog && !hostState?.switching ? currentHost : null
     const bots = useBots()
@@ -562,7 +566,18 @@
       const byId = Object.fromEntries(Object.entries(source.byId).filter(([id]) => visibleNative(id)))
       const ids = new Set(source.ids.filter(visibleNative))
       const items = [], routes = new Map(), remoteRows = []
-      const archivedSessionIds = new Set(own?.archivedSessionIds ?? workspaceSource.archivedSessionIds)
+      // Archive state has two owners: the federated directory is authoritative
+      // once its poll lands, the native store reacts first to its own menu.
+      // Union them so a freshly archived id hides before the next poll, and drop
+      // ids the directory confirms after an explicit unarchive so a stale native
+      // entry cannot bring them back.
+      const directoryArchived = new Set(own?.archivedSessionIds ?? [])
+      for (const host of data.hosts) {
+        if (host.id === currentHost) continue
+        for (const id of host.archivedSessionIds ?? []) directoryArchived.add(foreignId(host.id, id))
+      }
+      const archivedSessionIds = new Set([...directoryArchived, ...workspaceSource.archivedSessionIds])
+      for (const id of unarchivedIds.current) if (!directoryArchived.has(id)) archivedSessionIds.delete(id)
       const pinnedSessionIds = [...workspaceSource.pinnedSessionIds]
       const addDirectoryRow = (row, hostId, id = row.id) => {
         // DSH can already have opened a target Session while its full catalog
@@ -609,7 +624,6 @@
         const key = id => foreignId(host.id, id)
         const visibleSessions = remoteSidebarSessions(host)
         for (const session of visibleSessions) addDirectoryRow(session, host.id, key(session.id))
-        for (const id of host.archivedSessionIds ?? []) archivedSessionIds.add(key(id))
         for (const workspace of host.workspaces ?? []) {
           const id = key(workspace.id)
           items.push({ ...workspace, workspaceId: id, sessionIds: workspace.sessionIds.map(key) })
@@ -656,16 +670,31 @@
       return { memberRows, sessions: { ...source, ids: [...ids].filter(id => !botSessions.has(id)), byId }, workspaces: { ...workspaceSource, items: populated, archivedSessionIds: [...archivedSessionIds], pinnedSessionIds }, routes, remoteRows }
     }, [source, nativeSessions, workspaceSource, data, archivedFilter, bots.data, rememberHost, currentHost, priorSessionIds, ownsNativeCatalog])
     const lifecycleTree = lifecycle.settledHost === currentHost && !lifecycle.error ? lifecycle.tree : null
-    const decorated = React.useMemo(() => applyLifecycleTree(merged.sessions, lifecycleTree), [merged.sessions, lifecycleTree])
-    // The archived column is an extra group, not an archived-filter override:
-    // the native store still owns its own archive state and menu actions.
-    const lifecycleWorkspaces = React.useMemo(() => ({
-      ...merged.workspaces,
-      items: decorated.archivedGroup ? [...merged.workspaces.items, decorated.archivedGroup] : merged.workspaces.items,
-    }), [merged.workspaces, decorated])
+    const decorated = React.useMemo(() => applyLifecycleTree(merged.sessions, lifecycleTree, archivedFilter), [merged.sessions, lifecycleTree, archivedFilter])
+    // The lifecycle view never adds a group of its own: every archived id it
+    // reports joins the native archived set, so `archivedFilter` alone decides
+    // what the sidebar shows and the store keeps owning its archive actions.
+    const lifecycleWorkspaces = React.useMemo(() => {
+      if (!decorated.archivedIds.length) return merged.workspaces
+      const archivedSessionIds = [...new Set([...merged.workspaces.archivedSessionIds, ...decorated.archivedIds])]
+      const archived = new Set(archivedSessionIds)
+      const visible = id => {
+        const row = decorated.sessions.byId[id]
+        return Boolean(row) && !row.blank && row.origin !== 'subagent' && (archivedFilter !== 'default' || !archived.has(id))
+      }
+      return {
+        ...merged.workspaces,
+        archivedSessionIds,
+        items: archivedFilter === 'default' ? merged.workspaces.items.filter(workspace => workspace.sessionIds.some(visible)) : merged.workspaces.items,
+      }
+    }, [merged.workspaces, decorated, archivedFilter])
     useEffect(() => {
       previousMembers.current = rememberHost ? { host: rememberHost, rows: merged.memberRows } : null
     }, [rememberHost, merged])
+    useEffect(() => {
+      // Nothing left to suppress once the native store dropped the id as well.
+      for (const id of unarchivedIds.current) if (!workspaceSource.archivedSessionIds.includes(id)) unarchivedIds.current.delete(id)
+    }, [workspaceSource])
     useEffect(() => {
       if (!window.addEventListener) return
       const show = event => { const id = event.detail?.sessionId, profile = merged.sessions.byId[id]?.agent; if (!profile) return; const route = merged.routes.get(id) ?? { id, hostId: currentHost }; openAvatarDialog({ profile, sessionId: route.id, host: route.hostId }) }
@@ -788,6 +817,8 @@
     }
     const sessionOperation = (id, operation) => {
       const route = merged.routes.get(id)
+      if (operation === 'unarchive-session') unarchivedIds.current.add(id)
+      else if (operation === 'archive-session') unarchivedIds.current.delete(id)
       void mutate(id, operation, { sessionId: route.id }).catch(error => notify(error.message, true))
     }
     const renderSlot = (name, owner, options) => {
@@ -804,7 +835,7 @@
           useSessionAccess: props.useSessionAccess,
           useMenuOpenState: () => options.hookContext,
           usePinned: select => select(new Set(merged.workspaces.pinnedSessionIds)),
-          useArchived: select => select(new Set(merged.workspaces.archivedSessionIds)),
+          useArchived: select => select(new Set(lifecycleWorkspaces.archivedSessionIds)),
           requestSessionRename: requestRename,
           ...Object.fromEntries([['pinSession', 'pin-session'], ['unpinSession', 'unpin-session'], ['archiveSession', 'archive-session'], ['unarchiveSession', 'unarchive-session']].map(([key, operation]) => [key, id => sessionOperation(id, operation)])),
         })))
@@ -831,7 +862,7 @@
     return h('div', { className: 'kode-unified-workspaces', 'aria-busy': busy || waitingForTree, 'data-kode-tree-pending': waitingForTree || undefined, ref: treeRoot },
       waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
       !activeRemoteDevice && h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
-        archivedSessionIds: merged.workspaces.archivedSessionIds, links: parentChildLinks }),
+        archivedSessionIds: lifecycleWorkspaces.archivedSessionIds, links: parentChildLinks }),
       !activeRemoteDevice && h('style', null, remoteCss + savedCss + foldedCss),
       notice && h(Toast, { key: notice.id, text: notice.text, icon: notice.warning ? h(IconWarningOutlineRegular) : undefined,
         onDone: () => setNotice(current => current?.id === notice.id ? null : current) }),
@@ -857,7 +888,7 @@
           if ((route?.hostId ?? currentHost) !== (anchor?.hostId ?? currentHost) && before) return Promise.reject(new Error('项目排序只能在同一主机内调整。'))
           return route ? mutate(id, 'reorder-workspace', { workspaceId: route.id, beforeWorkspaceId: anchor?.id }) : props.insertWorkspaceBefore(id, before)
         },
-        unarchiveSession: id => merged.routes.has(id) ? mutate(id, 'unarchive-session', { sessionId: merged.routes.get(id).id }) : props.unarchiveSession(id),
+        unarchiveSession: id => { unarchivedIds.current.add(id); return merged.routes.has(id) ? mutate(id, 'unarchive-session', { sessionId: merged.routes.get(id).id }) : props.unarchiveSession(id) },
       }),
       h(Modal, { open: Boolean(resumeTarget), title: '恢复原生会话', closeLabel: '关闭', onClose: closeResume },
         resumeTarget?.choices?.length > 1 && h('label', { className: 'kode-field' }, 'Agent', h('select', { value: resumeTarget.profile.id, disabled: busy, onChange: event => {

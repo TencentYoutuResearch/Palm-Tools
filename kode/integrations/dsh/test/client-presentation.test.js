@@ -1075,6 +1075,76 @@ test('native archive filters receive local, saved and remote archive IDs', async
   assert.deepEqual(c.requests.at(-1), { action: 'host-operation', id: 'ssh', operation: 'unarchive-session', args: { sessionId: 'remote-closed' } })
 })
 
+test('the default sidebar hides lifecycle archives, adds no archived group and never invents rows', async () => {
+  const host = { id: 'local', sessions: [{ id: 'live', title: 'Live' }, { id: 'gone', title: 'Gone' }],
+    workspaces: [{ id: 'project', title: 'Project', path: '/work', sessionIds: ['live', 'gone'] }], archivedSessionIds: [] }
+  const directoryData = { current: 'local', hosts: [host] }
+  const tree = {
+    roots: [{ id: 'kode:runtime:gui:live', title: 'Live', state: 'active', online: true, updated_at: 2, children: [] }],
+    archived: [
+      { id: 'kode:runtime:gui:gone', title: 'Gone', state: 'archived', online: false, updated_at: 1, children: [] },
+      { id: 'kode:runtime:gui:ghost', title: 'Ghost', state: 'archived', online: false, updated_at: 1, children: [] },
+    ],
+    folded_children: 0, total: 3,
+  }
+  const c = client(directoryData, {}, {}, {
+    fetch: async url => {
+      const text = String(url)
+      if (text.includes('/api/kode/session-lifecycle')) return { ok: true, json: async () => ({ tree }) }
+      if (text.includes('view=directory')) return { ok: true, json: async () => directoryData }
+      return { ok: true, json: async () => ({ nodeId: 'local', skills: [], sessions: [] }) }
+    },
+  })
+  let filter = 'default'
+  const wrapper = c.workspaceShell.component({
+    useStore: select => select({ archivedFilter: filter }),
+    useSessions: select => select({ ids: ['live', 'gone'], byId: { live: { id: 'live' }, gone: { id: 'gone' } } }),
+    useWorkspaces: select => select({ items: [{ workspaceId: 'project', title: 'Project', path: '/work', sessionIds: ['live', 'gone'] }], archivedSessionIds: [], pinnedSessionIds: [] }),
+  })
+  const render = () => findNode(wrapper.type(wrapper.props), node => node.type === c.native).props
+  render()
+  await new Promise(resolve => setImmediate(resolve))
+  const native = render()
+  assert.deepEqual(Array.from(native.useWorkspaces(state => state.archivedSessionIds)), ['gone'], 'the lifecycle archive joins the native archive set')
+  assert.deepEqual(Array.from(native.useSessions(state => state.ids)), ['live'], 'the default view lists no archived row')
+  assert.equal(native.useSessions(state => state.byId.ghost), undefined, 'a truncated principal the catalog does not own never becomes a row')
+  assert.deepEqual(Array.from(native.useWorkspaces(state => state.items), row => row.workspaceId), ['project'], 'no archived pseudo workspace is appended')
+  filter = 'show'
+  const shown = render()
+  assert.deepEqual(Array.from(shown.useSessions(state => state.ids)), ['live', 'gone'], 'show keeps the archived row for the native filter')
+  assert.deepEqual(Array.from(shown.useWorkspaces(state => state.archivedSessionIds)), ['gone'])
+  filter = 'only'
+  const only = render()
+  assert.deepEqual(Array.from(only.useSessions(state => state.ids)), ['live', 'gone'], 'only keeps the archived row for the native filter')
+  assert.deepEqual(Array.from(only.useWorkspaces(state => state.archivedSessionIds)), ['gone'])
+})
+
+test('a native archive hides at once and an explicit unarchive is not resurrected by a stale store', async () => {
+  const refs = []
+  let cursor = 0
+  const host = { id: 'local', sessions: [{ id: 'one', title: 'One' }], workspaces: [], archivedSessionIds: [] }
+  const c = client({ current: 'local', hosts: [host] }, {}, {}, {}, { useRef(initial) { return refs[cursor++] ??= { current: initial } } })
+  const workspaces = { items: [{ workspaceId: 'project', sessionIds: ['one'] }], archivedSessionIds: ['one'], pinnedSessionIds: [] }
+  const unarchived = []
+  const wrapper = c.workspaceShell.component({
+    useSessions: select => select({ ids: ['one'], byId: { one: { id: 'one' } } }),
+    useWorkspaces: select => select(workspaces),
+    unarchiveSession: id => { unarchived.push(id) },
+  })
+  const render = () => { cursor = 0; return findNode(wrapper.type(wrapper.props), node => node.type === c.native).props }
+  render()
+  await new Promise(resolve => setImmediate(resolve))
+  const archived = render()
+  assert.deepEqual(Array.from(archived.useWorkspaces(state => state.archivedSessionIds)), ['one'], 'the native archive wins before the directory poll lands')
+  assert.equal(archived.useWorkspaces(state => state.items.some(row => row.workspaceId === 'project')), false)
+  archived.unarchiveSession('one')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(unarchived, ['one'])
+  const restored = render()
+  assert.deepEqual(Array.from(restored.useWorkspaces(state => state.archivedSessionIds)), [], 'the directory confirms the unarchive, so the stale native entry cannot return')
+  assert.equal(restored.useWorkspaces(state => state.items.some(row => row.workspaceId === 'project')), true)
+})
+
 test('first workspace paint joins native and saved catalogs once, with a usable fallback for a stalled peer', () => {
   const wait = { phase: 'pending' }, loaded = { phase: 'ready' }
   const cold = { current: 'local', hosts: [] }

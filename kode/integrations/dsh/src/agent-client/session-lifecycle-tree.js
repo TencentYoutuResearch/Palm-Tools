@@ -2,7 +2,6 @@
   // roots are online/recent conversations, children are already folded under
   // their parent, and archived sessions live in a separate column. Pure by
   // design: a preview or a stale tree must never mutate the Client catalog.
-  const LIFECYCLE_ARCHIVED_GROUP = 'kode-lifecycle-archived'
   function lifecycleCatalogId(node, catalog) {
     const id = typeof node === 'string' ? node : node?.id
     if (typeof id !== 'string' || !id) return null
@@ -12,17 +11,16 @@
     if (local && local !== id && (catalog.byId?.[local] || catalog.ids?.includes(local))) return local
     return null
   }
-  function lifecycleLocalId(node) {
-    const id = typeof node === 'string' ? node : node?.id
-    return typeof id === 'string' ? id.slice(id.lastIndexOf(':') + 1) : ''
-  }
-  function applyLifecycleTree(catalog, tree) {
+  // The lifecycle view never synthesizes rows: a principal the catalog does not
+  // own stays invisible, and every archived id it reports joins the native
+  // archived set so `archivedFilter` alone decides visibility.
+  function applyLifecycleTree(catalog, tree, archivedFilter = 'default') {
     const source = catalog ?? {}, view = tree?.tree ?? tree ?? {}
     const sessions = { ...source, ids: [...(source.ids ?? [])], byId: { ...(source.byId ?? {}) } }
     const roots = Array.isArray(view.roots) ? view.roots : []
     const archivedNodes = Array.isArray(view.archived) ? view.archived : []
     const result = {
-      sessions, archivedIds: [], archivedGroup: null, foldedChildren: [],
+      sessions, archivedIds: [], foldedChildren: [],
       hiddenIds: [], visibleIds: [...sessions.ids], foldedChildrenCount: Number(view.folded_children) || 0,
       enabled: false,
     }
@@ -59,17 +57,15 @@
     for (const [id, patch] of annotations) sessions.byId[id] = { ...(sessions.byId[id] ?? {}), ...patch }
     for (const node of archivedNodes) {
       if (!node || typeof node !== 'object') continue
-      const id = lifecycleCatalogId(node, sessions) ?? lifecycleLocalId(node)
+      const id = lifecycleCatalogId(node, sessions)
       if (!id || result.archivedIds.includes(id)) continue
       result.archivedIds.push(id)
       const existing = sessions.byId[id]
+      if (!existing) continue
       sessions.byId[id] = {
-        ...(existing ?? {
-          id, displayTitle: node.title ?? '', title: node.title ?? '', updatedAt: Number(node.updated_at) || 0,
-          blank: false, retainedBy: {}, projectionValues: {},
-        }),
+        ...existing,
         lifecycle_archived: true, lifecycle_state: node.state ?? 'archived',
-        displayTitle: existing?.displayTitle || node.title || '',
+        displayTitle: existing.displayTitle || node.title || '',
       }
     }
     // Only apply the default (online/recent) list when the tree actually
@@ -82,16 +78,14 @@
       return Boolean(row.running || row.pendingInteraction || row.completionUnread || row.retainedBy?.mainView)
     }
     const overlap = [...visible].some(id => source.byId?.[id] || source.ids?.includes(id))
-    const keep = id => namespaced(id) || live(id) || (visible.has(id) && !archived.has(id))
+    // `show` and `only` are explicit requests for archived rows: keep them in
+    // the catalog and let the native archived filter decide what renders.
+    const keep = id => namespaced(id) || live(id) || (visible.has(id) && !archived.has(id)) || (archivedFilter !== 'default' && archived.has(id))
     const defaultIds = overlap ? sessions.ids.filter(keep) : sessions.ids
     const kept = new Set(defaultIds)
     result.hiddenIds = overlap ? sessions.ids.filter(id => !kept.has(id)) : []
     sessions.ids = defaultIds
     result.visibleIds = [...defaultIds]
     result.foldedChildrenCount = Number.isFinite(view.folded_children) ? view.folded_children : result.foldedChildren.length
-    result.archivedGroup = result.archivedIds.length ? {
-      workspaceId: LIFECYCLE_ARCHIVED_GROUP, title: '已归档会话', path: '',
-      sessionIds: [...result.archivedIds], createdAt: 0, updatedAt: 0,
-    } : null
     return result
   }
