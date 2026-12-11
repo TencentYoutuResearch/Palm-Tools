@@ -10,7 +10,7 @@
 //! Old hosts that only send `data:` (no id / no seq) are still forwarded
 //! unchanged: a missing seq is never a reason to filter.
 
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
 use kode_protocol::{
     HeartbeatPayload, MissedPayload, StreamTracker, STREAM_HEARTBEAT_EVENT, STREAM_MISSED_EVENT,
@@ -18,13 +18,16 @@ use kode_protocol::{
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
+use super::bot_notifications::Notice;
+
 pub const UI_EVENT: &str = "extension-ui";
 
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut delay = Duration::from_secs(2);
+        let mut notices = SeenNotices::default();
         loop {
-            match follow(&app).await {
+            match follow(&app, &mut notices).await {
                 // A clean end means the backend restarted; reconnect promptly.
                 Ok(()) => delay = Duration::from_secs(2),
                 Err(error) => {
@@ -37,7 +40,7 @@ pub fn start(app: AppHandle) {
     });
 }
 
-async fn follow(app: &AppHandle) -> Result<(), String> {
+async fn follow(app: &AppHandle, notices: &mut SeenNotices) -> Result<(), String> {
     let (_, document, token) = crate::workbench_state::connection()
         .await
         .map_err(|e| e.to_string())?;
@@ -61,17 +64,62 @@ async fn follow(app: &AppHandle) -> Result<(), String> {
     // One tracker per connection: a reconnect gets a fresh snapshot replay,
     // so the previous connection's floor must not filter it out.
     let mut tracker = StreamTracker::new(0);
-    let mut buffer = String::new();
+    let mut buffer = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-        while let Some(end) = buffer.find("\n\n") {
-            let frame: String = buffer.drain(..end + 2).collect();
-            for message in dispatch_frame(&frame, &mut tracker) {
-                let _ = app.emit_to("main", UI_EVENT, message);
+        for message in dispatch_chunk(&mut buffer, &chunk, &mut tracker)? {
+            if let Some(notice) = Notice::from_feed(&message) {
+                if !notices.record(&notice.route.notification_id) {
+                    continue;
+                }
+                notice.show(app);
             }
+            let _ = app.emit_to("main", UI_EVENT, message);
         }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct SeenNotices(VecDeque<String>);
+
+impl SeenNotices {
+    fn record(&mut self, id: &str) -> bool {
+        if self.0.iter().any(|seen| seen == id) {
+            return false;
+        }
+        if self.0.len() >= 512 {
+            self.0.pop_front();
+        }
+        self.0.push_back(id.into());
+        true
+    }
+}
+
+fn dispatch_chunk(
+    buffer: &mut Vec<u8>,
+    chunk: &[u8],
+    tracker: &mut StreamTracker,
+) -> Result<Vec<Value>, String> {
+    const MAX_FRAME: usize = 256 * 1024;
+    buffer.extend_from_slice(chunk);
+    let mut consumed = 0;
+    let mut messages = Vec::new();
+    while let Some(end) = buffer[consumed..].windows(2).position(|pair| pair == b"\n\n") {
+        if end > MAX_FRAME {
+            return Err("extension UI feed frame too large".into());
+        }
+        let next = consumed + end + 2;
+        // Decode whole frames: a network chunk can split a UTF-8 code point.
+        if let Ok(frame) = std::str::from_utf8(&buffer[consumed..next]) {
+            messages.extend(dispatch_frame(frame, tracker));
+        }
+        consumed = next;
+    }
+    buffer.drain(..consumed);
+    if buffer.len() > MAX_FRAME {
+        return Err("extension UI feed frame too large".into());
+    }
+    Ok(messages)
 }
 
 /// One parsed SSE frame; keep-alive comments carry no `data` and yield `None`.
@@ -150,10 +198,8 @@ fn apply_frame(frame: SseFrame, tracker: &mut StreamTracker) -> Vec<Value> {
             }
             // Replay the authoritative badge snapshot so a lagged rail cannot
             // keep a stale count. Missing `type` defaults to `badge`.
-            frame
-                .data
-                .get("snapshot")
-                .and_then(|snapshot| snapshot.get("badges"))
+            let snapshot = &frame.data["snapshot"];
+            let mut replay: Vec<Value> = snapshot.get("badges")
                 .and_then(Value::as_array)
                 .map(|badges| {
                     badges
@@ -167,7 +213,13 @@ fn apply_frame(frame: SseFrame, tracker: &mut StreamTracker) -> Vec<Value> {
                         })
                         .collect()
                 })
-                .unwrap_or_default()
+                .unwrap_or_default();
+            if let Some(unread) = snapshot["notification_unread"].as_object() {
+                replay.push(serde_json::json!({
+                    "type":"bot-notifications-snapshot","extension":"kode","unread_by_bot":unread
+                }));
+            }
+            replay
         }
         _ => {
             // Canonical `id: <seq>` first, then the `data.seq` copy. No seq at
@@ -214,6 +266,32 @@ mod tests {
             2
         );
         assert_eq!(parse_frame("data: not json\n\n"), None);
+    }
+
+    #[test]
+    fn chunked_unicode_and_duplicate_notices_preserve_the_live_payload() {
+        let feed = "data: {\"type\":\"notify\",\"extension\":\"kode\",\"bot\":\"kit\",\"notification_id\":\"notice_1\",\"title\":\"伙伴\",\"body\":\"Message\"}\n\n";
+        let cut = feed.find('伙').unwrap() + 1;
+        let (first, last) = feed.as_bytes().split_at(cut);
+        let mut tracker = StreamTracker::new(0);
+        let mut buffer = Vec::new();
+        assert!(dispatch_chunk(&mut buffer, first, &mut tracker).unwrap().is_empty());
+        let messages = dispatch_chunk(&mut buffer, last, &mut tracker).unwrap();
+        assert!(buffer.is_empty());
+        assert_eq!(messages[0]["title"], "伙伴");
+        let notice = Notice::from_feed(&messages[0]).unwrap();
+        let mut notices = SeenNotices::default();
+        assert!(notices.record(&notice.route.notification_id));
+        assert!(!notices.record(&notice.route.notification_id));
+    }
+
+    #[test]
+    fn missed_recovers_unread_counts_without_replaying_native_toasts() {
+        let frame = "event: stream.missed\nid: 9\ndata: {\"snapshot_seq\":9,\"snapshot\":{\"notification_unread\":{\"kit\":3}}}\n\n";
+        assert_eq!(
+            dispatch_frame(frame, &mut StreamTracker::new(0)),
+            vec![json!({"type":"bot-notifications-snapshot","extension":"kode","unread_by_bot":{"kit":3}})]
+        );
     }
 
     #[test]

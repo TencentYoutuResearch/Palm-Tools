@@ -961,7 +961,7 @@ test('one failing session publish does not prevent other cold sessions from stam
       list: async () => ({ items: rows }),
       inspect: async id => {
         reads.set(id, (reads.get(id) ?? 0) + 1)
-        return { inheritedEventCount: 0, events: [{ seq: 0, type: 'user/message', data: { id: `u-${id}`, content: [{ type: 'text', text: id }] } }] }
+        return { inheritedEventCount: 0, events: [{ seq: 0, time: 100, type: 'user/message', data: { id: `u-${id}`, source: { kind: 'user' }, content: [{ type: 'text', text: id }] } }] }
       },
     },
     agents: { get: () => undefined },
@@ -997,6 +997,7 @@ test('one failing session publish does not prevent other cold sessions from stam
   await bridge.publish()
   assert.equal(reads.get('bad'), 2)
   assert.equal(reads.get('good'), 1, 'good session stayed stamped despite bad session failing')
+  assert.deepEqual(stored.get('good').preview, { text: 'good', role: 'user', ts: 100 })
 
   // Fresh RuntimeBridge after restart sees persisted cold_stamp on both sessions -> 0 cold reads!
   reads.clear()
@@ -1004,6 +1005,7 @@ test('one failing session publish does not prevent other cold sessions from stam
   await restarted.publish()
   assert.equal(reads.size, 0, 'restarted bridge must skip inspecting unchanged cold sessions')
   assert.equal(restarted.initialPublishDone, true)
+  assert.deepEqual(restarted.known.get('good').preview, { text: 'good', role: 'user', ts: 100 })
   assert.equal(emptyBootPublishes, 1, 'restarted bridge still registers boot_id online with empty publish')
 })
 

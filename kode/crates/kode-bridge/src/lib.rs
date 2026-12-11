@@ -2429,13 +2429,19 @@ async fn post_focus(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(id): Path<SessionId>,
 ) -> Result<StatusCode, ApiError> {
+    focus_local_session(&ctx, id).map_err(ApiError::NotFound)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Select a live session in the GUI that owns the local event bus.
+pub fn focus_local_session(ctx: &Ctx, id: SessionId) -> Result<(), String> {
     // 带上 session DTO,让 GUI 在主窗口里没有该 tab 时(SpecOps headless 创建、
     // 主窗口错过 session.created)能用 payload 补建 tab,而不是静默忽略 focus。
     let dto = {
         let guard = ctx.sessions.lock();
         let session = guard
             .get(&id)
-            .ok_or_else(|| ApiError::NotFound(format!("session {id}")))?;
+            .ok_or_else(|| format!("session {id}"))?;
         session_to_dto(session)
     };
     ctx.bus.emit(EventEnvelope::new(
@@ -2443,7 +2449,7 @@ async fn post_focus(
         "session.focus_requested",
         serde_json::to_value(&dto).unwrap_or_default(),
     ));
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 async fn post_input(

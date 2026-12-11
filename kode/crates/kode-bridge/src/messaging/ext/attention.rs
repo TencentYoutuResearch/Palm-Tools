@@ -1,52 +1,105 @@
 //! How bots get the user's attention: notifications (held during quiet hours
 //! and released as one) and messages queued into a bot's main conversation.
-use crate::messaging::Hub;
+use super::store::BotNotification;
+use crate::messaging::{bots, Hub};
+use anyhow::{Context, Result};
 use chrono::{Local, Timelike};
-use serde_json::{json, Value};
+use serde_json::json;
+use std::collections::BTreeMap;
 
-const HELD: &str = "held_notifications";
-const MAX_HELD: usize = 30;
-
-fn quiet_now(hub: &Hub) -> bool {
+fn quiet_now(roster: &bots::Roster) -> bool {
     let now = Local::now();
-    crate::messaging::bots::roster(hub).ok().and_then(|(_, roster)| roster.quiet_hours).is_some_and(|quiet| quiet.contains(now.hour() * 60 + now.minute()))
+    roster.quiet_hours.as_ref().is_some_and(|quiet| quiet.contains(now.hour() * 60 + now.minute()))
 }
 
 pub fn bot_name(hub: &Hub, bot: &str) -> String {
     crate::messaging::bots::roster(hub).ok().and_then(|(_, r)| r.bots.into_iter().find(|b| b.id == bot)).map_or_else(|| bot.to_owned(), |b| b.name)
 }
 
-/// Show a notification now, or keep it for after quiet hours.
-pub fn notify(hub: &Hub, bot: &str, title: String, body: &str, severity: &str, session: Option<u64>) {
-    let note = json!({
-        "type":"notify","extension":"kode","title":title,"body":body.chars().take(500).collect::<String>(),
-        "severity":severity,"panel":null,"bot":bot,"session_id":session,
-    });
-    if quiet_now(hub) {
-        let mut held = hub.ext.store.state(HELD).ok().flatten().and_then(|v| v.as_array().cloned()).unwrap_or_default();
-        held.push(note);
-        let excess = held.len().saturating_sub(MAX_HELD);
-        held.drain(..excess);
-        let _ = hub.ext.store.set_state(HELD, &Value::Array(held));
-        return;
+fn publish_count(hub: &Hub, bot: &str, count: u64) {
+    hub.ext.ui.send(json!({
+        "type":"bot-notifications-updated", "extension":"kode", "bot":bot, "notification_unread":count,
+    }));
+}
+
+pub(in crate::messaging) fn unread(hub: &Hub) -> Result<BTreeMap<String, u64>> {
+    hub.ext.store.unread_bot_notifications()
+}
+
+pub(in crate::messaging) fn mark_read(hub: &Hub, id: &str) -> Result<bots::Roster> {
+    bots::require_explicit_id(id)?;
+    let _gate = hub.ext.notification_gate.lock();
+    let (_, roster) = bots::roster(hub)?;
+    if !roster.bots.iter().any(|bot| bot.id == id) {
+        anyhow::bail!("unknown bot");
     }
-    hub.ext.ui.send(note);
+    if hub.ext.store.read_bot_notifications(id)? {
+        publish_count(hub, id, 0);
+    }
+    Ok(roster)
+}
+
+/// Persist one business event before publishing the unread count or alert.
+pub(super) fn notify(hub: &Hub, bot: &str, key: &str, title: String, body: &str, severity: &str, session: Option<u64>) {
+    // Order count updates with inserts, mark-read and quiet-hour release.
+    let _gate = hub.ext.notification_gate.lock();
+    let result = (|| -> Result<()> {
+        let (_, roster) = bots::roster(hub)?;
+        let Some(target) = roster.bots.iter().find(|row| row.id == bot) else { return Ok(()) };
+        let held = quiet_now(&roster);
+        let note = BotNotification {
+            id: format!("bn_{}", uuid::Uuid::new_v4().simple()),
+            bot, key, session_id: session,
+            title: title.chars().take(120).collect(),
+            body: body.chars().take(500).collect(),
+            severity,
+            created_at: crate::now_ms(),
+        };
+        if let Some(count) = hub.ext.store.insert_bot_notification(&note, held)? {
+            publish_count(hub, bot, count);
+            if !held {
+                hub.ext.ui.send(json!({
+                    "type":"notify", "extension":"kode", "panel":null, "bot":bot,
+                    "notification_id":note.id, "title":note.title, "body":note.body, "severity":severity,
+                    "session_id":target.main_session.as_ref().map(|main| &main.session_id),
+                    "source_session_id":session,
+                }));
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        tracing::warn!(%error, bot, "could not persist bot notification");
+    }
 }
 
 /// After quiet hours, everything that waited arrives as one notification.
 pub fn release_held(hub: &Hub) {
-    let Ok(Some(Value::Array(held))) = hub.ext.store.state(HELD) else { return };
-    if held.is_empty() || quiet_now(hub) {
-        return;
+    let _gate = hub.ext.notification_gate.lock();
+    if let Err(error) = release(hub) {
+        tracing::warn!(%error, "could not release held bot notifications");
     }
-    let _ = hub.ext.store.set_state(HELD, &json!([]));
-    let severity = if held.iter().any(|n| n["severity"] != "success") { "warning" } else { "info" };
-    let lines: Vec<String> = held.iter().take(8).map(|n| format!("• {}", n["title"].as_str().unwrap_or_default())).collect();
-    let more = if held.len() > 8 { format!("\n……另有 {} 条", held.len() - 8) } else { String::new() };
+}
+
+fn release(hub: &Hub) -> Result<()> {
+    let (_, roster) = bots::roster(hub)?;
+    if quiet_now(&roster) {
+        return Ok(());
+    }
+    let active = roster.bots.iter().map(|bot| bot.id.clone()).collect::<Vec<_>>();
+    let Some(held) = hub.ext.store.release_bot_notifications(&active)? else { return Ok(()) };
+    let target = roster.bots.iter().find(|bot| bot.id == held.bot).context("unknown digest bot")?;
+    let lines = held.titles.iter().map(|title| format!("• {title}")).collect::<Vec<_>>();
+    let remaining = held.total.saturating_sub(lines.len() as u64);
+    let more = if remaining > 0 { format!("\n……另有 {remaining} 条") } else { String::new() };
     hub.ext.ui.send(json!({
-        "type":"notify","extension":"kode","title":format!("免打扰期间伙伴有 {} 条消息", held.len()),
-        "body":format!("{}{more}", lines.join("\n")),"severity":severity,"panel":null,"bot":null,"session_id":null,
+        "type":"notify", "extension":"kode", "panel":null, "bot":held.bot,
+        "notification_id":format!("digest-{}", held.id),
+        "title":format!("免打扰期间伙伴有 {} 条消息", held.total),
+        "body":format!("{}{more}", lines.join("\n")), "severity":if held.warning { "warning" } else { "info" },
+        "session_id":target.main_session.as_ref().map(|main| &main.session_id),
     }));
+    Ok(())
 }
 
 /// Queue `text` into the bot's main conversation, where the bot reads it and

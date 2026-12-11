@@ -17,6 +17,7 @@
 //! copy. Removing one is remembered, so it is not reinstalled.
 
 mod backend;
+pub mod bot_notifications;
 pub mod manifest;
 pub mod ui_feed;
 pub mod view;

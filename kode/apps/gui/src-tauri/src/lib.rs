@@ -99,7 +99,7 @@ pub fn run() {
             }
         }))
     };
-    builder
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -386,6 +386,7 @@ pub fn run() {
             extensions::extension_start,
             extensions::extension_restart,
             extensions::extension_logs,
+            extensions::bot_notifications::take_bot_notification_clicks,
             diagnostics::diag_log,
             diagnostics::export_diagnostics,
             extensions::view::extension_view_show,
@@ -395,8 +396,10 @@ pub fn run() {
             extensions::view::extension_view_show_in,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|app_handle, event| match event {
+        .expect("error while building tauri application");
+    // Register before the macOS launch callback, including launches from a notification.
+    extensions::bot_notifications::install(app.handle());
+    app.run(|app_handle, event| match event {
             // app 退出时主动停掉所有 SpecOps sidecar 子进程,避免变成孤儿残留。
             // RunEvent::Exit 在主事件循环结束、进程真正退出前触发,比依赖
             // SpecOpsManager 的 Drop 更可靠(macOS GUI 直接 exit 时 Drop 不保证跑)。

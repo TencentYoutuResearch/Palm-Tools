@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 /// Derived events kept for replay; older rows are pruned on insert.
 const EVENT_RETENTION: u64 = 100_000;
@@ -36,6 +36,25 @@ pub struct Event {
     pub ts: u64,
 }
 
+pub(super) struct BotNotification<'a> {
+    pub id: String,
+    pub bot: &'a str,
+    pub session_id: Option<u64>,
+    pub key: &'a str,
+    pub title: String,
+    pub body: String,
+    pub severity: &'a str,
+    pub created_at: u64,
+}
+
+pub(super) struct HeldNotifications {
+    pub id: String,
+    pub bot: String,
+    pub total: u64,
+    pub titles: Vec<String>,
+    pub warning: bool,
+}
+
 pub fn digest(text: &str) -> String {
     Sha256::digest(text.as_bytes())
         .iter()
@@ -56,8 +75,6 @@ impl Store {
 
     fn init(db: Connection) -> Result<Self> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
-        // Grants are re-minted on every extension start and events derive
-        // from the durable runtime log, so NORMAL durability is enough.
         db.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
             CREATE TABLE IF NOT EXISTS ext_grants(token_hash TEXT PRIMARY KEY, extension TEXT NOT NULL, capabilities TEXT NOT NULL, created INTEGER NOT NULL);
@@ -77,9 +94,75 @@ impl Store {
                 reason TEXT NOT NULL, payload TEXT NOT NULL, session_id INTEGER, session_uuid TEXT, due INTEGER, nudged INTEGER NOT NULL, last_activity INTEGER NOT NULL,
                 created INTEGER NOT NULL, updated INTEGER NOT NULL, closed INTEGER);
             CREATE INDEX IF NOT EXISTS bot_tasks_bot ON bot_tasks(bot, closed);
-            CREATE INDEX IF NOT EXISTS bot_tasks_session ON bot_tasks(session_id);",
+            CREATE INDEX IF NOT EXISTS bot_tasks_session ON bot_tasks(session_id);
+            CREATE TABLE IF NOT EXISTS bot_notifications(
+                id TEXT PRIMARY KEY, bot TEXT NOT NULL, session_id INTEGER, key TEXT NOT NULL,
+                title TEXT NOT NULL, body TEXT NOT NULL, severity TEXT NOT NULL, created_at INTEGER NOT NULL,
+                read INTEGER NOT NULL DEFAULT 0, held INTEGER NOT NULL DEFAULT 0, UNIQUE(bot, key));
+            CREATE INDEX IF NOT EXISTS bot_notifications_unread ON bot_notifications(bot) WHERE read=0;
+            CREATE INDEX IF NOT EXISTS bot_notifications_held ON bot_notifications(created_at) WHERE held=1;
+            BEGIN IMMEDIATE;
+            INSERT OR IGNORE INTO bot_notifications (id, bot, session_id, key, title, body, severity, created_at, held)
+                SELECT 'bn_' || lower(hex(randomblob(16))), value->>'bot', value->>'session_id', 'legacy-held:' || key,
+                    value->>'title', value->>'body', value->>'severity', unixepoch() * 1000, 1
+                FROM json_each((SELECT value FROM ext_state WHERE key='held_notifications'))
+                WHERE value->>'bot' IS NOT NULL AND value->>'title' IS NOT NULL
+                  AND value->>'body' IS NOT NULL AND value->>'severity' IS NOT NULL;
+            DELETE FROM ext_state WHERE key='held_notifications';
+            COMMIT;",
         )?;
         Ok(Self { db: Mutex::new(db) })
+    }
+
+    pub(super) fn insert_bot_notification(&self, note: &BotNotification<'_>, held: bool) -> Result<Option<u64>> {
+        let db = self.db.lock();
+        let inserted = db.execute(
+            "INSERT INTO bot_notifications (id, bot, session_id, key, title, body, severity, created_at, held)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT DO NOTHING",
+            params![note.id, note.bot, note.session_id, note.key, note.title, note.body, note.severity, note.created_at, held],
+        )?;
+        if inserted == 0 {
+            return Ok(None);
+        }
+        Ok(Some(db.query_row("SELECT count(*) FROM bot_notifications WHERE bot=?1 AND read=0", [note.bot], |r| r.get(0))?))
+    }
+
+    pub(super) fn unread_bot_notifications(&self) -> Result<BTreeMap<String, u64>> {
+        let db = self.db.lock();
+        let mut stmt = db.prepare("SELECT bot, count(*) FROM bot_notifications WHERE read=0 GROUP BY bot")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn read_bot_notifications(&self, bot: &str) -> Result<bool> {
+        Ok(self.db.lock().execute("UPDATE bot_notifications SET read=1 WHERE bot=?1 AND read=0", [bot])? > 0)
+    }
+
+    pub(super) fn release_bot_notifications(&self, active_bots: &[String]) -> Result<Option<HeldNotifications>> {
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        let notes = {
+            let mut stmt = tx.prepare(
+                "SELECT id, bot, title, count(*) OVER (), max(severity != 'success') OVER ()
+                 FROM bot_notifications WHERE held=1 AND read=0 AND bot IN (SELECT value FROM json_each(?1))
+                 ORDER BY created_at DESC, rowid DESC LIMIT 8",
+            )?;
+            let mut rows = stmt.query([serde_json::to_string(active_bots)?])?;
+            if let Some(row) = rows.next()? {
+                let mut notes = HeldNotifications {
+                    id: row.get(0)?, bot: row.get(1)?, titles: vec![row.get(2)?], total: row.get(3)?, warning: row.get(4)?,
+                };
+                while let Some(row) = rows.next()? {
+                    notes.titles.push(row.get(2)?);
+                }
+                Some(notes)
+            } else {
+                None
+            }
+        };
+        tx.execute("UPDATE bot_notifications SET held=0 WHERE held=1", [])?;
+        tx.commit()?;
+        Ok(notes)
     }
 
     /// Replace every token of `extension` with one new token.
@@ -691,5 +774,58 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         out.reverse();
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unread_read_and_event_dedup_survive_reopening_the_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("ext.sqlite");
+        let mut note = BotNotification {
+            id: "first".into(), bot: "kit", session_id: Some(42), key: "task:one",
+            title: "Needs review".into(), body: "Details".into(), severity: "warning", created_at: 12,
+        };
+        {
+            let store = Store::open(&file).unwrap();
+            assert_eq!(store.insert_bot_notification(&note, false).unwrap(), Some(1));
+            note.key = "task:other";
+            assert_eq!(store.insert_bot_notification(&note, false).unwrap(), None, "same id");
+        }
+        note.id = "retry".into();
+        note.key = "task:one";
+        {
+            let store = Store::open(&file).unwrap();
+            assert_eq!(store.unread_bot_notifications().unwrap().get("kit"), Some(&1));
+            assert_eq!(store.insert_bot_notification(&note, true).unwrap(), None, "same event");
+            assert!(store.read_bot_notifications("kit").unwrap());
+        }
+        let store = Store::open(&file).unwrap();
+        assert!(store.unread_bot_notifications().unwrap().is_empty());
+        assert_eq!(store.insert_bot_notification(&note, false).unwrap(), None, "read is not a replay");
+        assert!(!store.read_bot_notifications("kit").unwrap());
+    }
+
+    #[test]
+    fn legacy_quiet_hours_backlog_is_imported_and_released_only_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("ext.sqlite");
+        Store::open(&file).unwrap().set_state("held_notifications", &json!([
+            {"bot":"kit","session_id":42,"title":"Pending","body":"Review","severity":"warning"}
+        ])).unwrap();
+        {
+            let store = Store::open(&file).unwrap();
+            assert_eq!(store.unread_bot_notifications().unwrap().get("kit"), Some(&1));
+            let digest = store.release_bot_notifications(&["kit".into()]).unwrap().unwrap();
+            assert_eq!(digest.total, 1);
+            assert_eq!(digest.titles, ["Pending"]);
+        }
+        let store = Store::open(&file).unwrap();
+        assert_eq!(store.unread_bot_notifications().unwrap().get("kit"), Some(&1));
+        assert!(store.release_bot_notifications(&["kit".into()]).unwrap().is_none());
     }
 }

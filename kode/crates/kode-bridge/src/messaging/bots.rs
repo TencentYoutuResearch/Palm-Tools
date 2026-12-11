@@ -57,6 +57,10 @@ pub struct Bot {
     /// contact entry opens. Set by the front end that runs it.
     #[serde(default)]
     pub main_session: Option<MainSession>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub pinned_at: Option<u64>,
     /// Per-device x per-workspace policy rules; they only ever tighten the
     /// global `permission_ceiling`. Stored with the identity so policy gate,
     /// scheduler and Mobile read the same rules. Additive/defaulted so older
@@ -98,8 +102,6 @@ fn default_ceiling() -> String {
 pub struct Roster {
     #[serde(default)]
     pub bots: Vec<Bot>,
-    #[serde(default)]
-    pub default_bot: Option<String>,
     /// Where bots without their own workspace keep one; default
     /// `~/.kode/plugins/bots`.
     #[serde(default)]
@@ -158,7 +160,8 @@ pub fn default_root() -> PathBuf {
 pub enum Change {
     Upsert { bot: Bot },
     Delete { id: String },
-    SetDefault { id: Option<String> },
+    SetPinned { id: String, pinned: bool },
+    MarkNotificationsRead { id: String },
     /// Point a bot at its main session, or clear it with `None`.
     SetMainSession { id: String, session: Option<MainSession> },
     /// Ensure a bot's workspace & home folder exist and repair skill symlinks.
@@ -201,14 +204,13 @@ impl Bot {
     /// What extensions may see: identity and limits, not the persona text.
     /// `policies` is deliberately absent: the extension only receives the
     /// already-evaluated ceiling/decision, never the rule table itself.
-    pub fn public(&self, default: bool) -> Value {
+    pub fn public(&self) -> Value {
         json!({
             "id": self.id, "name": self.name, "avatar": self.avatar, "banner": self.banner,
             "tagline": self.tagline, "skills": self.skills.iter().map(|s| &s.slug).collect::<Vec<_>>(),
             "backend_key": self.backend_key, "model": self.model,
             "permission_ceiling": self.permission_ceiling, "memory_scope": self.memory_scope(),
             "main_session": self.main_session,
-            "default": default,
         })
     }
 
@@ -335,6 +337,9 @@ pub fn change(hub: &Hub, change: Change) -> Result<Roster> {
 }
 
 pub(super) fn change_with_saved_id(hub: &Hub, change: Change) -> Result<(Roster, Option<String>)> {
+    if let Change::MarkNotificationsRead { id } = change {
+        return super::ext::attention::mark_read(hub, &id).map(|roster| (roster, None));
+    }
     let _gate = hub.gate.lock();
     let (revision, mut roster) = roster(hub)?;
     let saved_id = apply(&mut roster, change, crate::now_ms())?;
@@ -350,8 +355,10 @@ fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>
             bot.updated_at = now;
             if let Some(existing) = roster.bots.iter_mut().find(|b| !bot.id.is_empty() && b.id == bot.id) {
                 bot.created_at = existing.created_at;
-                // Editing the profile keeps the conversation; only SetMainSession moves it.
+                // Profile edits can arrive with stale sidebar state.
                 bot.main_session = existing.main_session.clone();
+                bot.pinned = existing.pinned;
+                bot.pinned_at = existing.pinned_at;
                 let id = bot.id.clone();
                 *existing = bot;
                 return Ok(Some(id));
@@ -364,10 +371,8 @@ fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>
                 }
                 bot.id = format!("bot_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
                 bot.created_at = now;
-                // The first bot becomes "my assistant" until the user picks another.
-                if roster.default_bot.is_none() {
-                    roster.default_bot = Some(bot.id.clone());
-                }
+                bot.pinned = false;
+                bot.pinned_at = None;
                 let id = bot.id.clone();
                 roster.bots.push(bot);
                 return Ok(Some(id));
@@ -378,9 +383,6 @@ fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>
             roster.bots.retain(|b| b.id != id);
             if roster.bots.len() == before {
                 bail!("unknown bot")
-            }
-            if roster.default_bot.as_deref() == Some(id.as_str()) {
-                roster.default_bot = None;
             }
             roster.adopted.retain(|_, bot| *bot != id);
         }
@@ -426,26 +428,31 @@ fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>
             }
             roster.quiet_hours = quiet_hours;
         }
-        Change::SetDefault { id } => {
-            if id.as_ref().is_some_and(|id| !roster.bots.iter().any(|b| &b.id == id)) {
-                bail!("unknown bot")
+        Change::SetPinned { id, pinned } => {
+            let newest = roster.bots.iter().filter_map(|bot| bot.pinned_at).max();
+            let bot = roster.bots.iter_mut().find(|b| b.id == id).context("unknown bot")?;
+            if bot.pinned != pinned {
+                bot.pinned = pinned;
+                bot.pinned_at = pinned.then(|| newest.map_or(now, |last| now.max(last.saturating_add(1))));
             }
-            roster.default_bot = id;
         }
+        Change::MarkNotificationsRead { .. } => unreachable!("notification state lives outside the roster"),
     }
     Ok(None)
 }
 
-/// A bot by id, or the user's default bot for `"default"`.
+pub(crate) fn require_explicit_id(id: &str) -> Result<()> {
+    if id == "default" {
+        bail!("the default bot has been removed; specify an explicit bot id");
+    }
+    Ok(())
+}
+
 /// A bot and the folder its own workspace lives in.
 pub fn resolve(hub: &Hub, id: &str) -> Result<(Bot, PathBuf)> {
+    require_explicit_id(id)?;
     let (_, roster) = roster(hub)?;
     let root = roster.root();
-    let id = if id == "default" {
-        roster.default_bot.clone().context("no default bot yet; create one in Kode first")?
-    } else {
-        id.to_owned()
-    };
     let bot = roster.bots.into_iter().find(|b| b.id == id).context("unknown bot")?;
     Ok((bot, root))
 }
@@ -459,21 +466,18 @@ mod tests {
     }
 
     #[test]
-    fn first_bot_becomes_default_and_deleting_it_clears_the_default() {
+    fn profile_edits_keep_identity_and_the_main_session() {
         let mut roster = Roster::default();
         apply(&mut roster, Change::Upsert { bot: bot(" Kit ") }, 1).unwrap();
         apply(&mut roster, Change::Upsert { bot: bot("Rex") }, 2).unwrap();
         let kit = roster.bots[0].clone();
         assert_eq!(kit.name, "Kit");
         assert!(kit.id.starts_with("bot_"));
-        assert_eq!(roster.default_bot.as_deref(), Some(kit.id.as_str()));
         let mut renamed = kit.clone();
         renamed.name = "Kit 2".into();
         apply(&mut roster, Change::Upsert { bot: renamed }, 3).unwrap();
         assert_eq!((roster.bots[0].created_at, roster.bots[0].updated_at), (1, 3));
         apply(&mut roster, Change::Delete { id: kit.id.clone() }, 4).unwrap();
-        assert_eq!(roster.default_bot, None);
-        assert!(apply(&mut roster, Change::SetDefault { id: Some(kit.id) }, 5).is_err());
         let rex = roster.bots[0].id.clone();
         let session = MainSession { runtime: "dsh".into(), session_id: "session-1".into() };
         apply(&mut roster, Change::SetMainSession { id: rex.clone(), session: Some(session.clone()) }, 6).unwrap();
@@ -486,6 +490,32 @@ mod tests {
         let mut forged = bot("Ghost");
         forged.id = "bot_forged".into();
         assert!(apply(&mut roster, Change::Upsert { bot: forged }, 6).is_err(), "callers cannot choose ids");
+    }
+
+    #[test]
+    fn pin_order_survives_legacy_profiles_edits_and_retries() {
+        let legacy = json!({
+            "bots":[{"id":"kit","name":"Kit","backend_key":"claude"},{"id":"rex","name":"Rex","backend_key":"codex"}],
+            "default_bot":"kit"
+        });
+        let mut roster: Roster = serde_json::from_value(legacy).unwrap();
+        assert!(json!(roster).get("default_bot").is_none());
+        assert!(!roster.bots[0].pinned);
+        assert_eq!(roster.bots[0].pinned_at, None);
+        let pin = |id: &str, pinned| Change::SetPinned { id: id.into(), pinned };
+        apply(&mut roster, pin("kit", true), 10).unwrap();
+        apply(&mut roster, pin("rex", true), 10).unwrap();
+        apply(&mut roster, pin("kit", true), 12).unwrap();
+        assert_eq!(roster.bots[1].pinned_at, Some(11));
+        let mut edited = bot("Editable");
+        edited.id = "kit".into();
+        apply(&mut roster, Change::Upsert { bot: edited }, 13).unwrap();
+        assert!(roster.bots[0].pinned);
+        assert_eq!(roster.bots[0].pinned_at, Some(10));
+        apply(&mut roster, pin("kit", false), 14).unwrap();
+        assert!(!roster.bots[0].pinned);
+        assert_eq!(roster.bots[0].pinned_at, None);
+        assert!(apply(&mut roster, pin("missing", true), 15).is_err());
     }
 
     #[test]
@@ -545,7 +575,7 @@ mod tests {
         let mut kit = bot("Kit");
         kit.id = "bot_kit".into();
         kit.banner = Some("preset:aurora".into());
-        let public = kit.public(true);
+        let public = kit.public();
         assert_eq!(public["memory_scope"], "bot:bot_kit");
         assert_eq!(public["banner"], "preset:aurora");
         assert!(public.get("persona").is_none());
@@ -563,7 +593,7 @@ mod tests {
         kit.tagline = Some("Reviews every PR".into());
         kit.skills = vec![serde_json::from_value(skill("code-review")).unwrap()];
         apply(&mut roster, Change::Upsert { bot: kit.clone() }, 1).unwrap();
-        assert_eq!(roster.bots[0].public(false)["skills"], json!(["code-review"]));
+        assert_eq!(roster.bots[0].public()["skills"], json!(["code-review"]));
         for bad in [skill("../x"), skill(".hidden"), json!({"slug":"x","source":"web","name":"X"}), json!({"slug":"x","source":"local","name":" "})] {
             let mut candidate = kit.clone();
             candidate.skills = vec![serde_json::from_value(bad.clone()).unwrap()];
@@ -616,7 +646,7 @@ mod tests {
         let mut roster = Roster::default();
         apply(&mut roster, Change::Upsert { bot: kit.clone() }, 1).unwrap();
         assert_eq!(roster.bots[0].policies.len(), 1);
-        assert!(kit.public(false).get("policies").is_none(), "policy table stays internal");
+        assert!(kit.public().get("policies").is_none(), "policy table stays internal");
         for bad in [
             json!({"permission_ceiling":"root"}),
             json!({"step_up":""}),

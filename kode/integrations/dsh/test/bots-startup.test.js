@@ -15,7 +15,7 @@ const runtime = {
 function coldHarness() {
   let handler, release
   const gate = new Promise(resolve => { release = resolve })
-  const roster = { default_bot: 'b1', bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude', main_session: { runtime: 'dsh', session_id: 'main' } }] }
+  const roster = { bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude', main_session: { runtime: 'dsh', session_id: 'main' } }] }
   const backend = { call: async path => {
     if (path === '/api/v1/messaging/workbench/bots') return roster
     await gate

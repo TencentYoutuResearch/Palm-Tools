@@ -297,7 +297,7 @@ async fn follow(hub: &Arc<Hub>, state: &mut Dispatcher, cursor: &mut u64) -> any
             if event.session_id != 0 {
                 super::relay::remind_worktree(hub, event.session_id, &event.kind, &event.payload);
             }
-            observe(hub, state, event.session_id, &event.kind, &event.payload);
+            observe(hub, state, event);
         }
         if batch.len() < 500 {
             break;
@@ -309,7 +309,8 @@ async fn follow(hub: &Arc<Hub>, state: &mut Dispatcher, cursor: &mut u64) -> any
     Ok(())
 }
 
-fn observe(hub: &Hub, state: &mut Dispatcher, session: u64, topic: &str, payload: &Value) {
+fn observe(hub: &Hub, state: &mut Dispatcher, event: &super::store::Event) {
+    let (session, topic, payload) = (event.session_id, event.kind.as_str(), &event.payload);
     // Defense in depth: legacy ext_events rows, or a projector on an older
     // build, may still carry a lifecycle exit. Skip it before task/relay
     // observers can turn it into a message to the bot's main conversation.
@@ -326,7 +327,7 @@ fn observe(hub: &Hub, state: &mut Dispatcher, session: u64, topic: &str, payload
             // A main conversation hosts runs between ordinary turns; once its
             // run is done it is watched like any other conversation.
             if run.finished.is_none() || main_owner(hub, session).is_none() {
-                follow_run(hub, state, &run, topic, payload);
+                follow_run(hub, state, &run, event);
                 return;
             }
         }
@@ -392,7 +393,7 @@ fn run_message_key(run: &str) -> String {
     format!("run_message:{run}")
 }
 
-fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, topic: &str, payload: &Value) {
+fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, event: &super::store::Event) {
     if run.finished.is_some() {
         return;
     }
@@ -406,7 +407,8 @@ fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, topic: &str, p
     let watch = state.watches.iter().find(|w| w.id == run.watch_id);
     let policy = watch.map(|w| w.spec.policy.notify.clone()).unwrap_or_else(|| "attention".into());
     let report = watch.filter(|w| w.spec.policy.report_to_main).map(|w| w.spec.name.clone());
-    let outcome = match topic {
+    let payload = &event.payload;
+    let outcome = match event.kind.as_str() {
         "session.turn_completed" if payload["outcome"] == "idle" => {
             let summary: String = payload["final_message"]["text"].as_str().unwrap_or_default().chars().take(SUMMARY_CHARS).collect();
             let _ = store.finish_run(&run.id, RUN_COMPLETED, &summary, None);
@@ -421,7 +423,8 @@ fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, topic: &str, p
         }
         "session.awaiting" => {
             let _ = store.set_run_status(&run.id, RUN_NEEDS_USER);
-            notify(hub, run, RUN_NEEDS_USER, payload["summary"].as_str().unwrap_or("伙伴需要你确认一下"), &policy);
+            let key = format!("watch.{}.awaiting.{}", run.id, event.seq);
+            notify(hub, run, &key, RUN_NEEDS_USER, payload["summary"].as_str().unwrap_or("伙伴需要你确认一下"), &policy);
             hub.ext.watches.changed(hub);
             return;
         }
@@ -434,7 +437,7 @@ fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, topic: &str, p
     };
     if let Some((status, summary)) = outcome {
         state.settle(&run.bot, run.workspace.as_deref());
-        notify(hub, run, status, &summary, &policy);
+        notify(hub, run, &format!("watch.{}.finished", run.id), status, &summary, &policy);
         hub.ext.watches.changed(hub);
         // A batch held back while this run worked may go now; in the main
         // conversation that is every watch of the bot.
@@ -462,7 +465,7 @@ fn report_to_main(hub: &Hub, run: &RunRecord, watch: &str, summary: &str) {
     super::attention::post_to_main(hub, &run.bot, text, format!("watch.{}.main", run.id), except);
 }
 
-fn notify(hub: &Hub, run: &RunRecord, status: &str, text: &str, policy: &str) {
+fn notify(hub: &Hub, run: &RunRecord, key: &str, status: &str, text: &str, policy: &str) {
     let wanted = match policy {
         "always" => true,
         "attention" => status != RUN_COMPLETED,
@@ -477,7 +480,7 @@ fn notify(hub: &Hub, run: &RunRecord, status: &str, text: &str, policy: &str) {
         RUN_NEEDS_USER => (format!("{name} 在等你处理"), "warning"),
         _ => (format!("{name} 的关注任务没有完成"), "error"),
     };
-    super::attention::notify(hub, &run.bot, title, text, severity, run.session_id);
+    super::attention::notify(hub, &run.bot, key, title, text, severity, run.session_id);
 }
 
 /// Start runs for batches whose window closed, within each watch's budget.
@@ -769,6 +772,9 @@ pub(super) struct ListQuery {
 }
 pub(super) async fn list(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q): Query<ListQuery>) -> Result<Json<Value>> {
     super::admin(&hub, &h)?;
+    if let Some(bot) = q.bot.as_deref() {
+        crate::messaging::bots::require_explicit_id(bot)?;
+    }
     if let Some(after) = q.after {
         let mut rx = hub.ext.watches.revision.subscribe();
         let _ = tokio::time::timeout(Duration::from_secs(25), rx.wait_for(|r| *r > after)).await;
@@ -831,6 +837,7 @@ pub(super) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
     };
     match change {
         Change::Upsert { id, bot, spec, enabled } => {
+            crate::messaging::bots::require_explicit_id(&bot)?;
             let mut parsed: Spec = serde_json::from_value(spec).map_err(|e| Error(StatusCode::BAD_REQUEST, format!("关注设置无效：{e}")))?;
             parsed.validate()?;
             // File events name the real path (macOS: /private/var, not /var).
@@ -872,6 +879,7 @@ pub(super) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
             return Ok(view(hub, None)?);
         }
         Change::Seen { bot } => {
+            crate::messaging::bots::require_explicit_id(&bot)?;
             store.mark_runs_seen(&bot)?;
             hub.ext.watches.changed(hub);
             return Ok(view(hub, None)?);

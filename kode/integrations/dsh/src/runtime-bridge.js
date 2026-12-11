@@ -20,6 +20,7 @@ import { updateOpenTabs } from './saved-session-state.js'
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { installRuntimeInteractions, questionSchema, questionAnswer } from './runtime-interactions.js'
 import { sessionSubagents, subagentToolMeta } from './native-subagents.js'
+import { previewFromHistory } from './session-message-preview.js'
 
 export function permissionSnapshot(service, session, row) {
   if (!service) return {}
@@ -188,7 +189,7 @@ export class RuntimeBridge {
     const binding = this.service('kodeAgents').profiles.binding(row.sessionId)
     const profile = binding?.profile
     const running = agent ? agent.status === 'running' : Boolean(row.running)
-    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title: row.projections?.values?.title ?? row.title ?? '未命名会话', model: selection.model ?? profile?.defaultModel ?? '', status: running ? 'busy' : 'idle', cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
+    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title: row.projections?.values?.title ?? row.title ?? '未命名会话', model: selection.model ?? profile?.defaultModel ?? '', status: running ? 'busy' : 'idle', cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, updated_at: row.updatedAt ?? row.updated_at, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
   }
   publish(options = {}) {
     if (this.publishActive) {
@@ -270,6 +271,7 @@ export class RuntimeBridge {
         && knownDto
         && knownDto.status !== 'exited'
         && knownDto.cold_stamp
+        && Object.hasOwn(knownDto, 'preview')
         && knownDto.cold_stamp === getStampHash()
         && !hasPendingInteraction
       ) {
@@ -301,7 +303,8 @@ export class RuntimeBridge {
         const { row, agent, unchanged } = item
         if (unchanged || (!agent && needsEmptySessionCheck(row) && !isPublishedDraft(row.sessionId))) continue
         const prior = this.known.get(row.sessionId)
-        const dto = { ...this.projection(row, agent), subagents: prior?.subagents ?? [] }
+        const preview = row.projections?.values?.kodeMessagePreview
+        const dto = { ...this.projection(row, agent), preview: preview === undefined ? prior?.preview : preview, subagents: prior?.subagents ?? [] }
         firstSessions.push({ session_id: row.sessionId, dto, events: [] })
       }
       const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: firstSessions })
@@ -392,7 +395,10 @@ export class RuntimeBridge {
         && interactions.size === 0
         && subagents.every(sub => sub.status !== 'running')
       )
-      return { setupOnly: false, projected, subagents, lastSeq, effectiveCursor, settledCold, nextLiveState }
+      const preview = row.projections?.values?.kodeMessagePreview
+      return { setupOnly: false, projected, subagents, lastSeq, effectiveCursor, settledCold, nextLiveState,
+        preview: preview === undefined ? (agent ? null : previewFromHistory(allEvents)) : preview,
+      }
     }
     const allCold = work.filter(entry => !entry.unchanged && !entry.agent)
     let cold = allCold
@@ -506,7 +512,7 @@ export class RuntimeBridge {
       const extra = [...(this.extra.get(row.sessionId) ?? [])]
       const committed = new Set(projected.filter(event => event.kind === 'message' && event.payload.streaming === false).map(event => event.payload.id))
       const publication = [...projected, ...extra.filter(event => !committed.has(event.payload.id))]
-      const baseDto = { ...this.projection(row, agent), subagents }
+      const baseDto = { ...this.projection(row, agent), preview: prepared.preview, subagents }
       const dto = {
         ...baseDto,
         ...(settledCold && activeContinued.size === 0 ? { cold_stamp: getStampHash(), ...(effectiveCursor !== null ? { cold_cursor: effectiveCursor } : {}) } : {}),

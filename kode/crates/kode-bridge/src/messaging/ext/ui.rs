@@ -164,11 +164,15 @@ pub(super) async fn stream(
     // Subscribe before taking the snapshot so no change falls between them.
     let receiver = feed.sender.subscribe();
     let snapshot_seq = feed.watermark();
-    let replay: VecDeque<SseEvent> = feed
+    let mut replay: VecDeque<SseEvent> = feed
         .badge_snapshot()
         .into_iter()
         .map(|message| SseEvent::default().id(snapshot_seq.to_string()).event("badge").data(message.to_string()))
         .collect();
+    if let Ok(unread) = super::attention::unread(&hub) {
+        let message = json!({"type":"bot-notifications-snapshot","extension":"kode","unread_by_bot":unread});
+        replay.push_back(SseEvent::default().event("bot-notifications-snapshot").data(message.to_string()));
+    }
     let mut heartbeat = tokio::time::interval(feed.heartbeat_interval());
     heartbeat.tick().await; // the first interval tick is immediate
     let state = StreamState { hub, receiver, tracker: StreamTracker::new(snapshot_seq), replay, heartbeat };
@@ -197,7 +201,10 @@ pub(super) async fn stream(
                             snapshot_seq,
                             "broadcast_lagged",
                             None,
-                            Some(json!({"badges": feed.badge_snapshot()})),
+                            Some(json!({
+                                "badges": feed.badge_snapshot(),
+                                "notification_unread": super::attention::unread(&state.hub).ok(),
+                            })),
                         );
                         let sse = SseEvent::default()
                             .id(snapshot_seq.to_string())

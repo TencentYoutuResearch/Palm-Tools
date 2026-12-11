@@ -8,7 +8,7 @@ mod store;
 mod tools;
 mod fswatch;
 mod ui;
-mod attention;
+pub(super) mod attention;
 mod progress;
 mod relay;
 mod schedule;
@@ -87,6 +87,7 @@ const INITIAL_INPUT_TIMEOUT: Duration = Duration::from_secs(90);
 
 pub struct Gateway {
     pub(super) store: store::Store,
+    notification_gate: parking_lot::Mutex<()>,
     latest: tokio::sync::watch::Sender<u64>,
     stopped: AtomicBool,
     wake: tokio::sync::Notify,
@@ -114,6 +115,7 @@ impl Gateway {
         }
         Self {
             store,
+            notification_gate: Default::default(),
             latest,
             stopped: AtomicBool::new(false),
             wake: Default::default(),
@@ -339,9 +341,9 @@ async fn list_bots(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<Val
     let bots: Vec<Value> = roster
         .bots
         .iter()
-        .map(|bot| bot.public(roster.default_bot.as_deref() == Some(bot.id.as_str())))
+        .map(super::bots::Bot::public)
         .collect();
-    Ok(Json(json!({"bots":bots,"default_bot":roster.default_bot})))
+    Ok(Json(json!({"bots":bots})))
 }
 
 fn describe(dto: Value, owner: Option<&store::Owned>) -> Value {
@@ -447,7 +449,7 @@ fn validate_meta(meta: &Value) -> Result<()> {
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct CreateRequest {
-    /// Run as a bot (an id, or `"default"` for the user's assistant). The bot
+    /// Run as a bot identified by its id. The bot
     /// decides the Agent, persona, memory scope and permission ceiling.
     #[serde(default)]
     bot: Option<String>,

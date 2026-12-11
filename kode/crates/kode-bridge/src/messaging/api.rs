@@ -422,12 +422,21 @@ async fn bot_roster(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<se
     let root = roster.root();
     let workspaces: serde_json::Map<String, serde_json::Value> = roster.bots.iter().map(|bot| (bot.id.clone(), json!(bot.workspace(&root)))).collect();
     let homes: serde_json::Map<String, serde_json::Value> = roster.bots.iter().map(|bot| (bot.id.clone(), json!(bot.home(&root)))).collect();
-    Ok(Json(json!({"revision":revision,"bots":roster.bots,"default_bot":roster.default_bot,"persona_prompts":personas,"effective_prompts":effective_prompts,"orchestration_prompt":super::bot_prompt::orchestration_prompt(),"prompt_documents":prompt_documents,"main_aliases":main_aliases,"adopted_aliases":adopted_aliases,"workspaces":workspaces,"homes":homes,"adopted":roster.adopted,"quiet_hours":roster.quiet_hours,"root":root,"default_root":super::bots::default_root()})))
+    let bots = bots_with_unread(&hub, &roster)?;
+    Ok(Json(json!({"revision":revision,"bots":bots,"persona_prompts":personas,"effective_prompts":effective_prompts,"orchestration_prompt":super::bot_prompt::orchestration_prompt(),"prompt_documents":prompt_documents,"main_aliases":main_aliases,"adopted_aliases":adopted_aliases,"workspaces":workspaces,"homes":homes,"adopted":roster.adopted,"quiet_hours":roster.quiet_hours,"root":root,"default_root":super::bots::default_root()})))
+}
+fn bots_with_unread(hub: &Hub, roster: &super::bots::Roster) -> Result<Vec<serde_json::Value>> {
+    let unread = super::ext::attention::unread(hub)?;
+    Ok(roster.bots.iter().map(|bot| {
+        let mut value = json!(bot);
+        value["notification_unread"] = json!(unread.get(&bot.id).copied().unwrap_or(0));
+        value
+    }).collect())
 }
 async fn change_bots(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(change): Json<super::bots::Change>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
     let (roster, saved_id) = super::bots::change_with_saved_id(&hub, change)?;
-    let mut result = json!({"bots":roster.bots,"default_bot":roster.default_bot});
+    let mut result = json!({"bots":bots_with_unread(&hub, &roster)?});
     if let Some(id) = saved_id {
         result["saved_id"] = json!(id);
     }

@@ -25,12 +25,13 @@ test('a bot never picks a built-in Agent that dsh hides behind its desktop twin'
 test('bots map to the dsh Agent that runs their backend and only keep live main sessions', () => {
   assert.equal(agentFor(runtime, 'tclaude').id, 'p-tclaude', 'the desktop key wins over the Agent family')
   assert.equal(agentFor(runtime, 'codex'), null)
-  const roster = { default_bot: 'b1', bots: [
+  const roster = { bots: [
     { id: 'b1', name: 'Kit', backend_key: 'tclaude', main_session: { runtime: 'dsh', session_id: 'live' } },
     { id: 'b2', name: 'Rex', backend_key: 'codex', main_session: { runtime: 'dsh', session_id: 'archived' } },
     { id: 'b3', name: 'Ann', backend_key: 'claude', main_session: { runtime: 'gui', session_id: 'live' } },
   ] }
   const view = botsView(roster, { runtime, sessions: [{ sessionId: 'live' }, { sessionId: 'archived' }], archived: new Set(['archived']), workspaces: [{ id: 'w', title: 'kode', path: '/p/kode', extra: 1 }] })
+  assert.equal(Object.hasOwn(view, 'default_bot'), false)
   assert.deepEqual(view.bots.map(bot => [bot.agent, bot.agent_type, bot.main_session_id]), [['TClaude', 'claude', 'live'], [null, null, null], ['Claude Code', 'claude', null]])
   assert.deepEqual(view.agents.map(agent => agent.backend_key), ['claude', 'tclaude'])
   assert.deepEqual(view.workspaces, [{ id: 'w', title: 'kode', path: '/p/kode' }])
@@ -42,22 +43,30 @@ test('bots map to the dsh Agent that runs their backend and only keep live main 
   assert.equal(mismatched.bots[0].main_agent_mismatch, true)
 })
 
-function harness({ owner = true } = {}) {
+function harness({ owner = true, mainSession, listed = [], archived = [], published = [] } = {}) {
   const calls = [], created = []
   let handler
-  const roster = { default_bot: 'b1', bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude', permission_ceiling: 'plan', default_cwd: '/p/kode', model: null }], workspaces: { b1: '/p/kode' }, persona_prompts: { b1: '<kode-agent-persona name="Kit">…</kode-agent-persona>' } }
+  const roster = { bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude', permission_ceiling: 'plan', default_cwd: '/p/kode', model: null, main_session: mainSession, notification_unread: 3 }], workspaces: { b1: '/p/kode' }, persona_prompts: { b1: '<kode-agent-persona name="Kit">…</kode-agent-persona>' } }
   const services = {
     kodeAgents: runtime,
     kodeSessionCreator: { create: async input => { created.push(input); return { address: { session_id: 'session-new' } } } },
-    sessionController: { list: async () => ({ items: [] }) },
-    workspaceRegistry: { list: () => [], archivedSessionIds: [] },
+    sessionController: { list: async () => ({ items: listed }) },
+    workspaceRegistry: { list: () => [], archivedSessionIds: archived },
   }
   const ctx = {
     get: name => services[name],
     connection: { admit: () => ({ peer: { principal: { kind: owner ? 'owner' : 'guest' } } }) },
     webServer: { register: route => { handler = route.handler; return () => {} } },
   }
-  registerBotsApi(ctx, { call: async (path, body) => { calls.push(body); return roster } })
+  registerBotsApi(ctx, { call: async (path, body) => {
+    calls.push(body)
+    if (path.endsWith('/runtime/sessions')) return { sessions: published }
+    if (path.endsWith('/runtime/command')) return { accepted: true }
+    if (body?.action === 'set_main_session') roster.bots[0].main_session = body.session
+    if (body?.action === 'set_pinned') Object.assign(roster.bots[0], { pinned: body.pinned, pinned_at: body.pinned ? 42 : null })
+    if (body?.action === 'mark_notifications_read') roster.bots[0].notification_unread = 0
+    return roster
+  } })
   const request = async (method, body) => {
     const req = { method, headers: { 'content-type': 'application/json' }, async *[Symbol.asyncIterator]() { if (body) yield JSON.stringify(body) } }
     const res = { headers: {}, setHeader(k, v) { this.headers[k] = v }, end(text) { this.body = JSON.parse(text) } }
@@ -82,8 +91,77 @@ test('starting a bot conversation sends the persona first, caps permissions and 
 })
 
 test('only the Host owner reaches bots', async () => {
-  const { request } = harness({ owner: false })
+  const { request, calls } = harness({ owner: false })
   assert.equal((await request('GET')).statusCode, 403)
+  for (const action of ['mark_notifications_read', 'set_pinned', 'open_for_notification']) {
+    assert.equal((await request('POST', { action, id: 'b1', pinned: true })).statusCode, 403)
+  }
+  assert.deepEqual(calls, [])
+})
+
+test('the owner can pin and clear notifications, and old set_default is rejected', async () => {
+  const { request, calls } = harness()
+  const pin = { action: 'set_pinned', id: 'b1', pinned: true }
+  const pinned = await request('POST', pin)
+  assert.equal(pinned.statusCode, 200)
+  assert.equal(pinned.body.bots[0].pinned, true)
+  assert.equal(pinned.body.bots[0].pinned_at, 42)
+  assert.equal(pinned.body.bots[0].notification_unread, 3)
+  const mark = { action: 'mark_notifications_read', id: 'b1' }
+  const marked = await request('POST', mark)
+  assert.equal(marked.statusCode, 200)
+  assert.equal(marked.body.bots[0].notification_unread, 0)
+  assert.deepEqual(calls.filter(Boolean), [pin, mark])
+  assert.equal((await request('POST', { action: 'set_default', id: 'b1' })).statusCode, 400)
+})
+
+test('partner sidebar sorts pinned first, then uses main activity, owned activity and roster fallback', () => {
+  const main = { text: 'Main', role: 'assistant', ts: 40 }
+  const side = { text: 'Do not show this work session', role: 'user', ts: 90 }
+  const view = botsView({ bots: [
+    { id: 'main', main_session: { runtime: 'dsh', session_id: 'chat' }, updated_at: 80, notification_unread: 2 },
+    { id: 'p1', pinned: true, pinned_at: 100, updated_at: 110 },
+    { id: 'p2', pinned: true, pinned_at: 200, updated_at: 30 },
+    { id: 'none' }, { id: 'profile', updated_at: 60 }, { id: 'owned', updated_at: 20 },
+    { id: 'cleared', main_session: { runtime: 'dsh', session_id: 'blank' }, updated_at: 15 },
+  ], adopted: { other: 'main', worker: 'owned' } }, { runtime, archived: new Set(), workspaces: [], sessions: [
+    { sessionId: 'chat', updatedAt: 40, projections: { values: { kodeMessagePreview: main } }, preview: side },
+    { sessionId: 'other', updatedAt: 90, preview: side },
+    { sessionId: 'worker', updated_at: 70, preview: side },
+    { sessionId: 'blank', updated_at: 10, projections: { values: { kodeMessagePreview: null } }, preview: side },
+  ] })
+  assert.deepEqual(view.bots.map(bot => [bot.id, bot.last_active_at, bot.last_message_preview, bot.notification_unread]), [
+    ['p2', 30, null, 0], ['p1', 110, null, 0], ['owned', 70, null, 0], ['profile', 60, null, 0],
+    ['main', 40, main, 2], ['cleared', 10, null, 0], ['none', null, null, 0],
+  ])
+})
+
+test('notice click resolves the current main conversation, including an archived DSH or live GUI original', async () => {
+  const open = { action: 'open_for_notification', id: 'b1', notification_id: 'bn_x' }
+  const dsh = harness({ mainSession: { runtime: 'dsh', session_id: 'main' }, listed: [{ sessionId: 'main' }], archived: ['main'] })
+  assert.deepEqual((await dsh.request('POST', open)).body, { sessionId: 'main', resume: true })
+  assert.equal(dsh.created.length, 0)
+  const gui = harness({ mainSession: { runtime: 'gui', session_id: 'native-main' }, published: [
+    { runtime: 'gui', session_uuid: 'native-main', id: 12, status: 'idle', owner_alive: true },
+  ] })
+  assert.deepEqual((await gui.request('POST', open)).body, { guiSessionId: 'native-main' })
+  const { request_id: requestId, ...focus } = gui.calls.find(call => call?.kind === 'focus')
+  assert.equal(typeof requestId, 'string')
+  assert.deepEqual(focus, { session_id: 12, kind: 'focus', payload: {} })
+  assert.equal(gui.created.length, 0)
+  const handedOff = harness({
+    mainSession: { runtime: 'dsh', session_id: 'main' },
+    listed: [{ sessionId: 'main', nativeThreadId: 'native-main', agentAvailable: true }],
+    published: [{ runtime: 'gui', session_uuid: 'native-main', id: 12, status: 'idle', owner_alive: true }],
+  })
+  assert.deepEqual((await handedOff.request('POST', open)).body, { guiSessionId: 'native-main' })
+  assert.equal(handedOff.created.length, 0, 'the stale DSH copy must not take over an active native thread')
+  const gone = harness({ mainSession: { runtime: 'gui', session_id: 'missing-main' } })
+  assert.equal((await gone.request('POST', open)).statusCode, 400)
+  assert.equal(gone.created.length, 0, 'an unavailable main binding must not be overwritten')
+  const fresh = harness()
+  assert.equal((await fresh.request('POST', open)).body.sessionId, 'session-new')
+  assert.equal(fresh.created.length, 1)
 })
 
 test("a bot without a chosen workspace starts in its own folder, created and registered on first use", async () => {
@@ -94,7 +172,7 @@ test("a bot without a chosen workspace starts in its own folder, created and reg
   const own = join(root, 'b1')
   const registered = [], created = []
   let handler
-  const roster = { default_bot: 'b1', bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude', permission_ceiling: 'default', model: null }], workspaces: { b1: own }, persona_prompts: { b1: 'P' } }
+  const roster = { bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude', permission_ceiling: 'default', model: null }], workspaces: { b1: own }, persona_prompts: { b1: 'P' } }
   const services = {
     kodeAgents: runtime,
     kodeSessionCreator: { create: async input => { created.push(input); return { address: { session_id: 's' } } } },
@@ -393,7 +471,6 @@ test('botsView and greet recover the live dsh replacement when an older main cop
     profiles: { ...runtime.profiles, bindings, binding: id => bindings[id] },
   }
   const roster = {
-    default_bot: 'b1',
     bots: [
       { id: 'b1', name: '柚子PM', backend_key: 'tclaude', main_session: { runtime: 'dsh', session_id: 'session-retired' } },
       { id: 'b2', name: '刷掌PM', backend_key: 'claude', main_session: { runtime: 'gui', session_id: 'gui-thread-1' } },
