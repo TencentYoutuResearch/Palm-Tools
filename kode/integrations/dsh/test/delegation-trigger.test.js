@@ -172,7 +172,11 @@ for (const type of ['codex', 'antigravity']) test(`${type} reads saved delegatio
       assert.ok(input.at(-1).text.includes(prompt))
       assert.doesNotMatch(input.at(-1).text, /analyze this bug/)
     }
-    if (child) assert.equal(inputs[1].length, 1, 'a worker relay must contain no turn trigger')
+    if (child) {
+      const workerInput = inputs[1].filter(part => !part.text?.startsWith('<kode-memory>\n'))
+      assert.equal(workerInput.length, 1, 'a worker relay must contain no turn trigger')
+      assert.match(workerInput[0].text, /without delegating the same work again/)
+    }
 
     const relay = (id, content) => relayInput({ id, content, source: { node_id: 'peer.example', session_id: 'reviewer' } }, id)
     const currentRule = '功能验证交给适合的 Kode 会话，交接时附上测试用例。'

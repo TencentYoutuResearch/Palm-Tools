@@ -273,8 +273,10 @@ export class RuntimeBridge {
         || this.continued.get(row.sessionId)?.size
         || pendingBySession.has(row.sessionId)
       )
+      // Do not resurrect a checkpoint invalidated by input on this Host boot.
       if (
-        stamp
+        initial
+        && stamp
         && !this.coldStamps.has(row.sessionId)
         && knownDto
         && knownDto.status !== 'exited'

@@ -23,10 +23,10 @@ try {
   await writeFile(join(fixture, 'kode-extension.json'), JSON.stringify({
     schema: 'kode.extension/v1', id: 'kode.new-ui', name: 'DSH smoke fixture', version: '0.1.0',
     engines: { kode: '>=0.2.2' }, capabilities: ['session.views', 'ui.panels'],
-    backend: { command: process.platform === 'win32' ? 'node' : './server.mjs', args: process.platform === 'win32' ? ['./server.mjs'] : [], ready_timeout_secs: 15 },
+    backend: { command: process.execPath, args: ['server.mjs'], ready_timeout_secs: 15 },
     contributes: { sessionViews: [{ id: 'dsh', title: 'DSH smoke' }], panels: [{ id: 'panel', title: 'Panel smoke', path: '/panel' }] },
   }))
-  await writeFile(join(fixture, 'server.mjs'), `#!${process.execPath}
+  await writeFile(join(fixture, 'server.mjs'), `
     import {createServer} from 'node:http'
     const server = createServer((req,res) => {
       res.writeHead(200, {'content-type':'text/html; charset=utf-8'})

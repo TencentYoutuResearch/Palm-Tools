@@ -32,7 +32,11 @@ test('MCP exposes session-bound model tools over real stdio and HTTP', { skip: !
     const initialized = await call('initialize', { protocolVersion: '2024-11-05' })
     assert.equal(initialized.result.serverInfo.name, 'kode-sessions')
     const list = await call('tools/list', {})
-    assert.equal(list.result.tools.length, 8)
+    assert.deepEqual(list.result.tools.map(tool => tool.name).sort(), [
+      'kode_sessions_archive', 'kode_sessions_cancel_input', 'kode_sessions_cancellation_status',
+      'kode_sessions_delivery_status', 'kode_sessions_list', 'kode_sessions_message_read',
+      'kode_sessions_read', 'kode_sessions_send', 'kode_sessions_wait',
+    ])
     const sendTool = list.result.tools.find(tool => tool.name === 'kode_sessions_send')
     assert.equal(sendTool.inputSchema.properties.title.type, 'string')
 
