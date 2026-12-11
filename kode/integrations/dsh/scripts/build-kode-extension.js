@@ -7,7 +7,7 @@
  * sessions through Kode's workbench service).
  */
 import { spawnSync } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -57,7 +57,9 @@ try {
   await cp(join(root, 'kode-extension'), output, { recursive: true })
   await cp(join(root, 'src/desktop-host.mjs'), join(output, 'bin/desktop-host.mjs'))
   await mkdir(join(output, 'vendor'), { recursive: true })
-  await rename(join(staging, filename), join(output, 'vendor/kode-dsh.tgz'))
+  // The staging temp directory can be on a different volume than the repo
+  // (GitHub Windows runners use C: for temp and D: for the workspace).
+  await cp(join(staging, filename), join(output, 'vendor/kode-dsh.tgz'))
   const commit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim()
   await writeFile(join(output, 'vendor/kode-dsh.json'), JSON.stringify({ version: pkg.version, commit }, null, 2) + '\n')
   console.log(`built ${relative(process.cwd(), output) || output} (@kode/dsh ${pkg.version}, ${commit.slice(0, 12)})`)
