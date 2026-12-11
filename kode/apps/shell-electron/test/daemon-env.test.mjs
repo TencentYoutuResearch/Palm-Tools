@@ -4,7 +4,9 @@ import { daemonEnvironment } from '../daemon-env.mjs'
 
 test('daemon drops inherited terminal and Claude child-session pollution on both platforms', () => {
   const polluted = {
-    TERM: 'DUMB', COLORTERM: '', NO_COLOR: '1', FORCE_COLOR: 'false',
+    TERM: 'DUMB', COLORTERM: '', NO_COLOR: '1', CI: '1', CODEX_CI: '1',
+    AI_AGENT: 'claude-code', CODEX_SESSION_ID: 'fixture', CODEX_THREAD_ID: 'fixture',
+    ANTIGRAVITY_AGENT: '1', FORCE_COLOR: 'false',
     CLAUDE_CODE_CHILD_SESSION: '1', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'fixture',
     CLAUDE_CODE_ENTRYPOINT: 'sdk-ts', CLAUDE_CODE_SESSION_ATTENDED: '0',
     CLAUDE_CODE_MESSAGING_SOCKET: 'fixture', CLAUDE_CODE_MESSAGING_TOKEN: 'fixture',

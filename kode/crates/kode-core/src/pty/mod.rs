@@ -207,7 +207,7 @@ fn terminal_type_needs_fallback(term: Option<&std::ffi::OsStr>) -> bool {
     }
 }
 
-/// Remove launcher-only terminal and nested Claude session markers without
+/// Remove launcher-only terminal, CI, and nested agent session markers without
 /// mutating the parent process. Apply before explicitly requested backend env.
 pub fn sanitize_terminal_env(cmd: &mut CommandBuilder) {
     if terminal_type_needs_fallback(cmd.get_env("TERM")) {
@@ -217,6 +217,10 @@ pub fn sanitize_terminal_env(cmd: &mut CommandBuilder) {
         cmd.env("COLORTERM", "truecolor");
     }
     cmd.env_remove("NO_COLOR");
+    // `CI=1` (e.g. inherited from dsh's pnpm launcher or an agent runner)
+    // causes Node `supports-color` / Chalk / Ink / Claude Code to disable all
+    // ANSI colors even in an interactive xterm-256color PTY.
+    cmd.env_remove("CI");
     if cmd.get_env("FORCE_COLOR").is_some_and(|value| {
         let value = value.to_string_lossy();
         value.is_empty() || value == "0" || value.eq_ignore_ascii_case("false")
@@ -224,6 +228,15 @@ pub fn sanitize_terminal_env(cmd: &mut CommandBuilder) {
         cmd.env_remove("FORCE_COLOR");
     }
     for marker in [
+        "AI_AGENT",
+        "CODEX_CI",
+        "CODEX_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CODEX_TOOL_CALL_ID",
+        "CODEX_MANAGED_BY_NPM",
+        "CODEX_MANAGED_PACKAGE_ROOT",
+        "CODEX_VERSION",
+        "CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS",
         "CLAUDE_CODE_CHILD_SESSION",
         "CLAUDECODE",
         "CLAUDE_CODE_SESSION_ID",
@@ -235,6 +248,23 @@ pub fn sanitize_terminal_env(cmd: &mut CommandBuilder) {
         "CLAUDE_AGENT_SDK_VERSION",
     ] {
         cmd.env_remove(marker);
+    }
+    let prefixed: Vec<std::ffi::OsString> = cmd
+        .iter_extra_env_as_str()
+        .filter_map(|(k, _)| {
+            k.to_ascii_uppercase()
+                .starts_with("ANTIGRAVITY_")
+                .then(|| std::ffi::OsString::from(k))
+        })
+        .chain(std::env::vars_os().filter_map(|(k, _)| {
+            k.to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("ANTIGRAVITY_")
+                .then_some(k)
+        }))
+        .collect();
+    for key in prefixed {
+        cmd.env_remove(key);
     }
 }
 
@@ -484,6 +514,12 @@ mod tests {
                 ("TERM", "dumb"),
                 ("COLORTERM", ""),
                 ("NO_COLOR", "1"),
+                ("CI", "1"),
+                ("CODEX_CI", "1"),
+                ("AI_AGENT", "claude-code"),
+                ("CODEX_SESSION_ID", "fixture"),
+                ("CODEX_THREAD_ID", "fixture"),
+                ("ANTIGRAVITY_AGENT", "1"),
                 ("FORCE_COLOR", disabled),
                 ("CLAUDE_CODE_CHILD_SESSION", "1"),
                 ("CLAUDECODE", "1"),
@@ -503,7 +539,8 @@ mod tests {
             assert_eq!(cmd.get_env("TERM"), Some(std::ffi::OsStr::new("xterm-256color")));
             assert_eq!(cmd.get_env("COLORTERM"), Some(std::ffi::OsStr::new("truecolor")));
             for key in [
-                "NO_COLOR", "FORCE_COLOR", "CLAUDE_CODE_CHILD_SESSION",
+                "NO_COLOR", "CI", "CODEX_CI", "AI_AGENT", "CODEX_SESSION_ID", "CODEX_THREAD_ID",
+                "ANTIGRAVITY_AGENT", "FORCE_COLOR", "CLAUDE_CODE_CHILD_SESSION",
                 "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT",
                 "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_MESSAGING_SOCKET",
                 "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_PID", "CLAUDE_AGENT_SDK_VERSION",
