@@ -436,6 +436,42 @@ async fn bots(s: &Server, change: Value) -> Value {
 }
 
 #[tokio::test]
+async fn bot_upsert_identifies_the_saved_bot_and_gui_wake_uses_its_workspace() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let host = host(s.ctx.clone(), recorded.clone());
+    let root = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let root_result = bots(&s, json!({"action":"set_root","root":root.path()})).await;
+    assert!(root_result.get("saved_id").is_none());
+    let first = bots(&s, json!({"action":"upsert","bot":{"name":"Other","backend_key":"claude"}})).await;
+    let created = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let id = created["saved_id"].as_str().unwrap();
+    assert_eq!(created["bots"][1]["id"], id);
+    assert_ne!(created["default_bot"], id);
+    assert_ne!(first["saved_id"], id);
+    let renamed = bots(&s, json!({"action":"upsert","bot":{"id":id,"name":"Kit Updated","backend_key":"claude","default_cwd":work.path()}})).await;
+    assert_eq!(renamed["saved_id"], id);
+    let main = bots(&s, json!({"action":"set_main_session","id":id,"session":{"runtime":"gui","session_id":"unloaded-native-main"}})).await;
+    assert!(main.get("saved_id").is_none());
+
+    assert!(super::attention::post_to_main(&s.hub, id, "Fixture report".into(), "wake-test".into(), None));
+    let payload = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(payload) = recorded.lock().creates.first().cloned() {
+                break payload;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.expect("GUI was asked to wake the unloaded main session");
+    assert_eq!(payload["cwd"], json!(work.path()));
+    assert_eq!(payload["resume_session_uuid"], "unloaded-native-main");
+    assert_eq!(payload["title"], "Kit Updated");
+    assert!(root.path().join(id).is_dir());
+    host.abort();
+}
+
+#[tokio::test]
 async fn bot_sessions_carry_persona_scope_and_ceiling() {
     let s = server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));
@@ -937,7 +973,7 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     // A helper the bot dispatched answers its assignment when its turn ends.
     let credential: Value = http.post(format!("{}/api/v1/messaging/native/{main}/credential", s.url)).bearer_auth(ADMIN).send().await.unwrap().json().await.unwrap();
     let spawned: Value = http.post(format!("{}/api/v1/messaging/session-tools/call", s.url)).bearer_auth(credential["token"].as_str().unwrap())
-        .json(&json!({"name":"kode_sessions_create","arguments":{"title":"调研-构建","task":"Find why CI is slow","idempotency_key":"helper-1","cwd":work.path(),"runtime":"tui"}}))
+        .json(&json!({"name":"kode_sessions_create","arguments":{"title":"调研-构建","task":"Find why CI is slow","idempotency_key":"helper-1","cwd":work.path(),"runtime":"tui","model":"fixture-model"}}))
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     let helper = spawned["target"]["session_id"].as_str().unwrap().to_owned();
     let assignment = spawned["message_id"].as_str().unwrap().to_owned();
@@ -947,6 +983,8 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     assert_eq!(tree["value"]["links"][&helper]["parent"], main_principal.as_str(), "{tree}");
     assert_eq!(tree["value"]["links"][&helper]["kind"], "helper");
     assert_eq!(tree["value"]["links"][&helper]["title"], "调研-构建");
+    assert_eq!(tree["value"]["links"][&helper]["agent"], "claude");
+    assert_eq!(tree["value"]["links"][&helper]["model"], "fixture-model");
     let mut snapshots = s.ctx.runtimes.snapshots();
     crate::messaging::project_ctx_sessions(&s.ctx, &mut snapshots);
     let helper_id: u64 = helper.rsplit(':').next().unwrap().parse().unwrap();
@@ -1862,8 +1900,9 @@ async fn dsh_created_children_are_linked_in_the_shared_store() {
         "name": "kode_sessions_link",
         "arguments": arguments,
     });
+    let helper_args = json!({"node_id":"ext-test","session_id":"session-helper","title":"Feat-Helper","agent":"Worker","model":"fixture-model"});
     let link: Value = http.post(&url).bearer_auth(ADMIN)
-        .json(&call(json!({"node_id":"ext-test","session_id":"session-helper","title":"Feat-Helper"})))
+        .json(&call(helper_args.clone()))
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(link["kind"], "helper");
     assert_eq!(link["parent"], "session-caller");
@@ -1871,8 +1910,10 @@ async fn dsh_created_children_are_linked_in_the_shared_store() {
     assert_eq!(tree["value"]["links"]["session-helper"]["kind"], "helper", "{tree}");
     assert_eq!(tree["value"]["links"]["session-helper"]["parent"], "session-caller", "{tree}");
     assert_eq!(tree["value"]["links"]["session-helper"]["child_node_id"], Value::Null, "local children need no node id");
+    assert_eq!(tree["value"]["links"]["session-helper"]["agent"], "Worker");
+    assert_eq!(tree["value"]["links"]["session-helper"]["model"], "fixture-model");
     let again: Value = http.post(&url).bearer_auth(ADMIN)
-        .json(&call(json!({"node_id":"ext-test","session_id":"session-helper","title":"Feat-Helper"})))
+        .json(&call(helper_args))
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(again["revision"], tree["revision"], "a retried link writes nothing");
 

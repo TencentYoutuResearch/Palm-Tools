@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { installSessionCreator, roleCatalogSummary } from '../src/session-create.js'
 import { backendProfile } from '../src/workbench-import.js'
 import { createTestSession } from './session-fixture.js'
+import { botMainPromptProjection } from '../src/bot-main-prompt.js'
 function fixture() {
   let state = null, revision = 0, creator, starts = 0
   const selections = [], createdIds = []
@@ -34,6 +35,27 @@ test('creation retries share one durable identity and submit the task once', asy
   assert.deepEqual(await h.create(input),a);assert.equal(h.starts(),1)
   await assert.rejects(h.create({...input,task:'another task'}),/different task/)
   assert.deepEqual(h.permissions,['workspace-write'])
+})
+test('creation persists the main bot prompt fingerprint with the bootstrap message exactly once', async () => {
+  const h = fixture()
+  const create = h.services.sessionController.create
+  h.services.sessionController.create = async request => {
+    const created = await create(request)
+    const session = createTestSession(created.sessionId)
+    h.agent.session = createTestSession(created.sessionId, [], { ...session.header, cwd: '/example/project' })
+    return created
+  }
+  const flushed = []
+  h.agent.ctx.sessions.flush = async session => { flushed.push(session.snapshotEvents()) }
+  const bot_main_prompt = { botId: 'bot-main', hash: createHash('sha256').update('Kit persona').digest('hex') }
+  const input = { title: 'Kit', task: 'Kit persona\n\nSay hello', idempotency_key: 'bot-greet', initial_message_source: 'kode-bootstrap', bot_main_prompt }
+  const receipt = await h.create(input)
+  assert.deepEqual(await h.create(input), receipt)
+  assert.equal(h.starts(), 1)
+  assert.equal(flushed.length, 1)
+  const projection = flushed[0].reduce(botMainPromptProjection.apply, botMainPromptProjection.init())
+  assert.deepEqual(botMainPromptProjection.wire.view(projection), bot_main_prompt)
+  await assert.rejects(h.create({ ...input, bot_main_prompt: { ...bot_main_prompt, botId: 'other' } }), /different task/)
 })
 test('new helper cannot escalate a read-only caller',async()=>{
   const h=fixture(), source={id:'reader',session:{header:{}},ctx:{get:name=>name==='sandboxPolicy'?{resolve:()=>({mode:'read-only'})}:undefined}}

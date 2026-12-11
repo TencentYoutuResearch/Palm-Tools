@@ -128,7 +128,7 @@ pub fn post_to_main(hub: &Hub, bot: &str, text: String, rid: String, except: Opt
         let _ = std::fs::create_dir_all(&home);
         let _ = crate::messaging::bot_prompt::repair_bot_skill_links(&home, &bot_def.skills);
         let persona = crate::messaging::bot_prompt::effective_prompt(hub, &bot_def);
-        let cwd = home.to_string_lossy().into_owned();
+        let cwd = bot_def.workspace(&root).to_string_lossy().into_owned();
         tokio::spawn(async move {
             let wake_rid = format!("{rid}.wake");
             let mut payload = json!({

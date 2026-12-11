@@ -747,8 +747,8 @@ export class RuntimeBridge {
         if (this.stop.signal.aborted) return
         this.ctx.logger?.warn?.('Kode runtime: publishing after create_session failed; the directory will be republished: %s', error.message)
       })
-      return { id: publicId, runtime_session_id: created.sessionId,
-        ...(payload.strict_selection ? { profile_id: profile.id, model: route.model, ...(route.reasoningEffort ? { reasoning_effort: route.reasoningEffort } : {}) } : {}) }
+      return { id: publicId, runtime_session_id: created.sessionId, agent: profile.name, model: route.model,
+        ...(payload.strict_selection ? { profile_id: profile.id, ...(route.reasoningEffort ? { reasoning_effort: route.reasoningEffort } : {}) } : {}) }
     }
     if (kind === 'bot_run') {
       const { runBotForWatch } = await import('./bots-api.js')

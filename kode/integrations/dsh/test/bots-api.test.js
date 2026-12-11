@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { agentFor, botAgentTypes, botRoutines, botsView, botTemplates, greetingPrompt, registerBotsApi, runBotForWatch, storedBot } from '../src/bots-api.js'
+import { tonePrompt } from '../src/bot-voice.js'
+import { botMainPromptProjection } from '../src/bot-main-prompt.js'
+import { createTestSession } from './session-fixture.js'
 
 const runtime = {
   hasRuntime: type => type !== 'missing',
@@ -257,7 +260,7 @@ test('a bot never runs on DeepSeek Harness itself, which needs its own model pro
   assert.deepEqual(view.agents.map(row => row.backend_key), ['codex'], 'the picker and the builder see the same list')
 })
 
-test('a newly configured bot greets the user in read-only mode with its tone, skills and connectors, and greet is idempotent', async () => {
+test('a bot greets with its permission ceiling and /new keeps the effective prompt', async () => {
   const prompt = greetingPrompt(
     { id: 'b1', name: '大管家', tagline: '盯进度和汇总汇报', tone: 'humorous', tone_note: '叫我老王', skills: [{ slug: 'standup', name: '每日站会' }] },
     {
@@ -270,6 +273,7 @@ test('a newly configured bot greets the user in read-only mode with its tone, sk
   assert.match(prompt, /严禁人机味/)
   assert.match(prompt, /叫我老王/)
   assert.match(prompt, /大管家/)
+  assert.match(prompt, /盯进度和汇总汇报/)
   assert.match(prompt, /企业微信（在研发群发消息）/)
   assert.match(prompt, /每日站会（当前暂停）/)
   assert.match(prompt, /不要改文件/)
@@ -282,10 +286,13 @@ test('a newly configured bot greets the user in read-only mode with its tone, sk
   let mainSession = null
   const sessions = []
   let voiceDoc = { version: 1, voices: {} }
+  let ceiling = 'acceptEdits'
+  const connector = { id: 'c1', bot_id: 'b1', type: 'mcp', name: 'Docs', config: { url: 'https://docs.example/mcp', notes: 'Fixture docs' } }
   let handler
   const roster = () => ({
-    bots: [{ id: 'b1', name: '大管家', tagline: '盯进度', backend_key: 'claude', permission_ceiling: 'acceptEdits', main_session: mainSession }],
-    workspaces: { b1: '/bots/b1' },
+    bots: [{ id: 'b1', name: '大管家', tagline: '盯进度', backend_key: 'claude', permission_ceiling: ceiling, default_cwd: '/repo', main_session: mainSession }],
+    workspaces: { b1: '/repo' },
+    ...(mainSession ? { homes: { b1: '/bots/b1' } } : {}),
     persona_prompts: { b1: '你是大管家。' },
   })
   const services = {
@@ -293,12 +300,13 @@ test('a newly configured bot greets the user in read-only mode with its tone, sk
     kodeSessionCreator: {
       create: async input => {
         created.push(input)
-        sessions.push({ sessionId: 'greet-1', cwd: input.workspace })
-        return { address: { session_id: 'greet-1' } }
+        const sessionId = 'greet-' + created.length
+        sessions.push({ sessionId, cwd: input.workspace, projections: { values: { kodeBotMainPrompt: input.bot_main_prompt } } })
+        return { address: { session_id: sessionId } }
       },
     },
     sessionController: { list: async () => ({ items: sessions }) },
-    workspaceRegistry: { list: () => [{ id: 'w1', title: '大管家', path: '/bots/b1' }], archivedSessionIds: [] },
+    workspaceRegistry: { list: () => [{ id: 'w1', title: '大管家', path: '/repo' }], archivedSessionIds: [] },
   }
   const backend = {
     call: async (path, body) => {
@@ -310,14 +318,19 @@ test('a newly configured bot greets the user in read-only mode with its tone, sk
           assert.equal(body.bot.tone_note, undefined, 'Rust Bot upsert never receives unknown tone_note field')
           return { ok: true }
         }
-        return roster()
+        const snapshot = roster()
+        if (mainSession) {
+          const voice = voiceDoc.voices.b1
+          snapshot.effective_prompts = { b1: ['你是大管家。', '伙伴定位：盯进度', tonePrompt(voice?.tone, voice?.tone_note), 'Docs（mcp）：Fixture docs', 'kode_dispatch_task'].join('\n\n') }
+        }
+        return snapshot
       }
       if (path === '/api/v1/messaging/workbench/watches') return { watches: [], runs: [] }
       if (path === '/api/v1/messaging/workbench/documents/bot-voice') {
         if (body?.value) voiceDoc = body.value
         return { revision: 1, value: voiceDoc }
       }
-      if (path.startsWith('/api/v1/messaging/workbench/documents/')) return { value: { version: 1, connectors: [] } }
+      if (path.endsWith('/bot-connectors')) return { value: { version: 1, connectors: [connector] } }
       return {}
     },
   }
@@ -335,11 +348,14 @@ test('a newly configured bot greets the user in read-only mode with its tone, sk
   const first = await post({ action: 'greet', id: 'b1' })
   assert.deepEqual(first.body, { sessionId: 'greet-1' })
   assert.equal(created.length, 1)
-  assert.equal(created[0].permission, 'read-only', 'proactive greeting never runs write tools')
+  assert.equal(created[0].permission, 'workspace-write')
   assert.match(created[0].task, /你是大管家。/)
   assert.match(created[0].task, /干脆利落/)
   assert.match(created[0].task, /少说废话/)
   assert.match(created[0].task, /严禁人机味/)
+  assert.match(created[0].task, /本轮只聊天打招呼，不要改文件/)
+  assert.match(created[0].task, /盯进度/)
+  assert.match(created[0].task, /Docs（mcp）：直接通过 MCP 地址/)
 
   const second = await post({ action: 'greet', id: 'b1' })
   assert.deepEqual(second.body, { sessionId: 'greet-1', alreadyStarted: true })
@@ -347,12 +363,23 @@ test('a newly configured bot greets the user in read-only mode with its tone, sk
 
   // `/new` in the main conversation replaces it with a fresh main conversation that keeps the persona.
   const fresh = await post({ action: 'greet', id: 'b1', force: true, fresh: true })
-  assert.deepEqual(fresh.body, { sessionId: 'greet-1' })
+  assert.deepEqual(fresh.body, { sessionId: 'greet-2' })
   assert.equal(created.length, 2)
+  assert.equal(created[1].permission, 'workspace-write')
   assert.match(created[1].task, /你是大管家。/)
+  assert.match(created[1].task, /少说废话/)
+  assert.match(created[1].task, /Docs（mcp）：Fixture docs/)
+  assert.match(created[1].task, /kode_dispatch_task/)
+  assert.match(created[1].task, /不会自动加载到当前工作区（\/repo）/)
+  assert.match(created[1].bot_main_prompt.hash, /^[a-f0-9]{64}$/)
   assert.match(created[1].task, /\/new/)
   assert.doesNotMatch(created[1].task, /第一次碰面/)
-  assert.deepEqual(mainSession, { runtime: 'dsh', session_id: 'greet-1' })
+  assert.deepEqual(mainSession, { runtime: 'dsh', session_id: 'greet-2' })
+  for (const [configured, expected] of [['plan', 'read-only'], ['default', 'workspace-write'], ['bypassPermissions', 'workspace-write']]) {
+    ceiling = configured
+    assert.equal((await post({ action: 'greet', id: 'b1', force: true })).statusCode, 200)
+    assert.equal(created.at(-1).permission, expected)
+  }
 })
 
 test('botsView and greet recover the live dsh replacement when an older main copy was retired or bridged from gui', async () => {
@@ -399,5 +426,248 @@ test('botsView and greet recover the live dsh replacement when an older main cop
   await handler({ method: 'POST', async *[Symbol.asyncIterator]() { yield JSON.stringify({ action: 'greet', id: 'b1' }) } }, res)
   assert.deepEqual(res.body, { sessionId: 'session-fresh', alreadyStarted: true })
   assert.deepEqual(calls.at(-1), { action: 'set_main_session', id: 'b1', session: { runtime: 'dsh', session_id: 'session-fresh' } })
+})
+
+const botsPath = '/api/v1/messaging/workbench/bots'
+const voicePath = '/api/v1/messaging/workbench/documents/bot-voice'
+const connectorPath = '/api/v1/messaging/workbench/documents/bot-connectors'
+const tick = () => new Promise(resolve => setImmediate(resolve))
+
+function botsRequest(services, backend) {
+  let handler
+  registerBotsApi({
+    get: name => services[name],
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    webServer: { register: route => { if (route.path === '/api/kode/bots') handler = route.handler } },
+  }, backend, { execFile: async () => ({ stdout: '', stderr: '' }) })
+  return async body => {
+    const req = { method: body ? 'POST' : 'GET', url: '/api/kode/bots', async *[Symbol.asyncIterator]() { if (body) yield JSON.stringify(body) } }
+    const res = { setHeader() {}, end(text) { this.body = JSON.parse(text) } }
+    await handler(req, res)
+    return res
+  }
+}
+
+test('upsert syncs alias-bound title, permission and model, and sync_main queues one config update', async () => {
+  const id = 'session-imported'
+  let bot = { id: 'b1', name: 'Old', backend_key: 'claude', model: 'old-model', permission_ceiling: 'acceptEdits', main_session: { runtime: 'gui', session_id: 'native-main' } }
+  let voice = { tone: 'warm', tone_note: '' }, mode = 'workspace-write'
+  const profile = runtime.profiles.list()[0]
+  const binding = { profile, threadId: 'native-main' }
+  const row = { sessionId: id, cwd: '/repo/old', title: 'Old', projections: { values: { modelSelection: { next: { model: 'old-model' } } } } }
+  const session = createTestSession(id)
+  const viewOfPrompt = () => session.snapshotEvents().reduce(botMainPromptProjection.apply, botMainPromptProjection.init())
+  const prompted = [], renames = [], picks = [], presets = []
+  const agent = {
+    session, followup: message => prompted.push(message),
+    ctx: { sessionProjections: { stateOf: () => viewOfPrompt() }, sessions: { flush: async () => {} } },
+  }
+  const services = {
+    kodeAgents: {
+      ...runtime, profiles: { ...runtime.profiles, binding: () => binding },
+      selectConversation: async (input, options) => {
+        picks.push([input, options])
+        binding.profile = runtime.profiles.list().find(row => row.id === input.profileId)
+        row.projections.values.modelSelection.next.model = input.model
+      },
+    },
+    permissionPresets: { current: () => mode, set: (_session, value) => { presets.push(value); mode = value } },
+    sessionController: {
+      list: async () => ({ items: [{ ...row, projections: { values: { ...row.projections.values, kodeBotMainPrompt: viewOfPrompt().applied } } }] }),
+      rename: async input => { renames.push(input); row.title = input.title },
+      resolveAgent: async sessionId => { assert.equal(sessionId, id); return { agent } },
+    },
+  }
+  const backend = { call: async (path, body) => {
+    if (path === botsPath) {
+      if (body?.action === 'upsert') {
+        bot = { ...body.bot, main_session: bot.main_session }
+        return { saved_id: bot.id }
+      }
+      return {
+        bots: [bot], main_aliases: { b1: ['native-main', id] }, workspaces: { b1: bot.default_cwd ?? row.cwd },
+        effective_prompts: { b1: [bot.name, bot.persona, tonePrompt(voice.tone, voice.tone_note)].join('\n\n') },
+      }
+    }
+    if (path === voicePath) {
+      if (body) voice = body.value.voices.b1
+      return { revision: 1, value: { voices: { b1: voice } } }
+    }
+    return {}
+  } }
+  const request = botsRequest(services, backend)
+  const saved = await request({ action: 'upsert', bot: { ...bot, name: 'New', backend_key: 'tclaude', model: 'new-model', permission_ceiling: 'plan', default_cwd: '/repo/new', persona: 'Updated persona', tone: 'direct', tone_note: 'Keep it short' } })
+  assert.equal(saved.statusCode, 200)
+  const cfg = saved.body.bots[0]
+  assert.equal(cfg.main_session_id, id)
+  assert.equal(cfg.main_prompt_mismatch, true, 'a legacy main starts without a prompt fingerprint')
+  assert.equal(cfg.main_workspace_mismatch, true)
+  assert.equal(cfg.main_agent_mismatch, false)
+  assert.equal(cfg.main_model_mismatch, false)
+  assert.deepEqual(presets, ['read-only'])
+  assert.deepEqual(renames, [{ sessionId: id, title: 'New' }])
+  assert.deepEqual(picks, [[{ sessionId: id, profileId: 'p-tclaude', model: 'new-model' }, { allowAgentSwitch: true, resetModel: false }]])
+  assert.deepEqual(prompted, [])
+
+  const wrongTarget = await request({ action: 'sync_main', id: 'b1', session_id: 'session-old' })
+  assert.equal(wrongTarget.statusCode, 400)
+  assert.equal(prompted.length, 0)
+
+  const action = { action: 'sync_main', id: 'b1', session_id: id }
+  const synced = await request(action)
+  assert.equal(synced.body.sessionId, id)
+  assert.equal(synced.body.bots[0].main_prompt_mismatch, false)
+  assert.equal(synced.body.bots[0].main_workspace_mismatch, true)
+  assert.equal(prompted[0].source.kind, 'kode-config-sync')
+  assert.match(prompted[0].content[0].text, /Updated persona[\s\S]*Keep it short/)
+  assert.ok(viewOfPrompt().applied.hash)
+  assert.equal((await request(action)).statusCode, 200)
+  assert.equal(prompted.length, 1)
+
+  row.projections.values.modelSelection.next.model = 'drifted-model'
+  const modelSync = await request(action)
+  assert.equal(modelSync.body.bots[0].main_model_mismatch, false)
+  assert.equal(picks.length, 2)
+  assert.equal(prompted.length, 1)
+
+  for (const patch of [{ name: 'Renamed' }, { persona: 'A new role' }]) {
+    Object.assign(bot, patch)
+    const view = await request({ action: 'upsert', bot })
+    assert.equal(view.body.bots[0].main_prompt_mismatch, true)
+    assert.equal((await request(action)).body.bots[0].main_prompt_mismatch, false)
+  }
+  voice = { tone: 'humorous', tone_note: 'Another voice' }
+  const refreshed = await request({ action: 'upsert', bot })
+  assert.equal(refreshed.body.bots[0].main_prompt_mismatch, true)
+})
+
+test('retrying a committed bot profile edit repairs a main session after a runtime failure', async () => {
+  const id = 'session-main'
+  let bot = { id: 'b1', name: 'Before', backend_key: 'claude', permission_ceiling: 'acceptEdits', main_session: { runtime: 'dsh', session_id: id } }
+  let mode = 'workspace-write', title = 'Before', failResolve = true, failRename = true
+  const session = createTestSession(id)
+  const agent = { session, ctx: { sessions: { flush: async () => {} } } }
+  const services = {
+    kodeAgents: runtime,
+    permissionPresets: { current: () => mode, set: (_session, next) => { mode = next } },
+    sessionController: {
+      list: async () => ({ items: [{ sessionId: id, projections: { values: { title, permissions: { currentValue: mode } } } }] }),
+      resolveAgent: async () => {
+        if (failResolve) { failResolve = false; return { error: { message: 'Session is not ready' } } }
+        return { agent }
+      },
+      rename: async input => {
+        if (failRename) { failRename = false; throw new Error('Rename failed') }
+        title = input.title
+      },
+    },
+  }
+  const backend = { call: async (path, body) => {
+    if (path !== botsPath) return {}
+    if (!body) return { bots: [bot] }
+    bot = { ...body.bot, main_session: bot.main_session }
+    return { saved_id: bot.id }
+  } }
+  const request = botsRequest(services, backend)
+  const edit = { action: 'upsert', bot: { ...bot, name: 'After', permission_ceiling: 'plan' } }
+  assert.equal((await request(edit)).body.error, 'Session is not ready')
+  assert.equal(bot.name, 'After', 'the roster edit was already committed')
+  assert.equal(mode, 'workspace-write')
+  assert.equal((await request(edit)).body.error, 'Rename failed')
+  assert.equal(mode, 'read-only', 'retry tightens permissions even when the saved ceiling is unchanged')
+  assert.equal(title, 'Before')
+  assert.equal((await request(edit)).statusCode, 200)
+  assert.equal(title, 'After', 'retry compares the actual session title with the roster')
+})
+
+test('bots API returns saved_id and invalidates an older details read before a voice or connector write', async () => {
+  const bots = [{ id: 'unrelated', name: 'Other', backend_key: 'claude' }]
+  const connectors = [{ id: 'c1', bot_id: 'saved', type: 'mcp', name: 'Docs', enabled: true, config: { url: 'https://docs.example/mcp' } }]
+  let voices = {}, holdWatches = true
+  const gate = Promise.withResolvers()
+  const backend = { call: async (path, body) => {
+    if (path === botsPath) {
+      if (body?.action === 'upsert') {
+        bots.push({ ...body.bot, id: 'saved' })
+        return { saved_id: 'saved' }
+      }
+      return { bots }
+    }
+    if (path.endsWith('/watches') && holdWatches) {
+      holdWatches = false
+      await gate.promise
+    }
+    if (path === voicePath) {
+      if (body) voices = body.value.voices
+      return { revision: 1, value: { voices } }
+    }
+    if (path === connectorPath) {
+      if (body) connectors.splice(0, connectors.length, ...body.value.connectors)
+      return { revision: 1, value: { connectors: structuredClone(connectors) } }
+    }
+    return {}
+  } }
+  const request = botsRequest({ kodeAgents: runtime }, backend)
+  const first = await request()
+  assert.equal(first.body.partial, true)
+  const written = await request({ action: 'upsert', bot: { name: 'New', backend_key: 'claude', tone: 'custom', tone_note: 'Test note' } })
+  assert.equal(written.statusCode, 200)
+  assert.equal(written.body.saved_id, 'saved')
+  assert.equal(written.body.bots.find(bot => bot.id === 'saved').tone_note, 'Test note')
+  assert.deepEqual(Object.keys(voices), ['saved'])
+  assert.equal(written.body.partial, undefined)
+  const disabled = await request({ action: 'connector_toggle', id: 'c1', enabled: false })
+  assert.equal(disabled.statusCode, 200)
+  assert.equal(disabled.body.bots.find(bot => bot.id === 'saved').connectors[0].enabled, false)
+  gate.resolve()
+  await tick()
+  const latest = await request()
+  assert.equal(latest.body.bots.find(bot => bot.id === 'saved').tone_note, 'Test note')
+  assert.equal(latest.body.bots.find(bot => bot.id === 'saved').connectors[0].enabled, false)
+})
+
+test('bots API lists linked descendants from DSH and Rust with agent/model fields', async () => {
+  const roster = {
+    bots: [
+      { id: 'b1', name: 'Kit', backend_key: 'claude', main_session: { runtime: 'dsh', session_id: 'main' } },
+      { id: 'b2', name: 'Other', backend_key: 'tclaude' },
+    ],
+    adopted: { 'other-agent': 'b2' },
+    main_aliases: { b1: ['main', 'native-main'] },
+  }
+  const services = {
+    kodeAgents: {
+      ...runtime, profiles: { ...runtime.profiles, binding: id => id === 'local-helper' ? { profile: runtime.profiles.list()[1], threadId: 'native-helper' } : undefined },
+    },
+    sessionController: { list: async () => ({ items: [
+      { sessionId: 'main' },
+      { sessionId: 'local-helper', blank: true, projections: { values: { modelSelection: { pending: { model: 'local-model' } } } } },
+      { sessionId: 'other-agent' },
+    ] }) },
+  }
+  const backend = { call: async path => {
+    if (path === botsPath) return roster
+    if (path.endsWith('/documents/session-tree')) return { value: { links: {
+      'kode:runtime:gui:91': { parent: 'native-helper', kind: 'helper', created: 3, child_id: 91 },
+      'cold-helper': { parent: 'kode:codex:gui-thread', kind: 'helper', created: 6, agent: 'Cold Worker', model: 'cold-model' },
+      'native-helper': { parent: 'native-main', kind: 'subtask', created: 2 },
+      'archived-gui': { parent: 'native-main', kind: 'watch', created: 4 },
+      'other-agent': { parent: 'local-helper', kind: 'helper', created: 5 },
+    } } }
+    if (path.endsWith('/runtime/sessions')) return { sessions: [
+      { id: 91, runtime: 'gui', runtime_session_id: 'gui-helper', session_uuid: 'gui-thread', title: 'Rust helper', backend_key: 'codex', model: 'remote-model' },
+    ] }
+    if (path.endsWith('/documents/workspaces')) return { value: { global: { archivedSessionIds: ['archived-gui'] } } }
+    return {}
+  } }
+  const { body } = await botsRequest(services, backend)({ action: 'adopt', session: 'other-agent', id: 'b2' })
+  const data = body.bots
+  assert.deepEqual(data[0].sessions.map(row => [row.id, row.kind, row.agent, row.model]), [
+    ['cold-helper', 'helper', 'Cold Worker', 'cold-model'],
+    ['kode:runtime:gui:91', 'helper', 'codex', 'remote-model'],
+    ['local-helper', 'subtask', 'TClaude', 'local-model'],
+    ['main', 'main', null, null],
+  ])
+  assert.deepEqual(data[1].sessions.map(row => row.id), ['other-agent'])
 })
 

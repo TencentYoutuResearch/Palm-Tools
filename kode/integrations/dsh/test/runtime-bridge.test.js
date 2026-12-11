@@ -289,6 +289,8 @@ test('a rejected directory publication cannot fail a durable create_session', as
   const result = await bridge.execute({ id: 'phone-create', kind: 'create_session', payload: { cwd: tmpdir(), backend_key: 'dsh:worker', publish_empty_session: true } })
   assert.equal(result.id, 101)
   assert.equal(result.runtime_session_id, rows[0].sessionId)
+  assert.equal(result.agent, 'Worker')
+  assert.equal(result.model, 'fixture-model')
   assert.equal(publications.length, 1, 'only the small reservation publish is required')
   assert.equal(publications[0].sessions.length, 1)
   assert.equal(publications[0].sessions[0].dto.status, 'idle')
@@ -732,8 +734,9 @@ test('initial publishSnapshot registers all cold conversations atomically in the
 
 
 test('startup publishes usable metadata and claims commands before bounded cold history replay', async () => {
-  const rows = ['a','b','c','d','e'].map(sessionId => ({ sessionId, title: sessionId, cwd: '/srv/fixture', blank: false, updatedAt: Date.now() }))
-  rows.push({ sessionId: 'unknown-blank', cwd: '/srv/fixture', blank: false, updatedAt: Date.now() })
+  const now = Date.now()
+  const rows = ['a','b','c','d','e'].map((sessionId, index) => ({ sessionId, title: sessionId, cwd: '/srv/fixture', blank: false, updatedAt: now - index }))
+  rows.push({ sessionId: 'unknown-blank', cwd: '/srv/fixture', blank: false, updatedAt: now - rows.length })
   let release, entered, claimed = false
   const gate = new Promise(resolve => { release = resolve }), started = new Promise(resolve => { entered = resolve })
   const reads = [], publications = [], records = new Map()

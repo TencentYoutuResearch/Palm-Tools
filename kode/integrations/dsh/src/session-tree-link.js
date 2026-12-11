@@ -17,6 +17,8 @@ export async function linkCreatedSession({ admin, prefix, nodeId, callerId, crea
       session_id: address.session_id,
       kind: taskId ? 'subtask' : 'helper',
       ...(created.title ? { title: created.title } : {}),
+      ...(created.agent ? { agent: created.agent } : {}),
+      ...(created.model ? { model: created.model } : {}),
     },
   }, signal)
   if (taskId) {

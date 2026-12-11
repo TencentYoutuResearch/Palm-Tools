@@ -24,10 +24,13 @@ test('BotVoiceStore persists per-bot tone in workbench documents with CAS retry 
       if (!body) return doc ? { revision, value: doc } : { revision: 0, value: null }
       if (conflictOnce) {
         conflictOnce = false
+        doc = { version: 1, voices: { b2: { tone: 'warm', tone_note: '' } } }
+        revision++
         const err = new Error('conflict')
         err.status = 409
         throw err
       }
+      assert.equal(body.expected_revision, revision)
       revision += 1
       doc = body.value
       return { revision, value: doc }
@@ -39,7 +42,40 @@ test('BotVoiceStore persists per-bot tone in workbench documents with CAS retry 
   const saved = await store.set('b1', { tone: 'direct', tone_note: '直接给结论' })
   assert.deepEqual(saved, { tone: 'direct', tone_note: '直接给结论' })
   assert.deepEqual(await store.get('b1'), { tone: 'direct', tone_note: '直接给结论' })
+  assert.deepEqual(await store.get('b2'), { tone: 'warm', tone_note: '' })
 
+  await store.set('b1', { tone_note: '' })
+  assert.deepEqual(await store.get('b1'), { tone: 'direct', tone_note: '' })
   await store.remove('b1')
   assert.deepEqual(await store.get('b1'), { tone: DEFAULT_TONE, tone_note: '' })
+  assert.deepEqual(Object.keys(doc.voices), ['b2'])
+})
+
+test('a rejected voice write is reported and never becomes a phantom saved value', async () => {
+  const saved = { tone: 'warm', tone_note: 'original' }
+  const backend = { call: async (_path, body) => {
+    if (body) throw new Error('voice persistence failed')
+    return { revision: 1, value: { voices: { b1: saved } } }
+  } }
+  const store = new BotVoiceStore(backend)
+  await assert.rejects(store.set('b1', { tone: 'custom' }), /voice persistence failed/)
+  assert.deepEqual(await store.get('b1'), saved)
+})
+
+test('legacy local voice data is migrated even when its settings are saved unchanged', async t => {
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'kode-voice-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const storageFile = join(dir, 'voice.json')
+  const saved = { version: 1, voices: { b1: { tone: 'warm', tone_note: '' } } }
+  await writeFile(storageFile, JSON.stringify(saved))
+  let written
+  const store = new BotVoiceStore({ call: async (_path, body) => {
+    if (body) return { revision: 1, value: written = body.value }
+    return { revision: 0, value: null }
+  } }, { storageFile })
+  await store.set('b1', { tone: 'warm' })
+  assert.deepEqual(written, saved)
 })

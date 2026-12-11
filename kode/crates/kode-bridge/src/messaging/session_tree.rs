@@ -3,7 +3,7 @@
 //! A conversation started by another one — a helper from `kode_sessions_create`,
 //! a session doing a board task, a watch run — is remembered in the
 //! `session-tree` workbench document as
-//! `{links: {<child key>: {parent, kind, title, created, child_node_id?, child_id?, parent_id?}}}`.
+//! `{links: {<child key>: {parent, kind, title, created, child_node_id?, child_id?, parent_id?, agent?, model?}}}`.
 //! Keys are session principals or aliases (`session-…`, `kode:runtime:gui:<id>`,
 //! a native uuid); `child_id`/`parent_id` are public session ids when known.
 //!
@@ -32,10 +32,12 @@ pub(crate) struct Link<'a> {
     pub parent_id: Option<u64>,
     pub kind: &'a str,
     pub title: &'a str,
+    pub agent: Option<&'a str>,
+    pub model: Option<&'a str>,
 }
 
-/// Remember `link`. Idempotent for the same (child, parent, kind, title): a
-/// retried creation does not rewrite `created` or bump the document revision.
+/// Remember `link`. Retrying an unchanged link does not rewrite `created` or
+/// bump the document revision. Keep execution hints when a task relinks the child.
 /// A helper link never replaces a more specific one (subtask, watch) to the
 /// same parent.
 pub(crate) fn link(store: &Store, link: Link) {
@@ -51,25 +53,32 @@ pub(crate) fn link(store: &Store, link: Link) {
         }
         let links = value["links"].as_object_mut().expect("links is an object");
         let title = link.title.chars().take(200).collect::<String>();
-        if let Some(prior) = links.get(link.child) {
-            if prior["parent"] == link.parent && prior["kind"] == link.kind
-                && prior["title"] == title && prior["child_node_id"].as_str() == link.child_node_id
-            {
-                return;
-            }
+        let prior = links.get(link.child);
+        if let Some(prior) = prior {
             if link.kind == "helper" && prior["kind"] != "helper" && prior["parent"] == link.parent {
                 return;
             }
         }
-        let mut row = json!({"parent": link.parent, "kind": link.kind, "title": title, "created": crate::now_ms()});
+        let same_relation = prior.is_some_and(|p| p["parent"] == link.parent && p["kind"] == link.kind
+            && p["title"] == title && p["child_node_id"].as_str() == link.child_node_id);
+        let created = prior.filter(|_| same_relation).and_then(|p| p["created"].as_u64()).unwrap_or_else(crate::now_ms);
+        let mut row = json!({"parent": link.parent, "kind": link.kind, "title": title, "created": created});
         if let Some(node) = link.child_node_id {
             row["child_node_id"] = json!(node);
         }
-        if let Some(id) = link.child_id {
+        if let Some(id) = link.child_id.or_else(|| prior.and_then(|p| p["child_id"].as_u64())) {
             row["child_id"] = json!(id);
         }
-        if let Some(id) = link.parent_id {
+        if let Some(id) = link.parent_id.or_else(|| prior.filter(|p| p["parent"] == link.parent).and_then(|p| p["parent_id"].as_u64())) {
             row["parent_id"] = json!(id);
+        }
+        for (key, input, max) in [("agent", link.agent, 200), ("model", link.model, 256)] {
+            if let Some(value) = input.map(str::trim).filter(|s| !s.is_empty()).or_else(|| prior.and_then(|p| p[key].as_str())) {
+                row[key] = json!(value.chars().take(max).collect::<String>());
+            }
+        }
+        if prior == Some(&row) {
+            return;
         }
         links.insert(link.child.to_owned(), row);
         if links.len() > MAX_LINKS {
@@ -151,10 +160,10 @@ mod tests {
     fn links_persist_and_project_parent_ids_across_aliases() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("workbench.sqlite"), "node-a").unwrap();
-        link(&store, Link { child: "session-child", child_id: None, child_node_id: None, parent: "kode:runtime:gui:7", parent_id: None, kind: "subtask", title: "Fix" });
+        link(&store, Link { child: "session-child", child_id: None, child_node_id: None, parent: "kode:runtime:gui:7", parent_id: None, kind: "subtask", title: "Fix", agent: None, model: None });
         // A later helper link from the same parent keeps the task's kind.
-        link(&store, Link { child: "session-child", child_id: None, child_node_id: None, parent: "kode:runtime:gui:7", parent_id: None, kind: "helper", title: "Fix" });
-        link(&store, Link { child: "session-watch", child_id: Some(12), child_node_id: None, parent: "missing", parent_id: Some(7), kind: "watch", title: "Daily" });
+        link(&store, Link { child: "session-child", child_id: None, child_node_id: None, parent: "kode:runtime:gui:7", parent_id: None, kind: "helper", title: "Fix", agent: None, model: None });
+        link(&store, Link { child: "session-watch", child_id: Some(12), child_node_id: None, parent: "missing", parent_id: Some(7), kind: "watch", title: "Daily", agent: None, model: None });
         let document = store.document(DOCUMENT).unwrap();
         assert_eq!(document["value"]["links"]["session-child"]["kind"], "subtask");
 
@@ -184,7 +193,7 @@ mod tests {
         let store_dir = tempfile::tempdir().unwrap();
         let store = Store::open(&store_dir.path().join("workbench.sqlite"), "node-a").unwrap();
         link(&store, Link { child: "session-child", child_id: None, child_node_id: None,
-            parent: "session-parent", parent_id: None, kind: "helper", title: "调研" });
+            parent: "session-parent", parent_id: None, kind: "helper", title: "调研", agent: None, model: None });
         let document = store.document(DOCUMENT).unwrap();
         let activity = HashMap::from([
             (7u64, crate::runtime::Activity { started_at: 1_000, last_active_at: 5_000, recent_turn_floor: Some(2_000) }),
@@ -217,21 +226,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("workbench.sqlite"), "node-a").unwrap();
         let args = |kind| Link { child: "session-helper", child_id: None, child_node_id: None,
-            parent: "session-parent", parent_id: None, kind, title: "调研" };
-        link(&store, args("helper"));
+            parent: "session-parent", parent_id: None, kind, title: "调研", agent: None, model: None };
+        let helper = || Link { agent: Some("Worker"), model: Some("fixture-model"), ..args("helper") };
+        link(&store, helper());
         let first = store.document(DOCUMENT).unwrap();
-        link(&store, args("helper"));
+        link(&store, helper());
         assert_eq!(store.document(DOCUMENT).unwrap(), first, "a retried link must not rewrite the document");
         // helper → subtask upgrades (dsh writes its link before bot-tasks).
         link(&store, args("subtask"));
         let upgraded = store.document(DOCUMENT).unwrap();
         assert_eq!(upgraded["value"]["links"]["session-helper"]["kind"], "subtask");
+        assert_eq!(upgraded["value"]["links"]["session-helper"]["agent"], "Worker");
+        assert_eq!(upgraded["value"]["links"]["session-helper"]["model"], "fixture-model");
         assert_eq!(upgraded["value"]["links"].as_object().unwrap().len(), 1);
         link(&store, args("helper"));
         assert_eq!(store.document(DOCUMENT).unwrap(), upgraded, "helper must not downgrade a subtask");
         // A remote child keeps its node id in the same document shape.
         link(&store, Link { child: "node-b:session-remote", child_id: None, child_node_id: Some("node-b"),
-            parent: "session-parent", parent_id: None, kind: "helper", title: "远程" });
+            parent: "session-parent", parent_id: None, kind: "helper", title: "远程", agent: None, model: None });
         assert_eq!(store.document(DOCUMENT).unwrap()["value"]["links"]["node-b:session-remote"]["child_node_id"], "node-b");
     }
 }

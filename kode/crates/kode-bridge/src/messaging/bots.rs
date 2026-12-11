@@ -331,14 +331,18 @@ pub fn roster(hub: &Hub) -> Result<(u64, Roster)> {
 }
 
 pub fn change(hub: &Hub, change: Change) -> Result<Roster> {
-    let _gate = hub.gate.lock();
-    let (revision, mut roster) = roster(hub)?;
-    apply(&mut roster, change, crate::now_ms())?;
-    hub.store.save_document(DOCUMENT, revision, serde_json::to_value(&roster)?)?;
-    Ok(roster)
+    change_with_saved_id(hub, change).map(|(roster, _)| roster)
 }
 
-fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<()> {
+pub(super) fn change_with_saved_id(hub: &Hub, change: Change) -> Result<(Roster, Option<String>)> {
+    let _gate = hub.gate.lock();
+    let (revision, mut roster) = roster(hub)?;
+    let saved_id = apply(&mut roster, change, crate::now_ms())?;
+    hub.store.save_document(DOCUMENT, revision, serde_json::to_value(&roster)?)?;
+    Ok((roster, saved_id))
+}
+
+fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>> {
     match change {
         Change::Upsert { mut bot } => {
             bot.name = bot.name.trim().into();
@@ -348,7 +352,9 @@ fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<()> {
                 bot.created_at = existing.created_at;
                 // Editing the profile keeps the conversation; only SetMainSession moves it.
                 bot.main_session = existing.main_session.clone();
+                let id = bot.id.clone();
                 *existing = bot;
+                return Ok(Some(id));
             } else {
                 if !bot.id.is_empty() {
                     bail!("unknown bot")
@@ -362,7 +368,9 @@ fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<()> {
                 if roster.default_bot.is_none() {
                     roster.default_bot = Some(bot.id.clone());
                 }
+                let id = bot.id.clone();
                 roster.bots.push(bot);
+                return Ok(Some(id));
             }
         }
         Change::Delete { id } => {
@@ -425,7 +433,7 @@ fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<()> {
             roster.default_bot = id;
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// A bot by id, or the user's default bot for `"default"`.

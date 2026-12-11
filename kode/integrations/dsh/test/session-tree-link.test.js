@@ -13,14 +13,14 @@ function harness(created, taskId) {
 }
 
 test('a helper without a task is linked to its creator', async () => {
-  const { calls, run } = harness({ title: 'Feat-Helper', address: { node_id: 'node-local', session_id: 'session-helper' } })
+  const { calls, run } = harness({ title: 'Feat-Helper', agent: 'Worker', model: 'fixture-model', address: { node_id: 'node-local', session_id: 'session-helper' } })
   assert.equal(await run(), true)
   assert.equal(calls.length, 1)
   assert.equal(calls[0].path, `${prefix}session-tools/call`)
   assert.equal(calls[0].body.caller_session, 'session-caller')
   assert.equal(calls[0].body.name, 'kode_sessions_link')
   assert.deepEqual(calls[0].body.arguments, {
-    node_id: 'node-local', session_id: 'session-helper', kind: 'helper', title: 'Feat-Helper',
+    node_id: 'node-local', session_id: 'session-helper', kind: 'helper', title: 'Feat-Helper', agent: 'Worker', model: 'fixture-model',
   })
 })
 
