@@ -23,6 +23,7 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { withInstallLock } from './install-lock.mjs'
@@ -44,24 +45,57 @@ if (major < 18) fail(`dsh launcher needs Node.js >= 18 (or >= 24.9 directly), fo
 if (!fallbackNode && (major < 24 || (major === 24 && minor < 9))) {
   fail(`dsh needs Node.js >= 24.9, found ${process.version}`)
 }
-if (!process.env.KODE_WORKBENCH_CONNECTION) fail('Kode did not pass KODE_WORKBENCH_CONNECTION')
+const connection = process.env.KODE_WORKBENCH_CONNECTION
+if (!connection) fail('Kode did not pass KODE_WORKBENCH_CONNECTION')
 
-const runtime = join(data, 'runtime')
-const dshHome = join(data, 'dsh-home')
-// CI keeps pnpm (driven by `dsh plugin`) from waiting on interactive prompts.
-const env = { ...process.env, DSH_HOME: dshHome, CI: '1' }
-// @kode/dsh only auto-joins the Kode workbench when it owns no private home.
-delete env.KODE_DSH_HOME
-delete env.KODE_BRIDGE_TOKEN
+const desktopHostUrl = existsSync(join(here, 'bin', 'desktop-host.mjs'))
+  ? new URL('./desktop-host.mjs', import.meta.url)
+  : new URL('../../src/desktop-host.mjs', import.meta.url)
+const { existingDesktopHost, activeDshRuntime } = await import(desktopHostUrl)
 
 // Kode holds stdin open from spawn, including while another launcher owns the
-// install lock. Observe EOF before waiting for a lock or starting an installer.
+// install lock or while attached to an externally owned DSH Host.
 const lifetime = new AbortController()
 const stop = () => lifetime.abort()
 process.stdin.on('end', stop)
 process.stdin.on('close', stop)
 process.stdin.resume()
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, stop)
+
+let attached = await existingDesktopHost(connection)
+if (!attached && await activeDshRuntime(connection)) {
+  for (let attempt = 0; attempt < 6 && !attached && !lifetime.signal.aborted; attempt++) {
+    await new Promise(resolve => {
+      const timer = setTimeout(resolve, 500)
+      lifetime.signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+    })
+    if (!lifetime.signal.aborted) attached = await existingDesktopHost(connection)
+  }
+}
+if (attached) {
+  process.stdout.write(JSON.stringify({ type: 'kode.extension.ready', protocol_version: 1, url: attached.url }) + '\n')
+  // Leave the externally owned Host running when Kode closes the view.
+  const watch = setInterval(() => {
+    try { process.kill(attached.pid, 0) } catch { process.exit(0) }
+  }, 2000)
+  await new Promise(resolve => {
+    if (lifetime.signal.aborted) return resolve()
+    lifetime.signal.addEventListener('abort', resolve, { once: true })
+  })
+  clearInterval(watch)
+  process.exit(0)
+}
+if (await activeDshRuntime(connection)) {
+  fail('DSH 后台已在运行，但尚未广播本机视图地址。请更新并重启 DeepSeek Harness 以与 Kode 共享同一后台。')
+}
+
+const runtime = join(data, 'runtime')
+const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+// CI keeps pnpm (driven by `dsh plugin`) from waiting on interactive prompts.
+const env = { ...process.env, DSH_HOME: dshHome, CI: '1' }
+// @kode/dsh only auto-joins the Kode workbench when it owns no private home.
+delete env.KODE_DSH_HOME
+delete env.KODE_BRIDGE_TOKEN
 
 let dsh
 try {

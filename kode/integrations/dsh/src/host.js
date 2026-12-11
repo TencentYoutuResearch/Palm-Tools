@@ -43,6 +43,7 @@ import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-age
 import { registerBrowserAgentTools } from './browser-agent-tools.js'
 import { registerAttachmentPreviewApi } from './attachment-preview-api.js'
 import { registerBotDispatchApi } from './bot-dispatch-api.js'
+import { announceDesktopHost } from './desktop-host.mjs'
 
 export const name = 'kode'
 export const inject = ['agents', 'tools', 'sessions']
@@ -147,6 +148,10 @@ export async function apply(ctx, config = {}) {
     return ctx.get?.('sessionTitle')?.get(agent.session)?.title ?? agent.session?.header?.title ?? '未命名会话'
   }
   if (ctx.inject) ctx.inject(['webServer', 'connection'], async webCtx => {
+    if (runtimeConfig.workbenchConnectionFile && runtimeConfig.sharedBackendState && !process.env.KODE_EXTENSION_ID && !process.env.KODE_DSH_HOME) {
+      webCtx.effect(() => announceDesktopHost(webCtx, runtimeConfig.workbenchConnectionFile,
+        () => Boolean(ctx.get('kodeRuntimeBridge')?.ownsRuntime)), 'kode.desktop-view')
+    }
     webCtx.effect(() => registerIntegrationApi(webCtx, admin), 'kode.integration-api')
     webCtx.effect(() => registerDelegationRolesApi(webCtx, admin), 'kode.delegation-roles-api')
     const { registerAccountApi } = await import('./account-api.js')

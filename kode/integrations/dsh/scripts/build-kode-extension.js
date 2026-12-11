@@ -52,6 +52,7 @@ try {
 
   await rm(output, { recursive: true, force: true })
   await cp(join(root, 'kode-extension'), output, { recursive: true })
+  await cp(join(root, 'src/desktop-host.mjs'), join(output, 'bin/desktop-host.mjs'))
   await mkdir(join(output, 'vendor'), { recursive: true })
   await rename(join(staging, filename), join(output, 'vendor/kode-dsh.tgz'))
   const commit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim()

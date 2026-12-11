@@ -195,6 +195,22 @@ async fn squash_merge_is_found_even_after_later_edits_to_same_files() {
     assert_eq!(w["cleanable"], true);
 }
 
+#[tokio::test]
+async fn conflicting_unmerged_branch_stays_active() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/conflict");
+    write(&path, "src/c.rs", "fn c() { from_feature(); }\n");
+    commit_all(&path, "feature edit");
+    write(&repo, "src/c.rs", "fn c() { from_main(); }\n");
+    commit_all(&repo, "main edit");
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["lifecycle"], "active", "{w}");
+    assert!(w["merge_evidence"].is_null(), "{w}");
+    assert_eq!(w["primary_synced"], false);
+    assert_eq!(w["cleanable"], false);
+}
+
 /// `app` with an `origin` bare remote and a second clone `other` that pushes.
 fn with_remote(f: &Fixture) -> (PathBuf, PathBuf) {
     let repo = f.repo("app");
@@ -1043,4 +1059,175 @@ async fn registered_managed_workspaces_are_folded_under_their_primary_project() 
     assert_eq!(index["value"]["worktreeParents"]["foreign"], Value::Null, "external worktrees stay top-level");
     assert_eq!(fold_workspaces_once(&f.hub).unwrap()["already_done"], true);
     assert_eq!(ledger(&f)["migrations"]["worktree_workspaces"], true);
+}
+
+struct GitTraceGuard;
+impl GitTraceGuard {
+    fn start() -> Self {
+        *GIT_TRACE.lock().unwrap_or_else(|p| p.into_inner()) = Some(Vec::new());
+        Self
+    }
+    fn take(&self) -> Vec<Vec<String>> {
+        GIT_TRACE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+}
+impl Drop for GitTraceGuard {
+    fn drop(&mut self) {
+        *GIT_TRACE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
+fn count_subcommand(cmds: &[Vec<String>], subcommand: &str) -> usize {
+    cmds.iter().filter(|args| args.first().map(String::as_str) == Some(subcommand)).count()
+}
+
+#[tokio::test]
+async fn merge_verdict_cache_skips_repeat_git_processes_and_respects_all_inputs() {
+    clear_scan_caches();
+    assert_eq!(SCAN_CONCURRENCY, 2);
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/cached-scan");
+    write(&path, "src/cache_test.rs", "pub fn v1() -> i32 { 1 }\n");
+    let head_v1 = commit_all(&path, "feat: cache v1");
+    let main_v1 = head(&repo);
+
+    // First scan evaluates cherry and merge-tree once.
+    let trace = GitTraceGuard::start();
+    let w1 = f.worktree(&repo, &path);
+    let first_cmds = trace.take();
+    assert_eq!(w1["lifecycle"], "active", "{w1}");
+    assert!(w1["merge_evidence"].is_null());
+    assert!(count_subcommand(&first_cmds, "cherry") >= 1, "first scan should run git cherry: {first_cmds:?}");
+    assert!(count_subcommand(&first_cmds, "merge-tree") >= 1, "first scan should run git merge-tree: {first_cmds:?}");
+
+    // Second scan with unchanged HEAD and target hits the process cache.
+    let w2 = f.worktree(&repo, &path);
+    let second_cmds = trace.take();
+    assert_eq!(w2["lifecycle"], "active", "{w2}");
+    assert!(w2["merge_evidence"].is_null());
+    assert_eq!(count_subcommand(&second_cmds, "cherry"), 0, "second scan must not re-run git cherry: {second_cmds:?}");
+    assert_eq!(count_subcommand(&second_cmds, "merge-tree"), 0, "second scan must not re-run git merge-tree: {second_cmds:?}");
+    assert_eq!(count_subcommand(&second_cmds, "merge-base"), 0, "second scan must not re-run git merge-base: {second_cmds:?}");
+
+    // Advancing target invalidates the cache key and recomputes.
+    write(&repo, "docs/move.md", "main moved\n");
+    let main_v2 = commit_all(&repo, "chore: move main");
+    assert_ne!(main_v1, main_v2);
+    let _ = trace.take();
+    let w3 = f.worktree(&repo, &path);
+    let third_cmds = trace.take();
+    assert_eq!(w3["lifecycle"], "active", "{w3}");
+    assert!(count_subcommand(&third_cmds, "cherry") >= 1, "target change must recompute cherry: {third_cmds:?}");
+    assert!(count_subcommand(&third_cmds, "merge-tree") >= 1, "target change must recompute merge-tree: {third_cmds:?}");
+
+    // Advancing head also invalidates the cache key and recomputes.
+    write(&path, "src/cache_test.rs", "pub fn v2() -> i32 { 2 }\n");
+    let head_v2 = commit_all(&path, "feat: cache v2");
+    assert_ne!(head_v1, head_v2);
+    let _ = trace.take();
+    let w4 = f.worktree(&repo, &path);
+    let fourth_cmds = trace.take();
+    assert_eq!(w4["lifecycle"], "active", "{w4}");
+    assert!(count_subcommand(&fourth_cmds, "cherry") >= 1, "head change must recompute cherry: {fourth_cmds:?}");
+    assert!(count_subcommand(&fourth_cmds, "merge-tree") >= 1, "head change must recompute merge-tree: {fourth_cmds:?}");
+
+    // base_commit == Some(head) skips is_ancestor and must not collide with base_commit = None.
+    sh(&repo, &["merge", "-q", "--no-ff", "-m", "merge feat/cached-scan", "feat/cached-scan"]);
+    let merged_main = head(&repo);
+    let _ = trace.take();
+    assert_eq!(merged_into_cached(&repo, &head_v2, &merged_main, Some(&head_v2), None), Some("merge_tree"));
+    assert_eq!(merged_into_cached(&repo, &head_v2, &merged_main, None, None), Some("ancestor"));
+    let _ = trace.take();
+    assert_eq!(merged_into_cached(&repo, &head_v2, &merged_main, Some(&head_v2), None), Some("merge_tree"));
+    assert_eq!(merged_into_cached(&repo, &head_v2, &merged_main, None, None), Some("ancestor"));
+    let cached_cmds = trace.take();
+    assert!(cached_cmds.is_empty(), "cached direct calls must spawn zero git processes: {cached_cmds:?}");
+
+    // Git failures (e.g. broken/missing repo dir) must never be cached as unmerged.
+    clear_scan_caches();
+    let missing_dir = f.path("does-not-exist");
+    assert_eq!(merged_into_cached(&missing_dir, &head_v2, &merged_main, None, None), None);
+    assert_eq!(merged_into_cached(&repo, &head_v2, &merged_main, None, None), Some("ancestor"));
+}
+
+#[tokio::test]
+async fn equal_trees_skip_merge_tree_after_ancestor_and_cherry_miss() {
+    clear_scan_caches();
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/equal-tree-squash");
+    write(&path, "src/eq.rs", "pub fn eq() -> i32 { 1 }\n");
+    commit_all(&path, "feat: eq step 1");
+    write(&path, "src/eq.rs", "pub fn eq() -> i32 { 2 }\n");
+    write(&path, "src/eq2.rs", "pub fn eq2() {}\n");
+    commit_all(&path, "feat: eq step 2");
+    // Squash merge onto main without advancing main further: head^{tree} == main^{tree},
+    // while neither ancestry nor git cherry matches the two-commit branch.
+    sh(&repo, &["merge", "-q", "--squash", "feat/equal-tree-squash"]);
+    sh(&repo, &["commit", "-q", "-m", "squash equal-tree feature"]);
+
+    let trace = GitTraceGuard::start();
+    let w = f.worktree(&repo, &path);
+    let cmds = trace.take();
+    assert_eq!(w["merge_evidence"], "merge_tree", "{w}");
+    assert_eq!(w["lifecycle"], "synced", "{w}");
+    assert_eq!(w["primary_synced"], true);
+    assert_eq!(w["cleanable"], true);
+    assert!(count_subcommand(&cmds, "cherry") >= 1, "cherry must still run before tree equality: {cmds:?}");
+    assert_eq!(count_subcommand(&cmds, "merge-tree"), 0, "equal trees must skip git merge-tree: {cmds:?}");
+}
+
+#[tokio::test]
+async fn equal_trees_with_cherry_match_preserve_cherry_evidence() {
+    clear_scan_caches();
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/equal-tree-cherry");
+    write(&path, "src/cherry_eq.rs", "pub fn cherry_eq() {}\n");
+    let picked = commit_all(&path, "feat: cherry with equal tree");
+    // Cherry-pick onto main with a rewritten commit message and no other commits on main,
+    // so head != main (not ancestor), head^{tree} == main^{tree}, and git cherry matches.
+    sh(&repo, &["cherry-pick", "--no-commit", picked.as_str()]);
+    sh(&repo, &["commit", "-q", "-m", "cherry-picked with rewritten sha"]);
+    assert_ne!(head(&repo), picked);
+    assert!(!is_ancestor(&repo, &picked, &head(&repo)));
+    assert_eq!(sh(&repo, &["rev-parse", "HEAD^{tree}"]), sh(&path, &["rev-parse", "HEAD^{tree}"]));
+
+    let trace = GitTraceGuard::start();
+    let w = f.worktree(&repo, &path);
+    let cmds = trace.take();
+    assert_eq!(w["merge_evidence"], "cherry", "{w}");
+    assert_eq!(w["lifecycle"], "synced", "{w}");
+    assert_eq!(w["cleanable"], true);
+    assert_eq!(count_subcommand(&cmds, "merge-tree"), 0, "cherry hit should not spawn merge-tree: {cmds:?}");
+}
+
+#[tokio::test]
+async fn status_still_counts_untracked_files_as_dirty() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/untracked-dirty");
+    let clean = f.worktree(&repo, &path);
+    assert_eq!(clean["dirty"], false, "{clean}");
+    assert_eq!(clean["dirty_count"], 0);
+    assert_eq!(clean["cleanable"], true);
+
+    write(&path, "scratch-untracked.txt", "keep me\n");
+    write(&path, "untracked_dir/nested.txt", "nested\n");
+    let paths = status_paths(&path).unwrap();
+    assert!(paths.iter().any(|p| p == "scratch-untracked.txt"), "{paths:?}");
+    assert!(paths.iter().any(|p| p == "untracked_dir/"), "{paths:?}");
+
+    let dirty = f.worktree(&repo, &path);
+    assert_eq!(dirty["dirty"], true, "{dirty}");
+    assert_eq!(dirty["dirty_count"], 2, "{dirty}");
+    assert_eq!(dirty["lifecycle"], "active", "{dirty}");
+    assert_eq!(dirty["cleanable"], false, "{dirty}");
+    assert_eq!(dirty["orphan_attention"], true, "{dirty}");
 }

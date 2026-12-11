@@ -8,8 +8,11 @@
 //! merges that rewrite SHAs are still recognised: a merged MR, plain ancestry,
 //! `git cherry` patch ids, and finally `git merge-tree --write-tree`, whose
 //! result equals the base tree when the base already holds every change (also
-//! after the base moved on). The same test against the primary checkout's
-//! HEAD tells whether the user's main directory has the change yet.
+//! after the base moved on). Only a conflicting merge-tree falls back to one
+//! combined patch-id: that walk skips binary payloads, ignores branches longer
+//! than 200 commits, and runs one diff at a time. The same test against the
+//! primary checkout's HEAD tells whether the user's main directory has the
+//! change yet.
 //!
 //! Metadata is kept twice: in worktree-scoped git config (`kode.*`, so other
 //! tools can read it) and in the ledger, which survives the directory being
@@ -45,7 +48,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -55,7 +58,13 @@ const MAX_CANDIDATES: usize = 512;
 const MAX_REQUESTS: usize = 1000;
 /// Automatic retries of a removal whose checkout was already moved aside.
 const MAX_REMOVAL_RETRIES: u32 = 3;
-const SCAN_CONCURRENCY: usize = 8;
+const SCAN_CONCURRENCY: usize = 2;
+/// Cap on in-process memo tables so a long-lived server does not grow without bound.
+const MAX_MEMO_ENTRIES: usize = 16_384;
+/// `git log -p` on the base and the branch-length cutoff for a combined
+/// squash patch-id use the same bound. A longer branch's full diff dominates
+/// a scan and almost never equals one commit on the base.
+const SQUASH_PATCH_MAX_COMMITS: u64 = 200;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Background maintenance waits for startup traffic, then runs this often.
 pub(super) const MAINTENANCE_DELAY: Duration = Duration::from_secs(120);
@@ -63,6 +72,63 @@ pub(super) const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(15 * 60);
 pub const MERGE_POLICIES: &[&str] = &["sync_primary", "mr_only"];
 /// Ledger writes are read-modify-write; only this module writes the ledger.
 static LEDGER_GATE: Mutex<()> = Mutex::new(());
+/// Full squash diffs are large. Concurrent scan workers must not run them at once.
+static SQUASH_DIFF_GATE: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MergeCheckKey {
+    head_oid: String,
+    target_oid: String,
+    skip_ancestor: bool,
+}
+
+struct MergeMemo {
+    /// Cached `merged_into_cached` verdicts by `(head_oid, target_oid, skip_ancestor)`.
+    /// Only definitive results are stored; git command failures are never memoized.
+    verdicts: HashMap<MergeCheckKey, Option<&'static str>>,
+    /// Commit OID -> tree OID. Immutable for a commit object.
+    trees: HashMap<String, String>,
+}
+
+fn merge_memo() -> &'static Mutex<MergeMemo> {
+    static MEMO: OnceLock<Mutex<MergeMemo>> = OnceLock::new();
+    MEMO.get_or_init(|| {
+        Mutex::new(MergeMemo {
+            verdicts: HashMap::new(),
+            trees: HashMap::new(),
+        })
+    })
+}
+
+struct SquashMemo {
+    /// Patch-id of `git diff <merge-base> <head>`. `None` means "not worth trying".
+    combined: HashMap<(String, String), Option<String>>,
+    /// Patch-ids of non-merge commits in `<merge-base>..<target>`.
+    ranges: HashMap<(String, String), HashSet<String>>,
+}
+
+fn squash_memo() -> &'static Mutex<SquashMemo> {
+    static MEMO: OnceLock<Mutex<SquashMemo>> = OnceLock::new();
+    MEMO.get_or_init(|| {
+        Mutex::new(SquashMemo {
+            combined: HashMap::new(),
+            ranges: HashMap::new(),
+        })
+    })
+}
+
+#[cfg(test)]
+static GIT_TRACE: Mutex<Option<Vec<Vec<String>>>> = Mutex::new(None);
+
+#[cfg(test)]
+fn clear_scan_caches() {
+    let mut merge = merge_memo().lock().unwrap_or_else(|p| p.into_inner());
+    merge.verdicts.clear();
+    merge.trees.clear();
+    let mut squash = squash_memo().lock().unwrap_or_else(|p| p.into_inner());
+    squash.combined.clear();
+    squash.ranges.clear();
+}
 
 fn parallel_map<T, R, F>(items: Vec<T>, worker: F) -> Vec<R>
 where
@@ -109,6 +175,10 @@ impl Output {
 }
 
 fn command(dir: &Path, args: &[&str]) -> Command {
+    #[cfg(test)]
+    if let Some(log) = GIT_TRACE.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+        log.push(args.iter().map(|s| (*s).to_owned()).collect());
+    }
     let mut command = Command::new("git").hide_console();
     command
         .arg("-C")
@@ -230,96 +300,250 @@ fn dirty_conflicts(dir: &Path, dirty: &[String], target: &str) -> Vec<String> {
     conflicts
 }
 
-fn patch_ids(dir: &Path, input: &[u8]) -> Vec<String> {
-    if input.is_empty() {
-        return vec![];
+fn is_oid(rev: &str) -> bool {
+    matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn resolve_commit_oid(dir: &Path, rev: &str, cache: Option<&RepoRefs>) -> Option<String> {
+    if let Some(oid) = cache.and_then(|c| c.oids.get(rev)) {
+        return Some(oid.clone());
     }
-    let Ok(mut child) = command(dir, &["patch-id", "--stable"])
+    if is_oid(rev) {
+        return Some(rev.to_owned());
+    }
+    resolve(dir, rev)
+}
+
+fn commit_tree(dir: &Path, oid: &str, cache: Option<&RepoRefs>) -> Option<String> {
+    if let Some(c) = cache {
+        return c.tree_of(dir, oid);
+    }
+    if is_oid(oid) {
+        if let Some(cached) = merge_memo().lock().unwrap_or_else(|p| p.into_inner()).trees.get(oid).cloned() {
+            return Some(cached);
+        }
+    }
+    let computed = git_opt(dir, &["rev-parse", &format!("{oid}^{{tree}}")])?;
+    if is_oid(oid) {
+        let mut memo = merge_memo().lock().unwrap_or_else(|p| p.into_inner());
+        if memo.trees.len() >= MAX_MEMO_ENTRIES {
+            memo.trees.clear();
+        }
+        memo.trees.insert(oid.to_owned(), computed.clone());
+    }
+    Some(computed)
+}
+
+fn patch_ids(dir: &Path, input: &[u8]) -> Option<Vec<String>> {
+    if input.is_empty() {
+        return Some(vec![]);
+    }
+    let mut child = command(dir, &["patch-id", "--stable"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-    else {
-        return vec![];
-    };
+        .ok()?;
     if let Some(mut stdin) = child.stdin.take() {
         use std::io::Write;
         let _ = stdin.write_all(input);
     }
-    let Ok(out) = child.wait_with_output() else {
-        return vec![];
-    };
+    let out = child.wait_with_output().ok()?;
     if !out.status.success() {
-        return vec![];
+        return None;
     }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
-        .collect()
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
+            .collect(),
+    )
+}
+
+/// Patch-id of the combined `merge-base..head` diff. Text only: `--binary`
+/// inlines videos and model files and saturates the machine, while `patch-id`
+/// already ignores "Binary files differ". Results for a commit pair never
+/// change, so they stay cached for the life of the process. Returns `Err(())`
+/// when git fails so transient errors are never cached.
+fn combined_patch_id(dir: &Path, mb: &str, head: &str) -> std::result::Result<Option<String>, ()> {
+    let key = (mb.to_owned(), head.to_owned());
+    if let Some(cached) = squash_memo().lock().unwrap_or_else(|p| p.into_inner()).combined.get(&key) {
+        return Ok(cached.clone());
+    }
+    let count_out = run(dir, &["rev-list", "--count", &format!("{mb}..{head}")]).map_err(|_| ())?;
+    if !count_out.ok() {
+        return Err(());
+    }
+    let commits: u64 = count_out.stdout.trim().parse().map_err(|_| ())?;
+    if commits == 0 || commits > SQUASH_PATCH_MAX_COMMITS {
+        let mut memo = squash_memo().lock().unwrap_or_else(|p| p.into_inner());
+        if memo.combined.len() >= MAX_MEMO_ENTRIES {
+            memo.combined.clear();
+        }
+        memo.combined.insert(key, None);
+        return Ok(None);
+    }
+    let _gate = SQUASH_DIFF_GATE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(cached) = squash_memo().lock().unwrap_or_else(|p| p.into_inner()).combined.get(&key) {
+        return Ok(cached.clone());
+    }
+    let computed = match command(dir, &["diff", mb, head]).output() {
+        Ok(diff_out) if diff_out.status.success() => {
+            if diff_out.stdout.is_empty() {
+                None
+            } else {
+                patch_ids(dir, &diff_out.stdout).ok_or(())?.into_iter().next()
+            }
+        }
+        _ => return Err(()),
+    };
+    let mut memo = squash_memo().lock().unwrap_or_else(|p| p.into_inner());
+    if memo.combined.len() >= MAX_MEMO_ENTRIES {
+        memo.combined.clear();
+    }
+    memo.combined.insert(key, computed.clone());
+    Ok(computed)
+}
+
+/// Patch-ids of up to [`SQUASH_PATCH_MAX_COMMITS`] non-merge commits on
+/// `merge-base..target`. Failed walks return `Err(())` and are not memoized.
+fn range_patch_ids(dir: &Path, mb: &str, target_oid: &str) -> std::result::Result<HashSet<String>, ()> {
+    let key = (mb.to_owned(), target_oid.to_owned());
+    if let Some(cached) = squash_memo().lock().unwrap_or_else(|p| p.into_inner()).ranges.get(&key) {
+        return Ok(cached.clone());
+    }
+    let _gate = SQUASH_DIFF_GATE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(cached) = squash_memo().lock().unwrap_or_else(|p| p.into_inner()).ranges.get(&key) {
+        return Ok(cached.clone());
+    }
+    let max = SQUASH_PATCH_MAX_COMMITS.to_string();
+    let range = format!("{mb}..{target_oid}");
+    let set: HashSet<String> = match command(dir, &["log", "--no-merges", "--max-count", &max, "-p", &range]).output() {
+        Ok(log_out) if log_out.status.success() => {
+            if log_out.stdout.is_empty() {
+                HashSet::new()
+            } else {
+                patch_ids(dir, &log_out.stdout).ok_or(())?.into_iter().collect()
+            }
+        }
+        _ => return Err(()),
+    };
+    let mut memo = squash_memo().lock().unwrap_or_else(|p| p.into_inner());
+    if memo.ranges.len() >= MAX_MEMO_ENTRIES {
+        memo.ranges.clear();
+    }
+    memo.ranges.insert(key, set.clone());
+    Ok(set)
 }
 
 /// Combined squash patch-id fallback when later commits on `target` edited the
-/// same files and `merge-tree` therefore hits a 3-way conflict.
-fn squash_patch_merged(dir: &Path, head: &str, target: &str, cache: Option<&RepoRefs>) -> bool {
-    let Some(mb) = git_opt(dir, &["merge-base", target, head]) else {
-        return false;
+/// same files and `merge-tree` therefore hits a 3-way conflict. Returns
+/// `Err(())` on git command failure so callers never cache transient errors.
+fn squash_patch_merged(dir: &Path, head: &str, target: &str, cache: Option<&RepoRefs>) -> std::result::Result<bool, ()> {
+    let mb = match run(dir, &["merge-base", target, head]) {
+        Ok(out) if out.code == Some(0) => {
+            let trimmed = out.stdout.trim();
+            if trimmed.is_empty() {
+                return Err(());
+            }
+            trimmed.to_owned()
+        }
+        Ok(out) if out.code == Some(1) => return Ok(false),
+        _ => return Err(()),
     };
     if mb == head {
-        return false;
+        return Ok(false);
     }
-    let Ok(diff_out) = command(dir, &["diff", "--binary", &mb, head]).output() else {
-        return false;
-    };
-    if !diff_out.status.success() || diff_out.stdout.is_empty() {
-        return false;
-    }
-    let Some(combined_id) = patch_ids(dir, &diff_out.stdout).into_iter().next() else {
-        return false;
+    let Some(combined_id) = combined_patch_id(dir, &mb, head)? else {
+        return Ok(false);
     };
     if let Some(cache) = cache {
         return cache.range_contains_patch(dir, &mb, target, &combined_id);
     }
-    let range = format!("{mb}..{target}");
-    let Ok(log_out) = command(dir, &["log", "--no-merges", "--max-count=200", "-p", "--binary", &range]).output() else {
-        return false;
-    };
-    if !log_out.status.success() || log_out.stdout.is_empty() {
-        return false;
-    }
-    patch_ids(dir, &log_out.stdout).iter().any(|id| id == &combined_id)
+    let target_oid = resolve_commit_oid(dir, target, None).ok_or(())?;
+    Ok(range_patch_ids(dir, &mb, &target_oid)?.contains(&combined_id))
 }
 
 /// The four-layer "already merged" test of `head` against `target`. MR state
 /// is the caller's first layer; this is ancestry, patch ids, then the tree a
 /// three-way merge would produce (plus combined squash patch-id when later
-/// base commits touched the same files).
+/// base commits touched the same files). Definitive verdicts are cached in
+/// process memory by `(head_oid, target_oid, skip_ancestor)`.
 fn merged_into_cached(dir: &Path, head: &str, target: &str, base_commit: Option<&str>, cache: Option<&RepoRefs>) -> Option<&'static str> {
     if head.is_empty() || target.is_empty() {
         return None;
     }
-    if base_commit != Some(head) && is_ancestor(dir, head, target) {
-        return Some("ancestor");
+    let skip_ancestor = base_commit == Some(head);
+    let head_oid = resolve_commit_oid(dir, head, cache)?;
+    let target_oid = resolve_commit_oid(dir, target, cache)?;
+    let key = MergeCheckKey {
+        head_oid: head_oid.clone(),
+        target_oid: target_oid.clone(),
+        skip_ancestor,
+    };
+    if let Some(&cached) = merge_memo().lock().unwrap_or_else(|p| p.into_inner()).verdicts.get(&key) {
+        return cached;
     }
-    if let Ok(out) = run(dir, &["cherry", target, head]) {
-        let lines: Vec<&str> = out.stdout.lines().filter(|l| !l.trim().is_empty()).collect();
-        if out.ok() && !lines.is_empty() && lines.iter().all(|l| l.starts_with("- ")) {
-            return Some("cherry");
+    let mut cacheable = true;
+    let store = |cacheable: bool, verdict: Option<&'static str>| -> Option<&'static str> {
+        if cacheable {
+            let mut memo = merge_memo().lock().unwrap_or_else(|p| p.into_inner());
+            if memo.verdicts.len() >= MAX_MEMO_ENTRIES {
+                memo.verdicts.clear();
+            }
+            memo.verdicts.insert(key.clone(), verdict);
+        }
+        verdict
+    };
+    if !skip_ancestor {
+        match run(dir, &["merge-base", "--is-ancestor", &head_oid, &target_oid]) {
+            Ok(out) if out.code == Some(0) => return store(cacheable, Some("ancestor")),
+            Ok(out) if out.code == Some(1) => {}
+            _ => cacheable = false,
         }
     }
-    if let Ok(out) = run(dir, &["merge-tree", "--write-tree", target, head]) {
-        let tree = out.stdout.lines().next().map(str::trim).unwrap_or_default();
-        let target_tree = match cache {
-            Some(c) => c.tree_of(dir, target),
-            None => git_opt(dir, &["rev-parse", &format!("{target}^{{tree}}")]),
-        };
-        if out.code == Some(0) && !tree.is_empty() && target_tree.as_deref() == Some(tree) {
-            return Some("merge_tree");
+    match run(dir, &["cherry", &target_oid, &head_oid]) {
+        Ok(out) if out.ok() => {
+            let lines: Vec<&str> = out.stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+            if !lines.is_empty() && lines.iter().all(|l| l.starts_with("- ")) {
+                return store(cacheable, Some("cherry"));
+            }
         }
+        _ => cacheable = false,
     }
-    if squash_patch_merged(dir, head, target, cache) {
-        return Some("merge_tree");
+    let head_tree = commit_tree(dir, &head_oid, cache);
+    let target_tree = commit_tree(dir, &target_oid, cache);
+    match (&head_tree, &target_tree) {
+        (Some(ht), Some(tt)) if ht == tt => return store(cacheable, Some("merge_tree")),
+        (Some(_), Some(_)) => {}
+        _ => cacheable = false,
     }
-    None
+    match run(dir, &["merge-tree", "--write-tree", &target_oid, &head_oid]) {
+        Ok(out) => {
+            let tree = out.stdout.lines().next().map(str::trim).unwrap_or_default();
+            if out.code == Some(0) && !tree.is_empty() && target_tree.as_deref() == Some(tree) {
+                return store(cacheable, Some("merge_tree"));
+            }
+            // A clean merge whose tree still differs has work that is not in
+            // `target`. The combined patch-id walk is only for a 3-way conflict
+            // (exit 1), where later edits touched the same files.
+            if out.code == Some(0) {
+                if tree.is_empty() || target_tree.is_none() {
+                    cacheable = false;
+                }
+                return store(cacheable, None);
+            }
+            if out.code != Some(1) {
+                return None;
+            }
+        }
+        Err(_) => return None,
+    }
+    match squash_patch_merged(dir, &head_oid, &target_oid, cache) {
+        Ok(true) => store(cacheable, Some("merge_tree")),
+        Ok(false) => store(cacheable, None),
+        Err(()) => None,
+    }
 }
 
 // ---- paths and settings ----------------------------------------------------
@@ -1042,28 +1266,38 @@ impl RepoRefs {
 
     fn tree_of(&self, dir: &Path, target: &str) -> Option<String> {
         let key = self.oids.get(target).cloned().unwrap_or_else(|| target.to_owned());
+        if is_oid(&key) {
+            if let Some(cached) = merge_memo().lock().unwrap_or_else(|p| p.into_inner()).trees.get(&key).cloned() {
+                return Some(cached);
+            }
+        }
         if let Some(cached) = self.trees.lock().unwrap_or_else(|p| p.into_inner()).get(&key).cloned() {
             return cached;
         }
         let computed = git_opt(dir, &["rev-parse", &format!("{key}^{{tree}}")]);
-        self.trees.lock().unwrap_or_else(|p| p.into_inner()).insert(key, computed.clone());
+        if let Some(tree) = &computed {
+            self.trees.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), Some(tree.clone()));
+            if is_oid(&key) {
+                let mut memo = merge_memo().lock().unwrap_or_else(|p| p.into_inner());
+                if memo.trees.len() >= MAX_MEMO_ENTRIES {
+                    memo.trees.clear();
+                }
+                memo.trees.insert(key, tree.clone());
+            }
+        }
         computed
     }
 
-    fn range_contains_patch(&self, dir: &Path, mb: &str, target: &str, patch_id: &str) -> bool {
+    fn range_contains_patch(&self, dir: &Path, mb: &str, target: &str, patch_id: &str) -> std::result::Result<bool, ()> {
         let target_oid = self.oids.get(target).cloned().unwrap_or_else(|| target.to_owned());
         let key = (mb.to_owned(), target_oid.clone());
         if let Some(cached) = self.range_patches.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
-            return cached.contains(patch_id);
+            return Ok(cached.contains(patch_id));
         }
-        let range = format!("{mb}..{target_oid}");
-        let set: HashSet<String> = match command(dir, &["log", "--no-merges", "--max-count=200", "-p", "--binary", &range]).output() {
-            Ok(log_out) if log_out.status.success() && !log_out.stdout.is_empty() => patch_ids(dir, &log_out.stdout).into_iter().collect(),
-            _ => HashSet::new(),
-        };
+        let set = range_patch_ids(dir, mb, &target_oid)?;
         let found = set.contains(patch_id);
         self.range_patches.lock().unwrap_or_else(|p| p.into_inner()).insert(key, set);
-        found
+        Ok(found)
     }
 }
 
@@ -1168,7 +1402,7 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, ledg
                 if let Some(&prev) = checked.get(cache_key) {
                     return prev;
                 }
-                let res = merged_into_cached(dir, &head, target_ref, base_commit, Some(refs));
+                let res = merged_into_cached(dir, &head, cache_key, base_commit, Some(refs));
                 checked.insert(cache_key.to_owned(), res);
                 res
             };
