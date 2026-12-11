@@ -3486,3 +3486,50 @@ test('user photo previews stay on the user side, other nodes keep the default si
   assert.equal(findNode(expand(contextStack), node => node.props?.className === 'kode-attachment-previews').props['data-side'], undefined)
   assert.match(source, /\.kode-attachment-previews\[data-side=user\]\{justify-content:flex-end/)
 })
+
+
+test('the client installs one arrow guard for the queue dock and every other text entry', () => {
+  const listeners = new Map()
+  const document = {
+    addEventListener: (type, fn) => listeners.set(type, [...(listeners.get(type) ?? []), fn]),
+    removeEventListener: (type, fn) => listeners.set(type, (listeners.get(type) ?? []).filter(row => row !== fn)),
+    createElement: () => ({ remove() {}, setAttribute() {} }),
+    head: { append() {} },
+    documentElement: { classList: { toggle() {}, remove() {} } },
+  }
+  const c = client(undefined, {}, {}, { document })
+  const fire = (type, event = {}) => {
+    const row = { preventDefault() { this.prevented = true }, stopImmediatePropagation() { this.stopped = true }, ...event }
+    for (const fn of listeners.get(type) ?? []) fn(row)
+    return row
+  }
+  for (const type of ['keydown', 'beforeinput', 'input', 'compositionstart', 'paste', 'drop']) {
+    assert.equal(listeners.get(type)?.length, 1, `${type} has one document-level capture listener`)
+  }
+  // QueueDock's InlineEditor is a plain textarea; no composer seat is mounted.
+  const events = []
+  const field = {
+    tagName: 'TEXTAREA', type: 'textarea', value: '排队', selectionStart: 1, selectionEnd: 1,
+    isContentEditable: false, hasAttribute: () => false, getAttribute: () => null, closest: () => field,
+    ownerDocument: { defaultView: { getSelection: () => null, InputEvent: null } },
+    setRangeText(text, start, end) { this.value = this.value.slice(0, start) + text + this.value.slice(end); this.selectionStart = this.selectionEnd = start + text.length },
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end },
+    dispatchEvent(event) { events.push(event); return true },
+  }
+  assert.equal(fire('keydown', { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, target: field }).prevented, undefined,
+    'a caret-only right arrow is left to the browser')
+  const key = fire('keydown', { key: '', code: 'ArrowRight', keyCode: 39, target: field })
+  assert.equal(key.prevented, true, 'PUA right arrow is canceled')
+  assert.equal(field.value, '排队')
+  assert.equal(field.selectionStart, 2, 'the caret still moves right')
+  assert.equal(fire('beforeinput', { inputType: 'insertText', data: '', target: field }).prevented, true,
+    'the char-only insertion path is blocked too')
+  field.value = '排队'
+  field.selectionStart = field.selectionEnd = 3
+  fire('input', { inputType: 'insertText', data: '', target: field })
+  assert.equal(field.value, '排队', 'a glyph inserted by another path is removed before React sees it')
+  assert.equal(field.selectionStart, 2)
+  assert.deepEqual(events, [])
+  for (const dispose of c.disposers) dispose()
+  assert.deepEqual(listeners.get('keydown'), [], 'the guard is removed on plugin unload')
+})

@@ -199,67 +199,35 @@
         recall.state.rightGuardTimer = 0
         recall.state.rightGuard = null
       }
-      const inRoot = target => {
-        const root = editor?.getRootElement?.()
-        return Boolean(root && (root === target || root.contains?.(target)))
-      }
       const canRewritePlainDraft = () => keyboard.snapshot?.phase === 'plain'
         && !keyboard.snapshot?.references?.length && !keyboard.snapshot?.quotes?.length
-      // The keymap hands arbitrate the key name only; modifiers come from the keydown itself.
-      const capture = event => {
-        const root = editor?.getRootElement?.()
-        const inEditor = inRoot(event.target)
-        const arrow = inEditor ? composerArrowName(event) : null
-        // Clear on every other key; a stale up/down event could otherwise make
-        // a later arbitrate recall history into the draft (e.g. after →).
-        recall.state.arrow = (arrow === 'ArrowUp' || arrow === 'ArrowDown') ? event : null
-        const composing = Boolean(event.isComposing || event.keyCode === 229 || editor?.isComposing?.())
-        // Some macOS/remote keyboard paths deliver arrow keys as legacy control
-        // or Apple function-key PUA characters (\u001C-\u001F / \uF700-\uF7FF).
-        // Stop WebKit from inserting them as text and move the caret instead.
-        if (arrow && event.key !== arrow && !composing && !event.metaKey && !event.ctrlKey && !event.altKey) {
-          event.preventDefault?.()
-          event.stopImmediatePropagation?.()
-          const selection = root?.ownerDocument?.defaultView?.getSelection?.() ?? globalThis.getSelection?.()
-          if (selection?.modify) {
-            const alter = event.shiftKey ? 'extend' : 'move'
-            const direction = (arrow === 'ArrowLeft' || arrow === 'ArrowUp') ? 'backward' : 'forward'
-            const granularity = (arrow === 'ArrowLeft' || arrow === 'ArrowRight') ? 'character' : 'line'
-            selection.modify(alter, direction, granularity)
-          }
-        }
-        // A bare right arrow only moves the caret. If Lexical's DOM
-        // reconciliation (ghost hint, chip release) turns that into text,
-        // restore the draft; IME composition and Cmd/Ctrl+Right keep their text.
-        if (arrow === 'ArrowRight' && !composing && !event.metaKey && !event.ctrlKey && !event.altKey) {
-          clearRightGuard()
-          const guard = { draft: keyboard.snapshot?.draft ?? '' }
-          recall.state.rightGuard = guard
-          recall.state.rightGuardTimer = setTimeout(() => {
-            recall.state.rightGuardTimer = 0
-            if (recall.state.rightGuard === guard) recall.state.rightGuard = null
-          }, 50)
-        } else {
-          clearRightGuard()
-        }
-      }
-      const beforeInput = event => {
-        if (!inRoot(event.target) || typeof event.data !== 'string') return
-        const clean = stripComposerControlChars(event.data)
-        if (clean === event.data) return
-        event.preventDefault?.()
-        event.stopImmediatePropagation?.()
-        if (clean) {
+      // The shared guard filters control/PUA arrow glyphs in every text entry.
+      // This editor only supplies its draft-safe insertion and recall/rightGuard state.
+      const unregisterGuard = composerArrowGuard.register(() => editor?.getRootElement?.(), {
+        isComposing: () => Boolean(editor?.isComposing?.()),
+        keydown: (arrow, event, composing) => {
+          recall.state.arrow = (arrow === 'ArrowUp' || arrow === 'ArrowDown') ? event : null
+          // A bare right arrow only moves the caret. If Lexical's DOM
+          // reconciliation (ghost hint, chip release) turns that into text,
+          // the update listener restores the draft; IME and Cmd/Ctrl+Right
+          // keep their text.
+          if (arrow === 'ArrowRight' && !composing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+            clearRightGuard()
+            const guard = { draft: keyboard.snapshot?.draft ?? '' }
+            recall.state.rightGuard = guard
+            recall.state.rightGuardTimer = setTimeout(() => {
+              recall.state.rightGuardTimer = 0
+              if (recall.state.rightGuard === guard) recall.state.rightGuard = null
+            }, 50)
+          } else clearRightGuard()
+        },
+        disarm: () => clearRightGuard(),
+        insertText: clean => {
+          if (!clean) return
           const span = live.current.inputActions?.captureInsertion?.()
           if (span) live.current.inputActions.insertText(clean, span)
-        }
-      }
-      const disarm = () => clearRightGuard()
-      document.addEventListener('keydown', capture, true)
-      document.addEventListener('beforeinput', beforeInput, true)
-      document.addEventListener('compositionstart', disarm, true)
-      document.addEventListener('paste', disarm, true)
-      document.addEventListener('drop', disarm, true)
+        },
+      })
       const unregister = editor?.registerUpdateListener?.(() => queueMicrotask(() => {
         const draft = keyboard.snapshot?.draft ?? ''
         const guard = recall.state.rightGuard
@@ -274,15 +242,7 @@
         if (clean !== draft && canRewritePlainDraft()) live.current.inputActions?.setDraft(clean)
         recall.observe()
       }))
-      return () => {
-        clearRightGuard()
-        document.removeEventListener('keydown', capture, true)
-        document.removeEventListener('beforeinput', beforeInput, true)
-        document.removeEventListener('compositionstart', disarm, true)
-        document.removeEventListener('paste', disarm, true)
-        document.removeEventListener('drop', disarm, true)
-        unregister?.()
-      }
+      return () => { clearRightGuard(); unregisterGuard(); unregister?.() }
     }, [recall])
     const body = h(native, { ...props, keyboard: recall?.keyboard ?? keyboard })
     if (!dispatchReceipt) return body
