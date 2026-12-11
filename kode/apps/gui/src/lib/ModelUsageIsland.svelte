@@ -210,9 +210,11 @@
     void syncMonitorLayout()
     void modelMonitorIpc.onLayoutChanged(applyLayout)
       .then((unlisten) => { layoutUnlisten = unlisten })
+      .catch(() => {})
     void getCurrentWindow().onFocusChanged(({ payload: focused }) => {
       if (!focused && !opening && open) dismiss()
     }).then((unlisten) => { focusUnlisten = unlisten })
+      .catch(() => {})
     return () => style.remove()
   })
 
