@@ -57,7 +57,7 @@ use kode_protocol::{
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use tauri::ipc::Channel;
+use crate::host::Channel;
 use tokio::sync::mpsc;
 
 use tokio_tungstenite::tungstenite::protocol::Message as WsMessage;
@@ -270,9 +270,9 @@ pub struct RemoteTransport {
     core_tx: mpsc::UnboundedSender<CoreEvent>,
     /// WS 后台 task 句柄。`None` = 还没启;启过之后不再换。
     /// drop 时 abort()。
-    /// 用 `tauri::async_runtime::JoinHandle`(不是 `tokio::task::JoinHandle`)
+    /// 用 `crate::runtime::JoinHandle`(不是 `tokio::task::JoinHandle`)
     /// 以支持从 Tauri setup 钩子(macOS main thread,无 Tokio reactor)启动任务。
-    ws_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    ws_task: Mutex<Option<crate::runtime::JoinHandle<()>>>,
     /// 重连追踪:断线时记最后一次见到的业务事件 ts(毫秒),重连后用 `?from=<ts>` 拉历史。
     /// 控制帧(hello / heartbeat / missed)的 ts 是墙钟心跳,**不**推进这个游标。
     last_event_ts_ms: Arc<Mutex<u64>>,
@@ -635,7 +635,7 @@ impl RemoteTransport {
         &self,
         id: u32,
         on_bytes: Channel<Vec<u8>>,
-    ) -> Result<tauri::async_runtime::JoinHandle<()>, String> {
+    ) -> Result<crate::runtime::JoinHandle<()>, String> {
         let base = self.ensure_tunnel().await?;
         let url = self.cfg.ws_url_for(&base);
         let (mut ws, _resp) = tokio_tungstenite::connect_async(&url)
@@ -646,7 +646,7 @@ impl RemoteTransport {
                 let _ = on_bytes.send(snapshot);
             }
         }
-        let handle = tauri::async_runtime::spawn(async move {
+        let handle = crate::runtime::spawn(async move {
             while let Some(msg) = ws.next().await {
                 match msg {
                     Ok(WsMessage::Text(text)) => {
@@ -689,11 +689,11 @@ impl RemoteTransport {
             return;
         }
         let me = Arc::clone(self);
-        // Must use `tauri::async_runtime::spawn` (not `tokio::spawn`) because
+        // Must use `crate::runtime::spawn` (not `tokio::spawn`) because
         // `ensure_ws_started` can be called from the Tauri setup hook on the
         // macOS main thread, which has no Tokio reactor.
-        // `tauri::async_runtime::JoinHandle` ≡ `tokio::task::JoinHandle`.
-        let handle = tauri::async_runtime::spawn(async move {
+        // `crate::runtime::JoinHandle` ≡ `tokio::task::JoinHandle`.
+        let handle = crate::runtime::spawn(async move {
             me.ws_loop().await;
         });
         *g = Some(handle);

@@ -16,12 +16,12 @@ use kode_protocol::{
     HeartbeatPayload, MissedPayload, StreamTracker, STREAM_HEARTBEAT_EVENT, STREAM_MISSED_EVENT,
 };
 use serde_json::Value;
-use tauri::{AppHandle, Emitter};
+use crate::host::{AppHandle};
 
 pub const UI_EVENT: &str = "extension-ui";
 
 pub fn start(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         let mut delay = Duration::from_secs(2);
         loop {
             match follow(&app).await {

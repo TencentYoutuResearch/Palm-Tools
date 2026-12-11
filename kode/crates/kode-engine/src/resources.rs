@@ -2,7 +2,13 @@
 //! argv and deployment orchestration live in `kode_bridge::remote_hosts`.
 const TARBALL_RESOURCE: &str = "resources/kode-remote-memory-bridge-linux-musl.tar.gz";
 
-pub(crate) fn resolve_local_tarball() -> Result<String, String> {
+pub fn resolve_local_tarball() -> Result<String, String> {
+    if let Some(root) = std::env::var_os("KODE_ENGINE_RESOURCES") {
+        let path = std::path::PathBuf::from(root).join(TARBALL_RESOURCE);
+        if path.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+            return Ok(path.to_string_lossy().into_owned());
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             let bundle_resource = exe_dir

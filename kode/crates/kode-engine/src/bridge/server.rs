@@ -51,7 +51,7 @@ pub fn spawn_bridge(ctx: Arc<kode_bridge::Ctx>, cfg: BridgeConfig) {
         tracing::info!("bridge disabled by env");
         return;
     }
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         let router = kode_bridge::build_router(Arc::clone(&ctx));
         match bind_listener(cfg.bind).await {
             Ok((listener, used_fallback)) => {

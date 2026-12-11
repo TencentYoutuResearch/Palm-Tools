@@ -15,8 +15,8 @@ paths:
   - crates/kode-relay-protocol/src
   - crates/kode-relay/src
   - crates/kode-sync-server/src
-  - apps/gui/src-tauri/src/transport/remote.rs
-  - apps/gui/src-tauri/src/extensions/ui_feed.rs
+  - crates/kode-engine/src/transport/remote.rs
+  - crates/kode-engine/src/extensions/ui_feed.rs
   - apps/mobile/lib/src/protocol/protocol.dart
   - integrations/dsh/src/shared-session-api.js
   - packages/extension-sdk/src/index.js
@@ -150,7 +150,7 @@ L0 · Transport Bindings（crates/kode-protocol/src/transport.rs）
 | Relay → 手机 | `kode-relay/src/{tenant,mobile}.rs` | `translate` / `translate_history` 把桌面 seq 写入 `CloudEnvelope.upstream_seq`；`connection.hello` 规范握手 + `seq = Some(initial_seq)` | Mobile |
 | Sync-server → 手机 | `kode-sync-server::mobile_socket` | 每 worker 单调 `AtomicU64` seq、统一握手、`StreamTracker`、`stream.missed`（替代 `Lagged => continue`）、周期 `stream.heartbeat`；复用 `kode_relay_protocol::CloudEnvelope` | Mobile |
 | Mobile | `protocol.dart` / `api_client.dart` / `providers.dart` / `session_detail_screen.dart` | `Envelope.seq/upstreamSeq/nodeId`、`MissedPayload`、`HeartbeatPayload`、`StreamTracker`、`shouldDeliver` 去重、快照应用、详情页 `stream.missed` 自动补拉 | — |
-| GUI 远端 | `apps/gui/src-tauri/src/transport/remote.rs` | 改用 `kode_bridge::EventEnvelope`，`StreamTracker` 控制帧处理 / 过期帧过滤 / `fetch_history_since` 实装 | GUI |
+| GUI 远端 | `crates/kode-engine/src/transport/remote.rs` | 改用 `kode_bridge::EventEnvelope`，`StreamTracker` 控制帧处理 / 过期帧过滤 / `fetch_history_since` 实装 | GUI |
 | DSH | `shared-session-api.js`、`agent-client/shared-conversation.js` | `after_seq` 转发、seq 游标优先、旧 host `ts` 游标完全兼容 | Shared conversation UI |
 
 `SessionLifecycle::normalize` 已在 `kode-bridge::hosted_sessions::runtime_snap_is_live` 的生产路径使用（把 `closed` / `stopped` / `archived` 等别名归一为 `Exited`），并有回归单测。

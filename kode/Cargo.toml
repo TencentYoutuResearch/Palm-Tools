@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/kode-core",
     "crates/kode-cli",
+    "crates/kode-engine",
     "crates/kode-tui",
     "crates/kode-memory",
     "crates/kode-protocol",

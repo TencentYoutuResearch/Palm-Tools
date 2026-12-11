@@ -13,21 +13,21 @@ fn args(host: &str, port: u16) -> Result<SshArgs, String> {
     .map_err(|e| e.to_string())
 }
 
-pub(crate) fn run_ssh(host: &str, port: u16, command: &str) -> Result<String, String> {
+pub fn run_ssh(host: &str, port: u16, command: &str) -> Result<String, String> {
     let argv = args(host, port)?.ssh_args(&["-T"], Some(command));
     let mut cmd = Command::new("ssh");
     cmd.args(argv);
     run_and_capture(cmd, "ssh")
 }
 
-pub(crate) fn run_scp(host: &str, port: u16, local: &str, remote: &str) -> Result<String, String> {
+pub fn run_scp(host: &str, port: u16, local: &str, remote: &str) -> Result<String, String> {
     let argv = args(host, port)?.scp_args_with(&["-O"], Path::new(local), &ssh::scp_remote_path(remote));
     let mut cmd = Command::new("scp");
     cmd.args(argv);
     run_and_capture(cmd, "scp")
 }
 
-pub(crate) fn run_and_capture(mut cmd: Command, label: &str) -> Result<String, String> {
+pub fn run_and_capture(mut cmd: Command, label: &str) -> Result<String, String> {
     let out = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -56,7 +56,7 @@ pub(crate) fn run_and_capture(mut cmd: Command, label: &str) -> Result<String, S
 }
 
 /// Drop the known ssh/scp diagnostic banners that are not real failures.
-pub(crate) fn filter_ssh_noise(raw: &str) -> String {
+pub fn filter_ssh_noise(raw: &str) -> String {
     raw.lines()
         .filter(|line| {
             let l = line.trim();

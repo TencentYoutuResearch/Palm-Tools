@@ -174,11 +174,11 @@ pub struct PersistedEndpoint {
     pub ssh_attachment_dir: String,
 }
 
-pub(crate) fn default_attachment_dir() -> String {
+pub fn default_attachment_dir() -> String {
     "/tmp/kode-attachments".into()
 }
 
-pub(crate) fn validate_attachment_dir(value: &str) -> Result<String, String> {
+pub fn validate_attachment_dir(value: &str) -> Result<String, String> {
     let value = if value.is_empty() {
         default_attachment_dir()
     } else {
@@ -357,7 +357,7 @@ impl PersistWriter {
         // sleep 结束 flush 时取的就是最新 state。
         let pending_bg = Arc::clone(&pending);
         let notify_bg = Arc::clone(&notify);
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             loop {
                 notify_bg.notified().await;
                 sleep(Duration::from_millis(DEBOUNCE_MS)).await;
@@ -410,7 +410,7 @@ impl PersistWriter {
             tracing::warn!(error = %e, "state save on quit failed");
         }
         let shared = std::thread::spawn(move || {
-            tauri::async_runtime::block_on(crate::workbench_state::save(&state))
+            crate::runtime::block_on(crate::workbench_state::save(&state))
         });
         match shared.join() {
             Ok(Err(error)) => tracing::warn!(%error, "shared workbench state save on quit failed"),
