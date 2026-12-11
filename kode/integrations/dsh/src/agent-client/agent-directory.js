@@ -197,7 +197,7 @@
             if (result.rebound) await restoreReboundSession(id, host)
             await pending
             await store.load()
-            if (['save', 'remove', 'set-default', 'set-default-model'].includes(body.action)) for (const other of stores.values()) if (other !== store) other.refreshIfObserved()
+            if (['save', 'remove', 'set-default', 'set-default-model', 'set-session-isolation'].includes(body.action)) for (const other of stores.values()) if (other !== store) other.refreshIfObserved()
             return result
           } catch (error) { publish({ error: error.message }); throw error }
           finally { publish({ busy: false }) }

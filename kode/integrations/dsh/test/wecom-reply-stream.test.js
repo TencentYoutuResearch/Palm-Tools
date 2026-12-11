@@ -76,6 +76,23 @@ test('a tool reply finishes the stream once, and a slow run answers after the wi
   streams.stop()
 })
 
+test('an unclaimed mention closes honestly instead of promising a queued answer', async () => {
+  let now = 0
+  const streams = new WeComReplyStreams({ throttleMs: 0, now: () => now, windowMs: 1000 })
+  const link = connection()
+  streams.open(link, frame('r1'), mention('wr-1'))
+  assert.equal(streams.waiting(['wr-1']), true)
+  now = 1000
+  streams.sweep()
+  await tick()
+  assert.deepEqual(link.frames, [
+    { req: 'r1', streamId: link.frames[0].streamId, content: '收到，正在处理…', finish: false },
+    { req: 'r1', streamId: link.frames[0].streamId, content: '已收到，但暂时没有伙伴接手；请检查机器人的关注任务或主对话绑定。', finish: true },
+  ])
+  assert.deepEqual(link.sent, [])
+  streams.stop()
+})
+
 test('a draft 伙伴 streams nothing and turns its answer into a draft', async () => {
   const streams = new WeComReplyStreams({ throttleMs: 0 })
   const link = connection()

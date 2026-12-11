@@ -7,6 +7,7 @@ import { registerSessionClear } from './session-clear.js'
 import { HistoryEditor } from './history-edit.js'
 import { findExecutable, requireProfileExecutable } from './agent-defaults.js'
 import { AGENT_TYPES } from './agent-profiles.js'
+import { ensureIsolatedAgentHome, supportsSessionIsolation } from './agent-session-isolation.js'
 import { profileRoute } from './agent-runtime.js'
 import { SUPPORTED_AGENT_TYPES } from './native-session.js'
 import { resolveAdvertisedModel, resolveDefaultSelection } from './model-alias.js'
@@ -311,7 +312,7 @@ export function registerAgentApi(ctx, service) {
         const displaySelection = selectedModel ? { ...selection, model: selectedModel.id } : selection
         const fast = effectiveFast(fastState, selection, selectedModel)
         json(res, 200, { types: service.types ?? AGENT_TYPES, profiles: installed, defaultProfileId: launchDefault?.id ?? installed.find(p => p.type === 'codex')?.id ?? installed[0]?.id, configuredDefaultProfileId: configuredDefault?.id ?? null, backendDefaultProfileId: profiles.usesSharedRegistry ? launchDefault?.id : undefined, currentProfile: profile && available(profile) ? visibleProfile : null, unavailableRuntime: Boolean(profile && !available(profile)), binding: binding ? { profileId: binding.profile.id, name: visibleProfile.name, type: binding.profile.type } : null,
-          selectedProfileId, selection: displaySelection, defaultModelSelection, catalog, models, modelError, configurationError, authorityNodeId: profiles.authorityNodeId ?? null, ...(modelsPending ? { modelsPending: true } : {}), ...(fast === undefined ? {} : { fast }), ...(skills ? { skills: skills.skills, skillErrors: skills.errors } : {}),
+          selectedProfileId, selection: displaySelection, defaultModelSelection, sessionIsolation: profiles.sessionIsolation ?? {}, catalog, models, modelError, configurationError, authorityNodeId: profiles.authorityNodeId ?? null, ...(modelsPending ? { modelsPending: true } : {}), ...(fast === undefined ? {} : { fast }), ...(skills ? { skills: skills.skills, skillErrors: skills.errors } : {}),
           canChangeAgent,
           workspace: agent?.session.header?.cwd, policy, supportedTypes: SUPPORTED_AGENT_TYPES })
         return
@@ -321,7 +322,7 @@ export function registerAgentApi(ctx, service) {
       let body = ''
       for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 128 * 1024) throw new Error('Agent configuration exceeds 128 KiB') }
       const input = JSON.parse(body)
-      if (['save', 'remove', 'set-default', 'set-default-model'].includes(input.action)) {
+      if (['save', 'remove', 'set-default', 'set-default-model', 'set-session-isolation'].includes(input.action)) {
         profiles.assertConfigurationOwner?.()
         await profiles.reload?.()
       }
@@ -338,6 +339,14 @@ export function registerAgentApi(ctx, service) {
         if (!models.length) throw new Error('无法读取此 Agent 的模型，请检查可执行文件和登录状态后重试。')
         const selection = resolveDefaultSelection(models, { model: input.model, reasoningEffort: input.reasoningEffort, fast: input.fast }, profile.defaultModel)
         json(res, 200, await profiles.setDefaultModel(profile.id, selection)); return
+      }
+      if (input.action === 'set-session-isolation') {
+        if (typeof input.isolated !== 'boolean') throw new Error('独立会话存储开关必须是布尔值。')
+        const profile = profiles.get(input.profileId)
+        if (!supportsSessionIsolation(profile)) throw new Error('此 Agent 不支持独立会话存储。')
+        if (input.isolated) ensureIsolatedAgentHome(profile)
+        const result = await profiles.setSessionIsolation(profile.id, input.isolated)
+        json(res, 200, { ...result, sessionIsolation: profiles.sessionIsolation ?? {} }); return
       }
       if (input.action === 'agent-avatar') {
         if (!service.appearance) throw new Error('头像配置服务尚未就绪。')
