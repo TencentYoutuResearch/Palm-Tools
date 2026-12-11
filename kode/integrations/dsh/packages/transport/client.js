@@ -1610,7 +1610,7 @@ function showConnectionProgress(label, document2 = globalThis.document) {
 
 // packages/transport/interface.js
 function installInterfacePreferences(ctx, env = globalThis) {
-  const key = "kode.interface.v1", listeners = /* @__PURE__ */ new Set(), periods = ["today", "month", "all", "follow"];
+  const key = "kode.interface.v1", endpoint = "/api/kode/interface-preferences", listeners = /* @__PURE__ */ new Set(), periods = ["today", "month", "all", "follow"];
   const read = () => {
     try {
       const value = JSON.parse(env.localStorage?.getItem(key) ?? "{}");
@@ -1619,11 +1619,38 @@ function installInterfacePreferences(ctx, env = globalThis) {
       return { tokenIsland: true, tokenPeriod: "today" };
     }
   };
+  const valid = (value) => value && typeof value.tokenIsland === "boolean" && periods.includes(value.tokenPeriod);
   let snapshot2 = read();
   const publish = (next) => {
     if (snapshot2.tokenIsland === next.tokenIsland && snapshot2.tokenPeriod === next.tokenPeriod) return;
     snapshot2 = next;
     for (const listener of listeners) listener();
+  };
+  const notify = (next) => {
+    try {
+      env.window?.kodeHost?.request?.("interface-preferences-changed", next);
+    } catch {
+    }
+  };
+  const persist = (next) => {
+    try {
+      env.localStorage?.setItem(key, JSON.stringify(next));
+    } catch {
+    }
+  };
+  const pull = async () => {
+    if (typeof env.fetch !== "function") return;
+    try {
+      const response = await env.fetch(endpoint, { credentials: "same-origin", cache: "no-store" });
+      if (!response?.ok) return;
+      const remote2 = await response.json();
+      if (!valid(remote2)) return;
+      const next = { tokenIsland: remote2.tokenIsland, tokenPeriod: remote2.tokenPeriod };
+      persist(next);
+      publish(next);
+      notify(next);
+    } catch {
+    }
   };
   const service = {
     subscribe: (listener) => {
@@ -1636,13 +1663,27 @@ function installInterfacePreferences(ctx, env = globalThis) {
       const next = { ...snapshot2, ...patch };
       env.localStorage?.setItem(key, JSON.stringify(next));
       publish(next);
+      notify(next);
+      env.fetch?.(endpoint, { method: "PUT", headers: { "content-type": "application/json" }, credentials: "same-origin", body: JSON.stringify(next) })?.catch(() => {
+      });
     }
   };
   const changed = (event) => {
     if (event.key === key || event.key === null) publish(read());
   };
+  const refreshed = () => {
+    void pull();
+  };
   env.window?.addEventListener("storage", changed);
-  ctx.effect(() => () => env.window?.removeEventListener("storage", changed), "kode.interface-preferences");
+  const remote = typeof env.fetch === "function";
+  if (remote) {
+    void pull();
+    env.window?.addEventListener("focus", refreshed);
+  }
+  ctx.effect(() => () => {
+    env.window?.removeEventListener("storage", changed);
+    if (remote) env.window?.removeEventListener("focus", refreshed);
+  }, "kode.interface-preferences");
   ctx.provide("kodeInterface", service);
   return service;
 }
