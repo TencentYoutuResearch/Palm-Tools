@@ -12,6 +12,13 @@ const dir = await mkdtemp(join(tmpdir(), 'kode-electron-smoke-'))
 const fixture = join(dir, 'fixture')
 const workbench = join(dir, 'workbench-connection.json')
 const actualDsh = process.env.KODE_ELECTRON_SMOKE_DSH === '1'
+// A stuck backend or ConPTY must never hold the CI step open: the harness
+// always terminates with a diagnostic instead of waiting for the job timeout.
+const hardTimeout = setTimeout(() => {
+  console.error('Smoke harness exceeded its hard timeout')
+  process.exit(1)
+}, actualDsh ? 780000 : 180000)
+hardTimeout.unref()
 let child, daemon
 try {
   await mkdir(join(dir, 'empty-bundle'))
@@ -75,6 +82,7 @@ try {
   const timeout = setTimeout(() => child.kill('SIGTERM'), actualDsh ? 720000 : 90000)
   const exitCode = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve) })
   clearTimeout(timeout)
+  clearTimeout(hardTimeout)
   assert.equal(exitCode, 0, 'Electron smoke process failed')
   assert.match(output, /KODE_ELECTRON_SMOKE_OK/)
   if (daemon) {
