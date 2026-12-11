@@ -12,6 +12,7 @@ import { SUPPORTED_AGENT_TYPES } from './native-session.js'
 import { resolveAdvertisedModel, resolveDefaultSelection } from './model-alias.js'
 import { appendFastPreference, effectiveFast } from './model-fast.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
+import { readCachedModelSelection } from './model-selection-cache.js'
 const PATH = '/api/kode/agents'
 /** A cold native model probe may spawn a CLI that takes minutes on a loaded
  *  host. The view only needs the cached catalog to render and send; probing
@@ -56,7 +57,9 @@ export function registerAgentApi(ctx, service) {
   const positionOf = agent => ctx.sessionProjections.stateOf(agent.session, agent.isKodeNativeAgent ? 'kodeTurnBoundary' : 'turnBoundary')
   const selected = agent => {
     const state = ctx.sessionProjections.stateOf(agent.session, 'modelSelection')
-    return state?.pending ?? state?.next ?? state?.lastUsed ?? ctx.agentDefaultModel.currentSelection()
+    // A native conversation has no business inheriting dsh's own global model:
+    // an empty live projection must fall through to the durable checkpoint.
+    return state?.pending ?? state?.next ?? state?.lastUsed
   }
   const modelsFor = async (profile, catalog, modelHint) => profile
     ? (adapter.listModels ? await adapter.listModels(profileRoute(profile.id), profile, modelHint) : catalog.groups.find(g => g.id === profileRoute(profile.id))?.models ?? []).filter(m => m.id !== 'default' || m.fastCapability)
@@ -208,7 +211,17 @@ export function registerAgentApi(ctx, service) {
         const agent = sessionId ? ctx.agents.get(sessionId) : undefined
         const storedRow = sessionId && !agent ? await readNativeSessionSummary(ctx, sessionId) : undefined
         const stored = storedRow?.projections?.values?.modelSelection
-        const current = agent ? selected(agent) : stored?.pending ?? stored?.next ?? stored?.lastUsed ?? ctx.agentDefaultModel.currentSelection()
+        // The owner-local checkpoint is the same durable record the directory
+        // reads; prefer it over dsh's unrelated global default whenever the
+        // live Agent or the cold summary has not materialized yet (partial
+        // roster / deferred cold-history publication during a fast startup).
+        // Only read the one-session checkpoint when both fast sources miss.
+        let remembered = agent ? selected(agent) : stored?.pending ?? stored?.next ?? stored?.lastUsed
+        if (!remembered && sessionId) {
+          const cached = await readCachedModelSelection(ctx, sessionId)
+          remembered = cached?.pending ?? cached?.next ?? cached?.lastUsed
+        }
+        const current = remembered ?? ctx.agentDefaultModel.currentSelection()
         const canChangeAgent = agent ? agent.status === 'idle' && !(positionOf(agent)?.lastTurn > 0) : storedRow?.blank === true
         const choosing = !profilesOnly && !configurationOnly && (!sessionId || canChangeAgent)
         const configured = defaultProfile()

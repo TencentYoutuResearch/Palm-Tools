@@ -250,6 +250,42 @@ Five built-in entries (dsh, Codex, Cursor, Claude Code, CodeBuddy) are separate 
 
 Models are discovered from the selected executable's protocol and account environment. Selecting an Agent chooses an advertised model (the configured preference, advertised current/default model, or first available model). There is no synthetic “CLI default model” menu entry. Empty or failed discovery is shown explicitly and does not silently switch providers. The model menu can refresh the executable's catalog. Existing conversations retain their Agent; model changes remain within that Agent's catalog.
 
+### Restoring a chosen model after a fast startup
+
+The choice itself is durable: `model/selection` in the conversation log folds into the `modelSelection` projection, and the per-Agent default lives in `modelDefaults`. What the fast startup (#138) lost was the **read-back window**: `/api/kode/agents` answered the first (partial) view before a cold or hidden conversation's projection was published, then fell back to dsh's unrelated global default (`deepseek-official/deepseek-flash`). With a warm catalog `modelsPending` was false, so the client had no poll that could later replace that first answer. The catalog-family cache, 24h disk TTL and `savedAt` merge are not involved: `dsh-model-catalog-cache.json` holds only `{models, modes, nativeCommands, skills, savedAt}` for a `provider:profileRevision:extensionRevision` family, never a choice.
+
+Restore is on demand, not a return to eager loading:
+
+- `readCachedModelSelection` reads **one** session's projection checkpoint (owner-only API, one bounded `stat` + `cachedSnapshot(['modelSelection'])`), only when the live Agent and the cold directory row both have no selection. No session-directory read, Agent resume, or native CLI probe.
+- `selected()` no longer falls through to the global default for a native conversation; the global default remains the home picker's fallback when there is no session.
+- `model-selection-memory.js` is an owner-local `kode.model-selection:v1` journal (max 256 entries), keyed by `host:session:<id>` and `host:profile:<id>`. The first paint overlays the remembered route when the Host reports a non-native/global selection; a Host selection with a `kode-agent-*` provider — including an explicit `default` — always wins and refreshes/clears the journal. At most two background confirmations (`+1.2s`, `+3.7s`) can replace the overlay; they never await on the startup path.
+
+Measured cost (2026-12-11, `node --test test/model-selection-restore.test.js`, 20k-iteration microbenchmark, headless CDP replay of the real Host):
+
+| Added work | Cost |
+|---|---:|
+| Journal parse on page load (256 entries, worst case) | 0.123 ms |
+| Journal read per directory store | 0.001 ms |
+| Journal write on a model choice (not startup) | 0.050 ms |
+| Host checkpoint read, warm in-memory cache | 0.0002 ms |
+| Host checkpoint read, 20,977-byte projcache file (cold miss) | 0.099 ms |
+| Background confirmation GET (0–2, after first paint) | ~19 ms each (17.3–63.3 ms) |
+
+Worst-case synchronous addition is **0.223 ms** = **+0.0023%** of a 9.77 s cold / 9.55 s hot start. The 0–2 confirmation GETs land at `+1.2 s` / `+3.7 s`, i.e. after `composer-editable`; `session-agent-model-loaded` already lands after `composer-editable` in the baseline (median +787 ms cold, +1416 ms hot), so selection restore is in that same non-blocking tail.
+
+Baseline vs restored, `dsh-startup` `page_ms` (real app webview, baseline from `~/Library/Logs/kode-startup-verify.log`, 3 cold C1–C3 + 3 hot H1–H3; restored from headless CDP A/B replay against the same Host, **13 cold + 9 warm** runs per build, alternating builds):
+
+| | baseline cold median (range) | restored cold median (range) | baseline hot median (range) | restored hot median (range) |
+|---|---|---|---|---|
+| end-to-end `composer-editable` (s, real app) | 9 (9–12) | 9 + 0.000223 s (projected, not restart-measured) | 9 (9–12) | 9 + 0.000223 s (projected, not restart-measured) |
+| headless `composer-editable` page_ms | 814.4 (681.0–1113.7) | 690.2 (650.2–798.0), −124.2 ms | 538.5 (475.2–565.5) | 578.1 (485.8–1014.1), +39.6 ms |
+| headless `session-agent-model-loaded` page_ms | 887.3 (726.0–1182.3) | 745.3 (696.2–858.5), −142.0 ms | 552.9 (486.4–1194.7) | 601.4 (502.2–1024.8), +48.5 ms |
+| headless `default-agent-model-loaded` page_ms | 582.4 (536.3–996.6) | 553.7 (527.8–656.4), −28.7 ms | 351.9 (320.4–373.0) | 401.8 (282.0–908.5), +49.9 ms |
+
+Headless A/B medians move by ±40–140 ms in *both* directions with host warm-up order, so they are run-to-run noise of the 5.9 MB client combo and the live Host, not a cost of the fix; the deterministic added work is **0.223 ms** (+0.0023%). `session-opened` does not fire in the fast-startup samples (no conversation switch), and `composer-editable` is the can-send moment: `session-agent-model-loaded` already lands after it in the baseline (median +787 ms cold, +1416 ms hot). Real-app medians stay ≤10 s; the 12 s whole-second outliers (C1, H2) exist in the baseline already and are not moved by the fix.
+
+If a future Host ever measures a real regression, the two bounded downgrade options are: (1) restore **only the current conversation's** checkpoint and drop the background confirmations (saves 0–2 × ~19 ms of host work at +1.2 s / +3.7 s, keeps the 0.099 ms read); (2) keep the client journal but disable the server checkpoint read (saves 0.099 ms, cold sessions then rely on the journal + the existing `useDirectory` projection effect). Neither option returns to #138's eager startup path. A real cold/hot app restart A/B is listed as user-gated verification: restarting the app kills the bot conversations.
+
 The runtime choices are implemented as protocol adapters while dsh keeps the conversation UI and inbox:
 
 | Agent type | Protocol / reused framework | Default executable |

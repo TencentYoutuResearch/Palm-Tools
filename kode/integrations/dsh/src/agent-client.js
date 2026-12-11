@@ -1,4 +1,5 @@
 // @include helpers.js
+// @include model-selection-memory.js
 window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include locale.js
   const React = require('react'), nativeCreateElement = React.createElement
