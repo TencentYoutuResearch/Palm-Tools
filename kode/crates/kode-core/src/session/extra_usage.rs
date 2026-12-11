@@ -205,7 +205,11 @@ impl UsageSource for KodeUsageLedger {
         roots(home.join(".kode/usage"), "KODE_USAGE_DIR", "")
     }
     fn usage_file_matches(&self, path: &Path) -> bool {
-        jsonl(path) && path.file_name().and_then(|s| s.to_str()) != Some("cursor.jsonl")
+        jsonl(path)
+            && !matches!(
+                path.file_name().and_then(|s| s.to_str()),
+                Some(cursor_usage::HOOK_FILE | cursor_usage::CLOUD_FILE)
+            )
     }
     fn parse_usage_file(&self, path: &Path, fallback: Option<i64>) -> Vec<UsageEvent> {
         let mut events = vec![];

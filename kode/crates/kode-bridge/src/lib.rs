@@ -41,6 +41,7 @@ pub mod attachments;
 pub mod backend_probe;
 pub mod backend_caps;
 pub mod cloud_sync;
+mod cursor_cloud_usage;
 pub mod hook_relay;
 pub mod headless_mcp;
 pub mod host_discovery;

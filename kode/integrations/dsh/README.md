@@ -276,6 +276,16 @@ Five built-in entries (dsh, Codex, Cursor, Claude Code, CodeBuddy) are separate 
 
 Models are discovered from the selected executable's protocol and account environment. Selecting an Agent chooses an advertised model (the configured preference, advertised current/default model, or first available model). There is no synthetic “CLI default model” menu entry. Empty or failed discovery is shown explicitly and does not silently switch providers. The model menu can refresh the executable's catalog. Existing conversations retain their Agent; model changes remain within that Agent's catalog.
 
+Cursor's ACP catalog advertises additional model parameters through
+`models[].modelConfigOptions` in `/api/kode/agents`. Each option has an `id`,
+`name`, optional `description` and `defaultValue`, and an `options` array of
+`{ value, name, description? }`. Values are strings. POST `select` and
+`set-default-model` accept a partial `modelConfig` map (for example,
+`{ "context": "500k" }`). Unspecified choices are retained for the same model
+or taken from its advertised defaults. Session responses expose `modelConfig`
+at the top level; defaults use `defaultModelSelection.modelConfig`. Reasoning
+effort and Fast keep their existing fields.
+
 ### Restoring a chosen model after a fast startup
 
 The choice itself is durable: `model/selection` in the conversation log folds into the `modelSelection` projection, and the per-Agent default lives in `modelDefaults`. What the fast startup (#138) lost was the **read-back window**: `/api/kode/agents` answered the first (partial) view before a cold or hidden conversation's projection was published, then fell back to dsh's unrelated global default (`deepseek-official/deepseek-flash`). With a warm catalog `modelsPending` was false, so the client had no poll that could later replace that first answer. The catalog-family cache, 24h disk TTL and `savedAt` merge are not involved: `dsh-model-catalog-cache.json` holds only `{models, modes, nativeCommands, skills, savedAt}` for a `provider:profileRevision:extensionRevision` family, never a choice.
@@ -1070,6 +1080,17 @@ Historical human messages (including admitted steering messages) have an **编�
 When the native Codex turn can be identified, Kode reverts the existing thread to that boundary. Claude uses an Agent checkpoint before the edited prompt when its replay can identify an unambiguous checkpoint, keeping the Kode session ID even though the CLI assigns a new native ID. ACP Agents without a usable checkpoint receive a text-only excerpt of up to 12,000 UTF-8 bytes from the retained prefix once. The edited message retains its own attachments. Subsequent requests use the bound native thread. Retrying an edit request is idempotent, including after restarting the Host.
 
 The single application-wide top-edge token island reports CLI history totals on the selected Host, separately from the composer's context-pressure indicator. It refreshes every 30 seconds while visible and exposes today/month/all totals and selectable Agent/model breakdowns. The owner-only `/api/kode/model-usage` proxy uses the existing bridge collector through `/api/v1/messaging/model-usage`; it never exposes backend credentials. Remote calendar boundaries follow the viewer's timezone. Background jobs use the native output/stop panel above the composer. The Worktree branch dropdown contains its own search field for local/remote branches, retains the selected starting point when filtered out, and supports Escape/outside dismissal. The token island uses the Kode dark silhouette, green totals, per-Agent/model stacked bars, period-aligned activity cells and reduced-motion-aware unfold/fold animation. Inline history editing fills the conversation content column.
+
+Cursor account usage can supplement local TUI hook records. On the bridge's
+execution Host, provide `CURSOR_API_KEY` or `CURSOR_AUTH_TOKEN`, or use an
+existing Cursor CLI auth file with a readable `apiKey` or `accessToken`.
+Kode does not ask Keychain for access or start an interactive login. Usage
+reads trigger a background refresh at most every 10 minutes, beginning with
+the preceding 30 days. Results are saved locally to
+`~/.kode/usage/cursor-cloud.jsonl`. Missing credentials and sync failures do
+not interrupt local history reads. Since the download covers the account,
+configure cloud sync on just one Host per Cursor account when combining
+multiple Hosts in the usage panel.
 
 Native factory setup runs after SessionStore entry and creation publication, matching the DSH 0.2.2 lifecycle guard. Model/preset/binding writes therefore remain inside a registered store during both creation and resume.
 

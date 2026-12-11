@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AcpSession } from '../src/acp-session.js'
+import { withModelVariantFast } from '../src/model-fast.js'
 const fixture = fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))
 const tools = [{ name: 'kode_sessions_list', description: 'List sessions', parameters: { type: 'object', properties: {} } }]
 const collect = async stream => { const events = []; for await (const event of stream) events.push(event); return events }
@@ -87,6 +88,49 @@ test('ACP Fast uses the advertised config option and supports explicit off', asy
     await collect(session.turn([{ type: 'text', text: 'fast off' }], { fast: false }))
     const records = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
     assert.deepEqual(records.filter(row => row.method === 'session/set_config_option' && row.params.configId === 'fast').map(row => row.params.value), ['on', 'off'])
+  } finally { await session.close(); await rm(root, { recursive: true, force: true }) }
+})
+for (const mode of ['extension', 'session-options', 'variants']) test(`Cursor ACP discovers models through ${mode} and applies advertised parameters`, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-acp-cursor-')), log = join(root, 'requests.jsonl')
+  const session = new AcpSession({
+    type: 'cursor', executable: process.execPath, args: [fixture],
+    env: { KODE_ACP_FIXTURE_CURSOR: mode, KODE_ACP_FIXTURE_LOG: log },
+  }, root)
+  const signal = AbortSignal.timeout(5000)
+  const bracket = 'grok[context=256k,reasoning_effort=medium,fast=true]'
+  try {
+    const models = await session.listModels(signal, { model: bracket })
+    const reads = async () => (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+    const discovery = await reads()
+    assert.equal(discovery[0].params.clientCapabilities._meta.parameterizedModelPicker, true)
+    if (mode === 'variants') {
+      const rows = withModelVariantFast(models)
+      assert.equal(rows.find(row => row.id === bracket).fastCapability.transport, 'model-variant')
+      await session.configure(bracket.replace('fast=true', 'fast=false'), signal)
+      assert.equal(session.state.configOptions[0].currentValue, bracket.replace('fast=true', 'fast=false'))
+      return
+    }
+    const grok = models.find(row => row.id === 'grok')
+    assert.deepEqual(grok.reasoningEfforts.map(row => row.id), ['medium', 'high'])
+    assert.deepEqual(grok.fastCapability, { transport: 'config-option', defaultEnabled: true })
+    assert.deepEqual(grok.modelConfigOptions, [{
+      id: 'context', name: 'Context', defaultValue: '256k', options: [{ value: '256k', name: '256k' }, { value: '500k', name: '500k' }],
+    }])
+    if (mode === 'extension') {
+      assert.ok(discovery.findIndex(row => row.method === 'cursor/list_available_models') < discovery.findIndex(row => row.method === 'session/new'))
+      assert.ok(!discovery.some(row => row.method === 'session/set_config_option'))
+      assert.equal(models.find(row => row.id === 'auto-smart').modelConfigOptions[0].id, 'optimize_for')
+    }
+    const legacy = 'grok[context=500k,reasoning_effort=high,fast=false]'
+    await session.configure(legacy, signal, undefined, undefined, { context: '256k' })
+    await session.configure(legacy, signal)
+    await session.configure('auto-smart', signal, undefined, undefined, { optimize_for: 'cost' })
+    await assert.rejects(session.configure('auto-smart', signal, undefined, undefined, { context: '500k' }), /context/)
+    const writes = (await reads()).slice(discovery.length).filter(row => row.method === 'session/set_config_option')
+    assert.deepEqual(writes.map(row => [row.params.configId, row.params.value]), [
+      ...(mode === 'extension' ? [['model', 'grok']] : []),
+      ['reasoning_effort', 'high'], ['fast', 'false'], ['context', '500k'], ['model', 'auto-smart'], ['optimize_for', 'cost'],
+    ])
   } finally { await session.close(); await rm(root, { recursive: true, force: true }) }
 })
 for (const type of ['claude', 'cursor','codebuddy']) test(`installed ${type} supports ACP models, MCP configuration and read-only mode without inference`, { skip: !process.env[`KODE_TEST_${type.toUpperCase()}_EXECUTABLE`] }, async () => {

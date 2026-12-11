@@ -11,6 +11,7 @@ use std::time::UNIX_EPOCH;
 
 use chrono::{Datelike, Duration as ChronoDuration, Local, TimeZone};
 use kode_core::session::backend::{self, UsageBucket, UsageEvent};
+use kode_core::session::cursor_usage::{self, CLOUD_FILE, HOOK_FILE};
 use serde::{Deserialize, Serialize};
 const MAX_HISTORY_FILES: usize = 50_000;
 
@@ -71,12 +72,12 @@ pub struct ModelUsageDay {
 struct FileFingerprint {
     len: u64,
     modified_ns: Option<u128>,
-    wal: Option<(u64, Option<u128>)>,
+    companion: Option<(u64, Option<u128>)>,
 }
 
 impl FileFingerprint {
     fn modified_ms(self) -> Option<i64> {
-        self.modified_ns.max(self.wal.and_then(|(_, modified)| modified))
+        self.modified_ns.max(self.companion.and_then(|(_, modified)| modified))
             .map(|value| (value / 1_000_000).min(i64::MAX as u128) as i64)
     }
 }
@@ -162,6 +163,18 @@ pub fn collect_snapshot(
 ) -> Result<ModelUsageSnapshot, String> {
     normalize_period(period)?;
     let home = dirs::home_dir().ok_or_else(|| "home directory is unavailable".to_string())?;
+    crate::cursor_cloud_usage::refresh_if_due(&home);
+    collect_snapshot_at(&home, backend::usage_sources(), period, since_override, until_override, timezone_offset_minutes)
+}
+
+fn collect_snapshot_at(
+    home: &Path,
+    sources: &[&dyn backend::UsageSource],
+    period: &str,
+    since_override: Option<i64>,
+    until_override: Option<i64>,
+    timezone_offset_minutes: Option<i32>,
+) -> Result<ModelUsageSnapshot, String> {
     let since_ms = since_override.or_else(|| period_start_ms(period));
     let history_since_ms = since_ms.unwrap_or(i64::MIN);
     let mut timeline: HashMap<String, UsageMap> = HashMap::new();
@@ -177,8 +190,8 @@ pub fn collect_snapshot(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-    for source in backend::usage_sources() {
-        for root in source.usage_roots(&home) {
+    for source in sources {
+        for root in source.usage_roots(home) {
             let mut files = Vec::new();
             collect_usage_files(&root, 0, &mut files, *source);
             for path in files {
@@ -314,19 +327,22 @@ fn file_can_overlap(fingerprint: FileFingerprint, since_ms: Option<i64>) -> bool
 
 fn file_fingerprint(path: &Path) -> Option<FileFingerprint> {
     let metadata = path.metadata().ok()?;
-    let modified_ns = metadata
-        .modified()
-        .ok()
-        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos());
+    let companion = if path.extension().and_then(|s| s.to_str()) == Some("db") {
+        let mut wal = path.as_os_str().to_os_string();
+        wal.push("-wal");
+        Some(PathBuf::from(wal))
+    } else if path.file_name().and_then(|s| s.to_str()) == Some(CLOUD_FILE) {
+        Some(path.with_file_name(HOOK_FILE)).filter(|path| cursor_usage::regular_file(path))
+    } else {
+        None
+    };
+    let modified = |metadata: &fs::Metadata| {
+        metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|at| at.as_nanos())
+    };
     Some(FileFingerprint {
         len: metadata.len(),
-        modified_ns,
-        wal: if path.extension().and_then(|s|s.to_str()) == Some("db") {
-            let mut wal = path.as_os_str().to_os_string();
-            wal.push("-wal");
-            fs::metadata(wal).ok().map(|m| (m.len(), m.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map(|d|d.as_nanos())))
-        } else { None },
+        modified_ns: modified(&metadata),
+        companion: companion.and_then(|path| fs::metadata(path).ok()).map(|meta| (meta.len(), modified(&meta))),
     })
 }
 
@@ -520,6 +536,66 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn cursor_cloud_and_hooks_are_reconciled_without_losing_local_only_usage() {
+        use serde_json::json;
+
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".kode/usage");
+        fs::create_dir_all(&dir).unwrap();
+        let hook = dir.join(HOOK_FILE);
+        let cloud = dir.join(CLOUD_FILE);
+        let at = chrono::Utc::now().timestamp_millis().div_euclid(3_600_000) * 3_600_000 - 1_800_000;
+        let hook_row = |generation: &str, conversation: &str, input, output, cached| {
+            json!({
+                "generation_id": generation, "conversation_id": conversation,
+                "timestamp": at, "model": "grok-4",
+                "input_tokens": input, "output_tokens": output, "cache_read_tokens": cached,
+            })
+        };
+        let matched = hook_row("generation", "tui", 30, 8, 4);
+        let only_local = hook_row("keep-local", "tui-other", 10, 2, 0);
+        fs::write(&hook, format!("{matched}\n{matched}\n{only_local}\n")).unwrap();
+        let sources: Vec<_> = backend::usage_sources().iter().copied()
+            .filter(|source| source.usage_key() == "cursor").collect();
+        let ledger = backend::usage_sources().iter().find(|source| source.usage_key() == "kode-ledger").unwrap();
+        assert!(!ledger.usage_file_matches(&hook));
+        assert!(!ledger.usage_file_matches(&cloud));
+        let snapshot = || {
+            collect_snapshot_at(home.path(), &sources, "today", Some(at - 60_000), Some(at + 60_000), Some(0)).unwrap()
+        };
+        let first = snapshot();
+        assert_eq!(first.rows.len(), 1);
+        assert_eq!(first.rows[0].requests, 2);
+        assert_eq!(first.totals.total_tokens, 50);
+
+        let event = |id: &str, conversation: &str, input, output, cached, write| {
+            json!({
+                "event_id": id, "conversation_id": conversation,
+                "timestamp": at - 50, "model": "grok-4",
+                "input_tokens": input, "output_tokens": output,
+                "cache_read_tokens": cached, "cache_write_tokens": write,
+            })
+        };
+        let call1 = event("call-1", "tui", 10, 3, 1, 2);
+        let call2 = event("call-2", "tui", 20, 5, 3, 1);
+        let acp = event("acp", "acp", 10, 2, 0, 0);
+        fs::write(&cloud, format!("{call1}\n{call1}\n{call2}\n{acp}\n")).unwrap();
+        let merged = snapshot();
+        assert_eq!(merged.scanned_files, 1);
+        assert_eq!(merged.rows[0].backend, "cursor");
+        assert_eq!(merged.rows[0].requests, 4);
+        assert_eq!(merged.totals.total_tokens, 69);
+        assert_eq!(merged.totals.cached_tokens, 4);
+        assert_eq!(merged.timeline[0].rows[0].total_tokens, 69);
+
+        let later = hook_row("late-local", "tui", 1, 1, 0);
+        fs::write(&hook, format!("{matched}\n{only_local}\n{later}\n")).unwrap();
+        assert_eq!(snapshot().totals.total_tokens, 71, "hook appends invalidate the joined snapshot");
+        fs::remove_file(cloud).unwrap();
+        assert_eq!(snapshot().totals.total_tokens, 52);
+    }
 
     #[test]
     fn bounded_ranges_include_endpoints_and_exclude_later_or_undated_records() {

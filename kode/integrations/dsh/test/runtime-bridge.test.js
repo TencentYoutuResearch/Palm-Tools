@@ -1037,11 +1037,12 @@ test('versioned setup-only cold sessions are cached across passes until updatedA
 // belong off the caller's path: the requested model is a provisional route and
 // the directory refreshes in the background.
 test('create_session does not wait for a cold model probe or a full directory publish', async () => {
-  const profile = { id: 'worker', name: 'Worker', type: 'codex', defaultModel: 'slow-model' }
+  const profile = { id: 'worker', name: 'Worker', type: 'cursor', defaultModel: 'slow-model' }
   const rows = [], agents = [], selections = []
+  const defaultModel = { model: 'slow-model', reasoningEffort: 'high', fast: false, modelConfig: { context: '500k' } }
   const services = {
     kodeAgents: {
-      profiles: { list: () => [profile], sharedState: { desktop_ids: {} }, bind: async () => {}, binding: () => ({ profile }) },
+      profiles: { list: () => [profile], defaultModelFor: () => defaultModel, sharedState: { desktop_ids: {} }, bind: async () => {}, binding: () => ({ profile }) },
       hasRuntime: () => true, recordBinding() {},
       adapter: {
         warmModels: async () => null,
@@ -1053,7 +1054,8 @@ test('create_session does not wait for a cold model probe or a full directory pu
     workspaceRegistry: { resolveByPath: async () => ({ id: 'workspace' }) },
     sessionController: {
       create: async ({ sessionId }) => {
-        const agent = { id: sessionId, status: 'idle', session: { snapshotEvents: () => [], header: { cwd: tmpdir() }, append() {} }, selectModel: route => selections.push(route), ctx: { sessions: { flush: async () => {} } } }
+        const blank = createTestSession(sessionId)
+        const agent = { id: sessionId, status: 'idle', session: createTestSession(sessionId, [], { ...blank.header, cwd: tmpdir() }), selectModel: route => selections.push(route), ctx: { sessions: { flush: async () => {} } } }
         agents.push(agent); rows.push({ sessionId, cwd: tmpdir(), blank: true })
         return { sessionId }
       },
@@ -1075,7 +1077,12 @@ test('create_session does not wait for a cold model probe or a full directory pu
   const elapsed = Date.now() - started
   assert.equal(result.id, 100)
   assert.ok(elapsed < 4000, `creation waited ${elapsed}ms for a cold probe`)
-  assert.deepEqual(selections, [{ provider: 'kode-agent-worker', model: 'slow-model' }], 'the requested model is the provisional route')
+  assert.deepEqual(selections, [{ provider: 'kode-agent-worker', model: 'slow-model', reasoningEffort: 'high' }], 'the requested model is the provisional route')
+  assert.deepEqual(result.model_config, { context: '500k' })
+  const config = agents[0].session.snapshotEvents().find(event => event.type === 'plugin:kode/model-config')
+  assert.deepEqual(config.data, { provider: 'kode-agent-worker', model: 'slow-model', modelConfig: { context: '500k' } })
+  const fast = agents[0].session.snapshotEvents().find(event => event.type === 'plugin:kode/model-fast')
+  assert.equal(fast.data.fast, false)
   assert.equal(publishes, 1, 'only the routing reservation is on the caller path')
 })
 
