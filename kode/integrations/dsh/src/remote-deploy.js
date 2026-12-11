@@ -188,14 +188,23 @@ export async function deployRemote(host, config, { signal, progress, run = runPr
         command: 'sh -s', stdin_base64: Buffer.from(bootstrapScript(opId, digest, request, stage)).toString('base64'),
         op_id: `${opId}-install`, timeout_ms: 900000,
       }, signal)
-      if (output.code !== 0) throw new Error(Buffer.from(output.stderr_base64 ?? '', 'base64').toString('utf8').trim().slice(-800) || '远端服务健康检查失败。')
-      let ready
+      // The installer streams step events on stdout even when it exits nonzero;
+      // replay them before throwing so the UI stops at the step that failed.
+      let ready, failedStep
       for (const line of Buffer.from(output.stdout_base64 ?? '', 'base64').toString('utf8').split('\n')) {
         try {
           const event = JSON.parse(line)
           if (event.kind === 'ready') ready = event
-          else if (DEPLOY_STEPS.includes(event.step) && ['running', 'done', 'failed'].includes(event.status)) progress(event.step, event.status, String(event.message ?? '').slice(0, 300))
+          else if (DEPLOY_STEPS.includes(event.step) && ['running', 'done', 'failed'].includes(event.status)) {
+            progress(event.step, event.status, String(event.message ?? '').slice(0, 300))
+            if (event.status === 'failed') failedStep = event.step
+          }
         } catch {}
+      }
+      if (output.code !== 0) {
+        const message = Buffer.from(output.stderr_base64 ?? '', 'base64').toString('utf8').trim().slice(-800) || '远端服务健康检查失败。'
+        if (!failedStep) progress('runtime', 'failed', message.slice(0, 300))
+        throw new Error(message)
       }
       if (!ready?.token || !Number.isInteger(ready.webPort) || !Number.isInteger(ready.backendPort) || !/^[a-zA-Z0-9_.:-]+$/.test(ready.nodeId)) throw new Error('远端服务未返回有效的连接信息。')
       progress('pair', 'running', '保存主机并检查连接')
