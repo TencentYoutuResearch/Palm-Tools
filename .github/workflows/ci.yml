@@ -287,6 +287,7 @@ jobs:
           KODE_ELECTRON_PACKAGE_PROFILE: dev
         run: ./run-windows.ps1 -Command electron-package
       - name: Smoke packaged macOS Electron
+        timeout-minutes: 5
         if: runner.os == 'macOS'
         working-directory: kode/apps/shell-electron
         shell: bash
@@ -294,6 +295,7 @@ jobs:
           export KODE_ELECTRON_SMOKE_APP="$(cd ../../target/electron-app/Kode-darwin-arm64/Kode.app/Contents/MacOS && pwd)/Kode"
           npm run smoke
       - name: Smoke packaged Windows Electron
+        timeout-minutes: 5
         if: runner.os == 'Windows'
         working-directory: kode/apps/shell-electron
         shell: pwsh
