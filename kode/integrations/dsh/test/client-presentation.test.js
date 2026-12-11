@@ -3198,7 +3198,7 @@ test('trimmed copy, second batch: explanations that restate the UI are gone; gui
   assert.match(source, /draft\.outbound === 'draft' && h\('span', \{ className: 'kode-config-note' \}, '伙伴要发出去的消息/)
   assert.match(source, /library\.loaded && !library\.avatars\.length && h\('span', \{ className: 'kode-config-note' \}/)
   // Consequence notes stay.
-  assert.match(source, /运行中的远端会话会受到保护/); assert.match(chat, /不等同于当前对话上下文占用/); assert.match(source, /它的会话、伙伴空间里的文件和记忆都会保留/)
+  assert.match(source, /运行中的远端会话会受到保护/); assert.match(chat, /不等同于当前对话上下文窗口占用/); assert.match(source, /它的会话、伙伴空间里的文件和记忆都会保留/)
 })
 
 test('sidebar session rows show a colored pending badge in place of the timestamp while waiting on the user', () => {

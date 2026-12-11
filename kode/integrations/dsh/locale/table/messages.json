@@ -6975,15 +6975,6 @@
       "pt": "Modelo e parâmetros",
       "ru": "Модель и параметры"
     },
-    "默认伙伴": {
-      "en": "Default partner",
-      "de": "Standardpartner",
-      "es": "Compañero predeterminado",
-      "fr": "Partenaire par défaut",
-      "ja": "デフォルトのパートナー",
-      "pt": "Parceiro padrão",
-      "ru": "Партнёр по умолчанию"
-    },
     "默认机器人长连接（可选）": {
       "en": "Default bot long connection (optional)",
       "de": "Standardmäßige dauerhafte Bot-Verbindung (optional)",
@@ -8144,15 +8135,6 @@
       "ja": "デバイスコード",
       "pt": "Código do dispositivo",
       "ru": "Код устройства"
-    },
-    "设为默认伙伴": {
-      "en": "Set as default partner",
-      "de": "Als Standardpartner festlegen",
-      "es": "Establecer como compañero predeterminado",
-      "fr": "Définir comme partenaire par défaut",
-      "ja": "デフォルトのパートナーに設定",
-      "pt": "Definir como parceiro padrão",
-      "ru": "Сделать партнёром по умолчанию"
     },
     "设置 DeepSeek Harness 默认头像": {
       "en": "Set DeepSeek Harness default avatar",
@@ -14733,15 +14715,6 @@
       "ru": "Профиль {name}",
       "pt": "Perfil de {name}"
     },
-    "默认伙伴 · ": {
-      "en": "Default partner · ",
-      "ja": "デフォルトのパートナー · ",
-      "es": "Compañero predeterminado · ",
-      "fr": "Partenaire par défaut · ",
-      "de": "Standardpartner · ",
-      "ru": "Партнёр по умолчанию · ",
-      "pt": "Parceiro padrão · "
-    },
     "已接 {n} 个连接器 · ": {
       "en": "Connected {n} connectors · ",
       "ja": "コネクタ {n} 個接続済み · ",
@@ -17148,8 +17121,62 @@
     "远程会话": {
       "en": "Remote sessions"
     },
-    "· {n} 个子会话": {
-      "en": "· {n} child sessions"
+    "昨天": {
+      "en": "Yesterday"
+    },
+    "你：{text}": {
+      "en": "You: {text}"
+    },
+    "{n} 条伙伴通知": {
+      "en": "Partner notifications: {n}"
+    },
+    "取消置顶 {name}": {
+      "en": "Unpin {name}"
+    },
+    "置顶 {name}": {
+      "en": "Pin {name}"
+    },
+    "已置顶": {
+      "en": "Pinned"
+    },
+    "其他伙伴": {
+      "en": "Other partners"
+    },
+    "{name} 的对话背景预览": {
+      "en": "Conversation background preview for {name}"
+    },
+    "跳转对端会话：{name}": {
+      "en": "Open peer conversation: {name}"
+    },
+    "待处理": {
+      "en": "Needs attention"
+    },
+    "计划": {
+      "en": "Planned"
+    },
+    "在完整看板中打开「{name}」": {
+      "en": "Open {name} in the full board"
+    },
+    "移出 {name}": {
+      "en": "Remove {name}"
+    },
+    "回到父会话「{name}」": {
+      "en": "Return to parent conversation: {name}"
+    },
+    "{n} 生效": {
+      "en": "{n} active"
+    },
+    "{n} 待审": {
+      "en": "{n} pending review"
+    },
+    "所属父会话": {
+      "en": "Parent conversation"
+    },
+    "权限与归档": {
+      "en": "Permissions and archiving"
+    },
+    "工作区技能": {
+      "en": "Workspace skills"
     },
     "远端服务无响应，无法确认是否有运行中会话，未覆盖原有服务；请查看 ~/.local/share/kode/dsh-host/state/web.log 与远端进程状态，或结束远端会话后重试部署。": {
       "en": "The remote service did not respond, so active sessions could not be checked and the existing installation was left untouched; inspect ~/.local/share/kode/dsh-host/state/web.log and the remote process, or finish remote sessions, then retry the deployment.",

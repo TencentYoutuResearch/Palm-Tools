@@ -369,10 +369,10 @@ export class WeComBridge {
 
   reconcileBots() {
     const run = this.reconciling.then(async () => {
-      const defaultActive = !this.stopped && this.config.enabled && this.config.receive_mode === 'long_connection'
-      const defaultBot = defaultActive ? (await this.longConnection.credentials().catch(() => null))?.botId : null
+      const primaryActive = !this.stopped && this.config.enabled && this.config.receive_mode === 'long_connection'
+      const primaryBotId = primaryActive ? (await this.longConnection.credentials().catch(() => null))?.botId : null
       const secrets = await this.readBotSecrets().catch(() => ({}))
-      const wanted = new Set(this.stopped ? [] : this.connectorBotIds.filter(id => id !== defaultBot && secrets[id]))
+      const wanted = new Set(this.stopped ? [] : this.connectorBotIds.filter(id => id !== primaryBotId && secrets[id]))
       for (const [id, connection] of this.bots) {
         if (!wanted.has(id)) { connection.stop(); this.bots.delete(id) }
       }

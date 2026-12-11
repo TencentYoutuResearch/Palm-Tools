@@ -406,7 +406,7 @@
       className: `kode-kanban-pill is-filter-btn${tone ? ` ${tone}` : ''}`,
       'aria-pressed': filter === id,
       onClick: () => setFilter(filter === id ? '' : id),
-    }, kodeT('{label} {n}', { label, n: count(groups[id].length) }))
+    }, `${kodeT(label)} ${count(groups[id].length)}`)
     return h('div', { className: 'kode-session-bot-board', 'aria-busy': !watchData || undefined },
       h('div', { className: 'kode-session-bot-counts', role: 'group', 'aria-label': '按看板状态筛选' },
         pill('needs_user', '待处理', 'is-amber'), pill('in_progress', '进行中', 'is-blue'), pill('waiting', '计划', 'is-slate'),

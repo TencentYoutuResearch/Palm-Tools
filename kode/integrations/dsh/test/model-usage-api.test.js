@@ -330,13 +330,27 @@ test('model usage and quota serve stale cached snapshots immediately while reval
   } finally { disposeQuota() }
 })
 
-test('model usage and quota persist warm snapshots to disk and serve them immediately after restart', async () => {
-  const { mkdtemp, rm } = await import('node:fs/promises')
+test('model usage and quota persist warm snapshots to disk and serve them immediately after restart', { timeout: 15_000 }, async () => {
+  const { mkdtemp, readFile, rm } = await import('node:fs/promises')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
+  const { setTimeout: delay } = await import('node:timers/promises')
   const root = await mkdtemp(join(tmpdir(), 'kode-usage-disk-'))
   const usageFile = join(root, 'usage-cache.json')
   const quotaFile = join(root, 'quota-cache.json')
+  const waitForSnapshot = async (path, matches) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const body = await readFile(path, 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error
+        return null
+      })
+      if (body && matches(JSON.parse(body))) return
+      await delay(10)
+    }
+    assert.fail(`Timed out waiting for ${path}`)
+  }
+  const usageEquals = tokens => cache => Object.values(cache.entries).some(row => row.value.totals.total_tokens === tokens)
+  const quotaEquals = timestamp => cache => cache.value.fetched_at_ms === timestamp
   try {
     const makeCtx = () => {
       let handler
@@ -363,7 +377,7 @@ test('model usage and quota persist warm snapshots to disk and serve them immedi
       assert.equal((await firstQuota.get('/api/kode/model-quota?force=0')).body.fetched_at_ms, 100)
     } finally { disposeFirstQuota() }
 
-    await new Promise(resolve => setTimeout(resolve, 25))
+    await Promise.all([waitForSnapshot(usageFile, usageEquals(42)), waitForSnapshot(quotaFile, quotaEquals(100))])
 
     let usageRefreshed, quotaRefreshed
     const secondUsage = makeCtx()
@@ -386,9 +400,9 @@ test('model usage and quota persist warm snapshots to disk and serve them immedi
       quotaRefreshed({ fetched_at_ms: 200, backends: [] })
       await new Promise(resolve => setImmediate(resolve))
       assert.equal((await secondQuota.get('/api/kode/model-quota?force=0')).body.fetched_at_ms, 200)
+      await Promise.all([waitForSnapshot(usageFile, usageEquals(99)), waitForSnapshot(quotaFile, quotaEquals(200))])
     } finally { disposeSecondQuota() }
   } finally {
-    await new Promise(resolve => setTimeout(resolve, 30))
     await rm(root, { recursive: true, force: true, maxRetries: 5 })
   }
 })

@@ -20,7 +20,6 @@ void main() {
   test('BotRoster parses additive fields and falls back on old hosts', () {
     final roster = BotRoster.fromJson({
       'revision': 7,
-      'default_bot': 'bot_pm',
       'bots': [
         {
           'id': 'bot_pm',
@@ -42,7 +41,6 @@ void main() {
     });
 
     expect(roster.revision, 7);
-    expect(roster.defaultBot, 'bot_pm');
     expect(roster.bots.length, 3);
     expect(roster.byId('bot_pm')?.name, '刷掌PM');
     expect(roster.byId('bot_pm')?.avatar, 'gallery/fox');

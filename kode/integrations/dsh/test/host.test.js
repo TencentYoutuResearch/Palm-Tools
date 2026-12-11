@@ -200,7 +200,7 @@ test('queued messages resume only previously registered dsh sessions through the
   const ctx = {
     agents: { list: () => [], get: target => target === id ? current : undefined },
     get: name => name === 'sessionController' && Date.now() >= controllerReadyAt ? controller : undefined,
-    logger: { warn() {} }, on: (event, callback) => listeners.set(event, callback),
+    logger: { warn() {} }, on: (event, callback) => { listeners.set(event, callback); return () => listeners.delete(event) },
     effect: callback => disposers.push(callback()),
   }
   try {
@@ -269,7 +269,7 @@ test('incoming session messages steer a ready native turn without losing durable
   }
   const ctx = {
     agents: { list: () => [agent], get: target => target === id ? agent : undefined },
-    logger: { warn() {} }, on() {}, inject() {},
+    logger: { warn() {} }, on() { return () => {} }, inject() {},
     effect: callback => { disposers.push(callback()) },
   }
   const endpoint = message => `/api/v1/messaging/messages/${message.id}`

@@ -582,7 +582,7 @@
         row.unread > 0 && h('span', { className: 'kode-bot-badge' }, row.unread > 99 ? '99+' : row.unread),
         h('span', { className: 'kode-bot-rail-name' }, row.bot.name)),
       pinButton(row))
-    const groupLabel = (text, count) => h('div', { className: 'kode-bot-group-label' }, h('span', null, kodeT('{label} · {n}', { label: text, n: count })))
+    const groupLabel = (text, count) => h('div', { className: 'kode-bot-group-label' }, h('span', null, `${kodeT(text)} · ${count}`))
     const body = style === 'rail'
       ? [
         pinnedRows.length > 0 && h('div', { key: 'rail', className: 'kode-bot-pin-rail', role: 'toolbar', 'aria-label': '已置顶伙伴快捷轨' }, ...pinnedRows.map(railItem)),

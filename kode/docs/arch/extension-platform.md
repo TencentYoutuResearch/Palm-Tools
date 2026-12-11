@@ -207,8 +207,7 @@ GET /api/ext/v1/events/stream?kinds=…&owner=self&label=…&after=<cursor>   (S
   "skills": ["review", "…"],               // 引用插件同步库里的 skill
   "memory_scope": "bot:bot_01…",           // kode-memory scope
   "permission_ceiling": { "mode": "workspace-write", "network": false },
-  "default_workspace": { "node_id": "…", "cwd": "…" },
-  "default": true                          // 每个账号一个默认伙伴 = 「我的助手」
+  "default_workspace": { "node_id": "…", "cwd": "…" }
 }
 ```
 
@@ -308,7 +307,7 @@ GET /api/ext/v1/events/stream?kinds=…&owner=self&label=…&after=<cursor>   (S
 | P0-a | 网关 `/api/ext/v1`、scoped token、`sessions.*`、`ext_meta`、事件推送（第 5 节）、第 9 节前四项 | 一个示例扩展跑通"建会话 → 发消息 → 收到 `turn_completed`"，全程没有轮询 |
 | P0-b | `activityItems`、`sidebarSections`、`panels`、`sessionActions`、`cards`、`host/open-session`、`notify`、`agentTools` 代理；`@kode/dsh` 的 `kode-extensions` 桥 | kode-team P1 用得上的贡献点在 Kode GUI 和 dsh 里都可用 |
 | P0-c | identity providers 和 secrets；宿主下沉到 session-server | GUI 关闭后，扩展仍能处理手机端发起的请求 |
-| P0-d | 伙伴档案 + 默认伙伴、角色说明注入、`bot:<id>` 记忆范围、权限上限；`bots.*` API | 默认伙伴即「我的助手」，kode-team 能 @ 它 |
+| P0-d | 伙伴档案、角色说明注入、`bot:<id>` 记忆范围、权限上限；`bots.*` API | kode-team 能按 ID 选择并 @ 伙伴 |
 | P1 | dsh 扩展从 `workbench` 改为细粒度 capability；伙伴主会话轮换；多伙伴管理界面 | dsh 不再拿 admin token；伙伴跨原生会话保持身份 |
 | P2 | `kode-bots` 扩展：定时任务、外部 IM；来源权限上限 | 定时任务触发的运行权限不超过其上限 |
 
@@ -347,15 +346,15 @@ GET /api/ext/v1/events/stream?kinds=…&owner=self&label=…&after=<cursor>   (S
 
 | 内容 | 位置 |
 |---|---|
-| 伙伴档案（名字、头像、角色说明、Agent、模型、权限上限、默认工作区）存为版本化文档 `bots`；第一个伙伴自动成为默认伙伴 | `crates/kode-bridge/src/messaging/bots.rs` |
+| 伙伴档案（名字、头像、角色说明、Agent、模型、权限上限、默认工作区）存为版本化文档 `bots` | `crates/kode-bridge/src/messaging/bots.rs` |
 | 管理接口 `GET/POST /api/v1/messaging/workbench/bots`（仅 admin：GUI、dsh） | `messaging/api.rs` |
-| 扩展接口 `GET /api/ext/v1/bots`（`bots.read`，不含角色说明）；`POST sessions` 支持 `bot: id \| "default"` | `messaging/ext/mod.rs` |
+| 扩展接口 `GET /api/ext/v1/bots`（`bots.read`，不含角色说明）；`POST sessions` 用 `bot` 指定明确的伙伴 ID | `messaging/ext/mod.rs` |
 | 权限：默认 `min(default, 上限)`；请求高于上限直接拒绝（403），不悄悄降级 | `bots.rs` |
 | 角色说明：支持 `--append-system-prompt` 的 backend 注入系统提示（与记忆提示共用一个 flag）；其他 backend（如 Codex）作为第一条消息发送 | `kode-core/src/session/mod.rs` |
 | 记忆范围：会话标签 `bot:<id>`，角色说明里写明记忆范围 `bot:<id>` | 同上 |
-| 伙伴界面放在 dsh：侧栏「伙伴」页可新建、编辑、删除、设为默认；「开始对话」用伙伴的 Agent 在 dsh 里开会话，角色说明随第一条消息发送，权限按上限映射（只做计划→只读，其余最高为工作区可写），并记为伙伴的主会话；「继续对话」直接打开主会话 | `integrations/dsh/src/bots-api.js`、`integrations/dsh/src/agent-client/bots-page.js` 的 `KodeBotsPage` |
+| dsh 侧栏可新建、打开或置顶伙伴，并在伙伴设置中编辑或删除；首次对话按伙伴的 Agent、角色说明和权限上限创建主会话，后续直接打开主会话 | `integrations/dsh/src/bots-api.js`、`integrations/dsh/src/agent-client/bot-profile.js` |
 
-尚未做：主会话与上下文压缩（P1，先 `/compact`，不支持时再轮换）、技能引用、来源权限上限（P2，`kode-bots`）、dsh 侧栏伙伴列表（P0-b 的 dsh 桥）。
+尚未做：主会话与上下文压缩（P1，先 `/compact`，不支持时再轮换）、技能引用、来源权限上限（P2，`kode-bots`）。
 
 ### P0-b 第一步：面板
 
