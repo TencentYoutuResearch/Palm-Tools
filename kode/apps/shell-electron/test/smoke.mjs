@@ -65,10 +65,13 @@ try {
   }
   const packaged = process.env.KODE_ELECTRON_SMOKE_APP
   child = spawn(packaged ?? (process.platform === 'win32' ? join(shell, 'node_modules/electron/dist/electron.exe') : join(shell, 'node_modules/.bin/electron')), packaged ? [] : ['.'], {
-    cwd: shell, env, stdio: ['ignore', 'pipe', 'inherit'],
+    cwd: shell, env, stdio: ['ignore', 'pipe', 'pipe'],
   })
   let output = ''
   child.stdout.on('data', chunk => { output += chunk; process.stdout.write(chunk) })
+  // Do not let the engine or extension backends inherit the CI step's stderr:
+  // on Windows those processes can outlive Electron and hold the step open.
+  child.stderr.on('data', chunk => process.stderr.write(chunk))
   const timeout = setTimeout(() => child.kill('SIGTERM'), actualDsh ? 720000 : 90000)
   const exitCode = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve) })
   clearTimeout(timeout)
@@ -114,4 +117,5 @@ try {
       await new Promise(resolve => setTimeout(resolve, 200))
     }
   }
+  if (child) child.stderr?.destroy()
 }
