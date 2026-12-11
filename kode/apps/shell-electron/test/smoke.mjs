@@ -105,5 +105,12 @@ try {
     const status = await response.json()
     if (Number.isSafeInteger(status.pid) && status.pid > 1) process.kill(status.pid, 'SIGINT')
   } catch { /* No test service started, or it is already gone. */ }
-  await rm(dir, { recursive: true, force: true })
+  // Windows may still hold the SQLite/extension files briefly after the
+  // workbench service is asked to stop; retry the disposable profile cleanup.
+  for (let attempt = 0; ; attempt++) {
+    try { await rm(dir, { recursive: true, force: true }); break } catch (error) {
+      if (!['EBUSY', 'EPERM'].includes(error.code) || attempt >= 10) throw error
+      await new Promise(resolve => setTimeout(resolve, 200))
+    }
+  }
 }
