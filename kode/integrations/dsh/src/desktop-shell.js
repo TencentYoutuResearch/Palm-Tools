@@ -112,7 +112,11 @@ export function installDesktopShell({ app, BrowserWindow, screen, ipcMain, Notif
     const note = new Notification({ title: data.title.slice(0, 180), body: data.body.slice(0, 160) })
     notices.set(key, note)
     note.once('click', () => {
-      if (!parent.isDestroyed()) { parent.show(); parent.focus(); parent.webContents.send('kode-desktop:notification-click', data.key) }
+      if (parent.isDestroyed()) return
+      if (parent.isMinimized()) parent.restore()
+      parent.show()
+      parent.focus()
+      parent.webContents.send('kode-desktop:notification-click', data.key)
     })
     note.once('close', () => { if (notices.get(key) === note) notices.delete(key) })
     return new Promise(resolve => {

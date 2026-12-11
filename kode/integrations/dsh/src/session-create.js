@@ -7,6 +7,7 @@ import { profileRoute } from './agent-profiles.js'
 import { creationModelPreference, resolveDefaultSelection } from './model-alias.js'
 import { appendFastPreference } from './model-fast.js'
 import { appendModelConfigPreference } from './model-config.js'
+import { recordBotMainPrompt } from './bot-main-prompt.js'
 import { readDelegationRoles, catalogDelegationRoles } from './delegation-roles.js'
 
 function parseWorktreeInput(raw) {
@@ -129,7 +130,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
     const worktreeRequest = parseWorktreeInput(input.worktree)
     const identity = { title, task, cwd: input.cwd, workspace: input.workspace, workspace_id: input.workspace_id, agent: input.agent, permission: input.permission, initial_message_source: input.initial_message_source }
     const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-    const fingerprint = digest({ ...identity, model: modelRequest, ...(roleId ? { roleId } : {}), ...(effortRequest ? { reasoningEffort: effortRequest } : {}), ...(worktreeRequest ? { worktree: worktreeRequest } : {}) })
+    const fingerprint = digest({ ...identity, model: modelRequest, ...(roleId ? { roleId } : {}), ...(effortRequest ? { reasoningEffort: effortRequest } : {}), ...(worktreeRequest ? { worktree: worktreeRequest } : {}), ...(input.bot_main_prompt ? { botMainPrompt: input.bot_main_prompt } : {}) })
     const running = jobs.get(key)
     if (running) {
       if (running.fingerprint !== fingerprint) return Promise.reject(new Error('Creation key already belongs to a different task'))
@@ -276,7 +277,10 @@ export function installSessionCreator(ctx, backend, nodeId) {
       await ctx.get('sessionController').rename({ sessionId: agent.id, title })
       const delegated = Boolean(source || input.requester)
       await update(state => { state.creations[key].stage = delegated ? 'ready' : 'submitting' })
-      if (!delegated) agent.followup({ id: record.inputId, role: 'user', source: { kind: input.initial_message_source ?? 'user' }, content: [{ type: 'text', text: task }] })
+      if (!delegated) {
+        agent.followup({ id: record.inputId, role: 'user', source: { kind: input.initial_message_source ?? 'user' }, content: [{ type: 'text', text: task }] })
+        if (input.bot_main_prompt) recordBotMainPrompt(agent.session, input.bot_main_prompt)
+      }
       await agent.ctx.sessions.flush(agent.session)
       const created = {
         address: { node_id: nodeId, session_id: agent.id },

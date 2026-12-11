@@ -108,11 +108,10 @@ export interface Bot {
   model: string | null
   permission_ceiling: 'plan' | 'default' | 'acceptEdits' | 'bypassPermissions'
   memory_scope: string
-  default: boolean
 }
 
 export interface CreateSessionOptions {
-  /** Run as a bot (`'default'` = the user's assistant). Needs `bots.read`. */
+  /** Run as the bot with this explicit id. Needs `bots.read`. */
   bot?: string
   backendKey?: string
   cwd?: string
@@ -132,7 +131,7 @@ export class KodeExtension {
   listSessions(options?: { owner?: 'self' | 'any'; label?: string }): Promise<Session[]>
   getSession(id: number): Promise<Session>
   serveTools(handlers: Record<string, (args: Record<string, unknown>, session: { id: number; labels: string[]; meta: unknown; parent: number | null }) => unknown>, options?: { signal?: AbortSignal }): Promise<void>
-  listBots(): Promise<{ bots: Bot[]; default_bot: string | null }>
+  listBots(): Promise<{ bots: Bot[] }>
   badge(panel: string, count: number): Promise<{ ok: true }>
   notify(notification: { title: string; body?: string; severity?: 'info' | 'success' | 'warning' | 'error'; panel?: string }): Promise<{ ok: true }>
   publish(name: string, payload?: Record<string, unknown>): Promise<{ topic: string }>

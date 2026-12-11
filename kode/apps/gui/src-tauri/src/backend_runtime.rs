@@ -253,6 +253,10 @@ async fn execute(
         }
         return Err("GUI session is no longer running".into());
     };
+    if kind == "focus" {
+        kode_bridge::focus_local_session(ctx, id)?;
+        return Ok(json!({"accepted":true}));
+    }
     let native_session_id = key
         .rsplit_once(':')
         .and_then(|(_, id)| id.parse::<u64>().ok());

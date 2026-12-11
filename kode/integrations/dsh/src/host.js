@@ -26,6 +26,7 @@ import { installNativeStartupBarrier } from './native-startup.js'
 import { registerSessionReadiness } from './host-admission.js'
 import { reapOrphanAgentGroups } from './managed-agent-process.js'
 import { registerSessionNotifications, registerNotificationSettings } from './session-notifications.js'
+import { sessionMessagePreview } from './session-message-preview.js'
 import { installSessionCleanup } from './session-archive.js'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { dismissHandler } from './review-dismiss.js'
@@ -83,6 +84,7 @@ export async function apply(ctx, config = {}) {
   if (!token) throw new Error('kode requires tokenFile or KODE_BRIDGE_TOKEN on the dsh Host')
   const admin = new BackendClient(runtimeConfig.url, token)
   ctx.provide?.('kodeBackend', admin)
+  ctx.inject?.(['sessionProjections'], scope => scope.effect(() => scope.sessionProjections.register(sessionMessagePreview), 'kode.message-preview'))
   ctx.inject?.(['llm', 'sessionTitle', 'agents'], scope => scope.effect(() => installHarnessTitles(scope, admin), 'kode.harness-session-titles'))
   const backend = await connectBackend(admin, runtimeConfig)
   ctx.effect(() => backend.close, 'kode.backend-lifetime')
@@ -170,7 +172,7 @@ export async function apply(ctx, config = {}) {
     webCtx.effect(() => registerReviewStatusApi(webCtx), 'kode.review-status-api')
     webCtx.effect(() => registerModelUsageApi(webCtx, admin, { ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-usage-cache.json') } : {}) }), 'kode.model-usage-api')
     webCtx.effect(() => registerModelQuotaApi(webCtx, admin, { warm: Boolean(runtimeConfig.sharedBackendState), ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-quota-cache.json') } : {}) }), 'kode.model-quota-api')
-    webCtx.effect(() => registerSessionNotifications(webCtx), 'kode.session-notifications')
+    webCtx.effect(() => registerSessionNotifications(webCtx, { backend: admin }), 'kode.session-notifications')
     webCtx.effect(() => registerNotificationSettings(webCtx), 'kode.notification-settings')
     webCtx.effect(() => registerSharedSessionApi(webCtx, admin), 'kode.shared-session-api')
     installSessionCreator(webCtx, admin, node.node_id)

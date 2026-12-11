@@ -1093,8 +1093,7 @@ mod tests {
         }, &ctx).unwrap();
         let bots = hub.store.document("bots").unwrap();
         hub.store.save_document("bots", bots["revision"].as_u64().unwrap(), json!({
-            "bots": [{"id":"bot_pm","name":"PM","backend_key":"tclaude","main_session":{"runtime":"dsh","session_id":"parent"}}],
-            "default_bot": "bot_pm"
+            "bots": [{"id":"bot_pm","name":"PM","backend_key":"tclaude","main_session":{"runtime":"dsh","session_id":"parent"}}]
         })).unwrap();
         for id in ["parent", "child"] {
             hub.store.register(super::super::model::RegisterRequest {

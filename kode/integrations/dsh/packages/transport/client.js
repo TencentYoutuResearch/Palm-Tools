@@ -1650,6 +1650,7 @@ function installInterfacePreferences(ctx, env = globalThis) {
 // packages/transport/notifications.js
 function installSessionNotifications(ctx, transport, env = globalThis) {
   const storageKey = "kode.session-notifications.v1", listeners = /* @__PURE__ */ new Set(), runtimeListeners = /* @__PURE__ */ new Set(), streams = /* @__PURE__ */ new Map(), shown = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Set();
+  const botListeners = /* @__PURE__ */ new Set();
   let preferences = { completed: true, waiting: true };
   try {
     const saved = JSON.parse(env.localStorage?.getItem(storageKey) ?? "{}");
@@ -1667,6 +1668,25 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     shown.get(key)?.close();
     shown.delete(key);
   };
+  const onBotClick = async (host, event) => {
+    const call = async (body) => {
+      const response = await transport.fetch("/api/kode/bots", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body)
+      }, host);
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "\u65E0\u6CD5\u6253\u5F00\u4F19\u4F34\u5BF9\u8BDD\u3002");
+      return result;
+    };
+    const target = await call({ action: "open_for_notification", id: event.bot, notification_id: event.notification_id });
+    if (typeof target.sessionId === "string") {
+      await transport.select(host, { sessionId: target.sessionId, ...target.resume ? { resume: true } : {} });
+    } else if (typeof target.guiSessionId !== "string") {
+      throw new Error("\u627E\u4E0D\u5230\u8FD9\u4E2A\u4F19\u4F34\u7684\u4E3B\u4F1A\u8BDD\u3002");
+    }
+    await call({ action: "mark_notifications_read", id: event.bot });
+  };
   const receive = (host, event) => {
     if (event?.kind === "runtimes-changed") {
       for (const fn of runtimeListeners) try {
@@ -1675,27 +1695,40 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
       }
       return;
     }
-    if (!event || typeof event.sessionId !== "string" || typeof event.key !== "string" || !["completed", "question", "approval", "resolved"].includes(event.kind)) return;
-    const key = `${host}:${event.key}`;
+    if (["bot-notifications-updated", "bot-notifications-snapshot"].includes(event?.kind)) {
+      for (const fn of botListeners) try {
+        fn(host, event);
+      } catch {
+      }
+      return;
+    }
+    const botNotice = event?.kind === "bot-notice";
+    if (botNotice) {
+      if (typeof event.bot !== "string" || typeof event.notification_id !== "string" || typeof event.title !== "string" || typeof event.body !== "string") return;
+      if (host === "local" && env.window?.kodeHost && env.document?.documentElement?.dataset?.kodePlatform === "macos") return;
+    } else if (!event || typeof event.sessionId !== "string" || typeof event.key !== "string" || !["completed", "question", "approval", "resolved"].includes(event.kind)) return;
+    const key = `${host}:${botNotice ? event.notification_id : event.key}`;
     if (event.kind === "resolved") {
       close(key);
       return;
     }
-    const id = `${host}:${event.id}`;
+    const id = botNotice ? key : `${host}:${event.id}`;
     if (seen.has(id)) return;
     seen.add(id);
     if (seen.size > 512) seen.delete(seen.values().next().value);
-    lastEvent = { kind: event.kind, sessionId: event.sessionId, at: Date.now() };
+    lastEvent = { kind: event.kind, sessionId: botNotice ? event.session_id : event.sessionId, at: Date.now() };
     publish();
-    if (!env.kodeDesktop?.notify && env.Notification?.permission !== "granted" || !(event.kind === "completed" ? preferences.completed : preferences.waiting)) return;
+    if (!env.kodeDesktop?.notify && env.Notification?.permission !== "granted" || !botNotice && !(event.kind === "completed" ? preferences.completed : preferences.waiting)) return;
     const label = { completed: "\u672C\u8F6E\u5DF2\u5B8C\u6210", question: "\u7B49\u5F85\u4F60\u56DE\u7B54", approval: "\u7B49\u5F85\u4F60\u6279\u51C6" }[event.kind];
+    const title = botNotice ? event.title : `${label} \xB7 Kode`;
+    const body = botNotice ? event.body : String(event.title ?? "\u672A\u547D\u540D\u4F1A\u8BDD").slice(0, 160);
     let notification;
     if (env.kodeDesktop?.notify) {
       notification = { close() {
         void env.kodeDesktop.notify({ key, close: true }).catch(() => {
         });
       } };
-      void env.kodeDesktop.notify({ key, title: `${label} \xB7 Kode`, body: String(event.title ?? "\u672A\u547D\u540D\u4F1A\u8BDD").slice(0, 160) }).then((result) => {
+      void env.kodeDesktop.notify({ key, title, body }).then((result) => {
         deliveryError = result?.status === "failed";
         publish();
       }).catch(() => {
@@ -1703,7 +1736,7 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
         publish();
       });
     } else try {
-      notification = new env.Notification(`${label} \xB7 Kode`, { body: String(event.title ?? "\u672A\u547D\u540D\u4F1A\u8BDD").slice(0, 160), tag: key });
+      notification = new env.Notification(title, { body, tag: key });
     } catch {
       deliveryError = true;
       publish();
@@ -1720,7 +1753,8 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     notification.onclick = () => {
       env.window.focus();
       close(key);
-      void transport.select(host, { sessionId: event.sessionId }).catch((error) => {
+      const open = botNotice ? onBotClick(host, event) : transport.select(host, { sessionId: event.sessionId });
+      void open.catch((error) => {
         ctx.logger?.warn?.("\u65E0\u6CD5\u6253\u5F00\u901A\u77E5\u4F1A\u8BDD\uFF1A%s", error.message);
       });
     };
@@ -1770,6 +1804,10 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
       runtimeListeners.add(fn);
       return () => runtimeListeners.delete(fn);
     },
+    onBotNotifications: (fn) => {
+      botListeners.add(fn);
+      return () => botListeners.delete(fn);
+    },
     update(patch) {
       for (const key of ["completed", "waiting"]) if (typeof patch[key] === "boolean") preferences[key] = patch[key];
       try {
@@ -1807,6 +1845,7 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     for (const key of shown.keys()) close(key);
     listeners.clear();
     runtimeListeners.clear();
+    botListeners.clear();
   }, "kode.notifications");
   return service;
 }

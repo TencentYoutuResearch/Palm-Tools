@@ -8,20 +8,25 @@ import { markViewInteractive } from './startup-priority.js'
  * permission limit, and records it as the bot's main session.
  */
 import { mkdir, readFile } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { join, normalize } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { admitHostRequest } from './host-admission.js'
 import { installLocal, installSkillHub, localSkills, removeSkill, repairSkillLinks, skillhub, skillRecord, validSlug } from './bot-skills.js'
 import { BotConnectors, CONNECTOR_CATALOG, MCP_APP_CATALOG, connectorsPrompt } from './bot-connectors.js'
 import { BotVoiceStore, DEFAULT_TONE, TONE_PRESETS, normalizeTone, tonePrompt } from './bot-voice.js'
 import { runWeComTool } from './wecom-bridge.js'
+import { readSessionTree, sessionExecution } from './messaging-api.js'
+import { BOT_CONFIG_SYNC_SOURCE, recordBotMainPrompt } from './bot-main-prompt.js'
+import { BackendDocument } from './backend-state.js'
+import { importSavedSession } from './workbench-import.js'
 
 const STORES = new WeakMap()
 
 const BOTS = '/api/v1/messaging/workbench/bots'
 const WATCHES = '/api/v1/messaging/workbench/watches'
 const TASKS = '/api/v1/messaging/workbench/bot-tasks'
-const ROSTER_ACTIONS = ['upsert', 'delete', 'set_default', 'set_root', 'adopt', 'set_quiet_hours']
+const ROSTER_ACTIONS = ['upsert', 'delete', 'set_pinned', 'mark_notifications_read', 'set_root', 'adopt', 'set_quiet_hours']
 // Task board: `task_<action>` is Kode's task action.
 const TASK_ACTIONS = ['task_upsert', 'task_delete', 'task_approve', 'task_reject']
 // 关注 (bot watches): `watch_<action>` is Kode's watch action.
@@ -29,7 +34,7 @@ const WATCH_ACTIONS = ['watch_upsert', 'watch_toggle', 'watch_delete', 'watch_ru
 const TEMPLATES = new URL('../assets/bot-templates.json', import.meta.url)
 const BUILDER_SKILL = new URL('../assets/skills/kode-bot-builder/SKILL.md', import.meta.url)
 // Fields the dsh view adds; the roster stores everything else.
-const VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'workspace', 'home', 'sessions', 'connectors', 'tone', 'tone_note']
+const VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'main_model_mismatch', 'main_workspace_mismatch', 'main_prompt_mismatch', 'workspace', 'home', 'sessions', 'connectors', 'tone', 'tone_note', 'last_active_at', 'last_message_preview', 'notification_unread']
 export const storedBot = bot => Object.fromEntries(Object.entries(bot).filter(([key]) => !VIEW_FIELDS.includes(key)))
 let catalog
 function templateCatalog() {
@@ -39,8 +44,9 @@ function templateCatalog() {
 export async function botTemplates() { return (await templateCatalog()).templates }
 /** Recurring routines (standup, weekly brief, …) a bot can be given. */
 export async function botRoutines() { return (await templateCatalog()).routines ?? [] }
-// dsh sandbox modes. New dsh sessions never start above workspace-write.
+// The owner session creator caps new sessions at workspace-write.
 const MODES = { plan: 'read-only', default: 'workspace-write', acceptEdits: 'workspace-write', bypassPermissions: 'workspace-write' }
+const permissionMode = bot => MODES[bot.permission_ceiling ?? 'default'] ?? 'read-only'
 
 /** The dsh Agent profile that runs `backendKey`, if this Host has one. */
 // The Agents dsh offers: shadowed built-in twins of a desktop-configured
@@ -62,52 +68,106 @@ export function agentFor(runtime, backendKey) {
  *  in the bot's own folder (generated assets, side tasks) or is one of its
  *  watch runs. Each bot sees only its own. */
 function inside(path, folder) { return Boolean(path && folder) && (path === folder || path.startsWith(`${folder.replace(/\/$/, '')}/`)) }
-export function botsView(roster, { runtime, sessions, archived, workspaces, runs = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS }) {
-  const live = new Set(sessions.map(row => row.sessionId))
-  const rowAliases = row => [
+const sameWorkspace = (a, b) => normalize(a).replace(/\/$/, '') === normalize(b).replace(/\/$/, '')
+
+function sessionAliases(runtime, row) {
+  return [
     row.sessionId,
     runtime?.profiles?.binding?.(row.sessionId)?.threadId,
     runtime?.bindings?.get?.(row.sessionId)?.threadId,
     row.nativeThreadId,
     row.sessionUuid,
   ].filter(Boolean)
-  const mainAliasSets = new Map(roster.bots.map(bot => {
-    const mainId = bot.main_session?.session_id
-    const boundThread = mainId ? runtime?.profiles?.binding?.(mainId)?.threadId : null
-    return [
-      bot.id,
-      new Set([
-        ...(roster.main_aliases?.[bot.id] ?? []),
-        ...(mainId ? [mainId] : []),
-        ...(boundThread ? [boundThread] : []),
-      ]),
-    ]
-  }))
-  const adoptedMap = { ...(roster.adopted ?? {}), ...(roster.adopted_aliases ?? {}) }
-  const resolvedMainByBot = new Map()
-  // One owner per session: a main conversation (dsh or bridged tui), one filed
-  // under a bot, then a folder, then a run.
-  const owner = new Map()
+}
+
+function mainAliases(roster, runtime, bot) {
+  const id = bot.main_session?.session_id
+  return [
+    ...(roster?.main_aliases?.[bot.id] ?? []),
+    id,
+    id && runtime?.profiles?.binding?.(id)?.threadId,
+    id && runtime?.bindings?.get?.(id)?.threadId,
+  ].filter(Boolean)
+}
+
+function mainSessions(roster, runtime, sessions, archived) {
+  const aliases = new Map(roster.bots.map(bot => [bot.id, new Set(mainAliases(roster, runtime, bot))]))
+  const owner = new Map(), resolved = new Map()
+  const listed = new Set(sessions.map(row => row.sessionId))
   for (const bot of roster.bots) {
-    if (bot.main_session?.runtime === 'dsh' && bot.main_session.session_id) {
-      const mainId = bot.main_session.session_id
-      owner.set(mainId, bot.id)
-      if (live.has(mainId) && !archived.has(mainId)) {
-        resolvedMainByBot.set(bot.id, mainId)
-      }
-    }
+    const id = bot.main_session?.runtime === 'dsh' && bot.main_session.session_id
+    if (!id) continue
+    owner.set(id, bot.id)
+    if (listed.has(id) && !archived.has(id)) resolved.set(bot.id, id)
   }
   for (const row of sessions) {
     if (owner.has(row.sessionId)) continue
-    const keys = rowAliases(row)
-    const mainBot = roster.bots.find(bot => keys.some(k => mainAliasSets.get(bot.id)?.has(k)))
-    if (mainBot) {
-      owner.set(row.sessionId, mainBot.id)
-      if (!archived.has(row.sessionId) && !row.blank && !resolvedMainByBot.has(mainBot.id)) {
-        resolvedMainByBot.set(mainBot.id, row.sessionId)
-      }
-    }
+    const keys = sessionAliases(runtime, row)
+    const bot = roster.bots.find(bot => keys.some(key => aliases.get(bot.id).has(key)))
+    if (!bot) continue
+    owner.set(row.sessionId, bot.id)
+    if (!row.blank && !archived.has(row.sessionId) && !resolved.has(bot.id)) resolved.set(bot.id, row.sessionId)
   }
+  return { owner, resolved, aliases }
+}
+
+const activityTime = (...timestamps) => timestamps.find(value => Number.isFinite(value) && value > 0) ?? null
+
+function sortSidebar(a, b) {
+  if (a.pinned !== b.pinned) return Number(b.pinned) - Number(a.pinned)
+  if (a.pinned && a.pinned_at !== b.pinned_at) return (b.pinned_at ?? 0) - (a.pinned_at ?? 0)
+  return (b.last_active_at ?? 0) - (a.last_active_at ?? 0)
+}
+
+function configuredModel(bot, runtime, agent) {
+  const model = bot.model || (agent && (runtime.profiles.defaultModelFor?.(agent.id)?.model ?? agent.defaultModel))
+  return model === 'default' ? null : model
+}
+
+function botVoice(bot, voices) {
+  const voice = voices?.[bot.id]
+  return normalizeTone(voice?.tone ?? bot.tone ?? DEFAULT_TONE, voice?.tone_note ?? bot.tone_note ?? '')
+}
+
+function workspaceSkillNote(bot, home, workspace) {
+  return bot.default_cwd && home && workspace && !sameWorkspace(home, workspace)
+    ? '伙伴技能安装在其专属目录（' + home + '），不会自动加载到当前工作区（' + workspace + '）。'
+    : ''
+}
+
+function botPrompt(roster, bot, { voice, connectors = [], workspace }) {
+  const effective = roster.effective_prompts?.[bot.id]
+  const usesLocalDocs = (roster.prompt_documents?.voice === false && (voice?.tone !== DEFAULT_TONE || voice?.tone_note))
+    || (roster.prompt_documents?.connectors === false && connectors.some(row => row.enabled !== false))
+  const parts = typeof effective === 'string' && effective.trim() && !usesLocalDocs ? [effective] : [
+    roster.persona_prompts?.[bot.id] || [bot.name, bot.persona].filter(Boolean).join('\n'),
+    bot.tagline && ('伙伴定位：' + bot.tagline),
+    tonePrompt(voice?.tone ?? bot.tone ?? DEFAULT_TONE, voice?.tone_note ?? bot.tone_note ?? ''),
+    connectorsPrompt(connectors, bot.name),
+    roster.orchestration_prompt,
+  ]
+  return [...parts, workspaceSkillNote(bot, roster.homes?.[bot.id], workspace)].filter(Boolean).join('\n\n')
+}
+
+async function botPromptSettings(roster, bot, voiceStore, connectorsStore) {
+  const hasEffective = Boolean(roster.effective_prompts?.[bot.id])
+  const [voices, rawConnectors] = await Promise.all([
+    !hasEffective || roster.prompt_documents?.voice === false ? voiceStore.readAll() : {},
+    connectorsStore.readAll(),
+  ])
+  const connectors = rawConnectors.filter(row => row.bot_id === bot.id).map(row => connectorsStore.publicView(row, bot.name))
+  return { voice: botVoice(bot, voices), connectors }
+}
+
+function promptHash(prompt) {
+  return createHash('sha256').update(prompt).digest('hex')
+}
+
+export function botsView(roster, { runtime, sessions, archived, workspaces, runs = [], sessionLinks = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS }) {
+  const rowAliases = row => sessionAliases(runtime, row)
+  const rowsById = new Map(sessions.map(row => [row.sessionId, row]))
+  const adoptedMap = { ...(roster.adopted ?? {}), ...(roster.adopted_aliases ?? {}) }
+  const { owner, resolved, aliases } = mainSessions(roster, runtime, sessions, archived)
   const known = new Set(roster.bots.map(bot => bot.id))
   for (const [session, bot] of Object.entries(adoptedMap)) if (known.has(bot) && !owner.has(session)) owner.set(session, bot)
   for (const row of sessions) {
@@ -116,25 +176,97 @@ export function botsView(roster, { runtime, sessions, archived, workspaces, runs
     if (adoptedBot) owner.set(row.sessionId, adoptedBot)
   }
   for (const row of sessions) for (const bot of roster.bots) if (!owner.has(row.sessionId) && inside(row.cwd, roster.homes?.[bot.id])) owner.set(row.sessionId, bot.id)
-  for (const run of runs) if (run.session_uuid && !owner.has(run.session_uuid)) owner.set(run.session_uuid, run.bot)
+  for (const run of runs) if (run.session_uuid && known.has(run.bot) && !owner.has(run.session_uuid)) owner.set(run.session_uuid, run.bot)
+  // Links may name GUI/native aliases and reach grandchildren even when
+  // an intermediate session is missing from the local DSH directory.
+  const ownerByAlias = new Map(owner)
+  for (const [botId, keys] of aliases) {
+    for (const key of keys) if (!ownerByAlias.has(key)) ownerByAlias.set(key, botId)
+  }
+  const registerAliases = (row, botId) => {
+    const added = []
+    for (const key of rowAliases(row)) {
+      if (ownerByAlias.has(key)) continue
+      ownerByAlias.set(key, botId)
+      added.push([key, botId])
+    }
+    return added
+  }
+  for (const row of sessions) {
+    const botId = owner.get(row.sessionId)
+    if (botId) registerAliases(row, botId)
+  }
+  const children = new Map(), linksByChild = new Map()
+  for (const link of sessionLinks) {
+    if (link.child === link.parent) continue
+    if (!children.has(link.parent)) children.set(link.parent, [])
+    children.get(link.parent).push(link.child)
+    const prior = linksByChild.get(link.child)
+    if (!prior || (!link.archived && (prior.archived || link.created > prior.created))) linksByChild.set(link.child, link)
+  }
+  const queue = [...ownerByAlias]
+  for (const [parent, botId] of queue) {
+    for (const child of children.get(parent) ?? []) {
+      if (ownerByAlias.has(child)) {
+        if (ownerByAlias.get(child) === botId && !owner.has(child)) owner.set(child, botId)
+        continue
+      }
+      ownerByAlias.set(child, botId)
+      owner.set(child, botId)
+      queue.push([child, botId])
+      const childRow = rowsById.get(child)
+      if (childRow) queue.push(...registerAliases(childRow, botId))
+    }
+  }
   return {
-    default_bot: roster.default_bot ?? null,
     bots: roster.bots.map(bot => {
-      const main = resolvedMainByBot.get(bot.id) ?? (bot.main_session?.runtime === 'dsh' ? bot.main_session.session_id : null)
+      const mainSessionId = resolved.get(bot.id) ?? null
+      const mainRow = rowsById.get(mainSessionId)
       const agent = agentFor(runtime, bot.backend_key)
-      const mainSessionId = main && live.has(main) && !archived.has(main) ? main : null
-      const boundProfile = mainSessionId && runtime?.profiles.binding?.(mainSessionId)?.profile
       const home = roster.homes?.[bot.id] ?? null
+      const workspace = roster.workspaces?.[bot.id] ?? bot.default_cwd ?? home
       const ran = new Set(runs.filter(run => run.bot === bot.id && run.session_uuid).map(run => run.session_uuid))
-      const isAdoptedRow = row => rowAliases(row).some(k => adoptedMap[k] === bot.id)
-      const owned = sessions
-        .filter(row => !archived.has(row.sessionId) && !row.blank && owner.get(row.sessionId) === bot.id)
-        .map(row => ({ id: row.sessionId, title: row.projections?.values?.title ?? row.title ?? '未命名会话', updated_at: row.updatedAt ?? row.updated_at ?? 0, kind: row.sessionId === main ? 'main' : ran.has(row.sessionId) ? 'watch' : isAdoptedRow(row) ? 'subtask' : 'side', adopted: isAdoptedRow(row) }))
-        .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))
+      const owned = []
+      for (const [id, ownerId] of owner) {
+        if (ownerId !== bot.id) continue
+        const row = rowsById.get(id), link = linksByChild.get(id)
+        if ((!link && (!row || row.blank)) || archived.has(id) || link?.archived) continue
+        const keys = row ? rowAliases(row) : [id]
+        const adopted = keys.some(key => adoptedMap[key] === bot.id)
+        const execution = sessionExecution(row, runtime?.profiles)
+        const kind = id === mainSessionId ? 'main' : keys.some(key => ran.has(key)) ? 'watch' : link?.kind ?? (adopted ? 'subtask' : 'side')
+        owned.push({
+          id, kind, adopted,
+          title: row?.projections?.values?.title ?? row?.title ?? link?.title ?? '未命名会话',
+          updated_at: activityTime(row?.updatedAt, row?.updated_at, link?.updated_at, link?.last_active_at, link?.created) ?? 0,
+          agent: link?.agent ?? execution.agent,
+          model: link?.model ?? execution.model,
+        })
+      }
+      owned.sort((a, b) => b.updated_at - a.updated_at)
       const botConnectors = connectors.filter(row => row.bot_id === bot.id)
-      const voice = normalizeTone(voices?.[bot.id]?.tone ?? bot.tone ?? DEFAULT_TONE, voices?.[bot.id]?.tone_note ?? bot.tone_note ?? '')
-      return { ...bot, workspace: roster.workspaces?.[bot.id] ?? bot.default_cwd ?? null, home, agent: agent?.name ?? null, agent_type: agent?.type ?? null, agent_id: agent?.id ?? null, main_session_id: mainSessionId, main_agent_mismatch: Boolean(agent && boundProfile && boundProfile.id !== agent.id), sessions: owned, connectors: botConnectors, tone: voice.tone, tone_note: voice.tone_note }
-    }),
+      const voice = botVoice(bot, voices)
+      const execution = sessionExecution(mainRow, runtime?.profiles)
+      const expectedModel = configuredModel(bot, runtime, agent)
+      const applied = mainRow?.projections?.values?.kodeBotMainPrompt
+      const projectedPreview = mainRow?.projections?.values?.kodeMessagePreview
+      return {
+        ...bot, workspace, home,
+        pinned: bot.pinned === true, pinned_at: bot.pinned_at ?? null,
+        notification_unread: bot.notification_unread ?? 0,
+        last_active_at: activityTime(mainRow?.updatedAt, mainRow?.updated_at, owned[0]?.updated_at, bot.updated_at),
+        last_message_preview: projectedPreview === undefined ? mainRow?.preview ?? null : projectedPreview,
+        agent: agent?.name ?? null, agent_type: agent?.type ?? null, agent_id: agent?.id ?? null,
+        main_session_id: mainSessionId,
+        main_agent_mismatch: Boolean(agent && execution.profile && execution.profile.id !== agent.id),
+        main_model_mismatch: Boolean(expectedModel && execution.model && execution.model !== expectedModel),
+        main_workspace_mismatch: Boolean(workspace && mainRow?.cwd && !sameWorkspace(workspace, mainRow.cwd)),
+        main_prompt_mismatch: Boolean(mainRow && !mainRow.blank && (
+          applied?.botId !== bot.id || applied.hash !== promptHash(botPrompt(roster, bot, { voice, connectors: botConnectors, workspace: mainRow.cwd ?? workspace }))
+        )),
+        sessions: owned, connectors: botConnectors, ...voice,
+      }
+    }).sort(sortSidebar),
     root: roster.root ?? null,
     default_root: roster.default_root ?? null,
     agents: offered(runtime).map(profile => ({ profile_id: profile.id, name: profile.name, type: profile.type, backend_key: runtime.profiles.sharedState?.desktop_ids?.[profile.id] ?? profile.type })),
@@ -162,7 +294,7 @@ export async function ensureBotHome(ctx, roster, bot) {
 
 /** Start a dsh session as `bot` with `task`, in `workspace` (registered in
  *  dsh on first use). Shared by the 伙伴 page and watch runs. */
-export async function launchBot(ctx, roster, bot, { task, workspace, permission, title, key, voice, connectors = [], includeTone = true, includeConnectors = true, initialMessageSource }) {
+export async function launchBot(ctx, roster, bot, { task, workspace, permission, title, key, voice, connectors, main = false, initialMessageSource }) {
   const runtime = ctx.get('kodeAgents'), creator = ctx.get('kodeSessionCreator'), registry = ctx.get('workspaceRegistry')
   if (!runtime || !creator) throw new Error('dsh 还在启动，请稍后再试')
   const agent = agentFor(runtime, bot.backend_key)
@@ -175,36 +307,72 @@ export async function launchBot(ctx, roster, bot, { task, workspace, permission,
     if (own) await mkdir(workspace, { recursive: true })
     if (!(await registry.resolveByPath?.(workspace))) await registry.create?.(workspace, own ? bot.name : undefined)
   }
-  const styleBlock = includeTone ? tonePrompt(voice?.tone ?? bot.tone ?? DEFAULT_TONE, voice?.tone_note ?? bot.tone_note ?? '') : ''
-  const connectorBlock = includeConnectors ? connectorsPrompt(connectors, bot.name) : ''
-  const parts = [roster.persona_prompts?.[bot.id] ?? '', styleBlock, connectorBlock, task.trim()].filter(Boolean)
+  const prompt = botPrompt(roster, bot, { voice, connectors, workspace })
   return creator.create({
     title: title ?? bot.name,
     // The persona and tone ride on the first message: dsh sessions have no system prompt flag.
-    task: parts.join('\n\n'),
+    task: [prompt, task.trim()].filter(Boolean).join('\n\n'),
     agent: agent.id,
     workspace,
     ...(bot.model ? { model: bot.model } : {}),
     permission,
     idempotency_key: key,
+    ...(main ? { bot_main_prompt: { botId: bot.id, hash: promptHash(prompt) } } : {}),
     ...(initialMessageSource ? { initial_message_source: initialMessageSource } : {}),
   })
 }
 
+async function liveMainRow(ctx, bot, roster, { includeArchived = false } = {}) {
+  const runtime = ctx.get('kodeAgents'), controller = ctx.get('sessionController')
+  if (!mainAliases(roster, runtime, bot).length || !controller) return null
+  const sessions = (await readSessionList(controller))?.items ?? []
+  const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
+  const rosterView = roster ?? { bots: [bot] }
+  const live = mainSessions(rosterView, runtime, sessions, archived).resolved.get(bot.id)
+  const id = live ?? (includeArchived ? mainSessions(rosterView, runtime, sessions, new Set()).resolved.get(bot.id) : null)
+  return sessions.find(row => row.sessionId === id) ?? null
+}
+
 /** The bot's dsh main conversation while it is still listed and not archived. */
 export async function liveMainSession(ctx, bot, roster = null) {
-  if (!bot.main_session?.session_id && !roster?.main_aliases?.[bot.id]?.length) return null
-  const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
-  const sessions = (await ctx.get('sessionController')?.list({}))?.items ?? []
-  if (bot.main_session?.runtime === 'dsh' && bot.main_session.session_id) {
-    const id = bot.main_session.session_id
-    if (!archived.has(id) && sessions.some(row => row.sessionId === id)) return id
+  return (await liveMainRow(ctx, bot, roster))?.sessionId ?? null
+}
+
+/** A notice is routed at click time: /new may have changed the main conversation. */
+async function reopenMainSession(ctx, backend, roster, bot) {
+  const runtime = ctx.get('kodeAgents')
+  const row = await liveMainRow(ctx, bot, roster, { includeArchived: true })
+  const openLocal = sessionId => {
+    const resume = ctx.get('workspaceRegistry')?.archivedSessionIds?.includes(sessionId)
+    return { sessionId, ...(resume ? { resume: true } : {}) }
   }
-  const resolved = botsView(
-    { bots: [bot], main_aliases: roster?.main_aliases ?? {} },
-    { runtime: ctx.get('kodeAgents'), sessions, archived, workspaces: [] },
-  ).bots[0]?.main_session_id
-  return resolved ?? null
+  const aliases = new Set([...mainAliases(roster, runtime, bot), ...(row ? sessionAliases(runtime, row) : [])])
+  const focusGui = async shared => {
+    const result = await backend.call('/api/v1/messaging/runtime/command', {
+      session_id: shared.id, kind: 'focus', payload: {}, request_id: `bot-notification-focus-${randomUUID()}`,
+    })
+    if (!result?.accepted) throw new Error('Kode 未能打开这个伙伴的主会话。')
+    return { guiSessionId: shared.session_uuid ?? shared.runtime_session_id }
+  }
+  const published = await backend.call('/api/v1/messaging/runtime/sessions')
+  const shared = published.sessions?.find(row => row.runtime === 'gui' && row.status !== 'exited'
+    && !row.runtime_saved && (row.owner_alive ?? row.runtime_online)
+    && [row.session_uuid, row.runtime_session_id].some(id => aliases.has(id)))
+  if (shared) return focusGui(shared)
+  if (row) return openLocal(row.sessionId)
+  // Archived native tabs are filtered from the regular workbench catalog.
+  const index = await new BackendDocument(backend, 'session-index').read()
+  const saved = [...(index?.native_sessions ?? []), ...(index?.gui?.tabs ?? [])].find(tab =>
+    (!tab.endpoint_id || tab.endpoint_id.kind === 'local')
+    && tab.session_id && tab.cwd && tab.backend_key
+    && [tab.session_id, tab.dsh_session_id].some(id => aliases.has(id)))
+  if (saved) {
+    const imported = await importSavedSession(ctx, backend, saved)
+    if (imported.sharedSession?.runtime === 'gui') return focusGui(imported.sharedSession)
+    if (imported.sharedSession?.runtime === 'dsh') return openLocal(imported.sharedSession.runtime_session_id)
+    return openLocal(imported.sessionId)
+  }
+  throw new Error('找不到这个伙伴的主会话，未创建新的对话。')
 }
 
 /** Runtime command `bot_run`: Kode's watch dispatcher starts a bot's run. */
@@ -223,13 +391,7 @@ export async function runBotForWatch(ctx, backend, payload, requestId, signal) {
   const stores = STORES.get(backend)
   const voiceStore = stores?.voiceStore ?? new BotVoiceStore(backend)
   const connectorsStore = stores?.connectorsStore ?? new BotConnectors(backend)
-  const [voice, rawConnectors] = await Promise.all([
-    voiceStore.get(bot.id).catch(() => null),
-    connectorsStore.readAll().catch(() => []),
-  ])
-  const connectors = rawConnectors
-    .filter(row => row.bot_id === bot.id)
-    .map(row => connectorsStore.publicView(row, bot.name))
+  const settings = await botPromptSettings(roster, bot, voiceStore, connectorsStore)
   const created = await launchBot(ctx, roster, bot, {
     task: payload.task,
     workspace: payload.workspace || roster.workspaces?.[bot.id],
@@ -237,8 +399,7 @@ export async function runBotForWatch(ctx, backend, payload, requestId, signal) {
     permission: payload.permission === 'plan' ? 'read-only' : 'workspace-write',
     title: payload.title,
     key: `watch-${createHash('sha256').update(requestId).digest('hex').slice(0, 40)}`,
-    voice,
-    connectors,
+    ...settings,
   })
   return created.address.session_id
 }
@@ -249,14 +410,15 @@ const FRESH_MAIN_PROMPT = '用户刚用 /new 为你开了一个新的主对话�
  *  the user like a real teammate (anti-robotic, following the bot's tone
  *  preset), introduces itself and its ready setup, and asks what to tackle
  *  first (without making writes or external sends). */
-export function greetingPrompt(bot, { connectors = [], watches = [], voice = null } = {}) {
+export function greetingPrompt(bot, { connectors = [], watches = [], voice = null, home = null, workspace = null, includeTone = true } = {}) {
   const skills = (bot.skills ?? []).map(row => row.name || row.slug).filter(Boolean)
   const enabledConnectors = connectors.filter(row => row.enabled !== false)
   const scheduled = watches.filter(row => row.bot === bot.id)
-  const styleBlock = tonePrompt(voice?.tone ?? bot.tone ?? DEFAULT_TONE, voice?.tone_note ?? bot.tone_note ?? '')
+  const styleBlock = includeTone ? tonePrompt(voice?.tone ?? bot.tone ?? DEFAULT_TONE, voice?.tone_note ?? bot.tone_note ?? '') : ''
+  const skillNote = workspaceSkillNote(bot, home, workspace)
   const lines = [
     '你刚被用户创建好，这是你们的第一次碰面。',
-    styleBlock,
+    ...(styleBlock ? [styleBlock] : []),
     '',
     '开场打招呼要求：',
     '- 像真人搭档第一天入职走到工位旁打招呼一样，用 **3–5 句自然的口语** 向用户自我介绍并打招呼。',
@@ -269,6 +431,7 @@ export function greetingPrompt(bot, { connectors = [], watches = [], voice = nul
     `- 名字：${bot.name}`,
     ...(bot.tagline ? [`- 定位：${bot.tagline}`] : []),
     ...(skills.length ? [`- 已装技能：${skills.join('、')}`] : []),
+    ...(skillNote ? [skillNote] : []),
     ...(enabledConnectors.length
       ? [`- 已接入连接器：${enabledConnectors.map(c => `${c.name}${c.how_to_ask ? `（${c.how_to_ask}）` : ''}`).join('；')}`]
       : ['- 已接入连接器：暂未接入（后续可随时在「连接器」里加企微、GitHub、Webhook 或官方 MCP 应用）']),
@@ -323,6 +486,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
   })
   if (backend && typeof backend === 'object') STORES.set(backend, { connectorsStore, voiceStore })
   let firstView = true, details = null, detailsPending = null, tracedDetails = false
+  const invalidateDetails = () => { details = detailsPending = null }
   const timed = (stage, operation, started, trace) => {
     const at = performance.now()
     return Promise.resolve(operation).finally(() => {
@@ -336,56 +500,72 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
    *  the session directory, watches and connector documents can all be queued
    *  behind the workbench service's startup IO; they are loaded once in the
    *  background instead of gating the first paint of the partner sidebar. */
-  const readDetails = () => {
-    if (detailsPending) return detailsPending
+  const readDetails = ({ freshSessionList = false } = {}) => {
+    if (!freshSessionList && detailsPending) return detailsPending
     const started = performance.now(), trace = !tracedDetails
     tracedDetails = true
     if (trace) startupTrace('partners details-start')
     const step = (stage, operation) => timed(stage, operation, started, trace)
+    const controller = ctx.get('sessionController')
+    const directoryRead = controller
+      ? (freshSessionList ? controller.list({}) : readSessionList(controller))
+      : Promise.resolve(null)
     // Keep the connector read after pruning, which may update that document.
     const connectorsRead = (async () => {
       const watchData = await backend.call(WATCHES).catch(() => null)
       if (watchData?.watches?.length) await connectorsStore.pruneOrphanWatches(watchData.watches).catch(() => {})
       return { runs: watchData?.runs ?? [], rawConnectors: await connectorsStore.readAll().catch(() => []) }
     })()
-    detailsPending = (async () => {
-      const [sessionPage, connectors, connectorEnv, voices, templates, routines] = await Promise.all([
-        step('session-list', ctx.get('sessionController') ? readSessionList(ctx.get('sessionController')) : undefined),
+    const pending = Promise.all([
+        step('session-list', directoryRead),
+        step('session-tree', readSessionTree(ctx, backend, directoryRead).catch(() => [])),
         step('connectors', connectorsRead),
         step('connector-environment', connectorsStore.environment().catch(() => null)),
-        step('voices', voiceStore.readAll().catch(() => ({}))),
+        step('voices', voiceStore.readAll()),
         step('templates', botTemplates().catch(() => [])),
         step('routines', botRoutines().catch(() => [])),
-      ])
+    ]).then(([sessionPage, sessionLinks, connectors, connectorEnv, voices, templates, routines]) => {
+      if (detailsPending !== pending) return null
       details = {
         sessions: sessionPage?.items ?? [],
+        sessionLinks,
         runs: connectors.runs,
         rawConnectors: connectors.rawConnectors,
         connectorEnv, voices, templates, routines,
       }
       if (trace) startupTrace('partners details-ready', { total_ms: performance.now() - started, sessions: details.sessions.length })
       return details
-    })().catch(error => {
+    }).catch(error => {
       ctx.logger?.warn?.('Kode partners: reading startup details failed: %s', error.message)
       return null
-    }).finally(() => { detailsPending = null })
-    return detailsPending
+    }).finally(() => { if (detailsPending === pending) detailsPending = null })
+    detailsPending = pending
+    return pending
   }
-  const view = async (roster, { waitForDetails = true } = {}) => {
+  const view = async (roster, { waitForDetails = true, afterWrite = false } = {}) => {
     const started = performance.now(), trace = firstView
     firstView = false
     if (trace) startupTrace('partners view-start')
     const resolvedRoster = await timed('roster', roster ?? backend.call(BOTS), started, trace)
-    const pending = readDetails()
+    const pending = readDetails({ freshSessionList: afterWrite })
     // Mutations want the complete view back, but must not hang on a cold read.
-    if (waitForDetails) await Promise.race([pending, new Promise(resolve => setTimeout(resolve, 1500))])
+    if (waitForDetails) {
+      const timer = new AbortController()
+      try { await Promise.race([pending, delay(1500, null, { signal: timer.signal })]) }
+      finally { timer.abort() }
+    }
     const snapshot = details ?? {}
     const botNames = new Map(resolvedRoster.bots.map(row => [row.id, row.name]))
     const connectors = (snapshot.rawConnectors ?? []).map(row => connectorsStore.publicView(row, botNames.get(row.bot_id) ?? '伙伴'))
     const registry = ctx.get('workspaceRegistry')
     const result = botsView(resolvedRoster, {
       runtime: ctx.get('kodeAgents'),
-      sessions: snapshot.sessions ?? [],
+      sessions: (snapshot.sessions ?? []).map(row => {
+        if (row.projections?.values?.kodeMessagePreview !== undefined) return row
+        const published = ctx.get('kodeRuntimeBridge')?.known?.get(row.sessionId)
+        return published?.preview ? { ...row, preview: published.preview } : row
+      }),
+      sessionLinks: snapshot.sessionLinks ?? [],
       archived: new Set(registry?.archivedSessionIds ?? []),
       workspaces: registry?.list() ?? [],
       runs: snapshot.runs ?? [],
@@ -400,6 +580,10 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     if (trace) startupTrace('partners view-ready', { bots: result.bots.length, total_ms: performance.now() - started })
     markViewInteractive()
     return result
+  }
+  const viewAfterWrite = () => {
+    invalidateDetails()
+    return view(undefined, { afterWrite: true })
   }
   const botById = async id => {
     const roster = await backend.call(BOTS), bot = roster.bots.find(row => row.id === id)
@@ -475,33 +659,114 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     })
     return { sessionId: created.address.session_id }
   }
-  const homes = async (only) => {
+  const mainConfig = async (bot, roster, { nameChanged = false, ceilingChanged = false, selectionChanged = false, injectPrompt = false, expectedSessionId } = {}) => {
+    const row = await liveMainRow(ctx, bot, roster)
+    if (expectedSessionId !== undefined && row?.sessionId !== expectedSessionId) throw new Error('伙伴的主对话已变更，请刷新后重试。')
+    if (!row) {
+      if (injectPrompt) throw new Error('没有可以同步的主对话，请开一个新对话。')
+      return null
+    }
+    const sessionId = row.sessionId
+    const controller = ctx.get('sessionController'), runtime = ctx.get('kodeAgents')
+    const agent = agentFor(runtime, bot.backend_key)
+    const liveAgent = ctx.get('agents')?.get?.(sessionId)
+    const execution = sessionExecution(row, runtime?.profiles, liveAgent)
+    const expectedModel = configuredModel(bot, runtime, agent)
+    const wrongAgent = agent && execution.profile && execution.profile.id !== agent.id
+    const wrongModel = expectedModel && execution.model && execution.model !== expectedModel
+    const presets = ctx.get('permissionPresets'), mode = permissionMode(bot)
+    const currentMode = (liveAgent && presets?.current?.(liveAgent.session)) ?? row.projections?.values?.permissions?.currentValue
+    const resolveMain = async () => {
+      const { agent: target, error } = await controller.resolveAgent(sessionId)
+      if (error) throw new Error(error.message)
+      return target
+    }
+    // The roster write can succeed before a runtime write fails. Also repair
+    // observed drift, since a retry may no longer see a changed roster field.
+    if (presets && (ceilingChanged || injectPrompt || currentMode !== mode)) {
+      const target = await resolveMain()
+      if (presets.current?.(target.session) !== mode) presets.set(target.session, mode)
+      await target.ctx.sessions.flush(target.session)
+    }
+    if (nameChanged || (row.projections?.values?.title ?? row.title) !== bot.name) {
+      await controller.rename({ sessionId, title: bot.name })
+    }
+    if (selectionChanged || wrongAgent || wrongModel || (injectPrompt && !execution.profile)) {
+      if (!agent || !runtime.selectConversation) throw new Error('此 Agent 暂不可用，请稍后重试。')
+      await runtime.selectConversation({
+        sessionId, profileId: agent.id, model: bot.model || undefined,
+      }, { allowAgentSwitch: true, resetModel: !bot.model })
+    }
+    if (!injectPrompt) return sessionId
+    const settings = await botPromptSettings(roster, bot, voiceStore, connectorsStore)
+    // Re-resolve in case selecting the profile promoted the session.
+    const target = await resolveMain()
+    const workspace = row.cwd ?? target.session.header.cwd
+    const prompt = botPrompt(roster, bot, { ...settings, workspace })
+    const hash = promptHash(prompt)
+    const projection = target.ctx.sessionProjections?.stateOf?.(target.session, 'kodeBotMainPrompt')
+    const applied = projection ? projection.applied : row.projections?.values?.kodeBotMainPrompt
+    if (applied?.botId !== bot.id || applied.hash !== hash) {
+      const text = [
+        'Kode 已更新这个伙伴的配置。以下配置覆盖之前的角色、口吻和连接器说明；继续保留此前对话与任务。只需简短确认，本轮不要改文件、执行写操作或对外发消息。',
+        prompt,
+      ].join('\n\n')
+      target.followup({
+        id: randomUUID(),
+        role: 'user', source: { kind: BOT_CONFIG_SYNC_SOURCE },
+        content: [{ type: 'text', text }],
+      })
+      recordBotMainPrompt(target.session, { botId: bot.id, hash })
+    }
+    await target.ctx.sessions.flush(target.session)
+    return sessionId
+  }
+  // Serialize profile edits and main-session replacements on this Host.
+  const botChanges = new Map()
+  const withBot = (id, operation) => {
+    if (!id) return operation()
+    const task = (botChanges.get(id)?.catch(() => {}) ?? Promise.resolve()).then(operation)
+    botChanges.set(id, task)
+    return task.finally(() => { if (botChanges.get(id) === task) botChanges.delete(id) })
+  }
+  const saveBot = async input => {
+    const incoming = storedBot(input.bot)
+    const current = incoming.id ? (await backend.call(BOTS)).bots.find(row => row.id === incoming.id) : null
+    const saved = await backend.call(BOTS, { action: 'upsert', bot: incoming })
+    const id = saved.saved_id ?? incoming.id
+    if (!id) throw new Error('伙伴已保存，但 Kode 服务未返回编号，请更新 Kode 后再修改它的配置。')
+    invalidateDetails()
+    // Tighten live permissions before any subsequent voice or workspace IO can fail.
     const roster = await backend.call(BOTS)
-    for (const bot of roster.bots) if (!only || bot.id === only) await ensureBotHome(ctx, roster, bot).catch(() => {})
-    return roster
+    const bot = roster.bots.find(row => row.id === id)
+    if (!bot) throw new Error('这个伙伴已不存在')
+    const nameChanged = Boolean(current && current.name !== bot.name)
+    const ceilingChanged = Boolean(current && current.permission_ceiling !== bot.permission_ceiling)
+    const selectionChanged = Boolean(current && (current.backend_key !== bot.backend_key || (current.model ?? null) !== (bot.model ?? null)))
+    if (current) await mainConfig(bot, roster, { nameChanged, ceilingChanged, selectionChanged })
+    if ('tone' in input.bot || 'tone_note' in input.bot) {
+      await voiceStore.set(id, { tone: input.bot.tone, tone_note: input.bot.tone_note })
+    }
+    if (roster.homes?.[id]) await ensureBotHome(ctx, roster, bot)
+    return { ...await viewAfterWrite(), saved_id: id }
   }
   const start = async input => {
     const roster = await backend.call(BOTS)
     const bot = roster.bots.find(row => row.id === input.id)
     if (!bot) throw new Error('这个伙伴已不存在')
     if (typeof input.message !== 'string' || !input.message.trim()) throw new Error('先写下要对伙伴说的第一句话')
-    const [voice, rawConnectors] = await Promise.all([
-      voiceStore.get(bot.id).catch(() => null),
-      connectorsStore.readAll().catch(() => []),
-    ])
-    const connectors = rawConnectors
-      .filter(row => row.bot_id === bot.id)
-      .map(row => connectorsStore.publicView(row, bot.name))
+    const settings = await botPromptSettings(roster, bot, voiceStore, connectorsStore)
     const created = await launchBot(ctx, roster, bot, {
       task: input.message,
       workspace: input.workspace || roster.workspaces?.[bot.id] || bot.default_cwd,
-      permission: MODES[bot.permission_ceiling] ?? 'read-only',
+      permission: permissionMode(bot),
       key: String(input.idempotency_key ?? '').slice(0, 160) || `bot-${bot.id}-${Date.now()}`,
-      voice,
-      connectors,
+      ...settings,
+      main: true,
     })
     const sessionId = created.address.session_id
     await backend.call(BOTS, { action: 'set_main_session', id: bot.id, session: { runtime: 'dsh', session_id: sessionId } })
+    invalidateDetails()
     return { sessionId }
   }
   const greet = async input => {
@@ -509,36 +774,32 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const bot = roster.bots.find(row => row.id === input.id)
     if (!bot) throw new Error('这个伙伴已不存在')
     // If this bot already has a live non-archived main session and force isn't set, reuse it.
-    const liveId = input.force ? null : await liveMainSession(ctx, bot, roster)
+    const liveId = input.force || input.fresh ? null : await liveMainSession(ctx, bot, roster)
     if (liveId) {
       if (bot.main_session?.runtime !== 'dsh' || bot.main_session?.session_id !== liveId) {
         await backend.call(BOTS, { action: 'set_main_session', id: bot.id, session: { runtime: 'dsh', session_id: liveId } }).catch(() => {})
+        invalidateDetails()
       }
       return { sessionId: liveId, alreadyStarted: true }
     }
-    const [rawConnectors, watchData, voice] = await Promise.all([
-      connectorsStore.readAll().catch(() => []),
-      backend.call(WATCHES).catch(() => null),
-      voiceStore.get(bot.id).catch(() => null),
+    const [settings, watchData] = await Promise.all([
+      botPromptSettings(roster, bot, voiceStore, connectorsStore),
+      input.fresh ? null : backend.call(WATCHES).catch(() => null),
     ])
-    const botConnectors = rawConnectors
-      .filter(row => row.bot_id === bot.id)
-      .map(row => connectorsStore.publicView(row, bot.name))
     // `/new` in the main conversation: the user already knows the bot.
-    const task = input.fresh ? FRESH_MAIN_PROMPT : greetingPrompt(bot, { connectors: botConnectors, watches: watchData?.watches ?? [], voice })
+    const task = input.fresh ? FRESH_MAIN_PROMPT : greetingPrompt(bot, { ...settings, watches: watchData?.watches ?? [], includeTone: false })
     const created = await launchBot(ctx, roster, bot, {
       task,
       workspace: input.workspace || roster.workspaces?.[bot.id] || bot.default_cwd,
-      // Greeting only introduces the bot; read-only prevents accidental side effects.
-      permission: 'read-only',
+      permission: permissionMode(bot),
       key: String(input.idempotency_key ?? '').slice(0, 160) || `bot-greet-${bot.id}-${Date.now()}`,
-      voice,
-      includeTone: false,
-      includeConnectors: false,
+      ...settings,
+      main: true,
       initialMessageSource: 'kode-bootstrap',
     })
     const sessionId = created.address.session_id
     await backend.call(BOTS, { action: 'set_main_session', id: bot.id, session: { runtime: 'dsh', session_id: sessionId } })
+    invalidateDetails()
     return { sessionId }
   }
   const disposeWebhooks = ctx.webServer.register({ kind: 'prefix', path: '/api/kode/bot-webhooks', auth: 'anonymous', handler: async (req, res) => {
@@ -569,86 +830,78 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       const input = JSON.parse(body)
       if (ROSTER_ACTIONS.includes(input?.action)) {
         if (input.action === 'upsert' && input.bot && typeof input.bot === 'object') {
-          const hasVoice = 'tone' in input.bot || 'tone_note' in input.bot
-          const voicePatch = hasVoice ? { tone: input.bot.tone, tone_note: input.bot.tone_note } : null
-          const beforeIds = !input.bot.id && hasVoice
-            ? new Set((await backend.call(BOTS).catch(() => null))?.bots?.map(row => row.id) ?? [])
-            : null
-          if (input.bot.id) {
-            const current = (await backend.call(BOTS)).bots.find(row => row.id === input.bot.id)
-            const main = current?.main_session
-            const changed = current && (current.backend_key !== input.bot.backend_key || (current.model ?? null) !== (input.bot.model ?? null))
-            const runtime = ctx.get('kodeAgents')
-            const agent = agentFor(runtime, input.bot.backend_key)
-            const boundProfile = main?.runtime === 'dsh' && runtime?.profiles.binding?.(main.session_id)?.profile
-            const mismatched = agent && boundProfile && boundProfile.id !== agent.id
-            if ((changed || mismatched) && main?.runtime === 'dsh') {
-              const archived = ctx.get('workspaceRegistry')?.archivedSessionIds ?? []
-              const sessions = (await ctx.get('sessionController')?.list({}))?.items ?? []
-              if (!new Set(archived).has(main.session_id) && sessions.some(row => row.sessionId === main.session_id)) {
-                if (!agent || !runtime.selectConversation) throw new Error('此 Agent 暂不可用，请稍后重新保存。')
-                await runtime.selectConversation({
-                  sessionId: main.session_id,
-                  profileId: agent.id,
-                  model: input.bot.model || undefined,
-                }, { allowAgentSwitch: true, resetModel: !input.bot.model })
-              }
-            }
-          }
-          await backend.call(BOTS, { ...input, bot: storedBot(input.bot) })
-          // Every bot has its own folder from the start.
-          const after = await homes()
-          if (voicePatch) {
-            const targetId = input.bot.id || after.bots.find(row => !beforeIds?.has(row.id))?.id
-            if (targetId) await voiceStore.set(targetId, voicePatch).catch(() => {})
-          }
-          return send(res, 200, await view(after))
+          return send(res, 200, await withBot(input.bot.id, () => saveBot(input)))
         }
-        await backend.call(BOTS, input)
-        if (input.action === 'delete' && input.id) {
-          await connectorsStore.removeForBot(input.id).catch(() => {})
-          await voiceStore.remove(input.id).catch(() => {})
-        }
-        return send(res, 200, await view())
+        return send(res, 200, await withBot(input.id, async () => {
+          await backend.call(BOTS, input)
+          if (input.action === 'mark_notifications_read' || input.action === 'set_pinned') {
+            return view(undefined, { waitForDetails: false })
+          }
+          invalidateDetails()
+          if (input.action === 'delete' && input.id) {
+            await connectorsStore.removeForBot(input.id).catch(() => {})
+            await voiceStore.remove(input.id)
+          }
+          return viewAfterWrite()
+        }))
       }
       if (input?.action === 'home') {
         const roster = await backend.call(BOTS), bot = roster.bots.find(row => row.id === input.id)
         if (!bot) throw new Error('这个伙伴已不存在')
         return send(res, 200, await ensureBotHome(ctx, roster, bot))
       }
-      if (input?.action === 'start') return send(res, 200, await start(input))
-      if (input?.action === 'greet') return send(res, 200, await greet(input))
+      if (input?.action === 'start') return send(res, 200, await withBot(input.id, () => start(input)))
+      if (input?.action === 'greet') return send(res, 200, await withBot(input.id, () => greet(input)))
+      if (input?.action === 'open_for_notification') {
+        return send(res, 200, await withBot(input.id, async () => {
+          const roster = await backend.call(BOTS), bot = roster.bots.find(row => row.id === input.id)
+          if (!bot) throw new Error('这个伙伴已不存在')
+          if (bot.main_session) return reopenMainSession(ctx, backend, roster, bot)
+          const key = typeof input.notification_id === 'string' && input.notification_id.length <= 160
+            ? createHash('sha256').update(input.notification_id).digest('hex') : randomUUID()
+          return greet({ id: bot.id, idempotency_key: `bot-notification-open-${key}` })
+        }))
+      }
+      if (input?.action === 'sync_main') {
+        return send(res, 200, await withBot(input.id, async () => {
+          const roster = await backend.call(BOTS)
+          const bot = roster.bots.find(row => row.id === input.id)
+          if (!bot) throw new Error('这个伙伴已不存在')
+          const sessionId = await mainConfig(bot, roster, { injectPrompt: true, expectedSessionId: input.session_id })
+          return { ...await viewAfterWrite(), sessionId }
+        }))
+      }
       if (input?.action === 'builder') return send(res, 200, await builder(input))
       if (input?.action === 'skill_install') {
         const skipped = await installSkill(input)
-        return send(res, 200, { ...await view(), ...(skipped.length ? { skipped } : {}) })
+        return send(res, 200, { ...await viewAfterWrite(), ...(skipped.length ? { skipped } : {}) })
       }
-      if (input?.action === 'skill_remove') { await dropSkill(input); return send(res, 200, await view()) }
+      if (input?.action === 'skill_remove') { await dropSkill(input); return send(res, 200, await viewAfterWrite()) }
       if (input?.action === 'connector_upsert') {
         const roster = await backend.call(BOTS), bot = roster.bots.find(row => row.id === input.bot_id)
         if (!bot) throw new Error('这个伙伴已不存在')
         const connector = await connectorsStore.upsert(bot, input.connector ?? input)
-        return send(res, 200, { ...await view(), connector })
+        return send(res, 200, { ...await viewAfterWrite(), connector })
       }
       if (input?.action === 'connector_toggle') {
         await connectorsStore.toggle(input.id, input.enabled)
-        return send(res, 200, await view())
+        return send(res, 200, await viewAfterWrite())
       }
       if (input?.action === 'connector_delete') {
         await connectorsStore.remove(input.id)
-        return send(res, 200, await view())
+        return send(res, 200, await viewAfterWrite())
       }
       if (input?.action === 'connector_wecom_members') {
         await connectorsStore.updateWeComMembers(input.id, input)
-        return send(res, 200, await view())
+        return send(res, 200, await viewAfterWrite())
       }
       if (input?.action === 'connector_rotate') {
         const rotated = await connectorsStore.rotateSecret(input.id)
-        return send(res, 200, { ...await view(), connector_id: rotated.id })
+        return send(res, 200, { ...await viewAfterWrite(), connector_id: rotated.id })
       }
       if (input?.action === 'connector_test') {
         const result = await connectorsStore.test(input.id)
-        return send(res, 200, { ...result, ...await view() })
+        return send(res, 200, { ...result, ...await viewAfterWrite() })
       }
       if (TASK_ACTIONS.includes(input?.action)) {
         const { action, ...rest } = input
@@ -657,8 +910,10 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       if (input?.action === 'outbox_send') { await sendDraft(input); return send(res, 200, { sent: true }) }
       if (WATCH_ACTIONS.includes(input?.action)) return send(res, 200, await backend.call(WATCHES, { ...input, action: input.action.slice('watch_'.length) }))
       if (input?.action === 'forget') {
-        await backend.call(BOTS, { action: 'set_main_session', id: input.id, session: null })
-        return send(res, 200, await view())
+        return send(res, 200, await withBot(input.id, async () => {
+          await backend.call(BOTS, { action: 'set_main_session', id: input.id, session: null })
+          return viewAfterWrite()
+        }))
       }
       return send(res, 400, { error: 'Unknown bot action' })
     } catch (error) {

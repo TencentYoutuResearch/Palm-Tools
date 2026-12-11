@@ -84,12 +84,12 @@ export class BackendClient {
     return { contentType, body }
   }
   /**
-   * Opens a node session's live event stream (SSE). The caller owns the
+   * Opens an authorized live event stream (SSE). The caller owns the
    * returned body and cancels it through `signal`; there is no timeout, since
    * an idle stream carries only keep-alive comments.
    */
   async stream(path, signal) {
-    if (!/^\/api\/v1\/nodes\/[^/?#]+\/sessions\/[^/?#]+\/stream$/.test(path)) throw new Error('unsupported backend path')
+    if (path !== '/api/v1/messaging/extensions/ui/stream' && !/^\/api\/v1\/nodes\/[^/?#]+\/sessions\/[^/?#]+\/stream$/.test(path)) throw new Error('unsupported backend path')
     const response = await this.fetch(`${this.url}${path}`, {
       headers: { authorization: `Bearer ${this.token}`, accept: 'text/event-stream' },
       signal, redirect: 'error',

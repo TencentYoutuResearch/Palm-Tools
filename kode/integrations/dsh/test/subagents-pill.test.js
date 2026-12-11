@@ -296,23 +296,23 @@ test('sessionTreeLinks enriches child links with Host agent, catalog, inbox, and
   }
   const links = sessionTreeLinks(doc, {
     controllerItems: [
-      { sessionId: 'dsh-1', running: false, updatedAt: 5000, projections: { values: { title: 'Task A Live', kodeInbox: { q: ['msg'] } } } },
+      { sessionId: 'dsh-1', running: false, updatedAt: 5000, projections: { values: { title: 'Task A Live', kodeInbox: { q: ['msg'] }, modelSelection: { next: { model: 'claude-code' }, lastUsed: { model: 'old' } } } } },
       { sessionId: 'dsh-2', running: false, updatedAt: 6000, projections: { values: { title: 'Task B Live' } } },
     ],
     agents: {
-      get: id => (id === 'dsh-2' ? { status: 'running' } : undefined),
+      get: id => (id === 'dsh-2' ? { status: 'running', model: { current: () => ({ model: 'configured' }) } } : undefined),
     },
     profiles: {
-      binding: id => (id === 'dsh-2' ? { threadId: 'thread-uuid-2' } : undefined),
+      binding: id => (id === 'dsh-2' ? { threadId: 'thread-uuid-2', profile: { type: 'claude' } } : { profile: { name: 'Claude Code', type: 'claude' } }),
     },
     runtimeSessions: [
-      { id: 99, runtime: 'gui', runtime_session_id: 'tui-3', status: 'busy', title: 'TUI Busy' },
+      { id: 99, runtime: 'gui', runtime_session_id: 'tui-3', status: 'busy', title: 'TUI Busy', backend_key: 'codex', model: 'gui-model' },
     ],
   })
   assert.deepEqual(links, [
-    { child: 'dsh-1', parent: 'main-1', kind: 'subtask', title: 'Task A Live', created: 100, status: 'busy', updated_at: 5000 },
-    { child: 'dsh-2', parent: 'main-1', kind: 'subtask', title: 'Task B Live', created: 200, status: 'busy', updated_at: 6000 },
-    { child: 'tui-3', parent: 'main-1', kind: 'helper', title: 'TUI Busy', created: 300, status: 'busy' },
+    { child: 'dsh-1', parent: 'main-1', kind: 'subtask', title: 'Task A Live', agent: 'Claude Code', model: 'claude-code', created: 100, status: 'busy', updated_at: 5000 },
+    { child: 'dsh-2', parent: 'main-1', kind: 'subtask', title: 'Task B Live', agent: 'claude', model: 'configured', created: 200, status: 'busy', updated_at: 6000 },
+    { child: 'tui-3', parent: 'main-1', kind: 'helper', title: 'TUI Busy', agent: 'codex', model: 'gui-model', created: 300, status: 'busy' },
   ])
 })
 
@@ -495,6 +495,6 @@ test('sessionTreeLinks exports the shared child activity and archive projection'
     runtimeSessions: [{ runtime: 'dsh', runtime_session_id: 'dsh-1', child_started_at: 1000, child_last_active_at: 4500,
       child_recent_floor: 2000, child_archived: true }],
   })
-  assert.deepEqual(links, [{ child: 'dsh-1', parent: 'main-1', kind: 'helper', title: 'Trace', created: 100,
+  assert.deepEqual(links, [{ child: 'dsh-1', parent: 'main-1', kind: 'helper', title: 'Trace', agent: null, model: null, created: 100,
     status: 'idle', updated_at: 5000, started_at: 1000, last_active_at: 4500, recent_floor: 2000, archived: true }])
 })

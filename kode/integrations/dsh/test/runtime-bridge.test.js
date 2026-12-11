@@ -289,6 +289,8 @@ test('a rejected directory publication cannot fail a durable create_session', as
   const result = await bridge.execute({ id: 'phone-create', kind: 'create_session', payload: { cwd: tmpdir(), backend_key: 'dsh:worker', publish_empty_session: true } })
   assert.equal(result.id, 101)
   assert.equal(result.runtime_session_id, rows[0].sessionId)
+  assert.equal(result.agent, 'Worker')
+  assert.equal(result.model, 'fixture-model')
   assert.equal(publications.length, 1, 'only the small reservation publish is required')
   assert.equal(publications[0].sessions.length, 1)
   assert.equal(publications[0].sessions[0].dto.status, 'idle')
@@ -732,8 +734,9 @@ test('initial publishSnapshot registers all cold conversations atomically in the
 
 
 test('startup publishes usable metadata and claims commands before bounded cold history replay', async () => {
-  const rows = ['a','b','c','d','e'].map(sessionId => ({ sessionId, title: sessionId, cwd: '/srv/fixture', blank: false, updatedAt: Date.now() }))
-  rows.push({ sessionId: 'unknown-blank', cwd: '/srv/fixture', blank: false, updatedAt: Date.now() })
+  const now = Date.now()
+  const rows = ['a','b','c','d','e'].map((sessionId, index) => ({ sessionId, title: sessionId, cwd: '/srv/fixture', blank: false, updatedAt: now - index }))
+  rows.push({ sessionId: 'unknown-blank', cwd: '/srv/fixture', blank: false, updatedAt: now - rows.length })
   let release, entered, claimed = false
   const gate = new Promise(resolve => { release = resolve }), started = new Promise(resolve => { entered = resolve })
   const reads = [], publications = [], records = new Map()
@@ -958,7 +961,7 @@ test('one failing session publish does not prevent other cold sessions from stam
       list: async () => ({ items: rows }),
       inspect: async id => {
         reads.set(id, (reads.get(id) ?? 0) + 1)
-        return { inheritedEventCount: 0, events: [{ seq: 0, type: 'user/message', data: { id: `u-${id}`, content: [{ type: 'text', text: id }] } }] }
+        return { inheritedEventCount: 0, events: [{ seq: 0, time: 100, type: 'user/message', data: { id: `u-${id}`, source: { kind: 'user' }, content: [{ type: 'text', text: id }] } }] }
       },
     },
     agents: { get: () => undefined },
@@ -994,6 +997,7 @@ test('one failing session publish does not prevent other cold sessions from stam
   await bridge.publish()
   assert.equal(reads.get('bad'), 2)
   assert.equal(reads.get('good'), 1, 'good session stayed stamped despite bad session failing')
+  assert.deepEqual(stored.get('good').preview, { text: 'good', role: 'user', ts: 100 })
 
   // Fresh RuntimeBridge after restart sees persisted cold_stamp on both sessions -> 0 cold reads!
   reads.clear()
@@ -1001,6 +1005,7 @@ test('one failing session publish does not prevent other cold sessions from stam
   await restarted.publish()
   assert.equal(reads.size, 0, 'restarted bridge must skip inspecting unchanged cold sessions')
   assert.equal(restarted.initialPublishDone, true)
+  assert.deepEqual(restarted.known.get('good').preview, { text: 'good', role: 'user', ts: 100 })
   assert.equal(emptyBootPublishes, 1, 'restarted bridge still registers boot_id online with empty publish')
 })
 

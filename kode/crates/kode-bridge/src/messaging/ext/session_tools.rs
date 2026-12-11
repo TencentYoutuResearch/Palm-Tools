@@ -819,6 +819,8 @@ fn exec_sessions_link(hub: &Hub, caller: &CallerCtx, args: &Value) -> Result<Val
         parent_id: caller.runtime_id,
         kind,
         title,
+        agent: args["agent"].as_str(),
+        model: args["model"].as_str(),
     });
     let tree = hub.store.document(crate::messaging::session_tree::DOCUMENT)?;
     Ok(json!({
@@ -1389,7 +1391,7 @@ async fn exec_sessions_create(
         create_payload["reasoning_effort"] = json!(effort);
     }
 
-    let (target_session_id, adopt_key, runtime_public_id, actual_runtime) = if requested_runtime == "dsh" {
+    let (target_session_id, adopt_key, runtime_public_id, actual_runtime, dto) = if requested_runtime == "dsh" {
         if !bridge_ctx.runtimes.available("dsh") {
             return Err(Error(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1423,7 +1425,7 @@ async fn exec_sessions_create(
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        (dsh_sid.clone(), dsh_sid, pub_id, "dsh")
+        (dsh_sid.clone(), dsh_sid, pub_id, "dsh", dto)
     } else if bridge_ctx.runtimes.available("gui") {
         let dto = bridge_ctx
             .runtimes
@@ -1449,7 +1451,7 @@ async fn exec_sessions_create(
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| sid.clone());
-        (sid, adopt_id, Some(pub_id), "gui")
+        (sid, adopt_id, Some(pub_id), "gui", dto)
     } else {
         // Standalone headless kode-bridge fallback (no external GUI/DSH lease).
         let (status, dto) =
@@ -1478,7 +1480,7 @@ async fn exec_sessions_create(
         })?;
         hub.native.lock().insert(sid.clone(), local_id);
         let adopt_id = uuid.map(str::to_owned).unwrap_or_else(|| sid.clone());
-        (sid, adopt_id, None, "gui")
+        (sid, adopt_id, None, "gui", dto)
     };
 
     if let Some(bot_owner) = bot {
@@ -1561,6 +1563,8 @@ async fn exec_sessions_create(
             parent_id: None,
             kind: if task_id.is_some() { "subtask" } else { "helper" },
             title: &title,
+            agent: dto["agent"].as_str().filter(|s| !s.is_empty()).or_else(|| dto["backend_key"].as_str()).or(Some(backend_key.as_str())),
+            model: dto["model"].as_str().filter(|s| !s.is_empty()).or(model.as_deref()),
         },
     );
 

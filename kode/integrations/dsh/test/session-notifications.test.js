@@ -6,12 +6,12 @@ import { registerSessionNotifications, registerNotificationSettings } from '../s
 import { installSessionNotifications } from '../packages/transport/notifications.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
-function host() {
+function host(backend) {
   const ctx = new Context(), agents = new Map(), routes = []
   ctx.provide('agents', { get: id => agents.get(id), roots: () => [...agents.values()].filter(a => !a.child) })
   ctx.provide('webServer', { register: route => { routes.push(route); return () => routes.splice(routes.indexOf(route), 1) } })
   ctx.provide('connection', { admit: req => req.owner ? { peer: { principal: { kind: 'owner' } } } : { rejection: 403 } })
-  const dispose = registerSessionNotifications(ctx, { waitMs: 5 })
+  const dispose = registerSessionNotifications(ctx, { waitMs: 5, backend })
   const agent = { id: 'fixture-session', status: 'running', session: { header: { title: 'Fixture conversation' } }, inbox: { nextTurn: [], nextStep: [] } }
   agents.set(agent.id, agent); agent.session.id = agent.id
   const open = (options = {}) => {
@@ -22,6 +22,49 @@ function host() {
   }
   return { ctx, agent, open, dispose, event: (kind, seq = 1) => ctx.emit('session/event', agent.session, { type: 'turn/end', seq, data: { reason: { kind } } }), idle() { agent.status = 'idle'; ctx.emit('agent/status', { agent, status: 'idle' }) } }
 }
+const botNotice = { kind: 'bot-notice', bot: 'kit', session_id: 'stale-main', notification_id: 'bn_live', title: '伙伴提醒', body: '看一下' }
+
+test('host forwards live partner notifications once and snapshots unread without replaying history', async () => {
+  let incoming, stop
+  const backend = { stream: async (path, signal) => {
+    assert.equal(path, '/api/v1/messaging/extensions/ui/stream')
+    stop = signal
+    return new ReadableStream({ start(controller) { incoming = controller } })
+  } }
+  const h = host(backend), stream = h.open()
+  const encoder = new TextEncoder()
+  const write = (event, fields, parts = false) => {
+    const bytes = encoder.encode(`event: ${event}\ndata: ${JSON.stringify(fields)}\n\n`)
+    if (parts) {
+      const split = bytes.indexOf(229) + 1
+      incoming.enqueue(bytes.subarray(0, split))
+      incoming.enqueue(bytes.subarray(split))
+    } else incoming.enqueue(bytes)
+  }
+  try {
+    h.event('completed'); h.idle()
+    const cursor = stream.rows()[0].id
+    write('bot-notifications-snapshot', { unread_by_bot: { kit: 1 } })
+    write('bot-notifications-updated', { extension: 'kode', bot: 'kit', notification_unread: 2 })
+    const { kind, ...payload } = botNotice
+    write('notify', { extension: 'third-party', ...payload, notification_id: 'spoof' })
+    write('notify', { extension: 'kode', ...payload }, true)
+    write('notify', { extension: 'kode', ...payload })
+    await delay(10)
+    assert.deepEqual(stream.rows().map(row => row.kind), ['completed', 'bot-notifications-snapshot', 'bot-notifications-updated', 'bot-notice'])
+    const { id, key, ...notice } = stream.rows().at(-1)
+    assert.equal(key, botNotice.notification_id)
+    assert.deepEqual(notice, botNotice)
+    assert.deepEqual(h.open().rows(), [{ kind: 'bot-notifications-snapshot', unread_by_bot: { kit: 2 } }])
+    assert.deepEqual(h.open({ headers: { 'last-event-id': cursor } }).rows().map(row => row.kind), ['bot-notice', 'bot-notifications-snapshot'])
+    assert.deepEqual(h.open({ headers: { 'last-event-id': id } }).rows().map(row => row.kind), ['bot-notifications-snapshot'])
+    write('stream.missed', { snapshot: { notification_unread: { rex: 3 } } })
+    write('bot-notifications-updated', { extension: 'kode', bot: 'rex', notification_unread: 0 })
+    await delay(10)
+    assert.deepEqual(h.open().rows(), [{ kind: 'bot-notifications-snapshot', unread_by_bot: {} }])
+  } finally { h.dispose(); incoming.close() }
+  assert.equal(stop.aborted, true)
+})
 test('completion waits for the idle edge, skips queued work, cancellation, errors and child Agents', () => {
   const h = host(), stream = h.open()
   try {
@@ -66,8 +109,10 @@ test('instant answers, cancellation and teardown do not emit spurious wait notif
   await h.ctx.waterfall('user-questions/request', { agent: h.agent, signal: abort.signal }, () => {})
   h.dispose(); await delay(10); assert.equal(stream.rows().length, 0)
 })
-function browser() {
+function browser({ openTarget = { sessionId: 'current-main' }, openError, navigationError, desktop, embedded } = {}) {
   const notifications = [], events = [], effects = [], hooks = new Map(), opened = [], changes = new Set()
+  const actions = []
+  let focusCount = 0
   let current = 'local', focused = false, selected = 'other', saved
   class Notification {
     static permission = 'granted'
@@ -76,13 +121,89 @@ function browser() {
     close() { this.closed = true; this.onclose?.() }
   }
   class EventSource { constructor(path) { this.path = path; events.push(this) } close() { this.closed = true } }
-  const env = { Notification, EventSource, document: { visibilityState: 'visible', hasFocus: () => focused }, window: { focus() {}, addEventListener: (key, fn) => hooks.set(key, fn), removeEventListener: key => hooks.delete(key) }, localStorage: { getItem: () => saved, setItem: (_key, value) => { saved = value } }, setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref(); return timer }, clearTimeout }
+  const env = { Notification, EventSource, kodeDesktop: desktop, document: { documentElement: { dataset: { kodePlatform: embedded } }, visibilityState: 'visible', hasFocus: () => focused }, window: { kodeHost: embedded ? {} : undefined, focus() { focusCount++ }, addEventListener: (key, fn) => hooks.set(key, fn), removeEventListener: key => hooks.delete(key) }, localStorage: { getItem: () => saved, setItem: (_key, value) => { saved = value } }, setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref(); return timer }, clearTimeout }
   const ctx = { get: name => name === 'sessions' ? { list: { getSnapshot: () => ({ byId: { [selected]: { retainedBy: { mainView: 1 } } } }) } } : undefined, provide() {}, effect: fn => effects.push(fn()) }
-  const transport = { get current() { return current }, getSnapshot: () => ({ switching: false }), path: (path, host) => `${host}${path}`, subscribe: fn => { changes.add(fn); return () => changes.delete(fn) }, async select(host, target) { opened.push({ host, ...target }) } }
+  const transport = { get current() { return current }, getSnapshot: () => ({ switching: false }), path: (path, host) => `${host}${path}`, subscribe: fn => { changes.add(fn); return () => changes.delete(fn) },
+    async fetch(path, init, host) {
+      assert.equal(path, '/api/kode/bots')
+      assert.equal(init.method, 'POST')
+      const body = JSON.parse(init.body)
+      actions.push({ host, ...body })
+      if (body.action === 'open_for_notification') return { ok: !openError, json: async () => openError ? { error: openError } : openTarget }
+      actions.push({ opened: opened.length })
+      return { ok: true, json: async () => ({}) }
+    },
+    async select(host, target) { if (navigationError) throw new Error(navigationError); opened.push({ host, ...target }) },
+  }
   const service = installSessionNotifications(ctx, transport, env)
   const send = (patch = {}, stream = 0) => events[stream].onmessage({ data: JSON.stringify({ id: 'event-1', kind: 'completed', sessionId: 's', key: 's:turn1', title: 'My task', ...patch }) })
-  return { env, service, send, events, notifications, opened, dispose: () => effects.forEach(fn => fn()), focus: id => { focused = true; selected = id }, switch(host) { current = host; for (const fn of changes) fn() } }
+  return { env, service, send, events, notifications, opened, actions, get focusCount() { return focusCount }, dispose: () => effects.forEach(fn => fn()), focus: id => { focused = true; selected = id }, switch(host) { current = host; for (const fn of changes) fn() } }
 }
+
+test('Web notice click opens the latest main session on the notifying host, then clears that partner', async () => {
+  const b = browser({ openTarget: { sessionId: 'current-main', resume: true } }), counts = []
+  try {
+    b.service.onBotNotifications((host, event) => counts.push([host, event]))
+    b.switch('remote')
+    const update = { kind: 'bot-notifications-updated', bot: 'kit', notification_unread: 2 }
+    b.send(update, 1)
+    assert.equal(counts[0][0], 'remote')
+    assert.equal(counts[0][1].notification_unread, 2)
+    b.send(botNotice, 1); b.send({ ...botNotice, id: 'replayed' }, 1)
+    assert.equal(b.notifications.length, 1)
+    assert.equal(b.notifications[0].title, botNotice.title)
+    assert.equal(b.notifications[0].options.body, botNotice.body)
+    b.switch('local')
+    b.notifications[0].onclick()
+    await delay(0)
+    assert.equal(b.focusCount, 1)
+    assert.deepEqual(b.opened, [{ host: 'remote', sessionId: 'current-main', resume: true }])
+    assert.deepEqual(b.actions, [
+      { host: 'remote', action: 'open_for_notification', id: 'kit', notification_id: 'bn_live' },
+      { host: 'remote', action: 'mark_notifications_read', id: 'kit' }, { opened: 1 },
+    ])
+  } finally { b.dispose() }
+})
+
+test('partner notices remain unread when open fails; embedded pages leave system banners to Kode', async () => {
+  for (const options of [{ openError: 'Missing session' }, { navigationError: 'Cannot navigate' }]) {
+    const b = browser(options)
+    try {
+      b.send(botNotice)
+      b.notifications[0].onclick()
+      await delay(0)
+      assert.deepEqual(b.actions, [{ host: 'local', action: 'open_for_notification', id: 'kit', notification_id: 'bn_live' }])
+    } finally { b.dispose() }
+  }
+  const embedded = browser({ embedded: 'macos' })
+  try {
+    embedded.send(botNotice)
+    assert.equal(embedded.notifications.length, 0)
+    embedded.send()
+    assert.equal(embedded.notifications.length, 1, 'ordinary completion remains unchanged')
+    embedded.switch('remote')
+    embedded.send(botNotice, 1)
+    assert.equal(embedded.notifications.length, 2, 'the local native feed does not cover remote Hosts')
+  } finally { embedded.dispose() }
+})
+
+test('Electron bot notice uses the native carrier and clears unread after a GUI-owned main session is focused', async () => {
+  const calls = []
+  let nativeClick
+  const b = browser({ openTarget: { guiSessionId: 'gui-main' }, desktop: {
+    async notify(request) { calls.push(request); return { status: 'shown' } },
+    onNotificationClick(listener) { nativeClick = listener },
+  } })
+  try {
+    b.env.Notification.permission = 'denied'
+    b.send(botNotice)
+    assert.deepEqual(calls[0], { key: 'local:bn_live', title: botNotice.title, body: botNotice.body })
+    nativeClick('local:bn_live')
+    await delay(0)
+    assert.deepEqual(b.opened, [], 'GUI ownership stays with the native runtime')
+    assert.deepEqual(b.actions.slice(0, 2).map(call => call.action), ['open_for_notification', 'mark_notifications_read'])
+  } finally { b.dispose() }
+})
 test('browser deduplicates, notifies the visible session, honors preferences and navigates notification clicks', async () => {
   const b = browser()
   try {

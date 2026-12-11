@@ -72,10 +72,21 @@ fn connector_how_to_ask(conn: &Value, bot_name: &str) -> String {
     let cfg = &conn["config"];
     let str_field = |k: &str| cfg[k].as_str().map(str::trim).filter(|s| !s.is_empty());
     match kind {
-        "wecom" => match str_field("chat_id") {
-            Some(chat) => format!("在企业微信会话 {chat} 中发送消息即可触发"),
-            None => "在已监听的企业微信会话中发送消息即可触发".into(),
-        },
+        "wecom" => {
+            if str_field("bot_id").is_some() {
+                return match cfg["allowed_senders"].as_array().map(Vec::len) {
+                    Some(count) if count > 0 => format!("在企微里单聊机器人，或在它所在的群里 @ 它（已允许 {count} 位成员）"),
+                    _ => "在企微里单聊机器人或在群里 @ 它；第一个发消息的人会自动成为允许的成员".into(),
+                };
+            }
+            if str_field("inbound_chat_id").is_some() {
+                return "在绑定的企微单聊或群内 @ 机器人即可触发".into();
+            }
+            match str_field("chat_id") {
+                Some(chat) => format!("在企业微信会话 {chat} 中发送消息即可触发"),
+                None => "在已监听的企业微信会话中发送消息即可触发".into(),
+            }
+        }
         "webhook" => format!(
             "POST /api/kode/bot-webhooks/{}（携带 Bearer 密钥）",
             conn["id"].as_str().unwrap_or_default()
@@ -130,6 +141,22 @@ fn connector_how_to_ask(conn: &Value, bot_name: &str) -> String {
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("bot:{bot_name}"))
         ),
+        "tapd" => {
+            let webhook = cfg["watch_webhook"].as_bool() != Some(false);
+            match str_field("workspace_id") {
+                Some(id) => {
+                    let project = str_field("workspace_name")
+                        .map(|name| format!("{name} ({id})"))
+                        .unwrap_or_else(|| id.to_owned());
+                    let suffix = if webhook { "，或通过专属 Webhook 接收工单变更" } else { "" };
+                    format!("默认关联 TAPD 项目 {project}，可直接调用 tapd_* 工具{suffix}")
+                }
+                None => {
+                    let suffix = if webhook { "，或通过专属 Webhook 触发" } else { "" };
+                    format!("可直接调用本机 tapd_* 工具读写需求与缺陷{suffix}")
+                }
+            }
+        }
         "google" => {
             let services: Vec<&str> = cfg["services"]
                 .as_array()
@@ -218,6 +245,7 @@ pub fn effective_prompt_from_docs(bot: &Bot, voices_doc: &Value, connectors_doc:
     let tone_note = voice_entry.and_then(|v| v["tone_note"].as_str());
     let parts = [
         bot.persona_prompt(),
+        bot.tagline.as_ref().map(|line| format!("伙伴定位：{line}")).unwrap_or_default(),
         tone_prompt(tone, tone_note),
         connectors_prompt(connectors_doc, &bot.id, &bot.name),
         orchestration_prompt().to_owned(),
@@ -388,6 +416,7 @@ mod tests {
     fn effective_prompt_combines_persona_tone_and_active_connectors() {
         let mut bot: Bot = serde_json::from_value(json!({
             "name": "刷掌PM",
+            "tagline": "盯住进度",
             "backend_key": "claude",
             "persona": "负责需求对齐与任务派发。"
         }))
@@ -400,22 +429,39 @@ mod tests {
             "value": {
                 "connectors": [
                     { "id": "c1", "bot_id": "bot_pm", "type": "wecom", "name": "研发群", "enabled": true, "config": { "chat_id": "wr_123" } },
-                    { "id": "c2", "bot_id": "bot_pm", "type": "github", "name": "Disabled", "enabled": false, "config": {} }
+                    { "id": "c2", "bot_id": "bot_pm", "type": "github", "name": "Disabled", "enabled": false, "config": {} },
+                    { "id": "c3", "bot_id": "bot_pm", "type": "wecom", "name": "Long connection", "config": { "bot_id": "private-fixture", "allowed_senders": ["alice", "bob"] } },
+                    { "id": "c4", "bot_id": "bot_pm", "type": "tapd", "name": "Project board", "config": { "workspace_id": "42", "workspace_name": "Core", "watch_webhook": false } }
                 ]
             }
         });
         let prompt = effective_prompt_from_docs(&bot, &voices, &connectors);
         assert!(prompt.contains("负责需求对齐与任务派发。"));
+        assert!(prompt.contains("伙伴定位：盯住进度"));
         assert!(prompt.contains("kode_sessions_create"));
         assert!(prompt.contains("沟通语气与表达风格（干脆利落）"));
         assert!(prompt.contains("结论不超过三行"));
         assert!(prompt.contains("研发群（wecom）"));
         assert!(prompt.contains("wr_123"));
+        assert!(prompt.contains("Long connection（wecom）：在企微里单聊机器人，或在它所在的群里 @ 它（已允许 2 位成员）"));
+        assert!(prompt.contains("Project board（tapd）：默认关联 TAPD 项目 Core (42)，可直接调用 tapd_* 工具"));
+        assert!(!prompt.contains("private-fixture"));
+        assert!(!prompt.contains("接收工单变更"));
         assert!(!prompt.contains("Disabled"));
         assert!(prompt.contains("kode_dispatch_task"));
         assert!(prompt.contains("kode_node_inventory"));
         assert!(prompt.contains("kode_handoff"));
         assert!(prompt.contains("trace_id"));
+    }
+
+    #[test]
+    fn connector_prompt_uses_the_configured_wecom_and_tapd_entry_points() {
+        let wecom = |config| connector_how_to_ask(&json!({"type":"wecom","config":config}), "Kit");
+        assert_eq!(wecom(json!({"bot_id":"robot"})), "在企微里单聊机器人或在群里 @ 它；第一个发消息的人会自动成为允许的成员");
+        assert_eq!(wecom(json!({"inbound_chat_id":"chat"})), "在绑定的企微单聊或群内 @ 机器人即可触发");
+        let tapd = |config| connector_how_to_ask(&json!({"type":"tapd","config":config}), "Kit");
+        assert_eq!(tapd(json!({"workspace_id":"42"})), "默认关联 TAPD 项目 42，可直接调用 tapd_* 工具，或通过专属 Webhook 接收工单变更");
+        assert_eq!(tapd(json!({})), "可直接调用本机 tapd_* 工具读写需求与缺陷，或通过专属 Webhook 触发");
     }
 
     #[test]

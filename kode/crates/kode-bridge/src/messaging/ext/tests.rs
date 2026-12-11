@@ -436,6 +436,42 @@ async fn bots(s: &Server, change: Value) -> Value {
 }
 
 #[tokio::test]
+async fn bot_upsert_identifies_the_saved_bot_and_gui_wake_uses_its_workspace() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let host = host(s.ctx.clone(), recorded.clone());
+    let root = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let root_result = bots(&s, json!({"action":"set_root","root":root.path()})).await;
+    assert!(root_result.get("saved_id").is_none());
+    let first = bots(&s, json!({"action":"upsert","bot":{"name":"Other","backend_key":"claude"}})).await;
+    let created = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let id = created["saved_id"].as_str().unwrap();
+    assert_eq!(created["bots"][1]["id"], id);
+    assert!(created.get("default_bot").is_none());
+    assert_ne!(first["saved_id"], id);
+    let renamed = bots(&s, json!({"action":"upsert","bot":{"id":id,"name":"Kit Updated","backend_key":"claude","default_cwd":work.path()}})).await;
+    assert_eq!(renamed["saved_id"], id);
+    let main = bots(&s, json!({"action":"set_main_session","id":id,"session":{"runtime":"gui","session_id":"unloaded-native-main"}})).await;
+    assert!(main.get("saved_id").is_none());
+
+    assert!(super::attention::post_to_main(&s.hub, id, "Fixture report".into(), "wake-test".into(), None));
+    let payload = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(payload) = recorded.lock().creates.first().cloned() {
+                break payload;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.expect("GUI was asked to wake the unloaded main session");
+    assert_eq!(payload["cwd"], json!(work.path()));
+    assert_eq!(payload["resume_session_uuid"], "unloaded-native-main");
+    assert_eq!(payload["title"], "Kit Updated");
+    assert!(root.path().join(id).is_dir());
+    host.abort();
+}
+
+#[tokio::test]
 async fn bot_sessions_carry_persona_scope_and_ceiling() {
     let s = server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));
@@ -447,30 +483,31 @@ async fn bot_sessions_carry_persona_scope_and_ceiling() {
         client.post(format!("{}/api/ext/v1/sessions", s.url)).bearer_auth(token.to_owned()).json(&body).send()
     };
 
-    let none = create(&token, json!({"bot":"default","idempotency_key":"none"})).await.unwrap();
-    assert_eq!(none.status(), 404, "no default bot until the user creates one");
-
     let default_cwd = tempfile::tempdir().unwrap();
     let default_cwd_str = default_cwd.path().to_str().unwrap().to_owned();
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","persona":"You review code.","backend_key":"claude","permission_ceiling":"default","default_cwd":default_cwd.path()}})).await;
-    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     let rex = bots(&s, json!({"action":"upsert","bot":{"name":"Rex","persona":"You write tests.","backend_key":"codex","permission_ceiling":"plan"}})).await;
-    let rex_id = rex["bots"][1]["id"].as_str().unwrap().to_owned();
-    assert_eq!(rex["default_bot"], kit_id, "the first bot stays the default");
+    let rex_id = rex["saved_id"].as_str().unwrap().to_owned();
+    let old_alias = create(&token, json!({"bot":"default","idempotency_key":"old-alias"})).await.unwrap();
+    assert_eq!(old_alias.status(), 404);
+    assert!(old_alias.text().await.unwrap().contains("explicit bot id"));
 
     let listed: Value = client.get(format!("{}/api/ext/v1/bots", s.url)).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
-    assert_eq!(listed["bots"][0]["default"], true);
+    assert_eq!(listed["bots"][0]["id"], kit_id);
+    assert!(listed.get("default_bot").is_none());
+    assert!(listed["bots"][0].get("default").is_none());
     assert!(listed["bots"][0].get("persona").is_none(), "extensions never read personas");
     let hidden = client.get(format!("{}/api/ext/v1/bots", s.url)).bearer_auth(&blind).send().await.unwrap();
     assert_eq!(hidden.status(), 403);
-    assert_eq!(create(&blind, json!({"bot":"default","idempotency_key":"b"})).await.unwrap().status(), 403);
+    assert_eq!(create(&blind, json!({"bot":kit_id,"idempotency_key":"b"})).await.unwrap().status(), 403);
 
-    let over = create(&token, json!({"bot":"default","permission_mode":"bypassPermissions","idempotency_key":"over"})).await.unwrap();
+    let over = create(&token, json!({"bot":kit_id,"permission_mode":"bypassPermissions","idempotency_key":"over"})).await.unwrap();
     assert_eq!(over.status(), 403, "asking above the ceiling is refused, not lowered");
-    let other_agent = create(&token, json!({"bot":"default","backend_key":"codex","idempotency_key":"agent"})).await.unwrap();
+    let other_agent = create(&token, json!({"bot":kit_id,"backend_key":"codex","idempotency_key":"agent"})).await.unwrap();
     assert_eq!(other_agent.status(), 400);
 
-    let created: Value = create(&token, json!({"bot":"default","initial_input":"Review src/lib.rs","labels":["team:call"],"idempotency_key":"kit-1"}))
+    let created: Value = create(&token, json!({"bot":kit_id,"initial_input":"Review src/lib.rs","labels":["team:call"],"idempotency_key":"kit-1"}))
         .await.unwrap().error_for_status().unwrap().json().await.unwrap();
     let labels = created["session"]["ext"]["labels"].clone();
     assert_eq!(labels, json!(["team:call", format!("bot:{kit_id}")]));
@@ -503,7 +540,7 @@ async fn bot_sessions_carry_persona_scope_and_ceiling() {
     assert!(last.starts_with("<kode-agent-persona") && last.ends_with("\n\nAdd tests"), "Codex gets its persona in the first message: {last}");
 
     bots(&s, json!({"action":"delete","id":kit_id})).await;
-    assert_eq!(create(&token, json!({"bot":"default","idempotency_key":"after-delete"})).await.unwrap().status(), 404);
+    assert_eq!(create(&token, json!({"bot":kit_id,"idempotency_key":"after-delete"})).await.unwrap().status(), 404);
 }
 
 #[tokio::test]
@@ -521,22 +558,14 @@ async fn badges_and_notifications_reach_the_host_feed_with_badge_replay() {
     post(&token, "notify", json!({"title":"@you in #general","body":"please review","panel":"team"})).await.unwrap().error_for_status().unwrap();
     assert_eq!(post(&token, "notify", json!({"title":" "})).await.unwrap().status(), 400);
     let mut text = String::new();
-    let mut messages: Vec<Value> = vec![];
-    let read = async {
-        while messages.len() < 2 {
-            let Some(chunk) = feed.chunk().await.unwrap() else { break };
-            text.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(end) = text.find("\n\n") {
-                let frame: String = text.drain(..end + 2).collect();
-                if let Some(data) = frame.lines().find_map(|l| l.strip_prefix("data: ")) {
-                    messages.push(serde_json::from_str(data).unwrap());
-                }
-            }
-        }
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(5), read).await.expect("feed delivered");
-    assert_eq!(messages[0], json!({"type":"badge","extension":"team","panel":"team","count":3}), "a new follower gets the current badge first");
-    assert_eq!((messages[1]["type"].as_str(), messages[1]["extension"].as_str(), messages[1]["panel"].as_str()), (Some("notify"), Some("team"), Some("team")));
+    let frames = sse_frames(&mut feed, &mut text, 3).await;
+    assert_eq!(frames[0].2, json!({"type":"badge","extension":"team","panel":"team","count":3}), "a new follower gets the current badge first");
+    assert_eq!(frames[1].0, "bot-notifications-snapshot");
+    assert_eq!(frames[1].2["unread_by_bot"], json!({}));
+    let (event, _, notice) = &frames[2];
+    assert_eq!(event, "notify");
+    assert_eq!(notice["extension"], "team");
+    assert_eq!(notice["panel"], "team");
 }
 
 
@@ -637,7 +666,7 @@ async fn published_events_wake_a_bot_without_a_main_conversation_into_a_run_sess
     let client = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","persona":"You triage.","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
-    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
 
     let bad = client
         .post(format!("{}/api/v1/messaging/workbench/watches", s.url))
@@ -734,7 +763,7 @@ async fn a_bot_with_a_main_conversation_takes_every_run_there() {
     let client = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","persona":"You triage.","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
-    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     publish_as(&s.ctx, "gui:main", "claude", "idle", json!([]));
     bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
     let main = s.ctx.runtimes.find("gui", "gui:main").unwrap();
@@ -900,7 +929,7 @@ async fn an_unclaimed_run_message_does_not_hold_the_bots_other_watches() {
     let http = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
-    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     let published: Value = http.post(format!("{}/api/v1/messaging/runtime/publish", s.url)).bearer_auth(ADMIN)
         .json(&json!({"runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":"gui:main","dto":{"title":"Kit","backend_key":"claude","status":"idle","cwd":work.path()},"events":[]}]}))
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
@@ -941,7 +970,7 @@ async fn an_exited_main_conversation_does_not_swallow_a_watch_run() {
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let _host = host(s.ctx.clone(), recorded.clone());
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","permission_ceiling":"default"}})).await;
-    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     publish_as(&s.ctx, "gui:main", "claude", "idle", json!([]));
     let main = s.ctx.runtimes.find("gui", "gui:main").unwrap();
     bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
@@ -967,7 +996,7 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     let http = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
-    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     // Published through the runtime API, the main conversation is a messaging principal.
     let published: Value = http.post(format!("{}/api/v1/messaging/runtime/publish", s.url)).bearer_auth(ADMIN)
         .json(&json!({"runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":"gui:main","dto":{"title":"Kit","backend_key":"claude","status":"idle","cwd":work.path()},"events":[]}]}))
@@ -1003,7 +1032,7 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     // A helper the bot dispatched answers its assignment when its turn ends.
     let credential: Value = http.post(format!("{}/api/v1/messaging/native/{main}/credential", s.url)).bearer_auth(ADMIN).send().await.unwrap().json().await.unwrap();
     let spawned: Value = http.post(format!("{}/api/v1/messaging/session-tools/call", s.url)).bearer_auth(credential["token"].as_str().unwrap())
-        .json(&json!({"name":"kode_sessions_create","arguments":{"title":"调研-构建","task":"Find why CI is slow","idempotency_key":"helper-1","cwd":work.path(),"runtime":"tui"}}))
+        .json(&json!({"name":"kode_sessions_create","arguments":{"title":"调研-构建","task":"Find why CI is slow","idempotency_key":"helper-1","cwd":work.path(),"runtime":"tui","model":"fixture-model"}}))
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     let helper = spawned["target"]["session_id"].as_str().unwrap().to_owned();
     let assignment = spawned["message_id"].as_str().unwrap().to_owned();
@@ -1013,6 +1042,8 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     assert_eq!(tree["value"]["links"][&helper]["parent"], main_principal.as_str(), "{tree}");
     assert_eq!(tree["value"]["links"][&helper]["kind"], "helper");
     assert_eq!(tree["value"]["links"][&helper]["title"], "调研-构建");
+    assert_eq!(tree["value"]["links"][&helper]["agent"], "claude");
+    assert_eq!(tree["value"]["links"][&helper]["model"], "fixture-model");
     let mut snapshots = s.ctx.runtimes.snapshots();
     crate::messaging::project_ctx_sessions(&s.ctx, &mut snapshots);
     let helper_id: u64 = helper.rsplit(':').next().unwrap().parse().unwrap();
@@ -1137,7 +1168,7 @@ async fn file_changes_wake_a_bot_but_its_own_edits_do_not() {
     let _host = host(s.ctx.clone(), recorded.clone());
     let repo = tempfile::tempdir().unwrap();
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","persona":"p","backend_key":"claude","permission_ceiling":"default","default_cwd":std::env::temp_dir()}})).await;
-    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     watches(&s, json!({"action":"upsert","bot":kit_id,"spec":{"name":"Docs","on":{"topic":"fs.changed","match":{"workspace":repo.path(),"paths":"docs/**"}},"do":"Check the docs.","policy":{"coalesce_secs":1}}})).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     std::fs::create_dir_all(repo.path().join("docs")).unwrap();
@@ -1176,7 +1207,7 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let _host = host(s.ctx.clone(), recorded.clone());
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
-    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     publish_as(&s.ctx, "gui:main", "claude", "idle", json!([]));
     bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
     publish_as(&s.ctx, "gui:worker", "claude", "idle", json!([]));
@@ -1230,22 +1261,117 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
 async fn quiet_hours_hold_bot_notifications_and_release_them_as_one() {
     let s = server().await;
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
-    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
+    let rex = bots(&s, json!({"action":"upsert","bot":{"name":"Rex","backend_key":"codex"}})).await;
+    let rex_id = rex["saved_id"].as_str().unwrap();
     use chrono::Timelike;
     let now = chrono::Local::now();
     let start = format!("{:02}:{:02}", (now.hour() + 23) % 24, now.minute());
     let end = format!("{:02}:{:02}", (now.hour() + 1) % 24, now.minute());
     bots(&s, json!({"action":"set_quiet_hours","quiet_hours":{"start":start,"end":end}})).await;
     let mut feed = s.hub.ext.ui.subscribe();
-    super::attention::notify(&s.hub, &kit_id, "Kit 在等你处理".into(), "x", "warning", None);
-    super::attention::notify(&s.hub, &kit_id, "Kit 完成了".into(), "y", "success", None);
-    assert!(feed.try_recv().is_err(), "nothing shows during quiet hours");
+    super::attention::notify(&s.hub, &kit_id, "kit:waiting", "Kit 在等你处理".into(), "x", "warning", None);
+    super::attention::notify(&s.hub, &kit_id, "kit:done", "Kit 完成了".into(), "y", "success", None);
+    super::attention::notify(&s.hub, rex_id, "rex:done", "Rex 完成了".into(), "z", "success", None);
+    for count in [1, 2, 1] {
+        let event = feed.try_recv().unwrap();
+        assert_eq!(event["type"], "bot-notifications-updated");
+        assert_eq!(event["notification_unread"], count);
+    }
+    assert!(feed.try_recv().is_err(), "quiet hours suppress the alert, not the unread count");
+    bots(&s, json!({"action":"mark_notifications_read","id":rex_id})).await;
+    assert_eq!(feed.try_recv().unwrap()["notification_unread"], 0);
     bots(&s, json!({"action":"set_quiet_hours","quiet_hours":null})).await;
     super::attention::release_held(&s.hub);
     let digest = feed.try_recv().expect("one digest after quiet hours");
+    assert_eq!(digest["type"], "notify");
+    assert_eq!(digest["bot"], kit_id);
     assert!(digest["title"].as_str().unwrap().contains("2 条"), "{digest}");
     assert!(digest["body"].as_str().unwrap().contains("Kit 在等你处理"), "{digest}");
+    assert!(!digest["body"].as_str().unwrap().contains("Rex"), "{digest}");
+    super::attention::release_held(&s.hub);
     assert!(feed.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn bot_notice_unread_is_owner_only_and_clears_every_notice_for_that_bot() {
+    let s = server().await;
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let kit = kit["saved_id"].as_str().unwrap();
+    let rex = bots(&s, json!({"action":"upsert","bot":{"name":"Rex","backend_key":"codex"}})).await;
+    let rex = rex["saved_id"].as_str().unwrap();
+    bots(&s, json!({"action":"set_main_session","id":kit,"session":{"runtime":"dsh","session_id":"main"}})).await;
+    let mut feed = s.hub.ext.ui.subscribe();
+    let notify = |bot, key| super::attention::notify(&s.hub, bot, key, "Done".into(), "Details", "success", Some(42));
+    notify(kit, "first");
+    let count = feed.try_recv().unwrap();
+    assert_eq!(count["notification_unread"], 1);
+    assert_eq!(count["bot"], kit);
+    let alert = feed.try_recv().unwrap();
+    assert_eq!(alert["type"], "notify");
+    assert!(alert["notification_id"].as_str().unwrap().starts_with("bn_"));
+    assert_eq!(alert["session_id"], "main", "routes to the main conversation");
+    assert_eq!(alert["source_session_id"], 42);
+    notify(kit, "first");
+    assert!(feed.try_recv().is_err(), "retry does not increment or alert");
+    notify(kit, "second");
+    notify(rex, "first");
+    for _ in 0..4 {
+        feed.try_recv().unwrap();
+    }
+
+    let client = reqwest::Client::new();
+    let path = format!("{}/api/v1/messaging/workbench/bots", s.url);
+    let token = grant(&s, "team", &["ui.notify"]).await;
+    let mark = json!({"action":"mark_notifications_read","id":kit});
+    let rejected = client.post(&path).bearer_auth(token).json(&mark).send().await.unwrap();
+    assert!(matches!(rejected.status().as_u16(), 401 | 403));
+    let roster: Value = client.get(&path).bearer_auth(ADMIN).send().await.unwrap().json().await.unwrap();
+    assert_eq!(roster["bots"][0]["notification_unread"], 2);
+    assert_eq!(roster["bots"][1]["notification_unread"], 1);
+    let updated = bots(&s, mark.clone()).await;
+    assert_eq!(updated["bots"][0]["notification_unread"], 0);
+    assert_eq!(updated["bots"][1]["notification_unread"], 1);
+    let clear = feed.try_recv().unwrap();
+    assert_eq!(clear["type"], "bot-notifications-updated");
+    assert_eq!(clear["bot"], kit);
+    assert_eq!(clear["notification_unread"], 0);
+    bots(&s, mark).await;
+    notify(kit, "first");
+    assert!(feed.try_recv().is_err(), "both operations are idempotent even after read");
+
+    let mut reconnected = client
+        .get(format!("{}/api/v1/messaging/extensions/ui/stream", s.url))
+        .bearer_auth(ADMIN).send().await.unwrap().error_for_status().unwrap();
+    let snapshot = sse_frames(&mut reconnected, &mut String::new(), 1).await;
+    assert_eq!(snapshot[0].0, "bot-notifications-snapshot");
+    assert_eq!(snapshot[0].2["unread_by_bot"], json!({(rex):1}));
+}
+
+#[tokio::test]
+async fn removed_default_bot_alias_is_rejected_by_task_and_watch_apis() {
+    let s = server().await;
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let kit = kit["saved_id"].as_str().unwrap();
+    let client = reqwest::Client::new();
+    let uri = |route| format!("{}/api/v1/messaging/workbench/{route}", s.url);
+    let task: Value = client.post(uri("bot-tasks")).bearer_auth(ADMIN)
+        .json(&json!({"action":"upsert","task":{"bot":kit,"title":"Existing task"}}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let cases = [
+        client.get(uri("bot-tasks?bot=default")),
+        client.get(uri("watches?bot=default")),
+        client.post(uri("bot-tasks")).json(&json!({"action":"upsert","task":{"bot":"default","title":"New task"}})),
+        client.post(uri("bot-tasks")).json(&json!({"action":"upsert","task":{"id":task["task"]["id"],"bot":"default","title":"Existing task"}})),
+        client.post(uri("watches")).json(&json!({"action":"upsert","bot":"default","spec":{"name":"Test","on":{"topic":"schedule","match":{"cron":"0 9 * * *"}},"do":"Check"}})),
+        client.post(uri("watches")).json(&json!({"action":"seen","bot":"default"})),
+    ];
+    for request in cases {
+        let response = request.bearer_auth(ADMIN).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 400);
+        let body: Value = response.json().await.unwrap();
+        assert!(body["error"].as_str().unwrap().contains("explicit bot id"), "{body}");
+    }
 }
 
 #[tokio::test]
@@ -1262,7 +1388,7 @@ async fn tui_bot_sessions_expose_orchestration_tools_dispatch_workers_and_coexis
         json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","permission_ceiling":"acceptEdits"}}),
     )
     .await;
-    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
 
     // Publish a GUI main session and an unrelated GUI session via HTTP so native credentials exist.
     let pub_res: Value = http
@@ -1667,8 +1793,9 @@ async fn ui_feed_business_frames_carry_seq_ts_id_and_event() {
         .error_for_status()
         .unwrap();
     let mut text = String::new();
-    let frames = sse_frames(&mut stream, &mut text, 1).await;
-    let (event, id, data) = &frames[0];
+    let frames = sse_frames(&mut stream, &mut text, 2).await;
+    assert_eq!(frames[0].0, "bot-notifications-snapshot");
+    let (event, id, data) = &frames[1];
     assert_eq!(event, "notify");
     assert_eq!(data["type"], "notify", "legacy data JSON shape is preserved");
     assert_eq!(data["title"], "@you");
@@ -1721,6 +1848,7 @@ async fn ui_stream_reports_broadcast_lag_with_stream_missed_and_snapshot() {
     assert_eq!(snapshot_seq, 1 + 64 * 3);
     assert_eq!(missed.1, Some(snapshot_seq));
     assert_eq!(missed.2["snapshot"]["badges"], json!([{"type":"badge","extension":"team","panel":"team","count":3}]));
+    assert_eq!(missed.2["snapshot"]["notification_unread"], json!({}));
     // Late business frames at or below the snapshot floor are filtered out.
     let more = sse_frames(&mut stream, &mut text, 4).await;
     assert!(more.iter().all(|f| f.0 != "notify" || f.2["seq"].as_u64().unwrap() > snapshot_seq), "{more:?}");
@@ -1740,8 +1868,9 @@ async fn ui_stream_emits_periodic_stream_heartbeat() {
         .error_for_status()
         .unwrap();
     let mut text = String::new();
-    let frames = sse_frames(&mut stream, &mut text, 2).await;
-    for (event, id, data) in frames {
+    let frames = sse_frames(&mut stream, &mut text, 3).await;
+    assert_eq!(frames[0].0, "bot-notifications-snapshot");
+    for (event, id, data) in frames.into_iter().skip(1) {
         assert_eq!(event, kode_protocol::STREAM_HEARTBEAT_EVENT);
         assert!(data["seq"].is_u64());
         assert!(data["ts"].as_u64().unwrap() > 0);
@@ -1819,7 +1948,7 @@ async fn board_changes_emit_bot_board_updated_on_the_bus() {
     let s = server().await;
     let mut bus = s.ctx.bus.subscribe();
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
-    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     let cursor = s.hub.ext.store.latest_seq();
     let (status, body) = tasks(&s, json!({"action":"upsert","task":{"bot":kit_id,"title":"Check the build"}})).await;
     assert!(status.is_success(), "{body}");
@@ -1843,7 +1972,7 @@ async fn board_changes_emit_bot_board_updated_on_the_bus() {
 async fn unified_task_payload_keeps_remote_node_trace_and_dag_state() {
     let s = server().await;
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
-    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
 
     let (status, first) = tasks(&s, json!({"action":"upsert","task":{"bot":kit_id,"title":"Prepare node"}})).await;
     assert!(status.is_success(), "{first}");
@@ -1891,7 +2020,7 @@ async fn unified_task_payload_keeps_remote_node_trace_and_dag_state() {
 async fn step_up_approval_releases_exactly_the_recorded_action() {
     let s = server().await;
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
-    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     let pending = json!({"op":"kode_handoff","node_id":"dev-box","workspace":"/srv/kode","request":{"brief":"continue"}});
     let (status, body) = tasks(&s, json!({
         "action": "upsert",
@@ -1928,8 +2057,9 @@ async fn dsh_created_children_are_linked_in_the_shared_store() {
         "name": "kode_sessions_link",
         "arguments": arguments,
     });
+    let helper_args = json!({"node_id":"ext-test","session_id":"session-helper","title":"Feat-Helper","agent":"Worker","model":"fixture-model"});
     let link: Value = http.post(&url).bearer_auth(ADMIN)
-        .json(&call(json!({"node_id":"ext-test","session_id":"session-helper","title":"Feat-Helper"})))
+        .json(&call(helper_args.clone()))
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(link["kind"], "helper");
     assert_eq!(link["parent"], "session-caller");
@@ -1937,8 +2067,10 @@ async fn dsh_created_children_are_linked_in_the_shared_store() {
     assert_eq!(tree["value"]["links"]["session-helper"]["kind"], "helper", "{tree}");
     assert_eq!(tree["value"]["links"]["session-helper"]["parent"], "session-caller", "{tree}");
     assert_eq!(tree["value"]["links"]["session-helper"]["child_node_id"], Value::Null, "local children need no node id");
+    assert_eq!(tree["value"]["links"]["session-helper"]["agent"], "Worker");
+    assert_eq!(tree["value"]["links"]["session-helper"]["model"], "fixture-model");
     let again: Value = http.post(&url).bearer_auth(ADMIN)
-        .json(&call(json!({"node_id":"ext-test","session_id":"session-helper","title":"Feat-Helper"})))
+        .json(&call(helper_args))
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(again["revision"], tree["revision"], "a retried link writes nothing");
 
@@ -1953,7 +2085,6 @@ async fn dsh_created_children_are_linked_in_the_shared_store() {
     let bots = s.hub.store.document("bots").unwrap();
     s.hub.store.save_document("bots", bots["revision"].as_u64().unwrap(), json!({
         "bots": [{"id":"bot_pm","name":"PM","backend_key":"tclaude","main_session":{"runtime":"dsh","session_id":"session-bot-main"}}],
-        "default_bot": "bot_pm"
     })).unwrap();
     let subtask: Value = http.post(&url).bearer_auth(ADMIN)
         .json(&call(json!({"node_id":"ext-test","session_id":"session-subtask","title":"Feat-Task","kind":"subtask"})))
@@ -1977,7 +2108,7 @@ async fn lifecycle_exits_do_not_notify_watches_but_real_exits_do() {
     let s = server().await;
     let work = tempfile::tempdir().unwrap();
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
-    let kit_id = kit["default_bot"].as_str().unwrap().to_owned();
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     watches(&s, json!({"action":"upsert","bot":kit_id,"spec":{"name":"Endings","on":{"topic":"session.exited"},"do":"Report the ending.","policy":{"coalesce_secs":0,"notify":"never"}}})).await;
     let id = 7u64;
     // `release_processes` → delete_session_with_reason emits this on the bus,
