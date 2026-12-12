@@ -1251,6 +1251,8 @@ async fn quiet_hours_hold_bot_notifications_and_release_them_as_one() {
     let report = feed.try_recv().expect("desktop report");
     assert_eq!(report["bot_id"], kit_id);
     assert_eq!(report["bot_name"], "Kit");
+    assert_eq!(report["bot_agent_type"], "claude");
+    assert!(report["avatar"].is_null());
     assert_eq!(report["body"], "任务完成");
     assert_eq!(report["session_id"], 42);
     assert_eq!(report["desktop_only"], true);

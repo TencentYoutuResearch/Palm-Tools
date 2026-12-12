@@ -1,6 +1,7 @@
 import { get } from 'svelte/store'
 import { marked } from 'marked'
 import { avatarLibrary, findGalleryAvatar, loadAvatarLibrary } from './avatars'
+import { notificationAvatar } from './bot_notification_avatar'
 import { hostBridge } from './host_bridge'
 import type { ExtensionUiMessage } from './ipc'
 
@@ -17,11 +18,10 @@ function summary(text: string): string {
 
 export async function notifyBotOnDesktop(message: Extract<ExtensionUiMessage, { type: 'notify' }>) {
   if (document.hasFocus() || !navigator.platform.startsWith('Mac')) return
-  let avatar = message.avatar ?? null
-  if (avatar && !avatar.startsWith('/') && !avatar.startsWith('data:image/')) {
+  const avatar = await notificationAvatar(message.avatar, message.bot_agent_type, async id => {
     await loadAvatarLibrary()
-    avatar = findGalleryAvatar(get(avatarLibrary), avatar)?.frames[0] ?? null
-  }
+    return findGalleryAvatar(get(avatarLibrary), id)?.frames[0]
+  }, path => hostBridge().invoke<string | null>('bot_notification_svg', { path }))
   if (document.hasFocus()) return
   await hostBridge().invoke('bot_notification', {
     title: message.title || message.bot_name || 'Kode',

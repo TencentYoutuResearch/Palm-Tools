@@ -4,6 +4,7 @@ use std::{collections::HashMap, path::Path};
 
 pub(super) struct Routing {
     roster: bots::Roster,
+    agents: Value,
     parents: HashMap<String, String>,
     sessions: HashMap<String, Value>,
     scopes: HashMap<String, Option<String>>,
@@ -35,6 +36,7 @@ impl Routing {
             .unwrap_or_default();
         let mut routing = Self {
             roster,
+            agents: hub.store.document("agents").unwrap_or_default()["value"].clone(),
             parents: HashMap::new(),
             sessions: HashMap::new(),
             scopes: HashMap::new(),
@@ -278,7 +280,8 @@ impl Routing {
             let bot = self.bot(id);
             return json!({"type":"bot", "bot_id": id,
                 "bot_name": bot.map(|b| b.name.as_str()).unwrap_or(id),
-                "bot_avatar": bot.and_then(|b| b.avatar.as_deref())});
+                "bot_avatar": bot.and_then(|b| b.avatar.as_deref()),
+                "bot_agent_type": bot.and_then(|b| bots::agent_type(&self.agents, &b.backend_key))});
         }
         json!({"type":"project", "project_name": key.strip_prefix("project:")})
     }
@@ -298,6 +301,7 @@ mod tests {
     fn resolves_nested_children_and_normalizes_legacy_scopes() {
         let mut routing = Routing {
             roster: bots::Roster::default(),
+            agents: Value::Null,
             parents: HashMap::from([
                 ("leaf".into(), "child".into()),
                 ("child".into(), "root".into()),

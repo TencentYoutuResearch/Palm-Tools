@@ -120,7 +120,7 @@
 </script>
 
 <span class="avatar-shell" class:compact bind:this={avatarElement}>
-  {#if activeSet && activeSet.frames.length >= 4}
+  {#if activeSet && activeSet.frames.length > 0}
     {@const src = activeSet.frames[frameIndex]}
     {#if src}
       <span class="avatar gallery" class:compact title={activeSet.name} aria-label={label}>

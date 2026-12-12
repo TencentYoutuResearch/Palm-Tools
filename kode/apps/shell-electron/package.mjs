@@ -26,6 +26,7 @@ await cp(join(root, 'target/electron-sidecars', 'specops' + suffix), join(stage,
 await cp(resources, join(stage, 'resources'), { recursive: true })
 await cp(join(root, 'deploy/embed.js'), join(stage, 'embed.js'))
 if (mac) {
+  await cp(join(root, 'target/electron-sidecars/mac-notifications.node'), join(stage, 'bin/mac-notifications.node'))
   await cp(join(root, 'integrations/dsh/assets/desktop/screen-layout'), join(stage, 'bin/screen-layout'))
 }
 
@@ -58,7 +59,7 @@ const packagedResources = mac ? join(app, 'Contents/Resources') : join(app, 'res
 const required = ['app.asar', 'gui/index.html', 'embed.js', ...['kode', 'kode-memory', 'kode-memory-mcp', 'specops'].map(name => 'bin/' + name + suffix),
   'resources/extensions/kode-new-ui/kode-extension.json', 'resources/extensions/kode-new-ui/bin/start.mjs',
   'resources/extensions/kode-new-ui/package.json', 'resources/extensions/kode-new-ui/vendor/kode-dsh.tgz',
-  ...(mac ? ['bin/screen-layout'] : []),
+  ...(mac ? ['bin/screen-layout', 'bin/mac-notifications.node'] : []),
 ]
 for (const path of required) {
   const info = await stat(join(packagedResources, path))
@@ -68,12 +69,12 @@ if (mac) {
   // Electron's upstream ad-hoc signature can be invalid after staging resources.
   // Development builds use ad-hoc signing; release builds use osx-sign above.
   if (!identity) {
-    for (const name of ['kode', 'kode-memory', 'kode-memory-mcp', 'specops', 'screen-layout']) {
+    for (const name of ['kode', 'kode-memory', 'kode-memory-mcp', 'specops', 'screen-layout', 'mac-notifications.node']) {
       execFileSync('codesign', ['--force', '--sign', '-', join(packagedResources, 'bin', name)], { stdio: 'inherit' })
     }
     execFileSync('codesign', ['--force', '--deep', '--sign', '-', app], { stdio: 'inherit' })
   }
-  for (const name of ['kode', 'kode-memory', 'kode-memory-mcp', 'specops', 'screen-layout']) {
+  for (const name of ['kode', 'kode-memory', 'kode-memory-mcp', 'specops', 'screen-layout', 'mac-notifications.node']) {
     execFileSync('codesign', ['--verify', '--strict', join(packagedResources, 'bin', name)], { stdio: 'inherit' })
   }
   execFileSync('codesign', ['--verify', '--deep', '--strict', app], { stdio: 'inherit' })

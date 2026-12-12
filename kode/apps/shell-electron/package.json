@@ -17,6 +17,7 @@
   },
   "devDependencies": {
     "@electron/packager": "20.3.1",
-    "electron": "45.7.0"
+    "electron": "45.7.0",
+    "node-api-headers": "1.9.0"
   }
 }

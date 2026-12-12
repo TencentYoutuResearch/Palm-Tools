@@ -31,9 +31,13 @@ fn emit_notification(hub: &Hub, bot: &str, title: String, body: &str, severity: 
         .and_then(|(_, roster)| roster.bots.into_iter().find(|entry| entry.id == bot));
     let name = profile.as_ref().map_or(bot, |entry| entry.name.as_str());
     let avatar = profile.as_ref().and_then(|entry| entry.avatar.as_deref());
+    let agent_type = profile.as_ref().and_then(|entry| {
+        let agents = hub.store.document("agents").unwrap_or_default();
+        crate::messaging::bots::agent_type(&agents["value"], &entry.backend_key)
+    });
     let note = json!({
         "type":"notify","extension":"kode","title":title,"body":body.chars().take(500).collect::<String>(),
-        "severity":severity,"panel":null,"bot":bot,"bot_id":bot,"bot_name":name,"avatar":avatar,"session_id":session,"desktop_only":desktop_only,
+        "severity":severity,"panel":null,"bot":bot,"bot_id":bot,"bot_name":name,"avatar":avatar,"bot_agent_type":agent_type,"session_id":session,"desktop_only":desktop_only,
     });
     if quiet_now(hub) {
         let mut held = hub.ext.store.state(HELD).ok().flatten().and_then(|v| v.as_array().cloned()).unwrap_or_default();

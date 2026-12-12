@@ -24,15 +24,22 @@ test('prompt prefers the inherited scope and canonicalizes bot homes and worktre
 test('memory subjects render partner artwork and readable project labels', () => {
   const source = readFileSync(new URL('../src/agent-client/memory-page.js', import.meta.url), 'utf8')
   const definitions = source.slice(source.indexOf('  function memorySubjectLabel'), source.indexOf('  async function memoryCall'))
+  const profiles = readFileSync(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
+  const profile = profiles.slice(profiles.indexOf('  function botProfile'), profiles.indexOf('  function useBotAvatarStatus'))
   function AgentAvatar() {}
-  const { label, render, sections } = runInNewContext(`${definitions}\n({label: memorySubjectLabel, render: MemorySubject, sections: memorySections})`, {
+  const { label, render, sections } = runInNewContext(`${profile}
+${definitions}\n({label: memorySubjectLabel, render: MemorySubject, sections: memorySections})`, {
     AgentAvatar, h: (type, props, ...children) => ({ type, props, children }),
   })
-  const subject = { type: 'bot', bot_id: 'bot_amy', bot_name: 'Amy', bot_avatar: 'avatar/amy' }
+  const subject = { type: 'bot', bot_id: 'bot_amy', bot_name: 'Amy', bot_avatar: 'avatar/amy', bot_agent_type: 'codex' }
   const row = render({ subject, scope: 'bot:bot_amy', host: 'local', badge: true })
   assert.equal(row.children[0].type, AgentAvatar)
   assert.match(row.children[0].props.profile.avatar.url, /avatar%2Famy/)
+  assert.equal(row.children[0].props.profile.type, 'codex')
   assert.equal(row.children[1].children[0], 'Amy')
+  const defaultAvatar = render({ subject: { ...subject, bot_avatar: null }, scope: 'bot:bot_amy', host: 'local' })
+  assert.equal(defaultAvatar.children[0].props.profile.type, 'codex')
+  assert.equal(defaultAvatar.children[0].props.profile.avatar, null)
   assert.equal(label({ type: 'project', project_name: 'Kode' }, 'session-123'), 'Kode')
   assert.doesNotMatch(label(null, 'session-123'), /session-/)
   const grouped = sections([

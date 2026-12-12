@@ -8,6 +8,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+/// Resolve presentation from the same desktop profile mapping as DSH.
+pub(super) fn agent_type(agents: &Value, backend: &str) -> Option<String> {
+    let profiles = agents["profiles"].as_array().into_iter().flatten();
+    profiles.clone().find(|profile| {
+        profile["id"].as_str().is_some_and(|id| agents["desktop_ids"][id] == backend)
+    }).or_else(|| profiles.into_iter().find(|profile| profile["type"] == backend))
+        .and_then(|profile| profile["type"].as_str())
+        .or_else(|| {
+            let kind = backend.strip_prefix("builtin-").unwrap_or(backend);
+            matches!(kind, "claude" | "codex" | "cursor" | "codebuddy" | "antigravity").then_some(kind)
+        })
+        .map(str::to_owned)
+}
+
 const DOCUMENT: &str = "bots";
 const MAX_BOTS: usize = 64;
 const MAX_PERSONA_BYTES: usize = 16 * 1024;
