@@ -916,8 +916,9 @@ async fn failed_receiver_reconnects_and_drains_durable_outbox_without_duplicates
     wait_status(&remote, &first.id, Status::Received).await;
     remote.shutdown();
     task.abort();
-    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    let _ = task.await;
     drop(remote);
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
     let queued: Message = send(
         &local,
         &alice.owner_token,

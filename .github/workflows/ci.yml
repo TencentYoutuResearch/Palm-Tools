@@ -83,18 +83,12 @@ jobs:
           & (Join-Path $binDir 'kode.exe') nodes --help | Out-Null
           & (Join-Path $binDir 'kode.exe') sync-server --help | Out-Null
 
-  rust:
-    name: macOS Tauri workspace build and tests
-    timeout-minutes: 90
+  frontend:
+    name: Frontend & DSH
+    timeout-minutes: 45
     runs-on: macos-15
-    defaults:
-      run:
-        working-directory: kode
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: '1.89'
       - uses: pnpm/action-setup@v6
         with:
           version: '11.2.2'
@@ -104,33 +98,15 @@ jobs:
           cache: pnpm
           cache-dependency-path: |
             kode/apps/gui/pnpm-lock.yaml
-            kode/apps/specops/pnpm-lock.yaml
-            kode/apps/specops/frontend/pnpm-lock.yaml
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: kode
-          cache-on-failure: true
-      - name: Build Tauri sidecar binaries
-        run: bash "${GITHUB_WORKSPACE}/kode/apps/gui/build-sidecar.sh"
-      - name: Build GUI frontend
-        run: pnpm install --frozen-lockfile && pnpm build
+      - name: Check, test, and build GUI frontend
+        run: pnpm install --frozen-lockfile && pnpm check && pnpm test && pnpm build
         working-directory: kode/apps/gui
-      - name: Check GUI frontend and run unit tests
-        run: pnpm check
-        working-directory: kode/apps/gui
-      - name: Build SpecOps node bundle
-        # build-sidecar.sh already installed specops dependencies; build the Node CLI/server bundle.
-        run: pnpm build
-        working-directory: kode/apps/specops
-      - name: Build bundled dsh extension
-        # run.sh app ships this in the app; build it on every change so a
-        # broken integration fails here rather than in the release job.
+      - name: Test and build bundled dsh extension
         run: |
           npm ci --ignore-scripts --omit=optional --no-audit --no-fund
           npm test
           npm run build:kode-extension
         working-directory: kode/integrations/dsh
-      - run: cargo test -- --test-threads=1
 
   specops:
     runs-on: macos-15
@@ -199,8 +175,7 @@ jobs:
         run: |
           cargo test --locked -p kode-core --lib pty::tests:: -- --test-threads=1
       - name: Build SpecOps node bundle
-        # kode-engine's SpecOps discovery test resolves the debug Node bundle;
-        # the Tauri rust job builds it before its own cargo test step.
+        # kode-engine's SpecOps discovery test resolves the debug Node bundle.
         if: runner.os == 'macOS'
         working-directory: kode/apps/specops
         run: pnpm install --frozen-lockfile && pnpm -C frontend install --frozen-lockfile && pnpm build

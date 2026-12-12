@@ -112,18 +112,25 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
 
 })
 
-test('partner sidebar rows hide sub-sessions and badge only sessions with a new reply', () => {
+test('partner sidebar rows tuck sub-sessions into a collapsed disclosure and badge only sessions with a new reply', () => {
   const opened = []
   const scope = {
     kodeT, h, useState: value => [value, () => {}], useRef: () => ({ current: null }), useEffect() {},
+    useLinkedSessions: () => [],
     useAvatarLibrary: () => ({}), IconPlusOutlineRegular: 'plus', BotAvatar: 'avatar', botBannerStyle: () => null,
     inboxItems: () => [{ bot: 'b1' }], pendingBadges: {}, PendingBadge: 'pending',
   }
   vm.runInNewContext(between('  function useSessionStatuses(', '  function BotsNavTrailing('), scope)
-  vm.runInNewContext(between('  function BotsNest(', '  function BotModelPicker('), scope)
+  vm.runInNewContext(between('  function botChildSessions(', '  function BotModelPicker('), scope)
   const bot = { id: 'b1', name: 'Kit', main_session_id: 'main', sessions: [{ id: 'main' }, { id: 'w1', kind: 'watch', title: '企业微信' }, { id: 'sub', kind: 'subtask', title: '子任务' }] }
   const render = statuses => scope.BotsNest({ data: { bots: [bot] }, watches: { unseen: { b1: 4 } }, statuses, openSession: id => opened.push(id) })
   const quiet = render(new Map())
+  const childHolder = nodes(quiet).find(node => node.type === scope.SidebarChildSessions)
+  assert.ok(childHolder)
+  const childDisclosure = scope.SidebarChildSessions(childHolder.props)
+  assert.equal(childDisclosure.type, 'details')
+  assert.equal(childDisclosure.props?.className, 'kode-sidebar-child-sessions')
+  assert.ok(!childDisclosure.props?.open)
   assert.equal(nodes(quiet).some(node => node.props?.className?.includes?.('kode-bot-session')), false)
   assert.equal(nodes(quiet).some(node => node.props?.className === 'kode-bot-badge'), false, 'watch activity alone shows no count')
   const badge = nodes(render(new Map([['sub', { completionUnread: true }], ['w1', { completionUnread: true, running: true }]]))).find(node => node.props?.className === 'kode-bot-badge')
@@ -137,11 +144,12 @@ test('the open partner sidebar shows loading, retry, or the first creation actio
   let retries = 0
   const scope = {
     h, useState: value => [value, () => {}], useRef: () => ({ current: null }), useEffect() {},
+    useLinkedSessions: () => [],
     useAvatarLibrary: () => ({}), IconPlusOutlineRegular: 'plus',
     LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar',
     refreshBots: () => { retries++ }, openBotStart: id => starts.push(id),
   }
-  vm.runInNewContext(between('  function BotsNest(', '  function BotModelPicker('), scope)
+  vm.runInNewContext(between('  function botChildSessions(', '  function BotModelPicker('), scope)
   const render = props => scope.BotsNest(props)
   assert.equal(render({ collapsed: true }), null)
   const pending = render({}).children[0]
