@@ -1,0 +1,47 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { runInNewContext } from 'node:vm'
+import { memoryPromptInput, memoryScope } from '../src/memory-prompt.js'
+
+test('prompt prefers the inherited scope and canonicalizes bot homes and worktrees', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'kode-memory-routing-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const primary = join(directory, 'project')
+  const checkout = join(directory, 'project-helper')
+  const gitdir = join(primary, '.git', 'worktrees', 'project-helper')
+  mkdirSync(gitdir, { recursive: true })
+  mkdirSync(checkout)
+  writeFileSync(join(checkout, '.git'), `gitdir: ${gitdir}\n`)
+  writeFileSync(join(gitdir, 'commondir'), '../..\n')
+  assert.equal(memoryScope(checkout), 'project:project')
+  assert.equal(memoryScope(join(directory, 'bot_example', 'subdir')), 'bot:bot_example')
+  assert.match(JSON.stringify(memoryPromptInput({ cwd: checkout, scope: 'bot:bot_example' })), /scope=`bot:bot_example`/)
+})
+
+test('memory subjects render partner artwork and readable project labels', () => {
+  const source = readFileSync(new URL('../src/agent-client/memory-page.js', import.meta.url), 'utf8')
+  const definitions = source.slice(source.indexOf('  function memorySubjectLabel'), source.indexOf('  async function memoryCall'))
+  function AgentAvatar() {}
+  const { label, render, sections } = runInNewContext(`${definitions}\n({label: memorySubjectLabel, render: MemorySubject, sections: memorySections})`, {
+    AgentAvatar, h: (type, props, ...children) => ({ type, props, children }),
+  })
+  const subject = { type: 'bot', bot_id: 'bot_amy', bot_name: 'Amy', bot_avatar: 'avatar/amy' }
+  const row = render({ subject, scope: 'bot:bot_amy', host: 'local', badge: true })
+  assert.equal(row.children[0].type, AgentAvatar)
+  assert.match(row.children[0].props.profile.avatar.url, /avatar%2Famy/)
+  assert.equal(row.children[1].children[0], 'Amy')
+  assert.equal(label({ type: 'project', project_name: 'Kode' }, 'session-123'), 'Kode')
+  assert.doesNotMatch(label(null, 'session-123'), /session-/)
+  const grouped = sections([
+    { id: 'first', subject, scope: 'bot:bot_amy' },
+    { id: 'other', subject: { type: 'project', project_name: 'Kode' }, scope: 'project:Kode' },
+    { id: 'second', subject, scope: 'shared' },
+  ], item => item.id, 'local')
+  assert.equal(grouped[0].props.key, 'group-bot:bot_amy')
+  assert.equal(grouped[1], 'first')
+  assert.equal(grouped[2], 'second')
+  assert.equal(grouped[3].props.key, 'group-project:Kode')
+})

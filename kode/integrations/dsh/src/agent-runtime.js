@@ -588,6 +588,18 @@ export class AgentRuntimeAdapter {
     try { return await this.integrationSettings(AbortSignal.any([signal, AbortSignal.timeout(2500)])) }
     catch (error) { signal.throwIfAborted(); this.ctx.logger?.warn('Kode integration settings unavailable: %s', error.message) }
   }
+  async readMemoryScope(agent, signal) {
+    try {
+      const result = await executeNativeTool(agent.ctx.tools, {
+        callId: randomUUID(), name: 'memory_budget_status', arguments: {}, agent,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
+      })
+      const text = result.content?.find(part => part.type === 'text')?.text
+      if (!result.isError && text) return JSON.parse(text).scope ?? undefined
+    } catch {
+      signal.throwIfAborted()
+    }
+  }
   async *stream(options) {
     this.stop.signal.throwIfAborted()
     const signal = options.signal ? AbortSignal.any([options.signal, this.stop.signal]) : this.stop.signal
@@ -677,7 +689,19 @@ export class AgentRuntimeAdapter {
       const attachments = (agent.ctx.get ? agent.ctx.get('attachments') : agent.ctx.attachments) ?? (this.ctx.get ? this.ctx.get('attachments') : this.ctx.attachments)
       const input = [...history, ...await nativeInput([...context, ...messages], { attachments, codex: profile.type === 'codex' || profile.protocol === 'codex', signal })]
       const useMemoryPrompt = !command && !options.nativeContinuation && hasMemoryTool && settings?.memory_enabled !== false && Boolean(binding.threadId) && binding.memoryPromptThreadId !== binding.threadId
-      const memoryPrompt = useMemoryPrompt && memoryPromptInput({ cwd: agent.session.header.cwd ?? process.cwd(), backend: profile.type || 'dsh', codex })
+      let root = agent.session
+      if (useMemoryPrompt) {
+        const seen = new Set()
+        while (root.header.parentSession && !seen.has(root.header.parentSession)) {
+          seen.add(root.header.parentSession)
+          const parent = this.ctx.sessions?.get?.(root.header.parentSession)
+          if (!parent?.header) break
+          root = parent
+        }
+      }
+      const scope = useMemoryPrompt && tools.some(tool => tool.name === 'memory_budget_status')
+        ? await this.readMemoryScope(agent, signal) : undefined
+      const memoryPrompt = useMemoryPrompt && memoryPromptInput({ cwd: root.header.cwd ?? process.cwd(), scope, backend: profile.type || 'dsh', codex })
       if (memoryPrompt) input.push(memoryPrompt)
       const trigger = useTriggerRule && delegationTriggerInput(settings, { codex })
       // Send through the native protocol only; the DSH transcript retains the original user message.
