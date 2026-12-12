@@ -24,13 +24,9 @@ pub(crate) fn chunk(cwd: &Path, raw: &str, offset: u64) -> Result<Value, (u16, &
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if !matches!(
+    let media = matches!(
         ext.as_str(),
-        "html"
-            | "htm"
-            | "md"
-            | "markdown"
-            | "png"
+        "png"
             | "jpg"
             | "jpeg"
             | "gif"
@@ -45,7 +41,62 @@ pub(crate) fn chunk(cwd: &Path, raw: &str, offset: u64) -> Result<Value, (u16, &
             | "avi"
             | "mkv"
             | "3gp"
-    ) {
+    );
+    if !media
+        && !matches!(
+            ext.as_str(),
+            "html"
+                | "htm"
+                | "md"
+                | "markdown"
+                | "txt"
+                | "log"
+                | "rs"
+                | "dart"
+                | "ts"
+                | "tsx"
+                | "js"
+                | "jsx"
+                | "mjs"
+                | "cjs"
+                | "py"
+                | "rb"
+                | "go"
+                | "java"
+                | "kt"
+                | "swift"
+                | "c"
+                | "h"
+                | "cpp"
+                | "hpp"
+                | "cs"
+                | "sh"
+                | "bash"
+                | "zsh"
+                | "ps1"
+                | "sql"
+                | "css"
+                | "scss"
+                | "xml"
+                | "json"
+                | "jsonl"
+                | "yaml"
+                | "yml"
+                | "toml"
+                | "ini"
+                | "cfg"
+                | "conf"
+                | "csv"
+                | "tsv"
+                | "properties"
+                | "svelte"
+                | "vue"
+        )
+        && !matches!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("Makefile" | "Dockerfile")
+        )
+    {
         return Err((415, "unsupported preview format"));
     }
     if !path.is_file() {
@@ -61,6 +112,25 @@ pub(crate) fn chunk(cwd: &Path, raw: &str, offset: u64) -> Result<Value, (u16, &
     }
     if offset > size {
         return Err((400, "invalid offset"));
+    }
+    if !media {
+        const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
+        if size > MAX_TEXT_BYTES {
+            return Err((413, "document exceeds the 4 MB preview limit"));
+        }
+        let mut document = vec![0; size as usize];
+        file.read_exact(&mut document)
+            .map_err(|_| (409, "file changed during preview"))?;
+        if document.contains(&0) || std::str::from_utf8(&document).is_err() {
+            return Err((415, "preview requires a UTF-8 text file"));
+        }
+        let end = (offset as usize + kode_relay_protocol::IMAGE_CHUNK_BYTES).min(document.len());
+        return Ok(json!({
+            "offset": offset,
+            "size": size,
+            "data": base64::engine::general_purpose::STANDARD.encode(&document[offset as usize..end]),
+            "complete": end == document.len(),
+        }));
     }
     file.seek(SeekFrom::Start(offset))
         .map_err(|_| (400, "invalid offset"))?;
@@ -104,6 +174,20 @@ pub(crate) async fn read(ctx: &super::Ctx, payload: Value) -> (u16, Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_utf8_documents_and_rejects_binary() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["main.rs", "settings.json", "config.yaml", "output.log"] {
+            fs::write(tmp.path().join(name), "你好\n").unwrap();
+            let result = chunk(tmp.path(), name, 0).unwrap();
+            assert_eq!(result["data"], "5L2g5aW9Cg==");
+        }
+        for (name, bytes) in [("nul.txt", [0]), ("invalid.rs", [255]), ("blob.bin", [1])] {
+            fs::write(tmp.path().join(name), bytes).unwrap();
+            assert_eq!(chunk(tmp.path(), name, 0).unwrap_err().0, 415);
+        }
+    }
 
     #[test]
     fn workspace_preview_returns_requested_chunk_and_rejects_escape() {
