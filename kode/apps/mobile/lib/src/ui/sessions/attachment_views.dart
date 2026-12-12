@@ -1,16 +1,20 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:archive/archive_io.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:video_player/video_player.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../protocol/attachments.dart';
 import '../../storage/attachment_previews.dart';
+import 'message_link.dart';
 
 IconData attachmentIcon(AttachmentKind kind) => switch (kind) {
   AttachmentKind.image => Icons.image_outlined,
@@ -233,13 +237,59 @@ void _showRemoteOnly(BuildContext context, AttachmentReference ref) {
   );
 }
 
-/// Opens this phone's copy: images full screen, zip archives as a listing,
-/// anything else as a summary.
+const _textExtensions = {
+  'TXT',
+  'LOG',
+  'RS',
+  'DART',
+  'TS',
+  'TSX',
+  'JS',
+  'JSX',
+  'MJS',
+  'CJS',
+  'PY',
+  'RB',
+  'GO',
+  'JAVA',
+  'KT',
+  'SWIFT',
+  'C',
+  'H',
+  'CPP',
+  'HPP',
+  'CS',
+  'SH',
+  'BASH',
+  'ZSH',
+  'PS1',
+  'SQL',
+  'CSS',
+  'SCSS',
+  'XML',
+  'JSON',
+  'JSONL',
+  'YAML',
+  'YML',
+  'TOML',
+  'INI',
+  'CFG',
+  'CONF',
+  'CSV',
+  'TSV',
+  'PROPERTIES',
+  'SVELTE',
+  'VUE',
+};
+
+/// Opens the local copy using the viewer for its file type.
 Future<void> openLocalAttachment(
   BuildContext context, {
   required String path,
   required String name,
   required int size,
+  bool documentPreview = false,
+  PreviewLines? lines,
 }) async {
   final kind = attachmentKindOf(name);
   if (kind == AttachmentKind.image) {
@@ -247,8 +297,16 @@ Future<void> openLocalAttachment(
     return;
   }
   final ext = _extension(name);
-  if (kind == AttachmentKind.video ||
-      ['HTML', 'HTM', 'MD', 'MARKDOWN'].contains(ext)) {
+  final html = ext == 'HTML' || ext == 'HTM';
+  final markdown = ext == 'MD' || ext == 'MARKDOWN';
+  final video = kind == AttachmentKind.video;
+  if (video ||
+      html ||
+      markdown ||
+      documentPreview ||
+      _textExtensions.contains(ext) ||
+      name == 'Makefile' ||
+      name == 'Dockerfile') {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => Scaffold(
@@ -256,8 +314,10 @@ Future<void> openLocalAttachment(
           body: SafeArea(
             child: _ContentPreview(
               path: path,
-              video: kind == AttachmentKind.video,
-              html: ext == 'HTML' || ext == 'HTM',
+              video: video,
+              html: html && lines == null,
+              markdown: markdown && lines == null,
+              lines: lines,
             ),
           ),
         ),
@@ -300,10 +360,14 @@ class _ContentPreview extends StatefulWidget {
   final String path;
   final bool video;
   final bool html;
+  final bool markdown;
+  final PreviewLines? lines;
   const _ContentPreview({
     required this.path,
     required this.video,
     required this.html,
+    required this.markdown,
+    required this.lines,
   });
 
   @override
@@ -326,9 +390,16 @@ class _ContentPreviewState extends State<_ContentPreview> {
       throw const FormatException('Document exceeds the 4 MB preview limit.');
     }
     final content = await file.readAsString();
+    if (content.contains(String.fromCharCode(0))) {
+      throw const FormatException('Preview requires a UTF-8 text file.');
+    }
     if (widget.html && mounted) {
       final web = _web = WebViewController();
       await web.setJavaScriptMode(JavaScriptMode.disabled);
+      if (web.platform case final AndroidWebViewController android) {
+        await android.setAllowFileAccess(false);
+        await android.setAllowContentAccess(false);
+      }
       await web.setNavigationDelegate(
         NavigationDelegate(
           onNavigationRequest: (request) =>
@@ -391,6 +462,9 @@ class _ContentPreviewState extends State<_ContentPreview> {
         );
       }
       if (_web != null) return WebViewWidget(controller: _web!);
+      if (!widget.markdown) {
+        return TextFilePreview(content: snapshot.data!, lines: widget.lines);
+      }
       return Markdown(
         data: snapshot.data!,
         selectable: true,
@@ -398,6 +472,127 @@ class _ContentPreviewState extends State<_ContentPreview> {
       );
     },
   );
+}
+
+class TextFilePreview extends StatefulWidget {
+  const TextFilePreview({super.key, required this.content, this.lines});
+
+  final String content;
+  final PreviewLines? lines;
+
+  @override
+  State<TextFilePreview> createState() => _TextFilePreviewState();
+}
+
+class _TextFilePreviewState extends State<TextFilePreview> {
+  static const _style = TextStyle(fontFamily: 'monospace', fontSize: 13);
+  late final _rows = widget.content
+      .replaceAll('\r\n', '\n')
+      .replaceAll('\r', '\n')
+      .split('\n');
+  late final _maxColumns = _rows.fold(
+    0,
+    (int width, row) => math.max(width, row.replaceAll('\t', '    ').length),
+  );
+
+  ScrollController? _scroll;
+
+  @override
+  void dispose() {
+    _scroll?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final lines = widget.lines;
+    final rowHeight = MediaQuery.textScalerOf(context).scale(18) + 4;
+    final target = lines?.start ?? 1;
+    final scroll = _scroll ??= ScrollController(
+      initialScrollOffset: target <= _rows.length
+          ? (target - 1) * rowHeight
+          : 0,
+    );
+    return Column(
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            if (lines != null)
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Text(
+                    lines.start > _rows.length
+                        ? 'Line ${lines.start} is outside this file'
+                        : lines.start == lines.end
+                        ? 'Line ${lines.start}'
+                        : 'Lines ${lines.start}–${lines.end}',
+                  ),
+                ),
+              ),
+            TextButton.icon(
+              icon: const Icon(Icons.copy),
+              label: const Text('Copy text'),
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: widget.content));
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Copied file text')),
+                  );
+                }
+              },
+            ),
+          ],
+        ),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final lineWidth =
+                  MediaQuery.textScalerOf(context).scale(13) *
+                      (_maxColumns + _rows.length.toString().length + 2) +
+                  24;
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: SizedBox(
+                  width: math.max(constraints.maxWidth, lineWidth),
+                  height: constraints.maxHeight,
+                  child: ListView.builder(
+                    controller: scroll,
+                    itemExtent: rowHeight,
+                    itemCount: _rows.length,
+                    itemBuilder: (context, index) {
+                      final number = index + 1;
+                      final highlight =
+                          lines != null &&
+                          number >= lines.start &&
+                          number <= lines.end;
+                      return ColoredBox(
+                        color: highlight
+                            ? theme.colorScheme.secondaryContainer
+                            : Colors.transparent,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Text(
+                            '${number.toString().padLeft(_rows.length.toString().length)}  '
+                            '${_rows[index].replaceAll('\t', '    ')}',
+                            style: _style,
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class _FileHeader extends StatelessWidget {

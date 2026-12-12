@@ -24,7 +24,9 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../../api/api_client.dart';
 import '../../protocol/attachments.dart';
 import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
@@ -35,6 +37,7 @@ import 'session_images_view.dart';
 import 'backend_identity.dart';
 import 'session_appearance.dart';
 import 'composer_attachments.dart';
+import 'message_link.dart';
 import 'message_markdown.dart';
 import 'speech_dictation.dart';
 import 'speech_locale.dart';
@@ -1482,22 +1485,32 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     }
   }
 
-  Future<void> _previewFile(String raw) async {
+  Future<void> _openMessageLink(String raw) async {
     final id = widget.sessionId;
-    final api = ref.read(apiClientProvider);
-    if (api == null) return;
     Directory? directory;
     try {
-      var path = raw;
-      if (raw.startsWith('file:///')) {
-        path = Uri.parse(raw).toFilePath();
-      } else if (!RegExp(r'^[A-Za-z]:[\\/]').hasMatch(raw)) {
-        final uri = Uri.tryParse(raw);
-        if (uri == null || uri.hasScheme || uri.hasAuthority) return;
-        path = Uri.decodeComponent(raw.split('#').first);
+      final link = MessageLink.parse(raw);
+      if (link is WebsiteLink) {
+        try {
+          if (await launchUrl(link.uri, mode: LaunchMode.externalApplication)) {
+            return;
+          }
+        } catch (_) {
+          // Platform launch failures use the same message as a missing handler.
+        }
+        throw const FormatException(
+          'Could not open the website in your browser.',
+        );
       }
-      final name = path.split(RegExp(r'[\\/]')).last;
-      if (name.isEmpty || name == '.' || name == '..') return;
+      final file = link as WorkspaceFileLink;
+      final api = ref.read(apiClientProvider);
+      if (api == null) {
+        throw const FormatException(
+          'Connect to the desktop to preview this file.',
+        );
+      }
+      final path = file.path;
+      final name = file.name;
       directory = await (await getTemporaryDirectory()).createTemp(
         'kode-preview-',
       );
@@ -1517,13 +1530,19 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           path: copy.path,
           name: name,
           size: size,
+          documentPreview: true,
+          lines: file.lines,
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Preview unavailable: $e')));
+        final message = switch (e) {
+          ApiException() when e.detail.trim().isNotEmpty => e.detail,
+          FormatException() => e.message,
+          _ => 'Could not download or open this file.',
+        };
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
       }
     } finally {
       if (directory != null) {
@@ -1575,7 +1594,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               }).firstOrNull
             : null;
         return _MessageBubble(
-          openFile: _previewFile,
+          openFile: _openMessageLink,
           role: role,
           text: text,
           markdownCache: _markdownCache,

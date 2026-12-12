@@ -384,6 +384,16 @@ class ApiClient {
         '/api/v1/sessions/$sessionId/file-preview',
         queryParameters: {'path': path, 'offset': offset},
       );
+      final failure = switch (response.statusCode) {
+        403 =>
+          'This file is outside the allowed workspace or access was denied.',
+        404 => 'This file or session could not be found on the desktop.',
+        415 => 'This file format or encoding cannot be previewed.',
+        _ => null,
+      };
+      if (failure != null) {
+        throw ApiException(response.statusCode!, 'file_preview', failure);
+      }
       _check(response);
       final body = response.data;
       if (body is! Map ||
