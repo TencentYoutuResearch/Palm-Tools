@@ -8940,6 +8940,24 @@
       "pt": "Ditado não concluído. Verifique a permissão do microfone ou use o atalho de ditado do sistema.",
       "ru": "Диктовка не завершена. Проверьте разрешения на доступ к микрофону или используйте системное сочетание клавиш для диктовки."
     },
+    "正在聆听": {
+      "en": "Listening"
+    },
+    "正在转写": {
+      "en": "Transcribing"
+    },
+    "系统听写已激活": {
+      "en": "System dictation activated"
+    },
+    "听写提示已结束": {
+      "en": "Dictation indicator closed"
+    },
+    "听写已结束": {
+      "en": "Dictation ended"
+    },
+    "请将识别文本复制到输入框": {
+      "en": "Copy the transcript into the composer"
+    },
     "停止听写": {
       "en": "Stop dictation",
       "de": "Diktat stoppen",
