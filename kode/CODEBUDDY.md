@@ -215,7 +215,7 @@ flutter test
 打包注意事项:
 
 - `./run.sh app` 默认 Electron，产物位于 `target/electron-app/Kode-darwin-{arm64,x64}/Kode.app` 和 `target/electron-release/`；`./run.sh tauri-app` 保留原 Tauri 打包入口。Windows 默认 `./run-windows.ps1` 为 Electron，`-Command tauri-package` 明确选择 Tauri。
-- 自助 SSH 云同步与远端桥接部署仍复用 `apps/gui/src-tauri/resources/kode-remote-memory-bridge-linux-musl.tar.gz`（内含统一 `bin/kode`）；`./run.sh app` 和正式 Release 包含该资源。缺少资源时 GUI 仍可连接已有服务，但不能执行自动部署；快速 `electron-package` 可只打本地 App。
+- 自助 SSH 云同步与远端桥接部署仍复用 `deploy/resources/kode-remote-memory-bridge-linux-musl.tar.gz`（内含统一 `bin/kode`）；`./run.sh app` 和正式 Release 包含该资源。缺少资源时 GUI 仍可连接已有服务，但不能执行自动部署；快速 `electron-package` 可只打本地 App。
 - 远端 CI 的桌面安装产物全部由 Electron 出包，Release 支持 macOS arm64/x64 与 Windows x64。Tauri 仅保留本地可切换构建和 macOS/Windows 兼容性检查。
 - macOS Release 在配置 Developer ID 和完整 notarization credentials 时签名、公证，否则明确生成 ad-hoc 本地使用包。Electron 暂无自动 updater，新 Release 不发布 Tauri 的 `latest.json` 或签名更新包。
 - 显式 `./run.sh tauri-app` 优先使用 `TAURI_SIGNING_PRIVATE_KEY`，未设置时读取 `.tauri/kode-updater.key`；加密私钥还需 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。该签名路径仅用于 Tauri，不是 Electron Release 的前置条件。

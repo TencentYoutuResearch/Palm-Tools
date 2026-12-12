@@ -220,9 +220,9 @@ jobs:
           path: release-assets/remote-bridge
       - name: Install remote bridge resource
         run: |
-          mkdir -p kode/apps/gui/src-tauri/resources
+          mkdir -p kode/deploy/resources
           cp release-assets/remote-bridge/kode-remote-memory-bridge-linux-musl.tar.gz \
-            kode/apps/gui/src-tauri/resources/kode-remote-memory-bridge-linux-musl.tar.gz
+            kode/deploy/resources/kode-remote-memory-bridge-linux-musl.tar.gz
       - name: Validate Apple signing configuration
         run: |
           if [[ "$HAS_APPLE_CERTIFICATE" != "$HAS_APPLE_CERTIFICATE_PASSWORD" ]]; then
@@ -246,6 +246,7 @@ jobs:
       - name: Build, sign, verify and package Electron
         working-directory: kode
         env:
+          KODE_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
           EXPECTED_MACHO: ${{ matrix.expected_macho }}
           CONFIGURED_APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -303,8 +304,8 @@ jobs:
       - name: Install remote bridge resource
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force 'kode/apps/gui/src-tauri/resources' | Out-Null
-          Copy-Item 'release-assets/remote-bridge/kode-remote-memory-bridge-linux-musl.tar.gz' 'kode/apps/gui/src-tauri/resources/'
+          New-Item -ItemType Directory -Force 'kode/deploy/resources' | Out-Null
+          Copy-Item 'release-assets/remote-bridge/kode-remote-memory-bridge-linux-musl.tar.gz' 'kode/deploy/resources/'
       - name: Stamp all desktop manifests from tag
         if: startsWith(github.ref, 'refs/tags/')
         working-directory: kode
@@ -319,8 +320,8 @@ jobs:
       - name: Build Electron Windows package
         working-directory: kode
         shell: pwsh
-        run: ./run-windows.ps1 -Command electron-package
-      - name: Verify and collect Windows portable bundle
+        run: ./run-windows.ps1 -Command electron-package -ElectronAssetsDir (Join-Path $env:GITHUB_WORKSPACE 'release-assets/windows')
+      - name: Verify Windows portable bundle
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -338,10 +339,6 @@ jobs:
           foreach ($file in @('app.asar','gui/index.html','embed.js','resources/extensions/kode-new-ui/kode-extension.json','resources/extensions/kode-new-ui/vendor/kode-dsh.tgz','resources/kode-remote-memory-bridge-linux-musl.tar.gz')) {
             if (-not (Test-Path -LiteralPath (Join-Path $resources $file) -PathType Leaf)) { throw "Missing resource: $file" }
           }
-          $version = (Get-Content -Raw 'kode/apps/shell-electron/package.json' | ConvertFrom-Json).version
-          $out = 'release-assets/windows'
-          New-Item -ItemType Directory -Force $out | Out-Null
-          Compress-Archive -Force -LiteralPath $bundle -DestinationPath "$out/kode_${version}_x64-windows.zip"
       - uses: actions/upload-artifact@v6
         with:
           name: windows-app
@@ -379,13 +376,6 @@ jobs:
         with:
           name: headless-release-bundle
           path: release-assets/headless
-
-      # The desktop artifacts are Electron, not Tauri updater packages.
-      # Do not generate a latest.json that would direct legacy Tauri clients
-      # to incompatible artifacts or require the former Tauri signing keys.
-      - name: Record updater availability
-        run: |
-          echo "Electron desktop packages require manual installation. No Tauri updater manifest is published with this release." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload release assets
         uses: softprops/action-gh-release@v2

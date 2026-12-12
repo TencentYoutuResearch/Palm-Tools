@@ -36,7 +36,7 @@ export function notifySpecops(event, payload) {
     void child.webContents.executeJavaScript(js).catch(() => {})
   }
 }
-export function nativeCommands(window, send) {
+export function nativeCommands(window, send, updater, installUpdate) {
   return {
     'window.position': () => physical(window.getBounds(), scale(window)),
     'window.size': () => { const b = window.getBounds(), s = scale(window); return { width: b.width * s, height: b.height * s } },
@@ -79,8 +79,10 @@ export function nativeCommands(window, send) {
     'shortcut.register': ({ accelerator }) => { if (!globalShortcut.register(accelerator, () => send('shortcut:' + accelerator, null))) throw new Error('Shortcut is already registered') },
     'shortcut.unregister': ({ accelerator }) => globalShortcut.unregister(accelerator),
     'app.getVersion': () => app.getVersion(),
-    'app.relaunch': () => { app.relaunch(); app.quit() },
-    'check_app_update': () => { throw new Error('In-app updates are not configured for this Electron build') },
+    'app.relaunch': () => { if (updater.ready()) return installUpdate(); app.relaunch(); app.quit() },
+    'check_app_update': updater.check,
+    'updates.download': updater.download,
+    'updates.close': updater.close,
     'focus_main_window': () => focus(window),
     'hide_main_window': () => { if (window.isFullScreen()) window.setFullScreen(false); window.hide() },
     'read_clipboard': () => clipboard.readText(),

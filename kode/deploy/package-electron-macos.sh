@@ -14,7 +14,7 @@ OUT="${KODE_ELECTRON_ASSETS_DIR:-$ROOT/target/electron-release}"
 mkdir -p "$OUT"
 NAME="kode_${VERSION}_${RELEASE_ARCH}"
 # Never leave old same-version outputs looking like a successful new build.
-for asset in "$OUT/$NAME.app.zip" "$OUT/$NAME.dmg"; do
+for asset in "$OUT/$NAME.app.zip" "$OUT/$NAME.dmg" "$OUT/electron-mac-$RELEASE_ARCH.json"; do
   if [[ -f "$asset" ]]; then unlink "$asset"; fi
 done
 bash apps/shell-electron/build.sh --package
@@ -70,4 +70,7 @@ if [[ -n "${APPLE_ID:-}" ]]; then
   xcrun stapler validate "$OUT/$NAME.dmg"
 fi
 hdiutil verify "$OUT/$NAME.dmg"
+if [[ -n "${KODE_ELECTRON_SIGN_IDENTITY:-}" && -n "${KODE_RELEASE_TAG:-}" ]]; then
+  node deploy/write-electron-mac-feed.mjs "$OUT" "$VERSION" "$RELEASE_ARCH"
+fi
 echo "Electron macOS release assets: $OUT/$NAME.{dmg,app.zip}"
