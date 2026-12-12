@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -130,6 +131,55 @@ class _MessageAttachmentsState extends State<MessageAttachments> {
               name: preview.name,
               size: preview.size,
             );
+      if (ref.kind == AttachmentKind.video) {
+        files.add(
+          SizedBox(
+            width: 192,
+            child: Material(
+              color: colors.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(12),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: open,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    AspectRatio(
+                      aspectRatio: 16 / 9,
+                      child: ColoredBox(
+                        color: colors.inverseSurface,
+                        child: Icon(
+                          Icons.play_circle_fill,
+                          color: colors.onInverseSurface,
+                          size: 42,
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            ref.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            '${_extension(ref.name)} · ${preview == null ? 'Remote' : 'On this device'}',
+                            style: Theme.of(context).textTheme.labelSmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        continue;
+      }
       if (ref.kind == AttachmentKind.image && preview != null) {
         images.add(
           Semantics(
@@ -296,14 +346,51 @@ Future<void> openLocalAttachment(
   );
 }
 
+Future<void> openNetworkVideo(
+  BuildContext context, {
+  required String name,
+  required Uri uri,
+  required Future<Map<String, String>> Function() headers,
+  required Future<String> Function() localFallback,
+}) => Navigator.of(context).push(
+  MaterialPageRoute<void>(
+    builder: (_) => Scaffold(
+      appBar: AppBar(title: Text(name)),
+      body: SafeArea(
+        child: _ContentPreview(
+          path: '',
+          video: true,
+          html: false,
+          mediaUri: uri,
+          mediaHeaders: headers,
+          localFallback: localFallback,
+        ),
+      ),
+    ),
+  ),
+);
+
+String _videoTime(Duration duration) {
+  final minutes = duration.inMinutes;
+  final seconds = (duration.inSeconds % 60).toString().padLeft(2, '0');
+  return '$minutes:$seconds';
+}
+
 class _ContentPreview extends StatefulWidget {
   final String path;
   final bool video;
   final bool html;
+  final Uri? mediaUri;
+  final Future<Map<String, String>> Function()? mediaHeaders;
+  final Future<String> Function()? localFallback;
+
   const _ContentPreview({
     required this.path,
     required this.video,
     required this.html,
+    this.mediaUri,
+    this.mediaHeaders,
+    this.localFallback,
   });
 
   @override
@@ -316,12 +403,33 @@ class _ContentPreviewState extends State<_ContentPreview> {
   late final Future<String> _ready = _load();
 
   Future<String> _load() async {
-    final file = File(widget.path);
     if (widget.video) {
-      final player = _video = VideoPlayerController.file(file);
+      var path = widget.path;
+      final uri = widget.mediaUri;
+      if (uri != null) {
+        try {
+          final headers = await widget.mediaHeaders!();
+          if (!mounted) return '';
+          final player = _video = VideoPlayerController.networkUrl(
+            uri,
+            httpHeaders: headers,
+          );
+          await player.initialize().timeout(const Duration(seconds: 15));
+          return '';
+        } catch (_) {
+          final player = _video;
+          _video = null;
+          if (player != null) unawaited(player.dispose());
+          if (!mounted) return '';
+          path = await widget.localFallback!();
+        }
+      }
+      if (!mounted) return '';
+      final player = _video = VideoPlayerController.file(File(path));
       await player.initialize();
       return '';
     }
+    final file = File(widget.path);
     if (await file.length() > 4 * 1024 * 1024) {
       throw const FormatException('Document exceeds the 4 MB preview limit.');
     }
@@ -360,7 +468,13 @@ class _ContentPreviewState extends State<_ContentPreview> {
     future: _ready,
     builder: (context, snapshot) {
       if (snapshot.hasError) {
-        return Center(child: Text('Preview unavailable: ${snapshot.error}'));
+        return Center(
+          child: Text(
+            widget.video
+                ? 'Video unavailable or format unsupported.'
+                : 'Preview unavailable: ${snapshot.error}',
+          ),
+        );
       }
       if (!snapshot.hasData) {
         return const Center(child: CircularProgressIndicator());
@@ -369,24 +483,49 @@ class _ContentPreviewState extends State<_ContentPreview> {
       if (player != null) {
         return ValueListenableBuilder<VideoPlayerValue>(
           valueListenable: player,
-          builder: (_, value, child) => Column(
-            children: [
-              Expanded(
-                child: Center(
-                  child: AspectRatio(
-                    aspectRatio: value.aspectRatio,
-                    child: child,
+          builder: (_, value, child) {
+            if (value.hasError) {
+              return const Center(
+                child: Text('Video unavailable or format unsupported.'),
+              );
+            }
+            return Column(
+              children: [
+                Expanded(
+                  child: Center(
+                    child: AspectRatio(
+                      aspectRatio: value.aspectRatio,
+                      child: InteractiveViewer(maxScale: 4, child: child!),
+                    ),
                   ),
                 ),
-              ),
-              VideoProgressIndicator(player, allowScrubbing: true),
-              IconButton(
-                tooltip: value.isPlaying ? 'Pause' : 'Play',
-                onPressed: value.isPlaying ? player.pause : player.play,
-                icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
-              ),
-            ],
-          ),
+                VideoProgressIndicator(player, allowScrubbing: true),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    IconButton(
+                      tooltip: value.isPlaying ? 'Pause' : 'Play',
+                      onPressed: value.isPlaying ? player.pause : player.play,
+                      icon: Icon(
+                        value.isPlaying ? Icons.pause : Icons.play_arrow,
+                      ),
+                    ),
+                    Text(
+                      '${_videoTime(value.position)} / ${_videoTime(value.duration)}',
+                    ),
+                    if (value.isBuffering)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 12),
+                        child: SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            );
+          },
           child: VideoPlayer(player),
         );
       }

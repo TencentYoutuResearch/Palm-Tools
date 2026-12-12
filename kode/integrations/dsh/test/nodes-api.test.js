@@ -173,3 +173,44 @@ test('a node session stream is piped as server-sent events, never buffered as JS
   assert.deepEqual(written, ['data: {"type":"message"}\n\n', ': keep-alive\n\n'])
   assert.ok(ended)
 })
+
+test('owner node media proxy preserves Range and streams the 206 body', async t => {
+  const { createServer } = await import('node:http')
+  let handler
+  const calls = []
+  const backend = new BackendClient('https://bridge.example', 'bridge-token', {
+    fetch: async (url, options) => {
+      calls.push({ url, options })
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('ef'))
+          controller.close()
+        },
+      }), { status: 206, headers: {
+        'content-type': 'video/mp4',
+        'content-range': 'bytes 4-5/10',
+        'content-length': '2',
+        'accept-ranges': 'bytes',
+      } })
+    },
+  })
+  registerNodesApi({
+    webServer: { register: route => { handler = route.handler } },
+    connection: { admit: req => ({ peer: { principal: { kind: req.headers['x-fixture-role'] ?? 'owner' } } }) },
+  }, backend)
+  const server = createServer((req, res) => handler(req, res))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const path = '/api/kode/nodes/dev-box/sessions/7/media?path=clip+1.mp4'
+  const url = `http://127.0.0.1:${server.address().port}${path}`
+  const denied = await fetch(url, { headers: { 'x-fixture-role': 'guest' } })
+  assert.equal(denied.status, 403)
+  assert.equal(calls.length, 0)
+  const response = await fetch(url, { headers: { range: 'bytes=4-5' } })
+  assert.equal(response.status, 206)
+  assert.equal(response.headers.get('content-range'), 'bytes 4-5/10')
+  assert.equal(await response.text(), 'ef')
+  assert.equal(calls[0].url, 'https://bridge.example/api/v1/nodes/dev-box/sessions/7/media?path=clip+1.mp4')
+  assert.equal(calls[0].options.headers.range, 'bytes=4-5')
+  assert.equal(calls[0].options.headers.authorization, 'Bearer bridge-token')
+})

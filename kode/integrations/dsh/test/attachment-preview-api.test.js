@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -16,7 +16,7 @@ function serve(root) {
     const res = new PassThrough()
     res.statusCode = 0
     res.headers = {}
-    res.writeHead = (status, fields) => { res.statusCode = status; res.headers = fields }
+    res.writeHead = (status, fields) => { res.statusCode = status; res.headers = fields ?? {}; return res }
     res.destroy = () => {}
     const chunks = []
     const done = new Promise(resolve => {
@@ -35,6 +35,7 @@ test('attachment mimes and targets stay inside the upload root', async () => {
   assert.equal(attachmentMime('shot.PNG'), 'image/png')
   assert.equal(attachmentMime('clip.mov'), 'video/quicktime')
   assert.equal(attachmentMime('archive.zip'), null)
+  assert.equal(attachmentMime('unknown.constructor'), null)
   assert.match(attachmentTarget('shot.png', 'upload-1234', root).path, /shot\.png$/)
   assert.equal(attachmentTarget('../owners.json', 'upload-1234', root), null)
   assert.equal(attachmentTarget('shot.png', '../etc', root), null)
@@ -62,6 +63,16 @@ test('the preview API streams owner-only image bytes, supports ranges and reject
   assert.equal(range.status, 206)
   assert.equal(range.headers['content-range'], 'bytes 3-6/10')
   assert.equal(range.body.toString(), '3456')
+
+  const suffix = await request('GET', url, { range: 'bytes=-2' })
+  assert.equal(suffix.status, 206)
+  assert.equal(suffix.body.toString(), '89')
+  const invalid = await request('GET', url, { range: 'bytes=99-' })
+  assert.equal(invalid.status, 416)
+  assert.equal(invalid.headers['content-range'], 'bytes */10')
+
+  await symlink('/dev/null', join(dir, 'outside.mp4'))
+  assert.equal((await request('GET', url.replace('shot.png', 'outside.mp4'))).status, 403)
 
   const head = await request('HEAD', url)
   assert.equal(head.status, 200)

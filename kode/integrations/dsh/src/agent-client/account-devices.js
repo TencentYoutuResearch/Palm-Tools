@@ -147,8 +147,7 @@
   function nodeEventKey(event) {
     return `${event?.ts ?? ''}|${event?.type ?? ''}|${JSON.stringify(event?.payload ?? null)}`
   }
-  // Image and file_preview are relay-only endpoints; other transports get a
-  // structured degradation (no preview) instead of a broken request.
+  // Transcript images and the legacy file-preview fallback use the account relay.
   function relayDeviceId(device) {
     return device?.cloud_kind === 'account_relay' ? (device.cloud_device_id || device.device_id || '') : ''
   }

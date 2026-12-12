@@ -89,6 +89,14 @@ export class BackendClient {
     if (!response.ok) throw Object.assign(new Error(`kode backend (${response.status}): ${result.error ?? 'request failed'}`), { status: response.status })
     return result
   }
+  media(path, method, range, signal) {
+    if (!/^\/api\/v1\/(?:nodes\/[^/?#]+\/)?sessions\/[^/?#]+\/media\?/.test(path)) throw new Error('unsupported backend path')
+    return this.fetch(`${this.url}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${this.token}`, ...(range ? { range } : {}) },
+      signal, redirect: 'error',
+    })
+  }
   async asset(path, signal) {
     if (!path.startsWith('/api/v1/messaging/')) throw new Error('unsupported backend path')
     const response = await this.fetch(`${this.url}${path}`, {

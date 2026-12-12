@@ -339,6 +339,7 @@ async fn every_device_route_hides_foreign_devices() {
         ),
         (Method::GET, "/api/v1/sessions/1", None),
         (Method::DELETE, "/api/v1/sessions/1", None),
+        (Method::GET, "/api/v1/sessions/1/media?path=clip.mp4", None),
         (Method::GET, "/api/v1/sessions/1/history", None),
         (
             Method::POST,
@@ -537,6 +538,38 @@ async fn attachment_chunks_reach_the_desktop_and_oversize_is_rejected() {
     let (status, body) = upload.await.unwrap();
     assert_eq!(status, 200);
     assert_eq!(body["path"], "/tmp/kode-attachments/upload-1/a.png");
+}
+
+#[tokio::test]
+async fn media_seek_streams_only_the_requested_bytes_from_the_desktop() {
+    let h = harness().await;
+    let mut agent = h.agent(ALICE, "desk").await;
+    let mut phone = h.phone(ALICE_PHONE, "desk").await;
+    agent.expect_gate(true, json!([session(4, "files")])).await;
+    let _ = next_json(&mut phone).await;
+    let response = tokio::spawn({
+        let request = h.http.get(format!("{}/api/v1/sessions/1/media?path=clip.mp4", h.base))
+            .bearer_auth(ALICE_PHONE).header(DEVICE_HEADER, "desk")
+            .header("Range", "bytes=4-5");
+        async move {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 206);
+            assert_eq!(response.headers()["content-range"], "bytes 4-5/60000000");
+            assert_eq!(response.bytes().await.unwrap(), &b"ef"[..]);
+        }
+    });
+    for (offset, data) in [(0, "YWJjZA=="), (4, "ZWZn")] {
+        let request = agent.frame().await;
+        assert_eq!(request["kind"], kode_relay_protocol::SETUP_KIND_FILE_PREVIEW);
+        assert_eq!(request["payload"]["local_session_id"], 4);
+        assert_eq!(request["payload"]["media"], true);
+        assert_eq!(request["payload"]["offset"], offset);
+        agent.send(json!({"type":"setup.result", "request_id":request["request_id"],
+            "boot_id":"boot-1", "status":200, "body":{
+                "mime":"video/mp4", "size":60_000_000, "offset":offset, "data":data
+            }})).await;
+    }
+    response.await.unwrap();
 }
 
 #[tokio::test]

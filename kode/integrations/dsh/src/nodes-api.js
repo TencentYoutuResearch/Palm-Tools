@@ -1,9 +1,11 @@
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { admitHostRequest } from './host-admission.js'
 
 // Only the node-directory session surface is exposed to the Client. Anything
 // outside this shape (including encoded separators) must never reach the
 // backend path builder.
-const SESSION_GET_OPS = new Set(['history', 'transcript', 'stream'])
+const SESSION_GET_OPS = new Set(['history', 'transcript', 'stream', 'media'])
 const SESSION_POST_OPS = new Set(['input', 'interrupt', 'answer', 'plan_response', 'mode', 'model'])
 const SESSION_QUERY_KEYS = ['from', 'limit', 'after_seq']
 const PREFIX = '/api/kode/nodes'
@@ -77,6 +79,37 @@ async function pipeStream(req, res, backend, path) {
   res.end()
 }
 
+export async function pipeMedia(req, res, backend, path) {
+  const abort = new AbortController()
+  const close = () => abort.abort()
+  res.once('close', close)
+  try {
+    const response = await backend.media(path, req.method, req.headers.range, abort.signal)
+    const headers = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' }
+    for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+      const value = response.headers.get(name)
+      if (value !== null) headers[name] = value
+    }
+    // A node may be older or misconfigured. Serve only media on this origin.
+    if (response.ok && !/^(?:(?:video|audio)\/[a-z0-9.+-]+|image\/(?:avif|bmp|gif|hei[cf]|jpeg|png|webp))$/i.test(headers['content-type'] ?? '')) {
+      await response.body?.cancel()
+      return res.writeHead(415).end()
+    }
+    if (!response.ok && response.status !== 416) {
+      await response.body?.cancel()
+      return res.writeHead(response.status).end()
+    }
+    res.writeHead(response.status, headers)
+    if (!response.body) return res.end()
+    await pipeline(Readable.fromWeb(response.body), res)
+  } catch (error) {
+    if (abort.signal.aborted || res.headersSent) return res.destroy()
+    throw error
+  } finally {
+    res.off('close', close)
+  }
+}
+
 /**
  * Host-owner proxy for the unified node directory (`/api/v1/nodes`). GET
  * lists nodes; GET/POST on a node's sessions subtree is forwarded verbatim,
@@ -101,7 +134,7 @@ export function registerNodesApi(ctx, backend) {
       try {
         const url = new URL(req.url, 'http://localhost')
         const rest = url.pathname.slice(PREFIX.length).replace(/^\/+/, '')
-        if (!['GET', 'POST'].includes(req.method)) return send(res, 405, { error: 'GET or POST required' })
+        if (!['GET', 'HEAD', 'POST'].includes(req.method)) return send(res, 405, { error: 'GET or POST required' })
         if (!rest) {
           if (req.method !== 'GET') return send(res, 405, { error: 'GET required' })
           // Forward the full directory response, including optional source_errors.
@@ -110,8 +143,14 @@ export function registerNodesApi(ctx, backend) {
         const slash = rest.indexOf('/')
         const node = segment(slash < 0 ? rest : rest.slice(0, slash))
         const tail = slash < 0 ? '' : rest.slice(slash + 1)
-        const sessions = tail ? sessionPath(tail, req.method) : null
+        const sessions = tail ? sessionPath(tail, req.method === 'HEAD' ? 'GET' : req.method) : null
         if (!node || !sessions) return send(res, 400, { error: 'Invalid node session path' })
+        if (sessions.endsWith('/media')) {
+          const path = url.searchParams.get('path')
+          if (!path) return send(res, 400, { error: 'File path is required' })
+          return await pipeMedia(req, res, backend, `/api/v1/nodes/${node}/${sessions}?${new URLSearchParams({ path })}`)
+        }
+        if (req.method === 'HEAD') return send(res, 405, { error: 'GET or POST required' })
         const query = new URLSearchParams()
         for (const key of SESSION_QUERY_KEYS) {
           const value = url.searchParams.get(key)

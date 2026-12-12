@@ -1490,7 +1490,8 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     try {
       var path = raw;
       if (raw.startsWith('file:///')) {
-        path = Uri.parse(raw).toFilePath();
+        final uri = Uri.parse(raw);
+        path = uri.toFilePath(windows: RegExp(r'^/[A-Za-z]:/').hasMatch(uri.path));
       } else if (!RegExp(r'^[A-Za-z]:[\\/]').hasMatch(raw)) {
         final uri = Uri.tryParse(raw);
         if (uri == null || uri.hasScheme || uri.hasAuthority) return;
@@ -1498,16 +1499,41 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       }
       final name = path.split(RegExp(r'[\\/]')).last;
       if (name.isEmpty || name == '.' || name == '..') return;
-      directory = await (await getTemporaryDirectory()).createTemp(
-        'kode-preview-',
-      );
-      final copy = File('${directory.path}/$name');
-      final sink = copy.openWrite();
-      try {
-        await api.downloadPreview(id, path, sink);
-      } finally {
-        await sink.close();
+      Future<String> download() async {
+        final temp = await (await getTemporaryDirectory()).createTemp(
+          'kode-preview-',
+        );
+        directory = temp;
+        final copy = File('${temp.path}/$name');
+        final sink = copy.openWrite();
+        try {
+          await api.downloadPreview(id, path, sink);
+        } finally {
+          await sink.close();
+        }
+        return copy.path;
       }
+
+      if (attachmentKindOf(name) == AttachmentKind.video) {
+        Future<String>? fallback;
+        try {
+          await openNetworkVideo(
+            context,
+            name: name,
+            uri: api.mediaUri(id, path),
+            headers: api.mediaHeaders,
+            localFallback: () => fallback ??= download(),
+          );
+        } finally {
+          // A dismissed player may still have a legacy transfer in progress.
+          await fallback?.then<void>(
+            (_) {},
+            onError: (Object _, StackTrace _) {},
+          );
+        }
+        return;
+      }
+      final copy = File(await download());
       final size = await copy.length();
       if (mounted &&
           widget.sessionId == id &&
@@ -1521,13 +1547,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Preview unavailable: $e')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Preview unavailable: $e')));
       }
     } finally {
-      if (directory != null) {
-        await directory.delete(recursive: true).catchError((_) => directory!);
+      if (directory case final temp?) {
+        await temp.delete(recursive: true).catchError((_) => temp);
       }
     }
   }
