@@ -1,4 +1,6 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, net, protocol, session } from 'electron'
+import { app, autoUpdater, BrowserWindow, dialog, globalShortcut, ipcMain, net, protocol, session, shell } from 'electron'
+import { existsSync } from 'node:fs'
+import { createUpdater } from './updates.mjs'
 import { resolve, join, dirname, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { EngineClient } from './engine-client.mjs'
@@ -15,12 +17,23 @@ const paths = {
   shell: shellDir,
   gui: process.env.KODE_GUI_DIST ?? (app.isPackaged ? join(process.resourcesPath, 'gui') : join(root, 'apps/gui/dist')),
   engine: process.env.KODE_ENGINE_BIN ?? (app.isPackaged ? join(process.resourcesPath, process.platform === 'win32' ? 'bin/kode.exe' : 'bin/kode') : join(root, process.platform === 'win32' ? 'target/debug/kode.exe' : 'target/debug/kode')),
-  embed: app.isPackaged ? join(process.resourcesPath, 'embed.js') : join(root, 'apps/gui/src-tauri/src/extensions/embed.js'),
+  embed: app.isPackaged ? join(process.resourcesPath, 'embed.js') : join(root, 'deploy/embed.js'),
   screenLayout: app.isPackaged ? join(process.resourcesPath, 'bin/screen-layout') : join(root, 'integrations/dsh/assets/desktop/screen-layout'),
-  resources: app.isPackaged ? process.resourcesPath : join(root, 'apps/gui/src-tauri'),
+  resources: app.isPackaged ? process.resourcesPath : join(root, 'deploy'),
 }
 protocol.registerSchemesAsPrivileged([{ scheme: 'kode-app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
 let window, engine, views, quitting = false
+async function shutdown(finish) {
+  if (quitting) return
+  quitting = true
+  // Persist renderer and daemon state before the updater closes the window.
+  send('app-quitting', null)
+  views?.destroy()
+  globalShortcut.unregisterAll()
+  try { await engine?.stop() }
+  finally { finish() }
+}
+
 if (process.env.KODE_ELECTRON_USER_DATA) app.setPath('userData', process.env.KODE_ELECTRON_USER_DATA)
 const allowMultiple = process.env.KODE_DISABLE_SINGLE_INSTANCE === '1'
 if (!allowMultiple && !app.requestSingleInstanceLock()) app.quit()
@@ -29,17 +42,8 @@ else {
   app.on('activate', () => { if (window && !window.isDestroyed()) { window.show(); window.focus() } })
   app.on('before-quit', event => {
     if (quitting) return
-    // Give the renderer a final event, and let the Rust process freeze its
-    // persisted state and reap local sidecars on owned daemon shutdown.
     event.preventDefault()
-    quitting = true
-    send('app-quitting', null)
-    void (async () => {
-      views?.destroy()
-      globalShortcut.unregisterAll()
-      await engine?.stop()
-      app.quit()
-    })()
+    void shutdown(() => app.quit())
   })
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
   void app.whenReady().then(start).catch(async error => {
@@ -101,7 +105,12 @@ async function start() {
   const desktop = new Desktop(window, paths.screenLayout)
   const browser = new SidebarBrowser(window)
   views = new Views(window, engine, paths, desktop, browser)
-  const native = nativeCommands(window, send)
+  const updater = createUpdater({
+    platform: process.platform, arch: process.arch, version: app.getVersion(),
+    packaged: app.isPackaged, signed: existsSync(join(process.resourcesPath, 'signed-updates')),
+    native: autoUpdater, openExternal: url => shell.openExternal(url), fetchRelease: (url, options) => net.fetch(url, options),
+  })
+  const native = nativeCommands(window, send, updater, () => shutdown(() => updater.install()))
   const contents = window.webContents
   if (process.env.KODE_ELECTRON_SMOKE === '1') contents.on('console-message', (_event, details) => { if (details?.level === 'error') console.error('renderer:', details.message) })
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))

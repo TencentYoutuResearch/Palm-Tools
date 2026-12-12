@@ -48,6 +48,8 @@ export interface ChannelBinding<T> {
 }
 export interface UpdateHandle {
   version: string
+  manual?: boolean
+  body?: string | null
   close(): Promise<void>
   downloadAndInstall(callback: (event:
     | { event: 'Started'; data: { contentLength?: number } }
@@ -139,7 +141,18 @@ function electronBridge(native: ElectronHost): HostBridge {
     },
     getVersion: () => invoke('app.getVersion'),
     relaunch: () => invoke('app.relaunch'),
-    createUpdate: () => { throw new Error('The Tauri updater is not available in the Electron shell') },
+    createUpdate(metadata) {
+      const { id, version, manual, body } = metadata as { id: string; version: string; manual: boolean; body?: string }
+      return {
+        version, manual, body,
+        close: () => invoke('updates.close', { id }),
+        async downloadAndInstall(callback) {
+          if (!manual) callback({ event: 'Started', data: {} })
+          await invoke('updates.download', { id })
+          if (!manual) callback({ event: 'Finished' })
+        },
+      }
+    },
     filePath: file => native.filePath(file),
   }
 }

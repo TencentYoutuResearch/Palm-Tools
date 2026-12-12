@@ -1,7 +1,8 @@
 param(
   [switch]$SkipSidecars,
   [ValidateSet('tauri-package','tauri-dev','tauri-build','electron','electron-build','electron-dev','electron-package')]
-  [string]$Command = 'electron-package'
+  [string]$Command = 'electron-package',
+  [string]$ElectronAssetsDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,8 +32,16 @@ if (-not (Get-Command pnpm.cmd -ErrorAction SilentlyContinue)) {
 if ($Command.StartsWith('electron')) {
   $shellDir = Join-Path $workspaceRoot 'apps/shell-electron'
   if ($Command -in @('electron-build','electron-dev','electron-package')) {
-    if ($Command -eq 'electron-package') { & (Join-Path $shellDir 'build.ps1') -Package }
-    else { & (Join-Path $shellDir 'build.ps1') }
+    if ($Command -eq 'electron-package') {
+      & (Join-Path $shellDir 'build.ps1') -Package
+      if ($ElectronAssetsDir) {
+        $bundle = Join-Path $workspaceRoot 'target/electron-app/Kode-win32-x64'
+        $version = (Get-Content -Raw (Join-Path $shellDir 'package.json') | ConvertFrom-Json).version
+        New-Item -ItemType Directory -Force $ElectronAssetsDir | Out-Null
+        $archive = Join-Path $ElectronAssetsDir "kode_${version}_x64-windows.zip"
+        Compress-Archive -Force -LiteralPath $bundle -DestinationPath $archive
+      }
+    } else { & (Join-Path $shellDir 'build.ps1') }
   }
   if ($Command -in @('electron','electron-dev')) {
     if (-not $env:KODE_CWD) { $env:KODE_CWD = (Get-Location).Path }

@@ -9,6 +9,5 @@
 # unified `bin/kode` binary used for both Remote Bridge / SSH Host deployment
 # and self-service Cloud Sync (`kode sync-server`) deployment.
 #
-# This placeholder ensures the directory exists in git so Tauri's
-# `bundle.resources` entry can include the directory even when the
-# optional tarballs have not been built locally.
+#
+# Electron and Tauri both package this directory as resources/.

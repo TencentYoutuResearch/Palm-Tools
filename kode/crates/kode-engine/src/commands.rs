@@ -326,6 +326,9 @@ fn build_avatar_generation_prompt(
 
 fn avatar_skill_path() -> Option<PathBuf> {
     let mut candidates = Vec::new();
+    if let Some(root) = std::env::var_os("KODE_ENGINE_RESOURCES") {
+        candidates.push(PathBuf::from(root).join(AVATAR_SKILL_RELATIVE_PATH));
+    }
     if let Ok(executable) = std::env::current_exe() {
         if let Some(executable_dir) = executable.parent() {
             candidates.push(executable_dir.join(AVATAR_SKILL_RELATIVE_PATH));
@@ -339,7 +342,11 @@ fn avatar_skill_path() -> Option<PathBuf> {
             }
         }
     }
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/gui/src-tauri").join(AVATAR_SKILL_RELATIVE_PATH));
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../deploy")
+            .join(AVATAR_SKILL_RELATIVE_PATH),
+    );
     candidates.into_iter().find(|path| path.is_file())
 }
 

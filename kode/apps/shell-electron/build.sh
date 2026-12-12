@@ -24,8 +24,8 @@ mkdir -p "$ROOT/target/electron-sidecars"
   if [ "$(uname -s)" = Darwin ]; then node scripts/build-desktop-screen.js; fi
   npm run build:kode-extension
 )
-# Shared bundled extension directory follows the Tauri resource contract.
-BUNDLED="$ROOT/apps/gui/src-tauri/resources/extensions"
+# Stage the built-in extension in the Electron resource tree.
+BUNDLED="$ROOT/deploy/resources/extensions"
 mkdir -p "$BUNDLED"
 # Replace only the built-in DSH copy, never any user-installed extension.
 rm -rf "$BUNDLED/kode-new-ui"
