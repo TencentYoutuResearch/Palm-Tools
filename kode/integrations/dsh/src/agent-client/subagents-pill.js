@@ -45,36 +45,6 @@
   function childSessionsOf(session, sessions) {
     return (sessions ?? []).filter(row => row && session && row.parent_session_id != null && String(row.parent_session_id) === String(session.id) && row.id !== session.id)
   }
-  /**
-   * The dock only describes the two most recent user turns: the current turn
-   * and the previous one (already completed). Older children stay in the
-   * session panel's Subagent property card, which keeps the full catalog.
-   * `turnOutline` supplies each turn's `turn/start` seq, and the native child
-   * projection records the seq of the event that first mentioned a child.
-   * Without both boundaries the dock keeps showing everything rather than
-   * dropping live children defensively.
-   */
-  function recentTurnChildren(children, turnOutline, childSessions = []) {
-    const turns = Array.isArray(turnOutline) ? turnOutline : Array.isArray(turnOutline?.turns) ? turnOutline.turns : []
-    const seqs = turns.map(turn => Number(turn?.seq)).filter(Number.isFinite)
-    const rows = Object.values(children ?? {})
-    const seqAware = rows.some(child => Number.isFinite(child?.startSeq))
-    // The bridge projects the parent's previous-turn start from the durable
-    // runtime log, so child sessions have a turn boundary even when the CLI
-    // has no in-process Subagent to supply `startSeq`.
-    const linkFloor = Math.max(0, ...childSessions.map(row => Number(row?.recent_floor)).filter(Number.isFinite))
-    const floorFor = starts => Math.max(starts.length ? Math.min(...starts) : 0, linkFloor) || undefined
-    if (seqs.length < 2 || !seqAware) return { children, timeFloor: linkFloor || undefined }
-    const floorSeq = seqs.at(-2)
-    const visible = Object.fromEntries(Object.entries(children ?? {}).filter(([, child]) =>
-      Number(child.startSeq) >= floorSeq || isActiveSubagentStatus(child.status)))
-    // Only turn-scoped children anchor the time floor: an older still-running
-    // child is kept as a live exception and must not widen the window.
-    const starts = Object.values(visible).filter(child => Number(child.startSeq) >= floorSeq)
-      .map(child => Number(child.startedAt)).filter(Number.isFinite)
-    return { children: visible, timeFloor: floorFor(starts) }
-  }
-  const isActiveSubagentStatus = status => status === 'running' || status === 'awaiting'
 
   /** Changes when a session's child sessions or CLI subagents change. */
   function subagentTreeSignature(session, sessions) {
@@ -169,23 +139,26 @@
     })()
     return sessionTreeStore.pending
   }
-  function LocalSubagentsPill({ sessionId, sessions, useProjection }) {
-    const children = useProjection?.('kodeNativeSubagents')
-    const scoped = recentTurnChildren(children, useProjection?.('turnOutline'), sessionTreeStore.links)
+  function useLinkedSessions() {
     const [links, setLinks] = useState(sessionTreeStore.links)
-    const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
-    const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? (() => emptyLiveSessions))?.byId ?? {}
-    const statuses = useSessionStatuses()
     useEffect(() => {
       const update = () => setLinks(sessionTreeStore.links)
       sessionTreeStore.listeners.add(update)
       void refreshSessionTree()
       const timer = setInterval(() => { if (!globalThis.document?.hidden) void refreshSessionTree() }, 15000)
       return () => { sessionTreeStore.listeners.delete(update); clearInterval(timer) }
-    }, [sessionId])
+    }, [])
+    return links
+  }
+  function LocalSubagentsPill({ sessionId, sessions, useProjection }) {
+    const children = useProjection?.('kodeNativeSubagents')
+    const links = useLinkedSessions()
+    const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
+    const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? (() => emptyLiveSessions))?.byId ?? {}
+    const statuses = useSessionStatuses()
     const catalogSize = Object.keys(listed?.byId ?? {}).length
     useEffect(() => { if (catalogSize > 0) void refreshSessionTree() }, [catalogSize])
-    const childSessions = (links ?? []).filter(link => link.parent === sessionId && link.child !== sessionId).map(link => {
+    const childSessions = (links ?? []).filter(link => String(link.parent) === String(sessionId) && String(link.child) !== String(sessionId)).map(link => {
       const row = listed?.byId?.[link.child]
       const statusState = statuses?.get?.(link.child)
       const liveSession = live[link.child]
@@ -209,13 +182,9 @@
         recent_floor: link.recent_floor,
       }
     })
-    const visibleSessions = childSessions.filter(row => {
-      if (row.archived) return false
-      // Running children are never hidden by the recent-turn window.
-      if (row.status === 'busy' || row.status === 'waiting') return true
-      if (scoped.timeFloor === undefined) return true
-      return !Number.isFinite(row.started_at) || row.started_at >= scoped.timeFloor
+    const entries = subagentEntries({
+      childSessions: childSessions.filter(row => !row.archived),
+      subagents: standardNativeSubagents(children),
     })
-    const entries = subagentEntries({ childSessions: visibleSessions, subagents: standardNativeSubagents(scoped.children) })
     return h(SubagentsPill, { entries, onOpenSession: id => void avatarContext?.get('uiWorkspace')?.openSession(id) })
   }

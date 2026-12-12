@@ -450,6 +450,7 @@
     const treeRoot = React.useRef(null)
     const data = useWorkspaceDirectory(), [error, setError] = useState(''), [notice, setNotice] = useState(null), [busy, setBusy] = useState(false), [resumeTarget, setResumeTarget] = useState(null), [resumeQuery, setResumeQuery] = useState('')
     const lifecycle = useSessionLifecycle()
+    const linkedSessions = useLinkedSessions()
     const noticeSequence = React.useRef(0)
     const notify = (text, warning = false) => setNotice({ text, warning, id: ++noticeSequence.current })
     useEffect(() => { if (data.error) notify(data.error, true) }, [data.error])
@@ -599,8 +600,10 @@
       }
       // Sidebar presence follows visible conversations; the complete project
       // catalog remains available in the workspace picker and creation flow.
-      // Bot conversations live in the 伙伴 group, not under projects.
-      const botSessions = new Set((bots.data?.bots ?? []).flatMap(bot => [bot.main_session_id, ...(bot.sessions ?? []).map(row => row.id)]).filter(Boolean))
+      // The partner sidebar renders its owned and linked conversations.
+      const botSessions = new Set((bots.data?.bots ?? []).flatMap(bot => [
+        bot.main_session_id, ...botChildSessions(bot, ownsNativeCatalog ? linkedSessions : []).map(row => row.id),
+      ]).filter(Boolean))
       const botFolders = new Set((bots.data?.bots ?? []).flatMap(bot => [bot.home, !bot.default_cwd && bot.workspace]).filter(Boolean))
       const populated = items.filter(workspace => !botFolders.has(workspace.path))
         .map(workspace => botSessions.size ? { ...workspace, sessionIds: workspace.sessionIds.filter(id => !botSessions.has(id)) } : workspace)
@@ -609,7 +612,7 @@
           return row && !row.blank && row.origin !== 'subagent' && (archivedFilter !== 'default' || !archivedSessionIds.has(id))
         }))
       return { memberRows, sessions: { ...source, ids: [...ids].filter(id => !botSessions.has(id)), byId }, workspaces: { ...workspaceSource, items: populated, archivedSessionIds: [...archivedSessionIds], pinnedSessionIds }, routes, remoteRows }
-    }, [source, nativeSessions, workspaceSource, data, archivedFilter, bots.data, rememberHost, currentHost, priorSessionIds, ownsNativeCatalog])
+    }, [source, nativeSessions, workspaceSource, data, archivedFilter, bots.data, rememberHost, currentHost, priorSessionIds, ownsNativeCatalog, linkedSessions])
     const lifecycleTree = lifecycle.settledHost === currentHost && !lifecycle.error ? lifecycle.tree : null
     const decorated = React.useMemo(() => applyLifecycleTree(merged.sessions, lifecycleTree), [merged.sessions, lifecycleTree])
     // The archived column is an extra group, not an archived-filter override:
@@ -774,17 +777,27 @@
       const selector = `[data-row-key=${cssString('session:'+id)}]>span:nth-child(3)`
       return `${selector}{font-size:0;visibility:hidden}${selector}::after{content:${cssString(kodeT('已保存'))};font-size:12px;visibility:visible}`
     }).join('\n')
-    const foldedCss = decorated.foldedChildren.map(row => `[data-row-key=${cssString('session:'+row.id)}]{display:none}`).join('\n')
-    const foldedByParent = new Map()
-    for (const row of decorated.foldedChildren) foldedByParent.set(row.parent_session_id, (foldedByParent.get(row.parent_session_id) ?? 0) + 1)
-    const parentCss = [...foldedByParent].map(([id, count]) =>
-      `[data-row-key=${cssString('session:'+id)}]>span:nth-child(3)::after{content:${cssString(kodeT('· {n} 个子会话', { n: count }))};font-size:10px;color:var(--dsw-alias-label-tertiary);margin-left:6px}`).join('\n')
+    const folds = new Map(decorated.foldedChildren.map(row => [row.id, row]))
+    if (ownsNativeCatalog) {
+      const archived = new Set([...merged.workspaces.archivedSessionIds, ...decorated.archivedIds])
+      const visible = new Set(merged.sessions.ids)
+      for (const link of linkedSessions) {
+        if (link.archived || archived.has(link.child) || !visible.has(link.child)) continue
+        folds.set(link.child, { id: link.child, parent_session_id: link.parent, title: link.title ?? '' })
+      }
+    }
+    const foldedByParent = workspaceChildSessions(decorated.sessions, [...folds.values()])
+    const foldedCss = [...foldedByParent.values()].flat()
+      .map(row => `[data-row-key=${cssString('session:'+row.id)}]{display:none}`).join('\n')
     const waitingForTree = !firstPaint && props.wide !== false
     return h('div', { className: 'kode-unified-workspaces', 'aria-busy': busy || waitingForTree, 'data-kode-tree-pending': waitingForTree || undefined, ref: treeRoot },
       waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
       h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
         archivedSessionIds: merged.workspaces.archivedSessionIds }),
-      h('style', null, remoteCss + savedCss + foldedCss + parentCss),
+      h('style', null, remoteCss + savedCss + foldedCss),
+      ...[...foldedByParent].map(([id, rows]) => h(SidebarChildSessions, { key: id, rows,
+        parentTitle: decorated.sessions.byId[id]?.displayTitle || decorated.sessions.byId[id]?.title || id,
+        openSession: open })),
       notice && h(Toast, { key: notice.id, text: notice.text, icon: notice.warning ? h(IconWarningOutlineRegular) : undefined,
         onDone: () => setNotice(current => current?.id === notice.id ? null : current) }),
       h(native, { ...props, actions: workspaceActions, useSessions: selector => selector(decorated.sessions), useWorkspaces: selector => selector(lifecycleWorkspaces), open, renderSlot, requestSessionRename: requestRename,

@@ -628,12 +628,23 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
         let rows = tree["value"]["links"].as_object().cloned().unwrap_or_default();
         let mut linked: HashSet<String> = rows.keys().cloned().collect();
         linked.extend(rows.values().filter_map(|row| row["parent"].as_str().map(str::to_owned)));
+        let linked_ids: HashSet<_> = rows.values()
+            .flat_map(|row| [row["parent_id"].as_u64(), row["child_id"].as_u64()])
+            .flatten()
+            .collect();
         let ids: Vec<u64> = snapshots.iter().enumerate().filter_map(|(i, s)| {
             let id = s["local_id"].as_u64().or_else(|| s["dto"]["id"].as_u64())?;
-            keys.get(i).into_iter().flatten().any(|key| linked.contains(key)).then_some(id)
+            let dto = &s["dto"];
+            let main_linked = dto["bot_kind"] == "main"
+                && dto["bot_id"].as_str().and_then(|bot| main_aliases.get(bot)).is_some_and(|aliases| {
+                    aliases.iter().any(|key| linked.contains(key)
+                        || key.parse::<u64>().is_ok_and(|key| linked_ids.contains(&key)))
+                });
+            (main_linked || linked_ids.contains(&id)
+                || keys.get(i).into_iter().flatten().any(|key| linked.contains(key))).then_some(id)
         }).collect();
         let activity = ctx.runtimes.activity(&ids);
-        super::session_tree::project(snapshots, &keys, &tree, &activity, &archived);
+        super::session_tree::project(snapshots, &keys, &tree, &main_aliases, &activity, &archived);
     }
     crate::session_subagents::project_ctx(ctx, snapshots);
 }

@@ -70,8 +70,20 @@ class _BotGroup {
 
 List<_BotGroup> _buildBotGroups(List<SessionDto> sessions) {
   final buckets = <String, List<SessionDto>>{};
+  final byId = {for (final session in sessions) session.id: session};
+  String? botOwner(SessionDto session) {
+    final seen = <int>{};
+    SessionDto? current = session;
+    while (current != null && seen.add(current.id)) {
+      final botId = current.botId?.trim();
+      if (botId != null && botId.isNotEmpty) return botId;
+      current = byId[current.parentSessionId];
+    }
+    return null;
+  }
+
   for (final session in sessions) {
-    final botId = session.botId?.trim();
+    final botId = botOwner(session);
     if (botId == null || botId.isEmpty) continue;
     buckets.putIfAbsent(botId, () => <SessionDto>[]).add(session);
   }
@@ -605,7 +617,7 @@ class _BotSessionCard extends ConsumerWidget {
                       'main' => '主会话',
                       'subtask' => '子任务',
                       'adopted' => '归入会话',
-                      _ => '会话',
+                      _ => row.parentSessionId != null ? '子会话' : '会话',
                     };
                     final title = row.title.trim().isNotEmpty
                         ? row.title.trim()

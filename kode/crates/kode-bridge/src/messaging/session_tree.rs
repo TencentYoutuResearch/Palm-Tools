@@ -92,6 +92,7 @@ pub(crate) fn project(
     snapshots: &mut [Value],
     keys: &[Vec<String>],
     tree_doc: &Value,
+    main_aliases: &HashMap<String, HashSet<String>>,
     activity: &HashMap<u64, crate::runtime::Activity>,
     archived: &HashSet<String>,
 ) {
@@ -100,6 +101,7 @@ pub(crate) fn project(
         return;
     }
     let mut owner: HashMap<&str, u64> = HashMap::new();
+    let mut main_owner: HashMap<&str, u64> = HashMap::new();
     let mut ids: Vec<Option<u64>> = Vec::with_capacity(snapshots.len());
     for (index, snapshot) in snapshots.iter().enumerate() {
         let id = snapshot["dto"]["id"].as_u64().or_else(|| snapshot["local_id"].as_u64());
@@ -107,6 +109,12 @@ pub(crate) fn project(
         if let Some(id) = id {
             for key in keys.get(index).into_iter().flatten() {
                 owner.entry(key.as_str()).or_insert(id);
+            }
+            let dto = &snapshot["dto"];
+            if dto["bot_kind"] == "main" {
+                if let Some(aliases) = dto["bot_id"].as_str().and_then(|bot| main_aliases.get(bot)) {
+                    main_owner.extend(aliases.iter().map(|alias| (alias.as_str(), id)));
+                }
             }
         }
     }
@@ -120,7 +128,10 @@ pub(crate) fn project(
             .find_map(|key| links.get(key))
             .or_else(|| by_child_id.get(&id).copied());
         let Some(row) = row else { continue };
-        let parent = row["parent"].as_str().and_then(|key| owner.get(key).copied()).or_else(|| row["parent_id"].as_u64());
+        let parent = row["parent"].as_str().and_then(|key| main_owner.get(key).or_else(|| owner.get(key)).copied()).or_else(|| {
+            let id = row["parent_id"].as_u64()?;
+            Some(main_owner.get(id.to_string().as_str()).copied().unwrap_or(id))
+        });
         let Some(parent) = parent.filter(|parent| *parent != id) else { continue };
         let dto = &mut snapshot["dto"];
         dto["parent_session_id"] = json!(parent);
@@ -170,13 +181,37 @@ mod tests {
             vec!["session-other".to_string()],
             vec![],
         ];
-        project(&mut snapshots, &keys, &document, &HashMap::new(), &HashSet::new());
+        project(&mut snapshots, &keys, &document, &HashMap::new(), &HashMap::new(), &HashSet::new());
         assert_eq!(snapshots[1]["dto"]["parent_session_id"], 7);
         assert_eq!(snapshots[1]["dto"]["child_kind"], "subtask");
         assert_eq!(snapshots[2]["dto"]["parent_session_id"], 7);
         assert_eq!(snapshots[2]["dto"]["child_kind"], "watch");
         assert!(snapshots[0]["dto"]["parent_session_id"].is_null());
         assert!(snapshots[3]["dto"]["parent_session_id"].is_null());
+    }
+
+    #[test]
+    fn canonical_bot_main_owns_links_from_stale_aliases() {
+        let mut snapshots = [
+            json!({"dto": {"id": 7, "status": "exited"}}),
+            json!({"dto": {"id": 8, "bot_id": "fox", "bot_kind": "main"}}),
+            json!({"dto": {"id": 9}}),
+            json!({"dto": {"id": 10}}),
+        ];
+        let keys = [
+            vec!["old-main".into(), "7".into()],
+            vec!["new-main".into()],
+            vec!["child".into()],
+            vec!["other".into()],
+        ];
+        let document = json!({"value": {"links": {
+            "child": {"parent": "old-main", "kind": "helper"},
+            "other": {"parent": "unknown", "parent_id": 7, "kind": "subtask"}
+        }}});
+        let aliases = HashMap::from([("fox".into(), HashSet::from(["old-main".into(), "7".into()]))]);
+        project(&mut snapshots, &keys, &document, &aliases, &HashMap::new(), &HashSet::new());
+        assert_eq!(snapshots[2]["dto"]["parent_session_id"], 8);
+        assert_eq!(snapshots[3]["dto"]["parent_session_id"], 8);
     }
 
     #[test]
@@ -195,18 +230,18 @@ mod tests {
             json!({"local_id": 9, "dto": {"id": 9}}),
         ];
         let keys = vec![vec!["session-parent".to_string()], vec!["session-child".to_string()]];
-        project(&mut snapshots, &keys, &document, &activity, &HashSet::new());
+        project(&mut snapshots, &keys, &document, &HashMap::new(), &activity, &HashSet::new());
         let child = &snapshots[1]["dto"];
         assert_eq!(child["parent_session_id"], 7);
         assert_eq!(child["child_started_at"], 500);
         assert_eq!(child["child_last_active_at"], 9_000);
         assert_eq!(child["child_recent_floor"], 2_000, "the parent's previous turn start");
         assert_eq!(child["child_archived"], false);
-        project(&mut snapshots, &keys, &document, &activity, &HashSet::from(["session-child".to_string()]));
+        project(&mut snapshots, &keys, &document, &HashMap::new(), &activity, &HashSet::from(["session-child".to_string()]));
         assert_eq!(snapshots[1]["dto"]["child_archived"], true);
         // Without a runtime log there is no duration to display.
         let mut empty = vec![json!({"local_id": 9, "dto": {"id": 9}})];
-        project(&mut empty, &keys, &document, &HashMap::new(), &HashSet::new());
+        project(&mut empty, &keys, &document, &HashMap::new(), &HashMap::new(), &HashSet::new());
         assert!(empty[0]["dto"]["child_started_at"].is_null());
         assert!(empty[0]["dto"]["child_last_active_at"].is_null());
         assert!(empty[0]["dto"]["child_recent_floor"].is_null());

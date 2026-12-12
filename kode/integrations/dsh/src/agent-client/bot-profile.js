@@ -325,7 +325,37 @@
       library.loaded && !library.avatars.length && !bot && h('span', { className: 'kode-config-note' }, '还没有自定义头像。请前往设置 → Kode 配置 → 主机、Worktree 与体验，打开头像与背景。'),
       h(Failure, { text: library.error }))
   }
+  function botChildSessions(bot, links) {
+    const main = bot.main_session_id
+    const owned = (bot.sessions ?? []).filter(row => row.id !== main)
+    const children = new Map(owned.map(row => [row.id, row]))
+    const byParent = new Map()
+    for (const link of links) {
+      if (link.archived || link.parent === link.child) continue
+      if (!byParent.has(link.parent)) byParent.set(link.parent, [])
+      byParent.get(link.parent).push(link)
+    }
+    const seen = new Set()
+    const queue = [main, ...children.keys()].filter(Boolean)
+    for (const parent of queue) {
+      if (seen.has(parent)) continue
+      seen.add(parent)
+      for (const link of byParent.get(parent) ?? []) {
+        if (link.child !== main) children.set(link.child, { id: link.child, title: link.title || children.get(link.child)?.title })
+        if (!seen.has(link.child)) queue.push(link.child)
+      }
+    }
+    return [...children.values()]
+  }
+  function SidebarChildSessions({ rows, parentTitle, openSession }) {
+    if (!rows.length) return null
+    return h('details', { className: 'kode-sidebar-child-sessions' },
+      h('summary', null, parentTitle && `${parentTitle} `, kodeT('· {n} 个子会话', { n: rows.length })),
+      ...rows.map(row => h('button', { key: row.id, type: 'button', className: 'kode-bot-row kode-bot-session',
+        onClick: () => openSession(row.id) }, h('span', { className: 'kode-bot-name' }, row.title || row.id))))
+  }
   function BotsNest({ collapsed, data, error, watches, statuses, catalogById, openSession }) {
+    const links = useLinkedSessions()
     const library = useAvatarLibrary(Boolean(data?.bots?.some(bot => bot.avatar)))
     const [hovered, setHovered] = useState(null)
     const [hoverBusy, setHoverBusy] = useState(false)
@@ -409,14 +439,14 @@
     return h('div', { ref: listRoot, className: 'kode-bots-list', onClick: event => event.stopPropagation() },
       ...data.bots.map(bot => {
         const main = bot.main_session_id
-        // Subtasks, watch runs and other sessions live in the session panel, not here.
+        const children = botChildSessions(bot, links)
         const unread = botUnreadSessionIds(bot, statuses, catalogById), pending = botPendingSessions(bot, statuses, catalogById)
         const banner = botBannerStyle(library, bot)
         const bannerStyle = banner?.kind === 'image'
           ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
           : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined
         const isBusy = watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status))
-        return h('div', { key: bot.id, className: 'kode-bot-line' }, h('button', {
+        return h('div', { key: bot.id }, h('div', { className: 'kode-bot-line' }, h('button', {
           type: 'button',
           className: `kode-bot-row kode-bot-item${banner ? ` has-banner is-${banner.kind}` : ''}`,
           style: bannerStyle,
@@ -433,7 +463,8 @@
           // Waiting on you outranks unread: click goes straight to the session holding the prompt.
           pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(pending[0].id) } }),
           unread.length > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 个会话有新回复', { n: unread.length }), onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(unread[0]) } }, unread.length > 99 ? '99+' : unread.length),
-          isBusy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })))
+          isBusy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' }))),
+          h(SidebarChildSessions, { rows: children, openSession }))
       }),
       h('button', { type: 'button', className: 'kode-bot-row kode-bot-new', onClick: () => start(null) }, h('span', { className: 'kode-bot-avatar' }, h(IconPlusOutlineRegular, { size: 12 })), h('span', { className: 'kode-bot-name' }, data.bots.length ? '新建伙伴' : '创建第一个伙伴')),
       hoveredBot && typeof BotProfilePopover === 'function' && typeof document !== 'undefined' && document.body && createPortal(h(BotProfilePopover, {

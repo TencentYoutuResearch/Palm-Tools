@@ -76,12 +76,12 @@ export function sessionTreeLinks(value, { controllerItems = [], agents, profiles
   const runtimeById = new Map()
   for (const session of runtimeSessions) {
     if (!session) continue
-    if (session.id != null) runtimeById.set(session.id, session)
+    if (session.id != null) runtimeById.set(String(session.id), session)
     for (const key of [session.runtime_session_id, session.session_uuid, session.native_thread_id]) {
       if (typeof key === 'string' && key) runtimeByKey.set(key, session)
     }
     if (session.runtime === 'dsh' && session.runtime_session_id) {
-      for (const key of [session.session_uuid, session.native_thread_id]) {
+      for (const key of [session.session_uuid, session.native_thread_id, session.id == null ? undefined : String(session.id)]) {
         if (typeof key === 'string' && key && !dshIdByAlias.has(key)) dshIdByAlias.set(key, session.runtime_session_id)
       }
     }
@@ -89,11 +89,14 @@ export function sessionTreeLinks(value, { controllerItems = [], agents, profiles
   return Object.entries(value?.links ?? {})
     .filter(([, row]) => typeof row?.parent === 'string' && ['helper', 'subtask', 'watch'].includes(row?.kind))
     .map(([rawChild, row]) => {
-      const child = dshIdByAlias.get(rawChild) ?? rawChild
-      const parent = dshIdByAlias.get(row.parent) ?? row.parent
+      const rt = runtimeByKey.get(dshIdByAlias.get(rawChild)) ?? runtimeByKey.get(rawChild)
+        ?? runtimeById.get(String(row.child_id ?? rawChild))
+      const child = dshIdByAlias.get(rawChild) ?? dshIdByAlias.get(String(rt?.id)) ?? rawChild
+      const projectedParent = runtimeById.get(String(rt?.parent_session_id))
+      const parent = dshIdByAlias.get(String(projectedParent?.id))
+        ?? dshIdByAlias.get(row.parent) ?? dshIdByAlias.get(String(row.parent_id)) ?? row.parent
       const item = itemsById.get(child)
       const agent = agents?.get?.(child)
-      const rt = runtimeByKey.get(child) ?? runtimeByKey.get(rawChild) ?? (row.child_id != null ? runtimeById.get(row.child_id) : undefined)
       const hasContext = Boolean(item || agent || rt)
       let status
       if (hasContext) {

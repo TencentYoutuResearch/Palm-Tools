@@ -320,6 +320,7 @@ pub fn build_session_aliases(
         }
         if let Some(local_id) = snap["local_id"].as_u64().or_else(|| dto["id"].as_u64()) {
             let gui_principal = format!("kode:runtime:gui:{local_id}");
+            link_pair(&mut graph, Some(&gui_principal), Some(&local_id.to_string()));
             link_pair(&mut graph, Some(&gui_principal), rsid);
             link_pair(&mut graph, Some(&gui_principal), uuid);
             link_pair(&mut graph, Some(&gui_principal), ntid);
