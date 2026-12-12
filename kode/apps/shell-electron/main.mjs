@@ -138,6 +138,7 @@ async function start() {
       case 'extension_view_hide': return views.hide(args.extension, args.view)
       case 'extension_view_post': return views.post(args)
       case 'extension_view_eval': return views.eval(args)
+      case 'bot_notification': return desktop.notifyBot(args, id => send('bot-notification-click', id))
       case 'palm_capture': return capturePalm(window, engine, args)
       default: return engine.invoke(command, args)
     }
@@ -159,7 +160,16 @@ async function start() {
   })
   ipcMain.handle('kode-desktop:dictate', event => desktop.dictate(own(event)))
   ipcMain.handle('kode-desktop:notification-settings', event => { own(event); return desktop.notificationSettings() })
-  ipcMain.handle('kode-desktop:notification', (event, data) => desktop.notify(own(event), data))
+  ipcMain.handle('kode-desktop:notification', async (event, data) => {
+    const owner = own(event)
+    if (process.platform === 'darwin' && owner.extension === 'kode.new-ui' &&
+        data?.host === 'local' && data.kind === 'completed' && typeof data.sessionId === 'string' && !data.close) {
+      const roster = await engine.invoke('list_bots', {}).catch(() => null)
+      if (roster?.bots?.some(bot => bot.main_session?.session_id === data.sessionId ||
+          roster.main_aliases?.[bot.id]?.includes(data.sessionId))) return { status: 'suppressed' }
+    }
+    return desktop.notify(owner, data)
+  })
   ipcMain.on('kode-desktop:island-size', (event, size) => { try { desktop.resizeIsland(own(event), size) } catch {} })
   ipcMain.handle('kode-browser:request', (event, action, data) => browser.command(own(event), action, data))
   await window.loadURL('kode-app://gui/')

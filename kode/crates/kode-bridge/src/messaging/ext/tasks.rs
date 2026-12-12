@@ -432,6 +432,13 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
             tracing::debug!(%error, "task completion signal skipped");
         }
     }
+    if task.status == BotTaskStatus::Done.as_str() && was != task.status {
+        let report = task.session_id.and_then(|id| store.last_final_message(id).ok().flatten());
+        let body = report.as_ref().and_then(|msg| msg["text"].as_str()).filter(|text| !text.trim().is_empty())
+            .or_else(|| (!task.reason.trim().is_empty()).then_some(task.reason.as_str()))
+            .unwrap_or(&task.title);
+        attention::notify(hub, &task.bot, format!("{} · {}", attention::bot_name(hub, &task.bot), task.title), body, "success", task.session_id);
+    }
     if task.status == BotTaskStatus::NeedsUser.as_str()
         && (was != BotTaskStatus::NeedsUser.as_str() || input.id.is_none())
     {

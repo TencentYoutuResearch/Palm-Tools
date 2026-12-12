@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { Menu, Notification, screen, shell } from 'electron'
+import { Menu, nativeImage, Notification, screen, shell } from 'electron'
 import { islandLayout } from './island-layout.mjs'
 
 /** Native-only DSH integration. Each notice and panel is owned by the exact
@@ -41,6 +41,46 @@ export class Desktop {
     if (process.platform !== 'darwin') throw new Error('System notification settings are available on macOS')
     new Notification({ title: 'Kode' })
     return shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension')
+  }
+  notifyBot({ title, body, avatar, sessionId }, onClick) {
+    if (process.platform !== 'darwin' || this.window.isFocused() || !Notification.isSupported()) return
+    if (typeof title !== 'string' || typeof body !== 'string') return
+    let icon
+    if (typeof avatar === 'string' && avatar.length < 2_000_000) {
+      try {
+        const image = avatar.startsWith('data:image/')
+          ? nativeImage.createFromDataURL(avatar)
+          : avatar.startsWith('/') && /\.(png|jpe?g|webp)$/i.test(avatar)
+            ? nativeImage.createFromPath(avatar)
+            : null
+        if (image && !image.isEmpty()) icon = image.resize({ width: 128, height: 128 })
+      } catch { /* An invalid avatar still allows a text notification. */ }
+    }
+    const note = new Notification({
+      title: Array.from(title).slice(0, 120).join(''),
+      body: Array.from(body).slice(0, 220).join(''),
+      icon,
+    })
+    this.botNotices ??= new Set()
+    this.botNotices.add(note)
+    const release = () => this.botNotices.delete(note)
+    note.once('close', release)
+    note.once('failed', release)
+    note.once('click', () => {
+      release()
+      if (this.window.isDestroyed()) return
+      if (this.window.isMinimized()) this.window.restore()
+      this.window.show()
+      this.window.focus()
+      if (Number.isSafeInteger(sessionId)) onClick(sessionId)
+    })
+    // Keep a bounded set of native click handlers for recent notifications.
+    if (this.botNotices.size > 64) {
+      const oldest = this.botNotices.values().next().value
+      this.botNotices.delete(oldest)
+      oldest.close()
+    }
+    note.show()
   }
   notify(owner, data) {
     if (typeof data?.key !== 'string' || data.key.length > 300) throw new Error('Invalid notification key')
