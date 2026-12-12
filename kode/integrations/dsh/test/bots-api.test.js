@@ -285,6 +285,7 @@ test('a newly configured bot greets the user in read-only mode with its tone, sk
   let handler
   const roster = () => ({
     bots: [{ id: 'b1', name: '大管家', tagline: '盯进度', backend_key: 'claude', permission_ceiling: 'acceptEdits', main_session: mainSession }],
+    homes: { b1: '/bots/b1' },
     workspaces: { b1: '/bots/b1' },
     persona_prompts: { b1: '你是大管家。' },
   })
@@ -353,6 +354,20 @@ test('a newly configured bot greets the user in read-only mode with its tone, sk
   assert.match(created[1].task, /\/new/)
   assert.doesNotMatch(created[1].task, /第一次碰面/)
   assert.deepEqual(mainSession, { runtime: 'dsh', session_id: 'greet-1' })
+
+  sessions.push({ sessionId: 'old-main', cwd: '/bots/b1' }, { sessionId: 'foreign', cwd: '/unrelated' })
+  services.workspaceRegistry.archivedSessionIds.push('archived')
+  sessions.push({ sessionId: 'archived', cwd: '/bots/b1' })
+  for (const session of ['foreign', 'archived']) {
+    const rejected = await post({ action: 'restore_main', id: 'b1', session })
+    assert.equal(rejected.statusCode, 400)
+    assert.equal(mainSession.session_id, 'greet-1')
+  }
+  const restored = await post({ action: 'restore_main', id: 'b1', session: 'old-main' })
+  assert.equal(restored.body.sessionId, 'old-main')
+  assert.equal(restored.body.bots[0].main_session_id, 'old-main')
+  assert.deepEqual(mainSession, { runtime: 'dsh', session_id: 'old-main' })
+  assert.equal(created.length, 2)
 })
 
 test('botsView and greet recover the live dsh replacement when an older main copy was retired or bridged from gui', async () => {

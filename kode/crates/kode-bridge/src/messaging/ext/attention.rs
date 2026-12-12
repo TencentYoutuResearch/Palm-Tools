@@ -18,9 +18,26 @@ pub fn bot_name(hub: &Hub, bot: &str) -> String {
 
 /// Show a notification now, or keep it for after quiet hours.
 pub fn notify(hub: &Hub, bot: &str, title: String, body: &str, severity: &str, session: Option<u64>) {
+    emit_notification(hub, bot, title, body, severity, session, false);
+}
+
+/// A finished main-conversation turn is already visible in the conversation.
+pub fn notify_report(hub: &Hub, bot: &str, body: &str, session: u64) {
+    emit_notification(hub, bot, bot_name(hub, bot), body, "success", Some(session), true);
+}
+
+fn emit_notification(hub: &Hub, bot: &str, title: String, body: &str, severity: &str, session: Option<u64>, desktop_only: bool) {
+    let profile = crate::messaging::bots::roster(hub).ok()
+        .and_then(|(_, roster)| roster.bots.into_iter().find(|entry| entry.id == bot));
+    let name = profile.as_ref().map_or(bot, |entry| entry.name.as_str());
+    let avatar = profile.as_ref().and_then(|entry| entry.avatar.as_deref());
+    let agent_type = profile.as_ref().and_then(|entry| {
+        let agents = hub.store.document("agents").unwrap_or_default();
+        crate::messaging::bots::agent_type(&agents["value"], &entry.backend_key)
+    });
     let note = json!({
         "type":"notify","extension":"kode","title":title,"body":body.chars().take(500).collect::<String>(),
-        "severity":severity,"panel":null,"bot":bot,"session_id":session,
+        "severity":severity,"panel":null,"bot":bot,"bot_id":bot,"bot_name":name,"avatar":avatar,"bot_agent_type":agent_type,"session_id":session,"desktop_only":desktop_only,
     });
     if quiet_now(hub) {
         let mut held = hub.ext.store.state(HELD).ok().flatten().and_then(|v| v.as_array().cloned()).unwrap_or_default();

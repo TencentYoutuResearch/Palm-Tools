@@ -207,7 +207,8 @@
         if (part.type === 'image' && !p.images?.length) {
           items.push({ kind: 'image', name: part.attachment?.name || '图片附件', bytes: part.attachment?.bytes })
         } else if (part.type === 'file') {
-          items.push({ kind: 'file', name: part.attachment?.name || '文件附件', bytes: part.attachment?.bytes })
+          const name = part.attachment?.name || '文件附件'
+          items.push({ kind: attachmentKind(name), name, path: part.attachment?.path ?? part.path, bytes: part.attachment?.bytes })
         }
       }
     }
@@ -277,7 +278,12 @@
           continue
         }
         const parsed = splitInternalText(String(p.text ?? ''))
+        const references = splitAttachmentText(parsed.text)
         const attachments = p.role === 'user' ? remoteAttachments(p) : []
+        for (const item of references.attachments.filter(item => item.kind === 'video')) {
+          if (!attachments.some(att => att.path === item.path)) attachments.push(item)
+        }
+        if (references.attachments.every(item => item.kind === 'video')) parsed.text = references.text
         if (!parsed.text && !parsed.sections.length && !attachments.length && !p.images?.length) continue
         const isUser = p.role === 'user'
         rows.push({
@@ -529,23 +535,25 @@
   }
 
   // Main-pane live conversation viewer for a session on another Kode account desktop.
-  function RemoteDeviceConversation({ target }) {
-    const { device, session } = target
+  function RemoteDeviceConversation({ device, state, session, sessions }) {
+    const canOperate = state === 'online'
+    const canRead = canOperate || state === 'error'
+    const [preview, setPreview] = useState(null)
     const draftKey = `remote:${device.device_id}:${session.id}`
     const [events, setEvents] = useState([])
     const [draft, setDraft] = useState(() => sharedDrafts.get(draftKey) ?? '')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
     const scroll = React.useRef(null)
-    const aliveRef = React.useRef(true)
-    const pendingRef = React.useRef(false)
+    const historyScope = React.useRef(null)
     const cursorRef = React.useRef(0)
     const initialScrollDone = React.useRef(false)
     const library = useAvatarLibrary(Boolean(session.avatar_id || session.banner))
 
     const poll = useCallback(async () => {
-      if (pendingRef.current) return
-      pendingRef.current = true
+      const scope = historyScope.current
+      if (!scope?.current() || scope.pending) return
+      scope.pending = true
       try {
         // The first page is the newest tail; later polls only ask for events
         // after the last cursor. A full incremental page may have skipped
@@ -553,18 +561,18 @@
         const from = cursorRef.current
         const res = await kodeAccountFetch(
           nodeApiPath(device, `sessions/${encodeURIComponent(session.id)}/history`)
-          + `?from=${from ? from + 1 : 0}&limit=${REMOTE_HISTORY_PAGE}`)
+          + `?from=${from ? from + 1 : 0}&limit=${REMOTE_HISTORY_PAGE}`, undefined, scope.signal)
         const page = Array.isArray(res?.events) ? res.events : (Array.isArray(res) ? res : [])
-        if (aliveRef.current) {
+        if (scope.current()) {
           const restart = !from || page.length >= REMOTE_HISTORY_PAGE
           if (restart || page.length) setEvents(prior => appendRemoteEvents(restart ? [] : prior, page))
           if (page.length) cursorRef.current = Math.max(cursorRef.current, ...page.map(e => Number(e.ts) || 0))
           setError('')
         }
       } catch (err) {
-        if (aliveRef.current) setError(err.message)
+        if (scope.current()) setError(err.message)
       } finally {
-        pendingRef.current = false
+        scope.pending = false
       }
     }, [device.device_id, session.id])
 
@@ -573,9 +581,9 @@
     // `stream.missed`, never on a timer — except for an older Kode service
     // that has no stream endpoint.
     useEffect(() => {
-      aliveRef.current = true
-      initialScrollDone.current = false
-      cursorRef.current = 0
+      if (!canRead) return
+      const request = conversationRequests.start()
+      historyScope.current = { ...request, pending: false }
       let timer = 0
       const legacyPolling = () => {
         console.info('[kode] legacy_fallback=remote_conversation.history_poll')
@@ -585,7 +593,7 @@
         onOpen: () => void poll(),
         onFail: legacyPolling,
         onEvent: event => {
-          if (!aliveRef.current) return
+          if (!request.current()) return
           if (event.type === 'stream.missed') { cursorRef.current = 0; void poll(); return }
           if (event.type === 'stream.heartbeat' || String(event.session_id) !== String(session.id)) return
           setEvents(prior => appendRemoteEvents(prior, [event]))
@@ -594,8 +602,15 @@
       })
       void poll()
       if (!stop) legacyPolling()
-      return () => { aliveRef.current = false; stop?.(); clearInterval(timer) }
-    }, [poll])
+      request.signal.addEventListener('abort', () => {
+        stop?.()
+        clearInterval(timer)
+      }, { once: true })
+      return () => {
+        request.abort()
+        historyScope.current = null
+      }
+    }, [poll, canRead])
 
     const resolved = useMemo(() => new Set(events.filter(e => e.type === 'interaction.resolved').map(e => e.payload?.request_id)), [events])
     const rows = useMemo(() => remoteConversationRows(events), [events])
@@ -622,6 +637,8 @@
     }, [rows.length, sessionBusy])
 
     const operate = async (op, body) => {
+      if (devicesSnapshot.activeDeviceId !== device.device_id || activeDeviceState(devicesSnapshot) !== 'online'
+        || sharedTarget?.sessionId !== session.id) throw new Error('远端会话当前不可操作')
       const res = await kodeAccountFetch(nodeApiPath(device, `sessions/${encodeURIComponent(session.id)}/${op}`), body)
       void poll()
       return res
@@ -629,7 +646,7 @@
 
     const send = async event => {
       event?.preventDefault()
-      if (busy || !draft.trim()) return
+      if (!canOperate || busy || !draft.trim()) return
       setBusy(true); setError('')
       try {
         await operate('input', { text: draft })
@@ -665,7 +682,7 @@
           ),
           (row.attachments.length > 0 || row.text) && h('div', { className: 'kode-remote-user-stack' },
             row.attachments.length > 0 && h('div', { className: 'kode-remote-attachments' },
-              ...row.attachments.map((att, index) => h('span', { className: 'kode-remote-attachment-chip', key: `att:${index}` },
+              ...row.attachments.filter(att => !(canOperate && att.kind === 'video' && att.path)).map((att, index) => h('span', { className: 'kode-remote-attachment-chip', key: `att:${index}` },
                 `${att.kind === 'image' ? '图片' : '文件'} · ${att.name}`,
               )),
             ),
@@ -699,6 +716,7 @@
           row.text && !p.message && h(MarkdownText, { text: row.text, labels: markdownLabels }),
           h(SharedInteraction, {
             event: row.event,
+            disabled: !canOperate,
             resolved: p.resolved === true || resolved.has(p.request_id ?? p.question_id ?? p.plan_id),
             operate: (kind, payload) => operate(kind, payload),
           }),
@@ -711,10 +729,27 @@
     }
 
     const previewDevice = relayDeviceId(device)
+    const previewFile = raw => {
+      let path = raw
+      if (/^file:\/\//i.test(raw)) {
+        try {
+          const uri = new URL(raw)
+          if (uri.hostname && uri.hostname !== 'localhost') return
+          path = decodeURIComponent(uri.pathname).replace(/^\/([A-Za-z]:\/)/, '$1')
+        } catch { return }
+      }
+      if (canOperate) setPreview({ path, node: device, device: previewDevice, sessionId: session.id })
+    }
     const renderRow = row => {
       const body = renderRowBody(row)
       const images = previewDevice ? row.event.payload?.images : null
-      return images?.length ? h('div', { key: row.key }, body, h(SessionImages, { images, deviceId: previewDevice })) : body
+      const videos = canOperate ? row.attachments?.filter(att => att.kind === 'video' && att.path).map(att => ({
+        ...att, src: conversationMediaSource({ node: device, sessionId: session.id, path: att.path }),
+        open: () => previewFile(att.path),
+      })) : []
+      return images?.length || videos?.length ? h('div', { key: row.key }, body,
+        images?.length ? h(SessionImages, { images, deviceId: previewDevice }) : null,
+        videos?.length ? h(AttachmentPreviews, { attachments: videos, side: row.kind }) : null) : body
     }
 
     return h('section', { className: 'kode-shared-conversation kode-remote-conversation', 'aria-label': title },
@@ -723,15 +758,18 @@
           h(AgentAvatar, { profile: remoteSessionProfile(session), size: 26, status: sessionBusy ? 'running' : 'idle' }),
           h('div', { className: 'kode-remote-conv-heading' },
             h('strong', null, title),
-            h('p', { className: 'kode-config-note' }, `远端设备：${device.name || device.device_id}${session.model ? ` · ${session.model}` : ''}${session.cwd ? ` · ${session.cwd}` : ''}`),
+            h('p', { className: 'kode-config-note' }, deviceStateDot(state), ` ${device.name || device.device_id} · ${nodeTransportLabel(device)} · ${kodeT(deviceStateLabel[state])}${session.model ? ` · ${session.model}` : ''}${session.cwd ? ` · ${session.cwd}` : ''}`),
           ),
         ),
         h('div', { className: 'kode-secondary-actions' },
-          h(Button, { size: 'sm', variant: 'outline', onClick: () => showShared(null) }, '返回设备会话列表'),
+          h(Button, { size: 'sm', variant: 'outline', onClick: () => closeRemoteDeviceSession(device.device_id) }, '返回设备会话列表'),
           h(Button, { size: 'sm', variant: 'outline', onClick: () => selectAccountDevice(null) }, '切回此设备'),
         ),
       ),
-      h(MarkdownDelegateProvider, { openFile: path => { if (previewDevice) openConversationPreview({ path, device: previewDevice, sessionId: session.id }) } }, h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' },
+      !canOperate && h(RemoteDeviceRecovery),
+      preview && canOperate && h(Modal, { open: true, title: '文件预览', closeLabel: '关闭', onClose: () => setPreview(null) },
+        h(ConversationFilePreview, { key: preview.path, file: preview })),
+      h(MarkdownDelegateProvider, { openFile: previewFile }, h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' },
         h('div', { className: 'kode-remote-chat-column' },
           !transcript.length && h('p', { className: 'kode-config-note kode-remote-waiting' }, '等待远端会话消息…'),
           ...transcript.map(entry => {
@@ -748,10 +786,10 @@
         ),
       )),
       h(SubagentsPill, {
-        entries: subagentEntries({ childSessions: childSessionsOf(session, target.sessions), subagents: session.subagents ?? [] }),
+        entries: subagentEntries({ childSessions: childSessionsOf(session, sessions), subagents: session.subagents ?? [] }),
         onOpenSession: id => {
-          const child = (target.sessions ?? []).find(row => String(row.id) === String(id))
-          if (child) showShared({ ...target, session: child })
+          const child = (sessions ?? []).find(row => String(row.id) === String(id))
+          if (child) openRemoteDeviceSession(device.device_id, child.id)
         },
       }),
       h('form', { className: 'kode-shared-composer kode-remote-composer', onSubmit: send },
@@ -762,7 +800,7 @@
             'aria-label': `发送到 ${device.name || device.device_id}`,
             value: draft,
             rows: 2,
-            disabled: busy,
+            disabled: !canOperate || busy,
             placeholder: `输入消息发送到 ${device.name || device.device_id}…（Enter 发送，Shift+Enter 换行）`,
             onKeyDown: event => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing && event.keyCode !== 229) {
@@ -778,13 +816,13 @@
           }),
           h('div', { className: 'kode-remote-composer-bar' },
             h('span', { className: 'kode-remote-composer-meta' },
-              h('span', { className: `kode-account-dot kode-dot-${device.online ? 'online' : 'off'}` }),
+              deviceStateDot(state),
               `${device.name || device.device_id}${session.backend_key ? ` · ${session.backend_key}` : ''}`,
             ),
             h('div', { className: 'kode-remote-composer-actions' },
-              sessionBusy && h(Button, { size: 'sm', variant: 'outline', type: 'button', onClick: () => void interrupt() }, '中断'),
-              !sessionBusy && h(Button, { size: 'sm', variant: 'ghost', type: 'button', onClick: () => void interrupt() }, '中断'),
-              h(Button, { size: 'sm', type: 'submit', variant: 'primary', disabled: busy || !draft.trim() }, busy ? '正在发送…' : '发送'),
+              sessionBusy && h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: !canOperate, onClick: () => void interrupt() }, '中断'),
+              !sessionBusy && h(Button, { size: 'sm', variant: 'ghost', type: 'button', disabled: !canOperate, onClick: () => void interrupt() }, '中断'),
+              h(Button, { size: 'sm', type: 'submit', variant: 'primary', disabled: !canOperate || busy || !draft.trim() }, busy ? '正在发送…' : '发送'),
             ),
           ),
         ),

@@ -22,6 +22,42 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "正在切换设备…": {
+      "en": "Switching devices…"
+    },
+    "正在同步会话…": {
+      "en": "Syncing sessions…"
+    },
+    "账号登录已过期": {
+      "en": "Account sign-in expired"
+    },
+    "设备通道暂不可用": {
+      "en": "Device connection unavailable"
+    },
+    "设备请求失败": {
+      "en": "Device request failed"
+    },
+    "设备目录响应无效": {
+      "en": "Invalid device directory response"
+    },
+    "远端会话目录响应无效": {
+      "en": "Invalid remote session directory response"
+    },
+    "账号与设备设置": {
+      "en": "Account and device settings"
+    },
+    "请从左侧边栏选择该设备上的伙伴或工作区会话。": {
+      "en": "Select a companion or workspace session on this device from the sidebar."
+    },
+    "切换主会话": {
+      "en": "Switch main session"
+    },
+    "选择已有会话": {
+      "en": "Choose an existing session"
+    },
+    "远端会话当前不可操作": {
+      "en": "This remote session is currently read-only"
+    },
     "取消": {
       "en": "Cancel",
       "ja": "キャンセル",
@@ -3613,15 +3649,6 @@
       "ru": "Выбрать из недавних чатов WeCom",
       "pt": "Escolher entre conversas recentes do WeCom"
     },
-    "打开 DSH 原生设置": {
-      "en": "Open DSH native settings",
-      "ja": "DSH のネイティブ設定を開く",
-      "es": "Abrir la configuración nativa de DSH",
-      "fr": "Ouvrir les paramètres natifs de DSH",
-      "de": "Native DSH-Einstellungen öffnen",
-      "ru": "Открыть нативные настройки DSH",
-      "pt": "Abrir configurações nativas do DSH"
-    },
     "打开会话后即可应用头像与背景。": {
       "en": "Open a session to apply the avatar and background.",
       "de": "Öffne eine Session, um Avatar und Hintergrund anzuwenden.",
@@ -5125,14 +5152,8 @@
       "pt": "Ainda não há Habilidades. Escolha algumas na SkillHub ou neste computador.",
       "ru": "Навыков пока нет. Выберите несколько в SkillHub или на этом компьютере."
     },
-    "还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。": {
-      "en": "No custom avatars yet. Create avatars, animations, and backgrounds in Kode settings → Personalization, then come back to pick one.",
-      "de": "Noch keine eigenen Avatare. Erstelle Avatare, Animationen und Hintergründe unter Kode-Einstellungen → Personalisierung und wähle sie hier aus.",
-      "es": "Aún no hay avatares personalizados. Crea avatares, animaciones y fondos en Ajustes de Kode → Personalización y vuelve aquí para elegir uno.",
-      "fr": "Aucun avatar personnalisé pour le moment. Créez des avatars, des animations et des arrière-plans dans Paramètres Kode → Personnalisation, puis revenez pour en choisir un.",
-      "ja": "カスタムアバターはまだありません。Kode 設定 → パーソナライズ でアバター、アニメーション、背景を作成すると、ここで選べるようになります。",
-      "pt": "Ainda não há avatares personalizados. Crie avatares, animações e fundos em Configurações do Kode → Personalização e volte aqui para escolher.",
-      "ru": "Пользовательских аватаров пока нет. Создайте аватары, анимации и фоны в настройках Kode → Персонализация, затем вернитесь и выберите."
+    "还没有自定义头像。请前往设置 → Kode 配置 → 主机、Worktree 与体验，打开头像与背景。": {
+      "en": "No custom avatars yet. Open Avatars and Backgrounds under Settings → Kode Configuration → Hosts, Worktrees, and Experience."
     },
     "含未提交改动": {
       "en": "With uncommitted changes",
@@ -8919,6 +8940,24 @@
       "pt": "Ditado não concluído. Verifique a permissão do microfone ou use o atalho de ditado do sistema.",
       "ru": "Диктовка не завершена. Проверьте разрешения на доступ к микрофону или используйте системное сочетание клавиш для диктовки."
     },
+    "正在聆听": {
+      "en": "Listening"
+    },
+    "正在转写": {
+      "en": "Transcribing"
+    },
+    "系统听写已激活": {
+      "en": "System dictation activated"
+    },
+    "听写提示已结束": {
+      "en": "Dictation indicator closed"
+    },
+    "听写已结束": {
+      "en": "Dictation ended"
+    },
+    "请将识别文本复制到输入框": {
+      "en": "Copy the transcript into the composer"
+    },
     "停止听写": {
       "en": "Stop dictation",
       "de": "Diktat stoppen",
@@ -11403,15 +11442,6 @@
       "pt": "Falha na sincronização do plugin nativo",
       "ru": "Не удалось синхронизировать нативный плагин"
     },
-    "原生设置": {
-      "en": "Native settings",
-      "de": "Native Einstellungen",
-      "es": "Ajustes nativos",
-      "fr": "Paramètres natifs",
-      "ja": "ネイティブ設定",
-      "pt": "Configurações nativas",
-      "ru": "Нативные настройки"
-    },
     "源文件夹": {
       "en": "Source folder",
       "de": "Quellordner",
@@ -13563,24 +13593,6 @@
       "pt": "Servidor do Discord (opcional)",
       "ru": "Сервер Discord (необязательно)"
     },
-    "DSH 原生账号": {
-      "en": "Native DSH account",
-      "de": "Natives DSH-Konto",
-      "es": "Cuenta nativa de DSH",
-      "fr": "Compte DSH natif",
-      "ja": "DSH ネイティブアカウント",
-      "pt": "Conta nativa do DSH",
-      "ru": "Нативный аккаунт DSH"
-    },
-    "DSH 账号（二级管理）": {
-      "en": "DSH account (secondary management)",
-      "de": "DSH-Konto (sekundäre Verwaltung)",
-      "es": "Cuenta DSH (gestión secundaria)",
-      "fr": "Compte DSH (gestion secondaire)",
-      "ja": "DSH アカウント（二次管理）",
-      "pt": "Conta DSH (gerenciamento secundário)",
-      "ru": "Аккаунт DSH (дополнительное управление)"
-    },
     "Git 操作失败": {
       "en": "Git operation failed",
       "de": "Git-Operation fehlgeschlagen",
@@ -13670,15 +13682,6 @@
       "ja": "Kode サービスのバージョンが古いため、更新しないとタスクボードを使用できません。",
       "pt": "O serviço Kode está desatualizado. Atualize para usar o quadro de tarefas.",
       "ru": "Версия службы Kode устарела. Обновите её, чтобы использовать доску задач."
-    },
-    "Kode 设置分区": {
-      "en": "Kode settings section",
-      "de": "Bereich Kode-Einstellungen",
-      "es": "Sección de ajustes de Kode",
-      "fr": "Section des paramètres Kode",
-      "ja": "Kode 設定のセクション",
-      "pt": "Seção de configurações do Kode",
-      "ru": "Раздел настроек Kode"
     },
     "Kode 设置面板尚未就绪，请稍后重试。": {
       "en": "The Kode settings panel isn't ready yet, please try again later.",
@@ -14219,15 +14222,6 @@
       "de": "Gerät wechseln ({n} online)",
       "ru": "Переключить устройства ({n} в сети)",
       "pt": "Alternar dispositivos ({n} online)"
-    },
-    "DSH 账号（二级管理 · {status}）": {
-      "en": "DSH account (secondary · {status})",
-      "ja": "DSH アカウント（サブ管理 · {status}）",
-      "es": "Cuenta DSH (secundaria · {status})",
-      "fr": "Compte DSH (secondaire · {status})",
-      "de": "DSH-Konto (sekundär · {status})",
-      "ru": "Аккаунт DSH (дополнительный · {status})",
-      "pt": "Conta DSH (secundária · {status})"
     },
     "我的伙伴 · {n}": {
       "en": "My partners · {n}",
@@ -15281,15 +15275,6 @@
       "de": "Einmalig · bis {time}",
       "ru": "Одноразовый · до {time}",
       "pt": "Uso único · até {time}"
-    },
-    "当前未登录 DSH 原生账号": {
-      "en": "Not signed in to the native DSH account",
-      "ja": "DSH ネイティブアカウントに未ログイン",
-      "es": "No has iniciado sesión en la cuenta nativa de DSH",
-      "fr": "Non connecté au compte natif DSH",
-      "de": "Nicht im nativen DSH-Konto angemeldet",
-      "ru": "Вы не вошли в нативный аккаунт DSH",
-      "pt": "Não conectado à conta nativa do DSH"
     },
     "快速创建伙伴": {
       "en": "Quick create partner",
@@ -17177,6 +17162,18 @@
       "ja": "デプロイが完了していません。上のエラーに従って処理し、「デプロイを再試行」を選択してください。接続情報の変更は不要です。",
       "pt": "O deploy não terminou; siga o erro acima e escolha «Tentar o deploy novamente» — não é necessário alterar os dados de conexão.",
       "ru": "Развёртывание не завершено; устраните ошибку, указанную выше, затем выберите «Повторить развёртывание» — менять данные подключения не нужно."
+    },
+    "Kode 配置": {
+      "en": "Kode Configuration"
+    },
+    "Kode 账号管理": {
+      "en": "Manage Kode Account"
+    },
+    "Agent 与委派": {
+      "en": "Agents and Delegation"
+    },
+    "主机、Worktree 与体验": {
+      "en": "Hosts, Worktrees, and Experience"
     }
   }
 }

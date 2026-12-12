@@ -26,7 +26,7 @@
     type Monitor,
   } from './lib/host_bridge.ts'
   import { getCurrentWebview } from './lib/host_bridge.ts'
-  import { open } from './lib/host_bridge.ts'
+  import { listen, open } from './lib/host_bridge.ts'
   import { register, unregister } from './lib/host_bridge.ts'
   import StartupProgress from './lib/StartupProgress.svelte'
   import Terminal from './lib/Terminal.svelte'
@@ -2093,6 +2093,9 @@
       // Start it here so it runs alongside the remaining boot steps instead
       // of after them, and let the view page come up before restored
       // conversations are probed or imported (84 saved tabs can take minutes).
+      unlistenBotNotification = await listen<number>('bot-notification-click', ({ payload: id }) => {
+        if ($tabs.some((tab) => tab.id === id)) activateTab(id)
+      })
       await startExtensionWatch(onExtensionViewAction)
       const viewRestore = $uiMode === 'view'
         ? prepareViewRestore((detail) => {
@@ -2243,7 +2246,10 @@
   let lastNativeDropSignature = ''
   let lastNativeDropAt = 0
 
+  let unlistenBotNotification: (() => void) | undefined
+
   onDestroy(() => {
+    unlistenBotNotification?.()
     stopEventSubscriptions()
     mql?.removeEventListener('change', onSystemThemeChange)
     memoryUnlisten?.()

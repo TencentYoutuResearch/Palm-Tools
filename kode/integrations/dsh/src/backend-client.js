@@ -18,6 +18,24 @@ function fetchUpdate(url, { method, headers, body, signal }) {
   })
 }
 
+// Axum's unmatched-route response is an empty 404. Node and session
+// handlers return a JSON error or a plain-text explanation.
+async function nodeRequestError(response) {
+  const text = (await response.text()).trim()
+  let body
+  try { body = JSON.parse(text) } catch {}
+  const code = body?.code ?? body?.error
+  const endpointMissing = response.status === 404 && (
+    !text || ['route_not_found', 'endpoint_not_found', 'endpoint_unsupported'].includes(code)
+  )
+  const message = body?.detail || body?.message || body?.error || text
+  return Object.assign(new Error(message || `Kode backend returned HTTP ${response.status}`), {
+    status: response.status,
+    endpointMissing,
+    code: body?.code ?? (body?.detail ? body.error : undefined),
+  })
+}
+
 export class BackendClient {
   constructor(url, token, { fetch: fetcher = globalThis.fetch } = {}) {
     const parsed = new URL(url)
@@ -58,6 +76,9 @@ export class BackendClient {
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
       redirect: 'error',
     })
+    if (!response.ok && (path === '/api/v1/nodes' || path.startsWith('/api/v1/nodes/'))) {
+      throw await nodeRequestError(response)
+    }
     const text = await response.text()
     if (response.status === 404) throw Object.assign(new Error(`Kode backend is missing ${path} (HTTP 404); update the shared Kode backend and reconnect`), { status: 404 })
     let result
@@ -67,6 +88,14 @@ export class BackendClient {
     if (result === undefined) throw new Error(`Kode backend returned an empty response (HTTP ${response.status}, ${path})`)
     if (!response.ok) throw Object.assign(new Error(`kode backend (${response.status}): ${result.error ?? 'request failed'}`), { status: response.status })
     return result
+  }
+  media(path, method, range, signal) {
+    if (!/^\/api\/v1\/(?:nodes\/[^/?#]+\/)?sessions\/[^/?#]+\/media\?/.test(path)) throw new Error('unsupported backend path')
+    return this.fetch(`${this.url}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${this.token}`, ...(range ? { range } : {}) },
+      signal, redirect: 'error',
+    })
   }
   async asset(path, signal) {
     if (!path.startsWith('/api/v1/messaging/')) throw new Error('unsupported backend path')
@@ -95,9 +124,10 @@ export class BackendClient {
       signal, redirect: 'error',
     })
     const contentType = (response.headers.get('content-type') ?? '').split(';')[0].toLowerCase()
-    if (!response.ok || contentType !== 'text/event-stream' || !response.body) {
+    if (!response.ok) throw await nodeRequestError(response)
+    if (contentType !== 'text/event-stream' || !response.body) {
       await response.body?.cancel().catch(() => {})
-      throw Object.assign(new Error(`Kode backend stream unavailable (HTTP ${response.status})`), { status: response.ok ? 502 : response.status })
+      throw Object.assign(new Error(`Kode backend stream unavailable (HTTP ${response.status})`), { status: 502 })
     }
     return response.body
   }

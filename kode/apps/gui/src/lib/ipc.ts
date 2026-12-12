@@ -1769,7 +1769,7 @@ export type ExtensionRect = { x: number; y: number; width: number; height: numbe
 export type ExtensionProgress = { id: string; message: string; step: number | null; total: number | null; percent?: number | null }
 export type ExtensionUiMessage =
   | { type: 'badge'; extension: string; panel: string; count: number }
-  | { type: 'notify'; extension: string; title: string; body: string; severity: 'info' | 'success' | 'warning' | 'error'; panel: string | null }
+  | { type: 'notify'; extension: string; bot_id?: string; bot_name?: string; bot_agent_type?: string | null; avatar?: string | null; session_id?: number | null; desktop_only?: boolean; title: string; body: string; severity: 'info' | 'success' | 'warning' | 'error'; panel: string | null }
 export type ExtensionViewAction = { extension: string; view: string; action: string; params: Record<string, unknown> }
 export const extensionIpc = {
   list: () => invoke<ExtensionInfo[]>('extension_list'),

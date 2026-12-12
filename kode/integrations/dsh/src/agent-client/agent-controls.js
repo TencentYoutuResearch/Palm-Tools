@@ -44,19 +44,21 @@
     }), h(Failure, { text: error }))
   }
   const newDraft = types => ({ name: '', type: 'codex', executable: types?.codex.executable ?? 'codex', argsText: '[]', envText: '{}' })
-  // Kode owns a native main panel; unrelated native sections still use the settings shell.
   function openSettings(slots, section = 'kode-agents') {
-    if (section.startsWith('kode-')) {
-      if (!openKodeSettings) throw new Error('Kode 设置面板尚未就绪，请稍后重试。')
-      openKodeSettings(section.slice(5))
-      return
-    }
     const shell = slots.entries('sidebar.settings').find(entry => entry.store?.create)
     const actions = shell?.store.create().actions
     if (!actions?.openSection) throw new Error('设置尚未就绪，请稍后重试。')
-    actions.openSection(section)
+    const kodeSection = section.startsWith('kode-')
+    requestedSettingsSection = kodeSection ? section.slice(5) : undefined
+    try {
+      actions.openSection(kodeSection ? 'agent-presets' : section)
+    } catch (error) {
+      requestedSettingsSection = undefined
+      throw error
+    }
+    if (kodeSection) window.dispatchEvent(new CustomEvent('kode-settings-navigate'))
   }
-  let requestedProfile, requestedServiceHost, requestedSettingsSection, openKodeSettings, closeKodePanel, openBotsPage, openBotChat, openMemoryPage, openWorktreesPage, requestedWorktreeRepo, requestedBotStart, requestedBotWatches, requestedBotEdit, requestedBotProfile, requestedBotConnectors, requestedBotTasks
+  let requestedProfile, requestedServiceHost, requestedSettingsSection, closeKodePanel, openBotsPage, openBotChat, openMemoryPage, openWorktreesPage, requestedWorktreeRepo, requestedBotStart, requestedBotWatches, requestedBotEdit, requestedBotProfile, requestedBotConnectors, requestedBotTasks
   function AgentControl({ sessionId, sessions, remote, slots }) {
     const { data, busy, error, store, id } = useDirectory(sessionId, sessions)
     const [open, setOpen] = useState(false), [navigationError, setNavigationError] = useState('')

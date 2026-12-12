@@ -10,7 +10,7 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Path, Query,
     },
-    http::{header, Request, StatusCode},
+    http::{header, HeaderMap, Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -1270,6 +1270,7 @@ pub(crate) fn build_router_with_pairings(
         .route("/api/v1/fs/edit", post(fs_edit))
         .route("/api/v1/fs/preview", get(fs_preview))
         .route("/api/v1/sessions/:id/file-preview", get(file_preview))
+        .route("/api/v1/sessions/:id/media", get(session_media))
         .route("/api/v1/images/:id", get(get_image))
         .route("/api/v1/git/status", get(git_status))
         .route("/api/v1/git/diff", get(git_diff))
@@ -1976,6 +1977,15 @@ async fn file_preview(
     let payload = json!({"local_session_id": id, "path": query.path, "offset": query.offset});
     let (status, body) = file_preview::read(&ctx, payload).await;
     (StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), Json(body)).into_response()
+}
+
+async fn session_media(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(id): Path<SessionId>,
+    Query(query): Query<FsPreviewQuery>,
+    headers: HeaderMap,
+) -> Response {
+    file_preview::media(&ctx, id, query.path, headers).await
 }
 
 async fn get_image(Path(id): Path<String>, Query(q): Query<ImageQuery>) -> Response {

@@ -168,6 +168,9 @@ pub async fn call(manager: &CloudSyncManager, request: Request) -> Result<Value,
         .await
         .map_err(|error| format!("cannot reach the account relay: {error}"))?;
     let status = response.status();
+    if devices && status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(format!("account relay returned {status}"));
+    }
     let bytes = response.bytes().await.map_err(|e| e.to_string())?;
     let mut value = relay_value(status, &bytes)?;
     if devices && value.is_object() {

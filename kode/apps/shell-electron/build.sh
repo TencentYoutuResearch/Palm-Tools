@@ -13,6 +13,7 @@ fi
 
 if [ ! -d "$HERE/node_modules" ]; then (cd "$HERE" && npm ci --no-audit --no-fund); fi
 if [ ! -d "$HERE/node_modules/electron/dist" ]; then (cd "$HERE" && npm exec -- install-electron); fi
+if [ "$(uname -s)" = Darwin ]; then bash "$HERE/build-mac-notifications.sh"; fi
 (cd apps/gui && pnpm install --frozen-lockfile && pnpm build)
 cargo build --locked --profile "$CARGO_PROFILE" -p kode-cli --features desktop-engine -p kode-memory --bin kode --bin kode-memory --bin kode-memory-mcp
 mkdir -p "$ROOT/target/electron-sidecars"
@@ -24,8 +25,8 @@ mkdir -p "$ROOT/target/electron-sidecars"
   if [ "$(uname -s)" = Darwin ]; then node scripts/build-desktop-screen.js; fi
   npm run build:kode-extension
 )
-# Shared bundled extension directory follows the Tauri resource contract.
-BUNDLED="$ROOT/apps/gui/src-tauri/resources/extensions"
+# Stage the built-in extension in the Electron resource tree.
+BUNDLED="$ROOT/deploy/resources/extensions"
 mkdir -p "$BUNDLED"
 # Replace only the built-in DSH copy, never any user-installed extension.
 rm -rf "$BUNDLED/kode-new-ui"

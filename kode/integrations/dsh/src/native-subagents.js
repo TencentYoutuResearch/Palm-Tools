@@ -37,7 +37,7 @@ export function codexSubagents(item) {
   })
 }
 // Claude Code / tclaude / Cursor run in-process children through these tools.
-export const isSubagentTool = name => typeof name === 'string' && ['Task', 'Agent', 'task', 'agent'].includes(name.split('__').at(-1))
+export const isSubagentTool = name => typeof name === 'string' && ['Task', 'Agent', 'task', 'agent', 'invoke_subagent'].includes(name.split('__').at(-1))
 /** Launch metadata of a `Task` / `Agent` call: `{title, kind, model?, prompt?}`. */
 export function subagentToolMeta(name, input) {
   if (!isSubagentTool(name)) return

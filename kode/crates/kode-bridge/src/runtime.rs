@@ -203,6 +203,16 @@ impl Registry {
             CREATE TABLE IF NOT EXISTS runtime_sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, runtime TEXT NOT NULL, native_id TEXT NOT NULL, dto TEXT NOT NULL, UNIQUE(runtime,native_id));
             CREATE TABLE IF NOT EXISTS runtime_events(cursor INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, ts INTEGER NOT NULL, UNIQUE(session_id,event_key));
             CREATE INDEX IF NOT EXISTS runtime_events_ts ON runtime_events(ts);
+            CREATE TABLE IF NOT EXISTS runtime_dsh_replay_clock(
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), ts INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS runtime_dsh_replay_state(
+                session_id INTEGER PRIMARY KEY, replay_id TEXT NOT NULL, finished INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS runtime_dsh_replay(
+                session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL,
+                payload TEXT NOT NULL, PRIMARY KEY(session_id,event_key)
+            );
             CREATE TABLE IF NOT EXISTS runtime_commands(id TEXT PRIMARY KEY, runtime TEXT NOT NULL, boot TEXT NOT NULL, fingerprint TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL, result TEXT);")?;
         db.execute("INSERT OR IGNORE INTO runtime_sessions(id,runtime,native_id,dto) VALUES(?1,'_reserved','_reserved','null')", [FIRST_RUNTIME_ID])?;
         #[cfg(unix)]
@@ -551,6 +561,80 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         Some(dto)
     }
 
+    fn last_event_ts(db: &Connection) -> rusqlite::Result<u64> {
+        db.query_row(
+            "SELECT MAX(COALESCE((SELECT MAX(ts) FROM runtime_events),0),
+                        COALESCE((SELECT ts FROM runtime_dsh_replay_clock WHERE singleton=1),0))",
+            [], |row| row.get(0),
+        )
+    }
+
+    /// Commit a full DSH projection in source order. Preserve the matching
+    /// prefix (including its delivery cursors) and replace only the changed tail.
+    fn finish_dsh_replay(
+        db: &Connection,
+        id: u64,
+        last_ts: &mut Option<u64>,
+        emitted: &mut Vec<EventEnvelope>,
+    ) -> Result<()> {
+        let first_difference: Option<u64> = db.query_row(
+            "WITH old AS (
+                SELECT cursor,event_key,kind,payload,ROW_NUMBER() OVER(ORDER BY cursor) AS n
+                FROM runtime_events WHERE session_id=?1 AND event_key GLOB 'log:*'
+             ), replay AS (
+                SELECT event_key,kind,payload,ROW_NUMBER() OVER(ORDER BY rowid) AS n
+                FROM runtime_dsh_replay WHERE session_id=?1
+             )
+             SELECT MIN(old.cursor) FROM old LEFT JOIN replay USING(n)
+             WHERE replay.event_key IS NULL OR old.event_key!=replay.event_key
+                 OR old.kind!=replay.kind OR old.payload!=replay.payload",
+            [id], |row| row.get(0),
+        )?;
+        let mut ts = match *last_ts {
+            Some(ts) => ts,
+            None => Self::last_event_ts(db)?,
+        };
+        // Capture changed publications before replacing the tail. Moving
+        // unchanged history must not broadcast duplicate live messages.
+        let mut stmt = db.prepare(
+            "SELECT r.event_key,r.kind,r.payload,
+                    old.event_key IS NULL OR old.kind!=r.kind OR old.payload!=r.payload
+             FROM runtime_dsh_replay r LEFT JOIN runtime_events old
+                ON old.session_id=r.session_id AND old.event_key=r.event_key
+             WHERE r.session_id=?1 AND (old.cursor IS NULL OR old.cursor>=?2)
+             ORDER BY r.rowid",
+        )?;
+        let rows = stmt.query_map(params![id, first_difference], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?, row.get::<_, bool>(3)?))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if let Some(cursor) = first_difference {
+            db.execute("DELETE FROM runtime_events WHERE session_id=?1 AND cursor>=?2 AND event_key GLOB 'log:*'", params![id, cursor])?;
+        }
+        for (key, kind, payload, changed) in rows {
+            ts = crate::now_ms().max(ts + 1);
+            db.execute(
+                "INSERT INTO runtime_events(session_id,event_key,kind,payload,ts) VALUES(?1,?2,?3,?4,?5)",
+                params![id, key, kind, payload, ts],
+            )?;
+            if changed {
+                let mut event = EventEnvelope::new(id, kind, serde_json::from_str(&payload)?);
+                event.ts = ts;
+                emitted.push(event);
+            }
+        }
+        if first_difference.is_some() {
+            db.execute(
+                "INSERT INTO runtime_dsh_replay_clock VALUES(1,?1)
+                 ON CONFLICT(singleton) DO UPDATE SET ts=excluded.ts",
+                [ts],
+            )?;
+        }
+        *last_ts = Some(ts);
+        db.execute("DELETE FROM runtime_dsh_replay WHERE session_id=?1", [id])?;
+        Ok(())
+    }
+
     pub fn publish(&self, ctx: &Ctx, input: Publication) -> Result<Value> {
         if !crate::messaging::model::valid_id(&input.runtime)
             || input.boot_id.is_empty()
@@ -626,6 +710,30 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     }
                 };
                 let mut dto = session.dto;
+                let replay = dto.as_object_mut().and_then(|dto| dto.remove("dsh_history_replay"));
+                let replay = replay.as_ref().filter(|_| input.runtime == "dsh");
+                let mut replay_pending = false;
+                if let Some(replay) = replay {
+                    let replay_id = replay["id"].as_str().filter(|id| uuid::Uuid::parse_str(id).is_ok())
+                        .context("invalid DSH replay id")?;
+                    let prior: Option<(String, bool)> = tx.query_row(
+                        "SELECT replay_id,finished FROM runtime_dsh_replay_state WHERE session_id=?1",
+                        [id], |row| Ok((row.get(0)?, row.get(1)?)),
+                    ).optional()?;
+                    match prior {
+                        Some((prior_id, finished)) if prior_id == replay_id => replay_pending = !finished,
+                        _ if replay["start"] == true => {
+                            tx.execute("DELETE FROM runtime_dsh_replay WHERE session_id=?1", [id])?;
+                            tx.execute(
+                                "INSERT INTO runtime_dsh_replay_state VALUES(?1,?2,0)
+                                 ON CONFLICT(session_id) DO UPDATE SET replay_id=excluded.replay_id,finished=0",
+                                params![id, replay_id],
+                            )?;
+                            replay_pending = true;
+                        }
+                        _ => bail!("DSH history replay did not start"),
+                    }
+                }
                 dto["id"] = json!(id);
                 dto["runtime"] = json!(input.runtime);
                 dto["runtime_session_id"] = json!(session.session_id);
@@ -662,19 +770,6 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     {
                         bail!("invalid runtime event")
                     }
-                    let last = match last_event_ts {
-                        Some(ts) => ts,
-                        None => {
-                            let ts: u64 = tx.query_row(
-                                "SELECT COALESCE(MAX(ts),0) FROM runtime_events",
-                                [],
-                                |r| r.get(0),
-                            )?;
-                            last_event_ts = Some(ts);
-                            ts
-                        }
-                    };
-                    let timestamp = crate::now_ms().max(last + 1);
                     // Runtimes publish plain chat; clients read the same
                     // relay/report annotations as on transcript sessions.
                     let mut env = EventEnvelope::new(id, event.kind, event.payload);
@@ -687,6 +782,21 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                         bounded_runtime_payload(&mut bounded);
                         stored = serde_json::to_string(&bounded)?;
                     }
+                    if replay.is_some() && !streaming && event.key.starts_with("log:") {
+                        if replay_pending {
+                            tx.execute(
+                                "INSERT INTO runtime_dsh_replay(session_id,event_key,kind,payload) VALUES(?1,?2,?3,?4)
+                                 ON CONFLICT(session_id,event_key) DO UPDATE SET kind=excluded.kind,payload=excluded.payload",
+                                params![id, event.key, env.r#type, stored],
+                            )?;
+                        }
+                        continue;
+                    }
+                    let last = match last_event_ts {
+                        Some(ts) => ts,
+                        None => Self::last_event_ts(&tx)?,
+                    };
+                    let timestamp = crate::now_ms().max(last + 1);
                     // A streaming fragment is live-only: replaying it later
                     // duplicates a message that already has a final event.
                     let changed = if streaming { 0 } else {
@@ -697,6 +807,10 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                         env.ts = timestamp;
                         emitted.push(env);
                     }
+                }
+                if replay_pending && replay.is_some_and(|replay| replay["finish"] == true) {
+                    Self::finish_dsh_replay(&tx, id, &mut last_event_ts, &mut emitted)?;
+                    tx.execute("UPDATE runtime_dsh_replay_state SET finished=1 WHERE session_id=?1", [id])?;
                 }
                 mapped.push(json!({"session_id":session.session_id,"id":id}));
             }
@@ -1417,6 +1531,55 @@ mod tests {
         let stored = large["output"].as_str().unwrap();
         assert!(stored.len() < RUNTIME_OUTPUT_LIMIT + 80, "{}", stored.len());
         assert!(stored.ends_with("bytes]"));
+    }
+
+    #[tokio::test]
+    async fn dsh_replay_restores_reused_sequences_in_order_without_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let publish = |events, replay: Option<Value>| {
+            let mut dto = json!({"status":"idle"});
+            if let Some(replay) = replay {
+                dto["dsh_history_replay"] = replay;
+            }
+            ctx.runtimes.publish(&ctx, projection("dsh", "dsh-boot", "session-1", dto, events))
+                .unwrap()["sessions"][0]["id"].as_u64().unwrap()
+        };
+        let message = |seq, id, role, text| json!({
+            "key":format!("log:{seq}"),"kind":"message",
+            "payload":{"id":id,"role":role,"text":text,"streaming":false},
+        });
+        let first = message(2, "u1", "user", "First question");
+        let second = message(8, "u2", "user", "Second question");
+        let old_early = message(5, "old-1", "assistant", "");
+        let old_last = message(12, "old-2", "assistant", "");
+        let early = message(5, "a1", "assistant", "First answer");
+        let last = message(12, "a2", "assistant", "Last answer");
+        let id = publish(vec![first.clone(), old_early, second.clone(), old_last], None);
+        let before = ctx.runtimes.history(id, 0, 10).unwrap();
+        let mut live = ctx.bus.subscribe();
+        let replay_id = uuid::Uuid::new_v4().to_string();
+        let start = json!({"id":replay_id,"start":true,"finish":false});
+        let finish = json!({"id":replay_id,"start":false,"finish":true});
+        publish(vec![first, early], Some(start));
+        let staged = ctx.runtimes.history(id, 0, 10).unwrap();
+        assert_eq!(staged[1].payload["text"], "");
+        publish(vec![second.clone(), last.clone()], Some(finish.clone()));
+        publish(vec![second, last], Some(finish));
+        let history = ctx.runtimes.history(id, 0, 10).unwrap();
+        assert_eq!(history[0].ts, before[0].ts);
+        assert_eq!(
+            crate::hosted_sessions::project_transcript(
+                history.iter().map(|event| (event.r#type.as_str(), &event.payload))
+            ).iter().map(|row| row["text"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["First question", "First answer", "Second question", "Last answer"],
+        );
+        let live_replies: Vec<_> = std::iter::from_fn(|| live.try_recv().ok())
+            .filter(|event| event.r#type == "message")
+            .map(|event| event.payload["text"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(live_replies, ["First answer", "Last answer"]);
     }
 
     #[tokio::test]

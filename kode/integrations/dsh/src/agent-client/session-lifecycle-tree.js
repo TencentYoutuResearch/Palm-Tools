@@ -95,3 +95,21 @@
     } : null
     return result
   }
+
+  function workspaceChildSessions(catalog, children) {
+    const groups = new Map()
+    const visibleParents = new Set(catalog.ids)
+    const parents = new Map(children.map(row => [row.id, row.parent_session_id]))
+    for (const row of children) {
+      let parent = row.parent_session_id
+      const seen = new Set([row.id])
+      while (parents.has(parent) && !seen.has(parent)) {
+        seen.add(parent)
+        parent = parents.get(parent)
+      }
+      if (seen.has(parent) || !visibleParents.has(parent)) continue
+      if (!groups.has(parent)) groups.set(parent, [])
+      groups.get(parent).push(row)
+    }
+    return groups
+  }

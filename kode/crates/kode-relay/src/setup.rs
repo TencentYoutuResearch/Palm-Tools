@@ -93,6 +93,40 @@ pub(crate) async fn file_preview(
     Ok(response(request(&state,&caller,&device_id,kode_relay_protocol::SETUP_KIND_FILE_PREVIEW,payload).await?))
 }
 
+/// Stream bounded desktop replies to the HTTP client as it consumes them.
+pub(crate) async fn media(
+    State(state): State<RelayState>,
+    Path(session_id): Path<i64>,
+    Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let (caller, device_id) = open(&state, &headers).await?;
+    let local_session_id = {
+        let tenant = caller.tenant.lock();
+        tenant
+            .devices
+            .get(&device_id)
+            .and_then(|device| device.sessions.live(session_id))
+            .map(|entry| entry.local_id)
+            .ok_or_else(|| ApiError::NotFound(format!("session {session_id}")))?
+    };
+    let payload = json!({"local_session_id":local_session_id,"path":query.path,"offset":0,"media":true});
+    let (status, first) = request(&state, &caller, &device_id,
+        kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, payload.clone()).await?;
+    if status != 200 { return Ok(response((status, first))); }
+    let read = move |offset| {
+        let mut payload = payload.clone();
+        payload["offset"] = json!(offset);
+        let (state, caller, device_id) = (state.clone(), caller.clone(), device_id.clone());
+        async move {
+            request(&state, &caller, &device_id, kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, payload)
+                .await.map_err(|_| std::io::Error::other("desktop media request failed"))
+        }
+    };
+    Ok(kode_relay_protocol::media::stream(&headers, &query.path, first, read))
+}
+
+
 pub(crate) async fn history(
     State(state): State<RelayState>,
     Path(session_id): Path<i64>,
@@ -342,10 +376,16 @@ async fn send(
             )));
         }
     }
-    let result = tokio::time::timeout(state.timings().setup_timeout, rx).await;
-    if let Some(device) = caller.tenant.lock().devices.get_mut(device_id) {
-        device.setup_pending.remove(request_id);
+    struct Pending<'a>(&'a Caller, &'a str, &'a str);
+    impl Drop for Pending<'_> {
+        fn drop(&mut self) {
+            if let Some(device) = self.0.tenant.lock().devices.get_mut(self.1) {
+                device.setup_pending.remove(self.2);
+            }
+        }
     }
+    let _pending = Pending(caller, device_id, request_id);
+    let result = tokio::time::timeout(state.timings().setup_timeout, rx).await;
     Ok(match result {
         Ok(Ok(reply)) => Some(reply),
         _ => None,

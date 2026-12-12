@@ -829,16 +829,31 @@ async fn dispatch_non_401_errors_do_not_fall_back() {
 /// merged in the same directory and both kinds can serve sessions.
 #[tokio::test]
 async fn inactive_account_relay_and_active_self_hosted_both_join_the_node_directory() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let relay_rejects = Arc::new(AtomicBool::new(false));
+    let rejects = Arc::clone(&relay_rejects);
     let relay = serve(
         Router::new()
             .route(
                 "/api/v1/account/devices",
-                get(|headers: HeaderMap| async move {
-                    assert_eq!(headers["authorization"], "Bearer account-token");
-                    Json(json!({"devices": [
-                        {"device_id": "local-test", "name": "Local", "online": true},
-                        {"device_id": "relay-laptop", "name": "Relay Laptop", "online": true},
-                    ]}))
+                get(move |headers: HeaderMap| {
+                    let rejects = rejects.load(Ordering::Relaxed);
+                    async move {
+                        assert_eq!(headers["authorization"], "Bearer account-token");
+                        if rejects {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                Json(json!({"detail": "invalid token"})),
+                            )
+                                .into_response();
+                        }
+                        Json(json!({"devices": [
+                            {"device_id": "local-test", "name": "Local", "online": true},
+                            {"device_id": "relay-laptop", "name": "Relay Laptop", "online": true},
+                        ]}))
+                        .into_response()
+                    }
                 }),
             )
             .route(
@@ -851,16 +866,26 @@ async fn inactive_account_relay_and_active_self_hosted_both_join_the_node_direct
             ),
     )
     .await;
+    let worker_rejects = Arc::new(AtomicBool::new(false));
+    let rejects = Arc::clone(&worker_rejects);
     let sync = serve(
         Router::new()
             .route(
                 "/api/v1/workers",
-                get(|headers: HeaderMap| async move {
-                    assert_eq!(headers["authorization"], "Bearer device");
-                    Json(json!({"workers": [
-                        {"worker_id": "worker-self", "name": "Self Worker", "online": true},
-                        {"worker_id": "worker-a", "name": "Worker A", "online": true},
-                    ]}))
+                get(move |headers: HeaderMap| {
+                    let rejects = rejects.load(Ordering::Relaxed);
+                    async move {
+                        assert_eq!(headers["authorization"], "Bearer device");
+                        if rejects {
+                            return (StatusCode::UNAUTHORIZED, "invalid device token")
+                                .into_response();
+                        }
+                        Json(json!({"workers": [
+                            {"worker_id": "worker-self", "name": "Self Worker", "online": true},
+                            {"worker_id": "worker-a", "name": "Worker A", "online": true},
+                        ]}))
+                        .into_response()
+                    }
                 }),
             )
             .route(
@@ -896,6 +921,7 @@ async fn inactive_account_relay_and_active_self_hosted_both_join_the_node_direct
     });
     let f = Fixture::new("http://127.0.0.1:1", config).await;
     let listing = f.call("GET", "", None).await;
+    assert_eq!(listing["source_errors"], json!([]));
     let nodes = listing["nodes"].as_array().unwrap();
     assert_eq!(nodes[0]["is_local"], true);
     assert!(nodes[0]["sources"]
@@ -931,4 +957,24 @@ async fn inactive_account_relay_and_active_self_hosted_both_join_the_node_direct
         f.call("GET", "/worker-a/sessions", None).await["sessions"][0]["id"],
         17
     );
+
+    relay_rejects.store(true, Ordering::Relaxed);
+    let listing = f.call("GET", "", None).await;
+    assert_eq!(
+        listing["source_errors"],
+        json!([{
+            "source": "account_relay",
+            "code": "auth_expired",
+            "message": "Node directory authentication was rejected",
+        }])
+    );
+    let nodes = listing["nodes"].as_array().unwrap();
+    assert!(nodes[0]["is_local"] == true);
+    assert!(nodes.iter().any(|node| node["node_id"] == "worker-a"));
+    assert!(!nodes.iter().any(|node| node["node_id"] == "relay-laptop"));
+    relay_rejects.store(false, Ordering::Relaxed);
+    worker_rejects.store(true, Ordering::Relaxed);
+    let listing = f.call("GET", "", None).await;
+    assert_eq!(listing["source_errors"][0]["source"], "worker");
+    assert_eq!(listing["source_errors"][0]["code"], "auth_expired");
 }

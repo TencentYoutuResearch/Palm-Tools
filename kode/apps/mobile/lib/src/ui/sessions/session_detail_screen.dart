@@ -15,16 +15,21 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+
 import 'package:path_provider/path_provider.dart';
+
 import 'acp_form_card.dart';
 import 'session_model_sheet.dart';
+import 'voice_input_effects.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../../api/api_client.dart';
 import '../../protocol/attachments.dart';
 import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
@@ -35,6 +40,7 @@ import 'session_images_view.dart';
 import 'backend_identity.dart';
 import 'session_appearance.dart';
 import 'composer_attachments.dart';
+import 'message_link.dart';
 import 'message_markdown.dart';
 import 'speech_dictation.dart';
 import 'speech_locale.dart';
@@ -1482,32 +1488,72 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     }
   }
 
-  Future<void> _previewFile(String raw) async {
+  Future<void> _openMessageLink(String raw) async {
     final id = widget.sessionId;
-    final api = ref.read(apiClientProvider);
-    if (api == null) return;
     Directory? directory;
     try {
-      var path = raw;
-      if (raw.startsWith('file:///')) {
-        path = Uri.parse(raw).toFilePath();
-      } else if (!RegExp(r'^[A-Za-z]:[\\/]').hasMatch(raw)) {
-        final uri = Uri.tryParse(raw);
-        if (uri == null || uri.hasScheme || uri.hasAuthority) return;
-        path = Uri.decodeComponent(raw.split('#').first);
+      final link = MessageLink.parse(raw);
+      if (link is WebsiteLink) {
+        try {
+          if (await launchUrl(link.uri, mode: LaunchMode.externalApplication)) {
+            return;
+          }
+        } catch (_) {
+          // Platform launch failures use the same message as a missing handler.
+        }
+        throw const FormatException(
+          'Could not open the website in your browser.',
+        );
       }
-      final name = path.split(RegExp(r'[\\/]')).last;
-      if (name.isEmpty || name == '.' || name == '..') return;
-      directory = await (await getTemporaryDirectory()).createTemp(
-        'kode-preview-',
-      );
-      final copy = File('${directory.path}/$name');
-      final sink = copy.openWrite();
-      try {
-        await api.downloadPreview(id, path, sink);
-      } finally {
-        await sink.close();
+      final file = link as WorkspaceFileLink;
+      final api = ref.read(apiClientProvider);
+      if (api == null) {
+        throw const FormatException(
+          'Connect to the desktop to preview this file.',
+        );
       }
+      final path = file.path;
+      final name = file.name;
+      Future<String> download() async {
+        final temp = await (await getTemporaryDirectory()).createTemp(
+          'kode-preview-',
+        );
+        directory = temp;
+        final copy = File('${temp.path}/$name');
+        final sink = copy.openWrite();
+        try {
+          await api.downloadPreview(id, path, sink);
+        } finally {
+          await sink.close();
+        }
+        return copy.path;
+      }
+
+      if (attachmentKindOf(name) == AttachmentKind.video) {
+        if (!mounted ||
+            widget.sessionId != id ||
+            !identical(ref.read(apiClientProvider), api)) {
+          return;
+        }
+        Future<String>? fallback;
+        try {
+          await openNetworkVideo(
+            context,
+            name: name,
+            uri: api.mediaUri(id, path),
+            headers: api.mediaHeaders,
+            localFallback: () => fallback ??= download(),
+          );
+        } finally {
+          // A dismissed player may still have a legacy transfer in progress.
+          await fallback?.then<void>(
+            (_) {},
+            onError: (Object _, StackTrace _) {},
+          );
+        }
+        return;
+      }
+      final copy = File(await download());
       final size = await copy.length();
       if (mounted &&
           widget.sessionId == id &&
@@ -1517,17 +1563,24 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           path: copy.path,
           name: name,
           size: size,
+          documentPreview: true,
+          lines: file.lines,
         );
       }
     } catch (e) {
       if (mounted) {
+        final message = switch (e) {
+          ApiException() when e.detail.trim().isNotEmpty => e.detail,
+          FormatException() => e.message,
+          _ => 'Could not download or open this file.',
+        };
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('Preview unavailable: $e')));
+        ).showSnackBar(SnackBar(content: Text(message)));
       }
     } finally {
-      if (directory != null) {
-        await directory.delete(recursive: true).catchError((_) => directory!);
+      if (directory case final temp?) {
+        await temp.delete(recursive: true).catchError((_) => temp);
       }
     }
   }
@@ -1575,7 +1628,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               }).firstOrNull
             : null;
         return _MessageBubble(
-          openFile: _previewFile,
+          openFile: _openMessageLink,
           role: role,
           text: text,
           markdownCache: _markdownCache,
@@ -1676,8 +1729,10 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (_listening || _speechError != null)
-                    _VoiceInputRail(
+                  VoiceFeedbackTransition(
+                    listening: _listening,
+                    hasError: _speechError != null,
+                    child: _VoiceInputRail(
                       listening: _listening,
                       error: _speechError,
                       permissionDenied: _dictation.permissionDenied,
@@ -1688,6 +1743,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                       onOpenSettings: _openSpeechSettings,
                       onDismissError: _dictation.dismissError,
                     ),
+                  ),
                   ComposerAttachmentStrip(attachments: _attachments),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.end,
@@ -1928,45 +1984,59 @@ class _ComposerIconButton extends StatelessWidget {
       child: SizedBox(
         width: 44,
         height: 46,
-        child: Material(
-          color: active ? colors.errorContainer : Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(13),
-            side: BorderSide(color: active ? colors.error : Colors.transparent),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: onPressed,
-            onLongPress: onLongPress,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                Icon(
-                  icon,
-                  size: 22,
-                  color: active
-                      ? colors.onErrorContainer
-                      : colors.onSurfaceVariant,
+        child: Stack(
+          alignment: Alignment.center,
+          clipBehavior: Clip.none,
+          children: [
+            if (active)
+              Positioned.fill(
+                child: VoicePulse(color: colors.error, ring: true),
+              ),
+            Positioned.fill(
+              child: Material(
+                color: active ? colors.errorContainer : Colors.transparent,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(13),
+                  side: BorderSide(
+                    color: active ? colors.error : Colors.transparent,
+                  ),
                 ),
-                if (badge.isNotEmpty)
-                  Positioned(
-                    right: 4,
-                    bottom: 3,
-                    child: Text(
-                      badge,
-                      style: TextStyle(
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: onPressed,
+                  onLongPress: onLongPress,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Icon(
+                        icon,
+                        size: 22,
                         color: active
                             ? colors.onErrorContainer
-                            : colors.primary,
-                        fontSize: 8,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: -0.2,
+                            : colors.onSurfaceVariant,
                       ),
-                    ),
+                      if (badge.isNotEmpty)
+                        Positioned(
+                          right: 4,
+                          bottom: 3,
+                          child: Text(
+                            badge,
+                            style: TextStyle(
+                              color: active
+                                  ? colors.onErrorContainer
+                                  : colors.primary,
+                              fontSize: 8,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-              ],
+                ),
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -2001,7 +2071,8 @@ class _VoiceInputRail extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final hasError = error != null;
     final accent = hasError ? colors.error : colors.primary;
-    return Container(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
       key: const ValueKey('session-voice-rail'),
       margin: const EdgeInsets.only(bottom: 7),
       padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
@@ -2014,12 +2085,17 @@ class _VoiceInputRail extends StatelessWidget {
         children: [
           if (hasError)
             Icon(Icons.mic_off_outlined, size: 18, color: accent)
-          else
-            _VoiceActivityMeter(level: soundLevel, color: accent),
+          else ...[
+            VoicePulse(color: accent),
+            const SizedBox(width: 6),
+            VoiceActivityMeter(level: soundLevel, color: accent),
+            const SizedBox(width: 6),
+            const VoiceElapsedTime(),
+          ],
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              error ?? 'Listening in $languageLabel · pauses stay connected',
+              error ?? 'Listening in $languageLabel',
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -2080,39 +2156,6 @@ class _VoiceInputRail extends StatelessWidget {
               tooltip: 'Dismiss',
               visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.close_rounded, size: 18),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _VoiceActivityMeter extends StatelessWidget {
-  final double level;
-  final Color color;
-
-  const _VoiceActivityMeter({required this.level, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    final clamped = level.clamp(0.0, 1.0);
-    final heights = <double>[6 + clamped * 6, 9 + clamped * 9, 6 + clamped * 7];
-    return SizedBox(
-      width: 18,
-      height: 18,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          for (final h in heights)
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 110),
-              curve: Curves.easeOut,
-              width: 3,
-              height: h.clamp(5.0, 18.0),
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(2),
-              ),
             ),
         ],
       ),

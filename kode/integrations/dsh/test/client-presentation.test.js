@@ -20,7 +20,7 @@ function client(directoryData = { current: 'local', hosts: [] }, windowPropertie
   const listeners=new Map(), sessionListeners=new Set()
   const react = {
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
-    useState: value => { const initial = typeof value === 'function' ? value() : value; return [initial === 'general' && windowProperties.settingsSection ? windowProperties.settingsSection : initial, () => {}] },
+    useState: value => { const initial = typeof value === 'function' ? value() : value; return [initial === 'account' && windowProperties.settingsSection ? windowProperties.settingsSection : initial, () => {}] },
     useEffect(fn) { fn() }, useRef: value => ({ current: value }), useMemo: fn => fn(), useCallback: fn => fn, useSyncExternalStore: (subscribe, get) => { subscribe(() => {}); return get() },
     ...reactHooks,
   }
@@ -363,8 +363,8 @@ test('workspace menu reads the bound native source and adopts the picked directo
 
 
 test('Agent list keeps editors collapsed until requested', () => {
-  const c = client(undefined, { settingsSection: 'agents' }, { layout: { selectPanel() {} } }), render = c.entry('main', 'kode-settings')
-  const wrapper = render(), panel = wrapper.children[0], tree = panel.type(panel.props)
+  const c = client(undefined, { settingsSection: 'agents' }, { layout: { selectPanel() {} } }), render = c.entryById('agent-presets')
+  const tree = render({ sessions: c.ctx.sessions, slots: c.ctx.slots })
   const settings = findNode(tree, child => child.type?.name === 'AgentSettingsBody')
   const body = settings.type(settings.props)
   assert.match(JSON.stringify(body), /本机 Kode 的 Agent 配置/)
@@ -385,7 +385,7 @@ test('every Agent owns independent model, effort and Fast defaults while the def
     defaultModelSelection: { model: 'fixture', reasoningEffort: 'high', fast: false },
     models: [{ id: 'fixture', name: 'Fixture', reasoningEfforts: [{ id: 'high', name: 'High' }, { id: 'medium', name: 'Medium' }], fastCapability: { transport: 'service-tier', defaultEnabled: false } }, { id: 'plain', name: 'Plain' }],
   }
-  const c = client(undefined, { agentDirectory, settingsSection: 'agents' }, { layout: { selectPanel() {} } }), wrapper = c.entry('main', 'kode-settings')(), panel = wrapper.children[0], outer = panel.type(panel.props)
+  const c = client(undefined, { agentDirectory, settingsSection: 'agents' }, { layout: { selectPanel() {} } }), outer = c.entryById('agent-presets')({ sessions: c.ctx.sessions, slots: c.ctx.slots })
   const { type: component, props } = findNode(outer, node => node.type?.name === 'AgentSettingsBody')
   component(props); await new Promise(resolve => setImmediate(resolve))
   const body = component(props)
@@ -890,25 +890,12 @@ test('MCP rows reuse the Agent sync tags and one-click authorization logs in eac
   assert.match(source, /\.kode-source-target-option:focus-visible\{outline:/)
 })
 
-test('Kode settings use the native settings section and a pinnable sidebar panel', () => {
-  const selected = [], c = client(undefined, {}, { layout: { selectPanel: id => selected.push(id) } })
+test('Kode configuration lives in the native settings shell', () => {
+  const c = client(undefined, {}, { layout: { selectPanel() {} } })
   const settings = c.ctx.slots.entries('settings.section').find(row => row.options.id === 'agent-presets')
-  assert.ok(settings, JSON.stringify(c.ctx.slots.entries('settings.section').map(row => row.options)))
-  assert.equal(settings.options.name, 'settings.section'); assert.equal(settings.options.label(), 'Kode 设置')
-  assert.equal(c.ctx.slots.entries('settings.trigger').length, 0)
-  const rows = c.ctx.slots.entries('sidebar.panellist')
-  assert.equal(rows.find(row => row.options.id === 'kode-settings')?.options.label(), 'Kode 设置')
-  assert.ok(!rows.some(row => ['kode-leave', 'kode-resume'].includes(row.options.id)), 'utility actions are not sidebar panels')
-  assert.ok(!c.ctx.slots.entries('sidebar.panellist.actions').some(row => row.options.id === 'kode-entries'), 'standalone does not duplicate the native menu entry')
-  const main = c.entry('main', 'kode-settings'), wrapper = main(), panel = wrapper.children[0], tree = panel.type(panel.props)
-  assert.match(JSON.stringify(tree), /插件与集成/); assert.doesNotMatch(JSON.stringify(tree), /Agent 共享/)
-  assert.doesNotMatch(JSON.stringify(tree), /统一管理 Agent、插件、连接与个性化设置/, 'the brand header needs no tagline')
-  assert.match(findNode(tree, node => node.type === 'img' && node.props.src?.includes('type=kode'))?.props.src, /\/api\/kode\/avatars\/media\?type=kode&state=idle/)
-  assert.match(source,/\.kode-settings-scope \.kode-field\{[^}]*width:100%;max-width:none/)
-  assert.match(source,/\.kode-settings-brand-avatar\{[^}]*width:32px;height:32px/)
-  assert.doesNotMatch(source,/\.kode-settings-brand p\{/)
-  c.ctx.layout.selectPanel('kode-settings')
-  assert.deepEqual(selected, ['kode-settings'])
+  assert.equal(settings.options.label(), 'Kode 配置')
+  assert.ok(!c.ctx.slots.entries('sidebar.panellist').some(row => row.options.id === 'kode-settings'))
+  assert.ok(!c.ctx.slots.entries('main').some(row => row.options.key === 'kode-settings'))
   assert.equal(c.shell.component, c.native)
 })
 
@@ -1438,12 +1425,12 @@ test('CLI checks can switch to SSH while the Agent registry and defaults stay on
   const c = client(undefined, { settingsSection: 'agents' }, { kodeTransport: transport, layout: { selectPanel() {} } }, {}, {
     useState(value) {
       const initial = typeof value === 'function' ? value() : value
-      if (initial === 'general') return ['agents', () => {}]
+      if (initial === 'account') return ['agents', () => {}]
       if (initial === 'local') return [cliHost, next => { cliHost = next }]
       return [initial, () => {}]
     },
   })
-  const wrapper = c.entry('main', 'kode-settings')(), panel = wrapper.children[0], outer = panel.type(panel.props)
+  const outer = c.entryById('agent-presets')({ sessions: c.ctx.sessions, slots: c.ctx.slots })
   const { type: component, props } = findNode(outer, node => node.type?.name === 'AgentSettingsBody')
   props.executionHosts = [{ id: 'local', name: 'This computer' }, { id: 'ssh-test', name: 'SSH fixture' }]
   const render = () => component(props)
@@ -1947,31 +1934,29 @@ test('interface settings toggle the device service directly and report save fail
  assert.match(error, /无法保存/); assert.equal(enabled, false)
 })
 
-test('settings group small preferences by task, preserve deep links, and keep deployment separate', () => {
- const scope = {}
- vm.runInNewContext(source.slice(source.indexOf('  const settingsSections ='), source.indexOf('  function KodeSettings(')) + '\nthis.categories = settingsSections', scope)
- assert.deepEqual(Array.from(scope.categories, row => row[1]), ['账号与设备', '常规', '外观', 'Agent', '会话委派', '插件与集成', '手机与同步', '主机与服务'])
- assert.equal(scope.resolveSettingsSection('account'), 'account')
- assert.equal(scope.resolveSettingsSection('devices'), 'account')
- assert.equal(scope.resolveSettingsSection('notifications'), 'general')
- assert.equal(scope.resolveSettingsSection('personalization'), 'appearance')
- assert.equal(scope.resolveSettingsSection('appearance'), 'appearance')
- assert.equal(scope.resolveSettingsSection(undefined), 'general')
- assert.equal(scope.resolveSettingsSection('agents'), 'agents')
- const c = client(undefined, {}, { layout: { selectPanel() {} } })
- const page = c.entry('main', 'kode-settings')(), general = page.children[0].type(page.children[0].props)
- const content = findNode(general, node => node.props.id === 'kode-settings-general')
- assert.ok(content)
- const groups = content.children[0].children
- assert.equal(groups[0].children[0].type.name, 'SessionBehaviorSettings')
- assert.equal(groups[0].children[0].props.host, 'local')
- assert.equal(groups[1].children[0].type.name, 'NotificationSettingsBody')
- const a = client(undefined, { settingsSection: 'appearance' }, { layout: { selectPanel() {} } })
- const wrapper = a.entry('main', 'kode-settings')(), tree = wrapper.children[0].type(wrapper.children[0].props)
- const appearance = findNode(tree, node => node.props.id === 'kode-settings-appearance')
- assert.equal(appearance.children[0].children[0].children[0].type.name, 'InterfaceSettingsBody')
- const avatarCard = findNode(appearance, node => node.props.className === 'kode-settings-card kode-settings-card-padded')
- assert.equal(avatarCard.children[0].type.name, 'PersonalizationSettings')
+test('Kode configuration groups settings in three switchable pages', () => {
+  let active = 'account'
+  const c = client(undefined, {}, {}, { requestAnimationFrame() {} }, {
+    useState(value) {
+      const initial = typeof value === 'function' ? value() : value
+      return initial === 'account' ? [active, next => { active = next }] : [initial, () => {}]
+    },
+  })
+  const draw = () => c.entryById('agent-presets')({ sessions: c.ctx.sessions, slots: c.ctx.slots })
+  const tabs = () => findNode(draw(), node => node.type === 'nav').children
+  assert.deepEqual(Array.from(tabs(), tab => tab.children[0]), ['账号与设备', 'Agent 与委派', '主机、Worktree 与体验'])
+  for (const [index, names] of [
+    [0, ['AccountSettingsBody', 'MobileSettingsBody']],
+    [1, ['AgentSettingsBody', 'DelegationSettingsBody']],
+    [2, ['SshSettings', 'WorktreeSettings', 'IntegrationSettingsBody', 'SessionBehaviorSettings',
+      'NotificationSettingsBody', 'InterfaceSettingsBody', 'PersonalizationSettings']],
+  ]) {
+    tabs()[index].props.onClick()
+    assert.equal(tabs()[index].props['aria-current'], 'page')
+    const tree = draw()
+    for (const name of names) assert.ok(findNode(tree, node => node.type?.name === name), name)
+    assert.doesNotMatch(JSON.stringify(tree), /原生设置|二级管理/)
+  }
 })
 
 test('Agent naming is grouped under conversation communication and missing support is explained', () => {
@@ -2966,7 +2951,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
     useState: value => { const i = n++; return [i in states ? states[i] : typeof value === 'function' ? value() : value, () => {}] },
     useEffect() {}, useSyncExternalStore: (_s, get) => get(), kodeEmbedded: () => false, localStorage: { getItem: () => '', setItem() {} },
     fetch: async (_url, init) => { posts.push(JSON.parse(init?.body ?? '{}')); return { ok: true } }, parseHostJson: async () => ({}), setImmediate, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
-    document: { hidden: false }, window: {}, URL, sharedTarget: null, showShared() {}, closeKodePanel() {}, Failure: 'Failure',
+    document: { hidden: false }, window: {}, URL, AbortController, localSharedTarget: null, sharedTarget: null, showShared() {}, closeKodePanel() {}, Failure: 'Failure',
   }
   const start = source.indexOf('  const KODE_RELAY_STORAGE_KEY'), end = source.indexOf('  function DeviceSwitcherBar(')
   vm.runInNewContext(source.slice(start, end), scope)
@@ -2980,9 +2965,9 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   scope.publishKodeAccount({ status: null, loaded: true, error: '' })
   let tree = render({ 0: 'https://relay.kode.dev' })
   let titles = all(tree, x => x.type === 'SettingsTitle')
-  assert.deepEqual(titles.map(t => visibleText(t).replace(/\s+/g, ' ').trim()), ['Kode 账号 未登录', 'DeepSeek Harness 账号'])
-  assert.deepEqual(titles.map(t => t.props.icon), ['user', 'settings'])
-  assert.deepEqual(rows(tree).map(r => rowText(r).split(' ')[0]), ['账号中继', '登录方式', '邮箱', 'DSH'])
+  assert.deepEqual(titles.map(t => visibleText(t).replace(/\s+/g, ' ').trim()), ['Kode 账号 未登录'])
+  assert.deepEqual(titles.map(t => t.props.icon), ['user'])
+  assert.deepEqual(rows(tree).map(r => rowText(r).split(' ')[0]), ['账号中继', '登录方式', '邮箱'])
   const seg = all(tree, x => x.props?.className === 'kode-account-seg')[0]
   assert.equal(seg.props.role, 'tablist'); assert.deepEqual(seg.children.map(b => [visibleText(b).trim(), b.props['aria-selected']]), [['邮箱验证码', true], ['PalmX 扫码', false], ['手机掌纹接力', false]])
   assert.deepEqual(buttons(rows(tree)[2]), ['发送验证码'])
@@ -3002,7 +2987,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   scope.publishDevices({ devices: [{ device_id: 'a', name: 'MacBook Pro' }, { device_id: 'b', name: 'Mac Studio', online: true }, { device_id: 'c', name: 'M4 编译机' }], selfDeviceId: 'a', activeDeviceId: 'b', loaded: true, loading: false, error: '' })
   tree = render({ 7: ['email', 'palmx'] })
   titles = all(tree, x => x.type === 'SettingsTitle')
-  assert.deepEqual(titles.map(t => visibleText(t).trim()), ['Kode 账号', '设备', 'DeepSeek Harness 账号'])
+  assert.deepEqual(titles.map(t => visibleText(t).trim()), ['Kode 账号', '设备'])
   const [profile, inactive, methods, ...rest] = rows(tree)
   assert.match(rowText(profile), /^P paradix 未启用同步 p@x\.dev · relay\.kode\.dev/)
   assert.deepEqual(buttons(profile), ['修改名称', '退出登录'])
@@ -3056,10 +3041,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   scope.publishKodeAccount(signedInB)
   assert.deepEqual(posts.filter(p => p.action && p.action !== 'devices').map(p => [p.action, p.purpose ?? p.backend_id ?? p.server_url ?? '']), [
     ['code', 'https://relay.kode.dev'], ['palmx_start', 'sign_in'], ['palm_start', 'https://relay.kode.dev'], ['palmx_unbind', ''], ['palmx_start', 'bind'], ['activate', 'b'], ['sign_out', 'b']])
-  let dshOut = 0
-  scope.updateDshSecondaryBridge({ signedIn: true, label: 'pd', openSettings() {}, signIn: null, signOut: () => { dshOut++ } })
-  await click(render({ 7: [] }), '退出', all(render({ 7: [] }), x => x.props?.['data-account-group'] === 'dsh')[0])
-  assert.equal(dshOut, 1)
+  assert.equal(all(render({ 7: [] }), x => x.props?.['data-account-group'] === 'dsh').length, 0)
   // Old tab / device-list / QR markup (the sidebar launcher keeps kode-pill) and CSS are gone; new rules exist.
   for (const old of ['kode-method-tab', 'kode-device-row', 'kode-qr-box', 'kode-account-profile-head']) assert.doesNotMatch(source, new RegExp(`\\.${old}[{.]`), old)
   assert.match(source, /\.kode-account-seg>button\[aria-selected=true\]\{/)
@@ -3453,8 +3435,14 @@ test('phone attachment lines become inline media previews instead of host paths'
   assert.deepEqual(Array.from(scope.splitAttachmentText('Attached file: see notes.txt').attachments), [])
   const view = scope.AttachmentPreviews({ attachments: split.attachments })
   assert.equal(view.props.className, 'kode-attachment-previews')
-  assert.deepEqual(Array.from(view.children, child => child.type), ['button', 'video', 'span'])
+  assert.deepEqual(Array.from(view.children, child => child.type), ['button', 'div', 'span'])
   assert.equal(view.children[0].children[0].props.src, split.attachments[0].src)
+  const [video, open] = view.children[1].children
+  assert.equal(video.type, 'video')
+  assert.equal(video.props.playsInline, true)
+  assert.equal(video.props.preload, 'metadata')
+  assert.equal(open.type, 'button')
+  assert.equal(open.children[0], 'clip.mov')
   assert.doesNotMatch(JSON.stringify(view), /kode-attachments|\/var\/folders/)
 })
 

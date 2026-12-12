@@ -17,6 +17,7 @@ mod extension_files;
 mod extension_targets;
 mod handoff;
 mod integrations;
+mod memory_routing;
 pub(crate) use integrations::{settings as integration_settings, Settings as IntegrationSettings};
 pub mod agents;
 mod delegation_roles;

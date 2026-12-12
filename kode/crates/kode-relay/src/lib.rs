@@ -105,6 +105,7 @@ struct Inner {
 }
 
 /// An authenticated request. `tenant` is the only state it can reach.
+#[derive(Clone)]
 pub(crate) struct Caller {
     pub(crate) user_id: String,
     /// Set when the token is a relay session's.
@@ -355,6 +356,7 @@ pub fn build_router(state: RelayState) -> Router {
             get(setup::session_cursor_get).post(setup::session_cursor_advance),
         )
         .route("/api/v1/sessions/:id/file-preview", get(setup::file_preview))
+        .route("/api/v1/sessions/:id/media", get(setup::media))
         .route("/api/v1/images/:id", get(setup::image))
         .route(
             "/api/v1/attachments",

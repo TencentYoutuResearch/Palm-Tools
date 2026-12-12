@@ -426,6 +426,16 @@ void main() {
           findsOneWidget,
         );
 
+        final middleBar = find.byKey(const ValueKey('voice-wave-bar-2'));
+        expect(find.byKey(const ValueKey('voice-wave-bar-6')), findsOneWidget);
+        final quietHeight = tester.getSize(middleBar).height;
+        engine.emitSoundLevel(9);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(tester.getSize(middleBar).height, greaterThan(quietHeight));
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.text('00:01'), findsOneWidget);
+
         // Stream a long multi-segment paragraph that wraps past 6 lines.
         for (var i = 1; i <= 10; i++) {
           engine.emitSegment(
@@ -454,6 +464,8 @@ void main() {
         // Stopping shrinks maxLines from 6 to 4 while keeping the tail visible.
         await tester.tap(find.byKey(const ValueKey('session-composer-voice')));
         await tester.pumpAndSettle();
+        expect(find.text('Dictation ended'), findsOneWidget);
+        expect(find.byKey(const ValueKey('voice-elapsed')), findsNothing);
         expect(
           scrollCtrl.offset,
           closeTo(scrollCtrl.position.maxScrollExtent, 1.0),

@@ -73,6 +73,6 @@ test('node session streams require the stream path and an event-stream response'
   assert.equal(request.url, 'http://localhost:47870/api/v1/nodes/node-1/sessions/10/stream')
   assert.equal(request.options.headers.authorization, 'Bearer test-token')
   await assert.rejects(sse.stream('/api/v1/messaging/events'), /unsupported backend path/)
-  await assert.rejects(client(Response.json({ error: 'no transport' }, { status: 501 })).stream('/api/v1/nodes/n/sessions/1/stream'), /stream unavailable \(HTTP 501\)/)
+  await assert.rejects(client(Response.json({ error: 'no transport' }, { status: 501 })).stream('/api/v1/nodes/n/sessions/1/stream'), { message: 'no transport', status: 501 })
   await assert.rejects(client(Response.json({})).stream('/api/v1/nodes/n/sessions/1/stream'), /stream unavailable/)
 })

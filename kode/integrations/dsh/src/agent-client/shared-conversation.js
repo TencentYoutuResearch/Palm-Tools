@@ -1,14 +1,27 @@
-  let sharedTarget = null
+  let sharedTarget = null, localSharedTarget = null
+  const remoteSessionMemory = new Map()
+  function openRemoteDeviceSession(deviceId, sessionId) {
+    if (devicesSnapshot.activeDeviceId !== deviceId) return
+    if (sharedTarget?.deviceId === deviceId && sharedTarget.sessionId === sessionId) return
+    conversationRequests.cancel()
+    remoteSessionMemory.set(deviceId, sessionId)
+    showShared({ kind: 'remote-device', deviceId, sessionId })
+  }
+  function closeRemoteDeviceSession(deviceId) {
+    conversationRequests.cancel()
+    remoteSessionMemory.delete(deviceId)
+    showShared(null)
+  }
   const sharedListeners = new Set(), sharedDrafts = new Map()
   const sharedStore = { subscribe: fn => { sharedListeners.add(fn); return () => sharedListeners.delete(fn) }, getSnapshot: () => sharedTarget }
   const showShared = target => { sharedTarget = target; for (const notify of sharedListeners) notify() }
-  function SharedInteraction({ event, resolved, operate }) {
+  function SharedInteraction({ event, resolved, operate, disabled = false }) {
     const p = event.payload, id = p.request_id ?? p.question_id ?? p.plan_id
     const [values, setValues] = useState(() => Object.fromEntries(Object.entries(p.requested_schema?.properties ?? {}).filter(([, field]) => 'default' in field).map(([key, field]) => [key, field.default])))
     const [busy, setBusy] = useState(false), [done, setDone] = useState(false), [error, setError] = useState('')
     const keys = React.useRef(new Map())
     const act = async (kind, payload) => {
-      if (busy || resolved || done) return
+      if (disabled || busy || resolved || done) return
       setBusy(true); setError('')
       const fingerprint = JSON.stringify({ kind, payload })
       if (!keys.current.has(fingerprint)) keys.current.set(fingerprint, window.crypto?.randomUUID?.() ?? `response-${Date.now()}-${Math.random().toString(16).slice(2)}`)
@@ -25,7 +38,7 @@
         spec.type === 'number' || spec.type === 'integer' ? h('input', { type: 'number', step: spec.type === 'integer' ? 1 : 'any', min: spec.minimum, max: spec.maximum, required, value: value ?? '', onChange: event => set(event.target.value === '' ? undefined : Number(event.target.value)) }) :
         h(React.Fragment, null, (choices.length || spec.items?.oneOf?.length) && h('p', { className: 'kode-config-note' }, `可选：${(choices.length ? choices.map(choice => choice.label) : spec.items.oneOf.map(choice => choice.title ?? choice.const)).join('；')}${spec.type === 'array' ? '（每行填写一项）' : ''}`), h('textarea', { rows: 2, required, minLength: spec.minLength, maxLength: spec.maxLength, value: Array.isArray(value) ? value.join('\n') : value ?? '', onChange: event => set(spec.type === 'array' ? event.target.value.split('\n').filter(value => value.trim()) : event.target.value) })))
     }
-    return h('fieldset', { className: p.source === 'acp_permission' ? 'kode-permission-actions' : undefined, disabled: busy || done || resolved },
+    return h('fieldset', { className: p.source === 'acp_permission' ? 'kode-permission-actions' : undefined, disabled: disabled || busy || done || resolved },
       p.message && h(MarkdownText, { text: p.message, labels: markdownLabels }),
       p.source === 'acp_permission' ? p.options.map(option => h(Button, { key: option.option_id, variant: option.option_id === 'allowed-once' ? 'primary' : undefined, onClick: () => void respond({ optionId: option.option_id }) }, option.label)) :
       p.requested_schema ? h('form', { onSubmit: event => { event.preventDefault(); void respond(p.source === 'acp_questions' ? { decision: 'allow', content: values } : { action: 'accept', content: values }) } }, ...Object.entries(p.requested_schema.properties ?? {}).map(([key, spec]) => field(key, spec)), h(Button, { type: 'submit', variant: 'primary' }, '提交回答'), h(Button, { type: 'button', onClick: () => void respond(p.source === 'acp_questions' ? { decision: 'deny' } : { action: 'cancel' }) }, '取消')) :
@@ -166,16 +179,24 @@
   function ConversationPreviewTitle({ useTabInfo }) {
     return useTabInfo().tab.navigation.params?.path?.split(/[\\/]/).pop() || '文件预览'
   }
+  function conversationMediaSource(file) {
+    const query = new URLSearchParams({ path: file.path })
+    if (file.node) return nodeApiPath(file.node, `sessions/${encodeURIComponent(file.sessionId)}/media?${query}`)
+    if (file.sessionId != null) query.set('session_id', file.sessionId)
+    return '/api/kode/fs/media?' + query
+  }
   function ConversationFilePreview({ file }) {
     const [content, setContent] = useState(null), [error, setError] = useState('')
     const ext = file.path.split('.').pop().toLowerCase()
     const image = /^(png|jpe?g|gif|webp|bmp|avif)$/.test(ext)
-    const video = /^(mp4|webm|mov|m4v)$/.test(ext)
-    const source = '/api/file?' + new URLSearchParams({ path: file.path })
+    const video = attachmentKind(file.path) === 'video'
+    const source = conversationMediaSource(file)
+    const [fallback, setFallback] = useState(false)
+    const direct = (image || video) && (!file.device || file.node) && !fallback
     const [media, setMedia] = useState(null)
-    const url = file.device ? media : transport?.path(source, file.host) ?? source
+    const url = direct ? transport?.path(source, file.host ?? 'local') ?? source : media
     useEffect(() => {
-      if (!file.device && (image || video)) return
+      if (direct) return
       let objectUrl
       const controller = new AbortController()
       void (async () => {
@@ -184,7 +205,7 @@
           let offset = 0, size
           do {
             const part = await kodeAccountFetch('/api/kode/devices', { action: 'file_preview', device_id: file.device,
-              session_id: file.sessionId, path: file.path, offset })
+              session_id: file.sessionId, path: file.path, offset }, controller.signal)
             controller.signal.throwIfAborted()
             size ??= part.size
             if (!Number.isSafeInteger(size) || size < 0 || size > (image || video ? 50 : 4) * 1024 * 1024 ||
@@ -207,12 +228,15 @@
         if (!controller.signal.aborted) setContent(text)
       })().catch(e => { if (!controller.signal.aborted) setError(e.message) })
       return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl) }
-    }, [source, file.host, file.device, file.sessionId])
+    }, [source, file.host, file.device, file.sessionId, direct])
     const style = { maxWidth: '100%', maxHeight: '70vh' }
-    const failed = () => setError('无法加载此文件，请检查文件路径和格式。')
+    const failed = () => {
+      if (direct && file.device) setFallback(true)
+      else setError('无法加载此文件，请检查文件路径和格式。')
+    }
     return h('section', { 'aria-label': file.path, style: { height: '100%', overflow: 'auto', padding: '12px', boxSizing: 'border-box' } },
       error ? h(Failure, { text: error }) : (image || video) && !url ? h('p', { role: 'status' }, '正在读取…') : image ? h('img', { src: url, alt: file.path, style, onError: failed })
-      : video ? h('video', { src: url, controls: true, style, onError: failed })
+      : video ? h('video', { src: url, controls: true, playsInline: true, preload: 'metadata', style, onError: failed })
       : content === null ? h('p', { role: 'status' }, '正在读取…')
       : /^html?$/.test(ext) ? h('iframe', { sandbox: '', title: file.path, style: { width: '100%', height: '100%', border: 0 },
           srcDoc: `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">${content}` })
@@ -222,18 +246,24 @@
   function InlineFileChat({native,...props}) {
     const target = useSyncExternalStore(sharedStore.subscribe, sharedStore.getSnapshot)
     const openFile = React.useCallback(async (raw, options) => {
+      if (/^file:\/\//i.test(raw)) {
+        try {
+          const uri = new URL(raw)
+          if (uri.hostname && uri.hostname !== 'localhost') return props.openFile(raw, options)
+          raw = decodeURIComponent(uri.pathname).replace(/^\/([A-Za-z]:\/)/, '$1')
+        } catch { return props.openFile(raw, options) }
+      }
       if (/^[a-z][a-z\d+.-]*:\/\//i.test(raw)) return props.openFile(raw, options)
       const match = /^(.*?)(?::([1-9]\d*)(?::[1-9]\d*)?|#L([1-9]\d*)(?:C[1-9]\d*|(?:-L?)[1-9]\d*)?)$/.exec(raw)
       const path = match?.[1] ?? raw
-      if (!target && (options?.line || match || !/\.(?:png|jpe?g|gif|webp|bmp|avif|mp4|webm|mov|m4v|html?|md|markdown|txt)$/i.test(path))) {
+      if (!target && (options?.line || match || !/\.(?:png|jpe?g|gif|webp|bmp|avif|mp4|webm|mov|m4v|mkv|avi|3gp|html?|md|markdown|txt)$/i.test(path))) {
         return props.openFile(path, match ? { ...options, line: options?.line ?? Number(match[2] ?? match[3]) } : options)
       }
-      const base = target?.session.cwd ?? avatarContext?.sessions?.list.getSnapshot().byId[props.sessionId]?.cwd
+      const base = target?.session?.cwd ?? avatarContext?.sessions?.list.getSnapshot().byId[props.sessionId]?.cwd
       const isAbsolute = /^(?:\/|[A-Za-z]:[\\/])/.test(path)
       if (!isAbsolute && !base) return props.openFile(path, options)
       const absolute = isAbsolute ? path : base.replace(/[\\/]+$/, '') + '/' + path
-      openConversationPreview({ path: absolute, host: target?.host ?? transport?.current ?? 'local' })
+      openConversationPreview({ path: absolute, host: target?.host ?? transport?.current ?? 'local', sessionId: target?.session?.id ?? props.sessionId })
     }, [target, props.sessionId, props.openFile])
-    if (target?.kind === 'remote-device') return h(RemoteDeviceConversation, { key: `remote:${target.device.device_id}:${target.session.id}`, target })
-    return target ? h(MarkdownDelegateProvider, { openFile }, h(SharedConversation, { key: `${target.host}:${target.session.id}`, target })) : h(native,{...props,openFile})
+    return target && target.kind !== 'remote-device' ? h(MarkdownDelegateProvider, { openFile }, h(SharedConversation, { key: `${target.host}:${target.session.id}`, target })) : h(native,{...props,openFile})
   }

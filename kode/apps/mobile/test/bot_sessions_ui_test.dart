@@ -114,6 +114,16 @@ void main() {
         botKind: 'subtask',
       ),
       SessionDto(
+        id: 4,
+        backendKey: 'codex',
+        title: 'Linked helper outside bot home',
+        model: 'gpt-5',
+        status: 'idle',
+        cwd: '/work/palm-tools',
+        tokens: TokensDto(),
+        parentSessionId: 3,
+      ),
+      SessionDto(
         id: 2,
         backendKey: 'codex',
         title: 'Refactor auth',
@@ -149,9 +159,11 @@ void main() {
     // Adopted/subtask bot sessions must NOT be duplicated in workspace groups
     expect(find.text('Fox Adopted Task'), findsNothing);
     // Tapping the multi-session count pill opens the bot's session sheet
-    await tester.tap(find.text('2'));
+    expect(find.text('Linked helper outside bot home'), findsNothing);
+    await tester.tap(find.text('3'));
     await tester.pumpAndSettle();
     expect(find.text('Fox Adopted Task'), findsOneWidget);
     expect(find.text('Fox Subtask'), findsOneWidget);
+    expect(find.text('Linked helper outside bot home'), findsOneWidget);
   });
 }

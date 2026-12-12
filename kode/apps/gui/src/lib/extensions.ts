@@ -7,6 +7,7 @@
  * backends can be switched into the runtime and back (see runtime_switch.ts).
  */
 import { derived, get, writable } from 'svelte/store'
+import { notifyBotOnDesktop } from './bot_notifications'
 import { pushToast } from './toast'
 import { extensionIpc, type ExtensionInfo, type ExtensionPanel, type ExtensionUiMessage, type ExtensionProgress, type ExtensionSessionView, type ExtensionViewAction, type PersistedTab } from './ipc'
 
@@ -99,7 +100,10 @@ export async function startExtensionWatch(onViewAction: (action: ExtensionViewAc
 function onUiMessage(message: ExtensionUiMessage) {
   // Kode's own notices (a bot's watch run finished or needs you).
   if (message.extension === 'kode') {
-    if (message.type === 'notify') pushToast({ severity: message.severity, title: message.title, detail: message.body || undefined, durationMs: 8000 })
+    if (message.type === 'notify') {
+      if (!message.desktop_only) pushToast({ severity: message.severity, title: message.title, detail: message.body || undefined, durationMs: 8000 })
+      if (message.bot_id) void notifyBotOnDesktop(message).catch((error) => console.warn('Desktop bot notification failed:', error))
+    }
     return
   }
   const ext = get(extensions).find((e) => e.id === message.extension && e.enabled)

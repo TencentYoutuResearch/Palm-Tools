@@ -326,6 +326,9 @@ fn build_avatar_generation_prompt(
 
 fn avatar_skill_path() -> Option<PathBuf> {
     let mut candidates = Vec::new();
+    if let Some(root) = std::env::var_os("KODE_ENGINE_RESOURCES") {
+        candidates.push(PathBuf::from(root).join(AVATAR_SKILL_RELATIVE_PATH));
+    }
     if let Ok(executable) = std::env::current_exe() {
         if let Some(executable_dir) = executable.parent() {
             candidates.push(executable_dir.join(AVATAR_SKILL_RELATIVE_PATH));
@@ -339,7 +342,11 @@ fn avatar_skill_path() -> Option<PathBuf> {
             }
         }
     }
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/gui/src-tauri").join(AVATAR_SKILL_RELATIVE_PATH));
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../deploy")
+            .join(AVATAR_SKILL_RELATIVE_PATH),
+    );
     candidates.into_iter().find(|path| path.is_file())
 }
 
@@ -462,8 +469,7 @@ fn list_avatar_category(root: &Path, category: &str) -> Result<Vec<AvatarSet>, S
     Ok(sets)
 }
 
-/// 扫 `gallery/<id>/`:有 frame-XX.png 直接读成单套帧 set;否则尝试用 idle
-/// 子目录的第一套帧作为 gallery 预览(四态切换时前端会改用 library[status])。
+/// 扫 `gallery/<id>/`，优先使用 idle 帧作为预览，找不到再读取根目录。
 fn list_gallery_category(root: &Path) -> Vec<AvatarSet> {
     let dir = root.join("gallery");
     if !dir.is_dir() {
@@ -494,24 +500,11 @@ fn list_gallery_category(root: &Path) -> Vec<AvatarSet> {
         let id_dir = entry.path();
         let background = read_gallery_media(&id_dir, "background", 16 * 1024 * 1024);
         let banner = read_gallery_media(&id_dir, "banner", 8 * 1024 * 1024);
-        // 单套帧:gallery/<id>/frame-XX.png
-        if let Some(mut set) = read_avatar_set(&id_dir, &id) {
+        if let Some(mut set) = read_gallery_preview(&id_dir, &id) {
             set.aliases = aliases;
             set.background = background;
             set.banner = banner;
             sets.push(set);
-            continue;
-        }
-        // 四态:gallery/<id>/idle/frame-XX.png(或 idle/<variant>/frame-XX.png)
-        // 用 idle 作为 gallery 预览;运行时按 status 切到 library[status]
-        let idle_dir = id_dir.join("idle");
-        if idle_dir.is_dir() {
-            if let Some(mut set) = read_first_avatar_set(&idle_dir, &id) {
-                set.aliases = aliases;
-                set.background = background;
-                set.banner = banner;
-                sets.push(set);
-            }
         }
     }
     sets
@@ -618,21 +611,40 @@ fn read_avatar_sets(dir: &Path, name: &str) -> Vec<AvatarSet> {
         .collect()
 }
 
-/// 读取 dir 下第一套完整的 4 帧 avatar set。用于 gallery 预览:只需要一套代表帧。
-fn read_first_avatar_set(dir: &Path, name: &str) -> Option<AvatarSet> {
-    read_avatar_sets(dir, name).into_iter().next()
+/// Gallery artwork can be static. Match DSH's idle-first preview order.
+fn read_gallery_preview(dir: &Path, name: &str) -> Option<AvatarSet> {
+    let idle = dir.join("idle");
+    let mut variants: Vec<_> = std::fs::read_dir(&idle)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect();
+    variants.sort();
+    std::iter::once(idle)
+        .chain(variants)
+        .chain(std::iter::once(dir.to_owned()))
+        .find_map(|folder| read_avatar_frames(&folder, name, 1))
 }
 
 fn read_avatar_set(dir: &Path, name: &str) -> Option<AvatarSet> {
+    read_avatar_frames(dir, name, 4)
+}
+
+fn read_avatar_frames(dir: &Path, name: &str, minimum: usize) -> Option<AvatarSet> {
     let mut frames = Vec::with_capacity(4);
     for idx in 1..=4 {
         let path = dir.join(format!("frame-{idx:02}.png"));
-        let bytes = std::fs::read(&path).ok()?;
+        let image = std::fs::read(&path).map(|bytes| (bytes, "png")).or_else(|_| {
+            std::fs::read(path.with_extension("svg")).map(|bytes| (bytes, "svg+xml"))
+        });
+        let Ok((bytes, mime)) = image else { continue };
         use base64::Engine;
         let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-        frames.push(format!("data:image/png;base64,{encoded}"));
+        frames.push(format!("data:image/{mime};base64,{encoded}"));
     }
-    Some(AvatarSet {
+    (frames.len() >= minimum).then(|| AvatarSet {
         name: name.to_string(),
         frames,
         aliases: Vec::new(),
@@ -1921,7 +1933,22 @@ mod session_transport_tests {
 mod avatar_generation_tests {
     use std::path::PathBuf;
 
-    use super::{avatar_skill_path, avatar_splitter_path, build_avatar_generation_prompt};
+    use super::{avatar_skill_path, avatar_splitter_path, build_avatar_generation_prompt, list_gallery_category};
+
+    #[test]
+    fn gallery_preview_accepts_a_single_idle_svg() {
+        let root = tempfile::tempdir().unwrap();
+        let gallery = root.path().join("gallery/kit");
+        let idle = gallery.join("idle");
+        std::fs::create_dir_all(&idle).unwrap();
+        std::fs::write(gallery.join("frame-01.png"), b"alternate preview").unwrap();
+        std::fs::write(idle.join("frame-01.svg"), b"<svg/>").unwrap();
+
+        let sets = list_gallery_category(root.path());
+        assert_eq!(sets[0].name, "gallery/kit");
+        assert_eq!(sets[0].frames.len(), 1);
+        assert!(sets[0].frames[0].starts_with("data:image/svg+xml;base64,"));
+    }
 
     #[test]
     fn bundled_avatar_skill_is_available_in_development() {

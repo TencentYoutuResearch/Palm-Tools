@@ -582,7 +582,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
             const agent = agentFor(runtime, input.bot.backend_key)
             const boundProfile = main?.runtime === 'dsh' && runtime?.profiles.binding?.(main.session_id)?.profile
             const mismatched = agent && boundProfile && boundProfile.id !== agent.id
-            if ((changed || mismatched) && main?.runtime === 'dsh') {
+            if ((changed || (input.sync_agent === true && mismatched)) && main?.runtime === 'dsh') {
               const archived = ctx.get('workspaceRegistry')?.archivedSessionIds ?? []
               const sessions = (await ctx.get('sessionController')?.list({}))?.items ?? []
               if (!new Set(archived).has(main.session_id) && sessions.some(row => row.sessionId === main.session_id)) {
@@ -618,6 +618,18 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       }
       if (input?.action === 'start') return send(res, 200, await start(input))
       if (input?.action === 'greet') return send(res, 200, await greet(input))
+      if (input?.action === 'restore_main') {
+        const roster = await backend.call(BOTS)
+        const sessions = (await ctx.get('sessionController')?.list({}))?.items ?? []
+        const registry = ctx.get('workspaceRegistry')
+        const archived = new Set(registry?.archivedSessionIds ?? [])
+        const runtime = ctx.get('kodeAgents')
+        const { bots } = botsView(roster, { runtime, sessions, archived, workspaces: [] })
+        const bot = bots.find(row => row.id === input.id)
+        if (!bot?.sessions.some(row => row.id === input.session)) throw new Error('只能选择此伙伴未归档的会话。')
+        await backend.call(BOTS, { action: 'set_main_session', id: bot.id, session: { runtime: 'dsh', session_id: input.session } })
+        return send(res, 200, { ...await view(), sessionId: input.session })
+      }
       if (input?.action === 'builder') return send(res, 200, await builder(input))
       if (input?.action === 'skill_install') {
         const skipped = await installSkill(input)

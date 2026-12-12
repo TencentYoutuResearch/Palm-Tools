@@ -789,6 +789,10 @@ Object _sessionFields(SessionDto s) => (
   s.bannerImage,
   s.parentSessionId,
   s.childKind,
+  s.childArchived,
+  s.childStartedAt,
+  s.childLastActiveAt,
+  s.childRecentFloor,
 );
 
 bool sameSessionPresentation(SessionDto a, SessionDto b) =>

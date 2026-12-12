@@ -1246,6 +1246,16 @@ async fn quiet_hours_hold_bot_notifications_and_release_them_as_one() {
     assert!(digest["title"].as_str().unwrap().contains("2 条"), "{digest}");
     assert!(digest["body"].as_str().unwrap().contains("Kit 在等你处理"), "{digest}");
     assert!(feed.try_recv().is_err());
+
+    super::attention::notify_report(&s.hub, &kit_id, "任务完成", 42);
+    let report = feed.try_recv().expect("desktop report");
+    assert_eq!(report["bot_id"], kit_id);
+    assert_eq!(report["bot_name"], "Kit");
+    assert_eq!(report["bot_agent_type"], "claude");
+    assert!(report["avatar"].is_null());
+    assert_eq!(report["body"], "任务完成");
+    assert_eq!(report["session_id"], 42);
+    assert_eq!(report["desktop_only"], true);
 }
 
 #[tokio::test]

@@ -140,7 +140,8 @@ export class SessionAppearance {
       const frames = []
       for (const folder of folders) {
         for (let frame = 1; frame <= 4; frame++) {
-          const path = await this.safeMedia(join(folder, `frame-${String(frame).padStart(2, '0')}.png`))
+          const stem = join(folder, `frame-${String(frame).padStart(2, '0')}`)
+          const path = await this.safeMedia(stem + '.png') ?? await this.safeMedia(stem + '.svg')
           if (path) frames.push(path)
         }
         if (frames.length >= 24) break
@@ -258,13 +259,20 @@ export function registerAvatarApi(ctx, appearance) {
       if (url.pathname !== '/api/kode/avatars/media') return send(404, { error: 'Unknown image' })
       const state = url.searchParams.get('state') ?? 'idle'
       if (!states.has(state)) return send(400, { error: 'Invalid avatar state' })
-      const icon = icons[url.searchParams.get('type')]
+      const type = url.searchParams.get('type')
+      const icon = Object.hasOwn(icons, type) ? icons[type] : undefined
       const frame = Number(url.searchParams.get('frame') ?? 1)
       if (!Number.isInteger(frame) || frame < 1 || frame > 24) return send(400, { error: 'Invalid avatar frame' })
-      const path = icon ? fileURLToPath(new URL(`../assets/agents/${icon}`, import.meta.url)) : await appearance.imagePath(url.searchParams.get('avatar') ?? '', state, frame)
+      const avatar = url.searchParams.get('avatar') ?? ''
+      const path = icon ? fileURLToPath(new URL(`../assets/agents/${icon}`, import.meta.url))
+        : await appearance.imagePath(avatar, state, frame) ?? (/\.(png|svg|jpe?g|webp)$/i.test(avatar)
+          ? await appearance.safeMedia(isAbsolute(avatar) ? avatar : join(appearance.root, avatar))
+          : undefined)
       if (!path) return send(404, { error: 'Avatar unavailable' })
       const bytes = await readFile(path)
-      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'private, max-age=60', 'x-content-type-options': 'nosniff' }); res.end(bytes)
+      const mime = /\.svg$/i.test(path) ? 'image/svg+xml' : /\.jpe?g$/i.test(path) ? 'image/jpeg' : /\.webp$/i.test(path) ? 'image/webp' : /\.png$/i.test(path) ? 'image/png' : null
+      if (!mime) return send(404, { error: 'Avatar unavailable' })
+      res.writeHead(200, { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox", 'content-type': mime, 'cache-control': 'private, max-age=60', 'x-content-type-options': 'nosniff' }); res.end(bytes)
     } catch (error) { send(req.method === 'POST' ? error.status ?? 400 : 404, { error: req.method === 'POST' ? error.message : 'Avatar unavailable' }) }
   } })
 }

@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::{
     extract::{OriginalUri, Path},
-    http::{Method, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Extension, Json, Router,
@@ -134,7 +134,44 @@ fn target<'a>(
     ));
     nodes.last_mut().unwrap()
 }
-pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec<ResolvedNode> {
+#[derive(Serialize)]
+struct SourceError {
+    source: &'static str,
+    code: &'static str,
+    message: &'static str,
+}
+
+async fn fetch_directory(
+    enabled: bool,
+    source: &'static str,
+    array_key: &str,
+    request: impl std::future::Future<Output = Result<Value, String>>,
+) -> Result<Option<Value>, SourceError> {
+    if !enabled {
+        return Ok(None);
+    }
+    let (code, message) = match tokio::time::timeout(Duration::from_secs(3), request).await {
+        Ok(Ok(value)) if value[array_key].is_array() => return Ok(Some(value)),
+        Ok(Err(error))
+            if error.starts_with("account relay returned 401 ")
+                || error.starts_with("cloud sync server returned 401 ") =>
+        {
+            ("auth_expired", "Node directory authentication was rejected")
+        }
+        Err(_) => ("timeout", "Node directory request timed out"),
+        _ => ("unavailable", "Node directory is unavailable"),
+    };
+    Err(SourceError { source, code, message })
+}
+
+async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec<ResolvedNode> {
+    collect_directory(ctx, hub).await.0
+}
+
+async fn collect_directory(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+) -> (Vec<ResolvedNode>, Vec<SourceError>) {
     let cloud = CloudSyncManager::new(ctx.clone());
     let id = hub
         .map(|h| h.node_id().to_owned())
@@ -232,49 +269,25 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
     // server is active. Give each lookup its own 3s budget and run both at
     // once so a slow relay cannot hide the Workers (or vice versa).
     let (relay_signed_in, self_hosted_active) = cloud_directory_sources(&status);
-    let relay_devices = async {
-        if !relay_signed_in {
-            return None;
-        }
-        match tokio::time::timeout(
-            Duration::from_secs(3),
-            remote_devices::call(&cloud, remote_devices::Request::Devices),
-        )
-        .await
-        {
-            Ok(Ok(v)) => Some(v),
-            _ => None,
-        }
-    };
-    let workers = async {
-        if !self_hosted_active {
-            return None;
-        }
-        match tokio::time::timeout(Duration::from_secs(3), cloud.list_workers()).await {
-            Ok(Ok(v)) => Some(v),
-            _ => None,
-        }
-    };
-    let (relay_devices, workers) = tokio::join!(relay_devices, workers);
-    if let Some(v) = relay_devices {
-        merge_cloud_nodes(
-            &mut nodes,
-            &status,
+    let (relay_devices, workers) = tokio::join!(
+        fetch_directory(
+            relay_signed_in,
             "account_relay",
             "devices",
-            "device_id",
-            &v,
-        );
-    }
-    if let Some(v) = workers {
-        merge_cloud_nodes(
-            &mut nodes,
-            &status,
-            "sync_server",
-            "workers",
-            "worker_id",
-            &v,
-        );
+            remote_devices::call(&cloud, remote_devices::Request::Devices),
+        ),
+        fetch_directory(self_hosted_active, "worker", "workers", cloud.list_workers()),
+    );
+    let mut source_errors = Vec::new();
+    for (result, kind, key, id_key) in [
+        (relay_devices, "account_relay", "devices", "device_id"),
+        (workers, "sync_server", "workers", "worker_id"),
+    ] {
+        match result {
+            Ok(Some(value)) => merge_cloud_nodes(&mut nodes, &status, kind, key, id_key, &value),
+            Ok(None) => {}
+            Err(error) => source_errors.push(error),
+        }
     }
     // Cloud routes are announced by the device itself; fold them onto the cloud
     // node so a device id and its messaging node id resolve to one entry.
@@ -308,7 +321,7 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
         n.info.online = transport != "offline";
         n.info.preferred_transport = transport.into();
     }
-    nodes
+    (nodes, source_errors)
 }
 /// Which cloud directories to query. Relay devices only need a saved account
 /// session; Workers are exposed only by the active self-hosted backend.
@@ -381,6 +394,7 @@ pub(crate) fn router(ctx: &Arc<Ctx>) -> Router {
     for op in [
         "history",
         "transcript",
+        "media",
         "input",
         "interrupt",
         "answer",
@@ -390,7 +404,7 @@ pub(crate) fn router(ctx: &Arc<Ctx>) -> Router {
     ] {
         r = r.route(
             &format!("/api/v1/nodes/:node/sessions/:sid/{op}"),
-            if matches!(op, "history" | "transcript") {
+            if matches!(op, "history" | "transcript" | "media") {
                 get(proxy)
             } else {
                 post(proxy)
@@ -408,6 +422,17 @@ fn http_client() -> reqwest::Client {
         .timeout(Duration::from_secs(60))
         .build()
         .expect("node session HTTP client")
+}
+fn media_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .build()
+            .expect("node media HTTP client")
+    })
 }
 /// Resolve the upstream WS endpoint for `node_ws`, using the same peer-first
 /// credential rules as the REST proxy.
@@ -505,7 +530,7 @@ pub(crate) async fn node_json(
     let n = lookup(&nodes, node).ok_or("unknown node")?;
     let uri = path.parse().map_err(|_| "invalid node path")?;
     let manager = CloudSyncManager::new(ctx.clone());
-    let (transport, res) = dispatch(ctx, &http_client(), &manager, n, sid, &uri, method, body)
+    let (transport, res) = dispatch(ctx, &http_client(), &manager, n, sid, &uri, method, body, None)
         .await
         .map_err(|(_, msg)| msg)?;
     if !res.status().is_success() {
@@ -946,7 +971,9 @@ async fn directory(ctx: &Arc<Ctx>) -> Vec<ResolvedNode> {
 }
 async fn list(Extension(ctx): Extension<Arc<Ctx>>) -> Json<Value> {
     let hub = ctx.node_hub.lock().upgrade();
-    Json(json!({"nodes":list_public_nodes(&ctx, hub.as_ref()).await}))
+    let (nodes, source_errors) = collect_directory(&ctx, hub.as_ref()).await;
+    let nodes: Vec<_> = nodes.into_iter().map(|node| node.info).collect();
+    Json(json!({"nodes": nodes, "source_errors": source_errors}))
 }
 type Error = (StatusCode, String);
 fn degraded_inventory_for_cloud(id: &str) -> Value {
@@ -976,6 +1003,7 @@ async fn proxy(
     Path(params): Path<HashMap<String, String>>,
     OriginalUri(uri): OriginalUri,
     method: Method,
+    headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> Result<Response, Error> {
     let nodes = directory(&ctx).await;
@@ -1014,6 +1042,7 @@ async fn proxy(
         &uri,
         method,
         body.map(|b| b.0),
+        headers.get(header::RANGE),
     )
     .await?;
     Ok(decorate_response(transport, &path, response).await?)
@@ -1098,13 +1127,18 @@ async fn send_node_request(
     body: Option<&Value>,
     url: &str,
     token: &str,
+    range: Option<&HeaderValue>,
 ) -> Result<Option<Response>, Error> {
     let calling_node = ctx
         .node_hub
         .lock()
         .upgrade()
         .map(|hub| hub.node_id().to_owned());
-    let first = match rest_request(client, method, path, url, token, calling_node.as_deref(), body)
+    let ranged = |req: reqwest::RequestBuilder| match range {
+        Some(value) => req.header(header::RANGE, value),
+        None => req,
+    };
+    let first = match ranged(rest_request(client, method, path, url, token, calling_node.as_deref(), body))
         .send()
         .await
     {
@@ -1118,7 +1152,7 @@ async fn send_node_request(
     let Some((legacy_url, legacy_token)) = legacy_endpoint(ctx, n, transport).await else {
         return Ok(Some(response(first).await?));
     };
-    match rest_request(client, method, path, &legacy_url, &legacy_token, None, body)
+    match ranged(rest_request(client, method, path, &legacy_url, &legacy_token, None, body))
         .send()
         .await
     {
@@ -1136,7 +1170,10 @@ async fn dispatch(
     uri: &axum::http::Uri,
     method: Method,
     body: Option<Value>,
+    range: Option<&HeaderValue>,
 ) -> Result<(&'static str, Response), Error> {
+    let is_media = uri.path().ends_with("/media");
+    let client = if is_media { media_client() } else { client };
     let path = uri.to_string();
     for &transport in if n.info.is_local {
         &["local"][..]
@@ -1179,6 +1216,7 @@ async fn dispatch(
                 body.as_ref(),
                 &url,
                 token,
+                range,
             )
             .await?
             {
@@ -1202,6 +1240,22 @@ async fn dispatch(
             StatusCode::SERVICE_UNAVAILABLE,
             "node has no available session transport".into(),
         ))?;
+    if is_media {
+        let (server, token, device, device_header) = if c.kind == "account_relay" {
+            let (server, token, _) = manager.account_viewer().await.map_err(bad_gateway)?;
+            (server, token, c.device_id.clone(), "X-Kode-Device")
+        } else {
+            let (server, token, worker) = manager.monitor_http_context(&c.device_id).await.map_err(bad_gateway)?;
+            (server, token, worker, "X-Kode-Worker-Id")
+        };
+        let mut req = client.request(method, format!("{server}{path}"))
+            .bearer_auth(token)
+            .header(device_header, device);
+        if let Some(value) = range {
+            req = req.header(header::RANGE, value);
+        }
+        return Ok(("cloud", response(req.send().await.map_err(bad_gateway)?).await?));
+    }
     let id = &c.device_id;
     let body = body.unwrap_or_else(|| json!({}));
     // New node-directory endpoints must degrade structurally over cloud rather
@@ -1345,13 +1399,27 @@ async fn dispatch(
     Ok(("cloud", Json(value.map_err(bad_gateway)?).into_response()))
 }
 async fn response(r: reqwest::Response) -> Result<Response, Error> {
-    let status = r.status();
-    let mime = r.headers().get("content-type").cloned();
-    let mut out = (status, r.bytes().await.map_err(bad_gateway)?).into_response();
-    if let Some(mime) = mime {
-        out.headers_mut().insert("content-type", mime);
+    if !r.url().path().ends_with("/media") {
+        let status = r.status();
+        let mime = r.headers().get(header::CONTENT_TYPE).cloned();
+        let mut out = (status, r.bytes().await.map_err(bad_gateway)?).into_response();
+        if let Some(mime) = mime {
+            out.headers_mut().insert(header::CONTENT_TYPE, mime);
+        }
+        return Ok(out);
     }
-    Ok(out)
+    let status = r.status();
+    let mut out = Response::builder().status(status);
+    for name in [
+        header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE,
+        header::ACCEPT_RANGES, header::CACHE_CONTROL,
+        header::HeaderName::from_static("x-content-type-options"),
+    ] {
+        if let Some(value) = r.headers().get(&name) {
+            out = out.header(name, value);
+        }
+    }
+    Ok(out.body(axum::body::Body::from_stream(r.bytes_stream())).unwrap())
 }
 
 #[cfg(test)]

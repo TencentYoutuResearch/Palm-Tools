@@ -34,6 +34,7 @@ dependencies:
   # 消息气泡 / Plan 卡片渲染 markdown(GFM:表、代码块、checklist)
   # flutter_markdown 官方已弃维护,社区主推此 fork,API 一致
   flutter_markdown_plus: ^1.0.3
+  url_launcher: ^6.3.2
 
   # Short-form dictation for the session composer. Transcripts stay editable
   # and are never submitted until the user taps Send.

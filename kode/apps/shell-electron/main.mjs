@@ -1,5 +1,8 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, net, protocol, session } from 'electron'
-import { resolve, join, dirname, sep } from 'node:path'
+import { app, autoUpdater, BrowserWindow, dialog, globalShortcut, ipcMain, net, protocol, session, shell } from 'electron'
+import { constants, existsSync } from 'node:fs'
+import { open, realpath } from 'node:fs/promises'
+import { createUpdater } from './updates.mjs'
+import { resolve, join, dirname, sep, isAbsolute } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { EngineClient } from './engine-client.mjs'
 import { daemonEnvironment } from './daemon-env.mjs'
@@ -15,12 +18,23 @@ const paths = {
   shell: shellDir,
   gui: process.env.KODE_GUI_DIST ?? (app.isPackaged ? join(process.resourcesPath, 'gui') : join(root, 'apps/gui/dist')),
   engine: process.env.KODE_ENGINE_BIN ?? (app.isPackaged ? join(process.resourcesPath, process.platform === 'win32' ? 'bin/kode.exe' : 'bin/kode') : join(root, process.platform === 'win32' ? 'target/debug/kode.exe' : 'target/debug/kode')),
-  embed: app.isPackaged ? join(process.resourcesPath, 'embed.js') : join(root, 'apps/gui/src-tauri/src/extensions/embed.js'),
+  embed: app.isPackaged ? join(process.resourcesPath, 'embed.js') : join(root, 'deploy/embed.js'),
   screenLayout: app.isPackaged ? join(process.resourcesPath, 'bin/screen-layout') : join(root, 'integrations/dsh/assets/desktop/screen-layout'),
-  resources: app.isPackaged ? process.resourcesPath : join(root, 'apps/gui/src-tauri'),
+  resources: app.isPackaged ? process.resourcesPath : join(root, 'deploy'),
 }
 protocol.registerSchemesAsPrivileged([{ scheme: 'kode-app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
 let window, engine, views, quitting = false
+async function shutdown(finish) {
+  if (quitting) return
+  quitting = true
+  // Persist renderer and daemon state before the updater closes the window.
+  send('app-quitting', null)
+  views?.destroy()
+  globalShortcut.unregisterAll()
+  try { await engine?.stop() }
+  finally { finish() }
+}
+
 if (process.env.KODE_ELECTRON_USER_DATA) app.setPath('userData', process.env.KODE_ELECTRON_USER_DATA)
 const allowMultiple = process.env.KODE_DISABLE_SINGLE_INSTANCE === '1'
 if (!allowMultiple && !app.requestSingleInstanceLock()) app.quit()
@@ -29,17 +43,8 @@ else {
   app.on('activate', () => { if (window && !window.isDestroyed()) { window.show(); window.focus() } })
   app.on('before-quit', event => {
     if (quitting) return
-    // Give the renderer a final event, and let the Rust process freeze its
-    // persisted state and reap local sidecars on owned daemon shutdown.
     event.preventDefault()
-    quitting = true
-    send('app-quitting', null)
-    void (async () => {
-      views?.destroy()
-      globalShortcut.unregisterAll()
-      await engine?.stop()
-      app.quit()
-    })()
+    void shutdown(() => app.quit())
   })
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
   void app.whenReady().then(start).catch(async error => {
@@ -101,7 +106,12 @@ async function start() {
   const desktop = new Desktop(window, paths.screenLayout)
   const browser = new SidebarBrowser(window)
   views = new Views(window, engine, paths, desktop, browser)
-  const native = nativeCommands(window, send)
+  const updater = createUpdater({
+    platform: process.platform, arch: process.arch, version: app.getVersion(),
+    packaged: app.isPackaged, signed: existsSync(join(process.resourcesPath, 'signed-updates')),
+    native: autoUpdater, openExternal: url => shell.openExternal(url), fetchRelease: (url, options) => net.fetch(url, options),
+  })
+  const native = nativeCommands(window, send, updater, () => shutdown(() => updater.install()))
   const contents = window.webContents
   if (process.env.KODE_ELECTRON_SMOKE === '1') contents.on('console-message', (_event, details) => { if (details?.level === 'error') console.error('renderer:', details.message) })
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -138,6 +148,21 @@ async function start() {
       case 'extension_view_hide': return views.hide(args.extension, args.view)
       case 'extension_view_post': return views.post(args)
       case 'extension_view_eval': return views.eval(args)
+      case 'bot_notification_svg': {
+        const path = args.path
+        if (typeof path !== 'string' || !isAbsolute(path) || !/\.svg$/i.test(path)) return null
+        const canonical = await realpath(path)
+        if (!/\.svg$/i.test(canonical)) return null
+        const file = await open(canonical, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
+        try {
+          const info = await file.stat()
+          if (!info.isFile() || info.size > 512 * 1024) return null
+          const buffer = Buffer.alloc(info.size)
+          const { bytesRead } = await file.read(buffer)
+          return 'data:image/svg+xml;base64,' + buffer.subarray(0, bytesRead).toString('base64')
+        } finally { await file.close() }
+      }
+      case 'bot_notification': return desktop.notifyBot(args, id => send('bot-notification-click', id))
       case 'palm_capture': return capturePalm(window, engine, args)
       default: return engine.invoke(command, args)
     }
@@ -159,7 +184,16 @@ async function start() {
   })
   ipcMain.handle('kode-desktop:dictate', event => desktop.dictate(own(event)))
   ipcMain.handle('kode-desktop:notification-settings', event => { own(event); return desktop.notificationSettings() })
-  ipcMain.handle('kode-desktop:notification', (event, data) => desktop.notify(own(event), data))
+  ipcMain.handle('kode-desktop:notification', async (event, data) => {
+    const owner = own(event)
+    if (process.platform === 'darwin' && owner.extension === 'kode.new-ui' &&
+        data?.host === 'local' && data.kind === 'completed' && typeof data.sessionId === 'string' && !data.close) {
+      const roster = await engine.invoke('list_bots', {}).catch(() => null)
+      if (roster?.bots?.some(bot => bot.main_session?.session_id === data.sessionId ||
+          roster.main_aliases?.[bot.id]?.includes(data.sessionId))) return { status: 'suppressed' }
+    }
+    return desktop.notify(owner, data)
+  })
   ipcMain.on('kode-desktop:island-size', (event, size) => { try { desktop.resizeIsland(own(event), size) } catch {} })
   ipcMain.handle('kode-browser:request', (event, action, data) => browser.command(own(event), action, data))
   await window.loadURL('kode-app://gui/')

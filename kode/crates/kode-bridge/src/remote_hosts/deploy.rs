@@ -130,7 +130,7 @@ fn bundle_candidates(target: &str) -> Vec<PathBuf> {
         "kode-remote-bridge-bundle.tar.gz"
     };
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    out.push(manifest.join("apps/gui/src-tauri/resources").join(name));
+    out.push(manifest.join("deploy/resources").join(name));
     out.push(PathBuf::from("/Applications/kode.app/Contents/Resources/resources").join(name));
     out
 }

@@ -76,23 +76,12 @@ List<SubagentItem> subagentItemsFor(
 }) {
   final children = [
     for (final s in sessions)
-      if (s.parentSessionId == currentId && s.id != currentId) s,
+      if ((s.parentSessionId == currentId ||
+              (current != null && s.parentSessionId == current.id)) &&
+          s.id != currentId && s.id != current?.id)
+        s,
   ]..sort((a, b) => b.id.compareTo(a.id));
-  // Same dock rules as dsh and the GUI: hide archived children, keep the
-  // current/previous turn (shared `child_recent_floor`) and never hide a
-  // running child. Without a boundary nothing is dropped defensively.
-  var floor = 0;
-  for (final s in children) {
-    final candidate = s.childRecentFloor;
-    if (candidate != null && candidate > floor) floor = candidate;
-  }
-  final visibleChildren = children.where((s) {
-    if (s.childArchived) return false;
-    final status = _sessionStatus(s);
-    if (status == 'working' || status == 'waiting') return true;
-    if (floor <= 0) return true;
-    return s.childStartedAt == null || s.childStartedAt! >= floor;
-  }).toList();
+  final visibleChildren = children.where((s) => !s.childArchived).toList();
   final childIds = {for (final s in visibleChildren) s.id};
   final subagents = <String, SubagentDto>{
     for (final child in current?.subagents ?? const <SubagentDto>[])

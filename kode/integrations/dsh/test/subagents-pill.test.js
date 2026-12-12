@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
+import { readFile } from 'node:fs/promises'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { sessionTreeLinks } from '../src/messaging-api.js'
 
@@ -93,6 +94,8 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
           head: { append() {} },
         },
         AbortController,
+        setTimeout: () => 0,
+        clearTimeout() {},
         setInterval: () => 0,
         clearInterval() {},
         fetch: async (url, init) => {
@@ -391,7 +394,7 @@ test('the subagent pill is the topmost input dock strip on the y axis', async ()
   }
 })
 
-test('the dock covers only the current and previous user turns; older children stay in the property card', async () => {
+test('the dock keeps completed agents and child sessions from earlier turns', async () => {
   const source = await readAgentClientSource()
   const h = createHarness({
     links: [
@@ -415,14 +418,15 @@ test('the dock covers only the current and previous user turns; older children s
   await tick()
   let tree = h.render(() => expand(dock.component(props)))
   const pill = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
-  assert.match(collectText(pill), /2 子会话 · 2\/3 Subagent/, 'counts cover only the visible turns')
+  assert.match(collectText(pill), /3 子会话 · 2\/4 Subagent/, 'counts cover all linked children')
 
   pill.props.onClick()
   tree = h.render(() => expand(dock.component(props)))
   const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
-  assert.equal(rows.length, 5, 'current turn, previous turn and live holdovers only')
+  assert.equal(rows.length, 7)
   const text = rows.map(collectText).join(' | ')
-  assert.doesNotMatch(text, /Old agent|Old task/, 'older children are left to the property card')
+  assert.match(text, /Old agent/)
+  assert.match(text, /Old task/)
   assert.match(text, /Prev agent|Prev task/)
   assert.match(text, /Current agent|Current task/)
   assert.match(text, /Background agent/, 'an older still-running child is never hidden')
@@ -434,7 +438,7 @@ test('the dock covers only the current and previous user turns; older children s
   assert.match(collectText(findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]), /3 子会话 · 2\/4 Subagent/)
 })
 
-test('child sessions obey turn boundaries without CLI Subagents, hide archived ones and keep running holdovers', async () => {
+test('completed linked sessions remain visible and archived children stay hidden', async () => {
   const source = await readAgentClientSource()
   const h = createHarness({
     links: [
@@ -454,12 +458,13 @@ test('child sessions obey turn boundaries without CLI Subagents, hide archived o
   await tick()
   let tree = h.render(() => expand(dock.component(props)))
   const pill = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
-  assert.match(collectText(pill), /1\/3 子会话/, 'no CLI subagent is needed for the turn window')
-  assert.match(pill.props['aria-label'], /1\/3 个子会话运行中/)
+  assert.match(collectText(pill), /1\/4 子会话/, 'completed child sessions appear without a CLI subagent')
+  assert.match(pill.props['aria-label'], /1\/4 个子会话运行中/)
   pill.props.onClick()
   tree = h.render(() => expand(dock.component(props)))
   const text = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row').map(collectText).join(' | ')
-  assert.doesNotMatch(text, /Old task|Archived task/, 'old and archived children stay out of the dock')
+  assert.doesNotMatch(text, /Archived task/)
+  assert.match(text, /Old task/)
   assert.match(text, /Still working/, 'an older still-running child is never hidden')
   assert.match(text, /Prev task/); assert.match(text, /Current task/)
 })
@@ -497,4 +502,40 @@ test('sessionTreeLinks exports the shared child activity and archive projection'
   })
   assert.deepEqual(links, [{ child: 'dsh-1', parent: 'main-1', kind: 'helper', title: 'Trace', created: 100,
     status: 'idle', updated_at: 5000, started_at: 1000, last_active_at: 4500, recent_floor: 2000, archived: true }])
+})
+
+test('sessionTreeLinks uses the projected main session for stale parent aliases', () => {
+  const links = sessionTreeLinks({ links: {
+    'child-uuid': { parent: 'old-main', parent_id: 6, child_id: 9, kind: 'helper' },
+  } }, { runtimeSessions: [
+    { id: 6, runtime: 'dsh', runtime_session_id: 'old-main' },
+    { id: 7, runtime: 'dsh', runtime_session_id: 'current-main', bot_kind: 'main' },
+    { id: 9, runtime: 'dsh', runtime_session_id: 'child', session_uuid: 'child-uuid', parent_session_id: 7 },
+  ] })
+  assert.equal(links[0].parent, 'current-main')
+  assert.equal(links[0].child, 'child')
+})
+
+test('partner sidebar folds linked descendants and opens a completed helper', async () => {
+  const source = await readFile(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
+  const scope = vm.createContext({
+    h: (type, props, ...children) => ({ type, props, children }),
+    kodeT: (label, { n }) => label.replace('{n}', n),
+  })
+  const start = source.indexOf('  function botChildSessions(')
+  const end = source.indexOf('  function BotsNest(', start)
+  const { botChildSessions, SidebarChildSessions } = vm.runInContext(
+    source.slice(start, end) + '\n({botChildSessions, SidebarChildSessions})', scope)
+  const rows = botChildSessions({ main_session_id: 'main', sessions: [] }, [
+    { parent: 'main', child: 'helper', title: 'Completed helper' },
+    { parent: 'helper', child: 'nested', title: 'Nested helper' },
+    { parent: 'main', child: 'archived', archived: true },
+  ])
+  const opened = []
+  const folded = SidebarChildSessions({ rows, openSession: id => opened.push(id) })
+  assert.equal(folded.type, 'details')
+  assert.equal(folded.props.open, undefined)
+  assert.equal(folded.children.length, 3)
+  folded.children[1].props.onClick()
+  assert.deepEqual(opened, ['helper'])
 })

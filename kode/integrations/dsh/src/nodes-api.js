@@ -1,9 +1,11 @@
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { admitHostRequest } from './host-admission.js'
 
 // Only the node-directory session surface is exposed to the Client. Anything
 // outside this shape (including encoded separators) must never reach the
 // backend path builder.
-const SESSION_GET_OPS = new Set(['history', 'transcript', 'stream'])
+const SESSION_GET_OPS = new Set(['history', 'transcript', 'stream', 'media'])
 const SESSION_POST_OPS = new Set(['input', 'interrupt', 'answer', 'plan_response', 'mode', 'model'])
 const SESSION_QUERY_KEYS = ['from', 'limit', 'after_seq']
 const PREFIX = '/api/kode/nodes'
@@ -36,6 +38,16 @@ function sessionPath(tail, method) {
   return encoded.every(Boolean) ? encoded.join('/') : null
 }
 
+function nodeErrorResponse(error, defaultStatus, defaultMessage) {
+  if (error.status === 404 && error.endpointMissing) {
+    return [503, { code: 'KODE_SERVICE_UPDATE_REQUIRED', error: '当前 Kode 服务版本较旧，需要更新并重启。' }]
+  }
+  return [error.status ?? defaultStatus, {
+    code: error.code,
+    error: error.message || defaultMessage,
+  }]
+}
+
 /**
  * Pipes a node session's SSE stream to the Client until either side closes.
  * Replaces history polling: the Host keeps one upstream per open view.
@@ -55,15 +67,47 @@ async function pipeStream(req, res, backend, path) {
   } catch (error) {
     if (abort.signal.aborted) return
     if (!res.headersSent) {
-      res.statusCode = error.status ?? 502
+      const [status, payload] = nodeErrorResponse(error, 502, '节点事件流不可用')
+      res.statusCode = status
       res.setHeader('content-type', 'application/json')
-      return res.end(JSON.stringify({ error: error.message || '节点事件流不可用' }))
+      return res.end(JSON.stringify(payload))
     }
   } finally {
     req.off?.('close', close)
     res.off?.('close', close)
   }
   res.end()
+}
+
+export async function pipeMedia(req, res, backend, path) {
+  const abort = new AbortController()
+  const close = () => abort.abort()
+  res.once('close', close)
+  try {
+    const response = await backend.media(path, req.method, req.headers.range, abort.signal)
+    const headers = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' }
+    for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+      const value = response.headers.get(name)
+      if (value !== null) headers[name] = value
+    }
+    // A node may be older or misconfigured. Serve only media on this origin.
+    if (response.ok && !/^(?:(?:video|audio)\/[a-z0-9.+-]+|image\/(?:avif|bmp|gif|hei[cf]|jpeg|png|webp))$/i.test(headers['content-type'] ?? '')) {
+      await response.body?.cancel()
+      return res.writeHead(415).end()
+    }
+    if (!response.ok && response.status !== 416) {
+      await response.body?.cancel()
+      return res.writeHead(response.status).end()
+    }
+    res.writeHead(response.status, headers)
+    if (!response.body) return res.end()
+    await pipeline(Readable.fromWeb(response.body), res)
+  } catch (error) {
+    if (abort.signal.aborted || res.headersSent) return res.destroy()
+    throw error
+  } finally {
+    res.off('close', close)
+  }
 }
 
 /**
@@ -90,16 +134,23 @@ export function registerNodesApi(ctx, backend) {
       try {
         const url = new URL(req.url, 'http://localhost')
         const rest = url.pathname.slice(PREFIX.length).replace(/^\/+/, '')
-        if (!['GET', 'POST'].includes(req.method)) return send(res, 405, { error: 'GET or POST required' })
+        if (!['GET', 'HEAD', 'POST'].includes(req.method)) return send(res, 405, { error: 'GET or POST required' })
         if (!rest) {
           if (req.method !== 'GET') return send(res, 405, { error: 'GET required' })
+          // Forward the full directory response, including optional source_errors.
           return send(res, 200, await backend.call('/api/v1/nodes'))
         }
         const slash = rest.indexOf('/')
         const node = segment(slash < 0 ? rest : rest.slice(0, slash))
         const tail = slash < 0 ? '' : rest.slice(slash + 1)
-        const sessions = tail ? sessionPath(tail, req.method) : null
+        const sessions = tail ? sessionPath(tail, req.method === 'HEAD' ? 'GET' : req.method) : null
         if (!node || !sessions) return send(res, 400, { error: 'Invalid node session path' })
+        if (sessions.endsWith('/media')) {
+          const path = url.searchParams.get('path')
+          if (!path) return send(res, 400, { error: 'File path is required' })
+          return await pipeMedia(req, res, backend, `/api/v1/nodes/${node}/${sessions}?${new URLSearchParams({ path })}`)
+        }
+        if (req.method === 'HEAD') return send(res, 405, { error: 'GET or POST required' })
         const query = new URLSearchParams()
         for (const key of SESSION_QUERY_KEYS) {
           const value = url.searchParams.get(key)
@@ -114,10 +165,7 @@ export function registerNodesApi(ctx, backend) {
         const body = req.method === 'POST' ? await readJsonBody(req) : undefined
         return send(res, 200, await backend.call(path, body))
       } catch (error) {
-        if (error.status === 404) {
-          return send(res, 503, { code: 'KODE_SERVICE_UPDATE_REQUIRED', error: '当前 Kode 服务版本较旧，需要更新并重启。' })
-        }
-        return send(res, error.status ?? 400, { error: error.message || '节点请求失败' })
+        return send(res, ...nodeErrorResponse(error, 400, '节点请求失败'))
       }
     },
   })

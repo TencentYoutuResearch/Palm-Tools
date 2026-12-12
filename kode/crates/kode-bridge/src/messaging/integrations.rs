@@ -332,9 +332,22 @@ impl ReviewVerdict {
     }
 }
 
+async fn route_memory(
+    hub: &Hub,
+    memory: &crate::MemoryHandle,
+) -> Result<super::memory_routing::Routing> {
+    let routing = super::memory_routing::Routing::new(hub);
+    let mut budget = memory.budget.lock().await;
+    let mut store = memory.store.lock().await;
+    store.route_ownership(|author, session, scope| routing.rewrite(author, session, scope))?;
+    budget.route_authors(|author| routing.resolve(author).0)?;
+    Ok(routing)
+}
+
 /// Owner-only pending queue + stats + author energy snapshot (shared by dsh and remote frontends).
 pub async fn memory_pending(hub: &Hub) -> Result<Value> {
     let mem = memory_vault(hub)?;
+    let routing = route_memory(hub, &mem).await?;
     let (mut pending, facts_count) = {
         let store = mem.store.lock().await;
         (store.list_pending()?, store.count()?)
@@ -351,6 +364,8 @@ pub async fn memory_pending(hub: &Hub) -> Result<Value> {
                     "id": p.meta.id,
                     "title": p.meta.title,
                     "author": p.meta.author,
+                    "subject": routing.presentation(&p.meta.author),
+                    "scope_subject": routing.presentation(&p.meta.scope),
                     "session": p.meta.session,
                     "scope": p.meta.scope,
                     "created": p.meta.created,
@@ -371,7 +386,7 @@ pub async fn memory_pending(hub: &Hub) -> Result<Value> {
         let energy_by_author: Vec<Value> = budget
             .iter_authors()
             .into_iter()
-            .map(|(author, energy)| json!({"author": author, "energy": energy, "max": max_energy}))
+            .map(|(author, energy)| json!({"author": author, "energy": energy, "max": max_energy, "subject": routing.presentation(&author)}))
             .collect();
         (items, energy_by_author)
     };
@@ -391,6 +406,7 @@ pub async fn memory_pending(hub: &Hub) -> Result<Value> {
 pub async fn memory_review(hub: &Hub, id: &str, verdict: ReviewVerdict) -> Result<Value> {
     let mem = memory_vault(hub)?;
     let verdict = verdict.into_verdict()?;
+    route_memory(hub, &mem).await?;
     let (outcome, author) = {
         let mut store = mem.store.lock().await;
         let pending = store.read_pending(id)?;
@@ -448,10 +464,15 @@ pub async fn memory_facts(
     limit: usize,
 ) -> Result<Value> {
     let mem = memory_vault(hub)?;
+    let routing = route_memory(hub, &mem).await?;
     let store = mem.store.lock().await;
     let limit = limit.clamp(1, 100);
     let q = query.map(str::trim).filter(|s| !s.is_empty());
-    let scope = scope.map(str::trim).filter(|s| !s.is_empty());
+    let scope = scope
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|scope| routing.scope(scope));
+    let scope = scope.as_deref();
     let hits = if let Some(q) = q {
         store.search_with_opts(&kode_memory::store::SearchOpts {
             query: q,
@@ -467,10 +488,24 @@ pub async fn memory_facts(
         rows.truncate(limit);
         rows
     };
+    let facts = hits
+        .into_iter()
+        .map(|hit| {
+            let mut row = serde_json::to_value(&hit)?;
+            row["subject"] = routing.presentation(&hit.author);
+            row["scope_subject"] = routing.presentation(&hit.scope);
+            Ok(row)
+        })
+        .collect::<Result<Vec<_>>>()?;
     let scopes = store.distinct_scopes()?;
+    let scope_subjects: std::collections::BTreeMap<_, _> = scopes
+        .iter()
+        .map(|scope| (scope, routing.presentation(scope)))
+        .collect();
     let total = store.count()?;
     Ok(json!({
-        "facts": hits,
+        "facts": facts,
+        "scope_subjects": scope_subjects,
         "scopes": scopes,
         "total": total,
     }))
@@ -491,6 +526,10 @@ pub async fn memory_deprecate(hub: &Hub, id: &str, reason: &str) -> Result<Value
 
 pub async fn tool(hub: &Hub, source: &str, name: &str, args: Value) -> Result<Value> {
     let memory = memory(hub)?;
+    let routing = route_memory(hub, &memory).await?;
+    let (owner, default_scope) = routing.resolve(source);
+    let normalize_scope = |scope: &str| routing.rewrite(source, Some(source), scope).1;
+    let scoped = args["scope"].as_str().map(normalize_scope);
     let required = |key: &str| {
         args[key]
             .as_str()
@@ -501,7 +540,7 @@ pub async fn tool(hub: &Hub, source: &str, name: &str, args: Value) -> Result<Va
         "memory_search" => {
             let store = memory.store.lock().await;
             Ok(
-                json!({"hits":store.search(required("query")?,args["scope"].as_str(),args["top_k"].as_u64().unwrap_or(10).clamp(1,100) as usize,false)?}),
+                json!({"hits":store.search(required("query")?,scoped.as_deref(),args["top_k"].as_u64().unwrap_or(10).clamp(1,100) as usize,false)?}),
             )
         }
         "memory_read" => {
@@ -513,7 +552,7 @@ pub async fn tool(hub: &Hub, source: &str, name: &str, args: Value) -> Result<Va
         "memory_list_recent" => {
             let store = memory.store.lock().await;
             let mut hits = store.list_recent(
-                args["scope"].as_str(),
+                scoped.as_deref(),
                 args["since_hours"]
                     .as_u64()
                     .unwrap_or(24 * 30)
@@ -523,15 +562,17 @@ pub async fn tool(hub: &Hub, source: &str, name: &str, args: Value) -> Result<Va
             Ok(json!({"hits":hits}))
         }
         "memory_budget_status" => {
-            let mut budget = memory.budget.lock().await;
+            let budget = memory.budget.lock().await;
             Ok(json!({
-                "author": source,
-                "energy": budget.current_energy(source),
+                "author": owner,
+                "scope": default_scope,
+                "subject": routing.presentation(&owner),
+                "energy": budget.peek_energy(&owner),
                 "max": kode_memory::budget::MAX_ENERGY,
             }))
         }
         "memory_propose" => {
-            let scope = kode_memory::Scope::parse(required("scope")?)?;
+            let scope = kode_memory::Scope::parse(&normalize_scope(required("scope")?))?;
             let body = required("body")?;
             if body.len() > 6000 {
                 bail!("Memory proposal is too long (maximum 6000 bytes)")
@@ -547,11 +588,11 @@ pub async fn tool(hub: &Hub, source: &str, name: &str, args: Value) -> Result<Va
                 .transpose()?;
             let mut budget = memory.budget.lock().await;
             let remaining = budget
-                .try_charge(source, kode_memory::budget::COST_PROPOSE)
+                .try_charge(&owner, kode_memory::budget::COST_PROPOSE)
                 .map_err(|e| anyhow::anyhow!("Memory proposal budget exhausted: {e}"))?;
             let mut store = memory.store.lock().await;
             let outcome = match store.propose(
-                source,
+                &owner,
                 Some(source),
                 scope,
                 body,
@@ -565,7 +606,7 @@ pub async fn tool(hub: &Hub, source: &str, name: &str, args: Value) -> Result<Va
             ) {
                 Ok(outcome) => outcome,
                 Err(err) => {
-                    let _ = budget.add(source, kode_memory::budget::COST_PROPOSE);
+                    let _ = budget.add(&owner, kode_memory::budget::COST_PROPOSE);
                     return Err(err);
                 }
             };
@@ -574,11 +615,11 @@ pub async fn tool(hub: &Hub, source: &str, name: &str, args: Value) -> Result<Va
                     json!({"ok":true,"id":id,"energy_remaining":remaining,"status":"pending_review"})
                 }
                 kode_memory::store::ProposeResult::Duplicate(info) => {
-                    let _ = budget.add(source, kode_memory::budget::COST_PROPOSE);
+                    let _ = budget.add(&owner, kode_memory::budget::COST_PROPOSE);
                     json!({"error":"duplicate","existing_id":info.existing_id,"candidates":info.candidates})
                 }
                 kode_memory::store::ProposeResult::BodyTooLong { len, max } => {
-                    let _ = budget.add(source, kode_memory::budget::COST_PROPOSE);
+                    let _ = budget.add(&owner, kode_memory::budget::COST_PROPOSE);
                     json!({"error":"body_too_long","len":len,"max":max})
                 }
             })
@@ -718,6 +759,25 @@ mod tests {
         .unwrap();
         let id1 = p1["id"].as_str().unwrap().to_string();
 
+        // A pre-existing proposal and charge follow the newly discovered root.
+        let roster = hub.store.document("bots").unwrap();
+        hub.store.save_document("bots", roster["revision"].as_u64().unwrap(), json!({
+            "bots": [{"id": "bot_example", "name": "Example", "backend_key": "codex", "avatar": "example-art"}],
+            "adopted": {"session-root": "bot_example"}
+        })).unwrap();
+        for (child, parent, kind) in [
+            ("session-a", "session-helper", "subtask"),
+            ("session-helper", "session-root", "helper"),
+        ] {
+            super::super::session_tree::link(&hub.store, super::super::session_tree::Link {
+                child, parent, kind, title: "", child_id: None, parent_id: None, child_node_id: None,
+            });
+        }
+        let budget = tool(&hub, "session-a", "memory_budget_status", json!({})).await.unwrap();
+        assert_eq!(budget["author"], "bot:bot_example");
+        assert_eq!(budget["scope"], "bot:bot_example");
+        assert!((budget["energy"].as_f64().unwrap() - 14.0).abs() < 0.05);
+
         let p2 = tool(
             &hub,
             "session-a",
@@ -737,6 +797,13 @@ mod tests {
         assert_eq!(pending["stats"]["pending"], 2);
         assert_eq!(pending["max_energy"], kode_memory::budget::MAX_ENERGY);
         assert_eq!(pending["pending"].as_array().unwrap().len(), 2);
+        assert_eq!(pending["energy_by_author"].as_array().unwrap().len(), 1);
+        assert_eq!(pending["energy_by_author"][0]["subject"]["bot_avatar"], "example-art");
+        assert_eq!(pending["energy_by_author"][0]["subject"]["bot_agent_type"], "codex");
+        for item in pending["pending"].as_array().unwrap() {
+            assert_eq!(item["author"], "bot:bot_example");
+        }
+
 
         // Edit & Approve p1: refunds full COST_PROPOSE (REWARD_APPROVE == 1.0)
         let approved = memory_review(
@@ -756,9 +823,9 @@ mod tests {
         .unwrap();
         assert_eq!(approved["outcome"], "approved");
         assert_eq!(approved["remaining_pending"], 1);
-        let expected_after_approve =
-            kode_memory::budget::MAX_ENERGY - 2.0 * kode_memory::budget::COST_PROPOSE
-                + kode_memory::budget::REWARD_APPROVE;
+        let expected_after_approve = kode_memory::budget::MAX_ENERGY
+            - 2.0 * kode_memory::budget::COST_PROPOSE
+            + kode_memory::budget::REWARD_APPROVE;
         assert!(
             (approved["author_energy"].as_f64().unwrap() as f32 - expected_after_approve).abs()
                 < 0.05
@@ -845,14 +912,23 @@ mod tests {
         let def = Settings::default();
         let policy = crate::messaging::session_lifecycle::Policy::from_settings(&def);
         assert_eq!(
-            (policy.enabled, policy.idle_minutes, policy.archive_retention_days, policy.max_children, policy.recent_days),
+            (
+                policy.enabled,
+                policy.idle_minutes,
+                policy.archive_retention_days,
+                policy.max_children,
+                policy.recent_days
+            ),
             (true, 1440, 30, 10, 7)
         );
         let legacy: Settings = serde_json::from_value(json!({
             "messaging_enabled": true, "memory_enabled": false
         }))
         .unwrap();
-        assert_eq!(crate::messaging::session_lifecycle::Policy::from_settings(&legacy), policy);
+        assert_eq!(
+            crate::messaging::session_lifecycle::Policy::from_settings(&legacy),
+            policy
+        );
 
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
@@ -878,15 +954,66 @@ mod tests {
         )
         .unwrap();
         let updated = crate::messaging::session_lifecycle::Policy::from_settings(&patched);
-        assert_eq!((updated.enabled, updated.idle_minutes, updated.archive_retention_days, updated.max_children, updated.recent_days), (false, 45, 14, 3, 10));
+        assert_eq!(
+            (
+                updated.enabled,
+                updated.idle_minutes,
+                updated.archive_retention_days,
+                updated.max_children,
+                updated.recent_days
+            ),
+            (false, 45, 14, 3, 10)
+        );
         assert_eq!(settings(&hub).unwrap(), patched);
-        assert!(change(&hub, Change { session_idle_minutes: Some(0), ..Change::default() }).is_err());
-        assert!(change(&hub, Change { session_max_children: Some(0), ..Change::default() }).is_err());
-        assert!(change(&hub, Change { session_archive_retention_days: Some(4000), ..Change::default() }).is_err());
-        assert!(change(&hub, Change { runtime_events_retention_days: Some(4000), ..Change::default() }).is_err());
-        assert!(change(&hub, Change { runtime_events_archive_max_bytes: Some(1), ..Change::default() }).is_err());
-        assert_eq!(crate::runtime_retention::Policy::from_settings(&def).retention_days, 30);
-        assert_eq!(settings(&hub).unwrap(), patched, "rejected patches must not write");
+        assert!(change(
+            &hub,
+            Change {
+                session_idle_minutes: Some(0),
+                ..Change::default()
+            }
+        )
+        .is_err());
+        assert!(change(
+            &hub,
+            Change {
+                session_max_children: Some(0),
+                ..Change::default()
+            }
+        )
+        .is_err());
+        assert!(change(
+            &hub,
+            Change {
+                session_archive_retention_days: Some(4000),
+                ..Change::default()
+            }
+        )
+        .is_err());
+        assert!(change(
+            &hub,
+            Change {
+                runtime_events_retention_days: Some(4000),
+                ..Change::default()
+            }
+        )
+        .is_err());
+        assert!(change(
+            &hub,
+            Change {
+                runtime_events_archive_max_bytes: Some(1),
+                ..Change::default()
+            }
+        )
+        .is_err());
+        assert_eq!(
+            crate::runtime_retention::Policy::from_settings(&def).retention_days,
+            30
+        );
+        assert_eq!(
+            settings(&hub).unwrap(),
+            patched,
+            "rejected patches must not write"
+        );
     }
 
     #[tokio::test]

@@ -853,6 +853,16 @@ test('loaded live sessions skip redundant publications and incrementally project
   assert.equal(publications.length, 2)
   assert.equal(publications[1].sessions[0].events.length, 1)
   assert.equal(publications[1].sessions[0].events[0].payload.id, 'dsh:live-1:1:0:1')
+  assert.equal(publications[1].sessions[0].dto.dsh_history_replay, undefined)
+
+  // Rewriting a suffix can reuse both the old event count and final sequence.
+  const previous = events[2]
+  events[2] = { ...previous, data: { ...previous.data, message: { content: [{ type: 'text', text: 'rewritten' }] } } }
+  await bridge.publish()
+  const rebuilt = publications[2].sessions[0]
+  assert.equal(rebuilt.dto.dsh_history_replay.start, true)
+  assert.equal(rebuilt.dto.dsh_history_replay.finish, true)
+  assert.deepEqual(rebuilt.events.map(event => event.payload.text), ['hello', 'hi', 'rewritten'])
 })
 
 test('oversized cold sessions are byte-chunked and oversized single events are truncated under the publish limit', async () => {
@@ -916,11 +926,13 @@ test('an interrupted history publish leaves no cold checkpoint and a fresh bridg
     let fail = true
     let stored
     const accepted = new Set()
+    const replayChunks = []
     const backend = {
       call: async (path, body) => {
         if (path.split('?')[0].endsWith('/sessions')) return { sessions: stored ? [stored] : [] }
         if (!path.endsWith('/publish')) return {}
         for (const session of body.sessions) {
+          if (session.dto.dsh_history_replay) replayChunks.push(session.dto.dsh_history_replay)
           if (fail && session.events.some(event => event.key === 'log:128')) throw new Error('last chunk failed')
           stored = { ...session.dto, id: 1, runtime: 'dsh', runtime_session_id: sessionId }
           for (const event of session.events) accepted.add(event.key)
@@ -944,6 +956,12 @@ test('an interrupted history publish leaves no cold checkpoint and a fresh bridg
     assert.equal(accepted.size, eventCount)
     assert.equal(stored.cold_cursor, 128)
     assert.ok(stored.cold_stamp)
+    assert.deepEqual(replayChunks.map(({ start, finish }) => [start, finish]), [
+      [true, false], [false, true], [true, false], [false, true],
+    ])
+    assert.equal(replayChunks[0].id, replayChunks[1].id)
+    assert.equal(replayChunks[2].id, replayChunks[3].id)
+    assert.notEqual(replayChunks[0].id, replayChunks[2].id)
   }
 })
 

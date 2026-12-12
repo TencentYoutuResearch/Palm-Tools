@@ -116,6 +116,34 @@ pub(super) async fn file_preview(
     dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, json!({"local_session_id":local_id,"path":query.path,"offset":query.offset})).await
 }
 
+pub(super) async fn media(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Path(id): Path<i64>,
+    Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let auth = worker_auth_from_headers(&state, &headers, "sessions.content.read")?;
+    let local_id: i64 = state.inner.db.lock().query_row(
+        "SELECT local_id FROM sessions WHERE id=?1 AND device_id=?2",
+        params![id, auth.worker_id], |row| row.get(0)
+    ).optional()?.ok_or_else(|| ApiError::NotFound(format!("session {id}")))?;
+    let kind = kode_relay_protocol::SETUP_KIND_FILE_PREVIEW;
+    let payload = json!({"local_session_id":local_id,"path":query.path,"offset":0,"media":true});
+    let (status, first) = dispatch_reply(&state, &headers, kind, payload.clone()).await?;
+    if status != 200 { return Ok(response((status, first))); }
+    let request_headers = headers.clone();
+    let read = move |offset| {
+        let mut payload = payload.clone();
+        payload["offset"] = json!(offset);
+        let (state, headers) = (state.clone(), request_headers.clone());
+        async move {
+            dispatch_reply(&state, &headers, kind, payload)
+                .await.map_err(|_| std::io::Error::other("desktop media request failed"))
+        }
+    };
+    Ok(kode_relay_protocol::media::stream(&headers, &query.path, first, read))
+}
+
 /// One chunk of a transcript image the desktop cached for phones. The center
 /// keeps no copy; the id is the content id named by a session event.
 pub(super) async fn image(
@@ -187,6 +215,15 @@ async fn dispatch(
     kind: &str,
     payload: Value,
 ) -> Result<Response, ApiError> {
+    dispatch_reply(state, headers, kind, payload).await.map(response)
+}
+
+async fn dispatch_reply(
+    state: &ServerState,
+    headers: &HeaderMap,
+    kind: &str,
+    payload: Value,
+) -> Result<Reply, ApiError> {
     let creating = kind == "create_session";
     let scope = if creating || kind == ATTACHMENT_KIND || kind == kode_relay_protocol::SETUP_KIND_MEMORY_REVIEW {
         "sessions.send"
@@ -220,7 +257,7 @@ async fn dispatch(
                     "A creation request cannot be changed when checking its result".into(),
                 ));
             }
-            return Ok(response(match (status, body) {
+            return Ok(match (status, body) {
                 (Some(status), Some(body)) => {
                     (status, serde_json::from_str(&body).unwrap_or(Value::Null))
                 }
@@ -228,7 +265,7 @@ async fn dispatch(
                     202,
                     json!({"error":"creation_unconfirmed","detail":"Creation is still pending or its result is unknown. Check again or inspect the session list before starting another session."}),
                 ),
-            }));
+            });
         }
         if agent.is_none() {
             return Err(ApiError::Conflict(
@@ -265,13 +302,13 @@ async fn dispatch(
         if creating {
             store_result(state, &auth.worker_id, &id, &reply)?;
         }
-        return Ok(response(reply));
+        return Ok(reply);
     }
     let result = tokio::time::timeout(Duration::from_secs(50), rx).await;
     drop(guard);
     // Recheck revocation after the desktop read has completed.
     worker_auth_from_headers(state, headers, scope)?;
-    Ok(response(match result {
+    Ok(match result {
         Ok(Ok(reply)) => reply,
         _ => (
             504,
@@ -279,7 +316,7 @@ async fn dispatch(
             "detail": if creating {"Creation result is unknown. Check again using the same request; do not create another session."}
                 else {"Desktop did not respond. Update the desktop and sync server, then retry."}}),
         ),
-    }))
+    })
 }
 
 /// Read-only inventory is safe to retry and never gets a durable creation
