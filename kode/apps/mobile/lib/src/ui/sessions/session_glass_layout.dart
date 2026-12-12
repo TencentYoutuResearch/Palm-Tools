@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 
 /// The transcript is the only scroller; chrome floats above it. Measured
 /// insets keep the first/last item readable even with multiline drafts.
@@ -49,92 +48,71 @@ class _SessionGlassLayoutState extends State<SessionGlassLayout> {
   Widget build(BuildContext context) {
     final safe = MediaQuery.viewPaddingOf(context);
     final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final background = Theme.of(context).scaffoldBackgroundColor;
-    final darkBackground =
-        ThemeData.estimateBrightnessForColor(background) == Brightness.dark;
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value:
-          (darkBackground
-                  ? SystemUiOverlayStyle.light
-                  : SystemUiOverlayStyle.dark)
-              .copyWith(statusBarColor: Colors.transparent),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          widget.transcriptBuilder(
-            EdgeInsets.fromLTRB(
-              16,
-              _headerHeight + 14,
-              16,
-              _composerHeight + 20,
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        widget.transcriptBuilder(
+          EdgeInsets.fromLTRB(16, _headerHeight + 14, 16, _composerHeight + 20),
+        ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: _EdgeFade(height: _headerHeight + 40, top: true),
+        ),
+        Positioned(
+          bottom: 0,
+          left: 0,
+          right: 0,
+          child: _EdgeFade(height: _composerHeight + 56, top: false),
+        ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: _MeasureSize(
+            onChange: _measureHeader,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(12, safe.top + 8, 12, 0),
+              child: widget.header,
             ),
           ),
+        ),
+        if (widget.jumpToLatest != null)
           Positioned(
-            bottom: 0,
+            key: const ValueKey('session-jump-to-latest-layer'),
+            bottom: _composerHeight + 8,
             left: 0,
             right: 0,
-            child: _EdgeFade(height: _composerHeight + 56, top: false),
+            child: Center(child: widget.jumpToLatest),
           ),
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _MeasureSize(
-                  onChange: _measureHeader,
-                  child: ColoredBox(
-                    color: background,
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(12, safe.top + 8, 12, 0),
-                      child: SizedBox(
-                        width: double.infinity,
-                        child: widget.header,
-                      ),
-                    ),
-                  ),
-                ),
-                const _EdgeFade(height: 40, top: true),
-              ],
-            ),
-          ),
-          if (widget.jumpToLatest != null)
-            Positioned(
-              key: const ValueKey('session-jump-to-latest-layer'),
-              bottom: _composerHeight + 8,
-              left: 0,
-              right: 0,
-              child: Center(child: widget.jumpToLatest),
-            ),
-          Positioned(
-            // Keep the input subtree mounted when live transcript updates add or
-            // remove the preceding jump button, preserving its IME connection.
-            key: const ValueKey('session-composer-layer'),
-            bottom: 0,
-            left: 0,
-            right: 0,
-            child: _MeasureSize(
-              onChange: _measureComposer,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  8,
-                  16,
-                  (keyboardOpen ? 0 : safe.bottom) + 10,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    widget.aboveComposer ?? const SizedBox.shrink(),
-                    widget.composer,
-                  ],
-                ),
+        Positioned(
+          // Keep the input subtree mounted when live transcript updates add or
+          // remove the preceding jump button, preserving its IME connection.
+          key: const ValueKey('session-composer-layer'),
+          bottom: 0,
+          left: 0,
+          right: 0,
+          child: _MeasureSize(
+            onChange: _measureComposer,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                8,
+                16,
+                (keyboardOpen ? 0 : safe.bottom) + 10,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  widget.aboveComposer ?? const SizedBox.shrink(),
+                  widget.composer,
+                ],
               ),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -162,7 +140,7 @@ class _EdgeFade extends StatelessWidget {
                 stops: const [0, .4, .72, 1],
                 colors: [
                   color,
-                  color.withValues(alpha: !top && solid ? 1 : .92),
+                  color.withValues(alpha: solid ? 1 : .92),
                   color.withValues(alpha: .5),
                   color.withValues(alpha: 0),
                 ],

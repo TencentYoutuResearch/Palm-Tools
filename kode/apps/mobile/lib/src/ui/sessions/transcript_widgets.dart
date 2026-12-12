@@ -42,12 +42,14 @@ class _DisclosureHeader extends StatelessWidget {
   final IconData icon;
   final Color? iconColor;
   final String title;
+  final bool live;
   final bool open;
   final VoidCallback onTap;
   final String semanticsLabel;
   const _DisclosureHeader({
     required this.icon,
     required this.title,
+    required this.live,
     required this.open,
     required this.onTap,
     required this.semanticsLabel,
@@ -79,11 +81,10 @@ class _DisclosureHeader extends StatelessWidget {
                 children: [
                   Icon(icon, size: 16, color: iconColor ?? muted),
                   const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
+                  Flexible(
+                    child: PulseText(
                       title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+                      active: live,
                       style: TextStyle(
                         color: muted,
                         fontSize: 13,
@@ -113,13 +114,11 @@ class _DisclosureHeader extends StatelessWidget {
 /// done, the running tool's activity and detail while live.
 class ToolGroupRow extends StatelessWidget {
   final ToolGroupEntry group;
-  final int? number;
   final bool open;
   final VoidCallback onToggle;
   const ToolGroupRow({
     super.key,
     required this.group,
-    this.number,
     required this.open,
     required this.onToggle,
   });
@@ -129,7 +128,7 @@ class ToolGroupRow extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final running = group.live ? group.running : null;
     final ranked = rankedActivities(group.items);
-    String title;
+    final String title;
     final ToolActivity activity;
     if (running != null) {
       activity = itemActivity(running);
@@ -140,11 +139,6 @@ class ToolGroupRow extends StatelessWidget {
     } else {
       activity = ranked.firstOrNull ?? ToolActivity.tools;
       title = processTitle(ranked);
-      if (number != null && activity == ToolActivity.tools) {
-        title =
-            'Tool group $number · ${group.toolCount} '
-            'call${group.toolCount == 1 ? '' : 's'}';
-      }
     }
     final count = group.toolCount;
     return Column(
@@ -156,6 +150,7 @@ class ToolGroupRow extends StatelessWidget {
               : activityIcon(activity),
           iconColor: group.anyFailed && running == null ? colors.error : null,
           title: title,
+          live: running != null,
           open: open,
           onTap: onToggle,
           semanticsLabel: '$title, $count tool call${count == 1 ? '' : 's'}',
@@ -251,7 +246,7 @@ class _ToolStepRowState extends State<ToolStepRow> {
                     Expanded(
                       child: Text(
                         label,
-                        maxLines: 2,
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontFamily: 'Menlo',
@@ -441,6 +436,7 @@ class TurnFoldRow extends StatelessWidget {
           _DisclosureHeader(
             icon: Icons.check_circle_outline_rounded,
             title: title,
+            live: false,
             open: open,
             onTap: onToggle,
             semanticsLabel: title,

@@ -1440,7 +1440,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     required String backendKey,
     required List<QueuedSessionMessage> outboundMessages,
     required _RelayContext relay,
-    int? toolGroupNumber,
   }) {
     switch (entry) {
       case ItemEntry():
@@ -1454,13 +1453,11 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       case ToolGroupEntry():
         return ToolGroupRow(
           group: entry,
-          number: toolGroupNumber,
           open: _expanded.contains(entry.key),
           onToggle: () => _toggle(entry.key),
         );
       case TurnFoldEntry():
         final open = _expanded.contains(entry.key);
-        var toolGroupNumber = 0;
         return TurnFoldRow(
           fold: entry,
           open: open,
@@ -1472,9 +1469,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                       key: ValueKey(child.key),
                       child: _buildEntry(
                         child,
-                        toolGroupNumber: child is ToolGroupEntry
-                            ? ++toolGroupNumber
-                            : null,
                         backendKey: backendKey,
                         outboundMessages: outboundMessages,
                         relay: relay,
@@ -1723,7 +1717,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                             hintText: _listening
                                 ? 'Listening…'
                                 : 'Message $backendLabel…',
-                            hintMaxLines: 1,
                             filled: false,
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
