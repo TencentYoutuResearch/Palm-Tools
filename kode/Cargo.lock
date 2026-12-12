@@ -2420,10 +2420,23 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png 0.18.1",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "image-webp"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "525e9ff3e1a4be2fbea1fdf0e98686a6d98b4d8f937e1bf7402245af1909e8c3"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
 ]
 
 [[package]]
@@ -2834,6 +2847,7 @@ dependencies = [
  "arboard",
  "axum",
  "base64 0.22.1",
+ "block2",
  "core-graphics",
  "dirs 5.0.1",
  "fix-path-env",
@@ -2843,8 +2857,10 @@ dependencies = [
  "kode-core",
  "kode-engine",
  "kode-protocol",
+ "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "objc2-user-notifications",
  "parking_lot",
  "reqwest 0.12.28",
  "semver",
@@ -2863,6 +2879,7 @@ dependencies = [
  "tokio-tungstenite 0.23.1",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -3695,6 +3712,8 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
 dependencies = [
+ "bitflags 2.11.1",
+ "block2",
  "objc2",
  "objc2-foundation",
 ]

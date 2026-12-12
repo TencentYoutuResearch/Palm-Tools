@@ -1695,7 +1695,7 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
         void env.kodeDesktop.notify({ key, close: true }).catch(() => {
         });
       } };
-      void env.kodeDesktop.notify({ key, title: `${label} \xB7 Kode`, body: String(event.title ?? "\u672A\u547D\u540D\u4F1A\u8BDD").slice(0, 160) }).then((result) => {
+      void env.kodeDesktop.notify({ key, host, kind: event.kind, sessionId: event.sessionId, title: `${label} \xB7 Kode`, body: String(event.title ?? "\u672A\u547D\u540D\u4F1A\u8BDD").slice(0, 160) }).then((result) => {
         deliveryError = result?.status === "failed";
         publish();
       }).catch(() => {

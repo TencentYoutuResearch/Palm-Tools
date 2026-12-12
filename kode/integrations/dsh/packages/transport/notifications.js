@@ -25,7 +25,7 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
     let notification
     if (env.kodeDesktop?.notify) {
       notification = { close() { void env.kodeDesktop.notify({ key, close: true }).catch(() => {}) } }
-      void env.kodeDesktop.notify({ key, title: `${label} · Kode`, body: String(event.title ?? '未命名会话').slice(0, 160) }).then(result => { deliveryError = result?.status === 'failed'; publish() }).catch(() => { deliveryError = true; publish() })
+      void env.kodeDesktop.notify({ key, host, kind: event.kind, sessionId: event.sessionId, title: `${label} · Kode`, body: String(event.title ?? '未命名会话').slice(0, 160) }).then(result => { deliveryError = result?.status === 'failed'; publish() }).catch(() => { deliveryError = true; publish() })
     } else try { notification = new env.Notification(`${label} · Kode`, { body: String(event.title ?? '未命名会话').slice(0, 160), tag: key }) }
     catch { deliveryError = true; publish(); return }
     notification.onerror = () => { deliveryError = true; publish() }

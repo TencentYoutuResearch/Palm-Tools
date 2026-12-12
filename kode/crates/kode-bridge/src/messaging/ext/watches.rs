@@ -322,6 +322,7 @@ fn observe(hub: &Hub, state: &mut Dispatcher, session: u64, topic: &str, payload
     if super::watch_spec::is_lifecycle_exit(topic, payload) {
         return;
     }
+    let report = payload["final_message"]["text"].as_str().filter(|text| !text.trim().is_empty());
     let gateway = &hub.ext;
     let payload = if session == 0 {
         payload.clone()
@@ -345,6 +346,11 @@ fn observe(hub: &Hub, state: &mut Dispatcher, session: u64, topic: &str, payload
     // A bot's own main conversation never wakes that bot: run results are
     // posted there, and its replies must not start another run.
     let own_bot = if session == 0 { None } else { main_owner(hub, session) };
+    if topic == "session.turn_completed" && payload["outcome"] == "idle" {
+        if let (Some(bot), Some(text)) = (own_bot.as_deref(), report) {
+            super::attention::notify_report(hub, bot, text, session);
+        }
+    }
     for index in 0..state.watches.len() {
         let watch = &state.watches[index];
         if !watch.spec.matches(topic, &payload) || own_bot.as_deref() == Some(watch.bot.as_str()) {
