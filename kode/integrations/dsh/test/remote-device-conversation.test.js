@@ -18,7 +18,7 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
   let activeKey = 'root'
   let hookCursor = 0
   const requests = []
-  const urls = []
+  const urls = [], openedSections = []
 
   const react = {
     Fragment: 'Fragment',
@@ -76,6 +76,7 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
     async mount(source) {
       vm.runInNewContext(source, {
         window: {
+          dispatchEvent() {},
           addEventListener() {},
           removeEventListener() {},
           matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
@@ -91,6 +92,8 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
           createElement: () => ({ remove() {} }),
           head: { append: style => { this.sidebarStyles = style.textContent } },
         },
+        CustomEvent: class {},
+        requestAnimationFrame() {},
         AbortController,
         URLSearchParams,
         setTimeout: () => 0,
@@ -137,6 +140,7 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
             ...(name === 'main.conversation' ? [mainShell] : []),
             ...(name === 'sidebar.workspaces' ? [sidebarShell] : []),
             ...(name === 'settings.launcher' ? [launcherShell] : []),
+            ...(name === 'sidebar.settings' ? [{ store: { create: () => ({ actions: { openSection: id => openedSections.push(id) } }) } }] : []),
             ...registry.filter(r => r.options.name === name),
           ],
           subscribe: () => () => {},
@@ -151,6 +155,9 @@ function createHarness({ layout, historyEvents = [], devices = [], sessions = []
       this.mainShell = mainShell
       this.sidebarShell = sidebarShell
       this.registry = registry
+      this.openedSections = openedSections
+      this.launcherShell = launcherShell
+      this.slots = ctx.slots
     },
     render(fn, scope = 'view') {
       activeKey = scope; hookCursor = 0
@@ -447,8 +454,13 @@ test('source errors retain the active remote session and healthy removal restore
   const menu = () => findAll(sidebar(), row => row.type === 'Menu')[0]
   const main = () => harness.render(() => harness.mainShell.component({}), 'main')
   const right = () => harness.render(() => harness.rightbar.component({}), 'right')
-  const overlay = harness.registry.find(row => row.options.id === 'kode-device-account').component
-  const modal = () => findAll(harness.render(overlay, 'account-overlay'), row => row.type === 'Modal' && row.props.title === '账号与设备设置')[0]
+  const settings = harness.registry.find(row => row.options.id === 'agent-presets').component
+  const assertAccountSettings = () => {
+    assert.equal(harness.openedSections.at(-1), 'agent-presets')
+    const tree = harness.resetRender(() => settings({ slots: harness.slots }), 'account-settings')
+    assert.equal(findAll(tree, row => row.props.id === 'kode-settings-account').length, 1)
+    assert.doesNotMatch(collectText(tree), /原生设置|二级管理/)
+  }
   assert.equal(findAll(sidebar(), row => row.type === 'local-create').length, 1)
   await flushDeviceRequests()
   menu().props.onSelect('A')
@@ -483,13 +495,9 @@ test('source errors retain the active remote session and healthy removal restore
     assert.match(collectText(main()), /账号与设备设置/)
     const settingsButton = findAll(main(), row => row.type === 'Button' && collectText(row) === '账号与设备设置')[0]
     settingsButton.props.onClick()
-    const recoveryModal = modal()
-    assert.equal(recoveryModal.props.open, true)
-    recoveryModal.props.onClose()
+    assertAccountSettings()
     menu().props.onSelect('__manage__')
-    const menuModal = modal()
-    assert.equal(menuModal.props.open, true)
-    menuModal.props.onClose()
+    assertAccountSettings()
     assert.equal(activePanelId, null)
 
   }
@@ -500,15 +508,13 @@ test('source errors retain the active remote session and healthy removal restore
   await flushDeviceRequests()
   assert.equal(menu().props.selectedId, 'A')
   assert.match(menu().props.anchor.props['aria-label'], /离线/)
-  assert.equal(modal().props.open, true)
+  assertAccountSettings()
 
   directory = { nodes: [relayNode('A')] }
   menu().props.onSelect('__local__')
   assert.equal(findAll(main(), row => row.type === 'native-main').length, 1)
   assert.equal(findAll(sidebar(), row => row.type === 'local-create').length, 1)
   assert.equal(right().type, 'native-rightbar')
-  assert.equal(modal().props.open, true)
-  modal().props.onClose()
   for (const panel of localPanels) {
     layout.selectPanel(panel)
     assert.equal(activePanelId, panel)
@@ -565,4 +571,16 @@ test('switching A to B cancels in-flight directory and sidebar reads immediately
   assert.equal(menu().props.selectedId, 'B')
   assert.match(collectText(sidebar()), /B session/)
   assert.doesNotMatch(collectText(sidebar()), /A session/)
+})
+
+test('avatar menu opens general settings and Kode account management', async () => {
+  const harness = createHarness()
+  await harness.mount(await readAgentClientSource())
+  const menu = findAll(harness.render(() => harness.launcherShell.component({})), node => node.type === 'Menu')[0]
+  assert.deepEqual(Array.from(menu.props.items, item => item.label), ['设置', 'Kode 账号管理'])
+  for (const item of menu.props.items) menu.props.onSelect(item.id)
+  assert.deepEqual(harness.openedSections, ['general', 'agent-presets'])
+  const settings = harness.registry.find(row => row.options.id === 'agent-presets').component
+  const tree = harness.render(() => settings({ slots: harness.slots }), 'launcher-settings')
+  assert.equal(findAll(tree, row => row.props.id === 'kode-settings-account').length, 1)
 })

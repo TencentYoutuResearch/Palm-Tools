@@ -58,7 +58,6 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     installGlobalActivitySubscriptions(ctx)
     avatarContext = ctx
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-avatar-dialog' }, AvatarDialog))
-    ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-device-account' }, DeviceAccountModal))
     ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({ name: 'conversation.input.overlay', id: 'kode-conversation-background', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, ConversationBackground))
     ctx.inject(['kodeTransport'], scope => {
       if (!scope.kodeTransport) return
@@ -163,7 +162,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       return snap.activeDeviceId ? null : h(native, props)
     })
     wrapSlot(ctx, 'main.conversation', entry => typeof entry.component === 'function', native => props => h(ConversationNavigation, { ...props, native }))
-    wrapSlot(ctx, 'settings.launcher', entry => typeof entry.component === 'function', native => props => h(KodeAccountLauncher, { ...props, native }))
+    wrapSlot(ctx, 'settings.launcher', entry => typeof entry.component === 'function', native => props => h(KodeAccountLauncher, { ...props, native, slots: ctx.slots }))
     ctx.slots.inject('sidebar.session.action', () => ctx.slots.register(
       { name: 'sidebar.session.action', id: 'kode-device-switcher' }, SidebarSessionActions))
     wrapSlot(ctx, 'shell.overlay', entry => entry.options.id === 'workspace.session-rename', native => props => h(RoutedRenameDialog, { ...props, native }))
@@ -250,13 +249,9 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, HeroBrandMark))
     ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark' }, SidebarBrandMark))
     ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name' }, KodeBrandName))
-    ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: 'agent-presets', order: 5, label: () => kodeT('Kode 设置'), inject: () => ({ sessions: ctx.sessions, slots: ctx.slots }) }, KodeSettings))
+    ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id: 'agent-presets', order: 5, label: () => kodeT('Kode 配置'), inject: () => ({ sessions: ctx.sessions, slots: ctx.slots }) }, KodeSettings))
     ctx.inject(['layout'], scope => {
       if (!scope.layout?.selectPanel) return
-      const KodeMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeSettings, { sessions: scope.sessions, slots: scope.slots, close: () => {} }))
-      scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-settings' }, KodeMainPage))
-      // Native panels can be pinned or moved to More using the sidebar's controls.
-      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-settings', order: 6, label: () => kodeT('Kode 设置') }, () => h(IconAgentPresetOutlineRegular, { size: sidebarIconSize + 2 })))
       if (kodeEmbedded()) {
         const KodeMoreItems = ({ onDismiss }) => h(React.Fragment, null,
           h(MenuItemButton, { icon: glyph(TERMINAL_GLYPH), onSelect: () => { onDismiss?.(); scope.layout.selectPanel('kode-leave') } }, 'Kode 终端'),
@@ -338,11 +333,6 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       openBotsPage = () => { scope.layout.selectPanel('kode-bots') }
       openMemoryPage = () => { scope.layout.selectPanel('kode-memory') }
       openWorktreesPage = () => { scope.layout.selectPanel('kode-worktrees') }
-      openKodeSettings = section => {
-        requestedSettingsSection = section
-        scope.layout.selectPanel('kode-settings')
-        window.dispatchEvent(new CustomEvent('kode-settings-navigate'))
-      }
       const onMemoryShortcut = event => {
         if (!devicesSnapshot.activeDeviceId && (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && String(event.key).toLowerCase() === 'm') {
           event.preventDefault()
@@ -352,7 +342,6 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       window.addEventListener?.('keydown', onMemoryShortcut)
       scope.effect(() => () => {
         closeKodePanel = undefined
-        openKodeSettings = undefined
         openMemoryPage = undefined
         openWorktreesPage = undefined
         window.removeEventListener?.('keydown', onMemoryShortcut)
