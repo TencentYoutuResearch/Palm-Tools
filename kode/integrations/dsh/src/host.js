@@ -479,7 +479,47 @@ export async function apply(ctx, config = {}) {
         return { events: [], cursor: args.after, timed_out: true }
       } finally { entry.activeWaits-- }
     })
-    for (const tool of memoryTools) add(tool.name, tool.description, tool.parameters, (args, signal) => client.call(`${PREFIX}memory/tool`, { name: tool.name, arguments: args }, signal))
+    for (const tool of memoryTools) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
+      // Record known native subagent edges before routing the first tool call.
+      // This also preserves the chain when a parent later goes offline.
+      if (!entry.memoryLineageLinked) {
+        let child = String(agent.id), session = agent.session
+        const seen = new Set([child])
+        try {
+          while (session?.header.origin === 'subagent' && session.header.parentSession) {
+            const parent = String(session.header.parentSession)
+            if (seen.has(parent)) break
+            seen.add(parent)
+            const linked = await linkCreatedSession({
+              admin, prefix: PREFIX, nodeId: node.node_id, callerId: parent,
+              created: { address: { node_id: node.node_id, session_id: child } }, signal,
+            })
+            if (!linked) break
+            child = parent
+            session = active.get(parent)?.agent.session ?? ctx.sessions?.get?.(parent)
+          }
+          entry.memoryLineageLinked = seen.size > 1 && Boolean(session)
+        } catch (error) {
+          signal?.throwIfAborted()
+          ctx.logger?.warn('Kode could not persist native memory lineage: %s', error.message)
+        }
+      }
+      let memoryClient = client
+      let session = entry.memoryLineageLinked ? null : agent.session
+      const seen = new Set([String(agent.id)])
+      // Native DSH subagents and forks may have a header parent before any
+      // durable Kode helper link is published.
+      while (session?.header.parentSession) {
+        const id = String(session.header.parentSession)
+        if (seen.has(id)) break
+        seen.add(id)
+        const parent = active.get(id)
+        if (!parent) break
+        memoryClient = parent.client
+        session = parent.agent.session
+      }
+      return memoryClient.call(`${PREFIX}memory/tool`, { name: tool.name, arguments: args }, signal)
+    })
     if (wecom) {
       for (const tool of wecomTools) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
         if (tool.name === 'wecom_message_send') {

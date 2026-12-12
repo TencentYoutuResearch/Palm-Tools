@@ -1,5 +1,40 @@
   // Shared Kode Memory ("共享记忆"): owner approval queue + approved facts browser.
   const MEMORY_KIND_LABELS = { gotcha: '踩坑', invariant: '硬规则', recipe: '配方', dead_end: '死胡同', preference: '偏好' }
+  function memorySubjectLabel(subject, key) {
+    if (subject?.type === 'bot') return subject.bot_name || subject.bot_id
+    if (subject?.project_name) return subject.project_name
+    if (key?.startsWith('project:')) return key.slice(8)
+    if (key?.startsWith('bot:')) return key.slice(4)
+    return '共享记忆'
+  }
+
+  function MemorySubject({ subject, scope, host, badge = false }) {
+    const label = memorySubjectLabel(subject, scope)
+    const avatar = subject?.bot_avatar
+    return h('span', { className: badge ? 'kode-agent-tag kode-memory-scope' : 'kode-memory-energy-author', title: label },
+      subject?.type === 'bot' && h(AgentAvatar, {
+        profile: { type: 'custom', avatar: avatar ? { id: avatar, url: `/api/kode/avatars/media?avatar=${encodeURIComponent(avatar)}&state=idle` } : null },
+        host, size: 20, preview: true,
+      }),
+      h('span', { className: 'kode-memory-subject-name' }, label))
+  }
+
+  function memorySections(items, render, host) {
+    const groups = new Map()
+    for (const item of items) {
+      const subject = item.subject
+      const key = subject?.type === 'bot' ? `bot:${subject.bot_id}`
+        : subject?.project_name ? `project:${subject.project_name}` : item.scope
+      if (!groups.has(key)) groups.set(key, { subject: subject?.type === 'bot' || subject?.project_name ? subject : item.scope_subject, items: [] })
+      groups.get(key).items.push(item)
+    }
+    return [...groups].flatMap(([scope, group]) => [
+      h('li', { key: `group-${scope}`, className: 'kode-memory-group' },
+        h(MemorySubject, { subject: group.subject, scope, host })),
+      ...group.items.map(render),
+    ])
+  }
+
   async function memoryCall(query = '', body = null, host = 'local') {
     const response = await fetchHost(
       `/api/kode/memory${query}`,
@@ -273,10 +308,10 @@
           energyAuthors.length > 0 && h('div', { className: 'kode-memory-energy-strip', 'aria-label': '作者能量状态' },
             ...energyAuthors.map(row => {
               const ratio = Math.max(0, Math.min(1, (row.energy ?? 0) / (row.max || maxEnergy || 15)))
-              return h('span', { key: row.author, className: 'kode-memory-energy-pill', 'data-low': ratio < 0.25 ? 'true' : undefined, title: `${row.author}: ${(row.energy ?? 0).toFixed(1)} / ${(row.max ?? maxEnergy).toFixed(0)}` },
-                h('span', { className: 'kode-memory-energy-author' }, row.author),
-                h('span', { className: 'kode-memory-energy-bar' }, h('span', { style: { width: `${Math.round(ratio * 100)}%` } })),
-                h('span', { className: 'kode-memory-energy-val' }, `${(row.energy ?? 0).toFixed(1)}/${(row.max ?? maxEnergy).toFixed(0)}`))
+              return h('span', { key: row.author, className: 'kode-memory-energy-pill', 'data-low': ratio < 0.25 ? 'true' : undefined, title: `${memorySubjectLabel(row.subject, row.author)}: ${(row.energy ?? 0).toFixed(1)} / ${(row.max ?? maxEnergy).toFixed(0)}` },
+                h(MemorySubject, { subject: row.subject, scope: row.author, host }),
+                h('span', { className: 'kode-memory-energy-bar', role: 'progressbar', 'aria-label': memorySubjectLabel(row.subject, row.author), 'aria-valuemax': row.max ?? maxEnergy, 'aria-valuenow': row.energy ?? 0 }, h('span', { style: { width: `${Math.round(ratio * 100)}%` } })),
+                h('span', { className: 'kode-memory-energy-val' }, `${(row.energy ?? 0).toFixed(1)} / ${(row.max ?? maxEnergy).toFixed(0)}`))
             })),
 
           notice && h('p', { role: 'status', className: 'kode-saved kode-memory-notice' }, notice),
@@ -308,18 +343,18 @@
           h('strong', null, '暂无待审批的记忆提议')),
 
         h('ul', { className: 'kode-agent-rows' },
-          ...pending.map(item => {
+          ...memorySections(pending, item => {
             const isEditing = editingId === item.id
             const itemReason = reasonTarget?.id === item.id ? reasonTarget : null
             const itemMax = item.max_energy ?? maxEnergy
             return h('li', { key: item.id, className: 'kode-agent-row kode-memory-card' },
               h('div', { className: 'kode-memory-card-head' },
                 pending.length > 1 && h('input', { type: 'checkbox', 'aria-label': kodeT('选择 {name}', { name: item.title || item.id }), checked: selectedIds.has(item.id), onChange: () => toggleSelect(item.id) }),
-                h('span', { className: 'kode-agent-tag kode-memory-scope' }, item.scope),
+                h(MemorySubject, { subject: item.subject?.type === 'bot' ? item.subject : item.scope_subject, scope: item.scope, host, badge: true }),
                 item.kind && h('span', { className: 'kode-agent-tag' }, MEMORY_KIND_LABELS[item.kind] ?? item.kind),
                 h('strong', { className: 'kode-memory-title' }, item.title || item.id),
                 h('span', { className: 'kode-memory-meta' },
-                  kodeT('{author} · 能量 {energy}/{max} · 置信度 {confidence}', { author: item.author, energy: (item.author_energy ?? itemMax).toFixed(1), max: itemMax.toFixed(0), confidence: (item.confidence ?? 0.8).toFixed(2) }),
+                  kodeT('{author} · 能量 {energy}/{max} · 置信度 {confidence}', { author: memorySubjectLabel(item.subject, item.author), energy: (item.author_energy ?? itemMax).toFixed(1), max: itemMax.toFixed(0), confidence: (item.confidence ?? 0.8).toFixed(2) }),
                   item.created ? ` · ${formatMemoryTime(item.created)}` : '')),
 
               item.supersedes && h('p', { className: 'kode-config-note kode-memory-supersedes' }, kodeT('将替代旧记忆：{name}', { name: item.supersedes })),
@@ -389,7 +424,7 @@
                 h('div', { className: 'kode-settings-footer' },
                   h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => setEditingId(null) }, '取消'),
                   h(Button, { type: 'submit', variant: 'primary', disabled: busy || !editDraft.body.trim() }, '保存并批准'))))
-          }))),
+          }, host))),
 
       tab === 'facts' && h('div', { className: 'kode-memory-content' },
         h('form', {
@@ -399,7 +434,13 @@
           h('input', { type: 'search', value: factsQuery, placeholder: '搜索已入库记忆（关键词、模块、规范…）', onChange: e => setFactsQuery(e.target.value) }),
           h('select', { 'aria-label': '按作用域筛选', value: factsScope, onChange: e => { setFactsScope(e.target.value); void loadFacts(factsQuery, e.target.value, host) } },
             h('option', { value: '' }, '全部作用域'),
-            ...(factsData?.scopes ?? []).map(scope => h('option', { key: scope, value: scope }, scope))),
+            ...[[scope => scope.startsWith('bot:'), kodeT('伙伴')],
+              [scope => scope.startsWith('project:'), kodeT('项目')],
+              [scope => !/^(bot|project):/.test(scope), kodeT('共享记忆')]].map(([belongs, label]) => {
+              const scopes = (factsData?.scopes ?? []).filter(belongs)
+              return scopes.length > 0 && h('optgroup', { key: label, label },
+                ...scopes.map(scope => h('option', { key: scope, value: scope }, memorySubjectLabel(factsData.scope_subjects?.[scope], scope))))
+            })),
           h(Button, { type: 'submit', variant: 'outline', disabled: factsLoading }, factsLoading ? '搜索中…' : '搜索')),
 
         h(Failure, { text: factsError }),
@@ -409,15 +450,15 @@
           !factsQuery.trim() && !factsScope && h('p', { className: 'kode-config-note' }, '批准待审批提议后，记忆会出现在这里并可供所有 Agent 搜索。')),
 
         factsData && h('ul', { className: 'kode-agent-rows' },
-          ...(factsData.facts ?? []).map(fact => {
+          ...memorySections(factsData.facts ?? [], fact => {
             const depTarget = reasonTarget?.id === fact.id && reasonTarget?.kind === 'deprecate' ? reasonTarget : null
             return h('li', { key: fact.id, className: 'kode-agent-row kode-memory-card' },
               h('div', { className: 'kode-memory-card-head' },
-                h('span', { className: 'kode-agent-tag kode-memory-scope' }, fact.scope),
+                h(MemorySubject, { subject: fact.subject?.type === 'bot' ? fact.subject : fact.scope_subject, scope: fact.scope, host, badge: true }),
                 fact.kind && h('span', { className: 'kode-agent-tag' }, MEMORY_KIND_LABELS[fact.kind] ?? fact.kind),
                 h('strong', { className: 'kode-memory-title' }, fact.title || fact.id),
                 h('span', { className: 'kode-memory-meta' },
-                  kodeT('{author} · 命中 {n} 次', { author: fact.author ?? 'unknown', n: fact.recall_count ?? 0 }),
+                  kodeT('{author} · 命中 {n} 次', { author: memorySubjectLabel(fact.subject, fact.author), n: fact.recall_count ?? 0 }),
                   fact.created ? ` · ${formatMemoryTime(fact.created)}` : '')),
               h('pre', { className: 'kode-memory-body' }, fact.snippet || fact.body || ''),
               Array.isArray(fact.tags) && fact.tags.length > 0 && h('div', { className: 'kode-memory-tags' },
@@ -434,5 +475,5 @@
                 h('div', { className: 'kode-settings-footer' },
                   h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => setReasonTarget(null) }, '取消'),
                   h(Button, { type: 'submit', variant: 'primary', disabled: busy }, '确认废弃'))))
-          }))))))
+          }, host))))))
   }

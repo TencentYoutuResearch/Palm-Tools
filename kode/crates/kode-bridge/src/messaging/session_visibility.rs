@@ -364,7 +364,7 @@ static MAIN_ALIAS_CACHE: OnceLock<
     Mutex<Option<((u64, u64, u64, u64), HashMap<String, HashSet<String>>)>>,
 > = OnceLock::new();
 
-fn main_aliases_for(
+pub(super) fn main_aliases_for(
     ctx: &crate::Ctx,
     bots_doc: &Value,
     index_doc: &Value,
