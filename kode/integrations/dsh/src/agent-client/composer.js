@@ -269,43 +269,142 @@
       const provider = catalog?.providers.find(row => row.id === catalog.selection.providerId)
       return state.connected && ['ready', 'standby', 'waking'].includes(provider?.preparation.phase)
     })
-    return ready ? h(native, props) : h(SystemVoiceInput, { key: props.sessionId, input: props.inputActions, locked: props.locked })
+    return ready ? h(native, props) : h(SystemVoiceInput, { key: props.sessionId, input: props.inputActions, editor: props.keyboard?.editor, locked: props.locked })
   }
   function SystemVoiceInput({ input, editor, locked }) {
-    const recognition = useRef(null)
-    const [listening, setListening] = useState(false), [notice, setNotice] = useState('')
+    const run = useRef(null)
+    const [status, setStatus] = useState(null)
+    const [elapsed, setElapsed] = useState(0)
+    const started = status?.started
+    useEffect(() => {
+      if (started == null) return
+      const tick = () => setElapsed(Math.floor((Date.now() - started) / 1000))
+      tick()
+      const timer = setInterval(tick, 250)
+      return () => clearInterval(timer)
+    }, [started])
+    useEffect(() => {
+      if (!status || started != null || status.detail) return
+      const timer = setTimeout(() => setStatus(null), 4500)
+      return () => clearTimeout(timer)
+    }, [status, started])
     useEffect(() => () => {
-      const current = recognition.current
-      recognition.current = null
-      current?.abort()
+      const current = run.current
+      run.current = null
+      current?.dispose?.()
+      current?.speech?.abort()
     }, [])
+
     const start = async () => {
-      if (recognition.current) { recognition.current.stop(); return }
-      setNotice('')
-      const field = editor?.getRootElement() ?? (document.activeElement?.isContentEditable ? document.activeElement : null)
+      const active = run.current
+      if (active) {
+        if (active.speech && !active.stopping) {
+          active.stopping = true
+          setStatus(previous => ({ ...previous, label: '正在转写', speaking: false }))
+          active.speech.stop()
+        } else if (!active.speech) active.close?.()
+        return
+      }
+      const current = { started: Date.now(), text: '', speaking: false }
+      run.current = current
+      setElapsed(0)
+      const show = label => {
+        if (run.current === current) setStatus({
+          label, started: current.started, text: current.text, speaking: current.speaking,
+        })
+      }
+      const finish = (label, error = false) => {
+        if (run.current !== current) return
+        run.current = null
+        current.dispose?.()
+        setStatus({ label, error, detail: current.uninserted })
+      }
+      const focused = document.activeElement
+      const field = editor?.getRootElement() ?? (focused?.isContentEditable || focused?.tagName === 'TEXTAREA' ? focused : null)
       field?.focus()
       try {
-        if (window.kodeDesktop?.dictate && field === document.activeElement) { await window.kodeDesktop.dictate(); return }
-        const Speech = window.SpeechRecognition ?? window.webkitSpeechRecognition
-        if (!Speech) { setNotice('请在输入框中使用系统听写快捷键'); return }
-        const span = input.captureInsertion(), current = new Speech()
-        recognition.current = current
-        current.lang = document.documentElement.lang || navigator.language
-        current.onresult = event => {
-          if (recognition.current !== current) return
-          const text = Array.from(event.results).filter(row => row.isFinal).map(row => row[0].transcript).join('')
-          if (text && !input.insertText(text, span)) setNotice(text)
+        if (window.kodeDesktop?.dictate && field && field === document.activeElement) {
+          let timeout
+          const end = current.close = () => finish('听写提示已结束')
+          const renew = () => {
+            clearTimeout(timeout)
+            timeout = setTimeout(end, 8000)
+          }
+          current.dispose = () => {
+            clearTimeout(timeout)
+            field.removeEventListener('input', renew)
+            field.removeEventListener('blur', end)
+          }
+          field.addEventListener('input', renew)
+          field.addEventListener('blur', end)
+          renew()
+          show('系统听写已激活')
+          await window.kodeDesktop.dictate()
+          return
         }
-        current.onerror = () => { if (recognition.current === current) setNotice('听写未完成，请检查麦克风权限或使用系统听写快捷键') }
-        current.onend = () => { if (recognition.current === current) { recognition.current = null; setListening(false) } }
-        current.start()
-        setListening(true)
-      } catch (error) { recognition.current = null; setListening(false); setNotice(error.message) }
+        const Speech = window.SpeechRecognition ?? window.webkitSpeechRecognition
+        if (!Speech) { finish('请在输入框中使用系统听写快捷键', true); return }
+        let span = input.captureInsertion()
+        const speech = current.speech = new Speech()
+        speech.lang = document.documentElement.lang || navigator.language
+        speech.interimResults = true
+        speech.continuous = true
+        speech.onresult = event => {
+          if (run.current !== current) return
+          let confirmed = ''
+          let pending = ''
+          for (let index = 0; index < event.results.length; index++) {
+            const result = event.results[index]
+            if (!result.isFinal) pending += result[0].transcript
+            else if (index >= event.resultIndex) confirmed += result[0].transcript
+          }
+          if (confirmed) {
+            if (!current.uninserted && input.insertText(confirmed, span)) span = input.captureInsertion()
+            else current.uninserted = (current.uninserted ?? '') + confirmed
+          }
+          current.text = pending
+          show(pending || current.stopping ? '正在转写' : '正在聆听')
+        }
+        speech.onsoundstart = () => {
+          current.speaking = true
+          show(current.text || current.stopping ? '正在转写' : '正在聆听')
+        }
+        speech.onsoundend = () => { current.speaking = false; show(current.text || current.stopping ? '正在转写' : '正在聆听') }
+        speech.onerror = () => finish('听写未完成，请检查麦克风权限或使用系统听写快捷键', true)
+        speech.onend = () => current.uninserted
+          ? finish('请将识别文本复制到输入框', true)
+          : finish('听写已结束')
+        speech.start()
+        show('正在聆听')
+      } catch {
+        finish('听写未完成，请检查麦克风权限或使用系统听写快捷键', true)
+      }
     }
-    const label = listening ? '停止听写' : '语音输入'
-    return h(React.Fragment, null, h('button', { type: 'button', className: 'kode-voice-trigger', title: label, 'aria-label': label, 'aria-pressed': listening,
-      disabled: locked || !input, onMouseDown: event => event.preventDefault(), onClick: start }, h(IconMicrophoneOutlineRegular ?? 'span', { size: 18 }, IconMicrophoneOutlineRegular ? undefined : '听写')),
-      notice && h('span', { role: 'status' }, notice))
+    const browserActive = started != null && Boolean(run.current?.speech)
+    const label = browserActive ? '停止听写' : started != null ? '关闭' : '语音输入'
+    const dismiss = () => {
+      if (browserActive) { void start(); return }
+      if (started != null) {
+        const current = run.current
+        run.current = null
+        current?.dispose?.()
+      }
+      setStatus(null)
+    }
+    const clock = [Math.floor(elapsed / 60), elapsed % 60].map(value => String(value).padStart(2, '0')).join(':')
+    return h('div', { className: 'kode-voice-input' },
+      h('button', { type: 'button', className: 'kode-voice-trigger', title: label, 'aria-label': label, 'aria-pressed': started != null,
+        disabled: locked || !input, onMouseDown: event => event.preventDefault(), onClick: start },
+      h(IconMicrophoneOutlineRegular ?? 'span', { size: 18 }, IconMicrophoneOutlineRegular ? undefined : '听写')),
+      status && h('div', { className: 'kode-voice-capsule', 'data-error': Boolean(status.error), 'data-speaking': Boolean(status.speaking) },
+        h('div', { className: 'kode-voice-status-row' },
+          started != null && h('span', { className: 'kode-voice-wave', 'aria-hidden': true },
+            ...[0, 1, 2, 3, 4].map(key => h('i', { key }))),
+          h('span', { role: 'status' }, status.label),
+          started != null && h('span', { className: 'kode-voice-clock' }, clock),
+          h('button', { type: 'button', title: browserActive ? '停止听写' : '关闭', 'aria-label': browserActive ? '停止听写' : '关闭',
+            onMouseDown: event => event.preventDefault(), onClick: dismiss }, browserActive ? '■' : '×')),
+        (status.text || status.detail) && React.createElement('div', { className: 'kode-voice-preview' }, status.text || status.detail)))
   }
   function SteeringControls({ native, seat, slots, ...props }) {
     const binding = props.useProjection('kodeAgent')

@@ -15,9 +15,12 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+
 import 'package:path_provider/path_provider.dart';
+
 import 'acp_form_card.dart';
 import 'session_model_sheet.dart';
+import 'voice_input_effects.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -1676,8 +1679,10 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (_listening || _speechError != null)
-                    _VoiceInputRail(
+                  VoiceFeedbackTransition(
+                    listening: _listening,
+                    hasError: _speechError != null,
+                    child: _VoiceInputRail(
                       listening: _listening,
                       error: _speechError,
                       permissionDenied: _dictation.permissionDenied,
@@ -1688,6 +1693,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                       onOpenSettings: _openSpeechSettings,
                       onDismissError: _dictation.dismissError,
                     ),
+                  ),
                   ComposerAttachmentStrip(attachments: _attachments),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.end,
@@ -1928,45 +1934,59 @@ class _ComposerIconButton extends StatelessWidget {
       child: SizedBox(
         width: 44,
         height: 46,
-        child: Material(
-          color: active ? colors.errorContainer : Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(13),
-            side: BorderSide(color: active ? colors.error : Colors.transparent),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: onPressed,
-            onLongPress: onLongPress,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                Icon(
-                  icon,
-                  size: 22,
-                  color: active
-                      ? colors.onErrorContainer
-                      : colors.onSurfaceVariant,
+        child: Stack(
+          alignment: Alignment.center,
+          clipBehavior: Clip.none,
+          children: [
+            if (active)
+              Positioned.fill(
+                child: VoicePulse(color: colors.error, ring: true),
+              ),
+            Positioned.fill(
+              child: Material(
+                color: active ? colors.errorContainer : Colors.transparent,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(13),
+                  side: BorderSide(
+                    color: active ? colors.error : Colors.transparent,
+                  ),
                 ),
-                if (badge.isNotEmpty)
-                  Positioned(
-                    right: 4,
-                    bottom: 3,
-                    child: Text(
-                      badge,
-                      style: TextStyle(
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: onPressed,
+                  onLongPress: onLongPress,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Icon(
+                        icon,
+                        size: 22,
                         color: active
                             ? colors.onErrorContainer
-                            : colors.primary,
-                        fontSize: 8,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: -0.2,
+                            : colors.onSurfaceVariant,
                       ),
-                    ),
+                      if (badge.isNotEmpty)
+                        Positioned(
+                          right: 4,
+                          bottom: 3,
+                          child: Text(
+                            badge,
+                            style: TextStyle(
+                              color: active
+                                  ? colors.onErrorContainer
+                                  : colors.primary,
+                              fontSize: 8,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-              ],
+                ),
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -2001,7 +2021,8 @@ class _VoiceInputRail extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final hasError = error != null;
     final accent = hasError ? colors.error : colors.primary;
-    return Container(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
       key: const ValueKey('session-voice-rail'),
       margin: const EdgeInsets.only(bottom: 7),
       padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
@@ -2014,12 +2035,17 @@ class _VoiceInputRail extends StatelessWidget {
         children: [
           if (hasError)
             Icon(Icons.mic_off_outlined, size: 18, color: accent)
-          else
-            _VoiceActivityMeter(level: soundLevel, color: accent),
+          else ...[
+            VoicePulse(color: accent),
+            const SizedBox(width: 6),
+            VoiceActivityMeter(level: soundLevel, color: accent),
+            const SizedBox(width: 6),
+            const VoiceElapsedTime(),
+          ],
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              error ?? 'Listening in $languageLabel · pauses stay connected',
+              error ?? 'Listening in $languageLabel',
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -2080,39 +2106,6 @@ class _VoiceInputRail extends StatelessWidget {
               tooltip: 'Dismiss',
               visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.close_rounded, size: 18),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _VoiceActivityMeter extends StatelessWidget {
-  final double level;
-  final Color color;
-
-  const _VoiceActivityMeter({required this.level, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    final clamped = level.clamp(0.0, 1.0);
-    final heights = <double>[6 + clamped * 6, 9 + clamped * 9, 6 + clamped * 7];
-    return SizedBox(
-      width: 18,
-      height: 18,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          for (final h in heights)
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 110),
-              curve: Curves.easeOut,
-              width: 3,
-              height: h.clamp(5.0, 18.0),
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(2),
-              ),
             ),
         ],
       ),
