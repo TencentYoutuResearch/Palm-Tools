@@ -376,6 +376,15 @@ class ApiClient {
     }
   }
 
+  Uri mediaUri(int sessionId, String path) =>
+      Uri.parse('${endpoint.baseUrl}/api/v1/sessions/$sessionId/media')
+          .replace(queryParameters: {'path': path});
+
+  Future<Map<String, String>> mediaHeaders() async => {
+    ...await _gateway.websocketHeaders(endpoint.token, endpoint.activeWorkerId),
+    if (endpoint.isRelay) relayDeviceHeader: endpoint.deviceId,
+  };
+
   Future<void> downloadPreview(int sessionId, String path, IOSink sink) async {
     var offset = 0;
     int? expectedSize;

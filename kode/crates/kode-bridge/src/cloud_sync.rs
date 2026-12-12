@@ -801,7 +801,7 @@ impl CloudSyncManager {
             .map_err(|error| format!("invalid Worker session create response: {error}"))
     }
 
-    async fn monitor_http_context(
+    pub(crate) async fn monitor_http_context(
         &self,
         worker_id: &str,
     ) -> Result<(String, String, String), String> {

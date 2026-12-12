@@ -58,6 +58,8 @@ pub const PEER_FRAME_RATE: u32 = 120;
 /// Forwarded bytes a single device may send per second.
 pub const PEER_FRAME_BYTES_RATE: usize = 4 * 1024 * 1024;
 
+pub mod media;
+
 /// Read a chunk of a file in the selected session's workspace.
 pub const SETUP_KIND_FILE_PREVIEW: &str = "file_preview";
 

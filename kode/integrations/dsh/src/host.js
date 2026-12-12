@@ -41,7 +41,8 @@ import { botTools, draftOutbound, sessionBot, taskAssignment } from './bot-tools
 import { linkCreatedSession } from './session-tree-link.js'
 import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-agent-broker.js'
 import { registerBrowserAgentTools } from './browser-agent-tools.js'
-import { registerAttachmentPreviewApi } from './attachment-preview-api.js'
+import { readNativeSessionSummary } from './native-session-summary.js'
+import { registerAttachmentPreviewApi, registerWorkspacePreviewApi } from './attachment-preview-api.js'
 import { registerBotDispatchApi } from './bot-dispatch-api.js'
 import { announceDesktopHost } from './desktop-host.mjs'
 
@@ -157,6 +158,12 @@ export async function apply(ctx, config = {}) {
     const { registerAccountApi } = await import('./account-api.js')
     webCtx.effect(() => registerAccountApi(webCtx, admin), 'kode.account-api')
     webCtx.effect(() => registerBotDispatchApi(webCtx, admin), 'kode.bot-dispatch-api')
+    webCtx.effect(() => registerWorkspacePreviewApi(webCtx, async id => {
+      if (!id) return null
+      return ctx.sessions?.get?.(id)?.header?.cwd
+        ?? ctx.get?.('agents')?.get?.(id)?.session?.header?.cwd
+        ?? (await readNativeSessionSummary(ctx, id).catch(() => null))?.cwd
+    }, admin), 'kode.workspace-preview-api')
     const { registerNodesApi } = await import('./nodes-api.js')
     webCtx.effect(() => registerNodesApi(webCtx, admin), 'kode.nodes-api')
     const { registerMemoryApi } = await import('./memory-api.js')

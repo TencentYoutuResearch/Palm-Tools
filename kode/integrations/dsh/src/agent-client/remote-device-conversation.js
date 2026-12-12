@@ -207,7 +207,8 @@
         if (part.type === 'image' && !p.images?.length) {
           items.push({ kind: 'image', name: part.attachment?.name || '图片附件', bytes: part.attachment?.bytes })
         } else if (part.type === 'file') {
-          items.push({ kind: 'file', name: part.attachment?.name || '文件附件', bytes: part.attachment?.bytes })
+          const name = part.attachment?.name || '文件附件'
+          items.push({ kind: attachmentKind(name), name, path: part.attachment?.path ?? part.path, bytes: part.attachment?.bytes })
         }
       }
     }
@@ -277,7 +278,12 @@
           continue
         }
         const parsed = splitInternalText(String(p.text ?? ''))
+        const references = splitAttachmentText(parsed.text)
         const attachments = p.role === 'user' ? remoteAttachments(p) : []
+        for (const item of references.attachments.filter(item => item.kind === 'video')) {
+          if (!attachments.some(att => att.path === item.path)) attachments.push(item)
+        }
+        if (references.attachments.every(item => item.kind === 'video')) parsed.text = references.text
         if (!parsed.text && !parsed.sections.length && !attachments.length && !p.images?.length) continue
         const isUser = p.role === 'user'
         rows.push({
@@ -676,7 +682,7 @@
           ),
           (row.attachments.length > 0 || row.text) && h('div', { className: 'kode-remote-user-stack' },
             row.attachments.length > 0 && h('div', { className: 'kode-remote-attachments' },
-              ...row.attachments.map((att, index) => h('span', { className: 'kode-remote-attachment-chip', key: `att:${index}` },
+              ...row.attachments.filter(att => !(canOperate && att.kind === 'video' && att.path)).map((att, index) => h('span', { className: 'kode-remote-attachment-chip', key: `att:${index}` },
                 `${att.kind === 'image' ? '图片' : '文件'} · ${att.name}`,
               )),
             ),
@@ -723,10 +729,27 @@
     }
 
     const previewDevice = relayDeviceId(device)
+    const previewFile = raw => {
+      let path = raw
+      if (/^file:\/\//i.test(raw)) {
+        try {
+          const uri = new URL(raw)
+          if (uri.hostname && uri.hostname !== 'localhost') return
+          path = decodeURIComponent(uri.pathname).replace(/^\/([A-Za-z]:\/)/, '$1')
+        } catch { return }
+      }
+      if (canOperate) setPreview({ path, node: device, device: previewDevice, sessionId: session.id })
+    }
     const renderRow = row => {
       const body = renderRowBody(row)
       const images = previewDevice ? row.event.payload?.images : null
-      return images?.length ? h('div', { key: row.key }, body, h(SessionImages, { images, deviceId: previewDevice })) : body
+      const videos = canOperate ? row.attachments?.filter(att => att.kind === 'video' && att.path).map(att => ({
+        ...att, src: conversationMediaSource({ node: device, sessionId: session.id, path: att.path }),
+        open: () => previewFile(att.path),
+      })) : []
+      return images?.length || videos?.length ? h('div', { key: row.key }, body,
+        images?.length ? h(SessionImages, { images, deviceId: previewDevice }) : null,
+        videos?.length ? h(AttachmentPreviews, { attachments: videos, side: row.kind }) : null) : body
     }
 
     return h('section', { className: 'kode-shared-conversation kode-remote-conversation', 'aria-label': title },
@@ -746,7 +769,7 @@
       !canOperate && h(RemoteDeviceRecovery),
       preview && canOperate && h(Modal, { open: true, title: '文件预览', closeLabel: '关闭', onClose: () => setPreview(null) },
         h(ConversationFilePreview, { key: preview.path, file: preview })),
-      h(MarkdownDelegateProvider, { openFile: path => { if (previewDevice && canOperate) setPreview({ path, device: previewDevice, sessionId: session.id }) } }, h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' },
+      h(MarkdownDelegateProvider, { openFile: previewFile }, h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' },
         h('div', { className: 'kode-remote-chat-column' },
           !transcript.length && h('p', { className: 'kode-config-note kode-remote-waiting' }, '等待远端会话消息…'),
           ...transcript.map(entry => {

@@ -3435,8 +3435,14 @@ test('phone attachment lines become inline media previews instead of host paths'
   assert.deepEqual(Array.from(scope.splitAttachmentText('Attached file: see notes.txt').attachments), [])
   const view = scope.AttachmentPreviews({ attachments: split.attachments })
   assert.equal(view.props.className, 'kode-attachment-previews')
-  assert.deepEqual(Array.from(view.children, child => child.type), ['button', 'video', 'span'])
+  assert.deepEqual(Array.from(view.children, child => child.type), ['button', 'div', 'span'])
   assert.equal(view.children[0].children[0].props.src, split.attachments[0].src)
+  const [video, open] = view.children[1].children
+  assert.equal(video.type, 'video')
+  assert.equal(video.props.playsInline, true)
+  assert.equal(video.props.preload, 'metadata')
+  assert.equal(open.type, 'button')
+  assert.equal(open.children[0], 'clip.mov')
   assert.doesNotMatch(JSON.stringify(view), /kode-attachments|\/var\/folders/)
 })
 
