@@ -1530,6 +1530,11 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       }
 
       if (attachmentKindOf(name) == AttachmentKind.video) {
+        if (!mounted ||
+            widget.sessionId != id ||
+            !identical(ref.read(apiClientProvider), api)) {
+          return;
+        }
         Future<String>? fallback;
         try {
           await openNetworkVideo(

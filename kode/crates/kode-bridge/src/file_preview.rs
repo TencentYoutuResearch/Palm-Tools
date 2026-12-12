@@ -25,6 +25,8 @@ fn resolve(cwd: &Path, raw: &str) -> Result<PathBuf, (u16, &'static str)> {
 fn chunk(cwd: &Path, raw: &str, offset: u64, media: bool) -> Result<Value, (u16, &'static str)> {
     let path = resolve(cwd, raw)?;
     let mime = kode_relay_protocol::media::mime(&path);
+    let media =
+        media || mime.is_some_and(|mime| mime.starts_with("image/") || mime.starts_with("video/"));
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
