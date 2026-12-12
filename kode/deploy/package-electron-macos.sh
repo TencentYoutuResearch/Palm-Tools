@@ -33,7 +33,7 @@ verify_arch() {
   codesign --verify --strict "$binary"
 }
 verify_arch "$APP/Contents/MacOS/Kode"
-for binary in kode kode-memory kode-memory-mcp specops; do verify_arch "$RES/bin/$binary"; done
+for binary in kode kode-memory kode-memory-mcp specops mac-notifications.node; do verify_arch "$RES/bin/$binary"; done
 case " $(lipo -archs "$RES/bin/screen-layout") " in
   *" $EXPECTED_MACHO "*) ;;
   *) echo 'screen-layout is missing the target architecture' >&2; exit 1 ;;
@@ -47,7 +47,7 @@ done < <(find "$APP/Contents/Frameworks" -type f -path '*/MacOS/Kode Helper*' -p
 test "$helper_count" -ge 3
 codesign --verify --deep --strict --verbose=2 "$APP"
 if [[ -n "${KODE_ELECTRON_SIGN_IDENTITY:-}" ]]; then
-  for binary in "$APP" "$RES/bin/kode" "$RES/bin/kode-memory" "$RES/bin/kode-memory-mcp" "$RES/bin/specops" "$RES/bin/screen-layout"; do
+  for binary in "$APP" "$RES/bin/kode" "$RES/bin/kode-memory" "$RES/bin/kode-memory-mcp" "$RES/bin/specops" "$RES/bin/screen-layout" "$RES/bin/mac-notifications.node"; do
     codesign -dv --verbose=4 "$binary" 2>&1 | grep 'Authority=Developer ID Application:'
   done
 fi

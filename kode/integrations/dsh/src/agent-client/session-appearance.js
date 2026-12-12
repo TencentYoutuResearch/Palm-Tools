@@ -88,7 +88,7 @@
     }, [frameKey, moving, preview, animationStatus])
     const source = frames[frame % (frames.length || 1)] ?? profile?.avatar?.url ?? (profile?.type && profile.type !== 'custom' ? `/api/kode/avatars/media?type=${encodeURIComponent(profile.type)}&state=idle` : null)
     useEffect(() => setFailed(false), [artwork?.url, profile?.avatar?.url, profile?.avatar?.id, profile?.type])
-    const url = source && (transport ? transport.path(source, 'local') : source)
+    const url = source && (transport && !source.startsWith('data:') ? transport.path(source, host ?? 'local') : source)
     const art = source && !failed ? !profile?.avatar?.id && profile?.type === 'cursor' ? h('span', { className: 'kode-agent-mask', style: { maskImage: `url("${url}")`, WebkitMaskImage: `url("${url}")` } }) : h('img', { src: url, alt: '', loading: 'lazy', onError: () => setFailed(true) }) : h(profile?.type === 'dsh' ? FishLogo : IconAgentPresetOutlineRegular, { size })
     // The artwork always fills exactly the avatar box. The state ring and dot are separate absolute layers outside it,
     // so switching state (or rounding the ring's stroke to device pixels) never moves or resizes the picture.

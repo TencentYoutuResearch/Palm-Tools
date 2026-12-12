@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { Menu, nativeImage, Notification, screen, shell } from 'electron'
+import { app, Menu, nativeImage, Notification, screen, shell } from 'electron'
+import { loadBotAttachments } from './bot-attachments.mjs'
 import { islandLayout } from './island-layout.mjs'
 
 /** Native-only DSH integration. Each notice and panel is owned by the exact
@@ -7,6 +8,7 @@ import { islandLayout } from './island-layout.mjs'
 export class Desktop {
   constructor(window, screenLayout) {
     this.window = window
+    this.botAttachments = loadBotAttachments(app.isPackaged ? process.resourcesPath : null)
     this.islands = new Map()
     this.notices = new Map()
     this.screenLayout = screenLayout
@@ -43,7 +45,7 @@ export class Desktop {
     return shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension')
   }
   notifyBot({ title, body, avatar, sessionId }, onClick) {
-    if (process.platform !== 'darwin' || this.window.isFocused() || !Notification.isSupported()) return
+    if (process.platform !== 'darwin' || this.window.isFocused()) return
     if (typeof title !== 'string' || typeof body !== 'string') return
     let icon
     if (typeof avatar === 'string' && avatar.length < 2_000_000) {
@@ -56,24 +58,31 @@ export class Desktop {
         if (image && !image.isEmpty()) icon = image.resize({ width: 128, height: 128 })
       } catch { /* An invalid avatar still allows a text notification. */ }
     }
-    const note = new Notification({
+    const content = {
       title: Array.from(title).slice(0, 120).join(''),
       body: Array.from(body).slice(0, 220).join(''),
       icon,
-    })
-    this.botNotices ??= new Set()
-    this.botNotices.add(note)
-    const release = () => this.botNotices.delete(note)
-    note.once('close', release)
-    note.once('failed', release)
-    note.once('click', () => {
-      release()
+    }
+    const click = () => {
       if (this.window.isDestroyed()) return
       if (this.window.isMinimized()) this.window.restore()
       this.window.show()
       this.window.focus()
       if (Number.isSafeInteger(sessionId)) onClick(sessionId)
-    })
+    }
+    const fallback = () => this.showBotFallback(content, click)
+    if (icon && this.botAttachments?.show(content.title, content.body, icon.toPNG(), click, fallback)) return
+    fallback()
+  }
+  showBotFallback(content, click) {
+    if (this.window.isDestroyed() || !Notification.isSupported()) return
+    const note = new Notification(content)
+    this.botNotices ??= new Set()
+    this.botNotices.add(note)
+    const release = () => this.botNotices.delete(note)
+    note.once('close', release)
+    note.once('failed', release)
+    note.once('click', () => { release(); click() })
     // Keep a bounded set of native click handlers for recent notifications.
     if (this.botNotices.size > 64) {
       const oldest = this.botNotices.values().next().value

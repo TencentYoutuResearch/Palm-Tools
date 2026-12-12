@@ -799,6 +799,7 @@ mod tests {
         assert_eq!(pending["pending"].as_array().unwrap().len(), 2);
         assert_eq!(pending["energy_by_author"].as_array().unwrap().len(), 1);
         assert_eq!(pending["energy_by_author"][0]["subject"]["bot_avatar"], "example-art");
+        assert_eq!(pending["energy_by_author"][0]["subject"]["bot_agent_type"], "codex");
         for item in pending["pending"].as_array().unwrap() {
             assert_eq!(item["author"], "bot:bot_example");
         }

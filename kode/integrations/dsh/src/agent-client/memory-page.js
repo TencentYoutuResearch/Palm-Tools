@@ -10,10 +10,9 @@
 
   function MemorySubject({ subject, scope, host, badge = false }) {
     const label = memorySubjectLabel(subject, scope)
-    const avatar = subject?.bot_avatar
     return h('span', { className: badge ? 'kode-agent-tag kode-memory-scope' : 'kode-memory-energy-author', title: label },
       subject?.type === 'bot' && h(AgentAvatar, {
-        profile: { type: 'custom', avatar: avatar ? { id: avatar, url: `/api/kode/avatars/media?avatar=${encodeURIComponent(avatar)}&state=idle` } : null },
+        profile: botProfile({ id: subject.bot_id, name: subject.bot_name, avatar: subject.bot_avatar, agent_type: subject.bot_agent_type }),
         host, size: 20, preview: true,
       }),
       h('span', { className: 'kode-memory-subject-name' }, label))

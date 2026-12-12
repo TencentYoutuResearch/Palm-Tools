@@ -245,7 +245,14 @@
   function botArtwork(library, bot) { return bot?.avatar ? library.avatars.find(row => row.id === bot.avatar || row.aliases?.includes(bot.avatar)) : undefined }
   function sceneUrl(path) { return path && (transport ? transport.path(path, 'local') : path) }
   function botOfSession(data, sessionId) { return sessionId ? data?.bots.find(bot => bot.main_session_id === sessionId || bot.sessions?.some(row => row.id === sessionId)) : undefined }
-  function botProfile(bot) { return { type: bot.agent_type ?? 'custom', avatar: bot.avatar ? { id: bot.avatar, url: `/api/kode/avatars/media?avatar=${encodeURIComponent(bot.avatar)}&state=idle` } : null } }
+  function botProfile(bot) {
+    const type = bot.agent_type ?? 'custom'
+    const value = bot.avatar?.trim()
+    const icon = value?.match(/^(?:agent|icon|preset):([a-z0-9_-]+)$/i)?.[1]
+    if (icon) return { type: icon, avatar: null }
+    const url = value?.startsWith('data:image/') ? value : value ? `/api/kode/avatars/media?avatar=${encodeURIComponent(value)}&state=idle` : null
+    return { type, avatar: url ? { id: value, url } : null }
+  }
   function useBotAvatarStatus(bot) {
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
     const catalog = avatarContext?.sessions?.list

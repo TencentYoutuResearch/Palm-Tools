@@ -1,7 +1,8 @@
 import { app, autoUpdater, BrowserWindow, dialog, globalShortcut, ipcMain, net, protocol, session, shell } from 'electron'
-import { existsSync } from 'node:fs'
+import { constants, existsSync } from 'node:fs'
+import { open, realpath } from 'node:fs/promises'
 import { createUpdater } from './updates.mjs'
-import { resolve, join, dirname, sep } from 'node:path'
+import { resolve, join, dirname, sep, isAbsolute } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { EngineClient } from './engine-client.mjs'
 import { daemonEnvironment } from './daemon-env.mjs'
@@ -147,6 +148,20 @@ async function start() {
       case 'extension_view_hide': return views.hide(args.extension, args.view)
       case 'extension_view_post': return views.post(args)
       case 'extension_view_eval': return views.eval(args)
+      case 'bot_notification_svg': {
+        const path = args.path
+        if (typeof path !== 'string' || !isAbsolute(path) || !/\.svg$/i.test(path)) return null
+        const canonical = await realpath(path)
+        if (!/\.svg$/i.test(canonical)) return null
+        const file = await open(canonical, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
+        try {
+          const info = await file.stat()
+          if (!info.isFile() || info.size > 512 * 1024) return null
+          const buffer = Buffer.alloc(info.size)
+          const { bytesRead } = await file.read(buffer)
+          return 'data:image/svg+xml;base64,' + buffer.subarray(0, bytesRead).toString('base64')
+        } finally { await file.close() }
+      }
       case 'bot_notification': return desktop.notifyBot(args, id => send('bot-notification-click', id))
       case 'palm_capture': return capturePalm(window, engine, args)
       default: return engine.invoke(command, args)

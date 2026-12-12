@@ -85,7 +85,7 @@ export function loadAvatarLibrary(force = false): Promise<void> {
         awaiting: library.awaiting.filter((s) => s.frames.length === 4),
         idle: library.idle.filter((s) => s.frames.length === 4),
         error: library.error.filter((s) => s.frames.length === 4),
-        gallery: library.gallery.filter((s) => s.frames.length === 4),
+        gallery: library.gallery.filter((s) => s.frames.length > 0),
       })
     })
     .catch((e) => {
