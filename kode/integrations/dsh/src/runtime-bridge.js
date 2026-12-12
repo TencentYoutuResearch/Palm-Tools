@@ -27,6 +27,8 @@ export function permissionSnapshot(service, session, row) {
 }
 
 const PREFIX = '/api/v1/messaging/runtime/'
+// Invalidate old checkpoints so the bridge can recover replies dropped on sequence reuse.
+const HISTORY_PROJECTION_VERSION = 2
 const PUBLISH_BATCH_MAX_BYTES = 2 * 1024 * 1024
 const PUBLISH_EVENT_MAX_BYTES = 1536 * 1024
 const PUBLISH_CHUNK_MAX_EVENTS = 128
@@ -123,6 +125,15 @@ function chunkPublication(dtoBytes, publication) {
   return chunks
 }
 
+function publicationChunk(entry, events, start, finish) {
+  const dto = finish ? entry.dto : entry.baseDto
+  return {
+    session_id: entry.row.sessionId,
+    dto: entry.replayId ? { ...dto, dsh_history_replay: { id: entry.replayId, start, finish } } : dto,
+    events,
+  }
+}
+
 async function mapConcurrent(items, limit, worker) {
   if (!items.length) return []
   const results = new Array(items.length)
@@ -169,7 +180,7 @@ export class RuntimeBridge {
   constructor(ctx, backend, { runtime = 'dsh', intervalMs = 500, idlePublishIntervalMs } = {}) {
     this.ctx = ctx; this.backend = backend; this.runtime = runtime; this.intervalMs = intervalMs
     this.idlePublishIntervalMs = idlePublishIntervalMs ?? Math.max(intervalMs, 5000)
-    this.bootId = randomUUID(); this.stop = new AbortController(); this.cursors = new Map(); this.ids = new Map(); this.pending = new Map(); this.extra = new Map(); this.results = new Map(); this.streams = new Map(); this.known = null; this.knownDtoJson = new Map(); this.liveState = new Map(); this.continued = new Map(); this.answeredContinued = new Set(); this.coldStamps = new Map(); this.setupOnlyStamps = new Map()
+    this.bootId = randomUUID(); this.stop = new AbortController(); this.ids = new Map(); this.pending = new Map(); this.extra = new Map(); this.results = new Map(); this.streams = new Map(); this.known = null; this.knownDtoJson = new Map(); this.liveState = new Map(); this.continued = new Map(); this.answeredContinued = new Set(); this.coldStamps = new Map(); this.setupOnlyStamps = new Map()
     this.longPoll = true; this.publishActive = null; this.publishQueued = null; this.initialPublishDone = false; this.coldRound = new Set(); this.warmColdNextAt = Date.now() + WARM_HISTORY_IDLE_MS; this.oldColdNextAt = Date.now() + COLD_HISTORY_IDLE_MS; this.dirty = true; this.lastPublishAt = 0
   }
   service(name) { return this.ctx.get?.(name) ?? this.ctx[name] }
@@ -257,7 +268,7 @@ export class RuntimeBridge {
       const desktopId = binding?.profile ? (this.service('kodeAgents')?.profiles.sharedState?.desktop_ids?.[binding.profile.id] ?? null) : null
       const stamp = agent ? null : JSON.stringify([row, binding, desktopId])
       let cachedStampHash = null
-      const getStampHash = () => (cachedStampHash ??= stamp ? createHash('sha256').update(stamp).digest('hex').slice(0, 16) : null)
+      const getStampHash = () => (cachedStampHash ??= stamp ? createHash('sha256').update(JSON.stringify([HISTORY_PROJECTION_VERSION, stamp])).digest('hex').slice(0, 16) : null)
       const knownDto = this.known.get(row.sessionId)
       const hasPendingInteraction = Boolean(
         this.extra.get(row.sessionId)?.length
@@ -275,7 +286,6 @@ export class RuntimeBridge {
       ) {
         this.coldStamps.set(row.sessionId, stamp)
         if (knownDto.id !== undefined) this.ids.set(row.sessionId, knownDto.id)
-        if (typeof knownDto.cold_cursor === 'number') this.cursors.set(row.sessionId, knownDto.cold_cursor)
       }
       const setupOnlyUnchanged = Boolean(
         stamp
@@ -325,14 +335,16 @@ export class RuntimeBridge {
       if (!agent && !isPublishedDraft(row.sessionId) && needsEmptySessionCheck(row) && setupOnlySession(observed)) {
         return { setupOnly: true }
       }
-      const cursor = this.cursors.get(row.sessionId) ?? -1
       const allEvents = observed.events
       const prev = agent ? this.liveState.get(row.sessionId) : undefined
       const canIncrement = Boolean(
         prev
         && allEvents.length >= prev.count
-        && (prev.count === 0 || (allEvents[0]?.seq === prev.firstSeq && allEvents[prev.count - 1]?.seq === prev.lastSeq))
+        && (prev.count === 0 || (allEvents[0] === prev.firstEvent && allEvents[prev.count - 1] === prev.lastEvent))
       )
+      // Rewritten logs can reuse sequence numbers. Replay changed cold logs and
+      // live snapshots that no longer extend the previous snapshot.
+      const cursor = canIncrement ? prev.lastEvent?.seq ?? -1 : -1
       const scanEvents = canIncrement ? allEvents.slice(prev.count) : allEvents
       let lastSeq = null
       for (let i = scanEvents.length - 1; i >= 0; i--) {
@@ -376,8 +388,8 @@ export class RuntimeBridge {
       const subagents = reuseSubagents ? prev.subagents : sessionSubagents(allEvents, { live: isRunning })
       const nextLiveState = agent ? {
         count: allEvents.length,
-        firstSeq: allEvents[0]?.seq ?? null,
-        lastSeq: allEvents.at(-1)?.seq ?? null,
+        firstEvent: allEvents[0],
+        lastEvent: allEvents.at(-1),
         segments,
         interactions,
         recovered,
@@ -392,7 +404,7 @@ export class RuntimeBridge {
         && interactions.size === 0
         && subagents.every(sub => sub.status !== 'running')
       )
-      return { setupOnly: false, projected, subagents, lastSeq, effectiveCursor, settledCold, nextLiveState }
+      return { setupOnly: false, projected, subagents, effectiveCursor, settledCold, nextLiveState, replayId: canIncrement ? undefined : randomUUID() }
     }
     const allCold = work.filter(entry => !entry.unchanged && !entry.agent)
     let cold = allCold
@@ -447,7 +459,6 @@ export class RuntimeBridge {
       this.knownDtoJson.set(entry.row.sessionId, entry.dtoJson)
       if (entry.stamp) this.coldStamps.set(entry.row.sessionId, entry.stamp)
       if (entry.liveState) this.liveState.set(entry.row.sessionId, entry.liveState)
-      if (entry.lastSeq !== null) this.cursors.set(entry.row.sessionId, entry.lastSeq)
       this.extra.set(entry.row.sessionId, (this.extra.get(entry.row.sessionId) ?? []).filter(event => !entry.extra.includes(event)))
     }
     let firstError = null
@@ -476,7 +487,7 @@ export class RuntimeBridge {
         continue
       }
       this.setupOnlyStamps.delete(row.sessionId)
-      const { projected, subagents, lastSeq, effectiveCursor, settledCold, nextLiveState } = prepared
+      const { projected, subagents, effectiveCursor, settledCold, nextLiveState, replayId } = prepared
       const questions = agent ? this.service('userQuestions')?.continued?.(agent) ?? [] : (row.projections?.values?.userQuestions?.questions?.active ?? []).filter(question => question.state === 'continued')
       const activeContinued = new Set()
       for (const question of questions) {
@@ -513,12 +524,13 @@ export class RuntimeBridge {
       }
       const dtoJson = JSON.stringify(dto)
       const dtoBytes = Buffer.byteLength(dtoJson, 'utf8')
-      const entry = { row, baseDto, dto, dtoJson, dtoBytes, publication, stamp, lastSeq, extra, liveState: nextLiveState }
+      const entry = { row, baseDto, dto, dtoJson, dtoBytes, publication, stamp, extra, replayId, liveState: nextLiveState }
       if (initial) {
         stagedLive.push(entry)
       } else if (
         agent
         && !publication.length
+        && !replayId
         && this.ids.has(row.sessionId)
         && this.known.get(row.sessionId)?.status !== 'exited'
         && this.knownDtoJson.get(row.sessionId) === dtoJson
@@ -530,7 +542,7 @@ export class RuntimeBridge {
           for (const [index, chunk] of chunks.entries()) {
             // Persist the cold checkpoint atomically with the final chunk so
             // a fresh bridge retries any history left by a partial publish.
-            const session = { session_id: row.sessionId, dto: index === chunks.length - 1 ? dto : baseDto, events: chunk.events }
+            const session = publicationChunk(entry, chunk.events, index === 0, index === chunks.length - 1)
             const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [session] })
             const id = response?.sessions?.[0]?.id
             if (id !== undefined) this.ids.set(row.sessionId, id)
@@ -558,12 +570,12 @@ export class RuntimeBridge {
         const firstChunk = chunks[0]
         if (batchBytes + firstChunk.bytes <= PUBLISH_BATCH_MAX_BYTES || firstSessions.length === exited.length) {
           const hasOverflow = chunks.length > 1
-          firstSessions.push({ session_id: entry.row.sessionId, dto: hasOverflow ? entry.baseDto : entry.dto, events: firstChunk.events })
+          firstSessions.push(publicationChunk(entry, firstChunk.events, true, !hasOverflow))
           batchBytes += firstChunk.bytes
           for (let c = 1; c < chunks.length; c++) overflow.push({ entry, slice: chunks[c].events })
         } else {
           const hasOverflow = chunks.some(chunk => chunk.events.length > 0)
-          const empty = { session_id: entry.row.sessionId, dto: hasOverflow ? entry.baseDto : entry.dto, events: [] }
+          const empty = publicationChunk(entry, [], true, !hasOverflow)
           batchBytes += Buffer.byteLength(JSON.stringify(empty), 'utf8') + 1
           firstSessions.push(empty)
           for (const chunk of chunks) if (chunk.events.length) overflow.push({ entry, slice: chunk.events })
@@ -594,7 +606,7 @@ export class RuntimeBridge {
         if (failedOverflow.has(entry)) continue
         const hasMore = overflow.slice(i + 1).some(next => next.entry === entry)
         try {
-          const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [{ session_id: entry.row.sessionId, dto: hasMore ? entry.baseDto : entry.dto, events: slice }] })
+          const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [publicationChunk(entry, slice, false, !hasMore)] })
           if (response?.sessions?.[0]?.id !== undefined) this.ids.set(entry.row.sessionId, response.sessions[0].id)
           if (!hasMore) finalizeEntry(entry)
         } catch (error) {
