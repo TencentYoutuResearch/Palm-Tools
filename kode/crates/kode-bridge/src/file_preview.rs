@@ -30,80 +30,6 @@ fn chunk(cwd: &Path, raw: &str, offset: u64, media: bool) -> Result<Value, (u16,
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-<<<<<<< HEAD
-    let media = matches!(
-        ext.as_str(),
-        "png"
-            | "jpg"
-            | "jpeg"
-            | "gif"
-            | "webp"
-            | "bmp"
-            | "heic"
-            | "heif"
-            | "mp4"
-            | "m4v"
-            | "mov"
-            | "webm"
-            | "avi"
-            | "mkv"
-            | "3gp"
-    );
-    if !media
-        && !matches!(
-            ext.as_str(),
-            "html"
-                | "htm"
-                | "md"
-                | "markdown"
-                | "txt"
-                | "log"
-                | "rs"
-                | "dart"
-                | "ts"
-                | "tsx"
-                | "js"
-                | "jsx"
-                | "mjs"
-                | "cjs"
-                | "py"
-                | "rb"
-                | "go"
-                | "java"
-                | "kt"
-                | "swift"
-                | "c"
-                | "h"
-                | "cpp"
-                | "hpp"
-                | "cs"
-                | "sh"
-                | "bash"
-                | "zsh"
-                | "ps1"
-                | "sql"
-                | "css"
-                | "scss"
-                | "xml"
-                | "json"
-                | "jsonl"
-                | "yaml"
-                | "yml"
-                | "toml"
-                | "ini"
-                | "cfg"
-                | "conf"
-                | "csv"
-                | "tsv"
-                | "properties"
-                | "svelte"
-                | "vue"
-        )
-        && !matches!(
-            path.file_name().and_then(|name| name.to_str()),
-            Some("Makefile" | "Dockerfile")
-        )
-=======
     if (media && mime.is_none())
         || (!media
             && !matches!(
@@ -112,23 +38,53 @@ fn chunk(cwd: &Path, raw: &str, offset: u64, media: bool) -> Result<Value, (u16,
                     | "htm"
                     | "md"
                     | "markdown"
-                    | "png"
-                    | "jpg"
-                    | "jpeg"
-                    | "gif"
-                    | "webp"
-                    | "bmp"
-                    | "heic"
-                    | "heif"
-                    | "mp4"
-                    | "m4v"
-                    | "mov"
-                    | "webm"
-                    | "avi"
-                    | "mkv"
-                    | "3gp"
+                    | "txt"
+                    | "log"
+                    | "rs"
+                    | "dart"
+                    | "ts"
+                    | "tsx"
+                    | "js"
+                    | "jsx"
+                    | "mjs"
+                    | "cjs"
+                    | "py"
+                    | "rb"
+                    | "go"
+                    | "java"
+                    | "kt"
+                    | "swift"
+                    | "c"
+                    | "h"
+                    | "cpp"
+                    | "hpp"
+                    | "cs"
+                    | "sh"
+                    | "bash"
+                    | "zsh"
+                    | "ps1"
+                    | "sql"
+                    | "css"
+                    | "scss"
+                    | "xml"
+                    | "json"
+                    | "jsonl"
+                    | "yaml"
+                    | "yml"
+                    | "toml"
+                    | "ini"
+                    | "cfg"
+                    | "conf"
+                    | "csv"
+                    | "tsv"
+                    | "properties"
+                    | "svelte"
+                    | "vue"
+            )
+            && !matches!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some("Makefile" | "Dockerfile")
             ))
->>>>>>> kode/feat-video-stream-preview-28f531
     {
         return Err((415, "unsupported preview format"));
     }
@@ -297,12 +253,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         for name in ["main.rs", "settings.json", "config.yaml", "output.log"] {
             fs::write(tmp.path().join(name), "你好\n").unwrap();
-            let result = chunk(tmp.path(), name, 0).unwrap();
+            let result = chunk(tmp.path(), name, 0, false).unwrap();
             assert_eq!(result["data"], "5L2g5aW9Cg==");
         }
         for (name, bytes) in [("nul.txt", [0]), ("invalid.rs", [255]), ("blob.bin", [1])] {
             fs::write(tmp.path().join(name), bytes).unwrap();
-            assert_eq!(chunk(tmp.path(), name, 0).unwrap_err().0, 415);
+            assert_eq!(chunk(tmp.path(), name, 0, false).unwrap_err().0, 415);
         }
     }
 

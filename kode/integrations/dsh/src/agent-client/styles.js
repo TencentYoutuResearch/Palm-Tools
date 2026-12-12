@@ -1543,7 +1543,6 @@ button[aria-expanded=false] .kode-worktrees-chevron{transform:rotate(-90deg)}
 .kode-ref-chip--bot{color:var(--dsw-alias-state-business-primary,#2563eb);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#2563eb) 30%,var(--dsw-alias-border-l3,transparent));background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#2563eb) 9%,transparent)}
 .kode-ref-chip--node{color:var(--dsw-alias-state-success-primary,#16a34a);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 30%,var(--dsw-alias-border-l3,transparent));background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 9%,transparent)}
 .kode-ref-chip--workspace{color:var(--dsw-alias-state-warning-primary,#d97706);border-color:color-mix(in srgb,var(--dsw-alias-state-warning-primary,#d97706) 30%,var(--dsw-alias-border-l3,transparent));background:color-mix(in srgb,var(--dsw-alias-state-warning-primary,#d97706) 9%,transparent)}
-<<<<<<< HEAD
 /* Voice input feedback */
 .kode-voice-input{position:relative;display:inline-flex;align-items:center;--voice-accent:var(--dsw-alias-state-error-primary,#dc4758)}
 .kode-voice-trigger[aria-pressed=true]{animation:kode-voice-ring 1.7s ease-out infinite}
@@ -1563,12 +1562,10 @@ button[aria-expanded=false] .kode-worktrees-chevron{transform:rotate(-90deg)}
 @keyframes kode-voice-ring{from{box-shadow:0 0 0 0 color-mix(in srgb,var(--voice-accent) 38%,transparent)}to{box-shadow:0 0 0 6px transparent}}
 @keyframes kode-voice-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){.kode-voice-trigger[aria-pressed=true],.kode-voice-capsule,.kode-voice-wave i{animation:none}}
-=======
 /* Inline video previews */
 .kode-video-card{display:grid;gap:5px;max-width:100%;overflow:hidden;border-radius:10px;background:var(--dsw-alias-bg-layer-2)}
 .kode-video-card video{display:block;max-width:100%;aspect-ratio:16/9;background:#171717}
 .kode-video-card button{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start;padding:5px 8px;cursor:pointer}
->>>>>>> kode/feat-video-stream-preview-28f531
 
 `
 

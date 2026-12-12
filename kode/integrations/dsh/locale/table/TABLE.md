@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1927 / 1927 | 100.0% |
-| en | English | 1927 / 1927 | 100.0% |
-| ja | 日本語 | 1899 / 1927 | 98.5% |
-| es | Español | 1891 / 1927 | 98.1% |
-| fr | Français | 1891 / 1927 | 98.1% |
-| de | Deutsch | 1891 / 1927 | 98.1% |
-| ru | Русский | 1891 / 1927 | 98.1% |
-| pt | Português (Brasil) | 1891 / 1927 | 98.1% |
+| zh | 中文 | 1933 / 1933 | 100.0% |
+| en | English | 1933 / 1933 | 100.0% |
+| ja | 日本語 | 1899 / 1933 | 98.2% |
+| es | Español | 1891 / 1933 | 97.8% |
+| fr | Français | 1891 / 1933 | 97.8% |
+| de | Deutsch | 1891 / 1933 | 97.8% |
+| ru | Русский | 1891 / 1933 | 97.8% |
+| pt | Português (Brasil) | 1891 / 1933 | 97.8% |
 
-源文案 1927 条；Client 源码中尚未收录的中文文案 93 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1933 条；Client 源码中尚未收录的中文文案 93 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -1032,6 +1032,12 @@
 | 填写手机可访问的地址 | Enter an address your phone can reach | スマホからアクセスできるアドレスを入力 | Introduce una dirección a la que pueda acceder el móvil | Saisir une adresse accessible depuis le téléphone | Gib eine Adresse ein, die dein Smartphone erreichen kann | Укажите адрес, доступный с телефона | Informe um endereço que o celular consiga acessar |
 | 听写 | Dictation | 音声入力 | Dictado | Dictée | Diktat | Диктовка | Ditado |
 | 听写未完成，请检查麦克风权限或使用系统听写快捷键 | Dictation incomplete. Check microphone permissions or use the system dictation shortcut. | 音声入力が完了しませんでした。マイクの権限を確認するか、システムの音声入力ショートカットを使用してください。 | Dictado incompleto. Comprueba los permisos del micrófono o usa el atajo de dictado del sistema. | Dictée incomplète. Vérifiez les autorisations du microphone ou utilisez le raccourci de dictée du système. | Diktat unvollständig. Prüfe die Mikrofonberechtigungen oder verwende das System-Tastenkürzel für das Diktat. | Диктовка не завершена. Проверьте разрешения на доступ к микрофону или используйте системное сочетание клавиш для диктовки. | Ditado não concluído. Verifique a permissão do microfone ou use o atalho de ditado do sistema. |
+| 正在聆听 | Listening | — | — | — | — | — | — |
+| 正在转写 | Transcribing | — | — | — | — | — | — |
+| 系统听写已激活 | System dictation activated | — | — | — | — | — | — |
+| 听写提示已结束 | Dictation indicator closed | — | — | — | — | — | — |
+| 听写已结束 | Dictation ended | — | — | — | — | — | — |
+| 请将识别文本复制到输入框 | Copy the transcript into the composer | — | — | — | — | — | — |
 | 停止听写 | Stop dictation | 音声入力を停止 | Detener dictado | Arrêter la dictée | Diktat stoppen | Остановить диктовку | Parar ditado |
 | 通道与自定义连接器 | Channels and custom connectors | チャネルとカスタムコネクタ | Canales y conectores personalizados | Canaux et connecteurs personnalisés | Kanäle und benutzerdefinierte Connectors | Каналы и пользовательские коннекторы | Canais e conectores personalizados |
 | 通过 @提及、指派或标签把 Linear Issue 交给伙伴自动跟进 | Hand a Linear Issue to a partner for automatic follow-up via @mention, assignment, or label | @ メンション、アサイン、ラベルで Linear Issue をパートナーに渡して自動フォローアップ | Asigna un Linear Issue a un compañero para su seguimiento automático mediante @menciones, asignación o etiquetas | Confier un Linear Issue à un partenaire pour un suivi automatique via une @mention, une attribution ou une étiquette | Übergib ein Linear Issue per @-Erwähnung, Zuweisung oder Label an einen Partner, damit es automatisch weiterverfolgt wird | Передавайте Linear Issue партнёру для автоматического отслеживания через @-упоминание, назначение или метку | Encaminhe uma Linear Issue ao parceiro para acompanhamento automático por @menção, atribuição ou etiqueta |

@@ -71,7 +71,7 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   scope.useEffect = fn => effects.push(fn)
   vm.runInNewContext(between('  const BOTS_COLLAPSED_KEY', '  function botBannerStyle('), scope)
   const openSession = () => {}
-  const render = () => scope.BotsNavTrailing({ wide: true, openSession })
+  const render = () => scope.LocalBotsNavTrailing({ wide: true, openSession })
   render()
   const cleanup = effects.at(-1)()
   assert.equal(expanded, 'true')
