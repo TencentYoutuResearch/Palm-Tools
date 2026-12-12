@@ -54,28 +54,6 @@
     return (status?.account_name || status?.account_label || status?.account_email || backend?.account_label || backend?.account_email || '').trim()
   }
 
-  // Secondary DSH native account bridge captured when wrapping `settings.launcher`.
-  let dshSecondaryBridge = { signedIn: false, label: '', openSettings: null, signIn: null, signOut: null }
-  const dshSecondaryListeners = new Set()
-  const dshSecondaryStore = {
-    subscribe: fn => { dshSecondaryListeners.add(fn); return () => dshSecondaryListeners.delete(fn) },
-    getSnapshot: () => dshSecondaryBridge,
-  }
-  function updateDshSecondaryBridge(next) {
-    if (
-      dshSecondaryBridge.signedIn === next.signedIn
-      && dshSecondaryBridge.label === next.label
-      && dshSecondaryBridge.openSettings === next.openSettings
-      && dshSecondaryBridge.signIn === next.signIn
-      && dshSecondaryBridge.signOut === next.signOut
-    ) return
-    dshSecondaryBridge = next
-    for (const fn of dshSecondaryListeners) fn()
-  }
-  function useDshSecondaryAccount() {
-    return useSyncExternalStore(dshSecondaryStore.subscribe, dshSecondaryStore.getSnapshot)
-  }
-
   // Unified node directory: activeDeviceId = null means local ("此设备");
   // non-null selects any other node, whatever transport connects it.
   let devicesSnapshot = { devices: [], selfDeviceId: '', selfDeviceName: '', activeDeviceId: null, loaded: false, loading: false, error: '', sourceErrors: [], sessionState: 'ready', sessions: [] }
@@ -313,58 +291,21 @@
   }
 
   // Primary bottom-left sidebar launcher: Kode Account first; DSH native account demoted to secondary menu item.
-  function KodeAccountLauncher({ native, ...props }) {
+  function KodeAccountLauncher({ native, slots, ...props }) {
     const { status } = useKodeAccount()
     const signedIn = isKodeAccountSignedIn(status)
     const displayName = kodeAccountDisplayName(status)
     const syncInfo = kodeSyncStateLabel(status)
     const devicesSnap = useAccountDevices()
     const [menuOpen, setMenuOpen] = useState(false)
-    const [signingOut, setSigningOut] = useState(false)
-    const [dshModalOpen, setDshModalOpen] = useState(false)
     const wide = props.wide !== false
-
-    // Read DSH's native DeepSeek account state via injected hook if available.
-    const dshAccount = typeof props.useAccount === 'function' ? props.useAccount(state => state) : null
-    const dshSignedIn = dshAccount?.view?.status === 'credential-stored'
-    const dshProfile = dshAccount?.details?.profile
-    const dshLabel = dshProfile?.status === 'ready'
-      ? (dshProfile.value?.name || dshProfile.value?.contact || kodeT('已登录'))
-      : (dshSignedIn ? kodeT('已登录') : kodeT('未登录'))
-
-    useEffect(() => {
-      updateDshSecondaryBridge({
-        signedIn: Boolean(dshSignedIn),
-        label: dshLabel,
-        openSettings: typeof props.openSettings === 'function' ? () => props.openSettings() : null,
-        signIn: typeof props.start === 'function' ? () => { void props.start().catch(() => undefined) } : null,
-        signOut: typeof props.signOut === 'function' ? () => props.signOut() : null,
-      })
-    }, [dshSignedIn, dshLabel, props.openSettings, props.start, props.signOut])
-
+    const dshAccount = props.useAccount?.(state => state)
     const otherDevices = devicesSnap.devices.filter(d => d.device_id !== devicesSnap.selfDeviceId)
     const onlineOthers = otherDevices.filter(d => d.online).length
 
-    const signOutKode = async () => {
-      const backend = activeAccountBackend(status)
-      if (!backend) return
-      setSigningOut(true)
-      try {
-        await kodeAccountFetch('/api/kode/account', { action: 'sign_out', backend_id: backend.id })
-        selectAccountDevice(null)
-        await refreshKodeAccount()
-      } finally {
-        setSigningOut(false)
-      }
-    }
-
     const items = [
-      { id: 'kode-account', label: signedIn ? kodeT('Kode 账号 · {name}', { name: displayName }) : '登录 Kode 账号', icon: h(IconUsersOutlineRegular, { size: 14 }) },
-      ...(signedIn ? [{ id: 'kode-devices', label: onlineOthers > 0 ? kodeT('多设备切换（{n} 台在线）', { n: onlineOthers }) : kodeT('多设备切换'), icon: h(RemoteComputerIcon, { size: 14 }) }] : []),
-      { id: 'kode-mobile', label: '手机与同步', icon: h(IconGlobeOutlineRegular, { size: 14 }) },
-      { id: 'dsh-secondary', label: kodeT('DSH 账号（二级管理 · {status}）', { status: dshSignedIn ? dshLabel : kodeT('未登录') }), icon: h(IconApiOutlineRegular, { size: 14 }) },
-      { id: 'kode-settings', label: 'Kode 设置', icon: h(IconAgentPresetOutlineRegular, { size: 14 }) },
-      ...(signedIn ? [{ id: 'kode-signout', label: signingOut ? '正在退出…' : '退出 Kode 账号', icon: h(IconCloseOutlineRegular, { size: 14 }), disabled: signingOut }] : []),
+      { id: 'settings', label: '设置', icon: h(IconAgentPresetOutlineRegular, { size: 14 }) },
+      { id: 'kode-account', label: 'Kode 账号管理', icon: h(IconUsersOutlineRegular, { size: 14 }) },
     ]
 
     return h('div', { className: 'kode-account-launcher', 'data-collapsed': !wide },
@@ -379,12 +320,10 @@
         onClose: () => setMenuOpen(false),
         onSelect: id => {
           setMenuOpen(false)
-          if (id === 'kode-account') openKodeSettings?.('account')
-          else if (id === 'kode-devices') openKodeSettings?.('account')
-          else if (id === 'kode-mobile') openKodeSettings?.('mobile')
-          else if (id === 'kode-settings') openKodeSettings?.('general')
-          else if (id === 'dsh-secondary') setDshModalOpen(true)
-          else if (id === 'kode-signout') void signOutKode()
+          if (id === 'settings') {
+            if (props.openSettings) props.openSettings('general')
+            else openSettings(slots, 'general')
+          } else if (id === 'kode-account') openSettings(slots, 'kode-account')
         },
         anchor: h('button', {
           type: 'button',
@@ -410,43 +349,11 @@
           ),
         ),
       }),
-      dshModalOpen && h(Modal, {
-        open: true,
-        title: 'DSH 账号（二级管理）',
-        closeLabel: '关闭',
-        className: 'kode-secondary-account-modal',
-        onClose: () => setDshModalOpen(false),
-        footer: h(Button, { variant: 'outline', onClick: () => setDshModalOpen(false) }, '关闭'),
-      },
-        h('div', { className: 'kode-settings-card kode-settings-card-padded' },
-          h('div', { className: 'kode-secondary-row' },
-            h('div', null,
-              h('strong', null, 'DeepSeek Harness 账号'),
-              h('p', { className: 'kode-config-note' }, dshSignedIn ? kodeT('已登录：{name}', { name: dshLabel }) : '当前未登录 DSH 原生账号')),
-            h('div', { className: 'kode-secondary-actions' },
-              typeof props.openSettings === 'function' && h(Button, {
-                size: 'sm', variant: 'outline',
-                onClick: () => { setDshModalOpen(false); props.openSettings() },
-              }, '打开 DSH 原生设置'),
-              !dshSignedIn && typeof props.start === 'function' && h(Button, {
-                size: 'sm', variant: 'primary',
-                onClick: () => { setDshModalOpen(false); void props.start().catch(() => undefined) },
-              }, '登录 DSH 账号'),
-              dshSignedIn && typeof props.signOut === 'function' && h(Button, {
-                size: 'sm', variant: 'outline', className: 'kode-delete',
-                onClick: () => { setDshModalOpen(false); void props.signOut() },
-              }, '退出 DSH 账号'),
-            ),
-          ),
-        ),
-      ),
     )
   }
 
-  // Full Kode Account + Multi-Device + Secondary DSH Account management inside KodeSettings.
   function AccountSettingsBody() {
     const { status, loaded, error: loadError } = useKodeAccount()
-    const dshSecondary = useDshSecondaryAccount()
     const signedIn = isKodeAccountSignedIn(status)
     const activeBackend = activeAccountBackend(status)
     const devicesSnap = useAccountDevices()
@@ -781,27 +688,13 @@
           devicesBody(),
           devicesSnap.error && h(AccountError, { text: devicesSnap.error, standalone: true }))),
 
-      h('section', { className: 'kode-settings-group', 'data-account-group': 'dsh' },
-        h(SettingsTitle, { icon: AccountSettingsIcon }, 'DeepSeek Harness 账号'),
-        h('div', { className: 'kode-settings-card' },
-          h(AccountRow, {
-            title: ['DSH 原生账号', h(SettingsTag, { key: 'state', tone: dshSecondary.signedIn ? 'success' : 'kind' }, dshSecondary.signedIn ? '已登录' : '未登录')],
-            note: dshSecondary.signedIn
-              ? dshSecondary.label
-              : '仅在使用 DeepSeek 内置模型或原生服务时需要',
-          },
-            dshSecondary.openSettings && h(Button, { size: 'sm', variant: 'outline', onClick: () => dshSecondary.openSettings() }, '原生设置'),
-            !dshSecondary.signedIn && dshSecondary.signIn && h(Button, { size: 'sm', variant: 'outline', onClick: () => dshSecondary.signIn() }, '登录 DSH 账号'),
-            dshSecondary.signedIn && dshSecondary.signOut && h(Button, { size: 'sm', variant: 'outline', className: 'kode-account-danger', onClick: () => void dshSecondary.signOut() }, '退出'),
-          ))),
-
       message && h('p', { className: 'kode-account-ok', role: 'status' }, h(IconCheckOutlineRegular, { size: 14, 'aria-hidden': true }), message),
     )
   }
   // Older primitives builds may lack some glyphs; fall back to ones every supported build ships.
   const AccountUserIcon = IconUserOutlineRegular ?? IconUsersOutlineRegular
   const AccountRefreshIcon = IconRefreshOutlineRegular ?? IconLoadingOutlineRegular
-  const AccountSettingsIcon = IconSettingsOutlineRegular ?? IconPersonalizationOutlineRegular
+
   const AccountScannedIcon = IconCheckCircleOutlineRegular ?? IconCheckOutlineRegular
   const accountMethodLabels = { email: '邮箱验证码', palmx: 'PalmX', palm: '手机掌纹接力' }
   const syncTones = { online: 'success', warn: 'warning', error: 'error', idle: 'kind' }
@@ -895,8 +788,7 @@
           setOpen(false)
           if (id === '__refresh__') { void refreshAccountDevices({ restart: true }); return }
           if (id === '__manage__') {
-            if (activeRemote) setDeviceAccountOpen(true)
-            else openKodeSettings?.('account')
+            openSettings(avatarContext.slots, 'kode-account')
             return
           }
           selectAccountDevice(id === '__local__' ? null : id)
@@ -1076,26 +968,10 @@
     if (id && result && devicesSnapshot.activeDeviceId === id) await loadRemoteSessions(activeDirectoryDevice(devicesSnapshot))
   }
 
-  let deviceAccountOpen = false
-  const deviceAccountListeners = new Set()
-  const deviceAccountStore = {
-    subscribe: fn => { deviceAccountListeners.add(fn); return () => deviceAccountListeners.delete(fn) },
-    getSnapshot: () => deviceAccountOpen,
-  }
-  function setDeviceAccountOpen(open) {
-    deviceAccountOpen = open
-    for (const notify of deviceAccountListeners) notify()
-  }
-
-  function DeviceAccountModal() {
-    const open = useSyncExternalStore(deviceAccountStore.subscribe, deviceAccountStore.getSnapshot)
-    return open ? h(Modal, { open, title: '账号与设备设置', closeLabel: '关闭', onClose: () => setDeviceAccountOpen(false) }, h(AccountSettingsBody)) : null
-  }
-
   function RemoteDeviceRecovery() {
     return h('div', { className: 'kode-secondary-actions' },
       h(Button, { size: 'sm', variant: 'outline', onClick: () => void retryRemoteDevice() }, '重试'),
-      h(Button, { size: 'sm', variant: 'outline', onClick: () => setDeviceAccountOpen(true) }, '账号与设备设置'),
+      h(Button, { size: 'sm', variant: 'outline', onClick: () => openSettings(avatarContext.slots, 'kode-account') }, '账号与设备设置'),
       h(Button, { size: 'sm', variant: 'outline', onClick: () => selectAccountDevice(null) }, '切回此设备'))
   }
 

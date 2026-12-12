@@ -315,7 +315,7 @@
       h(Failure, { text: assetError }),
       h('label', { className: 'kode-avatar-background-toggle' }, h('input', { type: 'checkbox', checked: showBackground, onChange: event => setDisplay(event.target.checked ? 'still' : 'off') }), '在对话里显示背景（所有会话共用这个开关）'),
       !library.loaded && h(LoadingStatus, { label: '正在读取头像' }),
-      library.loaded && !library.avatars.length && !bot && h('span', { className: 'kode-config-note' }, '还没有自定义头像。可以在 Kode 设置 → 个性化 里创建头像、动画和背景，回来就能选。'),
+      library.loaded && !library.avatars.length && !bot && h('span', { className: 'kode-config-note' }, '还没有自定义头像。请前往设置 → Kode 配置 → 主机、Worktree 与体验，打开头像与背景。'),
       h(Failure, { text: library.error }))
   }
   function BotsNest({ collapsed, data, error, watches, statuses, catalogById, openSession }) {
