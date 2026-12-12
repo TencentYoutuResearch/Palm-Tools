@@ -88,6 +88,7 @@ const INITIAL_INPUT_TIMEOUT: Duration = Duration::from_secs(90);
 pub struct Gateway {
     pub(super) store: store::Store,
     latest: tokio::sync::watch::Sender<u64>,
+    stop_tx: tokio::sync::watch::Sender<bool>,
     stopped: AtomicBool,
     wake: tokio::sync::Notify,
     grace: Duration,
@@ -106,6 +107,7 @@ impl Gateway {
 
     fn with_store(store: store::Store, grace: Duration) -> Self {
         let (latest, _) = tokio::sync::watch::channel(store.latest_seq());
+        let (stop_tx, _) = tokio::sync::watch::channel(false);
         let tools = tools::Tools::default();
         for (key, value) in store.states_with_prefix("tools:").unwrap_or_default() {
             if let Ok(defs) = serde_json::from_value(value) {
@@ -115,6 +117,7 @@ impl Gateway {
         Self {
             store,
             latest,
+            stop_tx,
             stopped: AtomicBool::new(false),
             wake: Default::default(),
             grace,
@@ -124,8 +127,13 @@ impl Gateway {
         }
     }
 
+    pub(super) fn stop_signal(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.stop_tx.subscribe()
+    }
+
     pub fn stop(&self) {
-        self.stopped.store(true, Ordering::Relaxed);
+        self.stopped.store(true, Ordering::Release);
+        let _ = self.stop_tx.send(true);
         self.wake.notify_waiters();
         self.watches.wake.notify_waiters();
     }
@@ -856,7 +864,8 @@ async fn stream(
                         .unwrap_or_else(|_| SseEvent::default().comment("unserializable event"));
                     return Some((Ok(sse), (hub, filter, after, rx, buffer, pending, heartbeat)));
                 }
-                if hub.ext.stopped.load(Ordering::Relaxed) {
+                let mut stop = hub.ext.stop_signal();
+                if hub.ext.stopped.load(Ordering::Acquire) || *stop.borrow() {
                     return None;
                 }
                 rx.borrow_and_update();
@@ -875,6 +884,7 @@ async fn stream(
                     }
                 }
                 tokio::select! {
+                    _ = stop.changed() => return None,
                     changed = rx.changed() => if changed.is_err() { return None },
                     _ = hub.ext.wake.notified() => {},
                     _ = heartbeat.tick() => {
@@ -911,8 +921,9 @@ pub(super) fn spawn_projector(hub: Arc<Hub>) {
             _ => ctx.runtimes.latest_event(),
         };
         let mut machine = projector::Projector::new(gateway.grace);
+        let mut stop = gateway.stop_signal();
         drop(ctx);
-        while !gateway.stopped.load(Ordering::Relaxed) {
+        while !gateway.stopped.load(Ordering::Acquire) && !*stop.borrow() {
             let Some(ctx) = hub.ctx.upgrade() else { return };
             match project(gateway, &ctx, &mut machine, &mut cursor) {
                 Ok(completed) if !completed.is_empty() => {
@@ -935,6 +946,7 @@ pub(super) fn spawn_projector(hub: Arc<Hub>) {
                 });
             drop(ctx);
             tokio::select! {
+                _ = stop.changed() => return,
                 received = bus.recv() => match received {
                     Ok(event) if event.r#type == "session.exited" && event.payload["reason"] == "lifecycle" => {
                         machine.suppress_exit(event.session_id);

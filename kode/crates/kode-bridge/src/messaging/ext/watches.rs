@@ -140,9 +140,10 @@ pub fn spawn(hub: Arc<Hub>) {
             _ => gateway.store.latest_seq(),
         };
         let mut latest = gateway.latest.subscribe();
+        let mut stop = gateway.stop_signal();
         let mut state = Dispatcher::default();
         recover(&hub, &mut state);
-        while !gateway.stopped.load(Ordering::Relaxed) {
+        while !gateway.stopped.load(Ordering::Acquire) && !*stop.borrow() {
             if gateway.watches.dirty.swap(false, Ordering::Relaxed) {
                 state.reload(gateway, &fs);
             }
@@ -163,20 +164,27 @@ pub fn spawn(hub: Arc<Hub>) {
                 // Declarative dispatch claims queued/DAG-blocked work; the
                 // remote watcher folds incremental `after_seq` history into
                 // the task board. Both ticks are bounded and self-logging.
-                if tokio::time::timeout(Duration::from_secs(30), async {
-                    super::scheduler::tick(&hub).await;
-                    super::remote_watch::tick(&hub).await;
-                })
-                .await
-                .is_err()
-                {
-                    tracing::debug!("bot orchestration tick timed out");
+                let stopped = tokio::select! {
+                    _ = stop.changed() => true,
+                    res = tokio::time::timeout(Duration::from_secs(30), async {
+                        super::scheduler::tick(&hub).await;
+                        super::remote_watch::tick(&hub).await;
+                    }) => {
+                        if res.is_err() {
+                            tracing::debug!("bot orchestration tick timed out");
+                        }
+                        false
+                    }
+                };
+                if stopped {
+                    return;
                 }
             }
             fire(&hub, &mut state).await;
             let clock = state.clocks.values().map(|(_, next)| (*next - Local::now()).to_std().unwrap_or_default()).min();
             let wait = state.pending.values().map(|b| b.due.saturating_duration_since(Instant::now())).chain(clock).min().unwrap_or(Duration::MAX).min(Duration::from_secs(60));
             tokio::select! {
+                _ = stop.changed() => return,
                 changed = latest.changed() => if changed.is_err() { return },
                 _ = tokio::time::sleep(wait) => {}
                 _ = gateway.watches.wake.notified() => {}
