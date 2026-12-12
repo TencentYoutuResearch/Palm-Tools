@@ -36,6 +36,16 @@ function sessionPath(tail, method) {
   return encoded.every(Boolean) ? encoded.join('/') : null
 }
 
+function nodeErrorResponse(error, defaultStatus, defaultMessage) {
+  if (error.status === 404 && error.endpointMissing) {
+    return [503, { code: 'KODE_SERVICE_UPDATE_REQUIRED', error: '当前 Kode 服务版本较旧，需要更新并重启。' }]
+  }
+  return [error.status ?? defaultStatus, {
+    code: error.code,
+    error: error.message || defaultMessage,
+  }]
+}
+
 /**
  * Pipes a node session's SSE stream to the Client until either side closes.
  * Replaces history polling: the Host keeps one upstream per open view.
@@ -55,9 +65,10 @@ async function pipeStream(req, res, backend, path) {
   } catch (error) {
     if (abort.signal.aborted) return
     if (!res.headersSent) {
-      res.statusCode = error.status ?? 502
+      const [status, payload] = nodeErrorResponse(error, 502, '节点事件流不可用')
+      res.statusCode = status
       res.setHeader('content-type', 'application/json')
-      return res.end(JSON.stringify({ error: error.message || '节点事件流不可用' }))
+      return res.end(JSON.stringify(payload))
     }
   } finally {
     req.off?.('close', close)
@@ -93,6 +104,7 @@ export function registerNodesApi(ctx, backend) {
         if (!['GET', 'POST'].includes(req.method)) return send(res, 405, { error: 'GET or POST required' })
         if (!rest) {
           if (req.method !== 'GET') return send(res, 405, { error: 'GET required' })
+          // Forward the full directory response, including optional source_errors.
           return send(res, 200, await backend.call('/api/v1/nodes'))
         }
         const slash = rest.indexOf('/')
@@ -114,10 +126,7 @@ export function registerNodesApi(ctx, backend) {
         const body = req.method === 'POST' ? await readJsonBody(req) : undefined
         return send(res, 200, await backend.call(path, body))
       } catch (error) {
-        if (error.status === 404) {
-          return send(res, 503, { code: 'KODE_SERVICE_UPDATE_REQUIRED', error: '当前 Kode 服务版本较旧，需要更新并重启。' })
-        }
-        return send(res, error.status ?? 400, { error: error.message || '节点请求失败' })
+        return send(res, ...nodeErrorResponse(error, 400, '节点请求失败'))
       }
     },
   })

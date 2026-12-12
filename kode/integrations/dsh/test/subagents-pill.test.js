@@ -93,6 +93,8 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
           head: { append() {} },
         },
         AbortController,
+        setTimeout: () => 0,
+        clearTimeout() {},
         setInterval: () => 0,
         clearInterval() {},
         fetch: async (url, init) => {

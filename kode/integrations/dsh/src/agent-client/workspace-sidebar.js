@@ -443,6 +443,9 @@
   const emptyNativeSessions = { ids: [], byId: {}, projectionsBySession: {}, phase: 'pending' }
   const emptyNativeWorkspaces = { items: [], archivedSessionIds: [], pinnedSessionIds: [], phase: 'pending' }
   const noTransportSnapshot = () => undefined
+  function remoteWorkspaceSidebar(snap, wide) {
+    return h(RemoteDeviceSidebar, { key: snap.activeDeviceId, device: activeDirectoryDevice(snap), wide: wide !== false })
+  }
   function FederatedWorkspaceBrowser({ native, slots, ...props }) {
     const treeRoot = React.useRef(null)
     const data = useWorkspaceDirectory(), [error, setError] = useState(''), [notice, setNotice] = useState(null), [busy, setBusy] = useState(false), [resumeTarget, setResumeTarget] = useState(null), [resumeQuery, setResumeQuery] = useState('')
@@ -488,10 +491,6 @@
     const firstPaint = useWorkspaceFirstPaint(currentHost, source, workspaceSource, data)
     const rememberHost = ownsNativeCatalog && !hostState?.switching ? currentHost : null
     const bots = useBots()
-    const accountDevices = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
-    const activeRemoteDevice = accountDevices.activeDeviceId
-      ? accountDevices.devices.find(d => d.device_id === accountDevices.activeDeviceId) ?? { device_id: accountDevices.activeDeviceId, name: accountDevices.activeDeviceId, online: false }
-      : null
     const archivedFilter = props.useStore?.(state => state.archivedFilter) ?? 'default'
     const savedWorkspaceKeys = props.useStore?.(workspacePreferenceKeys) ?? '[]'
     const workspaceActions = React.useMemo(() => workspacePreferenceActions(props.actions, workspaceSource, data, rememberHost, savedWorkspaceKeys),
@@ -780,17 +779,15 @@
     for (const row of decorated.foldedChildren) foldedByParent.set(row.parent_session_id, (foldedByParent.get(row.parent_session_id) ?? 0) + 1)
     const parentCss = [...foldedByParent].map(([id, count]) =>
       `[data-row-key=${cssString('session:'+id)}]>span:nth-child(3)::after{content:${cssString(kodeT('· {n} 个子会话', { n: count }))};font-size:10px;color:var(--dsw-alias-label-tertiary);margin-left:6px}`).join('\n')
-    const waitingForTree = !firstPaint && !activeRemoteDevice && props.wide !== false
+    const waitingForTree = !firstPaint && props.wide !== false
     return h('div', { className: 'kode-unified-workspaces', 'aria-busy': busy || waitingForTree, 'data-kode-tree-pending': waitingForTree || undefined, ref: treeRoot },
       waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
-      !activeRemoteDevice && h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
+      h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
         archivedSessionIds: merged.workspaces.archivedSessionIds }),
-      !activeRemoteDevice && h('style', null, remoteCss + savedCss + foldedCss + parentCss),
+      h('style', null, remoteCss + savedCss + foldedCss + parentCss),
       notice && h(Toast, { key: notice.id, text: notice.text, icon: notice.warning ? h(IconWarningOutlineRegular) : undefined,
         onDone: () => setNotice(current => current?.id === notice.id ? null : current) }),
-      activeRemoteDevice
-        ? h(RemoteDeviceSidebar, { device: activeRemoteDevice, wide: props.wide !== false })
-        : h(native, { ...props, actions: workspaceActions, useSessions: selector => selector(decorated.sessions), useWorkspaces: selector => selector(lifecycleWorkspaces), open, renderSlot, requestSessionRename: requestRename,
+      h(native, { ...props, actions: workspaceActions, useSessions: selector => selector(decorated.sessions), useWorkspaces: selector => selector(lifecycleWorkspaces), open, renderSlot, requestSessionRename: requestRename,
         startSession: (id, options) => {
           const route = merged.routes.get(id)
           if (route?.placeholder) return void navigate(route.hostId, { create: true })

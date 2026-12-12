@@ -1,14 +1,27 @@
-  let sharedTarget = null
+  let sharedTarget = null, localSharedTarget = null
+  const remoteSessionMemory = new Map()
+  function openRemoteDeviceSession(deviceId, sessionId) {
+    if (devicesSnapshot.activeDeviceId !== deviceId) return
+    if (sharedTarget?.deviceId === deviceId && sharedTarget.sessionId === sessionId) return
+    conversationRequests.cancel()
+    remoteSessionMemory.set(deviceId, sessionId)
+    showShared({ kind: 'remote-device', deviceId, sessionId })
+  }
+  function closeRemoteDeviceSession(deviceId) {
+    conversationRequests.cancel()
+    remoteSessionMemory.delete(deviceId)
+    showShared(null)
+  }
   const sharedListeners = new Set(), sharedDrafts = new Map()
   const sharedStore = { subscribe: fn => { sharedListeners.add(fn); return () => sharedListeners.delete(fn) }, getSnapshot: () => sharedTarget }
   const showShared = target => { sharedTarget = target; for (const notify of sharedListeners) notify() }
-  function SharedInteraction({ event, resolved, operate }) {
+  function SharedInteraction({ event, resolved, operate, disabled = false }) {
     const p = event.payload, id = p.request_id ?? p.question_id ?? p.plan_id
     const [values, setValues] = useState(() => Object.fromEntries(Object.entries(p.requested_schema?.properties ?? {}).filter(([, field]) => 'default' in field).map(([key, field]) => [key, field.default])))
     const [busy, setBusy] = useState(false), [done, setDone] = useState(false), [error, setError] = useState('')
     const keys = React.useRef(new Map())
     const act = async (kind, payload) => {
-      if (busy || resolved || done) return
+      if (disabled || busy || resolved || done) return
       setBusy(true); setError('')
       const fingerprint = JSON.stringify({ kind, payload })
       if (!keys.current.has(fingerprint)) keys.current.set(fingerprint, window.crypto?.randomUUID?.() ?? `response-${Date.now()}-${Math.random().toString(16).slice(2)}`)
@@ -25,7 +38,7 @@
         spec.type === 'number' || spec.type === 'integer' ? h('input', { type: 'number', step: spec.type === 'integer' ? 1 : 'any', min: spec.minimum, max: spec.maximum, required, value: value ?? '', onChange: event => set(event.target.value === '' ? undefined : Number(event.target.value)) }) :
         h(React.Fragment, null, (choices.length || spec.items?.oneOf?.length) && h('p', { className: 'kode-config-note' }, `可选：${(choices.length ? choices.map(choice => choice.label) : spec.items.oneOf.map(choice => choice.title ?? choice.const)).join('；')}${spec.type === 'array' ? '（每行填写一项）' : ''}`), h('textarea', { rows: 2, required, minLength: spec.minLength, maxLength: spec.maxLength, value: Array.isArray(value) ? value.join('\n') : value ?? '', onChange: event => set(spec.type === 'array' ? event.target.value.split('\n').filter(value => value.trim()) : event.target.value) })))
     }
-    return h('fieldset', { className: p.source === 'acp_permission' ? 'kode-permission-actions' : undefined, disabled: busy || done || resolved },
+    return h('fieldset', { className: p.source === 'acp_permission' ? 'kode-permission-actions' : undefined, disabled: disabled || busy || done || resolved },
       p.message && h(MarkdownText, { text: p.message, labels: markdownLabels }),
       p.source === 'acp_permission' ? p.options.map(option => h(Button, { key: option.option_id, variant: option.option_id === 'allowed-once' ? 'primary' : undefined, onClick: () => void respond({ optionId: option.option_id }) }, option.label)) :
       p.requested_schema ? h('form', { onSubmit: event => { event.preventDefault(); void respond(p.source === 'acp_questions' ? { decision: 'allow', content: values } : { action: 'accept', content: values }) } }, ...Object.entries(p.requested_schema.properties ?? {}).map(([key, spec]) => field(key, spec)), h(Button, { type: 'submit', variant: 'primary' }, '提交回答'), h(Button, { type: 'button', onClick: () => void respond(p.source === 'acp_questions' ? { decision: 'deny' } : { action: 'cancel' }) }, '取消')) :
@@ -184,7 +197,7 @@
           let offset = 0, size
           do {
             const part = await kodeAccountFetch('/api/kode/devices', { action: 'file_preview', device_id: file.device,
-              session_id: file.sessionId, path: file.path, offset })
+              session_id: file.sessionId, path: file.path, offset }, controller.signal)
             controller.signal.throwIfAborted()
             size ??= part.size
             if (!Number.isSafeInteger(size) || size < 0 || size > (image || video ? 50 : 4) * 1024 * 1024 ||
@@ -228,12 +241,11 @@
       if (!target && (options?.line || match || !/\.(?:png|jpe?g|gif|webp|bmp|avif|mp4|webm|mov|m4v|html?|md|markdown|txt)$/i.test(path))) {
         return props.openFile(path, match ? { ...options, line: options?.line ?? Number(match[2] ?? match[3]) } : options)
       }
-      const base = target?.session.cwd ?? avatarContext?.sessions?.list.getSnapshot().byId[props.sessionId]?.cwd
+      const base = target?.session?.cwd ?? avatarContext?.sessions?.list.getSnapshot().byId[props.sessionId]?.cwd
       const isAbsolute = /^(?:\/|[A-Za-z]:[\\/])/.test(path)
       if (!isAbsolute && !base) return props.openFile(path, options)
       const absolute = isAbsolute ? path : base.replace(/[\\/]+$/, '') + '/' + path
       openConversationPreview({ path: absolute, host: target?.host ?? transport?.current ?? 'local' })
     }, [target, props.sessionId, props.openFile])
-    if (target?.kind === 'remote-device') return h(RemoteDeviceConversation, { key: `remote:${target.device.device_id}:${target.session.id}`, target })
-    return target ? h(MarkdownDelegateProvider, { openFile }, h(SharedConversation, { key: `${target.host}:${target.session.id}`, target })) : h(native,{...props,openFile})
+    return target && target.kind !== 'remote-device' ? h(MarkdownDelegateProvider, { openFile }, h(SharedConversation, { key: `${target.host}:${target.session.id}`, target })) : h(native,{...props,openFile})
   }

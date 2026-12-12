@@ -58,6 +58,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     installGlobalActivitySubscriptions(ctx)
     avatarContext = ctx
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-avatar-dialog' }, AvatarDialog))
+    ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-device-account' }, DeviceAccountModal))
     ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({ name: 'conversation.input.overlay', id: 'kode-conversation-background', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, ConversationBackground))
     ctx.inject(['kodeTransport'], scope => {
       if (!scope.kodeTransport) return
@@ -152,6 +153,15 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       document.body.append(titlebar)
       ctx.effect(() => () => titlebar.remove(), 'kode.embed-titlebar')
     }
+    wrapSlot(ctx, 'shell.leading', entry => typeof entry.component === 'function', native => props => {
+      const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
+      return snap.activeDeviceId ? h('div', { className: 'kode-remote-shell-leading' }, h(native, props), h(DeviceSwitcherBar, { wide: false })) : h(native, props)
+    })
+    wrapSlot(ctx, 'rightbar', entry => typeof entry.component === 'function', native => props => {
+      const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
+      useEffect(() => { if (snap.activeDeviceId) ctx.get('layout')?.closeRightbar?.() }, [Boolean(snap.activeDeviceId)])
+      return snap.activeDeviceId ? null : h(native, props)
+    })
     wrapSlot(ctx, 'main.conversation', entry => typeof entry.component === 'function', native => props => h(ConversationNavigation, { ...props, native }))
     wrapSlot(ctx, 'settings.launcher', entry => typeof entry.component === 'function', native => props => h(KodeAccountLauncher, { ...props, native }))
     ctx.slots.inject('sidebar.session.action', () => ctx.slots.register(
@@ -197,7 +207,12 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         if (!native || native === source) return
         restore(); source = native; original = native.component
         const component = original
-        wrapper = props => h(FederatedWorkspaceBrowser, { ...props, slots: ctx.slots, native: component })
+        wrapper = props => {
+          const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
+          return snap.activeDeviceId
+            ? remoteWorkspaceSidebar(snap, props.wide)
+            : h(FederatedWorkspaceBrowser, { ...props, slots: ctx.slots, native: component })
+        }
         native.component = wrapper
       }
       const unsubscribe = ctx.slots.subscribe('sidebar.workspaces', install)
@@ -294,8 +309,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           const message = event.detail
           if (message?.type === 'kode-panels' && Array.isArray(message.panels)) showPanels(message.panels)
           if (message?.type === 'kode-panel-closed') scope.layout.selectPanel(null)
-          if (message?.type === 'kode-open-panel' && typeof message.panel === 'string') scope.layout.selectPanel(message.panel)
-          if (message?.type === 'kode-open-bot' && typeof message.botId === 'string') {
+          if (!devicesSnapshot.activeDeviceId && message?.type === 'kode-open-panel' && typeof message.panel === 'string') scope.layout.selectPanel(message.panel)
+          if (!devicesSnapshot.activeDeviceId && message?.type === 'kode-open-bot' && typeof message.botId === 'string') {
             void botsCall({
               action: 'greet',
               id: message.botId,
@@ -313,6 +328,12 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           for (const dispose of panelSlots) dispose()
         }, 'kode.extension-panels')
       }
+      const enforceDevicePanel = () => {
+        if (devicesSnapshot.activeDeviceId && scope.layout.panelInfo?.getSnapshot()?.activePanelId) {
+          scope.layout.selectPanel(null)
+        }
+      }
+      scope.effect(() => scope.layout.panelInfo?.subscribe(enforceDevicePanel), 'kode.device-panel-scope')
       closeKodePanel = () => { scope.layout.selectPanel(null) }
       openBotsPage = () => { scope.layout.selectPanel('kode-bots') }
       openMemoryPage = () => { scope.layout.selectPanel('kode-memory') }
@@ -323,7 +344,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         window.dispatchEvent(new CustomEvent('kode-settings-navigate'))
       }
       const onMemoryShortcut = event => {
-        if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && String(event.key).toLowerCase() === 'm') {
+        if (!devicesSnapshot.activeDeviceId && (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && String(event.key).toLowerCase() === 'm') {
           event.preventDefault()
           scope.layout.selectPanel('kode-memory')
         }

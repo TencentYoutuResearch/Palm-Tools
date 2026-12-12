@@ -2966,7 +2966,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
     useState: value => { const i = n++; return [i in states ? states[i] : typeof value === 'function' ? value() : value, () => {}] },
     useEffect() {}, useSyncExternalStore: (_s, get) => get(), kodeEmbedded: () => false, localStorage: { getItem: () => '', setItem() {} },
     fetch: async (_url, init) => { posts.push(JSON.parse(init?.body ?? '{}')); return { ok: true } }, parseHostJson: async () => ({}), setImmediate, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
-    document: { hidden: false }, window: {}, URL, sharedTarget: null, showShared() {}, closeKodePanel() {}, Failure: 'Failure',
+    document: { hidden: false }, window: {}, URL, AbortController, localSharedTarget: null, sharedTarget: null, showShared() {}, closeKodePanel() {}, Failure: 'Failure',
   }
   const start = source.indexOf('  const KODE_RELAY_STORAGE_KEY'), end = source.indexOf('  function DeviceSwitcherBar(')
   vm.runInNewContext(source.slice(start, end), scope)

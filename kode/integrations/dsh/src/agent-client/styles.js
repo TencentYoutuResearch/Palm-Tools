@@ -1327,7 +1327,17 @@ input[data-pending],[data-pending]>input{opacity:.55}
 .kode-account-launcher>span,.kode-device-switcher>span{width:100%}
 .kode-device-switcher-btn{box-sizing:border-box;display:flex;align-items:center;gap:7px;width:100%;padding:6px 10px;border-radius:9px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-size:12px;font-weight:600;cursor:pointer;text-align:left}
 .kode-device-switcher[data-collapsed="true"] .kode-device-switcher-btn{justify-content:center;height:36px;padding:0}
-[data-windows-titlebar] .kode-device-switcher[data-collapsed="true"]{display:none}
+[data-windows-titlebar] .kode-device-switcher[data-collapsed="true"][data-remote="false"]{display:none}
+[class*="root"]:has([data-device-scope="remote"]) > [class*="logoRow"] > button[class*="brand"],
+[class*="root"]:has([data-device-scope="remote"]) > [class*="footArea"],
+[class*="root"]:has([data-device-scope="remote"]) > [class*="scrollRegion"] [class*="panelList"]{display:none}
+.kode-device-switcher[data-remote="true"][data-collapsed="true"] .kode-device-switcher-btn{flex-direction:column;gap:3px}
+.kode-device-switcher[data-collapsed="true"] .kode-device-transport-tag{font-size:9px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.kode-remote-shell-leading{display:flex;align-items:center;gap:4px}
+.kode-remote-shell-leading > div:not(.kode-device-switcher) button:not([data-sidebar-opener]){display:none}
+.kode-dot-loading{background:var(--dsw-alias-brand-primary,#5b8def);animation:kode-device-loading 1s ease-in-out infinite alternate}
+@keyframes kode-device-loading{to{opacity:.35}}
+@media(prefers-reduced-motion:reduce){.kode-dot-loading{animation:none}}
 .kode-device-switcher[data-remote="true"] .kode-device-switcher-btn{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#5b8def) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#5b8def) 10%,transparent)}
 .kode-device-switcher-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kode-device-switcher-item{display:flex;align-items:center;gap:8px;min-width:0}

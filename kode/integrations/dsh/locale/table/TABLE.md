@@ -13,21 +13,33 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1918 / 1918 | 100.0% |
-| en | English | 1918 / 1918 | 100.0% |
-| ja | 日本語 | 1907 / 1918 | 99.4% |
-| es | Español | 1899 / 1918 | 99.0% |
-| fr | Français | 1899 / 1918 | 99.0% |
-| de | Deutsch | 1899 / 1918 | 99.0% |
-| ru | Русский | 1899 / 1918 | 99.0% |
-| pt | Português (Brasil) | 1899 / 1918 | 99.0% |
+| zh | 中文 | 1930 / 1930 | 100.0% |
+| en | English | 1930 / 1930 | 100.0% |
+| ja | 日本語 | 1907 / 1930 | 98.8% |
+| es | Español | 1899 / 1930 | 98.4% |
+| fr | Français | 1899 / 1930 | 98.4% |
+| de | Deutsch | 1899 / 1930 | 98.4% |
+| ru | Русский | 1899 / 1930 | 98.4% |
+| pt | Português (Brasil) | 1899 / 1930 | 98.4% |
 
-源文案 1918 条；Client 源码中尚未收录的中文文案 93 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1930 条；Client 源码中尚未收录的中文文案 93 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 正在切换设备… | Switching devices… | — | — | — | — | — | — |
+| 正在同步会话… | Syncing sessions… | — | — | — | — | — | — |
+| 账号登录已过期 | Account sign-in expired | — | — | — | — | — | — |
+| 设备通道暂不可用 | Device connection unavailable | — | — | — | — | — | — |
+| 设备请求失败 | Device request failed | — | — | — | — | — | — |
+| 设备目录响应无效 | Invalid device directory response | — | — | — | — | — | — |
+| 远端会话目录响应无效 | Invalid remote session directory response | — | — | — | — | — | — |
+| 账号与设备设置 | Account and device settings | — | — | — | — | — | — |
+| 请从左侧边栏选择该设备上的伙伴或工作区会话。 | Select a companion or workspace session on this device from the sidebar. | — | — | — | — | — | — |
+| 切换主会话 | Switch main session | — | — | — | — | — | — |
+| 选择已有会话 | Choose an existing session | — | — | — | — | — | — |
+| 远端会话当前不可操作 | This remote session is currently read-only | — | — | — | — | — | — |
 | 取消 | Cancel | キャンセル | Cancelar | Annuler | Abbrechen | Отмена | Cancelar |
 | 关闭 | Close | 閉じる | Cerrar | Fermer | Schließen | Закрыть | Fechar |
 | 运行中 | Running | 実行中 | En ejecución | En cours d’exécution | Läuft | Выполняется | Em execução |

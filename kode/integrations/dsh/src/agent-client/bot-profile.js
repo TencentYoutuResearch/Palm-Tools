@@ -155,7 +155,12 @@
     const ids = botSessionIds(bot, catalogById)
     return ids.map(id => ({ id, kind: statuses?.get?.(id)?.pendingInteraction?.kind })).filter(row => pendingBadges[row.kind])
   }
-  function BotsNavTrailing({ wide = true, openSession } = {}) {
+  function BotsNavTrailing(props) {
+    const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
+    return snap.activeDeviceId ? null : h(LocalBotsNavTrailing, props)
+  }
+
+  function LocalBotsNavTrailing({ wide = true, openSession } = {}) {
     const collapsed = useBotsCollapsed()
     const { data, error } = useBots()
     const watches = useWatches().data
@@ -699,8 +704,9 @@
     }
     // Skills change on their own; saving the profile keeps the latest ones.
     const needsAgentSync = tab === 'run' && bot.main_agent_mismatch
+    const previousSessions = (bot.sessions ?? []).filter(row => row.id !== bot.main_session_id && row.kind !== 'watch')
     const save = async () => {
-      const next = await run({ action: 'upsert', bot: { ...storedBotFields(draft), skills: bot.skills ?? [] } })
+      const next = await run({ action: 'upsert', sync_agent: needsAgentSync, bot: { ...storedBotFields(draft), skills: bot.skills ?? [] } })
       if (next && bot.main_session_id) await directory(bot.main_session_id, 'local').load(true)
     }
     const set = patch => setDraft({ ...draft, ...patch })
@@ -741,6 +747,15 @@
       : h('div', { className: 'kode-bot-advanced' },
         h('p', { className: 'kode-secondary' }, kodeT('记忆范围 bot:{id}', { id: bot.id })),
         h('p', { className: 'kode-secondary' }, kodeT('伙伴空间 {home}', { home: bot.home ?? '—' })),
+        previousSessions.length > 0 && h(SelectField, {
+          label: '切换主会话', value: '', disabled: busy,
+          options: [{ value: '', label: '选择已有会话' }, ...previousSessions.map(row => ({ value: row.id, label: row.title }))],
+          onChange: async session => {
+            if (!session) return
+            const result = await run({ action: 'restore_main', id: bot.id, session }, true)
+            if (result?.sessionId) await ui()?.openSession(result.sessionId)
+          },
+        }),
         h('div', { className: 'kode-bot-actions' },
           data.default_bot !== bot.id && h(Button, { disabled: busy, onClick: () => void run({ action: 'set_default', id: bot.id }) }, '设为默认伙伴'),
           h(Button, {

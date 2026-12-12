@@ -1,11 +1,11 @@
   // Kode Account (primary) + DSH native account (secondary) + Multi-Device Switching.
   const KODE_RELAY_STORAGE_KEY = 'kode.accountRelayUrl'
 
-  async function kodeAccountFetch(path, body) {
+  async function kodeAccountFetch(path, body, signal) {
     const init = body !== undefined
       ? { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
       : { credentials: 'same-origin', cache: 'no-store' }
-    const response = await fetch(path, init)
+    const response = await fetch(path, { ...init, signal })
     const value = await parseHostJson(response)
     if (!response.ok) throw Object.assign(new Error(value.error ?? '请求失败，请重试。'), { code: value.code, status: response.status })
     return value
@@ -78,7 +78,10 @@
 
   // Unified node directory: activeDeviceId = null means local ("此设备");
   // non-null selects any other node, whatever transport connects it.
-  let devicesSnapshot = { devices: [], selfDeviceId: '', selfDeviceName: '', activeDeviceId: null, loaded: false, loading: false, error: '' }
+  let devicesSnapshot = { devices: [], selfDeviceId: '', selfDeviceName: '', activeDeviceId: null, loaded: false, loading: false, error: '', sourceErrors: [], sessionState: 'ready', sessions: [] }
+  const directoryRequests = deviceRequests()
+  const sidebarRequests = deviceRequests()
+  const conversationRequests = deviceRequests()
   let devicesPending = null
   const devicesListeners = new Set()
   const devicesStore = {
@@ -119,15 +122,18 @@
     let source = null, closed = false, timer = 0, failures = 0, opened = false
     const connect = () => {
       if (closed) return
-      source = new EventSource(url)
-      source.onopen = () => { failures = 0; opened = true; onOpen?.() }
+      const connection = source = new EventSource(url)
+      const current = () => !closed && source === connection
+      source.onopen = () => { if (!current()) return; failures = 0; opened = true; onOpen?.() }
       source.onmessage = message => {
+        if (!current()) return
         let value = null
         try { value = JSON.parse(message.data) } catch { return }
         if (value && typeof value === 'object') onEvent?.(value)
       }
       source.onerror = () => {
-        source?.close()
+        if (!current()) return
+        connection.close()
         source = null
         failures += 1
         if (!opened && failures >= 3) { closed = true; onFail?.(); return }
@@ -147,46 +153,136 @@
     return device?.cloud_kind === 'account_relay' ? (device.cloud_device_id || device.device_id || '') : ''
   }
 
-  async function refreshAccountDevices() {
-    if (devicesPending) return devicesPending
-    publishDevices({ ...devicesSnapshot, loading: true, error: '' })
-    devicesPending = kodeAccountFetch('/api/kode/nodes')
+  function deviceRequests() {
+    let requestGeneration = 0
+    let controller
+    const cancel = () => { requestGeneration += 1; controller?.abort() }
+    return {
+      cancel,
+      start() {
+        cancel()
+        controller = new AbortController()
+        const generation = requestGeneration
+        const activeController = controller
+        const { signal } = activeController
+        return { signal, abort: () => activeController.abort(), current: () => generation === requestGeneration && !signal.aborted }
+      },
+    }
+  }
+
+  function deviceSourceError(device, errors) {
+    const source = device.cloud_kind === 'sync_server' ? 'worker' : device.cloud_kind
+    if (device.transport === 'ssh' || device.transport === 'direct') return undefined
+    return errors.find(error => error.source === source)
+  }
+
+  function directoryDeviceState(device, snapshot) {
+    const issue = deviceSourceError(device, snapshot.sourceErrors)
+    if (issue) return issue.code === 'auth_expired' ? 'auth_expired' : 'degraded'
+    if (!device.online) return 'offline'
+    if (snapshot.error) return 'error'
+    return 'online'
+  }
+
+  function activeDirectoryDevice(snapshot) {
+    return snapshot.devices.find(device => device.device_id === snapshot.activeDeviceId)
+      ?? { device_id: snapshot.activeDeviceId, name: snapshot.activeDeviceId, online: false }
+  }
+
+  function activeDeviceState(snapshot) {
+    if (!snapshot.activeDeviceId) return 'ready'
+    const state = directoryDeviceState(activeDirectoryDevice(snapshot), snapshot)
+    return state === 'online' ? snapshot.sessionState : state
+  }
+
+  const deviceStateLabel = {
+    ready: '此设备', online: '在线', offline: '离线', switching: '正在切换设备…',
+    syncing: '正在同步会话…', auth_expired: '账号登录已过期', degraded: '设备通道暂不可用', error: '设备请求失败',
+  }
+  function deviceStateDot(state) {
+    const tone = ['ready', 'online'].includes(state) ? 'online' : state === 'offline' ? 'off'
+      : ['switching', 'syncing'].includes(state) ? 'loading' : 'warn'
+    return h('span', { className: `kode-account-dot kode-dot-${tone}`, title: deviceStateLabel[state] })
+  }
+
+  function refreshAccountDevices({ restart = false } = {}) {
+    if (devicesPending && !restart) return devicesPending
+    const request = directoryRequests.start()
+    publishDevices({ ...devicesSnapshot, loading: true })
+    devicesPending = kodeAccountFetch('/api/kode/nodes', undefined, request.signal)
       .then(result => {
-        const nodes = Array.isArray(result?.nodes) ? result.nodes : []
-        const local = nodes.find(n => n.is_local)
-        const list = nodes.filter(n => !n.is_local).map(nodeDevice)
-        const selfId = String(local?.node_id ?? '')
-        const activeStillValid = !devicesSnapshot.activeDeviceId || list.some(d => d.device_id === devicesSnapshot.activeDeviceId)
+        if (!request.current()) return
+        if (!Array.isArray(result?.nodes)) throw new Error('设备目录响应无效')
+        const local = result.nodes.find(n => n.is_local)
+        const sourceErrors = Array.isArray(result.source_errors) ? result.source_errors : []
+        const list = result.nodes.filter(n => !n.is_local).map(nodeDevice)
+        const ids = new Set(list.map(device => device.device_id))
+        for (const device of devicesSnapshot.devices) {
+          // A missing cloud entry means nothing while its source is failing.
+          if (!ids.has(device.device_id) && deviceSourceError({ ...device, transport: 'offline' }, sourceErrors)) {
+            list.push({ ...device, online: false, transport: 'offline' })
+          }
+        }
+        const activeId = devicesSnapshot.activeDeviceId
+        if (activeId && !list.some(device => device.device_id === activeId)) {
+          remoteSessionMemory.delete(activeId)
+          selectAccountDevice(null, { refresh: false })
+        }
         publishDevices({
-          devices: list,
-          selfDeviceId: selfId,
-          selfDeviceName: String(local?.display_name ?? ''),
-          activeDeviceId: activeStillValid ? devicesSnapshot.activeDeviceId : null,
-          loaded: true,
-          loading: false,
-          error: '',
+          ...devicesSnapshot, devices: list, sourceErrors,
+          selfDeviceId: String(local?.node_id ?? ''), selfDeviceName: String(local?.display_name ?? ''),
+          loaded: true, loading: false, error: '',
         })
         return list
       })
       .catch(error => {
-        publishDevices({ ...devicesSnapshot, loaded: true, loading: false, error: error.message })
-        return []
+        if (request.current()) publishDevices({ ...devicesSnapshot, loaded: true, loading: false, error: error.message })
       })
-      .finally(() => { devicesPending = null })
+      .finally(() => { if (request.current()) devicesPending = null })
     return devicesPending
   }
-  function selectAccountDevice(deviceId) {
+
+  function selectAccountDevice(deviceId, { refresh = true } = {}) {
     const nextId = deviceId && deviceId !== devicesSnapshot.selfDeviceId ? deviceId : null
-    if (devicesSnapshot.activeDeviceId === nextId) {
-      if (nextId) closeKodePanel?.()
-      return
+    const previousId = devicesSnapshot.activeDeviceId
+    if (previousId === nextId) return
+    sidebarRequests.cancel()
+    conversationRequests.cancel()
+    if (nextId) {
+      if (!previousId) localSharedTarget = sharedTarget
+      closeKodePanel?.()
     }
-    publishDevices({ ...devicesSnapshot, activeDeviceId: nextId })
-    if (sharedTarget?.kind === 'remote-device' && sharedTarget.device?.device_id !== nextId) {
-      showShared(null)
-    }
-    if (nextId) closeKodePanel?.()
+    showShared(nextId ? null : localSharedTarget)
+    publishDevices({ ...devicesSnapshot, activeDeviceId: nextId, sessions: [], sessionError: '', sessionState: nextId ? 'switching' : 'ready' })
+    if (refresh) void refreshAccountDevices({ restart: true })
   }
+
+  async function loadRemoteSessions(device) {
+    const id = device.device_id
+    const isActive = () => devicesSnapshot.activeDeviceId === id
+    if (!isActive() || directoryDeviceState(activeDirectoryDevice(devicesSnapshot), devicesSnapshot) !== 'online') return
+    const request = sidebarRequests.start()
+    const current = () => isActive() && request.current()
+      && directoryDeviceState(activeDirectoryDevice(devicesSnapshot), devicesSnapshot) === 'online'
+    if (devicesSnapshot.sessionState !== 'online') {
+      publishDevices({ ...devicesSnapshot, sessionState: 'syncing', sessionError: '' })
+    }
+    try {
+      const result = await kodeAccountFetch(nodeApiPath(device), undefined, request.signal)
+      if (!current()) return
+      if (!Array.isArray(result?.sessions)) throw new Error('远端会话目录响应无效')
+      const sessions = result.sessions
+      const remembered = remoteSessionMemory.get(id)
+      const selection = sessions.find(session => session.id === remembered)
+      if (remembered !== undefined && !selection) remoteSessionMemory.delete(id)
+      publishDevices({ ...devicesSnapshot, sessions, sessionState: 'online', sessionError: '' })
+      if (selection && !sharedTarget) openRemoteDeviceSession(id, selection.id)
+      else if (!selection && sharedTarget?.deviceId === id) showShared(null)
+    } catch (error) {
+      if (current()) publishDevices({ ...devicesSnapshot, sessionState: error.status === 401 || error.code === 'auth_expired' ? 'auth_expired' : 'error', sessionError: error.message })
+    }
+  }
+
   // The directory is transport-independent: poll it whether or not a Kode
   // account is signed in, so SSH/direct/hub/sync-server nodes stay switchable.
   function useAccountDevices() {
@@ -737,8 +833,9 @@
   }
 
   function SidebarSessionActions({ children, wide = true }) {
-    return h('div', { className: 'kode-sidebar-session-actions', 'data-collapsed': !wide },
-      h(DeviceSwitcherBar, { wide }), children)
+    const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
+    return h('div', { className: 'kode-sidebar-session-actions', 'data-collapsed': !wide, 'data-device-scope': snap.activeDeviceId ? 'remote' : 'local' },
+      h(DeviceSwitcherBar, { wide }), !snap.activeDeviceId && children)
   }
 
   // Which connection a node uses; preferred_transport wins, transports is the
@@ -760,11 +857,12 @@
     const devicesSnap = useAccountDevices()
     const [open, setOpen] = useState(false)
     const otherDevices = devicesSnap.devices.filter(d => d.device_id !== devicesSnap.selfDeviceId)
-    const activeRemote = devicesSnap.activeDeviceId
-      ? devicesSnap.devices.find(d => d.device_id === devicesSnap.activeDeviceId) ?? { device_id: devicesSnap.activeDeviceId, name: devicesSnap.activeDeviceId, online: false }
-      : null
+    const activeRemote = devicesSnap.activeDeviceId ? activeDirectoryDevice(devicesSnap) : null
+    const state = activeDeviceState(devicesSnap)
+    const directoryErrors = [devicesSnap.error, ...devicesSnap.sourceErrors.map(error =>
+      `${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务')} · ${kodeT(deviceStateLabel[error.code] || deviceStateLabel.degraded)}`)].filter(Boolean)
 
-    if (otherDevices.length === 0 && !activeRemote) return null
+    if (!otherDevices.length && !activeRemote && !directoryErrors.length) return null
 
     const selfName = devicesSnap.selfDeviceName
     const localLabel = selfName ? kodeT('此设备 · {name}', { name: selfName }) : kodeT('此设备')
@@ -776,9 +874,10 @@
         label: h('span', { className: 'kode-device-switcher-item' },
           h('span', null, d.online ? d.name || d.device_id : kodeT('{name}（离线）', { name: d.name || d.device_id })),
           h('span', { className: 'kode-device-transport-tag' }, nodeTransportLabel(d))),
-        icon: h('span', { className: `kode-account-dot kode-dot-${d.online ? 'online' : 'off'}` }),
-        disabled: !d.online,
+        icon: deviceStateDot(d.device_id === devicesSnap.activeDeviceId ? state : directoryDeviceState(d, devicesSnap)),
+        disabled: !d.online && d.device_id !== devicesSnap.activeDeviceId,
       })),
+      ...directoryErrors.map((label, index) => ({ id: `__directory_error_${index}`, label, disabled: true })),
     ]
 
     return h('div', { className: 'kode-device-switcher', 'data-remote': Boolean(activeRemote), 'data-collapsed': !wide },
@@ -794,21 +893,26 @@
         onClose: () => setOpen(false),
         onSelect: id => {
           setOpen(false)
-          if (id === '__refresh__') { void refreshAccountDevices(); return }
-          if (id === '__manage__') { openKodeSettings?.('account'); return }
+          if (id === '__refresh__') { void refreshAccountDevices({ restart: true }); return }
+          if (id === '__manage__') {
+            if (activeRemote) setDeviceAccountOpen(true)
+            else openKodeSettings?.('account')
+            return
+          }
           selectAccountDevice(id === '__local__' ? null : id)
         },
         anchor: h('button', {
           type: 'button',
           className: 'kode-device-switcher-btn',
           title: activeRemote ? kodeT('正在查看远端设备：{name}', { name: activeRemote.name }) : kodeT('切换其他节点与设备'),
-          'aria-label': kodeT('切换设备，当前：{name}', { name: label }),
+          'aria-label': [label, activeRemote && nodeTransportLabel(activeRemote), kodeT(deviceStateLabel[state])].filter(Boolean).join(' · '),
           'aria-haspopup': 'menu',
           'aria-expanded': open,
           onClick: () => setOpen(v => !v),
         },
-          h('span', { className: `kode-account-dot kode-dot-${activeRemote ? (activeRemote.online ? 'online' : 'off') : 'online'}` }),
+          deviceStateDot(state),
           wide && h('span', { className: 'kode-device-switcher-label' }, label),
+          activeRemote && h('span', { className: 'kode-device-transport-tag' }, nodeTransportLabel(activeRemote)),
           wide && h(IconChevronDownOutlineRegular, { size: 12 }),
         ),
       }),
@@ -839,47 +943,27 @@
 
   // Sidebar browser for a selected remote Kode account desktop.
   function RemoteDeviceSidebar({ device, wide = true }) {
-    const [sessions, setSessions] = useState([])
-    const [loading, setLoading] = useState(true)
-    const [error, setError] = useState('')
+    const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
+    const { sessions, sessionError: error } = snap
+    const state = activeDeviceState(snap)
+    const available = directoryDeviceState(device, snap) === 'online'
     const activeTarget = useSyncExternalStore(sharedStore.subscribe, sharedStore.getSnapshot)
     const library = useAvatarLibrary(sessions.some(s => Boolean(s.avatar_id || s.banner)))
 
-    const load = useCallback(async () => {
-      try {
-        const res = await kodeAccountFetch(nodeApiPath(device))
-        const list = Array.isArray(res?.sessions) ? res.sessions : []
-        setSessions(list)
-        const current = sharedStore.getSnapshot()
-        if (current?.kind === 'remote-device' && current.device?.device_id === device.device_id) {
-          const fresh = list.find(s => s.id === current.session?.id)
-          if (fresh && (
-            fresh.status !== current.session.status
-            || fresh.title !== current.session.title
-            || fresh.model !== current.session.model
-            || fresh.cwd !== current.session.cwd
-            || fresh.bot_name !== current.session.bot_name
-            || fresh.avatar_id !== current.session.avatar_id
-            || fresh.banner !== current.session.banner
-            || subagentTreeSignature(fresh, list) !== subagentTreeSignature(current.session, current.sessions)
-          )) {
-            showShared({ ...current, session: fresh, sessions: list })
-          }
-        }
-        setError('')
-      } catch (err) {
-        setError(err.message)
-      } finally {
-        setLoading(false)
-      }
-    }, [device.device_id])
-
     useEffect(() => {
-      setLoading(true)
+      if (!available) return
+      let stopped = false, timer
+      const load = async () => {
+        if (!document.hidden) await loadRemoteSessions(device)
+        if (!stopped) timer = setTimeout(load, 5000)
+      }
       void load()
-      const timer = setInterval(() => { if (!document.hidden) void load() }, 5000)
-      return () => clearInterval(timer)
-    }, [load])
+      return () => {
+        stopped = true
+        clearTimeout(timer)
+        if (devicesSnapshot.activeDeviceId === device.device_id) sidebarRequests.cancel()
+      }
+    }, [device.device_id, available])
 
     const botGroups = useMemo(() => {
       const byBot = new Map()
@@ -908,14 +992,14 @@
 
     const openRemoteSession = session => {
       closeKodePanel?.()
-      showShared({ kind: 'remote-device', device, session, sessions, host: `device:${device.device_id}` })
+      openRemoteDeviceSession(device.device_id, session.id)
     }
 
     if (!wide) {
-      return h('div', { className: 'kode-remote-sidebar-compact' },
+      return h('div', { className: 'kode-remote-sidebar-compact', 'data-device-scope': 'remote' },
         h(Button, { size: 'sm', variant: 'outline', title: '返回此设备', onClick: () => selectAccountDevice(null) }, '←'),
         ...sessions.slice(0, 12).map(s => {
-          const selected = activeTarget?.kind === 'remote-device' && activeTarget.device.device_id === device.device_id && activeTarget.session.id === s.id
+          const selected = activeTarget?.kind === 'remote-device' && activeTarget.deviceId === device.device_id && activeTarget.sessionId === s.id
           const label = s.bot_name || s.title || s.backend_key
           return h('button', {
             key: s.id,
@@ -928,24 +1012,23 @@
       )
     }
 
-    return h('div', { className: 'kode-remote-device-sidebar' },
+    return h('div', { className: 'kode-remote-device-sidebar', 'data-device-scope': 'remote' },
       h('div', { className: 'kode-remote-device-banner' },
         h('div', { className: 'kode-remote-device-banner-title' },
-          h('span', { className: `kode-account-dot kode-dot-${device.online ? 'online' : 'off'}` }),
+          deviceStateDot(state),
           h('strong', null, device.name || device.device_id),
         ),
         h('div', { className: 'kode-remote-device-banner-actions' },
-          h(Button, { size: 'sm', variant: 'outline', onClick: () => void load() }, '刷新'),
+          h(Button, { size: 'sm', variant: 'outline', onClick: () => void retryRemoteDevice() }, '重试'),
           h(Button, { size: 'sm', variant: 'outline', onClick: () => selectAccountDevice(null) }, '返回此设备'),
         ),
       ),
       error && h(Failure, { text: error }),
-      loading && sessions.length === 0 && h('p', { className: 'kode-config-note kode-remote-empty' }, '正在读取远端设备会话…'),
-      !loading && !error && sessions.length === 0 && h('p', { className: 'kode-config-note kode-remote-empty' }, device.online ? '该设备暂无活跃会话。' : '该设备当前离线。'),
+      h('p', { className: 'kode-config-note kode-remote-empty', role: 'status' }, state === 'online' && !sessions.length ? '该设备暂无活跃会话。' : deviceStateLabel[state]),
       botGroups.length > 0 && h('div', { className: 'kode-remote-group' },
         h('div', { className: 'kode-remote-group-head' }, '伙伴', h('span', null, botGroups.length)),
         ...botGroups.map(({ primary: s, sessions: list }) => {
-          const selected = activeTarget?.kind === 'remote-device' && activeTarget.device.device_id === device.device_id && list.some(r => r.id === activeTarget.session.id)
+          const selected = activeTarget?.kind === 'remote-device' && activeTarget.deviceId === device.device_id && list.some(r => r.id === activeTarget.sessionId)
           const busy = list.some(r => r.status === 'busy')
           return h('button', {
             key: s.id, type: 'button',
@@ -969,7 +1052,7 @@
           h('span', null, group.items.length),
         ),
         ...group.items.map(s => {
-          const selected = activeTarget?.kind === 'remote-device' && activeTarget.device.device_id === device.device_id && activeTarget.session.id === s.id
+          const selected = activeTarget?.kind === 'remote-device' && activeTarget.deviceId === device.device_id && activeTarget.sessionId === s.id
           return h('button', {
             key: s.id, type: 'button',
             className: `kode-remote-session-row${selected ? ' is-active' : ''}`,
@@ -987,21 +1070,43 @@
     )
   }
 
-  function RemoteDeviceEmptyState({ device }) {
+  async function retryRemoteDevice() {
+    const id = devicesSnapshot.activeDeviceId
+    const result = await refreshAccountDevices({ restart: true })
+    if (id && result && devicesSnapshot.activeDeviceId === id) await loadRemoteSessions(activeDirectoryDevice(devicesSnapshot))
+  }
+
+  let deviceAccountOpen = false
+  const deviceAccountListeners = new Set()
+  const deviceAccountStore = {
+    subscribe: fn => { deviceAccountListeners.add(fn); return () => deviceAccountListeners.delete(fn) },
+    getSnapshot: () => deviceAccountOpen,
+  }
+  function setDeviceAccountOpen(open) {
+    deviceAccountOpen = open
+    for (const notify of deviceAccountListeners) notify()
+  }
+
+  function DeviceAccountModal() {
+    const open = useSyncExternalStore(deviceAccountStore.subscribe, deviceAccountStore.getSnapshot)
+    return open ? h(Modal, { open, title: '账号与设备设置', closeLabel: '关闭', onClose: () => setDeviceAccountOpen(false) }, h(AccountSettingsBody)) : null
+  }
+
+  function RemoteDeviceRecovery() {
+    return h('div', { className: 'kode-secondary-actions' },
+      h(Button, { size: 'sm', variant: 'outline', onClick: () => void retryRemoteDevice() }, '重试'),
+      h(Button, { size: 'sm', variant: 'outline', onClick: () => setDeviceAccountOpen(true) }, '账号与设备设置'),
+      h(Button, { size: 'sm', variant: 'outline', onClick: () => selectAccountDevice(null) }, '切回此设备'))
+  }
+
+  function RemoteDeviceEmptyState({ device, state }) {
     return h('section', { className: 'kode-remote-empty-stage', 'aria-label': device.name || device.device_id },
       h('div', { className: 'kode-remote-empty-card' },
         h('div', { className: 'kode-remote-device-banner-title' },
-          h('span', { className: `kode-account-dot kode-dot-${device.online ? 'online' : 'off'}` }),
-          h('strong', null, kodeT('正在查看远端设备：{name}', { name: device.name || device.device_id })),
-        ),
-        h('p', { className: 'kode-config-note' }, device.online
-          ? '请从左侧边栏选择该设备上的伙伴或工作区会话，即可实时查看历史并继续对话。'
-          : '该设备当前离线，上线后即可在左侧查看其活跃会话。'),
-        h('div', { className: 'kode-secondary-actions' },
-          h(Button, { size: 'sm', variant: 'outline', onClick: () => void refreshAccountDevices() }, '刷新设备状态'),
-          h(Button, { size: 'sm', variant: 'primary', onClick: () => selectAccountDevice(null) }, '切回此设备'),
-        ),
-      ),
-    )
+          deviceStateDot(state),
+          h('strong', null, kodeT('正在查看远端设备：{name}', { name: device.name || device.device_id }))),
+        h('p', { className: 'kode-config-note', role: 'status' }, state === 'online'
+          ? '请从左侧边栏选择该设备上的伙伴或工作区会话。'
+          : deviceStateLabel[state]),
+        h(RemoteDeviceRecovery)))
   }
-

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
+import { BackendClient } from '../src/backend-client.js'
 import { registerNodesApi } from '../src/nodes-api.js'
 
 function fixture(responder) {
@@ -47,10 +48,12 @@ test('only host owners can list and use nodes', async () => {
 })
 
 test('node listing proxies the unified directory', async () => {
-  const f = fixture(() => ({ nodes: [{ node_id: 'local', is_local: true }, { node_id: 'dev-box', is_local: false, online: true }] }))
+  const source_errors = [{ source: 'worker', code: 'timeout', message: 'Node directory request timed out' }]
+  const f = fixture(() => ({ nodes: [{ node_id: 'local', is_local: true }, { node_id: 'dev-box', is_local: false, online: true }], source_errors }))
   const list = await f.request('/api/kode/nodes')
   assert.equal(list.status, 200)
   assert.equal(list.payload.nodes.length, 2)
+  assert.deepEqual(list.payload.source_errors, source_errors)
   assert.deepEqual(f.calls, [{ path: '/api/v1/nodes', body: undefined }])
   assert.equal((await f.request('/api/kode/nodes', { method: 'POST', body: {} })).status, 405)
 })
@@ -109,11 +112,31 @@ test('unknown query parameters are dropped, not forwarded to the backend', async
 })
 
 test('a legacy backend 404 becomes an update-required 503', async () => {
-  const f = fixture(() => { throw Object.assign(new Error('missing'), { status: 404 }) })
+  const backend = new BackendClient('https://bridge.example', 'test-token', {
+    fetch: async () => new Response(null, { status: 404 }),
+  })
+  const f = fixture(path => backend.call(path))
   const listing = await f.request('/api/kode/nodes')
   assert.equal(listing.status, 503)
   assert.equal(listing.payload.code, 'KODE_SERVICE_UPDATE_REQUIRED')
   assert.equal(f.calls[0].path, '/api/v1/nodes')
+})
+
+test('node and session errors retain their upstream status and message', async () => {
+  for (const [status, body, payload] of [
+    [404, 'unknown node', { error: 'unknown node' }],
+    [404, '{"error":"not_found","detail":"session 7"}', { code: 'not_found', error: 'session 7' }],
+    [404, '{"code":"session_not_found","error":"session already closed"}', { code: 'session_not_found', error: 'session already closed' }],
+    [503, 'node has no available session transport', { error: 'node has no available session transport' }],
+  ]) {
+    const backend = new BackendClient('https://bridge.example', 'test-token', {
+      fetch: async () => new Response(body, { status }),
+    })
+    const f = fixture(path => backend.call(path))
+    const result = await f.request('/api/kode/nodes/dev-box/sessions/7')
+    assert.equal(result.status, status)
+    assert.deepEqual(result.payload, payload)
+  }
 })
 
 test('a node session stream is piped as server-sent events, never buffered as JSON', async () => {

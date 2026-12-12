@@ -22,6 +22,42 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "正在切换设备…": {
+      "en": "Switching devices…"
+    },
+    "正在同步会话…": {
+      "en": "Syncing sessions…"
+    },
+    "账号登录已过期": {
+      "en": "Account sign-in expired"
+    },
+    "设备通道暂不可用": {
+      "en": "Device connection unavailable"
+    },
+    "设备请求失败": {
+      "en": "Device request failed"
+    },
+    "设备目录响应无效": {
+      "en": "Invalid device directory response"
+    },
+    "远端会话目录响应无效": {
+      "en": "Invalid remote session directory response"
+    },
+    "账号与设备设置": {
+      "en": "Account and device settings"
+    },
+    "请从左侧边栏选择该设备上的伙伴或工作区会话。": {
+      "en": "Select a companion or workspace session on this device from the sidebar."
+    },
+    "切换主会话": {
+      "en": "Switch main session"
+    },
+    "选择已有会话": {
+      "en": "Choose an existing session"
+    },
+    "远端会话当前不可操作": {
+      "en": "This remote session is currently read-only"
+    },
     "取消": {
       "en": "Cancel",
       "ja": "キャンセル",

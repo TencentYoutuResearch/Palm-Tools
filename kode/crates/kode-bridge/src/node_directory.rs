@@ -134,7 +134,44 @@ fn target<'a>(
     ));
     nodes.last_mut().unwrap()
 }
-pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec<ResolvedNode> {
+#[derive(Serialize)]
+struct SourceError {
+    source: &'static str,
+    code: &'static str,
+    message: &'static str,
+}
+
+async fn fetch_directory(
+    enabled: bool,
+    source: &'static str,
+    array_key: &str,
+    request: impl std::future::Future<Output = Result<Value, String>>,
+) -> Result<Option<Value>, SourceError> {
+    if !enabled {
+        return Ok(None);
+    }
+    let (code, message) = match tokio::time::timeout(Duration::from_secs(3), request).await {
+        Ok(Ok(value)) if value[array_key].is_array() => return Ok(Some(value)),
+        Ok(Err(error))
+            if error.starts_with("account relay returned 401 ")
+                || error.starts_with("cloud sync server returned 401 ") =>
+        {
+            ("auth_expired", "Node directory authentication was rejected")
+        }
+        Err(_) => ("timeout", "Node directory request timed out"),
+        _ => ("unavailable", "Node directory is unavailable"),
+    };
+    Err(SourceError { source, code, message })
+}
+
+async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec<ResolvedNode> {
+    collect_directory(ctx, hub).await.0
+}
+
+async fn collect_directory(
+    ctx: &Arc<Ctx>,
+    hub: Option<&Arc<Hub>>,
+) -> (Vec<ResolvedNode>, Vec<SourceError>) {
     let cloud = CloudSyncManager::new(ctx.clone());
     let id = hub
         .map(|h| h.node_id().to_owned())
@@ -232,49 +269,25 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
     // server is active. Give each lookup its own 3s budget and run both at
     // once so a slow relay cannot hide the Workers (or vice versa).
     let (relay_signed_in, self_hosted_active) = cloud_directory_sources(&status);
-    let relay_devices = async {
-        if !relay_signed_in {
-            return None;
-        }
-        match tokio::time::timeout(
-            Duration::from_secs(3),
-            remote_devices::call(&cloud, remote_devices::Request::Devices),
-        )
-        .await
-        {
-            Ok(Ok(v)) => Some(v),
-            _ => None,
-        }
-    };
-    let workers = async {
-        if !self_hosted_active {
-            return None;
-        }
-        match tokio::time::timeout(Duration::from_secs(3), cloud.list_workers()).await {
-            Ok(Ok(v)) => Some(v),
-            _ => None,
-        }
-    };
-    let (relay_devices, workers) = tokio::join!(relay_devices, workers);
-    if let Some(v) = relay_devices {
-        merge_cloud_nodes(
-            &mut nodes,
-            &status,
+    let (relay_devices, workers) = tokio::join!(
+        fetch_directory(
+            relay_signed_in,
             "account_relay",
             "devices",
-            "device_id",
-            &v,
-        );
-    }
-    if let Some(v) = workers {
-        merge_cloud_nodes(
-            &mut nodes,
-            &status,
-            "sync_server",
-            "workers",
-            "worker_id",
-            &v,
-        );
+            remote_devices::call(&cloud, remote_devices::Request::Devices),
+        ),
+        fetch_directory(self_hosted_active, "worker", "workers", cloud.list_workers()),
+    );
+    let mut source_errors = Vec::new();
+    for (result, kind, key, id_key) in [
+        (relay_devices, "account_relay", "devices", "device_id"),
+        (workers, "sync_server", "workers", "worker_id"),
+    ] {
+        match result {
+            Ok(Some(value)) => merge_cloud_nodes(&mut nodes, &status, kind, key, id_key, &value),
+            Ok(None) => {}
+            Err(error) => source_errors.push(error),
+        }
     }
     // Cloud routes are announced by the device itself; fold them onto the cloud
     // node so a device id and its messaging node id resolve to one entry.
@@ -308,7 +321,7 @@ pub(crate) async fn collect_nodes(ctx: &Arc<Ctx>, hub: Option<&Arc<Hub>>) -> Vec
         n.info.online = transport != "offline";
         n.info.preferred_transport = transport.into();
     }
-    nodes
+    (nodes, source_errors)
 }
 /// Which cloud directories to query. Relay devices only need a saved account
 /// session; Workers are exposed only by the active self-hosted backend.
@@ -946,7 +959,9 @@ async fn directory(ctx: &Arc<Ctx>) -> Vec<ResolvedNode> {
 }
 async fn list(Extension(ctx): Extension<Arc<Ctx>>) -> Json<Value> {
     let hub = ctx.node_hub.lock().upgrade();
-    Json(json!({"nodes":list_public_nodes(&ctx, hub.as_ref()).await}))
+    let (nodes, source_errors) = collect_directory(&ctx, hub.as_ref()).await;
+    let nodes: Vec<_> = nodes.into_iter().map(|node| node.info).collect();
+    Json(json!({"nodes": nodes, "source_errors": source_errors}))
 }
 type Error = (StatusCode, String);
 fn degraded_inventory_for_cloud(id: &str) -> Value {
