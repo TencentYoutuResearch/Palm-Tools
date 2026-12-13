@@ -88,6 +88,7 @@ const INITIAL_INPUT_TIMEOUT: Duration = Duration::from_secs(90);
 pub struct Gateway {
     pub(super) store: store::Store,
     latest: tokio::sync::watch::Sender<u64>,
+    approval_gate: parking_lot::Mutex<()>,
     stop_tx: tokio::sync::watch::Sender<bool>,
     stopped: AtomicBool,
     wake: tokio::sync::Notify,
@@ -117,6 +118,7 @@ impl Gateway {
         Self {
             store,
             latest,
+            approval_gate: Default::default(),
             stop_tx,
             stopped: AtomicBool::new(false),
             wake: Default::default(),

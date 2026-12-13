@@ -539,6 +539,8 @@
     const canOperate = state === 'online'
     const canRead = canOperate || state === 'error'
     const [preview, setPreview] = useState(null)
+    const composer = useRef(null)
+    const previewIntent = useRef(0)
     const draftKey = `remote:${device.device_id}:${session.id}`
     const [events, setEvents] = useState([])
     const [draft, setDraft] = useState(() => sharedDrafts.get(draftKey) ?? '')
@@ -694,7 +696,7 @@
         return h('div', { className: 'kode-remote-assistant-row', key: row.key },
           ...row.sections.map((section, index) => h(InternalDisclosure, { key: `section:${index}`, section })),
           row.text && h('div', { className: 'kode-remote-assistant-body' },
-            h(MarkdownText, { text: row.text, labels: markdownLabels }),
+            h(RemoteMediaMarkdown, { text: row.text, streaming: !canOperate || row.event.payload?.streaming === true, file: previewScope, preview: showPreview, addReference }),
           ),
         )
       }
@@ -729,7 +731,19 @@
     }
 
     const previewDevice = relayDeviceId(device)
-    const previewFile = raw => {
+    const previewScope = { node: device, device: previewDevice, sessionId: session.id }
+    const addReference = file => {
+      if (!composer.current || composer.current.disabled) return
+      const text = appendMediaReference(composer.current.value, file)
+      setDraft(text)
+      sharedDrafts.set(draftKey, text)
+      setPreview(null)
+      requestAnimationFrame(() => composer.current?.focus())
+    }
+    const showPreview = file => {
+      if (canOperate) setPreview({ ...previewScope, ...file, navigate: showPreview, addReference })
+    }
+    const previewFile = async raw => {
       let path = raw
       if (/^file:\/\//i.test(raw)) {
         try {
@@ -738,14 +752,19 @@
           path = decodeURIComponent(uri.pathname).replace(/^\/([A-Za-z]:\/)/, '$1')
         } catch { return }
       }
-      if (canOperate) setPreview({ path, node: device, device: previewDevice, sessionId: session.id })
+      if (!canOperate || /^[a-z][\w+.-]*:\/\//i.test(path)) return
+      const intent = ++previewIntent.current
+      const file = { ...previewScope, path }
+      const info = await probeMediaReference(file)
+      if (intent === previewIntent.current) showPreview({ ...file, kind: info?.kind })
     }
     const renderRow = row => {
       const body = renderRowBody(row)
       const images = previewDevice ? row.event.payload?.images : null
-      const videos = canOperate ? row.attachments?.filter(att => att.kind === 'video' && att.path).map(att => ({
+      const videos = canOperate ? row.attachments?.filter(att => att.path).map(att => ({
         ...att, src: conversationMediaSource({ node: device, sessionId: session.id, path: att.path }),
         open: () => previewFile(att.path),
+        trigger: remoteMediaTrigger({ ...previewScope, ...att }, () => previewFile(att.path), addReference),
       })) : []
       return images?.length || videos?.length ? h('div', { key: row.key }, body,
         images?.length ? h(SessionImages, { images, deviceId: previewDevice }) : null,
@@ -767,8 +786,8 @@
         ),
       ),
       !canOperate && h(RemoteDeviceRecovery),
-      preview && canOperate && h(Modal, { open: true, title: '文件预览', closeLabel: '关闭', onClose: () => setPreview(null) },
-        h(ConversationFilePreview, { key: preview.path, file: preview })),
+      preview && canOperate && h(Modal, { open: true, title: '文件预览', closeLabel: '关闭', onClose: () => { previewIntent.current++; setPreview(null) } },
+        h(preview.kind === 'directory' ? ConversationDirectoryPreview : ConversationFilePreview, { key: preview.path, file: preview })),
       h(MarkdownDelegateProvider, { openFile: previewFile }, h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' },
         h('div', { className: 'kode-remote-chat-column' },
           !transcript.length && h('p', { className: 'kode-config-note kode-remote-waiting' }, '等待远端会话消息…'),
@@ -796,6 +815,7 @@
         h('div', { className: 'kode-remote-composer-card' },
           h(Failure, { text: error }),
           h('textarea', {
+            ref: composer,
             className: 'kode-remote-composer-input',
             'aria-label': `发送到 ${device.name || device.device_id}`,
             value: draft,

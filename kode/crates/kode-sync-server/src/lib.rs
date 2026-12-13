@@ -549,6 +549,10 @@ pub fn build_router(state: ServerState) -> Router {
         )
         .route("/api/v1/sessions/:id/file-preview", get(mobile_setup::file_preview))
         .route("/api/v1/sessions/:id/media", get(mobile_setup::media))
+        .route("/api/v1/sessions/:id/fs-download", get(mobile_setup::media))
+        .route("/api/v1/sessions/:id/fs-archive", get(mobile_setup::media))
+        .route("/api/v1/sessions/:id/fs-stat", get(mobile_setup::file_preview))
+        .route("/api/v1/sessions/:id/fs-list", get(mobile_setup::file_preview))
         .route("/api/v1/images/:id", get(mobile_setup::image))
         .route(
             "/api/v1/attachments",

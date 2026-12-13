@@ -1231,3 +1231,55 @@ async fn status_still_counts_untracked_files_as_dirty() {
     assert_eq!(dirty["cleanable"], false, "{dirty}");
     assert_eq!(dirty["orphan_attention"], true, "{dirty}");
 }
+
+#[tokio::test]
+async fn dsh_worktree_cleanup_follows_runtime_activity() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let owner = "dsh-worker";
+    let created = create(&f.hub, CreateInput {
+        repo_path: key(&repo),
+        branch: Some("feat/worker".into()),
+        owner_session_id: Some(owner.into()),
+        ..Default::default()
+    }).unwrap();
+    let path = PathBuf::from(created["path"].as_str().unwrap());
+    write(&path, "README.md", "synced work\n");
+    commit_all(&path, "worker change");
+    sh(&repo, &["merge", "-q", "--ff-only", "feat/worker"]);
+    f.hub.store.register(crate::messaging::model::RegisterRequest {
+        session_id: owner.into(), title: "Worker".into(), runtime: "dsh".into(), owner_token: None,
+    }).unwrap();
+    let publish = |status| {
+        let publication = serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": "worktree-test",
+            "sessions": [{"session_id": "runtime-worker", "events": [],
+                "dto": {"status": status, "cwd": key(&path), "native_thread_id": owner}}]
+        })).unwrap();
+        f._ctx.runtimes.publish(&f._ctx, publication).unwrap();
+    };
+    let clean = || cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&path)), ..Default::default() }).unwrap();
+    publish("busy");
+    assert_eq!(f.worktree(&repo, &path)["session_online"], true);
+    assert_eq!(f.worktree(&repo, &path)["cleanable"], false);
+    assert_eq!(clean()["skipped"][0]["reason"], "session_online");
+    publish("idle");
+    assert_eq!(f.worktree(&repo, &path)["session_online"], false);
+    assert_eq!(f.worktree(&repo, &path)["cleanable"], true);
+    assert_eq!(clean()["removed"][0]["path"], key(&path).as_str());
+}
+
+#[tokio::test]
+async fn preview_linked_roots_accepts_only_current_managed_checkouts() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let unrelated = f.repo("unrelated");
+    let worktree = f.create(&repo, "feat/preview");
+    assert!(preview_linked_roots(&f.hub, &[unrelated.canonicalize().unwrap()]).is_empty());
+    assert_eq!(
+        preview_linked_roots(&f.hub, &[repo.canonicalize().unwrap()]),
+        vec![worktree.clone()]
+    );
+    sh(&worktree, &["config", "--worktree", "kode.instanceId", "reused"]);
+    assert!(preview_linked_roots(&f.hub, &[repo.canonicalize().unwrap()]).is_empty());
+}

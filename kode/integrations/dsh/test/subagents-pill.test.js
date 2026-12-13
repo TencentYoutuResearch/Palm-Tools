@@ -516,7 +516,7 @@ test('sessionTreeLinks uses the projected main session for stale parent aliases'
   assert.equal(links[0].child, 'child')
 })
 
-test('partner sidebar folds linked descendants and opens a completed helper', async () => {
+test('linked descendants are filtered from the workspace sidebar without a disclosure', async () => {
   const source = await readFile(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
   const scope = vm.createContext({
     h: (type, props, ...children) => ({ type, props, children }),
@@ -524,18 +524,15 @@ test('partner sidebar folds linked descendants and opens a completed helper', as
   })
   const start = source.indexOf('  function botChildSessions(')
   const end = source.indexOf('  function BotsNest(', start)
-  const { botChildSessions, SidebarChildSessions } = vm.runInContext(
-    source.slice(start, end) + '\n({botChildSessions, SidebarChildSessions})', scope)
+  const botChildSessions = vm.runInContext(
+    source.slice(start, end) + '\nbotChildSessions', scope)
   const rows = botChildSessions({ main_session_id: 'main', sessions: [] }, [
     { parent: 'main', child: 'helper', title: 'Completed helper' },
     { parent: 'helper', child: 'nested', title: 'Nested helper' },
     { parent: 'main', child: 'archived', archived: true },
   ])
-  const opened = []
-  const folded = SidebarChildSessions({ rows, openSession: id => opened.push(id) })
-  assert.equal(folded.type, 'details')
-  assert.equal(folded.props.open, undefined)
-  assert.equal(folded.children.length, 3)
-  folded.children[1].props.onClick()
-  assert.deepEqual(opened, ['helper'])
+  assert.deepEqual(Array.from(rows, row => row.id), ['helper', 'nested'])
+  const workspace = await readFile(new URL('../src/agent-client/workspace-sidebar.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(source + workspace, /SidebarChildSessions/)
+  assert.match(workspace, /remoteCss \+ savedCss \+ foldedCss/)
 })

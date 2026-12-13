@@ -776,6 +776,33 @@ fn read_ledger(hub: &Hub) -> Result<(u64, Value)> {
     Ok((revision, value))
 }
 
+/// Preview only current, Kode-managed linked checkouts of an authorized repository.
+pub(crate) fn preview_linked_roots(hub: &Hub, allowed: &[PathBuf]) -> Vec<PathBuf> {
+    let Ok((_, ledger)) = read_ledger(hub) else { return Vec::new() };
+    let Some(rows) = ledger["worktrees"].as_object() else { return Vec::new() };
+    let mut repositories = HashMap::new();
+    rows.iter().filter_map(|(path, row)| {
+        let path = Path::new(path);
+        let primary = Path::new(row["primary_path"].as_str()?);
+        let common = Path::new(row["common_dir"].as_str()?);
+        let instance = row["instance_id"].as_str()?;
+        if !primary.is_absolute() || !common.is_absolute() || !path.is_absolute()
+            || !row["state"].is_null() || path == primary || !allowed.iter().any(|root| kode_core::pty::simplify_windows_path(root) == primary)
+        {
+            return None;
+        }
+        let repo = repositories.entry(primary).or_insert_with(|| Repo::open(primary).ok()).as_ref()?;
+        if repo.common_dir != common || repo.primary_path != primary
+            || !repo.listed.iter().any(|entry| entry.path == path && entry.prunable.is_none())
+            || path.canonicalize().ok().is_none_or(|real| kode_core::pty::simplify_windows_path(&real) != path)
+            || read_config(path, repo.worktree_config).instance_id.as_deref() != Some(instance)
+        {
+            return None;
+        }
+        Some(path.to_path_buf())
+    }).collect()
+}
+
 fn update_ledger<T>(hub: &Hub, change: impl FnOnce(&mut Value) -> T) -> Result<T> {
     let _gate = LEDGER_GATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (revision, mut value) = read_ledger(hub)?;
@@ -1025,25 +1052,39 @@ struct Live {
 impl Live {
     fn collect(hub: &Hub) -> Self {
         let mut live = Self::default();
-        if let Ok(sessions) = hub.store.sessions() {
-            live.ids.extend(sessions.into_iter().filter(|s| s.online).map(|s| s.address.session_id));
-        }
-        let Some(ctx) = hub.ctx.upgrade() else { return live };
-        for snapshot in ctx.runtimes.snapshots() {
+        let ctx = hub.ctx.upgrade();
+        let mut inactive_dsh_ids = HashSet::new();
+        for snapshot in ctx.iter().flat_map(|ctx| ctx.runtimes.snapshots()) {
             let dto = &snapshot["dto"];
-            if dto["status"] == "exited" {
+            let inactive_dsh = dto["runtime"] == "dsh"
+                && (dto["runtime_online"] == false
+                    || matches!(dto["status"].as_str(), Some("idle" | "exited")));
+            let ids = if inactive_dsh {
+                &mut inactive_dsh_ids
+            } else if dto["status"] == "exited" {
                 continue;
-            }
+            } else {
+                &mut live.ids
+            };
             if let Some(id) = snapshot["local_id"].as_u64() {
-                live.ids.insert(format!("kode:runtime:gui:{id}"));
+                ids.insert(format!("kode:runtime:gui:{id}"));
             }
             for field in ["runtime_session_id", "session_uuid", "native_thread_id"] {
-                live.ids.extend(dto[field].as_str().filter(|v| !v.is_empty()).map(str::to_owned));
+                ids.extend(dto[field].as_str().filter(|v| !v.is_empty()).map(str::to_owned));
+            }
+            if inactive_dsh {
+                continue;
             }
             if let Some(cwd) = dto["execution_cwd"].as_str().or_else(|| dto["cwd"].as_str()).filter(|v| !v.is_empty()) {
                 live.cwds.push(normal(Path::new(cwd)));
             }
         }
+        if let Ok(sessions) = hub.store.sessions() {
+            live.ids.extend(sessions.into_iter()
+                .filter(|s| s.online && (s.runtime != "dsh" || !inactive_dsh_ids.contains(&s.address.session_id)))
+                .map(|s| s.address.session_id));
+        }
+        let Some(ctx) = ctx else { return live };
         for session in ctx.sessions.lock().values() {
             if matches!(session.state.status, kode_core::session::state::Status::Exited(_)) {
                 continue;

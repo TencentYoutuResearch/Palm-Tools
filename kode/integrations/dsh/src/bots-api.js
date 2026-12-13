@@ -7,21 +7,32 @@ import { markViewInteractive } from './startup-priority.js'
  * as an ordinary dsh session started with the bot's Agent, persona and
  * permission limit, and records it as the bot's main session.
  */
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { homedir } from 'node:os'
 import { admitHostRequest } from './host-admission.js'
 import { installLocal, installSkillHub, localSkills, removeSkill, repairSkillLinks, skillhub, skillRecord, validSlug } from './bot-skills.js'
 import { BotConnectors, CONNECTOR_CATALOG, MCP_APP_CATALOG, connectorsPrompt } from './bot-connectors.js'
 import { BotVoiceStore, DEFAULT_TONE, TONE_PRESETS, normalizeTone, tonePrompt } from './bot-voice.js'
 import { runWeComTool } from './wecom-bridge.js'
 
+import { BackendDocument } from './backend-state.js'
+import { DEFAULT_WORKTREE_ROOT, expandWorktreeRoot } from './worktree-api.js'
+
 const STORES = new WeakMap()
 
 const BOTS = '/api/v1/messaging/workbench/bots'
 const WATCHES = '/api/v1/messaging/workbench/watches'
 const TASKS = '/api/v1/messaging/workbench/bot-tasks'
-const ROSTER_ACTIONS = ['upsert', 'delete', 'set_default', 'set_root', 'adopt', 'set_quiet_hours']
+const ROSTER_FIELDS = new Map([
+  ['upsert', ['bot']],
+  ['delete', ['id']],
+  ['set_default', ['id']],
+  ['set_root', ['root']],
+  ['adopt', ['session', 'id']],
+  ['set_quiet_hours', ['quiet_hours']],
+])
 // Task board: `task_<action>` is Kode's task action.
 const TASK_ACTIONS = ['task_upsert', 'task_delete', 'task_approve', 'task_reject']
 // 关注 (bot watches): `watch_<action>` is Kode's watch action.
@@ -29,8 +40,13 @@ const WATCH_ACTIONS = ['watch_upsert', 'watch_toggle', 'watch_delete', 'watch_ru
 const TEMPLATES = new URL('../assets/bot-templates.json', import.meta.url)
 const BUILDER_SKILL = new URL('../assets/skills/kode-bot-builder/SKILL.md', import.meta.url)
 // Fields the dsh view adds; the roster stores everything else.
-const VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'workspace', 'home', 'sessions', 'connectors', 'tone', 'tone_note']
-export const storedBot = bot => Object.fromEntries(Object.entries(bot).filter(([key]) => !VIEW_FIELDS.includes(key)))
+// Fields accepted by the Rust Bot record.
+const BOT_FIELDS = [
+  'id', 'name', 'avatar', 'banner', 'persona', 'tagline', 'skills', 'template',
+  'outbound', 'backend_key', 'model', 'permission_ceiling', 'default_cwd',
+  'workspaces', 'main_session', 'policies', 'created_at', 'updated_at',
+]
+export const storedBot = bot => Object.fromEntries(Object.entries(bot).filter(([key]) => BOT_FIELDS.includes(key)))
 let catalog
 function templateCatalog() {
   catalog ??= readFile(TEMPLATES, 'utf8').then(text => JSON.parse(text)).catch(error => { catalog = undefined; throw error })
@@ -62,7 +78,19 @@ export function agentFor(runtime, backendKey) {
  *  in the bot's own folder (generated assets, side tasks) or is one of its
  *  watch runs. Each bot sees only its own. */
 function inside(path, folder) { return Boolean(path && folder) && (path === folder || path.startsWith(`${folder.replace(/\/$/, '')}/`)) }
-export function botsView(roster, { runtime, sessions, archived, workspaces, runs = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS }) {
+export function botsView(roster, { runtime, sessions, archived, workspaces, worktreeRoot, worktreeParents = {}, runs = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS }) {
+  const roots = [DEFAULT_WORKTREE_ROOT, expandWorktreeRoot(worktreeRoot)]
+  const builderPaths = [roster.root, roster.default_root, join(homedir(), '.kode/plugins/bots')]
+    .filter(Boolean).map(root => resolve(root, '.builder'))
+  const candidateWorkspaces = workspaces.filter(row => {
+    if (Object.hasOwn(worktreeParents, row.id)) return false
+    const path = resolve(row.path)
+    if (builderPaths.includes(path)) return false
+    return !roots.some(root => {
+      const child = relative(root, path)
+      return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep))
+    })
+  })
   const live = new Set(sessions.map(row => row.sessionId))
   const rowAliases = row => [
     row.sessionId,
@@ -138,7 +166,7 @@ export function botsView(roster, { runtime, sessions, archived, workspaces, runs
     root: roster.root ?? null,
     default_root: roster.default_root ?? null,
     agents: offered(runtime).map(profile => ({ profile_id: profile.id, name: profile.name, type: profile.type, backend_key: runtime.profiles.sharedState?.desktop_ids?.[profile.id] ?? profile.type })),
-    workspaces: workspaces.map(row => ({ id: row.id, title: row.title, path: row.path })),
+    workspaces: candidateWorkspaces.map(row => ({ id: row.id, title: row.title, path: row.path })),
     templates,
     routines,
     connector_catalog: connectorCatalog,
@@ -371,6 +399,15 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     }).finally(() => { detailsPending = null })
     return detailsPending
   }
+  const workspaceCandidates = async registry => {
+    const workspaces = registry?.list() ?? []
+    if (workspaces.length === 0) return { workspaces }
+    const [settings, index] = await Promise.all([
+      backend.call('/api/v1/messaging/integrations?delegation=false').catch(() => null),
+      new BackendDocument(backend, 'session-index').read().catch(() => null),
+    ])
+    return { workspaces, worktreeRoot: settings?.worktree_root_dir, worktreeParents: index?.worktreeParents }
+  }
   const view = async (roster, { waitForDetails = true } = {}) => {
     const started = performance.now(), trace = firstView
     firstView = false
@@ -387,7 +424,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       runtime: ctx.get('kodeAgents'),
       sessions: snapshot.sessions ?? [],
       archived: new Set(registry?.archivedSessionIds ?? []),
-      workspaces: registry?.list() ?? [],
+      ...await workspaceCandidates(registry),
       runs: snapshot.runs ?? [],
       templates: snapshot.templates ?? [],
       routines: snapshot.routines ?? [],
@@ -455,12 +492,12 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const workspace = join(root, '.builder')
     await mkdir(workspace, { recursive: true })
     if (registry && !(await registry.resolveByPath?.(workspace))) await registry.create?.(workspace, '创建伙伴')
-    const viewData = botsView(roster, { runtime, sessions: [], archived: new Set(), workspaces: registry?.list() ?? [] })
+    const viewData = botsView(roster, { runtime, sessions: [], archived: new Set(), ...await workspaceCandidates(registry) })
     const connectorEnv = await connectorsStore.environment().catch(() => null)
     const task = await builderPrompt({
       agents: viewData.agents,
       avatars: await runtime.appearance?.gallery().catch(() => []) ?? [],
-      workspaces: viewData.workspaces.filter(row => row.path !== workspace),
+      workspaces: viewData.workspaces,
       template,
       routines: await botRoutines().catch(() => []),
       connectors: CONNECTOR_CATALOG,
@@ -567,8 +604,22 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       let body = ''
       for await (const chunk of req) { body += chunk; if (body.length > 64 * 1024) return send(res, 413, { error: 'Request too large' }) }
       const input = JSON.parse(body)
-      if (ROSTER_ACTIONS.includes(input?.action)) {
-        if (input.action === 'upsert' && input.bot && typeof input.bot === 'object') {
+      if (input?.action === 'resolve_workspace_path') {
+        const raw = typeof input.path === 'string' ? input.path.trim() : ''
+        const candidate = raw === '~' || raw.startsWith('~/') ? homedir() + raw.slice(1) : raw
+        if (!isAbsolute(candidate) || /[\u0000-\u001f\u007f-\u009f]/.test(candidate)) {
+          return send(res, 400, { error: 'Workspace must be an absolute path' })
+        }
+        const path = await realpath(candidate).catch(() => null)
+        if (!path || !(await stat(path).catch(() => null))?.isDirectory()) {
+          return send(res, 400, { error: 'Workspace directory unavailable' })
+        }
+        return send(res, 200, { path })
+      }
+      const rosterFields = ROSTER_FIELDS.get(input?.action)
+      if (rosterFields) {
+        if (input.action === 'upsert') {
+          if (!input.bot || typeof input.bot !== 'object' || Array.isArray(input.bot)) throw new Error('bot must be an object')
           const hasVoice = 'tone' in input.bot || 'tone_note' in input.bot
           const voicePatch = hasVoice ? { tone: input.bot.tone, tone_note: input.bot.tone_note } : null
           const beforeIds = !input.bot.id && hasVoice
@@ -595,7 +646,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
               }
             }
           }
-          await backend.call(BOTS, { ...input, bot: storedBot(input.bot) })
+          await backend.call(BOTS, { action: 'upsert', bot: storedBot(input.bot) })
           // Every bot has its own folder from the start.
           const after = await homes()
           if (voicePatch) {
@@ -604,7 +655,13 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
           }
           return send(res, 200, await view(after))
         }
-        await backend.call(BOTS, input)
+        const change = { action: input.action }
+        for (const field of rosterFields) change[field] = input[field]
+        if (change.quiet_hours && typeof change.quiet_hours === 'object') {
+          const { start, end } = change.quiet_hours
+          change.quiet_hours = { start, end }
+        }
+        await backend.call(BOTS, change)
         if (input.action === 'delete' && input.id) {
           await connectorsStore.removeForBot(input.id).catch(() => {})
           await voiceStore.remove(input.id).catch(() => {})

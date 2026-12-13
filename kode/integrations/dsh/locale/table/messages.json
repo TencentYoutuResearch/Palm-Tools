@@ -22,6 +22,210 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "添加路径": {
+      "en": "Add path",
+      "ja": "パスを追加",
+      "es": "Añadir ruta",
+      "fr": "Ajouter le chemin",
+      "de": "Pfad hinzufügen",
+      "ru": "Добавить путь",
+      "pt": "Adicionar caminho"
+    },
+    "手动输入路径": {
+      "en": "Enter a path manually",
+      "ja": "パスを手入力",
+      "es": "Introducir ruta manualmente",
+      "fr": "Saisir un chemin manuellement",
+      "de": "Pfad manuell eingeben",
+      "ru": "Ввести путь вручную",
+      "pt": "Digitar caminho manualmente"
+    },
+    "请输入工作区路径": {
+      "en": "Enter a workspace path",
+      "ja": "ワークスペースのパスを入力してください",
+      "es": "Introduce la ruta del espacio de trabajo",
+      "fr": "Saisissez le chemin de l’espace de travail",
+      "de": "Gib einen Arbeitsbereichspfad ein",
+      "ru": "Введите путь к рабочему пространству",
+      "pt": "Digite o caminho do espaço de trabalho"
+    },
+    "此工作区已关联": {
+      "en": "This workspace is already linked",
+      "ja": "このワークスペースは関連付け済みです",
+      "es": "Este espacio de trabajo ya está vinculado",
+      "fr": "Cet espace de travail est déjà associé",
+      "de": "Dieser Arbeitsbereich ist bereits verknüpft",
+      "ru": "Это рабочее пространство уже привязано",
+      "pt": "Este espaço de trabalho já está vinculado"
+    },
+    "无法打开该文件夹，请检查路径和访问权限。": {
+      "en": "Could not open this folder. Check the path and access permissions.",
+      "ja": "フォルダーを開けません。パスとアクセス権限を確認してください。",
+      "es": "No se pudo abrir la carpeta. Comprueba la ruta y los permisos.",
+      "fr": "Impossible d’ouvrir ce dossier. Vérifiez le chemin et les droits d’accès.",
+      "de": "Der Ordner konnte nicht geöffnet werden. Prüfe den Pfad und die Zugriffsrechte.",
+      "ru": "Не удалось открыть папку. Проверьте путь и права доступа.",
+      "pt": "Não foi possível abrir a pasta. Verifique o caminho e as permissões de acesso."
+    },
+    "按名称或路径筛选工作区": {
+      "en": "Filter workspaces by name or path",
+      "ja": "名前またはパスで絞り込む",
+      "es": "Filtrar por nombre o ruta",
+      "fr": "Filtrer par nom ou chemin",
+      "de": "Nach Name oder Pfad filtern",
+      "ru": "Фильтр по имени или пути",
+      "pt": "Filtrar por nome ou caminho"
+    },
+    "清除": {
+      "en": "Clear",
+      "ja": "クリア",
+      "es": "Borrar",
+      "fr": "Effacer",
+      "de": "Leeren",
+      "ru": "Очистить",
+      "pt": "Limpar"
+    },
+    "已选 {n}/{limit}": {
+      "en": "Selected {n}/{limit}",
+      "ja": "{n}/{limit} 件選択済み",
+      "es": "{n}/{limit} seleccionados",
+      "fr": "{n}/{limit} sélectionnés",
+      "de": "{n}/{limit} ausgewählt",
+      "ru": "Выбрано {n}/{limit}",
+      "pt": "{n}/{limit} selecionados"
+    },
+    "没有匹配的工作区": {
+      "en": "No matching workspaces",
+      "ja": "一致するワークスペースがありません",
+      "es": "No hay espacios de trabajo que coincidan",
+      "fr": "Aucun espace de travail correspondant",
+      "de": "Keine passenden Arbeitsbereiche",
+      "ru": "Нет подходящих рабочих пространств",
+      "pt": "Nenhum espaço de trabalho encontrado"
+    },
+    "没有可关联的工作区": {
+      "en": "No workspaces available to link",
+      "ja": "関連付け可能なワークスペースがありません",
+      "es": "No hay espacios de trabajo para vincular",
+      "fr": "Aucun espace de travail disponible à associer",
+      "de": "Keine Arbeitsbereiche zum Verknüpfen verfügbar",
+      "ru": "Нет рабочих пространств для привязки",
+      "pt": "Nenhum espaço de trabalho disponível para vincular"
+    },
+    "已达到关联上限，取消一项后可继续选择。": {
+      "en": "Selection limit reached. Deselect a workspace to select another.",
+      "ja": "選択上限に達しました。別の項目を選ぶには、選択を一つ解除してください。",
+      "es": "Se alcanzó el límite. Desmarca un espacio de trabajo para seleccionar otro.",
+      "fr": "Limite atteinte. Désélectionnez un espace de travail pour en choisir un autre.",
+      "de": "Auswahllimit erreicht. Wähle einen Arbeitsbereich ab, um einen anderen auszuwählen.",
+      "ru": "Достигнут лимит. Снимите отметку с одного рабочего пространства, чтобы выбрать другое.",
+      "pt": "Limite atingido. Desmarque um espaço de trabalho para selecionar outro."
+    },
+    "关联工作区（可多选）": {
+      "en": "Associated workspaces (select multiple)",
+      "ja": "関連ワークスペース（複数選択可）",
+      "es": "Espacios de trabajo asociados (selección múltiple)",
+      "fr": "Espaces de travail associés (sélection multiple)",
+      "de": "Verknüpfte Arbeitsbereiche (Mehrfachauswahl)",
+      "ru": "Связанные рабочие пространства (множественный выбор)",
+      "pt": "Espaços de trabalho associados (seleção múltipla)"
+    },
+    "工作区权限申请": {
+      "en": "Workspace access request",
+      "ja": "ワークスペースへのアクセス申請",
+      "es": "Solicitud de acceso al espacio de trabajo",
+      "fr": "Demande d’accès à un espace de travail",
+      "de": "Anfrage auf Arbeitsbereichszugriff",
+      "ru": "Запрос доступа к рабочему пространству",
+      "pt": "Solicitação de acesso ao espaço de trabalho"
+    },
+    "申请理由：{reason}": {
+      "en": "Reason: {reason}",
+      "ja": "申請理由：{reason}",
+      "es": "Motivo: {reason}",
+      "fr": "Motif : {reason}",
+      "de": "Grund: {reason}",
+      "ru": "Причина: {reason}",
+      "pt": "Motivo: {reason}"
+    },
+    "申请的工作区": {
+      "en": "Requested workspaces",
+      "ja": "申請対象のワークスペース",
+      "es": "Espacios de trabajo solicitados",
+      "fr": "Espaces de travail demandés",
+      "de": "Angefragte Arbeitsbereiche",
+      "ru": "Запрошенные рабочие пространства",
+      "pt": "Espaços de trabalho solicitados"
+    },
+    "现有关联工作区": {
+      "en": "Current associated workspaces",
+      "ja": "現在の関連ワークスペース",
+      "es": "Espacios de trabajo asociados actualmente",
+      "fr": "Espaces de travail actuellement associés",
+      "de": "Derzeit verknüpfte Arbeitsbereiche",
+      "ru": "Текущие связанные рабочие пространства",
+      "pt": "Espaços de trabalho associados atualmente"
+    },
+    "变更后关联工作区": {
+      "en": "Associated workspaces after approval",
+      "ja": "変更後の関連ワークスペース",
+      "es": "Espacios de trabajo asociados tras la aprobación",
+      "fr": "Espaces de travail associés après approbation",
+      "de": "Verknüpfte Arbeitsbereiche nach Genehmigung",
+      "ru": "Связанные рабочие пространства после одобрения",
+      "pt": "Espaços de trabalho associados após aprovação"
+    },
+    "复制图片": {
+      "en": "Copy image"
+    },
+    "在侧边栏打开": {
+      "en": "Open in sidebar"
+    },
+    "视频预览": {
+      "en": "Video preview"
+    },
+    "文件夹预览": {
+      "en": "Folder preview"
+    },
+    "在浮窗中打开": {
+      "en": "Open in floating preview"
+    },
+    "显示文件位置": {
+      "en": "Show file location"
+    },
+    "打开文件夹": {
+      "en": "Open folder"
+    },
+    "另存为": {
+      "en": "Save as"
+    },
+    "复制文件内容": {
+      "en": "Copy file contents"
+    },
+    "显示隐藏文件": {
+      "en": "Show hidden files"
+    },
+    "下载 ZIP": {
+      "en": "Download ZIP"
+    },
+    "上一级": {
+      "en": "Parent folder"
+    },
+    "复制文件夹路径": {
+      "en": "Copy folder path"
+    },
+    "复制文件路径": {
+      "en": "Copy file path"
+    },
+    "复制路径": {
+      "en": "Copy path"
+    },
+    "下载原文件": {
+      "en": "Download original"
+    },
+    "添加到对话": {
+      "en": "Add to chat"
+    },
     "正在切换设备…": {
       "en": "Switching devices…"
     },

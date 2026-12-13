@@ -1,32 +1,88 @@
-//! Read a bounded preview inside the selected session workspace or upload cache.
+//! Read a bounded preview inside the selected session’s authorized workspace roots.
 use base64::Engine;
 use serde_json::{json, Value};
 use std::{
+    collections::{HashMap, HashSet},
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
-fn resolve(cwd: &Path, raw: &str) -> Result<PathBuf, (u16, &'static str)> {
-    let root = cwd
-        .canonicalize()
-        .map_err(|_| (404, "workspace unavailable"))?;
-    let path = root
-        .join(raw)
-        .canonicalize()
-        .map_err(|_| (404, "file unavailable"))?;
-    let uploads = super::attachments::root().canonicalize().ok();
-    if !path.starts_with(&root) && !uploads.as_ref().is_some_and(|dir| path.starts_with(dir)) {
-        return Err((403, "file is outside this workspace"));
-    }
-    Ok(path)
+pub(crate) struct SessionRoots {
+    cwd: PathBuf,
+    allowed: Vec<PathBuf>,
 }
 
-fn chunk(cwd: &Path, raw: &str, offset: u64, media: bool) -> Result<Value, (u16, &'static str)> {
-    let path = resolve(cwd, raw)?;
-    let mime = kode_relay_protocol::media::mime(&path);
-    let media =
-        media || mime.is_some_and(|mime| mime.starts_with("image/") || mime.starts_with("video/"));
+impl SessionRoots {
+    pub(crate) fn new(cwd: PathBuf) -> Self {
+        let mut roots = Self {
+            cwd,
+            allowed: Vec::new(),
+        };
+        roots.add(&roots.cwd.clone());
+        roots.add(&super::attachments::root());
+        roots
+    }
+
+    fn add(&mut self, path: &Path) {
+        if let Some(root) = path
+            .is_absolute()
+            .then(|| path.canonicalize().ok())
+            .flatten()
+        {
+            if root.is_dir() && !self.allowed.contains(&root) {
+                self.allowed.push(root);
+            }
+        }
+    }
+
+    pub(crate) fn resolve(&self, raw: &str) -> Result<PathBuf, (u16, &'static str)> {
+        let absolute =
+            if let Some(relative) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+                Some(
+                    dirs::home_dir()
+                        .ok_or((404, "home unavailable"))?
+                        .join(relative),
+                )
+            } else {
+                Path::new(raw).is_absolute().then(|| PathBuf::from(raw))
+            };
+        let candidates = absolute.iter().cloned().chain(
+            std::iter::once(&self.cwd)
+                .chain(&self.allowed)
+                .filter(|root| absolute.is_none() && root.is_absolute())
+                .map(|root| root.join(raw)),
+        );
+        for input in candidates {
+            match input.canonicalize() {
+                Ok(path) if self.allowed.iter().any(|root| path.starts_with(root)) => {
+                    return Ok(path)
+                }
+                Ok(_) => return Err((403, "file is outside this workspace")),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err((404, "file unavailable")),
+            }
+        }
+        Err((404, "file unavailable"))
+    }
+}
+
+fn chunk(
+    roots: &SessionRoots,
+    raw: &str,
+    offset: u64,
+    media: bool,
+    download: bool,
+) -> Result<Value, (u16, &'static str)> {
+    let path = roots.resolve(raw)?;
+    let mime = if download {
+        Some("application/octet-stream")
+    } else {
+        kode_relay_protocol::media::mime(&path)
+    };
+    let media = media
+        || download
+        || mime.is_some_and(|mime| mime.starts_with("image/") || mime.starts_with("video/"));
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -138,14 +194,20 @@ pub(crate) async fn read(ctx: &super::Ctx, payload: Value) -> (u16, Value) {
     let Some(id) = payload["local_session_id"].as_u64() else {
         return (400, json!({"detail":"missing session"}));
     };
-    let cwd = session_cwd(ctx, id);
-    let Some(cwd) = cwd else {
+    let Some(roots) = load_roots(ctx, id).await else {
         return (404, json!({"detail":"session unavailable"}));
     };
     let path = payload["path"].as_str().unwrap_or("").to_owned();
+    if let Some(operation @ ("stat" | "list")) = payload["operation"].as_str() {
+        return inspect_path(roots, path, operation == "list").await;
+    }
+    if payload["operation"].as_str() == Some("archive") {
+        return crate::workspace_archive::relay_chunk(roots, id, path, payload).await;
+    }
     let offset = payload["offset"].as_u64().unwrap_or(0);
     let media = payload["media"].as_bool().unwrap_or(false);
-    match tokio::task::spawn_blocking(move || chunk(&cwd, &path, offset, media)).await {
+    let download = payload["operation"].as_str() == Some("download");
+    match tokio::task::spawn_blocking(move || chunk(&roots, &path, offset, media, download)).await {
         Ok(Ok(body)) => (200, body),
         Ok(Err((status, detail))) => (status, json!({"detail":detail})),
         Err(_) => (500, json!({"detail":"file read failed"})),
@@ -166,6 +228,165 @@ fn session_cwd(ctx: &super::Ctx, id: u64) -> Option<PathBuf> {
         })
 }
 
+pub(crate) async fn load_roots(ctx: &super::Ctx, id: u64) -> Option<SessionRoots> {
+    let ctx = ctx.clone();
+    tokio::task::spawn_blocking(move || session_roots(&ctx, id))
+        .await
+        .ok()
+        .flatten()
+}
+
+fn session_roots(ctx: &super::Ctx, id: u64) -> Option<SessionRoots> {
+    let mut roots = SessionRoots::new(session_cwd(ctx, id)?);
+    let hub = ctx.node_hub.lock().upgrade();
+    if let Some(hub) = hub {
+        extend_session_roots(&mut roots, ctx, &hub, id);
+        for path in crate::messaging::worktrees::preview_linked_roots(&hub, &roots.allowed) {
+            roots.add(&path);
+        }
+    }
+    Some(roots)
+}
+
+fn extend_session_roots(
+    roots: &mut SessionRoots,
+    ctx: &super::Ctx,
+    hub: &crate::messaging::Hub,
+    id: u64,
+) {
+    use crate::messaging::{bot_prompt, bots};
+
+    let tree = hub.store.document("session-tree").unwrap_or_default();
+    let roster = bots::roster(hub)
+        .map(|(_, roster)| roster)
+        .unwrap_or_default();
+    let links = tree["value"]["links"].as_object();
+    if links.is_none_or(|links| links.is_empty()) && roster.bots.is_empty() {
+        return;
+    }
+    let mut snapshots = ctx.runtimes.identity_snapshots();
+    snapshots.extend(ctx.sessions.lock().iter().map(|(id, session)| json!({
+        "local_id": id,
+        "dto": {"cwd": session.cwd, "session_uuid": session.session_id, "backend_key": session.backend_key}
+    })));
+    let index = hub.store.document("session-index").unwrap_or_default();
+    let aliases = bot_prompt::build_session_aliases(&index, &snapshots);
+    let by_id: HashMap<_, _> = snapshots
+        .iter()
+        .filter_map(|row| Some((row["local_id"].as_u64()?, &row["dto"])))
+        .collect();
+    let resolve_link = |key: &str, fallback: &Value| {
+        let explicit = fallback.as_u64().filter(|id| by_id.contains_key(id));
+        bot_prompt::expand_session_key(key, &aliases)
+            .iter()
+            .filter_map(|key| {
+                key.strip_prefix("kode:runtime:gui:")
+                    .unwrap_or(key)
+                    .parse::<u64>()
+                    .ok()
+            })
+            .filter(|id| by_id.contains_key(id))
+            .max_by_key(|id| (Some(*id) == explicit, *id))
+            .or(explicit)
+    };
+    let mut parents = std::collections::BTreeMap::new();
+    let mut children: HashMap<u64, Vec<u64>> = HashMap::new();
+    for (key, link) in links.into_iter().flatten() {
+        if link["child_node_id"]
+            .as_str()
+            .is_some_and(|node| node != hub.node_id())
+            || link["parent_node_id"]
+                .as_str()
+                .is_some_and(|node| node != hub.node_id())
+        {
+            continue;
+        }
+        if let (Some(child), Some(parent)) = (
+            resolve_link(key, &link["child_id"]),
+            resolve_link(
+                link["parent"].as_str().unwrap_or_default(),
+                &link["parent_id"],
+            ),
+        ) {
+            parents.insert(child, parent);
+        }
+    }
+    for (&child, &parent) in &parents {
+        children.entry(parent).or_default().push(child);
+    }
+    // Traverse ancestors and descendants independently so sibling sessions
+    // cannot grant access to their working directories.
+    let mut related = HashSet::from([id]);
+    let mut lineage = vec![id];
+    while let Some(parent) = parents.get(lineage.last().unwrap()).copied() {
+        if !related.insert(parent) {
+            break;
+        }
+        lineage.push(parent);
+    }
+    let mut descendants = vec![id];
+    let mut position = 0;
+    while let Some(current) = descendants.get(position) {
+        descendants.extend(
+            children
+                .get(current)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|child| related.insert(*child)),
+        );
+        position += 1;
+    }
+    for session in lineage
+        .iter()
+        .chain(descendants.iter())
+        .copied()
+        .filter(|session| *session != id)
+    {
+        if let Some(path) = by_id[&session]["cwd"].as_str() {
+            roots.add(Path::new(path));
+        }
+    }
+    let main_aliases = bot_prompt::main_session_aliases(&roster, &aliases);
+    let mut matched_bot = false;
+    for bot in &roster.bots {
+        let homes = [bot.home(&roster.root()), bot.home(&bots::default_root())]
+            .into_iter()
+            .filter_map(|home| home.canonicalize().ok())
+            .collect::<Vec<_>>();
+        if lineage.iter().any(|session| {
+            let principal = format!("kode:runtime:gui:{session}");
+            main_aliases
+                .get(&bot.id)
+                .is_some_and(|keys| keys.contains(&principal))
+                || by_id
+                    .get(session)
+                    .and_then(|dto| dto["cwd"].as_str())
+                    .and_then(|cwd| Path::new(cwd).canonicalize().ok())
+                    .is_some_and(|cwd| homes.iter().any(|home| cwd.starts_with(home)))
+        }) {
+            matched_bot = true;
+            for path in bot.workspaces.iter().chain(bot.default_cwd.iter()) {
+                roots.add(Path::new(path));
+            }
+        }
+    }
+    if matched_bot {
+        let catalog = hub.store.document("workspaces").unwrap_or_default();
+        let value = &catalog["value"];
+        for key in value["global"]["workspaceIds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if let Some(path) = value["tables"]["workspaces"][key]["path"].as_str() {
+                roots.add(Path::new(path));
+            }
+        }
+    }
+}
+
 use axum::{
     body::Body,
     http::{header, HeaderMap, StatusCode},
@@ -173,13 +394,97 @@ use axum::{
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-pub(crate) async fn media(ctx: &super::Ctx, id: u64, raw: String, headers: HeaderMap) -> Response {
-    let Some(cwd) = session_cwd(ctx, id) else {
+fn describe(path: &Path, metadata: &fs::Metadata) -> Value {
+    let mime = (!metadata.is_dir())
+        .then(|| kode_relay_protocol::media::mime(path))
+        .flatten();
+    let kind = if metadata.is_dir() {
+        "directory"
+    } else {
+        match mime
+            .and_then(|value| value.split_once('/'))
+            .map(|(kind, _)| kind)
+        {
+            Some("image") => "image",
+            Some("video") => "video",
+            _ => "file",
+        }
+    };
+    json!({"name":path.file_name().map(|name| name.to_string_lossy()),"mime":mime,"kind":kind,"size":metadata.len()})
+}
+
+pub(crate) async fn inspect(ctx: &super::Ctx, id: u64, raw: String, list: bool) -> Response {
+    let Some(roots) = load_roots(ctx, id).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let (status, value) = inspect_path(roots, raw, list).await;
+    (StatusCode::from_u16(status).unwrap(), axum::Json(value)).into_response()
+}
+
+async fn inspect_path(roots: SessionRoots, raw: String, list: bool) -> (u16, Value) {
+    let result = tokio::task::spawn_blocking(move || {
+        let path = roots.resolve(&raw)?;
+        let info = path.metadata().map_err(|_| (404, "file unavailable"))?;
+        if !info.is_dir() && !info.is_file() {
+            return Err((404, "file unavailable"));
+        }
+        if !list {
+            let mut description = describe(&path, &info);
+            description["absolutePath"] = json!(path.to_string_lossy());
+            return Ok(description);
+        }
+        let mut entries = Vec::new();
+        for (index, entry) in fs::read_dir(&path)
+            .map_err(|_| (404, "directory unavailable"))?
+            .enumerate()
+        {
+            if index >= 2000 {
+                return Err((413, "directory has too many entries"));
+            }
+            let Ok(entry) = entry else { continue };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_dir() && !kind.is_file() {
+                continue;
+            }
+            if let Ok(metadata) = entry.metadata() {
+                entries.push(describe(&entry.path(), &metadata));
+            }
+        }
+        let at_root = roots.allowed.contains(&path);
+        Ok(json!({"entries":entries,"atRoot":at_root}))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => (200, value),
+        Ok(Err((status, detail))) => (status, json!({"detail": detail})),
+        Err(_) => (500, json!({"detail":"file inspection failed"})),
+    }
+}
+
+pub(crate) async fn media(
+    ctx: &super::Ctx,
+    id: u64,
+    raw: String,
+    headers: HeaderMap,
+    download: bool,
+) -> Response {
+    let Some(roots) = load_roots(ctx, id).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let opened = tokio::task::spawn_blocking(move || {
-        let path = resolve(&cwd, &raw)?;
-        let mime = kode_relay_protocol::media::mime(&path).ok_or((415, "unsupported media"))?;
+        let path = roots.resolve(&raw)?;
+        let mime = if download {
+            "application/octet-stream"
+        } else {
+            kode_relay_protocol::media::mime(&path).ok_or((415, "unsupported media"))?
+        };
+        let filename = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         if !path.is_file() {
             return Err((404, "not a regular file"));
         }
@@ -188,13 +493,13 @@ pub(crate) async fn media(ctx: &super::Ctx, id: u64, raw: String, headers: Heade
             .metadata()
             .map_err(|_| (404, "file unavailable"))?
             .len();
-        Ok((file, size, mime))
+        Ok((file, size, mime, filename))
     })
     .await;
-    let (file, size, mime) = match opened {
+    let (file, size, mime, filename) = match opened {
         Ok(Ok(opened)) => opened,
         Ok(Err((status, detail))) => {
-            return (StatusCode::from_u16(status).unwrap(), detail).into_response()
+            return (StatusCode::from_u16(status).unwrap(), detail).into_response();
         }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
@@ -203,6 +508,12 @@ pub(crate) async fn media(ctx: &super::Ctx, id: u64, raw: String, headers: Heade
         .header(header::CONTENT_TYPE, mime)
         .header(header::CACHE_CONTROL, "private, no-store")
         .header("x-content-type-options", "nosniff");
+    if download {
+        response = response.header(
+            header::CONTENT_DISPOSITION,
+            kode_relay_protocol::media::download_disposition(&filename),
+        );
+    }
     let (start, end) = if let Some(value) = headers.get(header::RANGE) {
         match value
             .to_str()
@@ -221,7 +532,7 @@ pub(crate) async fn media(ctx: &super::Ctx, id: u64, raw: String, headers: Heade
                     .status(416)
                     .header(header::CONTENT_RANGE, format!("bytes */{size}"))
                     .body(Body::empty())
-                    .unwrap()
+                    .unwrap();
             }
         }
     } else {
@@ -255,12 +566,30 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         for name in ["main.rs", "settings.json", "config.yaml", "output.log"] {
             fs::write(tmp.path().join(name), "你好\n").unwrap();
-            let result = chunk(tmp.path(), name, 0, false).unwrap();
+            let result = chunk(
+                &SessionRoots::new(tmp.path().to_path_buf()),
+                name,
+                0,
+                false,
+                false,
+            )
+            .unwrap();
             assert_eq!(result["data"], "5L2g5aW9Cg==");
         }
         for (name, bytes) in [("nul.txt", [0]), ("invalid.rs", [255]), ("blob.bin", [1])] {
             fs::write(tmp.path().join(name), bytes).unwrap();
-            assert_eq!(chunk(tmp.path(), name, 0, false).unwrap_err().0, 415);
+            assert_eq!(
+                chunk(
+                    &SessionRoots::new(tmp.path().to_path_buf()),
+                    name,
+                    0,
+                    false,
+                    false
+                )
+                .unwrap_err()
+                .0,
+                415
+            );
         }
     }
 
@@ -270,20 +599,21 @@ mod tests {
         let workspace = tmp.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
         fs::write(workspace.join("report.md"), b"# Report").unwrap();
-        let chunk = super::chunk(&workspace, "report.md", 2, false).unwrap();
+        let roots = SessionRoots::new(workspace.clone());
+        let chunk = super::chunk(&roots, "report.md", 2, false, false).unwrap();
         assert_eq!(chunk["size"], 8);
         assert_eq!(chunk["offset"], 2);
         assert_eq!(chunk["complete"], true);
         assert_eq!(chunk["data"], "UmVwb3J0");
         assert_eq!(
-            super::chunk(&workspace, "report.md", 9, false)
+            super::chunk(&roots, "report.md", 9, false, false)
                 .unwrap_err()
                 .0,
             400
         );
         fs::write(tmp.path().join("outside.md"), b"private").unwrap();
         assert_eq!(
-            super::chunk(&workspace, "../outside.md", 0, false)
+            super::chunk(&roots, "../outside.md", 0, false, false)
                 .unwrap_err()
                 .0,
             403
@@ -293,11 +623,138 @@ mod tests {
             std::os::unix::fs::symlink(tmp.path().join("outside.md"), workspace.join("link.md"))
                 .unwrap();
             assert_eq!(
-                super::chunk(&workspace, "link.md", 0, false).unwrap_err().0,
+                super::chunk(&roots, "link.md", 0, false, false)
+                    .unwrap_err()
+                    .0,
                 403
             );
         }
     }
+    #[tokio::test]
+    async fn mobile_preview_authorizes_bot_and_local_session_tree_workspaces() {
+        use crate::messaging::{session_tree, Config, Hub};
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = |name| {
+            let path = tmp.path().join(name);
+            fs::create_dir(&path).unwrap();
+            path
+        };
+        let parent = workspace("parent");
+        let child = workspace("child-worktree");
+        let peer = workspace("remote-collision");
+        let linked = workspace("bot-workspace");
+        let default = workspace("bot-default");
+        let registered = workspace("registered");
+        let outside = workspace("outside");
+        for (dir, name) in [
+            (&parent, "priority.md"),
+            (&child, "child.md"),
+            (&peer, "remote.md"),
+            (&linked, "bot.md"),
+            (&linked, "priority.md"),
+            (&linked, "clip.mp4"),
+            (&default, "default.md"),
+            (&registered, "registered.md"),
+            (&outside, "private.md"),
+        ] {
+            fs::write(dir.join(name), dir.file_name().unwrap().as_encoded_bytes()).unwrap();
+        }
+
+        let ctx = crate::build_test_ctx(Default::default(), "test-token".into());
+        let hub = Hub::open(
+            Config {
+                node_id: "mobile-preview".into(),
+                database: tmp.path().join("hub.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        let published = ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": "test",
+            "sessions": [
+                {"session_id": "parent", "dto": {"cwd": parent, "native_thread_id": "bot-main", "status": "idle"}},
+                {"session_id": "child", "dto": {"cwd": child, "status": "idle"}},
+                {"session_id": "unrelated", "dto": {"cwd": peer, "status": "idle"}}
+            ]
+        })).unwrap()).unwrap();
+        let id = |i: usize| published["sessions"][i]["id"].as_u64().unwrap();
+        crate::messaging::bots::change(
+            &hub,
+            serde_json::from_value(json!({
+                "action": "upsert", "bot": {
+                    "name": "Worker", "backend_key": "codex",
+                    "main_session": {"runtime": "dsh", "session_id": "bot-main"},
+                    "workspaces": [linked], "default_cwd": default
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        hub.store
+            .save_document(
+                "workspaces",
+                0,
+                json!({
+                    "version": 2, "tables": {"workspaces": {"registered": {"path": registered}}},
+                    "global": {"initialized": true, "workspaceIds": ["registered"]}
+                }),
+            )
+            .unwrap();
+        for (key, index, node) in [("child", 1, None), ("remote-child", 2, Some("remote"))] {
+            session_tree::link(
+                &hub.store,
+                session_tree::Link {
+                    child: key,
+                    child_id: Some(id(index)),
+                    child_node_id: node,
+                    parent: "bot-main",
+                    parent_id: Some(id(0)),
+                    kind: "helper",
+                    title: "Helper",
+                },
+            );
+        }
+
+        let preview =
+            |index, path: PathBuf| read(&ctx, json!({"local_session_id": id(index), "path": path}));
+        for path in [
+            linked.join("bot.md"),
+            default.join("default.md"),
+            registered.join("registered.md"),
+            child.join("child.md"),
+        ] {
+            assert_eq!(preview(0, path).await.0, 200);
+        }
+        assert_eq!(preview(1, PathBuf::from("bot.md")).await.0, 200);
+        assert_eq!(
+            preview(0, PathBuf::from("priority.md")).await.1["data"],
+            "cGFyZW50"
+        );
+        assert_eq!(preview(2, registered.join("registered.md")).await.0, 403);
+        assert_eq!(preview(0, outside.join("private.md")).await.0, 403);
+        assert_eq!(preview(0, peer.join("remote.md")).await.0, 403);
+
+        let response = media(&ctx, id(1), "clip.mp4".into(), HeaderMap::new(), false).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "video/mp4");
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap(),
+            &b"bot-workspace"[..]
+        );
+        let (status, _) = read(
+            &ctx,
+            json!({
+                "local_session_id": id(0), "path": child, "operation": "archive",
+                "archive_id": uuid::Uuid::new_v4().to_string()
+            }),
+        )
+        .await;
+        assert_eq!(status, 200);
+    }
+
     #[tokio::test]
     async fn authenticated_media_supports_large_file_ranges_and_rejects_escape() {
         let tmp = tempfile::tempdir().unwrap();
@@ -366,6 +823,49 @@ mod tests {
             result.headers()[header::CONTENT_RANGE],
             format!("bytes */{size}")
         );
+        let workspace_api = |operation: &str, path: &str| {
+            http.get(format!("{}/fs-{operation}", url.trim_end_matches("/media")))
+                .query(&[("path", path)])
+                .bearer_auth("test-token")
+        };
+        let info: Value = workspace_api("stat", "clip.mp4")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(info["kind"], "video");
+        assert_eq!(info["size"], size);
+        assert_eq!(
+            info["absolutePath"],
+            workspace
+                .join("clip.mp4")
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .as_ref()
+        );
+        let listing: Value = workspace_api("list", ".")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(listing["entries"][0]["name"], "clip.mp4");
+        assert_eq!(listing["atRoot"], true);
+        let download = workspace_api("download", "clip.mp4")
+            .header(header::RANGE, "bytes=-4")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(download.status(), 206);
+        assert_eq!(
+            download.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename*=UTF-8''clip.mp4"
+        );
+        assert_eq!(download.bytes().await.unwrap(), &b"tail"[..]);
         task.abort();
     }
 }

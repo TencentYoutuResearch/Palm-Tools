@@ -106,20 +106,26 @@ pub(super) struct ImageQuery {
 
 pub(super) async fn file_preview(
     axum::extract::State(state): axum::extract::State<ServerState>,
-    Path(id): Path<i64>, Query(query): Query<kode_relay_protocol::FilePreviewQuery>, headers: HeaderMap,
+    Path(id): Path<i64>, Query(query): Query<kode_relay_protocol::FilePreviewQuery>, axum::extract::OriginalUri(uri): axum::extract::OriginalUri, headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let operation = match uri.path().rsplit('/').next() {
+        Some("fs-stat") => Some("stat"),
+        Some("fs-list") => Some("list"),
+        _ => None,
+    };
     let auth = worker_auth_from_headers(&state, &headers, "sessions.content.read")?;
     let local_id: i64 = state.inner.db.lock().query_row(
         "SELECT local_id FROM sessions WHERE id=?1 AND device_id=?2",
         params![id, auth.worker_id], |row| row.get(0)
     ).optional()?.ok_or_else(|| ApiError::NotFound(format!("session {id}")))?;
-    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, json!({"local_session_id":local_id,"path":query.path,"offset":query.offset})).await
+    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, json!({"local_session_id":local_id,"path":query.path,"offset":query.offset,"operation":operation})).await
 }
 
 pub(super) async fn media(
     axum::extract::State(state): axum::extract::State<ServerState>,
     Path(id): Path<i64>,
     Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let auth = worker_auth_from_headers(&state, &headers, "sessions.content.read")?;
@@ -128,7 +134,11 @@ pub(super) async fn media(
         params![id, auth.worker_id], |row| row.get(0)
     ).optional()?.ok_or_else(|| ApiError::NotFound(format!("session {id}")))?;
     let kind = kode_relay_protocol::SETUP_KIND_FILE_PREVIEW;
-    let payload = json!({"local_session_id":local_id,"path":query.path,"offset":0,"media":true});
+    let archive = uri.path().ends_with("/fs-archive");
+    let download = uri.path().ends_with("/fs-download") || archive;
+    let operation = if archive { Some("archive") } else { download.then_some("download") };
+    let archive_id = archive.then(|| uuid::Uuid::new_v4().to_string());
+    let payload = json!({"local_session_id":local_id,"path":query.path,"offset":0,"media":true,"operation":operation,"archive_id":archive_id});
     let (status, first) = dispatch_reply(&state, &headers, kind, payload.clone()).await?;
     if status != 200 { return Ok(response((status, first))); }
     let request_headers = headers.clone();
@@ -141,7 +151,14 @@ pub(super) async fn media(
                 .await.map_err(|_| std::io::Error::other("desktop media request failed"))
         }
     };
-    Ok(kode_relay_protocol::media::stream(&headers, &query.path, first, read))
+    let path = if archive {
+        let name = query.path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !matches!(*name, "" | "." | "..")).unwrap_or("workspace");
+        format!("{name}.zip")
+    } else {
+        query.path
+    };
+    let headers = if archive { HeaderMap::new() } else { headers };
+    Ok(kode_relay_protocol::media::stream(&headers, &path, first, read, download))
 }
 
 /// One chunk of a transcript image the desktop cached for phones. The center
