@@ -170,6 +170,8 @@ pub(super) struct CreateRequest {
     backend_key: String,
     cwd: Option<String>,
     model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<String>,
     /// Omitted when unset so desktops that predate the field still accept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     permission_mode: Option<String>,
@@ -183,6 +185,7 @@ pub(super) async fn create(
     if req.backend_key.trim().is_empty()
         || req.backend_key.len() > 256
         || req.cwd.as_ref().is_some_and(|v| v.len() > 4096)
+        || req.reasoning_effort.as_ref().is_some_and(|v| v.len() > 64)
         || req.model.as_ref().is_some_and(|v| v.len() > 256)
         || req.permission_mode.as_deref().is_some_and(|v| {
             !matches!(v, "default" | "acceptEdits" | "plan" | "bypass" | "bypassPermissions")
@@ -576,4 +579,20 @@ pub(crate) async fn session_cursor_advance(
         json!({"session_id": id, "body": body}),
     )
     .await
+}
+
+
+#[cfg(test)]
+mod effort_tests {
+    use super::*;
+
+    #[test]
+    fn create_forwards_optional_reasoning_effort() {
+        let mut payload = json!({"backend_key":"dsh:agent","model":"m"});
+        let old = serde_json::from_value::<CreateRequest>(payload.clone()).unwrap();
+        assert!(serde_json::to_value(old).unwrap().get("reasoning_effort").is_none());
+        payload["reasoning_effort"] = json!("high");
+        let new = serde_json::from_value::<CreateRequest>(payload).unwrap();
+        assert_eq!(serde_json::to_value(new).unwrap()["reasoning_effort"], "high");
+    }
 }

@@ -9,14 +9,14 @@ void main() {
     'loads models and returns the selection without submitting a message',
     (tester) async {
       final result = Completer<ModelCatalogue>();
-      String? selected;
+      SessionModelSelection? selected;
       await tester.pumpWidget(
         MaterialApp(
           home: Builder(
             builder: (context) => Scaffold(
               body: TextButton(
                 onPressed: () async {
-                  selected = await showModalBottomSheet<String>(
+                  selected = await showModalBottomSheet<SessionModelSelection>(
                     context: context,
                     builder: (_) => SessionModelSheet(
                       currentModel: 'a',
@@ -37,14 +37,27 @@ void main() {
       result.complete(
         const ModelCatalogue([
           ModelOption(id: 'a', label: 'Alpha'),
-          ModelOption(id: 'b', label: 'Beta'),
+          ModelOption(
+            id: 'b',
+            label: 'Beta',
+            defaultReasoningEffort: 'low',
+            reasoningEfforts: [
+              ReasoningEffortOption('low', 'Low'),
+              ReasoningEffortOption('high', 'High', 'More time to think'),
+            ],
+          ),
         ]),
       );
       await tester.pumpAndSettle();
       expect(find.byIcon(Icons.check), findsOneWidget);
       await tester.tap(find.text('Beta'));
       await tester.pumpAndSettle();
-      expect(selected, 'b');
+      await tester.tap(find.text('High'));
+      await tester.pumpAndSettle();
+      expect(find.text('More time to think'), findsOneWidget);
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(selected, (model: 'b', reasoningEffort: 'high'));
     },
   );
 

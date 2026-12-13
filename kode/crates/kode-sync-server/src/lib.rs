@@ -2023,6 +2023,9 @@ fn patch_session_from_event(
     match envelope.kind.as_str() {
         "session.created" | "session.updated" => { dto = envelope.payload.clone(); dto["id"] = json!(cloud_id); }
         "meta" => {
+            if let Some(effort) = envelope.payload.get("reasoning_effort") {
+                dto["reasoning_effort"] = effort.clone();
+            }
             // Meta events are sparse updates. The desktop serializes absent
             // Option values as JSON null, so null means "unchanged" rather
             // than "clear the value from the session snapshot".
@@ -3336,6 +3339,7 @@ mod tests {
                     "backend_key": "codex",
                     "title": "分析下 t3 问题",
                     "model": "gpt-5.6",
+                    "reasoning_effort": "low",
                     "status": "busy",
                     "context_pct": 23.5,
                     "cost_usd": 1.25,
@@ -3360,6 +3364,7 @@ mod tests {
                 payload: json!({
                     "title": null,
                     "model": null,
+                    "reasoning_effort": "high",
                     "context_pct": null,
                     "cost_usd": null,
                     "tokens": 120,
@@ -3380,6 +3385,7 @@ mod tests {
         let dto: Value = serde_json::from_str(&dto_raw).unwrap();
         assert_eq!(dto["title"], "分析下 t3 问题");
         assert_eq!(dto["model"], "gpt-5.6");
+        assert_eq!(dto["reasoning_effort"], "high");
         assert_eq!(dto["context_pct"], 23.5);
         assert_eq!(dto["cost_usd"], 1.25);
         assert_eq!(dto["tokens"]["total"], 120);

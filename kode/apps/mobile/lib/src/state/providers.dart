@@ -182,9 +182,9 @@ class AccountNotifier extends Notifier<AccountSession?> {
 
   void _schedule(AccountSession session) {
     _refreshTimer?.cancel();
-    final due = DateTime.fromMillisecondsSinceEpoch(
-      session.expiresAt,
-    ).subtract(accountRefreshMargin).difference(DateTime.now());
+    final due = DateTime.fromMillisecondsSinceEpoch(session.expiresAt)
+        .subtract(accountRefreshMargin)
+        .difference(DateTime.now());
     _refreshTimer = Timer(due.isNegative ? Duration.zero : due, () {
       unawaited(ensureFresh());
     });
@@ -796,7 +796,7 @@ Object _sessionFields(SessionDto s) => (
 );
 
 bool sameSessionPresentation(SessionDto a, SessionDto b) =>
-    identical(a, b) ||
+    a.reasoningEffort == b.reasoningEffort && identical(a, b) ||
     (_sessionFields(a) == _sessionFields(b) &&
         protocolValuesEqual(a.permissionModes, b.permissionModes) &&
         protocolValuesEqual(a.attention, b.attention) &&
@@ -1036,6 +1036,10 @@ class SessionsNotifier extends AsyncNotifier<List<SessionDto>> {
               (s) => s.copyWith(
                 title: (p['title'] as String?) ?? s.title,
                 model: (p['model'] as String?) ?? s.model,
+                reasoningEffort: p['reasoning_effort'] as String?,
+                clearReasoningEffort:
+                    p.containsKey('reasoning_effort') &&
+                    p['reasoning_effort'] == null,
                 tokens: TokensDto(
                   input: (p['input_tokens'] as num?)?.toInt() ?? s.tokens.input,
                   output:

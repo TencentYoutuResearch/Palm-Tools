@@ -9,6 +9,44 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 
+test('lists model efforts and projects an effort-only switch before the next turn', async () => {
+  const profile = { id: 'fixture', defaultModel: 'm', defaultReasoningEffort: 'low' }
+  const reasoningEfforts = [
+    { id: 'low', name: 'Low' },
+    { id: 'high', label: 'High', description: 'More reasoning' },
+  ]
+  const model = { id: 'm', name: 'Model', reasoningEfforts, defaultReasoningEffort: 'low' }
+  let next, flushed = false
+  const agent = {
+    session: { requestHeader: () => ({ config: { model: 'm', reasoningEffort: 'low' } }), header: {} },
+    selectModel: selection => { next = selection; return { selected: selection } },
+    ctx: {
+      sessionProjections: { stateOf: () => ({ next }) },
+      sessions: { flush: async () => { flushed = true } },
+    },
+  }
+  const services = {
+    kodeAgents: {
+      profiles: { list: () => [profile], binding: () => ({ profile }) },
+      adapter: { listModels: async () => [model] },
+    },
+    sessionController: { resolveAgent: async () => ({ agent }) },
+  }
+  const bridge = new RuntimeBridge({ get: key => services[key] }, {})
+  const result = await bridge.execute({ kind: 'models', payload: { backend_key: 'dsh:fixture' } })
+  assert.deepEqual(result.models, [{
+    id: 'm', label: 'Model', is_default: true,
+    reasoning_efforts: reasoningEfforts, default_reasoning_effort: 'low',
+  }])
+  await bridge.execute({
+    id: 'effort-switch', kind: 'model', session_id: 's', payload: { model: 'm', reasoning_effort: 'high' },
+  }, { deferPublish: true })
+  assert.equal(flushed, true)
+  assert.equal(next.reasoningEffort, 'high')
+  assert.deepEqual(bridge.extra.get('s')[0].payload, { model: 'm', reasoning_effort: 'high' })
+  assert.equal(bridge.projection({ sessionId: 's' }, agent).reasoning_effort, 'high')
+})
+
 test('blank handoffs stay hidden while explicit mobile creations remain idle across publications', async () => {
   const agents = new Map(), rows = [], publications = []
   let creates = 0, allocations = 0

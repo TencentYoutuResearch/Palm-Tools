@@ -20,6 +20,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'acp_form_card.dart';
 import 'session_model_sheet.dart';
+import '../../protocol/session_setup.dart';
 import 'voice_input_effects.dart';
 
 import 'package:flutter/material.dart';
@@ -465,6 +466,8 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         if (env.sessionId != widget.sessionId) return;
         // Only semantic events handled by the transcript reducer need a frame.
         const immediate = {
+          'session.created',
+          'session.updated',
           'session.status',
           'session.exited',
           'session.mode_changed',
@@ -507,6 +510,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     final before = (
       _meta['title'],
       _meta['model'],
+      _meta['reasoning_effort'],
       _meta['backend_key'],
       _liveStatus,
       _mode,
@@ -526,6 +530,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
             (
               _meta['title'],
               _meta['model'],
+              _meta['reasoning_effort'],
               _meta['backend_key'],
               _liveStatus,
               _mode,
@@ -576,11 +581,20 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       _latestSeq = seq;
     }
     switch (env.type) {
+      case 'session.created':
+      case 'session.updated':
+        _meta = {
+          ..._meta,
+          'model': env.payload['model'],
+          'reasoning_effort': env.payload['reasoning_effort'],
+        };
+        break;
       case 'meta':
         _meta = {
           ..._meta,
           for (final entry in env.payload.entries)
-            if (entry.value != null) entry.key: entry.value,
+            if (entry.value != null || entry.key == 'reasoning_effort')
+              entry.key: entry.value,
         };
         break;
       case 'message':
@@ -941,28 +955,36 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     }
   }
 
-  Future<void> _chooseModel(String backendKey, String currentModel) async {
+  Future<void> _chooseModel(
+    String backendKey,
+    String currentModel,
+    String? effort,
+  ) async {
     if (_modelBusy) return;
     final api = ref.read(apiClientProvider);
     if (api == null) return;
     setState(() => _modelBusy = true);
     try {
-      final selected = await showModalBottomSheet<String>(
+      final selected = await showModalBottomSheet<SessionModelSelection>(
         context: context,
         isScrollControlled: true,
         showDragHandle: true,
         builder: (_) => SessionModelSheet(
           currentModel: currentModel,
+          currentReasoningEffort: effort,
           load: () => api.listModels(backendKey),
         ),
       );
       if (!mounted ||
           selected == null ||
-          selected == currentModel ||
           !identical(api, ref.read(apiClientProvider))) {
         return;
       }
-      await api.setModel(widget.sessionId, selected);
+      await api.setModel(
+        widget.sessionId,
+        selected.model,
+        reasoningEffort: selected.reasoningEffort,
+      );
       if (!mounted || !identical(api, ref.read(apiClientProvider))) return;
       // Model metadata arrives from the desktop; never replace it with an alias.
       ref.invalidate(sessionsProvider);
@@ -1149,6 +1171,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     final backendKey =
         summary?.backendKey ?? (_meta['backend_key'] as String?) ?? 'agent';
     final model = metaModel.isNotEmpty ? metaModel : summary?.model ?? '';
+    final effort = _meta.containsKey('reasoning_effort')
+        ? _meta['reasoning_effort'] as String?
+        : summary?.reasoningEffort;
+    final modelLabel = effort == null || effort.isEmpty
+        ? model
+        : '$model · ${ReasoningEffortOption.displayLabel(effort)}';
     final summaryTitle = summary?.title ?? '';
     final displayTitle = metaTitle.isNotEmpty
         ? metaTitle
@@ -1336,11 +1364,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               permissionModes: summary?.permissionModes,
               permissionMode: summary?.permissionMode,
               working: sessionStatus == 'busy',
-              model: model,
+              model: modelLabel,
               onModelTap: sessionStatus == 'idle' && !_modelBusy
                   ? () => _chooseModel(
                       summary?.runtimeBackendKey ?? backendKey,
                       model,
+                      effort,
                     )
                   : null,
             ),
