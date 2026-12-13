@@ -12,6 +12,7 @@ import '../glass.dart';
 import 'backend_identity.dart';
 import 'directory_picker_screen.dart';
 import 'project_path_tile.dart';
+import 'model_option_tile.dart';
 import 'reasoning_effort_picker.dart';
 
 class NewSessionScreen extends ConsumerStatefulWidget {
@@ -271,37 +272,39 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
     final value = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            ListTile(
-              title: const Text('Backend default'),
-              onTap: () => Navigator.pop(context, ''),
-            ),
-            for (final model in {
-              for (final m in _models?.models ?? <ModelOption>[])
-                if (m.id.isNotEmpty && m.id != '__custom__') m.id: m,
-            }.values)
-              ListTile(
-                title: Text(model.label),
-                subtitle: model.id == model.label ? null : Text(model.id),
-                selected: model.id == _model,
-                leading: model.reasoningEfforts.isEmpty
-                    ? null
-                    : const Tooltip(
-                        message: 'Adjustable reasoning effort',
-                        child: Icon(Icons.tune_rounded, size: 18),
-                      ),
-                trailing: model.id == _model ? const Icon(Icons.check) : null,
-                onTap: () => Navigator.pop(context, model.id),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .82,
+          ),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            children: [
+              ModelOptionTile(
+                label: 'Backend default',
+                selected: !_custom && _model.isEmpty,
+                onTap: () => Navigator.pop(context, ''),
               ),
-            if (_models?.customAllowed ?? true)
-              ListTile(
-                title: const Text('Custom model…'),
-                onTap: () => Navigator.pop(context, '__custom__'),
-              ),
-          ],
+              for (final model in {
+                for (final m in _models?.models ?? <ModelOption>[])
+                  if (m.id.isNotEmpty && m.id != '__custom__') m.id: m,
+              }.values)
+                ModelOptionTile(
+                  label: model.label,
+                  id: model.id,
+                  selected: model.id == _model,
+                  onTap: () => Navigator.pop(context, model.id),
+                ),
+              if (_models?.customAllowed ?? true)
+                ModelOptionTile(
+                  label: 'Custom model…',
+                  selected: _custom,
+                  onTap: () => Navigator.pop(context, '__custom__'),
+                ),
+            ],
+          ),
         ),
       ),
     );

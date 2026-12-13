@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../protocol/session_setup.dart';
+import 'model_option_tile.dart';
 import 'reasoning_effort_picker.dart';
 
 typedef SessionModelSelection = ({String model, String? reasoningEffort});
@@ -28,11 +29,15 @@ class _SessionModelSheetState extends State<SessionModelSheet> {
 
   @override
   Widget build(BuildContext context) => SafeArea(
-    child: SizedBox(
-      height: MediaQuery.sizeOf(context).height * .65,
+    child: ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * .82,
+      ),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
             title: Text('Model', style: Theme.of(context).textTheme.titleLarge),
             trailing: IconButton(
               tooltip: 'Close',
@@ -40,15 +45,19 @@ class _SessionModelSheetState extends State<SessionModelSheet> {
               icon: const Icon(Icons.close),
             ),
           ),
-          Expanded(
+          Flexible(
             child: FutureBuilder<ModelCatalogue>(
               future: _models,
               builder: (context, snapshot) {
                 if (snapshot.connectionState != ConnectionState.done) {
-                  return const Center(child: CircularProgressIndicator());
+                  return const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: CircularProgressIndicator(),
+                  );
                 }
                 if (snapshot.hasError) {
                   return Center(
+                    heightFactor: 1,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -65,7 +74,8 @@ class _SessionModelSheetState extends State<SessionModelSheet> {
                 }
                 final catalogue = snapshot.requireData;
                 if (catalogue.models.isEmpty) {
-                  return const Center(
+                  return const Padding(
+                    padding: EdgeInsets.all(16),
                     child: Text('No models available from this backend.'),
                   );
                 }
@@ -77,39 +87,26 @@ class _SessionModelSheetState extends State<SessionModelSheet> {
                 final effort = _selected == null
                     ? selected?.resolveEffort(widget.currentReasoningEffort)
                     : _effort;
+                final colors = Theme.of(context).colorScheme;
                 return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(
+                    Flexible(
                       child: ListView(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                         children: [
                           if (catalogue.warning != null)
                             Padding(
-                              padding: const EdgeInsets.all(12),
+                              padding: const EdgeInsets.symmetric(vertical: 8),
                               child: Text(catalogue.warning!),
                             ),
                           for (final model in catalogue.models)
-                            ListTile(
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(16),
-                              ),
-                              leading: model.reasoningEfforts.isEmpty
-                                  ? null
-                                  : const Tooltip(
-                                      message: 'Adjustable reasoning effort',
-                                      child: Icon(Icons.tune_rounded, size: 18),
-                                    ),
-                              title: Text(model.label),
-                              subtitle: model.label == model.id
-                                  ? null
-                                  : Text(model.id),
+                            ModelOptionTile(
+                              label: model.label,
+                              id: model.id,
                               selected: model.id == selected?.id,
-                              selectedTileColor: Theme.of(
-                                context,
-                              ).colorScheme.secondaryContainer,
-                              trailing: model.id == selected?.id
-                                  ? const Icon(Icons.check)
-                                  : null,
                               onTap: () => setState(() {
                                 _selected = model;
                                 _effort = model.resolveEffort(effort);
@@ -119,25 +116,36 @@ class _SessionModelSheetState extends State<SessionModelSheet> {
                       ),
                     ),
                     if (selected != null &&
-                        selected.reasoningEfforts.isNotEmpty)
-                      Flexible(
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                          child: ReasoningEffortPicker(
-                            model: selected,
-                            value: effort,
-                            onChanged: (value) => setState(() {
-                              _selected = selected;
-                              _effort = value;
-                            }),
-                          ),
+                        selected.reasoningEfforts.isNotEmpty) ...[
+                      Divider(
+                        height: 1,
+                        indent: 16,
+                        endIndent: 16,
+                        color: colors.onSurface.withValues(alpha: .08),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                        child: ReasoningEffortPicker(
+                          model: selected,
+                          value: effort,
+                          onChanged: (value) => setState(() {
+                            _selected = selected;
+                            _effort = value;
+                          }),
                         ),
                       ),
+                    ],
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
                       child: SizedBox(
                         width: double.infinity,
+                        height: 48,
                         child: FilledButton(
+                          style: FilledButton.styleFrom(
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
                           onPressed:
                               selected == null ||
                                   selected.id == widget.currentModel &&
