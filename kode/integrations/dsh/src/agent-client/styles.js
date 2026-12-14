@@ -498,8 +498,8 @@ button:has(.kode-schedules-marker,.kode-plugins-marker)>span[aria-hidden="true"]
 button:has(.kode-plugins-marker)>span[aria-hidden="true"]::before{mask-image:url("data:image/svg+xml,${pluginMask}")}
 .kode-bots-nest{display:block;align-self:stretch;min-width:0}.kode-bots-trailing{display:inline-flex;align-items:center;gap:4px}
 [class*="panelEntry"]:has(.kode-bots-header-actions){position:relative}
-[class*="panelEntry"]:has(.kode-bots-trailing) button[class*="panelRow"]{width:100%;padding-right:82px}
-[class*="panelEntry"]:has(.kode-bots-header-actions):not(:has(>button:not([class*="panelRow"]))) button[class*="panelRow"]{padding-right:58px}
+[class*="panelEntry"]:has(.kode-bots-trailing) button[class*="panelRow"]{width:100%;padding-right:58px}
+[class*="panelEntry"]:has(.kode-bots-header-actions):not(:has(>button:not([class*="panelRow"]))) button[class*="panelRow"]{padding-right:34px}
 .kode-bots-glyph,.kode-bots-heart{display:inline-grid;place-items:center}
 .kode-bots-chevron{display:none}
 button[aria-expanded=false] .kode-bots-chevron{transform:rotate(-90deg)}
@@ -1668,7 +1668,7 @@ body[data-ds-dark-theme] .kode-panel-symbol-dot[data-st=done]{background:var(--d
 .kode-panel-tag-cluster>.kode-settings-tag{max-width:9em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kode-relay-jump{border:0;background:none;padding:0;color:var(--dsw-alias-state-business-primary,#3d6ff5);font:inherit;font-size:12px;cursor:pointer}
 .kode-relay-jump:hover{text-decoration:underline}
-/* ── Partner sidebar: IM rows, the two header icon buttons and the two display styles ── */
+/* ── Partner sidebar: IM rows and the header create action ── */
 .kode-bots-header-actions{position:absolute;right:30px;top:50%;transform:translateY(-50%);z-index:2;display:inline-flex;align-items:center;gap:2px}
 [class*="panelEntry"]:has(>.kode-bots-header-actions):not(:has(>button:not([class*="panelRow"])))>.kode-bots-header-actions{right:6px}
 [class*="root"][class*="collapsed"] .kode-bots-header-actions{display:none}
@@ -1676,27 +1676,17 @@ body[data-ds-dark-theme] .kode-panel-symbol-dot[data-st=done]{background:var(--d
 .kode-bots-header-button:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}
 .kode-bots-header-button[aria-pressed=true]{color:var(--dsw-alias-label-primary)}
 .kode-bots-header-button:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
-.kode-bot-meta-top{display:flex;align-items:center;gap:6px;min-width:0}
-.kode-bot-meta-trailing{display:inline-flex;align-items:center;gap:4px;margin-left:auto;flex:none}
+.kode-bot-meta-top{position:relative;display:flex;align-items:center;gap:6px;min-width:0}
 .kode-bot-meta-bottom{display:flex;align-items:center;gap:6px;min-width:0}
 .kode-bot-meta-bottom .kode-bot-sub{flex:1;min-width:0}
-.kode-bot-time{flex:none;font-size:11px;line-height:14px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
-.kode-bot-pin,.kode-bot-gear{display:inline-grid;place-items:center;flex:none;width:18px;height:18px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;opacity:0;transition:opacity 120ms ease,color 120ms ease,background 120ms ease}
-.kode-bot-row:hover .kode-bot-pin,.kode-bot-row:focus-visible .kode-bot-pin,.kode-bot-pin.is-active,.kode-bot-pin:focus-visible,.kode-bot-row:hover .kode-bot-gear,.kode-bot-row:focus-visible .kode-bot-gear,.kode-bot-gear:focus-visible{opacity:1}
+.kode-bot-time{flex:none;margin-left:auto;font-size:11px;line-height:14px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;transition:opacity 120ms ease}
+.kode-bot-gear{position:absolute;right:0;top:50%;transform:translateY(-50%);display:inline-grid;place-items:center;width:18px;height:18px;padding:0;border:0;border-radius:5px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-tertiary);cursor:pointer;opacity:0;pointer-events:none;transition:opacity 120ms ease,color 120ms ease,background 120ms ease}
+.kode-bot-row:hover .kode-bot-gear,.kode-bot-row:focus-visible .kode-bot-gear,.kode-bot-gear:focus-visible{opacity:1;pointer-events:auto}
+.kode-bot-row:hover .kode-bot-time,.kode-bot-row:focus-within .kode-bot-time{opacity:0}
 .kode-bot-gear:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}
-.kode-bot-pin.is-active{color:var(--dsw-alias-state-business-primary,#7c3aed)}
-.kode-bot-group-label{padding:6px 10px 2px;font-size:11px;line-height:14px;color:var(--dsw-alias-label-tertiary)}
 .kode-bot-row.is-selected{background:var(--dsw-specific-sidebar-nav-item-active,var(--dsw-alias-interactive-bg-hover));color:var(--dsw-alias-label-primary)}
 .kode-bot-row.is-selected::before{content:"";position:absolute;left:0;top:6px;bottom:6px;width:2px;border-radius:2px;background:#7c3aed}
 body[data-ds-dark-theme] .kode-bot-row.is-selected::before{background:#a78bfa}
-.kode-bots-list.is-rail .kode-bot-pin-rail{display:flex;gap:10px;overflow-x:auto;padding:4px 4px 8px 10px;scrollbar-width:thin}
-.kode-bots-list.is-rail .kode-bot-rail-item{position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;width:56px;flex:none;padding:0;border:0;background:none;color:var(--dsw-alias-label-secondary)}
-.kode-bots-list.is-rail .kode-bot-rail-open{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
-.kode-bots-list.is-rail .kode-bot-rail-item.is-selected .kode-bot-avatar-frame{box-shadow:0 0 0 2px #7c3aed}
-body[data-ds-dark-theme] .kode-bots-list.is-rail .kode-bot-rail-item.is-selected .kode-bot-avatar-frame{box-shadow:0 0 0 2px #a78bfa}
-.kode-bots-list.is-rail .kode-bot-rail-item .kode-bot-pin{position:absolute;right:-2px;top:-2px;opacity:0}
-.kode-bots-list.is-rail .kode-bot-rail-item:hover .kode-bot-pin,.kode-bots-list.is-rail .kode-bot-rail-item .kode-bot-pin.is-active{opacity:1}
-.kode-bots-list.is-rail .kode-bot-rail-name{max-width:56px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:14px}
 /* ── Partner settings (Plan A): unified settings-card layout inside the in-conversation 设置 view ── */
 .kode-bot-settings-view{padding:0 clamp(16px,4vw,40px) 48px}
 .kode-bot-settings-view .kode-settings-page.kode-bot-settings{max-width:760px;margin:0 auto;padding-bottom:32px}

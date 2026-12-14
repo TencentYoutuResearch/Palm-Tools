@@ -83,15 +83,12 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   assert.equal(storage.get('kode.dsh.botsCollapsed'), '1')
   assert.equal(portal(box).props.collapsed, true)
   assert.match(text(render()), /2/)
-  const [create, toggleStyle] = portal(entry).children
+  assert.equal(portal(entry).children.length, 1, 'header actions keep only the create button')
+  const [create] = portal(entry).children
   assert.equal(create.type, 'button')
   assert.equal(create.props['aria-label'], '新建伙伴')
   create.props.onClick(event)
   assert.deepEqual(starts, [null])
-  assert.equal(toggleStyle.props['aria-pressed'], false)
-  toggleStyle.props.onClick(event)
-  assert.equal(storage.get('kode.dsh.botsSidebarStyle'), 'rail')
-  assert.equal(portal(entry).children[1].props['aria-pressed'], true)
   assert.equal(expanded, 'false')
   click(event)
   assert.equal(expanded, 'true')
@@ -119,7 +116,7 @@ function botNestScope(overrides = {}) {
   const scope = {
     kodeT, h, React: { Fragment: 'fragment' }, useState: value => [value, () => {}], useRef: () => ({ current: null }), useEffect() {},
     useSyncExternalStore: (_, read) => read(), emptyAvatarSubscribe: () => () => {}, avatarContext: {},
-    useAvatarLibrary: () => ({}), IconPinGlyph: 'pin', IconSettingsOutlineRegular: 'settings', openBotSettings: () => {}, BotAvatar: 'avatar', botBannerStyle: () => null,
+    useAvatarLibrary: () => ({}), IconSettingsOutlineRegular: 'settings', openBotSettings: () => {}, BotAvatar: 'avatar', botBannerStyle: () => null,
     pendingBadges: {}, PendingBadge: 'pending', ...overrides,
   }
   vm.runInNewContext([
@@ -165,7 +162,7 @@ test('the open partner sidebar shows loading, retry, or an empty roster', () => 
   retry.props.onClick({ stopPropagation() {} })
   assert.equal(retries, 1)
   const empty = render({ data: { bots: [] } })
-  assert.equal(empty.props.className, 'kode-bots-list is-sections')
+  assert.equal(empty.props.className, 'kode-bots-list')
   assert.equal(nodes(empty).some(node => node.type === 'button'), false)
 })
 

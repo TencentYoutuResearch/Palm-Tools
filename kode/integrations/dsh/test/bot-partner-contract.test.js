@@ -9,9 +9,9 @@ const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
 
 function partnerScope(extra = {}) {
   const scope = { kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key, h, ...extra }
-  vm.runInNewContext(`${source.slice(source.indexOf('  // Pinned bots.'), source.indexOf('  /** Everything waiting for you across bots'))}
+  vm.runInNewContext(`${source.slice(source.indexOf('  /** Latest activity across the bot'), source.indexOf('  /** Everything waiting for you across bots'))}
 ${source.slice(source.indexOf('  /** Unread bot notifications'), source.indexOf('  /** The bot\'s sessions waiting on you'))}
-Object.assign(globalThis, { botIsPinned, setBotPinned, botLastActiveAt, botShortTime, botLastSnippet, botNotificationUnread, markBotNotificationsRead })`, scope)
+Object.assign(globalThis, { botLastActiveAt, botShortTime, botLastSnippet, botNotificationUnread, markBotNotificationsRead })`, scope)
   return scope
 }
 
@@ -97,25 +97,14 @@ test('1A: the default partner is gone from every client include', () => {
   assert.doesNotMatch(source, /data\.default_bot/)
 })
 
-test('2A: pinning is a server action and the local pin only covers older services', async () => {
-  const calls = [], published = []
-  const scope = partnerScope({
-    botsCall: async body => { calls.push(body); return { bots: [{ id: 'b1', pinned: body.pinned }] } },
-    publishBots: value => published.push(value),
-  })
-  scope.setBotPinned({ id: 'b1' }, true)
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ action: 'set_pinned', id: 'b1', pinned: true }])
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(published.length, 1, 'the answered roster is published')
-  assert.deepEqual(scope.botIsPinned({ id: 'b1', pinned: false }, ['b1']), false, 'the service field wins over the local pin')
-  assert.deepEqual(scope.botIsPinned({ id: 'b2' }, ['b2']), true, 'without the field the local pin still works')
-  assert.match(source, /action: 'set_pinned', id: bot\.id, pinned/)
-})
-
-test('2A: the roster keeps the server order and never re-sorts pinned or time', () => {
-  assert.match(source, /const serverOrdered = data\.bots\.some\(bot => bot\?\.pinned_at != null \|\| Number\.isFinite\(Number\(bot\?\.last_active_at\)\)\)/)
-  assert.match(source, /const ordered = serverOrdered \? rows : \[\.\.\.rows\]\.sort\(byActivity\)/)
-  assert.match(source, /const pinnedRows = ordered\.filter\(row => row\.pinned\)/)
+test('sidebar partner cards remove pin UI and rail toggle, order by activity, and flush-align timestamps', () => {
+  assert.doesNotMatch(source, /kode-bot-pin|kode-bot-pin-rail|切换为置顶头像轨样式|切换为分区卡片样式|action: 'set_pinned'/)
+  assert.match(source, /const byActivity = \(a, b\) => botLastActiveAt\(b\.bot\) - botLastActiveAt\(a\.bot\)/)
+  assert.match(source, /const ordered = \[\.\.\.rows\]\.sort\(byActivity\)/)
+  assert.match(source, /\.kode-bot-meta-top\{position:relative;display:flex;align-items:center;gap:6px;min-width:0\}/)
+  assert.match(source, /\.kode-bot-time\{flex:none;margin-left:auto;/)
+  assert.match(source, /\.kode-bot-gear\{position:absolute;right:0;top:50%;transform:translateY\(-50%\);/)
+  assert.match(source, /\.kode-bot-row:hover \.kode-bot-time,\.kode-bot-row:focus-within \.kode-bot-time\{opacity:0\}/)
 })
 
 test('2A: the second line prefers the server preview and marks who sent it', () => {
@@ -228,7 +217,7 @@ test('Bug-Bot Dialog & Layout: left-text alignment, sidebar header actions, flus
   assert.match(source, /\.kode-dispatch-receipt\{[^}]*justify-content:flex-start[^}]*text-align:left/)
   assert.match(source, /\.kode-session-bot-board,\.kode-session-bot-connectors\{display:flex;flex-direction:column;gap:8px\}/, 'right panel bot sections sit flush with sibling panel rows')
   assert.match(source, /\.kode-bots-header-actions\{position:absolute;right:30px;top:50%;transform:translateY\(-50%\);z-index:2;/, 'sidebar bot header actions float cleanly left of the native Pin button')
-  assert.match(source, /\[class\*="panelEntry"\]:has\(\.kode-bots-trailing\) button\[class\*="panelRow"\]\{width:100%;padding-right:82px\}/)
+  assert.match(source, /\[class\*="panelEntry"\]:has\(\.kode-bots-trailing\) button\[class\*="panelRow"\]\{width:100%;padding-right:58px\}/)
   assert.match(source, /\.kode-avatar-background-toggle\{display:inline-flex;align-items:center;gap:8px;/)
   assert.match(source, /\.kode-bot-row\{[^}]*box-sizing:border-box/)
   assert.match(source, /\.kode-connector-how-label\{[^}]*min-width:4em/)

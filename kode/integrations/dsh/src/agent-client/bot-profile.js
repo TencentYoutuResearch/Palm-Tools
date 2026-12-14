@@ -131,8 +131,6 @@
   function navIcon(size = sidebarIconSize, ...children) {
     return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: navigationStrokeWidth * 24 / size, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, ...children)
   }
-  // Lucide Pin (ISC), https://lucide.dev/icons/pin — the sidebar's own stroke weight.
-  const IconPinGlyph = ({ size = sidebarIconSize } = {}) => navIcon(size, h('path', { d: 'M12 17v5' }), h('path', { d: 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v1a1 1 0 0 0 1 1 1 1 0 0 1 1 1z' }))
   const pluginMask = encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="1 1 22 22" fill="none" stroke="black" stroke-width="${navigationStrokeWidth * 22 / sidebarIconSize}" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5 M15 8V2 M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1z M9 8V2"/></svg>`)
   // Lucide Timer (ISC), https://lucide.dev/icons/timer
   const automationMask = encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="${navigationStrokeOn24Grid}" stroke-linecap="round" stroke-linejoin="round"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15.5" y1="13" y2="9.5"/><circle cx="12" cy="13" r="9"/></svg>`)
@@ -167,51 +165,6 @@
     for (const listener of botsCollapseListeners) listener()
   }
   function useBotsCollapsed() { return useSyncExternalStore(botsCollapseStore.subscribe, botsCollapseStore.getSnapshot) }
-  // Sidebar display style: `sections` (方案二, explicit pinned/regular sections with rich two-line
-  // cards) or `rail` (方案三, a horizontal pinned avatar rail above a compact time-ordered list).
-  const BOTS_STYLE_KEY = 'kode.dsh.botsSidebarStyle'
-  const BOTS_STYLES = ['sections', 'rail']
-  let botsSidebarStyle = (() => { try { const value = typeof localStorage !== 'undefined' ? localStorage.getItem(BOTS_STYLE_KEY) : null; return BOTS_STYLES.includes(value) ? value : 'sections' } catch { return 'sections' } })()
-  const botsStyleListeners = new Set()
-  const botsStyleStore = { subscribe: fn => { botsStyleListeners.add(fn); return () => botsStyleListeners.delete(fn) }, getSnapshot: () => botsSidebarStyle }
-  function setBotsSidebarStyle(next) {
-    botsSidebarStyle = BOTS_STYLES.includes(next) ? next : 'sections'
-    try { localStorage?.setItem(BOTS_STYLE_KEY, botsSidebarStyle) } catch { /* ignore */ }
-    for (const listener of botsStyleListeners) listener()
-  }
-  function toggleBotsSidebarStyle() { setBotsSidebarStyle(botsSidebarStyle === 'sections' ? 'rail' : 'sections') }
-  function useBotsSidebarStyle() { return useSyncExternalStore(botsStyleStore.subscribe, botsStyleStore.getSnapshot) }
-  // Pinned bots. The roster's own `pinned` field wins whenever the backend returns it;
-  // until then the sidebar keeps the choice locally so the entry works either way.
-  const BOTS_PINNED_KEY = 'kode.dsh.botsPinned'
-  let botsLocalPins = (() => { try { const value = JSON.parse(localStorage?.getItem(BOTS_PINNED_KEY) ?? '[]'); return Array.isArray(value) ? value.filter(id => typeof id === 'string') : [] } catch { return [] } })()
-  const botsPinListeners = new Set()
-  const botsPinStore = { subscribe: fn => { botsPinListeners.add(fn); return () => botsPinListeners.delete(fn) }, getSnapshot: () => botsLocalPins }
-  function setBotLocalPinned(id, pinned) {
-    const next = pinned ? [...new Set([...botsLocalPins, id])] : botsLocalPins.filter(row => row !== id)
-    if (next.length === botsLocalPins.length && next.every((row, index) => row === botsLocalPins[index])) return
-    botsLocalPins = next
-    try { localStorage?.setItem(BOTS_PINNED_KEY, JSON.stringify(next)) } catch { /* ignore */ }
-    for (const listener of botsPinListeners) listener()
-  }
-  function useBotsLocalPins() { return useSyncExternalStore(botsPinStore.subscribe, botsPinStore.getSnapshot) }
-  function botIsPinned(bot, localPins) {
-    if (typeof bot?.pinned === 'boolean') return bot.pinned
-    return (localPins ?? botsLocalPins).includes(bot?.id)
-  }
-  /** 2A: pinning is a server action. The local pin only covers services without `set_pinned`. */
-  function setBotPinned(bot, pinned) {
-    if (!bot?.id) return
-    setBotLocalPinned(bot.id, pinned)
-    void botsCall({ action: 'set_pinned', id: bot.id, pinned })
-      .then(value => {
-        const saved = value?.bots?.find?.(row => row.id === bot.id)
-        // Once the service owns the field, the local copy must not outlive it.
-        if (typeof saved?.pinned === 'boolean') setBotLocalPinned(bot.id, false)
-        if (value?.bots) publishBots({ data: value, error: '' })
-      })
-      .catch(() => { /* An older service has no set_pinned; the local pin keeps working. */ })
-  }
   /** Latest activity across the bot's sessions, falling back to the roster's own stamp. */
   function botLastActiveAt(bot) {
     const stamps = [bot?.last_active_at, bot?.updated_at, ...(bot?.sessions ?? []).map(row => row?.last_active_at ?? row?.updated_at)]
@@ -301,7 +254,6 @@
 
   function LocalBotsNavTrailing({ wide = true, openSession } = {}) {
     const collapsed = useBotsCollapsed()
-    const style = useBotsSidebarStyle()
     const { data, error } = useBots()
     const watches = useWatches().data
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
@@ -355,8 +307,7 @@
         ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen))
         : null)
     }
-    // Two lightweight icon buttons on the 伙伴 title row: create, and switch the display style.
-    const styleLabel = style === 'rail' ? '切换为分区卡片样式' : '切换为置顶头像轨样式'
+    // One lightweight create button on the 伙伴 title row; no sidebar pin-rail toggle.
     return h('span', { ref: anchor, className: 'kode-bots-trailing' },
       collapsed && pendingBadge,
       collapsed && totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
@@ -364,13 +315,7 @@
         h('button', {
           type: 'button', className: 'kode-bots-header-button', title: '新建伙伴', 'aria-label': '新建伙伴',
           onClick: event => { event.stopPropagation(); openBotStart(null) },
-        }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })),
-        h('button', {
-          type: 'button', className: 'kode-bots-header-button', title: styleLabel, 'aria-label': styleLabel, 'aria-pressed': style === 'rail',
-          onClick: event => { event.stopPropagation(); toggleBotsSidebarStyle() },
-        }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-          h('rect', { x: 4, y: 4, width: 6.5, height: 6.5, rx: 1.4 }), h('rect', { x: 13.5, y: 4, width: 6.5, height: 6.5, rx: 1.4 }),
-          h('rect', { x: 4, y: 13.5, width: 6.5, height: 6.5, rx: 1.4 }), h('rect', { x: 13.5, y: 13.5, width: 6.5, height: 6.5, rx: 1.4 })))), host.entry),
+        }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true }))), host.entry),
       host && createPortal(h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession }), host.box))
   }
   function botBannerStyle(library, bot) {
@@ -561,8 +506,6 @@
   }
   function BotsNest({ collapsed, data, error, watches, statuses, catalogById, openSession }) {
     const library = useAvatarLibrary(Boolean(data?.bots?.some(bot => bot.avatar)))
-    const style = useBotsSidebarStyle()
-    const localPins = useBotsLocalPins()
     const currentSessionId = useCurrentSessionId()
     const [hovered, setHovered] = useState(null)
     const [hoverBusy, setHoverBusy] = useState(false)
@@ -655,7 +598,6 @@
         bannerStyle: banner?.kind === 'image'
           ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
           : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined,
-        pinned: botIsPinned(bot, localPins),
         // Only an explicit unread notification field raises a badge; a child session
         // finishing on its own must stay silent.
         unread: botNotificationUnread(bot, watches),
@@ -665,21 +607,9 @@
         busy: Boolean(watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status))),
       }
     })
+    // Order partner cards directly by latest activity; ignore any legacy server `pinned` fields harmlessly.
     const byActivity = (a, b) => botLastActiveAt(b.bot) - botLastActiveAt(a.bot)
-    // 2A: the service already orders the roster (pinned by `pinned_at`, then by `last_active_at`).
-    // Only a service without those fields falls back to the local ordering.
-    const serverOrdered = data.bots.some(bot => bot?.pinned_at != null || Number.isFinite(Number(bot?.last_active_at)))
-    const ordered = serverOrdered ? rows : [...rows].sort(byActivity)
-    const pinnedRows = ordered.filter(row => row.pinned)
-    const regularRows = ordered.filter(row => !row.pinned)
-    const pinButton = row => h('button', {
-      type: 'button',
-      className: `kode-bot-pin${row.pinned ? ' is-active' : ''}`,
-      title: row.pinned ? '取消置顶' : '置顶此伙伴',
-      'aria-label': row.pinned ? kodeT('取消置顶 {name}', { name: row.bot.name }) : kodeT('置顶 {name}', { name: row.bot.name }),
-      'aria-pressed': row.pinned,
-      onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); setBotPinned(row.bot, !row.pinned) },
-    }, h(IconPinGlyph, { size: 13 }))
+    const ordered = [...rows].sort(byActivity)
     const gearButton = row => h('button', {
       type: 'button',
       className: 'kode-bot-gear',
@@ -687,9 +617,9 @@
       'aria-label': `打开 ${row.bot.name} 设置`,
       onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); void openBotSettings(row.bot, 'identity') },
     }, h(IconSettingsOutlineRegular, { size: 13, 'aria-hidden': true }))
-    const card = (row, avatarSize) => h('div', { key: row.bot.id, className: 'kode-bot-line' }, h('button', {
+    const card = row => h('div', { key: row.bot.id, className: 'kode-bot-line' }, h('button', {
       type: 'button',
-      className: `kode-bot-row kode-bot-item${row.banner ? ` has-banner is-${row.banner.kind}` : ''}${row.pinned ? ' is-pinned' : ''}${row.selected ? ' is-selected' : ''}`,
+      className: `kode-bot-row kode-bot-item${row.banner ? ` has-banner is-${row.banner.kind}` : ''}${row.selected ? ' is-selected' : ''}`,
       style: row.bannerStyle,
       'aria-label': row.bot.name,
       'aria-current': row.selected ? 'page' : undefined,
@@ -697,44 +627,20 @@
       onMouseLeave: scheduleHoverClose,
       onClick: () => openBot(row.bot),
     },
-      h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: avatarSize })),
+      h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32 })),
       h('span', { className: 'kode-bot-meta' },
         h('span', { className: 'kode-bot-meta-top' },
           h('span', { className: 'kode-bot-name' }, row.bot.name),
-          h('span', { className: 'kode-bot-meta-trailing' },
-            row.time && h('span', { className: 'kode-bot-time' }, row.time),
-            gearButton(row),
-            pinButton(row))),
+          row.time && h('span', { className: 'kode-bot-time' }, row.time),
+          gearButton(row)),
         h('span', { className: 'kode-bot-meta-bottom' },
           h('span', { className: 'kode-bot-sub' }, row.snippet || (!row.main ? '点击开始对话' : row.bot.agent ?? '')),
           // Waiting on you outranks unread: click goes straight to the session holding the prompt.
           row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }),
           row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
           row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })))))
-    const railItem = row => h('div', {
-      key: row.bot.id,
-      className: `kode-bot-rail-item${row.selected ? ' is-selected' : ''}`,
-      title: [row.bot.name, row.time, row.snippet].filter(Boolean).join(' · '),
-      onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
-      onMouseLeave: scheduleHoverClose,
-    },
-      h('button', { type: 'button', className: 'kode-bot-rail-open', 'aria-label': row.bot.name, 'aria-current': row.selected ? 'page' : undefined, onClick: () => openBot(row.bot) },
-        h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 36 })),
-        row.unread > 0 && h('span', { className: 'kode-bot-badge' }, row.unread > 99 ? '99+' : row.unread),
-        h('span', { className: 'kode-bot-rail-name' }, row.bot.name)),
-      pinButton(row))
-    const groupLabel = (text, count) => h('div', { className: 'kode-bot-group-label' }, h('span', null, `${kodeT(text)} · ${count}`))
-    const body = style === 'rail'
-      ? [
-        pinnedRows.length > 0 && h('div', { key: 'rail', className: 'kode-bot-pin-rail', role: 'toolbar', 'aria-label': '已置顶伙伴快捷轨' }, ...pinnedRows.map(railItem)),
-        ...(regularRows.length ? regularRows : pinnedRows).map(row => card(row, 26)),
-      ]
-      : [
-        pinnedRows.length > 0 && h(React.Fragment, { key: 'pinned' }, groupLabel('已置顶', pinnedRows.length), ...pinnedRows.map(row => card(row, 32))),
-        regularRows.length > 0 && h(React.Fragment, { key: 'regular' }, groupLabel(pinnedRows.length ? '其他伙伴' : '全部伙伴', regularRows.length), ...regularRows.map(row => card(row, 32))),
-      ]
-    return h('div', { ref: listRoot, className: `kode-bots-list is-${style}`, onClick: event => event.stopPropagation() },
-      ...body,
+    return h('div', { ref: listRoot, className: 'kode-bots-list', onClick: event => event.stopPropagation() },
+      ...ordered.map(card),
       hoveredBot && typeof BotProfilePopover === 'function' && typeof document !== 'undefined' && document.body && createPortal(h(BotProfilePopover, {
         bot: hoveredBot,
         data,
