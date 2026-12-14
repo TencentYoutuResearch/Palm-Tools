@@ -97,13 +97,21 @@ test('1A: the default partner is gone from every client include', () => {
   assert.doesNotMatch(source, /data\.default_bot/)
 })
 
-test('sidebar partner cards remove pin UI and rail toggle, order by activity, and flush-align timestamps', () => {
-  assert.doesNotMatch(source, /kode-bot-pin|kode-bot-pin-rail|切换为置顶头像轨样式|切换为分区卡片样式|action: 'set_pinned'/)
+test('sidebar partner cards remove pin/group headers, use round avatar frame, preserve banner on select and flush-align timestamps', () => {
+  const botsNest = source.slice(source.indexOf('  function BotsNest('), source.indexOf('  function BotModelPicker('))
+  assert.doesNotMatch(source, /kode-bot-pin|kode-bot-pin-rail|kode-bot-group-label|切换为置顶头像轨样式|切换为分区卡片样式|action: 'set_pinned'/)
+  assert.doesNotMatch(botsNest, /全部伙伴|groupLabel|已置顶/, 'sidebar BotsNest renders partner cards flat with no group labels')
+  assert.doesNotMatch(source, /\.kode-bot-row\.is-selected::before/, 'selected state never hijacks ::before used by banner images')
   assert.match(source, /const byActivity = \(a, b\) => botLastActiveAt\(b\.bot\) - botLastActiveAt\(a\.bot\)/)
   assert.match(source, /const ordered = \[\.\.\.rows\]\.sort\(byActivity\)/)
+  assert.match(source, /\.kode-bot-avatar-frame\{[^}]*border-radius:50%;corner-shape:round/)
+  assert.match(source, /\.kode-bot-row\{[^}]*border-radius:var\(--dsw-radius-md,8px\);corner-shape:round/)
+  assert.match(source, /\.kode-bot-row\.is-selected:not\(\.has-banner\)\{background:var\(--dsw-specific-sidebar-nav-item-active/)
+  assert.match(source, /\.kode-bot-row\.has-banner\.is-selected\{[^}]*border-color:#7c3aed/)
+  assert.match(source, /\.kode-bot-item\.has-banner\.is-image\.is-selected::before\{opacity:\.82\}/)
   assert.match(source, /\.kode-bot-meta-top\{position:relative;display:flex;align-items:center;gap:6px;min-width:0\}/)
   assert.match(source, /\.kode-bot-time\{flex:none;margin-left:auto;/)
-  assert.match(source, /\.kode-bot-gear\{position:absolute;right:0;top:50%;transform:translateY\(-50%\);/)
+  assert.match(source, /\.kode-bot-row:not\(:hover\):not\(:focus-within\) \.kode-bot-gear\{display:none\}/)
   assert.match(source, /\.kode-bot-row:hover \.kode-bot-time,\.kode-bot-row:focus-within \.kode-bot-time\{opacity:0\}/)
 })
 
