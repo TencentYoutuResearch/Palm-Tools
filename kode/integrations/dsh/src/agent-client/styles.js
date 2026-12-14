@@ -498,8 +498,8 @@ button:has(.kode-schedules-marker,.kode-plugins-marker)>span[aria-hidden="true"]
 button:has(.kode-plugins-marker)>span[aria-hidden="true"]::before{mask-image:url("data:image/svg+xml,${pluginMask}")}
 .kode-bots-nest{display:block;align-self:stretch;min-width:0}.kode-bots-trailing{display:inline-flex;align-items:center;gap:4px}
 [class*="panelEntry"]:has(.kode-bots-header-actions){position:relative}
-[class*="panelEntry"]:has(.kode-bots-trailing) button[class*="panelRow"]{width:100%;padding-right:58px}
-[class*="panelEntry"]:has(.kode-bots-header-actions):not(:has(>button:not([class*="panelRow"]))) button[class*="panelRow"]{padding-right:34px}
+[class*="panelEntry"]:has(.kode-bots-trailing) button[class*="panelRow"]{width:100%;padding-right:82px}
+[class*="panelEntry"]:has(.kode-bots-header-actions):not(:has(>button:not([class*="panelRow"]))) button[class*="panelRow"]{padding-right:58px}
 .kode-bots-glyph,.kode-bots-heart{display:inline-grid;place-items:center}
 .kode-bots-chevron{display:none}
 button[aria-expanded=false] .kode-bots-chevron{transform:rotate(-90deg)}
@@ -1671,8 +1671,9 @@ body[data-ds-dark-theme] .kode-panel-symbol-dot[data-st=done]{background:var(--d
 .kode-panel-tag-cluster>.kode-settings-tag{max-width:9em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kode-relay-jump{border:0;background:none;padding:0;color:var(--dsw-alias-state-business-primary,#3d6ff5);font:inherit;font-size:12px;cursor:pointer}
 .kode-relay-jump:hover{text-decoration:underline}
-/* ── Partner sidebar: IM rows and the header create action ── */
-.kode-bots-header-actions{position:absolute;right:30px;top:50%;transform:translateY(-50%);z-index:2;display:inline-flex;align-items:center;gap:2px}
+/* ── Partner sidebar: IM rows, header actions (hover-reveal) and display styles ── */
+.kode-bots-header-actions{position:absolute;right:30px;top:50%;transform:translateY(-50%);z-index:2;display:inline-flex;align-items:center;gap:2px;opacity:0;pointer-events:none;transition:opacity 120ms ease}
+[class*="panelEntry"]:hover>.kode-bots-header-actions,[class*="panelEntry"]:focus-within>.kode-bots-header-actions,.kode-bots-header-actions:focus-within{opacity:1;pointer-events:auto}
 [class*="panelEntry"]:has(>.kode-bots-header-actions):not(:has(>button:not([class*="panelRow"])))>.kode-bots-header-actions{right:6px}
 [class*="root"][class*="collapsed"] .kode-bots-header-actions{display:none}
 .kode-bots-header-button{display:inline-grid;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;transition:background 120ms ease,color 120ms ease}
@@ -1691,6 +1692,18 @@ body[data-ds-dark-theme] .kode-panel-symbol-dot[data-st=done]{background:var(--d
 .kode-bot-row.has-banner.is-selected{color:var(--dsw-alias-label-primary);border-color:#7c3aed;box-shadow:0 0 0 1px color-mix(in srgb,#7c3aed 40%,transparent),inset 0 0 0 1px color-mix(in srgb,#7c3aed 26%,transparent)}
 body[data-ds-dark-theme] .kode-bot-row.has-banner.is-selected{border-color:#a78bfa;box-shadow:0 0 0 1px color-mix(in srgb,#a78bfa 45%,transparent),inset 0 0 0 1px color-mix(in srgb,#a78bfa 30%,transparent)}
 .kode-bot-item.has-banner.is-image.is-selected::before{opacity:.82}
+.kode-bots-list.is-rail .kode-bot-pin-rail{display:flex;flex-wrap:wrap;gap:10px 8px;padding:6px 6px 8px 10px}
+.kode-bots-list.is-rail .kode-bot-rail-item{position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;width:56px;flex:none;padding:0;border:0;background:none;color:var(--dsw-alias-label-secondary);cursor:default}
+.kode-bots-list.is-rail .kode-bot-rail-open{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
+.kode-bots-list.is-rail .kode-bot-rail-open:hover{color:var(--dsw-alias-label-primary)}
+.kode-bots-list.is-rail .kode-bot-rail-open:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px;border-radius:8px}
+.kode-bots-list.is-rail .kode-bot-avatar-frame{position:relative}
+.kode-bots-list.is-rail .kode-bot-rail-item.is-selected .kode-bot-avatar-frame{box-shadow:0 0 0 2px #7c3aed}
+body[data-ds-dark-theme] .kode-bots-list.is-rail .kode-bot-rail-item.is-selected .kode-bot-avatar-frame{box-shadow:0 0 0 2px #a78bfa}
+.kode-bots-list.is-rail .kode-bot-rail-item.is-selected .kode-bot-rail-name{color:var(--dsw-alias-label-primary);font-weight:500}
+.kode-bots-list.is-rail .kode-bot-avatar-frame>.kode-bot-badge,.kode-bots-list.is-rail .kode-bot-avatar-frame>.kode-pending-badge{position:absolute;right:-4px;top:-4px;z-index:2}
+.kode-bots-list.is-rail .kode-bot-avatar-frame>.kode-bot-busy{position:absolute;right:0;bottom:0;z-index:2;width:7px;height:7px;box-shadow:0 0 0 1.5px var(--dsw-alias-bg-base)}
+.kode-bots-list.is-rail .kode-bot-rail-name{max-width:56px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:14px}
 /* ── Partner settings (Plan A): unified settings-card layout inside the in-conversation 设置 view ── */
 .kode-bot-settings-view{padding:0 clamp(16px,4vw,40px) 48px}
 .kode-bot-settings-view .kode-settings-page.kode-bot-settings{max-width:760px;margin:0 auto;padding-bottom:32px}
