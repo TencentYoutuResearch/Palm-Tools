@@ -542,6 +542,7 @@ test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background p
   assert.match(styles, /\.kode-bots-section-header\{[^}]*height:var\(--workspace-toolbar-height,30px\);/)
   assert.match(styles, /\.kode-bots-section-toggle\{[^}]*font-size:12px;font-weight:500;line-height:16px;/)
   assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\)\{--workspace-toolbar-height:30px\}/)
+  assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]\{--workspace-toolbar-height:30px;height:30px;min-height:30px\}/)
   assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]>\[class\*="sectionLabel"\]\{font-size:12px;font-weight:500;line-height:16px\}/)
   assert.match(styles, /\.kode-ws-hidden-bar\{[^}]*height:var\(--workspace-toolbar-height,30px\);[^}]*font-size:12px;/)
 
@@ -593,6 +594,10 @@ test('built @kode/dsh-chat dispatches mermaid, mmd, svg, and kode-bot fences thr
     'graph TD',
     '  A-->B',
     '```',
+    '```mmd',
+    'sequenceDiagram',
+    '  A->>B: hi',
+    '```',
     '```svg',
     '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>',
     '```',
@@ -604,14 +609,16 @@ test('built @kode/dsh-chat dispatches mermaid, mmd, svg, and kode-bot fences thr
     '```',
   ].join('\n')
   scope.renderAssistantMarkdown(doc, { streaming: false }, renderSlot)
-  assert.deepEqual(slotCalls.map(call => call.options.entryKey), ['mermaid', 'svg', 'kode-bot'])
+  assert.deepEqual(slotCalls.map(call => call.options.entryKey), ['mermaid', 'mmd', 'svg', 'kode-bot'])
   assert.equal(slotCalls[0].slot, 'conversation.chat.markdown.fence')
   assert.equal(slotCalls[0].props.lang, 'mermaid')
   assert.equal(slotCalls[0].props.meta, 'title="Flow"')
   assert.equal(slotCalls[0].props.code, 'graph TD\n  A-->B\n')
   assert.equal(slotCalls[0].props.streaming, false)
   assert.equal(slotCalls[0].props.children, slotCalls[0].options.fallback)
-  assert.equal(slotCalls[1].props.lang, 'svg')
-  assert.match(slotCalls[1].props.code, /<svg viewBox="0 0 10 10">/)
-  assert.equal(slotCalls[2].props.code, '{"name":"小奏"}')
+  assert.equal(slotCalls[1].props.lang, 'mmd')
+  assert.equal(slotCalls[1].props.code, 'sequenceDiagram\n  A->>B: hi\n')
+  assert.equal(slotCalls[2].props.lang, 'svg')
+  assert.match(slotCalls[2].props.code, /<svg viewBox="0 0 10 10">/)
+  assert.equal(slotCalls[3].props.code, '{"name":"小奏"}')
 })

@@ -225,7 +225,7 @@ body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5
 .kode-unified-workspaces{flex:1;min-height:0;display:flex;flex-direction:column}
 .kode-unified-workspaces[data-workspaces-hidden="true"]:not([data-sidebar-rail]){flex:none;max-height:100cqh}
 .kode-unified-workspaces:not([data-sidebar-rail]){--workspace-toolbar-height:30px}
-.kode-unified-workspaces:not([data-sidebar-rail]) [data-sidebar-workspace-header]{height:var(--workspace-toolbar-height,30px);min-height:var(--workspace-toolbar-height,30px)}
+.kode-unified-workspaces:not([data-sidebar-rail]) [data-sidebar-workspace-header]{--workspace-toolbar-height:30px;height:30px;min-height:30px}
 .kode-unified-workspaces:not([data-sidebar-rail]) [data-sidebar-workspace-header]>[class*="sectionLabel"]{font-size:12px;font-weight:500;line-height:16px}
 .kode-unified-workspaces:not([data-sidebar-rail]) [data-sidebar-workspace-header] [class*="searchExpanded"],.kode-unified-workspaces:not([data-sidebar-rail]) [data-sidebar-workspace-header] [class*="searchExpanded"] [class*="searchButton"]{height:28px}
 .kode-unified-workspaces [data-sidebar-workspace-header] [class*="headerActions"]:not([class*="headerActionsHidden"]):has(.kode-ws-hide-btn){max-width:92px}
