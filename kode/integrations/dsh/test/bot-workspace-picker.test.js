@@ -17,7 +17,7 @@ test('workspace picker keeps associations first when sorting by name, activity o
     useRef: () => ({}),
     kodeT: (text, data) => text.replace(/\{(\w+)\}/g, (_, key) => data[key]),
     Button: 'button',
-    IconFolderCloseRegular: 'folder-icon',
+    IconFolderCloseRegular: 'folder-icon', IconEditOutlineRegular: 'edit-icon',
   })
   const options = {
     catalog: [
@@ -46,4 +46,13 @@ test('workspace picker keeps associations first when sorting by name, activity o
   assert.deepEqual(paths(recent), ['/project10', '/project2', '/missing', '/project1', '/project3'])
   recent.find(row => row?.type === 'input' && row.props.type === 'search').props.onChange({ target: { value: 'Project' } })
   assert.deepEqual(paths(render()), ['/project10', '/project2', '/project1', '/project3'])
+})
+
+test('workspace settings constrain the default selector and start scrolling at the first group', async () => {
+  const styles = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  assert.match(styles, /\.kode-bot-settings \.kode-bot-default-workspace\{display:grid;grid-template-columns:minmax\(0,1fr\) minmax\(0,min\(340px,50%\)\)/)
+  assert.match(styles, /@container \(max-width:480px\)\{\.kode-bot-settings \.kode-bot-default-workspace\{grid-template-columns:minmax\(0,1fr\)/)
+  assert.match(styles, /\.kode-bot-default-workspace-control \.kode-field-select>span\{overflow:hidden;text-overflow:ellipsis;white-space:nowrap/)
+  assert.match(styles, /\.kode-bot-workspaces-list\{display:block;max-height:220px;overflow-y:auto;box-sizing:border-box;padding:6px/)
+  assert.match(styles, /\.kode-bot-workspaces-actions\{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap/)
 })

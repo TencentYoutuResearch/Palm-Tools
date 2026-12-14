@@ -13,22 +13,23 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1991 / 1991 | 100.0% |
-| en | English | 1991 / 1991 | 100.0% |
-| ja | 日本語 | 1922 / 1991 | 96.5% |
-| es | Español | 1914 / 1991 | 96.1% |
-| fr | Français | 1914 / 1991 | 96.1% |
-| de | Deutsch | 1914 / 1991 | 96.1% |
-| ru | Русский | 1914 / 1991 | 96.1% |
-| pt | Português (Brasil) | 1914 / 1991 | 96.1% |
+| zh | 中文 | 1992 / 1992 | 100.0% |
+| en | English | 1992 / 1992 | 100.0% |
+| ja | 日本語 | 1923 / 1992 | 96.5% |
+| es | Español | 1915 / 1992 | 96.1% |
+| fr | Français | 1915 / 1992 | 96.1% |
+| de | Deutsch | 1915 / 1992 | 96.1% |
+| ru | Русский | 1915 / 1992 | 96.1% |
+| pt | Português (Brasil) | 1915 / 1992 | 96.1% |
 
-源文案 1991 条；Client 源码中尚未收录的中文文案 222 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1992 条；Client 源码中尚未收录的中文文案 222 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 添加路径 | Add path | パスを追加 | Añadir ruta | Ajouter le chemin | Pfad hinzufügen | Добавить путь | Adicionar caminho |
+| 输入路径 | Enter path | パスを入力 | Introducir ruta | Saisir un chemin | Pfad eingeben | Ввести путь | Digitar caminho |
 | 手动输入路径 | Enter a path manually | パスを手入力 | Introducir ruta manualmente | Saisir un chemin manuellement | Pfad manuell eingeben | Ввести путь вручную | Digitar caminho manualmente |
 | 请输入工作区路径 | Enter a workspace path | ワークスペースのパスを入力してください | Introduce la ruta del espacio de trabajo | Saisissez le chemin de l’espace de travail | Gib einen Arbeitsbereichspfad ein | Введите путь к рабочему пространству | Digite o caminho do espaço de trabalho |
 | 此工作区已关联 | This workspace is already linked | このワークスペースは関連付け済みです | Este espacio de trabajo ya está vinculado | Cet espace de travail est déjà associé | Dieser Arbeitsbereich ist bereits verknüpft | Это рабочее пространство уже привязано | Este espaço de trabalho já está vinculado |

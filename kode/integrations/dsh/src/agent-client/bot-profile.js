@@ -815,9 +815,11 @@
     const [sort, setSort] = useState('name')
     const [query, setQuery] = useState('')
     const [pathInput, setPathInput] = useState('')
+    const [manualOpen, setManualOpen] = useState(false)
     const [picking, setPicking] = useState(false)
     const [checking, setChecking] = useState(false)
     const [notice, setNotice] = useState('')
+    const pathActions = useRef(null)
     const current = useRef(null)
     current.current = { value: selected, disabled, onChange }
     const directorySlots = slots ?? (typeof avatarContext !== 'undefined' ? avatarContext?.slots : undefined)
@@ -858,6 +860,11 @@
         setChecking(false)
       }
     }
+    const closeManual = () => {
+      setManualOpen(false)
+      setNotice('')
+      pathActions.current?.querySelector('.kode-bot-workspaces-path-toggle')?.focus()
+    }
     const entries = new Map(catalog.filter(row => row.path).map(row => [row.path, row]))
     for (const path of selected) if (!entries.has(path)) entries.set(path, {})
     const keyword = query.trim().toLowerCase()
@@ -876,8 +883,13 @@
         h('div', { className: 'kode-bot-workspaces-title' },
           h('strong', null, label),
           h('span', { className: 'kode-bot-workspaces-count', role: 'status' }, kodeT('已选 {n}/{limit}', { n: selected.length, limit }))),
-        canPick && h(Button, { type: 'button', variant: 'outline', disabled: disabled || checking || atLimit,
-          onClick: () => { setNotice(''); setPicking(true) } }, h(IconFolderCloseRegular, { size: 16 }), kodeT('添加文件夹'))),
+        h('div', { className: 'kode-bot-workspaces-actions', ref: pathActions },
+          h(Button, { type: 'button', size: 'sm', variant: 'ghost', className: 'kode-bot-workspaces-path-toggle',
+            disabled: disabled || checking || atLimit, 'aria-expanded': manualOpen,
+            onClick: () => { setNotice(''); setManualOpen(!manualOpen) } },
+          h(IconEditOutlineRegular, { size: 14, 'aria-hidden': true }), kodeT('输入路径')),
+          canPick && h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: disabled || checking || atLimit,
+            onClick: () => { setNotice(''); setPicking(true) } }, h(IconFolderCloseRegular, { size: 14, 'aria-hidden': true }), kodeT('添加文件夹')))),
       h('div', { className: 'kode-bot-workspaces-toolbar' },
         h('input', { type: 'search', value: query, placeholder: searchLabel, 'aria-label': searchLabel,
           onChange: event => setQuery(event.target.value) }),
@@ -885,6 +897,24 @@
           h('option', { value: 'name' }, kodeT('按名称')),
           h('option', { value: 'activity' }, kodeT('最近活跃'))),
         query && h('button', { type: 'button', className: 'kode-bot-workspaces-clear', onClick: () => setQuery('') }, kodeT('清除'))),
+      ...(manualOpen ? [h('div', { className: 'kode-bot-workspaces-path' },
+        h('input', { type: 'text', value: pathInput, disabled: checking, autoFocus: true, autoComplete: 'off',
+          placeholder: '~/…', 'aria-label': kodeT('手动输入路径'),
+          onChange: event => { setPathInput(event.target.value); setNotice('') },
+          onKeyDown: event => {
+            if (event.nativeEvent?.isComposing) return
+            if (event.key === 'Escape') {
+              event.stopPropagation()
+              closeManual()
+            } else if (event.key === 'Enter') {
+              event.preventDefault()
+              return addPath(pathInput)
+            }
+          } }),
+        h(Button, { type: 'button', size: 'sm', variant: 'primary', disabled: disabled || checking || atLimit,
+          'aria-label': kodeT('添加路径'), onClick: () => addPath(pathInput) }, kodeT('添加')),
+        h(Button, { type: 'button', size: 'sm', variant: 'ghost', title: kodeT('关闭'), 'aria-label': kodeT('关闭'),
+          onClick: closeManual }, h(IconCloseOutlineRegular, { size: 14, 'aria-hidden': true })))] : []),
       h('div', { className: 'kode-bot-workspaces-list' },
         options.length ? [true, false].map(associated => {
           const group = options.filter(row => selected.includes(row.path) === associated)
@@ -910,18 +940,6 @@
             }))
         }) : h('p', { className: 'kode-bot-workspaces-note', role: 'status' },
           entries.size ? kodeT('没有匹配的工作区') : kodeT('没有可关联的工作区'))),
-      h('details', { className: 'kode-bot-workspaces-manual' },
-        h('summary', null, kodeT('手动输入路径')),
-        h('div', { className: 'kode-bot-workspaces-path' },
-          h('input', { type: 'text', value: pathInput, disabled: checking, autoComplete: 'off',
-            placeholder: '~/…', 'aria-label': kodeT('手动输入路径'),
-            onChange: event => { setPathInput(event.target.value); setNotice('') },
-            onKeyDown: event => {
-              if (event.key !== 'Enter' || event.nativeEvent?.isComposing) return
-              event.preventDefault()
-              return addPath(pathInput)
-            } }),
-          h(Button, { type: 'button', variant: 'outline', disabled: disabled || checking, onClick: () => addPath(pathInput) }, kodeT('添加路径')))),
       (notice || atLimit) && h('p', { className: 'kode-bot-workspaces-note', role: 'status' }, notice || limitMessage),
       canPick && h(DirectoryFlow, { slots: directorySlots, renderFactorySlot, open: picking && !disabled,
         busy: checking, onPicked: path => { setPicking(false); return addPath(path) },
@@ -1343,7 +1361,14 @@
     const set = patch => setDraft(previous => ({ ...previous, ...patch }))
     const agents = data.agents.map(agent => ({ value: agent.backend_key, label: agent.name }))
     if (draft.backend_key && !agents.some(agent => agent.value === draft.backend_key)) agents.push({ value: draft.backend_key, label: kodeT('{name}（此电脑不可用）', { name: draft.backend_key }) })
-    const places = [{ value: '', label: kodeT('伙伴自己的空间（{name}）', { name: bot.home ?? `${data.root}/${bot.id}` }) }, ...data.workspaces.map(row => ({ value: row.path, label: row.title }))]
+    const ownWorkspace = bot.home ?? `${data.root}/${bot.id}`
+    const shortWorkspacePath = path => path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
+    const places = [{
+      value: '', title: ownWorkspace,
+      label: kodeT('伙伴自己的空间（{name}）', { name: shortWorkspacePath(ownWorkspace) }),
+    }, ...data.workspaces.map(row => ({
+      value: row.path, title: row.path, label: row.title && row.title !== row.path ? row.title : shortWorkspacePath(row.path),
+    }))]
     if (draft.default_cwd && !places.some(row => row.value === draft.default_cwd)) places.push({ value: draft.default_cwd, label: draft.default_cwd })
     const appearanceDraft = { ...draft, agent_type: data.agents.find(agent => agent.backend_key === draft.backend_key)?.type ?? draft.agent_type }
     const agentLabel = data.agents.find(agent => agent.backend_key === draft.backend_key)?.name ?? bot.agent ?? draft.backend_key
@@ -1425,11 +1450,11 @@
           h('div', { className: 'kode-settings-group-head' },
             h('h3', { className: 'kode-settings-group-title' }, '工作区与代码库范围')),
           h('div', { className: 'kode-settings-card' },
-            h('div', { className: 'kode-integration-row kode-settings-select-row' },
+            h('div', { className: 'kode-integration-row kode-bot-default-workspace' },
               h('span', { className: 'kode-bot-row-copy' },
                 h('strong', null, '默认工作区'),
                 h('span', { className: 'kode-config-note' }, '新开主对话默认所在的目录；伙伴专属技能仅在伙伴自己的空间自动加载。')),
-              h('div', { className: 'kode-settings-row-control kode-bot-row-control is-wide' },
+              h('div', { className: 'kode-settings-row-control kode-bot-default-workspace-control' },
                 h(SelectField, { label: '默认工作区', showLabel: false, value: draft.default_cwd ?? '', options: places, disabled: busy, onChange: value => set({ default_cwd: value || null }) }))),
             h('div', { className: 'kode-integration-row kode-bot-row-block' },
               h(BotWorkspacePicker, { catalog: data.workspaces, value: draft.workspaces ?? [], missing: bot.missing_workspaces, disabled: busy, slots, renderFactorySlot, onChange: workspaces => set({ workspaces }) })))),

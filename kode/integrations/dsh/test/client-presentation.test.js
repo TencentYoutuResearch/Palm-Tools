@@ -3793,7 +3793,7 @@ test('associated workspace picker preserves saved paths and supports removing th
   const { BotWorkspacePicker, WorkspaceAccessDetails } = vm.runInNewContext(source.slice(start, end) +
     '\n({ BotWorkspacePicker, WorkspaceAccessDetails })', {
     h, useState: initial => initial === '' ? [query, value => { query = value }] : [initial],
-    useRef: () => ({ current: null }), Button: 'button', IconFolderCloseRegular: 'folder',
+    useRef: () => ({ current: null }), Button: 'button', IconFolderCloseRegular: 'folder', IconEditOutlineRegular: 'edit', IconCloseOutlineRegular: 'close',
     kodeT: (value, params = {}) => value.replace(/\{(\w+)\}/g, (_, key) => params[key]),
   })
   const path = '/Users/example/projects/approved'
@@ -3865,12 +3865,12 @@ test('associated workspace picker preserves saved paths and supports removing th
 test('associated workspace picker adds folders and manual paths without duplicates or overflow', async () => {
   const start = source.indexOf('  function BotWorkspacePicker(')
   const end = source.indexOf('  function WorkspaceAccessDetails(', start)
-  const states = [], current = { current: null }, requests = []
+  const states = [], requests = []
   const h = (tag, props, ...children) => ({ tag, props, children })
   let hook = 0
   const picker = vm.runInNewContext(source.slice(start, end) + '\nBotWorkspacePicker', {
-    h, kodeT, Button: 'button', IconFolderCloseRegular: 'folder', DirectoryFlow: 'DirectoryFlow',
-    useRef: () => current,
+    h, kodeT, Button: 'button', IconFolderCloseRegular: 'folder', IconEditOutlineRegular: 'edit', IconCloseOutlineRegular: 'close', DirectoryFlow: 'DirectoryFlow',
+    useRef: () => ({ current: null }),
     useState: initial => {
       const index = hook++
       if (!(index in states)) states[index] = initial
@@ -3888,15 +3888,18 @@ test('associated workspace picker adds folders and manual paths without duplicat
     hook = 0
     return picker({ slots, renderFactorySlot, value, disabled, onChange: next => { value = Array.from(next) } })
   }
-  const folderButton = view => view.children[0].children[1]
-  const manual = view => view.children[3]
+  const actions = view => view.children[0].children[1].children
+  const manualButton = view => actions(view)[0]
+  const folderButton = view => actions(view)[1]
+  const manual = view => view.children.find(child => child?.props?.className === 'kode-bot-workspaces-path')
   const flow = view => view.children.at(-1)
-  const notice = view => view.children[4].children[0]
+  const notice = view => view.children.find(child => child?.props?.role === 'status')?.children[0]
   const folder = folderButton(render())
   assert.equal(folder.props.variant, 'outline')
-  assert.equal(manual(render()).tag, 'details')
-  assert.equal(manual(render()).props.open, undefined)
-  assert.equal(manual(render()).children[0].children[0], '手动输入路径')
+  assert.equal(manualButton(render()).children[1], '输入路径')
+  assert.equal(manualButton(render()).props.size, folder.props.size)
+  assert.equal(manualButton(render()).props['aria-expanded'], false)
+  assert.equal(manual(render()), undefined)
   assert.equal(folder.children[1], '添加文件夹')
   folder.props.onClick()
   const opened = flow(render())
@@ -3909,7 +3912,12 @@ test('associated workspace picker adds folders and manual paths without duplicat
   assert.equal(flow(render()).props.open, false)
   assert.equal(render().children[2].children[0][0].children[1].find(row => row.props.title === '/unregistered').children[0].props.checked, true)
 
-  const pathControls = () => manual(render()).children[1].children
+  manualButton(render()).props.onClick()
+  const expanded = render()
+  assert.equal(manualButton(expanded).props['aria-expanded'], true)
+  assert.equal(expanded.children[2], manual(expanded), 'manual entry follows the search toolbar')
+  const pathControls = () => manual(render()).children
+  assert.equal(pathControls()[0].props.autoFocus, true)
   await pathControls()[1].props.onClick()
   assert.equal(notice(render()), '请输入工作区路径')
   pathControls()[0].props.onChange({ target: { value: ' ~/manual ' } })
@@ -3922,12 +3930,16 @@ test('associated workspace picker adds folders and manual paths without duplicat
   assert.equal(notice(render()), '此工作区已关联')
   assert.equal(value.length, 3)
 
+  pathControls()[2].props.onClick()
+  assert.equal(manual(render()), undefined)
+  manualButton(render()).props.onClick()
+
   value = Array.from({ length: 32 }, (_, index) => `/fixture/${index}`)
   assert.equal(folderButton(render()).props.disabled, true)
   await pathControls()[1].props.onClick()
   assert.match(notice(render()), /已达到关联上限/)
   assert.equal(value.length, 32)
-  assert.equal(manual(render(true)).children[1].children[1].props.disabled, true)
+  assert.equal(manual(render(true)).children[1].props.disabled, true)
   assert.deepEqual(requests, ['/unregistered', '~/manual', '~/manual'])
 })
 

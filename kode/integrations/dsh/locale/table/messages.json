@@ -31,6 +31,15 @@
       "ru": "Добавить путь",
       "pt": "Adicionar caminho"
     },
+    "输入路径": {
+      "en": "Enter path",
+      "ja": "パスを入力",
+      "es": "Introducir ruta",
+      "fr": "Saisir un chemin",
+      "de": "Pfad eingeben",
+      "ru": "Ввести путь",
+      "pt": "Digitar caminho"
+    },
     "手动输入路径": {
       "en": "Enter a path manually",
       "ja": "パスを手入力",

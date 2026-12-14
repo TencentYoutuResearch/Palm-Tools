@@ -85,6 +85,8 @@ function createHarness(overrides = {}) {
     SettingsTag: 'SettingsTag',
     Failure: 'Failure',
     IconFolderCloseRegular: 'IconFolderCloseRegular',
+    IconEditOutlineRegular: 'IconEditOutlineRegular',
+    IconCloseOutlineRegular: 'IconCloseOutlineRegular',
     IconPlusOutlineRegular: 'IconPlusOutlineRegular',
     IconSettingsOutlineRegular: 'IconSettingsOutlineRegular',
     BotAvatar: 'BotAvatar',
@@ -193,7 +195,7 @@ function makeSlotsWithOutlet(extraEntries = []) {
 
 test('BotSessionSettingsView switching to runtime tab never crashes with or without renderFactorySlot and mounts DirectoryFlow when provided', () => {
   const slots = makeSlotsWithOutlet()
-  const bot = { id: 'bot-1', name: '测试伙伴', backend_key: 'codex', main_session_id: 'sess-1', permission_ceiling: 'default' }
+  const bot = { id: 'bot-1', name: '测试伙伴', backend_key: 'codex', main_session_id: 'sess-1', home: '/Users/example/.kode/plugins/bots/bot-1', permission_ceiling: 'default' }
   const data = {
     root: '/tmp/bots',
     bots: [bot],
@@ -217,6 +219,9 @@ test('BotSessionSettingsView switching to runtime tab never crashes with or with
   runtimeTabBtn.props.onClick()
   tree = withFactory.renderNode(withFactory.h(withFactory.scope.BotSessionSettingsView, { sessionId: 'sess-1', renderFactorySlot }))
 
+  const [defaultWorkspace] = findAll(tree, n => n.type === 'SelectField' && n.props.label === '默认工作区')
+  assert.match(defaultWorkspace.props.options[0].label, /~\/\.kode\/plugins\/bots\/bot-1/)
+  assert.equal(defaultWorkspace.props.options[0].title, bot.home)
   assert.ok(findAll(tree, n => n.type === 'fieldset' && n.props.className?.includes('kode-bot-workspaces-field')).length === 1)
   assert.ok(findAll(tree, n => n.type === 'Button' && n.children?.includes?.('添加文件夹')).length === 1)
   assert.ok(findAll(tree, n => n.type === 'DirectoryBrowserMock' && n.props.name === 'directory.browser').length === 1)
