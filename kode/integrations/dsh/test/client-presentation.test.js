@@ -4084,3 +4084,22 @@ test('macOS window drag regions protect DockKit tabs and leave the strip filler 
     assert.doesNotMatch(selectors, /data-dockkit-strip-fill/)
   }
 })
+
+test('partner board filter pills stay as compact as the board pills', () => {
+  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const rule = styles.match(/\.kode-kanban-pill\.is-filter-btn\{[^}]*\}/)?.[0]
+  assert.ok(rule, 'the filter pill rule exists')
+  // `font:inherit` used to reset the pill's 11px/600 type and inherit the panel body size.
+  assert.doesNotMatch(rule, /font:inherit/)
+  assert.match(rule, /font-size:11px/)
+  assert.match(rule, /font-weight:600/)
+  assert.match(rule, /line-height:16px/)
+  assert.match(rule, /padding:1px 7px/)
+  // The host `<button>` defaults must not add height or padding back.
+  assert.match(rule, /min-height:0/)
+  assert.match(rule, /height:auto/)
+  // Selection and keyboard focus stay visible; aria-pressed keeps the toggle semantics.
+  assert.match(styles, /\.kode-kanban-pill\.is-filter-btn\[aria-pressed=true\]\{box-shadow:0 0 0 1\.5px currentColor\}/)
+  assert.match(styles, /\.kode-kanban-pill\.is-filter-btn:focus-visible\{outline:[^}]*outline-offset:1px\}/)
+  assert.match(source, /className: `kode-kanban-pill is-filter-btn\$\{tone \? ` \$\{tone\}` : ''\}`,\n\s*'aria-pressed': filter === id,/)
+})
