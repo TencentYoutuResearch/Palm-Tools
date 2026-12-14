@@ -356,6 +356,25 @@ body[data-ds-dark-theme] .kode-agent-avatar[data-avatar-state=done]{--kode-avata
 .kode-agent-avatar[data-avatar-state=running]>.kode-agent-avatar-face,.kode-agent-avatar[data-avatar-state=awaiting]>.kode-agent-avatar-face,.kode-agent-avatar[data-avatar-state=done]>.kode-agent-avatar-face{--kode-avatar-notch:radial-gradient(circle at calc(100% - var(--kode-avatar-dot) / 2 + .5px) calc(100% - var(--kode-avatar-dot) / 2 + .5px),transparent calc(var(--kode-avatar-dot) / 2 + 2px),#000 calc(var(--kode-avatar-dot) / 2 + 2.5px));border-color:var(--kode-avatar-ring);-webkit-mask:var(--kode-avatar-notch);mask:var(--kode-avatar-notch)}
 .kode-agent-avatar:is([data-avatar-state=running],[data-avatar-state=awaiting],[data-avatar-state=done])>.kode-agent-avatar-art{--kode-avatar-notch:radial-gradient(circle at calc(100% - var(--kode-avatar-dot) / 2 + 3px) calc(100% - var(--kode-avatar-dot) / 2 + 3px),transparent calc(var(--kode-avatar-dot) / 2 + 2px),#000 calc(var(--kode-avatar-dot) / 2 + 2.5px));-webkit-mask:var(--kode-avatar-notch);mask:var(--kode-avatar-notch)}
 .kode-agent-avatar[data-avatar-state=awaiting]>.kode-agent-avatar-face{border-style:dashed}
+/* failed: red ring plus a red corner badge whose ! is cut out of it, so an error never degrades into an unmarked idle avatar. */
+.kode-agent-avatar[data-avatar-state=failed]{--kode-avatar-ring:var(--dsw-alias-state-error-primary,#dc2626)}
+.kode-agent-avatar[data-avatar-state=failed]>.kode-agent-avatar-face{--kode-avatar-notch:radial-gradient(circle at calc(100% - var(--kode-avatar-dot) / 2 + .5px) calc(100% - var(--kode-avatar-dot) / 2 + .5px),transparent calc(var(--kode-avatar-dot) / 2 + 2px),#000 calc(var(--kode-avatar-dot) / 2 + 2.5px));border-color:var(--kode-avatar-ring);-webkit-mask:var(--kode-avatar-notch);mask:var(--kode-avatar-notch)}
+.kode-agent-avatar[data-avatar-state=failed]>.kode-agent-avatar-art{--kode-avatar-notch:radial-gradient(circle at calc(100% - var(--kode-avatar-dot) / 2 + 3px) calc(100% - var(--kode-avatar-dot) / 2 + 3px),transparent calc(var(--kode-avatar-dot) / 2 + 2px),#000 calc(var(--kode-avatar-dot) / 2 + 2.5px));-webkit-mask:var(--kode-avatar-notch);mask:var(--kode-avatar-notch)}
+.kode-agent-avatar[data-avatar-state=failed]>.kode-agent-avatar-dot{display:grid;place-items:center}
+.kode-agent-avatar[data-avatar-state=failed]>.kode-agent-avatar-dot::after{content:"";width:2px;height:5px;border-radius:1px;background:linear-gradient(to bottom,#fff 0 3px,transparent 3px 3.8px,#fff 3.8px 5px)}
+/* Compact profile-card rows: an 18px face, a 0.75px gap and a 1.5px concentric ring over a radially notched corner badge.
+   done drops the ring and keeps one quiet 6.5px dot, so the ring's weight belongs to running, awaiting and failed. */
+.kode-agent-avatar[data-avatar-compact]{--kode-avatar-dot:7px;--kode-avatar-dot-off:-2.5px}
+.kode-agent-avatar[data-avatar-compact]>.kode-agent-avatar-face{inset:-2.25px}
+.kode-agent-avatar[data-avatar-compact]>.kode-agent-avatar-dot{right:var(--kode-avatar-dot-off);bottom:var(--kode-avatar-dot-off)}
+.kode-agent-avatar[data-avatar-compact]:not([data-avatar-state=idle])>.kode-agent-avatar-art{--kode-avatar-notch:radial-gradient(circle at calc(100% - var(--kode-avatar-dot) / 2 - var(--kode-avatar-dot-off)) calc(100% - var(--kode-avatar-dot) / 2 - var(--kode-avatar-dot-off)),transparent calc(var(--kode-avatar-dot) / 2 + 1.4px),#000 calc(var(--kode-avatar-dot) / 2 + 1.9px));-webkit-mask:var(--kode-avatar-notch);mask:var(--kode-avatar-notch)}
+.kode-agent-avatar[data-avatar-compact]:is([data-avatar-state=running],[data-avatar-state=awaiting],[data-avatar-state=failed])>.kode-agent-avatar-face{--kode-avatar-notch:radial-gradient(circle at calc(100% - var(--kode-avatar-dot) / 2 - var(--kode-avatar-dot-off) - .75px) calc(100% - var(--kode-avatar-dot) / 2 - var(--kode-avatar-dot-off) - .75px),transparent calc(var(--kode-avatar-dot) / 2 + 1.5px),#000 calc(var(--kode-avatar-dot) / 2 + 2px));border-color:var(--kode-avatar-ring);-webkit-mask:var(--kode-avatar-notch);mask:var(--kode-avatar-notch)}
+.kode-agent-avatar[data-avatar-compact][data-avatar-state=awaiting]{--kode-avatar-dot:7.5px}
+.kode-agent-avatar[data-avatar-compact][data-avatar-state=failed]{--kode-avatar-dot:8.5px;--kode-avatar-dot-off:-3px}
+.kode-agent-avatar[data-avatar-compact][data-avatar-state=done]{--kode-avatar-dot:6.5px;--kode-avatar-dot-off:-2px}
+.kode-agent-avatar[data-avatar-compact][data-avatar-state=done]>.kode-agent-avatar-face{display:none}
+/* An unknown custom Agent has no brand icon: two letters on the face keep the row's visual anchor. */
+.kode-agent-avatar-monogram{display:grid;place-items:center;width:100%;height:100%;font-size:7px;font-weight:600;letter-spacing:0;line-height:1;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-module-platform)}
 .kode-agent-avatar-dot{position:absolute;right:-3px;bottom:-3px;width:var(--kode-avatar-dot);height:var(--kode-avatar-dot);border-radius:50%;background:var(--kode-avatar-ring)}
 .kode-agent-avatar[data-avatar-state=awaiting]>.kode-agent-avatar-dot{background:transparent;box-shadow:inset 0 0 0 1.75px var(--kode-avatar-ring)}
 /* Delegating (母闲子忙): the parent is idle while a child session, subtask or watch run works.
@@ -1626,7 +1645,7 @@ button[aria-expanded=false] .kode-worktrees-chevron{transform:rotate(-90deg)}
 .kode-ref-chip--node{color:var(--dsw-alias-state-success-primary,#16a34a);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 30%,var(--dsw-alias-border-l3,transparent));background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 9%,transparent)}
 .kode-ref-chip--workspace{color:var(--dsw-alias-state-warning-primary,#d97706);border-color:color-mix(in srgb,var(--dsw-alias-state-warning-primary,#d97706) 30%,var(--dsw-alias-border-l3,transparent));background:color-mix(in srgb,var(--dsw-alias-state-warning-primary,#d97706) 9%,transparent)}
 
-/* ── Profile-card rows: semantic glyph + explicitly round state dot + compact agent/model tags ── */
+/* The board and parent navigation keep semantic glyphs with round status dots. */
 .kode-panel-symbol{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;color:var(--dsw-alias-label-secondary)}
 .kode-panel-symbol-dot{position:absolute;right:-2.5px;bottom:-2px;box-sizing:border-box;width:7.5px;height:7.5px;border-radius:50%;corner-shape:round;box-shadow:0 0 0 1.5px var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));background:var(--dsw-alias-label-tertiary);pointer-events:none}
 .kode-panel-symbol-dot[data-st=running]{background:#3b82f6}

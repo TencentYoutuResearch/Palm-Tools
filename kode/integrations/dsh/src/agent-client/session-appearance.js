@@ -87,7 +87,7 @@
       }
     }
   }
-  function AgentAvatar({ profile, host, size = 20, status = 'idle', preview = false }) {
+  function AgentAvatar({ profile, host, size = 20, status = 'idle', preview = false, compact = false }) {
     const [failed, setFailed] = useState(false), [frame, setFrame] = useState(0), [moving, setMoving] = useState(false), element = React.useRef(null)
     const library = useAvatarLibrary(Boolean(profile?.avatar?.id))
     const artwork = library.avatars.find(row => row.id === profile?.avatar?.id || row.aliases?.includes(profile?.avatar?.id))
@@ -110,11 +110,12 @@
     const source = frames[frame % (frames.length || 1)] ?? profile?.avatar?.url ?? (profile?.type && profile.type !== 'custom' ? `/api/kode/avatars/media?type=${encodeURIComponent(profile.type)}&state=idle` : null)
     useEffect(() => setFailed(false), [artwork?.url, profile?.avatar?.url, profile?.avatar?.id, profile?.type])
     const url = source && (transport && !source.startsWith('data:') ? transport.path(source, host ?? 'local') : source)
-    const art = source && !failed ? !profile?.avatar?.id && profile?.type === 'cursor' ? h('span', { className: 'kode-agent-mask', style: { maskImage: `url("${url}")`, WebkitMaskImage: `url("${url}")` } }) : h('img', { src: url, alt: '', loading: 'lazy', onError: () => setFailed(true) }) : h(profile?.type === 'dsh' ? FishLogo : IconAgentPresetOutlineRegular, { size })
+    const art = source && !failed ? !profile?.avatar?.id && profile?.type === 'cursor' ? h('span', { className: 'kode-agent-mask', style: { maskImage: `url("${url}")`, WebkitMaskImage: `url("${url}")` } }) : h('img', { src: url, alt: '', loading: 'lazy', onError: () => setFailed(true) }) : profile?.monogram ? h('span', { className: 'kode-agent-avatar-monogram' }, profile.monogram) : h(profile?.type === 'dsh' ? FishLogo : IconAgentPresetOutlineRegular, { size })
     // The artwork always fills exactly the avatar box. The state ring and dot are separate absolute layers outside it,
     // so switching state (or rounding the ring's stroke to device pixels) never moves or resizes the picture.
-    const marked = status === 'running' || status === 'awaiting' || status === 'done' || status === 'delegating'
-    return h('span', { ref: element, className: 'kode-agent-avatar', style: { width: size, height: size, '--kode-avatar-dot': `${size <= 24 ? 7 : size <= 32 ? 9 : 11}px` }, 'data-avatar-state': status, 'data-avatar-artwork': profile?.avatar?.id ? 'gallery' : 'icon', 'aria-hidden': true },
+    const marked = status === 'running' || status === 'awaiting' || status === 'done' || status === 'delegating' || status === 'failed'
+    // Compact rows size their corner badge per state in CSS; every other avatar keeps the size-derived dot.
+    return h('span', { ref: element, className: 'kode-agent-avatar', style: { width: size, height: size, ...(compact ? {} : { '--kode-avatar-dot': `${size <= 24 ? 7 : size <= 32 ? 9 : 11}px` }) }, 'data-avatar-state': status, 'data-avatar-compact': compact ? '' : undefined, 'data-avatar-artwork': profile?.avatar?.id ? 'gallery' : profile?.monogram ? 'monogram' : 'icon', 'aria-hidden': true },
       h('span', { className: 'kode-agent-avatar-art' }, art), marked && h('span', { className: 'kode-agent-avatar-face' }), marked && h('span', { className: 'kode-agent-avatar-dot' }))
   }
   async function stageAvatarPrompt(sessionId, host, backgroundOnly, avatarId, forBot) {

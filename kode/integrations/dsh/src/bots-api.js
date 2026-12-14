@@ -269,7 +269,9 @@ export function botsView(roster, { runtime, sessions, archived, workspaces, work
           title: row?.projections?.values?.title ?? row?.title ?? link?.title ?? '未命名会话',
           updated_at: activityTime(row?.updatedAt, row?.updated_at, link?.updated_at, link?.last_active_at, link?.created) ?? 0,
           agent: link?.agent ?? execution.agent,
+          agent_type: link?.agent_type ?? execution.agentType,
           model: link?.model ?? execution.model,
+          ...(link?.status && { status: link.status }),
         })
       }
       owned.sort((a, b) => b.updated_at - a.updated_at)

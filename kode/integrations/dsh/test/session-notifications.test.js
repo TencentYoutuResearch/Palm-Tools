@@ -197,7 +197,7 @@ test('Electron bot notice uses the native carrier and clears unread after a GUI-
   try {
     b.env.Notification.permission = 'denied'
     b.send(botNotice)
-    assert.deepEqual(calls[0], { key: 'local:bn_live', title: botNotice.title, body: botNotice.body })
+    assert.deepEqual(calls[0], { key: 'local:bn_live', host: 'local', kind: 'bot-notice', sessionId: 's', title: botNotice.title, body: botNotice.body })
     nativeClick('local:bn_live')
     await delay(0)
     assert.deepEqual(b.opened, [], 'GUI ownership stays with the native runtime')

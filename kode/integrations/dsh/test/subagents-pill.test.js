@@ -313,8 +313,8 @@ test('sessionTreeLinks enriches child links with Host agent, catalog, inbox, and
     ],
   })
   assert.deepEqual(links, [
-    { child: 'dsh-1', parent: 'main-1', kind: 'subtask', title: 'Task A Live', agent: 'Claude Code', model: 'claude-code', created: 100, status: 'busy', updated_at: 5000 },
-    { child: 'dsh-2', parent: 'main-1', kind: 'subtask', title: 'Task B Live', agent: 'claude', model: 'configured', created: 200, status: 'busy', updated_at: 6000 },
+    { child: 'dsh-1', parent: 'main-1', kind: 'subtask', title: 'Task A Live', agent: 'Claude Code', agent_type: 'claude', model: 'claude-code', created: 100, status: 'busy', updated_at: 5000 },
+    { child: 'dsh-2', parent: 'main-1', kind: 'subtask', title: 'Task B Live', agent: 'claude', agent_type: 'claude', model: 'configured', created: 200, status: 'busy', updated_at: 6000 },
     { child: 'tui-3', parent: 'main-1', kind: 'helper', title: 'TUI Busy', agent: 'codex', model: 'gui-model', created: 300, status: 'busy' },
   ])
 })

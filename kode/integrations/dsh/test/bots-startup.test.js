@@ -32,7 +32,8 @@ function coldHarness() {
     connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     webServer: { register: route => { handler = route.handler; return () => {} } },
   }
-  registerBotsApi(ctx, backend)
+  // Keep the roster timing assertion independent of GitHub authentication.
+  registerBotsApi(ctx, backend, { execFile: async () => ({ stdout: '', stderr: '' }) })
   const get = async () => {
     const req = { method: 'GET', url: '/api/kode/bots', headers: {} }
     const res = { setHeader() {}, end(text) { this.body = JSON.parse(text) } }

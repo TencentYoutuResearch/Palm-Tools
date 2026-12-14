@@ -776,18 +776,18 @@ test('bots API lists linked descendants from DSH and Rust with agent/model field
       'other-agent': { parent: 'local-helper', kind: 'helper', created: 5 },
     } } }
     if (path.endsWith('/runtime/sessions')) return { sessions: [
-      { id: 91, runtime: 'gui', runtime_session_id: 'gui-helper', session_uuid: 'gui-thread', title: 'Rust helper', backend_key: 'codex', model: 'remote-model' },
+      { id: 91, runtime: 'gui', runtime_session_id: 'gui-helper', session_uuid: 'gui-thread', title: 'Rust helper', backend_key: 'codex', model: 'remote-model', status: 'failed' },
     ] }
     if (path.endsWith('/documents/workspaces')) return { value: { global: { archivedSessionIds: ['archived-gui'] } } }
     return {}
   } }
   const { body } = await botsRequest(services, backend)({ action: 'adopt', session: 'other-agent', id: 'b2' })
   const data = body.bots
-  assert.deepEqual(data[0].sessions.map(row => [row.id, row.kind, row.agent, row.model]), [
-    ['cold-helper', 'helper', 'Cold Worker', 'cold-model'],
-    ['kode:runtime:gui:91', 'helper', 'codex', 'remote-model'],
-    ['local-helper', 'subtask', 'TClaude', 'local-model'],
-    ['main', 'main', null, null],
+  assert.deepEqual(data[0].sessions.map(row => [row.id, row.kind, row.agent, row.agent_type, row.model, row.status]), [
+    ['cold-helper', 'helper', 'Cold Worker', null, 'cold-model', undefined],
+    ['kode:runtime:gui:91', 'helper', 'codex', null, 'remote-model', 'failed'],
+    ['local-helper', 'subtask', 'TClaude', 'claude', 'local-model', 'idle'],
+    ['main', 'main', null, null, null, undefined],
   ])
   assert.deepEqual(data[1].sessions.map(row => row.id), ['other-agent'])
 })

@@ -3281,8 +3281,9 @@ test('sidebar session rows show a colored pending badge in place of the timestam
 
 test('bot rows surface the pending badge of any bot session and jump to it', () => {
   assert.match(source, /row\.pending\.length > 0 && h\(PendingBadge, \{ kind: row\.pending\[0\]\.kind, count: row\.pending\.length, onClick: event => \{ event\.stopPropagation\(\); clearHoverTimers\(\); setHovered\(null\); openSession\(row\.pending\[0\]\.id\) \} \}\)/)
-  // The profile card's subtask rows carry the same waiting state as a round dot on their semantic glyph.
-  assert.match(source, /panelSymbolState\(row\.status, \{ pending: status\?\.pendingInteraction, running: status\?\.running \}\)/)
+  // The profile card uses that same pending interaction for the avatar and its single tag.
+  assert.match(source, /panelAvatarState\(row\.status, \{ pending: status\?\.pendingInteraction,/)
+  assert.match(source, /detail: panelDetailTag\(state, model, kind\)/)
   const scope = {}
   vm.runInNewContext(`${source.slice(source.indexOf('  /** The bot\'s sessions waiting on you'), source.indexOf('  function BotsNavTrailing('))}
 const pendingBadges = { approval: {}, 'plan-review': {}, question: {} }

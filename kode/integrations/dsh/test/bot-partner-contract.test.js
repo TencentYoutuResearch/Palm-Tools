@@ -171,17 +171,14 @@ test('the 设置 view is registered only while a partner conversation is open', 
   assert.match(source, /\['identity', '身份与人设'\], \['appearance', '个性化设置'\], \['runtime', '运行与权限'\], \['connectors', '连接器'\], \['automation', '自动化与看板'\], \['skills', '技能与高级'\]/)
 })
 
-test('the profile card uses semantic glyphs, round state dots and agent/model tags', () => {
-  const panel = source.slice(source.indexOf('  // Profile-card rows lead with a semantic glyph'), source.indexOf('  function useSlotEntry('))
-  assert.match(panel, /const panelKindIcon = kind => kind === 'watch' \? IconClockOutlineRegular : kind === 'subtask' \? IconGoalOutlineRegular : IconAgentPresetOutlineRegular/)
-  assert.doesNotMatch(panel, /IconBranchOutlineRegular/, 'the misleading fork glyph is gone')
+test('the board and parent row retain semantic glyphs and round state dots', () => {
+  const panel = source.slice(source.indexOf('  function PanelRowSymbol('), source.indexOf('  function useSlotEntry('))
   assert.match(panel, /const boardItemIcon = type => type === 'automation' \? IconClockOutlineRegular : type === 'run' \? IconPlayOutlineRegular : IconGoalOutlineRegular/)
-  assert.match(panel, /if \(pending\) return 'awaiting'\n {4}if \(running\) return 'running'/)
+  assert.match(source, /h\(PanelRowSymbol, \{ icon: boardItemIcon\(item\.itemType\)/)
+  assert.match(source, /h\(PanelRowSymbol, \{ icon: IconChevronRightOutlineRegular/)
   const styles = source.slice(source.indexOf('.kode-panel-symbol{'), source.indexOf('.kode-relay-jump{'))
   assert.match(styles, /\.kode-panel-symbol-dot\{[^}]*border-radius:50%;corner-shape:round/, 'the dot is an explicit circle')
   assert.match(styles, /\.kode-panel-symbol-dot\[data-st=delegating\]\{background:#7c3aed\}/)
-  assert.match(source, /detail: panelExecutionTags\(row\) \?\? kind/)
-  assert.match(source, /function panelExecutionTags\(row\) \{\n {4}const tags = \[row\?\.agent && h\(SettingsTag, \{ key: 'agent', tone: 'kind' \}, row\.agent\), row\?\.model && h\(SettingsTag, \{ key: 'model', tone: 'version' \}, row\.model\)\]/)
 })
 
 test('the board card filters, folds past three and hides itself when empty', () => {

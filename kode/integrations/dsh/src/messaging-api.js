@@ -65,6 +65,7 @@ export function sessionExecution(item, profiles, liveAgent, runtimeSession) {
     profile,
     agent: nonempty(profile?.name, profile?.type, item?.agent?.name, item?.agent?.type, item?.agent,
       runtimeSession?.agent, runtimeSession?.backend_key),
+    agentType: nonempty(profile?.type, item?.agent?.type, runtimeSession?.agent_type),
     model: nonempty(selection?.model, item?.model, runtimeSession?.model),
   }
 }
@@ -153,12 +154,14 @@ export function sessionTreeLinks(value, { controllerItems = [], agents, profiles
         status = waiting ? 'waiting' : running ? 'busy' : (rt?.status === 'failed' || rt?.status === 'error') ? 'failed' : 'idle'
       }
       const liveTitle = item?.projections?.values?.title || rt?.title
+      const agentType = execution.agentType ?? nonempty(row.agent_type)
       return {
         child,
         parent,
         kind: row.kind,
         title: (typeof liveTitle === 'string' && liveTitle.trim()) ? liveTitle : row.title,
         agent: execution.agent ?? nonempty(row.agent),
+        ...(agentType && { agent_type: agentType }),
         model: execution.model ?? nonempty(row.model),
         created: row.created,
         ...(status ? { status } : {}),
