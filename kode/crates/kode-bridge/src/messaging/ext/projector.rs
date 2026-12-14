@@ -44,6 +44,8 @@ impl Projector {
         match event.r#type.as_str() {
             "session.status" => match event.payload["status"].as_str().unwrap_or_default() {
                 "busy" => {
+                    self.exited.remove(&id);
+                    self.lifecycle_exited.remove(&id);
                     if let Some((_, turn)) = session.pending.take() {
                         // Same turn resumed inside the grace window.
                         session.turn = Some(turn);
@@ -87,6 +89,10 @@ impl Projector {
     pub fn suppress_exit(&mut self, id: u64) {
         self.lifecycle_exited.insert(id);
         self.exited.insert(id);
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.turn = None;
+            session.pending = None;
+        }
     }
 
     /// The session left the runtime: an open turn ends without a final answer.
@@ -232,6 +238,42 @@ mod tests {
         // A different session's real exit is still projected.
         let real = p.exit(4);
         assert_eq!(real.iter().map(|e| e.1).collect::<Vec<_>>(), ["session.exited"]);
+    }
+
+    #[test]
+    fn resumed_busy_clears_exit_and_lifecycle_suppression_for_subsequent_exit() {
+        let mut p = Projector::new(Duration::ZERO);
+        let now = Instant::now();
+        p.feed(&status(3, 1, "busy"), now);
+        p.suppress_exit(3);
+        assert!(p.feed(&status(3, 2, "exited"), now).is_empty());
+        // A stale idle event before the resumed turn must not undo lifecycle suppression.
+        assert!(p.feed(&status(3, 3, "idle"), now).is_empty());
+        assert!(p.feed(&status(3, 4, "exited"), now).is_empty());
+
+        let resumed = p.feed(&status(3, 5, "busy"), now);
+        assert_eq!(resumed.iter().map(|e| e.1).collect::<Vec<_>>(), ["session.turn_started"]);
+        let later_exit = p.feed(&status(3, 6, "exited"), now);
+        assert_eq!(
+            later_exit.iter().map(|e| e.1).collect::<Vec<_>>(),
+            ["session.turn_completed", "session.exited"]
+        );
+        assert_eq!(later_exit[0].2["outcome"], "exited");
+
+        // Normal exit followed by a resumed busy turn also projects a subsequent exit.
+        p.feed(&status(4, 1, "busy"), now);
+        assert_eq!(
+            p.exit(4).iter().map(|e| e.1).collect::<Vec<_>>(),
+            ["session.turn_completed", "session.exited"]
+        );
+        assert!(p.exit(4).is_empty());
+        let resumed_normal = p.feed(&status(4, 2, "busy"), now);
+        assert_eq!(resumed_normal.iter().map(|e| e.1).collect::<Vec<_>>(), ["session.turn_started"]);
+        let second_exit = p.exit(4);
+        assert_eq!(
+            second_exit.iter().map(|e| e.1).collect::<Vec<_>>(),
+            ["session.turn_completed", "session.exited"]
+        );
     }
 
     #[test]

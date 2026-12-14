@@ -492,7 +492,16 @@ impl Hub {
             },
             detail: None,
         };
-        self.store.insert_message(m, managed)
+        let target_session = m.target.session_id.clone();
+        let inserted_id = m.id.clone();
+        let saved = self.store.insert_message(m, managed)?;
+        drop(_guard);
+        if local && saved.id == inserted_id && saved.status == Status::Received {
+            if let Err(error) = session_lifecycle::reactivate(self, &target_session) {
+                tracing::debug!(%error, session_id = %target_session, "session lifecycle reactivate skipped");
+            }
+        }
+        Ok(saved)
     }
     fn receive(&self, peer: &str, mut m: Message) -> Result<Message> {
         let _guard = self.gate.lock();
@@ -537,7 +546,15 @@ impl Hub {
             }
             kode_protocol::TransitionOutcome::Invalid { reason } => bail!("{reason}"),
         }
-        self.store.insert(m)
+        let target_session = m.target.session_id.clone();
+        let saved = self.store.insert(m)?;
+        drop(_guard);
+        if saved.status == Status::Received {
+            if let Err(error) = session_lifecycle::reactivate(self, &target_session) {
+                tracing::debug!(%error, session_id = %target_session, "session lifecycle reactivate skipped");
+            }
+        }
+        Ok(saved)
     }
     fn receipt(&self, peer: &str, id: &str, status: Status, detail: Option<String>) -> Result<()> {
         let _guard = self.gate.lock();
@@ -659,6 +676,12 @@ impl Hub {
                 m.status = to;
                 m.detail = detail;
                 self.store.save(&m)?;
+                drop(_guard);
+                if m.status == Status::Accepted {
+                    if let Err(error) = session_lifecycle::reactivate(self, session) {
+                        tracing::debug!(%error, session_id = %session, "session lifecycle reactivate on settle skipped");
+                    }
+                }
                 Ok(m)
             }
             kode_protocol::TransitionOutcome::Noop => Ok(m),

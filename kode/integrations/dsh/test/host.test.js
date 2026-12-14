@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { apply } from '../src/host.js'
 import { BackendClient } from '../src/backend-client.js'
 import { deliveryInputId } from '../src/delivery-tracker.js'
+import { RuntimeBridge } from '../src/runtime-bridge.js'
 const url = process.env.KODE_TEST_BACKEND_URL
 const tokenFile = process.env.KODE_TEST_TOKEN_FILE
 
@@ -404,6 +405,331 @@ test('agent/created messaging registration failure logs a warning without vetoin
     const agent = { id: 'owned-by-other', isKodeNativeAgent: true, session: { header: { title: 'Test' }, snapshotEvents: () => [] }, ctx: { tools: { register: () => () => {} } } }
     for (const fn of listeners.get('agent/created') ?? []) await fn({ agent })
     assert.ok(warnings.some(line => line.includes('owned-by-other') && line.includes('owner_token')))
+  } finally {
+    BackendClient.prototype.call = originalCall
+    for (const dispose of disposers.reverse()) await dispose?.()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('wakeInactive unarchives an archived session before resolveAgent/install and republishes busy without waking silent archived sessions', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-dsh-wake-unarchive-'))
+  const disposers = [], listeners = new Map(), order = [], published = [], events = []
+  const originalCall = BackendClient.prototype.call
+  const tokenPath = join(root, 'token')
+  const statePath = join(root, 'state.json')
+  const wokenId = 'archived-woken', silentId = 'archived-silent'
+  await writeFile(tokenPath, 'test-admin-token')
+  await writeFile(statePath, JSON.stringify({ [wokenId]: 'tok-woken', [silentId]: 'tok-silent' }))
+
+  const archived = new Set([wokenId, silentId])
+  let pendingMessage = {
+    id: 'msg-wake-1',
+    source: { node_id: 'node-test', session_id: 'parent' },
+    target: { node_id: 'node-test', session_id: wokenId },
+    content: 'Resume archived work',
+    title: 'Resume',
+    in_reply_to: null,
+    interrupt: true,
+  }
+  const receipts = []
+  let currentAgent
+
+  BackendClient.prototype.call = async function (path, body) {
+    if (path === '/api/v1/messaging/node') return { node_id: 'node-test' }
+    if (path === `/api/v1/messaging/sessions/${wokenId}/pending`) return { pending: Boolean(pendingMessage) }
+    if (path === `/api/v1/messaging/sessions/${silentId}/pending`) return { pending: false }
+    if (path === '/api/v1/messaging/sessions' && body) {
+      order.push(`register:${body.session_id}`)
+      return { owner_token: `tok-${body.session_id}`, session: { address: { node_id: 'node-test', session_id: body.session_id }, title: body.title } }
+    }
+    if (path.startsWith(`/api/v1/messaging/sessions/${wokenId}/claim`)) {
+      if (!pendingMessage) return { messages: [] }
+      const msg = pendingMessage
+      pendingMessage = null
+      return { messages: [msg] }
+    }
+    if (path === '/api/v1/messaging/messages/msg-wake-1' && body) {
+      receipts.push(body)
+      return {}
+    }
+    if (path.endsWith('/offline') || path.endsWith('/session-tools') || path.endsWith('/title')) return {}
+    return {}
+  }
+
+  const agent = {
+    id: wokenId,
+    isKodeNativeAgent: true,
+    status: 'idle',
+    session: {
+      header: { title: 'Woken archived session', cwd: root },
+      snapshotEvents: (offset = 0) => events.filter(event => event.seq >= offset),
+    },
+    followup: input => {
+      order.push(`followup:${wokenId}`)
+      agent.status = 'running'
+      events.push(
+        { seq: events.length, type: 'turn/start', data: {} },
+        { seq: events.length + 1, type: 'user/message', data: input },
+      )
+    },
+    ctx: {
+      tools: { register: () => () => {} },
+      parallel: async () => {},
+    },
+  }
+
+  const services = {
+    agents: { list: () => (currentAgent ? [currentAgent] : []), get: id => (id === wokenId ? currentAgent : undefined) },
+    workspaceRegistry: {
+      get archivedSessionIds() { return [...archived] },
+      unarchiveSession: async id => {
+        order.push(`unarchive:${id}`)
+        archived.delete(id)
+      },
+    },
+    kodeAgents: { profiles: { binding: () => undefined } },
+    sessionController: {
+      list: async () => ({
+        items: [
+          { sessionId: wokenId, title: 'Woken archived session', cwd: root, blank: false, running: currentAgent?.status === 'running' },
+          { sessionId: silentId, title: 'Silent archived session', cwd: root, blank: false, running: false },
+        ],
+      }),
+      inspect: async id => {
+        assert.notEqual(id, silentId, 'silent archived session must never be inspected')
+        return { events }
+      },
+      resolveAgent: async id => {
+        assert.equal(id, wokenId, 'silent archived session must never be resolved')
+        assert.equal(archived.has(id), false, 'session must be unarchived before resolveAgent')
+        order.push(`resolveAgent:${id}`)
+        currentAgent = agent
+        return { agent }
+      },
+    },
+  }
+  const bridgeBackend = {
+    call: async (path, body) => {
+      if (path.split('?')[0].endsWith('/sessions')) {
+        return {
+          sessions: [
+            { runtime: 'dsh', runtime_session_id: wokenId, status: 'idle' },
+            { runtime: 'dsh', runtime_session_id: silentId, status: 'idle' },
+          ],
+        }
+      }
+      if (path.endsWith('/publish')) {
+        published.push(body)
+        return { sessions: body.sessions.map((row, idx) => ({ session_id: row.session_id, id: idx + 1 })) }
+      }
+      return {}
+    },
+  }
+  const ctx = {
+    agents: services.agents,
+    logger: { warn() {} },
+    on: (event, callback) => { listeners.set(event, callback); return () => listeners.delete(event) },
+    effect: callback => { disposers.push(callback()) },
+    inject() {},
+    get: name => services[name],
+  }
+  const bridge = new RuntimeBridge(ctx, bridgeBackend)
+  services.kodeRuntimeBridge = bridge
+
+  try {
+    await bridge.publish()
+    assert.deepEqual(
+      published.flatMap(batch => batch.sessions).map(row => [row.session_id, row.dto.status]).sort(),
+      [[silentId, 'exited'], [wokenId, 'exited']],
+    )
+    published.length = 0
+    bridge.dirty = false
+
+    await apply(ctx, {
+      url: 'http://127.0.0.1:1',
+      tokenFile: tokenPath,
+      stateFile: statePath,
+      pollMs: 10,
+      resumePollMs: 10,
+      agentRuntime: false,
+      runtimeBridge: false,
+      wecomBridge: false,
+      tapdBridge: false,
+    })
+
+    const deadline = Date.now() + 4000
+    while (receipts.length === 0) {
+      assert.ok(Date.now() < deadline, 'timed out waiting for woken archived session to accept message')
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+    assert.equal(receipts[0].status, 'accepted')
+    assert.deepEqual(order.slice(0, 4), [
+      `unarchive:${wokenId}`,
+      `resolveAgent:${wokenId}`,
+      `register:${wokenId}`,
+      `followup:${wokenId}`,
+    ])
+    assert.equal(bridge.dirty, true, 'unarchiving must mark runtime bridge dirty')
+    assert.deepEqual([...archived], [silentId], 'silent archived session must stay archived')
+
+    await bridge.publish()
+    const republished = published.flatMap(batch => batch.sessions)
+    const wokenRow = republished.find(row => row.session_id === wokenId)
+    assert.ok(wokenRow, 'woken session must be republished after unarchive')
+    assert.equal(wokenRow.dto.status, 'busy')
+    assert.ok(wokenRow.events.some(event => event.kind === 'session.status' && event.payload.status === 'busy'))
+    assert.ok(wokenRow.events.some(event => event.kind === 'message' && event.payload.text.includes('Resume archived work')))
+    assert.equal(republished.some(row => row.session_id === silentId), false, 'silent archived session must remain filtered out')
+  } finally {
+    BackendClient.prototype.call = originalCall
+    for (const dispose of disposers.reverse()) await dispose?.()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('pump unarchives an in-memory archived session before steer/followup and keeps idle archived sessions untouched', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-dsh-pump-unarchive-'))
+  const disposers = [], order = [], published = [], events = []
+  const originalCall = BackendClient.prototype.call
+  const tokenPath = join(root, 'token')
+  const statePath = join(root, 'state.json')
+  const id = 'inmem-archived'
+  await writeFile(tokenPath, 'test-admin-token')
+
+  const archived = new Set([id])
+  let claimPolls = 0
+  let queuedMessage = null
+  const receipts = []
+
+  BackendClient.prototype.call = async function (path, body) {
+    if (path === '/api/v1/messaging/node') return { node_id: 'node-test' }
+    if (path === '/api/v1/messaging/sessions' && body) {
+      return { owner_token: 'tok-inmem', session: { address: { node_id: 'node-test', session_id: id }, title: 'In-memory archived' } }
+    }
+    if (path.startsWith(`/api/v1/messaging/sessions/${id}/claim`)) {
+      claimPolls++
+      if (!queuedMessage) return { messages: [] }
+      const msg = queuedMessage
+      queuedMessage = null
+      return { messages: [msg] }
+    }
+    if (path === '/api/v1/messaging/messages/msg-pump-1' && body) {
+      receipts.push(body)
+      return {}
+    }
+    if (path.endsWith('/offline') || path.endsWith('/session-tools') || path.endsWith('/title')) return {}
+    return {}
+  }
+
+  const agent = {
+    id,
+    isKodeNativeAgent: true,
+    status: 'idle',
+    session: {
+      header: { title: 'In-memory archived', cwd: root },
+      snapshotEvents: (offset = 0) => events.filter(event => event.seq >= offset),
+    },
+    canSteerRelay: () => false,
+    followup: input => {
+      order.push(`followup:${id}`)
+      agent.status = 'running'
+      events.push(
+        { seq: events.length, type: 'turn/start', data: {} },
+        { seq: events.length + 1, type: 'user/message', data: input },
+      )
+    },
+    ctx: {
+      tools: { register: () => () => {} },
+      parallel: async () => {},
+    },
+  }
+
+  const services = {
+    agents: { list: () => [agent], get: target => (target === id ? agent : undefined) },
+    workspaceRegistry: {
+      get archivedSessionIds() { return [...archived] },
+      unarchiveSession: async target => {
+        order.push(`unarchive:${target}`)
+        archived.delete(target)
+      },
+    },
+    kodeAgents: { profiles: { binding: () => undefined } },
+    sessionController: {
+      list: async () => ({ items: [{ sessionId: id, title: 'In-memory archived', cwd: root, blank: false, running: agent.status === 'running' }] }),
+    },
+  }
+  const bridgeBackend = {
+    call: async (path, body) => {
+      if (path.split('?')[0].endsWith('/sessions')) return { sessions: [{ runtime: 'dsh', runtime_session_id: id, status: 'idle' }] }
+      if (path.endsWith('/publish')) {
+        published.push(body)
+        return { sessions: body.sessions.map(row => ({ session_id: row.session_id, id: 1 })) }
+      }
+      return {}
+    },
+  }
+  const ctx = {
+    agents: services.agents,
+    logger: { warn() {} },
+    on: () => () => {},
+    effect: callback => { disposers.push(callback()) },
+    inject() {},
+    get: name => services[name],
+  }
+  const bridge = new RuntimeBridge(ctx, bridgeBackend)
+  services.kodeRuntimeBridge = bridge
+
+  try {
+    await bridge.publish()
+    published.length = 0
+    bridge.dirty = false
+
+    await apply(ctx, {
+      url: 'http://127.0.0.1:1',
+      tokenFile: tokenPath,
+      stateFile: statePath,
+      pollMs: 10,
+      resumeInactive: false,
+      agentRuntime: false,
+      runtimeBridge: false,
+      wecomBridge: false,
+      tapdBridge: false,
+    })
+
+    const idleDeadline = Date.now() + 2000
+    while (claimPolls < 2) {
+      assert.ok(Date.now() < idleDeadline)
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(archived.has(id), true, 'empty claim polls must not unarchive an archived session')
+    assert.deepEqual(order, [])
+    assert.equal(bridge.dirty, false)
+
+    queuedMessage = {
+      id: 'msg-pump-1',
+      source: { node_id: 'node-test', session_id: 'parent' },
+      target: { node_id: 'node-test', session_id: id },
+      content: 'Continue in-memory archived session',
+      title: 'Followup',
+      in_reply_to: null,
+      interrupt: true,
+    }
+    const deadline = Date.now() + 4000
+    while (receipts.length === 0) {
+      assert.ok(Date.now() < deadline, 'timed out waiting for pump to deliver to archived session')
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+    assert.equal(receipts[0].status, 'accepted')
+    assert.deepEqual(order, [`unarchive:${id}`, `followup:${id}`])
+    assert.equal(archived.has(id), false)
+    assert.equal(bridge.dirty, true)
+
+    await bridge.publish()
+    const row = published.flatMap(batch => batch.sessions).find(item => item.session_id === id)
+    assert.ok(row, 'session unarchived during pump must be republished')
+    assert.equal(row.dto.status, 'busy')
+    assert.ok(row.events.some(event => event.kind === 'message' && event.payload.text.includes('Continue in-memory archived session')))
   } finally {
     BackendClient.prototype.call = originalCall
     for (const dispose of disposers.reverse()) await dispose?.()

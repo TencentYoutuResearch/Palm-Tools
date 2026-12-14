@@ -634,6 +634,18 @@ export async function apply(ctx, config = {}) {
       await sleep(runtimeConfig.pollMs ?? 1000, signal)
     }
   }
+  const ensureUnarchivedForWake = id => {
+    const sessionId = String(id)
+    const registry = ctx.get?.('workspaceRegistry') ?? ctx.workspaceRegistry
+    if (!registry?.archivedSessionIds?.includes(sessionId) || typeof registry.unarchiveSession !== 'function') return
+    return Promise.resolve(registry.unarchiveSession(sessionId)).then(() => {
+      const bridge = ctx.get?.('kodeRuntimeBridge') ?? ctx.kodeRuntimeBridge
+      if (bridge) {
+        bridge.coldStamps?.delete?.(sessionId)
+        bridge.dirty = true
+      }
+    })
+  }
   async function pump(entry) {
     const { agent, client } = entry
     const signal = AbortSignal.any([stop.signal, entry.stop.signal])
@@ -684,6 +696,11 @@ export async function apply(ctx, config = {}) {
             const inputId = entry.delivery ? deliveryInputId(message.id) : randomUUID()
             if (effectiveMessage.in_reply_to) entry.queuedReplies.set(message.id, inputId)
             const input = relayInput(effectiveMessage, inputId)
+            const unarchiving = ensureUnarchivedForWake(agent.id)
+            if (unarchiving) {
+              await unarchiving
+              signal.throwIfAborted()
+            }
             // An active wait can return the reply itself. Leave its inbox copy
             // removable so an ACP restart cannot interrupt that same wait.
             if (message.interrupt !== false && !(message.in_reply_to && entry.activeWaits) && agent.canSteerRelay?.()) agent.steer(input)
@@ -808,6 +825,8 @@ export async function apply(ctx, config = {}) {
         try {
           const pending = await admin.forSession(tokens[id]).call(`${PREFIX}sessions/${encodeURIComponent(id)}/pending`, undefined, stop.signal)
           if (!pending.pending) continue
+          await ensureUnarchivedForWake(id)
+          if (stop.signal.aborted) return
           // The Session API has no cancellation argument. Stop waiting on plugin
           // teardown, while still observing rejection of a late resolution.
           let aborted
