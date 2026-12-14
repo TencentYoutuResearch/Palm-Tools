@@ -716,22 +716,34 @@
   // (`tone` and `tone_note` are forwarded on upsert and stripped by the server before Rust.)
   const BOT_VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'workspace', 'home', 'sessions', 'connectors']
   function BotWorkspacePicker({ catalog = [], value = [], disabled, onChange, slots, renderFactorySlot }) {
+    const selected = Array.isArray(value) ? value : []
     const [query, setQuery] = useState('')
     const [pathInput, setPathInput] = useState('')
     const [picking, setPicking] = useState(false)
     const [checking, setChecking] = useState(false)
     const [notice, setNotice] = useState('')
     const current = useRef(null)
-    current.current = { value, disabled, onChange }
+    current.current = { value: selected, disabled, onChange }
     const directorySlots = slots ?? (typeof avatarContext !== 'undefined' ? avatarContext?.slots : undefined)
+    const host = (typeof transport !== 'undefined' ? transport?.current : null) ?? 'local'
+    const remote = host !== 'local'
+    const canPick = Boolean(directorySlots && (
+      typeof renderFactorySlot === 'function'
+      || (typeof directorySlots.factory === 'function' && (remote ? directorySlots.factory('directory.browser.web') : (directorySlots.factory('directory.browser.native') || directorySlots.factory('directory.browser.web'))))
+      || (typeof directorySlots.entries === 'function' && (directorySlots.entries('sidebar.workspaces.directoryFlow') ?? []).some(entry => {
+        if (typeof ProjectFlow !== 'undefined' && entry.component === ProjectFlow) return false
+        const bindings = typeof stableDirectoryBindings === 'function' ? stableDirectoryBindings(entry, host) : (entry?.inject?.() ?? {})
+        return remote ? typeof bindings?.listDirectory === 'function' : typeof bindings?.pick === 'function'
+      }))
+    ))
     const limit = 32
-    const atLimit = value.length >= limit
+    const atLimit = selected.length >= limit
     const limitMessage = kodeT('已达到关联上限，取消一项后可继续选择。')
     const addPath = async raw => {
       if (disabled || checking) return
       const path = raw.trim()
       if (!path) { setNotice(kodeT('请输入工作区路径')); return }
-      if (value.includes(path)) { setNotice(kodeT('此工作区已关联')); return }
+      if (selected.includes(path)) { setNotice(kodeT('此工作区已关联')); return }
       if (atLimit) { setNotice(limitMessage); return }
       setChecking(true)
       setNotice('')
@@ -751,7 +763,7 @@
       }
     }
     const entries = new Map(catalog.filter(row => row.path).map(row => [row.path, row.title]))
-    for (const path of value) if (!entries.has(path)) entries.set(path)
+    for (const path of selected) if (!entries.has(path)) entries.set(path)
     const keyword = query.trim().toLowerCase()
     const options = Array.from(entries, ([path, title]) => {
       const name = title && title !== path ? title : path.split('/').filter(Boolean).at(-1) ?? path
@@ -764,8 +776,8 @@
       h('div', { className: 'kode-bot-workspaces-header' },
         h('div', { className: 'kode-bot-workspaces-title' },
           h('strong', null, label),
-          h('span', { className: 'kode-bot-workspaces-count', role: 'status' }, kodeT('已选 {n}/{limit}', { n: value.length, limit }))),
-        directorySlots && h(Button, { type: 'button', variant: 'outline', disabled: disabled || checking || atLimit,
+          h('span', { className: 'kode-bot-workspaces-count', role: 'status' }, kodeT('已选 {n}/{limit}', { n: selected.length, limit }))),
+        canPick && h(Button, { type: 'button', variant: 'outline', disabled: disabled || checking || atLimit,
           onClick: () => { setNotice(''); setPicking(true) } }, h(IconFolderCloseRegular, { size: 16 }), kodeT('添加文件夹'))),
       h('div', { className: 'kode-bot-workspaces-toolbar' },
         h('input', { type: 'search', value: query, placeholder: searchLabel, 'aria-label': searchLabel,
@@ -773,7 +785,7 @@
         query && h('button', { type: 'button', className: 'kode-bot-workspaces-clear', onClick: () => setQuery('') }, kodeT('清除'))),
       h('div', { className: 'kode-bot-workspaces-list' },
         options.length ? options.map(({ path, name, shortPath }) => {
-          const checked = value.includes(path)
+          const checked = selected.includes(path)
           const unavailable = Boolean(disabled || (!checked && atLimit))
           return h('label', { key: path, title: path, className: 'kode-bot-workspace-option',
             'data-selected': checked, 'data-disabled': unavailable },
@@ -781,7 +793,7 @@
               onChange: event => {
                 if (unavailable || event.target.checked === checked) return
                 setNotice('')
-                onChange(event.target.checked ? [...value, path] : value.filter(item => item !== path))
+                onChange(event.target.checked ? [...selected, path] : selected.filter(item => item !== path))
               } }),
             h('span', { className: 'kode-bot-workspace-icon', 'aria-hidden': true }, h(IconFolderCloseRegular, { size: 16 })),
             h('span', { className: 'kode-bot-workspace-text' },
@@ -801,7 +813,7 @@
             } }),
           h(Button, { type: 'button', variant: 'outline', disabled: disabled || checking, onClick: () => addPath(pathInput) }, kodeT('添加路径')))),
       (notice || atLimit) && h('p', { className: 'kode-bot-workspaces-note', role: 'status' }, notice || limitMessage),
-      directorySlots && h(DirectoryFlow, { slots: directorySlots, renderFactorySlot, open: picking && !disabled,
+      canPick && h(DirectoryFlow, { slots: directorySlots, renderFactorySlot, open: picking && !disabled,
         busy: checking, onPicked: path => { setPicking(false); return addPath(path) },
         onCancel: () => setPicking(false), onError: message => { setPicking(false); setNotice(message) } }))
   }
@@ -1291,7 +1303,7 @@
               h('div', { className: 'kode-settings-row-control kode-bot-row-control is-wide' },
                 h(SelectField, { label: '默认工作区', showLabel: false, value: draft.default_cwd ?? '', options: places, disabled: busy, onChange: value => set({ default_cwd: value || null }) }))),
             h('div', { className: 'kode-integration-row kode-bot-row-block' },
-              h(BotWorkspacePicker, { catalog: data.workspaces, value: draft.workspaces, disabled: busy, slots, renderFactorySlot, onChange: workspaces => set({ workspaces }) })))),
+              h(BotWorkspacePicker, { catalog: data.workspaces, value: draft.workspaces ?? [], disabled: busy, slots, renderFactorySlot, onChange: workspaces => set({ workspaces }) })))),
         h('div', { className: 'kode-settings-group' },
           h('div', { className: 'kode-settings-group-head' },
             h('h3', { className: 'kode-settings-group-title' }, '对外消息发送策略')),
@@ -1397,7 +1409,7 @@
         h(Failure, { text: error })))
   }
   /** The in-conversation 设置 view: the single unified partner settings page shared by a partner's main session and its children. */
-  function BotSessionSettingsView({ sessionId, viewRequest, completeViewRequest }) {
+  function BotSessionSettingsView({ sessionId, viewRequest, completeViewRequest, renderFactorySlot }) {
     const { data, error } = useBots()
     const byId = useSessionCatalog()
     const links = useSessionTreeLinks()
@@ -1425,7 +1437,7 @@
     }, [viewRequest?.focus?.tab, viewRequest?.focus?.seq])
     if (!bot) return error ? h('div', { className: 'kode-settings-main kode-bot-settings-view' }, h(Failure, { text: error })) : null
     return h('div', { className: 'kode-settings-main kode-bot-settings-view' },
-      h(BotSettingsPage, { key: bot.id, bot, data, initialTab: route.tab, requestSeq: route.seq, ui: () => avatarContext?.get?.('uiWorkspace'), slots: avatarContext?.slots }))
+      h(BotSettingsPage, { key: bot.id, bot, data, initialTab: route.tab, requestSeq: route.seq, ui: () => avatarContext?.get?.('uiWorkspace'), slots: avatarContext?.slots, renderFactorySlot }))
   }
   // Where bots without a chosen workspace keep their own folder.
   function BotsRoot({ data, busy, act }) {

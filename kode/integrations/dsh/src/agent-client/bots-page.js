@@ -202,7 +202,7 @@
   // Orca-style quick scratch creator (mirrors NewBotDialog + BotTemplatesDialog prefill):
   // top soft color band, name, one-sentence purpose, agent + model + permissions,
   // connectors & popular MCP apps → instant proactive greeting!
-  function BotQuickCreateForm({ data, busy, initialTemplate = null, onSubmit, onCancel }) {
+  function BotQuickCreateForm({ data, busy, initialTemplate = null, slots, renderFactorySlot, onSubmit, onCancel }) {
     const [name, setName] = useState(() => initialTemplate?.name ?? '')
     const [tagline, setTagline] = useState(() => initialTemplate?.tagline ?? '')
     const [persona, setPersona] = useState(() => initialTemplate?.persona ?? '')
@@ -298,7 +298,7 @@
         disabled: busy,
         onChange: setWorkspace,
       }),
-      h(BotWorkspacePicker, { catalog: data.workspaces, value: workspaces, disabled: busy, onChange: setWorkspaces }),
+      h(BotWorkspacePicker, { catalog: data.workspaces, value: workspaces, disabled: busy, slots, renderFactorySlot, onChange: setWorkspaces }),
       h('div', { className: 'kode-field' },
         h('span', null, '横幅风格'),
         h('div', { className: 'kode-bot-banner-picker' }, ...BOT_BANNER_PRESETS.slice(0, 6).map(preset =>
@@ -498,7 +498,7 @@
         h('h3', { className: 'kode-bots-section-title' }, data.bots.length ? kodeT('我的伙伴 · {n}', { n: data.bots.length }) : '我的伙伴'),
         h(BotsRail, { bots: data.bots, selected: activeBotId, unseen: Object.fromEntries(data.bots.map(bot => [bot.id, (watchState.data?.unseen?.[bot.id] ?? 0) + inboxItems(watchState.data).filter(item => item.bot === bot.id).length])), onHover: scheduleRailHover, onHoverEnd: scheduleRailLeave, onSelect: (id, element) => { clearRailTimers(); setHovered(null); setSelected(selected === id ? null : id); setStarting(null); setQuickCreate(false); setQuickTemplate(null); setAnchor(element ? element.offsetLeft + element.offsetWidth / 2 : null) }, onCreate: () => { clearRailTimers(); setHovered(null); openQuickForm(null) } }),
         !data.bots.length && !quickCreate && h('p', { className: 'kode-secondary' }, '还没有伙伴。可以点右上角「快速创建」直接上手，或从下面的模板与「对话定制」开始。'),
-        quickCreate && h(BotQuickCreateForm, { key: quickTemplate?.id ?? 'blank', data, busy: Boolean(busy), initialTemplate: quickTemplate, onSubmit: quickSave, onCancel: () => { setQuickCreate(false); setQuickTemplate(null) } }),
+        quickCreate && h(BotQuickCreateForm, { key: quickTemplate?.id ?? 'blank', data, busy: Boolean(busy), initialTemplate: quickTemplate, slots, renderFactorySlot, onSubmit: quickSave, onCancel: () => { setQuickCreate(false); setQuickTemplate(null) } }),
         selectedBot && h(BotProfilePopover, {
           bot: selectedBot,
           data,

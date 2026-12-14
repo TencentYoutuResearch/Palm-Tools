@@ -60,7 +60,7 @@
     }
     const candidates = entries.filter(entry => entry.component !== ProjectFlow).sort((a, b) => (a.options.priority ?? 0) - (b.options.priority ?? 0))
     const flows = candidates.map(entry => ({ entry, bindings: stableDirectoryBindings(entry, host) }))
-    const flow = flows.find(flow => remote ? typeof flow.bindings.listDirectory === 'function' : typeof flow.bindings.pick === 'function') ?? (!remote ? flows[0] : undefined)
+    const flow = flows.find(flow => remote ? typeof flow.bindings.listDirectory === 'function' : typeof flow.bindings.pick === 'function')
     return flow ? h(flow.entry.component, { ...flow.bindings, renderFactorySlot, ...owner }) : null
   }
   function RemoteHostForm({ open, initial, onClose, onSaved, supportsDeployment }) {
