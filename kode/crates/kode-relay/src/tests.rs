@@ -340,6 +340,10 @@ async fn every_device_route_hides_foreign_devices() {
         (Method::GET, "/api/v1/sessions/1", None),
         (Method::DELETE, "/api/v1/sessions/1", None),
         (Method::GET, "/api/v1/sessions/1/media?path=clip.mp4", None),
+        (Method::GET, "/api/v1/sessions/1/fs-stat?path=clip.mp4", None),
+        (Method::GET, "/api/v1/sessions/1/fs-list?path=folder", None),
+        (Method::GET, "/api/v1/sessions/1/fs-download?path=clip.mp4", None),
+        (Method::GET, "/api/v1/sessions/1/fs-archive?path=folder", None),
         (Method::GET, "/api/v1/sessions/1/history", None),
         (
             Method::POST,
@@ -570,6 +574,35 @@ async fn media_seek_streams_only_the_requested_bytes_from_the_desktop() {
             }})).await;
     }
     response.await.unwrap();
+}
+
+#[tokio::test]
+async fn directory_archive_streams_as_an_owner_download() {
+    let h = harness().await;
+    let mut agent = h.agent(ALICE, "desk").await;
+    let mut phone = h.phone(ALICE_PHONE, "desk").await;
+    agent.expect_gate(true, json!([session(4, "files")])).await;
+    let _ = next_json(&mut phone).await;
+
+    let request = h.http.get(format!("{}/api/v1/sessions/1/fs-archive?path=folder", h.base))
+        .bearer_auth(ALICE_PHONE)
+        .header(DEVICE_HEADER, "desk")
+        .header("Range", "bytes=1-2");
+    let reply = tokio::spawn(async move { request.send().await.unwrap() });
+    let frame = agent.frame().await;
+    let payload = &frame["payload"];
+    assert_eq!(payload["local_session_id"], 4);
+    assert_eq!(payload["operation"], "archive");
+    assert_eq!(payload["offset"], 0);
+    assert!(uuid::Uuid::parse_str(payload["archive_id"].as_str().unwrap()).is_ok());
+    agent.send(json!({"type":"setup.result","request_id":frame["request_id"],
+        "boot_id":"boot-1","status":200,"body":{
+            "mime":"application/octet-stream","size":3,"offset":0,"data":"YWJj"
+        }})).await;
+    let response = reply.await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-disposition"], "attachment; filename*=UTF-8''folder.zip");
+    assert_eq!(response.bytes().await.unwrap(), &b"abc"[..]);
 }
 
 #[tokio::test]

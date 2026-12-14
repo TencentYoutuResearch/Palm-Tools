@@ -112,7 +112,7 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
 
 })
 
-test('partner sidebar rows tuck sub-sessions into a collapsed disclosure and badge only sessions with a new reply', () => {
+test('partner sidebar hides sub-sessions and badges only sessions with a new reply', () => {
   const opened = []
   const scope = {
     kodeT, h, useState: value => [value, () => {}], useRef: () => ({ current: null }), useEffect() {},
@@ -125,12 +125,7 @@ test('partner sidebar rows tuck sub-sessions into a collapsed disclosure and bad
   const bot = { id: 'b1', name: 'Kit', main_session_id: 'main', sessions: [{ id: 'main' }, { id: 'w1', kind: 'watch', title: '企业微信' }, { id: 'sub', kind: 'subtask', title: '子任务' }] }
   const render = statuses => scope.BotsNest({ data: { bots: [bot] }, watches: { unseen: { b1: 4 } }, statuses, openSession: id => opened.push(id) })
   const quiet = render(new Map())
-  const childHolder = nodes(quiet).find(node => node.type === scope.SidebarChildSessions)
-  assert.ok(childHolder)
-  const childDisclosure = scope.SidebarChildSessions(childHolder.props)
-  assert.equal(childDisclosure.type, 'details')
-  assert.equal(childDisclosure.props?.className, 'kode-sidebar-child-sessions')
-  assert.ok(!childDisclosure.props?.open)
+  assert.doesNotMatch(source, /SidebarChildSessions|kode-sidebar-child-sessions/)
   assert.equal(nodes(quiet).some(node => node.props?.className?.includes?.('kode-bot-session')), false)
   assert.equal(nodes(quiet).some(node => node.props?.className === 'kode-bot-badge'), false, 'watch activity alone shows no count')
   const badge = nodes(render(new Map([['sub', { completionUnread: true }], ['w1', { completionUnread: true, running: true }]]))).find(node => node.props?.className === 'kode-bot-badge')
@@ -262,4 +257,55 @@ test('bot settings replace the 伙伴 page instead of opening a narrow dialog', 
   assert.match(source, /@container \(max-width:820px\)\{[^@]*\.kode-bot-settings-nav\{flex-direction:row/)
   assert.match(source, /@container \(max-width:600px\)\{[^@]*\.kode-bot-pane-columns\{grid-template-columns:minmax\(0,1fr\)/)
   assert.doesNotMatch(source, /@media \(max-width:640px\)\{\.kode-bot-settings/, 'window width must not decide the settings layout')
+})
+
+test('switching from run settings to skills clears a save error', async () => {
+  const state = []
+  let cursor = 0
+  let pendingSave
+  const scope = {
+    h, kodeT, useEffect() {},
+    useState(initial) {
+      const index = cursor++
+      if (!(index in state)) state[index] = typeof initial === 'function' ? initial() : initial
+      return [state[index], value => { state[index] = value }]
+    },
+    useRef(initial) {
+      const index = cursor++
+      return state[index] ??= { current: initial }
+    },
+    useWatches: () => ({}),
+    botsCall: () => pendingSave,
+    storedBotFields: bot => bot,
+    Button: 'Button', SelectField: 'SelectField', BotModelPicker: 'BotModelPicker',
+    BotWorkspacePicker: 'BotWorkspacePicker', BotSkillsPanel: 'BotSkillsPanel',
+    BotAvatar: 'BotAvatar', Failure: 'Failure', BOT_CEILINGS: [],
+  }
+  vm.runInNewContext(between('  const BOT_SETTINGS_TABS', '  // Where bots without'), scope)
+  const props = {
+    bot: { id: 'b1', name: '伙伴', backend_key: 'claude', main_agent_mismatch: true },
+    data: { agents: [], workspaces: [] }, initialTab: 'run',
+  }
+  const render = () => { cursor = 0; return nodes(scope.BotSettingsPage(props)) }
+  const error = "kode backend (400): unknown field 'sync_agent', expected 'bot'"
+  const save = () => render().find(node => node.type === 'Button' && text(node) === '同步到原对话').props.onClick()
+  const select = label => render().find(node => node.type === 'button' && text(node) === label).props.onClick()
+  const failure = () => render().find(node => node.type === 'Failure').props.text
+
+  pendingSave = Promise.reject(new Error(error))
+  save()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(failure(), error)
+  select('技能')
+  assert.ok(render().some(node => node.type === 'BotSkillsPanel'))
+  assert.equal(failure(), '')
+
+  select('运行方式')
+  let rejectSave
+  pendingSave = new Promise((resolve, reject) => { rejectSave = reject })
+  save()
+  select('技能')
+  rejectSave(new Error(error))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(failure(), '')
 })

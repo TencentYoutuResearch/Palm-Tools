@@ -10,6 +10,7 @@ import { Views } from './views.mjs'
 import { SidebarBrowser } from './browser.mjs'
 import { Desktop } from './native-desktop.mjs'
 import { capturePalm } from './palm-capture.mjs'
+import { workspaceFileAction } from './workspace-file.mjs'
 import { nativeCommands, notifySpecops } from './native.mjs'
 
 const shellDir = dirname(fileURLToPath(import.meta.url))
@@ -182,6 +183,8 @@ async function start() {
     }
     send('extension-view-action', { extension: owner.extension, view: owner.name, action, params })
   })
+  ipcMain.handle('kode-desktop:workspace-file', (event, action, file) =>
+    workspaceFileAction(own(event), event.senderFrame?.url, window, action, file))
   ipcMain.handle('kode-desktop:dictate', event => desktop.dictate(own(event)))
   ipcMain.handle('kode-desktop:notification-settings', event => { own(event); return desktop.notificationSettings() })
   ipcMain.handle('kode-desktop:notification', async (event, data) => {

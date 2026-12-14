@@ -44,7 +44,7 @@ pub(crate) use session_visibility::project_ctx_sessions;
 mod transcript;
 pub mod native_title;
 pub mod workspaces;
-mod worktrees;
+pub(crate) mod worktrees;
 pub mod server;
 #[cfg(test)]
 mod tests;

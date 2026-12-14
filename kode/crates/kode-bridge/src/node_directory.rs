@@ -395,6 +395,10 @@ pub(crate) fn router(ctx: &Arc<Ctx>) -> Router {
         "history",
         "transcript",
         "media",
+        "fs-stat",
+        "fs-list",
+        "fs-download",
+        "fs-archive",
         "input",
         "interrupt",
         "answer",
@@ -404,7 +408,7 @@ pub(crate) fn router(ctx: &Arc<Ctx>) -> Router {
     ] {
         r = r.route(
             &format!("/api/v1/nodes/:node/sessions/:sid/{op}"),
-            if matches!(op, "history" | "transcript" | "media") {
+            if matches!(op, "history" | "transcript" | "media" | "fs-stat" | "fs-list" | "fs-download" | "fs-archive") {
                 get(proxy)
             } else {
                 post(proxy)
@@ -1172,7 +1176,7 @@ async fn dispatch(
     body: Option<Value>,
     range: Option<&HeaderValue>,
 ) -> Result<(&'static str, Response), Error> {
-    let is_media = uri.path().ends_with("/media");
+    let is_media = uri.path().ends_with("/media") || uri.path().ends_with("/fs-download") || uri.path().ends_with("/fs-archive");
     let client = if is_media { media_client() } else { client };
     let path = uri.to_string();
     for &transport in if n.info.is_local {
@@ -1240,7 +1244,7 @@ async fn dispatch(
             StatusCode::SERVICE_UNAVAILABLE,
             "node has no available session transport".into(),
         ))?;
-    if is_media {
+    if is_media || uri.path().ends_with("/fs-stat") || uri.path().ends_with("/fs-list") {
         let (server, token, device, device_header) = if c.kind == "account_relay" {
             let (server, token, _) = manager.account_viewer().await.map_err(bad_gateway)?;
             (server, token, c.device_id.clone(), "X-Kode-Device")
@@ -1399,7 +1403,7 @@ async fn dispatch(
     Ok(("cloud", Json(value.map_err(bad_gateway)?).into_response()))
 }
 async fn response(r: reqwest::Response) -> Result<Response, Error> {
-    if !r.url().path().ends_with("/media") {
+    if !r.url().path().ends_with("/media") && !r.url().path().ends_with("/fs-download") && !r.url().path().ends_with("/fs-archive") {
         let status = r.status();
         let mime = r.headers().get(header::CONTENT_TYPE).cloned();
         let mut out = (status, r.bytes().await.map_err(bad_gateway)?).into_response();
@@ -1412,7 +1416,7 @@ async fn response(r: reqwest::Response) -> Result<Response, Error> {
     let mut out = Response::builder().status(status);
     for name in [
         header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE,
-        header::ACCEPT_RANGES, header::CACHE_CONTROL,
+        header::ACCEPT_RANGES, header::CACHE_CONTROL, header::CONTENT_DISPOSITION,
         header::HeaderName::from_static("x-content-type-options"),
     ] {
         if let Some(value) = r.headers().get(&name) {

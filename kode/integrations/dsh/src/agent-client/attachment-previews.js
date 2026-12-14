@@ -1,7 +1,7 @@
   /** Phone attachments arrive as `Attached file: <path>` lines; show the media instead of the host path. */
   const attachmentReferenceLine = /^\s*Attached file:\s*(.+kode-attachments[\\/][^\\/\r\n]+[\\/][^\\/\r\n]+)\s*$/
   const attachmentUploadId = /^[A-Za-z0-9_-]{8,64}$/
-  const attachmentImageExt = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp'])
+  const attachmentImageExt = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp', 'avif'])
   const attachmentVideoExt = new Set(['mov', 'mp4', 'm4v', 'avi', 'mkv', 'webm', '3gp'])
   const attachmentNamePattern = /^[A-Za-z0-9._-]{1,180}$/
 
@@ -54,24 +54,27 @@
     document.body.append(dialog)
     dialog.showModal()
   }
-  function AttachmentPreviews({ attachments, side }) {
+  function AttachmentPreviews({ attachments, side, sessionId }) {
     if (!attachments?.length) return null
     // A human message keeps the previews on its own side of the conversation.
     return h('div', { className: 'kode-attachment-previews', 'aria-label': '附件预览', ...(side ? { 'data-side': side } : {}) },
       ...attachments.map(item => {
+        const file = sessionId && item.path ? { ...item, sessionId, host: transport?.current ?? 'local' } : null
+        const preview = item.open ?? (file ? () => openConversationPreview(file) : undefined)
+        const trigger = item.trigger ?? (file ? remoteMediaTrigger(file, preview) : undefined)
         const key = `${item.uploadId}/${item.name}`
-        if (item.kind === 'file') {
-          return h('span', { key, className: 'kode-attachment-chip', title: item.name },
+        if (item.kind === 'file' || item.kind === 'directory') {
+          return h(preview ? 'button' : 'span', { ...trigger, key, className: 'kode-attachment-chip', title: item.name, ...(preview ? { type: 'button', onClick: preview } : {}) },
             h('span', { 'aria-hidden': true }, '📎'), h('span', null, item.name))
         }
         if (item.kind === 'video') {
-          return h('div', { key, className: 'kode-video-card' },
+          return h('div', { ...trigger, key, className: 'kode-video-card' },
             h('video', { className: 'kode-attachment-video', src: item.src, controls: true, playsInline: true,
               preload: 'metadata', 'aria-label': item.name, title: item.name, width: 220 }),
-            h('button', { type: 'button', onClick: item.open ?? (() => openAttachmentPreview(item)), title: item.name }, item.name))
+            h('button', { ...trigger, type: 'button', onClick: preview ?? (() => openAttachmentPreview(item)), title: item.name }, item.name))
         }
-        return h('button', { key, type: 'button', className: 'kode-attachment-image', 'aria-label': `查看 ${item.name}`,
-          onClick: () => openAttachmentPreview(item) },
+        return h('button', { ...trigger, key, type: 'button', className: 'kode-attachment-image', 'aria-label': `查看 ${item.name}`,
+          onClick: preview ?? (() => openAttachmentPreview(item)) },
           h('img', { src: item.src, alt: item.name, loading: 'lazy', width: 112, height: 80,
             style: { objectFit: 'cover' } }))
       }))

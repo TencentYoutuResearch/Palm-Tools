@@ -13,21 +13,55 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1933 / 1933 | 100.0% |
-| en | English | 1933 / 1933 | 100.0% |
-| ja | 日本語 | 1899 / 1933 | 98.2% |
-| es | Español | 1891 / 1933 | 97.8% |
-| fr | Français | 1891 / 1933 | 97.8% |
-| de | Deutsch | 1891 / 1933 | 97.8% |
-| ru | Русский | 1891 / 1933 | 97.8% |
-| pt | Português (Brasil) | 1891 / 1933 | 97.8% |
+| zh | 中文 | 1967 / 1967 | 100.0% |
+| en | English | 1967 / 1967 | 100.0% |
+| ja | 日本語 | 1916 / 1967 | 97.4% |
+| es | Español | 1908 / 1967 | 97.0% |
+| fr | Français | 1908 / 1967 | 97.0% |
+| de | Deutsch | 1908 / 1967 | 97.0% |
+| ru | Русский | 1908 / 1967 | 97.0% |
+| pt | Português (Brasil) | 1908 / 1967 | 97.0% |
 
-源文案 1933 条；Client 源码中尚未收录的中文文案 93 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1967 条；Client 源码中尚未收录的中文文案 92 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 添加路径 | Add path | パスを追加 | Añadir ruta | Ajouter le chemin | Pfad hinzufügen | Добавить путь | Adicionar caminho |
+| 手动输入路径 | Enter a path manually | パスを手入力 | Introducir ruta manualmente | Saisir un chemin manuellement | Pfad manuell eingeben | Ввести путь вручную | Digitar caminho manualmente |
+| 请输入工作区路径 | Enter a workspace path | ワークスペースのパスを入力してください | Introduce la ruta del espacio de trabajo | Saisissez le chemin de l’espace de travail | Gib einen Arbeitsbereichspfad ein | Введите путь к рабочему пространству | Digite o caminho do espaço de trabalho |
+| 此工作区已关联 | This workspace is already linked | このワークスペースは関連付け済みです | Este espacio de trabajo ya está vinculado | Cet espace de travail est déjà associé | Dieser Arbeitsbereich ist bereits verknüpft | Это рабочее пространство уже привязано | Este espaço de trabalho já está vinculado |
+| 无法打开该文件夹，请检查路径和访问权限。 | Could not open this folder. Check the path and access permissions. | フォルダーを開けません。パスとアクセス権限を確認してください。 | No se pudo abrir la carpeta. Comprueba la ruta y los permisos. | Impossible d’ouvrir ce dossier. Vérifiez le chemin et les droits d’accès. | Der Ordner konnte nicht geöffnet werden. Prüfe den Pfad und die Zugriffsrechte. | Не удалось открыть папку. Проверьте путь и права доступа. | Não foi possível abrir a pasta. Verifique o caminho e as permissões de acesso. |
+| 按名称或路径筛选工作区 | Filter workspaces by name or path | 名前またはパスで絞り込む | Filtrar por nombre o ruta | Filtrer par nom ou chemin | Nach Name oder Pfad filtern | Фильтр по имени или пути | Filtrar por nome ou caminho |
+| 清除 | Clear | クリア | Borrar | Effacer | Leeren | Очистить | Limpar |
+| 已选 {n}/{limit} | Selected {n}/{limit} | {n}/{limit} 件選択済み | {n}/{limit} seleccionados | {n}/{limit} sélectionnés | {n}/{limit} ausgewählt | Выбрано {n}/{limit} | {n}/{limit} selecionados |
+| 没有匹配的工作区 | No matching workspaces | 一致するワークスペースがありません | No hay espacios de trabajo que coincidan | Aucun espace de travail correspondant | Keine passenden Arbeitsbereiche | Нет подходящих рабочих пространств | Nenhum espaço de trabalho encontrado |
+| 没有可关联的工作区 | No workspaces available to link | 関連付け可能なワークスペースがありません | No hay espacios de trabajo para vincular | Aucun espace de travail disponible à associer | Keine Arbeitsbereiche zum Verknüpfen verfügbar | Нет рабочих пространств для привязки | Nenhum espaço de trabalho disponível para vincular |
+| 已达到关联上限，取消一项后可继续选择。 | Selection limit reached. Deselect a workspace to select another. | 選択上限に達しました。別の項目を選ぶには、選択を一つ解除してください。 | Se alcanzó el límite. Desmarca un espacio de trabajo para seleccionar otro. | Limite atteinte. Désélectionnez un espace de travail pour en choisir un autre. | Auswahllimit erreicht. Wähle einen Arbeitsbereich ab, um einen anderen auszuwählen. | Достигнут лимит. Снимите отметку с одного рабочего пространства, чтобы выбрать другое. | Limite atingido. Desmarque um espaço de trabalho para selecionar outro. |
+| 关联工作区（可多选） | Associated workspaces (select multiple) | 関連ワークスペース（複数選択可） | Espacios de trabajo asociados (selección múltiple) | Espaces de travail associés (sélection multiple) | Verknüpfte Arbeitsbereiche (Mehrfachauswahl) | Связанные рабочие пространства (множественный выбор) | Espaços de trabalho associados (seleção múltipla) |
+| 工作区权限申请 | Workspace access request | ワークスペースへのアクセス申請 | Solicitud de acceso al espacio de trabajo | Demande d’accès à un espace de travail | Anfrage auf Arbeitsbereichszugriff | Запрос доступа к рабочему пространству | Solicitação de acesso ao espaço de trabalho |
+| 申请理由：{reason} | Reason: {reason} | 申請理由：{reason} | Motivo: {reason} | Motif : {reason} | Grund: {reason} | Причина: {reason} | Motivo: {reason} |
+| 申请的工作区 | Requested workspaces | 申請対象のワークスペース | Espacios de trabajo solicitados | Espaces de travail demandés | Angefragte Arbeitsbereiche | Запрошенные рабочие пространства | Espaços de trabalho solicitados |
+| 现有关联工作区 | Current associated workspaces | 現在の関連ワークスペース | Espacios de trabajo asociados actualmente | Espaces de travail actuellement associés | Derzeit verknüpfte Arbeitsbereiche | Текущие связанные рабочие пространства | Espaços de trabalho associados atualmente |
+| 变更后关联工作区 | Associated workspaces after approval | 変更後の関連ワークスペース | Espacios de trabajo asociados tras la aprobación | Espaces de travail associés après approbation | Verknüpfte Arbeitsbereiche nach Genehmigung | Связанные рабочие пространства после одобрения | Espaços de trabalho associados após aprovação |
+| 复制图片 | Copy image | — | — | — | — | — | — |
+| 在侧边栏打开 | Open in sidebar | — | — | — | — | — | — |
+| 视频预览 | Video preview | — | — | — | — | — | — |
+| 文件夹预览 | Folder preview | — | — | — | — | — | — |
+| 在浮窗中打开 | Open in floating preview | — | — | — | — | — | — |
+| 显示文件位置 | Show file location | — | — | — | — | — | — |
+| 打开文件夹 | Open folder | — | — | — | — | — | — |
+| 另存为 | Save as | — | — | — | — | — | — |
+| 复制文件内容 | Copy file contents | — | — | — | — | — | — |
+| 显示隐藏文件 | Show hidden files | — | — | — | — | — | — |
+| 下载 ZIP | Download ZIP | — | — | — | — | — | — |
+| 上一级 | Parent folder | — | — | — | — | — | — |
+| 复制文件夹路径 | Copy folder path | — | — | — | — | — | — |
+| 复制文件路径 | Copy file path | — | — | — | — | — | — |
+| 复制路径 | Copy path | — | — | — | — | — | — |
+| 下载原文件 | Download original | — | — | — | — | — | — |
+| 添加到对话 | Add to chat | — | — | — | — | — | — |
 | 正在切换设备… | Switching devices… | — | — | — | — | — | — |
 | 正在同步会话… | Syncing sessions… | — | — | — | — | — | — |
 | 账号登录已过期 | Account sign-in expired | — | — | — | — | — | — |

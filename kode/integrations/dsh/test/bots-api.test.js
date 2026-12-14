@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { homedir } from 'node:os'
 import { agentFor, botAgentTypes, botRoutines, botsView, botTemplates, greetingPrompt, registerBotsApi, runBotForWatch, storedBot } from '../src/bots-api.js'
 
 const runtime = {
@@ -81,6 +83,25 @@ test('starting a bot conversation sends the persona first, caps permissions and 
 test('only the Host owner reaches bots', async () => {
   const { request } = harness({ owner: false })
   assert.equal((await request('GET')).statusCode, 403)
+})
+
+test('a bot owner can resolve unregistered directories and home-relative paths', async t => {
+  const { mkdtemp, realpath, rm, symlink, writeFile } = await import('node:fs/promises')
+  const { homedir, tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const folder = await mkdtemp(join(tmpdir(), 'kode-bot-workspace-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const alias = join(folder, 'alias'), file = join(folder, 'file')
+  await symlink(folder, alias, 'junction')
+  await writeFile(file, '')
+  const { request, calls } = harness()
+  const resolve = path => request('POST', { action: 'resolve_workspace_path', path })
+  assert.deepEqual((await resolve(` ${alias} `)).body, { path: await realpath(folder) })
+  assert.deepEqual((await resolve('~/')).body, { path: await realpath(homedir()) })
+  for (const path of [file, join(folder, 'missing'), 'relative', '']) assert.equal((await resolve(path)).statusCode, 400)
+  assert.equal(calls.length, 0)
+  const guest = await harness({ owner: false }).request('POST', { action: 'resolve_workspace_path', path: folder })
+  assert.equal(guest.statusCode, 403)
 })
 
 test("a bot without a chosen workspace starts in its own folder, created and registered on first use", async () => {
@@ -328,10 +349,19 @@ test('a newly configured bot greets the user in read-only mode with its tone, sk
   assert.equal(webhookRoute?.auth, 'anonymous', 'external webhook callbacks bypass browser cookie auth and use per-connector Bearer secret')
   const post = async body => { const res = { setHeader() {}, end(text) { this.body = JSON.parse(text) } }; await handler({ method: 'POST', async *[Symbol.asyncIterator]() { yield JSON.stringify(body) } }, res); return res }
 
-  const saved = await post({ action: 'upsert', bot: { id: 'b1', name: '大管家', backend_key: 'claude', permission_ceiling: 'acceptEdits', tone: 'direct', tone_note: '少说废话' } })
-  assert.equal(saved.body.bots[0].tone, 'direct')
-  assert.equal(saved.body.bots[0].tone_note, '少说废话')
-  assert.ok(saved.body.tone_presets.some(item => item.id === 'humorous'))
+  const stored = { id: 'b1', name: '大管家', backend_key: 'claude', permission_ceiling: 'acceptEdits', workspaces: ['/bots/b1'] }
+  for (const sync_agent of [true, false]) {
+    const saved = await post({
+      action: 'upsert', sync_agent,
+      bot: { ...stored, main_agent_mismatch: true, tone: 'direct', tone_note: '少说废话' },
+    })
+    assert.equal(saved.statusCode, 200)
+    const upsert = calls.findLast(([, body]) => body?.action === 'upsert')
+    assert.deepEqual(upsert, ['/api/v1/messaging/workbench/bots', { action: 'upsert', bot: stored }])
+    assert.equal(saved.body.bots[0].tone, 'direct')
+    assert.equal(saved.body.bots[0].tone_note, '少说废话')
+    assert.ok(saved.body.tone_presets.some(item => item.id === 'humorous'))
+  }
 
   const first = await post({ action: 'greet', id: 'b1' })
   assert.deepEqual(first.body, { sessionId: 'greet-1' })
@@ -416,3 +446,20 @@ test('botsView and greet recover the live dsh replacement when an older main cop
   assert.deepEqual(calls.at(-1), { action: 'set_main_session', id: 'b1', session: { runtime: 'dsh', session_id: 'session-fresh' } })
 })
 
+
+test('partner workspace choices hide temporary worktrees and builder directories', () => {
+  const candidates = [
+    ['project', '/p/kode'],
+    ['default-worktree', join(homedir(), '.local/share/kode/worktrees/kode/feature')],
+    ['custom-worktree', '/p/worktrees/kode/feature'],
+    ['linked-worktree', '/p/feature'],
+    ['default-builder', join(homedir(), '.kode/plugins/bots/.builder')],
+    ['custom-builder', '/p/bots/.builder'],
+    ['neighbor', '/p/worktrees-other'],
+  ].map(([id, path]) => ({ id, title: id, path }))
+  const view = botsView({ bots: [], root: '/p/bots' }, {
+    workspaces: candidates, sessions: [], archived: new Set(),
+    worktreeRoot: '/p/worktrees', worktreeParents: { 'linked-worktree': 'project' },
+  })
+  assert.deepEqual(view.workspaces, [candidates[0], candidates.at(-1)])
+})

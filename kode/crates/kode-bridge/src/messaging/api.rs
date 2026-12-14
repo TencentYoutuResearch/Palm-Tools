@@ -419,8 +419,13 @@ async fn bot_roster(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<se
     let homes: serde_json::Map<String, serde_json::Value> = roster.bots.iter().map(|bot| (bot.id.clone(), json!(bot.home(&root)))).collect();
     Ok(Json(json!({"revision":revision,"bots":roster.bots,"default_bot":roster.default_bot,"persona_prompts":personas,"effective_prompts":effective_prompts,"main_aliases":main_aliases,"adopted_aliases":adopted_aliases,"workspaces":workspaces,"homes":homes,"adopted":roster.adopted,"quiet_hours":roster.quiet_hours,"root":root,"default_root":super::bots::default_root()})))
 }
-async fn change_bots(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(change): Json<super::bots::Change>) -> Result<Json<serde_json::Value>> {
+async fn change_bots(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(body): Json<serde_json::Value>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
+    let preserve = body["bot"].get("workspaces").is_none();
+    let change = match serde_json::from_value(body).map_err(|error| Error(StatusCode::BAD_REQUEST, error.to_string()))? {
+        super::bots::Change::Upsert { bot } if preserve => super::bots::Change::UpsertPreservingWorkspaces { bot },
+        other => other,
+    };
     let roster = super::bots::change(&hub, change)?;
     Ok(Json(json!({"bots":roster.bots,"default_bot":roster.default_bot})))
 }

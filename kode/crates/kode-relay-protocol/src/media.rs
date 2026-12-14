@@ -43,6 +43,21 @@ pub fn range(value: &str, size: u64) -> Option<(u64, u64)> {
     (start < end).then_some((start, end))
 }
 
+/// RFC 5987 filename for downloads returned from a workspace.
+pub fn download_disposition(path: &str) -> String {
+    use std::fmt::Write as _;
+    let filename = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    let mut encoded = String::new();
+    for byte in filename.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_') {
+            encoded.push(char::from(byte));
+        } else {
+            write!(encoded, "%{byte:02X}").unwrap();
+        }
+    }
+    format!("attachment; filename*=UTF-8''{encoded}")
+}
+
 /// Convert bounded desktop replies into a backpressured HTTP body.
 #[cfg(feature = "media-http")]
 pub fn stream<F, Fut>(
@@ -50,6 +65,7 @@ pub fn stream<F, Fut>(
     path: &str,
     first: serde_json::Value,
     read: F,
+    download: bool,
 ) -> axum::response::Response
 where
     F: FnMut(u64) -> Fut + Send + 'static,
@@ -57,10 +73,15 @@ where
 {
     use axum::{
         body::Body,
-        http::{header, StatusCode},
+        http::{StatusCode, header},
         response::{IntoResponse, Response},
     };
-    let (Some(size), Some(mime)) = (first["size"].as_u64(), mime(path.as_ref())) else {
+    let expected = if download {
+        Some("application/octet-stream")
+    } else {
+        mime(path.as_ref())
+    };
+    let (Some(size), Some(mime)) = (first["size"].as_u64(), expected) else {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     };
     if first["mime"].as_str() != Some(mime) {
@@ -71,6 +92,9 @@ where
         .header(header::CONTENT_TYPE, mime)
         .header(header::CACHE_CONTROL, "private, no-store")
         .header("x-content-type-options", "nosniff");
+    if download {
+        out = out.header(header::CONTENT_DISPOSITION, download_disposition(path));
+    }
     let (start, end) = if let Some(value) = headers.get(header::RANGE) {
         match value.to_str().ok().and_then(|value| range(value, size)) {
             Some((start, end)) => {
@@ -85,7 +109,7 @@ where
                     .status(416)
                     .header(header::CONTENT_RANGE, format!("bytes */{size}"))
                     .body(Body::empty())
-                    .unwrap()
+                    .unwrap();
             }
         }
     } else {

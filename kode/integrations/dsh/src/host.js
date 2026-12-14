@@ -37,7 +37,7 @@ import { installHarnessTitles } from './harness-session-title.js'
 import { WeComBridge, registerWeComApi, wecomTools, runWeComTool } from './wecom-bridge.js'
 import { installWeComReplyStreams } from './wecom-reply-stream.js'
 import { TapdBridge, registerTapdApi, tapdTools, runTapdTool } from './tapd-bridge.js'
-import { botTools, draftOutbound, sessionBot, taskAssignment } from './bot-tools.js'
+import { botTools, draftOutbound, ownerOf, sessionBot, taskAssignment } from './bot-tools.js'
 import { linkCreatedSession } from './session-tree-link.js'
 import { createBrowserAgentBroker, registerBrowserAgentApi } from './browser-agent-broker.js'
 import { registerBrowserAgentTools } from './browser-agent-tools.js'
@@ -158,12 +158,40 @@ export async function apply(ctx, config = {}) {
     const { registerAccountApi } = await import('./account-api.js')
     webCtx.effect(() => registerAccountApi(webCtx, admin), 'kode.account-api')
     webCtx.effect(() => registerBotDispatchApi(webCtx, admin), 'kode.bot-dispatch-api')
+    const previewRuntimeSession = id => /^\d+$/.test(id)
+      ? admin.call('/api/v1/sessions/' + id).catch(() => null)
+      : null
     webCtx.effect(() => registerWorkspacePreviewApi(webCtx, async id => {
       if (!id) return null
       return ctx.sessions?.get?.(id)?.header?.cwd
         ?? ctx.get?.('agents')?.get?.(id)?.session?.header?.cwd
         ?? (await readNativeSessionSummary(ctx, id).catch(() => null))?.cwd
-    }, admin), 'kode.workspace-preview-api')
+        ?? (await previewRuntimeSession(id))?.cwd
+    }, admin, async (sessionId, cwd) => {
+      const links = (await admin.call(PREFIX + 'workbench/documents/session-tree')).value?.links ?? {}
+      const seen = new Set()
+      let id = sessionId
+      while (id && !seen.has(id)) {
+        seen.add(id)
+        const session = ctx.sessions?.get?.(id) ?? ctx.get?.('agents')?.get?.(id)?.session
+        const row = session ? null : await readNativeSessionSummary(ctx, id).catch(() => null)
+        const runtime = session || row ? null : await previewRuntimeSession(id)
+        const aliases = [
+          ctx.get?.('kodeAgents')?.bindings?.get?.(id)?.threadId,
+          row?.nativeThreadId, runtime?.session_uuid, runtime?.runtime_session_id, runtime?.native_thread_id,
+          /^\d+$/.test(id) ? 'kode:runtime:gui:' + id : null,
+        ]
+        const link = links[id] ?? aliases.filter(Boolean).map(key => links[key]).find(Boolean)
+          ?? Object.values(links).find(link => String(link.child_id ?? '') === id)
+        const directory = session?.header?.cwd ?? row?.cwd ?? runtime?.cwd ?? (id === sessionId ? cwd : null)
+        const { bot } = await ownerOf(admin, id, directory, undefined, aliases)
+        if (bot) return [bot.default_cwd, ...(bot.workspaces ?? [])].filter(Boolean)
+        id = String(session?.header?.parentSession ?? row?.parentSessionId ?? link?.parent ?? runtime?.parent_session_id ?? '')
+      }
+      const local = ctx.get?.('workspaceRegistry')?.list?.().map(workspace => workspace.path) ?? []
+      const hosts = await ctx.get?.('kodeProjectHosts')?.workspaceCatalog?.().catch(() => [])
+      return [...new Set([...local, ...(hosts?.find(host => host.kind === 'local')?.workspaces.map(workspace => workspace.path) ?? [])])]
+    }), 'kode.workspace-preview-api')
     const { registerNodesApi } = await import('./nodes-api.js')
     webCtx.effect(() => registerNodesApi(webCtx, admin), 'kode.nodes-api')
     const { registerMemoryApi } = await import('./memory-api.js')
@@ -486,7 +514,7 @@ export async function apply(ctx, config = {}) {
         return { events: [], cursor: args.after, timed_out: true }
       } finally { entry.activeWaits-- }
     })
-    for (const tool of memoryTools) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
+    const linkNativeLineage = async signal => {
       // Record known native subagent edges before routing the first tool call.
       // This also preserves the chain when a parent later goes offline.
       if (!entry.memoryLineageLinked) {
@@ -514,6 +542,9 @@ export async function apply(ctx, config = {}) {
       let memoryClient = client
       let session = entry.memoryLineageLinked ? null : agent.session
       const seen = new Set([String(agent.id)])
+    }
+    for (const tool of memoryTools) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
+      await linkNativeLineage(signal)
       // Native DSH subagents and forks may have a header parent before any
       // durable Kode helper link is published.
       while (session?.header.parentSession) {
@@ -550,7 +581,7 @@ export async function apply(ctx, config = {}) {
         return runTapdTool(tapd, tool.name, args, signal)
       })
     }
-    for (const [name, description, parameters, execute] of botTools(admin, agent)) add(name, description, parameters, execute)
+    for (const [name, description, parameters, execute] of botTools(admin, agent, client, linkNativeLineage)) add(name, description, parameters, execute)
     entry.tools.push(...registerBrowserAgentTools(agent, browserAgent))
     const dynamicTools = (await client.call(`${PREFIX}session-tools`, undefined, stop.signal).catch(() => null))?.tools
     if (Array.isArray(dynamicTools)) {

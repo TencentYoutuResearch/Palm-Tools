@@ -357,6 +357,10 @@ pub fn build_router(state: RelayState) -> Router {
         )
         .route("/api/v1/sessions/:id/file-preview", get(setup::file_preview))
         .route("/api/v1/sessions/:id/media", get(setup::media))
+        .route("/api/v1/sessions/:id/fs-download", get(setup::media))
+        .route("/api/v1/sessions/:id/fs-archive", get(setup::media))
+        .route("/api/v1/sessions/:id/fs-stat", get(setup::file_preview))
+        .route("/api/v1/sessions/:id/fs-list", get(setup::file_preview))
         .route("/api/v1/images/:id", get(setup::image))
         .route(
             "/api/v1/attachments",

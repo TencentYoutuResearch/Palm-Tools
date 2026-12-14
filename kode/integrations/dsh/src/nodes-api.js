@@ -5,7 +5,7 @@ import { admitHostRequest } from './host-admission.js'
 // Only the node-directory session surface is exposed to the Client. Anything
 // outside this shape (including encoded separators) must never reach the
 // backend path builder.
-const SESSION_GET_OPS = new Set(['history', 'transcript', 'stream', 'media'])
+const SESSION_GET_OPS = new Set(['history', 'transcript', 'stream', 'media', 'fs-stat', 'fs-list', 'fs-download', 'fs-archive'])
 const SESSION_POST_OPS = new Set(['input', 'interrupt', 'answer', 'plan_response', 'mode', 'model'])
 const SESSION_QUERY_KEYS = ['from', 'limit', 'after_seq']
 const PREFIX = '/api/kode/nodes'
@@ -79,7 +79,7 @@ async function pipeStream(req, res, backend, path) {
   res.end()
 }
 
-export async function pipeMedia(req, res, backend, path) {
+export async function pipeMedia(req, res, backend, path, download = false) {
   const abort = new AbortController()
   const close = () => abort.abort()
   res.once('close', close)
@@ -90,8 +90,13 @@ export async function pipeMedia(req, res, backend, path) {
       const value = response.headers.get(name)
       if (value !== null) headers[name] = value
     }
+    if (download && response.ok) {
+      headers['content-type'] = 'application/octet-stream'
+      const disposition = response.headers.get('content-disposition')
+      headers['content-disposition'] = disposition?.startsWith("attachment; filename*=UTF-8''") ? disposition : 'attachment'
+    }
     // A node may be older or misconfigured. Serve only media on this origin.
-    if (response.ok && !/^(?:(?:video|audio)\/[a-z0-9.+-]+|image\/(?:avif|bmp|gif|hei[cf]|jpeg|png|webp))$/i.test(headers['content-type'] ?? '')) {
+    if (!download && response.ok && !/^(?:(?:video|audio)\/[a-z0-9.+-]+|image\/(?:avif|bmp|gif|hei[cf]|jpeg|png|webp))$/i.test(headers['content-type'] ?? '')) {
       await response.body?.cancel()
       return res.writeHead(415).end()
     }
@@ -145,13 +150,18 @@ export function registerNodesApi(ctx, backend) {
         const tail = slash < 0 ? '' : rest.slice(slash + 1)
         const sessions = tail ? sessionPath(tail, req.method === 'HEAD' ? 'GET' : req.method) : null
         if (!node || !sessions) return send(res, 400, { error: 'Invalid node session path' })
-        if (sessions.endsWith('/media')) {
+        if (/\/(?:media|fs-download|fs-archive)$/.test(sessions)) {
           const path = url.searchParams.get('path')
           if (!path) return send(res, 400, { error: 'File path is required' })
-          return await pipeMedia(req, res, backend, `/api/v1/nodes/${node}/${sessions}?${new URLSearchParams({ path })}`)
+          return await pipeMedia(req, res, backend, `/api/v1/nodes/${node}/${sessions}?${new URLSearchParams({ path })}`, !sessions.endsWith('/media'))
         }
         if (req.method === 'HEAD') return send(res, 405, { error: 'GET or POST required' })
         const query = new URLSearchParams()
+        if (sessions.endsWith('/fs-stat') || sessions.endsWith('/fs-list')) {
+          const path = url.searchParams.get('path')
+          if (!path) return send(res, 400, { error: 'File path is required' })
+          query.set('path', path)
+        }
         for (const key of SESSION_QUERY_KEYS) {
           const value = url.searchParams.get(key)
           if (value !== null) {

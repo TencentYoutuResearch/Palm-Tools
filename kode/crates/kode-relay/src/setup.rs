@@ -77,8 +77,13 @@ pub(crate) async fn file_preview(
     State(state): State<RelayState>,
     Path(session_id): Path<i64>,
     Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
-    headers: HeaderMap,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri, headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let operation = match uri.path().rsplit('/').next() {
+        Some("fs-stat") => Some("stat"),
+        Some("fs-list") => Some("list"),
+        _ => None,
+    };
     let (caller, device_id) = open(&state, &headers).await?;
     let local_session_id = {
         let tenant = caller.tenant.lock();
@@ -89,7 +94,7 @@ pub(crate) async fn file_preview(
             .map(|entry| entry.local_id)
             .ok_or_else(|| ApiError::NotFound(format!("session {session_id}")))?
     };
-    let payload = json!({"local_session_id":local_session_id,"path":query.path,"offset":query.offset});
+    let payload = json!({"local_session_id":local_session_id,"path":query.path,"offset":query.offset,"operation":operation});
     Ok(response(request(&state,&caller,&device_id,kode_relay_protocol::SETUP_KIND_FILE_PREVIEW,payload).await?))
 }
 
@@ -98,6 +103,7 @@ pub(crate) async fn media(
     State(state): State<RelayState>,
     Path(session_id): Path<i64>,
     Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let (caller, device_id) = open(&state, &headers).await?;
@@ -110,7 +116,11 @@ pub(crate) async fn media(
             .map(|entry| entry.local_id)
             .ok_or_else(|| ApiError::NotFound(format!("session {session_id}")))?
     };
-    let payload = json!({"local_session_id":local_session_id,"path":query.path,"offset":0,"media":true});
+    let archive = uri.path().ends_with("/fs-archive");
+    let download = uri.path().ends_with("/fs-download") || archive;
+    let operation = if archive { Some("archive") } else { download.then_some("download") };
+    let archive_id = archive.then(|| uuid::Uuid::new_v4().to_string());
+    let payload = json!({"local_session_id":local_session_id,"path":query.path,"offset":0,"media":true,"operation":operation,"archive_id":archive_id});
     let (status, first) = request(&state, &caller, &device_id,
         kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, payload.clone()).await?;
     if status != 200 { return Ok(response((status, first))); }
@@ -123,7 +133,14 @@ pub(crate) async fn media(
                 .await.map_err(|_| std::io::Error::other("desktop media request failed"))
         }
     };
-    Ok(kode_relay_protocol::media::stream(&headers, &query.path, first, read))
+    let path = if archive {
+        let name = query.path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !matches!(*name, "" | "." | "..")).unwrap_or("workspace");
+        format!("{name}.zip")
+    } else {
+        query.path
+    };
+    let headers = if archive { HeaderMap::new() } else { headers };
+    Ok(kode_relay_protocol::media::stream(&headers, &path, first, read, download))
 }
 
 

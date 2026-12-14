@@ -8,13 +8,14 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   const { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } = React
   const CARD_SECTIONS = 'conversation.session.panel.section'
   const CARD_ENVIRONMENT = 'conversation.session.panel.environment.row'
-  const { IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, MarkdownDelegateProvider, MarkdownText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconAgentPresetOutlineRegular, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconPersonalizationOutlineRegular, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconRefreshOutlineRegular, IconSettingsOutlineRegular, IconCheckCircleOutlineRegular, IconTrashOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
+  const { ReferenceChip, UserTextRun, IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, MarkdownDelegateProvider, useMarkdownDelegate, MarkdownText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconAgentPresetOutlineRegular, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconPersonalizationOutlineRegular, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconRefreshOutlineRegular, IconSettingsOutlineRegular, IconCheckCircleOutlineRegular, IconTrashOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
   // MarkdownDelegateProvider reads these lazily; getters keep the object identity stable
   // while every read observes the active locale instead of the boot-time language.
   const markdownToolbarLabels = { get codeLabel() { return kodeT('代码') }, get wrapLabel() { return kodeT('自动换行') }, get unwrapLabel() { return kodeT('取消自动换行') } }
   const markdownLabels = { code: { get copyLabel() { return kodeT('复制') }, get copiedLabel() { return kodeT('已复制') }, toolbarLabels: markdownToolbarLabels }, get footnotes() { return kodeT('脚注') } }
   // @include agent-directory.js
   // @include composer.js
+  // @include media-references.js
   // @include composer-arrow-guard.js
   // @include session-appearance.js
   // @include agent-controls.js
@@ -57,6 +58,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     ctx.provide('kodeActivity', globalActivity)
     installGlobalActivitySubscriptions(ctx)
     avatarContext = ctx
+    ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-media-preview' }, FloatingMediaPreview))
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-avatar-dialog' }, AvatarDialog))
     ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({ name: 'conversation.input.overlay', id: 'kode-conversation-background', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, ConversationBackground))
     ctx.inject(['kodeTransport'], scope => {
@@ -131,6 +133,11 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.effect(() => scope.sidebarRightTabs.register({ id: filePreviewTab, kind: filePreviewTab, multiple: false, priority: 'builtin', title: () => kodeT('文件预览') }), 'kode-file-preview-tab')
       scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({ name: 'sidebar.right.pane.tab', key: filePreviewTab }, ConversationPreviewTab)), 'kode-file-preview-body')
       scope.effect(() => scope.slots.inject('sidebar.right.pane.tab.title', () => scope.slots.register({ name: 'sidebar.right.pane.tab.title', key: filePreviewTab }, ConversationPreviewTitle)), 'kode-file-preview-title')
+      for (const id of [directoryPreviewTab, videoPreviewTab]) {
+        scope.effect(() => scope.sidebarRightTabs.register({ id, kind: id, multiple: false, priority: 'builtin', title: () => id === directoryPreviewTab ? kodeT('文件夹预览') : kodeT('视频预览') }), id)
+        scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({ name: 'sidebar.right.pane.tab', key: id }, ConversationPreviewTab)), id + '-body')
+        scope.effect(() => scope.slots.inject('sidebar.right.pane.tab.title', () => scope.slots.register({ name: 'sidebar.right.pane.tab.title', key: id }, ConversationPreviewTitle)), id + '-title')
+      }
       scope.effect(() => scope.sidebarRightTabs.register({ id: 'kode-goal', kind: 'kode-goal', priority: 'builtin', title: () => 'Goal' }), 'kode-goal-tab')
     })
     loadNativeGoalUi()
@@ -152,6 +159,13 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       document.body.append(titlebar)
       ctx.effect(() => () => titlebar.remove(), 'kode.embed-titlebar')
     }
+    ctx.inject(['contextMenus', 'conversation'], scope => { if (scope.contextMenus && scope.conversation) registerMediaMenus(scope) })
+    wrapSlot(ctx, 'conversation.user.text.node', entry => entry.options.key === 'folder',
+      () => props => h(NativeMediaReference, { ...props, kind: 'directory' }))
+    wrapSlot(ctx, 'conversation.user.text.node', entry => entry.options.key === 'file', native => props => {
+      const kind = attachmentKind(props.node.data.path)
+      return kind === 'file' ? h(native, props) : h(NativeMediaReference, { ...props, kind })
+    })
     wrapSlot(ctx, 'shell.leading', entry => typeof entry.component === 'function', native => props => {
       const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
       return snap.activeDeviceId ? h('div', { className: 'kode-remote-shell-leading' }, h(native, props), h(DeviceSwitcherBar, { wide: false })) : h(native, props)
@@ -191,7 +205,9 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       const install=()=>{
         for(const entry of ctx.slots.entries('conversation.chat.node')) {
           if(!kinds.has(entry.options.key) || entry.component===RelayTrigger || adapted.has(entry))continue
-          const original=entry.component, wrapper=props=>h(InternalMessageAdapter,{...props,native:original,kodeSessions:ctx.sessions})
+          const original=entry.component
+          const media = props => h(AssistantMediaReferences, { ...props, native: original })
+          const wrapper=props=>h(InternalMessageAdapter,{...props,native:entry.options.key === 'assistant-step' ? media : original,kodeSessions:ctx.sessions})
           adapted.set(entry,{original,wrapper});entry.component=wrapper
         }
       }
@@ -258,7 +274,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           h(MenuItemButton, { icon: glyph(HISTORY_GLYPH), onSelect: () => { onDismiss?.(); scope.layout.selectPanel('kode-resume') } }, '恢复会话'))
         scope.slots.inject('sidebar.panellist.actions', () => scope.slots.register({ name: 'sidebar.panellist.actions', id: 'kode-entries', order: -10 }, KodeMoreItems))
       }
-      scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-bots' }, () => h(KodeBotsPage, { ui: () => scope.get('uiWorkspace'), leave: () => scope.layout.selectPanel(null) })))
+      scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-bots' }, ({ renderFactorySlot } = {}) => h(KodeBotsPage, { slots: scope.slots, renderFactorySlot, ui: () => scope.get('uiWorkspace'), leave: () => scope.layout.selectPanel(null) })))
       // A 创建伙伴 conversation ends with a kode-bot block: show it as a card to confirm.
       scope.slots.inject('conversation.chat.markdown.fence', () => scope.slots.register({ name: 'conversation.chat.markdown.fence', key: 'kode-bot', id: 'kode-bot-proposal' }, BotProposalCard))
       scope.slots.inject('main', () => {

@@ -164,7 +164,13 @@
 
   // Window dragging: the view covers Kode's titlebar.
   if (config.drag && nativeHost) {
-    const style = document.createElement("style"); style.textContent = `${config.drag.selector} { -webkit-app-region: drag; } ${config.drag.exclude ?? "[data-window-drag-controls]"}, button, input, textarea, a, select { -webkit-app-region: no-drag; }`; root.appendChild(style)
+    const style = document.createElement("style"); style.textContent = `${config.drag.selector} { -webkit-app-region: drag; } ${config.drag.exclude ?? "[data-window-drag-controls]"},
+      [data-window-drag-controls], [data-window-drag-exclude], [data-window-drag-recall],
+      button, a, input, textarea, select, summary, [contenteditable]:not([contenteditable="false"]),
+      [role="button"], [role="tab"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"],
+      [role="menuitemradio"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"],
+      [role="slider"], [role="combobox"], [role="textbox"], [role="dialog"], [role="alertdialog"],
+      [role="menu"], [role="listbox"], [role="tooltip"] { -webkit-app-region: no-drag; }`; root.appendChild(style)
   }
   if (config.drag && !nativeHost) {
     const interactive = 'button,a,input,textarea,select,summary,[role=button],[role=tab],[contenteditable]'
