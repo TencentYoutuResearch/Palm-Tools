@@ -22,7 +22,7 @@
 | ru | Русский | 1908 / 1994 | 95.7% |
 | pt | Português (Brasil) | 1908 / 1994 | 95.7% |
 
-源文案 1994 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1994 条；Client 源码中尚未收录的中文文案 221 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 

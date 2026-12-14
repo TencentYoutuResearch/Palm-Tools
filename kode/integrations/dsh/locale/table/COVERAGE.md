@@ -5,9 +5,9 @@
 由 `h` 包装按当前语言翻译；未收录的文案保持原样（即中文）。
 
 - 字典收录源文案：**1994** 条（其中带占位符的模板 key 220 条）
-- 尚未收录的 UI 文案：**220** 条（出现 239 次）
-- 需人工判断的中文字符串：**136** 条（出现 138 次）
-- 其中仍是模板串（`${…}`）：**132** 条（出现 134 次）
+- 尚未收录的 UI 文案：**221** 条（出现 240 次）
+- 需人工判断的中文字符串：**137** 条（出现 139 次）
+- 其中仍是模板串（`${…}`）：**133** 条（出现 135 次）
 - 伙伴模板资产展示文案：**43** 条（未入字典 0 条）
 - SSH 部署进度/错误文案：**73** 条（未入字典 0 条）
 
@@ -37,6 +37,7 @@
 | src/agent-client/attachment-previews.js | 1 / 2 |
 | src/agent-client/cli-access-ui.js | 2 / 2 |
 | src/agent-client/bots-page.js | 1 / 1 |
+| src/agent-client/html-external-open.js | 1 / 1 |
 
 ## 未收录文案
 
@@ -208,6 +209,10 @@
 - `288` 会话生命周期
 - `288` 管理任务中断续接、协作会话自动清理与归档保留阈值。
 
+### src/agent-client/html-external-open.js
+
+- `154` 无法在外部浏览器打开该 HTML 文件，请检查连接后重试。
+
 ### src/agent-client/integration-hub.js
 
 - `178` 更新目标主机的 Kode 插件后即可打开 agy 授权终端。
@@ -335,6 +340,7 @@
 | src/agent-client/account-devices.js | 1 | ${kodeT(error.source === 'account_relay' ? 'Kode 账号' : '同步服务 |
 | src/agent-client/attachment-previews.js | 1 | 查看 ${item.name} |
 | src/agent-client/host-settings.js | 1 | 将中断 ${warning.length} 个运行中的会话；已保存的对话和排队消息会保留。 |
+| src/agent-client/html-external-open.js | 1 | 无法在外部浏览器打开该 HTML 文件（HTTP ${response?.status ?? '未知'}）。 |
 | src/agent-client/input-presentation.js | 1 | 清空会话失败（HTTP ${response.status ?? '未知'}），请重试。 |
 | src/agent-client/session-messaging.js | 1 | 未送达：${deliveryStatusLabels[status] ?? '通信未成功'} |
 | src/agent-client/shared-conversation.js | 1 |  }, `可选：${(choices.length ? choices.map(choice => choice.lab |
@@ -454,9 +460,10 @@
 | src/agent-client/bot-profile.js | 785 | 打开 ${row.bot.name} 设置 |
 | src/agent-client/agent-appearance-and-model.js | 167 | 打开伙伴 ${bot.name} 设置 |
 | src/agent-client/cli-access-ui.js | 232 | 授权目标：${targetDescription}。${host === 'local' ? '只会在此计算机执行。' : '不会改用此计算机执行。'}${target.sessionId ? '当前会话与输入草稿会保留。' : ''} |
+| src/agent-client/html-external-open.js | 147 | 无法在外部浏览器打开该 HTML 文件（HTTP ${response?.status ?? '未知'}）。 |
 | src/agent-client/mentions.js | 154 | 更多匹配会话 (+${hiddenCount}) |
 | src/agent-client/session-messaging.js | 87 | 未送达：${deliveryStatusLabels[status] ?? '通信未成功'} |
-| src/agent-client/attachment-previews.js | 76 | 查看 ${item.name} |
+| src/agent-client/attachment-previews.js | 80 | 查看 ${item.name} |
 | src/agent-client/wecom-settings.js | 58 | 检查完成：扫描 ${res.checked_chats ?? 0} 个会话，发现 ${res.published ?? 0} 条新消息 |
 | src/agent-client/composer.js | 259 | 正在派发给 ${who}… |
 | src/agent-client/integration-hub.js | 447 | 正在登录 ${bulk.current ?? '…'} |
