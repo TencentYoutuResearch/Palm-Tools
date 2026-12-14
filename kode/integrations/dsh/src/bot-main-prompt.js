@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { appendPluginRecord } from './session-store-compat.js'
 
 export const BOT_CONFIG_SYNC_SOURCE = 'kode-config-sync'
 const recordType = 'plugin:kode/bot-main-prompt'

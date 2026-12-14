@@ -1,7 +1,7 @@
 /** Session-local Fast preferences; canonical model selection remains upstream-compatible. */
 import { z } from 'zod'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { cursorModelVariant } from './model-alias.js'
+import { appendPluginRecord } from './session-store-compat.js'
 
 const preferenceSchema = z.object({ provider: z.string().min(1), model: z.string().min(1), fast: z.boolean(), serviceTier: z.string().min(1).optional() })
 const schema = z.object({ preferences: z.array(preferenceSchema) })

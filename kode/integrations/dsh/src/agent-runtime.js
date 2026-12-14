@@ -13,7 +13,7 @@ import { AgentProfiles, profileRevision, profileRoute } from './agent-profiles.j
 import { refreshIsolatedAgentHomeIfActive } from './agent-session-isolation.js'
 import { createNativeSession } from './native-session.js'
 import { agentDefaults, builtinProfiles } from './agent-defaults.js'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { appendPluginRecord } from './session-store-compat.js'
 import { z } from 'zod'
 import { BackendAgentProfiles } from './backend-state.js'
 import { nativeToolDescriptor, executeNativeTool, nativeToolContent } from './native-tools.js'

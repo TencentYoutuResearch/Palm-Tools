@@ -30,18 +30,26 @@ test('restored desktop placeholders remain empty after seed sealing without hidi
 
 test('0.2.2 cold query observations hide sealed placeholders and release every retained observation', async () => {
  let disposed=0
+ const started=Promise.withResolvers(), resume=Promise.withResolvers()
  const query={async observeSession(id, options){
   assert.equal(options.projectionMode,'none')
   if(id==='unreadable')throw new Error('corrupt')
+  if(id==='in-flight') { started.resolve(); await resume.promise }
   return {inheritedEventCount:id==='branch'?1:0,events:id==='message'?[{type:'user/message'}]:[{type:'permission/preset'},{type:'session/end-seed',data:{}}],[Symbol.dispose](){disposed++}}
  }}
  const rows=await classifyEmptySessions({},['empty','branch','message','unreadable'].map(sessionId=>({sessionId,blank:false,running:false})),query)
  assert.deepEqual(rows.map(row=>row.blank),[true,false,false,false]);assert.equal(disposed,3)
- const controller=new AbortController()
  const inspect=sessionInspector({},query)
+ await assert.rejects(inspect('empty',AbortSignal.abort(new Error('cancelled'))),/cancelled/)
+ assert.equal(disposed,3,'a pre-aborted read never acquires an observation')
+ const controller=new AbortController()
+ const pending=inspect('in-flight',controller.signal)
+ await started.promise
  controller.abort(new Error('cancelled'))
- await assert.rejects(inspect('empty',controller.signal),/cancelled/)
- assert.equal(disposed,3,'an already aborted reader does not start a new observation')
+ await assert.rejects(pending,/cancelled/)
+ resume.resolve()
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(disposed,4,'aborted reads release the retained observation too')
 })
 
 test('sidebar shows an oversized metadata miss without opening its persisted log', async () => {

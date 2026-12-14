@@ -1,7 +1,38 @@
 import { symbols } from '@deepseek-ai/cordis'
+import { createReadStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
 import { scheduler } from 'node:timers/promises'
+import { constants, createZstdDecompress } from 'node:zlib'
 const MAX_AUTOMATIC_LOG_BYTES = 10 * 1024 * 1024
 export const COLD_INSPECTION_RETRY_MS = 60_000
+const decodedLimitExceeded = new Error('Decoded session log exceeds the automatic inspection budget')
+
+async function exceedsAutomaticLogBudget(snapshot, signal) {
+  if (snapshot?.sizeBytes > MAX_AUTOMATIC_LOG_BYTES) return true
+  const location = snapshot?.location
+  if (location?.kind !== 'jsonl' || !location.path.endsWith('.zstd')) return false
+  try {
+    // JSONL stat reports on-disk bytes. Count decoded bytes without retaining
+    // them, including a recoverable partial last frame as DSH's reader does.
+    await pipeline(
+      createReadStream(location.path, { highWaterMark: 16 * 1024 }),
+      createZstdDecompress({ finishFlush: constants.ZSTD_e_flush }),
+      async chunks => {
+        let bytes = 0
+        for await (const chunk of chunks) {
+          bytes += chunk.length
+          if (bytes > MAX_AUTOMATIC_LOG_BYTES) throw decodedLimitExceeded
+        }
+      },
+      { signal },
+    )
+    return false
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error === decodedLimitExceeded) return true
+    throw error
+  }
+}
 /** Cold list cache misses are unknown, not proof of an existing conversation. */
 const setupEvents = new Set(['permission/preset', 'sandbox/mode', 'approval/policy', 'model/selection'])
 export function needsEmptySessionCheck(row) {
@@ -54,7 +85,9 @@ export function sessionInspector(controller, query, persistence) {
         stop.signal.throwIfAborted()
         const snapshot = await persistence?.stat?.(id, { signal: stop.signal })
         stop.signal.throwIfAborted()
-        return snapshot?.sizeBytes > MAX_AUTOMATIC_LOG_BYTES ? null : read(id, stop.signal)
+        if (await exceedsAutomaticLogBudget(snapshot, stop.signal)) return null
+        stop.signal.throwIfAborted()
+        return read(id, stop.signal)
       })
       if (!priority) state.tail = task.then(() => {}, () => {})
       job.promise = task.finally(() => {

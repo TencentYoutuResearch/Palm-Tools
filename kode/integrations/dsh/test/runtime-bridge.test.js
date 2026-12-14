@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { zstdCompressSync } from 'node:zlib'
 import { RuntimeBridge, projectSessionEvent, permissionSnapshot } from '../src/runtime-bridge.js'
 import { BackendClient } from '../src/backend-client.js'
 import { registerAgentHubApi } from '../src/agent-hub-api.js'
@@ -799,7 +801,7 @@ test('startup publishes usable metadata and claims commands before bounded cold 
   assert.equal(bridge.initialPublishDone, true)
   assert.deepEqual(publications[0].sessions.map(row => row.session_id), ['a','b','c','d','e'])
   assert.ok(publications[0].sessions.every(row => row.events.length === 0))
-  assert.equal(reads.length, 1, 'only one cold history starts')
+  assert.equal(reads.length, 1, 'only one cold history read starts')
   release(); await turn
   for (let i = 1; i < rows.length; i++) await bridge.tick()
   assert.deepEqual(reads, ['a','b','c','d','e','unknown-blank'])
@@ -1291,4 +1293,55 @@ test('stale unopened history stays index-only while recent and explicitly reques
   await bridge.publish({ coldLimit: 2 }); assert.deepEqual(reads, ['recent', 'old', 'warm'])
   bridge.oldColdNextAt = 0
   await bridge.publish({ coldLimit: 2 }); assert.deepEqual(reads, ['recent', 'old', 'warm', 'older'])
+})
+
+test('background replay defers logs whose combined zstd frames exceed the decoded budget', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-history-budget-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const path = join(root, 'session.v4.jsonl.zstd')
+  const frame = zstdCompressSync(Buffer.from(JSON.stringify({ text: 'a'.repeat(6 * 1024 * 1024) }) + '\n'))
+  const compressed = Buffer.concat([frame, frame])
+  assert.ok(compressed.length < 1024 * 1024)
+  await writeFile(path, compressed)
+
+  const rows = ['large', 'small'].map((sessionId, index) => ({ sessionId, title: sessionId, cwd: root, blank: false, updatedAt: Date.now() - index }))
+  const reads = [], stats = [], records = new Map()
+  const services = {
+    sessionController: { list: async () => ({ items: rows }) },
+    sessionPersistence: { stat: async id => {
+      stats.push(id)
+      return id === 'large' ? { location: { kind: 'jsonl', path }, sizeBytes: compressed.length } : { sizeBytes: 123 }
+    } },
+    sessionQuery: { observeSession: async id => {
+      reads.push(id)
+      return { events: [{ seq: 0, type: 'user/message', data: { id, content: [{ type: 'text', text: id }] } }], [Symbol.dispose]() {} }
+    } },
+    kodeAgents: { profiles: { binding: () => undefined } },
+  }
+  const bridge = new RuntimeBridge({ get: key => services[key] }, { call: async (route, body) => {
+    if (route.includes('/sessions')) return { sessions: [...records.values()] }
+    if (!route.endsWith('/publish')) return {}
+    return { sessions: body.sessions.map(row => {
+      const id = records.get(row.session_id)?.id ?? records.size + 1
+      records.set(row.session_id, { ...row.dto, id, runtime: 'dsh', runtime_session_id: row.session_id })
+      return { id, session_id: row.session_id }
+    }) }
+  } })
+
+  await bridge.publish({ directoryOnly: true })
+  assert.deepEqual(stats, [])
+  await bridge.publish({ coldLimit: 1 })
+  assert.deepEqual(reads, [])
+  assert.equal(records.get('large').cold_stamp, undefined)
+  assert.equal(records.get('large').cold_cursor, undefined)
+  await bridge.publish({ coldLimit: 1 })
+  await bridge.publish({ coldLimit: 1 })
+  assert.deepEqual(stats, ['large', 'small'])
+  assert.deepEqual(reads, ['small'])
+  assert.ok(records.get('small').cold_stamp)
+
+  await bridge.publish({ coldLimit: 0, priorityIds: ['large'] })
+  assert.deepEqual(stats, ['large', 'small'])
+  assert.deepEqual(reads, ['small', 'large'])
+  assert.ok(records.get('large').cold_stamp)
 })

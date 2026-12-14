@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { appendPluginRecord } from './session-store-compat.js'
 
 const optionId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/)
 const optionValue = z.string().min(1).max(256).regex(/^[^\p{Cc}]+$/u)

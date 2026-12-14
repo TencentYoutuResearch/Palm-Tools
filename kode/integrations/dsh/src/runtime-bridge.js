@@ -55,11 +55,9 @@ function truncateUtf8(text, maxBytes) {
   if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
   const suffixBytes = Buffer.byteLength(TRUNCATED_SUFFIX, 'utf8')
   const budget = Math.max(0, maxBytes - suffixBytes)
-  const buf = Buffer.from(text, 'utf8')
-  let end = Math.min(buf.length, budget)
-  // Avoid splitting a multi-byte UTF-8 sequence.
-  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--
-  return buf.subarray(0, end).toString('utf8') + TRUNCATED_SUFFIX
+  const buf = Buffer.allocUnsafe(budget)
+  const end = buf.write(text, 'utf8')
+  return buf.toString('utf8', 0, end) + TRUNCATED_SUFFIX
 }
 
 function capEventForPublish(event) {
@@ -109,24 +107,22 @@ function capEventForPublish(event) {
   return { event: capped, bytes }
 }
 
-function chunkPublication(dtoBytes, publication) {
-  if (!publication.length) return [{ events: [], bytes: dtoBytes }]
-  const chunks = []
+function* chunkPublication(dtoBytes, publication) {
+  if (!publication.length) { yield { events: [], bytes: dtoBytes, final: true }; return }
   let current = []
   let currentBytes = dtoBytes + 64
   for (const raw of publication) {
     const { event, bytes } = capEventForPublish(raw)
     const nextBytes = currentBytes + bytes + 2
     if (current.length && (current.length >= PUBLISH_CHUNK_MAX_EVENTS || nextBytes > PUBLISH_BATCH_MAX_BYTES)) {
-      chunks.push({ events: current, bytes: currentBytes })
+      yield { events: current, bytes: currentBytes, final: false }
       current = []
       currentBytes = dtoBytes + 64
     }
     current.push(event)
     currentBytes += bytes + 2
   }
-  if (current.length) chunks.push({ events: current, bytes: currentBytes })
-  return chunks
+  yield { events: current, bytes: currentBytes, final: true }
 }
 
 function publicationChunk(entry, events, start, finish) {
@@ -607,14 +603,15 @@ export class RuntimeBridge {
         finalizeEntry(entry)
       } else {
         try {
-          const chunks = chunkPublication(dtoBytes, publication)
-          for (const [index, chunk] of chunks.entries()) {
+          let start = true
+          for (const chunk of chunkPublication(dtoBytes, publication)) {
             // Persist the cold checkpoint atomically with the final chunk so
             // a fresh bridge retries any history left by a partial publish.
-            const session = publicationChunk(entry, chunk.events, index === 0, index === chunks.length - 1)
+            const session = publicationChunk(entry, chunk.events, start, chunk.final)
             const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [session] })
             const id = response?.sessions?.[0]?.id
             if (id !== undefined) this.ids.set(row.sessionId, id)
+            start = false
           }
           finalizeEntry(entry)
         } catch (error) {
@@ -635,7 +632,7 @@ export class RuntimeBridge {
       const overflow = []
       let batchBytes = Buffer.byteLength(JSON.stringify(firstSessions), 'utf8')
       for (const entry of stagedLive) {
-        const chunks = chunkPublication(entry.dtoBytes, entry.publication)
+        const chunks = [...chunkPublication(entry.dtoBytes, entry.publication)]
         entry.publication = null
         const firstChunk = chunks[0]
         if (batchBytes + firstChunk.bytes <= PUBLISH_BATCH_MAX_BYTES || firstSessions.length === exited.length) {

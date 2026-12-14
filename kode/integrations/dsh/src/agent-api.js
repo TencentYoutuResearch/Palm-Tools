@@ -1,4 +1,4 @@
-import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { appendPluginRecord } from './session-store-compat.js'
 import { startupTrace } from './startup-trace.js'
 import { loginBlocksSelection } from './cli-access.js'
 import { admitHostRequest } from './host-admission.js'
