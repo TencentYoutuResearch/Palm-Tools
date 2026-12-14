@@ -1331,6 +1331,169 @@ mod tests {
         assert!(main.bot_main, "bot main session must be flagged as bot_main");
         assert!(!ordinary.bot_main, "ordinary session must not be flagged as bot_main");
     }
+
+    #[tokio::test]
+    async fn local_message_delivery_reactivates_done_and_archived_sessions_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(
+            super::super::Config {
+                node_id: "reactivate-test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        for id in ["parent", "done-child", "archived-child", "purged-child", "quiet-archived", "remote-target"] {
+            hub.store
+                .register(super::super::model::RegisterRequest {
+                    session_id: id.into(),
+                    title: id.into(),
+                    runtime: "dsh".into(),
+                    owner_token: None,
+                })
+                .unwrap();
+        }
+        let doc = hub.store.document(DOCUMENT).unwrap();
+        hub.store
+            .save_document(
+                DOCUMENT,
+                doc["revision"].as_u64().unwrap(),
+                states_to_value(&BTreeMap::from([
+                    ("done-child".into(), StateRow { state: State::Done, state_changed_at: 10, alias_of: None }),
+                    ("archived-child".into(), StateRow { state: State::Archived, state_changed_at: 10, alias_of: Some("keeper".into()) }),
+                    ("purged-child".into(), StateRow { state: State::Purged, state_changed_at: 10, alias_of: None }),
+                    ("quiet-archived".into(), StateRow { state: State::Archived, state_changed_at: 10, alias_of: None }),
+                    ("remote-target".into(), StateRow { state: State::Archived, state_changed_at: 10, alias_of: None }),
+                ])),
+            )
+            .unwrap();
+        let rev_before_reads = hub.store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap();
+
+        // Read-only operations and failed deliveries must never change lifecycle state.
+        let _ = hub.directory().unwrap();
+        assert!(hub.claim("done-child").unwrap().is_empty());
+        assert!(hub.claim("archived-child").unwrap().is_empty());
+        let addr = |id: &str| super::super::model::Address {
+            node_id: hub.node_id().into(),
+            session_id: id.into(),
+        };
+        assert!(hub.send("parent", super::super::model::SendRequest {
+            source: None,
+            target: addr("archived-child"),
+            content: "   ".into(),
+            title: None,
+            idempotency_key: "bad-empty".into(),
+            in_reply_to: None,
+            interrupt: true,
+            ttl_seconds: 60,
+        }).is_err());
+        hub.archiving.lock().insert(addr("archived-child"));
+        assert!(hub.send("parent", super::super::model::SendRequest {
+            source: None,
+            target: addr("archived-child"),
+            content: "blocked while archiving".into(),
+            title: None,
+            idempotency_key: "blocked-archiving".into(),
+            in_reply_to: None,
+            interrupt: true,
+            ttl_seconds: 60,
+        }).is_err());
+        hub.archiving.lock().remove(&addr("archived-child"));
+        let expired_inbound = super::super::model::Message {
+            id: uuid::Uuid::new_v4().to_string(),
+            source: super::super::model::Address { node_id: "peer-node".into(), session_id: "peer-session".into() },
+            target: addr("remote-target"),
+            content: "already expired".into(),
+            images: vec![],
+            title: None,
+            idempotency_key: "expired-peer".into(),
+            in_reply_to: None,
+            interrupt: true,
+            hop_count: 0,
+            created_at: 1,
+            expires_at: 2,
+            status: super::super::model::Status::Queued,
+            detail: None,
+        };
+        let expired_saved = hub.receive("peer-node", expired_inbound).unwrap();
+        assert_eq!(expired_saved.status, super::super::model::Status::Expired);
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap(), rev_before_reads);
+
+        // Successful local sends move Done/Archived back to Active while Purged/quiet remain untouched.
+        let first_req = super::super::model::SendRequest {
+            source: None,
+            target: addr("archived-child"),
+            content: "resume archived child".into(),
+            title: None,
+            idempotency_key: "wake-archived".into(),
+            in_reply_to: None,
+            interrupt: true,
+            ttl_seconds: 60,
+        };
+        let sent_archived = hub.send("parent", first_req.clone()).unwrap();
+        hub.send("parent", super::super::model::SendRequest {
+            source: None,
+            target: addr("done-child"),
+            content: "resume done child".into(),
+            title: None,
+            idempotency_key: "wake-done".into(),
+            in_reply_to: None,
+            interrupt: true,
+            ttl_seconds: 60,
+        }).unwrap();
+        hub.send("parent", super::super::model::SendRequest {
+            source: None,
+            target: addr("purged-child"),
+            content: "cannot revive purged".into(),
+            title: None,
+            idempotency_key: "wake-purged".into(),
+            in_reply_to: None,
+            interrupt: true,
+            ttl_seconds: 60,
+        }).unwrap();
+
+        let now = crate::now_ms();
+        let live_inbound = super::super::model::Message {
+            id: uuid::Uuid::new_v4().to_string(),
+            source: super::super::model::Address { node_id: "peer-node".into(), session_id: "peer-session".into() },
+            target: addr("remote-target"),
+            content: "wake from peer".into(),
+            images: vec![],
+            title: None,
+            idempotency_key: "wake-peer".into(),
+            in_reply_to: None,
+            interrupt: true,
+            hop_count: 0,
+            created_at: now,
+            expires_at: now + 60_000,
+            status: super::super::model::Status::Queued,
+            detail: None,
+        };
+        let saved_inbound = hub.receive("peer-node", live_inbound).unwrap();
+        assert_eq!(saved_inbound.status, super::super::model::Status::Received);
+
+        let states = state_document(&hub.store.document(DOCUMENT).unwrap()["value"]);
+        assert_eq!(states["done-child"].state, State::Active);
+        assert_eq!(states["archived-child"].state, State::Active);
+        assert_eq!(states["archived-child"].alias_of, None);
+        assert_eq!(states["remote-target"].state, State::Active);
+        assert_eq!(states["purged-child"].state, State::Purged);
+        assert_eq!(states["quiet-archived"].state, State::Archived);
+
+        // Idempotent replay of an already-accepted message after re-archiving must not reactivate it.
+        assert_eq!(hub.claim("archived-child").unwrap().len(), 1);
+        hub.settle("archived-child", &sent_archived.id, super::super::model::Status::Accepted, None).unwrap();
+        let doc = hub.store.document(DOCUMENT).unwrap();
+        let mut rearchived = state_document(&doc["value"]);
+        rearchived.insert("archived-child".into(), StateRow { state: State::Archived, state_changed_at: now + 1, alias_of: None });
+        hub.store.save_document(DOCUMENT, doc["revision"].as_u64().unwrap(), states_to_value(&rearchived)).unwrap();
+        let replay = hub.send("parent", first_req).unwrap();
+        assert_eq!(replay.id, sent_archived.id);
+        let states_after_replay = state_document(&hub.store.document(DOCUMENT).unwrap()["value"]);
+        assert_eq!(states_after_replay["archived-child"].state, State::Archived);
+    }
 }
 
 // ---- owner-side snapshot and application ---------------------------------
@@ -1652,13 +1815,10 @@ fn expand_ids(hub: &super::Hub, ids: &[String]) -> Vec<String> {
     if let Some(ctx) = hub.ctx.upgrade() {
         for snapshot in ctx.runtimes.snapshots() {
             let dto = &snapshot["dto"];
-            let native = dto["session_uuid"].as_str()
-                .or_else(|| dto["runtime_session_id"].as_str())
-                .unwrap_or_default();
             if let Some(local) = snapshot["local_id"].as_u64() {
                 let principal = format!("kode:runtime:gui:{local}");
-                if !native.is_empty() {
-                    pairs.push((principal, native.to_owned()));
+                for alias in runtime_aliases(dto) {
+                    pairs.push((principal.clone(), alias.to_owned()));
                 }
             }
         }
@@ -1674,6 +1834,49 @@ fn expand_ids(hub: &super::Hub, ids: &[String]) -> Vec<String> {
     let mut ids: Vec<String> = set.into_iter().collect();
     ids.sort();
     ids
+}
+
+/// Write `Active` for a `done` or `archived` session when new local work wakes
+/// it. Read-only lookups, failed deliveries and `purged` records are unaffected,
+/// and already-active or absent records write nothing.
+pub fn reactivate(hub: &super::Hub, session_id: &str) -> Result<bool> {
+    if session_id.trim().is_empty() {
+        return Ok(false);
+    }
+    let ids = expand_ids(hub, &[session_id.to_owned()]);
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    let now = crate::now_ms();
+    for _ in 0..4 {
+        let document = hub.store.document(DOCUMENT)?;
+        let revision = document["revision"].as_u64().unwrap_or(0);
+        let mut states = state_document(&document["value"]);
+        let before = states.clone();
+        for id in &ids {
+            let Some(prior) = states.get(id.as_str()).cloned() else { continue };
+            if !matches!(prior.state, State::Done | State::Archived) {
+                continue;
+            }
+            let Ok(state) = transition(prior.state, State::Active) else { continue };
+            states.insert(
+                id.clone(),
+                StateRow {
+                    state,
+                    state_changed_at: now,
+                    alias_of: None,
+                },
+            );
+        }
+        if states == before {
+            return Ok(false);
+        }
+        match hub.store.save_document(DOCUMENT, revision, states_to_value(&states)) {
+            Ok(_) => return Ok(true),
+            Err(error) => tracing::debug!(%error, "session lifecycle reactivate retry"),
+        }
+    }
+    Ok(false)
 }
 
 /// Write `Done` for these ids through the same revision-CAS document as

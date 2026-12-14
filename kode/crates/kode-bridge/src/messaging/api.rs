@@ -1016,7 +1016,15 @@ async fn runtime_settle(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): 
 struct RuntimeCommand { session_id:u64, kind:String, payload:serde_json::Value, request_id:String }
 async fn runtime_command(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<RuntimeCommand>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?; let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
-    Ok(Json(ctx.runtimes.command(input.session_id,&input.kind,input.payload,&input.request_id).await?))
+    let reactivate_input = input.kind == "input" && input.payload["only_if_blank"] != true;
+    let result = ctx.runtimes.command(input.session_id,&input.kind,input.payload,&input.request_id).await?;
+    if reactivate_input {
+        let sid = format!("kode:runtime:gui:{}", input.session_id);
+        if let Err(error) = super::session_lifecycle::reactivate(&hub, &sid) {
+            tracing::debug!(%error, session_id = %sid, "session lifecycle reactivate after runtime input skipped");
+        }
+    }
+    Ok(Json(result))
 }
 /// Runtime-level operations not addressed to an existing session.
 const RUNTIME_REQUESTS: &[&str] = &["import_session"];

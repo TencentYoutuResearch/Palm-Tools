@@ -1345,3 +1345,100 @@ test('background replay defers logs whose combined zstd frames exceed the decode
   assert.deepEqual(reads, ['small', 'large'])
   assert.ok(records.get('large').cold_stamp)
 })
+
+test('runtime input unarchives an archived session before prompt and republishes busy while keeping other archived sessions hidden', async () => {
+  const archived = new Set(['archived-resumed', 'archived-silent'])
+  const order = [], publications = [], events = []
+  const agents = new Map()
+  const services = {
+    agents: { get: id => agents.get(id) },
+    workspaceRegistry: {
+      get archivedSessionIds() { return [...archived] },
+      unarchiveSession: async id => {
+        order.push(`unarchive:${id}`)
+        archived.delete(id)
+      },
+    },
+    kodeAgents: { profiles: { binding: () => undefined } },
+    sessionController: {
+      list: async () => ({
+        items: [
+          { sessionId: 'archived-resumed', title: 'Resumed', cwd: '/tmp', blank: false, running: agents.get('archived-resumed')?.status === 'running' },
+          { sessionId: 'archived-silent', title: 'Silent', cwd: '/tmp', blank: false, running: false },
+        ],
+      }),
+      inspect: async id => {
+        assert.notEqual(id, 'archived-silent', 'unwoken archived session must not be inspected')
+        return { events }
+      },
+      prompt: async ({ sessionId, requestId, content }) => {
+        assert.equal(archived.has(sessionId), false, 'session must be unarchived before prompt')
+        order.push(`prompt:${sessionId}`)
+        events.push(
+          { seq: events.length, type: 'turn/start', data: {} },
+          { seq: events.length + 1, type: 'user/message', data: { id: requestId, role: 'user', source: { kind: 'user' }, content } },
+        )
+        agents.set(sessionId, {
+          id: sessionId,
+          status: 'running',
+          session: { header: { cwd: '/tmp' }, snapshotEvents: () => events },
+        })
+        return { accepted: true }
+      },
+    },
+  }
+  const backend = {
+    call: async (path, body) => {
+      if (path.split('?')[0].endsWith('/sessions')) {
+        return {
+          sessions: [
+            { runtime: 'dsh', runtime_session_id: 'archived-resumed', status: 'idle' },
+            { runtime: 'dsh', runtime_session_id: 'archived-silent', status: 'idle' },
+          ],
+        }
+      }
+      if (path.endsWith('/publish')) {
+        publications.push(body)
+        return { sessions: body.sessions.map((row, idx) => ({ session_id: row.session_id, id: idx + 1 })) }
+      }
+      return {}
+    },
+  }
+  const bridge = new RuntimeBridge({ get: key => services[key] }, backend)
+
+  await bridge.publish()
+  assert.deepEqual(
+    publications.flatMap(batch => batch.sessions).map(row => [row.session_id, row.dto.status]).sort(),
+    [['archived-resumed', 'exited'], ['archived-silent', 'exited']],
+  )
+  publications.length = 0
+  bridge.dirty = false
+
+  await assert.rejects(
+    bridge.execute({ id: 'recovery-blank', session_id: 'archived-resumed', kind: 'input', payload: { text: 'should reject', only_if_blank: true } }),
+    /archived/,
+  )
+  assert.deepEqual(order, [])
+  assert.equal(archived.has('archived-resumed'), true)
+  assert.equal(bridge.dirty, false)
+
+  const accepted = await bridge.execute({
+    id: 'resume-input-1',
+    session_id: 'archived-resumed',
+    kind: 'input',
+    payload: { text: 'Continue archived session' },
+  })
+  assert.deepEqual(accepted, { accepted: true })
+  assert.deepEqual(order, ['unarchive:archived-resumed', 'prompt:archived-resumed'])
+  assert.equal(bridge.dirty, true)
+  assert.deepEqual([...archived], ['archived-silent'])
+
+  await bridge.publish()
+  const rows = publications.flatMap(batch => batch.sessions)
+  const resumed = rows.find(row => row.session_id === 'archived-resumed')
+  assert.ok(resumed, 'resumed session must be republished after unarchive')
+  assert.equal(resumed.dto.status, 'busy')
+  assert.ok(resumed.events.some(event => event.kind === 'session.status' && event.payload.status === 'busy'))
+  assert.ok(resumed.events.some(event => event.kind === 'message' && event.payload.text === 'Continue archived session'))
+  assert.equal(rows.some(row => row.session_id === 'archived-silent'), false, 'silent archived session must stay filtered out')
+})

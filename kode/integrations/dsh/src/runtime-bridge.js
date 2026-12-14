@@ -891,6 +891,11 @@ export class RuntimeBridge {
         this.coldStamps.delete(sessionId)
         return { accepted: true }
       }
+      const registry = this.service('workspaceRegistry')
+      if (registry?.archivedSessionIds?.includes(sessionId) && typeof registry.unarchiveSession === 'function') {
+        await registry.unarchiveSession(sessionId)
+        this.dirty = true
+      }
       const accepted = await this.prompt(sessionId, id, payload)
       this.coldStamps.delete(sessionId)
       return accepted
