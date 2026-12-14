@@ -596,8 +596,11 @@ button[aria-expanded=false] .kode-bots-chevron{transform:rotate(-90deg)}
 .kode-watch-name-row{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .kode-session-bot-board,.kode-session-bot-connectors{display:flex;flex-direction:column;gap:8px;padding-inline:6px}
 .kode-session-bot-counts{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-.kode-kanban-pill.is-filter-btn{border:0;font:inherit;cursor:pointer;transition:box-shadow 120ms ease,opacity 120ms ease}
+/* The filter pills must stay as small as the board pills: the host button
+   defaults (inherited font, min-height, padding) used to inflate them. */
+.kode-kanban-pill.is-filter-btn{height:auto;min-height:0;margin:0;padding:1px 7px;border:0;font-family:inherit;font-size:11px;font-weight:600;line-height:16px;cursor:pointer;transition:box-shadow 120ms ease,opacity 120ms ease}
 .kode-kanban-pill.is-filter-btn[aria-pressed=true]{box-shadow:0 0 0 1.5px currentColor}
+.kode-kanban-pill.is-filter-btn:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
 .kode-kanban-pill.is-filter-btn:disabled{cursor:default;opacity:.6}
 /* Lightweight section action: the same 22px hit area as the native row remove button. */
 .kode-section-icon-button{display:inline-grid;place-items:center;flex:none;width:22px;height:22px;margin-left:auto;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;transition:background 120ms ease,color 120ms ease}
