@@ -217,7 +217,9 @@
   const directoryPreviewTab = 'kode-directory-preview'
   function workspaceFileUrl(file, action) {
     if (file.node) return nodeApiPath(file.node, `sessions/${encodeURIComponent(file.sessionId)}/fs-${action}?` + new URLSearchParams({ path: file.path }))
-    return '/api/kode/fs/' + action + '?' + new URLSearchParams({ path: file.path, session_id: file.sessionId })
+    const query = new URLSearchParams({ path: file.path, session_id: file.sessionId })
+    if (file.device) query.set('device_id', file.device)
+    return '/api/kode/fs/' + action + '?' + query
   }
   function openConversationPreview(file) {
     if (!file?.path || file.sessionId == null || file.sessionId === '') return
@@ -235,6 +237,7 @@
     const query = new URLSearchParams({ path: file.path })
     if (file.node) return nodeApiPath(file.node, `sessions/${encodeURIComponent(file.sessionId)}/media?${query}`)
     if (file.sessionId != null) query.set('session_id', file.sessionId)
+    if (file.device) query.set('device_id', file.device)
     return '/api/kode/fs/media?' + query
   }
   function previewMediaTrigger(file, getTriggerProps, url) {

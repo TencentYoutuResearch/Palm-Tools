@@ -152,6 +152,10 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
   for (const dispose of disposers) dispose?.()
 
   await assert.rejects(ui.readWorkspaceText({ path: join(project, 'tests.js'), sessionId, host: 'local' }, undefined, 4))
+  const remote = { path: join(project, 'tests.js'), sessionId, host: 'local', device: 'offline-device' }
+  for (const action of ['stat', 'download', 'media', 'list', 'archive']) {
+    assert.equal((await fetchHost(ui.workspaceFileUrl(remote, action), {}, 'local')).status, 404)
+  }
   const forbidden = join(root, 'unrelated.js')
   await writeFile(forbidden, 'private')
   for (const action of ['stat', 'download', 'media', 'list', 'archive']) {
