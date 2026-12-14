@@ -2600,14 +2600,16 @@ test('shared memory approval page registers in sidebar panellist, trailing badge
   assert.ok(findNode(factsSection, node => node.props?.className === 'kode-memory-search-bar'))
 })
 
-test('bots sidebar registers collapsible trailing toggle, larger nameplate styling, and wecom watch source', () => {
+test('bots sidebar promotes Partners out of panellist into a peer section with larger nameplate styling and wecom watch source', () => {
   const c = client(undefined, undefined, { layout: { selectPanel() {} } })
   const navEntry = c.ctx.slots.entries('sidebar.panellist').find(entry => entry.options.id === 'kode-bots')
-  assert.ok(navEntry)
+  assert.equal(navEntry, undefined, 'kode-bots is no longer mixed into sidebar.panellist')
   const trailingEntry = c.ctx.slots.entries('sidebar.panellist.trailing').find(entry => entry.options.id === 'kode-bots')
-  assert.ok(trailingEntry, 'bots panellist row should register a collapse toggle in trailing slot')
+  assert.equal(trailingEntry, undefined, 'kode-bots is no longer registered in sidebar.panellist.trailing')
+  assert.ok(c.entry('main', 'kode-bots'), 'main slot keeps the full 全部伙伴 management page')
+  assert.match(source, /function BotsSidebarSection/)
   assert.match(source, /botsCollapseStore/)
-  assert.match(source, /kode-bots-settings/)
+  assert.match(source, /sidebarWorkspacesHiddenStore/)
   assert.match(source, /BOT_BANNER_PRESETS/)
   assert.match(source, /topic: 'wecom\/message'/)
   assert.match(source, /WeComBridgeCard/)
@@ -3330,7 +3332,7 @@ test('bot rows surface the pending badge of any bot session and jump to it', () 
   assert.match(source, /panelAvatarState\(row\.status, \{ pending: status\?\.pendingInteraction,/)
   assert.match(source, /detail: panelDetailTag\(state, model, kind\)/)
   const scope = {}
-  vm.runInNewContext(`${source.slice(source.indexOf('  /** The bot\'s sessions waiting on you'), source.indexOf('  function BotsNavTrailing('))}
+  vm.runInNewContext(`${source.slice(source.indexOf('  /** The bot\'s sessions waiting on you'), source.indexOf('  function BotsSidebarSection('))}
 const pendingBadges = { approval: {}, 'plan-review': {}, question: {} }
 globalThis.botPendingSessions = botPendingSessions`, scope)
   const bot = { main_session_id: 'm', sessions: [{ id: 'm' }, { id: 's1' }, { id: 's2' }] }
@@ -3399,7 +3401,7 @@ test('bot avatars and pending badges aggregate side sessions and fresh bot-home 
       sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: catalogById }) } },
     },
   }
-  vm.runInNewContext(`${source.slice(source.indexOf('  function useSessionStatuses('), source.indexOf('  function BotsNavTrailing('))}
+  vm.runInNewContext(`${source.slice(source.indexOf('  function useSessionStatuses('), source.indexOf('  function BotsSidebarSection('))}
 ${source.slice(source.indexOf('  function botProfile('), source.indexOf('  function BotsNest('))}
 ${source.slice(source.indexOf('  const emptyLocalStatuses'), source.indexOf('  function SharedConversation('))}
 Object.assign(globalThis, { botPendingSessions, BotAvatar, LocalApprovals })`, scope)
@@ -3425,7 +3427,7 @@ Object.assign(globalThis, { botPendingSessions, BotAvatar, LocalApprovals })`, s
   // A child session finishing on its own never raises a partner badge.
   statuses = new Map([['watch-1', { completionUnread: true, running: false }]])
   assert.equal(scope.BotAvatar({ bot }).props.status, 'idle')
-  assert.doesNotMatch(source.slice(source.indexOf('  function useSessionStatuses('), source.indexOf('  function BotsNavTrailing(')), /completionUnread/)
+  assert.doesNotMatch(source.slice(source.indexOf('  function useSessionStatuses('), source.indexOf('  function BotsSidebarSection(')), /completionUnread/)
   assert.doesNotMatch(source.slice(source.indexOf('  function botProfile('), source.indexOf('  function BotsNest(')), /completionUnread/)
 
   statuses = new Map([['main', { pendingInteraction: { kind: 'approval' } }]])

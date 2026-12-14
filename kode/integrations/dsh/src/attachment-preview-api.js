@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises'
 import { workspaceArchive } from './workspace-archive.js'
 import { pipeMedia } from './nodes-api.js'
 import { admitHostRequest } from './host-admission.js'
+import { openHtmlInBrowser } from './html-opener.js'
 
 const ROOT_NAME = 'kode-attachments'
 const UPLOAD_ID = /^[A-Za-z0-9_-]{8,64}$/
@@ -88,6 +89,23 @@ async function serve(req, res, path, mime, roots, limit = Infinity, disposition)
   await pipeline(file.createReadStream({ start, end }), res).catch(() => res.destroy())
 }
 
+function send(res, status, value) {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+  res.end(JSON.stringify(value))
+}
+
+async function readOpenBody(req) {
+  const chunks = []
+  let size = 0
+  // Keep the socket alive for the 413 response if we stop reading early.
+  for await (const chunk of req.iterator?.({ destroyOnReturn: false }) ?? req) {
+    size += Buffer.byteLength(chunk)
+    if (size > 16 * 1024) throw Object.assign(new Error('Request too large'), { status: 413 })
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
 // Walk ancestors and descendants separately. A sibling must not grant a root.
 export async function previewSessionLineage(sessionId, links, readSession, nodeId) {
   const localLinks = Object.entries(links).filter(([, link]) =>
@@ -128,20 +146,43 @@ async function projectSearchRoots(home) {
   return [projects, ...directories.map(name => join(projects, name))]
 }
 
-export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registeredRoots = async () => [], { home = homedir() } = {}) {
-  const routes = ['media', 'stat', 'list', 'download', 'archive'].map(action => ctx.webServer.register({
+export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registeredRoots = async () => [], { home = homedir(), openBrowser, openExternal } = {}) {
+  const open = openBrowser ?? openExternal ?? openHtmlInBrowser
+  const routes = ['media', 'stat', 'list', 'download', 'archive', 'open-external'].map(action => ctx.webServer.register({
     kind: 'exact',
     path: '/api/kode/fs/' + action,
     handler: async (req, res, peer) => {
       const admitted = admitHostRequest(ctx, req, peer)
       if ('rejection' in admitted || admitted.peer?.principal?.kind !== 'owner') return res.writeHead(403).end()
-      if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405).end()
-      const query = new URL(req.url, 'http://localhost').searchParams
-      const path = query.get('path')
-      const sessionId = query.get('session_id')
-      if (query.has('node_id') || query.has('device_id')) return res.writeHead(404).end()
+      let path, sessionId
+      if (action === 'open-external') {
+        if (req.method !== 'POST') return res.writeHead(405).end()
+        let body
+        try {
+          body = await readOpenBody(req)
+        } catch (error) {
+          if (error.status === 413) {
+            res.writeHead(413, { connection: 'close' }).end()
+            req.destroy?.()
+            return
+          }
+          return res.writeHead(400).end()
+        }
+        path = body?.path
+        if (typeof path !== 'string' || !path.trim() || /[\u0000-\u001f]/.test(path)) return res.writeHead(404).end()
+        if ('node_id' in body || 'device_id' in body) return res.writeHead(404).end()
+        const id = body.session_id ?? body.sessionId
+        if (typeof id !== 'string' && typeof id !== 'number') return res.writeHead(404).end()
+        sessionId = String(id)
+      } else {
+        if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405).end()
+        const query = new URL(req.url, 'http://localhost').searchParams
+        if (query.has('node_id') || query.has('device_id')) return res.writeHead(404).end()
+        path = query.get('path')
+        sessionId = query.get('session_id')
+      }
       const native = typeof backend?.call === 'function' && /^\d+$/.test(sessionId ?? '')
-      const cwd = native ? null : await sessionCwd(sessionId)
+      const cwd = native && action !== 'open-external' ? null : await sessionCwd(sessionId)
       if (action === 'media' && path && native) {
         try {
           return await pipeMedia(req, res, backend, `/api/v1/sessions/${sessionId}/media?${new URLSearchParams({ path })}`)
@@ -166,7 +207,7 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
       const homeRelative = /^~[\\/]/.test(path)
       const relative = !isAbsolute(path) && !homeRelative
       const scope = await registeredRoots(sessionId, cwd).catch(() => [])
-      const unrestricted = scope.localPartner === true
+      const unrestricted = action !== 'open-external' && scope.localPartner === true
       const registered = Array.isArray(scope) ? scope : scope.roots ?? []
       const uploads = await realpath(join(tmpdir(), ROOT_NAME)).catch(() => null)
       const roots = [workspace, ...(unrestricted ? [] : [uploads]),
@@ -196,6 +237,14 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
       if (result !== 200) return res.writeHead(result).end()
       if (action !== 'media') {
         try {
+          if (action === 'open-external') {
+            if (!info.isFile()) return res.writeHead(404).end()
+            if (!/\.html?$/i.test(canonical)) return res.writeHead(415).end()
+            try {
+              await open(canonical)
+            } catch { return send(res, 500, { error: '在外部浏览器打开 HTML 文件失败' }) }
+            return send(res, 200, { ok: true, path: canonical })
+          }
           if (action === 'archive') {
             if (!info.isDirectory()) return res.writeHead(404).end()
             if (dirname(canonical) === canonical) return res.writeHead(403).end()
@@ -246,10 +295,6 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
 
 export function registerAttachmentPreviewApi(ctx, deps = {}) {
   const root = deps.root ?? join(tmpdir(), ROOT_NAME)
-  const send = (res, status, value) => {
-    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-    res.end(JSON.stringify(value))
-  }
   return ctx.webServer.register({
     kind: 'exact',
     path: '/api/kode/attachment',

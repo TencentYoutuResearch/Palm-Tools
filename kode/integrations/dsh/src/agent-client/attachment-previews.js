@@ -64,7 +64,11 @@
         const trigger = item.trigger ?? (file ? remoteMediaTrigger(file, preview) : undefined)
         const key = `${item.uploadId}/${item.name}`
         if (item.kind === 'file' || item.kind === 'directory') {
-          return h(preview ? 'button' : 'span', { ...trigger, key, className: 'kode-attachment-chip', title: item.name, ...(preview ? { type: 'button', onClick: preview } : {}) },
+          const onClick = preview ? event => {
+            if (file && typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(file, { event })) return
+            return preview(event)
+          } : undefined
+          return h(onClick ? 'button' : 'span', { ...trigger, key, className: 'kode-attachment-chip', title: item.name, ...(onClick ? { type: 'button', onClick } : {}) },
             h('span', { 'aria-hidden': true }, '📎'), h('span', null, item.name))
         }
         if (item.kind === 'video') {

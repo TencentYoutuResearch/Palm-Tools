@@ -15,6 +15,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   const markdownLabels = { code: { get copyLabel() { return kodeT('复制') }, get copiedLabel() { return kodeT('已复制') }, toolbarLabels: markdownToolbarLabels }, get footnotes() { return kodeT('脚注') } }
   // @include agent-directory.js
   // @include composer.js
+  /* @localMarkdownFileLinks */
+  // @include html-external-open.js
   // @include media-references.js
   // @include composer-arrow-guard.js
   // @include session-appearance.js
@@ -55,10 +57,12 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   return { inject: ['slots', 'locale', 'sessions', 'remote', 'remote.agentPresets', 'kodeNotifications', 'uiSession', 'uiSession.sessionStatus'], apply(ctx) {
     installKodeLocale(ctx)
     composerArrowGuard.install(ctx)
+    installCmdClickTracker(ctx)
     ctx.provide('kodeActivity', globalActivity)
     installGlobalActivitySubscriptions(ctx)
     avatarContext = ctx
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-media-preview' }, FloatingMediaPreview))
+    ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-external-open-notice' }, ExternalOpenNotice))
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-avatar-dialog' }, AvatarDialog))
     ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({ name: 'conversation.input.overlay', id: 'kode-conversation-background', inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, ConversationBackground))
     ctx.inject(['kodeTransport'], scope => {
@@ -165,7 +169,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     wrapSlot(ctx, 'conversation.user.text.node', entry => entry.options.key === 'file', native => props => {
       const kind = attachmentKind(props.node.data.path)
       return kind === 'file' && (transport?.current ?? 'local') !== 'local'
-        ? h(native, props) : h(NativeMediaReference, { ...props, kind })
+        ? h(NativeFileReference, { ...props, native }) : h(NativeMediaReference, { ...props, kind })
     })
     wrapSlot(ctx, 'shell.leading', entry => typeof entry.component === 'function', native => props => {
       const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
@@ -329,10 +333,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       })
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'schedules' }, () => h('span', { className: 'kode-schedules-marker', hidden: true })))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'plugins' }, () => h('span', { className: 'kode-plugins-marker', hidden: true })))
-      scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-bots' }, props => h(BotsNavTrailing, { ...props, openSession: openBotSession })))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-memory' }, MemoryPendingBadge))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-worktrees' }, props => h(WorktreesNavTrailing, { ...props, openSession: openBotSession })))
-      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-bots', order: 5, label: () => kodeT('伙伴') }, BotsNavGlyph))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-memory', order: 5.5, label: () => kodeT('共享记忆') }, MemoryNavIcon))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-worktrees', order: 5.8, label: 'Worktree' }, WorktreesNavGlyph))
       if (kodeEmbedded()) {
@@ -393,6 +395,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       window.addEventListener?.('keydown', onMemoryShortcut)
       scope.effect(() => () => {
         closeKodePanel = undefined
+        openBotsPage = undefined
         openMemoryPage = undefined
         openWorktreesPage = undefined
         window.removeEventListener?.('keydown', onMemoryShortcut)

@@ -395,18 +395,27 @@ test('SessionStatusAvatars keeps parent row avatar delegating while workspace do
   assert.equal(priorityDots[0].props['aria-label'], '1 个会话等待审核 · 1 个会话已完成')
 })
 
-test('LocalBotsNavTrailing shows aggregate blue > violet activity dot when collapsed or in narrow rail without numeric badges', () => {
+test('BotsSidebarSection shows aggregate blue > violet activity dot when collapsed without numeric badges', () => {
   const storage = new Map([['kode.dsh.botsCollapsed', '1']])
   let bots = [{ id: 'b1', name: '小奏', main_session_id: 'm1', sessions: [{ id: 'm1' }, { id: 'c1' }] }]
   let statuses = new Map([['m1', { running: false }], ['c1', { running: true }]])
   let watches = { runs: [] }
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (Array.isArray(node)) { for (const c of node) findAll(c, pred, out); return out }
+    if (pred(node)) out.push(node)
+    for (const c of node.children ?? []) findAll(c, pred, out)
+    return out
+  }
   const scope = {
     kodeT, h,
+    IconChevronDownOutlineRegular: 'chevron',
     IconPlusOutlineRegular: 'plus',
     BotsNest: 'roster',
+    BotAvatar: 'avatar',
+    companionIcon: () => 'heart',
     pendingBadges: { approval: { label: '待确认', title: '待确认' } },
     PendingBadge: 'pending',
-    createPortal: (child, target) => ({ child, target, children: [] }),
     useSyncExternalStore: (_, read) => read(),
     useBots: () => ({ data: { bots } }),
     useWatches: () => ({ data: watches }),
@@ -415,23 +424,15 @@ test('LocalBotsNavTrailing shows aggregate blue > violet activity dot when colla
       get: name => name === 'uiSession' ? { sessionStatus: { subscribe: () => () => {}, getSnapshot: () => statuses } } : undefined,
       sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
     },
-    useRef: () => ({ current: null }),
-    useState: init => [init, () => {}],
-    useEffect: () => {},
     localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v) },
   }
   vm.runInNewContext(between('  const BOTS_COLLAPSED_KEY', '  function botBannerStyle('), scope)
 
-  // Narrow rail (!wide) with 1 delegating partner and no unread/pending -> violet double-core dot.
-  const railDelegating = scope.LocalBotsNavTrailing({ wide: false })
-  assert.equal(railDelegating?.props?.className, 'kode-bots-activity-dot')
-  assert.equal(railDelegating?.props?.['data-status'], 'delegating')
-  assert.equal(railDelegating?.props?.title, '1 位伙伴委派中')
-
-  // Wide collapsed group header shows the same delegating dot.
-  const wideCollapsed = scope.LocalBotsNavTrailing({ wide: true })
-  const headerDot = wideCollapsed.children.find(n => n?.props?.className === 'kode-bots-activity-dot')
+  // Wide collapsed group header shows the violet double-core delegating dot.
+  const wideCollapsed = scope.BotsSidebarSection({ wide: true })
+  const headerDot = findAll(wideCollapsed, n => n?.props?.className === 'kode-bots-activity-dot')[0]
   assert.equal(headerDot?.props?.['data-status'], 'delegating')
+  assert.equal(headerDot?.props?.title, '1 位伙伴委派中')
 
   // Adding an ongoing partner promotes the dot to blue (ongoing > delegating).
   bots = [
@@ -439,14 +440,17 @@ test('LocalBotsNavTrailing shows aggregate blue > violet activity dot when colla
     { id: 'b2', name: '菲伦', main_session_id: 'm2', sessions: [{ id: 'm2' }] },
   ]
   statuses = new Map([['m1', { running: false }], ['c1', { running: true }], ['m2', { running: true }]])
-  const railMixed = scope.LocalBotsNavTrailing({ wide: false })
-  assert.equal(railMixed?.props?.['data-status'], 'ongoing')
-  assert.equal(railMixed?.props?.title, '1 位伙伴进行中 · 1 位伙伴委派中')
+  const wideMixed = scope.BotsSidebarSection({ wide: true })
+  const mixedDot = findAll(wideMixed, n => n?.props?.className === 'kode-bots-activity-dot')[0]
+  assert.equal(mixedDot?.props?.['data-status'], 'ongoing')
+  assert.equal(mixedDot?.props?.title, '1 位伙伴进行中 · 1 位伙伴委派中')
 
   // Numeric unread badge takes precedence over activity dot (no conflict).
   bots = [{ ...bots[0], notification_unread: 3 }, bots[1]]
-  const railBadge = scope.LocalBotsNavTrailing({ wide: false })
-  assert.equal(railBadge?.props?.className, 'kode-bot-badge')
+  const wideBadge = scope.BotsSidebarSection({ wide: true })
+  assert.equal(findAll(wideBadge, n => n?.props?.className === 'kode-bots-activity-dot').length, 0)
+  const badge = findAll(wideBadge, n => n?.props?.className === 'kode-bot-badge')[0]
+  assert.equal(badge?.children?.[0], '3')
 })
 
 test('Scheme B violet double-core dot styles stay on partner sidebar and usage-island while workspace status omits delegating', () => {

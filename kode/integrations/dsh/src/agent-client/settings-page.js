@@ -262,6 +262,22 @@
         ...[{ key: 'completed', label: '会话完成', detail: '主动停止和执行失败不提醒' }, { key: 'waiting', label: '等待操作', detail: '请求回答、计划确认或操作审批时提醒' }].map(item => h('label', { className: 'kode-integration-row', key: item.key, title: item.detail }, h('span', null, h('strong', null, item.label)), h('input', { type: 'checkbox', role: 'switch', checked: snapshot[item.key], disabled: !service, onChange: event => service.update({ [item.key]: event.target.checked }) })))),
       h(Failure, { text: error }))
   }
+  function SidebarLayoutSettingsBody() {
+    const workspacesHidden = useSidebarWorkspacesHidden()
+    return h(React.Fragment, null,
+      h(SettingsTitle, { icon: IconFolderCloseRegular, note: '控制侧边栏一级区块的展示方式，与侧边栏标题栏操作实时同步。' }, '侧边栏布局'),
+      h('div', { className: 'kode-settings-card' },
+        h('label', { className: 'kode-integration-row' },
+          h('span', null,
+            h('strong', null, '在侧边栏显示工作区'),
+            h('span', { className: 'kode-config-note' }, '关闭后侧边栏仅展示伙伴区块，可在伙伴列表下方或此处随时恢复。')),
+          h('input', {
+            type: 'checkbox',
+            role: 'switch',
+            checked: !workspacesHidden,
+            onChange: event => setSidebarWorkspacesHidden(!event.target.checked),
+          }))))
+  }
   const settingsSections = [
     ['account', '账号与设备'],
     ['agents', 'Agent 与模型'],
@@ -320,9 +336,11 @@
       sessions: () => h(React.Fragment, null,
         h('div', { className: 'kode-settings-group', 'aria-label': '会话生命周期' }, h(SessionBehaviorSettings, { host: 'local', slots })),
         h('div', { className: 'kode-settings-group', 'aria-label': '系统通知' }, h(NotificationSettingsBody))),
-      personalization: () => h('div', { className: 'kode-settings-group', 'aria-label': '头像与会话背景' },
-        h(SettingsTitle, { icon: IconPersonalizationOutlineRegular, note: '为当前会话或全局偏好设置头像、动态背景与 AI 生成形象。' }, '头像与会话背景'),
-        h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(PersonalizationSettings, { sessions, close }))),
+      personalization: () => h(React.Fragment, null,
+        typeof SidebarLayoutSettingsBody === 'function' && h('div', { className: 'kode-settings-group', 'aria-label': '侧边栏布局' }, h(SidebarLayoutSettingsBody)),
+        h('div', { className: 'kode-settings-group', 'aria-label': '头像与会话背景' },
+          h(SettingsTitle, { icon: IconPersonalizationOutlineRegular, note: '为当前会话或全局偏好设置头像、动态背景与 AI 生成形象。' }, '头像与会话背景'),
+          h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(PersonalizationSettings, { sessions, close })))),
     }
     const title = settingsSections.find(([id]) => id === active)?.[1]
     return h('div', { ref: root, className: 'kode-settings-page kode-agent-settings' },

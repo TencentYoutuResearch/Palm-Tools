@@ -174,8 +174,12 @@
         const attachments = split.attachments.map(item => {
           const file = { host, sessionId: session.id, path: item.path, kind: item.kind }
           const source = conversationMediaSource(file)
-          const open = () => preview(file)
-          return { ...item, src: transport?.path(source, host) ?? source, open, trigger: remoteMediaTrigger(file, open, addReference) }
+          const openPreview = () => preview(file)
+          const open = () => {
+            if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(file)) return
+            openPreview()
+          }
+          return { ...item, src: transport?.path(source, host) ?? source, open, trigger: remoteMediaTrigger(file, openPreview, addReference) }
         })
         return h('div', { className: 'kode-relay', key: `${event.type}:${event.payload.id ?? event.payload.tool_use_id ?? event.payload.question_id ?? index}` },
         h('strong', null, event.type === 'message' ? event.payload.role === 'user' ? '你' : 'Agent' : event.type === 'tool_use' ? event.payload.name ?? '工具' : '需要回应'),
@@ -307,7 +311,10 @@
           return h('li', { key: entry.name }, h('button', {
             ...previewMediaTrigger(child, getTriggerProps),
             type: 'button', className: 'kode-dir-row', title: entry.name,
-            onClick: () => navigate(child),
+            onClick: event => {
+              if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(child, { event })) return
+              navigate(child)
+            },
           }, kind === 'directory' ? h(IconFolderCloseRegular, { 'aria-hidden': true })
             : h('svg', { className: 'kode-dir-entry-icon', viewBox: '0 0 16 16', 'aria-hidden': true }, h('path', { d: {
               image: 'M2 3h12v10H2z M2 11l4-4 4 4 2-2 2 2 M10 6h1',
@@ -389,6 +396,8 @@
   function InlineFileChat({native,...props}) {
     const target = useSyncExternalStore(sharedStore.subscribe, sharedStore.getSnapshot)
     const openFile = React.useCallback(async (raw, options) => {
+      const clickEvent = typeof getActiveClickEvent === 'function' ? getActiveClickEvent() : null
+      const cmdClick = typeof isPrimaryCmdClick === 'function' && isPrimaryCmdClick(clickEvent)
       if (/^file:\/\//i.test(raw)) {
         try {
           const uri = new URL(raw)
@@ -399,13 +408,26 @@
       if (/^[a-z][a-z\d+.-]*:\/\//i.test(raw)) return props.openFile(raw, options)
       const match = /^(.*?)(?::([1-9]\d*)(?::[1-9]\d*)?|#L([1-9]\d*)(?:C[1-9]\d*|(?:-L?)[1-9]\d*)?)$/.exec(raw)
       const path = match?.[1] ?? raw
+      const base = target?.session?.cwd ?? props.cwd
+        ?? (typeof mediaSessionDirectory === 'function' ? mediaSessionDirectory(props.sessionId) : undefined)
+        ?? avatarContext?.sessions?.list.getSnapshot().byId[props.sessionId]?.cwd
+      const host = target?.host ?? transport?.current ?? 'local'
+      const sessionId = target?.session?.id ?? props.sessionId
+      if (cmdClick && typeof normalizeLocalHtmlPath === 'function' && typeof maybeOpenLocalHtmlExternally === 'function') {
+        const htmlPath = normalizeLocalHtmlPath(raw)
+        if (htmlPath && maybeOpenLocalHtmlExternally({
+          path: workspaceReferencePath(base, htmlPath),
+          host,
+          sessionId,
+          shared: Boolean(target),
+        }, { event: clickEvent, forceCmdClick: true })) return
+      }
       if (!target && (options?.line || match)) {
         return props.openFile(path, match ? { ...options, line: options?.line ?? Number(match[2] ?? match[3]) } : options)
       }
-      const base = target?.session?.cwd ?? props.cwd ?? mediaSessionDirectory(props.sessionId)
       const file = {
-        path: workspaceReferencePath(base, path), host: target?.host ?? transport?.current ?? 'local',
-        sessionId: target?.session?.id ?? props.sessionId, shared: Boolean(target),
+        path: workspaceReferencePath(base, path), host,
+        sessionId, shared: Boolean(target),
       }
       if (file.sessionId == null || file.sessionId === '') return props.openFile(path, options)
       const info = await probeMediaReference({ ...file, path })
