@@ -17511,8 +17511,20 @@
     "在侧边栏展开工作区": {
       "en": "Expand workspaces in sidebar"
     },
-    "关闭后原地折叠工作区列表，仅保留标题栏；可点击侧边栏「工作区」标题或在此处随时展开。": {
-      "en": "When turned off, collapses the workspace list in place and keeps its header. Click the Workspaces header in the sidebar or toggle here to expand at any time."
+    "关闭后原地折叠工作区列表，仅保留标题栏；可在侧边栏「工作区」标题栏右侧或此处随时展开。": {
+      "en": "When turned off, collapses the workspace list in place and keeps its header. Use the toggle on the right of the Workspaces header or here to expand at any time."
+    },
+    "折叠伙伴": {
+      "en": "Collapse partners"
+    },
+    "展开伙伴": {
+      "en": "Expand partners"
+    },
+    "折叠工作区": {
+      "en": "Collapse workspaces"
+    },
+    "展开工作区": {
+      "en": "Expand workspaces"
     },
     "无法在外部浏览器打开该 HTML 文件（HTTP {status}）。": {
       "en": "Could not open this HTML file in an external browser (HTTP {status})."

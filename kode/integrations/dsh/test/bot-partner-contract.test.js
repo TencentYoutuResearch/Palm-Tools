@@ -313,11 +313,13 @@ test('partner sidebar header layout toggle switches BotsNest between sections ca
   const headerActions = () => findAll(renderSection(), n => n.props?.className === 'kode-bots-header-actions')[0]
   const actions = headerActions()
   assert.equal(actions.props.className, 'kode-bots-header-actions')
-  assert.equal(actions.children.length, 3)
-  const [toggleBtn, allBotsBtn, createBtn] = actions.children
+  assert.equal(actions.children.length, 4)
+  const [toggleBtn, allBotsBtn, createBtn, collapseBtn] = actions.children
   assert.equal(toggleBtn.props['aria-pressed'], false)
   assert.equal(allBotsBtn.props['aria-label'], '全部伙伴')
   assert.equal(createBtn.props['aria-label'], '新建伙伴')
+  assert.equal(collapseBtn.props['aria-label'], '折叠伙伴')
+  assert.equal(collapseBtn.props['aria-expanded'], true)
   allBotsBtn.props.onClick({ stopPropagation() {} })
   assert.equal(botsPageOpens.length, 1)
   createBtn.props.onClick({ stopPropagation() {} })

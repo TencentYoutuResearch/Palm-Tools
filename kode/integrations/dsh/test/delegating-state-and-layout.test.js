@@ -536,21 +536,25 @@ test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background p
   assert.match(styles, /\[data-conversation-scroll\]:has\(\.kode-bot-settings-view\)>\[data-composer-seat\]\{display:none\}/)
   assert.doesNotMatch(between('  function BotBannerCard(', '  function BotSettingsPage('), /kode-bot-nameplate-preview-wrap/, 'redundant banner preview sample card removed')
 
-  // 4. Sidebar partner banner cards retain classic sizing while Partners & Workspaces headers share a compact 12px/30px scale.
+  // 4. Sidebar partner banner cards retain classic sizing while Partners & Workspaces headers share a compact 12px/30px scale, zero unwanted section gap, and right-aligned collapse buttons.
   assert.match(styles, /\.kode-bot-item\{min-height:46px;padding:6px 10px\}/)
   assert.match(styles, /\.kode-bot-row \.kode-bot-avatar\{width:24px;height:24px;font-size:11px\}/)
+  assert.match(styles, /\.kode-bots-page \.kode-bots-section\{display:flex;flex-direction:column;gap:10px;min-width:0\}/)
+  assert.match(styles, /\.kode-bots-section\{flex:none;display:flex;flex-direction:column;gap:0;min-width:0;margin-bottom:2px\}/)
+  assert.match(styles, /\.kode-bots-list\{display:flex;flex-direction:column;gap:4px;padding:0 2px 6px 4px\}/)
   assert.match(styles, /\.kode-bots-header-button\{[^}]*width:28px;height:28px;/)
   assert.match(styles, /\.kode-bots-section-header\{[^}]*height:var\(--workspace-toolbar-height,30px\);/)
-  assert.match(styles, /\.kode-bots-section-toggle\{[^}]*font-size:12px;font-weight:500;line-height:16px;/)
+  assert.match(styles, /\.kode-bots-section-label\{position:relative;left:-1px;flex:none;white-space:nowrap;font-size:12px;font-weight:500;line-height:16px;/)
   assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\)\{--workspace-toolbar-height:30px\}/)
   assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]\{--workspace-toolbar-height:30px;height:30px;min-height:30px\}/)
   assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]>\[class\*="sectionLabel"\]\{font-size:12px;font-weight:500;line-height:16px\}/)
-  assert.match(styles, /\.kode-ws-section-toggle\{[^}]*height:26px;margin-left:-3px;padding:0 4px 0 2px;[^}]*font-size:12px;font-weight:500;line-height:16px;/)
-  assert.match(styles, /\.kode-ws-section-chevron\{[^}]*width:12px;height:12px;/)
-  assert.match(styles, /\.kode-ws-section-toggle\[aria-expanded=false\] \.kode-ws-section-chevron\{transform:rotate\(-90deg\)\}/)
+  assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\] \[class\*="headerActions"\]:not\(\[class\*="headerActionsHidden"\]\):has\(\.kode-ws-collapse-btn\)\{max-width:92px\}/)
+  assert.match(styles, /\.kode-ws-collapse-btn\{[^}]*width:28px;height:28px;/)
+  assert.match(styles, /\.kode-ws-section-chevron,\.kode-bots-section-chevron\{[^}]*width:15px;height:15px;/)
+  assert.match(styles, /\.kode-ws-collapse-btn\[aria-expanded=false\] \.kode-ws-section-chevron,\.kode-bots-collapse-btn\[aria-expanded=false\] \.kode-bots-section-chevron\{transform:rotate\(-90deg\)\}/)
   assert.match(styles, /\.kode-unified-workspaces\[data-workspaces-hidden="true"\]:not\(\[data-sidebar-rail\]\)>:has\(>\[data-sidebar-workspace-header\]\)\{flex:none;height:auto;min-height:0\}/)
   assert.match(styles, /\.kode-unified-workspaces\[data-workspaces-hidden="true"\]:not\(\[data-sidebar-rail\]\) \[data-sidebar-list-area\]\{display:none\}/)
-  assert.doesNotMatch(styles, /\.kode-ws-hide-btn\b|\.kode-ws-hidden-bar\b/)
+  assert.doesNotMatch(styles, /\.kode-ws-hide-btn\b|\.kode-ws-hidden-bar\b|\.kode-ws-toggle-slot\b|\.kode-ws-section-toggle\b|\.kode-bots-section-toggle\b/)
 
   // 5. Systemic overflow containment for compiled/dev Menu_root & SelectField, BranchPicker, SettingsTag, watch-grid, and notch popover.
   assert.match(styles, /\.kode-field\{display:grid;grid-template-columns:minmax\(0,1fr\);min-width:0;max-width:100%;/)

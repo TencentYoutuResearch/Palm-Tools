@@ -270,7 +270,7 @@
         h('label', { className: 'kode-integration-row' },
           h('span', null,
             h('strong', null, '在侧边栏展开工作区'),
-            h('span', { className: 'kode-config-note' }, '关闭后原地折叠工作区列表，仅保留标题栏；可点击侧边栏「工作区」标题或在此处随时展开。')),
+            h('span', { className: 'kode-config-note' }, '关闭后原地折叠工作区列表，仅保留标题栏；可在侧边栏「工作区」标题栏右侧或此处随时展开。')),
           h('input', {
             type: 'checkbox',
             role: 'switch',

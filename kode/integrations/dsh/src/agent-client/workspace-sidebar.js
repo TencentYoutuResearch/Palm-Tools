@@ -1064,7 +1064,6 @@
   }
   function WorkspaceHeaderCollapseControl({ root, wide, collapsed, onToggle, onExpand }) {
     const [mount, setMount] = useState(null)
-    const [labelText, setLabelText] = useState(() => kodeT('工作区'))
     const collapsedRef = React.useRef(collapsed)
     collapsedRef.current = collapsed
     const onExpandRef = React.useRef(onExpand)
@@ -1073,7 +1072,7 @@
       if (!wide) { setMount(null); return }
       const scope = root?.current
       if (!scope || typeof scope.querySelector !== 'function') { setMount(null); return }
-      let frame, scheduled = false, disposed = false, slot = null, boundHeader = null, wasSearchExpanded = false
+      let frame, scheduled = false, disposed = false, boundHeader = null, wasSearchExpanded = false
       const readSearchExpanded = header => Boolean(
         header?.querySelector?.('[class*="searchExpanded"],[class*="sectionLabelHidden"],[class*="searchButton"][aria-expanded="true"]'),
       )
@@ -1087,15 +1086,10 @@
         if (elementOf(event.target)?.closest?.('[class*="searchInput"],[class*="searchExpanded"]')) onExpandRef.current?.()
       }
       const detachHeader = () => {
-        if (boundHeader) {
-          boundHeader.removeEventListener?.('click', onHeaderClick, true)
-          boundHeader.removeEventListener?.('focusin', onHeaderFocusIn)
-          boundHeader = null
-        }
-        if (slot) {
-          slot.remove?.()
-          slot = null
-        }
+        if (!boundHeader) return
+        boundHeader.removeEventListener?.('click', onHeaderClick, true)
+        boundHeader.removeEventListener?.('focusin', onHeaderFocusIn)
+        boundHeader = null
       }
       const locate = () => {
         frame = undefined
@@ -1115,31 +1109,18 @@
           header.addEventListener?.('click', onHeaderClick, true)
           header.addEventListener?.('focusin', onHeaderFocusIn)
         }
-        const label = header.querySelector?.('[class*="sectionLabel"]')
-        const nextLabel = label?.textContent?.trim()
-        if (nextLabel) setLabelText(previous => previous === nextLabel ? previous : nextLabel)
         const searchExpanded = readSearchExpanded(header)
         if (searchExpanded && !wasSearchExpanded && collapsedRef.current) onExpandRef.current?.()
         wasSearchExpanded = searchExpanded
-        if (typeof header.insertBefore === 'function' && typeof document?.createElement === 'function') {
-          if (!slot || slot.parentNode !== header) {
-            slot?.remove?.()
-            slot = document.createElement('span')
-            slot.className = 'kode-ws-toggle-slot'
-            if (slot.style) slot.style.display = 'contents'
-            header.insertBefore(slot, header.firstChild ?? null)
-          }
-          setMount(previous => previous === slot ? previous : slot)
-        } else {
-          setMount(previous => previous === header ? previous : header)
-        }
+        const next = header.querySelector?.('[class*="headerActions"]') ?? header
+        setMount(previous => previous === next ? previous : next)
       }
       locate()
       if (typeof MutationObserver === 'undefined') {
         return () => { disposed = true; detachHeader() }
       }
       const observer = new MutationObserver(records => {
-        if (records.every(record => Boolean(elementOf(record.target)?.closest?.('.kode-ws-toggle-slot,.kode-ws-section-toggle')))) return
+        if (records.every(record => Boolean(elementOf(record.target)?.closest?.('.kode-ws-collapse-btn')))) return
         if (!scheduled) {
           scheduled = true
           frame = requestAnimationFrame(locate)
@@ -1149,7 +1130,6 @@
       observer.observe(scope, {
         subtree: true,
         childList: true,
-        characterData: true,
         attributes: true,
         attributeFilter: ['data-sidebar-workspace-header', 'class', 'aria-expanded'],
       })
@@ -1161,15 +1141,19 @@
       }
     }, [root, wide])
     if (!wide || !mount) return null
+    const label = collapsed ? kodeT('展开工作区') : kodeT('折叠工作区')
     const button = h('button', {
       type: 'button',
-      className: 'kode-ws-section-toggle',
+      className: 'kode-ws-collapse-btn',
+      title: label,
+      'aria-label': label,
       'aria-expanded': !collapsed,
       onClick: event => { event.stopPropagation(); onToggle?.() },
-    },
-      h('span', { className: 'kode-ws-section-chevron', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 12 })),
-      h('span', { className: 'kode-ws-section-label' }, labelText))
-    return createPortal(button, mount, 'kode-ws-collapse')
+    }, h('span', { className: 'kode-ws-section-chevron', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 15 })))
+    const content = typeof Tooltip === 'function'
+      ? h(Tooltip, { label, side: 'bottom', delayMs: 500, portal: true }, button)
+      : button
+    return createPortal(content, mount, 'kode-ws-collapse')
   }
   function WorkspaceArrival({ uiWorkspace, workspaces, sessions, layout }) {
     const workspacePhase = useSyncExternalStore(React.useCallback(fn => workspaces.list.subscribe(fn), [workspaces]), () => workspaces.list.getSnapshot().phase)

@@ -268,30 +268,33 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
   assert.equal(findAll(initial, n => n.props?.className === 'kode-ws-hidden-bar').length, 0, 'old restore bar is removed')
   assert.equal(initial.children[wsIndex].props.useSectionScroller, useSectionScroller, 'native owns scroll handoff while expanded')
 
-  // Verify BotsSidebarSection wide header actions include 2x2 toggle, 全部伙伴 management entry, and + create
+  // Verify BotsSidebarSection renders plain left-aligned label and right hover-reveal actions including rightmost collapse button
   const botsSectionNode = initial.children[botsIndex]
   harness.beginRender('bots-section')
   const botsSectionTree = botsSectionNode.type(botsSectionNode.props)
+  const botsLabel = findAll(botsSectionTree, n => n.props?.className === 'kode-bots-section-label')[0]
+  assert.ok(botsLabel, 'Partners header renders plain aligned label without left chevron')
+  assert.equal(textOf(botsLabel), '伙伴')
+  assert.equal(findAll(botsSectionTree, n => n.props?.className === 'kode-bots-section-toggle').length, 0)
   const actions = findAll(botsSectionTree, n => n.props?.className === 'kode-bots-header-actions')[0]
-  assert.equal(actions.children.length, 3)
+  assert.equal(actions.children.length, 4)
   assert.equal(actions.children[1].props['aria-label'], '全部伙伴')
   assert.equal(actions.children[2].props['aria-label'], '新建伙伴')
+  assert.equal(actions.children[3].props['aria-label'], '折叠伙伴')
+  assert.equal(actions.children[3].props['aria-expanded'], true)
   actions.children[1].props.onClick({ stopPropagation() {} })
   assert.deepEqual(harness.panelSelections, ['kode-bots'], '全部伙伴 button opens kode-bots management page')
 
-  // 2. Build a fake workspace header DOM and test left collapse toggle + dynamic label sync + search auto-expand
+  // 2. Build a fake workspace header DOM and test right-side collapse button portal + search auto-expand
   const headerListeners = new Map()
-  let labelContent = '工作区'
   let searchExpanded = false
+  const fakeHeaderActions = { id: 'headerActions' }
   const fakeHeader = {
-    firstChild: { id: 'sectionLabel' },
-    inserted: [],
-    insertBefore(node) { node.parentNode = this; this.inserted.unshift(node); return node },
     addEventListener(type, fn) { headerListeners.set(type, fn) },
     removeEventListener(type, fn) { if (headerListeners.get(type) === fn) headerListeners.delete(type) },
     querySelector(sel) {
-      if (sel.includes('sectionLabelHidden') || sel.includes('searchExpanded')) return searchExpanded ? { id: 'searchExpanded' } : null
-      if (sel.includes('sectionLabel')) return { textContent: labelContent }
+      if (sel.includes('searchLabelHidden') || sel.includes('sectionLabelHidden') || sel.includes('searchExpanded')) return searchExpanded ? { id: 'searchExpanded' } : null
+      if (sel.includes('headerActions')) return fakeHeaderActions
       return null
     },
   }
@@ -305,23 +308,14 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
   renderCollapseControl(initial)
   harness.flushEffects()
   const expandedPortal = renderCollapseControl(initial)
-  assert.equal(expandedPortal.target, fakeHeader.inserted[0], 'toggle portals into leading slot of workspace header')
-  assert.equal(expandedPortal.target.className, 'kode-ws-toggle-slot')
-  const toggleBtn = findAll(expandedPortal, n => n.props?.className === 'kode-ws-section-toggle')[0]
-  assert.ok(toggleBtn, 'left collapse toggle button is rendered')
+  assert.equal(expandedPortal.target, fakeHeaderActions, 'collapse button portals into trailing headerActions')
+  const toggleBtn = findAll(expandedPortal, n => n.props?.className === 'kode-ws-collapse-btn')[0]
+  assert.ok(toggleBtn, 'right collapse button is rendered')
   assert.equal(toggleBtn.props['aria-expanded'], true)
-  assert.equal(textOf(toggleBtn), '工作区')
+  assert.equal(toggleBtn.props['aria-label'], '折叠工作区')
   const chevron = findAll(toggleBtn, n => n.props?.className === 'kode-ws-section-chevron')[0]
   assert.ok(chevron, 'chevron wrapper is rendered')
-  assert.equal(chevron.children[0].props.size, 12, 'chevron uses 12px IconChevronDownOutlineRegular matching Partners')
-
-  // Dynamic label sync when native switches groupBy from Workspaces to Sessions (flat)
-  labelContent = '会话'
-  harness.triggerMutation()
-  const flatPortal = renderCollapseControl(initial)
-  assert.equal(textOf(findAll(flatPortal, n => n.props?.className === 'kode-ws-section-toggle')[0]), '会话')
-  labelContent = '工作区'
-  harness.triggerMutation()
+  assert.equal(chevron.children[0].props.size, 15, 'chevron uses 15px IconChevronDownOutlineRegular matching header action buttons')
 
   // Click toggle -> persists collapsed state, keeps native mounted in place, hands scroll to BotsSidebarSection
   toggleBtn.props.onClick({ stopPropagation() {} })
@@ -337,8 +331,9 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
   assert.equal(findAll(collapsedTree, n => n.props?.className === 'kode-ws-hidden-bar').length, 0)
 
   const collapsedPortal = renderCollapseControl(collapsedTree)
-  const collapsedToggle = findAll(collapsedPortal, n => n.props?.className === 'kode-ws-section-toggle')[0]
+  const collapsedToggle = findAll(collapsedPortal, n => n.props?.className === 'kode-ws-collapse-btn')[0]
   assert.equal(collapsedToggle.props['aria-expanded'], false)
+  assert.equal(collapsedToggle.props['aria-label'], '展开工作区')
 
   // Clicking search button in collapsed state auto-expands workspaces
   headerListeners.get('click')?.({ target: { nodeType: 1, closest: sel => sel.includes('searchSlot') ? {} : null } })
@@ -389,12 +384,12 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
   assert.equal(expandedAgain.props['data-workspaces-hidden'], undefined)
   assert.equal(expandedAgain.children.find(c => c?.type?.name === 'nativeWorkspaceComponent').props.useSectionScroller, useSectionScroller)
 
-  // 5. Collapse via settings switch and expand back via left workspace toggle
+  // 5. Collapse via settings switch and expand back via right workspace collapse button
   renderPersonalizationSwitch().props.onChange({ target: { checked: false } })
   assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '1')
   const collapsedAgain = renderBrowser()
   const portalAgain = renderCollapseControl(collapsedAgain)
-  findAll(portalAgain, n => n.props?.className === 'kode-ws-section-toggle')[0].props.onClick({ stopPropagation() {} })
+  findAll(portalAgain, n => n.props?.className === 'kode-ws-collapse-btn')[0].props.onClick({ stopPropagation() {} })
   assert.equal(storage.get('kode.dsh.sidebarWorkspacesHidden'), '0')
   assert.equal(renderBrowser().props['data-workspaces-hidden'], undefined)
 
@@ -407,21 +402,25 @@ test('Scheme A: FederatedWorkspaceBrowser renders BotsSidebarSection above Works
   assert.equal(harness.services.kodeActivity.getSnapshot().state, 'ongoing', 'global activity stays live even when sidebar workspaces are collapsed')
 })
 
-test('Sidebar headers align hover-reveal actions, in-place collapse geometry, and search-expanded hiding rules', () => {
-  // Removed legacy hide button and bottom restore bar styles
-  assert.doesNotMatch(source, /\.kode-ws-hide-btn\b|\.kode-ws-hidden-bar\b|\.kode-ws-restore-btn\b/)
+test('Sidebar headers align right hover-reveal collapse controls, zero-gap partner list spacing, and in-place collapse geometry', () => {
+  // Removed legacy hide button, bottom restore bar, and left-side section toggle styles
+  assert.doesNotMatch(source, /\.kode-ws-hide-btn\b|\.kode-ws-hidden-bar\b|\.kode-ws-restore-btn\b|\.kode-ws-toggle-slot\b|\.kode-ws-section-toggle\b|\.kode-bots-section-toggle\b/)
   // In-place collapse shrinks WorkspaceBrowser root to 30px header and hides list area
   assert.match(source, /\.kode-unified-workspaces\[data-workspaces-hidden="true"\]:not\(\[data-sidebar-rail\]\)>:has\(>\[data-sidebar-workspace-header\]\)\{flex:none;height:auto;min-height:0\}/)
   assert.match(source, /\.kode-unified-workspaces\[data-workspaces-hidden="true"\]:not\(\[data-sidebar-rail\]\) \[data-sidebar-list-area\]\{display:none\}/)
   assert.match(source, /\.kode-bots-section\.is-solo\.is-collapsed\{flex:none;margin-bottom:2px\}/)
-  // Left toggle mirrors Partners toggle and hides cleanly when native search expands
-  assert.match(source, /\.kode-ws-section-toggle\{[^}]*height:26px;margin-left:-3px;padding:0 4px 0 2px;[^}]*font-size:12px;font-weight:500;line-height:16px;/)
-  assert.match(source, /\.kode-ws-section-toggle\[aria-expanded=false\] \.kode-ws-section-chevron\{transform:rotate\(-90deg\)\}/)
-  assert.match(source, /\[data-sidebar-workspace-header\]:has\(\[class\*="sectionLabelHidden"\]\) \.kode-ws-section-toggle/)
-  // Right actions on workspace header default-hide and fade in on hover/focus-within/searchExpanded/open popup
+  // Partners section removes inherited 10px BotsPage gap and sits flush beneath its aligned 12px/30px header
+  assert.match(source, /\.kode-bots-page \.kode-bots-section\{display:flex;flex-direction:column;gap:10px;min-width:0\}/)
+  assert.match(source, /\.kode-bots-section\{flex:none;display:flex;flex-direction:column;gap:0;min-width:0;margin-bottom:2px\}/)
+  assert.match(source, /\.kode-bots-list\{display:flex;flex-direction:column;gap:4px;padding:0 2px 6px 4px\}/)
+  assert.match(source, /\.kode-bots-section-label\{position:relative;left:-1px;flex:none;white-space:nowrap;font-size:12px;font-weight:500;line-height:16px;/)
+  // Right collapse buttons live in trailing actions, widen headerActions to 92px, and hide by default until hover/focus/popup
+  assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\] \[class\*="headerActions"\]:not\(\[class\*="headerActionsHidden"\]\):has\(\.kode-ws-collapse-btn\)\{max-width:92px\}/)
+  assert.match(source, /\.kode-ws-collapse-btn\{[^}]*width:28px;height:28px;/)
+  assert.match(source, /\.kode-ws-collapse-btn\[aria-expanded=false\] \.kode-ws-section-chevron,\.kode-bots-collapse-btn\[aria-expanded=false\] \.kode-bots-section-chevron\{transform:rotate\(-90deg\)\}/)
   assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\] \[class\*="searchSlot"\]:not\(\[class\*="searchSlotExpanded"\]\)\{opacity:0;pointer-events:none;transition:[^}]*opacity 120ms ease\}/)
   assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\] \[class\*="headerActions"\]:not\(\[class\*="headerActionsHidden"\]\)\{opacity:0;pointer-events:none;transition:[^}]*opacity 120ms ease/)
-  assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]:is\(:hover,:focus-within,:has\(\[class\*="searchExpanded"\]\),:has\(\[class\*="searchSlot"\] :is\(\[aria-expanded="true"\],\[data-state="open"\]\)\),:has\(\[class\*="headerActions"\] :is\(\[aria-expanded="true"\],\[data-state="open"\]\)\)\) :is\(\[class\*="searchSlot"\],\[class\*="headerActions"\]:not\(\[class\*="headerActionsHidden"\]\)\)/)
+  assert.match(source, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]:is\(:hover,:focus-within,:has\(\[class\*="searchExpanded"\]\),:has\(\[class\*="searchSlot"\] :is\(\[aria-expanded="true"\],\[data-state="open"\]\)\),:has\(\[class\*="headerActions"\] :is\(\[aria-expanded="true"\],\[data-state="open"\]\):not\(\.kode-ws-collapse-btn\)\)\) :is\(\[class\*="searchSlot"\],\[class\*="headerActions"\]:not\(\[class\*="headerActionsHidden"\]\)\)/)
 })
 
 test('Scheme A: narrow rail (!wide) renders compact partner avatars both when workspaces are shown and hidden', () => {

@@ -408,20 +408,14 @@
         !workspacesHidden && h('span', { className: 'kode-bots-rail-divider', 'aria-hidden': true }))
     }
     const styleLabel = style === 'rail' ? kodeT('切换为卡片列表视图') : kodeT('切换为紧凑头像视图')
+    const collapseLabel = collapsed ? kodeT('展开伙伴') : kodeT('折叠伙伴')
     return h('section', {
       className: `kode-bots-section${workspacesHidden ? ' is-solo' : ''}${collapsed ? ' is-collapsed' : ''}`,
       'data-kode-bots-section': '',
       'aria-label': kodeT('伙伴'),
     },
       h('div', { className: 'kode-bots-section-header', 'data-sidebar-bots-header': '' },
-        h('button', {
-          type: 'button',
-          className: 'kode-bots-section-toggle',
-          'aria-expanded': !collapsed,
-          onClick: () => setBotsCollapsed(!botsCollapseStore.getSnapshot()),
-        },
-          h('span', { className: 'kode-bots-section-chevron', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 12 })),
-          h('span', { className: 'kode-bots-section-label' }, kodeT('伙伴'))),
+        h('span', { className: 'kode-bots-section-label' }, kodeT('伙伴')),
         collapsed && h('span', { className: 'kode-bots-section-status' },
           pendingBadge,
           totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
@@ -443,7 +437,11 @@
           h('button', {
             type: 'button', className: 'kode-bots-header-button', title: kodeT('新建伙伴'), 'aria-label': kodeT('新建伙伴'),
             onClick: event => { event.stopPropagation(); openBotStart(null) },
-          }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })))),
+          }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })),
+          h('button', {
+            type: 'button', className: 'kode-bots-header-button kode-bots-collapse-btn', title: collapseLabel, 'aria-label': collapseLabel, 'aria-expanded': !collapsed,
+            onClick: event => { event.stopPropagation(); setBotsCollapsed(!botsCollapseStore.getSnapshot()) },
+          }, h('span', { className: 'kode-bots-section-chevron', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 15 }))))),
       !collapsed && h('div', { ref: bindScrollerRef, className: 'kode-bots-section-body', 'data-kode-bots-list-area': '' },
         h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession })))
   }

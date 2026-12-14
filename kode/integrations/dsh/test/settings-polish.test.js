@@ -59,7 +59,7 @@ test('the partner sidebar renders as a peer section, remembers its disclosure st
   const openSession = id => opened.push(id)
   const render = (extra = {}) => scope.BotsSidebarSection({ wide: true, openSession, ...extra })
   const expandedTree = render()
-  const toggleBtn = () => nodes(render()).find(n => n.props?.className === 'kode-bots-section-toggle')
+  const toggleBtn = () => nodes(render()).find(n => n.props?.className?.includes?.('kode-bots-collapse-btn'))
   assert.equal(toggleBtn().props['aria-expanded'], true)
   const roster = nodes(expandedTree).find(n => n.type === 'roster')
   assert.ok(roster)
@@ -72,8 +72,10 @@ test('the partner sidebar renders as a peer section, remembers its disclosure st
   assert.equal(nodes(collapsedTree).some(n => n.type === 'roster'), false)
   assert.match(text(collapsedTree), /2/)
   const actions = nodes(collapsedTree).find(n => n.props?.className === 'kode-bots-header-actions')
-  assert.equal(actions.children.length, 3, 'header actions render layout toggle, all-partners management, and create button')
-  const [toggleStyle, allBots, create] = actions.children
+  assert.equal(actions.children.length, 4, 'header actions render layout toggle, all-partners management, create button, and collapse button')
+  const [toggleStyle, allBots, create, collapseBtn] = actions.children
+  assert.equal(collapseBtn.props['aria-expanded'], false)
+  assert.equal(collapseBtn.props['aria-label'], '展开伙伴')
   assert.equal(toggleStyle.props['aria-pressed'], false)
   assert.equal(allBots.props['aria-label'], '全部伙伴')
   assert.equal(create.props['aria-label'], '新建伙伴')

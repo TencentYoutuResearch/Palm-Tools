@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2000 / 2000 | 100.0% |
-| en | English | 2000 / 2000 | 100.0% |
-| ja | 日本語 | 1923 / 2000 | 96.2% |
-| es | Español | 1915 / 2000 | 95.8% |
-| fr | Français | 1915 / 2000 | 95.8% |
-| de | Deutsch | 1915 / 2000 | 95.8% |
-| ru | Русский | 1915 / 2000 | 95.8% |
-| pt | Português (Brasil) | 1915 / 2000 | 95.8% |
+| zh | 中文 | 2004 / 2004 | 100.0% |
+| en | English | 2004 / 2004 | 100.0% |
+| ja | 日本語 | 1923 / 2004 | 96.0% |
+| es | Español | 1915 / 2004 | 95.6% |
+| fr | Français | 1915 / 2004 | 95.6% |
+| de | Deutsch | 1915 / 2004 | 95.6% |
+| ru | Русский | 1915 / 2004 | 95.6% |
+| pt | Português (Brasil) | 1915 / 2004 | 95.6% |
 
-源文案 2000 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2004 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2025,6 +2025,10 @@
 | 侧边栏布局 | Sidebar Layout | — | — | — | — | — | — |
 | 控制侧边栏一级区块的展示方式，与侧边栏标题栏操作实时同步。 | Control how top-level sidebar sections are shown, synced in real time with sidebar header actions. | — | — | — | — | — | — |
 | 在侧边栏展开工作区 | Expand workspaces in sidebar | — | — | — | — | — | — |
-| 关闭后原地折叠工作区列表，仅保留标题栏；可点击侧边栏「工作区」标题或在此处随时展开。 | When turned off, collapses the workspace list in place and keeps its header. Click the Workspaces header in the sidebar or toggle here to expand at any time. | — | — | — | — | — | — |
+| 关闭后原地折叠工作区列表，仅保留标题栏；可在侧边栏「工作区」标题栏右侧或此处随时展开。 | When turned off, collapses the workspace list in place and keeps its header. Use the toggle on the right of the Workspaces header or here to expand at any time. | — | — | — | — | — | — |
+| 折叠伙伴 | Collapse partners | — | — | — | — | — | — |
+| 展开伙伴 | Expand partners | — | — | — | — | — | — |
+| 折叠工作区 | Collapse workspaces | — | — | — | — | — | — |
+| 展开工作区 | Expand workspaces | — | — | — | — | — | — |
 | 无法在外部浏览器打开该 HTML 文件（HTTP {status}）。 | Could not open this HTML file in an external browser (HTTP {status}). | — | — | — | — | — | — |
 | 无法在外部浏览器打开该 HTML 文件，请检查连接后重试。 | Could not open this HTML file in an external browser. Check your connection and try again. | — | — | — | — | — | — |
