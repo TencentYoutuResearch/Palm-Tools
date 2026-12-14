@@ -805,7 +805,7 @@
         ),
       )),
       h(SubagentsPill, {
-        entries: subagentEntries({ childSessions: childSessionsOf(session, sessions), subagents: session.subagents ?? [] }),
+        entries: visibleSubagentEntries({ childSessions: childSessionsOf(session, sessions), subagents: session.subagents ?? [], turnFloor: session.recent_turn_floor }),
         onOpenSession: id => {
           const child = (sessions ?? []).find(row => String(row.id) === String(id))
           if (child) openRemoteDeviceSession(device.device_id, child.id)

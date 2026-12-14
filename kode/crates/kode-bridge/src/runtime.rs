@@ -120,7 +120,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// dominant startup cost (a 1.1GB DB on one Host). Keep live delivery intact,
 /// but bound what is persisted for replay.
 const RUNTIME_OUTPUT_LIMIT: usize = 64 * 1024;
-const RECENT_TURN_WINDOW_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 fn bounded_runtime_payload(payload: &mut Value) {
     let Some(output) = payload.get("output").and_then(Value::as_str) else { return };
     if output.len() <= RUNTIME_OUTPUT_LIMIT { return }
@@ -203,6 +202,7 @@ impl Registry {
             CREATE TABLE IF NOT EXISTS runtime_sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, runtime TEXT NOT NULL, native_id TEXT NOT NULL, dto TEXT NOT NULL, UNIQUE(runtime,native_id));
             CREATE TABLE IF NOT EXISTS runtime_events(cursor INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, ts INTEGER NOT NULL, UNIQUE(session_id,event_key));
             CREATE INDEX IF NOT EXISTS runtime_events_ts ON runtime_events(ts);
+            CREATE INDEX IF NOT EXISTS runtime_event_turns ON runtime_events(session_id, ts DESC) WHERE kind='message';
             CREATE TABLE IF NOT EXISTS runtime_dsh_replay_clock(
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), ts INTEGER NOT NULL
             );
@@ -480,39 +480,36 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
     let mut out: HashMap<u64, Activity> = HashMap::new();
     let guard = self.db.lock();
     let Some(db) = guard.as_ref() else { return out };
-    for chunk in ids.chunks(400).filter(|chunk| !chunk.is_empty()) {
-        let marks = vec!["?"; chunk.len()].join(",");
-        let bounds = format!("SELECT session_id, MIN(ts), MAX(ts) FROM runtime_events WHERE session_id IN ({marks}) GROUP BY session_id");
-        if let Ok(mut stmt) = db.prepare(&bounds) {
-            if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?, r.get::<_, u64>(2)?))) {
-                for row in rows.flatten() {
-                    out.entry(row.0).or_default().started_at = row.1;
-                    out.entry(row.0).or_default().last_active_at = row.2;
-                }
+    let Ok(mut session) = db.prepare("SELECT runtime, dto FROM runtime_sessions WHERE id=?1") else { return out };
+    let Ok(mut bounds) = db.prepare("SELECT MIN(ts), MAX(ts) FROM runtime_events WHERE session_id=?1") else { return out };
+    let Ok(mut turns) = db.prepare(
+        "SELECT DISTINCT ts FROM runtime_events WHERE session_id=?1 AND kind='message'
+         AND json_extract(payload,'$.role')='user'
+         AND COALESCE(json_extract(payload,'$.source_kind'),'user')='user'
+         ORDER BY ts DESC LIMIT 2",
+    ) else { return out };
+    for &id in ids {
+        let Ok((runtime, dto)) = session.query_row([id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) else { continue };
+        if runtime == "dsh" {
+            let Ok(dto) = serde_json::from_str::<Value>(&dto) else { continue };
+            let source = &dto["dsh_activity"];
+            let positive = |key: &str| source[key].as_u64().filter(|&value| value > 0);
+            if let (Some(started_at), Some(last_active_at)) =
+                (positive("started_at"), positive("last_active_at"))
+            {
+                out.insert(id, Activity { started_at, last_active_at, recent_turn_floor: positive("recent_turn_floor") });
             }
+            continue;
         }
-        let turns = format!("SELECT session_id, ts, payload FROM runtime_events WHERE session_id IN ({marks}) AND kind='message' AND ts>=? ORDER BY ts DESC LIMIT 4000");
-        let mut starts: HashMap<u64, Vec<u64>> = HashMap::new();
-        if let Ok(mut stmt) = db.prepare(&turns) {
-            let recent = crate::now_ms().saturating_sub(RECENT_TURN_WINDOW_MS);
-            let mut args: Vec<rusqlite::types::Value> = chunk.iter().map(|id| rusqlite::types::Value::Integer(*id as i64)).collect();
-            args.push(rusqlite::types::Value::Integer(recent as i64));
-            if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(args), |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?, r.get::<_, String>(2)?))) {
-                for (id, ts, payload) in rows.flatten() {
-                    let Some(value) = serde_json::from_str::<Value>(&payload).ok() else { continue };
-                    let human = value["role"] == "user"
-                        && value["source_kind"].as_str().is_none_or(|kind| kind == "user");
-                    if human {
-                        starts.entry(id).or_default().push(ts);
-                    }
-                }
-            }
-        }
-        for (id, busy) in starts {
-            if let Some(floor) = recent_turn_floor(&busy) {
-                out.entry(id).or_default().recent_turn_floor = Some(floor);
-            }
-        }
+        let Ok((Some(started_at), Some(last_active_at))) = bounds.query_row([id], |r| {
+            Ok((r.get::<_, Option<u64>>(0)?, r.get::<_, Option<u64>>(1)?))
+        }) else { continue };
+        let messages: Vec<u64> = turns.query_map([id], |r| r.get(0))
+            .map(|rows| rows.flatten().collect()).unwrap_or_default();
+        let recent_turn_floor = recent_turn_floor(&messages).or_else(|| messages.first().copied());
+        out.insert(id, Activity { started_at, last_active_at, recent_turn_floor });
     }
     out
 }
@@ -1617,8 +1614,29 @@ mod tests {
             .unwrap()["sessions"][0]["id"].as_u64().unwrap();
         let act = ctx.runtimes.activity(&[id])[&id];
         assert!(act.started_at > 0 && act.last_active_at >= act.started_at, "{act:?}");
-        assert_eq!(act.recent_turn_floor, None, "one user message is one turn");
+        assert_eq!(act.recent_turn_floor, Some(act.last_active_at), "the only human turn supplies the floor");
         assert!(ctx.runtimes.activity(&[id + 999]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn dsh_activity_uses_source_history_across_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let dto = json!({"status":"idle","dsh_activity":{
+            "started_at":900,"last_active_at":3500,"recent_turn_floor":2000
+        }});
+        let id = ctx.runtimes.publish(&ctx, projection(
+            "dsh", "first-boot", "parent", dto.clone(),
+            vec![json!({"key":"m3","kind":"message","payload":{"role":"user","text":"replayed"}})],
+        )).unwrap()["sessions"][0]["id"].as_u64().unwrap();
+        ctx.runtimes.db.lock().as_ref().unwrap()
+            .execute("UPDATE runtime_hosts SET seen=0 WHERE runtime='dsh'", []).unwrap();
+        ctx.runtimes.publish(&ctx, projection("dsh", "second-boot", "parent", dto, vec![])).unwrap();
+        let activity = ctx.runtimes.activity(&[id])[&id];
+        assert_eq!(activity.started_at, 900);
+        assert_eq!(activity.last_active_at, 3500);
+        assert_eq!(activity.recent_turn_floor, Some(2000));
     }
 
     fn projection(runtime: &str, boot: &str, session: &str, dto: Value, events: Vec<Value>) -> Publication {

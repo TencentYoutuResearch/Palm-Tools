@@ -20,7 +20,7 @@
   /** `kodeNativeSubagents` projection children in the standard record shape. */
   function standardNativeSubagents(children) {
     return Object.values(children ?? {}).map(child => ({ id: child.id, title: child.name || child.task?.split('\n')[0]?.slice(0, 120) || 'Subagent',
-      status: nativeStandardStatus[child.status] ?? 'working', kind: child.kind || 'agent', model: child.model, started_at: child.startedAt, updated_at: child.updatedAt, prompt: child.task, output: child.output }))
+      status: nativeStandardStatus[child.status] ?? 'working', kind: child.kind || 'agent', model: child.model, started_at: child.startedAt, updated_at: child.updatedAt, seq: Math.max(child.startSeq ?? 0, child.seq ?? 0), prompt: child.task, output: child.output }))
   }
   function sessionEntryStatus(session) {
     if (session.status === 'busy' || session.status === 'starting' || session.status === 'running' || session.status === 'working') return 'working'
@@ -32,14 +32,26 @@
     const sessionIds = new Set(childSessions.map(session => String(session.id)))
     const rows = [
       ...childSessions.map(session => ({ key: `session:${session.id}`, type: 'session', id: session.id, title: session.title || '未命名会话', kind: session.child_kind ?? 'helper',
-        status: sessionEntryStatus(session), started_at: session.started_at, updated_at: session.updated_at,
-        last_active_at: session.last_active_at, archived: session.archived, recent_floor: session.recent_floor, childSessionId: session.id })),
+        status: sessionEntryStatus(session), started_at: session.child_started_at ?? session.started_at, updated_at: session.updated_at,
+        last_active_at: session.child_last_active_at ?? session.last_active_at, archived: session.child_archived ?? session.archived, recent_floor: session.child_recent_floor ?? session.recent_floor, childSessionId: session.id })),
       ...subagents.filter(child => child?.id && !(child.child_session_id != null && sessionIds.has(String(child.child_session_id))))
         .map(child => ({ key: `agent:${child.id}`, type: child.child_session_id != null ? 'session' : 'subagent', id: child.id, title: child.title || 'Subagent', kind: child.kind ?? 'agent',
           status: subagentStatusLabels[child.status] ? child.status : 'working', model: child.model, started_at: child.started_at, updated_at: child.updated_at,
-          prompt: child.prompt, output: child.output, childSessionId: child.child_session_id ?? undefined })),
+          last_active_at: child.updated_at, seq: child.seq, prompt: child.prompt, output: child.output, childSessionId: child.child_session_id ?? undefined })),
     ]
     return [...rows.filter(isActiveEntry), ...rows.filter(entry => !isActiveEntry(entry))]
+  }
+  function visibleSubagentEntries({ childSessions, subagents, turnFloor, turnSeq }) {
+    const entries = subagentEntries({ childSessions, subagents })
+    const floor = entries.reduce((latest, entry) => Math.max(latest, entry.recent_floor ?? 0), turnFloor ?? 0)
+    return entries.filter(entry => {
+      if (entry.archived) return false
+      if (isActiveEntry(entry)) return true
+      const activity = Math.max(entry.started_at ?? 0, entry.last_active_at ?? 0)
+      if (floor && activity) return activity >= floor
+      if (turnSeq && entry.seq) return entry.seq >= turnSeq
+      return !floor
+    })
   }
   /** Children of `session` among `sessions` (DTOs with `parent_session_id`). */
   function childSessionsOf(session, sessions) {
@@ -152,6 +164,8 @@
   }
   function LocalSubagentsPill({ sessionId, sessions, useProjection }) {
     const children = useProjection?.('kodeNativeSubagents')
+    const activity = useProjection?.('kodeSessionActivity')
+    const turns = useProjection?.('turnOutline') ?? []
     const links = useLinkedSessions()
     const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
     const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? (() => emptyLiveSessions))?.byId ?? {}
@@ -182,9 +196,11 @@
         recent_floor: link.recent_floor,
       }
     })
-    const entries = subagentEntries({
-      childSessions: childSessions.filter(row => !row.archived),
+    const entries = visibleSubagentEntries({
+      childSessions,
       subagents: standardNativeSubagents(children),
+      turnFloor: activity?.recent_turn_floor,
+      turnSeq: turns[Math.max(0, turns.length - 2)]?.seq,
     })
     return h(SubagentsPill, { entries, onOpenSession: id => void avatarContext?.get('uiWorkspace')?.openSession(id) })
   }

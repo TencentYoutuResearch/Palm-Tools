@@ -1,3 +1,4 @@
+import { emptySessionActivity, foldSessionActivity, sessionActivityView } from './session-activity.js'
 import { archiveDshSession } from './session-archive.js'
 import { readSessionList } from './session-list-read.js'
 import { startupTrace } from './startup-trace.js'
@@ -28,7 +29,7 @@ export function permissionSnapshot(service, session, row) {
 
 const PREFIX = '/api/v1/messaging/runtime/'
 // Invalidate old checkpoints so the bridge can recover replies dropped on sequence reuse.
-const HISTORY_PROJECTION_VERSION = 2
+const HISTORY_PROJECTION_VERSION = 3
 const PUBLISH_BATCH_MAX_BYTES = 2 * 1024 * 1024
 const PUBLISH_EVENT_MAX_BYTES = 1536 * 1024
 const PUBLISH_CHUNK_MAX_EVENTS = 128
@@ -312,7 +313,8 @@ export class RuntimeBridge {
         const { row, agent, unchanged } = item
         if (unchanged || (!agent && needsEmptySessionCheck(row) && !isPublishedDraft(row.sessionId))) continue
         const prior = this.known.get(row.sessionId)
-        const dto = { ...this.projection(row, agent), subagents: prior?.subagents ?? [] }
+        const dto = { ...this.projection(row, agent), subagents: prior?.subagents ?? [],
+          ...(prior?.dsh_activity ? { dsh_activity: prior.dsh_activity } : {}) }
         firstSessions.push({ session_id: row.sessionId, dto, events: [] })
       }
       const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: firstSessions })
@@ -347,6 +349,7 @@ export class RuntimeBridge {
       // live snapshots that no longer extend the previous snapshot.
       const cursor = canIncrement ? prev.lastEvent?.seq ?? -1 : -1
       const scanEvents = canIncrement ? allEvents.slice(prev.count) : allEvents
+      const activity = scanEvents.reduce(foldSessionActivity, canIncrement ? prev.activity : emptySessionActivity())
       let lastSeq = null
       for (let i = scanEvents.length - 1; i >= 0; i--) {
         if (scanEvents[i].seq > cursor) { lastSeq = scanEvents[i].seq; break }
@@ -392,6 +395,7 @@ export class RuntimeBridge {
         firstEvent: allEvents[0],
         lastEvent: allEvents.at(-1),
         segments,
+        activity,
         interactions,
         recovered,
         subagents,
@@ -405,7 +409,7 @@ export class RuntimeBridge {
         && interactions.size === 0
         && subagents.every(sub => sub.status !== 'running')
       )
-      return { setupOnly: false, projected, subagents, effectiveCursor, settledCold, nextLiveState, replayId: canIncrement ? undefined : randomUUID() }
+      return { setupOnly: false, projected, subagents, activity, effectiveCursor, settledCold, nextLiveState, replayId: canIncrement ? undefined : randomUUID() }
     }
     const allCold = work.filter(entry => !entry.unchanged && !entry.agent)
     let cold = allCold
@@ -488,7 +492,7 @@ export class RuntimeBridge {
         continue
       }
       this.setupOnlyStamps.delete(row.sessionId)
-      const { projected, subagents, effectiveCursor, settledCold, nextLiveState, replayId } = prepared
+      const { projected, subagents, activity, effectiveCursor, settledCold, nextLiveState, replayId } = prepared
       const questions = agent ? this.service('userQuestions')?.continued?.(agent) ?? [] : (row.projections?.values?.userQuestions?.questions?.active ?? []).filter(question => question.state === 'continued')
       const activeContinued = new Set()
       for (const question of questions) {
@@ -518,7 +522,7 @@ export class RuntimeBridge {
       const extra = [...(this.extra.get(row.sessionId) ?? [])]
       const committed = new Set(projected.filter(event => event.kind === 'message' && event.payload.streaming === false).map(event => event.payload.id))
       const publication = [...projected, ...extra.filter(event => !committed.has(event.payload.id))]
-      const baseDto = { ...this.projection(row, agent), subagents }
+      const baseDto = { ...this.projection(row, agent), subagents, dsh_activity: sessionActivityView(activity) }
       const dto = {
         ...baseDto,
         ...(settledCold && activeContinued.size === 0 ? { cold_stamp: getStampHash(), ...(effectiveCursor !== null ? { cold_cursor: effectiveCursor } : {}) } : {}),

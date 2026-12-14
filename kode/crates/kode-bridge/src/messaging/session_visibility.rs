@@ -623,6 +623,7 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
             }
         }
         let keys = snapshot_session_keys(snapshots, &index);
+        crate::session_subagents::project_ctx(ctx, snapshots);
         // Only linked children and their parents need the runtime log read;
         // an unlinked directory entry must not cost a scan on this hot path.
         let rows = tree["value"]["links"].as_object().cloned().unwrap_or_default();
@@ -640,13 +641,20 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
                     aliases.iter().any(|key| linked.contains(key)
                         || key.parse::<u64>().is_ok_and(|key| linked_ids.contains(&key)))
                 });
-            (main_linked || linked_ids.contains(&id)
+            (main_linked || dto["subagents"].as_array().is_some_and(|items| !items.is_empty()) || linked_ids.contains(&id)
                 || keys.get(i).into_iter().flatten().any(|key| linked.contains(key))).then_some(id)
         }).collect();
         let activity = ctx.runtimes.activity(&ids);
+        for snapshot in snapshots.iter_mut() {
+            let id = snapshot["local_id"].as_u64().or_else(|| snapshot["dto"]["id"].as_u64());
+            if let Some(floor) = id.and_then(|id| activity.get(&id)).and_then(|act| act.recent_turn_floor) {
+                snapshot["dto"]["recent_turn_floor"] = json!(floor);
+            }
+        }
         super::session_tree::project(snapshots, &keys, &tree, &main_aliases, &activity, &archived);
+    } else {
+        crate::session_subagents::project_ctx(ctx, snapshots);
     }
-    crate::session_subagents::project_ctx(ctx, snapshots);
 }
 
 #[cfg(test)]

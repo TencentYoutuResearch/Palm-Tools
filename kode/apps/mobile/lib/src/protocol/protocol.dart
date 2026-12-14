@@ -333,6 +333,7 @@ class SessionDto {
   final int? childStartedAt;
   final int? childLastActiveAt;
   final int? childRecentFloor;
+  final int? recentTurnFloor;
   final bool childArchived;
 
   /// Children this session's Agent runs in-process.
@@ -370,6 +371,7 @@ class SessionDto {
     this.childStartedAt,
     this.childLastActiveAt,
     this.childRecentFloor,
+    this.recentTurnFloor,
     this.childArchived = false,
     this.subagents = const [],
   });
@@ -410,6 +412,7 @@ class SessionDto {
     childStartedAt: (j['child_started_at'] as num?)?.toInt(),
     childLastActiveAt: (j['child_last_active_at'] as num?)?.toInt(),
     childRecentFloor: (j['child_recent_floor'] as num?)?.toInt(),
+    recentTurnFloor: (j['recent_turn_floor'] as num?)?.toInt(),
     childArchived: j['child_archived'] == true,
     subagents: SubagentDto.listFrom(j['subagents']),
   );
@@ -455,6 +458,7 @@ class SessionDto {
     childStartedAt: childStartedAt,
     childLastActiveAt: childLastActiveAt,
     childRecentFloor: childRecentFloor,
+    recentTurnFloor: recentTurnFloor,
     childArchived: childArchived,
     subagents: subagents,
   );
