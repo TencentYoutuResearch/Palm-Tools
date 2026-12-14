@@ -173,7 +173,7 @@ test('the 设置 view is registered only while a partner conversation is open an
   assert.match(source, /async function openBotSettings\(target, tab = 'identity'\)/)
   assert.match(source, /function BotSessionSettingsView/)
   assert.match(source, /className: 'kode-settings-main kode-bot-settings-view'/, 'settings view uses kode-settings-main scroll container')
-  assert.match(source, /className: `kode-bot-settings-topbar\$\{dirty \? ' is-dirty-bar' : ''\}`/, 'Plan A sticky topbar with coaxial dirty indicator')
+  assert.match(source, /className: `kode-bot-settings-topbar\$\{dirty \? ' is-dirty-bar' : ''\}\$\{topbarBanner \? ` has-banner is-\$\{topbarBanner\.kind\}` : ''\}`/, 'Plan A sticky topbar with coaxial dirty indicator and banner')
   assert.match(source, /\['identity', '身份与人设'\], \['appearance', '个性化设置'\], \['runtime', '运行与权限'\], \['connectors', '连接器'\], \['automation', '自动化与看板'\], \['skills', '技能与高级'\]/)
   assert.doesNotMatch(source, /h\(AdvancedSection,\s*\{[^}]*title:\s*'伙伴设置'/, 'redundant AdvancedSection 伙伴设置 is removed from BotsPage')
   assert.doesNotMatch(source, /kode-bot-settings-foot/, 'legacy bottom footer bar is removed in favor of Plan A sticky topbar')
@@ -223,16 +223,16 @@ test('Bug-Bot Dialog & Layout: left-text alignment, sidebar header actions, flus
   assert.match(source, /\.kode-field-select\{[^}]*text-align:left/)
   assert.match(source, /\.kode-field-select>span\{min-width:0;text-align:left;/)
   assert.match(source, /\.kode-agent-editor \.kode-field>span,\.kode-bot-quick-create \.kode-field>span,\.kode-bot-start \.kode-field>span\{display:block;min-width:0;text-align:left\}/)
-  assert.match(source, /\.kode-bot-workspaces-field,\.kode-bot-workspaces-title>strong,\.kode-bot-workspace-text,\.kode-bot-workspace-text>strong,\.kode-bot-workspace-text>span,\.kode-bot-workspaces-note,\.kode-bot-workspaces-manual>summary\{text-align:left\}/)
+  assert.match(source, /\.kode-bot-workspaces-field,\.kode-bot-workspaces-title>strong,\.kode-bot-workspace-text,\.kode-bot-workspace-text>strong,\.kode-bot-workspace-text>span,\.kode-bot-workspaces-note\{text-align:left\}/)
   assert.match(source, /className: 'kode-bot-routine-picks'/)
   assert.match(source, /\.kode-bot-nameplate-body\{display:flex;flex-direction:column;gap:8px;padding:46px 18px 14px\}/, 'the nameplate body lines up with the 2px-offset avatar')
   assert.match(source, /\.kode-internal-body\{padding:12px 16px 16px 38px;/)
   assert.match(source, /\.kode-dispatch-receipt\{[^}]*justify-content:flex-start[^}]*text-align:left/)
   assert.match(source, /\.kode-session-bot-board,\.kode-session-bot-connectors\{display:flex;flex-direction:column;gap:8px\}/, 'right panel bot sections sit flush with sibling panel rows')
-  assert.match(source, /\.kode-bots-header-actions\{position:absolute;right:30px;top:50%;transform:translateY\(-50%\);z-index:2;display:inline-flex;align-items:center;gap:2px;opacity:0;pointer-events:none;transition:opacity 120ms ease\}/, 'sidebar bot header actions hide by default until hovered or focused')
-  assert.match(source, /\[class\*="panelEntry"\]:hover>\.kode-bots-header-actions,\[class\*="panelEntry"\]:focus-within>\.kode-bots-header-actions,\.kode-bots-header-actions:focus-within\{opacity:1;pointer-events:auto\}/)
+  assert.match(source, /\.kode-bots-header-actions\{margin-left:auto;flex:none;display:inline-flex;align-items:center;gap:4px;opacity:0;pointer-events:none;transition:opacity 120ms ease\}/, 'sidebar bot header actions hide by default until hovered or focused')
+  assert.match(source, /\.kode-bots-section-header:hover \.kode-bots-header-actions,\.kode-bots-section-header:focus-within \.kode-bots-header-actions,\.kode-bots-header-actions:focus-within\{opacity:1;pointer-events:auto\}/)
   assert.match(source, /\[class\*="root"\]\[class\*="collapsed"\] \.kode-bots-header-actions\{display:none\}/)
-  assert.match(source, /\[class\*="panelEntry"\]:has\(\.kode-bots-trailing\) button\[class\*="panelRow"\]\{width:100%;padding-right:82px\}/)
+  assert.match(source, /\.kode-bots-section-header\{[^}]*height:var\(--workspace-toolbar-height,30px\)/)
   assert.match(source, /\.kode-avatar-background-toggle\{display:inline-flex;align-items:center;gap:8px;/)
   assert.match(source, /\.kode-bot-row\{[^}]*box-sizing:border-box/)
   assert.match(source, /\.kode-connector-how-label\{[^}]*min-width:4em/)
@@ -250,12 +250,8 @@ test('partner sidebar header layout toggle switches BotsNest between sections ca
   const storage = new Map()
   const opened = []
   const updates = []
-  const effects = []
-  let host
-  const box = { remove() {} }
-  const entry = { ownerDocument: { createElement: () => box }, after() {} }
-  const rowEl = { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {} }
-  const anchor = { closest: selector => selector === 'button' ? rowEl : entry }
+  const botsPageOpens = []
+  const starts = []
   const findAll = (node, predicate, out = []) => {
     if (node == null || typeof node !== 'object') return out
     if (Array.isArray(node)) { for (const child of node) findAll(child, predicate, out); return out }
@@ -269,28 +265,26 @@ test('partner sidebar header layout toggle switches BotsNest between sections ca
   ]
   const statuses = new Map([['m2', { pendingInteraction: { kind: 'approval' } }]])
   const watches = { runs: [{ bot: 'b1', status: 'running' }] }
-  let inHeader = true
   const scope = {
     kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key,
     h,
     clearTimeout,
     setTimeout,
     React: { Fragment: 'fragment' },
-    useState: initial => {
-      const isHeader = inHeader
-      return [isHeader ? host : (typeof initial === 'function' ? initial() : initial), value => { if (isHeader) host = value }]
-    },
-    useRef: value => ({ current: inHeader ? anchor : value }),
-    useEffect: fn => effects.push(fn),
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useRef: value => ({ current: value }),
+    useEffect: () => {},
     useSyncExternalStore: (_, read) => read(),
     emptyAvatarSubscribe: () => () => {},
     emptyAvatarStatuses: new Map(),
     useBots: () => ({ data: { bots }, error: '' }),
     useWatches: () => ({ data: watches }),
     useAvatarLibrary: () => ({}),
+    IconChevronDownOutlineRegular: 'chevron',
     IconPlusOutlineRegular: 'plus',
     IconSettingsOutlineRegular: 'settings',
-    openBotStart: () => {},
+    openBotStart: id => starts.push(id),
+    openBotsPage: () => botsPageOpens.push(true),
     openBotSettings: () => {},
     BotAvatar: 'avatar',
     botBannerStyle: () => null,
@@ -312,25 +306,27 @@ test('partner sidebar header layout toggle switches BotsNest between sections ca
   vm.runInNewContext([
     source.slice(source.indexOf('  const BOTS_COLLAPSED_KEY'), source.indexOf('  function botBannerStyle(')),
     source.slice(source.indexOf('  function useCurrentSessionId()'), source.indexOf('  function BotModelPicker(')),
-    'Object.assign(globalThis, { LocalBotsNavTrailing, BotsNest, toggleBotsSidebarStyle })',
+    'Object.assign(globalThis, { BotsSidebarSection, BotsNest, toggleBotsSidebarStyle })',
   ].join('\n'), scope)
 
-  scope.LocalBotsNavTrailing({ wide: true, openSession: id => opened.push(id) })
-  effects.at(-1)()
-  const headerPortal = () => scope.LocalBotsNavTrailing({ wide: true, openSession: id => opened.push(id) }).children.find(n => n?.target === entry).child
-  const actions = headerPortal()
+  const renderSection = () => scope.BotsSidebarSection({ wide: true, openSession: id => opened.push(id) })
+  const headerActions = () => findAll(renderSection(), n => n.props?.className === 'kode-bots-header-actions')[0]
+  const actions = headerActions()
   assert.equal(actions.props.className, 'kode-bots-header-actions')
-  assert.equal(actions.children.length, 2)
-  const [createBtn, toggleBtn] = actions.children
-  assert.equal(createBtn.props['aria-label'], '新建伙伴')
+  assert.equal(actions.children.length, 4)
+  const [toggleBtn, allBotsBtn, createBtn, collapseBtn] = actions.children
   assert.equal(toggleBtn.props['aria-pressed'], false)
+  assert.equal(allBotsBtn.props['aria-label'], '全部伙伴')
+  assert.equal(createBtn.props['aria-label'], '新建伙伴')
+  assert.equal(collapseBtn.props['aria-label'], '折叠伙伴')
+  assert.equal(collapseBtn.props['aria-expanded'], true)
+  allBotsBtn.props.onClick({ stopPropagation() {} })
+  assert.equal(botsPageOpens.length, 1)
+  createBtn.props.onClick({ stopPropagation() {} })
+  assert.deepEqual(starts, [null])
 
   // Default: sections card layout
-  const renderNest = () => {
-    inHeader = false
-    try { return scope.BotsNest({ collapsed: false, data: { bots }, watches, statuses, openSession: id => opened.push(id) }) }
-    finally { inHeader = true }
-  }
+  const renderNest = () => scope.BotsNest({ collapsed: false, data: { bots }, watches, statuses, openSession: id => opened.push(id) })
   const sectionsTree = renderNest()
   assert.equal(sectionsTree.props.className, 'kode-bots-list is-sections')
   assert.equal(findAll(sectionsTree, n => n.props?.className?.includes?.('kode-bot-row')).length, 2)
@@ -339,7 +335,7 @@ test('partner sidebar header layout toggle switches BotsNest between sections ca
   // Toggle to compact rail layout
   toggleBtn.props.onClick({ stopPropagation() {} })
   assert.equal(storage.get('kode.dsh.botsSidebarStyle'), 'rail')
-  assert.equal(headerPortal().children[1].props['aria-pressed'], true)
+  assert.equal(headerActions().children[0].props['aria-pressed'], true)
 
   const railTree = renderNest()
   assert.equal(railTree.props.className, 'kode-bots-list is-rail')
@@ -360,9 +356,9 @@ test('partner sidebar header layout toggle switches BotsNest between sections ca
   assert.equal(updates[0].action, 'mark_notifications_read')
 
   // Toggle back to sections
-  headerPortal().children[1].props.onClick({ stopPropagation() {} })
+  headerActions().children[0].props.onClick({ stopPropagation() {} })
   assert.equal(storage.get('kode.dsh.botsSidebarStyle'), 'sections')
-  assert.equal(headerPortal().children[1].props['aria-pressed'], false)
+  assert.equal(headerActions().children[0].props['aria-pressed'], false)
   assert.equal(renderNest().props.className, 'kode-bots-list is-sections')
 })
 

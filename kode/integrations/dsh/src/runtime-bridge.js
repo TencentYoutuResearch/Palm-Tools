@@ -1,3 +1,4 @@
+import { emptySessionActivity, foldSessionActivity, sessionActivityView } from './session-activity.js'
 import { archiveDshSession } from './session-archive.js'
 import { readSessionList } from './session-list-read.js'
 import { startupTrace } from './startup-trace.js'
@@ -31,7 +32,7 @@ export function permissionSnapshot(service, session, row) {
 
 const PREFIX = '/api/v1/messaging/runtime/'
 // v2 could certify histories without folding their session/title events.
-const HISTORY_PROJECTION_VERSION = 3
+const HISTORY_PROJECTION_VERSION = 4
 const PUBLISH_BATCH_MAX_BYTES = 2 * 1024 * 1024
 const PUBLISH_EVENT_MAX_BYTES = 1536 * 1024
 const PUBLISH_CHUNK_MAX_EVENTS = 128
@@ -332,6 +333,7 @@ export class RuntimeBridge {
         const preview = row.projections?.values?.kodeMessagePreview
         const dto = {
           ...this.projection(row, agent), preview: preview === undefined ? prior?.preview : preview, subagents: prior?.subagents ?? [],
+          ...(prior?.dsh_activity ? { dsh_activity: prior.dsh_activity } : {}),
           ...(previewOnly && { cold_stamp: item.getStampHash(), cold_cursor: prior.cold_cursor }),
         }
         firstSessions.push({ session_id: row.sessionId, dto, events: [] })
@@ -382,6 +384,7 @@ export class RuntimeBridge {
       // live snapshots that no longer extend the previous snapshot.
       const cursor = canIncrement ? prev.lastEvent?.seq ?? -1 : -1
       const scanEvents = canIncrement ? allEvents.slice(prev.count) : allEvents
+      const activity = scanEvents.reduce(foldSessionActivity, canIncrement ? prev.activity : emptySessionActivity())
       const observedTitle = lastSessionTitle(scanEvents)
       let lastSeq = null
       for (let i = scanEvents.length - 1; i >= 0; i--) {
@@ -428,6 +431,7 @@ export class RuntimeBridge {
         firstEvent: allEvents[0],
         lastEvent: allEvents.at(-1),
         segments,
+        activity,
         interactions,
         recovered,
         subagents,
@@ -442,7 +446,7 @@ export class RuntimeBridge {
         && subagents.every(sub => sub.status !== 'running')
       )
       const preview = row.projections?.values?.kodeMessagePreview
-      return { setupOnly: false, projected, subagents, effectiveCursor, settledCold, nextLiveState, observedTitle,
+      return { setupOnly: false, projected, subagents, activity, effectiveCursor, settledCold, nextLiveState, observedTitle,
         replayId: canIncrement ? undefined : randomUUID(),
         preview: preview === undefined ? (agent ? null : previewFromHistory(allEvents)) : preview,
       }
@@ -513,7 +517,7 @@ export class RuntimeBridge {
             this.coldRetries.delete(row.sessionId)
             if (legacyPreview) {
               const prior = this.known.get(row.sessionId)
-              prepared = { projected: [], subagents: prior.subagents ?? [], effectiveCursor: prior.cold_cursor,
+              prepared = { projected: [], subagents: prior.subagents ?? [], dshActivity: prior.dsh_activity, effectiveCursor: prior.cold_cursor,
                 settledCold: true, observedTitle: lastSessionTitle(observed.events), preview: previewFromHistory(observed.events) }
             } else prepared = prepareObserved(item, observed)
             noteEmptySessionCheck(controller, query, row, observed, prepared.observedTitle)
@@ -536,7 +540,7 @@ export class RuntimeBridge {
         // Keep large logs routable without writing a checkpoint for history
         // that has never been published. A later explicit open can replay it.
         const prior = this.known.get(row.sessionId), preview = row.projections?.values?.kodeMessagePreview
-        prepared = { projected: [], subagents: prior?.subagents ?? [],
+        prepared = { projected: [], subagents: prior?.subagents ?? [], dshActivity: prior?.dsh_activity,
           effectiveCursor: prior?.cold_cursor ?? null, settledCold: previewOnly,
           preview: preview === undefined ? prior?.preview : preview }
       }
@@ -557,7 +561,7 @@ export class RuntimeBridge {
         continue
       }
       this.setupOnlyStamps.delete(row.sessionId)
-      const { projected, subagents, effectiveCursor, settledCold, nextLiveState, replayId } = prepared
+      const { projected, subagents, activity, effectiveCursor, settledCold, nextLiveState, replayId } = prepared
       const questions = agent ? this.service('userQuestions')?.continued?.(agent) ?? [] : (row.projections?.values?.userQuestions?.questions?.active ?? []).filter(question => question.state === 'continued')
       const activeContinued = new Set()
       for (const question of questions) {
@@ -587,7 +591,8 @@ export class RuntimeBridge {
       const extra = [...(this.extra.get(row.sessionId) ?? [])]
       const committed = new Set(projected.filter(event => event.kind === 'message' && event.payload.streaming === false).map(event => event.payload.id))
       const publication = [...projected, ...extra.filter(event => !committed.has(event.payload.id))]
-      const baseDto = { ...this.projection(row, agent, prepared.observedTitle), preview: prepared.preview, subagents }
+      const dshActivity = activity ? sessionActivityView(activity) : prepared.dshActivity
+      const baseDto = { ...this.projection(row, agent, prepared.observedTitle), preview: prepared.preview, subagents, ...(dshActivity && { dsh_activity: dshActivity }) }
       const dto = {
         ...baseDto,
         ...(settledCold && sessionTitle(baseDto.title) && activeContinued.size === 0 ? { cold_stamp: getStampHash(), ...(effectiveCursor !== null ? { cold_cursor: effectiveCursor } : {}) } : {}),

@@ -202,8 +202,8 @@ export function installSessionCreator(ctx, backend, nodeId) {
       const policy = source?.ctx.get('sandboxPolicy')?.resolve({ session: source.session })
       const mode = input.permission ?? policy?.mode ?? 'workspace-write'
       if (!['read-only', 'workspace-write', 'danger-full-access'].includes(mode)) throw new Error('Unknown permission mode')
-      if (mode === 'danger-full-access' && policy?.mode !== 'danger-full-access') throw new Error('New sessions cannot escalate the caller permission')
-      if (policy?.mode === 'read-only' && mode !== 'read-only') throw new Error('New sessions cannot escalate the caller permission')
+      if (source && mode === 'danger-full-access' && policy?.mode !== 'danger-full-access') throw new Error('New sessions cannot escalate the caller permission')
+      if (source && policy?.mode === 'read-only' && mode !== 'read-only') throw new Error('New sessions cannot escalate the caller permission')
       const provider = profileRoute(profile.id)
       if (record.role || effortRequest || runtime.profiles.authorityNodeId) await requireProfileExecutable(profile, workspace.path)
       const requestedModel = record.role?.model ?? modelRequest

@@ -13,26 +13,33 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1985 / 1985 | 100.0% |
-| en | English | 1985 / 1985 | 100.0% |
-| ja | 日本語 | 1916 / 1985 | 96.5% |
-| es | Español | 1908 / 1985 | 96.1% |
-| fr | Français | 1908 / 1985 | 96.1% |
-| de | Deutsch | 1908 / 1985 | 96.1% |
-| ru | Русский | 1908 / 1985 | 96.1% |
-| pt | Português (Brasil) | 1908 / 1985 | 96.1% |
+| zh | 中文 | 2004 / 2004 | 100.0% |
+| en | English | 2004 / 2004 | 100.0% |
+| ja | 日本語 | 1923 / 2004 | 96.0% |
+| es | Español | 1915 / 2004 | 95.6% |
+| fr | Français | 1915 / 2004 | 95.6% |
+| de | Deutsch | 1915 / 2004 | 95.6% |
+| ru | Русский | 1915 / 2004 | 95.6% |
+| pt | Português (Brasil) | 1915 / 2004 | 95.6% |
 
-源文案 1985 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2004 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 添加路径 | Add path | パスを追加 | Añadir ruta | Ajouter le chemin | Pfad hinzufügen | Добавить путь | Adicionar caminho |
+| 输入路径 | Enter path | パスを入力 | Introducir ruta | Saisir un chemin | Pfad eingeben | Ввести путь | Digitar caminho |
 | 手动输入路径 | Enter a path manually | パスを手入力 | Introducir ruta manualmente | Saisir un chemin manuellement | Pfad manuell eingeben | Ввести путь вручную | Digitar caminho manualmente |
 | 请输入工作区路径 | Enter a workspace path | ワークスペースのパスを入力してください | Introduce la ruta del espacio de trabajo | Saisissez le chemin de l’espace de travail | Gib einen Arbeitsbereichspfad ein | Введите путь к рабочему пространству | Digite o caminho do espaço de trabalho |
 | 此工作区已关联 | This workspace is already linked | このワークスペースは関連付け済みです | Este espacio de trabajo ya está vinculado | Cet espace de travail est déjà associé | Dieser Arbeitsbereich ist bereits verknüpft | Это рабочее пространство уже привязано | Este espaço de trabalho já está vinculado |
 | 无法打开该文件夹，请检查路径和访问权限。 | Could not open this folder. Check the path and access permissions. | フォルダーを開けません。パスとアクセス権限を確認してください。 | No se pudo abrir la carpeta. Comprueba la ruta y los permisos. | Impossible d’ouvrir ce dossier. Vérifiez le chemin et les droits d’accès. | Der Ordner konnte nicht geöffnet werden. Prüfe den Pfad und die Zugriffsrechte. | Не удалось открыть папку. Проверьте путь и права доступа. | Não foi possível abrir a pasta. Verifique o caminho e as permissões de acesso. |
+| 工作区排序 | Workspace sorting | ワークスペースの並び順 | Orden de espacios de trabajo | Tri des espaces de travail | Arbeitsbereiche sortieren | Сортировка рабочих областей | Ordenação dos espaços de trabalho |
+| 按名称 | By name | 名前順 | Por nombre | Par nom | Nach Name | По имени | Por nome |
+| 最近活跃 | Recently active | 最近のアクティビティ順 | Actividad reciente | Activité récente | Zuletzt aktiv | Недавняя активность | Atividade recente |
+| 已关联 ({n}) | Associated ({n}) | 関連付け済み ({n}) | Asociados ({n}) | Associés ({n}) | Verknüpft ({n}) | Связанные ({n}) | Associados ({n}) |
+| 可添加项目 ({n}) | Available projects ({n}) | 追加できるプロジェクト ({n}) | Proyectos disponibles ({n}) | Projets disponibles ({n}) | Verfügbare Projekte ({n}) | Доступные проекты ({n}) | Projetos disponíveis ({n}) |
+| 目录不存在 | Directory missing | ディレクトリが存在しません | Carpeta inexistente | Dossier introuvable | Ordner fehlt | Папка не существует | Pasta inexistente |
 | 按名称或路径筛选工作区 | Filter workspaces by name or path | 名前またはパスで絞り込む | Filtrar por nombre o ruta | Filtrer par nom ou chemin | Nach Name oder Pfad filtern | Фильтр по имени или пути | Filtrar por nome ou caminho |
 | 清除 | Clear | クリア | Borrar | Effacer | Leeren | Очистить | Limpar |
 | 已选 {n}/{limit} | Selected {n}/{limit} | {n}/{limit} 件選択済み | {n}/{limit} seleccionados | {n}/{limit} sélectionnés | {n}/{limit} ausgewählt | Выбрано {n}/{limit} | {n}/{limit} selecionados |
@@ -2013,3 +2020,15 @@
 | Kode 账号管理 | Manage Kode Account | — | — | — | — | — | — |
 | Agent 与委派 | Agents and Delegation | — | — | — | — | — | — |
 | 主机、Worktree 与体验 | Hosts, Worktrees, and Experience | — | — | — | — | — | — |
+| 切换为卡片列表视图 | Switch to card list view | — | — | — | — | — | — |
+| 切换为紧凑头像视图 | Switch to compact avatar view | — | — | — | — | — | — |
+| 侧边栏布局 | Sidebar Layout | — | — | — | — | — | — |
+| 控制侧边栏一级区块的展示方式，与侧边栏标题栏操作实时同步。 | Control how top-level sidebar sections are shown, synced in real time with sidebar header actions. | — | — | — | — | — | — |
+| 在侧边栏展开工作区 | Expand workspaces in sidebar | — | — | — | — | — | — |
+| 关闭后原地折叠工作区列表，仅保留标题栏；可在侧边栏「工作区」标题栏右侧或此处随时展开。 | When turned off, collapses the workspace list in place and keeps its header. Use the toggle on the right of the Workspaces header or here to expand at any time. | — | — | — | — | — | — |
+| 折叠伙伴 | Collapse partners | — | — | — | — | — | — |
+| 展开伙伴 | Expand partners | — | — | — | — | — | — |
+| 折叠工作区 | Collapse workspaces | — | — | — | — | — | — |
+| 展开工作区 | Expand workspaces | — | — | — | — | — | — |
+| 无法在外部浏览器打开该 HTML 文件（HTTP {status}）。 | Could not open this HTML file in an external browser (HTTP {status}). | — | — | — | — | — | — |
+| 无法在外部浏览器打开该 HTML 文件，请检查连接后重试。 | Could not open this HTML file in an external browser. Check your connection and try again. | — | — | — | — | — | — |

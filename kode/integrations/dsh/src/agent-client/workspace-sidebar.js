@@ -982,15 +982,45 @@
       ...decorated.foldedChildren.map(row => ({ parent: row.parent_session_id, child: row.id })),
       ...(ownsNativeCatalog ? linkedSessions.filter(link => !link.archived) : []),
     ]
-    const waitingForTree = !firstPaint && props.wide !== false
-    return h('div', { className: 'kode-unified-workspaces', 'aria-busy': busy || waitingForTree, 'data-kode-tree-pending': waitingForTree || undefined, ref: treeRoot },
-      waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
-      h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
+    const wide = props.wide !== false
+    const workspacesHidden = useSidebarWorkspacesHidden()
+    const sectionScroller = typeof props.useSectionScroller === 'function' ? props.useSectionScroller() : null
+    const noopSectionScroller = React.useMemo(() => ({ bindScrollerRef() {} }), [])
+    const noopUseSectionScroller = React.useCallback(() => noopSectionScroller, [noopSectionScroller])
+    const nativeUseSectionScroller = typeof props.useSectionScroller === 'function'
+      ? (wide && workspacesHidden ? noopUseSectionScroller : props.useSectionScroller)
+      : props.useSectionScroller
+    const openPartnerSession = id => (typeof openBotChat === 'function' ? openBotChat(id) : open(id))
+    const waitingForTree = !workspacesHidden && !firstPaint && wide
+    return h('div', {
+      className: 'kode-unified-workspaces',
+      'aria-busy': busy || waitingForTree,
+      'data-kode-tree-pending': waitingForTree || undefined,
+      'data-workspaces-hidden': workspacesHidden ? 'true' : undefined,
+      'data-sidebar-rail': wide ? undefined : 'true',
+      ref: treeRoot,
+    },
+      typeof BotsSidebarSection === 'function' && h(BotsSidebarSection, {
+        wide,
+        openSession: openPartnerSession,
+        expandSidebar: props.expandSidebar,
+        workspacesHidden: wide && workspacesHidden,
+        bindScrollerRef: wide && workspacesHidden ? sectionScroller?.bindScrollerRef : undefined,
+      }),
+      !workspacesHidden && waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
+      !workspacesHidden && h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
         archivedSessionIds: lifecycleWorkspaces.archivedSessionIds, links: parentChildLinks, foldedChildParents }),
+      h(WorkspaceHeaderCollapseControl, {
+        root: treeRoot,
+        wide,
+        collapsed: workspacesHidden,
+        onToggle: () => setSidebarWorkspacesHidden(!sidebarWorkspacesHiddenStore.getSnapshot()),
+        onExpand: () => setSidebarWorkspacesHidden(false),
+      }),
       h('style', null, remoteCss + savedCss + foldedCss),
       notice && h(Toast, { key: notice.id, text: notice.text, icon: notice.warning ? h(IconWarningOutlineRegular) : undefined,
         onDone: () => setNotice(current => current?.id === notice.id ? null : current) }),
-      h(native, { ...props, actions: workspaceActions, useSessions: selector => selector(decorated.sessions), useWorkspaces: selector => selector(lifecycleWorkspaces), open, renderSlot, requestSessionRename: requestRename,
+      h(native, { ...props, useSectionScroller: nativeUseSectionScroller, actions: workspaceActions, useSessions: selector => selector(decorated.sessions), useWorkspaces: selector => selector(lifecycleWorkspaces), open, renderSlot, requestSessionRename: requestRename,
         startSession: (id, options) => {
           const route = merged.routes.get(id)
           if (route?.placeholder) return void navigate(route.hostId, { create: true })
@@ -1031,6 +1061,99 @@
         (nativePage.next || nativePage.error) && h(Button, { variant: 'outline', disabled: busy || nativePage.loading, onClick: () => void loadNativePage(resumeTarget, nativePage.next) }, nativePage.error ? '重试读取' : '加载更多会话'),
         h(Failure, { text: error })),
     )
+  }
+  function WorkspaceHeaderCollapseControl({ root, wide, collapsed, onToggle, onExpand }) {
+    const [mount, setMount] = useState(null)
+    const collapsedRef = React.useRef(collapsed)
+    collapsedRef.current = collapsed
+    const onExpandRef = React.useRef(onExpand)
+    onExpandRef.current = onExpand
+    useEffect(() => {
+      if (!wide) { setMount(null); return }
+      const scope = root?.current
+      if (!scope || typeof scope.querySelector !== 'function') { setMount(null); return }
+      let frame, scheduled = false, disposed = false, boundHeader = null, wasSearchExpanded = false
+      const readSearchExpanded = header => Boolean(
+        header?.querySelector?.('[class*="searchExpanded"],[class*="sectionLabelHidden"],[class*="searchButton"][aria-expanded="true"]'),
+      )
+      const elementOf = node => (node?.nodeType === 1 ? node : node?.parentElement)
+      const onHeaderClick = event => {
+        if (!collapsedRef.current) return
+        if (elementOf(event.target)?.closest?.('[class*="searchSlot"]')) onExpandRef.current?.()
+      }
+      const onHeaderFocusIn = event => {
+        if (!collapsedRef.current) return
+        if (elementOf(event.target)?.closest?.('[class*="searchInput"],[class*="searchExpanded"]')) onExpandRef.current?.()
+      }
+      const detachHeader = () => {
+        if (!boundHeader) return
+        boundHeader.removeEventListener?.('click', onHeaderClick, true)
+        boundHeader.removeEventListener?.('focusin', onHeaderFocusIn)
+        boundHeader = null
+      }
+      const locate = () => {
+        frame = undefined
+        scheduled = false
+        if (disposed) return
+        const header = scope.querySelector('[data-sidebar-workspace-header]')
+        if (!header) {
+          detachHeader()
+          wasSearchExpanded = false
+          setMount(null)
+          return
+        }
+        if (header !== boundHeader) {
+          detachHeader()
+          boundHeader = header
+          wasSearchExpanded = readSearchExpanded(header)
+          header.addEventListener?.('click', onHeaderClick, true)
+          header.addEventListener?.('focusin', onHeaderFocusIn)
+        }
+        const searchExpanded = readSearchExpanded(header)
+        if (searchExpanded && !wasSearchExpanded && collapsedRef.current) onExpandRef.current?.()
+        wasSearchExpanded = searchExpanded
+        const next = header.querySelector?.('[class*="headerActions"]') ?? header
+        setMount(previous => previous === next ? previous : next)
+      }
+      locate()
+      if (typeof MutationObserver === 'undefined') {
+        return () => { disposed = true; detachHeader() }
+      }
+      const observer = new MutationObserver(records => {
+        if (records.every(record => Boolean(elementOf(record.target)?.closest?.('.kode-ws-collapse-btn')))) return
+        if (!scheduled) {
+          scheduled = true
+          frame = requestAnimationFrame(locate)
+          if (!scheduled) frame = undefined
+        }
+      })
+      observer.observe(scope, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['data-sidebar-workspace-header', 'class', 'aria-expanded'],
+      })
+      return () => {
+        disposed = true
+        observer.disconnect()
+        if (frame !== undefined) cancelAnimationFrame(frame)
+        detachHeader()
+      }
+    }, [root, wide])
+    if (!wide || !mount) return null
+    const label = collapsed ? kodeT('展开工作区') : kodeT('折叠工作区')
+    const button = h('button', {
+      type: 'button',
+      className: 'kode-ws-collapse-btn',
+      title: label,
+      'aria-label': label,
+      'aria-expanded': !collapsed,
+      onClick: event => { event.stopPropagation(); onToggle?.() },
+    }, h('span', { className: 'kode-ws-section-chevron', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 15 })))
+    const content = typeof Tooltip === 'function'
+      ? h(Tooltip, { label, side: 'bottom', delayMs: 500, portal: true }, button)
+      : button
+    return createPortal(content, mount, 'kode-ws-collapse')
   }
   function WorkspaceArrival({ uiWorkspace, workspaces, sessions, layout }) {
     const workspacePhase = useSyncExternalStore(React.useCallback(fn => workspaces.list.subscribe(fn), [workspaces]), () => workspaces.list.getSnapshot().phase)

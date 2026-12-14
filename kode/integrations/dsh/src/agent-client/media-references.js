@@ -1,16 +1,42 @@
   function NativeMediaReference({ node, raw, sessionId, interactive, usePathPresence, resolveFilePath, kind }) {
-    const presence = usePathPresence(node.data.path)
-    if (presence !== 'present') return h(UserTextRun, { text: raw })
+    const authored = node.data.path
     const host = transport?.current ?? 'local'
-    const cwd = mediaSessionDirectory(sessionId)
-    const path = resolveFilePath?.(node.data.path) ?? workspaceReferencePath(cwd, node.data.path)
-    const file = { path, sessionId, host, kind }
-    const open = () => openConversationPreview(file)
+    const local = host === 'local' && sessionId != null && sessionId !== ''
+    const presence = usePathPresence(authored)
+    const [resolved, setResolved] = useState(null)
+    useEffect(() => {
+      if (!local) return
+      let active = true
+      void probeMediaReference({ host, sessionId, path: authored }).then(info => {
+        if (active && info?.absolutePath) setResolved({ sessionId, authored, info })
+      })
+      return () => { active = false }
+    }, [host, sessionId, authored, local])
+    const info = resolved?.sessionId === sessionId && resolved?.authored === authored ? resolved.info : null
+    if (local ? !info : presence !== 'present') return h(UserTextRun, { text: raw })
+    const path = local ? info.absolutePath : resolveFilePath?.(authored) ?? workspaceReferencePath(mediaSessionDirectory(sessionId), authored)
+    const file = { path, sessionId, host, kind: local ? info.kind : kind }
+    const open = () => {
+      if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(file)) return
+      return openConversationPreview(file)
+    }
     return h(ReferenceChip, {
-      appearance: kind === 'directory' ? 'folder' : 'file', label: node.data.label, title: raw,
+      appearance: file.kind === 'directory' ? 'folder' : 'file', label: node.data.label, title: raw,
       contextMenuProps: interactive ? remoteMediaTrigger(file, open) : undefined,
       onActivate: interactive ? open : undefined,
     })
+  }
+
+  function NativeFileReference({ native, ...props }) {
+    const { openFile, resolveFilePath, sessionId } = props
+    const wrappedOpenFile = useCallback(path => {
+      const host = transport?.current ?? 'local'
+      const resolved = resolveFilePath?.(path) ?? workspaceReferencePath(mediaSessionDirectory(sessionId), path)
+      if (typeof maybeOpenLocalHtmlExternally === 'function'
+        && maybeOpenLocalHtmlExternally({ path: resolved, sessionId, host, kind: 'file' })) return
+      return openFile?.(path)
+    }, [openFile, resolveFilePath, sessionId])
+    return h(native, { ...props, openFile: openFile ? wrappedOpenFile : openFile })
   }
 
   function workspaceReferencePath(cwd, path) {
@@ -31,10 +57,10 @@
         const url = new URL(value)
         if (url.hostname && url.hostname !== 'localhost') return value
         const path = decodeURIComponent(url.pathname)
-        return /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path
+        return /^\/[A-Za-z]:[/\\]/.test(path) ? path.slice(1) : path
       } catch { return value }
     }
-    return value.replace(/^(?:\.[\\/])+/, '').replace(/[\\/]+$/, '') || value
+    return value.replace(/^\/([A-Za-z]:[/\\])/, '$1').replace(/^(?:\.[\\/])+/, '').replace(/[\\/]+$/, '') || value
   }
 
   function registeredMediaPath(value, workspaces) {
@@ -83,7 +109,7 @@
   function useMediaWorkspaceCatalog(sessionId, cwd, host, device) {
     const roster = useBotsData()
     const links = useLinkedSessions()
-    if (device || host !== 'local') return { workspaces: [], restricted: false }
+    if (device || host !== 'local') return { workspaces: [], partner: false }
     const registry = avatarContext?.get?.('workspaces')?.list?.getSnapshot()?.items ?? []
     const sessions = avatarContext?.sessions?.list.getSnapshot()?.byId ?? {}
     const seen = new Set()
@@ -97,11 +123,11 @@
         ?? roster?.bots?.find(bot => directory && bot.home && (directory === bot.home || directory.startsWith(bot.home + '/')))
       if (bot) {
         const paths = [...new Set([cwd, bot.default_cwd, ...(bot.workspaces ?? [])].filter(Boolean))]
-        return { restricted: true, workspaces: paths.map(path => registry.find(row => row.path === path) ?? { path }) }
+        return { partner: true, workspaces: paths.map(path => registry.find(row => row.path === path) ?? { path }) }
       }
       id = String(row?.parentSessionId ?? links.find(link => String(link.child) === id)?.parent ?? '')
     }
-    return { workspaces: registry, restricted: false }
+    return { workspaces: registry, partner: false }
   }
 
   function useMediaReferences({ texts, host, sessionId, device, cwd, resolveFilePath, produced, streaming }) {
@@ -112,10 +138,10 @@
     const pattern = /(?<!`)`([^`\n]{1,240})`(?!`)|!?\[[^\]\n]*\]\(([^()\s]{1,240})\)/g
     const producedKey = JSON.stringify(produced ? [...textKey.matchAll(pattern)].map(match =>
       produced.resolve(normalizeMediaReference((match[1] ?? match[2]).trim()))?.title ?? null) : [])
-    const { workspaces, restricted } = useMediaWorkspaceCatalog(sessionId, cwd, host, device)
+    const { workspaces, partner } = useMediaWorkspaceCatalog(sessionId, cwd, host, device)
     const workspaceKey = JSON.stringify(workspaces.map(({ name, title, path }) => ({ name: title ?? name, path })))
     const deviceId = device?.device_id
-    const inputKey = JSON.stringify([textKey, host, sessionId, deviceId, cwd, streaming, workspaceKey, producedKey, restricted])
+    const inputKey = JSON.stringify([textKey, host, sessionId, deviceId, cwd, streaming, workspaceKey, producedKey, partner])
     useEffect(() => {
       if (streaming) return
       const controller = new AbortController()
@@ -137,7 +163,7 @@
           }
           if (candidates.size >= 32) break
         }
-        if (restricted) {
+        if (partner) {
           for (const name of bare) {
             if (candidates.size >= 32) break
             candidates.add(name)
@@ -153,10 +179,9 @@
         const refs = await Promise.all([...candidates].map(async value => {
           const authoredPath = produced?.resolve(value)?.title ?? value
           const file = { host, node: device, sessionId, path: value === rootName ? cwd : registeredMediaPath(authoredPath, workspaces) ?? (/^~[\\/]/.test(authoredPath) ? authoredPath : resolveFilePath?.(authoredPath) ?? workspaceReferencePath(cwd, authoredPath)) }
-          const paths = [file.path]
-          if (restricted && !/^(?:[~/]|[A-Za-z]:)/.test(authoredPath) && !registeredMediaPath(authoredPath, workspaces)) {
-            paths.push(...workspaces.map(row => workspaceReferencePath(row.path, authoredPath)))
-          }
+          // Only the Host has the complete, ordered local search roots.
+          const paths = partner ? [authoredPath, registeredMediaPath(authoredPath, workspaces)].filter(Boolean)
+            : !device && host === 'local' ? [authoredPath, file.path] : [file.path]
           for (const path of new Set(paths)) {
             const info = await probeMediaReference({ ...file, path })
             if (info) return [value, { ...file, path: info.absolutePath ?? path, kind: info.kind }]
@@ -165,24 +190,31 @@
         }))
         if (!controller.signal.aborted) {
           const files = new Map(refs.filter(([, file]) => file))
-          files.restricted = restricted
+          files.partner = partner
           setProbed({ inputKey, refs: files })
         }
       }, 120)
       return () => { clearTimeout(timer); controller.abort() }
-    }, [inputKey, textKey, host, sessionId, cwd, streaming, workspaceKey, producedKey, restricted])
+    }, [inputKey, textKey, host, sessionId, cwd, streaming, workspaceKey, producedKey, partner])
     return !streaming && probed?.inputKey === inputKey ? probed.refs : null
   }
 
   function RemoteMediaMarkdown({ text, streaming = false, file, preview, addReference }) {
+    const delegate = typeof useMarkdownDelegate === 'function' ? useMarkdownDelegate() : undefined
+    const normalizedText = useMemo(() => typeof text === 'string' && typeof localMarkdownFileLinks === 'function'
+      ? localMarkdownFileLinks(text) : text, [text])
     const texts = useMemo(() => [text], [text])
     const resolveFilePath = useCallback(path => path, [])
-    const refs = useMediaReferences({ texts, host: file.host, sessionId: file.sessionId, device: file.node, resolveFilePath, streaming })
+    const refs = useMediaReferences({ texts, host: file.host, sessionId: file.sessionId, cwd: file.cwd ?? mediaSessionDirectory(file.sessionId), device: file.node, resolveFilePath, streaming })
     const fileMentions = useMemo(() => refs && { resolve(value) {
       const child = refs.get(normalizeMediaReference(value))
       if (!child) return undefined
-      const open = () => preview(child)
-      return { label: value, title: child.path, open, contextMenuProps: remoteMediaTrigger(child, open, addReference) }
+      const openPreview = () => preview(child)
+      const open = () => {
+        if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(child)) return
+        openPreview()
+      }
+      return { label: value, title: child.path, open, contextMenuProps: remoteMediaTrigger(child, openPreview, addReference) }
     } }, [refs, preview, addReference])
     const fileImages = {
       resolve(path) {
@@ -200,13 +232,24 @@
       },
     }
     return h(MarkdownDelegateProvider, {
-      openFile: path => { const child = refs?.get(normalizeMediaReference(path)); if (child) preview(child) },
+      ...delegate,
+      openFile: (path, options) => {
+        const child = refs?.get(normalizeMediaReference(path))
+        if (child) {
+          if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(child)) return
+          return preview(child)
+        }
+        const htmlPath = typeof normalizeLocalHtmlPath === 'function' ? normalizeLocalHtmlPath(path) : null
+        if (htmlPath && typeof maybeOpenLocalHtmlExternally === 'function'
+          && maybeOpenLocalHtmlExternally({ ...file, path: htmlPath })) return
+        return delegate?.openFile?.(path, options)
+      },
       getTriggerProps: ({ path }) => {
         const child = refs?.get(normalizeMediaReference(path))
         return child ? remoteMediaTrigger(child, () => preview(child), addReference) : undefined
       },
       fileImages,
-    }, h(MarkdownText, { text, streaming, labels: markdownLabels, fileMentions: fileMentions ?? undefined }))
+    }, h(MarkdownText, { text: normalizedText, streaming, labels: markdownLabels, fileMentions: fileMentions ?? undefined }))
   }
 
   function remoteMediaTrigger(file, open, addReference) {
@@ -256,23 +299,37 @@
       : undefined, [isTail, turn, finalNode, openFile, fileMentions])
     const probed = useMediaReferences({ texts, host, sessionId, cwd, resolveFilePath, produced,
       streaming: node.data.status !== 'settled' || turn?.status !== 'closed' })
+    const previewFile = path => {
+      const normalized = normalizeMediaReference(path)
+      const file = probed?.get(normalized) ?? [...(probed?.values() ?? [])].find(row => row.path === normalized)
+      return file && { ...file, host, sessionId }
+    }
     const trigger = file => remoteMediaTrigger(file, () => openConversationPreview(file))
     const mentions = (owner, triggers) => {
       const existingMentions = isTail ? fileMentions?.(owner, triggers) : undefined
       return { resolve(value) {
         const existing = existingMentions?.resolve(value)
-        const file = probed?.get(normalizeMediaReference(value))
-        if (existing && !file && !probed?.restricted) {
+        const file = previewFile(value)
+        if (existing && !file && !probed?.partner) {
+          const targetFile = { host, sessionId, kind: 'file', path: resolvePath(existing.title || value) }
+          const open = () => {
+            if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(targetFile)) return
+            return existing.open?.()
+          }
           const contextMenuProps = existing.contextMenuProps
           const fallback = contextMenuProps?.onContextMenu ? contextMenuProps : {
             ...contextMenuProps,
-            ...remoteMediaTrigger({ host, sessionId, kind: 'file', path: resolvePath(existing.title || value) }, existing.open),
+            ...remoteMediaTrigger(targetFile, existing.open),
           }
-          return { ...existing, contextMenuProps: { ...fallback, 'data-kode-kind': 'file' } }
+          return { ...existing, open, contextMenuProps: { ...fallback, 'data-kode-kind': 'file' } }
         }
         if (!file) return undefined
         return { label: existing?.label ?? value, title: file.path,
-          open: () => openConversationPreview(file), contextMenuProps: trigger(file) }
+          open: () => {
+            if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(file)) return
+            openConversationPreview(file)
+          },
+          contextMenuProps: trigger(file) }
       } }
     }
 
@@ -292,12 +349,18 @@
     return h(MarkdownDelegateProvider, {
       ...delegate,
       openFile: (path, options) => {
-        const file = probed?.get(normalizeMediaReference(path))
-        if (file) return openConversationPreview(file)
+        const file = previewFile(path)
+        if (file) {
+          if (typeof maybeOpenLocalHtmlExternally === 'function' && maybeOpenLocalHtmlExternally(file)) return
+          return openConversationPreview(file)
+        }
+        const htmlPath = typeof normalizeLocalHtmlPath === 'function' ? normalizeLocalHtmlPath(path) : null
+        if (htmlPath && typeof maybeOpenLocalHtmlExternally === 'function'
+          && maybeOpenLocalHtmlExternally({ path: resolvePath(htmlPath), host, sessionId })) return
         return (delegate.openFile ?? openFile)?.(path, options)
       },
       getTriggerProps: target => {
-        const file = target.path && probed?.get(normalizeMediaReference(target.path))
+        const file = target.path && previewFile(target.path)
         if (file) return trigger(file)
         const existing = delegate.getTriggerProps?.(target)
         if (existing) return existing
@@ -409,14 +472,33 @@
   async function readWorkspaceText(file, signal, limit = 4 * 1024 * 1024) {
     const response = await fetchHost(workspaceFileUrl(file, 'download'), { signal }, file.host)
     const header = response.headers.get('content-length')
-    const length = Number(header)
-    if (!response.ok || header == null || !Number.isSafeInteger(length) || length < 0 || length > limit) {
-      await response.body?.cancel()
-      throw new Error(kodeT('无法加载此文件，请检查文件路径和格式。'))
+    const unavailable = () => new Error(kodeT('无法加载此文件，请检查文件路径和格式。'))
+    if (!response.ok || (/^\d+$/.test(header ?? '') && Number(header) > limit)) {
+      await response.body?.cancel().catch(() => {})
+      throw unavailable()
     }
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(await response.arrayBuffer())
-    if (text.includes('\0')) throw new Error(kodeT('无法加载此文件，请检查文件路径和格式。'))
-    return text
+    const reader = response.body?.getReader()
+    if (!reader) return ''
+    const decoder = new TextDecoder('utf-8', { fatal: true })
+    let text = '', bytes = 0
+    try {
+      for (;;) {
+        signal?.throwIfAborted()
+        const { value, done } = await reader.read()
+        if (done) break
+        bytes += value.byteLength
+        if (bytes > limit) throw unavailable()
+        text += decoder.decode(value, { stream: true })
+      }
+      text += decoder.decode()
+      if (text.includes('\0')) throw unavailable()
+      return text
+    } catch (error) {
+      await reader.cancel().catch(() => {})
+      throw error
+    } finally {
+      reader.releaseLock()
+    }
   }
 
   function mediaMention(file) {

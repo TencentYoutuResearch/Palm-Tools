@@ -395,18 +395,27 @@ test('SessionStatusAvatars keeps parent row avatar delegating while workspace do
   assert.equal(priorityDots[0].props['aria-label'], '1 个会话等待审核 · 1 个会话已完成')
 })
 
-test('LocalBotsNavTrailing shows aggregate blue > violet activity dot when collapsed or in narrow rail without numeric badges', () => {
+test('BotsSidebarSection shows aggregate blue > violet activity dot when collapsed without numeric badges', () => {
   const storage = new Map([['kode.dsh.botsCollapsed', '1']])
   let bots = [{ id: 'b1', name: '小奏', main_session_id: 'm1', sessions: [{ id: 'm1' }, { id: 'c1' }] }]
   let statuses = new Map([['m1', { running: false }], ['c1', { running: true }]])
   let watches = { runs: [] }
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (Array.isArray(node)) { for (const c of node) findAll(c, pred, out); return out }
+    if (pred(node)) out.push(node)
+    for (const c of node.children ?? []) findAll(c, pred, out)
+    return out
+  }
   const scope = {
     kodeT, h,
+    IconChevronDownOutlineRegular: 'chevron',
     IconPlusOutlineRegular: 'plus',
     BotsNest: 'roster',
+    BotAvatar: 'avatar',
+    companionIcon: () => 'heart',
     pendingBadges: { approval: { label: '待确认', title: '待确认' } },
     PendingBadge: 'pending',
-    createPortal: (child, target) => ({ child, target, children: [] }),
     useSyncExternalStore: (_, read) => read(),
     useBots: () => ({ data: { bots } }),
     useWatches: () => ({ data: watches }),
@@ -415,23 +424,15 @@ test('LocalBotsNavTrailing shows aggregate blue > violet activity dot when colla
       get: name => name === 'uiSession' ? { sessionStatus: { subscribe: () => () => {}, getSnapshot: () => statuses } } : undefined,
       sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
     },
-    useRef: () => ({ current: null }),
-    useState: init => [init, () => {}],
-    useEffect: () => {},
     localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v) },
   }
   vm.runInNewContext(between('  const BOTS_COLLAPSED_KEY', '  function botBannerStyle('), scope)
 
-  // Narrow rail (!wide) with 1 delegating partner and no unread/pending -> violet double-core dot.
-  const railDelegating = scope.LocalBotsNavTrailing({ wide: false })
-  assert.equal(railDelegating?.props?.className, 'kode-bots-activity-dot')
-  assert.equal(railDelegating?.props?.['data-status'], 'delegating')
-  assert.equal(railDelegating?.props?.title, '1 位伙伴委派中')
-
-  // Wide collapsed group header shows the same delegating dot.
-  const wideCollapsed = scope.LocalBotsNavTrailing({ wide: true })
-  const headerDot = wideCollapsed.children.find(n => n?.props?.className === 'kode-bots-activity-dot')
+  // Wide collapsed group header shows the violet double-core delegating dot.
+  const wideCollapsed = scope.BotsSidebarSection({ wide: true })
+  const headerDot = findAll(wideCollapsed, n => n?.props?.className === 'kode-bots-activity-dot')[0]
   assert.equal(headerDot?.props?.['data-status'], 'delegating')
+  assert.equal(headerDot?.props?.title, '1 位伙伴委派中')
 
   // Adding an ongoing partner promotes the dot to blue (ongoing > delegating).
   bots = [
@@ -439,14 +440,17 @@ test('LocalBotsNavTrailing shows aggregate blue > violet activity dot when colla
     { id: 'b2', name: '菲伦', main_session_id: 'm2', sessions: [{ id: 'm2' }] },
   ]
   statuses = new Map([['m1', { running: false }], ['c1', { running: true }], ['m2', { running: true }]])
-  const railMixed = scope.LocalBotsNavTrailing({ wide: false })
-  assert.equal(railMixed?.props?.['data-status'], 'ongoing')
-  assert.equal(railMixed?.props?.title, '1 位伙伴进行中 · 1 位伙伴委派中')
+  const wideMixed = scope.BotsSidebarSection({ wide: true })
+  const mixedDot = findAll(wideMixed, n => n?.props?.className === 'kode-bots-activity-dot')[0]
+  assert.equal(mixedDot?.props?.['data-status'], 'ongoing')
+  assert.equal(mixedDot?.props?.title, '1 位伙伴进行中 · 1 位伙伴委派中')
 
   // Numeric unread badge takes precedence over activity dot (no conflict).
   bots = [{ ...bots[0], notification_unread: 3 }, bots[1]]
-  const railBadge = scope.LocalBotsNavTrailing({ wide: false })
-  assert.equal(railBadge?.props?.className, 'kode-bot-badge')
+  const wideBadge = scope.BotsSidebarSection({ wide: true })
+  assert.equal(findAll(wideBadge, n => n?.props?.className === 'kode-bots-activity-dot').length, 0)
+  const badge = findAll(wideBadge, n => n?.props?.className === 'kode-bot-badge')[0]
+  assert.equal(badge?.children?.[0], '3')
 })
 
 test('Scheme B violet double-core dot styles stay on partner sidebar and usage-island while workspace status omits delegating', () => {
@@ -489,6 +493,8 @@ test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background p
       return state[idx] ??= { current: initial }
     },
     useWatches: () => ({}),
+    useAvatarLibrary: () => ({ avatars: [], loaded: true }),
+    botBannerStyle: (_lib, bot) => (bot?.banner === 'preset:aurora' ? { kind: 'gradient', css: 'linear-gradient(120deg, #111, #222)' } : null),
     botsCall: async () => ({}),
     storedBotFields: bot => bot,
     normalizeBotSettingsTab: tab => tab,
@@ -499,26 +505,130 @@ test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background p
     BotsKanbanBoard: 'BotsKanbanBoard', BotWatches: 'BotWatches',
     BotAvatar: 'BotAvatar', Failure: 'Failure', BOT_CEILINGS: [],
   }
-  vm.runInNewContext(between('  const BOT_OUTBOUND', '  // Where bots without'), scope)
+  vm.runInNewContext(between('  function sortedBotWorkspaces', '  function storedBotFields') +
+    between('  const BOT_OUTBOUND', '  // Where bots without'), scope)
   for (const tab of ['identity', 'appearance', 'runtime', 'connectors', 'automation', 'skills']) {
     state.length = 0
     cursor = 0
     const root = scope.BotSettingsPage({
-      bot: { id: 'b1', name: '小奏', backend_key: 'claude' },
+      bot: { id: 'b1', name: '小奏', backend_key: 'claude', banner: 'preset:aurora' },
       data: { agents: [], workspaces: [], tone_presets: [] },
       initialTab: tab,
     })
     assert.equal(root.props.className, 'kode-settings-page kode-agent-settings kode-bot-settings', `tab ${tab} uses unified width class`)
+    const header = root.children[0]
+    assert.match(header.props.className, /\bhas-banner\b.*\bis-gradient\b/, 'topbar renders partner banner directly')
+    assert.ok(header.props.style?.['--kode-bot-banner-bg'], 'topbar receives banner css variable')
   }
 
-  // 2. Background preview removes outer 16/9 height bloat and caps frame + media at min(240px, 28vh).
+  // 2. Background preview keeps full natural aspect height without 16/9 crop or 240px clamp.
   assert.doesNotMatch(styles, /\.kode-bot-appearance-inline \.kode-avatar-preview\{aspect-ratio:16\/9\}/)
-  assert.match(styles, /\.kode-avatar-preview\[data-has-background=true\]\{display:block;min-height:0;max-height:min\(240px,28vh\)\}/)
-  assert.match(styles, /\.kode-bot-appearance-inline \.kode-avatar-preview\[data-has-background=true\]\{aspect-ratio:auto;max-height:min\(240px,28vh\)\}/)
-  assert.match(styles, /\.kode-bot-appearance-inline \.kode-avatar-preview\[data-has-background=true\]>img,\.kode-bot-appearance-inline \.kode-avatar-preview\[data-has-background=true\]>video\{width:100%;height:100%;max-height:min\(240px,28vh\);object-fit:cover\}/)
+  assert.doesNotMatch(styles, /\.kode-avatar-preview[^}]*max-height:min\(240px,28vh\)/)
+  assert.doesNotMatch(styles, /\.kode-avatar-preview>img,\.kode-avatar-preview>video\{[^}]*max-height:min\(240px,28vh\)/)
+  assert.match(styles, /\.kode-avatar-preview\[data-has-background=true\]\{display:block;min-height:0\}/)
+  assert.match(styles, /\.kode-avatar-preview>img,\.kode-avatar-preview>video\{display:block;width:100%;height:auto;object-fit:contain\}/)
+  assert.match(styles, /\.kode-bot-appearance-inline \.kode-avatar-preview\[data-has-background=true\]>img,\.kode-bot-appearance-inline \.kode-avatar-preview\[data-has-background=true\]>video\{width:100%;height:auto;object-fit:contain\}/)
 
-  // 3. Topbar uses frosted rounded card styling instead of harsh 90% opaque bg-base square block.
+  // 3. Topbar uses frosted rounded card styling with direct banner support, and composer is hidden in partner settings.
   assert.doesNotMatch(styles, /\.kode-bot-settings-topbar\{[^}]*margin:0 -8px/)
   assert.doesNotMatch(styles, /\.kode-bot-settings-topbar\{[^}]*--dsw-alias-bg-base\) 90%/)
   assert.match(styles, /\.kode-bot-settings-topbar\{[^}]*border-radius:12px;[^}]*background:color-mix\(in srgb,var\(--dsw-alias-bg-module-platform\) 58%,transparent\);backdrop-filter:blur\(12px\)/)
+  assert.match(styles, /\[data-conversation-scroll\]:has\(\.kode-bot-settings-view\)>\[data-composer-seat\]\{display:none\}/)
+  assert.doesNotMatch(between('  function BotBannerCard(', '  function BotSettingsPage('), /kode-bot-nameplate-preview-wrap/, 'redundant banner preview sample card removed')
+
+  // 4. Sidebar partner banner cards retain classic sizing while Partners & Workspaces headers share a compact 12px/30px scale, zero unwanted section gap, and right-aligned collapse buttons.
+  assert.match(styles, /\.kode-bot-item\{min-height:46px;padding:6px 10px\}/)
+  assert.match(styles, /\.kode-bot-row \.kode-bot-avatar\{width:24px;height:24px;font-size:11px\}/)
+  assert.match(styles, /\.kode-bots-page \.kode-bots-section\{display:flex;flex-direction:column;gap:10px;min-width:0\}/)
+  assert.match(styles, /\.kode-bots-section\{flex:none;display:flex;flex-direction:column;gap:0;min-width:0;margin-bottom:2px\}/)
+  assert.match(styles, /\.kode-bots-list\{display:flex;flex-direction:column;gap:4px;padding:0 2px 6px 4px\}/)
+  assert.match(styles, /\.kode-bots-header-button\{[^}]*width:28px;height:28px;/)
+  assert.match(styles, /\.kode-bots-section-header\{[^}]*height:var\(--workspace-toolbar-height,30px\);/)
+  assert.match(styles, /\.kode-bots-section-label\{position:relative;left:-1px;flex:none;white-space:nowrap;font-size:12px;font-weight:500;line-height:16px;/)
+  assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\)\{--workspace-toolbar-height:30px\}/)
+  assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]\{--workspace-toolbar-height:30px;height:30px;min-height:30px\}/)
+  assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\]>\[class\*="sectionLabel"\]\{font-size:12px;font-weight:500;line-height:16px\}/)
+  assert.match(styles, /\.kode-unified-workspaces:not\(\[data-sidebar-rail\]\) \[data-sidebar-workspace-header\] \[class\*="headerActions"\]:not\(\[class\*="headerActionsHidden"\]\):has\(\.kode-ws-collapse-btn\)\{max-width:92px\}/)
+  assert.match(styles, /\.kode-ws-collapse-btn\{[^}]*width:28px;height:28px;/)
+  assert.match(styles, /\.kode-ws-section-chevron,\.kode-bots-section-chevron\{[^}]*width:15px;height:15px;/)
+  assert.match(styles, /\.kode-ws-collapse-btn\[aria-expanded=false\] \.kode-ws-section-chevron,\.kode-bots-collapse-btn\[aria-expanded=false\] \.kode-bots-section-chevron\{transform:rotate\(-90deg\)\}/)
+  assert.match(styles, /\.kode-unified-workspaces\[data-workspaces-hidden="true"\]:not\(\[data-sidebar-rail\]\)>:has\(>\[data-sidebar-workspace-header\]\)\{flex:none;height:auto;min-height:0\}/)
+  assert.match(styles, /\.kode-unified-workspaces\[data-workspaces-hidden="true"\]:not\(\[data-sidebar-rail\]\) \[data-sidebar-list-area\]\{display:none\}/)
+  assert.doesNotMatch(styles, /\.kode-ws-hide-btn\b|\.kode-ws-hidden-bar\b|\.kode-ws-toggle-slot\b|\.kode-ws-section-toggle\b|\.kode-bots-section-toggle\b/)
+
+  // 5. Systemic overflow containment for compiled/dev Menu_root & SelectField, BranchPicker, SettingsTag, watch-grid, and notch popover.
+  assert.match(styles, /\.kode-field\{display:grid;grid-template-columns:minmax\(0,1fr\);min-width:0;max-width:100%;/)
+  assert.match(styles, /\.kode-field>:is\(\[class\$="_root"\],\[class\*="Menu_root"\]\)\{display:block;min-width:0;max-width:100%;width:100%\}/)
+  assert.match(styles, /\.kode-hero-controls \.kode-mode-control>:is\(\[class\$="_root"\],\[class\*="Menu_root"\]\)/)
+  assert.match(styles, /\.kode-field-select\{[^}]*max-width:100%;overflow:hidden;/)
+  assert.match(styles, /\.kode-bot-row-control\.is-wide\{flex:0 1 320px;min-width:0;max-width:100%\}/)
+  assert.match(styles, /\.kode-branch-trigger\{[^}]*min-width:0;max-width:100%;/)
+  assert.match(styles, /\.kode-settings-tag\{[^}]*min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;/)
+  assert.match(styles, /\.kode-watch-grid\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\);gap:10px\}/)
+  assert.match(styles, /\.kode-model-control \.kode-trigger\{max-width:100%\}/)
+  assert.match(styles, /\.kode-notch-cli-popover\{[^}]*max-width:calc\(100vw - 32px\)/)
+})
+
+test('built @kode/dsh-chat dispatches mermaid, mmd, svg, and kode-bot fences through conversation.chat.markdown.fence with MarkdownText fallback', () => {
+  const chatSource = readFileSync(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
+  const start = chatSource.indexOf('function localMarkdownFileLinks(')
+  const end = chatSource.indexOf('const AssistantMarkdown = ')
+  assert.ok(start > 0 && end > start, 'renderAssistantMarkdown block present in built chat client')
+  const slotCalls = []
+  const markdownTexts = []
+  const scope = {
+    react: { Fragment: 'fragment' },
+    react_jsx_runtime: {
+      Fragment: 'fragment',
+      jsx: (type, props) => {
+        if (type === 'MarkdownText') markdownTexts.push(props.text)
+        return { type, props }
+      },
+    },
+    _deepseek_ai_dsh_client_ui_primitives: { MarkdownText: 'MarkdownText' },
+  }
+  vm.runInNewContext(chatSource.slice(start, end) + '\nObject.assign(globalThis, { renderAssistantMarkdown })', scope)
+  const renderSlot = (slot, props, options) => {
+    slotCalls.push({ slot, props, options })
+    return { slot, entryKey: options.entryKey, props }
+  }
+
+  // While streaming, falls back directly to MarkdownText without invoking fence slot.
+  scope.renderAssistantMarkdown('```mermaid\ngraph TD\nA-->B\n```', { streaming: true }, renderSlot)
+  assert.equal(slotCalls.length, 0)
+  assert.equal(markdownTexts.length, 1)
+
+  const doc = [
+    'Before',
+    '```mermaid title="Flow"',
+    'graph TD',
+    '  A-->B',
+    '```',
+    '```mmd',
+    'sequenceDiagram',
+    '  A->>B: hi',
+    '```',
+    '```svg',
+    '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>',
+    '```',
+    '```python',
+    'print(1)',
+    '```',
+    '```kode-bot',
+    '{"name":"小奏"}',
+    '```',
+  ].join('\n')
+  scope.renderAssistantMarkdown(doc, { streaming: false }, renderSlot)
+  assert.deepEqual(slotCalls.map(call => call.options.entryKey), ['mermaid', 'mmd', 'svg', 'kode-bot'])
+  assert.equal(slotCalls[0].slot, 'conversation.chat.markdown.fence')
+  assert.equal(slotCalls[0].props.lang, 'mermaid')
+  assert.equal(slotCalls[0].props.meta, 'title="Flow"')
+  assert.equal(slotCalls[0].props.code, 'graph TD\n  A-->B\n')
+  assert.equal(slotCalls[0].props.streaming, false)
+  assert.equal(slotCalls[0].props.children, slotCalls[0].options.fallback)
+  assert.equal(slotCalls[1].props.lang, 'mmd')
+  assert.equal(slotCalls[1].props.code, 'sequenceDiagram\n  A->>B: hi\n')
+  assert.equal(slotCalls[2].props.lang, 'svg')
+  assert.match(slotCalls[2].props.code, /<svg viewBox="0 0 10 10">/)
+  assert.equal(slotCalls[3].props.code, '{"name":"小奏"}')
 })

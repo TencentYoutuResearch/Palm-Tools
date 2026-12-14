@@ -21,14 +21,14 @@ pub enum Command {
 fn stamp() -> String { chrono::DateTime::<chrono::Utc>::from_timestamp_millis(super::model::now() as i64).unwrap().to_rfc3339() }
 fn initial() -> Value { json!({"version":2,"tables":{"workspaces":{}},"global":{"initialized":true,"workspaceIds":[],"archivedSessionIds":[],"pinnedSessionIds":[]}}) }
 fn state_path() -> Option<std::path::PathBuf> { std::env::var_os("KODE_GUI_STATE_PATH").map(Into::into).or_else(|| dirs::config_dir().map(|path| path.join("kode/state.json"))) }
-fn canonical(path: &str) -> Result<String> {
+pub(super) fn canonical(path: &str) -> Result<String> {
     if path.len()>4096 || !Path::new(path).is_absolute() { bail!("workspace path must be an absolute directory on this node") }
     // Windows canonicalize yields `\\?\C:\...`; cmd.exe-run CLIs reject that cwd and fall back to C:\Windows.
     let path=kode_core::pty::simplify_windows_path(&std::fs::canonicalize(path)?);
     if !path.is_dir() { bail!("workspace path is not a directory") }
     Ok(path.to_string_lossy().into())
 }
-fn title(value: &str) -> Result<String> { let value=value.trim(); if value.is_empty() || value.len()>512 { bail!("workspace title must contain 1–512 bytes") }; Ok(value.into()) }
+pub(super) fn title(value: &str) -> Result<String> { let value=value.trim(); if value.is_empty() || value.len()>512 { bail!("workspace title must contain 1–512 bytes") }; Ok(value.into()) }
 fn simplified(path: &str) -> String { kode_core::pty::simplify_windows_path(Path::new(path)).to_string_lossy().into() }
 /// Rewrites catalog rows registered before verbatim prefixes were stripped.
 fn simplify_paths(value: &mut Value) {
@@ -81,8 +81,82 @@ pub(super) fn validate(value: &Value) -> Result<()> {
     }
     Ok(())
 }
+fn catalog_rows(doc: &Value) -> Vec<Value> {
+    if let Some(ids) = doc["global"]["workspaceIds"].as_array() {
+        ids.iter().filter_map(|id| {
+            let id = id.as_str()?;
+            let mut row = doc["tables"]["workspaces"][id].as_object()?.clone();
+            row.insert("id".into(), json!(id));
+            Some(Value::Object(row))
+        }).collect()
+    } else {
+        doc["workspaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|w| {
+                let path = w["path"].as_str()?.trim();
+                if path.is_empty() {
+                    return None;
+                }
+                Some(json!({
+                    "id": w["id"].as_str().unwrap_or(path),
+                    "title": w["title"].as_str().or_else(|| w["name"].as_str()).unwrap_or(path),
+                    "path": path,
+                }))
+            })
+            .collect()
+    }
+}
+
+fn sort_live_catalog(rows: &mut Vec<Value>, root: &Path) {
+    rows.retain(|row| row["path"].as_str().is_some_and(|path| Path::new(path).is_dir()));
+    let default_root = super::worktrees::effective_root_dir(&super::integrations::Settings::default());
+    let roots = [root, default_root.as_path()].map(|path| {
+        super::worktrees::normalize_worktree_key(&path.to_string_lossy())
+    });
+    let home = dirs::home_dir();
+    let ordinary = |row: &Value| {
+        let path = Path::new(row["path"].as_str().unwrap_or_default());
+        !roots.iter().any(|root| path.starts_with(root)) && home.as_ref().is_none_or(|home| {
+            path != home && !path.starts_with(home.join(".kode/plugins/bots"))
+        })
+    };
+    rows.sort_by_cached_key(|row| {
+        let title = row["title"].as_str().or_else(|| row["path"].as_str()).unwrap_or_default().to_lowercase();
+        let chunks = title.split_inclusive(|c: char| !c.is_ascii_digit()).map(|chunk| {
+            let digits = chunk.trim_end_matches(|c: char| !c.is_ascii_digit());
+            if digits.is_empty() {
+                (chunk.chars().next().unwrap_or_default(), 0, String::new(), String::new())
+            } else {
+                let number = digits.trim_start_matches('0');
+                ('0', number.len(), number.to_owned(), chunk[digits.len()..].to_owned())
+            }
+        }).collect::<Vec<_>>();
+        (!ordinary(row), chunks, row["path"].as_str().unwrap_or_default().to_owned())
+    });
+}
+
+fn configured_worktree_root(hub: &Hub) -> std::path::PathBuf {
+    super::worktrees::effective_root_dir(&super::integrations::settings(hub).unwrap_or_default())
+}
+
+pub(super) fn read_catalog(hub: &Hub) -> Result<Vec<Value>> {
+    let root = configured_worktree_root(hub);
+    let _gate = hub.gate.lock();
+    let stored = hub.store.document("workspaces")?;
+    let mut value = stored["value"].clone();
+    if remove_missing_worktrees(&mut value, &root, &[]) {
+        hub.store.save_document("workspaces", stored["revision"].as_u64().unwrap(), value.clone())?;
+    }
+    let mut rows = catalog_rows(&value);
+    sort_live_catalog(&mut rows, &root);
+    Ok(rows)
+}
+
 pub(super) fn local(hub: &Hub, command: Command) -> Result<Value> {
     if let Command::SessionCatalog { offset } = command { return super::session_catalog::local(hub,offset) }
+    let root = matches!(command, Command::List).then(|| configured_worktree_root(hub));
     let _gate=hub.gate.lock();
     let stored=ensure(hub)?; let mut value=stored["value"].clone();
     simplify_paths(&mut value);
@@ -91,15 +165,77 @@ pub(super) fn local(hub: &Hub, command: Command) -> Result<Value> {
         Command::AgentConfiguration | Command::DelegationConfiguration { .. } => bail!("Agent configuration requires an authenticated execution node"),
         Command::SessionImage { .. } => bail!("session images require an authenticated peer"),
         Command::ArchiveSession { .. } => bail!("session archive requires an authenticated execution controller"),
-        Command::List=>None,
+        Command::List => {
+            remove_missing_worktrees(&mut value, root.as_deref().unwrap(), &[]);
+            None
+        },
         Command::Create{path,title}=>Some(insert(&mut value,canonical(&path)?,title)?),
         Command::Rename{id,title:name}=>{ if value["tables"]["workspaces"].get(&id).is_none(){bail!("workspace not found on this node")};value["tables"]["workspaces"][&id]["title"]=json!(title(&name)?); value["tables"]["workspaces"][&id]["updatedAt"]=json!(stamp());Some(id) },
         Command::Delete{id}=>{value["tables"]["workspaces"].as_object_mut().unwrap().remove(&id);value["global"]["workspaceIds"].as_array_mut().unwrap().retain(|row|row.as_str()!=Some(&id));Some(id)},
     };
     let stored=if value!=stored["value"] { validate(&value)?; hub.store.save_document("workspaces",stored["revision"].as_u64().unwrap(),value.clone())? } else {stored};
-    let items=value["global"]["workspaceIds"].as_array().unwrap().iter().filter_map(|id| {let key=id.as_str()?;let row=value["tables"]["workspaces"].get(key)?;let mut row=row.as_object()?.clone();row.insert("id".into(),json!(key));Some(Value::Object(row))}).collect::<Vec<_>>();
+    let mut items = catalog_rows(&value);
+    if let Some(root) = root { sort_live_catalog(&mut items, &root); }
     Ok(json!({"node_id":hub.node_id(),"revision":stored["revision"],"workspaces":items,"workspace_id":id}))
 }
+pub(super) struct Registration<'a> {
+    pub title: Option<&'a str>,
+}
+
+/// Prepare a catalog update while the caller holds the workbench mutation gate.
+pub(super) fn prepare_registration(hub: &Hub, paths: &[String], name: Option<&str>) -> Result<Option<(u64, Value)>> {
+    if paths.is_empty() { return Ok(None) }
+    let stored = ensure(hub)?;
+    let mut value = stored["value"].clone();
+    simplify_paths(&mut value);
+    for path in paths {
+        insert(&mut value, canonical(path)?, name.map(str::to_owned))?;
+    }
+    if value == stored["value"] { return Ok(None) }
+    validate(&value)?;
+    Ok(Some((stored["revision"].as_u64().unwrap(), value)))
+}
+
+pub(super) fn unregister_missing_worktrees(hub: &Hub, root: &Path, removed: &[String]) -> Result<()> {
+    let _gate = hub.gate.lock();
+    let stored = hub.store.document("workspaces")?;
+    let mut value = stored["value"].clone();
+    if remove_missing_worktrees(&mut value, root, removed) {
+        hub.store.save_document("workspaces", stored["revision"].as_u64().unwrap(), value)?;
+    }
+    Ok(())
+}
+
+fn remove_missing_worktrees(value: &mut Value, root: &Path, removed: &[String]) -> bool {
+    let default_root = super::worktrees::effective_root_dir(&super::integrations::Settings::default());
+    let roots = [root, default_root.as_path()].into_iter().filter(|root| root.is_absolute())
+        .map(|root| super::worktrees::normalize_worktree_key(&root.to_string_lossy())).collect::<Vec<_>>();
+    let Some(rows) = value["tables"]["workspaces"].as_object_mut() else { return false };
+    let mut deleted = HashSet::new();
+    rows.retain(|id, row| {
+        let Some(path) = row["path"].as_str() else { return true };
+        let key = super::worktrees::normalize_worktree_key(path);
+        let managed = removed.contains(&key) || roots.iter().any(|root| {
+            key != *root && Path::new(&key).starts_with(root)
+        });
+        if managed && std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+            deleted.insert(id.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if !deleted.is_empty() {
+        if let Some(ids) = value["global"]["workspaceIds"].as_array_mut() {
+            ids.retain(|id| id.as_str().is_none_or(|id| !deleted.contains(id)));
+        }
+        if value["global"]["defaultWorkspaceId"].as_str().is_some_and(|id| deleted.contains(id)) {
+            value["global"].as_object_mut().unwrap().remove("defaultWorkspaceId");
+        }
+    }
+    !deleted.is_empty()
+}
+
 pub(super) async fn execute(hub: Arc<Hub>, command: Command) -> Result<Value> { tokio::task::spawn_blocking(move || local(&hub,command)).await? }
 
 #[cfg(all(test, windows))]

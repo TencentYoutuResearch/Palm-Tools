@@ -178,6 +178,24 @@
   }
   function toggleBotsSidebarStyle() { setBotsSidebarStyle(botsSidebarStyle === 'sections' ? 'rail' : 'sections') }
   function useBotsSidebarStyle() { return useSyncExternalStore(botsStyleStore.subscribe, botsStyleStore.getSnapshot) }
+  // Optional sidebar workspace visibility (shared between sidebar header action and Kode Settings).
+  const SIDEBAR_WORKSPACES_HIDDEN_KEY = 'kode.dsh.sidebarWorkspacesHidden'
+  let sidebarWorkspacesHidden = (() => { try { return typeof localStorage !== 'undefined' && localStorage.getItem(SIDEBAR_WORKSPACES_HIDDEN_KEY) === '1' } catch { return false } })()
+  const sidebarWorkspacesHiddenListeners = new Set()
+  const sidebarWorkspacesHiddenStore = {
+    subscribe: fn => { sidebarWorkspacesHiddenListeners.add(fn); return () => sidebarWorkspacesHiddenListeners.delete(fn) },
+    getSnapshot: () => sidebarWorkspacesHidden,
+  }
+  function setSidebarWorkspacesHidden(next) {
+    const value = Boolean(next)
+    if (sidebarWorkspacesHidden === value) return
+    sidebarWorkspacesHidden = value
+    try { localStorage?.setItem(SIDEBAR_WORKSPACES_HIDDEN_KEY, sidebarWorkspacesHidden ? '1' : '0') } catch { /* ignore */ }
+    for (const listener of sidebarWorkspacesHiddenListeners) listener()
+  }
+  function useSidebarWorkspacesHidden() {
+    return useSyncExternalStore(sidebarWorkspacesHiddenStore.subscribe, sidebarWorkspacesHiddenStore.getSnapshot)
+  }
   /** Latest activity across the bot's sessions, falling back to the roster's own stamp. */
   function botLastActiveAt(bot) {
     const stamps = [bot?.last_active_at, bot?.updated_at, ...(bot?.sessions ?? []).map(row => row?.last_active_at ?? row?.updated_at)]
@@ -307,12 +325,7 @@
     ].filter(Boolean).join(' · ')
     return { state, ongoing, delegating, label }
   }
-  function BotsNavTrailing(props) {
-    const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
-    return snap.activeDeviceId ? null : h(LocalBotsNavTrailing, props)
-  }
-
-  function LocalBotsNavTrailing({ wide = true, openSession } = {}) {
+  function BotsSidebarSection({ wide = true, openSession, expandSidebar, workspacesHidden = false, bindScrollerRef } = {}) {
     const collapsed = useBotsCollapsed()
     const style = useBotsSidebarStyle()
     const { data, error } = useBots()
@@ -328,70 +341,109 @@
       return () => { a?.(); b?.(); tree?.delete?.(listener) }
     }
     // The sidebar badges only depend on unread/pending/activity facts for the roster.
-    // Native list updates for unrelated sessions no longer rerender the nest.
+    // Native list updates for unrelated sessions no longer rerender the section.
     useSyncExternalStore(subscribe, () => {
       const statuses = readStatuses(), rows = readCatalog()
       return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botNotificationUnread(bot, watches), botPendingSessions(bot, statuses, rows), botActivityState(bot, statuses, rows, watches)]))
     })
     const statuses = readStatuses(), catalogById = readCatalog()
-    const totalUnseen = (data?.bots ?? []).reduce((sum, bot) => sum + botNotificationUnread(bot, watches), 0)
-    const pending = (data?.bots ?? []).flatMap(bot => botPendingSessions(bot, statuses, catalogById))
+    const bots = data?.bots ?? []
+    const totalUnseen = bots.reduce((sum, bot) => sum + botNotificationUnread(bot, watches), 0)
+    const pending = bots.flatMap(bot => botPendingSessions(bot, statuses, catalogById))
     const pendingBadge = pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length })
-    const activity = botsActivitySummary(data?.bots ?? [], statuses, catalogById, watches)
+    const activity = botsActivitySummary(bots, statuses, catalogById, watches)
     const activityDot = activity.state
       ? h('span', { className: 'kode-bots-activity-dot', 'data-status': activity.state, role: 'img', 'aria-label': activity.label, title: activity.label })
       : null
-    const anchor = useRef(null), [host, setHost] = useState(null)
-    // The trailing slot declares whether the sidebar is wide. Mount the roster
-    // next to the entry so its interactive rows sit outside the navigation button.
-    useEffect(() => {
-      if (!wide) return
-      const entry = anchor.current?.closest('[class*="panelEntry"]')
-      const row = anchor.current?.closest('button')
-      if (!entry || !row) return
-      const box = entry.ownerDocument.createElement('div')
-      box.className = 'kode-bots-nest'
-      entry.after(box)
-      const toggle = event => {
-        event.stopPropagation()
-        setBotsCollapsed(!botsCollapseStore.getSnapshot())
-      }
-      row.addEventListener('click', toggle, true)
-      const sync = () => row.setAttribute('aria-expanded', String(!botsCollapseStore.getSnapshot()))
-      sync()
-      const unsubscribe = botsCollapseStore.subscribe(sync)
-      setHost({ box, entry })
-      return () => {
-        unsubscribe()
-        row.removeEventListener('click', toggle, true)
-        row.removeAttribute('aria-expanded')
-        box.remove()
-        setHost(null)
-      }
-    }, [wide])
+    const currentSessionId = typeof useCurrentSessionId === 'function' ? useCurrentSessionId() : undefined
     if (!wide) {
-      return pendingBadge || (totalUnseen > 0
+      const ordered = [...bots].sort((a, b) => botLastActiveAt(b) - botLastActiveAt(a))
+      const openCompactBot = bot => {
+        markBotNotificationsRead(bot)
+        if (bot.main_session_id) openSession?.(bot.main_session_id)
+        else openBotStart?.(bot.id)
+      }
+      const railSummaryBadge = pendingBadge || (totalUnseen > 0
         ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen))
         : activityDot)
+      return h('section', {
+        className: 'kode-bots-section is-rail-compact',
+        'data-kode-bots-section': '',
+        'data-workspaces-hidden': workspacesHidden ? 'true' : undefined,
+        'aria-label': kodeT('伙伴'),
+      },
+        h('div', { className: 'kode-bots-rail-compact', role: 'list', 'aria-label': kodeT('伙伴') },
+          ...ordered.map(bot => {
+            const unread = botNotificationUnread(bot, watches)
+            const botPending = botPendingSessions(bot, statuses, catalogById)
+            const selected = Boolean(currentSessionId) && (bot.main_session_id === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId))
+            const busy = Boolean(watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status)))
+            return h('button', {
+              key: bot.id,
+              type: 'button',
+              role: 'listitem',
+              className: `kode-bots-rail-avatar-btn${selected ? ' is-selected' : ''}`,
+              title: bot.name,
+              'aria-label': bot.name,
+              'aria-current': selected ? 'page' : undefined,
+              onClick: () => openCompactBot(bot),
+            },
+              h('span', { className: 'kode-bot-avatar-frame' },
+                typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28 }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1))),
+              botPending.length > 0
+                ? h('span', { className: 'kode-bots-rail-pending-dot', 'data-kind': botPending[0].kind, title: pendingBadges[botPending[0].kind]?.title })
+                : unread > 0
+                  ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: unread }) }, unread > 99 ? '99+' : String(unread))
+                  : busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' }))
+          }),
+          h('button', {
+            type: 'button',
+            className: 'kode-bots-rail-hub',
+            title: kodeT('全部伙伴'),
+            'aria-label': kodeT('全部伙伴'),
+            onClick: () => { if (typeof openBotsPage === 'function') openBotsPage(); else expandSidebar?.() },
+          },
+            typeof companionIcon === 'function' ? companionIcon(18) : null,
+            ordered.length === 0 && railSummaryBadge && h('span', { className: 'kode-bots-rail-hub-badge' }, railSummaryBadge))),
+        !workspacesHidden && h('span', { className: 'kode-bots-rail-divider', 'aria-hidden': true }))
     }
-    // Two lightweight icon buttons on the 伙伴 title row: create, and switch between card/avatar-rail layouts.
-    const styleLabel = style === 'rail' ? '切换为卡片列表视图' : '切换为紧凑头像视图'
-    return h('span', { ref: anchor, className: 'kode-bots-trailing' },
-      collapsed && pendingBadge,
-      collapsed && totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
-      collapsed && !pendingBadge && totalUnseen === 0 && activityDot,
-      host && createPortal(h('span', { className: 'kode-bots-header-actions', 'data-kode-bots-header-actions': '', onMouseDown: event => event.stopPropagation() },
-        h('button', {
-          type: 'button', className: 'kode-bots-header-button', title: '新建伙伴', 'aria-label': '新建伙伴',
-          onClick: event => { event.stopPropagation(); openBotStart(null) },
-        }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })),
-        h('button', {
-          type: 'button', className: 'kode-bots-header-button', title: styleLabel, 'aria-label': styleLabel, 'aria-pressed': style === 'rail',
-          onClick: event => { event.stopPropagation(); toggleBotsSidebarStyle() },
-        }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-          h('rect', { x: 4, y: 4, width: 6.5, height: 6.5, rx: 1.4 }), h('rect', { x: 13.5, y: 4, width: 6.5, height: 6.5, rx: 1.4 }),
-          h('rect', { x: 4, y: 13.5, width: 6.5, height: 6.5, rx: 1.4 }), h('rect', { x: 13.5, y: 13.5, width: 6.5, height: 6.5, rx: 1.4 })))), host.entry),
-      host && createPortal(h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession }), host.box))
+    const styleLabel = style === 'rail' ? kodeT('切换为卡片列表视图') : kodeT('切换为紧凑头像视图')
+    const collapseLabel = collapsed ? kodeT('展开伙伴') : kodeT('折叠伙伴')
+    return h('section', {
+      className: `kode-bots-section${workspacesHidden ? ' is-solo' : ''}${collapsed ? ' is-collapsed' : ''}`,
+      'data-kode-bots-section': '',
+      'aria-label': kodeT('伙伴'),
+    },
+      h('div', { className: 'kode-bots-section-header', 'data-sidebar-bots-header': '' },
+        h('span', { className: 'kode-bots-section-label' }, kodeT('伙伴')),
+        collapsed && h('span', { className: 'kode-bots-section-status' },
+          pendingBadge,
+          totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
+          !pendingBadge && totalUnseen === 0 && activityDot),
+        h('div', { className: 'kode-bots-header-actions', 'data-kode-bots-header-actions': '', onMouseDown: event => event.stopPropagation() },
+          h('button', {
+            type: 'button', className: 'kode-bots-header-button', title: styleLabel, 'aria-label': styleLabel, 'aria-pressed': style === 'rail',
+            onClick: event => { event.stopPropagation(); toggleBotsSidebarStyle() },
+          }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+            h('rect', { x: 4, y: 4, width: 6.5, height: 6.5, rx: 1.4 }), h('rect', { x: 13.5, y: 4, width: 6.5, height: 6.5, rx: 1.4 }),
+            h('rect', { x: 4, y: 13.5, width: 6.5, height: 6.5, rx: 1.4 }), h('rect', { x: 13.5, y: 13.5, width: 6.5, height: 6.5, rx: 1.4 }))),
+          h('button', {
+            type: 'button', className: 'kode-bots-header-button', title: kodeT('全部伙伴'), 'aria-label': kodeT('全部伙伴'),
+            onClick: event => { event.stopPropagation(); openBotsPage?.() },
+          }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+            h('line', { x1: 4, y1: 6.5, x2: 20, y2: 6.5 }),
+            h('line', { x1: 4, y1: 12, x2: 20, y2: 12 }),
+            h('line', { x1: 4, y1: 17.5, x2: 20, y2: 17.5 }))),
+          h('button', {
+            type: 'button', className: 'kode-bots-header-button', title: kodeT('新建伙伴'), 'aria-label': kodeT('新建伙伴'),
+            onClick: event => { event.stopPropagation(); openBotStart(null) },
+          }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })),
+          h('button', {
+            type: 'button', className: 'kode-bots-header-button kode-bots-collapse-btn', title: collapseLabel, 'aria-label': collapseLabel, 'aria-expanded': !collapsed,
+            onClick: event => { event.stopPropagation(); setBotsCollapsed(!botsCollapseStore.getSnapshot()) },
+          }, h('span', { className: 'kode-bots-section-chevron', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 15 }))))),
+      !collapsed && h('div', { ref: bindScrollerRef, className: 'kode-bots-section-body', 'data-kode-bots-list-area': '' },
+        h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession })))
   }
   function botBannerStyle(library, bot) {
     const raw = (bot?.banner ?? '').trim()
@@ -809,14 +861,17 @@
   }
   // Fields the dsh view adds to a bot; the roster stores the rest.
   // (`tone` and `tone_note` are forwarded on upsert and stripped by the server before Rust.)
-  const BOT_VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'workspace', 'home', 'sessions', 'connectors']
-  function BotWorkspacePicker({ catalog = [], value = [], disabled, onChange, slots, renderFactorySlot }) {
+  const BOT_VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'workspace', 'missing_workspaces', 'main_model_mismatch', 'main_workspace_mismatch', 'main_prompt_mismatch', 'pinned_at', 'notification_unread', 'last_active_at', 'last_message_preview', 'home', 'sessions', 'connectors']
+  function BotWorkspacePicker({ catalog = [], value = [], missing = [], disabled, onChange, slots, renderFactorySlot }) {
     const selected = Array.isArray(value) ? value : []
+    const [sort, setSort] = useState('name')
     const [query, setQuery] = useState('')
     const [pathInput, setPathInput] = useState('')
+    const [manualOpen, setManualOpen] = useState(false)
     const [picking, setPicking] = useState(false)
     const [checking, setChecking] = useState(false)
     const [notice, setNotice] = useState('')
+    const pathActions = useRef(null)
     const current = useRef(null)
     current.current = { value: selected, disabled, onChange }
     const directorySlots = slots ?? (typeof avatarContext !== 'undefined' ? avatarContext?.slots : undefined)
@@ -857,14 +912,22 @@
         setChecking(false)
       }
     }
-    const entries = new Map(catalog.filter(row => row.path).map(row => [row.path, row.title]))
-    for (const path of selected) if (!entries.has(path)) entries.set(path)
+    const closeManual = () => {
+      setManualOpen(false)
+      setNotice('')
+      pathActions.current?.querySelector('.kode-bot-workspaces-path-toggle')?.focus()
+    }
+    const entries = new Map(catalog.filter(row => row.path).map(row => [row.path, row]))
+    for (const path of selected) if (!entries.has(path)) entries.set(path, {})
     const keyword = query.trim().toLowerCase()
-    const options = Array.from(entries, ([path, title]) => {
-      const name = title && title !== path ? title : path.split('/').filter(Boolean).at(-1) ?? path
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+    const options = Array.from(entries, ([path, { title, updatedAt }]) => {
+      const name = title && title !== path ? title : path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
       const shortPath = path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
-      return { path, name, shortPath }
+      return { path, name, shortPath, activity: Date.parse(updatedAt) || 0 }
     }).filter(({ path, name, shortPath }) => [path, name, shortPath].some(text => text.toLowerCase().includes(keyword)))
+      .sort((a, b) => (sort === 'activity' ? b.activity - a.activity : 0)
+        || collator.compare(a.name, b.name) || collator.compare(a.path, b.path))
     const searchLabel = kodeT('按名称或路径筛选工作区')
     const label = kodeT('关联工作区（可多选）')
     return h('fieldset', { className: 'kode-field kode-bot-workspaces-field', disabled, 'aria-label': label },
@@ -872,41 +935,63 @@
         h('div', { className: 'kode-bot-workspaces-title' },
           h('strong', null, label),
           h('span', { className: 'kode-bot-workspaces-count', role: 'status' }, kodeT('已选 {n}/{limit}', { n: selected.length, limit }))),
-        canPick && h(Button, { type: 'button', variant: 'outline', disabled: disabled || checking || atLimit,
-          onClick: () => { setNotice(''); setPicking(true) } }, h(IconFolderCloseRegular, { size: 16 }), kodeT('添加文件夹'))),
+        h('div', { className: 'kode-bot-workspaces-actions', ref: pathActions },
+          h(Button, { type: 'button', size: 'sm', variant: 'ghost', className: 'kode-bot-workspaces-path-toggle',
+            disabled: disabled || checking || atLimit, 'aria-expanded': manualOpen,
+            onClick: () => { setNotice(''); setManualOpen(!manualOpen) } },
+          h(IconEditOutlineRegular, { size: 14, 'aria-hidden': true }), kodeT('输入路径')),
+          canPick && h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: disabled || checking || atLimit,
+            onClick: () => { setNotice(''); setPicking(true) } }, h(IconFolderCloseRegular, { size: 14, 'aria-hidden': true }), kodeT('添加文件夹')))),
       h('div', { className: 'kode-bot-workspaces-toolbar' },
         h('input', { type: 'search', value: query, placeholder: searchLabel, 'aria-label': searchLabel,
           onChange: event => setQuery(event.target.value) }),
+        h('select', { value: sort, 'aria-label': kodeT('工作区排序'), onChange: event => setSort(event.target.value) },
+          h('option', { value: 'name' }, kodeT('按名称')),
+          h('option', { value: 'activity' }, kodeT('最近活跃'))),
         query && h('button', { type: 'button', className: 'kode-bot-workspaces-clear', onClick: () => setQuery('') }, kodeT('清除'))),
-      h('div', { className: 'kode-bot-workspaces-list' },
-        options.length ? options.map(({ path, name, shortPath }) => {
-          const checked = selected.includes(path)
-          const unavailable = Boolean(disabled || (!checked && atLimit))
-          return h('label', { key: path, title: path, className: 'kode-bot-workspace-option',
-            'data-selected': checked, 'data-disabled': unavailable },
-            h('input', { type: 'checkbox', checked, disabled: unavailable,
-              onChange: event => {
-                if (unavailable || event.target.checked === checked) return
-                setNotice('')
-                onChange(event.target.checked ? [...selected, path] : selected.filter(item => item !== path))
-              } }),
-            h('span', { className: 'kode-bot-workspace-icon', 'aria-hidden': true }, h(IconFolderCloseRegular, { size: 16 })),
-            h('span', { className: 'kode-bot-workspace-text' },
-              h('strong', null, name), h('span', { title: path }, shortPath)))
-        }) : h('p', { className: 'kode-bot-workspaces-note', role: 'status' },
-          entries.size ? kodeT('没有匹配的工作区') : kodeT('没有可关联的工作区'))),
-      h('details', { className: 'kode-bot-workspaces-manual' },
-        h('summary', null, kodeT('手动输入路径')),
-        h('div', { className: 'kode-bot-workspaces-path' },
-          h('input', { type: 'text', value: pathInput, disabled: checking, autoComplete: 'off',
-            placeholder: '~/…', 'aria-label': kodeT('手动输入路径'),
-            onChange: event => { setPathInput(event.target.value); setNotice('') },
-            onKeyDown: event => {
-              if (event.key !== 'Enter' || event.nativeEvent?.isComposing) return
+      ...(manualOpen ? [h('div', { className: 'kode-bot-workspaces-path' },
+        h('input', { type: 'text', value: pathInput, disabled: checking, autoFocus: true, autoComplete: 'off',
+          placeholder: '~/…', 'aria-label': kodeT('手动输入路径'),
+          onChange: event => { setPathInput(event.target.value); setNotice('') },
+          onKeyDown: event => {
+            if (event.nativeEvent?.isComposing) return
+            if (event.key === 'Escape') {
+              event.stopPropagation()
+              closeManual()
+            } else if (event.key === 'Enter') {
               event.preventDefault()
               return addPath(pathInput)
-            } }),
-          h(Button, { type: 'button', variant: 'outline', disabled: disabled || checking, onClick: () => addPath(pathInput) }, kodeT('添加路径')))),
+            }
+          } }),
+        h(Button, { type: 'button', size: 'sm', variant: 'primary', disabled: disabled || checking || atLimit,
+          'aria-label': kodeT('添加路径'), onClick: () => addPath(pathInput) }, kodeT('添加')),
+        h(Button, { type: 'button', size: 'sm', variant: 'ghost', title: kodeT('关闭'), 'aria-label': kodeT('关闭'),
+          onClick: closeManual }, h(IconCloseOutlineRegular, { size: 14, 'aria-hidden': true })))] : []),
+      h('div', { className: 'kode-bot-workspaces-list' },
+        options.length ? [true, false].map(associated => {
+          const group = options.filter(row => selected.includes(row.path) === associated)
+          return h('div', { key: String(associated), className: 'kode-bot-workspace-group' },
+            h('div', { className: 'kode-bot-workspace-group-title' }, associated
+              ? kodeT('已关联 ({n})', { n: group.length })
+              : kodeT('可添加项目 ({n})', { n: group.length })),
+            group.map(({ path, name, shortPath }) => {
+                const checked = selected.includes(path)
+                const unavailable = Boolean(disabled || (!checked && atLimit))
+                return h('label', { key: path, title: path, className: 'kode-bot-workspace-option',
+                  'data-selected': checked, 'data-disabled': unavailable },
+                  h('input', { type: 'checkbox', checked, disabled: unavailable,
+                    onChange: event => {
+                      if (unavailable || event.target.checked === checked) return
+                      setNotice('')
+                      onChange(event.target.checked ? [...selected, path] : selected.filter(item => item !== path))
+                    } }),
+                  h('span', { className: 'kode-bot-workspace-icon', 'aria-hidden': true }, h(IconFolderCloseRegular, { size: 16 })),
+                  h('span', { className: 'kode-bot-workspace-text' },
+                    h('strong', null, name), h('span', { title: path }, shortPath),
+                    missing.includes(path) && h('span', { className: 'kode-bot-workspace-missing' }, kodeT('目录不存在'))))
+            }))
+        }) : h('p', { className: 'kode-bot-workspaces-note', role: 'status' },
+          entries.size ? kodeT('没有匹配的工作区') : kodeT('没有可关联的工作区'))),
       (notice || atLimit) && h('p', { className: 'kode-bot-workspaces-note', role: 'status' }, notice || limitMessage),
       canPick && h(DirectoryFlow, { slots: directorySlots, renderFactorySlot, open: picking && !disabled,
         busy: checking, onPicked: path => { setPicking(false); return addPath(path) },
@@ -921,14 +1006,21 @@
     const action = access.action === 'add' ? kodeT('添加') : access.action === 'remove' ? kodeT('移除') : kodeT('设置')
     return h('div', { className: 'kode-inbox-text' },
       h('strong', null, kodeT('工作区权限申请')), h('p', null, action),
+      access.git_url && h('p', null, access.git_url),
+      access.name && h('p', null, access.name),
       access.reason && h('p', null, kodeT('申请理由：{reason}', { reason: access.reason })),
       paths(kodeT('申请的工作区'), access.requested),
       paths(kodeT('现有关联工作区'), access.prev),
       paths(kodeT('变更后关联工作区'), access.next))
   }
+  function sortedBotWorkspaces(paths = []) {
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+    const name = path => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
+    return [...new Set(paths)].filter(Boolean).sort((a, b) => collator.compare(name(a), name(b)) || collator.compare(a, b))
+  }
   function storedBotFields(bot) {
     const stored = Object.fromEntries(Object.entries(bot).filter(([key]) => !BOT_VIEW_FIELDS.includes(key)))
-    return { ...stored, workspaces: stored.workspaces ?? [], model: stored.model?.trim?.() || null, tagline: stored.tagline?.trim() || null }
+    return { ...stored, workspaces: sortedBotWorkspaces(stored.workspaces), model: stored.model?.trim?.() || null, tagline: stored.tagline?.trim() || null }
   }
   const BOT_TONE_FALLBACK = [
     { id: 'colleague', label: '靠谱同事', summary: '像坐旁边的资深搭档，自然平实、说人话、有事直说', example: '「刚帮你扫了一眼，这处有个小坑，我先记在看板上了，你看现在顺手处理还是晚点？」' },
@@ -1235,24 +1327,14 @@
   }
   /** 资料卡横幅: only the right-hand profile card and the hover nameplate. */
   function BotBannerCard({ draft, busy, onChange }) {
-    const library = useAvatarLibrary(Boolean(draft.avatar))
-    const banner = botBannerStyle(library, draft)
-    const previewStyle = banner?.kind === 'image'
-      ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
-      : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined
     const bannerValue = draft.banner ?? 'auto'
     const customColor = /^color:#[0-9a-fA-F]{6}$/.test(bannerValue) ? bannerValue.slice(6) : '#7c3aed'
     return h('div', { className: 'kode-settings-group' },
       h('div', { className: 'kode-settings-group-head' },
         h('h3', { className: 'kode-settings-group-title' }, '资料卡与侧栏名片横幅（Banner）')),
-      h('p', { className: 'kode-config-note' }, '仅作用于侧栏伙伴卡片与悬浮资料卡的横幅底纹，不改变对话区域背景。'),
+      h('p', { className: 'kode-config-note' }, '实时作用于本页顶部名片条、侧栏伙伴卡片与悬浮资料卡的横幅底纹，不改变对话区域背景。'),
       h('div', { className: 'kode-settings-card kode-settings-card-padded kode-bot-banner-card' },
-        h('div', { className: 'kode-bot-banner-split' },
-          h('div', { className: 'kode-bot-nameplate-preview-wrap' },
-            h('div', { className: `kode-bot-row kode-bot-nameplate-preview${banner ? ` has-banner is-${banner.kind}` : ''}`, style: previewStyle },
-              h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: draft, size: 32, preview: true })),
-              h('span', { className: 'kode-bot-name' }, draft.name?.trim() || '伙伴预览'))),
-          h('div', { className: 'kode-bot-banner-picker', 'aria-label': '资料卡横幅风格' },
+        h('div', { className: 'kode-bot-banner-picker', 'aria-label': '资料卡横幅风格' },
             h('button', { type: 'button', className: 'kode-banner-chip', 'aria-pressed': bannerValue === 'auto', disabled: busy, onClick: () => onChange({ ...draft, banner: null }) }, '跟随头像背景'),
             h('button', { type: 'button', className: 'kode-banner-chip', 'aria-pressed': bannerValue === 'none', disabled: busy, onClick: () => onChange({ ...draft, banner: 'none' }) }, '无横幅'),
             ...BOT_BANNER_PRESETS.map(preset => h('button', {
@@ -1261,7 +1343,7 @@
             }, preset.label)),
             h('label', { className: 'kode-banner-chip kode-banner-color', title: '自定义资料卡横幅颜色' },
               h('input', { type: 'color', value: customColor, disabled: busy, onChange: event => onChange({ ...draft, banner: `color:${event.target.value}` }) }),
-              h('span', null, '自定义色'))))))
+              h('span', null, '自定义色')))))
   }
   // Single unified partner settings page (Proposal A): lives inside the conversation's 设置 tab.
   function BotSettingsPage({ bot, data, initialTab = 'identity', requestSeq = 0, ui, onClose, onDeleted, slots, renderFactorySlot }) {
@@ -1275,9 +1357,22 @@
     useEffect(() => { setDraft({ ...bot }) }, [bot.id])
     useEffect(() => { selectTab(requestedTab) }, [bot.id, requestedTab, requestSeq])
     const editable = ['identity', 'appearance', 'runtime'].includes(tab)
+    const workspaceBaseline = useRef(bot.workspaces)
+    const workspaceKey = JSON.stringify(bot.workspaces ?? [])
+    useEffect(() => {
+      const previous = new Set(workspaceBaseline.current ?? [])
+      const latest = bot.workspaces ?? []
+      workspaceBaseline.current = latest
+      setDraft(current => {
+        const selected = new Set(current.workspaces ?? [])
+        const kept = latest.filter(path => !previous.has(path) || selected.has(path))
+        const added = [...selected].filter(path => !previous.has(path))
+        return { ...current, workspaces: sortedBotWorkspaces([...kept, ...added]) }
+      })
+    }, [workspaceKey])
     const openTasks = (useWatches().data?.tasks ?? []).filter(task => task.bot === bot.id && task.kind === 'task' && !task.closed).length
     const activeConnectors = (bot.connectors ?? []).filter(row => row.enabled !== false).length
-    const dirty = JSON.stringify(draft.workspaces ?? []) !== JSON.stringify(bot.workspaces ?? []) || ['name', 'tagline', 'avatar', 'banner', 'persona', 'tone', 'tone_note', 'backend_key', 'model', 'permission_ceiling', 'default_cwd', 'outbound'].some(key => (draft[key] ?? null) !== (bot[key] ?? null))
+    const dirty = JSON.stringify(sortedBotWorkspaces(draft.workspaces)) !== JSON.stringify(sortedBotWorkspaces(bot.workspaces)) || ['name', 'tagline', 'avatar', 'banner', 'persona', 'tone', 'tone_note', 'backend_key', 'model', 'permission_ceiling', 'default_cwd', 'outbound'].some(key => (draft[key] ?? null) !== (bot[key] ?? null))
     const run = async (body, close = false) => {
       setBusy(true); setError('')
       const scope = errorScope.current
@@ -1308,7 +1403,14 @@
     const set = patch => setDraft(previous => ({ ...previous, ...patch }))
     const agents = data.agents.map(agent => ({ value: agent.backend_key, label: agent.name }))
     if (draft.backend_key && !agents.some(agent => agent.value === draft.backend_key)) agents.push({ value: draft.backend_key, label: kodeT('{name}（此电脑不可用）', { name: draft.backend_key }) })
-    const places = [{ value: '', label: kodeT('伙伴自己的空间（{name}）', { name: bot.home ?? `${data.root}/${bot.id}` }) }, ...data.workspaces.map(row => ({ value: row.path, label: row.title }))]
+    const ownWorkspace = bot.home ?? `${data.root}/${bot.id}`
+    const shortWorkspacePath = path => path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
+    const places = [{
+      value: '', title: ownWorkspace,
+      label: kodeT('伙伴自己的空间（{name}）', { name: shortWorkspacePath(ownWorkspace) }),
+    }, ...data.workspaces.map(row => ({
+      value: row.path, title: row.path, label: row.title && row.title !== row.path ? row.title : shortWorkspacePath(row.path),
+    }))]
     if (draft.default_cwd && !places.some(row => row.value === draft.default_cwd)) places.push({ value: draft.default_cwd, label: draft.default_cwd })
     const appearanceDraft = { ...draft, agent_type: data.agents.find(agent => agent.backend_key === draft.backend_key)?.type ?? draft.agent_type }
     const agentLabel = data.agents.find(agent => agent.backend_key === draft.backend_key)?.name ?? bot.agent ?? draft.backend_key
@@ -1390,14 +1492,14 @@
           h('div', { className: 'kode-settings-group-head' },
             h('h3', { className: 'kode-settings-group-title' }, '工作区与代码库范围')),
           h('div', { className: 'kode-settings-card' },
-            h('div', { className: 'kode-integration-row kode-settings-select-row' },
+            h('div', { className: 'kode-integration-row kode-bot-default-workspace' },
               h('span', { className: 'kode-bot-row-copy' },
                 h('strong', null, '默认工作区'),
                 h('span', { className: 'kode-config-note' }, '新开主对话默认所在的目录；伙伴专属技能仅在伙伴自己的空间自动加载。')),
-              h('div', { className: 'kode-settings-row-control kode-bot-row-control is-wide' },
+              h('div', { className: 'kode-settings-row-control kode-bot-default-workspace-control' },
                 h(SelectField, { label: '默认工作区', showLabel: false, value: draft.default_cwd ?? '', options: places, disabled: busy, onChange: value => set({ default_cwd: value || null }) }))),
             h('div', { className: 'kode-integration-row kode-bot-row-block' },
-              h(BotWorkspacePicker, { catalog: data.workspaces, value: draft.workspaces ?? [], disabled: busy, slots, renderFactorySlot, onChange: workspaces => set({ workspaces }) })))),
+              h(BotWorkspacePicker, { catalog: data.workspaces, value: draft.workspaces ?? [], missing: bot.missing_workspaces, disabled: busy, slots, renderFactorySlot, onChange: workspaces => set({ workspaces }) })))),
         h('div', { className: 'kode-settings-group' },
           h('div', { className: 'kode-settings-group-head' },
             h('h3', { className: 'kode-settings-group-title' }, '对外消息发送策略')),
@@ -1471,8 +1573,13 @@
                 h('strong', null, `删除伙伴「${bot.name}」`),
                 h('span', { className: 'kode-config-note' }, '它的会话、伙伴空间里的文件和记忆都会保留。')),
               h(Button, { size: 'sm', variant: 'outline', className: 'kode-delete', disabled: busy, onClick: async () => { if (confirm(kodeT('删除「{name}」？', { name: bot.name })) && await run({ action: 'delete', id: bot.id })) { onDeleted?.(); closeSettings() } } }, '删除伙伴')))))
+    const settingsLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(draft.avatar)) : null
+    const topbarBanner = settingsLibrary && typeof botBannerStyle === 'function' ? botBannerStyle(settingsLibrary, draft) : null
+    const topbarStyle = topbarBanner?.kind === 'image'
+      ? { '--kode-bot-banner-img': `url(${JSON.stringify(topbarBanner.url)})` }
+      : topbarBanner?.kind === 'gradient' ? { '--kode-bot-banner-bg': topbarBanner.css } : undefined
     return h('div', { className: 'kode-settings-page kode-agent-settings kode-bot-settings' },
-      h('header', { className: `kode-bot-settings-topbar${dirty ? ' is-dirty-bar' : ''}` },
+      h('header', { className: `kode-bot-settings-topbar${dirty ? ' is-dirty-bar' : ''}${topbarBanner ? ` has-banner is-${topbarBanner.kind}` : ''}`, style: topbarStyle },
         h('div', { className: 'kode-bot-brand-left' },
           h(BotAvatar, { bot: draft, size: 36 }),
           h('div', { className: 'kode-bot-brand-meta' },

@@ -46,74 +46,65 @@ test('agent update status names the failure once and explains slow Cursor update
   assert.match(source, /\.kode-agent-update-status\[data-phase=failed\]\{[^}]*color:var\(--dsw-alias-/)
 })
 
-test('the partner sidebar mounts from the wide trailing slot and remembers its disclosure state', () => {
+test('the partner sidebar renders as a peer section, remembers its disclosure state, and adapts to narrow rail', () => {
   const storage = new Map()
-  const box = { remove() { mounted = null } }
-  const entry = { ownerDocument: { createElement: () => box }, after: element => { mounted = element } }
-  let click, expanded
-  const starts = []
-  const row = {
-    addEventListener: (_, fn) => { click = fn }, removeEventListener: () => { click = null },
-    setAttribute: (_, value) => { expanded = value }, removeAttribute: () => { expanded = null },
-  }
-  const anchor = { closest: selector => selector === 'button' ? row : entry }
-  let mounted, host
-  const scope = { kodeT, h, ...icons, openBotStart: id => starts.push(id), IconPlusOutlineRegular: 'plus',
-    BotsNest: 'roster', pendingBadges: {}, PendingBadge: 'pending', createPortal: (child, target) => ({ child, target, children: [] }),
-    useSyncExternalStore: (_, read) => read(), useBots: () => ({ data: { bots: [{ id: 'b1', main_session_id: 's1', notification_unread: 2 }] } }),
+  const starts = [], botsPages = [], opened = []
+  const scope = { kodeT, h, ...icons, openBotStart: id => starts.push(id), openBotsPage: () => botsPages.push(true), IconPlusOutlineRegular: 'plus',
+    BotsNest: 'roster', BotAvatar: 'avatar', companionIcon: () => 'heart', pendingBadges: {}, PendingBadge: 'pending',
+    useSyncExternalStore: (_, read) => read(), useBots: () => ({ data: { bots: [{ id: 'b1', name: '小奏', main_session_id: 's1', notification_unread: 2 }] } }),
     useWatches: () => ({ data: { unseen: { b1: 5 } } }),
-    emptyAvatarStatuses: new Map(), avatarContext: {},
+    emptyAvatarStatuses: new Map(), avatarContext: {}, botsCall: async () => ({ bots: [] }), publishBots: () => {},
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) } }
-  const effects = []
-  scope.useRef = () => ({ current: anchor })
-  scope.useState = () => [host, value => { host = value }]
-  scope.useEffect = fn => effects.push(fn)
   vm.runInNewContext(between('  const BOTS_COLLAPSED_KEY', '  function botBannerStyle('), scope)
-  const openSession = () => {}
-  const render = () => scope.LocalBotsNavTrailing({ wide: true, openSession })
-  render()
-  const cleanup = effects.at(-1)()
-  assert.equal(expanded, 'true')
-  assert.equal(mounted, box)
-  const portal = target => render().children.find(node => node?.target === target).child
-  assert.equal(portal(box).props.openSession, openSession)
+  const openSession = id => opened.push(id)
+  const render = (extra = {}) => scope.BotsSidebarSection({ wide: true, openSession, ...extra })
+  const expandedTree = render()
+  const toggleBtn = () => nodes(render()).find(n => n.props?.className?.includes?.('kode-bots-collapse-btn'))
+  assert.equal(toggleBtn().props['aria-expanded'], true)
+  const roster = nodes(expandedTree).find(n => n.type === 'roster')
+  assert.ok(roster)
+  assert.equal(roster.props.openSession, openSession)
   const event = { stopPropagation() {} }
-  click(event)
-  assert.equal(expanded, 'false')
+  toggleBtn().props.onClick(event)
+  assert.equal(toggleBtn().props['aria-expanded'], false)
   assert.equal(storage.get('kode.dsh.botsCollapsed'), '1')
-  assert.equal(portal(box).props.collapsed, true)
-  assert.match(text(render()), /2/)
-  assert.equal(portal(entry).children.length, 2, 'header actions render create button and layout toggle button')
-  const [create, toggleStyle] = portal(entry).children
-  assert.equal(create.type, 'button')
+  const collapsedTree = render()
+  assert.equal(nodes(collapsedTree).some(n => n.type === 'roster'), false)
+  assert.match(text(collapsedTree), /2/)
+  const actions = nodes(collapsedTree).find(n => n.props?.className === 'kode-bots-header-actions')
+  assert.equal(actions.children.length, 4, 'header actions render layout toggle, all-partners management, create button, and collapse button')
+  const [toggleStyle, allBots, create, collapseBtn] = actions.children
+  assert.equal(collapseBtn.props['aria-expanded'], false)
+  assert.equal(collapseBtn.props['aria-label'], '展开伙伴')
+  assert.equal(toggleStyle.props['aria-pressed'], false)
+  assert.equal(allBots.props['aria-label'], '全部伙伴')
   assert.equal(create.props['aria-label'], '新建伙伴')
+  allBots.props.onClick(event)
+  assert.equal(botsPages.length, 1)
   create.props.onClick(event)
   assert.deepEqual(starts, [null])
-  assert.equal(toggleStyle.type, 'button')
-  assert.equal(toggleStyle.props['aria-pressed'], false)
   toggleStyle.props.onClick(event)
   assert.equal(storage.get('kode.dsh.botsSidebarStyle'), 'rail')
-  assert.equal(portal(entry).children[1].props['aria-pressed'], true)
-  portal(entry).children[1].props.onClick(event)
+  assert.equal(nodes(render()).find(n => n.props?.className === 'kode-bots-header-actions').children[0].props['aria-pressed'], true)
+  nodes(render()).find(n => n.props?.className === 'kode-bots-header-actions').children[0].props.onClick(event)
   assert.equal(storage.get('kode.dsh.botsSidebarStyle'), 'sections')
-  assert.equal(portal(entry).children[1].props['aria-pressed'], false)
-  assert.equal(expanded, 'false')
-  click(event)
-  assert.equal(expanded, 'true')
-  cleanup()
-  assert.equal(click, null)
-  assert.equal(expanded, null)
-  assert.equal(mounted, null)
+  assert.equal(nodes(render()).find(n => n.props?.className === 'kode-bots-header-actions').children[0].props['aria-pressed'], false)
+  toggleBtn().props.onClick(event)
+  assert.equal(toggleBtn().props['aria-expanded'], true)
 
-  const rail = scope.LocalBotsNavTrailing({ wide: false })
-  assert.equal(effects.at(-1)(), undefined)
-  assert.equal(mounted, null)
-  assert.equal(rail?.props?.className, 'kode-bot-badge')
-  assert.equal(text(rail), '2')
-  storage.set('kode.dsh.botsCollapsed', '0')
-  vm.runInNewContext('setBotsCollapsed(false)', scope)
-  const railExpandedList = scope.LocalBotsNavTrailing({ wide: false })
-  assert.equal(railExpandedList?.props?.className, 'kode-bot-badge')
+  const rail = scope.BotsSidebarSection({ wide: false, openSession, workspacesHidden: false })
+  assert.equal(rail.props.className, 'kode-bots-section is-rail-compact')
+  const railAvatarBtn = nodes(rail).find(n => n.props?.className?.includes?.('kode-bots-rail-avatar-btn'))
+  assert.ok(railAvatarBtn)
+  assert.equal(text(nodes(railAvatarBtn).find(n => n.props?.className === 'kode-bot-badge')), '2')
+  assert.ok(nodes(rail).some(n => n.props?.className === 'kode-bots-rail-divider'))
+  railAvatarBtn.props.onClick()
+  assert.deepEqual(opened, ['s1'])
+
+  const railHiddenWs = scope.BotsSidebarSection({ wide: false, openSession, workspacesHidden: true })
+  assert.equal(railHiddenWs.props['data-workspaces-hidden'], 'true')
+  assert.ok(nodes(railHiddenWs).some(n => n.props?.className?.includes?.('kode-bots-rail-avatar-btn')))
+  assert.equal(nodes(railHiddenWs).some(n => n.props?.className === 'kode-bots-rail-divider'), false)
   assert.match(source, /\[data-sidebar-toggle\] \.kode-sidebar-brand-mark\{width:28px!important;height:28px!important;/)
   assert.match(source, /\[class\*="root"\]\[class\*="collapsed"\]:has\(\[data-sidebar-toggle\]\) \[class\*="panelEntry"\] \[class\*="panelRow"\]\{padding:0\}/)
   assert.match(source, /\[class\*="root"\]\[class\*="collapsed"\]:has\(\[data-sidebar-toggle\]\) \[class\*="scrollArea"\]\{[^}]*overflow-y:auto/)
@@ -128,7 +119,7 @@ function botNestScope(overrides = {}) {
     pendingBadges: {}, PendingBadge: 'pending', ...overrides,
   }
   vm.runInNewContext([
-    between('  const BOTS_COLLAPSED_KEY', '  function BotsNavTrailing('),
+    between('  const BOTS_COLLAPSED_KEY', '  function BotsSidebarSection('),
     between('  function useCurrentSessionId()', '  function BotModelPicker('),
   ].join('\n'), scope)
   return scope
@@ -356,7 +347,8 @@ test('switching from run settings to skills clears a save error', async () => {
     BotWorkspacePicker: 'BotWorkspacePicker', BotSkillsPanel: 'BotSkillsPanel',
     BotAvatar: 'BotAvatar', Failure: 'Failure', BOT_CEILINGS: [],
   }
-  vm.runInNewContext(between('  const BOT_OUTBOUND', '  // Where bots without'), scope)
+  vm.runInNewContext(between('  function sortedBotWorkspaces', '  function storedBotFields') +
+    between('  const BOT_OUTBOUND', '  // Where bots without'), scope)
   const props = {
     bot: { id: 'b1', name: '伙伴', backend_key: 'claude', main_agent_mismatch: true },
     data: { agents: [], workspaces: [] }, initialTab: 'run',

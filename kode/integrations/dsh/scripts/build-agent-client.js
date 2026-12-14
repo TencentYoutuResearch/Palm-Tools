@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 const entry = new URL('../src/agent-client.js', import.meta.url)
 const parts = new URL('../src/agent-client/', import.meta.url)
+const localFileLinks = new URL('../packages/chat/local-file-links.js', import.meta.url)
 const defaultOutputDir = fileURLToPath(new URL('../lib/', import.meta.url))
 const includes = /^[ \t]*\/\/ @include ([a-z][a-z0-9-]*\.js)\r?\n/gm
 
@@ -17,9 +18,13 @@ export async function readAgentClientSource() {
   const problems = check(table)
   if (problems.length) throw new Error(`locale/table/messages.json: ${problems.join('; ')}`)
   const sections = [...source.matchAll(includes)]
-  const bodies = await Promise.all(sections.map(([, file]) => readFile(new URL(file, parts), 'utf8')))
+  const [bodies, localFileLinksBody] = await Promise.all([
+    Promise.all(sections.map(([, file]) => readFile(new URL(file, parts), 'utf8'))),
+    readFile(localFileLinks, 'utf8'),
+  ])
   let index = 0
   return source.replace(includes, () => bodies[index++])
+    .replace('/* @localMarkdownFileLinks */', () => localFileLinksBody.trimEnd())
     .replace('/* @relayPattern */ null', () => relayPattern.toString())
     .replace('/* @localeTable */ null', () => JSON.stringify(dictionaries(table)))
 }

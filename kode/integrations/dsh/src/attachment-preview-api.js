@@ -1,12 +1,13 @@
 /** Serve phone attachments for inline chat previews, confined to the upload root. */
-import { createReadStream } from 'node:fs'
-import { opendir, realpath, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, opendir, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { basename, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { workspaceArchive } from './workspace-archive.js'
 import { pipeMedia } from './nodes-api.js'
 import { admitHostRequest } from './host-admission.js'
+import { openHtmlInBrowser } from './html-opener.js'
 
 const ROOT_NAME = 'kode-attachments'
 const UPLOAD_ID = /^[A-Za-z0-9_-]{8,64}$/
@@ -48,17 +49,20 @@ export function rangeOf(header, size) {
 }
 
 async function serve(req, res, path, mime, roots, limit = Infinity, disposition) {
-  let size
+  let size, file
   try {
     path = await realpath(path)
-    if (!roots.some(root => root && path.startsWith(root + (root.endsWith(sep) ? '' : sep)))) {
+    if (roots && !roots.some(root => root && path.startsWith(root + (root.endsWith(sep) ? '' : sep)))) {
       res.writeHead(403).end()
       return
     }
-    const info = await stat(path)
+    if (!(await stat(path)).isFile()) throw new Error('File unavailable')
+    file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    const info = await file.stat()
     if (!info.isFile() || info.size > limit) throw new Error('File unavailable')
     size = info.size
   } catch {
+    await file?.close().catch(() => {})
     res.writeHead(404).end()
     return
   }
@@ -69,6 +73,7 @@ async function serve(req, res, path, mime, roots, limit = Infinity, disposition)
     'x-content-type-options': 'nosniff',
   }
   if (req.headers.range !== undefined && !range) {
+    await file.close()
     res.writeHead(416, { ...headers, 'content-range': `bytes */${size}` }).end()
     return
   }
@@ -80,62 +85,169 @@ async function serve(req, res, path, mime, roots, limit = Infinity, disposition)
     'content-length': end - start + 1,
     ...(range ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
   })
-  if (req.method === 'HEAD' || size === 0) return res.end()
-  await pipeline(createReadStream(path, { start, end }), res).catch(() => res.destroy())
+  if (req.method === 'HEAD' || size === 0) { await file.close(); return res.end() }
+  await pipeline(file.createReadStream({ start, end }), res).catch(() => res.destroy())
 }
 
-export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registeredRoots = async () => []) {
-  const routes = ['media', 'stat', 'list', 'download', 'archive'].map(action => ctx.webServer.register({
+function send(res, status, value) {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+  res.end(JSON.stringify(value))
+}
+
+async function readOpenBody(req) {
+  const chunks = []
+  let size = 0
+  // Keep the socket alive for the 413 response if we stop reading early.
+  for await (const chunk of req.iterator?.({ destroyOnReturn: false }) ?? req) {
+    size += Buffer.byteLength(chunk)
+    if (size > 16 * 1024) throw Object.assign(new Error('Request too large'), { status: 413 })
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
+// Walk ancestors and descendants separately. A sibling must not grant a root.
+export async function previewSessionLineage(sessionId, links, readSession, nodeId) {
+  const localLinks = Object.entries(links).filter(([, link]) =>
+    [link.child_node_id, link.parent_node_id].every(node => !node || node === nodeId))
+  const visited = new Set()
+  const read = async id => {
+    if (!id || visited.has(id) || visited.size >= 256) return null
+    const row = { id, ...await readSession(id) }
+    if ([id, ...(row.aliases ?? [])].some(alias => visited.has(alias))) return null
+    for (const alias of [id, ...(row.aliases ?? [])]) visited.add(alias)
+    return row
+  }
+  const start = await read(sessionId)
+  if (!start) return { ancestry: [], related: [] }
+  const keys = row => new Set([row.id, ...(row.aliases ?? [])])
+  const ancestry = [start], descendants = [start]
+  for (let row = start; row;) {
+    const names = keys(row)
+    const link = localLinks.find(([child, link]) => names.has(child) || names.has(String(link.child_id ?? '')))?.[1]
+    row = await read(String(link?.parent ?? link?.parent_id ?? row.parent ?? '').replace(/^kode:runtime:gui:/, ''))
+    if (row) ancestry.push(row)
+  }
+  for (const row of descendants) {
+    const names = keys(row)
+    for (const [child, link] of localLinks) {
+      if (!names.has(link.parent) && !names.has(String(link.parent_id ?? ''))) continue
+      const descendant = await read(String(child).replace(/^kode:runtime:gui:/, ''))
+      if (descendant) descendants.push(descendant)
+    }
+  }
+  return { ancestry, related: [...ancestry, ...descendants.slice(1)] }
+}
+
+async function projectSearchRoots(home) {
+  const projects = join(home, 'Projects')
+  const entries = await readdir(projects, { withFileTypes: true }).catch(() => [])
+  const directories = entries.filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
+  return [projects, ...directories.map(name => join(projects, name))]
+}
+
+export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registeredRoots = async () => [], { home = homedir(), openBrowser, openExternal } = {}) {
+  const open = openBrowser ?? openExternal ?? openHtmlInBrowser
+  const routes = ['media', 'stat', 'list', 'download', 'archive', 'open-external'].map(action => ctx.webServer.register({
     kind: 'exact',
     path: '/api/kode/fs/' + action,
     handler: async (req, res, peer) => {
       const admitted = admitHostRequest(ctx, req, peer)
       if ('rejection' in admitted || admitted.peer?.principal?.kind !== 'owner') return res.writeHead(403).end()
-      if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405).end()
-      const query = new URL(req.url, 'http://localhost').searchParams
-      const path = query.get('path')
-      const sessionId = query.get('session_id')
-      const cwd = await sessionCwd(sessionId)
-      if (action === 'media' && path && !cwd && /^\d+$/.test(sessionId ?? '') && attachmentMime(path)) {
+      let path, sessionId
+      if (action === 'open-external') {
+        if (req.method !== 'POST') return res.writeHead(405).end()
+        let body
+        try {
+          body = await readOpenBody(req)
+        } catch (error) {
+          if (error.status === 413) {
+            res.writeHead(413, { connection: 'close' }).end()
+            req.destroy?.()
+            return
+          }
+          return res.writeHead(400).end()
+        }
+        path = body?.path
+        if (typeof path !== 'string' || !path.trim() || /[\u0000-\u001f]/.test(path)) return res.writeHead(404).end()
+        if ('node_id' in body || 'device_id' in body) return res.writeHead(404).end()
+        const id = body.session_id ?? body.sessionId
+        if (typeof id !== 'string' && typeof id !== 'number') return res.writeHead(404).end()
+        sessionId = String(id)
+      } else {
+        if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405).end()
+        const query = new URL(req.url, 'http://localhost').searchParams
+        if (query.has('node_id') || query.has('device_id')) return res.writeHead(404).end()
+        path = query.get('path')
+        sessionId = query.get('session_id')
+      }
+      const native = typeof backend?.call === 'function' && /^\d+$/.test(sessionId ?? '')
+      const cwd = native && action !== 'open-external' ? null : await sessionCwd(sessionId)
+      if (action === 'media' && path && native) {
         try {
           return await pipeMedia(req, res, backend, `/api/v1/sessions/${sessionId}/media?${new URLSearchParams({ path })}`)
         } catch { return res.writeHead(502).end() }
       }
-      if (path && !cwd && /^\d+$/.test(sessionId ?? '') && (action === 'download' || action === 'archive')) {
+      if (path && native && (action === 'download' || action === 'archive')) {
         try {
           return await pipeMedia(req, res, backend, `/api/v1/sessions/${sessionId}/fs-${action}?${new URLSearchParams({ path })}`, true)
         } catch { return res.writeHead(502).end() }
       }
-      if (path && !cwd && /^\d+$/.test(sessionId ?? '') && (action === 'stat' || action === 'list')) {
+      if (path && native && (action === 'stat' || action === 'list')) {
         try {
           const value = await backend.call(`/api/v1/sessions/${sessionId}/fs-${action}?${new URLSearchParams({ path })}`)
           return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(req.method === 'HEAD' ? undefined : JSON.stringify(value))
-        } catch { return res.writeHead(404).end() }
+        } catch (error) {
+          return res.writeHead([400, 401, 403, 404, 413, 415].includes(error.status) ? error.status : 502).end()
+        }
       }
+      if (path && native && action === 'media') return res.writeHead(415).end()
       if (!path || !cwd || !isAbsolute(cwd)) return res.writeHead(404).end()
       const workspace = await realpath(cwd).catch(() => null)
-      if (!workspace) return res.writeHead(404).end()
-      const target = resolve(workspace, /^~[\\/]/.test(path) ? join(homedir(), path.slice(2)) : path)
+      const homeRelative = /^~[\\/]/.test(path)
+      const relative = !isAbsolute(path) && !homeRelative
+      const scope = await registeredRoots(sessionId, cwd).catch(() => [])
+      const unrestricted = action !== 'open-external' && scope.localPartner === true
+      const registered = Array.isArray(scope) ? scope : scope.roots ?? []
       const uploads = await realpath(join(tmpdir(), ROOT_NAME)).catch(() => null)
-      const roots = [workspace, uploads]
-      // Session-relative reads need no catalog lookup. Check other roots only when needed.
-      const canonical = await realpath(target).catch(() => null)
-      const contains = root => root && canonical && (canonical === root || canonical.startsWith(root + (root.endsWith(sep) ? '' : sep)))
-      if (canonical && !roots.some(contains)) {
-        const registered = await registeredRoots(sessionId, cwd).catch(() => [])
-        roots.push(...await Promise.all(registered.filter(isAbsolute).map(root => realpath(root).catch(() => null))))
+      const roots = [workspace, ...(unrestricted ? [] : [uploads]),
+        ...(await Promise.all(registered.filter(isAbsolute).map(root => realpath(root).catch(() => null))))].filter(Boolean)
+      const candidates = relative ? [...new Set(roots)].map(root => resolve(root, path))
+        : [resolve(workspace ?? cwd, homeRelative ? join(home, path.slice(2)) : path)]
+      const contains = (root, candidate) => candidate === root || candidate.startsWith(root + (root.endsWith(sep) ? '' : sep))
+      let canonical, info
+      async function tryPaths(paths) {
+        for (const target of paths) {
+          const resolved = await realpath(target).catch(() => null)
+          if (!resolved) continue
+          if (!unrestricted && !roots.some(root => contains(root, resolved))) return 403
+          const metadata = await stat(resolved).catch(() => null)
+          if (metadata?.isDirectory() || metadata?.isFile()) {
+            canonical = resolved
+            info = metadata
+            return 200
+          }
+        }
+        return 404
       }
-      if (canonical && !roots.some(contains)) return res.writeHead(403).end()
+      let result = await tryPaths(candidates)
+      if (result === 404 && relative && unrestricted) {
+        result = await tryPaths((await projectSearchRoots(home)).map(root => resolve(root, path)))
+      }
+      if (result !== 200) return res.writeHead(result).end()
       if (action !== 'media') {
         try {
-          if (!canonical) return res.writeHead(404).end()
-          if (!roots.some(contains)) {
-            return res.writeHead(403).end()
+          if (action === 'open-external') {
+            if (!info.isFile()) return res.writeHead(404).end()
+            if (!/\.html?$/i.test(canonical)) return res.writeHead(415).end()
+            try {
+              await open(canonical)
+            } catch { return send(res, 500, { error: '在外部浏览器打开 HTML 文件失败' }) }
+            return send(res, 200, { ok: true, path: canonical })
           }
-          const info = await stat(canonical)
-          if (!info.isDirectory() && !info.isFile()) return res.writeHead(404).end()
           if (action === 'archive') {
             if (!info.isDirectory()) return res.writeHead(404).end()
+            if (dirname(canonical) === canonical) return res.writeHead(403).end()
             const archive = await workspaceArchive(canonical)
             if (!archive) return res.writeHead(413).end()
             const filename = encodeURIComponent((basename(canonical) || 'workspace') + '.zip').replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16))
@@ -150,7 +262,7 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
           if (action === 'download') {
             if (!info.isFile()) return res.writeHead(404).end()
             const filename = encodeURIComponent(basename(canonical)).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16))
-            return serve(req, res, canonical, 'application/octet-stream', roots, Infinity, "attachment; filename*=UTF-8''" + filename)
+            return serve(req, res, canonical, 'application/octet-stream', unrestricted ? null : roots, Infinity, "attachment; filename*=UTF-8''" + filename)
           }
           const describe = (name, directory, size) => {
             const mime = directory ? null : attachmentMime(name)
@@ -167,15 +279,15 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
               const child = await stat(join(canonical, entry.name)).catch(() => null)
               entries.push(describe(entry.name, entry.isDirectory(), child?.size ?? null))
             }
-            result = { entries, atRoot: roots.includes(canonical) }
+            result = { entries, atRoot: dirname(canonical) === canonical || (!unrestricted && roots.includes(canonical)) }
           }
           return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(req.method === 'HEAD' ? undefined : JSON.stringify(result))
         } catch { return res.writeHead(404).end() }
       }
-      const media = attachmentMime(target)
-      const mime = media ?? (/\.(?:html?|md|markdown|txt)$/i.test(target) ? 'text/plain; charset=utf-8' : null)
+      const media = attachmentMime(canonical)
+      const mime = media ?? (/\.(?:html?|md|markdown|txt)$/i.test(canonical) ? 'text/plain; charset=utf-8' : null)
       if (!mime) return res.writeHead(415).end()
-      return serve(req, res, target, mime, roots, media ? Infinity : 4 * 1024 * 1024)
+      return serve(req, res, canonical, mime, unrestricted ? null : roots, media ? Infinity : 4 * 1024 * 1024)
     },
   }))
   return () => { for (const dispose of routes.reverse()) dispose() }
@@ -183,10 +295,6 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
 
 export function registerAttachmentPreviewApi(ctx, deps = {}) {
   const root = deps.root ?? join(tmpdir(), ROOT_NAME)
-  const send = (res, status, value) => {
-    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-    res.end(JSON.stringify(value))
-  }
   return ctx.webServer.register({
     kind: 'exact',
     path: '/api/kode/attachment',

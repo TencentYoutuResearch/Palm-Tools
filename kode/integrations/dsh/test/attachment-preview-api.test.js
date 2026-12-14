@@ -1,22 +1,23 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PassThrough } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
 import { unzipSync } from 'fflate'
 import { attachmentMime, attachmentTarget, registerAttachmentPreviewApi, registerWorkspacePreviewApi } from '../src/attachment-preview-api.js'
+import { openHtmlInBrowser } from '../src/html-opener.js'
 
-function serve(root, workspace = false, roots = []) {
+function serve(root, workspace = false, roots = [], options) {
   const routes = new Map()
   let principalKind = 'owner'
   const context = {
     connection: { admit: () => ({ peer: { principal: { kind: principalKind } } }) },
     webServer: { register: route => { routes.set(route.path, route); return () => routes.delete(route.path) } },
   }
-  if (workspace) registerWorkspacePreviewApi(context, id => id === 'test-session' ? root : null, undefined, typeof roots === 'function' ? roots : async () => roots)
+  if (workspace) registerWorkspacePreviewApi(context, id => id === 'test-session' ? root : null, undefined, typeof roots === 'function' ? roots : async () => roots, options)
   else registerAttachmentPreviewApi(context, { root })
-  const request = async (method, url, headers = {}) => {
+  const request = async (method, url, headers = {}, body = '') => {
     const res = new PassThrough()
     res.statusCode = 0
     res.headers = {}
@@ -28,7 +29,8 @@ function serve(root, workspace = false, roots = []) {
       res.on('end', () => resolve(Buffer.concat(chunks)))
       res.on('error', () => resolve(Buffer.alloc(0)))
     })
-    await routes.get(url.split('?')[0]).handler({ method, url, headers }, res)
+    const req = Object.assign(Readable.from(Array.isArray(body) ? body : [Buffer.from(body)]), { method, url, headers })
+    await routes.get(url.split('?')[0]).handler(req, res)
     return { status: res.statusCode, headers: res.headers, body: await done }
   }
   return { request, setPrincipal: kind => { principalKind = kind } }
@@ -128,7 +130,7 @@ test('workspace references distinguish media, list folders and download bounded 
   assert.equal((await request('GET', url('stat', 'folder'))).status, 403)
 })
 
-test('bot sessions can browse only their authorized workspace roots', async t => {
+test('non-partner sessions remain confined to their authorized workspace roots', async t => {
   const root = await mkdtemp(join(tmpdir(), 'kode-cross-workspace-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const bot = join(root, 'bot'), workspace = join(root, 'nienie')
@@ -147,4 +149,189 @@ test('bot sessions can browse only their authorized workspace roots', async t =>
   }
   setPrincipal('guest')
   assert.equal((await read('stat', workspace)).status, 403)
+})
+
+const openUrl = '/api/kode/fs/open-external'
+
+test('external HTML requires an owner, POST and bounded JSON', async t => {
+  const openBrowser = t.mock.fn()
+  const { request, setPrincipal } = serve(tmpdir(), true, [], { openBrowser })
+  setPrincipal('guest')
+  assert.equal((await request('POST', openUrl, {}, '{')).status, 403)
+  setPrincipal('owner')
+  for (const method of ['GET', 'HEAD', 'PUT']) assert.equal((await request(method, openUrl)).status, 405)
+  assert.equal((await request('POST', openUrl, {}, '{')).status, 400)
+  const tooBig = await request('POST', openUrl, {}, JSON.stringify({ path: '文'.repeat(6000) }))
+  assert.equal(tooBig.status, 413)
+  assert.equal(tooBig.headers.connection, 'close')
+  assert.equal((await request('POST', openUrl, {}, [' '.repeat(16384), '{}'])).status, 413)
+  assert.equal(openBrowser.mock.callCount(), 0)
+})
+
+test('external HTML rejects non-local, out-of-root and non-HTML targets before opening', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-open-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const workspace = join(root, 'workspace')
+  const outside = join(root, 'outside.html')
+  const html = join(workspace, 'page.html')
+  const script = join(workspace, 'page.js')
+  await mkdir(workspace)
+  await Promise.all([outside, html].map(path => writeFile(path, '')))
+  await mkdir(join(workspace, 'folder.html'))
+  const openBrowser = t.mock.fn()
+  const { request } = serve(workspace, true, [], { openBrowser })
+  const post = (path, session_id = 'test-session') => request('POST', openUrl, {}, JSON.stringify({ path, session_id }))
+  for (const path of [undefined, 42, '', '   ', 'missing-rel.html', join(workspace, 'missing.htm'), join(workspace, 'folder.html')]) {
+    assert.equal((await post(path)).status, 404)
+  }
+  assert.equal((await post(html, '123')).status, 404)
+  assert.equal((await post(outside)).status, 403)
+  assert.equal((await post('../outside.html')).status, 403)
+  assert.equal((await post(`${workspace}/../outside.html`)).status, 403)
+  for (const path of [script, join(workspace, 'page.html.txt'), join(workspace, 'page.sh')]) {
+    await writeFile(path, '')
+    assert.equal((await post(path)).status, 415)
+  }
+  if (process.platform !== 'win32') {
+    await symlink(outside, join(workspace, 'escape.htm'))
+    await symlink(script, join(workspace, 'fake.html'))
+    assert.equal((await post(join(workspace, 'escape.htm'))).status, 403)
+    assert.equal((await post(join(workspace, 'fake.html'))).status, 415)
+  }
+  assert.equal(openBrowser.mock.callCount(), 0)
+})
+
+test('external HTML opens canonical workspace, upload and registered paths and reports launch failures', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-open-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const workspace = join(root, 'workspace'), registered = join(root, 'registered')
+  const uploads = join(tmpdir(), 'kode-attachments')
+  await Promise.all([mkdir(workspace), mkdir(registered), mkdir(uploads, { recursive: true })])
+  const upload = await mkdtemp(join(uploads, 'kode-open-'))
+  t.after(() => rm(upload, { recursive: true, force: true }))
+  const openBrowser = t.mock.fn()
+  const { request } = serve(workspace, true, [registered], { openBrowser })
+  const post = body => request('POST', openUrl, {}, JSON.stringify(body))
+  const files = [
+    { path: join(workspace, '文 档.html'), session_id: 'test-session' },
+    { path: '文 档.html', session_id: 'test-session' },
+    { path: join(upload, 'preview.htm'), sessionId: 'test-session' },
+    { path: join(registered, 'index.HTML'), session_id: 'test-session' },
+  ]
+  for (const file of files) {
+    if (file.path.startsWith('/')) await writeFile(file.path, '')
+  }
+  if (process.platform !== 'win32') {
+    const alias = join(workspace, 'alias.htm')
+    await symlink(files[0].path, alias)
+    files.push({ path: alias, session_id: 'test-session' })
+  }
+  for (const body of files) {
+    const canonical = await realpath(body.path.startsWith('/') ? body.path : join(workspace, body.path))
+    const response = await post(body)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers['cache-control'], 'no-store')
+    assert.equal(response.headers['content-type'], 'application/json')
+    assert.deepEqual(JSON.parse(response.body), { ok: true, path: canonical })
+    assert.deepEqual(openBrowser.mock.calls.at(-1).arguments, [canonical])
+  }
+  assert.equal(openBrowser.mock.callCount(), files.length)
+  const openExternal = t.mock.fn(async () => { throw new Error('Launch failed') })
+  const failing = serve(workspace, true, [], { openExternal })
+  const bytes = Buffer.from(JSON.stringify(files[0]))
+  const split = bytes.indexOf('文') + 1
+  const failed = await failing.request('POST', openUrl, {}, [bytes.subarray(0, split), bytes.subarray(split)])
+  assert.equal(openExternal.mock.callCount(), 1)
+  assert.equal(failed.status, 500)
+  assert.ok(JSON.parse(failed.body).error)
+})
+
+test('HTML opener prefers the native browser intent and falls back to macOS open on failure', async t => {
+  const path = '/example/page.html'
+  const openNativePath = t.mock.fn()
+  const run = t.mock.fn()
+  const options = { platform: 'darwin', loadNative: async () => ({ openNativePath }), run }
+  await openHtmlInBrowser(path, options)
+  const [target, signal] = openNativePath.mock.calls[0].arguments
+  assert.equal(target, path)
+  assert.ok(signal instanceof AbortSignal)
+  assert.equal(run.mock.callCount(), 0)
+  openNativePath.mock.mockImplementation(async () => { throw new Error('Browser removed') })
+  await openHtmlInBrowser(path, options)
+  assert.deepEqual(run.mock.calls[0].arguments.slice(0, 2), ['open', [path]])
+})
+
+test('standalone HTML opener selects the HTTPS browser and uses shell-free platform commands', async () => {
+  const path = '/example/my page.html'
+  const commands = []
+  const loadNative = async () => { throw new Error('Module unavailable') }
+  const run = async (command, args) => {
+    commands.push([command, args])
+    if (command === 'defaults') return { stdout: `{
+      LSHandlerPreferredVersions = { LSHandlerRoleAll = 1; };
+      LSHandlerRoleAll = "example.browser"; LSHandlerURLScheme = https;
+    }` }
+    if (args[0] === '-b') throw new Error('Browser removed')
+    if (command === 'explorer.exe') throw Object.assign(new Error('Delegated'), { code: 1 })
+  }
+  await openHtmlInBrowser(path, { platform: 'darwin', loadNative, run })
+  await openHtmlInBrowser(path, { platform: 'linux', loadNative, run })
+  await openHtmlInBrowser('C:\\文档\\a,b=c.htm', { platform: 'win32', loadNative, run })
+  assert.deepEqual(commands, [
+    ['defaults', ['read', 'com.apple.LaunchServices/com.apple.launchservices.secure']],
+    ['open', ['-b', 'example.browser', path]],
+    ['open', [path]],
+    ['xdg-open', [path]],
+    ['explorer.exe', ['file:///C:/文档/a%2Cb%3Dc.htm']],
+  ])
+
+})
+
+test('owner can stat, list, download, stream and archive an unregistered local partner directory', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'kode-partner-unregistered-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const cwd = join(home, 'bot-seat'), defaults = join(home, 'bot-default'), bound = join(home, 'bound')
+  const child = join(home, 'related'), registered = join(home, 'registered')
+  const project = join(home, 'Projects', 'fish-wechat'), external = join(home, 'Downloads', 'unregistered')
+  for (const directory of [cwd, defaults, bound, child, registered, project, external]) await mkdir(directory, { recursive: true })
+  await writeFile(join(external, 'source.js'), 'export const unregistered = true')
+  await writeFile(join(external, 'pond.png'), Buffer.from('PNG fixture'))
+  await writeFile(join(project, 'unique-in-project.js'), 'export const found = true')
+  await writeFile(join(defaults, 'precedence.js'), 'default')
+  await writeFile(join(bound, 'precedence.js'), 'bound')
+  await writeFile(join(child, 'precedence.js'), 'related')
+  if (process.platform !== 'win32') await symlink(join(project, 'unique-in-project.js'), join(external, 'skip.js'))
+  const { request, setPrincipal } = serve(cwd, true, async () => ({
+    localPartner: true, roots: [defaults, bound, child, registered],
+  }), { home })
+  const url = (action, path, extras = {}) =>
+    '/api/kode/fs/' + action + '?' + new URLSearchParams({ path, session_id: 'test-session', ...extras })
+  const info = await request('GET', url('stat', '~/Downloads/unregistered/source.js'))
+  assert.equal(info.status, 200)
+  const canonical = JSON.parse(info.body).absolutePath
+  assert.equal((await request('GET', url('download', canonical))).body.toString(), 'export const unregistered = true')
+  const media = await request('GET', url('media', join(external, 'pond.png')))
+  assert.equal(media.status, 200)
+  assert.equal(media.headers['content-type'], 'image/png')
+  assert.equal(media.body.toString(), 'PNG fixture')
+  const list = await request('GET', url('list', external))
+  assert.equal(list.status, 200)
+  assert.equal(JSON.parse(list.body).atRoot, false)
+  const archive = await request('GET', url('archive', external))
+  assert.equal(archive.status, 200)
+  assert.deepEqual(Object.keys(unzipSync(archive.body)).sort(), ['pond.png', 'source.js'])
+  assert.equal((await request('GET', url('download', 'precedence.js'))).body.toString(), 'default')
+  await writeFile(join(cwd, 'precedence.js'), 'cwd')
+  assert.equal((await request('GET', url('download', 'precedence.js'))).body.toString(), 'cwd')
+  assert.equal((await request('GET', url('download', 'unique-in-project.js'))).body.toString(), 'export const found = true')
+  assert.equal(JSON.parse((await request('GET', url('stat', 'fish-wechat'))).body).kind, 'directory')
+  assert.equal((await request('GET', url('stat', 'no-such-file'))).status, 404)
+  assert.equal((await request('GET', url('stat', canonical, { node_id: 'remote' }))).status, 404)
+  assert.equal((await request('GET', url('stat', canonical, { session_id: 'remote-session' }))).status, 404)
+  if (process.platform !== 'win32') {
+    assert.equal((await request('GET', url('download', '/dev/null'))).status, 404)
+    assert.equal((await request('GET', url('archive', '/'))).status, 403)
+  }
+  setPrincipal('guest')
+  assert.equal((await request('GET', url('download', canonical))).status, 403)
 })

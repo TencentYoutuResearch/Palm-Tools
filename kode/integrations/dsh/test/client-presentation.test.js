@@ -150,12 +150,12 @@ test('Agent selector stops automatic retries and can reload after a prolonged st
 
 test('native file links open the matching right sidebar preview and line citations retain their destination',async()=>{
  const previews=[],c=client(undefined, {}, {sidebarRight:{openTab:(kind,{params})=>{assert.equal(kind,params.path.endsWith('.mp4')?'kode-video-preview':'kode-file-preview');previews.push(params)}}}),calls=[],children=c.chatShell.children,store=c.chatShell.store
- const wrapped=c.chatShell.component({openFile:async(path,options)=>calls.push({path,options})}),view=wrapped.type(wrapped.props)
+ const wrapped=c.chatShell.component({sessionId:'native-session',openFile:async(path,options)=>calls.push({path,options})}),view=wrapped.type(wrapped.props)
  for(const [path,expected,line] of [['/srv/project/app.rs:42','/srv/project/app.rs',42],['src/app.ts:12:3','src/app.ts',12],['C:\\project\\app.ts:8','C:\\project\\app.ts',8],['/srv/project/doc.md#L15','/srv/project/doc.md',15]]){
   await view.props.openFile(path);assert.equal(calls.at(-1).path,expected);assert.equal(calls.at(-1).options.line,line)
  }
  const options={line:7};await view.props.openFile('/srv/project/app.rs:42',options);assert.equal(calls.at(-1).options.line,7);assert.deepEqual(options,{line:7})
- for(const path of ['/srv/project/plain.md','/srv/project/a%20literal.md','/srv/project/photo.jpg','/srv/project/movie.mp4','/srv/project/page.html']){await view.props.openFile(path);assert.equal(previews.at(-1).path,path)}
+ for(const path of ['/srv/project/plain.md','/srv/project/a%20literal.md','/srv/project/photo.jpg','/srv/project/movie.mp4','/srv/project/page.html']){await view.props.openFile(path);assert.equal(previews.at(-1).path,path);assert.equal(previews.at(-1).sessionId,'native-session')}
  await view.props.openFile('https://example.com/page:12'); assert.equal(calls.at(-1).path,'https://example.com/page:12')
  assert.equal(c.chatShell.children,children);assert.equal(c.chatShell.store,store)
  for(const dispose of c.disposers)dispose();assert.equal(c.chatShell.component,c.native)
@@ -2600,14 +2600,16 @@ test('shared memory approval page registers in sidebar panellist, trailing badge
   assert.ok(findNode(factsSection, node => node.props?.className === 'kode-memory-search-bar'))
 })
 
-test('bots sidebar registers collapsible trailing toggle, larger nameplate styling, and wecom watch source', () => {
+test('bots sidebar promotes Partners out of panellist into a peer section with larger nameplate styling and wecom watch source', () => {
   const c = client(undefined, undefined, { layout: { selectPanel() {} } })
   const navEntry = c.ctx.slots.entries('sidebar.panellist').find(entry => entry.options.id === 'kode-bots')
-  assert.ok(navEntry)
+  assert.equal(navEntry, undefined, 'kode-bots is no longer mixed into sidebar.panellist')
   const trailingEntry = c.ctx.slots.entries('sidebar.panellist.trailing').find(entry => entry.options.id === 'kode-bots')
-  assert.ok(trailingEntry, 'bots panellist row should register a collapse toggle in trailing slot')
+  assert.equal(trailingEntry, undefined, 'kode-bots is no longer registered in sidebar.panellist.trailing')
+  assert.ok(c.entry('main', 'kode-bots'), 'main slot keeps the full 全部伙伴 management page')
+  assert.match(source, /function BotsSidebarSection/)
   assert.match(source, /botsCollapseStore/)
-  assert.match(source, /kode-bots-settings/)
+  assert.match(source, /sidebarWorkspacesHiddenStore/)
   assert.match(source, /BOT_BANNER_PRESETS/)
   assert.match(source, /topic: 'wecom\/message'/)
   assert.match(source, /WeComBridgeCard/)
@@ -3330,7 +3332,7 @@ test('bot rows surface the pending badge of any bot session and jump to it', () 
   assert.match(source, /panelAvatarState\(row\.status, \{ pending: status\?\.pendingInteraction,/)
   assert.match(source, /detail: panelDetailTag\(state, model, kind\)/)
   const scope = {}
-  vm.runInNewContext(`${source.slice(source.indexOf('  /** The bot\'s sessions waiting on you'), source.indexOf('  function BotsNavTrailing('))}
+  vm.runInNewContext(`${source.slice(source.indexOf('  /** The bot\'s sessions waiting on you'), source.indexOf('  function BotsSidebarSection('))}
 const pendingBadges = { approval: {}, 'plan-review': {}, question: {} }
 globalThis.botPendingSessions = botPendingSessions`, scope)
   const bot = { main_session_id: 'm', sessions: [{ id: 'm' }, { id: 's1' }, { id: 's2' }] }
@@ -3399,7 +3401,7 @@ test('bot avatars and pending badges aggregate side sessions and fresh bot-home 
       sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: catalogById }) } },
     },
   }
-  vm.runInNewContext(`${source.slice(source.indexOf('  function useSessionStatuses('), source.indexOf('  function BotsNavTrailing('))}
+  vm.runInNewContext(`${source.slice(source.indexOf('  function useSessionStatuses('), source.indexOf('  function BotsSidebarSection('))}
 ${source.slice(source.indexOf('  function botProfile('), source.indexOf('  function BotsNest('))}
 ${source.slice(source.indexOf('  const emptyLocalStatuses'), source.indexOf('  function SharedConversation('))}
 Object.assign(globalThis, { botPendingSessions, BotAvatar, LocalApprovals })`, scope)
@@ -3425,7 +3427,7 @@ Object.assign(globalThis, { botPendingSessions, BotAvatar, LocalApprovals })`, s
   // A child session finishing on its own never raises a partner badge.
   statuses = new Map([['watch-1', { completionUnread: true, running: false }]])
   assert.equal(scope.BotAvatar({ bot }).props.status, 'idle')
-  assert.doesNotMatch(source.slice(source.indexOf('  function useSessionStatuses('), source.indexOf('  function BotsNavTrailing(')), /completionUnread/)
+  assert.doesNotMatch(source.slice(source.indexOf('  function useSessionStatuses('), source.indexOf('  function BotsSidebarSection(')), /completionUnread/)
   assert.doesNotMatch(source.slice(source.indexOf('  function botProfile('), source.indexOf('  function BotsNest(')), /completionUnread/)
 
   statuses = new Map([['main', { pendingInteraction: { kind: 'approval' } }]])
@@ -3732,7 +3734,7 @@ test('media probe survives fresh render callbacks and upgrades a registered work
     workspaceFileUrl: file => file.path,
     async fetchHost(path) {
       calls.push(path)
-      return { ok: true, json: async () => ({ absolutePath: path, kind: path.endsWith('.mp4') ? 'video' : 'directory' }) }
+      return { ok: true, json: async () => ({ absolutePath: path === 'nienie' ? '/projects/nienie' : path, kind: path.endsWith('.mp4') ? 'video' : 'directory' }) }
     },
   })
   const render = () => useMediaReferences({
@@ -3745,7 +3747,8 @@ test('media probe survives fresh render callbacks and upgrades a registered work
   await done
   assert.equal(render().get('nienie').kind, 'directory')
   assert.equal(render().get('/bot/clip.mp4').kind, 'video')
-  assert.deepEqual(calls, ['/projects/nienie', '/bot/clip.mp4'])
+  assert.equal(render().get('nienie').path, '/projects/nienie')
+  assert.deepEqual(calls, ['nienie', '/bot/clip.mp4'])
   cleanup()
 })
 
@@ -3792,7 +3795,7 @@ test('associated workspace picker preserves saved paths and supports removing th
   const { BotWorkspacePicker, WorkspaceAccessDetails } = vm.runInNewContext(source.slice(start, end) +
     '\n({ BotWorkspacePicker, WorkspaceAccessDetails })', {
     h, useState: initial => initial === '' ? [query, value => { query = value }] : [initial],
-    useRef: () => ({ current: null }), Button: 'button', IconFolderCloseRegular: 'folder',
+    useRef: () => ({ current: null }), Button: 'button', IconFolderCloseRegular: 'folder', IconEditOutlineRegular: 'edit', IconCloseOutlineRegular: 'close',
     kodeT: (value, params = {}) => value.replace(/\{(\w+)\}/g, (_, key) => params[key]),
   })
   const path = '/Users/example/projects/approved'
@@ -3807,7 +3810,9 @@ test('associated workspace picker preserves saved paths and supports removing th
   assert.equal(header.children[0].children[0].children[0], '关联工作区（可多选）')
   assert.equal(header.children[0].children[1].children[0], '已选 1/32')
   assert.equal(list.props.className, 'kode-bot-workspaces-list')
-  const [approved, saved] = list.children[0]
+  const [associated, available] = list.children[0]
+  const [saved] = associated.children[1]
+  const [approved] = available.children[1]
   assert.equal(approved.props.className, 'kode-bot-workspace-option')
   assert.equal(approved.props.title, path)
   assert.equal(approved.children[0].props.type, 'checkbox')
@@ -3825,16 +3830,18 @@ test('associated workspace picker preserves saved paths and supports removing th
   assert.equal(search.props.type, 'search')
   for (const keyword of [' APPROVED ', '/Users/example', '~/projects']) {
     search.props.onChange({ target: { value: keyword } })
-    assert.deepEqual(Array.from(render().children[2].children[0], option => option.props.title), [path])
+    assert.deepEqual(Array.from(render().children[2].children[0].flatMap(group => group.children[1]), option => option.props.title), [path])
   }
   search.props.onChange({ target: { value: 'missing' } })
   assert.equal(render().children[2].children[0].children[0], '没有匹配的工作区')
-  render().children[1].children[1].props.onClick()
+  render().children[1].children[2].props.onClick()
   assert.equal(render().children[2].children[0].length, 2)
 
   const full = render({ value: ['/saved', ...Array.from({ length: 31 }, (_, i) => `/fixture/${i}`)] })
   assert.equal(full.children[0].children[0].children[1].children[0], '已选 32/32')
-  const [blocked, removable] = full.children[2].children[0]
+  const [fullAssociated, fullAvailable] = full.children[2].children[0]
+  const [blocked] = fullAvailable.children[1]
+  const removable = fullAssociated.children[1].find(row => row.props.title === '/saved')
   assert.equal(blocked.children[0].props.disabled, true)
   blocked.children[0].props.onChange({ target: { checked: true } })
   assert.deepEqual(Array.from(updated), [])
@@ -3860,12 +3867,12 @@ test('associated workspace picker preserves saved paths and supports removing th
 test('associated workspace picker adds folders and manual paths without duplicates or overflow', async () => {
   const start = source.indexOf('  function BotWorkspacePicker(')
   const end = source.indexOf('  function WorkspaceAccessDetails(', start)
-  const states = [], current = { current: null }, requests = []
+  const states = [], requests = []
   const h = (tag, props, ...children) => ({ tag, props, children })
   let hook = 0
   const picker = vm.runInNewContext(source.slice(start, end) + '\nBotWorkspacePicker', {
-    h, kodeT, Button: 'button', IconFolderCloseRegular: 'folder', DirectoryFlow: 'DirectoryFlow',
-    useRef: () => current,
+    h, kodeT, Button: 'button', IconFolderCloseRegular: 'folder', IconEditOutlineRegular: 'edit', IconCloseOutlineRegular: 'close', DirectoryFlow: 'DirectoryFlow',
+    useRef: () => ({ current: null }),
     useState: initial => {
       const index = hook++
       if (!(index in states)) states[index] = initial
@@ -3883,15 +3890,18 @@ test('associated workspace picker adds folders and manual paths without duplicat
     hook = 0
     return picker({ slots, renderFactorySlot, value, disabled, onChange: next => { value = Array.from(next) } })
   }
-  const folderButton = view => view.children[0].children[1]
-  const manual = view => view.children[3]
+  const actions = view => view.children[0].children[1].children
+  const manualButton = view => actions(view)[0]
+  const folderButton = view => actions(view)[1]
+  const manual = view => view.children.find(child => child?.props?.className === 'kode-bot-workspaces-path')
   const flow = view => view.children.at(-1)
-  const notice = view => view.children[4].children[0]
+  const notice = view => view.children.find(child => child?.props?.role === 'status')?.children[0]
   const folder = folderButton(render())
   assert.equal(folder.props.variant, 'outline')
-  assert.equal(manual(render()).tag, 'details')
-  assert.equal(manual(render()).props.open, undefined)
-  assert.equal(manual(render()).children[0].children[0], '手动输入路径')
+  assert.equal(manualButton(render()).children[1], '输入路径')
+  assert.equal(manualButton(render()).props.size, folder.props.size)
+  assert.equal(manualButton(render()).props['aria-expanded'], false)
+  assert.equal(manual(render()), undefined)
   assert.equal(folder.children[1], '添加文件夹')
   folder.props.onClick()
   const opened = flow(render())
@@ -3902,9 +3912,14 @@ test('associated workspace picker adds folders and manual paths without duplicat
   await opened.props.onPicked('/unregistered')
   assert.deepEqual(value, ['/saved', '/unregistered'])
   assert.equal(flow(render()).props.open, false)
-  assert.equal(render().children[2].children[0][1].children[0].props.checked, true)
+  assert.equal(render().children[2].children[0][0].children[1].find(row => row.props.title === '/unregistered').children[0].props.checked, true)
 
-  const pathControls = () => manual(render()).children[1].children
+  manualButton(render()).props.onClick()
+  const expanded = render()
+  assert.equal(manualButton(expanded).props['aria-expanded'], true)
+  assert.equal(expanded.children[2], manual(expanded), 'manual entry follows the search toolbar')
+  const pathControls = () => manual(render()).children
+  assert.equal(pathControls()[0].props.autoFocus, true)
   await pathControls()[1].props.onClick()
   assert.equal(notice(render()), '请输入工作区路径')
   pathControls()[0].props.onChange({ target: { value: ' ~/manual ' } })
@@ -3917,12 +3932,16 @@ test('associated workspace picker adds folders and manual paths without duplicat
   assert.equal(notice(render()), '此工作区已关联')
   assert.equal(value.length, 3)
 
+  pathControls()[2].props.onClick()
+  assert.equal(manual(render()), undefined)
+  manualButton(render()).props.onClick()
+
   value = Array.from({ length: 32 }, (_, index) => `/fixture/${index}`)
   assert.equal(folderButton(render()).props.disabled, true)
   await pathControls()[1].props.onClick()
   assert.match(notice(render()), /已达到关联上限/)
   assert.equal(value.length, 32)
-  assert.equal(manual(render(true)).children[1].children[1].props.disabled, true)
+  assert.equal(manual(render(true)).children[1].props.disabled, true)
   assert.deepEqual(requests, ['/unregistered', '~/manual', '~/manual'])
 })
 
