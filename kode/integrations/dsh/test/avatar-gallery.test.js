@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, utimes, realpath } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, utimes, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SessionAppearance } from '../src/session-appearance.js'
+import { SessionAppearance, registerAvatarApi } from '../src/session-appearance.js'
 
 test('redrawn avatar frames get new URLs, so no view keeps a cached picture', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-avatars-'))
@@ -37,4 +37,27 @@ test('avatar gallery exposes optional banner alongside background and falls back
   const [withBanner] = await appearance.gallery()
   assert.match(withBanner.banner, /variant=banner/)
   assert.equal(await appearance.bannerPath(withBanner.id), await realpath(join(dir, 'banner.png')))
+})
+
+test('a single SVG gallery frame is served as a sandboxed image', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-avatar-svg-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const dir = join(root, 'gallery', 'kit', 'idle')
+  await mkdir(dir, { recursive: true })
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>'
+  await writeFile(join(dir, 'frame-01.svg'), svg)
+  const appearance = new SessionAppearance({}, { list: () => [] }, { avatarDirectory: root })
+  const [avatar] = await appearance.gallery()
+  assert.equal(avatar.animations.idle.length, 1)
+  let route
+  registerAvatarApi({ webServer: { register(value) { route = value } } }, appearance)
+  let status, headers, body
+  await route.handler({ url: avatar.url, method: 'GET', headers: {} }, {
+    writeHead(code, values) { status = code; headers = values },
+    end(value) { body = value },
+  }, { principal: { kind: 'owner' } })
+  assert.equal(status, 200)
+  assert.equal(headers['content-type'], 'image/svg+xml')
+  assert.match(headers['content-security-policy'], /sandbox/)
+  assert.equal(body.toString(), svg)
 })

@@ -16,6 +16,7 @@ mod attachments;
 mod backend_admin;
 mod backend_install;
 mod backend_runtime;
+mod bot_notifications;
 mod cloud_deploy;
 mod cloud_sync;
 mod commands;
@@ -93,6 +94,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            extensions::bot_notifications::install(app.handle());
             let log_dir = app.path().app_log_dir()?;
             let resources = app.path().resource_dir().ok();
             match kode_engine::diagnostics::init_logging(&log_dir) {
@@ -133,6 +135,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            bot_notifications::bot_notification,
             app_updates::check_app_update,
             commands::list_backends,
             commands::discover_backend_models,
@@ -348,8 +351,6 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
-    // Register before the macOS launch callback, including launches from a notification.
-    extensions::bot_notifications::install(app.handle());
     app.run(|app_handle, event| match event {
             // app 退出时主动停掉所有 SpecOps sidecar 子进程,避免变成孤儿残留。
             // RunEvent::Exit 在主事件循环结束、进程真正退出前触发,比依赖

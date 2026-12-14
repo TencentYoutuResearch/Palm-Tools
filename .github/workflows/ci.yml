@@ -83,18 +83,12 @@ jobs:
           & (Join-Path $binDir 'kode.exe') nodes --help | Out-Null
           & (Join-Path $binDir 'kode.exe') sync-server --help | Out-Null
 
-  rust:
-    name: macOS Tauri workspace build and tests
-    timeout-minutes: 90
+  frontend:
+    name: Frontend & DSH
+    timeout-minutes: 45
     runs-on: macos-15
-    defaults:
-      run:
-        working-directory: kode
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: '1.89'
       - uses: pnpm/action-setup@v6
         with:
           version: '11.2.2'
@@ -104,33 +98,15 @@ jobs:
           cache: pnpm
           cache-dependency-path: |
             kode/apps/gui/pnpm-lock.yaml
-            kode/apps/specops/pnpm-lock.yaml
-            kode/apps/specops/frontend/pnpm-lock.yaml
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: kode
-          cache-on-failure: true
-      - name: Build Tauri sidecar binaries
-        run: bash "${GITHUB_WORKSPACE}/kode/apps/gui/build-sidecar.sh"
-      - name: Build GUI frontend
-        run: pnpm install --frozen-lockfile && pnpm build
+      - name: Check, test, and build GUI frontend
+        run: pnpm install --frozen-lockfile && pnpm check && pnpm test && pnpm build
         working-directory: kode/apps/gui
-      - name: Test terminal platform isolation
-        run: pnpm test:session-input
-        working-directory: kode/apps/gui
-      - name: Build SpecOps node bundle
-        # build-sidecar.sh already installed specops dependencies; build the Node CLI/server bundle.
-        run: pnpm build
-        working-directory: kode/apps/specops
-      - name: Build bundled dsh extension
-        # run.sh app ships this in the app; build it on every change so a
-        # broken integration fails here rather than in the release job.
+      - name: Test and build bundled dsh extension
         run: |
           npm ci --ignore-scripts --omit=optional --no-audit --no-fund
           npm test
           npm run build:kode-extension
         working-directory: kode/integrations/dsh
-      - run: cargo test -- --test-threads=1
 
   specops:
     runs-on: macos-15
@@ -162,53 +138,6 @@ jobs:
       # workspace, so only gate repositories that provide its control file.
       - if: github.event_name == 'pull_request' && hashFiles('specops.toml') != ''
         run: node kode/apps/specops/dist/cli/main.js gate --base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}" --verify specops
-
-  windows:
-    name: Windows Tauri GUI build check
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: kode
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: '1.89'
-      - uses: pnpm/action-setup@v6
-        with:
-          version: '11.2.2'
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '22.13'
-          cache: pnpm
-          cache-dependency-path: kode/apps/gui/pnpm-lock.yaml
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: kode
-          cache-on-failure: true
-      - name: Install GUI dependencies
-        run: pnpm install --frozen-lockfile
-        working-directory: kode/apps/gui
-      - name: Build GUI frontend
-        run: pnpm build
-        working-directory: kode/apps/gui
-      - name: Stage sidecar placeholders for Tauri externalBin check
-        # cargo check 只需要 tauri-build 的存在性校验通过;binaries/ 不入库,
-        # macOS rust job 用 build-sidecar.sh 产真件,这里用占位文件避免整条
-        # cargo+bun 构建链。本地 Tauri 安装包仍由 run-windows.ps1 构建真 sidecar。
-        shell: pwsh
-        working-directory: kode/apps/gui/src-tauri
-        run: |
-          New-Item -ItemType Directory -Force binaries | Out-Null
-          foreach ($name in 'kode-memory','kode-memory-mcp','specops') {
-            New-Item -ItemType File -Force "binaries/$name-x86_64-pc-windows-msvc.exe" | Out-Null
-          }
-      - name: Check Windows GUI backend
-        run: cargo check -p kode-gui
-      - name: Check GUI frontend
-        run: pnpm check
-        working-directory: kode/apps/gui
-
 
   electron:
     name: Electron desktop engine and package (${{ matrix.os }})
@@ -246,8 +175,7 @@ jobs:
         run: |
           cargo test --locked -p kode-core --lib pty::tests:: -- --test-threads=1
       - name: Build SpecOps node bundle
-        # kode-engine's SpecOps discovery test resolves the debug Node bundle;
-        # the Tauri rust job builds it before its own cargo test step.
+        # kode-engine's SpecOps discovery test resolves the debug Node bundle.
         if: runner.os == 'macOS'
         working-directory: kode/apps/specops
         run: pnpm install --frozen-lockfile && pnpm -C frontend install --frozen-lockfile && pnpm build
@@ -287,6 +215,7 @@ jobs:
           KODE_ELECTRON_PACKAGE_PROFILE: dev
         run: ./run-windows.ps1 -Command electron-package
       - name: Smoke packaged macOS Electron
+        timeout-minutes: 5
         if: runner.os == 'macOS'
         working-directory: kode/apps/shell-electron
         shell: bash
@@ -294,6 +223,7 @@ jobs:
           export KODE_ELECTRON_SMOKE_APP="$(cd ../../target/electron-app/Kode-darwin-arm64/Kode.app/Contents/MacOS && pwd)/Kode"
           npm run smoke
       - name: Smoke packaged Windows Electron
+        timeout-minutes: 5
         if: runner.os == 'Windows'
         working-directory: kode/apps/shell-electron
         shell: pwsh

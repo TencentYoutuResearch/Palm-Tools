@@ -10,8 +10,8 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 // factory), so load it the same way the other client-side pure-function tests do.
 const helper = await readFile(new URL('../src/agent-client/session-lifecycle-tree.js', import.meta.url), 'utf8')
 const scope = vm.createContext({})
-vm.runInContext(`${helper}\nglobalThis.__lifecycle = { applyLifecycleTree }`, scope)
-const { applyLifecycleTree } = scope.__lifecycle
+vm.runInContext(`${helper}\nglobalThis.__lifecycle = { applyLifecycleTree, workspaceChildSessions }`, scope)
+const { applyLifecycleTree, workspaceChildSessions } = scope.__lifecycle
 // Convert the vm realm's objects back before using strict cross-realm assertions.
 const apply = (catalog, tree, archivedFilter) => JSON.parse(JSON.stringify(applyLifecycleTree(catalog, tree, archivedFilter)))
 
@@ -259,4 +259,15 @@ test('the client bundle includes the shared tree helper', async () => {
   assert.doesNotMatch(source, /kode-lifecycle-archived|LIFECYCLE_ARCHIVED_GROUP|lifecycleLocalId/, 'the archived pseudo-workspace is gone')
   assert.match(source, /'\/api\/kode\/session-lifecycle\?view=tree'/)
   assert.match(source, /const SESSION_LIFECYCLE_FIELDS/)
+})
+
+test('workspace sidebar folds descendants only when their root has an entry', () => {
+  const children = [
+    { id: 'child', parent_session_id: 'main' },
+    { id: 'grandchild', parent_session_id: 'child' },
+    { id: 'other', parent_session_id: 'missing' },
+  ]
+  const groups = workspaceChildSessions({ ids: ['main', 'child', 'grandchild', 'other'] }, children)
+  assert.equal(groups.size, 1)
+  assert.deepEqual(Array.from(groups.get('main')), children.slice(0, 2))
 })

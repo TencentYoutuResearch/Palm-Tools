@@ -140,9 +140,10 @@ pub fn spawn(hub: Arc<Hub>) {
             _ => gateway.store.latest_seq(),
         };
         let mut latest = gateway.latest.subscribe();
+        let mut stop = gateway.stop_signal();
         let mut state = Dispatcher::default();
         recover(&hub, &mut state);
-        while !gateway.stopped.load(Ordering::Relaxed) {
+        while !gateway.stopped.load(Ordering::Acquire) && !*stop.borrow() {
             if gateway.watches.dirty.swap(false, Ordering::Relaxed) {
                 state.reload(gateway, &fs);
             }
@@ -163,20 +164,27 @@ pub fn spawn(hub: Arc<Hub>) {
                 // Declarative dispatch claims queued/DAG-blocked work; the
                 // remote watcher folds incremental `after_seq` history into
                 // the task board. Both ticks are bounded and self-logging.
-                if tokio::time::timeout(Duration::from_secs(30), async {
-                    super::scheduler::tick(&hub).await;
-                    super::remote_watch::tick(&hub).await;
-                })
-                .await
-                .is_err()
-                {
-                    tracing::debug!("bot orchestration tick timed out");
+                let stopped = tokio::select! {
+                    _ = stop.changed() => true,
+                    res = tokio::time::timeout(Duration::from_secs(30), async {
+                        super::scheduler::tick(&hub).await;
+                        super::remote_watch::tick(&hub).await;
+                    }) => {
+                        if res.is_err() {
+                            tracing::debug!("bot orchestration tick timed out");
+                        }
+                        false
+                    }
+                };
+                if stopped {
+                    return;
                 }
             }
             fire(&hub, &mut state).await;
             let clock = state.clocks.values().map(|(_, next)| (*next - Local::now()).to_std().unwrap_or_default()).min();
             let wait = state.pending.values().map(|b| b.due.saturating_duration_since(Instant::now())).chain(clock).min().unwrap_or(Duration::MAX).min(Duration::from_secs(60));
             tokio::select! {
+                _ = stop.changed() => return,
                 changed = latest.changed() => if changed.is_err() { return },
                 _ = tokio::time::sleep(wait) => {}
                 _ = gateway.watches.wake.notified() => {}
@@ -323,6 +331,7 @@ fn observe(hub: &Hub, state: &mut Dispatcher, event: &super::store::Event) {
     if super::watch_spec::is_lifecycle_exit(topic, payload) {
         return;
     }
+    let report = payload["final_message"]["text"].as_str().filter(|text| !text.trim().is_empty());
     let gateway = &hub.ext;
     let payload = if session == 0 {
         payload.clone()
@@ -346,6 +355,11 @@ fn observe(hub: &Hub, state: &mut Dispatcher, event: &super::store::Event) {
     // A bot's own main conversation never wakes that bot: run results are
     // posted there, and its replies must not start another run.
     let own_bot = if session == 0 { None } else { main_owner(hub, session) };
+    if topic == "session.turn_completed" && payload["outcome"] == "idle" {
+        if let (Some(bot), Some(text)) = (own_bot.as_deref(), report) {
+            super::attention::notify_report(hub, bot, text, session);
+        }
+    }
     for index in 0..state.watches.len() {
         let watch = &state.watches[index];
         if !watch.spec.matches(topic, &payload) || own_bot.as_deref() == Some(watch.bot.as_str()) {

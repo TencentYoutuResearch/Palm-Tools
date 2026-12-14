@@ -198,8 +198,8 @@ test('P0: an ordinary profile card lists every session-tree child and jumps to i
   assert.match(source, /h\(PanelList, \{ key: cardKey\(sessionId\), rows, renderFactorySlot, visibleLimit: 3, renderRow: link =>/)
   assert.match(source, /const link = \(links \?\? \[\]\)\.find\(row => row\.child === sessionId && row\.parent && row\.parent !== sessionId\)/)
   assert.match(source, /if \(host !== 'local' \|\| botOfSession\(roster, sessionId\)\) return null/, 'a bot keeps its own 子任务与会话 block')
-  // The dock pill scopes its recent-turn window to this session's own children.
-  assert.match(source, /const scoped = recentTurnChildren\(children, useProjection\?\.\('turnOutline'\), childSessions\)/)
+  // The dock only lists direct children; the property card also finds descendants.
+  assert.match(source, /const childSessions = sessionTreeChildLinks\(links, sessionId\)/)
   assert.match(source, /function sessionTreeChildLinks\(links, sessionId\)/)
   assert.match(source, /function sessionTreeDescendantLinks\(links, sessionId\)/)
 })

@@ -10,7 +10,7 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Path, Query,
     },
-    http::{header, Request, StatusCode},
+    http::{header, HeaderMap, Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -62,6 +62,7 @@ mod scan_cache;
 pub mod semantic;
 pub mod session_images;
 mod file_preview;
+mod workspace_archive;
 pub mod session_mcp;
 pub mod session_naming;
 mod session_relay;
@@ -1272,6 +1273,11 @@ pub(crate) fn build_router_with_pairings(
         .route("/api/v1/fs/edit", post(fs_edit))
         .route("/api/v1/fs/preview", get(fs_preview))
         .route("/api/v1/sessions/:id/file-preview", get(file_preview))
+        .route("/api/v1/sessions/:id/fs-stat", get(session_file_stat))
+        .route("/api/v1/sessions/:id/fs-list", get(session_file_list))
+        .route("/api/v1/sessions/:id/media", get(session_media))
+        .route("/api/v1/sessions/:id/fs-download", get(session_download))
+        .route("/api/v1/sessions/:id/fs-archive", get(session_archive_download))
         .route("/api/v1/images/:id", get(get_image))
         .route("/api/v1/git/status", get(git_status))
         .route("/api/v1/git/diff", get(git_diff))
@@ -1508,6 +1514,7 @@ struct SessionDto {
     backend_key: String,
     title: String,
     model: String,
+    reasoning_effort: Option<String>,
     status: &'static str,
     cwd: Option<String>,
     session_uuid: Option<String>,
@@ -1540,6 +1547,7 @@ fn session_to_dto(s: &Session) -> SessionDto {
         backend_key: s.backend_key.clone(),
         title: s.state.title.clone(),
         model: s.state.model.clone(),
+        reasoning_effort: s.state.reasoning_effort.clone(),
         status: status_label(s.state.status),
         cwd: Some(s.cwd.to_string_lossy().into_owned()),
         session_uuid: s.session_id.clone(),
@@ -1570,6 +1578,7 @@ struct CreateSessionReq {
     resume_session_uuid: Option<String>,
     permission_mode: Option<String>,
     model: Option<String>,
+    reasoning_effort: Option<String>,
     memory_context: Option<String>,
     extra_args: Option<Vec<String>>,
     prompt: Option<String>,
@@ -1601,16 +1610,28 @@ async fn create_session(
             }
             if let Some(model) = selection["model"].as_str() {
                 req.model = Some(model.into());
-                if authority.is_some() || selection["reasoningEffort"].is_string() {
+                if req.reasoning_effort.is_none() {
+                    req.reasoning_effort = selection["reasoningEffort"].as_str().map(str::to_owned);
+                }
+                if authority.is_some() && req.reasoning_effort.is_none() {
                     let advertised = model_discovery::discover_models_with_config_cached(&req.backend_key, &backend, false).await.map_err(ApiError::BadRequest)?;
-                    let selected = advertised.models.iter().find(|row| row.id == model)
-                        .ok_or_else(|| ApiError::BadRequest(format!("Configured model {model} is unavailable on this execution host")))?;
-                    if let Some(effort) = selection["reasoningEffort"].as_str() {
-                        backend.args.extend(mobile_setup::desktop_effort_args(backend.protocol_key(&req.backend_key), selected, effort)?);
+                    if !advertised.models.iter().any(|row| row.id == model) {
+                        return Err(ApiError::BadRequest(format!("Configured model {model} is unavailable on this execution host")));
                     }
                 }
             }
         }
+    }
+    if let Some(effort) = req.reasoning_effort.as_deref() {
+        let model = req.model.as_deref()
+            .ok_or_else(|| ApiError::BadRequest("reasoning_effort requires a model".into()))?;
+        let catalogue = model_discovery::discover_models_with_config_cached(&req.backend_key, &backend, false)
+            .await.map_err(ApiError::BadRequest)?;
+        let selected = catalogue.models.iter().find(|row| row.id == model)
+            .ok_or_else(|| ApiError::BadRequest(format!("Model {model} is not advertised by this Agent")))?;
+        backend.args.extend(mobile_setup::desktop_effort_args(
+            backend.protocol_key(&req.backend_key), selected, effort,
+        )?);
     }
     // Append extra_args to the backend args (e.g. --add-dir for directory trust).
     if let Some(extra) = &req.extra_args {
@@ -1687,6 +1708,7 @@ async fn create_session(
         session.backend_protocol = backend.protocol_key(&req.backend_key).into();
         session.launch_config = backend.clone();
         session.agent_profile_id = profile_id;
+        session.state.reasoning_effort = req.reasoning_effort.clone();
         if let Some(requested_title) = req
             .title
             .as_deref()
@@ -1737,6 +1759,7 @@ async fn create_session(
     )
     .map_err(|e| ApiError::Internal(format!("spawn failed: {e}")))?;
     session.agent_profile_id = profile_id;
+    session.state.reasoning_effort = req.reasoning_effort.clone();
     if req.resume_session_uuid.is_none() && req.title.is_none() {
         session.task_naming = req.naming_prompt.map(kode_core::session::TaskNaming::Waiting);
     }
@@ -1978,6 +2001,48 @@ async fn file_preview(
     let payload = json!({"local_session_id": id, "path": query.path, "offset": query.offset});
     let (status, body) = file_preview::read(&ctx, payload).await;
     (StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), Json(body)).into_response()
+}
+
+async fn session_file_list(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(id): Path<SessionId>,
+    Query(query): Query<FsPreviewQuery>,
+) -> Response {
+    file_preview::inspect(&ctx, id, query.path, true).await
+}
+
+async fn session_file_stat(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(id): Path<SessionId>,
+    Query(query): Query<FsPreviewQuery>,
+) -> Response {
+    file_preview::inspect(&ctx, id, query.path, false).await
+}
+
+async fn session_media(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(id): Path<SessionId>,
+    Query(query): Query<FsPreviewQuery>,
+    headers: HeaderMap,
+) -> Response {
+    file_preview::media(&ctx, id, query.path, headers, false).await
+}
+
+async fn session_download(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(id): Path<SessionId>,
+    Query(query): Query<FsPreviewQuery>,
+    headers: HeaderMap,
+) -> Response {
+    file_preview::media(&ctx, id, query.path, headers, true).await
+}
+
+async fn session_archive_download(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(id): Path<SessionId>,
+    Query(query): Query<FsPreviewQuery>,
+) -> Response {
+    workspace_archive::download(&ctx, id, query.path).await
 }
 
 async fn get_image(Path(id): Path<String>, Query(q): Query<ImageQuery>) -> Response {
@@ -2949,9 +3014,11 @@ async fn post_mode(
     Ok(Json(ModeResp { mode, cycles }))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct ModelReq {
     model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<String>,
 }
 
 async fn post_model(
@@ -2959,10 +3026,10 @@ async fn post_model(
     Path(id): Path<SessionId>,
     Json(req): Json<ModelReq>,
 ) -> Result<Json<Value>, ApiError> {
-    set_session_model(&ctx, id, &req.model)
+    set_session_model_with_effort(&ctx, id, &req.model, req.reasoning_effort.as_deref())
         .await
         .map_err(ApiError::BadRequest)?;
-    Ok(Json(json!({"model":req.model})))
+    Ok(Json(json!(req)))
 }
 
 fn session_model_matches(requested: &str, actual: &str) -> bool {
@@ -2976,6 +3043,22 @@ fn session_model_matches(requested: &str, actual: &str) -> bool {
 }
 
 pub async fn set_session_model(ctx: &Ctx, id: SessionId, model: &str) -> Result<(), String> {
+    set_session_model_with_effort(ctx, id, model, None).await
+}
+
+async fn set_session_model_with_effort(
+    ctx: &Ctx,
+    id: SessionId,
+    model: &str,
+    effort: Option<&str>,
+) -> Result<(), String> {
+    if effort.is_some_and(|value| {
+        value.is_empty()
+            || value.len() > 64
+            || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    }) {
+        return Err("Invalid reasoning effort id".into());
+    }
     if model.is_empty()
         || model.len() > 200
         || !model
@@ -2988,9 +3071,9 @@ pub async fn set_session_model(ctx: &Ctx, id: SessionId, model: &str) -> Result<
         return Err("Resolve the pending question or plan before switching models".into());
     }
     if let Some(client) = ctx.acp.get(id) {
-        return client.set_model(model).await;
+        return client.set_model_with_effort(model, effort).await;
     }
-    model_switch::set_pty_model(ctx, id, model).await
+    model_switch::set_pty_model(ctx, id, model, effort).await
 }
 
 pub async fn set_session_permission_mode(

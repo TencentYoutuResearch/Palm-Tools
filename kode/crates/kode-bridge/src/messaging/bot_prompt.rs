@@ -249,6 +249,10 @@ pub fn effective_prompt_from_docs(bot: &Bot, voices_doc: &Value, connectors_doc:
         tone_prompt(tone, tone_note),
         connectors_prompt(connectors_doc, &bot.id, &bot.name),
         orchestration_prompt().to_owned(),
+        if bot.workspaces.is_empty() { String::new() } else {
+            format!("已授权关联工作区（可读取、引用与派发子任务）：\n{}", bot.authorized_workspaces().collect::<Vec<_>>().join("\n"))
+        },
+        "如需新增或变更关联工作区，可调用 bot_workspaces_propose 提交申请等待用户审核。".to_owned(),
     ];
     parts
         .into_iter()
@@ -348,6 +352,7 @@ pub fn build_session_aliases(
         }
         if let Some(local_id) = snap["local_id"].as_u64().or_else(|| dto["id"].as_u64()) {
             let gui_principal = format!("kode:runtime:gui:{local_id}");
+            link_pair(&mut graph, Some(&gui_principal), Some(&local_id.to_string()));
             link_pair(&mut graph, Some(&gui_principal), rsid);
             link_pair(&mut graph, Some(&gui_principal), uuid);
             link_pair(&mut graph, Some(&gui_principal), ntid);

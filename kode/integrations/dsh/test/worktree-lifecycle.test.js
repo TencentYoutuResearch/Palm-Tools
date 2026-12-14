@@ -192,9 +192,10 @@ function createHarness({ fetchImpl, host = 'local' } = {}) {
     }
     await new Promise(resolve => setImmediate(resolve))
   }
-  const render = fn => {
+  const render = (fn, expand = true) => {
     cursor = 0
-    return expandTree(fn())
+    const tree = fn()
+    return expand ? expandTree(tree) : tree
   }
   return { h, slots, state, render, flush }
 }
@@ -233,8 +234,9 @@ test('Git Worktree settings render defaults, save custom root and restore defaul
   })
 
   const KodeSettings = harness.slots.entries('settings.section').find(e => e.options.id === 'agent-presets').component
-  const draw = () => harness.render(() => KodeSettings({ sessions: { list: { getSnapshot: () => ({ byId: {} }) } }, slots: harness.slots, close() {} }))
-
+  const settings = () => KodeSettings({ sessions: { list: { getSnapshot: () => ({ byId: {} }) } }, slots: harness.slots, close() {} })
+  const draw = () => harness.render(() => collectNodes(settings(), node => node.type?.name === 'WorktreeSettings')[0])
+  collectNodes(harness.render(settings, false), node => node.props?.id === 'kode-settings-tab-experience')[0].props.onClick()
   draw()
   await harness.flush()
   let tree = draw()

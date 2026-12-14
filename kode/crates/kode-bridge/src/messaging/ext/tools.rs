@@ -191,6 +191,7 @@ pub(super) async fn next(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q): Qu
     let caller = caller(&hub, &h)?;
     caller.require("tools.provide")?;
     let tools = &hub.ext.tools;
+    let mut stop = hub.ext.stop_signal();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(q.wait).min(MAX_WAIT);
     loop {
         let queued = tools.queued.notified();
@@ -203,10 +204,15 @@ pub(super) async fn next(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q): Qu
             .map(|queue| queue.drain(..).map(|p| json!({"id":p.id,"name":p.name,"arguments":p.arguments,"session":p.session})).collect())
             .unwrap_or_default();
         let now = tokio::time::Instant::now();
-        if !calls.is_empty() || now >= deadline || hub.ext.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+        if !calls.is_empty()
+            || now >= deadline
+            || hub.ext.stopped.load(std::sync::atomic::Ordering::Acquire)
+            || *stop.borrow()
+        {
             return Ok(Json(json!({"calls":calls})));
         }
         tokio::select! {
+            _ = stop.changed() => return Ok(Json(json!({"calls":[]}))),
             _ = queued => {}
             _ = tokio::time::sleep_until(deadline) => {}
             _ = hub.ext.wake.notified() => {}

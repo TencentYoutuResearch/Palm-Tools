@@ -31,20 +31,29 @@
       {tr('settings.updates.available', { version: $updates.update.version })}
     {:else if $updates.pendingVersion}
       {tr('settings.updates.pending', { version: $updates.pendingVersion })}
+    {:else if $updates.unavailable}
+      {tr('settings.updates.unavailable')}
     {:else if $updates.checked && !$updates.error}
       {tr($updates.ignoreVersion ? 'settings.updates.noRelease' : 'settings.updates.latest')}
     {/if}
   </div>
+  {#if $updates.update?.body}
+    <details><summary>{tr('settings.updates.notes')}</summary><p class="notes">{$updates.update.body}</p></details>
+  {/if}
   {#if $updates.error}<p class="error" role="alert">{tr('update.failed')}: {$updates.error}</p>{/if}
   <div class="actions">
     <button disabled={$updates.phase !== 'idle'} onclick={() => checkForUpdates()}>{tr('settings.updates.check')}</button>
     {#if $updates.phase === 'installed'}
       <button class="primary" onclick={() => restartAfterUpdate()}>{tr('settings.updates.restart')}</button>
     {:else if $updates.update}
-      <button class="primary" disabled={$updates.phase !== 'idle'} onclick={() => installAppUpdate()}>{tr('update.action', { version: $updates.update.version })}</button>
+      <button class="primary" disabled={$updates.phase !== 'idle'} onclick={() => installAppUpdate()}>{tr($updates.update.manual ? 'settings.updates.downloadZip' : 'update.action', { version: $updates.update.version })}</button>
     {/if}
   </div>
-  <p class="hint">{tr('settings.updates.restartHint')}</p>
+  {#if $updates.update?.manual}
+    <p class="hint">{tr('settings.updates.manualHint')}</p>
+  {:else if !$updates.unavailable}
+    <p class="hint">{tr('settings.updates.restartHint')}</p>
+  {/if}
 </section>
 
 <style>
@@ -58,6 +67,7 @@
   strong { display: block; font-weight: 500; }
   .hint { display: block; margin-top: 8px; font-size: 12px; color: var(--fg-secondary); line-height: 1.6; }
   .status { min-height: 44px; padding-top: 20px; line-height: 1.6; }
+  .notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
   .error { color: var(--st-err); overflow-wrap: anywhere; }
   .actions { display: flex; gap: 10px; flex-wrap: wrap; }
   button { padding: 9px 14px; border: 1px solid var(--bd-default); border-radius: var(--rad-sm); background: var(--bg-elevated); color: var(--fg-primary); font: inherit; cursor: pointer; }

@@ -305,12 +305,12 @@ EOF
   COPYFILE_DISABLE=1 tar -C "$STAGE" -czf "$archive" .
   echo "bundle ready: $archive"
 
-  # musl 产物额外 copy 一份到 GUI Tauri resources 目录,供"部署远端 Bridge"面板
+  # musl 产物额外 copy 一份到 共享 GUI resources 目录,供"部署远端 Bridge"面板
   # 打包进 app 使用(固定名,去掉 target triple,简化 resource_dir 查找)。
   # 非 musl 产物(darwin / gnu)不 copy —— 部署功能只面向远端 Linux 机器。
   if [[ "$TARGET_TRIPLE" == "x86_64-unknown-linux-musl" ]]; then
     local res_name="kode-remote-memory-bridge-linux-musl.tar.gz"
-    local gui_res_dir="$ROOT/apps/gui/src-tauri/resources"
+    local gui_res_dir="$ROOT/deploy/resources"
     mkdir -p "$gui_res_dir"
     cp "$archive" "$gui_res_dir/$res_name"
     echo "also copied to GUI resources: $gui_res_dir/$res_name"
@@ -318,7 +318,7 @@ EOF
     # 同步刷新 target/{debug,release}/resources/ 里的副本 ——
     # dev 模式 Tauri 的 resource_dir() 指向 target/debug/resources/,
     # release 模式指向 target/release/resources/。
-    # 这些副本是上次 `tauri dev` / `tauri build` 启动时从 src-tauri/resources/
+    # 这些副本是上次 `tauri dev` / `tauri build` 启动时从 deploy/resources/
     # 复制过去的,如果 build-remote-memory-bridge.sh 重新构建后不刷新它们,
     # 部署会推上次的旧 tarball(典型坑:修了 bridge 代码,重新构建部署,
     # 但远端 binary 还是旧的)。

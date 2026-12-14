@@ -1,14 +1,27 @@
-  let sharedTarget = null
+  let sharedTarget = null, localSharedTarget = null
+  const remoteSessionMemory = new Map()
+  function openRemoteDeviceSession(deviceId, sessionId) {
+    if (devicesSnapshot.activeDeviceId !== deviceId) return
+    if (sharedTarget?.deviceId === deviceId && sharedTarget.sessionId === sessionId) return
+    conversationRequests.cancel()
+    remoteSessionMemory.set(deviceId, sessionId)
+    showShared({ kind: 'remote-device', deviceId, sessionId })
+  }
+  function closeRemoteDeviceSession(deviceId) {
+    conversationRequests.cancel()
+    remoteSessionMemory.delete(deviceId)
+    showShared(null)
+  }
   const sharedListeners = new Set(), sharedDrafts = new Map()
   const sharedStore = { subscribe: fn => { sharedListeners.add(fn); return () => sharedListeners.delete(fn) }, getSnapshot: () => sharedTarget }
   const showShared = target => { sharedTarget = target; for (const notify of sharedListeners) notify() }
-  function SharedInteraction({ event, resolved, operate }) {
+  function SharedInteraction({ event, resolved, operate, disabled = false }) {
     const p = event.payload, id = p.request_id ?? p.question_id ?? p.plan_id
     const [values, setValues] = useState(() => Object.fromEntries(Object.entries(p.requested_schema?.properties ?? {}).filter(([, field]) => 'default' in field).map(([key, field]) => [key, field.default])))
     const [busy, setBusy] = useState(false), [done, setDone] = useState(false), [error, setError] = useState('')
     const keys = React.useRef(new Map())
     const act = async (kind, payload) => {
-      if (busy || resolved || done) return
+      if (disabled || busy || resolved || done) return
       setBusy(true); setError('')
       const fingerprint = JSON.stringify({ kind, payload })
       if (!keys.current.has(fingerprint)) keys.current.set(fingerprint, window.crypto?.randomUUID?.() ?? `response-${Date.now()}-${Math.random().toString(16).slice(2)}`)
@@ -25,7 +38,7 @@
         spec.type === 'number' || spec.type === 'integer' ? h('input', { type: 'number', step: spec.type === 'integer' ? 1 : 'any', min: spec.minimum, max: spec.maximum, required, value: value ?? '', onChange: event => set(event.target.value === '' ? undefined : Number(event.target.value)) }) :
         h(React.Fragment, null, (choices.length || spec.items?.oneOf?.length) && h('p', { className: 'kode-config-note' }, `可选：${(choices.length ? choices.map(choice => choice.label) : spec.items.oneOf.map(choice => choice.title ?? choice.const)).join('；')}${spec.type === 'array' ? '（每行填写一项）' : ''}`), h('textarea', { rows: 2, required, minLength: spec.minLength, maxLength: spec.maxLength, value: Array.isArray(value) ? value.join('\n') : value ?? '', onChange: event => set(spec.type === 'array' ? event.target.value.split('\n').filter(value => value.trim()) : event.target.value) })))
     }
-    return h('fieldset', { className: p.source === 'acp_permission' ? 'kode-permission-actions' : undefined, disabled: busy || done || resolved },
+    return h('fieldset', { className: p.source === 'acp_permission' ? 'kode-permission-actions' : undefined, disabled: disabled || busy || done || resolved },
       p.message && h(MarkdownText, { text: p.message, labels: markdownLabels }),
       p.source === 'acp_permission' ? p.options.map(option => h(Button, { key: option.option_id, variant: option.option_id === 'allowed-once' ? 'primary' : undefined, onClick: () => void respond({ optionId: option.option_id }) }, option.label)) :
       p.requested_schema ? h('form', { onSubmit: event => { event.preventDefault(); void respond(p.source === 'acp_questions' ? { decision: 'allow', content: values } : { action: 'accept', content: values }) } }, ...Object.entries(p.requested_schema.properties ?? {}).map(([key, spec]) => field(key, spec)), h(Button, { type: 'submit', variant: 'primary' }, '提交回答'), h(Button, { type: 'button', onClick: () => void respond(p.source === 'acp_questions' ? { decision: 'deny' } : { action: 'cancel' }) }, '取消')) :
@@ -73,6 +86,7 @@
   function SharedConversation({ target }) {
     const { session, host } = target
     const [events, setEvents] = useState([]), [draft, setDraft] = useState(() => sharedDrafts.get(`${host}:${session.id}`) ?? ''), [busy, setBusy] = useState(false), [error, setError] = useState('')
+    const composer = React.useRef(null)
     const requestId = React.useRef(null), scroll = React.useRef(null), wake = React.useRef(null)
     const request = async (body, from = 0, signal, wait = 0, afterSeq) => {
       const response = await fetchHost(body ? '/api/kode/shared-session' : `/api/kode/shared-session?id=${session.id}${from ? `&from=${from}` : ''}${wait ? `&wait_ms=${wait}` : ''}${afterSeq === undefined ? '' : `&after_seq=${afterSeq}`}`, { credentials: 'same-origin', cache: 'no-store', signal, ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) }, host)
@@ -143,48 +157,184 @@
     }, [events])
     const send = async event => { event?.preventDefault(); if (busy || !draft.trim()) return; setBusy(true); setError(''); requestId.current ??= window.crypto?.randomUUID?.() ?? `web-${Date.now()}-${Math.random().toString(16).slice(2)}`; try { await request({ session_id: session.id, kind: 'input', payload: { text: draft }, request_id: requestId.current }); sharedDrafts.delete(`${host}:${session.id}`); setDraft(''); requestId.current = null; wake.current?.() } catch (error) { setError(error.message) } finally { setBusy(false) } }
     const interrupt = async () => { setError(''); try { await request({ session_id: session.id, kind: 'interrupt', payload: {} }); wake.current?.() } catch (error) { setError(error.message) } }
+    const addReference = file => {
+      if (!composer.current || composer.current.disabled) return
+      const text = appendMediaReference(composer.current.value, file)
+      setDraft(text)
+      sharedDrafts.set(`${host}:${session.id}`, text)
+      requestId.current = null
+      requestAnimationFrame(() => composer.current?.focus())
+    }
+    const preview = file => openConversationPreview({ ...file, addReference, shared: true })
     return h('section', { className: 'kode-shared-conversation', 'aria-label': session.title },
       h('header', null, h('div', null, h('strong', null, session.title), h('p', { className: 'kode-config-note' }, '由 Kode GUI 持有的会话')), h(Button, { onClick: () => showShared(null) }, '返回 dsh 会话')),
-      h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' }, !rows.length && h('p', { className: 'kode-config-note' }, '等待会话消息…'), ...rows.map((event, index) => h('div', { className: 'kode-relay', key: `${event.type}:${event.payload.id ?? event.payload.tool_use_id ?? event.payload.question_id ?? index}` },
+      h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' }, !rows.length && h('p', { className: 'kode-config-note' }, '等待会话消息…'), ...rows.map((event, index) => {
+        const text = event.payload.text ?? event.payload.question ?? event.payload.plan ?? event.payload.output ?? ''
+        const split = splitAttachmentText(text)
+        const attachments = split.attachments.map(item => {
+          const file = { host, sessionId: session.id, path: item.path, kind: item.kind }
+          const source = conversationMediaSource(file)
+          const open = () => preview(file)
+          return { ...item, src: transport?.path(source, host) ?? source, open, trigger: remoteMediaTrigger(file, open, addReference) }
+        })
+        return h('div', { className: 'kode-relay', key: `${event.type}:${event.payload.id ?? event.payload.tool_use_id ?? event.payload.question_id ?? index}` },
         h('strong', null, event.type === 'message' ? event.payload.role === 'user' ? '你' : 'Agent' : event.type === 'tool_use' ? event.payload.name ?? '工具' : '需要回应'),
-        h(MarkdownText, { text: event.payload.text ?? event.payload.question ?? event.payload.plan ?? event.payload.output ?? '', labels: markdownLabels }),
+        h(RemoteMediaMarkdown, { file: { host, sessionId: session.id }, preview, addReference, streaming: event.type !== 'message' || event.payload.streaming === true, text: split.text, labels: markdownLabels }),
         ['ask_user_question', 'plan_proposed'].includes(event.type) && h(SharedInteraction, { event, resolved: event.payload.resolved === true || resolved.has(event.payload.request_id ?? event.payload.question_id ?? event.payload.plan_id), operate }),
         event.type === 'tool_use' && event.payload.input && h('details', null, h('summary', null, '查看输入'), h('pre', null, typeof event.payload.input === 'string' ? event.payload.input : JSON.stringify(event.payload.input, null, 2))),
-      ))),
-      h('form', { className: 'kode-shared-composer', onSubmit: send }, h(Failure, { text: error }), h('label', { className: 'kode-field' }, '发送消息', h('textarea', { value: draft, rows: 3, disabled: busy, onChange: event => { const text = event.target.value; setDraft(text); sharedDrafts.set(`${host}:${session.id}`, text); requestId.current = null } })), h('div', null, h(Button, { type: 'button', onClick: interrupt }, '中断'), h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.trim() }, busy ? '正在发送…' : '发送'))),
+        attachments.length > 0 && h(AttachmentPreviews, { attachments, side: event.payload.role }),
+      ) })),
+      h('form', { className: 'kode-shared-composer', onSubmit: send }, h(Failure, { text: error }), h('label', { className: 'kode-field' }, '发送消息', h('textarea', { ref: composer, value: draft, rows: 3, disabled: busy, onChange: event => { const text = event.target.value; setDraft(text); sharedDrafts.set(`${host}:${session.id}`, text); requestId.current = null } })), h('div', null, h(Button, { type: 'button', onClick: interrupt }, '中断'), h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.trim() }, busy ? '正在发送…' : '发送'))),
     )
   }
   const filePreviewTab = 'kode-file-preview'
-  function openConversationPreview(file) {
-    avatarContext.get('sidebarRight').openTab(filePreviewTab, { params: file })
+  let floatingPreview = null
+  const floatingPreviewListeners = new Set()
+  const floatingPreviewStore = {
+    subscribe(listener) { floatingPreviewListeners.add(listener); return () => floatingPreviewListeners.delete(listener) },
+    getSnapshot: () => floatingPreview,
+    set(file) { floatingPreview = file; for (const listener of floatingPreviewListeners) listener() },
   }
-  function ConversationPreviewTab({ useTabInfo }) {
+  function showFloatingPreview(file) {
+    floatingPreviewStore.set({ ...file, navigate: showFloatingPreview })
+  }
+  function previewReferenceAction(file) {
+    const insert = file.addReference ?? (!file.node && !file.shared ? nativeMediaReferenceAction(avatarContext, file) : undefined)
+    if (!insert) return undefined
+    return () => {
+      if (file.navigate === showFloatingPreview) floatingPreviewStore.set(null)
+      insert(file)
+    }
+  }
+  function FloatingMediaPreview({ useContextMenu }) {
+    const file = useSyncExternalStore(floatingPreviewStore.subscribe, floatingPreviewStore.getSnapshot)
+    if (!file) return null
+    const Preview = file.kind === 'directory' ? ConversationDirectoryPreview : ConversationFilePreview
+    return h(Modal, { open: true, title: kodeT('文件预览'), closeLabel: kodeT('关闭'), onClose: () => floatingPreviewStore.set(null) },
+      h(Preview, { key: file.path, file, useContextMenu }))
+  }
+  const videoPreviewTab = 'kode-video-preview'
+  const directoryPreviewTab = 'kode-directory-preview'
+  function workspaceFileUrl(file, action) {
+    if (file.node) return nodeApiPath(file.node, `sessions/${encodeURIComponent(file.sessionId)}/fs-${action}?` + new URLSearchParams({ path: file.path }))
+    return '/api/kode/fs/' + action + '?' + new URLSearchParams({ path: file.path, session_id: file.sessionId })
+  }
+  function openConversationPreview(file) {
+    avatarContext.get('sidebarRight').openTab(file.kind === 'directory' ? directoryPreviewTab : attachmentKind(file.path) === 'video' ? videoPreviewTab : filePreviewTab, { params: file })
+  }
+  function ConversationPreviewTab({ useTabInfo, useContextMenu }) {
     const file = useTabInfo().tab.navigation.params
     if (!file?.path) return null
-    return h(ConversationFilePreview, { key: JSON.stringify([file.host, file.device, file.sessionId, file.path]), file })
+    return h(file.kind === 'directory' ? ConversationDirectoryPreview : ConversationFilePreview, { key: JSON.stringify([file.host, file.device, file.sessionId, file.path]), file, useContextMenu })
   }
   function ConversationPreviewTitle({ useTabInfo }) {
-    return useTabInfo().tab.navigation.params?.path?.split(/[\\/]/).pop() || '文件预览'
+    return useTabInfo().tab.navigation.params?.path?.split(/[\\/]/).filter(Boolean).at(-1) || kodeT('文件预览')
   }
-  function ConversationFilePreview({ file }) {
+  function conversationMediaSource(file) {
+    const query = new URLSearchParams({ path: file.path })
+    if (file.node) return nodeApiPath(file.node, `sessions/${encodeURIComponent(file.sessionId)}/media?${query}`)
+    if (file.sessionId != null) query.set('session_id', file.sessionId)
+    return '/api/kode/fs/media?' + query
+  }
+  function previewMediaTrigger(file, getTriggerProps, url) {
+    const navigate = () => (file.navigate ?? openConversationPreview)(file)
+    const { kind, sessionId, path } = file
+    if (!getTriggerProps || file.navigate === showFloatingPreview || file.node || file.shared
+      || !['file', 'directory', 'image', 'video'].includes(kind)) {
+      return remoteMediaTrigger(file, navigate, file.addReference)
+    }
+    return getTriggerProps(() => ({ kind, value: {
+      sessionId, path, url: new URL(url ?? conversationMediaSource(file), document.baseURI).href,
+    } }))
+  }
+
+  function formatPreviewSize(bytes) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB']
+    let unit = 0
+    while (bytes >= 1024 && unit < units.length - 1) {
+      bytes /= 1024
+      unit += 1
+    }
+    const value = new Intl.NumberFormat(undefined, { minimumFractionDigits: unit ? 1 : 0, maximumFractionDigits: unit ? 1 : 0 }).format(bytes)
+    return value + ' ' + units[unit]
+  }
+  function ConversationDirectoryPreview({ file, useContextMenu }) {
+    const [showHidden, setShowHidden] = useState(false)
+    const [listing, setListing] = useState(null)
+    const [failed, setFailed] = useState(false)
+    const { getTriggerProps } = useContextMenu?.() ?? {}
+    useEffect(() => {
+      const controller = new AbortController()
+      fetchHost(workspaceFileUrl(file, 'list'), { signal: controller.signal }, file.host)
+        .then(response => {
+          if (!response.ok) throw new Error(String(response.status))
+          return response.json()
+        })
+        .then(result => { if (!controller.signal.aborted) setListing(result) })
+        .catch(() => { if (!controller.signal.aborted) setFailed(true) })
+      return () => controller.abort()
+    }, [file])
+    const path = file.path.replace(/[\\/]+$/, '')
+    const parent = path.replace(/[^\\/]+$/, '') || '.'
+    const navigate = file.navigate ?? openConversationPreview
+    const trail = file.trail ?? []
+    const insert = previewReferenceAction(file)
+    return h('section', { 'aria-label': file.path, className: 'kode-preview kode-dir-preview' },
+      h('header', { className: 'kode-preview-header' },
+      h('div', { className: 'kode-preview-trail', title: file.path }, listing && !listing.atRoot && parent && h('button', {
+        type: 'button', 'aria-label': kodeT('上一级'), onClick: () => navigate({ ...file, path: parent, trail: trail.slice(0, -1) }),
+      }, h('svg', { viewBox: '0 0 16 16', 'aria-hidden': true }, h('path', { d: 'M8 13V3m-4 4 4-4 4 4' }))), ...trail.map((ancestor, index) => h(React.Fragment, { key: ancestor }, h('button', {
+        title: ancestor, type: 'button', onClick: () => navigate({ ...file, path: ancestor, trail: trail.slice(0, index) }),
+      }, ancestor.split(/[\\/]/).filter(Boolean).at(-1) ?? ancestor), h('span', { className: 'kode-preview-separator', 'aria-hidden': true }, '/'))),
+      h('strong', { className: 'kode-preview-name', 'aria-current': 'location' }, trail.length ? path.split(/[\\/]/).at(-1) : file.path)),
+      h('div', { className: 'kode-preview-actions' },
+        h('button', { type: 'button', onClick: () => downloadWorkspaceFile(file) }, kodeT('下载 ZIP')),
+        h('button', { type: 'button', onClick: () => navigator.clipboard.writeText(file.path).catch(() => setFailed(true)) }, kodeT('复制路径')),
+        insert && h('button', { type: 'button', onClick: () => { try { insert() } catch { setFailed(true) } } }, kodeT('添加到对话')),
+        !file.node && (!file.host || file.host === 'local') && window.kodeDesktop?.openPath &&
+          h('button', { type: 'button', onClick: () => window.kodeDesktop.openPath({ sessionId: String(file.sessionId), path: file.path }).catch(() => setFailed(true)) }, kodeT('打开文件夹')))),
+      listing && h('label', { className: 'kode-dir-filter' },
+        h('input', { type: 'checkbox', checked: showHidden, onChange: event => setShowHidden(event.target.checked) }), kodeT('显示隐藏文件')),
+      failed ? h(Failure, { text: kodeT('无法加载此文件，请检查文件路径和格式。') })
+        : !listing ? h('p', { role: 'status' }, kodeT('正在读取…'))
+        : h('ul', { className: 'kode-dir-list' }, listing.entries.filter(entry => showHidden || !entry.name.startsWith('.')).sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name)).map(entry => {
+          const child = { ...file, path: path + '/' + entry.name, kind: entry.kind, trail: [...trail, file.path] }
+          const kind = entry.kind
+          return h('li', { key: entry.name }, h('button', {
+            ...previewMediaTrigger(child, getTriggerProps),
+            type: 'button', className: 'kode-dir-row', title: entry.name,
+            onClick: () => navigate(child),
+          }, kind === 'directory' ? h(IconFolderCloseRegular, { 'aria-hidden': true })
+            : h('svg', { className: 'kode-dir-entry-icon', viewBox: '0 0 16 16', 'aria-hidden': true }, h('path', { d: {
+              image: 'M2 3h12v10H2z M2 11l4-4 4 4 2-2 2 2 M10 6h1',
+              video: 'M2 3h12v10H2z M7 6l3 2-3 2z',
+            }[kind] ?? 'M4 2h5l3 3v9H4z M9 2v4h3 M6 9h4 M6 11h4' })),
+          h('span', { className: 'kode-preview-name' }, entry.name),
+          kind !== 'directory' && entry.size != null && h('span', { className: 'kode-dir-size' }, formatPreviewSize(entry.size))))
+        })))
+  }
+  function ConversationFilePreview({ file, useContextMenu }) {
     const [content, setContent] = useState(null), [error, setError] = useState('')
     const ext = file.path.split('.').pop().toLowerCase()
-    const image = /^(png|jpe?g|gif|webp|bmp|avif)$/.test(ext)
-    const video = /^(mp4|webm|mov|m4v)$/.test(ext)
-    const source = '/api/file?' + new URLSearchParams({ path: file.path })
+    const image = attachmentKind(file.path) === 'image'
+    const video = attachmentKind(file.path) === 'video'
+    const { getTriggerProps } = useContextMenu?.() ?? {}
+    const source = conversationMediaSource(file)
+    const [fallback, setFallback] = useState(false)
+    const direct = (image || video) && (!file.device || file.node) && !fallback
     const [media, setMedia] = useState(null)
-    const url = file.device ? media : transport?.path(source, file.host) ?? source
+    const url = direct ? transport?.path(source, file.host ?? 'local') ?? source : media
     useEffect(() => {
-      if (!file.device && (image || video)) return
+      if (direct) return
       let objectUrl
       const controller = new AbortController()
       void (async () => {
-        if (file.device) {
+        if (file.device && image) {
           const chunks = []
           let offset = 0, size
           do {
             const part = await kodeAccountFetch('/api/kode/devices', { action: 'file_preview', device_id: file.device,
-              session_id: file.sessionId, path: file.path, offset })
+              session_id: file.sessionId, path: file.path, offset }, controller.signal)
             controller.signal.throwIfAborted()
             size ??= part.size
             if (!Number.isSafeInteger(size) || size < 0 || size > (image || video ? 50 : 4) * 1024 * 1024 ||
@@ -200,40 +350,64 @@
           else { const text = await blob.text(); if (!controller.signal.aborted) setContent(text) }
           return
         }
-        const response = await fetchHost(source, { signal: controller.signal }, file.host)
-        if (!response.ok) throw new Error('读取失败（HTTP ' + response.status + '）')
-        if (Number(response.headers.get('content-length')) > 4 * 1024 * 1024) throw new Error('文件超过 4 MB 文本预览上限')
-        const text = await response.text()
+        const text = await readWorkspaceText(file, controller.signal)
         if (!controller.signal.aborted) setContent(text)
       })().catch(e => { if (!controller.signal.aborted) setError(e.message) })
       return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl) }
-    }, [source, file.host, file.device, file.sessionId])
-    const style = { maxWidth: '100%', maxHeight: '70vh' }
-    const failed = () => setError('无法加载此文件，请检查文件路径和格式。')
-    return h('section', { 'aria-label': file.path, style: { height: '100%', overflow: 'auto', padding: '12px', boxSizing: 'border-box' } },
-      error ? h(Failure, { text: error }) : (image || video) && !url ? h('p', { role: 'status' }, '正在读取…') : image ? h('img', { src: url, alt: file.path, style, onError: failed })
-      : video ? h('video', { src: url, controls: true, style, onError: failed })
+    }, [source, file.host, file.device, file.sessionId, direct])
+    const insert = previewReferenceAction(file)
+    const failed = () => {
+      if (direct && file.device && image) setFallback(true)
+      else setError('无法加载此文件，请检查文件路径和格式。')
+    }
+    const mediaTrigger = url && (image || video)
+      ? previewMediaTrigger({ ...file, kind: image ? 'image' : 'video' }, getTriggerProps, url)
+      : undefined
+    return h('section', { 'aria-label': file.path, className: 'kode-preview kode-file-preview' },
+      h('header', { className: 'kode-preview-header' },
+        h('div', { className: 'kode-file-heading', title: file.path },
+          h('strong', { className: 'kode-preview-name' }, file.path.split(/[\\/]/).at(-1)),
+          h('div', { className: 'kode-file-path' }, file.path)),
+        h('div', { className: 'kode-preview-actions' },
+        h('a', { href: transport?.path(workspaceFileUrl(file, 'download'), file.host ?? 'local') ?? workspaceFileUrl(file, 'download'), download: '' }, kodeT('下载原文件')),
+        h('button', { type: 'button', onClick: () => navigator.clipboard.writeText(file.path).catch(() => setError(kodeT('无法加载此文件，请检查文件路径和格式。'))) }, kodeT('复制路径')),
+        !file.node && (!file.host || file.host === 'local') && window.kodeDesktop?.revealPath &&
+          h('button', { type: 'button', onClick: () => window.kodeDesktop.revealPath({ sessionId: String(file.sessionId), path: file.path }).catch(() => setError(kodeT('无法加载此文件，请检查文件路径和格式。'))) }, kodeT('显示文件位置')),
+        insert && h('button', { type: 'button', onClick: () => { try { insert() } catch (error) { setError(error.message) } } }, kodeT('添加到对话')))),
+      error ? h(Failure, { text: error }) : (image || video) && !url ? h('p', { role: 'status' }, '正在读取…') : image ? h('img', { ...mediaTrigger, src: url, alt: file.path, className: 'kode-file-media', onError: failed })
+      : video ? h('video', { ...mediaTrigger, src: url, controls: true, playsInline: true, preload: 'metadata', className: 'kode-file-media', onError: failed })
       : content === null ? h('p', { role: 'status' }, '正在读取…')
       : /^html?$/.test(ext) ? h('iframe', { sandbox: '', title: file.path, style: { width: '100%', height: '100%', border: 0 },
           srcDoc: `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">${content}` })
       : /^(md|markdown)$/.test(ext) ? h(MarkdownText, { text: content, labels: markdownLabels, omitHtml: true })
-      : h('pre', { style: { overflow: 'auto', maxHeight: '70vh' } }, content))
+      : h('pre', { className: 'kode-file-code' }, content))
   }
   function InlineFileChat({native,...props}) {
     const target = useSyncExternalStore(sharedStore.subscribe, sharedStore.getSnapshot)
     const openFile = React.useCallback(async (raw, options) => {
+      if (/^file:\/\//i.test(raw)) {
+        try {
+          const uri = new URL(raw)
+          if (uri.hostname && uri.hostname !== 'localhost') return props.openFile(raw, options)
+          raw = decodeURIComponent(uri.pathname).replace(/^\/([A-Za-z]:\/)/, '$1')
+        } catch { return props.openFile(raw, options) }
+      }
       if (/^[a-z][a-z\d+.-]*:\/\//i.test(raw)) return props.openFile(raw, options)
       const match = /^(.*?)(?::([1-9]\d*)(?::[1-9]\d*)?|#L([1-9]\d*)(?:C[1-9]\d*|(?:-L?)[1-9]\d*)?)$/.exec(raw)
       const path = match?.[1] ?? raw
-      if (!target && (options?.line || match || !/\.(?:png|jpe?g|gif|webp|bmp|avif|mp4|webm|mov|m4v|html?|md|markdown|txt)$/i.test(path))) {
+      if (!target && (options?.line || match)) {
         return props.openFile(path, match ? { ...options, line: options?.line ?? Number(match[2] ?? match[3]) } : options)
       }
-      const base = target?.session.cwd ?? avatarContext?.sessions?.list.getSnapshot().byId[props.sessionId]?.cwd
-      const isAbsolute = /^(?:\/|[A-Za-z]:[\\/])/.test(path)
-      if (!isAbsolute && !base) return props.openFile(path, options)
-      const absolute = isAbsolute ? path : base.replace(/[\\/]+$/, '') + '/' + path
-      openConversationPreview({ path: absolute, host: target?.host ?? transport?.current ?? 'local' })
+      const base = target?.session?.cwd ?? avatarContext?.sessions?.list.getSnapshot().byId[props.sessionId]?.cwd
+      const file = {
+        path: workspaceReferencePath(base, path), host: target?.host ?? transport?.current ?? 'local',
+        sessionId: target?.session?.id ?? props.sessionId, shared: Boolean(target),
+      }
+      const info = file.sessionId != null ? await probeMediaReference(file) : null
+      if (!target && info?.kind !== 'directory' && attachmentKind(path) === 'file' && !/\.(?:html?|md|markdown|txt)$/i.test(path) && !/[\\/]$/.test(path)) {
+        return props.openFile(path, options)
+      }
+      openConversationPreview({ ...file, kind: info?.kind ?? (/[\\/]$/.test(path) ? 'directory' : undefined) })
     }, [target, props.sessionId, props.openFile])
-    if (target?.kind === 'remote-device') return h(RemoteDeviceConversation, { key: `remote:${target.device.device_id}:${target.session.id}`, target })
-    return target ? h(MarkdownDelegateProvider, { openFile }, h(SharedConversation, { key: `${target.host}:${target.session.id}`, target })) : h(native,{...props,openFile})
+    return target && target.kind !== 'remote-device' ? h(MarkdownDelegateProvider, { openFile }, h(SharedConversation, { key: `${target.host}:${target.session.id}`, target })) : h(native,{...props,openFile})
   }

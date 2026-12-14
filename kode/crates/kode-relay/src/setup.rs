@@ -77,6 +77,33 @@ pub(crate) async fn file_preview(
     State(state): State<RelayState>,
     Path(session_id): Path<i64>,
     Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri, headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let operation = match uri.path().rsplit('/').next() {
+        Some("fs-stat") => Some("stat"),
+        Some("fs-list") => Some("list"),
+        _ => None,
+    };
+    let (caller, device_id) = open(&state, &headers).await?;
+    let local_session_id = {
+        let tenant = caller.tenant.lock();
+        tenant
+            .devices
+            .get(&device_id)
+            .and_then(|device| device.sessions.live(session_id))
+            .map(|entry| entry.local_id)
+            .ok_or_else(|| ApiError::NotFound(format!("session {session_id}")))?
+    };
+    let payload = json!({"local_session_id":local_session_id,"path":query.path,"offset":query.offset,"operation":operation});
+    Ok(response(request(&state,&caller,&device_id,kode_relay_protocol::SETUP_KIND_FILE_PREVIEW,payload).await?))
+}
+
+/// Stream bounded desktop replies to the HTTP client as it consumes them.
+pub(crate) async fn media(
+    State(state): State<RelayState>,
+    Path(session_id): Path<i64>,
+    Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let (caller, device_id) = open(&state, &headers).await?;
@@ -89,9 +116,33 @@ pub(crate) async fn file_preview(
             .map(|entry| entry.local_id)
             .ok_or_else(|| ApiError::NotFound(format!("session {session_id}")))?
     };
-    let payload = json!({"local_session_id":local_session_id,"path":query.path,"offset":query.offset});
-    Ok(response(request(&state,&caller,&device_id,kode_relay_protocol::SETUP_KIND_FILE_PREVIEW,payload).await?))
+    let archive = uri.path().ends_with("/fs-archive");
+    let download = uri.path().ends_with("/fs-download") || archive;
+    let operation = if archive { Some("archive") } else { download.then_some("download") };
+    let archive_id = archive.then(|| uuid::Uuid::new_v4().to_string());
+    let payload = json!({"local_session_id":local_session_id,"path":query.path,"offset":0,"media":true,"operation":operation,"archive_id":archive_id});
+    let (status, first) = request(&state, &caller, &device_id,
+        kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, payload.clone()).await?;
+    if status != 200 { return Ok(response((status, first))); }
+    let read = move |offset| {
+        let mut payload = payload.clone();
+        payload["offset"] = json!(offset);
+        let (state, caller, device_id) = (state.clone(), caller.clone(), device_id.clone());
+        async move {
+            request(&state, &caller, &device_id, kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, payload)
+                .await.map_err(|_| std::io::Error::other("desktop media request failed"))
+        }
+    };
+    let path = if archive {
+        let name = query.path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !matches!(*name, "" | "." | "..")).unwrap_or("workspace");
+        format!("{name}.zip")
+    } else {
+        query.path
+    };
+    let headers = if archive { HeaderMap::new() } else { headers };
+    Ok(kode_relay_protocol::media::stream(&headers, &path, first, read, download))
 }
+
 
 pub(crate) async fn history(
     State(state): State<RelayState>,
@@ -202,6 +253,8 @@ pub(crate) struct CreateRequest {
     cwd: Option<String>,
     model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     permission_mode: Option<String>,
 }
 
@@ -213,6 +266,7 @@ pub(crate) async fn create(
     if req.backend_key.trim().is_empty()
         || req.backend_key.len() > 256
         || req.cwd.as_ref().is_some_and(|v| v.len() > 4096)
+        || req.reasoning_effort.as_ref().is_some_and(|v| v.len() > 64)
         || req.model.as_ref().is_some_and(|v| v.len() > 256)
         || req.permission_mode.as_deref().is_some_and(|v| {
             !matches!(
@@ -342,10 +396,16 @@ async fn send(
             )));
         }
     }
-    let result = tokio::time::timeout(state.timings().setup_timeout, rx).await;
-    if let Some(device) = caller.tenant.lock().devices.get_mut(device_id) {
-        device.setup_pending.remove(request_id);
+    struct Pending<'a>(&'a Caller, &'a str, &'a str);
+    impl Drop for Pending<'_> {
+        fn drop(&mut self) {
+            if let Some(device) = self.0.tenant.lock().devices.get_mut(self.1) {
+                device.setup_pending.remove(self.2);
+            }
+        }
     }
+    let _pending = Pending(caller, device_id, request_id);
+    let result = tokio::time::timeout(state.timings().setup_timeout, rx).await;
     Ok(match result {
         Ok(Ok(reply)) => Some(reply),
         _ => None,
@@ -555,4 +615,20 @@ pub(crate) async fn session_cursor_advance(
         )
         .await?,
     ))
+}
+
+
+#[cfg(test)]
+mod effort_tests {
+    use super::*;
+
+    #[test]
+    fn create_forwards_optional_reasoning_effort() {
+        let mut payload = json!({"backend_key":"dsh:agent","model":"m"});
+        let old = serde_json::from_value::<CreateRequest>(payload.clone()).unwrap();
+        assert!(serde_json::to_value(old).unwrap().get("reasoning_effort").is_none());
+        payload["reasoning_effort"] = json!("high");
+        let new = serde_json::from_value::<CreateRequest>(payload).unwrap();
+        assert_eq!(serde_json::to_value(new).unwrap()["reasoning_effort"], "high");
+    }
 }

@@ -346,7 +346,7 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
     if matches!(kind,"models"|"create_session") {
         let runtime=payload["backend_key"].as_str().and_then(|key|key.split_once(':')).map(|(runtime,_)|runtime).filter(|runtime|matches!(*runtime,"dsh"|"gui"));
         if let Some(runtime)=runtime {
-            if kind == "create_session" && (payload.get("reasoning_effort").is_some() || payload["strict_selection"] == true) {
+            if kind == "create_session" && payload["strict_selection"] == true {
                 return Err(ApiError::BadRequest("Use the session tools endpoint for delegated runtime selection".into()));
             }
             if kind == "create_session" {
@@ -364,6 +364,7 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                     payload["resume_session_uuid"].as_str(),
                     payload["permission_mode"].as_str(),
                     payload["model"].as_str(),
+                    payload["reasoning_effort"].as_str(),
                     payload["title"].as_str(),
                     payload["prompt"].as_str(),
                     payload["system_prompt"].as_str(),
@@ -511,18 +512,12 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                     "Backend does not support model selection".into(),
                 ));
             }
-            let mut extra_args = None;
-            if req.strict_selection || req.reasoning_effort.is_some() {
+            if req.strict_selection {
                 if let Some(model) = &req.model {
                     let advertised = model_discovery::discover_models_with_config_cached(&req.backend_key, &cfg, true)
                         .await.map_err(ApiError::BadRequest)?;
-                    let selected = advertised.models.iter().find(|row| row.id == *model)
+                    advertised.models.iter().find(|row| row.id == *model)
                         .ok_or_else(|| ApiError::BadRequest(format!("Model {model} is not advertised by this Agent on this desktop")))?;
-                    if let Some(effort) = &req.reasoning_effort {
-                        extra_args = Some(desktop_effort_args(cfg.protocol_key(&req.backend_key), selected, effort)?);
-                    }
-                } else if req.reasoning_effort.is_some() {
-                    return Err(ApiError::BadRequest("reasoning_effort requires a model".into()));
                 }
             }
             let cwd = req
@@ -562,7 +557,8 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                     permission_mode: req.permission_mode,
                     model: req.model,
                     memory_context: None,
-                    extra_args,
+                    extra_args: None,
+                    reasoning_effort: req.reasoning_effort,
                     prompt: None,
                     headless: false,
                     runtime: req.runtime,
@@ -741,6 +737,7 @@ mod tests {
     fn delegation_native_effort_uses_protocol_flags_and_only_advertised_levels() {
         let model = model_discovery::DiscoveredModel {
             id: "m".into(), label: "M".into(), description: None, is_default: true,
+            default_reasoning_effort: None,
             reasoning_efforts: vec!["high".into()],
         };
         assert_eq!(desktop_effort_args("tcodex", &model, "high").unwrap(), ["-c", "model_reasoning_effort=\"high\""]);
@@ -787,6 +784,7 @@ fi
         kill_session(Extension(ctx.clone()), Path(dto["id"].as_u64().unwrap())).await.unwrap();
         assert!(argv.contains("--model\nm\n"), "{argv}");
         assert!(argv.contains("-c\nmodel_reasoning_effort=\"high\"\n"), "{argv}");
+        assert_eq!(dto["reasoning_effort"], "high");
         let bad = json!({"backend_key":"codex","cwd":dir.path(),"model":"m","strict_selection":true,"reasoning_effort":"max"});
         assert_eq!(execute(ctx, "create_session", bad).await.0, 400);
     }

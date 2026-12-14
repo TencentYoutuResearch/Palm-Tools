@@ -52,12 +52,11 @@
         ...[{ key: 'completed', label: '会话完成', detail: '主动停止和执行失败不提醒' }, { key: 'waiting', label: '等待操作', detail: '请求回答、计划确认或操作审批时提醒' }].map(item => h('label', { className: 'kode-integration-row', key: item.key, title: item.detail }, h('span', null, h('strong', null, item.label)), h('input', { type: 'checkbox', role: 'switch', checked: snapshot[item.key], disabled: !service, onChange: event => service.update({ [item.key]: event.target.checked }) })))),
       h(Failure, { text: error }))
   }
-  // Broad task categories; small preferences belong in a section within a page.
-  const settingsSections = [['account', '账号与设备'], ['general', '常规'], ['appearance', '外观'], ['agents', 'Agent'], ['delegation', '会话委派'], ['integrations', '插件与集成'], ['mobile', '手机与同步'], ['ssh', '主机与服务']]
-  const settingsSectionAliases = { notifications: 'general', worktrees: 'general', personalization: 'appearance', devices: 'account' }
+  const settingsSections = [['account', '账号与设备'], ['agents', 'Agent 与委派'], ['experience', '主机、Worktree 与体验']]
   function resolveSettingsSection(section) {
-    const id = settingsSectionAliases[section] ?? section
-    return settingsSections.some(([key]) => key === id) ? id : 'general'
+    if (section === 'agents' || section === 'delegation') return 'agents'
+    if (!section || ['account', 'devices', 'mobile'].includes(section)) return 'account'
+    return 'experience'
   }
   function KodeSettings({ sessions, slots, close }) {
     const { data: hosts } = useProjectHosts()
@@ -83,28 +82,26 @@
     }
     useEffect(() => { navigate(); window.addEventListener('kode-settings-navigate', navigate); return () => window.removeEventListener('kode-settings-navigate', navigate) }, [serviceBusy])
     const bodies = {
-      account: () => h(AccountSettingsBody),
-      agents: () => h(AgentSettingsBody, { sessions, slots, executionHosts: hosts.hosts }),
-      delegation: () => h(DelegationSettingsBody, { slots }),
-      integrations: () => h(IntegrationSettingsBody, { host: 'local', hubHost, hosts: hosts.hosts, slots, sessions }),
-      general: () => h('div', { className: 'kode-settings-general' },
+      account: () => h(React.Fragment, null,
+        h(AccountSettingsBody),
+        h(MobileSettingsBody, { host: 'local', slots })),
+      agents: () => h(React.Fragment, null,
+        h(AgentSettingsBody, { sessions, slots, executionHosts: hosts.hosts }),
+        h(DelegationSettingsBody, { slots })),
+      experience: () => h(React.Fragment, null,
+        h(SshSettings, { host: serviceHost, onBusyChange: setServiceBusy }),
+        h(WorktreeSettings, { host: 'local', slots }),
+        h(IntegrationSettingsBody, { host: 'local', hubHost, hosts: hosts.hosts, slots, sessions }),
         h('div', { className: 'kode-settings-group' }, h(SessionBehaviorSettings, { host: 'local', slots })),
         h('div', { className: 'kode-settings-group' }, h(NotificationSettingsBody)),
-        h('div', { className: 'kode-settings-group' }, h(WorktreeSettings, { host: 'local', slots }))),
-      appearance: () => h(React.Fragment, null,
         h('div', { className: 'kode-settings-group' }, h(InterfaceSettingsBody)),
         h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconPersonalizationOutlineRegular }, '头像与背景'),
           h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(PersonalizationSettings, { sessions, close })))),
-      mobile: () => h(MobileSettingsBody, { host: 'local', slots }),
-      ssh: () => h(SshSettings, { host: serviceHost, onBusyChange: setServiceBusy }),
     }
-    const title = settingsSections.find(([id]) => id === active)?.[1] ?? '常规'
+    const title = settingsSections.find(([id]) => id === active)?.[1]
     return h('div', { ref: root, className: 'kode-settings-page kode-agent-settings' },
-      h('header', { className: 'kode-settings-brand' },
-        h('span', { className: 'kode-settings-brand-avatar', 'aria-hidden': true }, h('img', { src: '/api/kode/avatars/media?type=kode&state=idle', alt: '', width: 32, height: 32 })),
-        h('div', { className: 'kode-settings-brand-meta' }, h('h2', null, 'Kode 设置'))),
       h('div', { className: 'kode-settings-layout' },
-        h('nav', { className: 'kode-settings-nav', 'aria-label': 'Kode 设置分区' }, ...settingsSections.map(([id, label]) => h('button', { type: 'button', id: `kode-settings-tab-${id}`, 'aria-current': active === id ? 'page' : undefined, 'aria-controls': `kode-settings-${id}`, key: id, onClick: () => selectSection(id) }, label))),
+        h('nav', { className: 'kode-settings-nav', 'aria-label': 'Kode 配置' }, ...settingsSections.map(([id, label]) => h('button', { type: 'button', id: `kode-settings-tab-${id}`, 'aria-current': active === id ? 'page' : undefined, 'aria-controls': `kode-settings-${id}`, key: id, onClick: () => selectSection(id) }, label))),
         h('section', { id: `kode-settings-${active}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': title },
           bodies[active]())))
   }

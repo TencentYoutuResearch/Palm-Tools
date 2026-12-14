@@ -1258,6 +1258,40 @@ async fn a_bot_follows_the_conversation_doing_its_task_and_plans_wait_for_approv
 }
 
 #[tokio::test]
+async fn workspace_access_waits_for_human_review() {
+    let s = server().await;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    crate::messaging::workspaces::local(&s.hub, crate::messaging::workspaces::Command::Create {
+        path: path.clone(), title: Some("Review project".into()),
+    }).unwrap();
+    let created = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let id = created["saved_id"].as_str().unwrap();
+    let read = || crate::messaging::bots::resolve(&s.hub, id).unwrap().0;
+    let propose = |action| super::session_tools::propose_workspaces(&s.hub, &read(), &json!({
+        "action": action, "workspaces": ["Review project"], "reason":"Review files",
+    })).unwrap_or_else(|error| panic!("{}", error.1));
+    let add = propose("add");
+    assert_eq!(add["task"]["status"], "needs_user");
+    assert!(read().workspaces.is_empty());
+    let (status, approved) = tasks(&s, json!({"action":"approve","id":add["task"]["id"]})).await;
+    assert!(status.is_success(), "{approved}");
+    assert_eq!(approved["task"]["status"], "done");
+    assert_eq!(read().workspaces, vec![path.clone()]);
+    let prompt = crate::messaging::bot_prompt::effective_prompt(&s.hub, &read());
+    assert!(prompt.contains(&path) && prompt.contains("bot_workspaces_propose"));
+
+    let remove = propose("remove");
+    let (status, rejected) = tasks(&s, json!({"action":"reject","id":remove["task"]["id"]})).await;
+    assert!(status.is_success(), "{rejected}");
+    assert_eq!(rejected["task"]["status"], "cancelled");
+    bots(&s, json!({"action":"upsert","bot":{"id":id,"name":"Kit edited","backend_key":"claude"}})).await;
+    assert_eq!(read().workspaces, vec![path]);
+    bots(&s, json!({"action":"upsert","bot":{"id":id,"name":"Kit edited","backend_key":"claude","workspaces":[]}})).await;
+    assert!(read().workspaces.is_empty());
+}
+
+#[tokio::test]
 async fn quiet_hours_hold_bot_notifications_and_release_them_as_one() {
     let s = server().await;
     let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
@@ -1291,6 +1325,16 @@ async fn quiet_hours_hold_bot_notifications_and_release_them_as_one() {
     assert!(!digest["body"].as_str().unwrap().contains("Rex"), "{digest}");
     super::attention::release_held(&s.hub);
     assert!(feed.try_recv().is_err());
+
+    super::attention::notify_report(&s.hub, &kit_id, "任务完成", 42);
+    let report = feed.try_recv().expect("desktop report");
+    assert_eq!(report["bot_id"], kit_id);
+    assert_eq!(report["bot_name"], "Kit");
+    assert_eq!(report["bot_agent_type"], "claude");
+    assert!(report["avatar"].is_null());
+    assert_eq!(report["body"], "任务完成");
+    assert_eq!(report["session_id"], 42);
+    assert_eq!(report["desktop_only"], true);
 }
 
 #[tokio::test]

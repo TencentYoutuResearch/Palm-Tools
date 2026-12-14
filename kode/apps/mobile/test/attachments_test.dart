@@ -7,6 +7,22 @@ import 'package:kode_mobile/src/protocol/attachments.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 
 void main() {
+  test('media URI escapes the workspace path and keeps the gateway prefix', () {
+    final api = ApiClient(
+      Endpoint(
+        serverUrl: 'https://bridge.example/gateway/',
+        token: 'test',
+        deviceId: 'desktop',
+        deviceName: 'Desktop',
+        serverKind: Endpoint.relayKind,
+      ),
+    );
+    final uri = api.mediaUri(17, 'videos/演示 #1.mp4');
+    expect(uri.path, '/gateway/api/v1/sessions/17/media');
+    expect(uri.queryParameters, {'path': 'videos/演示 #1.mp4'});
+    expect(uri.fragment, isEmpty);
+  });
+
   test('attachment references round-trip through a message', () {
     const photo = '/var/folders/x/T/kode-attachments/u-1/IMG_1.jpg';
     const zip =

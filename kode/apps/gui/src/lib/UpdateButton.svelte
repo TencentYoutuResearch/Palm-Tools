@@ -40,10 +40,10 @@
     onclick={installUpdate}
     disabled={phase !== 'idle' && phase !== 'installed'}
     aria-label={phase === 'installed' ? tr('settings.updates.restart') : phase === 'idle'
-      ? tr('update.availableAria', { version: update.version })
+      ? tr(update.manual ? 'settings.updates.downloadZip' : 'update.availableAria', { version: update.version })
       : tr('update.progressAria', { progress: progress ?? 0 })}
     title={phase === 'installed' ? tr('settings.updates.restartHint') : phase === 'idle'
-      ? tr('update.tooltip', { current: currentVersion, next: update.version })
+      ? tr(update.manual ? 'settings.updates.downloadZip' : 'update.tooltip', { current: currentVersion, next: update.version })
       : phase === 'installing'
         ? tr('update.installing')
         : progress == null

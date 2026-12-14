@@ -3,8 +3,92 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
+import 'package:kode_mobile/src/protocol/session_setup.dart';
 
 void main() {
+  test(
+    'parses string and object reasoning efforts and resolves the default',
+    () {
+      final model = ModelOption.fromJson({
+        'id': 'm',
+        'reasoning_efforts': [
+          'low',
+          'xhigh',
+          {'id': 'high', 'name': 'High', 'description': 'More reasoning'},
+        ],
+        'default_reasoning_effort': 'high',
+      });
+      expect(model.effort('xhigh')?.label, 'Extra High');
+      expect(model.effort('high')?.description, 'More reasoning');
+      expect(model.resolveEffort('low'), 'low');
+      expect(model.resolveEffort('unsupported'), 'high');
+    },
+  );
+
+  for (final rejection in [null, 400, 422]) {
+    test(
+      'create sends reasoning effort with Relay rejection $rejection',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        final posts = <(String, Map<String, dynamic>)>[];
+        final keys = <String?>[];
+        server.listen((request) async {
+          final path = request.uri.path;
+          if (request.method == 'POST') {
+            posts.add((
+              path,
+              jsonDecode(await utf8.decoder.bind(request).join())
+                  as Map<String, dynamic>,
+            ));
+            keys.add(request.headers.value('Idempotency-Key'));
+          }
+          if (posts.length == 1 && rejection != null) {
+            request.response.statusCode = rejection;
+            request.response.write(
+              'Failed to deserialize body: unknown field `reasoning_effort`',
+            );
+          } else {
+            request.response.headers.contentType = ContentType.json;
+            request.response.write(
+              jsonEncode({
+                'id': 8,
+                'model': 'm',
+                if (rejection == null) 'reasoning_effort': 'high',
+              }),
+            );
+          }
+          await request.response.close();
+        });
+        final api = ApiClient(
+          Endpoint(
+            serverUrl: 'http://${server.address.host}:${server.port}',
+            token: 'test',
+            deviceId: 'desktop',
+            deviceName: 'Desktop',
+          ),
+        );
+        final session = await api.createSession(
+          backendKey: 'dsh:agent',
+          model: 'm',
+          reasoningEffort: 'high',
+          requestId: 'create-effort',
+        );
+        expect(session.reasoningEffort, 'high');
+        expect(posts.first.$2['reasoning_effort'], 'high');
+        if (rejection == null) {
+          expect(posts, hasLength(1));
+        } else {
+          expect(posts, hasLength(3));
+          expect(posts[1].$2.containsKey('reasoning_effort'), isFalse);
+          expect(posts[2].$1, '/api/v1/sessions/8/model');
+          expect(posts[2].$2, {'model': 'm', 'reasoning_effort': 'high'});
+          expect(keys.take(2), ['create-effort', 'create-effort']);
+        }
+      },
+    );
+  }
+
   test(
     'catalogue, directories and creation preserve desktop contract and retry key',
     () async {
@@ -173,10 +257,16 @@ void main() {
         ),
       );
       expect(
-        (await api.createSession(backendKey: 'custom', requestId: 'same-key')).id,
+        (await api.createSession(
+          backendKey: 'custom',
+          requestId: 'same-key',
+        )).id,
         8,
       );
-      expect(await api.sendInputText(8, 'first message'), isA<InputDispatchReceipt>());
+      expect(
+        await api.sendInputText(8, 'first message'),
+        isA<InputDispatchReceipt>(),
+      );
       expect(createKeys, ['same-key', 'same-key', 'same-key']);
       expect(inputKeys.length, 3);
       expect(

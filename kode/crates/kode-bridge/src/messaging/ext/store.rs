@@ -106,8 +106,13 @@ impl Store {
                     value->>'title', value->>'body', value->>'severity', unixepoch() * 1000, 1
                 FROM json_each((SELECT value FROM ext_state WHERE key='held_notifications'))
                 WHERE value->>'bot' IS NOT NULL AND value->>'title' IS NOT NULL
-                  AND value->>'body' IS NOT NULL AND value->>'severity' IS NOT NULL;
-            DELETE FROM ext_state WHERE key='held_notifications';
+                  AND value->>'body' IS NOT NULL AND value->>'severity' IS NOT NULL
+                  AND (value->>'desktop_only') IS NOT 1;
+            UPDATE ext_state SET value=(
+                SELECT json_group_array(json(entry.value)) FROM json_each(ext_state.value) AS entry
+                WHERE (entry.value->>'desktop_only') IS 1
+            ) WHERE key='held_notifications';
+            DELETE FROM ext_state WHERE key='held_notifications' AND json_array_length(value)=0;
             COMMIT;",
         )?;
         Ok(Self { db: Mutex::new(db) })
@@ -820,7 +825,8 @@ mod notification_tests {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("ext.sqlite");
         Store::open(&file).unwrap().set_state("held_notifications", &json!([
-            {"bot":"kit","session_id":42,"title":"Pending","body":"Review","severity":"warning"}
+            {"bot":"kit","session_id":42,"title":"Pending","body":"Review","severity":"warning"},
+            {"bot":"kit","session_id":42,"title":"Report","body":"Done","severity":"success","desktop_only":true}
         ])).unwrap();
         {
             let store = Store::open(&file).unwrap();
@@ -833,5 +839,8 @@ mod notification_tests {
         let store = Store::open(&file).unwrap();
         assert_eq!(store.unread_bot_notifications().unwrap().get("kit"), Some(&1));
         assert!(store.release_bot_notifications(&["kit"]).unwrap().is_empty());
+        let reports = store.state("held_notifications").unwrap().unwrap();
+        assert_eq!(reports.as_array().unwrap().len(), 1);
+        assert_eq!(reports[0]["title"], "Report");
     }
 }

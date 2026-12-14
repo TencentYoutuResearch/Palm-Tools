@@ -135,5 +135,5 @@
     return h('div',{className:`kode-internal-stack${userSide && !sections.length && attachments.length ? ' is-user' : ''}`},
       ...sections.map((section,index)=>h(InternalDisclosure,{key:index,section})),
       content.length>0 && h(native,{...props,node}),
-      attachments.length>0 && h(AttachmentPreviews,{attachments, ...(userSide ? { side: 'user' } : {})}))
+      attachments.length>0 && h(AttachmentPreviews,{attachments, sessionId: props.sessionId, ...(userSide ? { side: 'user' } : {})}))
   }

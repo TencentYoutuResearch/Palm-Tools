@@ -104,7 +104,11 @@ class KillLaTheme {
       brightness: Brightness.dark,
       primary: KillLaColors.accent,
       onPrimary: onAccent,
+      primaryContainer: const Color(0xFF243B26),
+      onPrimaryContainer: KillLaColors.textPrimary,
       secondary: KillLaColors.warning,
+      secondaryContainer: const Color(0xFF30342D),
+      onSecondaryContainer: KillLaColors.textPrimary,
       tertiary: KillLaColors.busy,
       onSecondary: Colors.black,
       error: KillLaColors.danger,
@@ -138,7 +142,11 @@ class KillLaTheme {
       brightness: Brightness.light,
       primary: KillLaColors.lightAccent,
       onPrimary: onAccent,
+      primaryContainer: const Color(0xFFDDEED7),
+      onPrimaryContainer: KillLaColors.lightTextPrimary,
       secondary: KillLaColors.lightWarning,
+      secondaryContainer: const Color(0xFFE9EDE6),
+      onSecondaryContainer: KillLaColors.lightTextPrimary,
       tertiary: KillLaColors.lightBusy,
       onSecondary: Colors.black,
       error: KillLaColors.lightDanger,
@@ -326,10 +334,19 @@ class KillLaTheme {
 
       dividerTheme: DividerThemeData(color: border, thickness: 1, space: 1),
 
+      chipTheme: ChipThemeData(
+        selectedColor: scheme.primary.withValues(alpha: 0.14),
+        checkmarkColor: scheme.primary,
+        labelStyle: TextStyle(color: scheme.onSurface),
+        side: BorderSide(color: scheme.onSurface.withValues(alpha: 0.15)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+
       listTileTheme: ListTileThemeData(
         iconColor: textSecondary,
         textColor: textPrimary,
         tileColor: Colors.transparent,
+        selectedColor: scheme.onSurface,
         selectedTileColor: accent.withValues(alpha: 0.18),
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       ),

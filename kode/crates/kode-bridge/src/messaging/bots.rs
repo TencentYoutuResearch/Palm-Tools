@@ -8,6 +8,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+/// Resolve presentation from the same desktop profile mapping as DSH.
+pub(super) fn agent_type(agents: &Value, backend: &str) -> Option<String> {
+    let profiles = agents["profiles"].as_array().into_iter().flatten();
+    profiles.clone().find(|profile| {
+        profile["id"].as_str().is_some_and(|id| agents["desktop_ids"][id] == backend)
+    }).or_else(|| profiles.into_iter().find(|profile| profile["type"] == backend))
+        .and_then(|profile| profile["type"].as_str())
+        .or_else(|| {
+            let kind = backend.strip_prefix("builtin-").unwrap_or(backend);
+            matches!(kind, "claude" | "codex" | "cursor" | "codebuddy" | "antigravity").then_some(kind)
+        })
+        .map(str::to_owned)
+}
+
 const DOCUMENT: &str = "bots";
 const MAX_BOTS: usize = 64;
 const MAX_PERSONA_BYTES: usize = 16 * 1024;
@@ -53,6 +67,8 @@ pub struct Bot {
     pub permission_ceiling: String,
     #[serde(default)]
     pub default_cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<String>,
     /// The bot's long-lived conversation ("main session"): the one its
     /// contact entry opens. Set by the front end that runs it.
     #[serde(default)]
@@ -159,6 +175,8 @@ pub fn default_root() -> PathBuf {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
     Upsert { bot: Bot },
+    #[serde(skip)]
+    UpsertPreservingWorkspaces { bot: Bot },
     Delete { id: String },
     SetPinned { id: String, pinned: bool },
     MarkNotificationsRead { id: String },
@@ -173,7 +191,57 @@ pub enum Change {
     SetQuietHours { quiet_hours: Option<QuietHours> },
 }
 
+pub(super) fn normalize_workspaces(paths: Vec<String>) -> Result<Vec<String>> {
+    let mut result = Vec::new();
+    for raw in paths {
+        let path = std::path::Path::new(raw.trim());
+        if !path.is_absolute() || raw.trim().chars().any(char::is_control) {
+            bail!("workspace must be an absolute path");
+        }
+        let normalized = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let normalized = normalized.to_string_lossy().into_owned();
+        if !result.contains(&normalized) {
+            result.push(normalized);
+        }
+    }
+    if result.len() > 32 {
+        bail!("at most 32 associated workspaces");
+    }
+    Ok(result)
+}
+
+pub(super) fn workspace_change(current: &[String], action: &str, requested: &[String]) -> Result<Vec<String>> {
+    let current = normalize_workspaces(current.to_vec())?;
+    let requested = normalize_workspaces(requested.to_vec())?;
+    normalize_workspaces(match action {
+        "add" => current.into_iter().chain(requested).collect(),
+        "remove" => current.into_iter().filter(|path| !requested.contains(path)).collect(),
+        "set" => requested,
+        _ => bail!("workspace action must be add, remove or set"),
+    })
+}
+
+pub(super) fn apply_workspace_change(hub: &Hub, id: &str, action: &str, requested: &[String], previous: &[String]) -> Result<()> {
+    let _gate = hub.gate.lock();
+    let (revision, mut roster) = roster(hub)?;
+    let bot = roster.bots.iter_mut().find(|bot| bot.id == id).context("unknown bot")?;
+    if action == "set" && bot.workspaces != previous && bot.workspaces != requested {
+        bail!("associated workspaces have changed since the request");
+    }
+    if !requested.iter().all(|path| std::path::Path::new(path).is_dir() && std::path::Path::new(path).canonicalize().is_ok_and(|resolved| resolved.as_os_str() == std::ffi::OsStr::new(path))) {
+        bail!("requested workspace is no longer an available directory");
+    }
+    bot.workspaces = workspace_change(&bot.workspaces, action, requested)?;
+    bot.updated_at = crate::now_ms();
+    hub.store.save_document(DOCUMENT, revision, serde_json::to_value(&roster)?)?;
+    Ok(())
+}
+
 impl Bot {
+    pub fn authorized_workspaces(&self) -> impl Iterator<Item = &str> {
+        self.default_cwd.as_deref().into_iter().chain(self.workspaces.iter().map(String::as_str))
+    }
+
     /// The bot's workspace: its own setting, else a folder of its own under
     /// the roster root. Created on first use.
     pub fn workspace(&self, root: &std::path::Path) -> PathBuf {
@@ -348,9 +416,20 @@ pub(super) fn change_with_saved_id(hub: &Hub, change: Change) -> Result<(Roster,
 }
 
 fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>> {
+    let change = match change {
+        Change::UpsertPreservingWorkspaces { mut bot } => {
+            if let Some(existing) = roster.bots.iter().find(|row| row.id == bot.id) {
+                bot.workspaces.clone_from(&existing.workspaces);
+            }
+            Change::Upsert { bot }
+        }
+        other => other,
+    };
     match change {
+        Change::UpsertPreservingWorkspaces { .. } => unreachable!(),
         Change::Upsert { mut bot } => {
             bot.name = bot.name.trim().into();
+            bot.workspaces = normalize_workspaces(bot.workspaces)?;
             bot.validate()?;
             bot.updated_at = now;
             if let Some(existing) = roster.bots.iter_mut().find(|b| !bot.id.is_empty() && b.id == bot.id) {

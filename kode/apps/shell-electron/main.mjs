@@ -1,5 +1,8 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, net, Notification, protocol, session } from 'electron'
-import { resolve, join, dirname, sep } from 'node:path'
+import { app, autoUpdater, BrowserWindow, dialog, globalShortcut, ipcMain, net, Notification, protocol, session, shell } from 'electron'
+import { constants, existsSync } from 'node:fs'
+import { open, realpath } from 'node:fs/promises'
+import { createUpdater } from './updates.mjs'
+import { resolve, join, dirname, sep, isAbsolute } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { EngineClient } from './engine-client.mjs'
 import { daemonEnvironment } from './daemon-env.mjs'
@@ -7,6 +10,7 @@ import { Views } from './views.mjs'
 import { SidebarBrowser } from './browser.mjs'
 import { Desktop } from './native-desktop.mjs'
 import { capturePalm } from './palm-capture.mjs'
+import { workspaceFileAction } from './workspace-file.mjs'
 import { nativeCommands, notifySpecops } from './native.mjs'
 import { createBotNotifications } from './bot-notifications.mjs'
 
@@ -16,12 +20,23 @@ const paths = {
   shell: shellDir,
   gui: process.env.KODE_GUI_DIST ?? (app.isPackaged ? join(process.resourcesPath, 'gui') : join(root, 'apps/gui/dist')),
   engine: process.env.KODE_ENGINE_BIN ?? (app.isPackaged ? join(process.resourcesPath, process.platform === 'win32' ? 'bin/kode.exe' : 'bin/kode') : join(root, process.platform === 'win32' ? 'target/debug/kode.exe' : 'target/debug/kode')),
-  embed: app.isPackaged ? join(process.resourcesPath, 'embed.js') : join(root, 'apps/gui/src-tauri/src/extensions/embed.js'),
+  embed: app.isPackaged ? join(process.resourcesPath, 'embed.js') : join(root, 'deploy/embed.js'),
   screenLayout: app.isPackaged ? join(process.resourcesPath, 'bin/screen-layout') : join(root, 'integrations/dsh/assets/desktop/screen-layout'),
-  resources: app.isPackaged ? process.resourcesPath : join(root, 'apps/gui/src-tauri'),
+  resources: app.isPackaged ? process.resourcesPath : join(root, 'deploy'),
 }
 protocol.registerSchemesAsPrivileged([{ scheme: 'kode-app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
 let window, engine, views, quitting = false
+async function shutdown(finish) {
+  if (quitting) return
+  quitting = true
+  // Persist renderer and daemon state before the updater closes the window.
+  send('app-quitting', null)
+  views?.destroy()
+  globalShortcut.unregisterAll()
+  try { await engine?.stop() }
+  finally { finish() }
+}
+
 if (process.env.KODE_ELECTRON_USER_DATA) app.setPath('userData', process.env.KODE_ELECTRON_USER_DATA)
 const allowMultiple = process.env.KODE_DISABLE_SINGLE_INSTANCE === '1'
 if (!allowMultiple && !app.requestSingleInstanceLock()) app.quit()
@@ -30,17 +45,8 @@ else {
   app.on('activate', () => { if (window && !window.isDestroyed()) { window.show(); window.focus() } })
   app.on('before-quit', event => {
     if (quitting) return
-    // Give the renderer a final event, and let the Rust process freeze its
-    // persisted state and reap local sidecars on owned daemon shutdown.
     event.preventDefault()
-    quitting = true
-    send('app-quitting', null)
-    void (async () => {
-      views?.destroy()
-      globalShortcut.unregisterAll()
-      await engine?.stop()
-      app.quit()
-    })()
+    void shutdown(() => app.quit())
   })
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
   void app.whenReady().then(start).catch(async error => {
@@ -116,7 +122,12 @@ async function start() {
   const desktop = new Desktop(window, paths.screenLayout)
   const browser = new SidebarBrowser(window)
   views = new Views(window, engine, paths, desktop, browser)
-  const native = nativeCommands(window, send)
+  const updater = createUpdater({
+    platform: process.platform, arch: process.arch, version: app.getVersion(),
+    packaged: app.isPackaged, signed: existsSync(join(process.resourcesPath, 'signed-updates')),
+    native: autoUpdater, openExternal: url => shell.openExternal(url), fetchRelease: (url, options) => net.fetch(url, options),
+  })
+  const native = nativeCommands(window, send, updater, () => shutdown(() => updater.install()))
   const contents = window.webContents
   if (process.env.KODE_ELECTRON_SMOKE === '1') contents.on('console-message', (_event, details) => { if (details?.level === 'error') console.error('renderer:', details.message) })
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -154,6 +165,21 @@ async function start() {
       case 'extension_view_hide': return views.hide(args.extension, args.view)
       case 'extension_view_post': return views.post(args)
       case 'extension_view_eval': return views.eval(args)
+      case 'bot_notification_svg': {
+        const path = args.path
+        if (typeof path !== 'string' || !isAbsolute(path) || !/\.svg$/i.test(path)) return null
+        const canonical = await realpath(path)
+        if (!/\.svg$/i.test(canonical)) return null
+        const file = await open(canonical, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
+        try {
+          const info = await file.stat()
+          if (!info.isFile() || info.size > 512 * 1024) return null
+          const buffer = Buffer.alloc(info.size)
+          const { bytesRead } = await file.read(buffer)
+          return 'data:image/svg+xml;base64,' + buffer.subarray(0, bytesRead).toString('base64')
+        } finally { await file.close() }
+      }
+      case 'bot_notification': return desktop.notifyBot(args, id => send('bot-notification-click', id))
       case 'palm_capture': return capturePalm(window, engine, args)
       default: return engine.invoke(command, args)
     }
@@ -178,9 +204,20 @@ async function start() {
     }
     send('extension-view-action', { extension: owner.extension, view: owner.name, action, params })
   })
+  ipcMain.handle('kode-desktop:workspace-file', (event, action, file) =>
+    workspaceFileAction(own(event), event.senderFrame?.url, window, action, file))
   ipcMain.handle('kode-desktop:dictate', event => desktop.dictate(own(event)))
   ipcMain.handle('kode-desktop:notification-settings', event => { own(event); return desktop.notificationSettings() })
-  ipcMain.handle('kode-desktop:notification', (event, data) => desktop.notify(own(event), data))
+  ipcMain.handle('kode-desktop:notification', async (event, data) => {
+    const owner = own(event)
+    if (process.platform === 'darwin' && owner.extension === 'kode.new-ui' &&
+        data?.host === 'local' && data.kind === 'completed' && typeof data.sessionId === 'string' && !data.close) {
+      const roster = await engine.invoke('list_bots', {}).catch(() => null)
+      if (roster?.bots?.some(bot => bot.main_session?.session_id === data.sessionId ||
+          roster.main_aliases?.[bot.id]?.includes(data.sessionId))) return { status: 'suppressed' }
+    }
+    return desktop.notify(owner, data)
+  })
   ipcMain.on('kode-desktop:island-size', (event, size) => { try { desktop.resizeIsland(own(event), size) } catch {} })
   ipcMain.handle('kode-browser:request', (event, action, data) => browser.command(own(event), action, data))
   await window.loadURL('kode-app://gui/')
@@ -199,7 +236,10 @@ async function smoke(contents, browser, desktop) {
   if (!cwd) throw new Error('Smoke requires an isolated test workspace')
   await new Promise(resolve => setTimeout(resolve, 1500))
   const shellCommand = process.platform === 'win32'
-    ? 'if not defined NO_COLOR if not defined CI if not defined CLAUDE_CODE_CHILD_SESSION echo KODE_TERM=%TERM% KODE_CT=%COLORTERM% KODE_ENV_OK\r'
+    // portable-pty creates ConPTY with INHERIT_CURSOR, so it emits a DSR
+    // (\x1b[6n) and waits for a cursor position report before accepting input.
+    // A raw engine smoke has no terminal emulator to answer that handshake.
+    ? '\x1b[1;1Rif not defined NO_COLOR if not defined CI if not defined CLAUDE_CODE_CHILD_SESSION echo KODE_TERM=%TERM% KODE_CT=%COLORTERM% KODE_ENV_OK\r\n'
     : "printf 'KODE_TERM=%s KODE_CT=%s KODE_NC=[%s] KODE_CI=[%s] KODE_CHILD=[%s]\\n' \"$TERM\" \"$COLORTERM\" \"${NO_COLOR-}\" \"${CI-}\" \"${CLAUDE_CODE_CHILD_SESSION-}\"\n"
   const expectedTerminal = 'KODE_TERM=xterm-256color KODE_CT=truecolor'
   const expectedClean = process.platform === 'win32' ? 'KODE_ENV_OK' : 'KODE_NC=[] KODE_CI=[] KODE_CHILD=[]'
@@ -214,7 +254,7 @@ async function smoke(contents, browser, desktop) {
       await native.invoke('write_shell', {id, endpointId: null, bytes: [...new TextEncoder().encode(${JSON.stringify(shellCommand)})]})
       const until = Date.now() + 5000
       while (!(output.includes(${JSON.stringify(expectedTerminal)}) && output.includes(${JSON.stringify(expectedClean)})) && Date.now() < until) await new Promise(r => setTimeout(r, 20))
-      return { host: Boolean(native), backends, root: Boolean(document.querySelector('#app')?.children.length), pty: output.includes(${JSON.stringify(expectedTerminal)}) && output.includes(${JSON.stringify(expectedClean)}) }
+      return { host: Boolean(native), backends, root: Boolean(document.querySelector('#app')?.children.length), pty: output.includes(${JSON.stringify(expectedTerminal)}) && output.includes(${JSON.stringify(expectedClean)}), ptyOutput: output.slice(-400) }
     } finally { stop(); await native.invoke('kill_shell', {id, endpointId: null}) }
   })()`)
   if (!result.host || !result.root || !result.pty || !Number.isInteger(result.backends)) throw new Error('Electron renderer failed smoke test: ' + JSON.stringify(result))

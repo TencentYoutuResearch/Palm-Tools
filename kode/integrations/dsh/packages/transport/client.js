@@ -1769,7 +1769,7 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
         void env.kodeDesktop.notify({ key, close: true }).catch(() => {
         });
       } };
-      void env.kodeDesktop.notify({ key, title, body }).then((result) => {
+      void env.kodeDesktop.notify({ key, host, kind: event.kind, sessionId: event.sessionId, title, body }).then((result) => {
         deliveryError = result?.status === "failed";
         publish();
       }).catch(() => {

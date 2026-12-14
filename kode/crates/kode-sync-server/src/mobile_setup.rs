@@ -106,14 +106,59 @@ pub(super) struct ImageQuery {
 
 pub(super) async fn file_preview(
     axum::extract::State(state): axum::extract::State<ServerState>,
-    Path(id): Path<i64>, Query(query): Query<kode_relay_protocol::FilePreviewQuery>, headers: HeaderMap,
+    Path(id): Path<i64>, Query(query): Query<kode_relay_protocol::FilePreviewQuery>, axum::extract::OriginalUri(uri): axum::extract::OriginalUri, headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let operation = match uri.path().rsplit('/').next() {
+        Some("fs-stat") => Some("stat"),
+        Some("fs-list") => Some("list"),
+        _ => None,
+    };
+    let auth = worker_auth_from_headers(&state, &headers, "sessions.content.read")?;
+    let local_id: i64 = state.inner.db.lock().query_row(
+        "SELECT local_id FROM sessions WHERE id=?1 AND device_id=?2",
+        params![id, auth.worker_id], |row| row.get(0)
+    ).optional()?.ok_or_else(|| ApiError::NotFound(format!("session {id}")))?;
+    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, json!({"local_session_id":local_id,"path":query.path,"offset":query.offset,"operation":operation})).await
+}
+
+pub(super) async fn media(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Path(id): Path<i64>,
+    Query(query): Query<kode_relay_protocol::FilePreviewQuery>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let auth = worker_auth_from_headers(&state, &headers, "sessions.content.read")?;
     let local_id: i64 = state.inner.db.lock().query_row(
         "SELECT local_id FROM sessions WHERE id=?1 AND device_id=?2",
         params![id, auth.worker_id], |row| row.get(0)
     ).optional()?.ok_or_else(|| ApiError::NotFound(format!("session {id}")))?;
-    dispatch(&state, &headers, kode_relay_protocol::SETUP_KIND_FILE_PREVIEW, json!({"local_session_id":local_id,"path":query.path,"offset":query.offset})).await
+    let kind = kode_relay_protocol::SETUP_KIND_FILE_PREVIEW;
+    let archive = uri.path().ends_with("/fs-archive");
+    let download = uri.path().ends_with("/fs-download") || archive;
+    let operation = if archive { Some("archive") } else { download.then_some("download") };
+    let archive_id = archive.then(|| uuid::Uuid::new_v4().to_string());
+    let payload = json!({"local_session_id":local_id,"path":query.path,"offset":0,"media":true,"operation":operation,"archive_id":archive_id});
+    let (status, first) = dispatch_reply(&state, &headers, kind, payload.clone()).await?;
+    if status != 200 { return Ok(response((status, first))); }
+    let request_headers = headers.clone();
+    let read = move |offset| {
+        let mut payload = payload.clone();
+        payload["offset"] = json!(offset);
+        let (state, headers) = (state.clone(), request_headers.clone());
+        async move {
+            dispatch_reply(&state, &headers, kind, payload)
+                .await.map_err(|_| std::io::Error::other("desktop media request failed"))
+        }
+    };
+    let path = if archive {
+        let name = query.path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|name| !matches!(*name, "" | "." | "..")).unwrap_or("workspace");
+        format!("{name}.zip")
+    } else {
+        query.path
+    };
+    let headers = if archive { HeaderMap::new() } else { headers };
+    Ok(kode_relay_protocol::media::stream(&headers, &path, first, read, download))
 }
 
 /// One chunk of a transcript image the desktop cached for phones. The center
@@ -142,6 +187,8 @@ pub(super) struct CreateRequest {
     backend_key: String,
     cwd: Option<String>,
     model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<String>,
     /// Omitted when unset so desktops that predate the field still accept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     permission_mode: Option<String>,
@@ -155,6 +202,7 @@ pub(super) async fn create(
     if req.backend_key.trim().is_empty()
         || req.backend_key.len() > 256
         || req.cwd.as_ref().is_some_and(|v| v.len() > 4096)
+        || req.reasoning_effort.as_ref().is_some_and(|v| v.len() > 64)
         || req.model.as_ref().is_some_and(|v| v.len() > 256)
         || req.permission_mode.as_deref().is_some_and(|v| {
             !matches!(v, "default" | "acceptEdits" | "plan" | "bypass" | "bypassPermissions")
@@ -187,6 +235,15 @@ async fn dispatch(
     kind: &str,
     payload: Value,
 ) -> Result<Response, ApiError> {
+    dispatch_reply(state, headers, kind, payload).await.map(response)
+}
+
+async fn dispatch_reply(
+    state: &ServerState,
+    headers: &HeaderMap,
+    kind: &str,
+    payload: Value,
+) -> Result<Reply, ApiError> {
     let creating = kind == "create_session";
     let scope = if creating || kind == ATTACHMENT_KIND || kind == kode_relay_protocol::SETUP_KIND_MEMORY_REVIEW {
         "sessions.send"
@@ -220,7 +277,7 @@ async fn dispatch(
                     "A creation request cannot be changed when checking its result".into(),
                 ));
             }
-            return Ok(response(match (status, body) {
+            return Ok(match (status, body) {
                 (Some(status), Some(body)) => {
                     (status, serde_json::from_str(&body).unwrap_or(Value::Null))
                 }
@@ -228,7 +285,7 @@ async fn dispatch(
                     202,
                     json!({"error":"creation_unconfirmed","detail":"Creation is still pending or its result is unknown. Check again or inspect the session list before starting another session."}),
                 ),
-            }));
+            });
         }
         if agent.is_none() {
             return Err(ApiError::Conflict(
@@ -265,13 +322,13 @@ async fn dispatch(
         if creating {
             store_result(state, &auth.worker_id, &id, &reply)?;
         }
-        return Ok(response(reply));
+        return Ok(reply);
     }
     let result = tokio::time::timeout(Duration::from_secs(50), rx).await;
     drop(guard);
     // Recheck revocation after the desktop read has completed.
     worker_auth_from_headers(state, headers, scope)?;
-    Ok(response(match result {
+    Ok(match result {
         Ok(Ok(reply)) => reply,
         _ => (
             504,
@@ -279,7 +336,7 @@ async fn dispatch(
             "detail": if creating {"Creation result is unknown. Check again using the same request; do not create another session."}
                 else {"Desktop did not respond. Update the desktop and sync server, then retry."}}),
         ),
-    }))
+    })
 }
 
 /// Read-only inventory is safe to retry and never gets a durable creation
@@ -539,4 +596,20 @@ pub(crate) async fn session_cursor_advance(
         json!({"session_id": id, "body": body}),
     )
     .await
+}
+
+
+#[cfg(test)]
+mod effort_tests {
+    use super::*;
+
+    #[test]
+    fn create_forwards_optional_reasoning_effort() {
+        let mut payload = json!({"backend_key":"dsh:agent","model":"m"});
+        let old = serde_json::from_value::<CreateRequest>(payload.clone()).unwrap();
+        assert!(serde_json::to_value(old).unwrap().get("reasoning_effort").is_none());
+        payload["reasoning_effort"] = json!("high");
+        let new = serde_json::from_value::<CreateRequest>(payload).unwrap();
+        assert_eq!(serde_json::to_value(new).unwrap()["reasoning_effort"], "high");
+    }
 }

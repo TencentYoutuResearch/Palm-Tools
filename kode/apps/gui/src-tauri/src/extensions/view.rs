@@ -41,7 +41,7 @@ fn app_version(app: &AppHandle) -> String { crate::engine(app).version().to_stri
 /// `{ extension, view, action, params }` from `kodeHost.request`.
 pub const ACTION_EVENT: &str = "extension-view-action";
 const ACTION_SCHEME: &str = "kode-host";
-const EMBED_SCRIPT: &str = include_str!("embed.js");
+const EMBED_SCRIPT: &str = include_str!("../../../../../deploy/embed.js");
 
 #[derive(Default)]
 pub struct Views {

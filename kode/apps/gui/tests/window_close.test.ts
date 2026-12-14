@@ -5,7 +5,7 @@ import vm from 'node:vm'
 
 const tauriSrc = new URL('../src-tauri/src/', import.meta.url)
 const readRust = (rel: string) => readFileSync(new URL(rel, tauriSrc), 'utf8')
-const embedTemplate = readFileSync(new URL('extensions/embed.js', tauriSrc), 'utf8')
+const embedTemplate = readFileSync(new URL('../../../deploy/embed.js', import.meta.url), 'utf8')
 
 function mountEmbed(platform: 'macos' | 'windows' | 'linux', hasTokenForm = false) {
   const frames: string[] = []

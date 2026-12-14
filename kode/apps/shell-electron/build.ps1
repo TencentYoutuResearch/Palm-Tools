@@ -36,7 +36,7 @@ try {
     Invoke-Checked 'npm.cmd' @('run','build:browser')
     Invoke-Checked 'npm.cmd' @('run','build:kode-extension')
   } finally { Pop-Location }
-  $Bundled = Join-Path $Root 'apps/gui/src-tauri/resources/extensions'
+  $Bundled = Join-Path $Root 'deploy/resources/extensions'
   New-Item -ItemType Directory -Force $Bundled | Out-Null
   $Dsh = Join-Path $Bundled 'kode-new-ui'
   # Only replace the generated bundled extension; never change user state.

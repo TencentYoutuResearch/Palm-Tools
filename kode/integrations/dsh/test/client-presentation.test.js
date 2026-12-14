@@ -20,13 +20,13 @@ function client(directoryData = { current: 'local', hosts: [] }, windowPropertie
   const listeners=new Map(), sessionListeners=new Set()
   const react = {
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
-    useState: value => { const initial = typeof value === 'function' ? value() : value; return [initial === 'general' && windowProperties.settingsSection ? windowProperties.settingsSection : initial, () => {}] },
+    useState: value => { const initial = typeof value === 'function' ? value() : value; return [initial === 'account' && windowProperties.settingsSection ? windowProperties.settingsSection : initial, () => {}] },
     useEffect(fn) { fn() }, useRef: value => ({ current: value }), useMemo: fn => fn(), useCallback: fn => fn, useSyncExternalStore: (subscribe, get) => { subscribe(() => {}); return get() },
     ...reactHooks,
   }
   const primitives = new Proxy({}, { get: (_object, key) => primitiveOverrides[key] ?? key })
   vm.runInNewContext(source, { setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout, window: { addEventListener() {}, removeEventListener() {}, ...windowProperties, __ModuleLoader__: { load: definition => { plugin = definition.factory(name => name === 'react' ? react : primitives) } } },
-    AbortController, setInterval: () => 0, clearInterval() {}, fetch: async (url, options) => { if (options?.body) requests.push(JSON.parse(options.body)); return { ok: true, json: async () => String(url).includes('/api/kode/agents') && windowProperties.agentDirectory ? windowProperties.agentDirectory : String(url).includes('view=directory') ? directoryData : ({ nodeId: 'local', skills: windowProperties.skillFixtures ?? [], sessions: [{ address: { node_id: 'worker.example', session_id: 'session-same-id' }, title: '架构评审会话' }] }) } }, document: { createElement: () => ({ remove() {} }), head: { append() {} } }, ...globals,
+    AbortController, AbortSignal, URLSearchParams, setInterval: () => 0, clearInterval() {}, fetch: async (url, options) => { if (options?.body) requests.push(JSON.parse(options.body)); return { ok: true, json: async () => String(url).includes('/api/kode/agents') && windowProperties.agentDirectory ? windowProperties.agentDirectory : String(url).includes('view=directory') ? directoryData : ({ nodeId: 'local', skills: windowProperties.skillFixtures ?? [], sessions: [{ address: { node_id: 'worker.example', session_id: 'session-same-id' }, title: '架构评审会话' }] }) } }, document: { createElement: () => ({ remove() {} }), head: { append() {} } }, ...globals,
   })
   const entries = name => [...(name === 'sidebar.settings' ? [shell] : name === 'sidebar.workspaces' ? [workspaceShell] : name==='conversation.view'?[chatShell]:[]), ...registry.filter(row => row.options.name === name), ...(name === 'conversation.chat.node' ? nodeSeats.values() : [])]
   const ctx = { provide(name, value) { this[name] = value }, get(name) { return this[name] }, sessions: { list: { subscribe: fn => { sessionListeners.add(fn); return () => sessionListeners.delete(fn) }, getSnapshot: () => ({ byId: { 'session-same-id': { title: '错误的本地同 ID 会话' } } }) } }, remote: { $host: { isLoopback: true } }, workspaces: {},
@@ -148,8 +148,8 @@ test('Agent selector stops automatic retries and can reload after a prolonged st
   assert.equal(delays.length, 6)
 })
 
-test('native file links open one right sidebar preview and line citations retain their destination',async()=>{
- const previews=[],c=client(undefined, {}, {sidebarRight:{openTab:(kind,{params})=>{assert.equal(kind,'kode-file-preview');previews.push(params)}}}),calls=[],children=c.chatShell.children,store=c.chatShell.store
+test('native file links open the matching right sidebar preview and line citations retain their destination',async()=>{
+ const previews=[],c=client(undefined, {}, {sidebarRight:{openTab:(kind,{params})=>{assert.equal(kind,params.path.endsWith('.mp4')?'kode-video-preview':'kode-file-preview');previews.push(params)}}}),calls=[],children=c.chatShell.children,store=c.chatShell.store
  const wrapped=c.chatShell.component({openFile:async(path,options)=>calls.push({path,options})}),view=wrapped.type(wrapped.props)
  for(const [path,expected,line] of [['/srv/project/app.rs:42','/srv/project/app.rs',42],['src/app.ts:12:3','src/app.ts',12],['C:\\project\\app.ts:8','C:\\project\\app.ts',8],['/srv/project/doc.md#L15','/srv/project/doc.md',15]]){
   await view.props.openFile(path);assert.equal(calls.at(-1).path,expected);assert.equal(calls.at(-1).options.line,line)
@@ -264,7 +264,10 @@ test('native assistant reasoning, image seats, hooks and streaming messages are 
   const reasoning={kind:'reasoning',text:'原推理'},image={kind:'image',url:'attachment:image-2'}
   const node={kind:'assistant-step',data:{status:'settled',blocks:[reasoning,{kind:'text',text:'<environment_context>\n<shell>zsh</shell>\n</environment_context>\n正常回复。'},image]}}
   let wrapped=seat.component({node}),tree=wrapped.type(wrapped.props)
-  const native=tree.children.find(child=>child?.type===c.native)
+  const native=tree.children.find(child=>child?.props?.node)
+  const adapter=native.type(native.props)
+  assert.equal(adapter.type.name,'AssistantMediaReferences')
+  assert.equal(adapter.props.native,c.native)
   assert.equal(native.props.node.data.blocks[0],reasoning);assert.equal(native.props.node.data.blocks[1].text,'正常回复。');assert.equal(native.props.node.data.blocks[2],image)
   assert.equal(seat.children,children);assert.equal(seat.inject,inject)
   const streaming={...node,data:{...node.data,status:'running'}}
@@ -363,8 +366,8 @@ test('workspace menu reads the bound native source and adopts the picked directo
 
 
 test('Agent list keeps editors collapsed until requested', () => {
-  const c = client(undefined, { settingsSection: 'agents' }, { layout: { selectPanel() {} } }), render = c.entry('main', 'kode-settings')
-  const wrapper = render(), panel = wrapper.children[0], tree = panel.type(panel.props)
+  const c = client(undefined, { settingsSection: 'agents' }, { layout: { selectPanel() {} } }), render = c.entryById('agent-presets')
+  const tree = render({ sessions: c.ctx.sessions, slots: c.ctx.slots })
   const settings = findNode(tree, child => child.type?.name === 'AgentSettingsBody')
   const body = settings.type(settings.props)
   assert.match(JSON.stringify(body), /本机 Kode 的 Agent 配置/)
@@ -385,7 +388,7 @@ test('every Agent owns independent model, effort and Fast defaults while the def
     defaultModelSelection: { model: 'fixture', reasoningEffort: 'high', fast: false },
     models: [{ id: 'fixture', name: 'Fixture', reasoningEfforts: [{ id: 'high', name: 'High' }, { id: 'medium', name: 'Medium' }], fastCapability: { transport: 'service-tier', defaultEnabled: false } }, { id: 'plain', name: 'Plain' }],
   }
-  const c = client(undefined, { agentDirectory, settingsSection: 'agents' }, { layout: { selectPanel() {} } }), wrapper = c.entry('main', 'kode-settings')(), panel = wrapper.children[0], outer = panel.type(panel.props)
+  const c = client(undefined, { agentDirectory, settingsSection: 'agents' }, { layout: { selectPanel() {} } }), outer = c.entryById('agent-presets')({ sessions: c.ctx.sessions, slots: c.ctx.slots })
   const { type: component, props } = findNode(outer, node => node.type?.name === 'AgentSettingsBody')
   component(props); await new Promise(resolve => setImmediate(resolve))
   const body = component(props)
@@ -890,25 +893,12 @@ test('MCP rows reuse the Agent sync tags and one-click authorization logs in eac
   assert.match(source, /\.kode-source-target-option:focus-visible\{outline:/)
 })
 
-test('Kode settings use the native settings section and a pinnable sidebar panel', () => {
-  const selected = [], c = client(undefined, {}, { layout: { selectPanel: id => selected.push(id) } })
+test('Kode configuration lives in the native settings shell', () => {
+  const c = client(undefined, {}, { layout: { selectPanel() {} } })
   const settings = c.ctx.slots.entries('settings.section').find(row => row.options.id === 'agent-presets')
-  assert.ok(settings, JSON.stringify(c.ctx.slots.entries('settings.section').map(row => row.options)))
-  assert.equal(settings.options.name, 'settings.section'); assert.equal(settings.options.label(), 'Kode 设置')
-  assert.equal(c.ctx.slots.entries('settings.trigger').length, 0)
-  const rows = c.ctx.slots.entries('sidebar.panellist')
-  assert.equal(rows.find(row => row.options.id === 'kode-settings')?.options.label(), 'Kode 设置')
-  assert.ok(!rows.some(row => ['kode-leave', 'kode-resume'].includes(row.options.id)), 'utility actions are not sidebar panels')
-  assert.ok(!c.ctx.slots.entries('sidebar.panellist.actions').some(row => row.options.id === 'kode-entries'), 'standalone does not duplicate the native menu entry')
-  const main = c.entry('main', 'kode-settings'), wrapper = main(), panel = wrapper.children[0], tree = panel.type(panel.props)
-  assert.match(JSON.stringify(tree), /插件与集成/); assert.doesNotMatch(JSON.stringify(tree), /Agent 共享/)
-  assert.doesNotMatch(JSON.stringify(tree), /统一管理 Agent、插件、连接与个性化设置/, 'the brand header needs no tagline')
-  assert.match(findNode(tree, node => node.type === 'img' && node.props.src?.includes('type=kode'))?.props.src, /\/api\/kode\/avatars\/media\?type=kode&state=idle/)
-  assert.match(source,/\.kode-settings-scope \.kode-field\{[^}]*width:100%;max-width:none/)
-  assert.match(source,/\.kode-settings-brand-avatar\{[^}]*width:32px;height:32px/)
-  assert.doesNotMatch(source,/\.kode-settings-brand p\{/)
-  c.ctx.layout.selectPanel('kode-settings')
-  assert.deepEqual(selected, ['kode-settings'])
+  assert.equal(settings.options.label(), 'Kode 配置')
+  assert.ok(!c.ctx.slots.entries('sidebar.panellist').some(row => row.options.id === 'kode-settings'))
+  assert.ok(!c.ctx.slots.entries('main').some(row => row.options.key === 'kode-settings'))
   assert.equal(c.shell.component, c.native)
 })
 
@@ -1508,12 +1498,12 @@ test('CLI checks can switch to SSH while the Agent registry and defaults stay on
   const c = client(undefined, { settingsSection: 'agents' }, { kodeTransport: transport, layout: { selectPanel() {} } }, {}, {
     useState(value) {
       const initial = typeof value === 'function' ? value() : value
-      if (initial === 'general') return ['agents', () => {}]
+      if (initial === 'account') return ['agents', () => {}]
       if (initial === 'local') return [cliHost, next => { cliHost = next }]
       return [initial, () => {}]
     },
   })
-  const wrapper = c.entry('main', 'kode-settings')(), panel = wrapper.children[0], outer = panel.type(panel.props)
+  const outer = c.entryById('agent-presets')({ sessions: c.ctx.sessions, slots: c.ctx.slots })
   const { type: component, props } = findNode(outer, node => node.type?.name === 'AgentSettingsBody')
   props.executionHosts = [{ id: 'local', name: 'This computer' }, { id: 'ssh-test', name: 'SSH fixture' }]
   const render = () => component(props)
@@ -2023,31 +2013,29 @@ test('interface settings toggle the device service directly and report save fail
  assert.match(error, /无法保存/); assert.equal(enabled, false)
 })
 
-test('settings group small preferences by task, preserve deep links, and keep deployment separate', () => {
- const scope = {}
- vm.runInNewContext(source.slice(source.indexOf('  const settingsSections ='), source.indexOf('  function KodeSettings(')) + '\nthis.categories = settingsSections', scope)
- assert.deepEqual(Array.from(scope.categories, row => row[1]), ['账号与设备', '常规', '外观', 'Agent', '会话委派', '插件与集成', '手机与同步', '主机与服务'])
- assert.equal(scope.resolveSettingsSection('account'), 'account')
- assert.equal(scope.resolveSettingsSection('devices'), 'account')
- assert.equal(scope.resolveSettingsSection('notifications'), 'general')
- assert.equal(scope.resolveSettingsSection('personalization'), 'appearance')
- assert.equal(scope.resolveSettingsSection('appearance'), 'appearance')
- assert.equal(scope.resolveSettingsSection(undefined), 'general')
- assert.equal(scope.resolveSettingsSection('agents'), 'agents')
- const c = client(undefined, {}, { layout: { selectPanel() {} } })
- const page = c.entry('main', 'kode-settings')(), general = page.children[0].type(page.children[0].props)
- const content = findNode(general, node => node.props.id === 'kode-settings-general')
- assert.ok(content)
- const groups = content.children[0].children
- assert.equal(groups[0].children[0].type.name, 'SessionBehaviorSettings')
- assert.equal(groups[0].children[0].props.host, 'local')
- assert.equal(groups[1].children[0].type.name, 'NotificationSettingsBody')
- const a = client(undefined, { settingsSection: 'appearance' }, { layout: { selectPanel() {} } })
- const wrapper = a.entry('main', 'kode-settings')(), tree = wrapper.children[0].type(wrapper.children[0].props)
- const appearance = findNode(tree, node => node.props.id === 'kode-settings-appearance')
- assert.equal(appearance.children[0].children[0].children[0].type.name, 'InterfaceSettingsBody')
- const avatarCard = findNode(appearance, node => node.props.className === 'kode-settings-card kode-settings-card-padded')
- assert.equal(avatarCard.children[0].type.name, 'PersonalizationSettings')
+test('Kode configuration groups settings in three switchable pages', () => {
+  let active = 'account'
+  const c = client(undefined, {}, {}, { requestAnimationFrame() {} }, {
+    useState(value) {
+      const initial = typeof value === 'function' ? value() : value
+      return initial === 'account' ? [active, next => { active = next }] : [initial, () => {}]
+    },
+  })
+  const draw = () => c.entryById('agent-presets')({ sessions: c.ctx.sessions, slots: c.ctx.slots })
+  const tabs = () => findNode(draw(), node => node.type === 'nav').children
+  assert.deepEqual(Array.from(tabs(), tab => tab.children[0]), ['账号与设备', 'Agent 与委派', '主机、Worktree 与体验'])
+  for (const [index, names] of [
+    [0, ['AccountSettingsBody', 'MobileSettingsBody']],
+    [1, ['AgentSettingsBody', 'DelegationSettingsBody']],
+    [2, ['SshSettings', 'WorktreeSettings', 'IntegrationSettingsBody', 'SessionBehaviorSettings',
+      'NotificationSettingsBody', 'InterfaceSettingsBody', 'PersonalizationSettings']],
+  ]) {
+    tabs()[index].props.onClick()
+    assert.equal(tabs()[index].props['aria-current'], 'page')
+    const tree = draw()
+    for (const name of names) assert.ok(findNode(tree, node => node.type?.name === name), name)
+    assert.doesNotMatch(JSON.stringify(tree), /原生设置|二级管理/)
+  }
 })
 
 test('Agent naming is grouped under conversation communication and missing support is explained', () => {
@@ -3046,7 +3034,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
     useState: value => { const i = n++; return [i in states ? states[i] : typeof value === 'function' ? value() : value, () => {}] },
     useEffect() {}, useSyncExternalStore: (_s, get) => get(), kodeEmbedded: () => false, localStorage: { getItem: () => '', setItem() {} },
     fetch: async (_url, init) => { posts.push(JSON.parse(init?.body ?? '{}')); return { ok: true } }, parseHostJson: async () => ({}), setImmediate, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
-    document: { hidden: false }, window: {}, URL, sharedTarget: null, showShared() {}, closeKodePanel() {}, Failure: 'Failure',
+    document: { hidden: false }, window: {}, URL, AbortController, localSharedTarget: null, sharedTarget: null, showShared() {}, closeKodePanel() {}, Failure: 'Failure',
   }
   const start = source.indexOf('  const KODE_RELAY_STORAGE_KEY'), end = source.indexOf('  function DeviceSwitcherBar(')
   vm.runInNewContext(source.slice(start, end), scope)
@@ -3060,9 +3048,9 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   scope.publishKodeAccount({ status: null, loaded: true, error: '' })
   let tree = render({ 0: 'https://relay.kode.dev' })
   let titles = all(tree, x => x.type === 'SettingsTitle')
-  assert.deepEqual(titles.map(t => visibleText(t).replace(/\s+/g, ' ').trim()), ['Kode 账号 未登录', 'DeepSeek Harness 账号'])
-  assert.deepEqual(titles.map(t => t.props.icon), ['user', 'settings'])
-  assert.deepEqual(rows(tree).map(r => rowText(r).split(' ')[0]), ['账号中继', '登录方式', '邮箱', 'DSH'])
+  assert.deepEqual(titles.map(t => visibleText(t).replace(/\s+/g, ' ').trim()), ['Kode 账号 未登录'])
+  assert.deepEqual(titles.map(t => t.props.icon), ['user'])
+  assert.deepEqual(rows(tree).map(r => rowText(r).split(' ')[0]), ['账号中继', '登录方式', '邮箱'])
   const seg = all(tree, x => x.props?.className === 'kode-account-seg')[0]
   assert.equal(seg.props.role, 'tablist'); assert.deepEqual(seg.children.map(b => [visibleText(b).trim(), b.props['aria-selected']]), [['邮箱验证码', true], ['PalmX 扫码', false], ['手机掌纹接力', false]])
   assert.deepEqual(buttons(rows(tree)[2]), ['发送验证码'])
@@ -3082,7 +3070,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   scope.publishDevices({ devices: [{ device_id: 'a', name: 'MacBook Pro' }, { device_id: 'b', name: 'Mac Studio', online: true }, { device_id: 'c', name: 'M4 编译机' }], selfDeviceId: 'a', activeDeviceId: 'b', loaded: true, loading: false, error: '' })
   tree = render({ 7: ['email', 'palmx'] })
   titles = all(tree, x => x.type === 'SettingsTitle')
-  assert.deepEqual(titles.map(t => visibleText(t).trim()), ['Kode 账号', '设备', 'DeepSeek Harness 账号'])
+  assert.deepEqual(titles.map(t => visibleText(t).trim()), ['Kode 账号', '设备'])
   const [profile, inactive, methods, ...rest] = rows(tree)
   assert.match(rowText(profile), /^P paradix 未启用同步 p@x\.dev · relay\.kode\.dev/)
   assert.deepEqual(buttons(profile), ['修改名称', '退出登录'])
@@ -3136,10 +3124,7 @@ test('account settings follow the C layout: titled groups, rows with tags and ri
   scope.publishKodeAccount(signedInB)
   assert.deepEqual(posts.filter(p => p.action && p.action !== 'devices').map(p => [p.action, p.purpose ?? p.backend_id ?? p.server_url ?? '']), [
     ['code', 'https://relay.kode.dev'], ['palmx_start', 'sign_in'], ['palm_start', 'https://relay.kode.dev'], ['palmx_unbind', ''], ['palmx_start', 'bind'], ['activate', 'b'], ['sign_out', 'b']])
-  let dshOut = 0
-  scope.updateDshSecondaryBridge({ signedIn: true, label: 'pd', openSettings() {}, signIn: null, signOut: () => { dshOut++ } })
-  await click(render({ 7: [] }), '退出', all(render({ 7: [] }), x => x.props?.['data-account-group'] === 'dsh')[0])
-  assert.equal(dshOut, 1)
+  assert.equal(all(render({ 7: [] }), x => x.props?.['data-account-group'] === 'dsh').length, 0)
   // Old tab / device-list / QR markup (the sidebar launcher keeps kode-pill) and CSS are gone; new rules exist.
   for (const old of ['kode-method-tab', 'kode-device-row', 'kode-qr-box', 'kode-account-profile-head']) assert.doesNotMatch(source, new RegExp(`\\.${old}[{.]`), old)
   assert.match(source, /\.kode-account-seg>button\[aria-selected=true\]\{/)
@@ -3549,8 +3534,14 @@ test('phone attachment lines become inline media previews instead of host paths'
   assert.deepEqual(Array.from(scope.splitAttachmentText('Attached file: see notes.txt').attachments), [])
   const view = scope.AttachmentPreviews({ attachments: split.attachments })
   assert.equal(view.props.className, 'kode-attachment-previews')
-  assert.deepEqual(Array.from(view.children, child => child.type), ['button', 'video', 'span'])
+  assert.deepEqual(Array.from(view.children, child => child.type), ['button', 'div', 'span'])
   assert.equal(view.children[0].children[0].props.src, split.attachments[0].src)
+  const [video, open] = view.children[1].children
+  assert.equal(video.type, 'video')
+  assert.equal(video.props.playsInline, true)
+  assert.equal(video.props.preload, 'metadata')
+  assert.equal(open.type, 'button')
+  assert.equal(open.children[0], 'clip.mov')
   assert.doesNotMatch(JSON.stringify(view), /kode-attachments|\/var\/folders/)
 })
 
@@ -3628,4 +3619,467 @@ test('the client installs one arrow guard for the queue dock and every other tex
   assert.deepEqual(events, [])
   for (const dispose of c.disposers) dispose()
   assert.deepEqual(listeners.get('keydown'), [], 'the guard is removed on plugin unload')
+})
+
+test('assistant references upgrade deliverables and also work in earlier settled replies', () => {
+  const start = source.indexOf('  function AssistantMediaReferences(')
+  const end = source.indexOf('  function registerMediaMenus(', start)
+  const opened = []
+  const files = new Map([
+    ['nienie', { kind: 'directory', path: '/workspace/nienie' }],
+    ['clip.mp4', { kind: 'video', path: '/workspace/nienie/clip.mp4' }],
+  ])
+  const render = vm.runInNewContext(source.slice(start, end) + '\nAssistantMediaReferences', {
+    h: (type, props, child) => ({ type, props, child }),
+    useMemo: fn => fn(), useMarkdownDelegate: () => ({}), transport: null,
+    avatarContext: { sessions: { list: { getSnapshot: () => ({ byId: { session: { cwd: '/workspace/nienie' } } }) } } },
+    useMediaReferences: options => {
+      assert.equal(options.streaming, false)
+      assert.equal(options.cwd, '/workspace/nienie')
+      return files
+    },
+    MarkdownDelegateProvider: 'delegate', mediaSessionDirectory: () => '/workspace/nienie',
+    normalizeMediaReference: path => path, remoteMediaTrigger: file => ({ 'data-kode-kind': file.kind }),
+    openConversationPreview: file => opened.push(file),
+  })
+  const fileMentions = () => ({ resolve: value => value === 'nienie' ? {
+    title: 'nienie', label: 'Folder', open: () => assert.fail('used ordinary file opener'),
+    contextMenuProps: { target: { kind: 'file' } },
+  } : undefined })
+  const tail = { closing: { finalNode: { seq: 2 } } }
+  for (const seq of [1, 2]) {
+    const node = { data: { status: 'settled', blocks: [], finalNode: { seq } }, location: { turn: { status: 'closed' } } }
+    const { props, child } = render({ node, sessionId: 'session', fileMentions,
+      useTurnData: () => tail, useContextMenu: () => ({ getTriggerProps: resolve => ({ target: resolve() }) }) })
+    assert.equal(child.props.useTurnData('turn-tail').closing.finalNode.seq, seq)
+    const folder = child.props.fileMentions({}, () => ({})).resolve('nienie')
+    assert.equal(folder.title, '/workspace/nienie')
+    assert.equal(folder.contextMenuProps['data-kode-kind'], 'directory')
+    folder.open()
+    assert.equal(props.getTriggerProps({ kind: 'file', path: 'clip.mp4' })['data-kode-kind'], 'video')
+    props.openFile('clip.mp4')
+  }
+  assert.deepEqual(opened.map(file => file.kind), ['directory', 'video', 'directory', 'video'])
+})
+
+test('media probe survives fresh render callbacks and upgrades a registered workspace', async () => {
+  const start = source.indexOf('  function workspaceReferencePath(')
+  const end = source.indexOf('  function RemoteMediaMarkdown(', start)
+  const calls = []
+  let result, effectKey, cleanup, settled
+  const done = new Promise(resolve => { settled = resolve })
+  const ref = {}
+  const useMediaReferences = vm.runInNewContext(source.slice(start, end) + '\nuseMediaReferences', {
+    URL, AbortController, AbortSignal, clearTimeout, setTimeout,
+    avatarContext: { get: () => ({ list: { getSnapshot: () => ({ items: [{ title: 'nienie', path: '/projects/nienie' }] }) } }) },
+    useBotsData: () => ({ bots: [{ main_session_id: 'root', workspaces: ['/projects/nienie'] }] }),
+    useLinkedSessions: () => [{ child: 'session', parent: 'root' }],
+    useRef: () => ref,
+    useState: () => [result, value => { result = value; settled() }],
+    useEffect(callback, deps) {
+      const key = JSON.stringify(deps)
+      if (key === effectKey) return
+      cleanup?.()
+      effectKey = key
+      cleanup = callback()
+    },
+    workspaceFileUrl: file => file.path,
+    async fetchHost(path) {
+      calls.push(path)
+      return { ok: true, json: async () => ({ absolutePath: path, kind: path.endsWith('.mp4') ? 'video' : 'directory' }) }
+    },
+  })
+  const render = () => useMediaReferences({
+    texts: ['`nienie` and [clip](file:///bot/clip.mp4)'], cwd: '/bot', host: 'local', sessionId: 'session',
+    produced: { resolve: value => value === 'nienie' ? { title: 'nienie' } : undefined },
+    resolveFilePath: path => path,
+  })
+  assert.equal(render(), null)
+  assert.equal(render(), null)
+  await done
+  assert.equal(render().get('nienie').kind, 'directory')
+  assert.equal(render().get('/bot/clip.mp4').kind, 'video')
+  assert.deepEqual(calls, ['/projects/nienie', '/bot/clip.mp4'])
+  cleanup()
+})
+
+test('Electron media menus expose working desktop and conversation actions', async () => {
+  const start = source.indexOf('  function registerMediaMenus(')
+  const end = source.indexOf('  function nativeMediaReferenceAction(', start)
+  const providers = []
+  const calls = []
+  const register = vm.runInNewContext(source.slice(start, end) + '\nregisterMediaMenus', {
+    window: { kodeDesktop: {
+      revealPath: target => calls.push(['reveal', target.path]),
+      openPath() {},
+      saveFileAs: target => calls.push(['save', target.path]),
+    } },
+    navigator: { clipboard: { writeText: path => calls.push(['copy', path]) } },
+    transport: null, kodeT: text => text,
+    nativeMediaReferenceAction: (_ctx, file) => () => calls.push(['add', file.path]),
+    probeMediaReference: async file => ({ kind: file.kind, size: 7, absolutePath: file.path }),
+    downloadWorkspaceFile: file => calls.push(['download', file.path]),
+  })
+  register({ effect: callback => callback(), contextMenus: { register: provider => providers.push(provider) }, get() {} })
+  for (const kind of ['file', 'directory', 'image', 'video']) {
+    const signal = new AbortController().signal
+    const path = '/workspace/' + kind
+    const file = { path, sessionId: 'session', host: 'local', kind }
+    const native = await providers.find(provider => provider.target === kind).resolve(file, signal)
+    assert.equal(typeof native.find(item => item.id === 'reveal')?.run, 'function')
+    const menu = await providers.find(provider => provider.target === 'kode.remote-media').resolve({ file }, signal)
+    for (const [id, action] of [['copyPath', 'copy'], ['reveal', 'reveal'], ['download', 'download'], ['addToChat', 'add'],
+      ...(kind === 'directory' ? [] : [['saveOriginal', 'save']])]) {
+      const item = menu.find(item => item.id === id)
+      assert.ok(item, kind + ' ' + id)
+      await item.run()
+      assert.deepEqual(calls.pop(), [action, path])
+    }
+  }
+})
+
+test('associated workspace picker preserves saved paths and supports removing them', () => {
+  const start = source.indexOf('  function BotWorkspacePicker(')
+  const end = source.indexOf('  function storedBotFields(', start)
+  const h = (tag, props, ...children) => ({ tag, props, children })
+  let query = ''
+  const { BotWorkspacePicker, WorkspaceAccessDetails } = vm.runInNewContext(source.slice(start, end) +
+    '\n({ BotWorkspacePicker, WorkspaceAccessDetails })', {
+    h, useState: initial => initial === '' ? [query, value => { query = value }] : [initial],
+    useRef: () => ({ current: null }), Button: 'button', IconFolderCloseRegular: 'folder',
+    kodeT: (value, params = {}) => value.replace(/\{(\w+)\}/g, (_, key) => params[key]),
+  })
+  const path = '/Users/example/projects/approved'
+  const options = { catalog: [{ path, title: 'Approved' }], value: ['/saved'] }
+  let updated
+  const render = overrides => BotWorkspacePicker({ ...options, onChange: value => { updated = value }, ...overrides })
+  const picker = render()
+  const [header, toolbar, list] = picker.children
+  assert.equal(picker.tag, 'fieldset')
+  assert.match(picker.props.className, /kode-bot-workspaces-field/)
+  assert.equal(picker.props['aria-label'], '关联工作区（可多选）')
+  assert.equal(header.children[0].children[0].children[0], '关联工作区（可多选）')
+  assert.equal(header.children[0].children[1].children[0], '已选 1/32')
+  assert.equal(list.props.className, 'kode-bot-workspaces-list')
+  const [approved, saved] = list.children[0]
+  assert.equal(approved.props.className, 'kode-bot-workspace-option')
+  assert.equal(approved.props.title, path)
+  assert.equal(approved.children[0].props.type, 'checkbox')
+  assert.equal(approved.children[0].props.checked, false)
+  assert.equal(approved.children[2].children[1].children[0], '~/projects/approved')
+  assert.equal(saved.props.title, '/saved')
+  assert.equal(saved.props['data-selected'], true)
+  assert.equal(saved.children[0].props.checked, true)
+  approved.children[0].props.onChange({ target: { checked: true } })
+  assert.deepEqual(Array.from(updated), ['/saved', path])
+  saved.children[0].props.onChange({ target: { checked: false } })
+  assert.deepEqual(Array.from(updated), [])
+
+  const search = toolbar.children[0]
+  assert.equal(search.props.type, 'search')
+  for (const keyword of [' APPROVED ', '/Users/example', '~/projects']) {
+    search.props.onChange({ target: { value: keyword } })
+    assert.deepEqual(Array.from(render().children[2].children[0], option => option.props.title), [path])
+  }
+  search.props.onChange({ target: { value: 'missing' } })
+  assert.equal(render().children[2].children[0].children[0], '没有匹配的工作区')
+  render().children[1].children[1].props.onClick()
+  assert.equal(render().children[2].children[0].length, 2)
+
+  const full = render({ value: ['/saved', ...Array.from({ length: 31 }, (_, i) => `/fixture/${i}`)] })
+  assert.equal(full.children[0].children[0].children[1].children[0], '已选 32/32')
+  const [blocked, removable] = full.children[2].children[0]
+  assert.equal(blocked.children[0].props.disabled, true)
+  blocked.children[0].props.onChange({ target: { checked: true } })
+  assert.deepEqual(Array.from(updated), [])
+  assert.equal(removable.children[0].props.disabled, false)
+  removable.children[0].props.onChange({ target: { checked: false } })
+  assert.equal(updated.length, 31)
+  assert.equal(render({ disabled: true }).props.disabled, true)
+  assert.match(source, /\.kode-bot-workspace-option input\[type="checkbox"\]\{[^}]*width:15px;height:15px;min-height:0;padding:0;flex:none;margin:0/)
+  const access = { action: 'add', requested: ['/approved'], prev: ['/saved'], next: ['/saved', '/approved'] }
+  const startCard = source.indexOf('  function KanbanCard(')
+  const nextFunction = source.indexOf('  function BotsKanbanBoard(', startCard)
+  const KanbanCard = vm.runInNewContext(source.slice(startCard, nextFunction) + '\nKanbanCard', {
+    h, useState: value => [value], kodeT: value => value, shortTime: () => '', Button: 'button',
+    WorkspaceAccessDetails, botsSnapshot: { data: { workspaces: options.catalog } },
+  })
+  const actions = []
+  const card = KanbanCard({ item: { kind: 'plan', task: { status: 'needs_user', id: 'request', payload: { workspace_access: access } } }, onAct: action => actions.push(action) })
+  assert.equal(card.children[1].tag, WorkspaceAccessDetails)
+  for (const button of card.children.at(-1).children) button.props.onClick()
+  assert.deepEqual(actions.map(action => action.action), ['task_approve', 'task_reject'])
+})
+
+test('associated workspace picker adds folders and manual paths without duplicates or overflow', async () => {
+  const start = source.indexOf('  function BotWorkspacePicker(')
+  const end = source.indexOf('  function WorkspaceAccessDetails(', start)
+  const states = [], current = { current: null }, requests = []
+  const h = (tag, props, ...children) => ({ tag, props, children })
+  let hook = 0
+  const picker = vm.runInNewContext(source.slice(start, end) + '\nBotWorkspacePicker', {
+    h, kodeT, Button: 'button', IconFolderCloseRegular: 'folder', DirectoryFlow: 'DirectoryFlow',
+    useRef: () => current,
+    useState: initial => {
+      const index = hook++
+      if (!(index in states)) states[index] = initial
+      return [states[index], value => { states[index] = value }]
+    },
+    botsCall: async ({ action, path }) => {
+      assert.equal(action, 'resolve_workspace_path')
+      requests.push(path)
+      return { path: path === '~/manual' ? '/home/example/manual' : path }
+    },
+  })
+  const slots = {}, renderFactorySlot = () => {}
+  let value = ['/saved']
+  const render = (disabled = false) => {
+    hook = 0
+    return picker({ slots, renderFactorySlot, value, disabled, onChange: next => { value = Array.from(next) } })
+  }
+  const folderButton = view => view.children[0].children[1]
+  const manual = view => view.children[3]
+  const flow = view => view.children.at(-1)
+  const notice = view => view.children[4].children[0]
+  const folder = folderButton(render())
+  assert.equal(folder.props.variant, 'outline')
+  assert.equal(manual(render()).tag, 'details')
+  assert.equal(manual(render()).props.open, undefined)
+  assert.equal(manual(render()).children[0].children[0], '手动输入路径')
+  assert.equal(folder.children[1], '添加文件夹')
+  folder.props.onClick()
+  const opened = flow(render())
+  assert.equal(opened.tag, 'DirectoryFlow')
+  assert.equal(opened.props.open, true)
+  assert.equal(opened.props.slots, slots)
+  assert.equal(opened.props.renderFactorySlot, renderFactorySlot)
+  await opened.props.onPicked('/unregistered')
+  assert.deepEqual(value, ['/saved', '/unregistered'])
+  assert.equal(flow(render()).props.open, false)
+  assert.equal(render().children[2].children[0][1].children[0].props.checked, true)
+
+  const pathControls = () => manual(render()).children[1].children
+  await pathControls()[1].props.onClick()
+  assert.equal(notice(render()), '请输入工作区路径')
+  pathControls()[0].props.onChange({ target: { value: ' ~/manual ' } })
+  let prevented = false
+  await pathControls()[0].props.onKeyDown({ key: 'Enter', preventDefault: () => { prevented = true } })
+  assert.equal(prevented, true)
+  assert.deepEqual(value, ['/saved', '/unregistered', '/home/example/manual'])
+  pathControls()[0].props.onChange({ target: { value: '~/manual' } })
+  await pathControls()[1].props.onClick()
+  assert.equal(notice(render()), '此工作区已关联')
+  assert.equal(value.length, 3)
+
+  value = Array.from({ length: 32 }, (_, index) => `/fixture/${index}`)
+  assert.equal(folderButton(render()).props.disabled, true)
+  await pathControls()[1].props.onClick()
+  assert.match(notice(render()), /已达到关联上限/)
+  assert.equal(value.length, 32)
+  assert.equal(manual(render(true)).children[1].children[1].props.disabled, true)
+  assert.deepEqual(requests, ['/unregistered', '~/manual', '~/manual'])
+})
+
+test('directory preview hides dotfiles by default and sorts folders before files', () => {
+  const start = source.indexOf('  function formatPreviewSize(')
+  const end = source.indexOf('  function ConversationFilePreview(', start)
+  const listing = { atRoot: true, entries: [
+    { name: 'z.txt', kind: 'file', size: 6144 },
+    { name: 'a.txt', kind: 'file', size: 42 },
+    { name: 'src', kind: 'directory' },
+    { name: '.git', kind: 'directory' },
+  ] }
+  const states = [false, listing, false]
+  let cursor = 0
+  const preview = vm.runInNewContext(source.slice(start, end) + '\nConversationDirectoryPreview', {
+    h: (type, props, ...children) => ({ type, props, children }),
+    useState() {
+      const index = cursor++
+      return [states[index], value => { states[index] = value }]
+    },
+    useEffect() {},
+    previewReferenceAction() {},
+    openConversationPreview() {},
+    IconFolderCloseRegular() {},
+    previewMediaTrigger() {},
+    window: {},
+    kodeT: text => text,
+    Intl: { NumberFormat: function (_, options) { return new Intl.NumberFormat('en-US', options) } },
+  })
+  const render = () => {
+    cursor = 0
+    return preview({ file: { path: '/project' } })
+  }
+  const rows = view => Array.from(view.children.find(child => child?.type === 'ul').children[0], item => item.props.key)
+  const view = render()
+  assert.deepEqual(rows(view), ['src', 'a.txt', 'z.txt'])
+  const list = view.children.find(child => child?.type === 'ul')
+  assert.equal(list.children[0].at(-1).children[0].children.at(-1).children[0], '6.0 KB')
+  view.children.find(child => child?.type === 'label').children[0].props.onChange({ target: { checked: true } })
+  assert.deepEqual(rows(render()), ['.git', 'src', 'a.txt', 'z.txt'])
+})
+
+test('chat and preview gestures resolve through the native context menu plugin', async () => {
+  const h = (type, props, ...children) => ({ type, props, children })
+  const focus = []
+  const element = { closest: () => null, focus: options => focus.push(options.preventScroll),
+    getBoundingClientRect: () => ({ left: 12, bottom: 34 }) }
+  const document = { activeElement: element, baseURI: 'https://app.example/',
+    addEventListener() {}, removeEventListener() {} }
+  const disposers = []
+  let plugin, bindings, menu
+  const ctx = {
+    effect(fn) { disposers.push(fn()) },
+    provide(name, value) { this[name] = value },
+    get(name) { return this[name] },
+    locale: { register() {}, bind: () => kodeT },
+    slots: {
+      registerFactory() {}, provideRoot: ({ props }) => { bindings = props.useContextMenu },
+      inject: (_, fn) => fn(), register: options => { menu = options.store.create() },
+    },
+  }
+  const createSnapshotStore = initial => {
+    let value = initial
+    const listeners = new Set()
+    return {
+      getSnapshot: () => value,
+      set(next) { value = next; for (const listener of listeners) listener() },
+      subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    }
+  }
+  const defineStore = ({ init, actions }) => ({ create() {
+    const store = createSnapshotStore(init())
+    return { ...store, actions: Object.fromEntries(Object.entries(actions).map(([key, action]) => [key, (...args) => {
+      const next = { ...store.getSnapshot() }
+      action(next, ...args)
+      store.set(next)
+    }])) }
+  } })
+  const bundle = import.meta.resolve('@deepseek-ai/dsh-client-ui-context-menu/client')
+  vm.runInNewContext(readFileSync(new URL(bundle), 'utf8'), {
+    document, AbortController, AbortSignal, setTimeout, clearTimeout,
+    window: { addEventListener() {}, removeEventListener() {},
+      __ModuleLoader__: { load: definition => { plugin = definition.factory(name => ({
+        '@deepseek-ai/dsh-client-store': { createSnapshotStore, defineStore },
+        '@deepseek-ai/dsh-client-ui-primitives/client': { MENU_TRANSITION_MS: {} },
+      }[name] ?? {})) } },
+    },
+  })
+  plugin.apply(ctx, { resolutionTimeoutMs: { get: () => 1000 } })
+  const entries = [
+    { name: 'src', kind: 'directory' }, { name: 'note.txt', kind: 'file' },
+    { name: 'image.png', kind: 'image' }, { name: 'clip.mp4', kind: 'video' },
+  ]
+  let probed = new Map(entries.map(({ name, kind }) => [name, { kind, sessionId: 'session', path: '/project/' + name }]))
+  const mediaStart = source.indexOf('  function remoteMediaTrigger(')
+  const mediaEnd = source.indexOf('  function nativeMediaReferenceAction(', mediaStart)
+  const previewStart = source.indexOf('  const filePreviewTab')
+  const previewEnd = source.indexOf('  function InlineFileChat(', previewStart)
+  const globals = {
+    h, document, URL, URLSearchParams, AbortSignal, avatarContext: ctx, window: {}, transport: null, kodeT,
+    useMemo: fn => fn(), useEffect() {}, useSyncExternalStore: (_, snapshot) => snapshot(),
+    useState: value => [listDirectory && value === null ? { atRoot: true, entries } : value, () => {}],
+    useMarkdownDelegate: () => ({}), mediaSessionDirectory: () => '/project',
+    useMediaReferences: options => { assert.equal(options.resolveFilePath, undefined); assert.equal(options.cwd, '/project'); return probed },
+    normalizeMediaReference: path => path, workspaceReferencePath: (cwd, path) => cwd + '/' + path,
+    MarkdownDelegateProvider: 'delegate', nativeMediaReferenceAction() {}, IconFolderCloseRegular() {},
+    Modal: 'modal', attachmentKind: path => path.endsWith('.png') ? 'image' : 'video',
+    probeMediaReference: async () => ({ kind: 'file', size: 7 }),
+  }
+  let listDirectory = false
+  const api = vm.runInNewContext(source.slice(mediaStart, mediaEnd) + source.slice(previewStart, previewEnd) +
+    '\n({ registerMediaMenus, AssistantMediaReferences, ConversationPreviewTab, FloatingMediaPreview, showFloatingPreview })', globals)
+  api.registerMediaMenus(ctx)
+  for (const kind of ['url', 'image']) {
+    ctx.contextMenus.register({ id: 'native-test-' + kind, target: kind, order: 1,
+      resolve: () => [{ id: 'open', label: 'Open', run() {} }] })
+  }
+
+  async function check(trigger, kind, path, key = false) {
+    const event = { clientX: 0, clientY: 0, key: 'F10', shiftKey: true, nativeEvent: {}, currentTarget: element,
+      stopped: false, defaultPrevented: false, stopPropagation() { this.stopped = true },
+      preventDefault() { this.defaultPrevented = true } }
+    assert.equal(trigger.tabIndex, 0)
+    if (key) trigger.onKeyDown(event)
+    else trigger.onContextMenu(event)
+    assert.ok(event.stopped && event.defaultPrevented)
+    const target = ctx.contextMenus.active.getSnapshot()
+    assert.equal(target.kind, kind)
+    const value = target.value.file ?? target.value
+    if (path) assert.equal(value.path, path)
+    if (kind === 'image') assert.match(value.url, /^https:\/\/app\.example\//)
+    const resolution = ctx.contextMenus.resolve(target)
+    await resolution.ready
+    const items = resolution.source.getSnapshot()
+    assert.ok(items.length > 0)
+    assert.equal(new Set(items.map(item => item.id)).size, items.length)
+    resolution.dispose()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.ok(menu.getSnapshot().items.length > 0)
+    assert.equal(menu.getSnapshot().point.x, 12)
+    assert.equal(menu.getSnapshot().point.y, 34)
+    assert.equal(menu.getSnapshot().notice, null)
+    ctx.contextMenus.close()
+  }
+
+  try {
+    const turn = { status: 'closed' }, finalNode = { seq: 1 }
+    const view = () => api.AssistantMediaReferences({
+      native: 'assistant', sessionId: 'session',
+      node: { data: { status: 'settled', blocks: [], finalNode }, location: { turn } },
+      useTurnData: () => ({ closing: { finalNode } }),
+      fileMentions: owner => ({ resolve: name => owner && name === 'old.txt' ? { title: name, label: name, open() {} } : undefined }),
+    })
+    for (const { name } of entries) {
+      const reference = view().children[0].props.fileMentions({ turn }).resolve(name)
+      await check(reference.contextMenuProps, 'kode.remote-media', '/project/' + name)
+    }
+    probed = new Map()
+    const assistant = view()
+    await check(assistant.children[0].props.fileMentions({ turn }).resolve('old.txt').contextMenuProps,
+      'kode.remote-media', '/project/old.txt')
+    await check(assistant.props.getTriggerProps({ kind: 'file', path: 'note.txt' }), 'file', '/project/note.txt')
+    await check(assistant.props.getTriggerProps({ kind: 'url', url: 'https://example.com/' }), 'url')
+    await check(assistant.props.getTriggerProps({ kind: 'image', url: 'https://app.example/image.png' }), 'image')
+
+    function preview(file, floating) {
+      const input = { ...file, sessionId: 'session' }
+      if (floating) api.showFloatingPreview(input)
+      const view = floating ? api.FloatingMediaPreview({ useContextMenu: bindings }).children[0]
+        : api.ConversationPreviewTab({ useTabInfo: () => ({ tab: { navigation: { params: input } } }), useContextMenu: bindings })
+      return view.type(view.props)
+    }
+    for (const floating of [false, true]) {
+      listDirectory = true
+      const directory = preview({ path: '/project', kind: 'directory' }, floating)
+      const rows = directory.children.find(child => child?.type === 'ul').children[0]
+      for (const row of rows) {
+        const entry = entries.find(({ name }) => name === row.props.key)
+        await check(row.children[0].props, floating ? 'kode.remote-media' : entry.kind, '/project/' + entry.name)
+      }
+      listDirectory = false
+      for (const entry of entries.filter(({ kind }) => ['image', 'video'].includes(kind))) {
+        const view = preview({ path: '/project/' + entry.name, kind: entry.kind }, floating)
+        await check(view.children.find(child => child?.type === (entry.kind === 'image' ? 'img' : 'video')).props,
+          floating ? 'kode.remote-media' : entry.kind, '/project/' + entry.name, true)
+      }
+    }
+    assert.ok(focus.length >= 18 && focus.every(Boolean))
+  } finally {
+    for (const dispose of disposers.reverse()) dispose?.()
+  }
+})
+
+test('macOS window drag regions protect DockKit tabs and leave the strip filler draggable', () => {
+  const embed = readFileSync(new URL('../../../deploy/embed.js', import.meta.url), 'utf8')
+  const manifest = JSON.parse(readFileSync(new URL('../kode-extension/kode-extension.json', import.meta.url), 'utf8'))
+  const exclude = manifest.contributes.sessionViews.find(view => view.dragRegion).dragRegion.exclude
+  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  const nativeNoDrag = embed.match(/if \(config\.drag && nativeHost\)[\s\S]*?\} ([\s\S]*?)\{ -webkit-app-region: no-drag; \}/)[1]
+  const macNoDrag = styles.match(/html\[data-kode-platform=macos\] :is\(([^)]+)\)\{-webkit-app-region:no-drag\}/)[1]
+  for (const selectors of [nativeNoDrag, exclude, macNoDrag]) {
+    assert.match(selectors, /\[data-window-drag-exclude\]/)
+    assert.match(selectors, /\[role="?tab"?\]/)
+    assert.doesNotMatch(selectors, /data-dockkit-strip-fill/)
+  }
 })

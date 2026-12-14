@@ -129,6 +129,18 @@ pub(super) fn navigate(rows: &[(&str, bool)], target: usize, accept: Key) -> Opt
     })
 }
 
+fn effort_label_matches(label: &str, effort: &str) -> bool {
+    let mut words = label.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    first.eq_ignore_ascii_case(effort)
+        || effort.eq_ignore_ascii_case("xhigh")
+            && (first.eq_ignore_ascii_case("x-high")
+                || first.eq_ignore_ascii_case("extra")
+                    && words.next().is_some_and(|word| word.eq_ignore_ascii_case("high")))
+}
+
 fn codex_key(
     screen: &str,
     model: &str,
@@ -150,12 +162,7 @@ fn codex_key(
         let rows = numbered_rows(menu);
         let target = effort
             .and_then(|effort| {
-                rows.iter().position(|(label, _)| {
-                    label
-                        .split_whitespace()
-                        .next()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(effort))
-                })
+                rows.iter().position(|(label, _)| effort_label_matches(label, effort))
             })
             .or_else(|| rows.iter().position(|(_, current)| *current))?;
         let accept = if menu
@@ -355,9 +362,14 @@ fn footer_matches(session: &kode_core::session::Session, label: &str) -> bool {
         })
 }
 
-pub(super) async fn set_pty_model(ctx: &Ctx, id: SessionId, model: &str) -> Result<(), String> {
+pub(super) async fn set_pty_model(
+    ctx: &Ctx,
+    id: SessionId,
+    model: &str,
+    requested_effort: Option<&str>,
+) -> Result<(), String> {
     let _switching = Switching::acquire(ctx, id)?;
-    let (backend, command, before, effort, initial_model) = {
+    let (backend, protocol, command, before, effort, initial_model) = {
         let sessions = ctx.sessions.lock();
         let session = sessions.get(&id).ok_or("Session not found")?;
         if session.state.status != kode_core::session::state::Status::Idle {
@@ -379,14 +391,18 @@ pub(super) async fn set_pty_model(ctx: &Ctx, id: SessionId, model: &str) -> Resu
         });
         (
             session.backend_key.clone(),
+            session.backend_protocol.clone(),
             session.command.clone(),
             screen,
             effort,
             session.state.model.clone(),
         )
     };
-    let kind = kode_core::session::jsonl_tail::Backend::from_backend_key(&backend);
+    let kind = kode_core::session::jsonl_tail::Backend::from_backend_key(&protocol);
     let codex = kind.is_some_and(|kind| kind.is_codex_family());
+    if requested_effort.is_some() && !codex {
+        return Err("This terminal does not support live reasoning effort selection".into());
+    }
     let cursor = kind == Some(kode_core::session::jsonl_tail::Backend::Cursor);
     let target = CursorTarget::new(model);
     let mut codex_target_index = None;
@@ -395,7 +411,7 @@ pub(super) async fn set_pty_model(ctx: &Ctx, id: SessionId, model: &str) -> Resu
     let label = if cursor {
         tokio::time::timeout(
             Duration::from_secs(10),
-            crate::model_discovery::discover_models(&backend, &command),
+            crate::model_discovery::discover_models(&protocol, &command),
         )
         .await
         .map_err(|_| "Cursor model discovery timed out")??
@@ -440,6 +456,7 @@ pub(super) async fn set_pty_model(ctx: &Ctx, id: SessionId, model: &str) -> Resu
     let mut last_action_screen = String::new();
     let mut edited_parameters = false;
     let mut entered_menu = false;
+    let mut submitted_effort = false;
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(150)).await;
         let (screen, confirmed) = {
@@ -454,21 +471,40 @@ pub(super) async fn set_pty_model(ctx: &Ctx, id: SessionId, model: &str) -> Resu
                     && session.has_empty_model_command_prompt()
                     && (footer_matches(session, &label)
                         || native_confirmation(&screen, &before, model)));
-            (screen, confirmed)
+            (screen, confirmed && (requested_effort.is_none() || submitted_effort))
         };
         if confirmed {
-            if let Some(session) = ctx.sessions.lock().get_mut(&id) {
+            let actual_effort = {
+                let mut sessions = ctx.sessions.lock();
+                let session = sessions.get_mut(&id).ok_or("Session closed while switching models")?;
+                if let Some(effort) = requested_effort {
+                    session.state.reasoning_effort = Some(effort.into());
+                } else if initial_model != model {
+                    session.state.reasoning_effort = None;
+                }
                 session.state.model = model.into();
-            }
-            ctx.bus
-                .emit(EventEnvelope::new(id, "meta", json!({"model":model})));
+                session.state.reasoning_effort.clone()
+            };
+            ctx.bus.emit(EventEnvelope::new(id, "meta", json!({"model":model,"reasoning_effort":actual_effort})));
             return Ok(());
         }
         if screen == last_action_screen {
             continue;
         }
+        let reasoning_menu = screen.rsplit_once("Select Reasoning Level for ")
+            .filter(|(_, menu)| {
+                menu.contains("esc") && menu.lines().next()
+                    .is_some_and(|label| normalized(label) == normalized(model))
+            });
+        if let (Some(effort), Some((_, menu))) = (requested_effort, reasoning_menu) {
+            if !numbered_rows(menu).iter().any(|(label, _)| effort_label_matches(label, effort)) {
+                crate::write_interaction_input(ctx, id, Key::Escape.bytes())?;
+                return Err(format!("Model {model} does not advertise reasoning effort {effort}"));
+            }
+        }
+        let effort = requested_effort.or(effort.as_deref());
         let key = if codex {
-            let direct = codex_key(&screen, model, effort.as_deref(), codex_target_index);
+            let direct = codex_key(&screen, model, effort, codex_target_index);
             if direct.is_none()
                 && codex_target_index.is_none()
                 && !tried_codex_catalog
@@ -486,7 +522,7 @@ pub(super) async fn set_pty_model(ctx: &Ctx, id: SessionId, model: &str) -> Resu
                 } else {
                     tokio::time::timeout(
                         Duration::from_secs(10),
-                        crate::model_discovery::discover_models(&backend, &command),
+                        crate::model_discovery::discover_models(&protocol, &command),
                     )
                     .await
                 };
@@ -502,7 +538,7 @@ pub(super) async fn set_pty_model(ctx: &Ctx, id: SessionId, model: &str) -> Resu
                     "model switch loaded Codex catalogue index"
                 );
             }
-            codex_key(&screen, model, effort.as_deref(), codex_target_index)
+            codex_key(&screen, model, effort, codex_target_index)
         } else if cursor && screen.contains("— Edit Parameters") {
             let key = cursor_parameter_key(&screen, &target);
             if key == Some(Key::Escape) {
@@ -553,6 +589,7 @@ pub(super) async fn set_pty_model(ctx: &Ctx, id: SessionId, model: &str) -> Resu
                 .write_all(key.bytes())
                 .and_then(|_| writer.flush())
                 .map_err(|e| e.to_string())?;
+            submitted_effort |= reasoning_menu.is_some() && matches!(key, Key::Enter | Key::Session);
             last_action_screen = screen;
         }
     }
@@ -659,11 +696,11 @@ show('Select Model and Effort\r\n› 1. GPT–6.1–Sol (current)\r\n  2. GPT–
 assert key()==b'\x1b[B'
 show('Select Model and Effort\r\n  1. GPT–6.1–Sol (current)\r\n› 2. GPT–6–Astra\r\nenter select · esc back')
 assert key()==b'\r'
-show('Select Reasoning Level for GPT–6–Astra\r\n  1. Low\r\n› 2. Medium (default)\r\nenter default · s session · esc back')
-assert key()==b'\x1b[A'
-show('Select Reasoning Level for GPT–6–Astra\r\n› 1. Low\r\n  2. Medium (default)\r\nenter default · s session · esc back')
+show('Select Reasoning Level for GPT–6–Astra\r\n  1. Low\r\n› 2. Medium (default)\r\n  3. High\r\nenter default · s session · esc back')
+assert key()==b'\x1b[B'
+show('Select Reasoning Level for GPT–6–Astra\r\n  1. Low\r\n  2. Medium (default)\r\n› 3. High\r\nenter default · s session · esc back')
 assert key()==b's'
-show('› \x1b[2mAsk Codex to do anything\x1b[0m\r\nGPT–6–Astra low\x1b[1;3H')
+show('› \x1b[2mAsk Codex to do anything\x1b[0m\r\nGPT–6–Astra high\x1b[1;3H')
 time.sleep(10)
 "#;
         let mut session = Session::structured(
@@ -706,7 +743,11 @@ time.sleep(10)
         }
         ctx.sessions.lock().get_mut(&991).unwrap().state.status =
             kode_core::session::state::Status::Idle;
-        let result = crate::set_session_model(&ctx, 991, "gpt-6-astra").await;
+        let result = crate::cloud_sync::execute_local_command(
+            &ctx, 991, "model", json!({"model":"gpt-6-astra","reasoning_effort":"high"}),
+        ).await;
+        let snapshots = crate::cloud_sync::session_snapshots(&ctx);
+        assert_eq!(snapshots[0]["dto"]["reasoning_effort"], "high");
         let model = ctx.sessions.lock().get(&991).unwrap().state.model.clone();
         if let Some(session) = ctx.sessions.lock().remove(&991) {
             if let Some(pty) = session.pty {

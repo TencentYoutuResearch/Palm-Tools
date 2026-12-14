@@ -67,8 +67,18 @@ export function scheduleSpec(args) {
 }
 
 /** `[name, description, parameters, execute(args, signal)]` for one session. */
-export function botTools(admin, agent) {
+export function botTools(admin, agent, client, linkNativeLineage) {
   return [
+    ['bot_workspaces_propose', 'Request human approval to add, remove, or set associated workspaces.', {
+      action: { type: 'string', enum: ['add', 'remove', 'set'], required: true },
+      workspaces: { type: 'array', items: { type: 'string' }, maxItems: 32, required: true },
+      reason: { type: 'string' },
+    }, async (args, signal) => {
+      await linkNativeLineage(signal)
+      return client.call(PREFIX + 'session-tools/call', {
+        name: 'bot_workspaces_propose', arguments: args,
+      }, signal)
+    }],
     ['bot_tasks_list', 'List the tasks on your (the bot\'s) task board: what you track for the user, with status and the conversation doing each one. Use before reporting progress or planning next steps.', {
       include_closed: { type: 'boolean', description: 'Also list tasks finished or cancelled in the last 7 days.' },
     }, async (args, signal) => {

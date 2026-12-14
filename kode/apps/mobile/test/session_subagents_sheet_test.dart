@@ -383,7 +383,7 @@ void main() {
     },
   );
 
-  test('child sessions share the archive filter, turn floor and real activity', () {
+  test('completed child sessions survive the turn floor and keep real activity', () {
     final parent = _session(7, 'Main');
     final sessions = [
       parent,
@@ -414,7 +414,7 @@ void main() {
       }),
     ];
     final items = subagentItemsFor(parent, 7, sessions);
-    expect(items.map((i) => i.key).toList(), ['session:11', 'session:9']);
+    expect(items.map((i) => i.key).toList(), ['session:11', 'session:9', 'session:8']);
     expect(items.first.archived, isFalse);
     expect(sessions[3].childArchived, isTrue);
     expect(sessions[2].childStartedAt, 2100);

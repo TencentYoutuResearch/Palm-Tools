@@ -25,7 +25,7 @@ const MAX_RECORDS: usize = 64;
 
 /// Whether a tool starts an in-process subagent.
 pub(crate) fn is_subagent_tool(name: &str) -> bool {
-    matches!(name.rsplit("__").next().unwrap_or(name), "Task" | "Agent" | "task" | "agent")
+    matches!(name.rsplit("__").next().unwrap_or(name), "Task" | "Agent" | "task" | "agent" | "invoke_subagent")
 }
 
 /// `subagent` for a `Task` / `Agent` call, from its input.
@@ -284,6 +284,21 @@ mod tests {
         assert_eq!(record["output"], "Found it");
         assert_eq!(record["started_at"], 10);
         assert_eq!(record["updated_at"], 70);
+    }
+
+    #[test]
+    fn invoke_subagent_completion_is_preserved_in_the_session_dto() {
+        let mut start = json!({"id": "invoke", "status": "running"});
+        attach_tool(&mut start, "invoke_subagent", &json!({"prompt": "Review the change"}));
+        let events = [
+            tool_use(10, start),
+            tool_use(70, json!({"id": "invoke", "status": "ok", "output_preview": "Reviewed"})),
+        ];
+        let mut dto = json!({});
+        merge(&mut dto, from_history(&events));
+        assert_eq!(dto["subagents"][0]["title"], "Review the change");
+        assert_eq!(dto["subagents"][0]["status"], "completed");
+        assert_eq!(dto["subagents"][0]["output"], "Reviewed");
     }
 
     #[test]

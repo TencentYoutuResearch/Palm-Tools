@@ -227,6 +227,28 @@ fn owner_bot(hub: &Hub, bridge_ctx: &crate::Ctx, caller: &CallerCtx) -> Option<b
         }
     }
 
+    // Resolve persisted links using both principal and public runtime aliases.
+    let tree = hub.store.document(super::super::session_tree::DOCUMENT).unwrap_or_default();
+    if let Some(links) = tree["value"]["links"].as_object() {
+        let mut index = 0;
+        while index < candidates.len() {
+            let candidate = &candidates[index];
+            let link = links.get(candidate).or_else(|| {
+                let id = candidate.strip_prefix("kode:runtime:gui:").unwrap_or(candidate)
+                    .parse::<u64>().ok()?;
+                links.values().find(|link| link["child_id"].as_u64() == Some(id))
+            });
+            if let Some(parent) = link.and_then(|row| row["parent"].as_str()) {
+                for alias in bot_prompt::expand_session_key(parent, &aliases) {
+                    if !candidates.contains(&alias) {
+                        candidates.push(alias);
+                    }
+                }
+            }
+            index += 1;
+        }
+    }
+
     for candidate in &candidates {
         if let Some((bot_id, _)) = main_map.iter().find(|(_, arr)| {
             arr.as_array()
@@ -315,6 +337,14 @@ fn workspace_catalog(hub: &Hub) -> Vec<Value> {
         .document("workspaces")
         .map(|d| d["value"].clone())
         .unwrap_or_default();
+    if let Some(ids) = doc["global"]["workspaceIds"].as_array() {
+        return ids.iter().filter_map(|id| {
+            let id = id.as_str()?;
+            let row = &doc["tables"]["workspaces"][id];
+            let path = row["path"].as_str()?;
+            Some(json!({"id": id, "title": row["title"].as_str().unwrap_or(path), "path": path}))
+        }).collect();
+    }
     doc["workspaces"]
         .as_array()
         .into_iter()
@@ -508,6 +538,20 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                         "parent_task_id": {"type": "string"},
                         "unlink_session": {"type": "boolean"}
                     },
+                    "additionalProperties": false
+                }
+            }),
+            json!({
+                "name": "bot_workspaces_propose",
+                "description": "Request human approval to add, remove, or set associated workspaces.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["add", "remove", "set"]},
+                        "workspaces": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                        "reason": {"type": "string"}
+                    },
+                    "required": ["action", "workspaces"],
                     "additionalProperties": false
                 }
             }),
@@ -765,6 +809,10 @@ pub(super) async fn call(
         "bot_task_update" => {
             let bot = bot.ok_or_else(|| forbidden("bot_task_update is only available in bot sessions"))?;
             exec_bot_task_update(&hub, &bot, &args)?
+        }
+        "bot_workspaces_propose" => {
+            let bot = bot.ok_or_else(|| forbidden("bot_workspaces_propose is only available in bot sessions"))?;
+            propose_workspaces(&hub, &bot, &args)?
         }
         "bot_plan_propose" => {
             let bot = bot.ok_or_else(|| forbidden("bot_plan_propose is only available in bot sessions"))?;
@@ -1759,6 +1807,55 @@ fn exec_bot_task_update(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Valu
         "task_id": record.id,
         "task": record,
     }))
+}
+
+pub(super) fn propose_workspaces(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Value> {
+    let action = args["action"].as_str().ok_or_else(|| bad("workspace action is required"))?;
+    let values = args["workspaces"].as_array().filter(|rows| rows.len() <= 32)
+        .ok_or_else(|| bad("workspaces must contain at most 32 entries"))?;
+    let catalog = workspace_catalog(hub);
+    let mut requested = Vec::new();
+    for value in values {
+        let name = value.as_str().map(str::trim).filter(|name| !name.is_empty())
+            .ok_or_else(|| bad("workspace must be a nonempty name or absolute path"))?;
+        let path = if Path::new(name).is_absolute() {
+            name
+        } else {
+            let mut matches = catalog.iter().filter(|row| {
+                row["id"].as_str() == Some(name)
+                    || row["title"].as_str().is_some_and(|title| title.eq_ignore_ascii_case(name))
+                    || row["path"].as_str().and_then(|path| Path::new(path).file_name()).is_some_and(|base| base == name)
+            });
+            let path = matches.next().and_then(|row| row["path"].as_str())
+                .ok_or_else(|| bad(format!("unknown workspace: {name}")))?;
+            if matches.next().is_some() {
+                return Err(bad(format!("ambiguous workspace: {name}")));
+            }
+            path
+        };
+        if !Path::new(path).is_absolute() || !Path::new(path).is_dir() {
+            return Err(bad(format!("workspace is not an available directory: {path}")));
+        }
+        requested.push(path.to_owned());
+    }
+    let requested = bots::normalize_workspaces(requested).map_err(|err| bad(err.to_string()))?;
+    let next = bots::workspace_change(&bot.workspaces, action, &requested).map_err(|err| bad(err.to_string()))?;
+    if next == bot.workspaces {
+        return Err(bad("workspace request has no changes"));
+    }
+    let reason = args["reason"].as_str().unwrap_or_default().trim();
+    let title = "工作区权限申请";
+    let task = tasks::upsert(hub, tasks::Input {
+        bot: Some(bot.id.clone()),
+        kind: Some("plan".into()),
+        title: Some(title.into()),
+        status: Some("needs_user".into()),
+        payload: Some(json!({"workspace_access": {
+            "action": action, "requested": requested, "prev": bot.workspaces, "next": next, "reason": reason
+        }})),
+        ..Default::default()
+    })?;
+    Ok(json!({"task": task, "status": "waiting_for_user"}))
 }
 
 fn exec_bot_plan_propose(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Value> {

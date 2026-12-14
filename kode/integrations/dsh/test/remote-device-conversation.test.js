@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
-function createHarness({ historyEvents = [], devices = [], sessions = [], nodes, accountStatus } = {}) {
+function createHarness({ layout, historyEvents = [], devices = [], sessions = [], nodes, accountStatus, fetchNode } = {}) {
   // The Client reads the unified node directory. The first node is local; the
   // rest are relay-cloud devices so image previews keep their old endpoint.
   const nodeDirectory = () => nodes ?? [
@@ -18,7 +18,7 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], nodes,
   let activeKey = 'root'
   let hookCursor = 0
   const requests = []
-  const urls = []
+  const urls = [], openedSections = []
 
   const react = {
     Fragment: 'Fragment',
@@ -76,6 +76,7 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], nodes,
     async mount(source) {
       vm.runInNewContext(source, {
         window: {
+          dispatchEvent() {},
           addEventListener() {},
           removeEventListener() {},
           matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
@@ -89,10 +90,14 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], nodes,
           removeEventListener() {},
           documentElement: { classList: { toggle() {}, remove() {} } },
           createElement: () => ({ remove() {} }),
-          head: { append() {} },
+          head: { append: style => { this.sidebarStyles = style.textContent } },
         },
+        CustomEvent: class {},
+        requestAnimationFrame() {},
         AbortController,
         URLSearchParams,
+        setTimeout: () => 0,
+        clearTimeout() {},
         setInterval: () => 0,
         clearInterval() {},
         fetch: async (url, init) => {
@@ -103,6 +108,8 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], nodes,
             return { ok: true, json: async () => accountStatus ?? ({ account_name: 'Alice', connected: true, backends: [{ id: 'b1', kind: 'account_relay', active: true }] }) }
           }
           if (String(url).startsWith('/api/kode/nodes')) {
+            const override = fetchNode?.(url, init)
+            if (override) return override
             const path = String(url).split('?')[0]
             if (path === '/api/kode/nodes') return { ok: true, json: async () => ({ nodes: nodeDirectory() }) }
             if (path.endsWith('/sessions')) return { ok: true, json: async () => ({ sessions }) }
@@ -116,6 +123,7 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], nodes,
       const registry = []
       const chatShell = { options: { id: 'chat' }, component: () => null, store: {} }
       const mainShell = { options: { name: 'main.conversation' }, component: () => ({ type: 'native-main', props: {}, children: [] }) }
+      const rightbar = { options: { name: 'rightbar' }, component: () => ({ type: 'native-rightbar', props: {}, children: [] }) }
       const sidebarShell = { options: { name: 'sidebar.workspaces' }, component: () => null, store: {} }
       const launcherShell = { options: { name: 'settings.launcher' }, component: () => null }
       const ctx = {
@@ -124,12 +132,15 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], nodes,
         sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
         remote: { $host: { isLoopback: true } },
         workspaces: {},
+        layout,
         slots: {
           entries: name => [
             ...(name === 'conversation.view' ? [chatShell] : []),
+            ...(name === 'rightbar' ? [rightbar] : []),
             ...(name === 'main.conversation' ? [mainShell] : []),
             ...(name === 'sidebar.workspaces' ? [sidebarShell] : []),
             ...(name === 'settings.launcher' ? [launcherShell] : []),
+            ...(name === 'sidebar.settings' ? [{ store: { create: () => ({ actions: { openSection: id => openedSections.push(id) } }) } }] : []),
             ...registry.filter(r => r.options.name === name),
           ],
           subscribe: () => () => {},
@@ -140,9 +151,13 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], nodes,
         effect: cb => { cb() },
       }
       plugin.apply(ctx)
+      this.rightbar = rightbar
       this.mainShell = mainShell
       this.sidebarShell = sidebarShell
       this.registry = registry
+      this.openedSections = openedSections
+      this.launcherShell = launcherShell
+      this.slots = ctx.slots
     },
     render(fn, scope = 'view') {
       activeKey = scope; hookCursor = 0
@@ -399,4 +414,173 @@ test('the switcher shows every node transport and non-relay nodes degrade image 
     'no relay-only device API is used for a sync-server node')
   assert.equal(findAll(convTree, n => n.type === 'img' && n.props?.alt === '会话图片').length, 0,
     'non-relay nodes do not offer the relay-only image preview')
+})
+
+const flushDeviceRequests = () => new Promise(resolve => setImmediate(resolve))
+const deviceResponse = value => ({ ok: true, json: async () => value })
+const relayNode = (id, online = true) => ({
+  node_id: id, display_name: id, online, preferred_transport: online ? 'cloud' : 'offline',
+  transports: { cloud: { kind: 'account_relay', device_id: id } },
+})
+const deviceSidebarProps = {
+  wide: true,
+  useSessions: select => select({ ids: [], byId: {} }),
+  useWorkspaces: select => select({ items: [], archivedSessionIds: [] }),
+}
+
+test('source errors retain the active remote session and healthy removal restores local scope', async () => {
+  const localButton = { type: 'local-create', props: {}, children: [] }
+  let directory = { nodes: [relayNode('A')] }
+  let activePanelId = 'kode-memory'
+  const panelListeners = new Set()
+  const layout = {
+    panelInfo: {
+      getSnapshot: () => ({ activePanelId }),
+      subscribe(listener) { panelListeners.add(listener); return () => panelListeners.delete(listener) },
+    },
+    selectPanel(id) {
+      activePanelId = id
+      for (const listener of panelListeners) listener()
+    },
+  }
+  const harness = createHarness({
+    layout,
+    sessions: [{ id: 'session-a', title: 'Session A' }],
+    fetchNode: url => url === '/api/kode/nodes' ? deviceResponse(directory) : undefined,
+  })
+  await harness.mount(await readAgentClientSource())
+  const switcher = harness.registry.find(row => row.options.id === 'kode-device-switcher').component
+  const sidebar = () => harness.render(() => switcher({ wide: false, children: localButton }), 'switcher')
+  const menu = () => findAll(sidebar(), row => row.type === 'Menu')[0]
+  const main = () => harness.render(() => harness.mainShell.component({}), 'main')
+  const right = () => harness.render(() => harness.rightbar.component({}), 'right')
+  const settings = harness.registry.find(row => row.options.id === 'agent-presets').component
+  const assertAccountSettings = () => {
+    assert.equal(harness.openedSections.at(-1), 'agent-presets')
+    const tree = harness.resetRender(() => settings({ slots: harness.slots }), 'account-settings')
+    assert.equal(findAll(tree, row => row.props.id === 'kode-settings-account').length, 1)
+    assert.doesNotMatch(collectText(tree), /原生设置|二级管理/)
+  }
+  assert.equal(findAll(sidebar(), row => row.type === 'local-create').length, 1)
+  await flushDeviceRequests()
+  menu().props.onSelect('A')
+  assert.match(menu().props.anchor.props['aria-label'], /正在切换设备/)
+  assert.equal(findAll(sidebar(), row => row.type === 'local-create').length, 0)
+  assert.equal(right(), null)
+  assert.equal(activePanelId, null)
+  const localPanels = ['kode-bots', 'kode-memory', 'kode-worktrees', 'plugins', 'schedules', 'kode-panel:kode.team:team', 'kode-settings']
+  for (const panel of localPanels) {
+    layout.selectPanel(panel)
+    assert.equal(activePanelId, null, panel)
+  }
+  assert.match(harness.sidebarStyles, /:has\(\[data-device-scope="remote"\]\).*footArea/)
+  assert.match(harness.sidebarStyles, /:has\(\[data-device-scope="remote"\]\).*panelList/)
+
+  const remoteSidebar = () => harness.render(() => harness.sidebarShell.component(deviceSidebarProps), 'sessions')
+  remoteSidebar()
+  assert.match(menu().props.anchor.props['aria-label'], /正在同步会话/)
+  await flushDeviceRequests()
+  findAll(remoteSidebar(), row => row.props.className === 'kode-remote-session-row')[0].props.onClick()
+  assert.equal(findAll(main(), row => row.type === 'textarea')[0].props.disabled, false)
+
+  for (const [code, label] of [['timeout', /暂不可用/], ['auth_expired', /登录已过期/], ['unavailable', /暂不可用/]]) {
+    directory = { nodes: [], source_errors: [{ source: 'account_relay', code, message: code }] }
+    menu().props.onSelect('__refresh__')
+    await flushDeviceRequests()
+    assert.equal(menu().props.selectedId, 'A')
+    assert.match(menu().props.anchor.props['aria-label'], label)
+    assert.ok(menu().props.items.some(row => row.disabled && label.test(row.label)))
+    assert.deepEqual(Array.from(menu().props.footer, row => row.id), ['__refresh__', '__manage__'])
+    assert.equal(findAll(main(), row => row.type === 'textarea')[0].props.disabled, true)
+    assert.match(collectText(main()), /账号与设备设置/)
+    const settingsButton = findAll(main(), row => row.type === 'Button' && collectText(row) === '账号与设备设置')[0]
+    settingsButton.props.onClick()
+    assertAccountSettings()
+    menu().props.onSelect('__manage__')
+    assertAccountSettings()
+    assert.equal(activePanelId, null)
+
+  }
+
+  menu().props.onSelect('__manage__')
+  directory = { nodes: [relayNode('A', false)] }
+  menu().props.onSelect('__refresh__')
+  await flushDeviceRequests()
+  assert.equal(menu().props.selectedId, 'A')
+  assert.match(menu().props.anchor.props['aria-label'], /离线/)
+  assertAccountSettings()
+
+  directory = { nodes: [relayNode('A')] }
+  menu().props.onSelect('__local__')
+  assert.equal(findAll(main(), row => row.type === 'native-main').length, 1)
+  assert.equal(findAll(sidebar(), row => row.type === 'local-create').length, 1)
+  assert.equal(right().type, 'native-rightbar')
+  for (const panel of localPanels) {
+    layout.selectPanel(panel)
+    assert.equal(activePanelId, panel)
+  }
+  menu().props.onSelect('__refresh__')
+  await flushDeviceRequests()
+  menu().props.onSelect('A')
+  harness.resetRender(() => harness.sidebarShell.component(deviceSidebarProps), 'sessions')
+  await flushDeviceRequests()
+  assert.match(collectText(main()), /Session A/)
+
+  directory = { nodes: [] }
+  menu().props.onSelect('__refresh__')
+  await flushDeviceRequests()
+  assert.equal(findAll(main(), row => row.type === 'native-main').length, 1)
+  assert.equal(right().type, 'native-rightbar')
+  assert.equal(menu(), undefined)
+})
+
+test('switching A to B cancels in-flight directory and sidebar reads immediately', async () => {
+  const pending = []
+  const nodes = [relayNode('A'), relayNode('B')]
+  let deferDirectory = false
+  const harness = createHarness({
+    nodes,
+    fetchNode(url, { signal }) {
+      if (url === '/api/kode/nodes' && !deferDirectory) return
+      return new Promise(resolve => pending.push({ url, signal, resolve }))
+    },
+  })
+  await harness.mount(await readAgentClientSource())
+  const switcher = harness.registry.find(row => row.options.id === 'kode-device-switcher').component
+  const menu = () => findAll(harness.render(() => switcher({}), 'switcher'), row => row.type === 'Menu')[0]
+  const sidebar = () => harness.render(() => harness.sidebarShell.component(deviceSidebarProps), 'sessions')
+  menu()
+  await flushDeviceRequests()
+  deferDirectory = true
+  menu().props.onSelect('A')
+  sidebar()
+  menu().props.onSelect('B')
+  sidebar()
+  const [directoryA, sessionsA, directoryB, sessionsB] = pending
+  assert.equal(directoryA.signal.aborted, true)
+  assert.equal(sessionsA.signal.aborted, true)
+  assert.match(sessionsB.url, /\/B\/sessions$/)
+  assert.equal(sessionsB.signal.aborted, false)
+  assert.doesNotMatch(collectText(sidebar()), /A session/)
+  directoryB.resolve(deviceResponse({ nodes }))
+  sessionsB.resolve(deviceResponse({ sessions: [{ id: 'b', title: 'B session' }] }))
+  await flushDeviceRequests()
+  directoryA.resolve(deviceResponse({ nodes: [relayNode('A')] }))
+  sessionsA.resolve(deviceResponse({ sessions: [{ id: 'a', title: 'A session' }] }))
+  await flushDeviceRequests()
+  assert.equal(menu().props.selectedId, 'B')
+  assert.match(collectText(sidebar()), /B session/)
+  assert.doesNotMatch(collectText(sidebar()), /A session/)
+})
+
+test('avatar menu opens general settings and Kode account management', async () => {
+  const harness = createHarness()
+  await harness.mount(await readAgentClientSource())
+  const menu = findAll(harness.render(() => harness.launcherShell.component({})), node => node.type === 'Menu')[0]
+  assert.deepEqual(Array.from(menu.props.items, item => item.label), ['设置', 'Kode 账号管理'])
+  for (const item of menu.props.items) menu.props.onSelect(item.id)
+  assert.deepEqual(harness.openedSections, ['general', 'agent-presets'])
+  const settings = harness.registry.find(row => row.options.id === 'agent-presets').component
+  const tree = harness.render(() => settings({ slots: harness.slots }), 'launcher-settings')
+  assert.equal(findAll(tree, row => row.props.id === 'kode-settings-account').length, 1)
 })

@@ -8,7 +8,7 @@ description = "Multi-account in-memory relay between kode desktops and mobile vi
 url = "2"
 subtle = "2"
 kode-protocol = { path = "../kode-protocol" }
-kode-relay-protocol = { path = "../kode-relay-protocol" }
+kode-relay-protocol = { path = "../kode-relay-protocol", features = ["media-http"] }
 anyhow = "1"
 axum = { version = "0.7", features = ["ws", "macros"] }
 base64 = "0.22"

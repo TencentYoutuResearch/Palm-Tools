@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { EventEmitter } from 'node:events'
+import { test } from 'node:test'
+import { createUpdater, selectRelease } from '../updates.mjs'
+
+const release = (tag, files = [], extras = {}) => ({
+  tag_name: tag, body: 'Release notes', assets: files.map(name => ({ name, state: 'uploaded', size: 10 })), ...extras,
+})
+const options = { currentVersion: '1.0.0', beta: false, ignoreVersion: false }
+
+test('channels use SemVer and skip drafts; debug can select older releases', () => {
+  const releases = [release('v2.0.0-beta.2'), release('v1.10.0'), release('v1.9.0'), release('v3.0.0', [], { draft: true })]
+  assert.equal(selectRelease(releases, options).version, '1.10.0')
+  assert.equal(selectRelease(releases, { ...options, beta: true }).version, '2.0.0-beta.2')
+  assert.equal(selectRelease(releases, { ...options, currentVersion: '4.0.0', ignoreVersion: true }).version, '1.10.0')
+})
+
+test('Windows opens the matching portable ZIP and rejects obsolete handles', async () => {
+  const opened = []
+  const updater = createUpdater({
+    platform: 'win32', arch: 'x64', packaged: true, version: '1.0.0',
+    openExternal: url => opened.push(url),
+    fetchRelease: async () => Response.json([release('v2.0.0', ['kode_2.0.0_x64-windows.zip'])]),
+  })
+  const { update } = await updater.check(options)
+  assert.equal(update.manual, true)
+  assert.equal(update.body, 'Release notes')
+  await updater.download(update)
+  assert.deepEqual(opened, ['https://github.com/TencentYoutuResearch/Palm-Tools/releases/download/v2.0.0/kode_2.0.0_x64-windows.zip'])
+  updater.close(update)
+  await assert.rejects(updater.download(update), /Check for updates again/)
+  assert.equal(updater.ready(), false)
+})
+
+test('development checks are offline and legacy releases report pending', async () => {
+  const config = { platform: 'win32', arch: 'x64', version: '1.0.0',
+    fetchRelease: async () => Response.json([release('v2.0.0', ['latest.json'])]),
+  }
+  const dev = createUpdater({ ...config, fetchRelease: () => assert.fail('Development checks should be offline') })
+  assert.equal((await dev.check(options)).unavailable, true)
+  assert.equal((await createUpdater({ ...config, packaged: true }).check(options)).pendingVersion, '2.0.0')
+})
+
+test('macOS retries native errors, then stages a signed update and restarts explicitly', async () => {
+  const native = new EventEmitter()
+  let outcome = 'error'
+  let installed = false
+  native.setFeedURL = ({ url }) => assert.match(url, /v2\.0\.0\/electron-mac-aarch64\.json$/)
+  native.checkForUpdates = () => native.emit(outcome, new Error('signature mismatch'))
+  native.quitAndInstall = () => { installed = true }
+  const archAssets = ['kode_2.0.0_aarch64.app.zip', 'electron-mac-aarch64.json']
+  const updater = createUpdater({
+    platform: 'darwin', arch: 'arm64', packaged: true, signed: true, version: '1.0.0', native,
+    fetchRelease: async () => Response.json([release('v2.0.0', archAssets)]),
+  })
+  const { update } = await updater.check(options)
+  assert.equal(update.manual, false)
+  await assert.rejects(updater.download(update), /signature mismatch/)
+  outcome = 'update-downloaded'
+  await updater.download(update)
+  assert.equal(updater.ready(), true)
+  assert.equal(installed, false)
+  updater.install()
+  assert.equal(installed, true)
+})
+
+test('a slow check on an obsolete channel cannot replace the current download', async () => {
+  let finishOld
+  const updater = createUpdater({
+    platform: 'win32', arch: 'x64', packaged: true, version: '1.0.0',
+    openExternal: url => assert.match(url, /kode_2\.0\.0-beta\.1_x64-windows\.zip$/),
+    fetchRelease: () => {
+      if (finishOld) return Response.json([release('v2.0.0-beta.1', ['kode_2.0.0-beta.1_x64-windows.zip'])])
+      return new Promise(resolve => { finishOld = resolve })
+    },
+  })
+  const old = updater.check(options)
+  const { update } = await updater.check({ ...options, beta: true })
+  finishOld(Response.json([release('v1.1.0', ['kode_1.1.0_x64-windows.zip'])]))
+  assert.equal((await old).update, null)
+  await updater.download(update)
+})
+
+test('the macOS release script emits a feed that points to the matching ZIP', async () => {
+  const out = await mkdtemp(join(tmpdir(), 'kode-mac-feed-'))
+  const script = fileURLToPath(new URL('../../../deploy/write-electron-mac-feed.mjs', import.meta.url))
+  try {
+    for (const arch of ['aarch64', 'x86_64']) {
+      execFileSync(process.execPath, [script, out, '2.0.0-beta.1', arch], {
+        env: { ...process.env, KODE_RELEASE_TAG: 'v2.0.0-beta.1', GITHUB_REPOSITORY: 'TencentYoutuResearch/Palm-Tools' },
+      })
+      const feed = JSON.parse(await readFile(join(out, `electron-mac-${arch}.json`), 'utf8'))
+      assert.equal(feed.name, '2.0.0-beta.1')
+      assert.equal(feed.url, `https://github.com/TencentYoutuResearch/Palm-Tools/releases/download/v2.0.0-beta.1/kode_2.0.0-beta.1_${arch}.app.zip`)
+    }
+  } finally {
+    await rm(out, { recursive: true, force: true })
+  }
+})
+
+test('a macOS release without a feed falls back to its architecture-specific ZIP', async () => {
+  const native = new EventEmitter()
+  native.setFeedURL = () => assert.fail('Unsigned release must not use the native updater')
+  const updater = createUpdater({
+    platform: 'darwin', arch: 'x64', packaged: true, signed: true, version: '1.0.0', native,
+    fetchRelease: async () => Response.json([release('v2.0.0', [
+      'kode_2.0.0_x86_64.app.zip', 'electron-mac-aarch64.json',
+    ])]),
+    openExternal: url => assert.match(url, /kode_2\.0\.0_x86_64\.app\.zip$/),
+  })
+  const { update } = await updater.check(options)
+  assert.equal(update.manual, true)
+  await updater.download(update)
+})

@@ -700,6 +700,63 @@ impl MemoryStore {
         Ok(ProposeResult::Accepted { id })
     }
 
+    /// Rewrite ownership in the markdown source and keep the query index in sync.
+    pub fn route_ownership(
+        &mut self,
+        route: impl Fn(&str, Option<&str>, &str) -> (String, String),
+    ) -> Result<()> {
+        let rows = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, author, session, scope FROM facts")?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for (id, author, session, scope) in rows {
+            let (owner, normalized) = route(&author, session.as_deref(), &scope);
+            if owner == author && normalized == scope {
+                continue;
+            }
+            let path = self
+                .resolve_fact_path(&id)
+                .with_context(|| format!("fact {id} is missing during ownership migration"))?;
+            let mut fact = Fact::from_markdown(&std::fs::read_to_string(&path)?)?;
+            fact.meta.author = owner;
+            fact.meta.scope = normalized;
+            let md = self.fact_markdown(&fact)?;
+            atomic_write(&tmp_path(&self.root, &id), &path, &md)?;
+            self.conn.execute(
+                "UPDATE facts SET author = ?1, scope = ?2 WHERE id = ?3",
+                params![fact.meta.author, fact.meta.scope, id],
+            )?;
+        }
+        for mut pending in self.list_pending()? {
+            let meta = &mut pending.meta;
+            let (owner, scope) = route(&meta.author, meta.session.as_deref(), &meta.scope);
+            if owner == meta.author && scope == meta.scope {
+                continue;
+            }
+            meta.author = owner;
+            meta.scope = scope;
+            let id = &meta.id;
+            atomic_write(
+                &tmp_path(&self.root, id),
+                &pending_path(&self.root, id),
+                &pending_to_markdown(&pending)?,
+            )?;
+        }
+        Ok(())
+    }
+
     /// 列待审提议(给 UI / 用户工具用,agent 不应调)。
     pub fn list_pending(&self) -> Result<Vec<PendingFact>> {
         let dir = pending_dir(&self.root);

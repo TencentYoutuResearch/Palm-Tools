@@ -147,6 +147,19 @@ mod macos {
                         let app = self.ivars().clone();
                         let window_app = app.clone();
                         let _ = app.run_on_main_thread(move || route_click(&window_app, route));
+                    } else if let Some((_, session)) = response.notification().request().identifier().to_string()
+                        .strip_prefix("kode.bot.").and_then(|id| id.rsplit_once('.'))
+                    {
+                        // Rich main-turn reports use the runtime's numeric session id.
+                        let id = session.parse::<u64>().ok().filter(|id| *id != 0);
+                        let app = self.ivars().clone();
+                        let window_app = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            let _ = crate::commands::ensure_main_window(&window_app);
+                            if let Some(id) = id {
+                                let _ = window_app.emit_to("main", "bot-notification-click", id);
+                            }
+                        });
                     }
                 }
                 completion.call(());

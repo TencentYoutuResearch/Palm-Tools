@@ -211,6 +211,7 @@
     const [ceiling, setCeiling] = useState(() => initialTemplate?.permission_ceiling ?? 'default')
     const [banner, setBanner] = useState(() => initialTemplate?.banner ?? 'preset:blurple')
     const [workspace, setWorkspace] = useState('')
+    const [workspaces, setWorkspaces] = useState([])
     const [selectedConnectors, setSelectedConnectors] = useState([])
     const [selectedApps, setSelectedApps] = useState([])
     const [selectedRoutines, setSelectedRoutines] = useState(() => initialTemplate?.routines ?? [])
@@ -256,6 +257,7 @@
           model,
           permission_ceiling: ceiling,
           default_cwd: workspace || null,
+          workspaces,
           avatar: null,
           banner,
           ...(initialTemplate?.id ? { template: initialTemplate.id } : {}),
@@ -294,6 +296,7 @@
         disabled: busy,
         onChange: setWorkspace,
       }),
+      h(BotWorkspacePicker, { catalog: data.workspaces, value: workspaces, disabled: busy, onChange: setWorkspaces }),
       h('div', { className: 'kode-field' },
         h('span', null, '横幅风格'),
         h('div', { className: 'kode-bot-banner-picker' }, ...BOT_BANNER_PRESETS.slice(0, 6).map(preset =>
@@ -361,7 +364,7 @@
             h(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => onUse(template) }, '直接使用')))
       })))
   }
-  function KodeBotsPage({ ui, leave }) {
+  function KodeBotsPage({ ui, leave, slots, renderFactorySlot }) {
     const { data, error: loadError } = useBots(), watchState = useWatches()
     const openSession = async id => { leave?.(); await ui()?.openSession(id) }
     const [selected, setSelected] = useState(null), [hovered, setHovered] = useState(null), [anchor, setAnchor] = useState(null), [settings, setSettings] = useState(null)
@@ -482,7 +485,7 @@
         setHovered(null)
       }, 220)
     }
-    if (settingsBot) return h(BotSettingsPage, { key: settingsBot.id, bot: settingsBot, data, initialTab: settings.tab, ui: () => ({ openSession: id => { setSettings(null); return openSession(id) } }), onClose: () => setSettings(null), onDeleted: () => { setSelected(null); setHovered(null) } })
+    if (settingsBot) return h(BotSettingsPage, { key: settingsBot.id, bot: settingsBot, data, slots, renderFactorySlot, initialTab: settings.tab, ui: () => ({ openSession: id => { setSettings(null); return openSession(id) } }), onClose: () => setSettings(null), onDeleted: () => { setSelected(null); setHovered(null) } })
     return h('div', { className: 'kode-agent-settings kode-bots-page' },
       h('header', { className: 'kode-bots-hero' },
         h('div', { className: 'kode-bots-hero-row' },

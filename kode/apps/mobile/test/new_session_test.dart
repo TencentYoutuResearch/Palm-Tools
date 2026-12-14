@@ -88,6 +88,7 @@ class FakeSetupApi extends ApiClient {
     required String backendKey,
     String? cwd,
     String? model,
+    String? reasoningEffort,
     String? resumeSessionUuid,
     String? permissionMode,
     String? requestId,
@@ -96,6 +97,7 @@ class FakeSetupApi extends ApiClient {
       'backend': backendKey,
       'cwd': cwd,
       'model': model,
+      'reasoning_effort': ?reasoningEffort,
       'permission': permissionMode,
       'request': requestId,
     });
@@ -257,6 +259,20 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final api = FakeSetupApi();
+      api.modelReplies['codex'] = Completer<ModelCatalogue>()
+        ..complete(
+          const ModelCatalogue([
+            ModelOption(
+              id: 'codex-model',
+              label: 'codex model',
+              defaultReasoningEffort: 'low',
+              reasoningEfforts: [
+                ReasoningEffortOption('low', 'Low'),
+                ReasoningEffortOption('high', 'High', 'Think longer'),
+              ],
+            ),
+          ]),
+        );
       await showSetup(tester, api);
       await tester.tap(
         find.byKey(const ValueKey('new-session-model-selector')),
@@ -264,6 +280,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('codex model').last);
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('High'));
+      await tester.tap(find.text('High'));
+      await tester.pumpAndSettle();
+      expect(find.text('Think longer'), findsOneWidget);
+      await tester.ensureVisible(find.byTooltip('Browse desktop directories'));
       await tester.tap(find.byTooltip('Browse desktop directories'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('project'));
@@ -274,6 +295,7 @@ void main() {
       await tester.tap(find.text('Create session'));
       await tester.pumpAndSettle();
       expect(api.calls.single, containsPair('model', 'codex-model'));
+      expect(api.calls.single, containsPair('reasoning_effort', 'high'));
       expect(api.calls.single, containsPair('cwd', '/workspace/project'));
       expect(find.text('Session 42'), findsOneWidget);
       expect(tester.takeException(), isNull);

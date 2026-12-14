@@ -17,6 +17,7 @@ mod extension_files;
 mod extension_targets;
 mod handoff;
 mod integrations;
+mod memory_routing;
 pub(crate) use integrations::{settings as integration_settings, Settings as IntegrationSettings};
 pub mod agents;
 mod delegation_roles;
@@ -43,7 +44,7 @@ pub(crate) use session_visibility::project_ctx_sessions;
 mod transcript;
 pub mod native_title;
 pub mod workspaces;
-mod worktrees;
+pub(crate) mod worktrees;
 pub mod server;
 #[cfg(test)]
 mod tests;
@@ -197,12 +198,19 @@ impl Hub {
     pub fn start(self: &Arc<Self>) {
         ext::spawn_projector(self.clone());
         ext::spawn_watches(self.clone());
-        let hub = self.clone();
+        let weak = Arc::downgrade(self);
+        let mut stop = self.ext.stop_signal();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
             let mut workspace_revision = None;
-            while !hub.stopped.load(Ordering::Relaxed) {
-                interval.tick().await;
+            loop {
+                tokio::select! {
+                    _ = stop.changed() => break,
+                    _ = interval.tick() => {}
+                }
+                let Some(hub) = weak.upgrade().filter(|hub| !hub.stopped.load(Ordering::Relaxed)) else {
+                    break;
+                };
                 if let Err(e) = hub.reconcile_archive_visibility(&mut workspace_revision) {
                     tracing::warn!(error=%e,"archive visibility reconciliation failed");
                 }

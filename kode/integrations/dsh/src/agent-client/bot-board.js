@@ -22,6 +22,15 @@
         onClick: () => { if (confirm(kodeT('删除任务「{name}」？', { name: task.title }))) void onAct({ action: 'task_delete', id: task.id }) },
       }, '×'))
 
+    if (task?.status === 'needs_user' && task.payload?.workspace_access) {
+      return h('li', { className: 'kode-kanban-card is-plan' }, header,
+        h(WorkspaceAccessDetails, { access: task.payload.workspace_access, catalog: botsSnapshot.data?.workspaces }),
+        h('input', { className: 'kode-inbox-note', placeholder: kodeT('补充意见（可选）'), value: note, disabled: busy, onChange: event => setNote(event.target.value) }),
+        h('div', { className: 'kode-kanban-actions' },
+          h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => void onAct({ action: 'task_approve', id: task.id, note }) }, kodeT('批准')),
+          h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_reject', id: task.id, note }) }, kodeT('不同意'))))
+    }
+
     if (item.kind === 'plan') {
       return h('li', { className: 'kode-kanban-card is-plan' },
         header,

@@ -118,6 +118,15 @@ impl BudgetStore {
         entry.energy
     }
 
+    /// Inspect an account without creating a row for a new conversation.
+    pub fn peek_energy(&self, author: &str) -> f32 {
+        self.file.authors.get(author).map_or(MAX_ENERGY, |entry| {
+            let mut entry = entry.clone();
+            entry.refill_to_now(now_secs());
+            entry.energy
+        })
+    }
+
     /// 尝试扣费。如果不够,返回 Err 含下次回血到 1 点的预计时间。
     pub fn try_charge(&mut self, author: &str, cost: f32) -> Result<f32, BudgetError> {
         let now = now_secs();
@@ -194,6 +203,42 @@ impl BudgetStore {
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
+    }
+
+    /// Merge historical accounts by combining their unrefilled charges.
+    pub fn route_authors(&mut self, route: impl Fn(&str) -> String) -> Result<()> {
+        let aliases: Vec<_> = self
+            .file
+            .authors
+            .keys()
+            .filter_map(|author| {
+                let owner = route(author);
+                (owner != *author).then(|| (author.clone(), owner))
+            })
+            .collect();
+        if aliases.is_empty() {
+            return Ok(());
+        }
+        let previous = self.file.authors.clone();
+        let now = now_secs();
+        for (author, owner) in aliases {
+            let Some(mut old) = self.file.authors.remove(&author) else {
+                continue;
+            };
+            old.refill_to_now(now);
+            let entry = self
+                .file
+                .authors
+                .entry(owner.clone())
+                .or_insert_with(|| AuthorBudget::new(&owner, now));
+            entry.refill_to_now(now);
+            entry.energy = (entry.energy - (MAX_ENERGY - old.energy)).max(0.0);
+        }
+        if let Err(error) = self.persist() {
+            self.file.authors = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// 上限,给 UI 渲染能量条用。

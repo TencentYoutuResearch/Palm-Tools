@@ -27,7 +27,7 @@ if (refreshing) {
   source = input.slice(headerEnd, start) + input.slice(end)
   header = input.slice(0, headerEnd)
 }
-const provider = await build({ absWorkingDir: fileURLToPath(new URL('..', import.meta.url)), entryPoints: [new URL('../packages/browser/client-provider.js', import.meta.url).pathname], bundle: true, format: 'cjs', platform: 'browser', target: 'es2022', write: false })
+const provider = await build({ absWorkingDir: fileURLToPath(new URL('..', import.meta.url)), entryPoints: [fileURLToPath(new URL('../packages/browser/client-provider.js', import.meta.url))], bundle: true, format: 'cjs', platform: 'browser', target: 'es2022', write: false })
 function replaceOnce(anchor, replacement) {
   if (source.split(anchor).length !== 2) throw new Error(`Pinned browser provider contract changed: ${anchor}`)
   source = source.replace(anchor, replacement)

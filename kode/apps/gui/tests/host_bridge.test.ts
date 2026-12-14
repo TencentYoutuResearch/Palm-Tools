@@ -34,6 +34,15 @@ test('Electron host uses opaque channel IDs and target-specific listeners', asyn
     assert.deepEqual(payload, { id: 4 })
     stop()
     assert.equal(events.size, 0)
+    const update = hostBridge().createUpdate({ id: 'release', version: '2.0.0', manual: false })
+    const progress: string[] = []
+    await update.downloadAndInstall(event => progress.push(event.event))
+    await update.close()
+    assert.deepEqual(progress, ['Started', 'Finished'])
+    assert.deepEqual(commands.slice(-2), [
+      ['updates.download', { id: 'release' }],
+      ['updates.close', { id: 'release' }],
+    ])
   } finally {
     if (previous) Object.defineProperty(globalThis, 'window', previous)
     else Reflect.deleteProperty(globalThis, 'window')

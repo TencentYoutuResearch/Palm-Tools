@@ -12,13 +12,13 @@ function fixture(open = () => {}) {
     useState: value => [typeof value === 'function' ? value() : value, () => {}], useEffect(fn) { fn() },
     transport: { current: 'local' }, requestedServiceHost: undefined, requestedSettingsSection: undefined,
     window: { dispatchEvent() {}, addEventListener() {}, removeEventListener() {} }, CustomEvent: class {}, requestAnimationFrame() {},
+    AccountSettingsBody: 'account', WorktreeSettings: 'worktrees', SessionBehaviorSettings: 'behavior', DelegationSettingsBody: 'delegation',
     NotificationSettingsBody: 'notifications', InterfaceSettingsBody: 'appearance', HubSettings: 'hub', AgentSettingsBody: 'agents', PersonalizationSettings: 'personalization', PowerSettings: 'power',
     useProjectHosts: () => ({ data: { current: 'local', hosts: [{ id: 'local', name: 'This computer' }, { id: 'worker', name: 'Worker' }] } }),
     useIntegrationSettings: () => ({ data: null, busy: false, error: 'Missing API', recoveryNeeded: true }),
     Button: 'button', Failure: 'failure', SelectField: 'select', RemoteComputerIcon: 'icon', IconPlusOutlineRegular: 'plus', IconAgentPresetOutlineRegular: 'agent-icon', IconWarningOutlineRegular: 'warning', IconCheckOutlineRegular: 'check', IconLoadingOutlineRegular: 'loading',
     RemoteHostForm: 'form', ServiceRecovery: 'recovery', ...SETTINGS_UI,
   }
-  scope.openKodeSettings = section => { scope.requestedSettingsSection = section; open(`kode-${section}`) }
   vm.createContext(scope)
   vm.runInContext(source.slice(source.indexOf('  function openSettings('), source.indexOf('  let requestedProfile')), scope)
   vm.runInContext(source.slice(source.indexOf('  function ServiceRecoveryLink('), source.indexOf('  function MobilePairingInvite(')), scope)
@@ -32,7 +32,7 @@ const nodes = tree => [tree, ...tree.children.filter(child => child && typeof ch
 test('service recovery navigation selects the failing Host without switching the workspace', () => {
   const opened = [], { scope, slots } = fixture(id => opened.push(id))
   nodes(scope.ServiceRecoveryLink({ host: 'worker', slots })).find(node => node.type === 'button').props.onClick()
-  assert.deepEqual(opened, ['kode-ssh'])
+  assert.deepEqual(opened, ['agent-presets'])
   const page = scope.KodeSettings({ slots })
   const service = nodes(page).find(node => node.type === scope.SshSettings)
   assert.equal(service.props.host, 'worker')

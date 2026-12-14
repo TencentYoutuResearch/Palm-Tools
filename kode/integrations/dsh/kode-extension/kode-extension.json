@@ -38,7 +38,7 @@
         ],
         "dragRegion": {
           "selector": "html[data-kode-platform=\"macos\"] :is([data-window-drag], [data-slot=\"root\"] > [class$=\"_frame\"] > [class$=\"_centerCol\"]:has(> [data-global-panel]))",
-          "exclude": "[data-window-drag-controls], [data-global-panel], [role=\"menuitem\"], [role=\"switch\"], [draggable=\"true\"]"
+          "exclude": "[data-window-drag-controls], [data-global-panel], [role=\"menuitem\"], [role=\"switch\"], [draggable=\"true\"], [data-window-drag-exclude], [data-window-drag-recall], [data-dockkit-float], [data-dockkit-divider], [data-dockkit-strip-chrome], body > [data-document-portal] > *, [role=\"tab\"], [role=\"button\"]"
         }
       }
     ]

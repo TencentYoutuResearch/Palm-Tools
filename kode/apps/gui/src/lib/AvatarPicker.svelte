@@ -37,7 +37,7 @@
     const next: Record<string, number> = {}
     for (const set of gallerySets) {
       const cur = frameIndices[set.name] ?? 0
-      next[set.name] = (cur + 1) % 4
+      next[set.name] = (cur + 1) % set.frames.length
     }
     frameIndices = next
   }

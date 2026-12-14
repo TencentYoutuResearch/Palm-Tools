@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
+import { BackendClient } from '../src/backend-client.js'
 import { registerNodesApi } from '../src/nodes-api.js'
 
 function fixture(responder) {
@@ -47,10 +48,12 @@ test('only host owners can list and use nodes', async () => {
 })
 
 test('node listing proxies the unified directory', async () => {
-  const f = fixture(() => ({ nodes: [{ node_id: 'local', is_local: true }, { node_id: 'dev-box', is_local: false, online: true }] }))
+  const source_errors = [{ source: 'worker', code: 'timeout', message: 'Node directory request timed out' }]
+  const f = fixture(() => ({ nodes: [{ node_id: 'local', is_local: true }, { node_id: 'dev-box', is_local: false, online: true }], source_errors }))
   const list = await f.request('/api/kode/nodes')
   assert.equal(list.status, 200)
   assert.equal(list.payload.nodes.length, 2)
+  assert.deepEqual(list.payload.source_errors, source_errors)
   assert.deepEqual(f.calls, [{ path: '/api/v1/nodes', body: undefined }])
   assert.equal((await f.request('/api/kode/nodes', { method: 'POST', body: {} })).status, 405)
 })
@@ -109,11 +112,31 @@ test('unknown query parameters are dropped, not forwarded to the backend', async
 })
 
 test('a legacy backend 404 becomes an update-required 503', async () => {
-  const f = fixture(() => { throw Object.assign(new Error('missing'), { status: 404 }) })
+  const backend = new BackendClient('https://bridge.example', 'test-token', {
+    fetch: async () => new Response(null, { status: 404 }),
+  })
+  const f = fixture(path => backend.call(path))
   const listing = await f.request('/api/kode/nodes')
   assert.equal(listing.status, 503)
   assert.equal(listing.payload.code, 'KODE_SERVICE_UPDATE_REQUIRED')
   assert.equal(f.calls[0].path, '/api/v1/nodes')
+})
+
+test('node and session errors retain their upstream status and message', async () => {
+  for (const [status, body, payload] of [
+    [404, 'unknown node', { error: 'unknown node' }],
+    [404, '{"error":"not_found","detail":"session 7"}', { code: 'not_found', error: 'session 7' }],
+    [404, '{"code":"session_not_found","error":"session already closed"}', { code: 'session_not_found', error: 'session already closed' }],
+    [503, 'node has no available session transport', { error: 'node has no available session transport' }],
+  ]) {
+    const backend = new BackendClient('https://bridge.example', 'test-token', {
+      fetch: async () => new Response(body, { status }),
+    })
+    const f = fixture(path => backend.call(path))
+    const result = await f.request('/api/kode/nodes/dev-box/sessions/7')
+    assert.equal(result.status, status)
+    assert.deepEqual(result.payload, payload)
+  }
 })
 
 test('a node session stream is piped as server-sent events, never buffered as JSON', async () => {
@@ -149,4 +172,45 @@ test('a node session stream is piped as server-sent events, never buffered as JS
   assert.ok(opened[0].signal instanceof AbortSignal)
   assert.deepEqual(written, ['data: {"type":"message"}\n\n', ': keep-alive\n\n'])
   assert.ok(ended)
+})
+
+test('owner node media proxy preserves Range and streams the 206 body', async t => {
+  const { createServer } = await import('node:http')
+  let handler
+  const calls = []
+  const backend = new BackendClient('https://bridge.example', 'bridge-token', {
+    fetch: async (url, options) => {
+      calls.push({ url, options })
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('ef'))
+          controller.close()
+        },
+      }), { status: 206, headers: {
+        'content-type': 'video/mp4',
+        'content-range': 'bytes 4-5/10',
+        'content-length': '2',
+        'accept-ranges': 'bytes',
+      } })
+    },
+  })
+  registerNodesApi({
+    webServer: { register: route => { handler = route.handler } },
+    connection: { admit: req => ({ peer: { principal: { kind: req.headers['x-fixture-role'] ?? 'owner' } } }) },
+  }, backend)
+  const server = createServer((req, res) => handler(req, res))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const path = '/api/kode/nodes/dev-box/sessions/7/media?path=clip+1.mp4'
+  const url = `http://127.0.0.1:${server.address().port}${path}`
+  const denied = await fetch(url, { headers: { 'x-fixture-role': 'guest' } })
+  assert.equal(denied.status, 403)
+  assert.equal(calls.length, 0)
+  const response = await fetch(url, { headers: { range: 'bytes=4-5' } })
+  assert.equal(response.status, 206)
+  assert.equal(response.headers.get('content-range'), 'bytes 4-5/10')
+  assert.equal(await response.text(), 'ef')
+  assert.equal(calls[0].url, 'https://bridge.example/api/v1/nodes/dev-box/sessions/7/media?path=clip+1.mp4')
+  assert.equal(calls[0].options.headers.range, 'bytes=4-5')
+  assert.equal(calls[0].options.headers.authorization, 'Bearer bridge-token')
 })

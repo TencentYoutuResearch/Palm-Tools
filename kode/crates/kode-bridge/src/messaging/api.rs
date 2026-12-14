@@ -434,8 +434,13 @@ fn bots_with_unread(hub: &Hub, roster: &super::bots::Roster) -> Result<Vec<serde
         value
     }).collect())
 }
-async fn change_bots(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(change): Json<super::bots::Change>) -> Result<Json<serde_json::Value>> {
+async fn change_bots(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(body): Json<serde_json::Value>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
+    let preserve = body["bot"].get("workspaces").is_none();
+    let change = match serde_json::from_value(body).map_err(|error| Error(StatusCode::BAD_REQUEST, error.to_string()))? {
+        super::bots::Change::Upsert { bot } if preserve => super::bots::Change::UpsertPreservingWorkspaces { bot },
+        other => other,
+    };
     let (roster, saved_id) = super::bots::change_with_saved_id(&hub, change)?;
     let mut result = json!({"bots":bots_with_unread(&hub, &roster)?});
     if let Some(id) = saved_id {

@@ -1,23 +1,41 @@
-import { basename } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
+import { readFileSync, statSync } from 'node:fs'
 
-function projectSlug(cwd) {
-  if (typeof cwd !== 'string' || !cwd.trim()) return undefined
-  const slug = basename(cwd.trim())
-  return slug && slug !== '/' && slug !== '\\' ? slug : undefined
+export function memoryScope(cwd) {
+  if (typeof cwd !== 'string' || !cwd.trim()) return 'shared'
+  let path = resolve(cwd.trim())
+  for (let ancestor = path; dirname(ancestor) !== ancestor; ancestor = dirname(ancestor)) {
+    const dotGit = join(ancestor, '.git')
+    try {
+      if (statSync(dotGit).isFile()) {
+        const gitdir = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, 'utf8'))?.[1]?.trim()
+        if (gitdir) {
+          const admin = resolve(ancestor, gitdir)
+          const common = readFileSync(join(admin, 'commondir'), 'utf8').trim()
+          const commonDir = resolve(admin, common)
+          if (basename(commonDir) === '.git') path = dirname(commonDir)
+        }
+      }
+      break
+    } catch {
+      // An inaccessible or removed checkout can still use its recorded path.
+    }
+  }
+  for (let ancestor = path; dirname(ancestor) !== ancestor; ancestor = dirname(ancestor)) {
+    const name = basename(ancestor)
+    if (name.startsWith('bot_') && name.length > 4) return `bot:${name}`
+  }
+  const name = basename(path)
+  return name ? `project:${name}` : 'shared'
 }
 
-export function memoryPromptInput({ cwd, backend = 'dsh', codex = false } = {}) {
+export function memoryPromptInput({ cwd, scope = memoryScope(cwd), backend = 'dsh', codex = false } = {}) {
   const projectPath = typeof cwd === 'string' && cwd.trim() ? cwd.trim() : process.cwd()
-  const slug = projectSlug(projectPath)
-  const scope = slug ? `project:${slug}` : 'shared'
-  const scopeNote = slug
-    ? ''
-    : '(本次未能从 cwd 识别出项目名,默认 scope=shared,如果你判断这是个项目请改 project:<name>)\n'
 
   const text = [
     '<kode-memory>',
     `你在 \`kode\` 内运行,backend=\`${backend}\`。所有 tab 共用一个 memory 池(MCP \`memory\`),`,
-    `scope=\`${scope}\`,项目路径=\`${projectPath}\`。${scopeNote}`,
+    `scope=\`${scope}\`,项目路径=\`${projectPath}\`。`,
     '',
     '## session 启动时立即执行(强制)',
     '',
@@ -48,7 +66,7 @@ export function memoryPromptInput({ cwd, backend = 'dsh', codex = false } = {}) 
     '## 调用要点',
     '',
     `- **search**:\`memory_search(query=用户原话关键词, scope="${scope}")\``,
-    `- **propose**:\`memory_propose(author="${backend}", scope="${scope}", title=短英文标题, body=结论+why, tags=[...], confidence≈0.8)\``,
+    `- **propose**:\`memory_propose(scope="${scope}", title=短英文标题, body=结论+why, tags=[...], confidence≈0.8)\``,
     '- 直接调用 memory_search / memory_propose MCP tools，不需要 ToolSearch',
     '- 遇 duplicate:看返回的 candidates → 同名跳过 / 过时 supersede / 词汇撞车 force=true / 不确定问用户',
     '- 遇 `out_of_energy`:告诉用户,别硬塞',

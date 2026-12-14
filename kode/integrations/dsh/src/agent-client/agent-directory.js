@@ -17,11 +17,13 @@
     const devicesSnap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
     const target = useSyncExternalStore(sharedStore.subscribe, sharedStore.getSnapshot)
     if (devicesSnap.activeDeviceId) {
-      const activeDevice = devicesSnap.devices.find(d => d.device_id === devicesSnap.activeDeviceId)
-        ?? { device_id: devicesSnap.activeDeviceId, name: devicesSnap.activeDeviceId, online: false }
-      const body = target?.kind === 'remote-device' && target.device?.device_id === devicesSnap.activeDeviceId
-        ? h(RemoteDeviceConversation, { key: `remote:${target.device.device_id}:${target.session.id}`, target })
-        : h(RemoteDeviceEmptyState, { device: activeDevice })
+      const device = activeDirectoryDevice(devicesSnap)
+      const state = activeDeviceState(devicesSnap)
+      const session = target?.deviceId === device.device_id
+        ? devicesSnap.sessions.find(row => row.id === target.sessionId) : undefined
+      const body = session
+        ? h(RemoteDeviceConversation, { key: `remote:${device.device_id}:${session.id}`, device, state, session, sessions: devicesSnap.sessions })
+        : h(RemoteDeviceEmptyState, { device, state })
       return h('div', { className: 'kode-conversation-navigation' },
         h('div', { className: 'kode-conversation-body' }, body))
     }

@@ -8,6 +8,7 @@
         if (source) query.set('device_id', source)
         const url = '/api/kode/devices/image?' + query
         return h('button', {
+          ...remoteMediaTrigger({ kind: 'image', url, name: image.id }),
           key: query.toString(), type: 'button', 'aria-label': '查看原图',
           onClick: () => {
             const dialog = document.createElement('dialog')

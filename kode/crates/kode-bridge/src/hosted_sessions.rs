@@ -396,6 +396,7 @@ pub(crate) async fn create_runtime_session(
     resume_session_uuid: Option<&str>,
     permission_mode: Option<&str>,
     model: Option<&str>,
+    reasoning_effort: Option<&str>,
     title: Option<&str>,
     prompt: Option<&str>,
     system_prompt: Option<&str>,
@@ -437,6 +438,9 @@ pub(crate) async fn create_runtime_session(
     }
     if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
         payload["model"] = json!(m);
+    }
+    if let Some(effort) = reasoning_effort {
+        payload["reasoning_effort"] = json!(effort);
     }
     if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
         payload["title"] = json!(t);
@@ -503,6 +507,7 @@ pub(crate) async fn create_runtime_session(
             "backend_key": canonical,
             "title": title.unwrap_or("New conversation"),
             "model": model,
+            "reasoning_effort": reasoning_effort,
             "status": if sent_initial_prompt { "busy" } else { "idle" },
             "cwd": cwd.to_string_lossy(),
             "tokens": { "total": 0, "input": 0, "output": 0, "cached": 0 },
@@ -572,6 +577,7 @@ pub(crate) async fn create_session_route(
             req.resume_session_uuid.as_deref(),
             req.permission_mode.as_deref(),
             req.model.as_deref(),
+            req.reasoning_effort.as_deref(),
             req.title.as_deref(),
             req.prompt.as_deref(),
             req.system_prompt.as_deref(),
@@ -1008,10 +1014,10 @@ pub(crate) async fn post_model_route(
         SessionTarget::Runtime { id, .. } => {
             let rid = uuid::Uuid::new_v4().to_string();
             ctx.runtimes
-                .command_direct(id, "model", json!({ "model": req.model }), &rid)
+                .command_direct(id, "model", json!(req), &rid)
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-            Ok(Json(json!({ "model": req.model })))
+            Ok(Json(json!(req)))
         }
     }
 }

@@ -314,6 +314,9 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
             }
         }
     };
+    if task.payload["workspace_access"].is_object() {
+        return Err(bad("工作区权限申请只能通过审批处理"));
+    }
     if input.id.is_some() && input.bot.as_deref().is_some_and(|bot| bot != task.bot) {
         return Err(bad("任务不能换给别的伙伴"));
     }
@@ -435,6 +438,14 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
             tracing::debug!(%error, "task completion signal skipped");
         }
     }
+    if task.status == BotTaskStatus::Done.as_str() && was != task.status {
+        let report = task.session_id.and_then(|id| store.last_final_message(id).ok().flatten());
+        let body = report.as_ref().and_then(|msg| msg["text"].as_str()).filter(|text| !text.trim().is_empty())
+            .or_else(|| (!task.reason.trim().is_empty()).then_some(task.reason.as_str()))
+            .unwrap_or(&task.title);
+        let key = format!("task.{}.done.{now}", task.id);
+        attention::notify(hub, &task.bot, &key, format!("{} · {}", attention::bot_name(hub, &task.bot), task.title), body, "success", task.session_id);
+    }
     if task.status == BotTaskStatus::NeedsUser.as_str()
         && (was != BotTaskStatus::NeedsUser.as_str() || input.id.is_none())
     {
@@ -444,13 +455,19 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
             _ => "需要你处理",
         };
         let key = format!("task.{}.needs_user.{now}", task.id);
-        attention::notify(hub, &task.bot, &key, format!("{} {what}", attention::bot_name(hub, &task.bot)), &task.title, "warning", task.session_id);
+        let (title, body) = if let Some(access) = task.payload["workspace_access"].as_object() {
+            (task.title.clone(), access.get("reason").and_then(Value::as_str).unwrap_or(&task.title))
+        } else {
+            (format!("{} {what}", attention::bot_name(hub, &task.bot)), task.title.as_str())
+        };
+        attention::notify(hub, &task.bot, &key, title, body, "warning", task.session_id);
     }
     hub.ext.watches.changed(hub);
     Ok(task)
 }
 
 fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord> {
+    let _gate = hub.ext.approval_gate.lock();
     let store = &hub.ext.store;
     let mut task = store.task(id)?.ok_or_else(|| Error(StatusCode::NOT_FOUND, "这个任务已不存在".into()))?;
     if task.status != BotTaskStatus::NeedsUser.as_str() {
@@ -459,7 +476,23 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
     let note = note.trim().chars().take(2000).collect::<String>();
     let said = if note.is_empty() { String::new() } else { format!("用户说：{note}\n") };
     let now = crate::now_ms();
-    let mut message = if approved {
+    let mut message = if task.kind == BotTaskKind::Plan.as_str() && task.payload["workspace_access"].is_object() {
+        let access = &task.payload["workspace_access"];
+        let outcome = if approved {
+            let action = access["action"].as_str().ok_or_else(|| bad("missing workspace action"))?;
+            let paths = |key: &str| serde_json::from_value::<Vec<String>>(access[key].clone())
+                .map_err(|err| bad(err.to_string()));
+            super::super::bots::apply_workspace_change(hub, &task.bot, action, &paths("requested")?, &paths("prev")?)
+                .map_err(|err| bad(err.to_string()))?;
+            task.status = BotTaskStatus::Done.as_str().into();
+            "工作区权限已批准"
+        } else {
+            task.status = BotTaskStatus::Cancelled.as_str().into();
+            "工作区权限申请未获批准"
+        };
+        task.reason = if note.is_empty() { outcome.into() } else { note.clone() };
+        format!("【{outcome} · {}】{said}", access["action"].as_str().unwrap_or_default())
+    } else if approved {
         if task.kind != BotTaskKind::Plan.as_str() {
             return Err(bad("只有计划可以在这里批准"));
         }

@@ -100,7 +100,7 @@ export function sessionTreeLinks(value, { controllerItems = [], agents, profiles
   const keysByRuntime = new Map()
   for (const session of runtimeSessions) {
     if (!session) continue
-    if (session.id != null) runtimeById.set(session.id, session)
+    if (session.id != null) runtimeById.set(String(session.id), session)
     const principal = session.runtime === 'gui' && session.id != null ? 'kode:runtime:gui:' + session.id : null
     const backend = nonempty(session.backend_key)?.replace(/^gui:/, '')
     const nativePrincipal = backend && session.session_uuid ? `kode:${backend}:${session.session_uuid}` : null
@@ -109,7 +109,7 @@ export function sessionTreeLinks(value, { controllerItems = [], agents, profiles
     keysByRuntime.set(session, keys)
     for (const key of keys) runtimeByKey.set(key, session)
     if (session.runtime === 'dsh' && session.runtime_session_id) {
-      for (const key of [session.session_uuid, session.native_thread_id]) addDshAlias(key, session.runtime_session_id)
+      for (const key of [session.session_uuid, session.native_thread_id, session.id == null ? undefined : String(session.id)]) addDshAlias(key, session.runtime_session_id)
     }
   }
   // GUI principals can still refer to a thread that has been handed to DSH.
@@ -123,20 +123,21 @@ export function sessionTreeLinks(value, { controllerItems = [], agents, profiles
   // different alias. Keep the child key already recorded in the tree.
   const guiChildKeys = new Map()
   for (const [key, row] of links) {
-    const rt = runtimeByKey.get(key) ?? runtimeById.get(row.child_id)
+    const rt = runtimeByKey.get(key) ?? runtimeById.get(String(row.child_id ?? key))
     if (rt?.runtime === 'gui' && (!guiChildKeys.has(rt) || key === `kode:runtime:gui:${rt.id}`)) guiChildKeys.set(rt, key)
   }
   const resolveKey = (key, rt) => dshIdByAlias.get(key)
     ?? (rt?.runtime === 'dsh' ? rt.runtime_session_id : guiChildKeys.get(rt)) ?? key
   return links
     .map(([rawChild, row]) => {
-      const childRuntime = runtimeByKey.get(rawChild) ?? runtimeById.get(row.child_id)
-      const parentRuntime = runtimeByKey.get(row.parent) ?? runtimeById.get(row.parent_id)
+      const childRuntime = runtimeByKey.get(rawChild) ?? runtimeById.get(String(row.child_id ?? rawChild))
       const child = resolveKey(rawChild, childRuntime)
-      const parent = resolveKey(row.parent, parentRuntime)
+      const rt = runtimeByKey.get(child) ?? childRuntime
+      const projectedParent = dshIdByAlias.get(String(rt?.parent_session_id))
+      const parentRuntime = runtimeByKey.get(row.parent) ?? runtimeById.get(String(row.parent_id ?? row.parent))
+      const parent = projectedParent && projectedParent !== child ? projectedParent : resolveKey(row.parent, parentRuntime)
       const item = itemsById.get(child)
       const agent = agents?.get?.(child)
-      const rt = runtimeByKey.get(child) ?? childRuntime
       const execution = sessionExecution(item, profiles, agent, rt)
       const hasContext = Boolean(item || agent || rt)
       let status

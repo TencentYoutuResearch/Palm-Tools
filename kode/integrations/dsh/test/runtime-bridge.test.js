@@ -9,6 +9,44 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 
+test('lists model efforts and projects an effort-only switch before the next turn', async () => {
+  const profile = { id: 'fixture', defaultModel: 'm', defaultReasoningEffort: 'low' }
+  const reasoningEfforts = [
+    { id: 'low', name: 'Low' },
+    { id: 'high', label: 'High', description: 'More reasoning' },
+  ]
+  const model = { id: 'm', name: 'Model', reasoningEfforts, defaultReasoningEffort: 'low' }
+  let next, flushed = false
+  const agent = {
+    session: { requestHeader: () => ({ config: { model: 'm', reasoningEffort: 'low' } }), header: {} },
+    selectModel: selection => { next = selection; return { selected: selection } },
+    ctx: {
+      sessionProjections: { stateOf: () => ({ next }) },
+      sessions: { flush: async () => { flushed = true } },
+    },
+  }
+  const services = {
+    kodeAgents: {
+      profiles: { list: () => [profile], binding: () => ({ profile }) },
+      adapter: { listModels: async () => [model] },
+    },
+    sessionController: { resolveAgent: async () => ({ agent }) },
+  }
+  const bridge = new RuntimeBridge({ get: key => services[key] }, {})
+  const result = await bridge.execute({ kind: 'models', payload: { backend_key: 'dsh:fixture' } })
+  assert.deepEqual(result.models, [{
+    id: 'm', label: 'Model', is_default: true,
+    reasoning_efforts: reasoningEfforts, default_reasoning_effort: 'low',
+  }])
+  await bridge.execute({
+    id: 'effort-switch', kind: 'model', session_id: 's', payload: { model: 'm', reasoning_effort: 'high' },
+  }, { deferPublish: true })
+  assert.equal(flushed, true)
+  assert.equal(next.reasoningEffort, 'high')
+  assert.deepEqual(bridge.extra.get('s')[0].payload, { model: 'm', reasoning_effort: 'high' })
+  assert.equal(bridge.projection({ sessionId: 's' }, agent).reasoning_effort, 'high')
+})
+
 test('blank handoffs stay hidden while explicit mobile creations remain idle across publications', async () => {
   const agents = new Map(), rows = [], publications = []
   let creates = 0, allocations = 0
@@ -769,7 +807,7 @@ test('startup publishes usable metadata and claims commands before bounded cold 
   assert.ok(['a','b','c','d','e'].every(id => records.get(id)?.cold_stamp))
 })
 
-test('legacy cold stamps skip startup replay and take previews from the catalog when available', async () => {
+test('checkpointed sessions fill missing previews without replaying history', async () => {
   const preview = { text: 'last reply', role: 'assistant', ts: 2 }
   const rows = [
     { sessionId: 'legacy', blank: false, updatedAt: 1 },
@@ -778,7 +816,7 @@ test('legacy cold stamps skip startup replay and take previews from the catalog 
     { sessionId: 'unreadable', blank: false, updatedAt: 4 },
     { sessionId: 'maintenance', blank: false, updatedAt: 3 },
   ]
-  const coldStamp = row => createHash('sha256').update(JSON.stringify([row, null, null])).digest('hex').slice(0, 16)
+  const coldStamp = row => createHash('sha256').update(JSON.stringify([2, JSON.stringify([row, null, null])])).digest('hex').slice(0, 16)
   const records = rows.map((row, index) => ({
     id: index + 1, runtime: 'dsh', runtime_session_id: row.sessionId, cold_stamp: coldStamp(row), cold_cursor: 10, status: 'idle',
   }))
@@ -801,7 +839,7 @@ test('legacy cold stamps skip startup replay and take previews from the catalog 
   await bridge.publish({ coldLimit: 1 })
   assert.deepEqual(inspected, [])
   assert.equal(bridge.ids.get('legacy'), 1)
-  assert.equal(bridge.cursors.get('legacy'), 10)
+  assert.equal(bridge.known.get('legacy').cold_cursor, 10)
   assert.equal(published.length, 1)
   assert.deepEqual(published[0].dto.preview, preview)
   assert.equal(published[0].dto.cold_cursor, 10)
@@ -819,7 +857,7 @@ test('legacy cold stamps skip startup replay and take previews from the catalog 
   assert.deepEqual(published.map(entry => entry.session_id), ['projected', 'legacy', 'maintenance'])
   for (const row of rows.slice(2, 4)) {
     assert.equal(bridge.known.get(row.sessionId).cold_stamp, coldStamp(row))
-    assert.equal(bridge.cursors.get(row.sessionId), 10)
+    assert.equal(bridge.known.get(row.sessionId).cold_cursor, 10)
   }
   assert.equal(published.at(-1).dto.cold_cursor, 10)
 })
@@ -973,6 +1011,16 @@ test('loaded live sessions skip redundant publications and incrementally project
   assert.equal(publications.length, 2)
   assert.equal(publications[1].sessions[0].events.length, 1)
   assert.equal(publications[1].sessions[0].events[0].payload.id, 'dsh:live-1:1:0:1')
+  assert.equal(publications[1].sessions[0].dto.dsh_history_replay, undefined)
+
+  // Rewriting a suffix can reuse both the old event count and final sequence.
+  const previous = events[2]
+  events[2] = { ...previous, data: { ...previous.data, message: { content: [{ type: 'text', text: 'rewritten' }] } } }
+  await bridge.publish()
+  const rebuilt = publications[2].sessions[0]
+  assert.equal(rebuilt.dto.dsh_history_replay.start, true)
+  assert.equal(rebuilt.dto.dsh_history_replay.finish, true)
+  assert.deepEqual(rebuilt.events.map(event => event.payload.text), ['hello', 'hi', 'rewritten'])
 })
 
 test('oversized cold sessions are byte-chunked and oversized single events are truncated under the publish limit', async () => {
@@ -1036,11 +1084,13 @@ test('an interrupted history publish leaves no cold checkpoint and a fresh bridg
     let fail = true
     let stored
     const accepted = new Set()
+    const replayChunks = []
     const backend = {
       call: async (path, body) => {
         if (path.split('?')[0].endsWith('/sessions')) return { sessions: stored ? [stored] : [] }
         if (!path.endsWith('/publish')) return {}
         for (const session of body.sessions) {
+          if (session.dto.dsh_history_replay) replayChunks.push(session.dto.dsh_history_replay)
           if (fail && session.events.some(event => event.key === 'log:128')) throw new Error('last chunk failed')
           stored = { ...session.dto, id: 1, runtime: 'dsh', runtime_session_id: sessionId }
           for (const event of session.events) accepted.add(event.key)
@@ -1064,6 +1114,12 @@ test('an interrupted history publish leaves no cold checkpoint and a fresh bridg
     assert.equal(accepted.size, eventCount)
     assert.equal(stored.cold_cursor, 128)
     assert.ok(stored.cold_stamp)
+    assert.deepEqual(replayChunks.map(({ start, finish }) => [start, finish]), [
+      [true, false], [false, true], [true, false], [false, true],
+    ])
+    assert.equal(replayChunks[0].id, replayChunks[1].id)
+    assert.equal(replayChunks[2].id, replayChunks[3].id)
+    assert.notEqual(replayChunks[0].id, replayChunks[2].id)
   }
 })
 

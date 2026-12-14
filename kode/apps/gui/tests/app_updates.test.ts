@@ -14,7 +14,7 @@ const metadata = (rid: number, version: string) => ({ rid, version, currentVersi
 const flush = () => new Promise(resolve => setImmediate(resolve))
 beforeEach(() => {
   storage.clear()
-  updates.set({ beta: false, ignoreVersion: false, currentVersion: '', update: null, phase: 'idle', checked: false, pendingVersion: null, error: '', downloaded: 0, contentLength: null })
+  updates.set({ beta: false, ignoreVersion: false, currentVersion: '', update: null, phase: 'idle', checked: false, unavailable: false, pendingVersion: null, error: '', downloaded: 0, contentLength: null })
 })
 
 test('changing channel discards and closes an obsolete in-flight update', async () => {
@@ -130,4 +130,38 @@ test('signature/download failure leaves an explicit install retry available', as
   await installAppUpdate()
   assert.equal(get(updates).phase, 'installed')
   assert.equal(get(updates).error, '')
+})
+
+test('Electron installs signed updates and leaves portable downloads available for retry', async () => {
+  const calls: string[] = []
+  let manual = true
+  const kodeShell = {
+    async invoke(command: string) {
+      calls.push(command)
+      if (command === 'app.getVersion') return '1.0.0'
+      if (command === 'check_app_update') {
+        return { update: { id: 'release', version: '2.0.0', manual, body: 'Notes' }, pendingVersion: null }
+      }
+    },
+    onChannel: () => () => {},
+    onEvent: () => () => {},
+    filePath: () => '',
+  }
+  window.kodeShell = kodeShell
+  try {
+    await checkForUpdates()
+    assert.equal(get(updates).update?.body, 'Notes')
+    await installAppUpdate()
+    assert.equal(get(updates).phase, 'idle')
+    assert.equal(calls.includes('updates.close'), false)
+    assert.equal(calls.includes('app.relaunch'), false)
+    manual = false
+    await checkForUpdates()
+    await installAppUpdate()
+    assert.equal(get(updates).phase, 'installed')
+    await restartAfterUpdate()
+    assert.deepEqual(calls.slice(-3), ['updates.download', 'updates.close', 'app.relaunch'])
+  } finally {
+    delete window.kodeShell
+  }
 })

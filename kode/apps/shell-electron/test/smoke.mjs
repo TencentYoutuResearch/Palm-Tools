@@ -1,6 +1,6 @@
 /** Real Electron/engine smoke in a disposable profile, no live Kode data. */
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
-import { join, dirname } from 'node:path'
+import { join, dirname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { spawn } from 'node:child_process'
@@ -12,6 +12,13 @@ const dir = await mkdtemp(join(tmpdir(), 'kode-electron-smoke-'))
 const fixture = join(dir, 'fixture')
 const workbench = join(dir, 'workbench-connection.json')
 const actualDsh = process.env.KODE_ELECTRON_SMOKE_DSH === '1'
+// A stuck backend or ConPTY must never hold the CI step open: the harness
+// always terminates with a diagnostic instead of waiting for the job timeout.
+const hardTimeout = setTimeout(() => {
+  console.error('Smoke harness exceeded its hard timeout')
+  process.exit(1)
+}, actualDsh ? 780000 : 180000)
+hardTimeout.unref()
 let child, daemon
 try {
   await mkdir(join(dir, 'empty-bundle'))
@@ -65,13 +72,17 @@ try {
   }
   const packaged = process.env.KODE_ELECTRON_SMOKE_APP
   child = spawn(packaged ?? (process.platform === 'win32' ? join(shell, 'node_modules/electron/dist/electron.exe') : join(shell, 'node_modules/.bin/electron')), packaged ? [] : ['.'], {
-    cwd: shell, env, stdio: ['ignore', 'pipe', 'inherit'],
+    cwd: shell, env, stdio: ['ignore', 'pipe', 'pipe'],
   })
   let output = ''
   child.stdout.on('data', chunk => { output += chunk; process.stdout.write(chunk) })
+  // Do not let the engine or extension backends inherit the CI step's stderr:
+  // on Windows those processes can outlive Electron and hold the step open.
+  child.stderr.on('data', chunk => process.stderr.write(chunk))
   const timeout = setTimeout(() => child.kill('SIGTERM'), actualDsh ? 720000 : 90000)
   const exitCode = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve) })
   clearTimeout(timeout)
+  clearTimeout(hardTimeout)
   assert.equal(exitCode, 0, 'Electron smoke process failed')
   assert.match(output, /KODE_ELECTRON_SMOKE_OK/)
   if (daemon) {
@@ -99,11 +110,20 @@ try {
     const doc = JSON.parse(await readFile(workbench, 'utf8'))
     const url = new URL(doc.url)
     assert.equal(url.hostname, '127.0.0.1')
-    assert.ok(doc.token_file.startsWith(dir + '/'))
+    assert.ok(resolve(doc.token_file).startsWith(resolve(dir) + sep))
     const token = (await readFile(doc.token_file, 'utf8')).trim()
     const response = await fetch(new URL('/api/v1/messaging/node', url), { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(1000) })
     const status = await response.json()
     if (Number.isSafeInteger(status.pid) && status.pid > 1) process.kill(status.pid, 'SIGINT')
   } catch { /* No test service started, or it is already gone. */ }
-  await rm(dir, { recursive: true, force: true })
+  // Windows may still hold the SQLite/extension files briefly after the
+  // workbench service is asked to stop; retry the disposable profile cleanup.
+  for (let attempt = 0; ; attempt++) {
+    try { await rm(dir, { recursive: true, force: true }); break } catch (error) {
+      if (!['EBUSY', 'EPERM'].includes(error.code)) throw error
+      if (attempt >= 10) { console.warn('Smoke profile still locked, leaving it for the OS to clean up:', error.code); break }
+      await new Promise(resolve => setTimeout(resolve, 200))
+    }
+  }
+  if (child) child.stderr?.destroy()
 }

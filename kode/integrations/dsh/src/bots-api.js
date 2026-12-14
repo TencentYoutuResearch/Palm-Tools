@@ -7,9 +7,10 @@ import { markViewInteractive } from './startup-priority.js'
  * as an ordinary dsh session started with the bot's Agent, persona and
  * permission limit, and records it as the bot's main session.
  */
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { join, normalize } from 'node:path'
+import { isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
+import { homedir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { admitHostRequest } from './host-admission.js'
 import { installLocal, installSkillHub, localSkills, removeSkill, repairSkillLinks, skillhub, skillRecord, validSlug } from './bot-skills.js'
@@ -20,22 +21,35 @@ import { readSessionTree, sessionExecution } from './messaging-api.js'
 import { BOT_CONFIG_SYNC_SOURCE, recordBotMainPrompt } from './bot-main-prompt.js'
 import { BackendDocument } from './backend-state.js'
 import { importSavedSession } from './workbench-import.js'
+import { DEFAULT_WORKTREE_ROOT, expandWorktreeRoot } from './worktree-api.js'
 
 const STORES = new WeakMap()
 
 const BOTS = '/api/v1/messaging/workbench/bots'
 const WATCHES = '/api/v1/messaging/workbench/watches'
 const TASKS = '/api/v1/messaging/workbench/bot-tasks'
-const ROSTER_ACTIONS = ['upsert', 'delete', 'set_pinned', 'mark_notifications_read', 'set_root', 'adopt', 'set_quiet_hours']
+const ROSTER_FIELDS = new Map([
+  ['upsert', ['bot']],
+  ['delete', ['id']],
+  ['set_pinned', ['id', 'pinned']],
+  ['mark_notifications_read', ['id']],
+  ['set_root', ['root']],
+  ['adopt', ['session', 'id']],
+  ['set_quiet_hours', ['quiet_hours']],
+])
 // Task board: `task_<action>` is Kode's task action.
 const TASK_ACTIONS = ['task_upsert', 'task_delete', 'task_approve', 'task_reject']
 // 关注 (bot watches): `watch_<action>` is Kode's watch action.
 const WATCH_ACTIONS = ['watch_upsert', 'watch_toggle', 'watch_delete', 'watch_run', 'watch_seen']
 const TEMPLATES = new URL('../assets/bot-templates.json', import.meta.url)
 const BUILDER_SKILL = new URL('../assets/skills/kode-bot-builder/SKILL.md', import.meta.url)
-// Fields the dsh view adds; the roster stores everything else.
-const VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'main_model_mismatch', 'main_workspace_mismatch', 'main_prompt_mismatch', 'workspace', 'home', 'sessions', 'connectors', 'tone', 'tone_note', 'last_active_at', 'last_message_preview', 'notification_unread']
-export const storedBot = bot => Object.fromEntries(Object.entries(bot).filter(([key]) => !VIEW_FIELDS.includes(key)))
+// Fields accepted by the Rust Bot record.
+const BOT_FIELDS = [
+  'id', 'name', 'avatar', 'banner', 'persona', 'tagline', 'skills', 'template',
+  'outbound', 'backend_key', 'model', 'permission_ceiling', 'default_cwd',
+  'workspaces', 'main_session', 'pinned', 'pinned_at', 'policies', 'created_at', 'updated_at',
+]
+export const storedBot = bot => Object.fromEntries(Object.entries(bot).filter(([key]) => BOT_FIELDS.includes(key)))
 let catalog
 function templateCatalog() {
   catalog ??= readFile(TEMPLATES, 'utf8').then(text => JSON.parse(text)).catch(error => { catalog = undefined; throw error })
@@ -69,6 +83,21 @@ export function agentFor(runtime, backendKey) {
  *  watch runs. Each bot sees only its own. */
 function inside(path, folder) { return Boolean(path && folder) && (path === folder || path.startsWith(`${folder.replace(/\/$/, '')}/`)) }
 const sameWorkspace = (a, b) => normalize(a).replace(/\/$/, '') === normalize(b).replace(/\/$/, '')
+
+function partnerWorkspaces(roster, workspaces, worktreeRoot, worktreeParents) {
+  const roots = [DEFAULT_WORKTREE_ROOT, expandWorktreeRoot(worktreeRoot)]
+  const builderPaths = [roster.root, roster.default_root, join(homedir(), '.kode/plugins/bots')]
+    .filter(Boolean).map(root => resolve(root, '.builder'))
+  return workspaces.filter(row => {
+    if (Object.hasOwn(worktreeParents ?? {}, row.id)) return false
+    const path = resolve(row.path)
+    if (builderPaths.includes(path)) return false
+    return !roots.some(root => {
+      const child = relative(root, path)
+      return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep))
+    })
+  })
+}
 
 function sessionAliases(runtime, row) {
   return [
@@ -163,7 +192,7 @@ function promptHash(prompt) {
   return createHash('sha256').update(prompt).digest('hex')
 }
 
-export function botsView(roster, { runtime, sessions, archived, workspaces, runs = [], sessionLinks = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS }) {
+export function botsView(roster, { runtime, sessions, archived, workspaces, worktreeRoot, worktreeParents, runs = [], sessionLinks = [], templates = [], routines = [], connectors = [], connectorCatalog = CONNECTOR_CATALOG, mcpAppCatalog = MCP_APP_CATALOG, connectorEnv = null, voices = {}, tonePresets = TONE_PRESETS }) {
   const rowAliases = row => sessionAliases(runtime, row)
   const rowsById = new Map(sessions.map(row => [row.sessionId, row]))
   const adoptedMap = { ...(roster.adopted ?? {}), ...(roster.adopted_aliases ?? {}) }
@@ -270,7 +299,7 @@ export function botsView(roster, { runtime, sessions, archived, workspaces, runs
     root: roster.root ?? null,
     default_root: roster.default_root ?? null,
     agents: offered(runtime).map(profile => ({ profile_id: profile.id, name: profile.name, type: profile.type, backend_key: runtime.profiles.sharedState?.desktop_ids?.[profile.id] ?? profile.type })),
-    workspaces: workspaces.map(row => ({ id: row.id, title: row.title, path: row.path })),
+    workspaces: partnerWorkspaces(roster, workspaces, worktreeRoot, worktreeParents).map(row => ({ id: row.id, title: row.title, path: row.path })),
     templates,
     routines,
     connector_catalog: connectorCatalog,
@@ -496,6 +525,14 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       ctx.logger?.info?.('[kode-startup] partners %s ms=%d', stage, total)
     })
   }
+  const workspaceFilters = async () => {
+    if (!(ctx.get('workspaceRegistry')?.list()?.length)) return {}
+    const [settings, index] = await Promise.all([
+      backend.call('/api/v1/messaging/integrations?delegation=false').catch(() => null),
+      new BackendDocument(backend, 'session-index').read().catch(() => null),
+    ])
+    return { worktreeRoot: settings?.worktree_root_dir, worktreeParents: index?.worktreeParents }
+  }
   /** The slow, independent reads behind a full roster view. On a cold start
    *  the session directory, watches and connector documents can all be queued
    *  behind the workbench service's startup IO; they are loaded once in the
@@ -524,14 +561,15 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
         step('voices', voiceStore.readAll()),
         step('templates', botTemplates().catch(() => [])),
         step('routines', botRoutines().catch(() => [])),
-    ]).then(([sessionPage, sessionLinks, connectors, connectorEnv, voices, templates, routines]) => {
+      step('workspace-filters', workspaceFilters()),
+    ]).then(([sessionPage, sessionLinks, connectors, connectorEnv, voices, templates, routines, filters]) => {
       if (detailsPending !== pending) return null
       details = {
         sessions: sessionPage?.items ?? [],
         sessionLinks,
         runs: connectors.runs,
         rawConnectors: connectors.rawConnectors,
-        connectorEnv, voices, templates, routines,
+        connectorEnv, voices, templates, routines, filters,
       }
       if (trace) startupTrace('partners details-ready', { total_ms: performance.now() - started, sessions: details.sessions.length })
       return details
@@ -568,6 +606,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       sessionLinks: snapshot.sessionLinks ?? [],
       archived: new Set(registry?.archivedSessionIds ?? []),
       workspaces: registry?.list() ?? [],
+      ...snapshot.filters,
       runs: snapshot.runs ?? [],
       templates: snapshot.templates ?? [],
       routines: snapshot.routines ?? [],
@@ -639,12 +678,12 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const workspace = join(root, '.builder')
     await mkdir(workspace, { recursive: true })
     if (registry && !(await registry.resolveByPath?.(workspace))) await registry.create?.(workspace, '创建伙伴')
-    const viewData = botsView(roster, { runtime, sessions: [], archived: new Set(), workspaces: registry?.list() ?? [] })
+    const viewData = botsView(roster, { runtime, sessions: [], archived: new Set(), workspaces: registry?.list() ?? [], ...await workspaceFilters() })
     const connectorEnv = await connectorsStore.environment().catch(() => null)
     const task = await builderPrompt({
       agents: viewData.agents,
       avatars: await runtime.appearance?.gallery().catch(() => []) ?? [],
-      workspaces: viewData.workspaces.filter(row => row.path !== workspace),
+      workspaces: viewData.workspaces,
       template,
       routines: await botRoutines().catch(() => []),
       connectors: CONNECTOR_CATALOG,
@@ -828,12 +867,32 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       let body = ''
       for await (const chunk of req) { body += chunk; if (body.length > 64 * 1024) return send(res, 413, { error: 'Request too large' }) }
       const input = JSON.parse(body)
-      if (ROSTER_ACTIONS.includes(input?.action)) {
-        if (input.action === 'upsert' && input.bot && typeof input.bot === 'object') {
+      if (input?.action === 'resolve_workspace_path') {
+        const raw = typeof input.path === 'string' ? input.path.trim() : ''
+        const candidate = raw === '~' || raw.startsWith('~/') ? homedir() + raw.slice(1) : raw
+        if (!isAbsolute(candidate) || /[\u0000-\u001f\u007f-\u009f]/.test(candidate)) {
+          return send(res, 400, { error: 'Workspace must be an absolute path' })
+        }
+        const path = await realpath(candidate).catch(() => null)
+        if (!path || !(await stat(path).catch(() => null))?.isDirectory()) {
+          return send(res, 400, { error: 'Workspace directory unavailable' })
+        }
+        return send(res, 200, { path })
+      }
+      const rosterFields = ROSTER_FIELDS.get(input?.action)
+      if (rosterFields) {
+        if (input.action === 'upsert') {
+          if (!input.bot || typeof input.bot !== 'object' || Array.isArray(input.bot)) throw new Error('bot must be an object')
           return send(res, 200, await withBot(input.bot.id, () => saveBot(input)))
         }
+        const change = { action: input.action }
+        for (const field of rosterFields) change[field] = input[field]
+        if (change.quiet_hours && typeof change.quiet_hours === 'object') {
+          const { start, end } = change.quiet_hours
+          change.quiet_hours = { start, end }
+        }
         return send(res, 200, await withBot(input.id, async () => {
-          await backend.call(BOTS, input)
+          await backend.call(BOTS, change)
           if (input.action === 'mark_notifications_read' || input.action === 'set_pinned') {
             return view(undefined, { waitForDetails: false })
           }
@@ -869,6 +928,22 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
           if (!bot) throw new Error('这个伙伴已不存在')
           const sessionId = await mainConfig(bot, roster, { injectPrompt: true, expectedSessionId: input.session_id })
           return { ...await viewAfterWrite(), sessionId }
+        }))
+      }
+      if (input?.action === 'restore_main') {
+        return send(res, 200, await withBot(input.id, async () => {
+          const roster = await backend.call(BOTS)
+          const list = ctx.get('sessionController')?.list({})
+          const [page, sessionLinks] = await Promise.all([list, readSessionTree(ctx, backend, list).catch(() => [])])
+          const sessions = page?.items ?? []
+          const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
+          const { bots } = botsView(roster, { runtime: ctx.get('kodeAgents'), sessions, sessionLinks, archived, workspaces: [] })
+          const bot = bots.find(row => row.id === input.id)
+          if (!sessions.some(row => row.sessionId === input.session && !row.blank) || !bot?.sessions.some(row => row.id === input.session)) {
+            throw new Error('只能选择此伙伴未归档的会话。')
+          }
+          await backend.call(BOTS, { action: 'set_main_session', id: bot.id, session: { runtime: 'dsh', session_id: input.session } })
+          return { ...await viewAfterWrite(), sessionId: input.session }
         }))
       }
       if (input?.action === 'builder') return send(res, 200, await builder(input))

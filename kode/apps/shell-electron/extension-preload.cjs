@@ -17,6 +17,9 @@ contextBridge.exposeInMainWorld('kodeDesktop', {
     request: (action, data = {}) => ipcRenderer.invoke('kode-browser:request', action, data),
     onState: cb => listen('kode-browser:state', cb),
   },
+  revealPath: file => ipcRenderer.invoke('kode-desktop:workspace-file', 'reveal', file),
+  openPath: file => ipcRenderer.invoke('kode-desktop:workspace-file', 'open', file),
+  saveFileAs: file => ipcRenderer.invoke('kode-desktop:workspace-file', 'save', file),
   filePath: file => webUtils.getPathForFile(file),
 })
 

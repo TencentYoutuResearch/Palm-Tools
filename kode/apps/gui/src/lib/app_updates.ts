@@ -17,6 +17,7 @@ export const updates = writable({
   update: null as UpdateHandle | null,
   phase: 'idle' as 'idle' | 'checking' | 'downloading' | 'installing' | 'installed',
   checked: false,
+  unavailable: false,
   pendingVersion: null as string | null,
   error: '',
   downloaded: 0,
@@ -37,12 +38,12 @@ export async function checkForUpdates(): Promise<void> {
     const currentVersion = await getVersion()
     if (request !== generation) return
     updates.update(s => ({ ...s, currentVersion }))
-    const result = await invoke<{ update: Metadata | null; pendingVersion: string | null }>(
+    const result = await invoke<{ update: Metadata | null; pendingVersion: string | null; unavailable?: boolean }>(
       'check_app_update', { beta: state.beta, ignoreVersion: state.ignoreVersion },
     )
     const update = result.update ? createUpdate(result.update) : null
     if (request !== generation) { close(update); return }
-    updates.update(s => ({ ...s, update, pendingVersion: result.pendingVersion, checked: true, phase: 'idle' }))
+    updates.update(s => ({ ...s, update, pendingVersion: result.pendingVersion, checked: true, unavailable: result.unavailable ?? false, phase: 'idle' }))
   } catch (error) {
     if (request === generation) updates.update(s => ({ ...s, phase: 'idle', error: String(error) }))
   }
@@ -78,7 +79,8 @@ export async function installAppUpdate(): Promise<void> {
       else if (event.event === 'Progress') updates.update(s => ({ ...s, downloaded: s.downloaded + event.data.chunkLength }))
       else if (event.event === 'Finished') updates.update(s => ({ ...s, phase: 'installing' }))
     }, { timeout: 120_000 })
-    updates.update(s => ({ ...s, phase: 'installed' }))
+    updates.update(s => ({ ...s, phase: update.manual ? 'idle' : 'installed' }))
+    if (update.manual) return
     close(update)
   } catch (error) {
     updates.update(s => ({ ...s, phase: 'idle', error: String(error) }))

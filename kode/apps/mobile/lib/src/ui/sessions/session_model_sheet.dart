@@ -1,14 +1,21 @@
 import 'package:flutter/material.dart';
-import '../../protocol/session_setup.dart';
 
-/// Select a desktop-discovered model without changing or discarding the draft.
+import '../../protocol/session_setup.dart';
+import 'model_option_tile.dart';
+import 'reasoning_effort_picker.dart';
+
+typedef SessionModelSelection = ({String model, String? reasoningEffort});
+
+/// Choose a model and its reasoning effort without changing the draft.
 class SessionModelSheet extends StatefulWidget {
   const SessionModelSheet({
     super.key,
     required this.currentModel,
+    this.currentReasoningEffort,
     required this.load,
   });
   final String currentModel;
+  final String? currentReasoningEffort;
   final Future<ModelCatalogue> Function() load;
 
   @override
@@ -17,40 +24,48 @@ class SessionModelSheet extends StatefulWidget {
 
 class _SessionModelSheetState extends State<SessionModelSheet> {
   late Future<ModelCatalogue> _models = widget.load();
+  ModelOption? _selected;
+  String? _effort;
 
   @override
   Widget build(BuildContext context) => SafeArea(
-    child: SizedBox(
-      height: MediaQuery.sizeOf(context).height * .6,
+    child: ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * .82,
+      ),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           ListTile(
-            title: const Text('Switch model'),
-            subtitle: const Text(
-              'Continue this conversation with another model',
-            ),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+            title: Text('Model', style: Theme.of(context).textTheme.titleLarge),
             trailing: IconButton(
               tooltip: 'Close',
               onPressed: () => Navigator.pop(context),
               icon: const Icon(Icons.close),
             ),
           ),
-          Expanded(
+          Flexible(
             child: FutureBuilder<ModelCatalogue>(
               future: _models,
               builder: (context, snapshot) {
                 if (snapshot.connectionState != ConnectionState.done) {
-                  return const Center(child: CircularProgressIndicator());
+                  return const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: CircularProgressIndicator(),
+                  );
                 }
                 if (snapshot.hasError) {
                   return Center(
+                    heightFactor: 1,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         const Text('Could not load models from the desktop.'),
                         TextButton(
-                          onPressed: () =>
-                              setState(() { _models = widget.load(); }),
+                          onPressed: () => setState(() {
+                            _models = widget.load();
+                          }),
                           child: const Text('Retry'),
                         ),
                       ],
@@ -59,29 +74,91 @@ class _SessionModelSheetState extends State<SessionModelSheet> {
                 }
                 final catalogue = snapshot.requireData;
                 if (catalogue.models.isEmpty) {
-                  return const Center(
+                  return const Padding(
+                    padding: EdgeInsets.all(16),
                     child: Text('No models available from this backend.'),
                   );
                 }
-                return ListView(
+                final selected =
+                    _selected ??
+                    catalogue.models
+                        .where((model) => model.id == widget.currentModel)
+                        .firstOrNull;
+                final effort = _selected == null
+                    ? selected?.resolveEffort(widget.currentReasoningEffort)
+                    : _effort;
+                final colors = Theme.of(context).colorScheme;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (catalogue.warning != null)
+                    Flexible(
+                      child: ListView(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                        children: [
+                          if (catalogue.warning != null)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Text(catalogue.warning!),
+                            ),
+                          for (final model in catalogue.models)
+                            ModelOptionTile(
+                              label: model.label,
+                              id: model.id,
+                              selected: model.id == selected?.id,
+                              onTap: () => setState(() {
+                                _selected = model;
+                                _effort = model.resolveEffort(effort);
+                              }),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (selected != null &&
+                        selected.reasoningEfforts.isNotEmpty) ...[
+                      Divider(
+                        height: 1,
+                        indent: 16,
+                        endIndent: 16,
+                        color: colors.onSurface.withValues(alpha: .08),
+                      ),
                       Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Text(catalogue.warning!),
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                        child: ReasoningEffortPicker(
+                          model: selected,
+                          value: effort,
+                          onChanged: (value) => setState(() {
+                            _selected = selected;
+                            _effort = value;
+                          }),
+                        ),
                       ),
-                    for (final model in catalogue.models)
-                      ListTile(
-                        title: Text(model.label),
-                        subtitle: model.label == model.id
-                            ? null
-                            : Text(model.id),
-                        selected: model.id == widget.currentModel,
-                        trailing: model.id == widget.currentModel
-                            ? const Icon(Icons.check)
-                            : null,
-                        onTap: () => Navigator.pop(context, model.id),
+                    ],
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                      child: SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: FilledButton(
+                          style: FilledButton.styleFrom(
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          onPressed:
+                              selected == null ||
+                                  selected.id == widget.currentModel &&
+                                      effort == widget.currentReasoningEffort
+                              ? null
+                              : () => Navigator.pop<SessionModelSelection>(
+                                  context,
+                                  (model: selected.id, reasoningEffort: effort),
+                                ),
+                          child: const Text('Apply'),
+                        ),
                       ),
+                    ),
                   ],
                 );
               },

@@ -70,7 +70,7 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   scope.useEffect = fn => effects.push(fn)
   vm.runInNewContext(between('  const BOTS_COLLAPSED_KEY', '  function botBannerStyle('), scope)
   const openSession = () => {}
-  const render = () => scope.BotsNavTrailing({ wide: true, openSession })
+  const render = () => scope.LocalBotsNavTrailing({ wide: true, openSession })
   render()
   const cleanup = effects.at(-1)()
   assert.equal(expanded, 'true')
@@ -100,14 +100,14 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   assert.equal(expanded, null)
   assert.equal(mounted, null)
 
-  const rail = scope.BotsNavTrailing({ wide: false })
+  const rail = scope.LocalBotsNavTrailing({ wide: false })
   assert.equal(effects.at(-1)(), undefined)
   assert.equal(mounted, null)
   assert.equal(rail?.props?.className, 'kode-bot-badge')
   assert.equal(text(rail), '2')
   storage.set('kode.dsh.botsCollapsed', '0')
   vm.runInNewContext('setBotsCollapsed(false)', scope)
-  const railExpandedList = scope.BotsNavTrailing({ wide: false })
+  const railExpandedList = scope.LocalBotsNavTrailing({ wide: false })
   assert.equal(railExpandedList?.props?.className, 'kode-bot-badge')
   assert.match(source, /\[data-sidebar-toggle\] \.kode-sidebar-brand-mark\{width:28px!important;height:28px!important;/)
   assert.match(source, /\[class\*="root"\]\[class\*="collapsed"\]:has\(\[data-sidebar-toggle\]\) \[class\*="panelEntry"\] \[class\*="panelRow"\]\{padding:0\}/)
@@ -136,6 +136,7 @@ test('partner sidebar rows hide sub-sessions and badge only unread partner notif
   const statuses = new Map([['sub', { completionUnread: true }], ['w1', { completionUnread: true, running: true }]])
   const render = row => scope.BotsNest({ data: { bots: [row] }, watches: { unseen: { b1: 4 } }, statuses, openSession: id => opened.push(id) })
   const quiet = render(bot)
+  assert.doesNotMatch(source, /SidebarChildSessions|kode-sidebar-child-sessions/)
   assert.equal(nodes(quiet).some(node => node.props?.className?.includes?.('kode-bot-session')), false)
   assert.equal(nodes(quiet).some(node => node.props?.className === 'kode-bot-badge'), false, 'watch activity and completed child sessions stay quiet')
   const unread = nodes(render({ ...bot, notification_unread: 3 }))
@@ -264,4 +265,55 @@ test('bot settings replace the 伙伴 page instead of opening a narrow dialog', 
   assert.match(source, /@container \(max-width:820px\)\{[^@]*\.kode-bot-settings-nav\{flex-direction:row/)
   assert.match(source, /@container \(max-width:600px\)\{[^@]*\.kode-bot-pane-columns\{grid-template-columns:minmax\(0,1fr\)/)
   assert.doesNotMatch(source, /@media \(max-width:640px\)\{\.kode-bot-settings/, 'window width must not decide the settings layout')
+})
+
+test('switching from run settings to skills clears a save error', async () => {
+  const state = []
+  let cursor = 0
+  let pendingSave
+  const scope = {
+    h, kodeT, useEffect() {},
+    useState(initial) {
+      const index = cursor++
+      if (!(index in state)) state[index] = typeof initial === 'function' ? initial() : initial
+      return [state[index], value => { state[index] = value }]
+    },
+    useRef(initial) {
+      const index = cursor++
+      return state[index] ??= { current: initial }
+    },
+    useWatches: () => ({}),
+    botsCall: () => pendingSave,
+    storedBotFields: bot => bot,
+    Button: 'Button', SelectField: 'SelectField', BotModelPicker: 'BotModelPicker',
+    BotWorkspacePicker: 'BotWorkspacePicker', BotSkillsPanel: 'BotSkillsPanel',
+    BotAvatar: 'BotAvatar', Failure: 'Failure', BOT_CEILINGS: [],
+  }
+  vm.runInNewContext(between('  const BOT_OUTBOUND', '  // Where bots without'), scope)
+  const props = {
+    bot: { id: 'b1', name: '伙伴', backend_key: 'claude', main_agent_mismatch: true },
+    data: { agents: [], workspaces: [] }, initialTab: 'run',
+  }
+  const render = () => { cursor = 0; return nodes(scope.BotSettingsPage(props)) }
+  const error = 'Could not synchronize the main conversation'
+  const save = () => render().find(node => node.type === 'Button' && text(node) === '同步到原对话').props.onClick()
+  const select = label => render().find(node => node.type === 'button' && text(node) === label).props.onClick()
+  const failure = () => render().find(node => node.type === 'Failure').props.text
+
+  pendingSave = Promise.reject(new Error(error))
+  save()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(failure(), error)
+  select('技能与高级')
+  assert.ok(render().some(node => node.type === 'BotSkillsPanel'))
+  assert.equal(failure(), '')
+
+  select('运行与权限')
+  let rejectSave
+  pendingSave = new Promise((resolve, reject) => { rejectSave = reject })
+  save()
+  select('技能与高级')
+  rejectSave(new Error(error))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(failure(), '')
 })

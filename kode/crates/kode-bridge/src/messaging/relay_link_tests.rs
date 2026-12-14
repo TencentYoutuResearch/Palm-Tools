@@ -465,25 +465,34 @@ async fn cloud_session_events_stream_through_the_relay_viewer_socket() {
         )
     })
     .await;
-    // The relay's cloud id for local session 7, read like any viewer would.
+    // The device route can appear before the relay processes its session snapshot.
     let http = reqwest::Client::new();
-    let listed: Value = http
-        .get(format!("{relay}/api/v1/sessions"))
-        .bearer_auth(ALICE)
-        .header("X-Kode-Device", "dev-r")
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let cloud_id = listed["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["title"] == "s7")
-        .and_then(|s| s["id"].as_i64())
-        .expect("cloud id for s7");
+    let cloud_id = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let listed: Value = http
+                .get(format!("{relay}/api/v1/sessions"))
+                .bearer_auth(ALICE)
+                .header("X-Kode-Device", "dev-r")
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if let Some(id) = listed["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["title"] == "s7")
+                .and_then(|s| s["id"].as_i64())
+            {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("cloud id for s7");
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let bridge = format!("http://{}", listener.local_addr().unwrap());

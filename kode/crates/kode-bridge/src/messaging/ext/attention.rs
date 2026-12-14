@@ -4,8 +4,11 @@ use super::store::BotNotification;
 use crate::messaging::{bots, Hub};
 use anyhow::Result;
 use chrono::{Local, Timelike};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
+
+const HELD: &str = "held_notifications";
+const MAX_HELD_REPORTS: usize = 30;
 
 fn quiet_now(roster: &bots::Roster) -> bool {
     let now = Local::now();
@@ -20,6 +23,30 @@ fn publish_count(hub: &Hub, bot: &str, count: u64) {
     hub.ext.ui.send(json!({
         "type":"bot-notifications-updated", "extension":"kode", "bot":bot, "notification_unread":count,
     }));
+}
+
+/// Main-conversation turn reports can alert the desktop but never accrue unread.
+pub fn notify_report(hub: &Hub, bot: &str, body: &str, session: u64) {
+    let _gate = hub.ext.notification_gate.lock();
+    let Ok((_, roster)) = bots::roster(hub) else { return };
+    let Some(profile) = roster.bots.iter().find(|entry| entry.id == bot) else { return };
+    let agents = hub.store.document("agents").unwrap_or_default();
+    let agent_type = bots::agent_type(&agents["value"], &profile.backend_key);
+    let note = json!({
+        "type":"notify", "extension":"kode", "title":profile.name,
+        "body":body.chars().take(500).collect::<String>(), "severity":"success", "panel":null,
+        "bot":bot, "bot_id":bot, "bot_name":profile.name, "avatar":profile.avatar,
+        "bot_agent_type":agent_type, "session_id":session, "desktop_only":true,
+    });
+    if quiet_now(&roster) {
+        let mut held = hub.ext.store.state(HELD).ok().flatten().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        held.push(note);
+        let excess = held.len().saturating_sub(MAX_HELD_REPORTS);
+        held.drain(..excess);
+        let _ = hub.ext.store.set_state(HELD, &Value::Array(held));
+        return;
+    }
+    hub.ext.ui.send(note);
 }
 
 pub(in crate::messaging) fn unread(hub: &Hub) -> Result<BTreeMap<String, u64>> {
@@ -99,6 +126,17 @@ fn release(hub: &Hub) -> Result<()> {
             "title":format!("免打扰期间伙伴有 {} 条消息", held.total),
             "body":format!("{}{more}", lines.join("\n")), "severity":if held.warning { "warning" } else { "info" },
             "session_id":target.main_session.as_ref().map(|main| &main.session_id),
+        }));
+    }
+    // Reports are not part of the durable unread digest.
+    if let Some(Value::Array(held)) = hub.ext.store.state(HELD)?.filter(|v| v.as_array().is_some_and(|rows| !rows.is_empty())) {
+        hub.ext.store.set_state(HELD, &json!([]))?;
+        let severity = if held.iter().any(|note| note["severity"] != "success") { "warning" } else { "info" };
+        let lines: Vec<_> = held.iter().take(8).map(|note| format!("• {}", note["title"].as_str().unwrap_or_default())).collect();
+        let more = if held.len() > 8 { format!("\n……另有 {} 条", held.len() - 8) } else { String::new() };
+        hub.ext.ui.send(json!({
+            "type":"notify", "extension":"kode", "title":format!("免打扰期间伙伴有 {} 条消息", held.len()),
+            "body":format!("{}{more}", lines.join("\n")), "severity":severity, "panel":null, "bot":null, "session_id":null,
         }));
     }
     Ok(())
