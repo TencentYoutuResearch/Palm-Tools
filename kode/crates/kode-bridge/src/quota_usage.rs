@@ -1,4 +1,5 @@
 //! Read-only subscription quota probes. Never expose raw provider responses.
+use crate::cursor_auth;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -56,7 +57,7 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 fn reset(v: &Value) -> Option<i64> {
-    if let Some(n) = v.as_i64() {
+    if let Some(n) = v.as_i64().or_else(|| v.as_str()?.parse::<i64>().ok()) {
         return Some(if n < 100_000_000_000 {
             n.saturating_mul(1000)
         } else {
@@ -612,6 +613,133 @@ async fn oauth_probe(backend: &str, home: PathBuf) -> Option<BackendQuota> {
         _ => None,
     }
 }
+fn cursor_present(
+    home: Option<&Path>,
+    config_path: Option<&Path>,
+    installed: bool,
+    has_env: bool,
+) -> bool {
+    if installed || has_env || home.is_some_and(|dir| dir.join(".cursor").is_dir()) {
+        return true;
+    }
+    // Config::load() merges the built-in cursor preset even on uninstalled hosts.
+    // Only count an explicit entry; GUI auto-detection persists misses as disabled.
+    config_path
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .is_some_and(|doc| {
+            doc.get("backends")
+                .and_then(|b| b.get("cursor"))
+                .and_then(toml_edit::Item::as_table_like)
+                .is_some_and(|c| c.get("enabled").and_then(toml_edit::Item::as_bool) != Some(false))
+        })
+}
+
+fn cursor_parse(usage: &Value, plan: &Value) -> Option<BackendQuota> {
+    let mut q = quota("cursor", "oauth_api");
+    let info = &plan["planInfo"];
+    q.plan = string(&info["planName"]);
+    let end = reset(&usage["billingCycleEnd"]).or_else(|| reset(&info["billingCycleEnd"]));
+    let start = reset(&usage["billingCycleStart"]).or_else(|| reset(&info["billingCycleStart"]));
+    let minutes = end
+        .zip(start)
+        .map(|(end, start)| end.saturating_sub(start) / 60_000)
+        .filter(|&minutes| minutes > 0)
+        .unwrap_or(43_200) as u64;
+
+    // Protobuf JSON may encode integer amounts (cents) as strings.
+    let number = |v: &Value| {
+        v.as_f64()
+            .or_else(|| v.as_str()?.parse::<f64>().ok())
+            .filter(|n| n.is_finite())
+    };
+    let p = &usage["planUsage"];
+    let included = number(&p["totalPercentUsed"]).or_else(|| {
+        let limit = number(&p["limit"]).filter(|&n| n > 0.)?;
+        Some(number(&p["includedSpend"])? / limit * 100.)
+    });
+    for (id, label, percent) in [
+        ("included", "Included", included),
+        ("auto", "Auto", number(&p["autoPercentUsed"])),
+        ("api", "API", number(&p["apiPercentUsed"])),
+    ] {
+        if let Some(used) = percent.filter(|n| n.is_finite()) {
+            q.windows.push(window(
+                id.into(),
+                label.into(),
+                None,
+                used,
+                Some(minutes),
+                end,
+            ));
+        }
+    }
+    let spend = &usage["spendLimitUsage"];
+    if number(&spend["individualLimit"]).is_some_and(|n| n > 0.) {
+        q.credits = number(&spend["individualRemaining"]).map(|remaining| QuotaCredits {
+            unlimited: false,
+            balance: Some(format!("${:.0}", remaining / 100.)),
+            used: None,
+            limit: None,
+        });
+    }
+    (!q.windows.is_empty() || q.credits.is_some()).then_some(q)
+}
+
+async fn cursor_dashboard(request: reqwest::RequestBuilder) -> reqwest::Result<Value> {
+    let response = request.send().await?.error_for_status()?;
+    if !response.status().is_success() {
+        return Ok(Value::Null);
+    }
+    response.json().await
+}
+
+async fn cursor_fetch(
+    client: &reqwest::Client,
+    origin: &str,
+    credential: &cursor_auth::Credential,
+) -> reqwest::Result<Option<BackendQuota>> {
+    let Some(token) = cursor_auth::resolve_cursor_access_token(client, origin, credential).await?
+    else {
+        return Ok(None);
+    };
+    let request = |method: &str| {
+        client
+            .post(format!("{origin}/aiserver.v1.DashboardService/{method}"))
+            .bearer_auth(&token)
+            .header("Connect-Protocol-Version", "1")
+            .json(&json!({}))
+    };
+    let usage = cursor_dashboard(request("GetCurrentPeriodUsage"));
+    let plan = async {
+        // Keep optional plan metadata from blocking usage; still honor server backoff.
+        cursor_dashboard(request("GetPlanInfo").timeout(Duration::from_secs(2)))
+            .await
+            .or_else(|err| match err.status() {
+                Some(reqwest::StatusCode::TOO_MANY_REQUESTS) => Err(err),
+                _ => Ok(Value::Null),
+            })
+    };
+    let (usage, plan) = tokio::try_join!(usage, plan)?;
+    Ok(cursor_parse(&usage, &plan))
+}
+
+async fn cursor_probe(origin: &str, credential: cursor_auth::Credential) -> Option<BackendQuota> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    match cursor_fetch(&client, origin, &credential).await {
+        Ok(q) => q,
+        Err(err) if err.status() == Some(reqwest::StatusCode::TOO_MANY_REQUESTS) => {
+            let mut q = quota("cursor", "oauth_api");
+            q.status = "rate_limited".into();
+            Some(q)
+        }
+        Err(_) => None,
+    }
+}
+
 struct Cache {
     at: Instant,
     snapshot: BackendQuotaSnapshot,
@@ -688,6 +816,27 @@ pub async fn collect(force: bool) -> BackendQuotaSnapshot {
                 (backend, result)
             });
         }
+    }
+    if !backoff.contains_key("cursor")
+        && cursor_present(
+            dirs::home_dir().as_deref(),
+            kode_core::config::Config::path().as_deref(),
+            executable("cursor-agent").is_some()
+                || executable("cursor").is_some()
+                || (cfg!(target_os = "macos") && Path::new("/Applications/Cursor.app").exists()),
+            cursor_auth::env_credential().is_some(),
+        )
+    {
+        jobs.spawn(async {
+            let result = tokio::time::timeout(Duration::from_secs(6), async {
+                let credential = cursor_auth::load_credentials().await?;
+                cursor_probe(cursor_auth::ORIGIN, credential).await
+            })
+            .await
+            .ok()
+            .flatten();
+            ("cursor", result)
+        });
     }
     if let Some(path) = std::env::var_os("ANTIGRAVITY_CLI_PATH")
         .map(PathBuf::from)
@@ -771,6 +920,146 @@ pub async fn collect(force: bool) -> BackendQuotaSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_skips_hosts_with_only_the_builtin_preset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let present = || cursor_present(Some(dir.path()), Some(&path), false, false);
+        assert!(!present());
+        std::fs::write(&path, "[backends.other]\ncommand = 'other'").unwrap();
+        assert!(!present());
+        std::fs::write(
+            &path,
+            "[backends.cursor]\ncommand = 'cursor-agent'\nenabled = false",
+        )
+        .unwrap();
+        assert!(!present());
+        std::fs::write(&path, "[backends.cursor]\ncommand = 'custom'").unwrap();
+        assert!(present());
+        assert!(cursor_present(None, None, true, false));
+        assert!(cursor_present(None, None, false, true));
+        std::fs::create_dir(dir.path().join(".cursor")).unwrap();
+        assert!(cursor_present(Some(dir.path()), None, false, false));
+    }
+
+    #[test]
+    fn cursor_team_buckets_share_the_billing_cycle() {
+        assert_eq!(reset(&json!("1798646795")), Some(1_798_646_795_000));
+        let usage = json!({
+            "billingCycleStart": "1795968395000",
+            "billingCycleEnd": "1798646795000",
+            "planUsage": {
+                "totalPercentUsed": 42.5, "includedSpend": 1, "limit": 10,
+                "autoPercentUsed": 0, "apiPercentUsed": 115
+            },
+            "spendLimitUsage": {"individualLimit": "8000", "individualRemaining": "4280"}
+        });
+        let plan = json!({"planInfo":{"planName":"Team","billingCycleEnd":"1800000000000"}});
+        let q = cursor_parse(&usage, &plan).unwrap();
+        assert_eq!(q.backend, "cursor");
+        assert_eq!(q.source, "local");
+        assert_eq!(q.method, "oauth_api");
+        assert_eq!(q.plan.as_deref(), Some("Team"));
+        assert_eq!(q.windows.len(), 3);
+        for (w, expected) in q.windows.iter().zip([
+            ("included", "Included", 42.5, 57.5),
+            ("auto", "Auto", 0., 100.),
+            ("api", "API", 115., 0.),
+        ]) {
+            assert_eq!((w.id.as_str(), w.label.as_str()), (expected.0, expected.1));
+            assert_eq!(w.used_percent, expected.2);
+            assert_eq!(w.remaining_percent, expected.3);
+            assert_eq!(w.resets_at_ms, Some(1_798_646_795_000));
+            assert_eq!(w.window_minutes, Some(44_640));
+        }
+        let credits = q.credits.unwrap();
+        assert_eq!(credits.balance.as_deref(), Some("$43"));
+        assert_eq!((credits.used, credits.limit), (None, None));
+    }
+
+    #[test]
+    fn cursor_falls_back_to_spend_and_plan_end_without_fabricating_usage() {
+        let usage = json!({"planUsage":{"includedSpend":"250","limit":"1000"}});
+        let plan = json!({"planInfo":{"billingCycleEnd":"1798646795000"}});
+        let q = cursor_parse(&usage, &plan).unwrap();
+        assert_eq!(q.windows.len(), 1);
+        assert_eq!(q.windows[0].remaining_percent, 75.);
+        assert_eq!(q.windows[0].resets_at_ms, Some(1_798_646_795_000));
+        assert_eq!(q.windows[0].window_minutes, Some(43_200));
+        let zero = json!({"planUsage":{"includedSpend":1,"limit":0}});
+        assert!(cursor_parse(&zero, &plan).is_none());
+        let mut empty = json!({"planUsage":null,"spendLimitUsage":{"individualLimit":0,"individualRemaining":0}});
+        assert!(cursor_parse(&empty, &plan).is_none());
+        empty["spendLimitUsage"]["individualLimit"] = json!(100);
+        let q = cursor_parse(&empty, &plan).unwrap();
+        assert!(q.windows.is_empty());
+        assert_eq!(q.credits.unwrap().balance.as_deref(), Some("$0"));
+    }
+
+    #[tokio::test]
+    async fn cursor_probe_exchanges_key_and_handles_optional_plan_and_429() {
+        use axum::{http::HeaderMap, http::StatusCode, routing::post, Json, Router};
+        use cursor_auth::Credential;
+
+        let app = Router::new()
+            .route(
+                "/auth/exchange_user_api_key",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(body, json!({}));
+                    if headers["authorization"] == "Bearer limited-key" {
+                        return Err(StatusCode::TOO_MANY_REQUESTS);
+                    }
+                    assert_eq!(headers["authorization"], "Bearer fixture-key");
+                    Ok(Json(json!({"accessToken":"fixture-token"})))
+                }),
+            )
+            .route(
+                "/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(headers["connect-protocol-version"], "1");
+                    assert_eq!(body, json!({}));
+                    if headers["authorization"] == "Bearer limited" {
+                        return Err(StatusCode::TOO_MANY_REQUESTS);
+                    }
+                    Ok(Json(json!({"planUsage":{"totalPercentUsed":42}})))
+                }),
+            )
+            .route(
+                "/aiserver.v1.DashboardService/GetPlanInfo",
+                post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                    assert_eq!(headers["connect-protocol-version"], "1");
+                    assert_eq!(body, json!({}));
+                    match headers["authorization"].to_str().unwrap() {
+                        "Bearer fixture-token" => Ok(Json(json!({"planInfo":{"planName":"Pro"}}))),
+                        "Bearer limited-plan" => Err(StatusCode::TOO_MANY_REQUESTS),
+                        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let key = Credential::ApiKey("fixture-key".into());
+        let q = cursor_probe(&origin, key).await.unwrap();
+        assert_eq!(q.plan.as_deref(), Some("Pro"));
+        assert_eq!(q.windows[0].remaining_percent, 58.);
+        let token = Credential::AccessToken("no-plan".into());
+        let q = cursor_probe(&origin, token).await.unwrap();
+        assert!(q.plan.is_none());
+        assert_eq!(q.windows[0].remaining_percent, 58.);
+        for credential in [
+            Credential::AccessToken("limited".into()),
+            Credential::AccessToken("limited-plan".into()),
+            Credential::ApiKey("limited-key".into()),
+        ] {
+            let limited = cursor_probe(&origin, credential).await.unwrap();
+            assert_eq!(limited.status, "rate_limited");
+            assert!(limited.windows.is_empty());
+        }
+        server.abort();
+    }
+
     #[test]
     fn codex_quota_does_not_inherit_the_tcodex_account() {
         let home = tempfile::tempdir().unwrap();
