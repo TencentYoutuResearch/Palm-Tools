@@ -62,6 +62,11 @@ test('new helper cannot escalate a read-only caller',async()=>{
   await assert.rejects(h.create({title:'helper',task:'inspect',idempotency_key:'deny',permission:'danger-full-access'},source),/cannot escalate/)
   assert.equal(h.starts(),0)
 })
+test('danger-full-access caller grants danger-full-access to created child sessions',async()=>{
+  const h=fixture(), source={id:'boss',session:{header:{}},ctx:{get:name=>name==='sandboxPolicy'?{resolve:()=>({mode:'danger-full-access'})}:undefined}}
+  const result=await h.create({title:'helper',task:'fix',idempotency_key:'grant-full'},source)
+  assert.equal(result.status,'ready');assert.deepEqual(h.permissions,['danger-full-access'])
+})
 test('model-created helper waits for its durable peer assignment and inherits read-only policy',async()=>{
   const h=fixture(), source={id:'reader',session:{header:{}},ctx:{get:name=>name==='sandboxPolicy'?{resolve:()=>({mode:'read-only'})}:undefined}}
   const result=await h.create({title:'helper',task:'inspect',idempotency_key:'delegate'},source)

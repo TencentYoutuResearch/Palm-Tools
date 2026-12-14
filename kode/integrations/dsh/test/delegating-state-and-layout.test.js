@@ -493,6 +493,8 @@ test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background p
       return state[idx] ??= { current: initial }
     },
     useWatches: () => ({}),
+    useAvatarLibrary: () => ({ avatars: [], loaded: true }),
+    botBannerStyle: (_lib, bot) => (bot?.banner === 'preset:aurora' ? { kind: 'gradient', css: 'linear-gradient(120deg, #111, #222)' } : null),
     botsCall: async () => ({}),
     storedBotFields: bot => bot,
     normalizeBotSettingsTab: tab => tab,
@@ -508,21 +510,45 @@ test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background p
     state.length = 0
     cursor = 0
     const root = scope.BotSettingsPage({
-      bot: { id: 'b1', name: '小奏', backend_key: 'claude' },
+      bot: { id: 'b1', name: '小奏', backend_key: 'claude', banner: 'preset:aurora' },
       data: { agents: [], workspaces: [], tone_presets: [] },
       initialTab: tab,
     })
     assert.equal(root.props.className, 'kode-settings-page kode-agent-settings kode-bot-settings', `tab ${tab} uses unified width class`)
+    const header = root.children[0]
+    assert.match(header.props.className, /\bhas-banner\b.*\bis-gradient\b/, 'topbar renders partner banner directly')
+    assert.ok(header.props.style?.['--kode-bot-banner-bg'], 'topbar receives banner css variable')
   }
 
-  // 2. Background preview removes outer 16/9 height bloat and caps frame + media at min(240px, 28vh).
+  // 2. Background preview keeps full natural aspect height without 16/9 crop or 240px clamp.
   assert.doesNotMatch(styles, /\.kode-bot-appearance-inline \.kode-avatar-preview\{aspect-ratio:16\/9\}/)
-  assert.match(styles, /\.kode-avatar-preview\[data-has-background=true\]\{display:block;min-height:0;max-height:min\(240px,28vh\)\}/)
-  assert.match(styles, /\.kode-bot-appearance-inline \.kode-avatar-preview\[data-has-background=true\]\{aspect-ratio:auto;max-height:min\(240px,28vh\)\}/)
-  assert.match(styles, /\.kode-bot-appearance-inline \.kode-avatar-preview\[data-has-background=true\]>img,\.kode-bot-appearance-inline \.kode-avatar-preview\[data-has-background=true\]>video\{width:100%;height:100%;max-height:min\(240px,28vh\);object-fit:cover\}/)
+  assert.doesNotMatch(styles, /\.kode-avatar-preview[^}]*max-height:min\(240px,28vh\)/)
+  assert.doesNotMatch(styles, /\.kode-avatar-preview>img,\.kode-avatar-preview>video\{[^}]*max-height:min\(240px,28vh\)/)
+  assert.match(styles, /\.kode-avatar-preview\[data-has-background=true\]\{display:block;min-height:0\}/)
+  assert.match(styles, /\.kode-avatar-preview>img,\.kode-avatar-preview>video\{display:block;width:100%;height:auto;object-fit:contain\}/)
+  assert.match(styles, /\.kode-bot-appearance-inline \.kode-avatar-preview\[data-has-background=true\]>img,\.kode-bot-appearance-inline \.kode-avatar-preview\[data-has-background=true\]>video\{width:100%;height:auto;object-fit:contain\}/)
 
-  // 3. Topbar uses frosted rounded card styling instead of harsh 90% opaque bg-base square block.
+  // 3. Topbar uses frosted rounded card styling with direct banner support, and composer is hidden in partner settings.
   assert.doesNotMatch(styles, /\.kode-bot-settings-topbar\{[^}]*margin:0 -8px/)
   assert.doesNotMatch(styles, /\.kode-bot-settings-topbar\{[^}]*--dsw-alias-bg-base\) 90%/)
   assert.match(styles, /\.kode-bot-settings-topbar\{[^}]*border-radius:12px;[^}]*background:color-mix\(in srgb,var\(--dsw-alias-bg-module-platform\) 58%,transparent\);backdrop-filter:blur\(12px\)/)
+  assert.match(styles, /\[data-conversation-scroll\]:has\(\.kode-bot-settings-view\)>\[data-composer-seat\]\{display:none\}/)
+  assert.doesNotMatch(between('  function BotBannerCard(', '  function BotSettingsPage('), /kode-bot-nameplate-preview-wrap/, 'redundant banner preview sample card removed')
+
+  // 4. Sidebar partners and hidden-workspace bar align with native DSH compact scale.
+  assert.match(styles, /\.kode-bot-item\{min-height:36px;/)
+  assert.match(styles, /\.kode-bot-row \.kode-bot-avatar\{width:22px;height:22px;font-size:10px\}/)
+  assert.match(styles, /\.kode-bots-header-button\{[^}]*width:28px;height:28px;/)
+  assert.match(styles, /\.kode-ws-hidden-bar\{[^}]*height:var\(--workspace-toolbar-height,36px\);[^}]*font-size:14px;/)
+
+  // 5. Systemic overflow containment for Menu/SelectField, BranchPicker, SettingsTag, watch-grid, and notch popover.
+  assert.match(styles, /\.kode-field\{display:grid;grid-template-columns:minmax\(0,1fr\);min-width:0;max-width:100%;/)
+  assert.match(styles, /\.kode-field>\[class\*="Menu_root"\]\{display:block;min-width:0;max-width:100%;width:100%\}/)
+  assert.match(styles, /\.kode-field-select\{[^}]*max-width:100%;overflow:hidden;/)
+  assert.match(styles, /\.kode-bot-row-control\.is-wide\{flex:0 1 320px;min-width:0;max-width:100%\}/)
+  assert.match(styles, /\.kode-branch-trigger\{[^}]*min-width:0;max-width:100%;/)
+  assert.match(styles, /\.kode-settings-tag\{[^}]*min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;/)
+  assert.match(styles, /\.kode-watch-grid\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\);gap:10px\}/)
+  assert.match(styles, /\.kode-model-control \.kode-trigger\{max-width:100%\}/)
+  assert.match(styles, /\.kode-notch-cli-popover\{[^}]*max-width:calc\(100vw - 32px\)/)
 })

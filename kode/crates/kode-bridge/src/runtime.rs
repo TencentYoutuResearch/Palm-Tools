@@ -605,19 +605,45 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         last_ts: &mut Option<u64>,
         emitted: &mut Vec<EventEnvelope>,
     ) -> Result<()> {
-        let first_difference: Option<u64> = db.query_row(
-            "WITH old AS (
-                SELECT cursor,event_key,kind,payload,ROW_NUMBER() OVER(ORDER BY cursor) AS n
-                FROM runtime_events WHERE session_id=?1 AND event_key GLOB 'log:*'
-             ), replay AS (
-                SELECT event_key,kind,payload,ROW_NUMBER() OVER(ORDER BY rowid) AS n
-                FROM runtime_dsh_replay WHERE session_id=?1
-             )
-             SELECT MIN(old.cursor) FROM old LEFT JOIN replay USING(n)
-             WHERE replay.event_key IS NULL OR old.event_key!=replay.event_key
-                 OR old.kind!=replay.kind OR old.payload!=replay.payload",
-            [id], |row| row.get(0),
-        )?;
+        let first_difference: Option<u64> = {
+            let mut old_stmt = db.prepare(
+                "SELECT cursor,event_key,kind,payload FROM runtime_events
+                 WHERE session_id=?1 AND event_key GLOB 'log:*' ORDER BY cursor",
+            )?;
+            let mut replay_stmt = db.prepare(
+                "SELECT event_key,kind,payload FROM runtime_dsh_replay
+                 WHERE session_id=?1 ORDER BY rowid",
+            )?;
+            let mut old_rows = old_stmt.query_map([id], |row| {
+                Ok((
+                    row.get::<_, u64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?;
+            let mut replay_rows = replay_stmt.query_map([id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            let mut diff = None;
+            while let Some(old_res) = old_rows.next() {
+                let (cursor, o_key, o_kind, o_payload) = old_res?;
+                match replay_rows.next() {
+                    Some(Ok((r_key, r_kind, r_payload)))
+                        if o_key == r_key && o_kind == r_kind && o_payload == r_payload => {}
+                    Some(Err(err)) => return Err(err.into()),
+                    _ => {
+                        diff = Some(cursor);
+                        break;
+                    }
+                }
+            }
+            diff
+        };
         let mut ts = match *last_ts {
             Some(ts) => ts,
             None => Self::last_event_ts(db)?,

@@ -497,7 +497,7 @@ test('a bot greets with its permission ceiling and /new keeps the effective prom
   assert.equal(restored.body.bots[0].main_session_id, 'old-main')
   assert.deepEqual(mainSession, { runtime: 'dsh', session_id: 'old-main' })
   assert.equal(created.length, 2)
-  for (const [configured, expected] of [['plan', 'read-only'], ['default', 'workspace-write'], ['bypassPermissions', 'workspace-write']]) {
+  for (const [configured, expected] of [['plan', 'read-only'], ['default', 'workspace-write'], ['acceptEdits', 'workspace-write'], ['bypassPermissions', 'danger-full-access']]) {
     ceiling = configured
     assert.equal((await post({ action: 'greet', id: 'b1', force: true })).statusCode, 200)
     assert.equal(created.at(-1).permission, expected)
@@ -807,4 +807,39 @@ test('partner workspace choices hide temporary worktrees and builder directories
     worktreeRoot: '/p/worktrees', worktreeParents: { 'linked-worktree': 'project' },
   })
   assert.deepEqual(view.workspaces, [candidates[0], candidates.at(-1)])
+})
+
+test('bypassPermissions keeps danger-full-access on upsert, mainConfig sync, and child inheritance', async () => {
+  const id = 'session-bypass-main'
+  let bot = { id: 'b1', name: '小奏', backend_key: 'claude', permission_ceiling: 'bypassPermissions', main_session: { runtime: 'dsh', session_id: id } }
+  let mode = 'workspace-write'
+  const presetHistory = []
+  const session = createTestSession(id)
+  const agent = { session, ctx: { sessions: { flush: async () => {} } } }
+  const services = {
+    kodeAgents: runtime,
+    permissionPresets: { current: () => mode, set: (_target, next) => { presetHistory.push(next); mode = next } },
+    sessionController: {
+      list: async () => ({ items: [{ sessionId: id, projections: { values: { title: '小奏', permissions: { currentValue: mode } } } }] }),
+      resolveAgent: async () => ({ agent }),
+      rename: async () => {},
+    },
+  }
+  const backend = { call: async (path, body) => {
+    if (path !== botsPath) return {}
+    if (!body) return { bots: [bot] }
+    bot = { ...body.bot, main_session: bot.main_session }
+    return { saved_id: bot.id }
+  } }
+  const request = botsRequest(services, backend)
+  const firstWrite = await request({ action: 'upsert', bot })
+  assert.equal(firstWrite.statusCode, 200)
+  assert.equal(firstWrite.body.saved_id, 'b1')
+  assert.deepEqual(presetHistory, ['danger-full-access'])
+  assert.equal(mode, 'danger-full-access')
+
+  // Saving another unrelated field does not silently downgrade danger-full-access back to workspace-write.
+  const secondWrite = await request({ action: 'upsert', bot: { ...bot, tagline: 'updated' } })
+  assert.equal(secondWrite.statusCode, 200)
+  assert.equal(mode, 'danger-full-access')
 })
