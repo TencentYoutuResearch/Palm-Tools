@@ -1434,7 +1434,8 @@ async fn missing_worktree_catalog_entries_are_filtered_and_unregistered() {
     let rows = list["workspaces"].as_array().unwrap();
     assert!(rows.iter().all(|row| row["id"] != ids[0]));
     assert!(rows.iter().any(|row| row["id"] == ids[1]));
-    assert!(rows.iter().any(|row| row["id"] == ids[2]));
+    assert!(rows.iter().all(|row| row["id"] != ids[2]));
+    assert!(s.hub.store.document("workspaces").unwrap()["value"]["tables"]["workspaces"].get(ids[2].as_str().unwrap()).is_some());
 }
 
 #[tokio::test]

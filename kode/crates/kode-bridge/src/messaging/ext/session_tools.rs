@@ -332,60 +332,9 @@ fn validate_session_title(raw: &str) -> Result<String> {
 }
 
 pub(super) fn workspace_catalog(hub: &Hub) -> Vec<Value> {
-    let doc = hub
-        .store
-        .document("workspaces")
-        .map(|d| d["value"].clone())
-        .unwrap_or_default();
-    let mut rows: Vec<Value> = if let Some(ids) = doc["global"]["workspaceIds"].as_array() {
-        ids.iter().filter_map(|id| {
-            let id = id.as_str()?;
-            let row = &doc["tables"]["workspaces"][id];
-            let path = row["path"].as_str()?;
-            Some(json!({"id": id, "title": row["title"].as_str().unwrap_or(path), "path": path}))
-        }).collect()
-    } else {
-        doc["workspaces"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|w| {
-                let path = w["path"].as_str()?.trim();
-                if path.is_empty() {
-                    return None;
-                }
-                Some(json!({
-                    "id": w["id"].as_str().unwrap_or(path),
-                    "title": w["title"].as_str().or_else(|| w["name"].as_str()).unwrap_or(path),
-                    "path": path,
-                }))
-            })
-            .collect()
-    };
-    rows.retain(|row| row["path"].as_str().is_some_and(|path| Path::new(path).is_dir()));
-    let root = worktrees::effective_root_dir(&integrations::settings(hub).unwrap_or_default());
-    let default_root = worktrees::effective_root_dir(&integrations::Settings::default());
-    let home = dirs::home_dir();
-    let ordinary = |row: &Value| {
-        let path = Path::new(row["path"].as_str().unwrap_or_default());
-        !path.starts_with(&root) && !path.starts_with(&default_root) && home.as_ref().is_none_or(|home| {
-            path != home && !path.starts_with(home.join(".kode/plugins/bots"))
-        })
-    };
-    rows.sort_by_cached_key(|row| {
-        let title = row["title"].as_str().unwrap_or_default().to_lowercase();
-        let chunks = title.split_inclusive(|c: char| !c.is_ascii_digit()).map(|chunk| {
-            let digits = chunk.trim_end_matches(|c: char| !c.is_ascii_digit());
-            if digits.is_empty() {
-                (chunk.chars().next().unwrap_or_default(), 0, String::new(), String::new())
-            } else {
-                let number = digits.trim_start_matches('0');
-                ('0', number.len(), number.to_owned(), chunk[digits.len()..].to_owned())
-            }
-        }).collect::<Vec<_>>();
-        (!ordinary(row), chunks, row["path"].as_str().unwrap_or_default().to_owned())
-    });
-    rows
+    super::super::workspaces::read_catalog(hub).unwrap_or_default().into_iter().map(|row| {
+        json!({"id": row["id"], "title": row["title"].as_str().or_else(|| row["path"].as_str()), "path": row["path"]})
+    }).collect()
 }
 
 async fn agent_catalog(hub: &Arc<Hub>) -> Vec<Value> {

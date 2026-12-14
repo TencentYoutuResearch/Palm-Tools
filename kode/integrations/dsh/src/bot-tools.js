@@ -69,9 +69,12 @@ export function scheduleSpec(args) {
 /** `[name, description, parameters, execute(args, signal)]` for one session. */
 export function botTools(admin, agent, client, linkNativeLineage) {
   return [
-    ['bot_workspaces_propose', 'Request human approval to add, remove, or set associated workspaces.', {
+    ['bot_workspaces_propose', 'Request human approval to add, remove, or set associated workspaces. An approved add can clone a Git repository and register it as a global workspace.', {
       action: { type: 'string', enum: ['add', 'remove', 'set'], required: true },
       workspaces: { type: 'array', items: { type: 'string' }, maxItems: 32, required: true },
+      git_url: { type: 'string', description: 'Remote Git URL to clone after approval, for a single add destination' },
+      name: { type: 'string', description: 'Global workspace display name' },
+      register_workspace: { type: 'boolean', default: true },
       reason: { type: 'string' },
     }, async (args, signal) => {
       await linkNativeLineage(signal)
