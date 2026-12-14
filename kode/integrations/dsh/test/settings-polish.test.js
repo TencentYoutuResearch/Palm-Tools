@@ -83,12 +83,20 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   assert.equal(storage.get('kode.dsh.botsCollapsed'), '1')
   assert.equal(portal(box).props.collapsed, true)
   assert.match(text(render()), /2/)
-  assert.equal(portal(entry).children.length, 1, 'header actions keep only the create button')
-  const [create] = portal(entry).children
+  assert.equal(portal(entry).children.length, 2, 'header actions render create button and layout toggle button')
+  const [create, toggleStyle] = portal(entry).children
   assert.equal(create.type, 'button')
   assert.equal(create.props['aria-label'], '新建伙伴')
   create.props.onClick(event)
   assert.deepEqual(starts, [null])
+  assert.equal(toggleStyle.type, 'button')
+  assert.equal(toggleStyle.props['aria-pressed'], false)
+  toggleStyle.props.onClick(event)
+  assert.equal(storage.get('kode.dsh.botsSidebarStyle'), 'rail')
+  assert.equal(portal(entry).children[1].props['aria-pressed'], true)
+  portal(entry).children[1].props.onClick(event)
+  assert.equal(storage.get('kode.dsh.botsSidebarStyle'), 'sections')
+  assert.equal(portal(entry).children[1].props['aria-pressed'], false)
   assert.equal(expanded, 'false')
   click(event)
   assert.equal(expanded, 'true')
@@ -162,8 +170,66 @@ test('the open partner sidebar shows loading, retry, or an empty roster', () => 
   retry.props.onClick({ stopPropagation() {} })
   assert.equal(retries, 1)
   const empty = render({ data: { bots: [] } })
-  assert.equal(empty.props.className, 'kode-bots-list')
+  assert.equal(empty.props.className, 'kode-bots-list is-sections')
   assert.equal(nodes(empty).some(node => node.type === 'button'), false)
+})
+
+test('partner sidebar switches between sections cards and compact rail grid without pin UI', () => {
+  const storage = new Map()
+  const opened = [], updates = []
+  const scope = botNestScope({
+    botsCall: async input => { updates.push(input) },
+    pendingBadges: { approval: { label: '审批', title: '待审批' } },
+    avatarContext: {
+      sessions: {
+        list: {
+          subscribe: () => () => {},
+          getSnapshot: () => ({ byId: { m1: { retainedBy: { mainView: 1 } } } }),
+        },
+      },
+    },
+    localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+  })
+  const bots = [
+    { id: 'b1', name: 'Alpha', main_session_id: 'm1', last_active_at: 20, notification_unread: 2, pinned: true },
+    { id: 'b2', name: 'Beta', main_session_id: 'm2', last_active_at: 10 },
+  ]
+  const statuses = new Map([['m2', { pendingInteraction: { kind: 'approval' } }]])
+  const watches = { runs: [{ bot: 'b1', status: 'running' }] }
+  const render = () => scope.BotsNest({ data: { bots }, watches, statuses, openSession: id => opened.push(id) })
+
+  const sectionsTree = render()
+  assert.equal(sectionsTree.props.className, 'kode-bots-list is-sections')
+  const sectionRows = nodes(sectionsTree).filter(node => node.props?.className?.includes?.('kode-bot-row'))
+  assert.equal(sectionRows.length, 2)
+  assert.equal(nodes(sectionsTree).some(node => node.props?.className === 'kode-bot-pin-rail'), false)
+
+  scope.toggleBotsSidebarStyle()
+  assert.equal(storage.get('kode.dsh.botsSidebarStyle'), 'rail')
+  const railTree = render()
+  assert.equal(railTree.props.className, 'kode-bots-list is-rail')
+  const railContainer = nodes(railTree).find(node => node.props?.className === 'kode-bot-pin-rail')
+  assert.ok(railContainer, 'rail layout renders .kode-bot-pin-rail container')
+  const railItems = nodes(railContainer).filter(node => node.props?.className?.includes?.('kode-bot-rail-item'))
+  assert.equal(railItems.length, 2, 'rail renders every partner directly without splitting pinned/regular')
+  assert.equal(railItems[0].props.className, 'kode-bot-rail-item is-selected')
+  assert.equal(railItems[1].props.className, 'kode-bot-rail-item')
+  assert.equal(nodes(railTree).some(node => node.props?.className?.includes?.('kode-bot-row')), false, 'rail does not duplicate a second card list')
+  assert.equal(nodes(railTree).some(node => node.props?.className?.includes?.('kode-bot-pin ')), false, 'rail renders no pin button')
+  const avatars = nodes(railContainer).filter(node => node.type === 'avatar')
+  assert.deepEqual(avatars.map(node => node.props.size), [36, 36])
+  assert.equal(text(nodes(railItems[0]).find(node => node.props?.className === 'kode-bot-badge')), '2')
+  assert.ok(nodes(railItems[0]).find(node => node.props?.className === 'kode-bot-busy'))
+  assert.ok(nodes(railItems[1]).find(node => node.type === 'pending'))
+  const openBtn = nodes(railItems[0]).find(node => node.props?.className === 'kode-bot-rail-open')
+  openBtn.props.onClick()
+  assert.deepEqual(opened, ['m1'])
+  assert.equal(updates.length, 1)
+  assert.equal(updates[0].action, 'mark_notifications_read')
+
+  scope.toggleBotsSidebarStyle()
+  assert.equal(storage.get('kode.dsh.botsSidebarStyle'), 'sections')
+  assert.equal(render().props.className, 'kode-bots-list is-sections')
 })
 
 test('collapsed communication rows name the peer without repeating direction or leaking the body', () => {
@@ -257,8 +323,8 @@ test('bot settings live inside the conversation 设置 view using Plan A single-
   assert.doesNotMatch(source, /h\(Modal, \{ open: true, title: `\$\{bot\.name\} · 伙伴设置`/, 'no Modal: its own width rule caps it at 380px')
   assert.doesNotMatch(source, /if \(settingsBot\) return h\(BotSettingsPage/, 'BotsPage no longer renders a duplicate full-screen BotSettingsPage takeover')
   assert.match(source, /className: 'kode-settings-main kode-bot-settings-view'/)
-  assert.match(source, /\.kode-bot-settings\{height:auto;min-height:0;display:flex;flex-direction:column;box-sizing:border-box;max-width:760px;width:100%;margin:0 auto;padding:0 0 32px;container-type:inline-size\}/)
-  assert.match(source, /\.kode-bot-settings\.is-wide-tab\{max-width:940px\}/)
+  assert.match(source, /\.kode-bot-settings\{height:auto;min-height:0;display:flex;flex-direction:column;box-sizing:border-box;max-width:940px;width:100%;margin:0 auto;padding:0 0 32px;container-type:inline-size\}/)
+  assert.doesNotMatch(source, /\.is-wide-tab/)
   assert.match(source, /\.kode-bot-pane-columns\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,280px\),1fr\)\)/)
   assert.match(source, /\.kode-bot-settings-nav\{position:static;display:inline-flex;flex-direction:row;flex-wrap:nowrap;/)
   assert.match(source, /@container \(max-width:600px\)\{[^@]*\.kode-bot-pane-columns\{grid-template-columns:minmax\(0,1fr\)/)

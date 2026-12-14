@@ -139,10 +139,10 @@
       h('span', { className: 'kode-bots-heart' }, companionIcon(size)),
       h('span', { className: 'kode-bots-chevron' }, h(IconChevronDownOutlineRegular, { size })))
   }
-  function openBotStart(id) {
-    requestedBotStart = id
+  function openBotStart(id, fallback = null) {
+    requestedBotStart = fallback && id ? { id, ...fallback } : id
     openBotsPage?.()
-    window.dispatchEvent(new CustomEvent('kode-bot-start'))
+    window.dispatchEvent?.(new CustomEvent('kode-bot-start'))
   }
   // Sidebar nameplate & card banner presets.
   const BOT_BANNER_PRESETS = [
@@ -165,6 +165,19 @@
     for (const listener of botsCollapseListeners) listener()
   }
   function useBotsCollapsed() { return useSyncExternalStore(botsCollapseStore.subscribe, botsCollapseStore.getSnapshot) }
+  // Sidebar display style: `sections` (cards) or `rail` (compact avatar grid/rail).
+  const BOTS_STYLE_KEY = 'kode.dsh.botsSidebarStyle'
+  const BOTS_STYLES = ['sections', 'rail']
+  let botsSidebarStyle = (() => { try { const value = typeof localStorage !== 'undefined' ? localStorage.getItem(BOTS_STYLE_KEY) : null; return BOTS_STYLES.includes(value) ? value : 'sections' } catch { return 'sections' } })()
+  const botsStyleListeners = new Set()
+  const botsStyleStore = { subscribe: fn => { botsStyleListeners.add(fn); return () => botsStyleListeners.delete(fn) }, getSnapshot: () => botsSidebarStyle }
+  function setBotsSidebarStyle(next) {
+    botsSidebarStyle = BOTS_STYLES.includes(next) ? next : 'sections'
+    try { localStorage?.setItem(BOTS_STYLE_KEY, botsSidebarStyle) } catch { /* ignore */ }
+    for (const listener of botsStyleListeners) listener()
+  }
+  function toggleBotsSidebarStyle() { setBotsSidebarStyle(botsSidebarStyle === 'sections' ? 'rail' : 'sections') }
+  function useBotsSidebarStyle() { return useSyncExternalStore(botsStyleStore.subscribe, botsStyleStore.getSnapshot) }
   /** Latest activity across the bot's sessions, falling back to the roster's own stamp. */
   function botLastActiveAt(bot) {
     const stamps = [bot?.last_active_at, bot?.updated_at, ...(bot?.sessions ?? []).map(row => row?.last_active_at ?? row?.updated_at)]
@@ -247,6 +260,53 @@
     const ids = botSessionIds(bot, catalogById)
     return ids.map(id => ({ id, kind: statuses?.get?.(id)?.pendingInteraction?.kind })).filter(row => pendingBadges[row.kind])
   }
+  function botLinkedSessionIds(bot, catalogById, links) {
+    const ids = new Set(botSessionIds(bot, catalogById))
+    const tree = links ?? (typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined)
+    if (Array.isArray(tree) && tree.length) {
+      const byParent = new Map()
+      for (const link of tree) {
+        if (!link?.parent || !link.child || link.archived || link.parent === link.child) continue
+        if (!byParent.has(link.parent)) byParent.set(link.parent, [])
+        byParent.get(link.parent).push(link.child)
+      }
+      const queue = [...ids]
+      for (const parent of queue) {
+        for (const child of byParent.get(parent) ?? []) {
+          if (ids.has(child)) continue
+          ids.add(child)
+          queue.push(child)
+        }
+      }
+    }
+    return [...ids]
+  }
+  function botActivityState(bot, statuses, catalogById, watches, links) {
+    const ids = botLinkedSessionIds(bot, catalogById, links)
+    const running = id => {
+      const live = statuses?.get?.(id)
+      if (live && typeof live.running === 'boolean') return live.running
+      return catalogById?.[id]?.running === true
+    }
+    if (bot?.main_session_id && running(bot.main_session_id)) return 'ongoing'
+    if (watches?.runs?.some(run => run.bot === bot?.id && ['starting', 'running'].includes(run.status))) return 'ongoing'
+    if (ids.some(id => id !== bot?.main_session_id && running(id))) return 'delegating'
+    return undefined
+  }
+  function botsActivitySummary(bots, statuses, catalogById, watches, links) {
+    let ongoing = 0, delegating = 0
+    for (const bot of bots ?? []) {
+      const state = botActivityState(bot, statuses, catalogById, watches, links)
+      if (state === 'ongoing') ongoing++
+      else if (state === 'delegating') delegating++
+    }
+    const state = ongoing > 0 ? 'ongoing' : delegating > 0 ? 'delegating' : undefined
+    const label = [
+      ongoing ? kodeT('{n} 位伙伴进行中', { n: ongoing }) : '',
+      delegating ? kodeT('{n} 位伙伴委派中', { n: delegating }) : '',
+    ].filter(Boolean).join(' · ')
+    return { state, ongoing, delegating, label }
+  }
   function BotsNavTrailing(props) {
     const snap = useSyncExternalStore(devicesStore.subscribe, devicesStore.getSnapshot)
     return snap.activeDeviceId ? null : h(LocalBotsNavTrailing, props)
@@ -254,6 +314,7 @@
 
   function LocalBotsNavTrailing({ wide = true, openSession } = {}) {
     const collapsed = useBotsCollapsed()
+    const style = useBotsSidebarStyle()
     const { data, error } = useBots()
     const watches = useWatches().data
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
@@ -262,18 +323,24 @@
     const readCatalog = () => catalog?.getSnapshot?.()?.byId
     const subscribe = listener => {
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
-      return () => { a?.(); b?.() }
+      const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
+      tree?.add?.(listener)
+      return () => { a?.(); b?.(); tree?.delete?.(listener) }
     }
-    // The sidebar badges only depend on unread/pending facts for the roster.
+    // The sidebar badges only depend on unread/pending/activity facts for the roster.
     // Native list updates for unrelated sessions no longer rerender the nest.
     useSyncExternalStore(subscribe, () => {
       const statuses = readStatuses(), rows = readCatalog()
-      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botNotificationUnread(bot, watches), botPendingSessions(bot, statuses, rows)]))
+      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botNotificationUnread(bot, watches), botPendingSessions(bot, statuses, rows), botActivityState(bot, statuses, rows, watches)]))
     })
     const statuses = readStatuses(), catalogById = readCatalog()
     const totalUnseen = (data?.bots ?? []).reduce((sum, bot) => sum + botNotificationUnread(bot, watches), 0)
     const pending = (data?.bots ?? []).flatMap(bot => botPendingSessions(bot, statuses, catalogById))
     const pendingBadge = pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length })
+    const activity = botsActivitySummary(data?.bots ?? [], statuses, catalogById, watches)
+    const activityDot = activity.state
+      ? h('span', { className: 'kode-bots-activity-dot', 'data-status': activity.state, role: 'img', 'aria-label': activity.label, title: activity.label })
+      : null
     const anchor = useRef(null), [host, setHost] = useState(null)
     // The trailing slot declares whether the sidebar is wide. Mount the roster
     // next to the entry so its interactive rows sit outside the navigation button.
@@ -305,17 +372,25 @@
     if (!wide) {
       return pendingBadge || (totalUnseen > 0
         ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen))
-        : null)
+        : activityDot)
     }
-    // One lightweight create button on the 伙伴 title row; no sidebar pin-rail toggle.
+    // Two lightweight icon buttons on the 伙伴 title row: create, and switch between card/avatar-rail layouts.
+    const styleLabel = style === 'rail' ? '切换为卡片列表视图' : '切换为紧凑头像视图'
     return h('span', { ref: anchor, className: 'kode-bots-trailing' },
       collapsed && pendingBadge,
       collapsed && totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
+      collapsed && !pendingBadge && totalUnseen === 0 && activityDot,
       host && createPortal(h('span', { className: 'kode-bots-header-actions', 'data-kode-bots-header-actions': '', onMouseDown: event => event.stopPropagation() },
         h('button', {
           type: 'button', className: 'kode-bots-header-button', title: '新建伙伴', 'aria-label': '新建伙伴',
           onClick: event => { event.stopPropagation(); openBotStart(null) },
-        }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true }))), host.entry),
+        }, h(IconPlusOutlineRegular, { size: 15, 'aria-hidden': true })),
+        h('button', {
+          type: 'button', className: 'kode-bots-header-button', title: styleLabel, 'aria-label': styleLabel, 'aria-pressed': style === 'rail',
+          onClick: event => { event.stopPropagation(); toggleBotsSidebarStyle() },
+        }, h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+          h('rect', { x: 4, y: 4, width: 6.5, height: 6.5, rx: 1.4 }), h('rect', { x: 13.5, y: 4, width: 6.5, height: 6.5, rx: 1.4 }),
+          h('rect', { x: 4, y: 13.5, width: 6.5, height: 6.5, rx: 1.4 }), h('rect', { x: 13.5, y: 13.5, width: 6.5, height: 6.5, rx: 1.4 })))), host.entry),
       host && createPortal(h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession }), host.box))
   }
   function botBannerStyle(library, bot) {
@@ -381,6 +456,20 @@
     const mapped = BOT_SETTINGS_TAB_IDS[tab] ?? tab
     return BOT_SETTINGS_TABS.some(([id]) => id === mapped) ? mapped : 'identity'
   }
+  function bindBotMainSession(botId, sessionId) {
+    const data = botsSnapshot.data
+    if (!botId || !sessionId || !Array.isArray(data?.bots)) return
+    let changed = false
+    const bots = data.bots.map(row => {
+      if (row.id !== botId) return row
+      const hasSession = Array.isArray(row.sessions) && row.sessions.some(item => item?.id === sessionId)
+      if (row.main_session_id === sessionId && hasSession) return row
+      changed = true
+      const sessions = hasSession ? row.sessions : [{ id: sessionId }, ...(row.sessions ?? [])]
+      return { ...row, main_session_id: sessionId, sessions }
+    })
+    if (changed) publishBots({ ...botsSnapshot, data: { ...data, bots } })
+  }
   /** Unified entry: every partner settings button opens that partner's conversation and switches to its 设置 tab. */
   async function openBotSettings(target, tab = 'identity') {
     const resolvedTab = normalizeBotSettingsTab(tab)
@@ -393,51 +482,63 @@
     const active = Object.values(byId).find(row => (row?.retainedBy?.mainView ?? 0) > 0)
     const activeOwner = active ? botOfSession(botsSnapshot.data, active.id, byId, typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined) : undefined
     let sessionId = activeOwner?.id === bot.id ? active.id : (bot.main_session_id || bot.sessions?.[0]?.id || null)
+    let greetError = ''
     if (!sessionId) {
       try {
         const greeted = await botsCall({ action: 'greet', id: bot.id, idempotency_key: `bot-greet-${bot.id}-${Date.now()}` })
         sessionId = greeted?.sessionId ?? null
-        void refreshBots()
-      } catch { /* fall back below */ }
+        if (sessionId) {
+          bindBotMainSession(bot.id, sessionId)
+          await refreshBots()
+          if (!botOfSession(botsSnapshot.data, sessionId)) bindBotMainSession(bot.id, sessionId)
+        }
+      } catch (failure) {
+        greetError = failure?.message || '无法开启伙伴主对话'
+      }
     }
-    if (!sessionId) { openBotStart(bot.id); return false }
+    if (!sessionId) {
+      openBotStart(bot.id, { tab: resolvedTab, error: greetError || '伙伴尚未创建主对话，请先编辑设置或发送首条消息' })
+      return false
+    }
     pendingBotSettings = { botId: bot.id, sessionId, tab: resolvedTab, seq: ++pendingBotSettingsSeq }
     notifyBotSettingsSync()
     const opener = sessionViewOpeners.get(sessionId)
     if (active?.id === sessionId && typeof opener === 'function') {
-      opener('kode-bot-settings', { tab: resolvedTab, seq: pendingBotSettings.seq })
+      opener()
       return true
     }
     if (typeof openBotChat === 'function') await openBotChat(sessionId)
     else await avatarContext?.get?.('uiWorkspace')?.openSession?.(sessionId)
     notifyBotSettingsSync()
     const readyOpener = sessionViewOpeners.get(sessionId)
-    if (typeof readyOpener === 'function') readyOpener('kode-bot-settings', { tab: resolvedTab, seq: pendingBotSettings.seq })
+    if (typeof readyOpener === 'function') readyOpener()
     return true
   }
   function BotSettingsViewBridge({ native, ...props }) {
-    const sessionId = props.useSession?.(state => state?.id)
+    const hookSessionId = props.useSession?.(state => state?.sessionId ?? state?.id)
+    const sessionId = props.sessionId ?? hookSessionId
     const tabs = props.useConversationViews?.(value => value) ?? []
-    const openView = props.openView
+    const setView = props.actions?.setView
     const hasSettingsTab = tabs.some(item => item?.id === 'kode-bot-settings')
     const [tick, setTick] = useState(0)
     useEffect(() => {
-      if (!sessionId || typeof openView !== 'function') return
-      sessionViewOpeners.set(sessionId, openView)
-      return () => { if (sessionViewOpeners.get(sessionId) === openView) sessionViewOpeners.delete(sessionId) }
-    }, [sessionId, openView])
+      if (!sessionId || typeof setView !== 'function') return
+      const opener = () => setView('kode-bot-settings')
+      sessionViewOpeners.set(sessionId, opener)
+      return () => { if (sessionViewOpeners.get(sessionId) === opener) sessionViewOpeners.delete(sessionId) }
+    }, [sessionId, setView])
     useEffect(() => {
       const onRequest = () => setTick(value => value + 1)
       window.addEventListener?.('kode-bot-settings-tab', onRequest)
       return () => window.removeEventListener?.('kode-bot-settings-tab', onRequest)
     }, [])
     useEffect(() => {
-      if (!sessionId || !hasSettingsTab || typeof openView !== 'function' || !pendingBotSettings) return
+      if (!sessionId || !hasSettingsTab || typeof setView !== 'function' || !pendingBotSettings) return
       const target = pendingBotSettings
       const owner = botOfSession(botsSnapshot.data, sessionId)
       if (target.sessionId !== sessionId && owner?.id !== target.botId) return
-      openView('kode-bot-settings', { tab: target.tab, seq: target.seq })
-    }, [sessionId, hasSettingsTab, openView, tick])
+      setView('kode-bot-settings')
+    }, [sessionId, hasSettingsTab, setView, tick])
     return h(native, props)
   }
   function botProfile(bot) {
@@ -453,14 +554,20 @@
     const catalog = avatarContext?.sessions?.list
     const subscribe = listener => {
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
-      return () => { a?.(); b?.() }
+      const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
+      tree?.add?.(listener)
+      return () => { a?.(); b?.(); tree?.delete?.(listener) }
     }
     // Snapshot is a primitive: unrelated session changes no longer rerender
     // every partner's avatar or restart its animation.
     return useSyncExternalStore(subscribe, () => {
       const statuses = source?.getSnapshot?.(), byId = catalog?.getSnapshot?.()?.byId ?? {}
-      const ids = botSessionIds(bot, byId)
-      const running = id => (byId[id]?.running ?? statuses?.get?.(id)?.running) === true
+      const ids = botLinkedSessionIds(bot, byId)
+      const running = id => {
+        const live = statuses?.get?.(id)
+        if (live && typeof live.running === 'boolean') return live.running
+        return byId[id]?.running === true
+      }
       if (ids.some(id => statuses?.get?.(id)?.pendingInteraction)) return 'awaiting'
       if (bot?.main_session_id && running(bot.main_session_id)) return 'running'
       // The main conversation is idle while a subtask, watch run or side
@@ -506,6 +613,7 @@
   }
   function BotsNest({ collapsed, data, error, watches, statuses, catalogById, openSession }) {
     const library = useAvatarLibrary(Boolean(data?.bots?.some(bot => bot.avatar)))
+    const style = useBotsSidebarStyle()
     const currentSessionId = useCurrentSessionId()
     const [hovered, setHovered] = useState(null)
     const [hoverBusy, setHoverBusy] = useState(false)
@@ -524,14 +632,14 @@
       markDshStartup('partners-rendered', `count=${data.bots.length}`)
       const root = listRoot.current
       const check = () => {
-        const custom = [...(root.querySelectorAll?.('.kode-bot-row [data-avatar-artwork="gallery"]') ?? [])]
+        const custom = [...(root.querySelectorAll?.('.kode-bot-row [data-avatar-artwork="gallery"], .kode-bot-rail-item [data-avatar-artwork="gallery"]') ?? [])]
         if (custom.length !== data.bots.filter(bot => bot.avatar).length) return
         if (custom.every(node => { const img = node.querySelector('img'); return img?.complete && img.naturalWidth > 0 && img.src.includes('avatar=') })) markDshStartup('partner-avatars-loaded', `count=${custom.length}`)
       }
       root.addEventListener?.('load', check, true)
       check()
       return () => root.removeEventListener?.('load', check, true)
-    }, [collapsed, data, library.loaded])
+    }, [collapsed, data, library.loaded, style])
     if (collapsed) return null
     if (!data) return h('div', { className: 'kode-bots-list' },
       error
@@ -578,8 +686,13 @@
       setHoverBusy(true)
       try {
         const greeted = await botsCall({ action: 'greet', id: target.id, idempotency_key: `bot-greet-${target.id}-${Date.now()}` })
+        if (greeted?.sessionId) {
+          bindBotMainSession(target.id, greeted.sessionId)
+          void refreshBots()
+          await openSession(greeted.sessionId)
+          return
+        }
         void refreshBots()
-        if (greeted?.sessionId) { await openSession(greeted.sessionId); return }
       } catch { /* Fall back to opening the bot page if greet is unavailable. */ }
       finally { setHoverBusy(false) }
       start(target)
@@ -617,30 +730,52 @@
       'aria-label': `打开 ${row.bot.name} 设置`,
       onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); void openBotSettings(row.bot, 'identity') },
     }, h(IconSettingsOutlineRegular, { size: 13, 'aria-hidden': true }))
-    const card = row => h('div', { key: row.bot.id, className: 'kode-bot-line' }, h('button', {
-      type: 'button',
-      className: `kode-bot-row kode-bot-item${row.banner ? ` has-banner is-${row.banner.kind}` : ''}${row.selected ? ' is-selected' : ''}`,
-      style: row.bannerStyle,
-      'aria-label': row.bot.name,
-      'aria-current': row.selected ? 'page' : undefined,
+    const card = row => h('div', {
+      key: row.bot.id,
+      className: 'kode-bot-line',
       onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
       onMouseLeave: scheduleHoverClose,
-      onClick: () => openBot(row.bot),
     },
-      h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32 })),
-      h('span', { className: 'kode-bot-meta' },
-        h('span', { className: 'kode-bot-meta-top' },
-          h('span', { className: 'kode-bot-name' }, row.bot.name),
-          row.time && h('span', { className: 'kode-bot-time' }, row.time),
-          gearButton(row)),
-        h('span', { className: 'kode-bot-meta-bottom' },
-          h('span', { className: 'kode-bot-sub' }, row.snippet || (!row.main ? '点击开始对话' : row.bot.agent ?? '')),
-          // Waiting on you outranks unread: click goes straight to the session holding the prompt.
-          row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }),
-          row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
-          row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })))))
-    return h('div', { ref: listRoot, className: 'kode-bots-list', onClick: event => event.stopPropagation() },
-      ...ordered.map(card),
+      h('button', {
+        type: 'button',
+        className: `kode-bot-row kode-bot-item${row.banner ? ` has-banner is-${row.banner.kind}` : ''}${row.selected ? ' is-selected' : ''}`,
+        style: row.bannerStyle,
+        'aria-label': row.bot.name,
+        'aria-current': row.selected ? 'page' : undefined,
+        onClick: () => openBot(row.bot),
+      },
+        h('span', { className: 'kode-bot-avatar-frame' }, h(BotAvatar, { bot: row.bot, size: 32 })),
+        h('span', { className: 'kode-bot-meta' },
+          h('span', { className: 'kode-bot-meta-top' },
+            h('span', { className: 'kode-bot-name' }, row.bot.name),
+            row.time && h('span', { className: 'kode-bot-time' }, row.time)),
+          h('span', { className: 'kode-bot-meta-bottom' },
+            h('span', { className: 'kode-bot-sub' }, row.snippet || (!row.main ? '点击开始对话' : row.bot.agent ?? '')),
+            // Waiting on you outranks unread: click goes straight to the session holding the prompt.
+            row.pending.length > 0 && h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } }),
+            row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
+            row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })))),
+      gearButton(row))
+    const railItem = row => h('div', {
+      key: row.bot.id,
+      className: `kode-bot-rail-item${row.selected ? ' is-selected' : ''}`,
+      title: [row.bot.name, row.time, row.snippet].filter(Boolean).join(' · '),
+      onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
+      onMouseLeave: scheduleHoverClose,
+    },
+      h('button', { type: 'button', className: 'kode-bot-rail-open', 'aria-label': row.bot.name, 'aria-current': row.selected ? 'page' : undefined, onClick: () => openBot(row.bot) },
+        h('span', { className: 'kode-bot-avatar-frame' },
+          h(BotAvatar, { bot: row.bot, size: 36 }),
+          row.pending.length > 0
+            ? h(PendingBadge, { kind: row.pending[0].kind, count: row.pending.length, onClick: event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) } })
+            : row.unread > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: row.unread }) }, row.unread > 99 ? '99+' : row.unread),
+          row.busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' })),
+        h('span', { className: 'kode-bot-rail-name' }, row.bot.name)))
+    const body = style === 'rail'
+      ? (ordered.length > 0 ? [h('div', { key: 'rail', className: 'kode-bot-pin-rail', role: 'list', 'aria-label': '伙伴头像视图' }, ...ordered.map(railItem))] : [])
+      : ordered.map(card)
+    return h('div', { ref: listRoot, className: `kode-bots-list is-${style}`, onClick: event => event.stopPropagation() },
+      ...body,
       hoveredBot && typeof BotProfilePopover === 'function' && typeof document !== 'undefined' && document.body && createPortal(h(BotProfilePopover, {
         bot: hoveredBot,
         data,
@@ -676,22 +811,34 @@
   // (`tone` and `tone_note` are forwarded on upsert and stripped by the server before Rust.)
   const BOT_VIEW_FIELDS = ['agent', 'agent_type', 'agent_id', 'main_session_id', 'main_agent_mismatch', 'workspace', 'home', 'sessions', 'connectors']
   function BotWorkspacePicker({ catalog = [], value = [], disabled, onChange, slots, renderFactorySlot }) {
+    const selected = Array.isArray(value) ? value : []
     const [query, setQuery] = useState('')
     const [pathInput, setPathInput] = useState('')
     const [picking, setPicking] = useState(false)
     const [checking, setChecking] = useState(false)
     const [notice, setNotice] = useState('')
     const current = useRef(null)
-    current.current = { value, disabled, onChange }
+    current.current = { value: selected, disabled, onChange }
     const directorySlots = slots ?? (typeof avatarContext !== 'undefined' ? avatarContext?.slots : undefined)
+    const host = (typeof transport !== 'undefined' ? transport?.current : null) ?? 'local'
+    const remote = host !== 'local'
+    const canPick = Boolean(directorySlots && (
+      typeof renderFactorySlot === 'function'
+      || (typeof directorySlots.factory === 'function' && (remote ? directorySlots.factory('directory.browser.web') : (directorySlots.factory('directory.browser.native') || directorySlots.factory('directory.browser.web'))))
+      || (typeof directorySlots.entries === 'function' && (directorySlots.entries('sidebar.workspaces.directoryFlow') ?? []).some(entry => {
+        if (typeof ProjectFlow !== 'undefined' && entry.component === ProjectFlow) return false
+        const bindings = typeof stableDirectoryBindings === 'function' ? stableDirectoryBindings(entry, host) : (entry?.inject?.() ?? {})
+        return remote ? typeof bindings?.listDirectory === 'function' : typeof bindings?.pick === 'function'
+      }))
+    ))
     const limit = 32
-    const atLimit = value.length >= limit
+    const atLimit = selected.length >= limit
     const limitMessage = kodeT('已达到关联上限，取消一项后可继续选择。')
     const addPath = async raw => {
       if (disabled || checking) return
       const path = raw.trim()
       if (!path) { setNotice(kodeT('请输入工作区路径')); return }
-      if (value.includes(path)) { setNotice(kodeT('此工作区已关联')); return }
+      if (selected.includes(path)) { setNotice(kodeT('此工作区已关联')); return }
       if (atLimit) { setNotice(limitMessage); return }
       setChecking(true)
       setNotice('')
@@ -711,7 +858,7 @@
       }
     }
     const entries = new Map(catalog.filter(row => row.path).map(row => [row.path, row.title]))
-    for (const path of value) if (!entries.has(path)) entries.set(path)
+    for (const path of selected) if (!entries.has(path)) entries.set(path)
     const keyword = query.trim().toLowerCase()
     const options = Array.from(entries, ([path, title]) => {
       const name = title && title !== path ? title : path.split('/').filter(Boolean).at(-1) ?? path
@@ -724,8 +871,8 @@
       h('div', { className: 'kode-bot-workspaces-header' },
         h('div', { className: 'kode-bot-workspaces-title' },
           h('strong', null, label),
-          h('span', { className: 'kode-bot-workspaces-count', role: 'status' }, kodeT('已选 {n}/{limit}', { n: value.length, limit }))),
-        directorySlots && h(Button, { type: 'button', variant: 'outline', disabled: disabled || checking || atLimit,
+          h('span', { className: 'kode-bot-workspaces-count', role: 'status' }, kodeT('已选 {n}/{limit}', { n: selected.length, limit }))),
+        canPick && h(Button, { type: 'button', variant: 'outline', disabled: disabled || checking || atLimit,
           onClick: () => { setNotice(''); setPicking(true) } }, h(IconFolderCloseRegular, { size: 16 }), kodeT('添加文件夹'))),
       h('div', { className: 'kode-bot-workspaces-toolbar' },
         h('input', { type: 'search', value: query, placeholder: searchLabel, 'aria-label': searchLabel,
@@ -733,7 +880,7 @@
         query && h('button', { type: 'button', className: 'kode-bot-workspaces-clear', onClick: () => setQuery('') }, kodeT('清除'))),
       h('div', { className: 'kode-bot-workspaces-list' },
         options.length ? options.map(({ path, name, shortPath }) => {
-          const checked = value.includes(path)
+          const checked = selected.includes(path)
           const unavailable = Boolean(disabled || (!checked && atLimit))
           return h('label', { key: path, title: path, className: 'kode-bot-workspace-option',
             'data-selected': checked, 'data-disabled': unavailable },
@@ -741,7 +888,7 @@
               onChange: event => {
                 if (unavailable || event.target.checked === checked) return
                 setNotice('')
-                onChange(event.target.checked ? [...value, path] : value.filter(item => item !== path))
+                onChange(event.target.checked ? [...selected, path] : selected.filter(item => item !== path))
               } }),
             h('span', { className: 'kode-bot-workspace-icon', 'aria-hidden': true }, h(IconFolderCloseRegular, { size: 16 })),
             h('span', { className: 'kode-bot-workspace-text' },
@@ -761,7 +908,7 @@
             } }),
           h(Button, { type: 'button', variant: 'outline', disabled: disabled || checking, onClick: () => addPath(pathInput) }, kodeT('添加路径')))),
       (notice || atLimit) && h('p', { className: 'kode-bot-workspaces-note', role: 'status' }, notice || limitMessage),
-      directorySlots && h(DirectoryFlow, { slots: directorySlots, renderFactorySlot, open: picking && !disabled,
+      canPick && h(DirectoryFlow, { slots: directorySlots, renderFactorySlot, open: picking && !disabled,
         busy: checking, onPicked: path => { setPicking(false); return addPath(path) },
         onCancel: () => setPicking(false), onError: message => { setPicking(false); setNotice(message) } }))
   }
@@ -1128,7 +1275,6 @@
     useEffect(() => { setDraft({ ...bot }) }, [bot.id])
     useEffect(() => { selectTab(requestedTab) }, [bot.id, requestedTab, requestSeq])
     const editable = ['identity', 'appearance', 'runtime'].includes(tab)
-    const wideTab = ['connectors', 'automation', 'skills'].includes(tab)
     const openTasks = (useWatches().data?.tasks ?? []).filter(task => task.bot === bot.id && task.kind === 'task' && !task.closed).length
     const activeConnectors = (bot.connectors ?? []).filter(row => row.enabled !== false).length
     const dirty = JSON.stringify(draft.workspaces ?? []) !== JSON.stringify(bot.workspaces ?? []) || ['name', 'tagline', 'avatar', 'banner', 'persona', 'tone', 'tone_note', 'backend_key', 'model', 'permission_ceiling', 'default_cwd', 'outbound'].some(key => (draft[key] ?? null) !== (bot[key] ?? null))
@@ -1157,7 +1303,7 @@
     }
     const reopenFresh = async () => {
       const result = await run({ action: 'greet', id: bot.id, fresh: true, force: true, idempotency_key: `bot-greet-fresh-${bot.id}-${Date.now()}` })
-      if (result?.sessionId) { void refreshBots(); await ui?.()?.openSession(result.sessionId) }
+      if (result?.sessionId) { if (typeof bindBotMainSession === 'function') bindBotMainSession(bot.id, result.sessionId); void refreshBots(); await ui?.()?.openSession(result.sessionId) }
     }
     const set = patch => setDraft(previous => ({ ...previous, ...patch }))
     const agents = data.agents.map(agent => ({ value: agent.backend_key, label: agent.name }))
@@ -1251,7 +1397,7 @@
               h('div', { className: 'kode-settings-row-control kode-bot-row-control is-wide' },
                 h(SelectField, { label: '默认工作区', showLabel: false, value: draft.default_cwd ?? '', options: places, disabled: busy, onChange: value => set({ default_cwd: value || null }) }))),
             h('div', { className: 'kode-integration-row kode-bot-row-block' },
-              h(BotWorkspacePicker, { catalog: data.workspaces, value: draft.workspaces, disabled: busy, slots, renderFactorySlot, onChange: workspaces => set({ workspaces }) })))),
+              h(BotWorkspacePicker, { catalog: data.workspaces, value: draft.workspaces ?? [], disabled: busy, slots, renderFactorySlot, onChange: workspaces => set({ workspaces }) })))),
         h('div', { className: 'kode-settings-group' },
           h('div', { className: 'kode-settings-group-head' },
             h('h3', { className: 'kode-settings-group-title' }, '对外消息发送策略')),
@@ -1312,7 +1458,7 @@
                   disabled: busy || !bot.agent,
                   onClick: async () => {
                     const result = await run({ action: 'greet', id: bot.id, force: true, idempotency_key: `bot-greet-retry-${bot.id}-${Date.now()}` })
-                    if (result?.sessionId) { void refreshBots(); await ui?.()?.openSession(result.sessionId) }
+                    if (result?.sessionId) { if (typeof bindBotMainSession === 'function') bindBotMainSession(bot.id, result.sessionId); void refreshBots(); await ui?.()?.openSession(result.sessionId) }
                   },
                 }, '重新打招呼'),
                 bot.main_session_id && h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void run({ action: 'forget', id: bot.id }) }, '下次开始新对话'))))),
@@ -1325,7 +1471,7 @@
                 h('strong', null, `删除伙伴「${bot.name}」`),
                 h('span', { className: 'kode-config-note' }, '它的会话、伙伴空间里的文件和记忆都会保留。')),
               h(Button, { size: 'sm', variant: 'outline', className: 'kode-delete', disabled: busy, onClick: async () => { if (confirm(kodeT('删除「{name}」？', { name: bot.name })) && await run({ action: 'delete', id: bot.id })) { onDeleted?.(); closeSettings() } } }, '删除伙伴')))))
-    return h('div', { className: `kode-settings-page kode-agent-settings kode-bot-settings${wideTab ? ' is-wide-tab' : ''}` },
+    return h('div', { className: 'kode-settings-page kode-agent-settings kode-bot-settings' },
       h('header', { className: `kode-bot-settings-topbar${dirty ? ' is-dirty-bar' : ''}` },
         h('div', { className: 'kode-bot-brand-left' },
           h(BotAvatar, { bot: draft, size: 36 }),
@@ -1357,26 +1503,30 @@
         h(Failure, { text: error })))
   }
   /** The in-conversation 设置 view: the single unified partner settings page shared by a partner's main session and its children. */
-  function BotSessionSettingsView({ sessionId, viewRequest, completeViewRequest }) {
+  function BotSessionSettingsView({ sessionId, viewRequest, completeViewRequest, renderFactorySlot }) {
     const { data, error } = useBots()
     const byId = useSessionCatalog()
     const links = useSessionTreeLinks()
-    const bot = botOfSession(data, sessionId, byId, links)
-    const [route, setRoute] = useState(() => (pendingBotSettings && (pendingBotSettings.sessionId === sessionId || pendingBotSettings.botId === bot?.id))
+    const matchedBot = botOfSession(data, sessionId, byId, links)
+    const fallbackBot = !matchedBot && pendingBotSettings?.sessionId === sessionId && pendingBotSettings?.botId
+      ? (data?.bots ?? []).find(row => row.id === pendingBotSettings.botId)
+      : undefined
+    const bot = matchedBot ?? fallbackBot
+    const [route, setRoute] = useState(() => (pendingBotSettings && (pendingBotSettings.sessionId === sessionId || (bot?.id && pendingBotSettings.botId === bot.id)))
       ? { tab: pendingBotSettings.tab, seq: pendingBotSettings.seq } : { tab: 'identity', seq: 0 })
     useEffect(() => {
       const sync = () => {
-        if (!pendingBotSettings) return
-        if (pendingBotSettings.sessionId === sessionId || (bot?.id && pendingBotSettings.botId === bot.id)) {
+        if (!pendingBotSettings || !bot?.id) return
+        if (pendingBotSettings.sessionId === sessionId || pendingBotSettings.botId === bot.id) {
           const next = { tab: pendingBotSettings.tab, seq: pendingBotSettings.seq }
-          pendingBotSettings = null
-          setRoute(next)
+          if (matchedBot?.id) pendingBotSettings = null
+          setRoute(prev => (prev.tab === next.tab && prev.seq === next.seq) ? prev : next)
         }
       }
       sync()
       window.addEventListener?.('kode-bot-settings-tab', sync)
       return () => window.removeEventListener?.('kode-bot-settings-tab', sync)
-    }, [sessionId, bot?.id])
+    }, [sessionId, matchedBot?.id, bot?.id])
     useEffect(() => {
       const requested = viewRequest?.focus?.tab
       if (!requested) return
@@ -1385,7 +1535,7 @@
     }, [viewRequest?.focus?.tab, viewRequest?.focus?.seq])
     if (!bot) return error ? h('div', { className: 'kode-settings-main kode-bot-settings-view' }, h(Failure, { text: error })) : null
     return h('div', { className: 'kode-settings-main kode-bot-settings-view' },
-      h(BotSettingsPage, { key: bot.id, bot, data, initialTab: route.tab, requestSeq: route.seq, ui: () => avatarContext?.get?.('uiWorkspace'), slots: avatarContext?.slots }))
+      h(BotSettingsPage, { key: bot.id, bot, data, initialTab: route.tab, requestSeq: route.seq, ui: () => avatarContext?.get?.('uiWorkspace'), slots: avatarContext?.slots, renderFactorySlot }))
   }
   // Where bots without a chosen workspace keep their own folder.
   function BotsRoot({ data, busy, act }) {

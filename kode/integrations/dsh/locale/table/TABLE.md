@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1982 / 1982 | 100.0% |
-| en | English | 1982 / 1982 | 100.0% |
-| ja | 日本語 | 1913 / 1982 | 96.5% |
-| es | Español | 1905 / 1982 | 96.1% |
-| fr | Français | 1905 / 1982 | 96.1% |
-| de | Deutsch | 1905 / 1982 | 96.1% |
-| ru | Русский | 1905 / 1982 | 96.1% |
-| pt | Português (Brasil) | 1905 / 1982 | 96.1% |
+| zh | 中文 | 1985 / 1985 | 100.0% |
+| en | English | 1985 / 1985 | 100.0% |
+| ja | 日本語 | 1916 / 1985 | 96.5% |
+| es | Español | 1908 / 1985 | 96.1% |
+| fr | Français | 1908 / 1985 | 96.1% |
+| de | Deutsch | 1908 / 1985 | 96.1% |
+| ru | Русский | 1908 / 1985 | 96.1% |
+| pt | Português (Brasil) | 1908 / 1985 | 96.1% |
 
-源文案 1982 条；Client 源码中尚未收录的中文文案 217 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1985 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -1741,6 +1741,9 @@
 | {n} 个会话等待审核 | {n} sessions awaiting review | 審査待ちのセッション {n} 件 | {n} sesiones pendientes de revisión | {n} sessions en attente de validation | {n} Sitzungen warten auf Prüfung | {n} сеансов ожидают проверки | {n} sessões aguardando revisão |
 | {n} 个会话已完成 | {n} sessions completed | 完了したセッション {n} 件 | {n} sesiones completadas | {n} sessions terminées | {n} Sitzungen abgeschlossen | {n} сеансов завершено | {n} sessões concluídas |
 | {n} 个会话进行中 | {n} sessions in progress | 進行中のセッション {n} 件 | {n} sesiones en curso | {n} sessions en cours | {n} Sitzungen in Bearbeitung | {n} сеансов в процессе | {n} sessões em andamento |
+| {n} 个会话委派中 | {n} sessions delegating | 委任中のセッション {n} 件 | {n} sesiones delegando | {n} sessions en délégation | {n} Sitzungen delegieren | {n} сеансов делегируются | {n} sessões delegando |
+| {n} 位伙伴进行中 | {n} partners active | 稼働中のパートナー {n} 名 | {n} socios activos | {n} partenaires actifs | {n} Partner aktiv | {n} партнёров активны | {n} parceiros ativos |
+| {n} 位伙伴委派中 | {n} partners delegating | 委任中のパートナー {n} 名 | {n} socios delegando | {n} partenaires en délégation | {n} Partner delegieren | {n} партнёров делегируют | {n} parceiros delegando |
 | 已加载最近 {n} 条消息 | Loaded the latest {n} messages | 最近の {n} 件のメッセージを読み込みました | Se cargaron los últimos {n} mensajes | Les {n} derniers messages ont été chargés | Die letzten {n} Nachrichten geladen | Загружено последних {n} сообщений | Últimas {n} mensagens carregadas |
 | 在 {name} 上添加文件夹 | Add folder on {name} | {name} にフォルダーを追加 | Añadir carpeta en {name} | Ajouter un dossier sur {name} | Ordner auf {name} hinzufügen | Добавить папку на {name} | Adicionar pasta em {name} |
 | 执行位置：{label} | Execution location: {label} | 実行場所：{label} | Ubicación de ejecución: {label} | Lieu d'exécution : {label} | Ausführungsort: {label} | Место выполнения: {label} | Local de execução: {label} |

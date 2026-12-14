@@ -60,7 +60,7 @@
     }
     const candidates = entries.filter(entry => entry.component !== ProjectFlow).sort((a, b) => (a.options.priority ?? 0) - (b.options.priority ?? 0))
     const flows = candidates.map(entry => ({ entry, bindings: stableDirectoryBindings(entry, host) }))
-    const flow = flows.find(flow => remote ? typeof flow.bindings.listDirectory === 'function' : typeof flow.bindings.pick === 'function') ?? (!remote ? flows[0] : undefined)
+    const flow = flows.find(flow => remote ? typeof flow.bindings.listDirectory === 'function' : typeof flow.bindings.pick === 'function')
     return flow ? h(flow.entry.component, { ...flow.bindings, renderFactorySlot, ...owner }) : null
   }
   function RemoteHostForm({ open, initial, onClose, onSaved, supportsDeployment }) {
@@ -272,7 +272,7 @@
     } }
   }
   const cssString = value => `"${Array.from(String(value), ch => `\\${ch.codePointAt(0).toString(16)} `).join('')}"`
-  const avatarStateRank = { ongoing: 1, done: 2, awaiting: 3 }
+  const avatarStateRank = { delegating: 1, ongoing: 2, done: 3, awaiting: 4 }
   function preferredAvatarState(...states) {
     return states.reduce((preferred, state) => (avatarStateRank[state] ?? 0) > (avatarStateRank[preferred] ?? 0) ? state : preferred, undefined)
   }
@@ -285,7 +285,7 @@
   /** Parents that are themselves idle while one of their children is working: the violet orbit half ring. */
   function delegatingParentIds(rows, statuses, links) {
     const parents = new Set()
-    for (const link of links) {
+    for (const link of links ?? []) {
       const { parent, child } = link ?? {}
       if (!parent || !child || parent === child) continue
       if (!rowIsWorking(rows?.[child], statuses.get(child))) continue
@@ -293,6 +293,25 @@
       parents.add(parent)
     }
     return parents
+  }
+  function resolveFoldedChildParents(links, visibleIds) {
+    const direct = new Map()
+    for (const link of links ?? []) {
+      const { parent, child } = link ?? {}
+      if (!parent || !child || parent === child || link?.archived || direct.has(child)) continue
+      direct.set(child, parent)
+    }
+    const resolved = new Map()
+    for (const [child, firstParent] of direct) {
+      let parent = firstParent
+      const seen = new Set([child])
+      while (direct.has(parent) && !seen.has(parent)) {
+        seen.add(parent)
+        parent = direct.get(parent)
+      }
+      if (!seen.has(parent) && (!visibleIds || visibleIds.has(parent))) resolved.set(child, parent)
+    }
+    return resolved
   }
   function sessionStateMap(rows, statuses, delegating) {
     const states = new Map()
@@ -302,16 +321,53 @@
     }
     return states
   }
-  function workspaceStatusSummary(sessionIds, statuses) {
+  function collectChildSessionIds(rows, links, foldedChildParents) {
+    const childIds = new Set()
+    for (const [id, row] of Object.entries(rows ?? {})) {
+      if (row?.origin === 'subagent' || (row?.parent_session_id && row.parent_session_id !== id)) childIds.add(id)
+    }
+    for (const link of links ?? []) {
+      const { parent, child } = link ?? {}
+      if (!parent || !child || parent === child || link?.archived) continue
+      childIds.add(child)
+    }
+    if (foldedChildParents) {
+      const entries = typeof foldedChildParents.keys === 'function' ? foldedChildParents.keys() : foldedChildParents
+      for (const child of entries) if (child) childIds.add(child)
+    }
+    return childIds
+  }
+  function workspaceStatusSummary(sessionIds, statuses, excludedSessionIds) {
     const summary = { ongoing: 0, done: 0, awaiting: 0 }
+    const excluded = excludedSessionIds && typeof excludedSessionIds.has !== 'function' ? new Set(excludedSessionIds) : excludedSessionIds
     for (const id of sessionIds) {
+      if (excluded?.has(id)) continue
       const state = statuses.get(id)
       if (state === 'ongoing' || state === 'done' || state === 'awaiting') summary[state]++
     }
     return summary
   }
-  function globalSessionActivity(data, catalog, statuses, archived = []) {
-    const counts = { ongoing: 0, done: 0, awaiting: 0 }, seen = new Set()
+  function collectLifecycleLinks(tree, catalog) {
+    const view = tree?.tree ?? tree
+    const roots = Array.isArray(view?.roots) ? view.roots : []
+    if (!roots.length) return []
+    const resolveId = node => typeof lifecycleCatalogId === 'function'
+      ? lifecycleCatalogId(node, catalog)
+      : (typeof node === 'string' ? node : node?.id ?? null)
+    const links = []
+    const walk = (nodes, parentId = null) => {
+      for (const node of nodes ?? []) {
+        if (!node || typeof node !== 'object') continue
+        const id = resolveId(node) ?? (typeof node.id === 'string' ? node.id : null)
+        if (parentId && id && parentId !== id) links.push({ parent: parentId, child: id })
+        walk(node.children, id ?? parentId)
+      }
+    }
+    walk(roots)
+    return links
+  }
+  function globalSessionActivity(data, catalog, statuses, archived = [], links = []) {
+    const counts = { delegating: 0, ongoing: 0, done: 0, awaiting: 0 }, seen = new Set()
     const hosts = data.hosts?.length ? data.hosts : [{ id: data.current ?? 'local', sessions: [] }]
     for (const host of hosts) {
       if (host.id !== data.current && host.status && host.status !== 'online') continue
@@ -323,20 +379,40 @@
         // The live status stream may announce a turn before the catalog row.
         for (const [id, status] of statuses) if (!rows[id] && (status.running || status.pendingInteraction || status.completionUnread)) rows[id] = {}
       }
+      const visibleRows = {}
       for (const [id, row] of Object.entries(rows)) {
         const key = `${host.id}:${id}`
         if (hidden.has(id) || (row.blank && !(own && (statuses.get(id)?.running || statuses.get(id)?.pendingInteraction))) || seen.has(key)) continue
         seen.add(key)
-        const state = rowActivityState(row, own ? statuses.get(id) : undefined)
-        if (state) counts[state]++
+        visibleRows[id] = row
+      }
+      const activeLinks = own ? (links ?? []).filter(link => link && !link.archived && !hidden.has(link.child)) : []
+      const delegating = activeLinks.length ? delegatingParentIds(rows, statuses, activeLinks) : undefined
+      const hostStates = new Map()
+      for (const [id, row] of Object.entries(visibleRows)) {
+        const state = rowActivityState(row, own ? statuses.get(id) : undefined) ?? (delegating?.has(id) ? 'delegating' : undefined)
+        if (state) hostStates.set(id, state)
+      }
+      const foldedParents = activeLinks.length ? resolveFoldedChildParents(activeLinks, new Set(Object.keys(visibleRows))) : null
+      for (const [id, state] of hostStates) {
+        if (state === 'ongoing' && foldedParents) {
+          const parentId = foldedParents.get(id)
+          if (parentId && hostStates.has(parentId)) continue
+        }
+        counts[state]++
       }
     }
     const state = preferredAvatarState(...Object.keys(counts).filter(key => counts[key])) ?? 'idle'
-    const label = [counts.awaiting ? kodeT('{n} 个会话等待操作', { n: counts.awaiting }) : '', counts.done ? kodeT('{n} 个会话完成未读', { n: counts.done }) : '', counts.ongoing ? kodeT('{n} 个会话正在运行', { n: counts.ongoing }) : ''].filter(Boolean).join(' · ') || kodeT('所有会话空闲')
+    const label = [
+      counts.awaiting ? kodeT('{n} 个会话等待操作', { n: counts.awaiting }) : '',
+      counts.done ? kodeT('{n} 个会话完成未读', { n: counts.done }) : '',
+      counts.ongoing ? kodeT('{n} 个会话正在运行', { n: counts.ongoing }) : '',
+      counts.delegating ? kodeT('{n} 个会话委派中', { n: counts.delegating }) : '',
+    ].filter(Boolean).join(' · ') || kodeT('所有会话空闲')
     return { state, counts, label: kodeT('全局：{label}', { label }) }
   }
   function createGlobalActivityStore() {
-    let snapshot = { state: 'idle', counts: { ongoing: 0, done: 0, awaiting: 0 }, label: '全局：所有会话空闲' }
+    let snapshot = { state: 'idle', counts: { delegating: 0, ongoing: 0, done: 0, awaiting: 0 }, label: '全局：所有会话空闲' }
     const listeners = new Set()
     return { subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, getSnapshot: () => snapshot,
       publish(next) { if (JSON.stringify(snapshot) === JSON.stringify(next)) return; snapshot = next; for (const fn of listeners) fn() },
@@ -348,11 +424,31 @@
   function installGlobalActivitySubscriptions(ctx) {
     let statusSource, workspaceSource
     const catalogSource = ctx.sessions.list
-    const publish = () => globalActivity.publish(globalSessionActivity(
-      workspaceDirectoryStore.getSnapshot(), catalogSource.getSnapshot(),
-      statusSource?.getSnapshot() ?? emptyAvatarSnapshot(), workspaceSource?.getSnapshot()?.archivedSessionIds ?? []))
+    const publish = () => {
+      const data = workspaceDirectoryStore.getSnapshot()
+      const catalog = catalogSource.getSnapshot()
+      const current = data.current ?? 'local'
+      const lifecycle = typeof lifecycleStore === 'object' ? lifecycleStore.getSnapshot() : null
+      const lifecycleLinks = lifecycle && lifecycle.settledHost === current && !lifecycle.error
+        ? collectLifecycleLinks(lifecycle.tree, catalog) : []
+      const treeLinks = typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links)
+        ? sessionTreeStore.links.filter(link => !link?.archived) : []
+      globalActivity.publish(globalSessionActivity(
+        data, catalog,
+        statusSource?.getSnapshot() ?? emptyAvatarSnapshot(),
+        workspaceSource?.getSnapshot()?.archivedSessionIds ?? [],
+        [...lifecycleLinks, ...treeLinks]))
+    }
     ctx.effect(() => {
       const disposers = [catalogSource.subscribe(publish), workspaceDirectoryStore.subscribe(publish)]
+      if (typeof lifecycleListeners === 'object' && lifecycleListeners) {
+        lifecycleListeners.add(publish)
+        disposers.push(() => lifecycleListeners.delete(publish))
+      }
+      if (typeof sessionTreeStore === 'object' && sessionTreeStore?.listeners) {
+        sessionTreeStore.listeners.add(publish)
+        disposers.push(() => sessionTreeStore.listeners.delete(publish))
+      }
       publish(); void refreshWorkspaceDirectory()
       return () => { for (const dispose of disposers) dispose() }
     }, 'kode.global-activity-catalog')
@@ -387,7 +483,7 @@
     const live = useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, source?.getSnapshot ?? emptyAvatarSnapshot).get(sessionId)?.pendingInteraction?.kind
     return h(PendingBadge, { kind: rendered ?? live })
   }
-  function SessionStatusAvatars({ root, rows, workspaces = [], statuses = new Map(), archivedSessionIds = [], links = [] }) {
+  function SessionStatusAvatars({ root, rows, workspaces = [], statuses = new Map(), archivedSessionIds = [], links = [], foldedChildParents }) {
     const [targets, setTargets] = useState([]), [workspaceTargets, setWorkspaceTargets] = useState([])
     const profileKey = Object.entries(rows).filter(([, row]) => row.agent).map(([id, row]) => `${id}:${row.agent.type}:${row.agent.avatar?.id}:${row.agent.avatar?.url}`).sort().join('|')
     const workspaceKey = workspaces.map(item => `${item.workspaceId}:${item.sessionIds.join(',')}`).join('|')
@@ -396,7 +492,12 @@
     const archived = new Set(archivedSessionIds)
     const trackedRows = Object.fromEntries(Object.entries(rows).filter(([id, row]) => !archived.has(id) && !row.blank && row.origin !== 'subagent'))
     const sessionStates = sessionStateMap(trackedRows, statuses, delegatingParentIds(rows, statuses, links))
+    const workspaceSessionStates = sessionStateMap(trackedRows, statuses)
+    const foldedParents = foldedChildParents ?? resolveFoldedChildParents(links, new Set(Object.keys(trackedRows)))
+    const childSessionIds = collectChildSessionIds(rows, links, foldedParents)
+    const childKey = [...childSessionIds].sort().join('|')
     const statusKey = JSON.stringify([...sessionStates].sort())
+    const workspaceStatusKey = JSON.stringify([...workspaceSessionStates].sort())
     useEffect(() => {
       const scope = root.current
       if (!scope || typeof MutationObserver === 'undefined') return
@@ -417,9 +518,9 @@
         const nextWorkspaces = []
         for (const row of scope.querySelectorAll('[data-row-key^="workspace:"]')) {
           const id = row.getAttribute('data-row-key').slice(10), workspace = workspaces.find(item => item.workspaceId === id), seat = row.firstElementChild
-          const sessionIds = id ? workspace?.sessionIds : [...sessionStates.keys()].filter(sessionId => !workspaces.some(item => item.sessionIds.includes(sessionId)))
+          const sessionIds = id ? workspace?.sessionIds : [...workspaceSessionStates.keys()].filter(sessionId => !workspaces.some(item => item.sessionIds.includes(sessionId)))
           if (!sessionIds || !seat) continue
-          const summary = workspaceStatusSummary(sessionIds, sessionStates)
+          const summary = workspaceStatusSummary(sessionIds, workspaceSessionStates, childSessionIds)
           if (summary.ongoing + summary.done + summary.awaiting) nextWorkspaces.push({ id, seat, ...summary })
         }
         for (const seat of decoratedWorkspaces) if (!nextWorkspaces.some(item => item.seat === seat)) seat.removeAttribute('data-kode-workspace-status')
@@ -433,12 +534,16 @@
       })
       observer.observe(scope, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-row-key'] }); scan()
       return () => { disposed = true; observer.disconnect(); if (frame !== undefined) cancelAnimationFrame(frame); for (const seat of decorated) seat.removeAttribute('data-kode-status-avatar'); for (const seat of decoratedWorkspaces) seat.removeAttribute('data-kode-workspace-status') }
-    }, [root, profileKey, workspaceKey, statusKey])
+    }, [root, profileKey, workspaceKey, statusKey, workspaceStatusKey, childKey])
     return h(React.Fragment, null,
       ...targets.filter(item => rows[item.id]?.agent).map((item, index) => createPortal(
         h('span', { className: 'kode-status-avatar-overlay', 'aria-hidden': true }, h('span', { className: 'kode-status-avatar-body', 'data-status': item.state }, h(AgentAvatar, { profile: rows[item.id].agent, size: 20, status: item.state === 'ongoing' ? 'running' : item.state === 'awaiting' ? 'awaiting' : item.state === 'delegating' ? 'delegating' : 'done' }))), item.seat, `${item.id}:${index}`)),
       ...workspaceTargets.map(item => {
-        const label = [item.awaiting ? kodeT('{n} 个会话等待审核', { n: item.awaiting }) : '', item.done ? kodeT('{n} 个会话已完成', { n: item.done }) : '', item.ongoing ? kodeT('{n} 个会话进行中', { n: item.ongoing }) : ''].filter(Boolean).join(' · ')
+        const label = [
+          item.awaiting ? kodeT('{n} 个会话等待审核', { n: item.awaiting }) : '',
+          item.done ? kodeT('{n} 个会话已完成', { n: item.done }) : '',
+          item.ongoing ? kodeT('{n} 个会话进行中', { n: item.ongoing }) : '',
+        ].filter(Boolean).join(' · ')
         return createPortal(h('span', { className: 'kode-workspace-status', 'data-status': preferredAvatarState(item.ongoing ? 'ongoing' : undefined, item.done ? 'done' : undefined, item.awaiting ? 'awaiting' : undefined), role: 'img', 'aria-label': label, title: label }), item.seat, `workspace:${item.id}`)
       }))
   }
@@ -867,6 +972,10 @@
       }
     }
     const foldedByParent = workspaceChildSessions(decorated.sessions, [...folds.values()])
+    const foldedChildParents = new Map()
+    for (const [parentId, children] of foldedByParent) {
+      for (const child of children) foldedChildParents.set(child.id, parentId)
+    }
     const foldedCss = [...foldedByParent.values()].flat()
       .map(row => `[data-row-key=${cssString('session:'+row.id)}]{display:none}`).join('\n')
     const parentChildLinks = [
@@ -877,7 +986,7 @@
     return h('div', { className: 'kode-unified-workspaces', 'aria-busy': busy || waitingForTree, 'data-kode-tree-pending': waitingForTree || undefined, ref: treeRoot },
       waitingForTree && h(LoadingStatus, { label: '正在读取工作区会话' }),
       h(SessionStatusAvatars, { root: treeRoot, rows: merged.sessions.byId, workspaces: merged.workspaces.items, statuses: sessionStatuses,
-        archivedSessionIds: lifecycleWorkspaces.archivedSessionIds, links: parentChildLinks }),
+        archivedSessionIds: lifecycleWorkspaces.archivedSessionIds, links: parentChildLinks, foldedChildParents }),
       h('style', null, remoteCss + savedCss + foldedCss),
       notice && h(Toast, { key: notice.id, text: notice.text, icon: notice.warning ? h(IconWarningOutlineRegular) : undefined,
         onDone: () => setNotice(current => current?.id === notice.id ? null : current) }),

@@ -1,0 +1,524 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+import { readAgentClientSource } from '../scripts/build-agent-client.js'
+
+const source = await readAgentClientSource()
+const between = (from, to) => {
+  const start = source.indexOf(from)
+  assert.ok(start >= 0, from)
+  const end = source.indexOf(to, start)
+  assert.ok(end > start, `${from} .. ${to}`)
+  return source.slice(start, end)
+}
+const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() })
+const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
+const plain = value => JSON.parse(JSON.stringify(value))
+
+function makeFrames(prefix, count) {
+  return Array.from({ length: count }, (_, index) => `/frames/${prefix}/${index}.png`)
+}
+
+test('avatarAnimationStatus and avatarAnimationFrames implement Scheme B 4-frame slicing with safe fallbacks', () => {
+  const scope = {}
+  vm.runInNewContext(between('  function avatarAnimationStatus(', '  const avatarAnimationListeners'), scope)
+
+  assert.equal(scope.avatarAnimationStatus('running'), 'running')
+  assert.equal(scope.avatarAnimationStatus('delegating'), 'delegating')
+  assert.equal(scope.avatarAnimationStatus('awaiting'), 'awaiting')
+  assert.equal(scope.avatarAnimationStatus('failed'), 'error')
+  assert.equal(scope.avatarAnimationStatus('error'), 'error')
+  assert.equal(scope.avatarAnimationStatus('idle'), 'idle')
+
+  const fullArtwork = {
+    animations: {
+      idle: makeFrames('idle', 12),
+      running: makeFrames('run', 24),
+      awaiting: makeFrames('await', 16),
+      error: makeFrames('err', 12),
+    },
+  }
+  // delegating uses running/03 slice(8, 12); running reclaims running/01 slice(0, 4).
+  assert.deepEqual(plain(scope.avatarAnimationFrames(fullArtwork, 'delegating')), makeFrames('run', 24).slice(8, 12))
+  assert.deepEqual(plain(scope.avatarAnimationFrames(fullArtwork, 'running')), makeFrames('run', 24).slice(0, 4))
+  assert.deepEqual(plain(scope.avatarAnimationFrames(fullArtwork, 'awaiting')), makeFrames('await', 16))
+  assert.deepEqual(plain(scope.avatarAnimationFrames(fullArtwork, 'failed')), makeFrames('err', 12))
+  assert.deepEqual(plain(scope.avatarAnimationFrames(fullArtwork, 'error')), makeFrames('err', 12))
+
+  // Safe fallback when custom artwork has fewer than 12 running frames or no running frames at all.
+  const shortRunning = { animations: { idle: makeFrames('idle', 6), running: makeFrames('run', 6), awaiting: makeFrames('await', 4) } }
+  assert.deepEqual(plain(scope.avatarAnimationFrames(shortRunning, 'delegating')), makeFrames('run', 6).slice(0, 4))
+  assert.deepEqual(plain(scope.avatarAnimationFrames(shortRunning, 'running')), makeFrames('run', 6).slice(0, 4))
+
+  const tinyRunning = { animations: { idle: makeFrames('idle', 6), running: makeFrames('run', 2), awaiting: makeFrames('await', 4) } }
+  assert.deepEqual(plain(scope.avatarAnimationFrames(tinyRunning, 'delegating')), makeFrames('run', 2))
+  assert.deepEqual(plain(scope.avatarAnimationFrames(tinyRunning, 'running')), makeFrames('await', 4))
+
+  const idleOnly = { animations: { idle: makeFrames('idle', 6) } }
+  assert.deepEqual(plain(scope.avatarAnimationFrames(idleOnly, 'delegating')), makeFrames('idle', 6).slice(0, 4))
+  assert.deepEqual(plain(scope.avatarAnimationFrames(idleOnly, 'running')), makeFrames('idle', 6))
+  assert.deepEqual(plain(scope.avatarAnimationFrames(idleOnly, 'failed')), makeFrames('idle', 6))
+})
+
+test('AgentAvatar drives delegating at 360ms (every 2 ticks) on the single 180ms ticker and honors visibility/reduced-motion/offscreen guards', () => {
+  let tickCallback
+  let intervalCalls = 0
+  let clearCalls = 0
+  const docListeners = new Map()
+  const doc = {
+    hidden: false,
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set())
+      docListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn)
+    },
+  }
+  let reducedMatches = false
+  const motionListeners = new Set()
+  const motionMedia = {
+    get matches() { return reducedMatches },
+    addEventListener(_type, fn) { motionListeners.add(fn) },
+    removeEventListener(_type, fn) { motionListeners.delete(fn) },
+  }
+  let ioCallback
+  class MockIntersectionObserver {
+    constructor(cb) { ioCallback = cb }
+    observe() {}
+    disconnect() { ioCallback = undefined }
+  }
+
+  const stateSlots = []
+  let stateCursor = 0
+  let effectRecords = []
+  let effectCursor = 0
+  const artwork = {
+    id: 'kanade',
+    animations: {
+      idle: makeFrames('idle', 12),
+      running: makeFrames('run', 24),
+      awaiting: makeFrames('await', 8),
+      error: makeFrames('err', 4),
+    },
+  }
+  const scope = {
+    document: doc,
+    window: { matchMedia: () => motionMedia },
+    IntersectionObserver: MockIntersectionObserver,
+    setInterval(fn, ms) {
+      assert.equal(ms, 180, 'only the single 180ms shared ticker may be used')
+      intervalCalls++
+      tickCallback = fn
+      return intervalCalls
+    },
+    clearInterval() { clearCalls++; tickCallback = undefined },
+    React: { useRef: initial => ({ current: initial ?? { nodeType: 1 } }) },
+    h,
+    transport: null,
+    IconAgentPresetOutlineRegular: 'preset',
+    FishLogo: 'fish',
+    useAvatarLibrary: () => ({ avatars: [artwork] }),
+    useState(initial) {
+      const idx = stateCursor++
+      if (!(idx in stateSlots)) stateSlots[idx] = typeof initial === 'function' ? initial() : initial
+      return [stateSlots[idx], next => {
+        stateSlots[idx] = typeof next === 'function' ? next(stateSlots[idx]) : next
+      }]
+    },
+    useEffect(fn, deps) {
+      const idx = effectCursor++
+      const prev = effectRecords[idx]
+      const changed = !prev || !deps || deps.length !== prev.deps.length || deps.some((v, i) => !Object.is(v, prev.deps[i]))
+      if (changed) {
+        prev?.cleanup?.()
+        effectRecords[idx] = { deps, cleanup: fn() }
+      }
+    },
+  }
+  vm.runInNewContext(between('  const emptyAvatarStatuses', '  async function stageAvatarPrompt'), scope)
+
+  const render = status => {
+    stateCursor = 0
+    effectCursor = 0
+    return scope.AgentAvatar({ profile: { avatar: { id: 'kanade' } }, status, size: 24, preview: false })
+  }
+
+  // First render sets moving=true; second render subscribes to the shared 180ms timer.
+  render('delegating')
+  let el = render('delegating')
+  assert.equal(intervalCalls, 1, 'starts the shared 180ms timer once')
+  assert.equal(el.children[0].children[0].props.src, '/frames/run/8.png', 'starts on frame 0 of running[8..12]')
+
+  // Tick 1 (180ms): stays on frame 0.
+  tickCallback()
+  el = render('delegating')
+  assert.equal(el.children[0].children[0].props.src, '/frames/run/8.png', 'tick 1 holds frame 0 (360ms cadence)')
+
+  // Tick 2 (360ms): advances to frame 1.
+  tickCallback()
+  el = render('delegating')
+  assert.equal(el.children[0].children[0].props.src, '/frames/run/9.png', 'tick 2 advances to frame 1')
+
+  // Tick 3 (540ms): holds frame 1; Tick 4 (720ms): advances to frame 2.
+  tickCallback()
+  assert.equal(render('delegating').children[0].children[0].props.src, '/frames/run/9.png')
+  tickCallback()
+  assert.equal(render('delegating').children[0].children[0].props.src, '/frames/run/10.png')
+
+  // Leaving viewport unsubscribes and stops the timer.
+  ioCallback([{ isIntersecting: false }])
+  render('delegating')
+  el = render('delegating')
+  assert.equal(clearCalls, 1, 'off-screen delegating avatar unsubscribes and clears the shared timer')
+  assert.equal(el.children[0].children[0].props.src, '/frames/run/8.png', 'resets to frame 0 when paused')
+
+  // Back in viewport resumes; reduced motion freezes at frame 0.
+  ioCallback([{ isIntersecting: true }])
+  render('delegating')
+  render('delegating')
+  assert.equal(intervalCalls, 2)
+  tickCallback()
+  tickCallback()
+  assert.equal(render('delegating').children[0].children[0].props.src, '/frames/run/9.png')
+  reducedMatches = true
+  for (const fn of motionListeners) fn()
+  render('delegating')
+  el = render('delegating')
+  assert.equal(clearCalls, 2, 'prefers-reduced-motion stops the ticker')
+  assert.equal(el.children[0].children[0].props.src, '/frames/run/8.png', 'reduced-motion locks frame 0')
+
+  // Re-enable motion and verify running uses running[0..4] at 180ms (1 tick per frame).
+  reducedMatches = false
+  for (const fn of motionListeners) fn()
+  render('running')
+  el = render('running')
+  assert.equal(el.children[0].children[0].props.src, '/frames/run/0.png')
+  tickCallback()
+  el = render('running')
+  assert.equal(el.children[0].children[0].props.src, '/frames/run/1.png', 'running advances every 180ms tick')
+
+  // Cleanup effects.
+  for (const rec of effectRecords) rec?.cleanup?.()
+})
+
+test('workspace status only reflects direct main-agent states while global status preserves delegating priority', () => {
+  const scope = { kodeT }
+  vm.runInNewContext(`${between('  const avatarStateRank', '  function SessionStatusAvatars')}\nthis.__avatarStateRank = avatarStateRank`, scope)
+
+  assert.deepEqual(plain(scope.__avatarStateRank), { delegating: 1, ongoing: 2, done: 3, awaiting: 4 })
+  assert.equal(scope.preferredAvatarState('delegating'), 'delegating')
+  assert.equal(scope.preferredAvatarState('delegating', 'ongoing'), 'ongoing')
+  assert.equal(scope.preferredAvatarState('delegating', 'ongoing', 'done'), 'done')
+  assert.equal(scope.preferredAvatarState('delegating', 'ongoing', 'done', 'awaiting'), 'awaiting')
+
+  // Workspace dot ignores delegating and excludes all child sessions (ongoing/done/awaiting),
+  // whether in the same workspace or a cross-worktree workspace.
+  const sameWsStates = new Map([['parent', 'delegating'], ['child', 'ongoing']])
+  const foldedMap = new Map([['child', 'parent']])
+  assert.deepEqual(plain(scope.workspaceStatusSummary(['parent', 'child'], sameWsStates, foldedMap)), { ongoing: 0, done: 0, awaiting: 0 })
+  assert.deepEqual(plain(scope.workspaceStatusSummary(['parent'], sameWsStates, foldedMap)), { ongoing: 0, done: 0, awaiting: 0 })
+  assert.deepEqual(plain(scope.workspaceStatusSummary(['child'], sameWsStates, foldedMap)), { ongoing: 0, done: 0, awaiting: 0 })
+
+  // Child awaiting or done must NOT bubble into the workspace status dot either.
+  assert.deepEqual(plain(scope.workspaceStatusSummary(['parent', 'child'], new Map([['parent', 'delegating'], ['child', 'awaiting']]), foldedMap)), { ongoing: 0, done: 0, awaiting: 0 })
+  assert.deepEqual(plain(scope.workspaceStatusSummary(['parent', 'child'], new Map([['child', 'done']]), foldedMap)), { ongoing: 0, done: 0, awaiting: 0 })
+
+  // Independent top-level/main sessions in the same workspace still drive the workspace dot.
+  const mixedStates = new Map([['parent', 'delegating'], ['child', 'awaiting'], ['other', 'ongoing']])
+  assert.deepEqual(plain(scope.workspaceStatusSummary(['parent', 'child', 'other'], mixedStates, foldedMap)), { ongoing: 1, done: 0, awaiting: 0 })
+
+  // Main session's own direct state is preserved while linked child states are ignored.
+  const mainDoneChildAwait = new Map([['parent', 'done'], ['child', 'awaiting']])
+  assert.deepEqual(plain(scope.workspaceStatusSummary(['parent', 'child'], mainDoneChildAwait, foldedMap)), { ongoing: 0, done: 1, awaiting: 0 })
+
+  // Global activity: only a parent delegating to its linked running child -> global state is delegating!
+  const data = { current: 'local', hosts: [{ id: 'local', sessions: [{ id: 'parent' }, { id: 'child' }] }] }
+  const live = new Map([['parent', { running: false }], ['child', { running: true }]])
+  const links = [{ parent: 'parent', child: 'child' }]
+  const gPure = scope.globalSessionActivity(data, { byId: {} }, live, [], links)
+  assert.equal(gPure.state, 'delegating')
+  assert.deepEqual(plain(gPure.counts), { delegating: 1, ongoing: 0, done: 0, awaiting: 0 })
+  assert.equal(gPure.label, '全局：1 个会话委派中')
+
+  // Global activity: folded child awaiting bubbles up to awaiting.
+  const liveAwait = new Map([['parent', { running: false }], ['child', { running: false, pendingInteraction: { kind: 'approval' } }]])
+  const gAwait = scope.globalSessionActivity(data, { byId: {} }, liveAwait, [], links)
+  assert.equal(gAwait.state, 'awaiting')
+  assert.equal(gAwait.counts.awaiting, 1)
+
+  // Global activity: independent ongoing session outranks delegating.
+  const dataMixed = { current: 'local', hosts: [{ id: 'local', sessions: [{ id: 'parent' }, { id: 'child' }, { id: 'solo' }] }] }
+  const liveMixed = new Map([['parent', { running: false }], ['child', { running: true }], ['solo', { running: true }]])
+  const gMixed = scope.globalSessionActivity(dataMixed, { byId: {} }, liveMixed, [], links)
+  assert.equal(gMixed.state, 'ongoing')
+  assert.deepEqual(plain(gMixed.counts), { delegating: 1, ongoing: 1, done: 0, awaiting: 0 })
+  assert.equal(gMixed.label, '全局：1 个会话正在运行 · 1 个会话委派中')
+})
+
+test('SessionStatusAvatars keeps parent row avatar delegating while workspace dot uses only direct main-agent states', () => {
+  const renderAvatars = (props, domRows) => {
+    const root = {
+      current: {
+        querySelectorAll: sel => sel.includes('workspace:')
+          ? domRows.workspaces
+          : sel.includes('session:')
+            ? domRows.sessions
+            : [],
+      },
+    }
+    const stateValues = [[], []]
+    let cursor = 0
+    const scope = {
+      kodeT,
+      React: { Fragment: 'fragment' },
+      h,
+      AgentAvatar: 'avatar',
+      createPortal: (element, seat) => ({ ...element, seat }),
+      MutationObserver: class { observe() {} disconnect() {} },
+      useEffect: fn => fn(),
+      useState: () => {
+        const idx = cursor++
+        return [stateValues[idx], next => { stateValues[idx] = typeof next === 'function' ? next(stateValues[idx]) : next }]
+      },
+    }
+    vm.runInNewContext(between('  const avatarStateRank', '  function FederatedWorkspaceBrowser'), scope)
+    scope.SessionStatusAvatars({ ...props, root })
+    cursor = 0
+    return scope.SessionStatusAvatars({ ...props, root })
+  }
+
+  const wsSeat1 = { id: 'ws1', setAttribute() {}, removeAttribute() {} }
+  const wsSeat2 = { id: 'ws2', setAttribute() {}, removeAttribute() {} }
+  const parentSeat = { id: 'parent', setAttribute() {}, removeAttribute() {} }
+  const domRows = {
+    workspaces: [
+      { getAttribute: () => 'workspace:ws1', firstElementChild: wsSeat1 },
+      { getAttribute: () => 'workspace:ws2', firstElementChild: wsSeat2 },
+    ],
+    sessions: [
+      { getAttribute: () => 'session:parent', firstElementChild: parentSeat },
+    ],
+  }
+
+  // 1. Idle parent + working/awaiting/done children (same workspace, cross-worktree, subagent):
+  //    parent session row avatar STILL shows delegating, while NEITHER workspace shows a status dot.
+  for (const childStatus of [
+    { running: true },
+    { running: false, pendingInteraction: { kind: 'approval' } },
+    { running: false, completionUnread: true },
+  ]) {
+    const tree = renderAvatars({
+      rows: {
+        parent: { agent: { type: 'codex' } },
+        child: { agent: { type: 'codex' } },
+        crossChild: { agent: { type: 'codex' } },
+        sub: { origin: 'subagent', agent: { type: 'codex' } },
+      },
+      workspaces: [
+        { workspaceId: 'ws1', sessionIds: ['parent', 'child', 'sub'] },
+        { workspaceId: 'ws2', sessionIds: ['crossChild'] },
+      ],
+      statuses: new Map([
+        ['parent', { running: false }],
+        ['child', childStatus],
+        ['crossChild', childStatus],
+        ['sub', childStatus],
+      ]),
+      links: [
+        { parent: 'parent', child: 'child' },
+        { parent: 'parent', child: 'crossChild' },
+      ],
+    }, domRows)
+    const wsDots = tree.children.filter(node => node?.props?.className === 'kode-workspace-status')
+    assert.equal(wsDots.length, 0, 'child activity alone never lights up workspace status dots')
+    const parentOverlay = tree.children.find(node => node?.props?.className === 'kode-status-avatar-overlay' && node.seat === parentSeat)
+    if (childStatus.running || childStatus.pendingInteraction) {
+      assert.ok(parentOverlay, 'parent row avatar keeps its delegating overlay when child is working')
+      assert.equal(parentOverlay.children[0].props['data-status'], 'delegating')
+      assert.equal(parentOverlay.children[0].children[0].props.status, 'delegating')
+    }
+  }
+
+  // 2. Main agent itself is ongoing while its child is awaiting:
+  //    workspace dot reflects ONLY the main agent's ongoing state (never child's awaiting).
+  const mainOngoingTree = renderAvatars({
+    rows: {
+      parent: { agent: { type: 'codex' } },
+      child: { agent: { type: 'codex' } },
+      crossChild: { agent: { type: 'codex' } },
+    },
+    workspaces: [
+      { workspaceId: 'ws1', sessionIds: ['parent', 'child'] },
+      { workspaceId: 'ws2', sessionIds: ['crossChild'] },
+    ],
+    statuses: new Map([
+      ['parent', { running: true }],
+      ['child', { running: false, pendingInteraction: { kind: 'approval' } }],
+      ['crossChild', { running: true }],
+    ]),
+    links: [
+      { parent: 'parent', child: 'child' },
+      { parent: 'parent', child: 'crossChild' },
+    ],
+  }, domRows)
+  const wsDots = mainOngoingTree.children.filter(node => node?.props?.className === 'kode-workspace-status')
+  assert.equal(wsDots.length, 1, 'only ws1 with an active main session gets a workspace dot')
+  assert.equal(wsDots[0].seat, wsSeat1)
+  assert.equal(wsDots[0].props['data-status'], 'ongoing')
+  assert.equal(wsDots[0].props['aria-label'], '1 个会话进行中')
+  assert.equal(wsDots[0].props.title, '1 个会话进行中')
+
+  // 3. Main agent done/awaiting priority works normally, and foldedChildParents also excludes children.
+  const mainPriorityTree = renderAvatars({
+    rows: {
+      parent: { agent: { type: 'codex' } },
+      otherMain: { agent: { type: 'codex' } },
+      foldedOnly: { agent: { type: 'codex' } },
+    },
+    workspaces: [
+      { workspaceId: 'ws1', sessionIds: ['parent', 'otherMain'] },
+      { workspaceId: 'ws2', sessionIds: ['foldedOnly'] },
+    ],
+    statuses: new Map([
+      ['parent', { running: false, completionUnread: true }],
+      ['otherMain', { running: false, pendingInteraction: { kind: 'question' } }],
+      ['foldedOnly', { running: false, pendingInteraction: { kind: 'approval' } }],
+    ]),
+    foldedChildParents: new Map([['foldedOnly', 'parent']]),
+  }, domRows)
+  const priorityDots = mainPriorityTree.children.filter(node => node?.props?.className === 'kode-workspace-status')
+  assert.equal(priorityDots.length, 1)
+  assert.equal(priorityDots[0].seat, wsSeat1)
+  assert.equal(priorityDots[0].props['data-status'], 'awaiting')
+  assert.equal(priorityDots[0].props['aria-label'], '1 个会话等待审核 · 1 个会话已完成')
+})
+
+test('LocalBotsNavTrailing shows aggregate blue > violet activity dot when collapsed or in narrow rail without numeric badges', () => {
+  const storage = new Map([['kode.dsh.botsCollapsed', '1']])
+  let bots = [{ id: 'b1', name: '小奏', main_session_id: 'm1', sessions: [{ id: 'm1' }, { id: 'c1' }] }]
+  let statuses = new Map([['m1', { running: false }], ['c1', { running: true }]])
+  let watches = { runs: [] }
+  const scope = {
+    kodeT, h,
+    IconPlusOutlineRegular: 'plus',
+    BotsNest: 'roster',
+    pendingBadges: { approval: { label: '待确认', title: '待确认' } },
+    PendingBadge: 'pending',
+    createPortal: (child, target) => ({ child, target, children: [] }),
+    useSyncExternalStore: (_, read) => read(),
+    useBots: () => ({ data: { bots } }),
+    useWatches: () => ({ data: watches }),
+    emptyAvatarStatuses: new Map(),
+    avatarContext: {
+      get: name => name === 'uiSession' ? { sessionStatus: { subscribe: () => () => {}, getSnapshot: () => statuses } } : undefined,
+      sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+    },
+    useRef: () => ({ current: null }),
+    useState: init => [init, () => {}],
+    useEffect: () => {},
+    localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v) },
+  }
+  vm.runInNewContext(between('  const BOTS_COLLAPSED_KEY', '  function botBannerStyle('), scope)
+
+  // Narrow rail (!wide) with 1 delegating partner and no unread/pending -> violet double-core dot.
+  const railDelegating = scope.LocalBotsNavTrailing({ wide: false })
+  assert.equal(railDelegating?.props?.className, 'kode-bots-activity-dot')
+  assert.equal(railDelegating?.props?.['data-status'], 'delegating')
+  assert.equal(railDelegating?.props?.title, '1 位伙伴委派中')
+
+  // Wide collapsed group header shows the same delegating dot.
+  const wideCollapsed = scope.LocalBotsNavTrailing({ wide: true })
+  const headerDot = wideCollapsed.children.find(n => n?.props?.className === 'kode-bots-activity-dot')
+  assert.equal(headerDot?.props?.['data-status'], 'delegating')
+
+  // Adding an ongoing partner promotes the dot to blue (ongoing > delegating).
+  bots = [
+    ...bots,
+    { id: 'b2', name: '菲伦', main_session_id: 'm2', sessions: [{ id: 'm2' }] },
+  ]
+  statuses = new Map([['m1', { running: false }], ['c1', { running: true }], ['m2', { running: true }]])
+  const railMixed = scope.LocalBotsNavTrailing({ wide: false })
+  assert.equal(railMixed?.props?.['data-status'], 'ongoing')
+  assert.equal(railMixed?.props?.title, '1 位伙伴进行中 · 1 位伙伴委派中')
+
+  // Numeric unread badge takes precedence over activity dot (no conflict).
+  bots = [{ ...bots[0], notification_unread: 3 }, bots[1]]
+  const railBadge = scope.LocalBotsNavTrailing({ wide: false })
+  assert.equal(railBadge?.props?.className, 'kode-bot-badge')
+})
+
+test('Scheme B violet double-core dot styles stay on partner sidebar and usage-island while workspace status omits delegating', () => {
+  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(styles, /\.kode-workspace-status\[data-status=delegating\]/)
+  assert.match(styles, /\.kode-bots-activity-dot\[data-status=delegating\]\{--kode-ws-violet:#7c3aed;--kode-ws-violet-core:#ffffff;background:var\(--kode-ws-violet\);animation:kode-workspace-delegating-calm 2800ms ease-in-out infinite\}/)
+  assert.match(styles, /body\[data-ds-dark-theme\] \.kode-bots-activity-dot\[data-status=delegating\]\{--kode-ws-violet:#a78bfa;--kode-ws-violet-core:#ede9fe\}/)
+  assert.match(styles, /\.kode-bots-activity-dot\[data-status=delegating\]::before\{content:"";width:2\.2px;height:2\.2px;border-radius:50%;corner-shape:round;background:var\(--kode-ws-violet-core\)\}/)
+  assert.match(styles, /@keyframes kode-workspace-delegating-calm\{0%,100%\{opacity:\.94\}50%\{opacity:\.52\}\}/)
+  assert.match(styles, /@media\(prefers-reduced-motion:reduce\)\{[^}]*\.kode-workspace-status\[data-status\],\.kode-bots-activity-dot\[data-status\]/)
+
+  const islandCss = readFileSync(new URL('../packages/chat/usage-island.css', import.meta.url), 'utf8')
+  assert.match(islandCss, /\.kode-island-host>i\[data-state=delegating\]\{background:#a78bfa;display:grid;place-items:center\}/)
+  assert.match(islandCss, /\.kode-island-host>i\[data-state=delegating\]::before\{content:"";width:2\.2px;height:2\.2px;border-radius:50%;corner-shape:round;background:#ede9fe\}/)
+})
+
+test('Module 2: BotSettings unifies all 6 tabs to 940px, eliminates background preview whitespace, and softens sticky topbar', () => {
+  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+
+  // 1. Unified 940px width across all 6 tabs; no is-wide-tab or 640px run-form cap.
+  assert.match(styles, /\.kode-bot-settings\{[^}]*max-width:940px;/)
+  assert.match(styles, /\.kode-bot-settings-view \.kode-settings-page\.kode-bot-settings\{max-width:940px;/)
+  assert.doesNotMatch(styles, /\.is-wide-tab/)
+  assert.doesNotMatch(styles, /\.kode-bot-run-form\{[^}]*max-width:640px/)
+  assert.match(styles, /\.kode-bot-run-form\{display:flex;flex-direction:column;gap:16px;width:100%\}/)
+
+  // Verify BotSettingsPage renders all 6 tabs with identical root className (no is-wide-tab).
+  const state = []
+  let cursor = 0
+  const scope = {
+    React: { Fragment: 'fragment' },
+    h, kodeT, useEffect() {},
+    useState(initial) {
+      const idx = cursor++
+      if (!(idx in state)) state[idx] = typeof initial === 'function' ? initial() : initial
+      return [state[idx], value => { state[idx] = value }]
+    },
+    useRef(initial) {
+      const idx = cursor++
+      return state[idx] ??= { current: initial }
+    },
+    useWatches: () => ({}),
+    botsCall: async () => ({}),
+    storedBotFields: bot => bot,
+    normalizeBotSettingsTab: tab => tab,
+    ceilingLabel: () => '常规',
+    Button: 'Button', SelectField: 'SelectField', SettingsTag: 'SettingsTag', BotModelPicker: 'BotModelPicker',
+    BotWorkspacePicker: 'BotWorkspacePicker', BotSkillsPanel: 'BotSkillsPanel', BotTonePicker: 'BotTonePicker',
+    BotAppearanceInline: 'BotAppearanceInline', BotBannerCard: 'BotBannerCard', BotConnectorsPanel: 'BotConnectorsPanel',
+    BotsKanbanBoard: 'BotsKanbanBoard', BotWatches: 'BotWatches',
+    BotAvatar: 'BotAvatar', Failure: 'Failure', BOT_CEILINGS: [],
+  }
+  vm.runInNewContext(between('  const BOT_OUTBOUND', '  // Where bots without'), scope)
+  for (const tab of ['identity', 'appearance', 'runtime', 'connectors', 'automation', 'skills']) {
+    state.length = 0
+    cursor = 0
+    const root = scope.BotSettingsPage({
+      bot: { id: 'b1', name: '小奏', backend_key: 'claude' },
+      data: { agents: [], workspaces: [], tone_presets: [] },
+      initialTab: tab,
+    })
+    assert.equal(root.props.className, 'kode-settings-page kode-agent-settings kode-bot-settings', `tab ${tab} uses unified width class`)
+  }
+
+  // 2. Background preview removes outer 16/9 height bloat and caps frame + media at min(240px, 28vh).
+  assert.doesNotMatch(styles, /\.kode-bot-appearance-inline \.kode-avatar-preview\{aspect-ratio:16\/9\}/)
+  assert.match(styles, /\.kode-avatar-preview\[data-has-background=true\]\{display:block;min-height:0;max-height:min\(240px,28vh\)\}/)
+  assert.match(styles, /\.kode-bot-appearance-inline \.kode-avatar-preview\[data-has-background=true\]\{aspect-ratio:auto;max-height:min\(240px,28vh\)\}/)
+  assert.match(styles, /\.kode-bot-appearance-inline \.kode-avatar-preview\[data-has-background=true\]>img,\.kode-bot-appearance-inline \.kode-avatar-preview\[data-has-background=true\]>video\{width:100%;height:100%;max-height:min\(240px,28vh\);object-fit:cover\}/)
+
+  // 3. Topbar uses frosted rounded card styling instead of harsh 90% opaque bg-base square block.
+  assert.doesNotMatch(styles, /\.kode-bot-settings-topbar\{[^}]*margin:0 -8px/)
+  assert.doesNotMatch(styles, /\.kode-bot-settings-topbar\{[^}]*--dsw-alias-bg-base\) 90%/)
+  assert.match(styles, /\.kode-bot-settings-topbar\{[^}]*border-radius:12px;[^}]*background:color-mix\(in srgb,var\(--dsw-alias-bg-module-platform\) 58%,transparent\);backdrop-filter:blur\(12px\)/)
+})

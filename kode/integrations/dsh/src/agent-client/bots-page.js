@@ -202,7 +202,7 @@
   // Orca-style quick scratch creator (mirrors NewBotDialog + BotTemplatesDialog prefill):
   // top soft color band, name, one-sentence purpose, agent + model + permissions,
   // connectors & popular MCP apps → instant proactive greeting!
-  function BotQuickCreateForm({ data, busy, initialTemplate = null, onSubmit, onCancel }) {
+  function BotQuickCreateForm({ data, busy, initialTemplate = null, slots, renderFactorySlot, onSubmit, onCancel }) {
     const [name, setName] = useState(() => initialTemplate?.name ?? '')
     const [tagline, setTagline] = useState(() => initialTemplate?.tagline ?? '')
     const [persona, setPersona] = useState(() => initialTemplate?.persona ?? '')
@@ -298,7 +298,7 @@
         disabled: busy,
         onChange: setWorkspace,
       }),
-      h(BotWorkspacePicker, { catalog: data.workspaces, value: workspaces, disabled: busy, onChange: setWorkspaces }),
+      h(BotWorkspacePicker, { catalog: data.workspaces, value: workspaces, disabled: busy, slots, renderFactorySlot, onChange: setWorkspaces }),
       h('div', { className: 'kode-field' },
         h('span', null, '横幅风格'),
         h('div', { className: 'kode-bot-banner-picker' }, ...BOT_BANNER_PRESETS.slice(0, 6).map(preset =>
@@ -371,7 +371,7 @@
     const openSession = async id => { leave?.(); await ui()?.openSession(id) }
     const [selected, setSelected] = useState(null), [hovered, setHovered] = useState(null), [anchor, setAnchor] = useState(null)
     const [quickCreate, setQuickCreate] = useState(false), [quickTemplate, setQuickTemplate] = useState(null)
-    const [starting, setStarting] = useState(null), [busy, setBusy] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('')
+    const [starting, setStarting] = useState(null), [fallbackSettings, setFallbackSettings] = useState(null), [busy, setBusy] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('')
     const rosterRef = React.useRef(null)
     const railHoverOpen = React.useRef(null), railHoverClose = React.useRef(null)
     const clearRailTimers = () => {
@@ -406,6 +406,7 @@
       // First chat with a newly configured bot without an active session: let it greet proactively!
       const greeted = await task('greet', async () => {
         const result = await botsCall({ action: 'greet', id: target.id, idempotency_key: `bot-greet-${target.id}-${Date.now()}` })
+        if (result?.sessionId && typeof bindBotMainSession === 'function') bindBotMainSession(target.id, result.sessionId)
         void refreshBots()
         return result
       })
@@ -414,7 +415,9 @@
     }
     const start = () => task('start', async () => {
       const result = await botsCall({ action: 'start', id: starting.bot.id, message: starting.message, workspace: starting.workspace, idempotency_key: starting.key })
-      setStarting(null); void refreshBots()
+      setStarting(null); setFallbackSettings(null)
+      if (result?.sessionId && typeof bindBotMainSession === 'function') bindBotMainSession(starting.bot.id, result.sessionId)
+      void refreshBots()
       await openSession(result.sessionId)
     })
     const build = template => task('builder', async () => {
@@ -432,6 +435,7 @@
       setQuickCreate(true)
       setSelected(null)
       setStarting(null)
+      setFallbackSettings(null)
       requestAnimationFrame(() => rosterRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }))
     }
     // The sidebar can request a conversation or the creation form while this page is already open.
@@ -439,11 +443,19 @@
       if (!data) return
       const take = () => {
         if (busy || requestedBotStart === undefined) return
-        const id = requestedBotStart
+        const request = requestedBotStart
         requestedBotStart = undefined
-        if (id === null) openQuickForm()
-        else {
-          const wanted = bot(id)
+        if (request === null) openQuickForm()
+        else if (request && typeof request === 'object') {
+          const wanted = bot(request.id)
+          if (!wanted) return
+          setSelected(wanted.id); setAnchor(null); setQuickCreate(false); setQuickTemplate(null)
+          if (request.error) setError(request.error)
+          setStarting({ bot: wanted, message: '', workspace: wanted.workspace ?? '', key: `bot-${wanted.id}-${Date.now()}` })
+          setFallbackSettings({ botId: wanted.id, tab: normalizeBotSettingsTab(request.tab), seq: Date.now() })
+        } else {
+          setFallbackSettings(null)
+          const wanted = bot(request)
           if (wanted) void message(wanted)
         }
       }
@@ -464,6 +476,7 @@
     })
     const activeBotId = selected ?? hovered
     const selectedBot = bot(activeBotId)
+    const fallbackBot = fallbackSettings ? bot(fallbackSettings.botId) : undefined
     const scheduleRailHover = (id, element) => {
       if (selected || starting || quickCreate) return
       if (railHoverClose.current) { clearTimeout(railHoverClose.current); railHoverClose.current = null }
@@ -496,10 +509,10 @@
             h(Button, { variant: 'primary', disabled: Boolean(busy) || !data.agents.length, onClick: () => void build(null) }, busy === 'builder' ? '正在打开…' : '对话定制')))),
       h('section', { ref: rosterRef, className: 'kode-bots-section kode-bots-roster' },
         h('h3', { className: 'kode-bots-section-title' }, data.bots.length ? kodeT('我的伙伴 · {n}', { n: data.bots.length }) : '我的伙伴'),
-        h(BotsRail, { bots: data.bots, selected: activeBotId, unseen: Object.fromEntries(data.bots.map(bot => [bot.id, (watchState.data?.unseen?.[bot.id] ?? 0) + inboxItems(watchState.data).filter(item => item.bot === bot.id).length])), onHover: scheduleRailHover, onHoverEnd: scheduleRailLeave, onSelect: (id, element) => { clearRailTimers(); setHovered(null); setSelected(selected === id ? null : id); setStarting(null); setQuickCreate(false); setQuickTemplate(null); setAnchor(element ? element.offsetLeft + element.offsetWidth / 2 : null) }, onCreate: () => { clearRailTimers(); setHovered(null); openQuickForm(null) } }),
+        h(BotsRail, { bots: data.bots, selected: activeBotId, unseen: Object.fromEntries(data.bots.map(bot => [bot.id, (watchState.data?.unseen?.[bot.id] ?? 0) + inboxItems(watchState.data).filter(item => item.bot === bot.id).length])), onHover: scheduleRailHover, onHoverEnd: scheduleRailLeave, onSelect: (id, element) => { clearRailTimers(); setHovered(null); setSelected(selected === id ? null : id); setStarting(null); setFallbackSettings(null); setQuickCreate(false); setQuickTemplate(null); setAnchor(element ? element.offsetLeft + element.offsetWidth / 2 : null) }, onCreate: () => { clearRailTimers(); setHovered(null); openQuickForm(null) } }),
         !data.bots.length && !quickCreate && h('p', { className: 'kode-secondary' }, '还没有伙伴。可以点右上角「快速创建」直接上手，或从下面的模板与「对话定制」开始。'),
-        quickCreate && h(BotQuickCreateForm, { key: quickTemplate?.id ?? 'blank', data, busy: Boolean(busy), initialTemplate: quickTemplate, onSubmit: quickSave, onCancel: () => { setQuickCreate(false); setQuickTemplate(null) } }),
-        selectedBot && h(BotProfilePopover, {
+        quickCreate && h(BotQuickCreateForm, { key: quickTemplate?.id ?? 'blank', data, busy: Boolean(busy), initialTemplate: quickTemplate, slots, renderFactorySlot, onSubmit: quickSave, onCancel: () => { setQuickCreate(false); setQuickTemplate(null) } }),
+        selectedBot && !fallbackBot && h(BotProfilePopover, {
           bot: selectedBot,
           data,
           anchor,
@@ -512,6 +525,19 @@
           onConnectors: () => { clearRailTimers(); setSelected(null); setHovered(null); void openBotSettings(selectedBot, 'connectors') },
           onEdit: () => { clearRailTimers(); setSelected(null); setHovered(null); void openBotSettings(selectedBot, 'identity') },
         }),
+        fallbackBot && h('div', { className: 'kode-bot-settings-fallback' },
+          h(BotSettingsPage, {
+            key: fallbackBot.id,
+            bot: fallbackBot,
+            data,
+            initialTab: fallbackSettings.tab,
+            requestSeq: fallbackSettings.seq,
+            ui: () => ({ openSession }),
+            slots,
+            renderFactorySlot,
+            onClose: () => setFallbackSettings(null),
+            onDeleted: () => { setFallbackSettings(null); setStarting(null); setSelected(null) },
+          })),
         starting && h('form', { className: 'kode-agent-editor kode-bot-start', onSubmit: event => { event.preventDefault(); void start() } },
           h(SelectField, { label: '工作区', value: starting.workspace, options: [{ value: starting.bot.workspace, label: starting.bot.default_cwd ? data.workspaces.find(row => row.path === starting.bot.workspace)?.title ?? starting.bot.workspace : kodeT('伙伴自己的空间（{name}）', { name: starting.bot.workspace }) }, ...data.workspaces.filter(row => row.path !== starting.bot.workspace).map(row => ({ value: row.path, label: row.title }))], disabled: Boolean(busy), onChange: value => setStarting({ ...starting, workspace: value }) }),
           h('label', { className: 'kode-field' }, h('span', null, kodeT('对 {name} 说', { name: starting.bot.name })), h('textarea', { rows: 3, required: true, autoFocus: true, value: starting.message, disabled: Boolean(busy), onChange: event => setStarting({ ...starting, message: event.target.value }) })),

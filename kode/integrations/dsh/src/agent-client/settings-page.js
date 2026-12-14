@@ -137,7 +137,7 @@
       },
       h('span', { className: 'kode-notch-cli-trigger-main' },
         stackItems.length > 0 && h('span', { className: 'kode-notch-cli-stack', 'aria-hidden': true },
-          ...stackItems.map(item => notchCliAvatar(item, quotaData, 18, null))),
+          ...stackItems.map(item => notchCliAvatar(item, quotaData, 17, null))),
         h('span', null, triggerSummary)),
       h(IconChevronDownOutlineRegular, { size: 14, 'aria-hidden': true })),
       popoverOpen && h('div', { className: 'kode-notch-cli-popover', role: 'dialog', 'aria-label': '选择刘海显示的 CLI' },

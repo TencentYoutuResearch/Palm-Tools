@@ -15183,6 +15183,33 @@
       "ru": "{n} сеансов в процессе",
       "pt": "{n} sessões em andamento"
     },
+    "{n} 个会话委派中": {
+      "en": "{n} sessions delegating",
+      "ja": "委任中のセッション {n} 件",
+      "es": "{n} sesiones delegando",
+      "fr": "{n} sessions en délégation",
+      "de": "{n} Sitzungen delegieren",
+      "ru": "{n} сеансов делегируются",
+      "pt": "{n} sessões delegando"
+    },
+    "{n} 位伙伴进行中": {
+      "en": "{n} partners active",
+      "ja": "稼働中のパートナー {n} 名",
+      "es": "{n} socios activos",
+      "fr": "{n} partenaires actifs",
+      "de": "{n} Partner aktiv",
+      "ru": "{n} партнёров активны",
+      "pt": "{n} parceiros ativos"
+    },
+    "{n} 位伙伴委派中": {
+      "en": "{n} partners delegating",
+      "ja": "委任中のパートナー {n} 名",
+      "es": "{n} socios delegando",
+      "fr": "{n} partenaires en délégation",
+      "de": "{n} Partner delegieren",
+      "ru": "{n} партнёров делегируют",
+      "pt": "{n} parceiros delegando"
+    },
     "已加载最近 {n} 条消息": {
       "en": "Loaded the latest {n} messages",
       "ja": "最近の {n} 件のメッセージを読み込みました",

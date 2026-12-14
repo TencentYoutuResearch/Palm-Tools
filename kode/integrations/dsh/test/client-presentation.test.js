@@ -1988,7 +1988,7 @@ test('global activity uses project priority across Hosts and updates without mou
  const live=new Map([['same',{running:true,completionUnread:false}],['review',{pendingInteraction:false}]])
  const catalog={byId:{done:{completed:true},blank:{blank:true,running:true}}}
  const result=scope.globalSessionActivity(data,catalog,live)
- assert.equal(result.state,'done');assert.deepEqual({...result.counts},{ongoing:2,done:1,awaiting:0})
+ assert.equal(result.state,'done');assert.deepEqual({...result.counts},{delegating:0,ongoing:2,done:1,awaiting:0})
  live.set('review',{pendingInteraction:undefined,running:false,completionUnread:false})
  assert.equal(scope.globalSessionActivity(data,catalog,live).state,'done', 'native undefined interaction clears stale catalog awaiting state')
  live.set('review',{pendingInteraction:{kind:'approval'},running:true,completionUnread:true})
