@@ -771,6 +771,7 @@ mod tests {
         ] {
             super::super::session_tree::link(&hub.store, super::super::session_tree::Link {
                 child, parent, kind, title: "", child_id: None, parent_id: None, child_node_id: None,
+                agent: None, model: None,
             });
         }
         let budget = tool(&hub, "session-a", "memory_budget_status", json!({})).await.unwrap();

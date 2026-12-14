@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { installSessionCreator, roleCatalogSummary } from '../src/session-create.js'
 import { backendProfile } from '../src/workbench-import.js'
 import { createTestSession } from './session-fixture.js'
+import { botMainPromptProjection } from '../src/bot-main-prompt.js'
 function fixture() {
   let state = null, revision = 0, creator, starts = 0
   const selections = [], createdIds = []
@@ -34,6 +35,27 @@ test('creation retries share one durable identity and submit the task once', asy
   assert.deepEqual(await h.create(input),a);assert.equal(h.starts(),1)
   await assert.rejects(h.create({...input,task:'another task'}),/different task/)
   assert.deepEqual(h.permissions,['workspace-write'])
+})
+test('creation persists the main bot prompt fingerprint with the bootstrap message exactly once', async () => {
+  const h = fixture()
+  const create = h.services.sessionController.create
+  h.services.sessionController.create = async request => {
+    const created = await create(request)
+    const session = createTestSession(created.sessionId)
+    h.agent.session = createTestSession(created.sessionId, [], { ...session.header, cwd: '/example/project' })
+    return created
+  }
+  const flushed = []
+  h.agent.ctx.sessions.flush = async session => { flushed.push(session.snapshotEvents()) }
+  const bot_main_prompt = { botId: 'bot-main', hash: createHash('sha256').update('Kit persona').digest('hex') }
+  const input = { title: 'Kit', task: 'Kit persona\n\nSay hello', idempotency_key: 'bot-greet', initial_message_source: 'kode-bootstrap', bot_main_prompt }
+  const receipt = await h.create(input)
+  assert.deepEqual(await h.create(input), receipt)
+  assert.equal(h.starts(), 1)
+  assert.equal(flushed.length, 1)
+  const projection = flushed[0].reduce(botMainPromptProjection.apply, botMainPromptProjection.init())
+  assert.deepEqual(botMainPromptProjection.wire.view(projection), bot_main_prompt)
+  await assert.rejects(h.create({ ...input, bot_main_prompt: { ...bot_main_prompt, botId: 'other' } }), /different task/)
 })
 test('new helper cannot escalate a read-only caller',async()=>{
   const h=fixture(), source={id:'reader',session:{header:{}},ctx:{get:name=>name==='sandboxPolicy'?{resolve:()=>({mode:'read-only'})}:undefined}}
@@ -188,6 +210,26 @@ test('new sessions apply the configured default model, effort and Fast preferenc
   assert.deepEqual(Object.values(h.state().creations)[0].selection, { model: 'fast-model', reasoningEffort: 'high', fast: true })
 })
 
+test('new Cursor sessions apply parameters from a saved bracketed default', async () => {
+  const h = fixture(), { profiles, adapter } = h.services.kodeAgents
+  profiles.list()[0].type = 'cursor'
+  profiles.defaultProfileId = 'worker'
+  profiles.defaultModelFor = () => ({ model: 'grok[context=500k,reasoning_effort=high,fast=false]' })
+  adapter.listModels = async () => [{ id: 'grok', reasoningEfforts: [{ id: 'high' }], fastCapability: { transport: 'config-option', defaultEnabled: true }, modelConfigOptions: [{
+    id: 'context', defaultValue: '256k', options: [{ value: '256k' }, { value: '500k' }],
+  }] }]
+  const initial = createTestSession('cursor-default-session')
+  h.agent.session = createTestSession(initial.id, [], { ...initial.header, cwd: '/example/project' })
+  const result = await h.create({ title: 'Helper', task: 'Inspect', idempotency_key: 'cursor-config' })
+  assert.equal(result.model, 'grok')
+  assert.equal(result.reasoning_effort, 'high')
+  assert.deepEqual(result.model_config, { context: '500k' })
+  assert.deepEqual(h.agent.session.snapshotEvents().find(event => event.type === 'plugin:kode/model-config').data, {
+    provider: 'kode-agent-worker', model: 'grok', modelConfig: { context: '500k' },
+  })
+  assert.equal(h.agent.session.snapshotEvents().find(event => event.type === 'plugin:kode/model-fast').data.fast, false)
+})
+
 test('a partial native session with new activity cannot replay the creation task', async () => {
   const h = fixture(), input = { title: 'Helper', task: 'Inspect', idempotency_key: 'already-used' }
   h.services.sessionController.rename = async () => { throw new Error('fixture rename failed') }
@@ -310,6 +352,58 @@ test('delegation rejects missing models, unsupported efforts and conflicting exp
   await assert.rejects(h.create({ ...input, idempotency_key: 'effort', model: 'real-model', reasoning_effort: 'unsupported' }, source), /未公布该推理强度/)
   assert.throws(() => h.create({ ...input, reasoning_effort: 'high' }, source), /requires an explicit model/)
   assert.equal(h.createdIds.length, 0)
+})
+
+test('local and SSH Cursor delegation pin overrides while inheriting legacy bracketed effort', async () => {
+  const origin = fixture(), remote = fixture()
+  const role = { id: 'review', name: 'Review', description: 'Check', profileId: 'worker', enabled: true,
+    model: 'grok-4.7[context=256k,reasoning_effort=high,fast=true]', fast: false, modelConfig: { context: '500k' } }
+  origin.roles.push(role)
+  const input = { title: 'MR-Review', task: 'check', idempotency_key: 'remote', role_id: role.id }
+  const route = await origin.creator.roleForRemote(input, 'source', 'work.example')
+  assert.deepEqual(route, { id: role.id, profileId: role.profileId, model: role.model, fast: false, modelConfig: role.modelConfig })
+  const hint = roleCatalogSummary(await origin.creator.catalog())
+  assert.match(hint, /"fast":false/)
+  assert.match(hint, /"modelConfig":\{"context":"500k"\}/)
+  for (const h of [origin, remote]) {
+    const { profiles, adapter } = h.services.kodeAgents
+    profiles.list()[0].type = 'cursor'
+    adapter.listModels = async () => [{ id: 'grok-4.7', reasoningEfforts: [{ id: 'high' }],
+      fastCapability: { transport: 'config-option', defaultEnabled: true },
+      modelConfigOptions: [{ id: 'context', options: [{ value: '256k' }, { value: '500k' }] }] }]
+    const initial = createTestSession('cursor-role')
+    h.agent.session = createTestSession(initial.id, [], { ...initial.header, cwd: '/example/project' })
+    const result = h === origin ? await h.create({ ...input, idempotency_key: 'local' }, readOnlySource())
+      : await h.create({ ...input, requester: 'origin/source' }, undefined, route)
+    assert.equal(result.model, 'grok-4.7')
+    assert.equal(result.reasoning_effort, 'high')
+    assert.equal(result.fast, false)
+    assert.deepEqual(result.model_config, { context: '500k' })
+    const events = h.agent.session.snapshotEvents()
+    assert.equal(events.find(e => e.type === 'plugin:kode/model-fast').data.fast, false)
+    assert.deepEqual(events.find(e => e.type === 'plugin:kode/model-config').data.modelConfig, { context: '500k' })
+  }
+  role.fast = true
+  role.modelConfig.context = '256k'
+  assert.deepEqual(await origin.creator.roleForRemote(input, 'source', 'work.example'), route)
+})
+
+test('CodeBuddy creation binds registry identity without the presentation avatar or builtin origin', async () => {
+  const h = fixture(), runtime = h.services.kodeAgents
+  const raw = Object.assign(runtime.profiles.list()[0], { id: 'kode-codebuddy', origin: 'custom', type: 'codebuddy' })
+  runtime.appearance = { profilesView: () => [{ ...raw, name: 'CodeBuddy', origin: 'builtin', avatar: { id: 'gallery/fox' } }] }
+  let bound, recorded
+  runtime.profiles.bind = async (_, id, selected) => {
+    assert.equal(id, raw.id)
+    bound = selected ?? raw
+    return { profile: bound }
+  }
+  runtime.recordBinding = (_, profile) => { recorded = profile }
+  await h.create({ title: 'Bug-Avatar', task: 'check', agent: 'CodeBuddy', idempotency_key: 'buddy' })
+  assert.equal(bound, raw)
+  assert.equal(recorded, raw)
+  assert.equal(bound.avatar, undefined)
+  assert.equal(bound.origin, 'custom')
 })
 
 test('SSH delegation takes the originating role, validates the target and pins the route on retry', async () => {

@@ -67,7 +67,6 @@ class BotRoster {
 
   final List<BotRosterEntry> bots;
   final int revision;
-  final String defaultBot;
 
   /// bot id → 主会话别名列表;桌面侧只增不破的扩展字段,解析但不必展示。
   final Map<String, List<String>> mainAliases;
@@ -75,14 +74,12 @@ class BotRoster {
   const BotRoster({
     this.bots = const <BotRosterEntry>[],
     this.revision = 0,
-    this.defaultBot = '',
     this.mainAliases = const <String, List<String>>{},
   });
 
   factory BotRoster.fromJson(Map<String, dynamic> j) => BotRoster(
     bots: BotRosterEntry.listFrom(j['bots']),
     revision: _intOrNull(j['revision']) ?? 0,
-    defaultBot: _text(j['default_bot']),
     mainAliases: _aliases(j['main_aliases']),
   );
 

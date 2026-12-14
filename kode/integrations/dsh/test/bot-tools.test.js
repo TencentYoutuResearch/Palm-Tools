@@ -134,7 +134,6 @@ test('the bots API proxies task actions and sends an approved draft once', async
 test('tui-originated bot main sessions and adopted subtasks are recognized seamlessly in dsh', async () => {
   const { botsView } = await import('../src/bots-api.js')
   const roster = {
-    default_bot: 'b1',
     bots: [
       { id: 'b1', name: 'Kit', backend_key: 'claude', main_session: { runtime: 'gui', session_id: 'uuid-tui-main' } },
     ],

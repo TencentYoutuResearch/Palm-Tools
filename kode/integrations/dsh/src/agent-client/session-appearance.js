@@ -55,19 +55,40 @@
     const running = rendered?.running ?? catalogRunning ?? status?.running
     return (rendered?.pendingInteraction ?? status?.pendingInteraction) ? 'awaiting' : running === true ? 'running' : running === false ? 'idle' : undefined
   }
-  function avatarAnimationStatus(status) { return status === 'running' ? 'awaiting' : status }
+  // A delegating parent is itself idle, so its artwork keeps the idle animation.
+  function avatarAnimationStatus(status) { return status === 'running' ? 'awaiting' : status === 'delegating' ? 'idle' : status }
   const avatarAnimationListeners = new Set()
-  let avatarAnimationTimer
-  function subscribeAvatarAnimation(listener) {
-    avatarAnimationListeners.add(listener)
-    avatarAnimationTimer ??= setInterval(() => { for (const tick of avatarAnimationListeners) tick() }, 180)
-    return () => {
-      avatarAnimationListeners.delete(listener)
-      if (!avatarAnimationListeners.size) { clearInterval(avatarAnimationTimer); avatarAnimationTimer = undefined }
+  let avatarAnimationTimer, avatarAnimationVisibility
+  // The ticker drives every animated avatar's frame swap, and each swap decodes
+  // a new frame. Keep it off while the document is hidden: no visible target can
+  // need a frame then, and each avatar already unsubscribes when it leaves the
+  // viewport or the user asks for reduced motion.
+  function syncAvatarAnimationTimer() {
+    if (avatarAnimationListeners.size && !document.hidden) {
+      avatarAnimationTimer ??= setInterval(() => { for (const tick of avatarAnimationListeners) tick() }, 180)
+    } else if (avatarAnimationTimer !== undefined) {
+      clearInterval(avatarAnimationTimer)
+      avatarAnimationTimer = undefined
     }
   }
-  function AgentAvatar({ profile, host, size = 20, status = 'idle', preview = false }) {
-    const [failed, setFailed] = useState(false), [frame, setFrame] = useState(0), [moving, setMoving] = useState(false), element = React.useRef(null)
+  function subscribeAvatarAnimation(listener) {
+    avatarAnimationListeners.add(listener)
+    if (!avatarAnimationVisibility) {
+      avatarAnimationVisibility = () => syncAvatarAnimationTimer()
+      document.addEventListener('visibilitychange', avatarAnimationVisibility)
+    }
+    syncAvatarAnimationTimer()
+    return () => {
+      avatarAnimationListeners.delete(listener)
+      if (!avatarAnimationListeners.size) {
+        syncAvatarAnimationTimer()
+        document.removeEventListener('visibilitychange', avatarAnimationVisibility)
+        avatarAnimationVisibility = undefined
+      }
+    }
+  }
+  function AgentAvatar({ profile, host, size = 20, status = 'idle', preview = false, compact = false }) {
+    const [failedStage, setFailedStage] = useState(0), [frame, setFrame] = useState(0), [moving, setMoving] = useState(false), element = React.useRef(null)
     const library = useAvatarLibrary(Boolean(profile?.avatar?.id))
     const artwork = library.avatars.find(row => row.id === profile?.avatar?.id || row.aliases?.includes(profile?.avatar?.id))
     const animationStatus = avatarAnimationStatus(status), frames = artwork?.animations?.[animationStatus] ?? artwork?.animations?.idle ?? []
@@ -86,14 +107,21 @@
       if (!moving || (!preview && animationStatus === 'idle') || frames.length < 2) return
       return subscribeAvatarAnimation(() => setFrame(value => (value + 1) % frames.length))
     }, [frameKey, moving, preview, animationStatus])
-    const source = frames[frame % (frames.length || 1)] ?? profile?.avatar?.url ?? (profile?.type && profile.type !== 'custom' ? `/api/kode/avatars/media?type=${encodeURIComponent(profile.type)}&state=idle` : null)
-    useEffect(() => setFailed(false), [artwork?.url, profile?.avatar?.url, profile?.avatar?.id, profile?.type])
+    const typeFallback = profile?.type && profile.type !== 'custom' ? `/api/kode/avatars/media?type=${encodeURIComponent(profile.type)}&state=idle` : null
+    const primarySource = frames[frame % (frames.length || 1)] ?? profile?.avatar?.url ?? typeFallback
+    const usingTypeFallback = failedStage === 1 && Boolean(typeFallback && primarySource !== typeFallback)
+    const source = failedStage >= 2 ? null : (usingTypeFallback ? typeFallback : primarySource)
+    useEffect(() => setFailedStage(0), [artwork?.url, profile?.avatar?.url, profile?.avatar?.id, profile?.type])
     const url = source && (transport && !source.startsWith('data:') ? transport.path(source, host ?? 'local') : source)
-    const art = source && !failed ? !profile?.avatar?.id && profile?.type === 'cursor' ? h('span', { className: 'kode-agent-mask', style: { maskImage: `url("${url}")`, WebkitMaskImage: `url("${url}")` } }) : h('img', { src: url, alt: '', loading: 'lazy', onError: () => setFailed(true) }) : h(profile?.type === 'dsh' ? FishLogo : IconAgentPresetOutlineRegular, { size })
+    const onImageError = () => setFailedStage(stage => stage === 0 && typeFallback && primarySource !== typeFallback ? 1 : 2)
+    const useCursorMask = (!profile?.avatar?.id || usingTypeFallback) && profile?.type === 'cursor'
+    const art = source ? useCursorMask ? h('span', { className: 'kode-agent-mask', style: { maskImage: `url("${url}")`, WebkitMaskImage: `url("${url}")` } }) : h('img', { src: url, alt: '', loading: 'lazy', onError: onImageError }) : profile?.monogram ? h('span', { className: 'kode-agent-avatar-monogram' }, profile.monogram) : h(profile?.type === 'dsh' ? FishLogo : IconAgentPresetOutlineRegular, { size })
     // The artwork always fills exactly the avatar box. The state ring and dot are separate absolute layers outside it,
     // so switching state (or rounding the ring's stroke to device pixels) never moves or resizes the picture.
-    const marked = status === 'running' || status === 'awaiting' || status === 'done'
-    return h('span', { ref: element, className: 'kode-agent-avatar', style: { width: size, height: size, '--kode-avatar-dot': `${size <= 24 ? 7 : size <= 32 ? 9 : 11}px` }, 'data-avatar-state': status, 'data-avatar-artwork': profile?.avatar?.id ? 'gallery' : 'icon', 'aria-hidden': true },
+    const marked = status === 'running' || status === 'awaiting' || status === 'done' || status === 'delegating' || status === 'failed'
+    const artworkKind = profile?.avatar?.id && !usingTypeFallback ? 'gallery' : profile?.monogram ? 'monogram' : 'icon'
+    // Compact rows unify their corner badge to 8px in CSS; every other avatar keeps the size-derived dot.
+    return h('span', { ref: element, className: 'kode-agent-avatar', style: { width: size, height: size, ...(compact ? {} : { '--kode-avatar-dot': `${size <= 24 ? 7 : size <= 32 ? 9 : 11}px` }) }, 'data-avatar-state': status, 'data-avatar-compact': compact ? '' : undefined, 'data-avatar-artwork': artworkKind, 'aria-hidden': true },
       h('span', { className: 'kode-agent-avatar-art' }, art), marked && h('span', { className: 'kode-agent-avatar-face' }), marked && h('span', { className: 'kode-agent-avatar-dot' }))
   }
   async function stageAvatarPrompt(sessionId, host, backgroundOnly, avatarId, forBot) {

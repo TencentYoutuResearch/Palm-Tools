@@ -11,6 +11,8 @@
 //     {session, tab}, "leave", and for hosting Kode's panels "panels" (Kode
 //     answers with a "kode-panels" message), "panel-show" {extension,
 //     panel, rect} and "panel-hide" {extension, panel}.
+//     DSH settings: "interface-preferences-changed" {tokenIsland: boolean,
+//     tokenPeriod: "today" | "month" | "all" | "follow"}.
 //     Panels: "badge" {count}, "notify" {title, body, severity},
 //     "open-session" {session_uuid}, "close";
 //   <html data-kode-theme="dark|light"> following Kode's appearance (sent

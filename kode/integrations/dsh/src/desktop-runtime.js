@@ -4,6 +4,15 @@ import { readdirSync, realpathSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { execFileSync } from 'node:child_process'
 
+export async function desktopHostDeadline(task, milliseconds, timeoutError) {
+  let timer
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(timeoutError()), milliseconds)
+  })
+  try { return await Promise.race([task, deadline]) }
+  finally { clearTimeout(timer) }
+}
+
 const bundleIdentifier = app => execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', join(app, 'Contents/Info.plist')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim()
 export function findDevelopmentRuntime(executable, io = {}) {
   const readDirectory = io.readDirectory ?? readdirSync, realpath = io.realpath ?? realpathSync

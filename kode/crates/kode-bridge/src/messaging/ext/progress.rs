@@ -182,6 +182,9 @@ pub(super) async fn snapshot(hub: &Hub, since: u64, workspace: Option<&str>, bot
 
 pub(super) async fn progress(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(q): Query<ProgressQuery>) -> Result<Json<Value>> {
     super::admin(&hub, &h)?;
+    if let Some(bot) = q.bot.as_deref() {
+        crate::messaging::bots::require_explicit_id(bot)?;
+    }
     let since = q.since.unwrap_or_else(|| crate::now_ms().saturating_sub(DAY_MS));
     Ok(Json(snapshot(&hub, since, q.workspace.as_deref(), q.bot.as_deref()).await?))
 }

@@ -1,4 +1,4 @@
-import { app, autoUpdater, BrowserWindow, dialog, globalShortcut, ipcMain, net, protocol, session, shell } from 'electron'
+import { app, autoUpdater, BrowserWindow, dialog, globalShortcut, ipcMain, net, Notification, protocol, session, shell } from 'electron'
 import { constants, existsSync } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { createUpdater } from './updates.mjs'
@@ -12,6 +12,7 @@ import { Desktop } from './native-desktop.mjs'
 import { capturePalm } from './palm-capture.mjs'
 import { workspaceFileAction } from './workspace-file.mjs'
 import { nativeCommands, notifySpecops } from './native.mjs'
+import { createBotNotifications } from './bot-notifications.mjs'
 
 const shellDir = dirname(fileURLToPath(import.meta.url))
 const root = resolve(shellDir, '../..')
@@ -69,7 +70,7 @@ function trustedGui(event) {
   return window && !window.isDestroyed() && event.sender === window.webContents &&
     event.senderFrame === event.sender.mainFrame && event.senderFrame.url.startsWith('kode-app://gui/')
 }
-const viewActions = new Set(['switch-view', 'open-session', 'leave', 'panels', 'panel-show', 'panel-hide', 'badge', 'notify', 'close', 'open-account', 'bots-changed', 'view-diag', 'reconnect-local-dsh', 'hide-window'])
+const viewActions = new Set(['switch-view', 'open-session', 'leave', 'panels', 'panel-show', 'panel-hide', 'badge', 'notify', 'close', 'open-account', 'bots-changed', 'view-diag', 'reconnect-local-dsh', 'hide-window', 'interface-preferences-changed'])
 async function start() {
   protocol.handle('kode-app', async request => {
     const url = new URL(request.url)
@@ -84,9 +85,23 @@ async function start() {
     headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'")
     return new Response(response.body, { status: response.status, headers })
   })
+  const botNotices = createBotNotifications(
+    options => process.platform === 'darwin' && Notification.isSupported() ? new Notification(options) : null,
+    route => {
+      if (!window || window.isDestroyed()) return
+      if (window.isMinimized()) window.restore()
+      window.show()
+      window.focus()
+      send('bot-notification-clicked', route)
+    },
+  )
   engine = new EngineClient((event, payload) => {
     if (event === 'extension-views-close') views?.closeExtension(payload)
     if (event === 'locale-changed' || event === 'theme-changed') notifySpecops(event, payload)
+    if (event === 'extension-ui') {
+      try { botNotices.show(payload) }
+      catch (error) { console.warn('Could not show partner notification:', error.message) }
+    }
     send(event, payload)
   }, (id, bytes) => {
     if (window && !window.isDestroyed()) window.webContents.send('kode:channel', id, bytes)
@@ -144,6 +159,7 @@ async function start() {
     if (!trustedGui(event) || typeof command !== 'string' || !/^[a-zA-Z0-9_.]+$/.test(command) || !args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Untrusted desktop RPC')
     if (Object.hasOwn(native, command)) return native[command](args)
     switch (command) {
+      case 'take_bot_notification_clicks': return botNotices.takeClicks()
       case 'extension_view_show':
       case 'extension_view_show_in': return views.show(args)
       case 'extension_view_hide': return views.hide(args.extension, args.view)
@@ -172,6 +188,11 @@ async function start() {
   ipcMain.handle('kode:view-request', async (event, action, params = {}) => {
     const owner = own(event)
     if (!viewActions.has(action) || !params || typeof params !== 'object' || Array.isArray(params)) throw new Error('Unsupported view request')
+    if (action === 'interface-preferences-changed') {
+      if (owner.extension !== 'kode.new-ui' || owner.name !== 'dsh') throw new Error('DSH view required')
+      // The DSH renderer already applies these preferences to its popup.
+      return
+    }
     if (action === 'hide-window') { window.hide(); return }
     if (action === 'view-diag') { console.info('extension', owner.extension, String(params.message ?? '').slice(0, 500)); return }
     if (action === 'reconnect-local-dsh') {
@@ -244,6 +265,7 @@ async function smoke(contents, browser, desktop) {
     const dsh = views.get('kode.new-ui', 'dsh')
     const data = await dsh.view.webContents.executeJavaScript(`({ host: !!window.kodeHost?.request, desktop: !!window.kodeDesktop?.browser, embedded: document.documentElement.dataset.kodeEmbed, privileged: !!window.kodeShell })`)
     if (!data.host || !data.desktop || data.embedded !== '1' || data.privileged) throw new Error('Extension preload boundary failed: ' + JSON.stringify(data))
+    await dsh.view.webContents.executeJavaScript("window.kodeHost.request('interface-preferences-changed', {tokenIsland:true,tokenPeriod:'today'})")
     // Exercise the real Promise bridge from the extension renderer, and a
     // Chromium page sandbox with no Kode desktop API.
     const nativePage = new URL('/browser', dsh.origin).href

@@ -4,6 +4,7 @@ use crate::persistence::PersistedState;
 use kode_core::process::HideConsole;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 #[derive(Deserialize, Serialize)]
 struct Connection {
     url: String,
@@ -259,34 +260,60 @@ pub async fn load_tabs(fallback: &mut PersistedState) {
     let Ok((client, url, token)) = connection().await else {
         return;
     };
+    load_tabs_from(&client, &url, &token, fallback).await;
+}
+
+async fn read_tab_source(client: &reqwest::Client, url: &str, token: &str) -> Option<Value> {
+    client
+        .get(url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .await
+        .ok()
+}
+
+async fn load_tabs_from(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    fallback: &mut PersistedState,
+) {
     let sessions_url = url.replace("/documents/session-index", "/sessions");
-    let Ok(response) = client.get(&sessions_url).bearer_auth(&token).send().await else {
+    let Some(catalog) = read_tab_source(client, &sessions_url, token).await else {
         return;
     };
-    if !response.status().is_success() {
-        return;
-    }
-    let Ok(row) = response.json::<Value>().await else {
+    let Some(rows) = catalog["tabs"].as_array() else {
         return;
     };
-    let Some(rows) = row["tabs"].as_array() else {
-        return;
-    };
-    let opened = match client.get(&url).bearer_auth(&token).send().await {
-        Ok(response) if response.status().is_success() => response.json::<Value>().await.ok(),
-        _ => None,
-    };
-    let opened = opened
+    let workspaces_url = url.replace("/documents/session-index", "/documents/workspaces");
+    let (index, workspaces) = tokio::join!(
+        read_tab_source(client, url, token),
+        read_tab_source(client, &workspaces_url, token),
+    );
+    let opened = index
         .as_ref()
         .and_then(|document| document.pointer("/value/gui/tabs"))
         .and_then(Value::as_array);
+    let archived_ids = workspaces
+        .as_ref()
+        .and_then(|document| document.pointer("/value/global/archivedSessionIds"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     // The startup read is the baseline; a later read (a mode switch checking
     // the list) must not stand in for what this side last wrote.
     if let Some(opened) = opened {
         OPEN_BASE.lock().get_or_insert_with(|| opened.clone());
     }
     // A malformed entry must not prevent every other session from loading.
-    fallback.tabs = opened_tabs(rows, opened)
+    fallback.tabs = opened_tabs(rows, opened.map(Vec::as_slice), &archived_ids)
         .into_iter()
         .filter_map(|row| serde_json::from_value(row.clone()).ok())
         .collect();
@@ -295,20 +322,34 @@ pub async fn load_tabs(fallback: &mut PersistedState) {
 /// `/sessions` also lists every saved native conversation, which a CLI exit or
 /// tab close intentionally keeps. Restore only what was open at last save, in
 /// its order; without a saved snapshot (first run after migration) keep
-/// everything. A catalog row only enriches its open tab: the catalog hides
-/// conversations dsh archived (it retires its copy of a thread a terminal
-/// took over), and that must not drop a tab the user still had open.
-fn opened_tabs<'a>(rows: &'a [Value], opened: Option<&'a Vec<Value>>) -> Vec<&'a Value> {
-    let Some(opened) = opened else {
-        return rows.iter().collect();
+/// the catalog. A terminal may still own an open thread whose DSH copy was
+/// archived, so apply the local archive index only to runtime tabs.
+fn opened_tabs<'a>(
+    rows: &'a [Value],
+    opened: Option<&'a [Value]>,
+    archived_ids: &HashSet<&str>,
+) -> Vec<&'a Value> {
+    let archived_runtime = |tab: &Value| {
+        tab["transport_kind"] == "runtime"
+            && (tab["endpoint_id"].is_null() || tab["endpoint_id"]["kind"] == "local")
+            && ["dsh_session_id", "session_id"]
+                .into_iter()
+                .filter_map(|key| tab[key].as_str())
+                .any(|id| archived_ids.contains(id))
     };
     opened
+        .unwrap_or(rows)
         .iter()
+        .filter(|tab| !archived_runtime(tab))
         .map(|tab| {
-            rows.iter()
-                .find(|row| open_key(row) == open_key(tab))
+            opened
+                .and_then(|_| {
+                    let key = open_key(tab);
+                    rows.iter().find(|row| open_key(row) == key)
+                })
                 .unwrap_or(tab)
         })
+        .filter(|tab| !archived_runtime(tab))
         .collect()
 }
 
@@ -645,7 +686,7 @@ mod opened_tabs_tests {
             json!({"backend_key":"codex","session_id":"open","endpoint_id":{"kind":"local"}}),
             remote,
         ];
-        let ids: Vec<_> = opened_tabs(&rows, Some(&opened))
+        let ids: Vec<_> = opened_tabs(&rows, Some(&opened), &HashSet::new())
             .iter()
             .map(|row| {
                 row["session_id"].as_str().unwrap().to_string()
@@ -654,7 +695,7 @@ mod opened_tabs_tests {
             })
             .collect();
         assert_eq!(ids, ["open@tclaude", "open@codex", "r1@codex"]);
-        assert_eq!(opened_tabs(&rows, None).len(), 4);
+        assert_eq!(opened_tabs(&rows, None, &HashSet::new()).len(), 4);
     }
 
     #[test]
@@ -705,10 +746,10 @@ mod opened_tabs_tests {
             json!({"backend_key":"kimi","session_id":"k1","endpoint_id":null,"title":"catalog title"}),
         ];
         let opened = vec![
-            json!({"backend_key":"tcodex","session_id":"t1","endpoint_id":null,"title":"open"}),
+            json!({"backend_key":"tcodex","session_id":"t1","dsh_session_id":"archived-dsh","transport_kind":"pty","endpoint_id":null,"title":"open"}),
             json!({"backend_key":"kimi","session_id":"k1","endpoint_id":null,"title":"stale"}),
         ];
-        let restored = opened_tabs(&rows, Some(&opened));
+        let restored = opened_tabs(&rows, Some(&opened), &HashSet::from(["archived-dsh"]));
         assert_eq!(
             restored
                 .iter()
@@ -717,6 +758,90 @@ mod opened_tabs_tests {
             ["t1", "k1"]
         );
         assert_eq!(restored[1]["title"], "catalog title");
+    }
+
+    #[tokio::test]
+    async fn cold_restore_excludes_archived_runtime_tabs_from_a_stale_open_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let token = "gui-archive-test-secret-at-least-32-bytes";
+        let ctx = kode_bridge::build_runtime_ctx(Default::default(), token.into());
+        let hub = kode_bridge::messaging::Hub::open(
+            kode_bridge::messaging::Config {
+                node_id: "gui-archive-test".into(),
+                database: root.path().join("data.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!(
+            "http://{}/api/v1/messaging/workbench/documents",
+            listener.local_addr().unwrap()
+        );
+        let router = hub.router();
+        let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::new();
+        let url = format!("{base}/session-index");
+        let mut tabs = Vec::new();
+        let mut archived_ids = Vec::new();
+        let mut expected = Vec::new();
+        for i in 0..105 {
+            let session_id = format!("thread-{i}");
+            let mut tab = json!({"backend_key":"codex","session_id":session_id,
+                "title":session_id,"cwd":root.path(),"transport_kind":"runtime"});
+            if i < 26 {
+                let archive_id = if i % 2 == 0 {
+                    let dsh_id = format!("dsh-{i}");
+                    tab["dsh_session_id"] = json!(dsh_id);
+                    dsh_id
+                } else {
+                    session_id.clone()
+                };
+                archived_ids.push(archive_id);
+            } else {
+                if i == 26 {
+                    tab["transport_kind"] = json!("pty");
+                    tab["dsh_session_id"] = json!("dsh-0");
+                } else if i == 27 {
+                    tab["endpoint_id"] = json!({"kind":"remote","id":"peer"});
+                    tab["dsh_session_id"] = json!("dsh-0");
+                }
+                expected.push(session_id);
+            }
+            tabs.push(tab);
+        }
+        client.post(&url).bearer_auth(token)
+            .json(&json!({"expected_revision":0,"value":{"gui":{"tabs":tabs}}}))
+            .send().await.unwrap().error_for_status().unwrap();
+        let workspaces_url = format!("{base}/workspaces");
+        let workspaces = read_tab_source(&client, &workspaces_url, token).await.unwrap();
+        let mut value = workspaces["value"].clone();
+        value["global"]["archivedSessionIds"] = json!(archived_ids);
+        let saved: Value = client.post(&workspaces_url).bearer_auth(token)
+            .json(&json!({"expected_revision":workspaces["revision"],"value":value}))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+
+        let persisted = read_tab_source(&client, &url, token).await.unwrap();
+        assert_eq!(persisted["value"]["gui"]["tabs"].as_array().unwrap().len(), 105);
+        let mut fallback = PersistedState::default();
+        load_tabs_from(&client, &url, token, &mut fallback).await;
+        let restored: Vec<_> = fallback
+            .tabs
+            .iter()
+            .map(|tab| tab.session_id.clone().unwrap())
+            .collect();
+        assert_eq!(restored, expected);
+
+        value["global"]["archivedSessionIds"] = json!([]);
+        client.post(&workspaces_url).bearer_auth(token)
+            .json(&json!({"expected_revision":saved["revision"],"value":value}))
+            .send().await.unwrap().error_for_status().unwrap();
+        load_tabs_from(&client, &url, token, &mut fallback).await;
+        assert_eq!(fallback.tabs.len(), 105);
+        assert_eq!(fallback.tabs[0].session_id.as_deref(), Some("thread-0"));
+        hub.shutdown();
+        task.abort();
     }
 }
 

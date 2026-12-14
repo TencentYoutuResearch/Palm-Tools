@@ -5,6 +5,7 @@ use fs2::FileExt;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
+    collections::HashMap,
     fs::{self, File},
     path::Path,
 };
@@ -13,16 +14,34 @@ use std::{
 // self-addressed events. Each branch seeks its participant+cursor index.
 const SESSION_EVENTS: &str = "SELECT seq,message FROM events WHERE json_extract(message,'$.source.node_id')=?3 AND json_extract(message,'$.source.session_id')=?2 AND seq>?1
     UNION SELECT seq,message FROM events WHERE json_extract(message,'$.target.node_id')=?3 AND json_extract(message,'$.target.session_id')=?2 AND seq>?1 ORDER BY seq LIMIT 200";
+const NATIVE_LEASE_RENEWAL_MS: u64 = LEASE_MS / 3;
+
+struct NativeLease {
+    // PTY polls also advance the directory's updated_at. GUI claims only
+    // renew liveness; GUI publications still own their metadata.
+    title: Option<String>,
+    online: bool,
+    seen: u64,
+    persisted: u64,
+}
 
 pub struct Store {
     pub(super) db: Mutex<Connection>,
     pub node_id: String,
     _lock: Option<File>,
+    // Acquired after db when both are needed. Track every poll in memory and
+    // persist on a change or at the lease renewal interval.
+    native_leases: Mutex<HashMap<String, NativeLease>>,
     /// Bumped after every message event commit: wakes long-polling readers
     /// and peer links instead of having them poll.
     pub(super) changed: tokio::sync::watch::Sender<u64>,
 }
 impl Store {
+    pub(super) fn document_revision(&self, key: &str) -> Result<u64> {
+        Ok(self.db.lock().prepare_cached("SELECT revision FROM workbench_documents WHERE key=?1")?
+            .query_row([key], |row| row.get(0)).optional()?.unwrap_or(0))
+    }
+
     pub fn document(&self, key: &str) -> Result<serde_json::Value> {
         let row: Option<(u64, String)> = self.db.lock().query_row(
             "SELECT revision,value FROM workbench_documents WHERE key=?1", [key],
@@ -68,6 +87,8 @@ impl Store {
     }
     fn init(db: Connection, node_id: &str, lock: Option<File>) -> Result<Self> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Receipts and cancellation records share this database with the
+        // registry and must survive a power loss after acknowledgement.
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
           CREATE TABLE IF NOT EXISTS identity (key TEXT PRIMARY KEY, value TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, info TEXT NOT NULL, token TEXT NOT NULL, seen INTEGER NOT NULL);
@@ -114,6 +135,7 @@ impl Store {
             db: Mutex::new(db),
             node_id: node_id.into(),
             _lock: lock,
+            native_leases: Mutex::new(HashMap::new()),
             changed: tokio::sync::watch::channel(0).0,
         };
         for mut m in store.open_messages()? {
@@ -138,6 +160,7 @@ impl Store {
             bail!("invalid session metadata")
         }
         let db = self.db.lock();
+        let mut native = self.native_leases.lock();
         let previous: Option<(String, u64)> = db
             .query_row(
                 "SELECT token,seen FROM sessions WHERE id=?1",
@@ -147,6 +170,8 @@ impl Store {
             .optional()?;
         let token = match previous {
             Some((token, seen)) => {
+                let seen = native.get(&req.session_id).filter(|lease| lease.online)
+                    .map_or(seen, |lease| seen.max(lease.seen));
                 if req.owner_token.as_deref() != Some(&token)
                     && now().saturating_sub(seen) < LEASE_MS
                 {
@@ -171,10 +196,43 @@ impl Store {
             updated_at: now(),
         };
         db.execute("INSERT INTO sessions VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET info=excluded.info,token=excluded.token,seen=excluded.seen", params![info.address.session_id, serde_json::to_string(&info)?, token, now()])?;
+        native.remove(&info.address.session_id);
         Ok(Registration {
             session: info,
             owner_token: token,
         })
+    }
+
+    pub(super) fn sync_native_session(&self, id: &str, title: &str, online: bool) -> Result<()> {
+        if !valid_id(id) || title.len() > 512 {
+            bail!("invalid session metadata")
+        }
+        let db = self.db.lock();
+        let mut leases = self.native_leases.lock();
+        let at = now();
+        if let Some(lease) = leases.get_mut(id) {
+            if lease.title.as_deref() == Some(title) && lease.online == online {
+                if at.saturating_sub(lease.persisted) >= NATIVE_LEASE_RENEWAL_MS {
+                    db.execute("UPDATE sessions SET info=json_set(info,'$.updated_at',?2),seen=?3 WHERE id=?1",
+                        params![id, at, if online { at } else { 0 }])?;
+                    lease.persisted = at;
+                }
+                lease.seen = at;
+                return Ok(());
+            }
+        }
+        let info = SessionInfo {
+            address: Address { node_id: self.node_id.clone(), session_id: id.into() },
+            title: title.into(),
+            runtime: "kode".into(),
+            online,
+            updated_at: at,
+        };
+        db.execute("INSERT INTO sessions VALUES (?1,?2,?3,?4)
+                    ON CONFLICT(id) DO UPDATE SET info=excluded.info,seen=excluded.seen",
+            params![id, serde_json::to_string(&info)?, uuid::Uuid::new_v4().to_string(), if online { at } else { 0 }])?;
+        leases.insert(id.into(), NativeLease { title: Some(title.into()), online, seen: at, persisted: at });
+        Ok(())
     }
     pub fn principal(&self, token: &str) -> Result<Option<String>> {
         Ok(self
@@ -207,31 +265,79 @@ impl Store {
             "UPDATE sessions SET info=?2 WHERE id=?1",
             params![id, serde_json::to_string(&info)?],
         )?;
+        if let Some(lease) = self.native_leases.lock().get_mut(id) {
+            if let Some(cached_title) = &mut lease.title {
+                *cached_title = title.into();
+            }
+        }
         Ok(())
     }
     pub fn heartbeat(&self, id: &str) -> Result<()> {
-        let count = self.db.lock().execute(
+        let db = self.db.lock();
+        let count = db.execute(
             "UPDATE sessions SET seen=?2 WHERE id=?1",
             params![id, now()],
         )?;
         if count == 0 {
             bail!("unknown session")
         }
+        let mut leases = self.native_leases.lock();
+        if leases.get(id).is_some_and(|lease| !lease.online) {
+            leases.remove(id);
+        }
         Ok(())
     }
     pub fn offline(&self, id: &str) -> Result<()> {
-        self.db
-            .lock()
-            .execute("UPDATE sessions SET seen=0 WHERE id=?1", [id])?;
+        let db = self.db.lock();
+        let mut leases = self.native_leases.lock();
+        if let Some(lease) = leases.get(id).filter(|lease| lease.title.is_some()) {
+            db.execute("UPDATE sessions SET info=json_set(info,'$.updated_at',MAX(json_extract(info,'$.updated_at'),?2)),seen=0
+                        WHERE id=?1 AND (seen<>0 OR ?2<>?3)",
+                params![id, lease.seen, lease.persisted])?;
+        } else {
+            db.execute("UPDATE sessions SET seen=0 WHERE id=?1 AND seen<>0", [id])?;
+        }
+        leases.remove(id);
         Ok(())
     }
+
+    pub(super) fn renew_native_lease_if_due(&self, id: &str) -> Result<()> {
+        let db = self.db.lock();
+        let at = now();
+        let mut leases = self.native_leases.lock();
+        let lease = match leases.entry(id.into()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let seen = db.prepare_cached("SELECT seen FROM sessions WHERE id=?1")?
+                    .query_row([id], |row| row.get(0))?;
+                entry.insert(NativeLease { title: None, online: true, seen, persisted: seen })
+            }
+        };
+        if at.saturating_sub(lease.persisted) >= NATIVE_LEASE_RENEWAL_MS {
+            db.execute("UPDATE sessions SET seen=?2 WHERE id=?1", params![id, at])?;
+            lease.persisted = at;
+        }
+        lease.online = true;
+        lease.seen = at;
+        Ok(())
+    }
+
     pub fn sessions(&self) -> Result<Vec<SessionInfo>> {
         let db = self.db.lock();
-        let mut q = db.prepare("SELECT info,seen FROM sessions ORDER BY id")?;
+        let leases = self.native_leases.lock();
+        let mut q = db.prepare_cached("SELECT info,seen FROM sessions ORDER BY id")?;
         let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?)))?;
         rows.map(|row| {
-            let (text, seen) = row?;
+            let (text, mut seen) = row?;
             let mut s: SessionInfo = serde_json::from_str(&text)?;
+            if let Some(lease) = leases.get(&s.address.session_id) {
+                if lease.title.is_some() {
+                    s.updated_at = s.updated_at.max(lease.seen);
+                }
+                if lease.online {
+                    seen = seen.max(lease.seen);
+                }
+            }
             s.online = now().saturating_sub(seen) < LEASE_MS;
             Ok(s)
         })
@@ -530,6 +636,37 @@ impl Store {
 #[cfg(test)]
 mod query_tests {
     use super::*;
+
+    #[test]
+    fn native_registration_skips_unchanged_writes_and_preserves_ownership() {
+        let store = Store::init(Connection::open_in_memory().unwrap(), "local", None).unwrap();
+        let changes = || store.db.lock().query_row("SELECT total_changes()", [], |row| row.get::<_, u64>(0)).unwrap();
+        store.sync_native_session("native", "Title", true).unwrap();
+        let first = changes();
+        let token = store.db_token("native").unwrap();
+        store.sync_native_session("native", "Title", true).unwrap();
+        store.renew_native_lease_if_due("native").unwrap();
+        assert_eq!(changes(), first);
+        assert!(store.sessions().unwrap()[0].online);
+
+        store.native_leases.lock().get_mut("native").unwrap().persisted = now() - NATIVE_LEASE_RENEWAL_MS;
+        store.sync_native_session("native", "Title", true).unwrap();
+        assert_eq!(changes(), first + 1);
+        store.sync_native_session("native", "Updated", false).unwrap();
+        let session = store.sessions().unwrap().pop().unwrap();
+        assert_eq!(session.title, "Updated");
+        assert!(!session.online);
+        assert_eq!(store.db_token("native").unwrap(), token);
+        store.sync_native_session("native", "Updated", false).unwrap();
+        assert_eq!(changes(), first + 2);
+
+        store.sync_native_session("native", "Updated", true).unwrap();
+        store.offline("native").unwrap();
+        assert!(!store.sessions().unwrap()[0].online);
+        store.sync_native_session("native", "Updated", true).unwrap();
+        assert!(store.sessions().unwrap()[0].online);
+        assert_eq!(store.db_token("native").unwrap(), token);
+    }
     fn message(id: &str, source: &str, target: &str, session: &str, status: Status) -> Message {
         Message {
             id: id.into(),

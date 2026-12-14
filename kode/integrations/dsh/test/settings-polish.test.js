@@ -50,20 +50,19 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   const storage = new Map()
   const box = { remove() { mounted = null } }
   const entry = { ownerDocument: { createElement: () => box }, after: element => { mounted = element } }
-  let click, expanded, opened = 0
+  let click, expanded
+  const starts = []
   const row = {
     addEventListener: (_, fn) => { click = fn }, removeEventListener: () => { click = null },
     setAttribute: (_, value) => { expanded = value }, removeAttribute: () => { expanded = null },
   }
   const anchor = { closest: selector => selector === 'button' ? row : entry }
   let mounted, host
-  const scope = { kodeT, h, ...icons, openBotsPage: () => { opened++ }, IconChevronDownOutlineRegular: 'chevron',
+  const scope = { kodeT, h, ...icons, openBotStart: id => starts.push(id), IconPlusOutlineRegular: 'plus',
     BotsNest: 'roster', pendingBadges: {}, PendingBadge: 'pending', createPortal: (child, target) => ({ child, target, children: [] }),
-    useSyncExternalStore: (_, read) => read(), useBots: () => ({ data: { bots: [{ id: 'b1', main_session_id: 's1', sessions: [{ id: 's1' }, { id: 's2' }, { id: 's3' }, { id: 's4' }] }] } }),
-    // Watch activity no longer counts toward the sidebar badge: only sessions with a new reply do.
+    useSyncExternalStore: (_, read) => read(), useBots: () => ({ data: { bots: [{ id: 'b1', main_session_id: 's1', notification_unread: 2 }] } }),
     useWatches: () => ({ data: { unseen: { b1: 5 } } }),
-    emptyAvatarSubscribe: () => () => {}, emptyAvatarSnapshot: () => new Map(),
-    avatarContext: { get: () => ({ sessionStatus: { subscribe: () => () => {}, getSnapshot: () => new Map([['s1', { completionUnread: true }], ['s2', { completionUnread: true }], ['s3', { completionUnread: true, running: true }], ['s4', {}]]) } }) },
+    emptyAvatarStatuses: new Map(), avatarContext: {},
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) } }
   const effects = []
   scope.useRef = () => ({ current: anchor })
@@ -84,11 +83,12 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   assert.equal(storage.get('kode.dsh.botsCollapsed'), '1')
   assert.equal(portal(box).props.collapsed, true)
   assert.match(text(render()), /2/)
-  const more = portal(entry)
-  assert.equal(more.type, 'button')
-  assert.equal(more.props['aria-label'], '伙伴配置')
-  more.props.onClick(event)
-  assert.equal(opened, 1)
+  assert.equal(portal(entry).children.length, 1, 'header actions keep only the create button')
+  const [create] = portal(entry).children
+  assert.equal(create.type, 'button')
+  assert.equal(create.props['aria-label'], '新建伙伴')
+  create.props.onClick(event)
+  assert.deepEqual(starts, [null])
   assert.equal(expanded, 'false')
   click(event)
   assert.equal(expanded, 'true')
@@ -112,39 +112,45 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
 
 })
 
-test('partner sidebar hides sub-sessions and badges only sessions with a new reply', () => {
-  const opened = []
+function botNestScope(overrides = {}) {
   const scope = {
-    kodeT, h, useState: value => [value, () => {}], useRef: () => ({ current: null }), useEffect() {},
-    useLinkedSessions: () => [],
-    useAvatarLibrary: () => ({}), IconPlusOutlineRegular: 'plus', BotAvatar: 'avatar', botBannerStyle: () => null,
-    inboxItems: () => [{ bot: 'b1' }], pendingBadges: {}, PendingBadge: 'pending',
+    kodeT, h, React: { Fragment: 'fragment' }, useState: value => [value, () => {}], useRef: () => ({ current: null }), useEffect() {},
+    useSyncExternalStore: (_, read) => read(), emptyAvatarSubscribe: () => () => {}, avatarContext: {},
+    useAvatarLibrary: () => ({}), IconSettingsOutlineRegular: 'settings', openBotSettings: () => {}, BotAvatar: 'avatar', botBannerStyle: () => null,
+    pendingBadges: {}, PendingBadge: 'pending', ...overrides,
   }
-  vm.runInNewContext(between('  function useSessionStatuses(', '  function BotsNavTrailing('), scope)
-  vm.runInNewContext(between('  function botChildSessions(', '  function BotModelPicker('), scope)
+  vm.runInNewContext([
+    between('  const BOTS_COLLAPSED_KEY', '  function BotsNavTrailing('),
+    between('  function useCurrentSessionId()', '  function BotModelPicker('),
+  ].join('\n'), scope)
+  return scope
+}
+
+test('partner sidebar rows hide sub-sessions and badge only unread partner notifications', () => {
+  const opened = [], updates = []
+  const scope = botNestScope({ botsCall: async input => { updates.push(input) } })
   const bot = { id: 'b1', name: 'Kit', main_session_id: 'main', sessions: [{ id: 'main' }, { id: 'w1', kind: 'watch', title: '企业微信' }, { id: 'sub', kind: 'subtask', title: '子任务' }] }
-  const render = statuses => scope.BotsNest({ data: { bots: [bot] }, watches: { unseen: { b1: 4 } }, statuses, openSession: id => opened.push(id) })
-  const quiet = render(new Map())
+  const statuses = new Map([['sub', { completionUnread: true }], ['w1', { completionUnread: true, running: true }]])
+  const render = row => scope.BotsNest({ data: { bots: [row] }, watches: { unseen: { b1: 4 } }, statuses, openSession: id => opened.push(id) })
+  const quiet = render(bot)
   assert.doesNotMatch(source, /SidebarChildSessions|kode-sidebar-child-sessions/)
   assert.equal(nodes(quiet).some(node => node.props?.className?.includes?.('kode-bot-session')), false)
-  assert.equal(nodes(quiet).some(node => node.props?.className === 'kode-bot-badge'), false, 'watch activity alone shows no count')
-  const badge = nodes(render(new Map([['sub', { completionUnread: true }], ['w1', { completionUnread: true, running: true }]]))).find(node => node.props?.className === 'kode-bot-badge')
-  assert.equal(text(badge), '1')
-  badge.props.onClick({ stopPropagation() {} })
-  assert.deepEqual(opened, ['sub'])
+  assert.equal(nodes(quiet).some(node => node.props?.className === 'kode-bot-badge'), false, 'watch activity and completed child sessions stay quiet')
+  const unread = nodes(render({ ...bot, notification_unread: 3 }))
+  assert.equal(text(unread.find(node => node.props?.className === 'kode-bot-badge')), '3')
+  unread.find(node => node.type === 'button' && node.props['aria-label'] === 'Kit').props.onClick()
+  assert.deepEqual(opened, ['main'])
+  assert.equal(updates.length, 1)
+  assert.equal(updates[0].action, 'mark_notifications_read')
+  assert.equal(updates[0].id, 'b1')
 })
 
-test('the open partner sidebar shows loading, retry, or the first creation action', () => {
-  const starts = []
+test('the open partner sidebar shows loading, retry, or an empty roster', () => {
   let retries = 0
-  const scope = {
-    h, useState: value => [value, () => {}], useRef: () => ({ current: null }), useEffect() {},
-    useLinkedSessions: () => [],
-    useAvatarLibrary: () => ({}), IconPlusOutlineRegular: 'plus',
+  const scope = botNestScope({
     LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar',
-    refreshBots: () => { retries++ }, openBotStart: id => starts.push(id),
-  }
-  vm.runInNewContext(between('  function botChildSessions(', '  function BotModelPicker('), scope)
+    refreshBots: () => { retries++ },
+  })
   const render = props => scope.BotsNest(props)
   assert.equal(render({ collapsed: true }), null)
   const pending = render({}).children[0]
@@ -155,10 +161,9 @@ test('the open partner sidebar shows loading, retry, or the first creation actio
   assert.equal(retry.props.title, 'offline')
   retry.props.onClick({ stopPropagation() {} })
   assert.equal(retries, 1)
-  const create = render({ data: { bots: [] } }).children[0]
-  assert.equal(text(create), '创建第一个伙伴')
-  create.props.onClick()
-  assert.deepEqual(starts, [null])
+  const empty = render({ data: { bots: [] } })
+  assert.equal(empty.props.className, 'kode-bots-list')
+  assert.equal(nodes(empty).some(node => node.type === 'button'), false)
 })
 
 test('collapsed communication rows name the peer without repeating direction or leaking the body', () => {
@@ -166,7 +171,7 @@ test('collapsed communication rows name the peer without repeating direction or 
   const local = { byId: { here: { title: '修复登录跳转' }, peer: { title: 'Bug-SSH Workspace Resume' } } }
   let captured
   const scope = {
-    h, React: { Fragment: 'fragment' }, ...icons,
+    kodeT, h, React: { Fragment: 'fragment' }, ...icons,
     IconClockOutlineRegular: 'clock', IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'read', IconMailUnreadOutlineRegular: 'unread',
     useSyncExternalStore: (subscribe, get) => get(), useEffect() {}, refreshNames() {},
     namesStore: { subscribe() {}, getSnapshot: () => directory },
@@ -248,13 +253,14 @@ test('the integrations GET exposes the default rules and supports older services
   assert.deepEqual(payload.delegationTrigger, { defaultPrompt: 'Built-in delegation rule' })
 })
 
-test('bot settings replace the 伙伴 page instead of opening a narrow dialog', () => {
+test('bot settings live inside the conversation 设置 view using Plan A single-page layout', () => {
   assert.doesNotMatch(source, /h\(Modal, \{ open: true, title: `\$\{bot\.name\} · 伙伴设置`/, 'no Modal: its own width rule caps it at 380px')
-  assert.match(source, /if \(settingsBot\) return h\(BotSettingsPage, \{ key: settingsBot\.id/)
-  assert.match(source, /\.kode-bot-settings\{height:100%;min-height:0;display:flex;flex-direction:column;box-sizing:border-box;container-type:inline-size\}/)
-  assert.doesNotMatch(source, /\.kode-bot-settings-body\{[^}]*container-type/, 'a container cannot style itself')
+  assert.doesNotMatch(source, /if \(settingsBot\) return h\(BotSettingsPage/, 'BotsPage no longer renders a duplicate full-screen BotSettingsPage takeover')
+  assert.match(source, /className: 'kode-settings-main kode-bot-settings-view'/)
+  assert.match(source, /\.kode-bot-settings\{height:auto;min-height:0;display:flex;flex-direction:column;box-sizing:border-box;max-width:760px;width:100%;margin:0 auto;padding:0 0 32px;container-type:inline-size\}/)
+  assert.match(source, /\.kode-bot-settings\.is-wide-tab\{max-width:940px\}/)
   assert.match(source, /\.kode-bot-pane-columns\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,280px\),1fr\)\)/)
-  assert.match(source, /@container \(max-width:820px\)\{[^@]*\.kode-bot-settings-nav\{flex-direction:row/)
+  assert.match(source, /\.kode-bot-settings-nav\{position:static;display:inline-flex;flex-direction:row;flex-wrap:nowrap;/)
   assert.match(source, /@container \(max-width:600px\)\{[^@]*\.kode-bot-pane-columns\{grid-template-columns:minmax\(0,1fr\)/)
   assert.doesNotMatch(source, /@media \(max-width:640px\)\{\.kode-bot-settings/, 'window width must not decide the settings layout')
 })
@@ -264,6 +270,7 @@ test('switching from run settings to skills clears a save error', async () => {
   let cursor = 0
   let pendingSave
   const scope = {
+    React: { Fragment: 'fragment' },
     h, kodeT, useEffect() {},
     useState(initial) {
       const index = cursor++
@@ -277,18 +284,20 @@ test('switching from run settings to skills clears a save error', async () => {
     useWatches: () => ({}),
     botsCall: () => pendingSave,
     storedBotFields: bot => bot,
-    Button: 'Button', SelectField: 'SelectField', BotModelPicker: 'BotModelPicker',
+    normalizeBotSettingsTab: tab => ({ run: 'runtime', board: 'automation', watches: 'automation', advanced: 'skills' }[tab] ?? tab),
+    ceilingLabel: () => '常规',
+    Button: 'Button', SelectField: 'SelectField', SettingsTag: 'SettingsTag', BotModelPicker: 'BotModelPicker',
     BotWorkspacePicker: 'BotWorkspacePicker', BotSkillsPanel: 'BotSkillsPanel',
     BotAvatar: 'BotAvatar', Failure: 'Failure', BOT_CEILINGS: [],
   }
-  vm.runInNewContext(between('  const BOT_SETTINGS_TABS', '  // Where bots without'), scope)
+  vm.runInNewContext(between('  const BOT_OUTBOUND', '  // Where bots without'), scope)
   const props = {
     bot: { id: 'b1', name: '伙伴', backend_key: 'claude', main_agent_mismatch: true },
     data: { agents: [], workspaces: [] }, initialTab: 'run',
   }
   const render = () => { cursor = 0; return nodes(scope.BotSettingsPage(props)) }
-  const error = "kode backend (400): unknown field 'sync_agent', expected 'bot'"
-  const save = () => render().find(node => node.type === 'Button' && text(node) === '同步到原对话').props.onClick()
+  const error = 'Could not synchronize the main conversation'
+  const save = () => render().find(node => node.type === 'Button' && text(node) === '同步到主对话').props.onClick()
   const select = label => render().find(node => node.type === 'button' && text(node) === label).props.onClick()
   const failure = () => render().find(node => node.type === 'Failure').props.text
 
@@ -296,15 +305,15 @@ test('switching from run settings to skills clears a save error', async () => {
   save()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(failure(), error)
-  select('技能')
+  select('技能与高级')
   assert.ok(render().some(node => node.type === 'BotSkillsPanel'))
   assert.equal(failure(), '')
 
-  select('运行方式')
+  select('运行与权限')
   let rejectSave
   pendingSave = new Promise((resolve, reject) => { rejectSave = reject })
   save()
-  select('技能')
+  select('技能与高级')
   rejectSave(new Error(error))
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(failure(), '')

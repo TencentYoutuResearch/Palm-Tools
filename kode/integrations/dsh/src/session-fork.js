@@ -1,7 +1,7 @@
 /** Session branching (fork) metadata extraction, parent-cut verification, and bounded fallback history. */
 import { createHash } from 'node:crypto'
 import { deriveEventMessage } from '@deepseek-ai/dsh-session'
-import { foldSurface } from '@deepseek-ai/dsh-session-store'
+import { foldSurface } from './session-store-compat.js'
 import { boundedHistory, historyEditProjection } from './history-edit.js'
 
 const textOf = message => message?.content?.filter(part => part.type === 'text').map(part => part.text).join('\n') ?? ''

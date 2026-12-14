@@ -119,6 +119,9 @@ test('HTTP adapter authenticates owners and migrates a cold session without star
   assert.equal((await request(migrate)).status, 200)
   assert.deepEqual(calls.at(-1), { path: migrationPath, input: { ...identity,
     history: { cwd: tmpdir(), title: 'Cold source', transcript: 'USER: Current task\n\nASSISTANT: Current answer', truncated: false } } })
+  assert.equal((await request({ ...migrate, requestId: 'cursor-handoff', model: 'grok', fast: false, modelConfig: { context: '256k' } })).status, 200)
+  assert.equal(calls.at(-1).input.fast, false)
+  assert.deepEqual(calls.at(-1).input.model_config, { context: '256k' })
   const huge = '界😀'.repeat(12000)
   cold.push({ seq: 10, type: 'user/message', data: human(huge + ' Latest task') })
   assert.equal((await request({ ...migrate, requestId: 'long-history' })).status, 200)

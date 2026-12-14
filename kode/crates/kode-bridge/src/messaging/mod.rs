@@ -53,7 +53,7 @@ use model::*;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -96,12 +96,20 @@ pub struct Hub {
     gate: Mutex<()>,
     remote: Mutex<HashMap<String, Vec<SessionInfo>>>,
     native: Mutex<HashMap<String, crate::SessionId>>,
+    native_bindings: Mutex<NativeBindings>,
+    worktree_cache: worktrees::Cache,
     archiving: Mutex<std::collections::HashSet<Address>>,
     workspace_pending: Mutex<HashMap<String, (String, workspaces::Command, tokio::sync::oneshot::Sender<std::result::Result<serde_json::Value, String>>)>>,
     boot: String,
     stopped: AtomicBool,
     /// Wakes peer links when a workspace request is queued for them.
     link_wake: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct NativeBindings {
+    revisions: (u64, u64),
+    sessions: HashMap<(String, String), agents::Change>,
 }
 
 fn native_message_input(message: &Message) -> String {
@@ -174,6 +182,8 @@ impl Hub {
             gate: Mutex::new(()),
             remote: Mutex::new(HashMap::new()),
             native: Mutex::new(HashMap::new()),
+            native_bindings: Default::default(),
+            worktree_cache: Default::default(),
             archiving: Mutex::new(std::collections::HashSet::new()),
             workspace_pending: Mutex::new(HashMap::new()),
             boot: uuid::Uuid::new_v4().to_string(),
@@ -278,15 +288,37 @@ impl Hub {
         self.relay.routes(self)
     }
     fn reconcile_archive_visibility(&self, revision: &mut Option<u64>) -> Result<()> {
+        if *revision == Some(self.store.document_revision("workspaces")?) {
+            return Ok(());
+        }
         let document = self.store.document("workspaces")?;
         let current = document["revision"].as_u64();
-        if current == *revision { return Ok(()); }
         if let Some(ctx) = self.ctx.upgrade() {
             let archived = document["value"]["global"]["archivedSessionIds"]
                 .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
             ctx.runtimes.retire_archived(&ctx, &archived)?;
         }
         *revision = current;
+        Ok(())
+    }
+
+    fn refresh_native_bindings(&self, live: &HashSet<(&str, &str)>) -> Result<()> {
+        if live.is_empty() {
+            self.native_bindings.lock().sessions.clear();
+            return Ok(());
+        }
+        let _gate = self.gate.lock();
+        let mut bindings = self.native_bindings.lock();
+        let current = (
+            self.store.document_revision("agents")?,
+            self.store.document_revision("session-index")?,
+        );
+        if bindings.revisions != current {
+            bindings.sessions.clear();
+            bindings.revisions = current;
+        } else {
+            bindings.sessions.retain(|(key, thread), _| live.contains(&(key.as_str(), thread.as_str())));
+        }
         Ok(())
     }
     pub fn shutdown(&self) {
@@ -460,7 +492,16 @@ impl Hub {
             },
             detail: None,
         };
-        self.store.insert_message(m, managed)
+        let target_session = m.target.session_id.clone();
+        let inserted_id = m.id.clone();
+        let saved = self.store.insert_message(m, managed)?;
+        drop(_guard);
+        if local && saved.id == inserted_id && saved.status == Status::Received {
+            if let Err(error) = session_lifecycle::reactivate(self, &target_session) {
+                tracing::debug!(%error, session_id = %target_session, "session lifecycle reactivate skipped");
+            }
+        }
+        Ok(saved)
     }
     fn receive(&self, peer: &str, mut m: Message) -> Result<Message> {
         let _guard = self.gate.lock();
@@ -505,7 +546,15 @@ impl Hub {
             }
             kode_protocol::TransitionOutcome::Invalid { reason } => bail!("{reason}"),
         }
-        self.store.insert(m)
+        let target_session = m.target.session_id.clone();
+        let saved = self.store.insert(m)?;
+        drop(_guard);
+        if saved.status == Status::Received {
+            if let Err(error) = session_lifecycle::reactivate(self, &target_session) {
+                tracing::debug!(%error, session_id = %target_session, "session lifecycle reactivate skipped");
+            }
+        }
+        Ok(saved)
     }
     fn receipt(&self, peer: &str, id: &str, status: Status, detail: Option<String>) -> Result<()> {
         let _guard = self.gate.lock();
@@ -531,12 +580,21 @@ impl Hub {
         }
         Ok(())
     }
+    #[cfg(test)]
     fn claim(&self, session: &str) -> Result<Vec<Message>> {
         self.claim_for_runtime(session, true)
     }
     fn claim_for_runtime(&self, session: &str, queued_messages: bool) -> Result<Vec<Message>> {
         let _guard = self.gate.lock();
         self.store.heartbeat(session)?;
+        self.claim_received(session, queued_messages)
+    }
+    fn claim_for_tick(&self, session: &str) -> Result<Vec<Message>> {
+        let _guard = self.gate.lock();
+        self.store.renew_native_lease_if_due(session)?;
+        self.claim_received(session, true)
+    }
+    fn claim_received(&self, session: &str, queued_messages: bool) -> Result<Vec<Message>> {
         if self.archiving.lock().contains(&Address { node_id: self.node_id().into(), session_id: session.into() }) { return Ok(vec![]); }
         let mut pending = Vec::new();
         for mut m in self.store.inbox(session)? {
@@ -618,6 +676,12 @@ impl Hub {
                 m.status = to;
                 m.detail = detail;
                 self.store.save(&m)?;
+                drop(_guard);
+                if m.status == Status::Accepted {
+                    if let Err(error) = session_lifecycle::reactivate(self, session) {
+                        tracing::debug!(%error, session_id = %session, "session lifecycle reactivate on settle skipped");
+                    }
+                }
                 Ok(m)
             }
             kode_protocol::TransitionOutcome::Noop => Ok(m),
@@ -662,10 +726,21 @@ impl Hub {
             self.native.lock().remove(&old);
             self.store.offline(&old)?;
         }
+        let live_bindings = rows.iter().filter_map(|row| Some((row.4.as_str(), row.2.as_deref()?))).collect();
+        self.refresh_native_bindings(&live_bindings)?;
         for (id, title, uuid, status, backend_key, has_pty, config, profile_id, cwd, model) in rows {
-            if let Some(thread_id)=uuid.as_ref() {
-                let _gate=self.gate.lock();
-                agents::change(self,agents::Change::Bind{key:backend_key.clone(),profile_id,thread_id:thread_id.clone(),config,cwd:cwd.to_string_lossy().into(),title:title.clone(),model:Some(model)})?;
+            if let Some(thread_id) = uuid.as_ref() {
+                let key = (backend_key.clone(), thread_id.clone());
+                let change = agents::Change::Bind {
+                    key: backend_key.clone(), profile_id, thread_id: thread_id.clone(), config,
+                    cwd: cwd.to_string_lossy().into(), title: title.clone(), model: Some(model),
+                };
+                let _gate = self.gate.lock();
+                let mut bindings = self.native_bindings.lock();
+                if bindings.sessions.get(&key) != Some(&change) {
+                    agents::change(self, change.clone())?;
+                    bindings.sessions.insert(key, change);
+                }
             }
             // A backend config key is an independent identity, even when two CLI
             // installations happen to expose the same native session UUID.
@@ -685,15 +760,9 @@ impl Hub {
                 self.store.offline(&old)?;
             }
             self.native.lock().insert(sid.clone(), id);
-            let token = self.store.db_token(&sid)?;
-            let registration = self.store.register(RegisterRequest {
-                session_id: sid.clone(),
-                title,
-                runtime: "kode".into(),
-                owner_token: token,
-            })?;
-            if matches!(status, kode_core::session::state::Status::Exited(_)) {
-                self.store.offline(&sid)?;
+            let exited = matches!(status, kode_core::session::state::Status::Exited(_));
+            self.store.sync_native_session(&sid, &title, !exited)?;
+            if exited {
                 continue;
             }
             if status != kode_core::session::state::Status::Idle
@@ -702,7 +771,7 @@ impl Hub {
             {
                 continue;
             }
-            if let Some(m) = self.claim(&sid)?.first() {
+            if let Some(m) = self.claim_for_tick(&sid)?.first() {
                 let text = native_message_input(m);
                 match crate::submit_text_input(&ctx, id, &text).await {
                     Ok(()) => {
@@ -723,13 +792,12 @@ impl Hub {
                     }
                 }
             }
-            let _ = registration;
         }
         for snapshot in ctx.runtimes.snapshots().into_iter().filter(|row|row["dto"]["runtime"]=="gui" && row["dto"]["status"]=="idle") {
             let Some(id)=snapshot["local_id"].as_u64() else {continue};
             if !ctx.runtimes.available("gui") || crate::pending_interaction(&ctx,id).is_some(){continue}
             let sid=format!("kode:runtime:gui:{id}");
-            if let Some(message)=self.claim(&sid)?.first(){
+            if let Some(message)=self.claim_for_tick(&sid)?.first(){
                 let text = native_message_input(&message);
                 let result=ctx.runtimes.command(id,"input",serde_json::json!({"text":text}),&message.id).await;
                 self.settle(&sid,&message.id,if result.is_ok(){Status::Accepted}else{Status::Uncertain},Some(if result.is_ok(){"submitted to runtime; processing is not confirmed"}else{"runtime submission unconfirmed; do not automatically retry"}.into()))?;

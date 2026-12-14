@@ -26,8 +26,9 @@ import { installNativeStartupBarrier } from './native-startup.js'
 import { registerSessionReadiness } from './host-admission.js'
 import { reapOrphanAgentGroups } from './managed-agent-process.js'
 import { registerSessionNotifications, registerNotificationSettings } from './session-notifications.js'
+import { sessionMessagePreview } from './session-message-preview.js'
 import { installSessionCleanup } from './session-archive.js'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { appendPluginRecord } from './session-store-compat.js'
 import { dismissHandler } from './review-dismiss.js'
 import { registerReviewStatusApi } from './review-status-api.js'
 import { registerDshUsageRecorder } from './dsh-usage-recorder.js'
@@ -84,6 +85,7 @@ export async function apply(ctx, config = {}) {
   if (!token) throw new Error('kode requires tokenFile or KODE_BRIDGE_TOKEN on the dsh Host')
   const admin = new BackendClient(runtimeConfig.url, token)
   ctx.provide?.('kodeBackend', admin)
+  ctx.inject?.(['sessionProjections'], scope => scope.effect(() => scope.sessionProjections.register(sessionMessagePreview), 'kode.message-preview'))
   ctx.inject?.(['llm', 'sessionTitle', 'agents'], scope => scope.effect(() => installHarnessTitles(scope, admin), 'kode.harness-session-titles'))
   const backend = await connectBackend(admin, runtimeConfig)
   ctx.effect(() => backend.close, 'kode.backend-lifetime')
@@ -150,8 +152,10 @@ export async function apply(ctx, config = {}) {
   }
   if (ctx.inject) ctx.inject(['webServer', 'connection'], async webCtx => {
     if (runtimeConfig.workbenchConnectionFile && runtimeConfig.sharedBackendState && !process.env.KODE_EXTENSION_ID && !process.env.KODE_DSH_HOME) {
-      webCtx.effect(() => announceDesktopHost(webCtx, runtimeConfig.workbenchConnectionFile,
-        () => Boolean(ctx.get('kodeRuntimeBridge')?.ownsRuntime)), 'kode.desktop-view')
+      webCtx.effect(() => announceDesktopHost(webCtx, runtimeConfig.workbenchConnectionFile, () => {
+        const bridge = ctx.get('kodeRuntimeBridge')
+        return bridge?.ownsRuntime ? bridge.bootId : undefined
+      }), 'kode.desktop-view')
     }
     webCtx.effect(() => registerIntegrationApi(webCtx, admin), 'kode.integration-api')
     webCtx.effect(() => registerDelegationRolesApi(webCtx, admin), 'kode.delegation-roles-api')
@@ -205,7 +209,7 @@ export async function apply(ctx, config = {}) {
     webCtx.effect(() => registerReviewStatusApi(webCtx), 'kode.review-status-api')
     webCtx.effect(() => registerModelUsageApi(webCtx, admin, { ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-usage-cache.json') } : {}) }), 'kode.model-usage-api')
     webCtx.effect(() => registerModelQuotaApi(webCtx, admin, { warm: Boolean(runtimeConfig.sharedBackendState), ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-quota-cache.json') } : {}) }), 'kode.model-quota-api')
-    webCtx.effect(() => registerSessionNotifications(webCtx), 'kode.session-notifications')
+    webCtx.effect(() => registerSessionNotifications(webCtx, { backend: admin }), 'kode.session-notifications')
     webCtx.effect(() => registerNotificationSettings(webCtx), 'kode.notification-settings')
     webCtx.effect(() => registerSharedSessionApi(webCtx, admin), 'kode.shared-session-api')
     installSessionCreator(webCtx, admin, node.node_id)
@@ -630,6 +634,18 @@ export async function apply(ctx, config = {}) {
       await sleep(runtimeConfig.pollMs ?? 1000, signal)
     }
   }
+  const ensureUnarchivedForWake = id => {
+    const sessionId = String(id)
+    const registry = ctx.get?.('workspaceRegistry') ?? ctx.workspaceRegistry
+    if (!registry?.archivedSessionIds?.includes(sessionId) || typeof registry.unarchiveSession !== 'function') return
+    return Promise.resolve(registry.unarchiveSession(sessionId)).then(() => {
+      const bridge = ctx.get?.('kodeRuntimeBridge') ?? ctx.kodeRuntimeBridge
+      if (bridge) {
+        bridge.coldStamps?.delete?.(sessionId)
+        bridge.dirty = true
+      }
+    })
+  }
   async function pump(entry) {
     const { agent, client } = entry
     const signal = AbortSignal.any([stop.signal, entry.stop.signal])
@@ -680,6 +696,11 @@ export async function apply(ctx, config = {}) {
             const inputId = entry.delivery ? deliveryInputId(message.id) : randomUUID()
             if (effectiveMessage.in_reply_to) entry.queuedReplies.set(message.id, inputId)
             const input = relayInput(effectiveMessage, inputId)
+            const unarchiving = ensureUnarchivedForWake(agent.id)
+            if (unarchiving) {
+              await unarchiving
+              signal.throwIfAborted()
+            }
             // An active wait can return the reply itself. Leave its inbox copy
             // removable so an ACP restart cannot interrupt that same wait.
             if (message.interrupt !== false && !(message.in_reply_to && entry.activeWaits) && agent.canSteerRelay?.()) agent.steer(input)
@@ -770,7 +791,11 @@ export async function apply(ctx, config = {}) {
       const { registerAgentApi } = await import('./agent-api.js')
       webCtx.effect(() => registerAgentHubApi(webCtx, { hub, backend: admin, service }), 'kode.agent-hub-api')
       webCtx.effect(() => registerAgentApi(webCtx, service), 'kode.agent-api')
-      if (service.appearance) { const { registerAvatarApi } = await import('./session-appearance.js'); webCtx.effect(() => registerAvatarApi(webCtx, service.appearance), 'kode.avatar-api') }
+      if (service.appearance) {
+        const { registerAvatarApi, registerInterfacePreferencesApi } = await import('./session-appearance.js')
+        webCtx.effect(() => registerAvatarApi(webCtx, service.appearance), 'kode.avatar-api')
+        webCtx.effect(() => registerInterfacePreferencesApi(webCtx, service.appearance), 'kode.interface-preferences-api')
+      }
       webCtx.inject(['sessionController', 'kodeNativeFactory'], async scope => {
         await scope.kodeNativeFactory.ready
         const { installRestartResume } = await import('./restart-resume.js')
@@ -800,6 +825,8 @@ export async function apply(ctx, config = {}) {
         try {
           const pending = await admin.forSession(tokens[id]).call(`${PREFIX}sessions/${encodeURIComponent(id)}/pending`, undefined, stop.signal)
           if (!pending.pending) continue
+          await ensureUnarchivedForWake(id)
+          if (stop.signal.aborted) return
           // The Session API has no cancellation argument. Stop waiting on plugin
           // teardown, while still observing rejection of a late resolution.
           let aborted

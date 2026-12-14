@@ -687,8 +687,7 @@ mod gate_security_tests {
                         "name": "Kit",
                         "backend_key": "claude",
                         "permission_ceiling": "bypassPermissions"
-                    }],
-                    "default_bot": "kit"
+                    }]
                 }),
             )
             .unwrap();

@@ -18,7 +18,14 @@ export function registerIntegrationApi(ctx, backend) {
   const disposeSessionLifecycle = ctx.webServer.register({ kind: 'exact', path: '/api/kode/session-lifecycle', handler: async (req, res, peer) => {
     if (!owner(req, peer)) return send(res, 403, { error: 'Host owner required' })
     try {
-      if (req.method === 'GET') return send(res, 200, await backend.call('/api/v1/messaging/session-lifecycle'))
+      if (req.method === 'GET') {
+        if (new URL(req.url, 'http://localhost').searchParams.get('view') === 'tree') {
+          try { return send(res, 200, await backend.call('/api/v1/messaging/session-lifecycle/tree')) } catch (error) {
+            if (error.status !== 404) throw error
+          }
+        }
+        return send(res, 200, await backend.call('/api/v1/messaging/session-lifecycle'))
+      }
       if (req.method !== 'POST') return send(res, 405, { error: 'GET or POST required' })
       let body = ''
       for await (const chunk of req) { body += chunk; if (body.length > 8192) return send(res, 413, { error: 'Request too large' }) }

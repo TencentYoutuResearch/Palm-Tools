@@ -32,7 +32,7 @@ for (const type of ['codex', 'cursor', 'custom']) test(`${type} native tools sen
   } }
   const ctx = {
     agents: { list: () => [agent], get: id => id === sessionId ? agent : undefined },
-    logger: { warn: (...args) => { throw new Error(args.join(' ')) } }, on() {},
+    logger: { warn: (...args) => { throw new Error(args.join(' ')) } }, on: () => () => {},
     effect: callback => disposers.push(callback()),
     sessionProjections: { stateOf: () => ({ lastTurn: 1, lastStepBoundary: { kind: 'start', step: 1 } }) },
   }

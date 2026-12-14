@@ -3,6 +3,7 @@ import { readFile, writeFile, rename, mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import { applySessionIsolation, supportsSessionIsolation } from './agent-session-isolation.js'
+import { normalizeModelConfig } from './model-config.js'
 
 export const AGENT_TYPES = Object.freeze({
   dsh: { name: 'DeepSeek Harness', executable: null },
@@ -64,6 +65,7 @@ export function normalizeModelDefaults(input) {
       if (typeof value.fast !== 'boolean') throw new Error('Fast 必须是布尔值。')
       selection.fast = value.fast
     }
+    if (value.modelConfig !== undefined) selection.modelConfig = normalizeModelConfig(value.modelConfig)
     return [id, selection]
   }))
 }

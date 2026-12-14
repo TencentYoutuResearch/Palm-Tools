@@ -33,8 +33,10 @@ export async function archiveDshSession(ctx, id, { automatic = false, assignment
     if (automatic) return skipped('busy')
     throw new Error('The target session has active work or queued input')
   }
-  const inspect = sessionInspector(get(ctx, 'sessionController'), get(ctx, 'sessionQuery'))
-  const before = initial?.session.snapshotEvents?.() ?? (await inspect?.(id, signal))?.events
+  const inspect = sessionInspector(get(ctx, 'sessionController'), get(ctx, 'sessionQuery'), get(ctx, 'sessionPersistence'))
+  const observed = initial?.session.snapshotEvents?.() ?? await inspect?.(id, signal, { priority: !automatic })
+  if (automatic && observed === null) return skipped('pending')
+  const before = Array.isArray(observed) ? observed : observed?.events
   if (!Array.isArray(before)) throw new Error('Cannot verify the target session history')
   if (loggedQueue(before)) {
     if (automatic) return skipped('pending')

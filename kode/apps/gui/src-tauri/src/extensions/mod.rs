@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::sync::Arc;
 #[allow(unused_imports)]
 use tauri::{ipc::Channel, AppHandle};
+pub mod bot_notifications;
 pub mod view;
 pub use kode_engine::extensions::{backend, manifest};
 

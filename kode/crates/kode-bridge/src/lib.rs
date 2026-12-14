@@ -41,6 +41,8 @@ pub mod attachments;
 pub mod backend_probe;
 pub mod backend_caps;
 pub mod cloud_sync;
+mod cursor_auth;
+mod cursor_cloud_usage;
 pub mod hook_relay;
 pub mod headless_mcp;
 pub mod host_discovery;
@@ -57,6 +59,7 @@ pub mod remote_devices;
 pub mod remote_hosts;
 pub mod runtime;
 pub mod runtime_retention;
+mod scan_cache;
 pub mod semantic;
 pub mod session_images;
 mod file_preview;
@@ -2494,13 +2497,19 @@ async fn post_focus(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(id): Path<SessionId>,
 ) -> Result<StatusCode, ApiError> {
+    focus_local_session(&ctx, id).map_err(ApiError::NotFound)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Select a live session in the GUI that owns the local event bus.
+pub fn focus_local_session(ctx: &Ctx, id: SessionId) -> Result<(), String> {
     // 带上 session DTO,让 GUI 在主窗口里没有该 tab 时(SpecOps headless 创建、
     // 主窗口错过 session.created)能用 payload 补建 tab,而不是静默忽略 focus。
     let dto = {
         let guard = ctx.sessions.lock();
         let session = guard
             .get(&id)
-            .ok_or_else(|| ApiError::NotFound(format!("session {id}")))?;
+            .ok_or_else(|| format!("session {id}"))?;
         session_to_dto(session)
     };
     ctx.bus.emit(EventEnvelope::new(
@@ -2508,7 +2517,7 @@ async fn post_focus(
         "session.focus_requested",
         serde_json::to_value(&dto).unwrap_or_default(),
     ));
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 async fn post_input(

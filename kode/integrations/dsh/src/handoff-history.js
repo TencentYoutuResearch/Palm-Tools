@@ -63,7 +63,7 @@ function recentTranscript(events) {
 export async function readHandoffHistory(ctx, controller, row) {
   const live = ctx.get('sessions')?.get(row.sessionId) ?? ctx.agents.get(row.sessionId)?.session
   const source = live ? { header: live.header, events: live.snapshotEvents() }
-    : await sessionInspector(controller, ctx.get('sessionQuery'))?.(row.sessionId)
+    : await sessionInspector(controller, ctx.get('sessionQuery'))?.(row.sessionId, undefined, { priority: true })
   if (!Array.isArray(source?.events)) throw new Error('无法读取源会话历史。')
   const history = recentTranscript(source.events)
   if (!history.transcript) throw new Error('源会话没有可迁移的文字记录。')

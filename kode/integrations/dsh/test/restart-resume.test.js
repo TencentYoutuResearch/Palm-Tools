@@ -124,3 +124,26 @@ test('journal work precedes legacy discovery and later boots retry only unreadab
   await restore()
   assert.deepEqual(calls, [], 'completed discovery does no history reads')
 })
+
+test('restart recovery keeps oversized logs pending without opening or resuming them', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-restart-large-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'restart.json')
+  await writeFile(file, '{"journal":true}')
+  const checked = []
+  const ctx = {
+    agents: { get: () => undefined },
+    sessionController: {
+      list: async () => ({ items: [{ sessionId: 'journal' }, { sessionId: 'older' }] }),
+      inspect: async id => { checked.push(`inspect:${id}`); throw new Error('must not read oversized history') },
+    },
+    sessionPersistence: { stat: async id => { checked.push(id); return { sizeBytes: 11 * 1024 * 1024 } } },
+    logger: { warn: message => assert.fail(message) },
+  }
+  const service = new RestartResume(ctx, { call: async () => ({ auto_resume_interrupted: true }) }, file)
+  await service.load()
+  await service.recover(new AbortController().signal)
+  assert.deepEqual(checked, ['journal', 'older'])
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { journal: true })
+  assert.deepEqual(JSON.parse(await readFile(`${file}.discovery-v1.json`, 'utf8')).pending, ['older'])
+})

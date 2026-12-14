@@ -388,6 +388,40 @@ pub(crate) async fn resolve_session_target(
     Err(ApiError::NotFound(format!("session {trimmed}")))
 }
 
+// Keep DSH-only options out of the local PTY request types. Cross-node
+// handoffs arrive here through the same HTTP route as normal hosted creates.
+#[derive(Deserialize)]
+pub(crate) struct HostedRequest<T> {
+    #[serde(flatten)]
+    request: T,
+    #[serde(flatten)]
+    options: DshOptions,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DshOptions {
+    fast: Option<bool>,
+    model_config: Option<std::collections::BTreeMap<String, String>>,
+}
+
+impl DshOptions {
+    fn check_runtime(&self, dsh: bool) -> Result<(), ApiError> {
+        if !dsh && (self.fast.is_some() || self.model_config.is_some()) {
+            return Err(ApiError::BadRequest("Fast and model_config require the DSH runtime".into()));
+        }
+        Ok(())
+    }
+
+    fn apply(self, payload: &mut Value) {
+        if let Some(fast) = self.fast {
+            payload["fast"] = json!(fast);
+        }
+        if let Some(config) = self.model_config {
+            payload["model_config"] = json!(config);
+        }
+    }
+}
+
 pub(crate) async fn create_runtime_session(
     ctx: &Arc<Ctx>,
     runtime: &str,
@@ -397,10 +431,12 @@ pub(crate) async fn create_runtime_session(
     permission_mode: Option<&str>,
     model: Option<&str>,
     reasoning_effort: Option<&str>,
+    options: DshOptions,
     title: Option<&str>,
     prompt: Option<&str>,
     system_prompt: Option<&str>,
 ) -> Result<Value, ApiError> {
+    options.check_runtime(runtime == "dsh")?;
     let stripped = backend_key
         .strip_prefix("dsh:")
         .or_else(|| backend_key.strip_prefix("gui:"))
@@ -442,6 +478,7 @@ pub(crate) async fn create_runtime_session(
     if let Some(effort) = reasoning_effort {
         payload["reasoning_effort"] = json!(effort);
     }
+    options.apply(&mut payload);
     if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
         payload["title"] = json!(t);
     }
@@ -531,7 +568,7 @@ pub(crate) async fn create_runtime_session(
 
 pub(crate) async fn create_session_route(
     Extension(ctx): Extension<Arc<Ctx>>,
-    Json(mut req): Json<CreateSessionReq>,
+    Json(HostedRequest { request: mut req, options }): Json<HostedRequest<CreateSessionReq>>,
 ) -> Result<Json<Value>, ApiError> {
     let authority = ctx.agent_authority().map_err(|error| ApiError::Internal(error.to_string()))?;
     if req.agent_authority_node_id.as_ref().is_some_and(|expected| authority.as_ref() != Some(expected)) {
@@ -578,6 +615,7 @@ pub(crate) async fn create_session_route(
             req.permission_mode.as_deref(),
             req.model.as_deref(),
             req.reasoning_effort.as_deref(),
+            options,
             req.title.as_deref(),
             req.prompt.as_deref(),
             req.system_prompt.as_deref(),
@@ -586,6 +624,7 @@ pub(crate) async fn create_session_route(
         return Ok(Json(dto));
     }
 
+    options.check_runtime(false)?;
     let Json(mut local_dto) = create_session(Extension(ctx.clone()), Json(req)).await?;
     let mut value =
         serde_json::to_value(&local_dto).map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -1007,17 +1046,23 @@ pub(crate) async fn post_mode_route(
 pub(crate) async fn post_model_route(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(target): Path<String>,
-    Json(req): Json<ModelReq>,
+    Json(HostedRequest { request: req, options }): Json<HostedRequest<ModelReq>>,
 ) -> Result<Json<Value>, ApiError> {
     match resolve_session_target(&ctx, &target, Some("model")).await? {
-        SessionTarget::Local(id) => post_model(Extension(ctx), Path(id), Json(req)).await,
+        SessionTarget::Local(id) => {
+            options.check_runtime(false)?;
+            post_model(Extension(ctx), Path(id), Json(req)).await
+        }
         SessionTarget::Runtime { id, .. } => {
+            options.check_runtime(ctx.runtimes.snapshot(id).is_some_and(|dto| dto["runtime"] == "dsh"))?;
+            let mut payload = json!(req);
+            options.apply(&mut payload);
             let rid = uuid::Uuid::new_v4().to_string();
             ctx.runtimes
-                .command_direct(id, "model", json!(req), &rid)
+                .command_direct(id, "model", payload.clone(), &rid)
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-            Ok(Json(json!(req)))
+            Ok(Json(payload))
         }
     }
 }
@@ -1055,6 +1100,21 @@ pub(crate) async fn post_resize_route(
 mod lifecycle_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn hosted_handoff_and_model_switch_preserve_config_and_explicit_fast_off() {
+        let input = json!({"model":"grok", "fast":false, "model_config":{"context":"256k"}});
+        let create: HostedRequest<CreateSessionReq> = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(create.request.model.as_deref(), Some("grok"));
+        assert!(create.options.check_runtime(false).is_err());
+        let switch: HostedRequest<ModelReq> = serde_json::from_value(input.clone()).unwrap();
+        let mut payload = json!(switch.request);
+        switch.options.apply(&mut payload);
+        assert_eq!(payload, input);
+        let mut payload = json!({"model":"grok"});
+        create.options.apply(&mut payload);
+        assert_eq!(payload, input);
+    }
 
     #[test]
     fn runtime_snapshot_liveness_uses_normalized_lifecycle() {

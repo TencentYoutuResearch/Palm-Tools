@@ -198,6 +198,40 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       const unsubscribe=ctx.slots.subscribe('conversation.view',install);install()
       return()=>{unsubscribe();restore()}
     })
+    // The 设置 view exists only while a partner conversation is open: the partner's main
+    // session, its recorded sessions, session-tree descendants, and bot.home children share one settings page.
+    ctx.slots.inject('conversation.view', () => {
+      let dispose, lastBotSessionId
+      const sync = () => {
+        const byId = ctx.sessions?.list?.getSnapshot?.()?.byId ?? {}
+        const current = Object.values(byId).find(row => (row?.retainedBy?.mainView ?? 0) > 0)
+        const local = (transport?.current ?? 'local') === 'local'
+        if (local && current && !botsSnapshot.data && !botsPending) void refreshBots()
+        const matched = local && current ? botOfSession(botsSnapshot.data, current.id, byId, sessionTreeStore?.links) : undefined
+        const keepPartial = local && current && Boolean(dispose) && lastBotSessionId === current.id && Boolean(botsSnapshot.data?.partial)
+        const pendingMatch = local && current && pendingBotSettings?.sessionId === current.id
+        const wanted = Boolean(matched || keepPartial || pendingMatch)
+        if (matched) lastBotSessionId = current.id
+        else if (!wanted) lastBotSessionId = undefined
+        if (wanted === Boolean(dispose)) return
+        dispose?.(); dispose = undefined
+        if (!wanted) return
+        dispose = ctx.slots.register({ name: 'conversation.view', id: 'kode-bot-settings', order: 20, label: () => kodeT('设置'), inject: sessionId => ({ sessionId, sessions: ctx.sessions }) }, BotSessionSettingsView)
+      }
+      const unsubscribeBots = botsStore.subscribe(sync)
+      const unsubscribeSessions = ctx.sessions?.list?.subscribe?.(sync)
+      sessionTreeStore?.listeners?.add?.(sync)
+      botSettingsSyncListeners.add(sync)
+      sync()
+      return () => {
+        unsubscribeBots()
+        unsubscribeSessions?.()
+        sessionTreeStore?.listeners?.delete?.(sync)
+        botSettingsSyncListeners.delete(sync)
+        dispose?.(); dispose = undefined
+      }
+    })
+    wrapSlot(ctx, 'conversation.session', entry => typeof entry.component === 'function', native => props => h(BotSettingsViewBridge, { ...props, native }))
     // Keep each native seat's injections, locale, reasoning/image children and
     // actions. This also upgrades already imported history without rewriting it.
     ctx.slots.inject('conversation.chat.node', () => {

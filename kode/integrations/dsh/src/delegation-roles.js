@@ -1,10 +1,12 @@
+import { isDeepStrictEqual } from 'node:util'
 import { profileRoute } from './agent-profiles.js'
 import { resolveDefaultSelection } from './model-alias.js'
+import { normalizeModelConfig } from './model-config.js'
 import { admitHostRequest } from './host-admission.js'
 
 const documentPath = '/api/v1/messaging/workbench/documents/delegation-roles'
 const validId = /^[a-zA-Z0-9._:-]{1,160}$/
-const roleFields = new Set(['id', 'name', 'description', 'profileId', 'model', 'reasoningEffort', 'enabled'])
+const roleFields = new Set(['id', 'name', 'description', 'profileId', 'model', 'reasoningEffort', 'fast', 'modelConfig', 'enabled'])
 const failure = (status, message) => Object.assign(new Error(message), { status })
 
 function fromDocument(doc) {
@@ -20,9 +22,21 @@ export async function readDelegationRoles(backend) {
 /** Only published fields enter a model's context. Profiles can contain private configuration. */
 export function catalogDelegationRoles(roles, profiles) {
   const names = new Map(profiles.map(profile => [profile.id, profile.name]))
-  return roles.filter(role => role.enabled && names.has(role.profileId)).map(({ id, name, description, profileId, model, reasoningEffort }) => ({
-    id, name, description, profileId, agent: names.get(profileId), ...(model ? { model } : {}), ...(reasoningEffort ? { reasoningEffort } : {}),
+  return roles.filter(role => role.enabled && names.has(role.profileId)).map(({ id, name, description, profileId, ...selection }) => ({
+    id, name, description, profileId, agent: names.get(profileId), ...roleSelection(selection),
   }))
+}
+
+// The same whitelist applies to saved roles and incoming SSH snapshots.
+export function roleSelection({ model, reasoningEffort, fast, modelConfig }) {
+  if (!model && (reasoningEffort !== undefined || fast !== undefined || modelConfig !== undefined)) throw failure(400, '指定模型参数前请选择模型。')
+  if (fast !== undefined && typeof fast !== 'boolean') throw failure(400, 'Fast 必须是布尔值。')
+  const selection = { ...(model ? { model } : {}), ...(reasoningEffort ? { reasoningEffort } : {}), ...(fast !== undefined ? { fast } : {}) }
+  if (modelConfig !== undefined) {
+    try { selection.modelConfig = normalizeModelConfig(modelConfig) }
+    catch (error) { throw failure(400, error.message) }
+  }
+  return selection
 }
 
 function normalizeRoles(rows) {
@@ -44,8 +58,7 @@ function normalizeRoles(rows) {
     const name = requiredText(role.name, 80, '职责名称'), description = requiredText(role.description, 1000, '职责描述', true)
     const model = role.model === undefined ? undefined : requiredText(role.model, 256, '模型')
     const reasoningEffort = role.reasoningEffort === undefined ? undefined : requiredText(role.reasoningEffort, 64, '推理强度')
-    if (reasoningEffort && !model) throw failure(400, '指定推理强度前请选择模型。')
-    return { id, name, description, profileId, enabled, ...(model ? { model } : {}), ...(reasoningEffort ? { reasoningEffort } : {}) }
+    return { id, name, description, profileId, enabled, ...roleSelection({ ...role, model, reasoningEffort }) }
   })
 }
 
@@ -54,7 +67,8 @@ async function validateSelections(ctx, roles, previous) {
   const scans = new Map()
   for (const role of roles) {
     const old = before.get(role.id)
-    if (old && (!role.enabled || old.enabled) && old.profileId === role.profileId && old.model === role.model && old.reasoningEffort === role.reasoningEffort) continue
+    if (old && (!role.enabled || old.enabled) && old.profileId === role.profileId && old.model === role.model
+      && old.reasoningEffort === role.reasoningEffort && old.fast === role.fast && isDeepStrictEqual(old.modelConfig, role.modelConfig)) continue
     const runtime = ctx.get('kodeAgents')
     if (!runtime) throw failure(503, 'Agent 服务暂不可用，请稍后重试。')
     const profile = runtime.profiles.list().find(item => item.id === role.profileId)
@@ -63,8 +77,7 @@ async function validateSelections(ctx, roles, previous) {
     const key = JSON.stringify([profile.id, role.model])
     if (!scans.has(key)) scans.set(key, await runtime.adapter.listModels(profileRoute(profile.id), profile, role.model))
     const models = scans.get(key)
-    if (!models.some(item => item.id === role.model)) throw failure(400, '此 Agent 未公布该模型，请从模型列表重新选择。')
-    try { resolveDefaultSelection(models, role, profile.defaultModel) }
+    try { resolveDefaultSelection(models, role, profile.defaultModel, { cursor: profile.type === 'cursor', exact: true }) }
     catch (error) { throw failure(400, error.message) }
   }
 }

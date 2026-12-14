@@ -365,6 +365,8 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
                     payload["permission_mode"].as_str(),
                     payload["model"].as_str(),
                     payload["reasoning_effort"].as_str(),
+                    crate::hosted_sessions::DshOptions::deserialize(&payload)
+                        .map_err(|error| ApiError::BadRequest(error.to_string()))?,
                     payload["title"].as_str(),
                     payload["prompt"].as_str(),
                     payload["system_prompt"].as_str(),
@@ -395,13 +397,13 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
         }
         kode_relay_protocol::SETUP_KIND_BOT_WATCHES => {
             let hub = require_messaging_hub(&ctx)?;
-            let bot = payload["bot"].as_str().filter(|s| !s.is_empty());
+            let bot = explicit_bot_filter(&payload)?;
             crate::messaging::ext::watches::view(&hub, bot)
                 .map_err(|e| ApiError::Internal(e.to_string()))
         }
         kode_relay_protocol::SETUP_KIND_BOT_TASKS_LIST => {
             let hub = require_messaging_hub(&ctx)?;
-            let bot = payload["bot"].as_str().filter(|s| !s.is_empty());
+            let bot = explicit_bot_filter(&payload)?;
             let tasks = crate::messaging::ext::tasks::view(&hub, bot)
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
             Ok(json!({"tasks": tasks}))
@@ -594,6 +596,14 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
             "Unsupported mobile setup operation".into(),
         )),
     }
+}
+
+fn explicit_bot_filter(payload: &Value) -> Result<Option<&str>, ApiError> {
+    let bot = payload["bot"].as_str().filter(|s| !s.is_empty());
+    if let Some(id) = bot {
+        crate::messaging::bots::require_explicit_id(id).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    }
+    Ok(bot)
 }
 
 fn require_messaging_hub(ctx: &Ctx) -> Result<Arc<crate::messaging::Hub>, ApiError> {
@@ -904,8 +914,12 @@ fi
             serde_json::from_value(json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).unwrap(),
         )
         .unwrap();
-        let bot_id = roster.default_bot.expect("default bot id");
+        let bot_id = &roster.bots[0].id;
 
+        for kind in [kode_relay_protocol::SETUP_KIND_BOT_WATCHES, kode_relay_protocol::SETUP_KIND_BOT_TASKS_LIST] {
+            let (status, body) = execute(ctx.clone(), kind, json!({"bot":"default"})).await;
+            assert_eq!(status, 400, "{body}");
+        }
         let (status, board) = execute(
             ctx.clone(),
             kode_relay_protocol::SETUP_KIND_BOT_WATCHES,

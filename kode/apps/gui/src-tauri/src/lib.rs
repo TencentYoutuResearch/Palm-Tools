@@ -88,14 +88,13 @@ pub fn run() {
             }
         }))
     };
-    builder
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            #[cfg(target_os = "macos")]
-            bot_notifications::install(app.handle());
+            extensions::bot_notifications::install(app.handle());
             let log_dir = app.path().app_log_dir()?;
             let resources = app.path().resource_dir().ok();
             match kode_engine::diagnostics::init_logging(&log_dir) {
@@ -119,6 +118,9 @@ pub fn run() {
                     if event == "theme-changed" || event == "locale-changed" {
                         commands::notify_specops(&events, event, &payload);
                     }
+                    if event == kode_engine::extensions::ui_feed::UI_EVENT {
+                        extensions::bot_notifications::show_from_feed(&events, &payload);
+                    }
                     match target {
                         Some(target) => events.emit_to(target, event, payload),
                         None => events.emit(event, payload),
@@ -127,7 +129,7 @@ pub fn run() {
             );
             app.manage(host.clone());
             kode_engine::initialize(&host);
-            if let Err(error) = crate::model_monitor::create_model_monitor(&handle) {
+            if let Err(error) = crate::model_monitor::init(&handle) {
                 tracing::warn!(%error, "model monitor window unavailable");
             }
             Ok(())
@@ -242,7 +244,11 @@ pub fn run() {
             commands::list_sessions_for_cwd,
             model_usage::model_usage_snapshot,
             model_usage::model_quota_snapshot,
+            model_usage::model_usage_agent_avatars,
+            model_monitor::model_monitor_get_preferences,
+            model_monitor::model_monitor_set_preferences,
             model_monitor::model_monitor_set_expanded,
+            model_monitor::model_monitor_set_metrics,
             model_monitor::model_monitor_set_hit_size,
             model_monitor::model_monitor_fit_height,
             model_monitor::model_monitor_reposition,
@@ -334,6 +340,7 @@ pub fn run() {
             extensions::extension_start,
             extensions::extension_restart,
             extensions::extension_logs,
+            extensions::bot_notifications::take_bot_notification_clicks,
             diagnostics::diag_log,
             diagnostics::export_diagnostics,
             extensions::view::extension_view_show,
@@ -343,8 +350,8 @@ pub fn run() {
             extensions::view::extension_view_show_in,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|app_handle, event| match event {
+        .expect("error while building tauri application");
+    app.run(|app_handle, event| match event {
             // app 退出时主动停掉所有 SpecOps sidecar 子进程,避免变成孤儿残留。
             // RunEvent::Exit 在主事件循环结束、进程真正退出前触发,比依赖
             // SpecOpsManager 的 Drop 更可靠(macOS GUI 直接 exit 时 Drop 不保证跑)。
