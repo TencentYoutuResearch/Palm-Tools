@@ -2371,6 +2371,7 @@
   "devices.exited": { "message": "This session has ended" },
   "devices.placeholder": { "message": "Message the session on {device}" },
   "devices.stop": { "message": "Stop" },
+  "devices.stopping": { "message": "Stopping…" },
   "devices.send": { "message": "Send" },
   "devices.attachFiles": { "message": "Attach files" },
   "devices.removeAttachment": { "message": "Remove attachment" },

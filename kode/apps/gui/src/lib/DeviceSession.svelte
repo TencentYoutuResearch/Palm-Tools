@@ -89,6 +89,7 @@
   let attachments = $state<string[]>([])
   let uploadingAttachments = $state(false)
   let sending = $state(false)
+  let stopRequested = $state(false)
   let error = $state('')
   let localTitle = $state('')
   let renameOpen = $state(false)
@@ -149,6 +150,9 @@
   })
   $effect(() => {
     if (!modelChanging) modelSelection = currentModel
+  })
+  $effect(() => {
+    if (!busy) stopRequested = false
   })
 
   function loadHistory(limit = 500) {
@@ -255,6 +259,12 @@
       draft = ''
       attachments = []
     }
+  }
+
+  async function stop() {
+    if (!busy || sending || stopRequested) return
+    stopRequested = true
+    if (!(await command('interrupt'))) stopRequested = false
   }
 
   async function attachFiles() {
@@ -955,7 +965,12 @@
         aria-label={t('devices.placeholder', { device: device.name })}
       ></textarea>
       {#if busy}
-        <button type="button" disabled={sending} onclick={() => command('interrupt')}>{tr('devices.stop')}</button>
+        <button
+          type="button"
+          disabled={sending || stopRequested}
+          aria-busy={stopRequested}
+          onclick={() => void stop()}
+        >{stopRequested ? tr('devices.stopping') : tr('devices.stop')}</button>
       {/if}
       <button type="submit" class="primary" disabled={sending || uploadingAttachments || exited || (!draft.trim() && attachments.length === 0)}>{tr('devices.send')}</button>
     </div>
