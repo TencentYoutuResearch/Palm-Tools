@@ -14,13 +14,14 @@ import { writePrivateJson } from './agent-profiles.js'
 
 const states = new Set(['idle', 'running', 'awaiting', 'error'])
 const tokenPeriods = new Set(['today', 'month', 'all', 'follow'])
-const preferenceId = value => typeof value === 'string' && value.length <= 160 && value.trim() !== '' && !/\p{Cc}/u.test(value)
-const preferenceIds = value => Array.isArray(value) && value.every(preferenceId)
+const tokenMetrics = new Set(['tokens', 'tokens_cost', 'cost', 'none'])
+const quotaModes = new Set(['auto', 'custom'])
+const preferenceIds = value => Array.isArray(value) && value.every(id => typeof id === 'string')
 const interfaceFields = {
   tokenIsland: value => typeof value === 'boolean',
   tokenPeriod: value => tokenPeriods.has(value),
-  tokenMetric: preferenceId,
-  quotaMode: preferenceId,
+  tokenMetric: value => tokenMetrics.has(value),
+  quotaMode: value => quotaModes.has(value),
   autoIncludeNew: value => typeof value === 'boolean',
   excluded: preferenceIds,
   included: preferenceIds,

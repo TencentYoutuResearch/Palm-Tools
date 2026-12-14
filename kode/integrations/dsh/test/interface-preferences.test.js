@@ -65,7 +65,7 @@ async function fixture(t, initial = null) {
 }
 
 test('monitor options round-trip independently of legacy fields and preserve concurrent edits', async t => {
-  const options = { tokenMetric: 'total', quotaMode: 'remaining', autoIncludeNew: false, excluded: ['codex'], included: ['cursor'] }
+  const options = { tokenMetric: 'tokens_cost', quotaMode: 'custom', autoIncludeNew: false, excluded: ['codex'], included: ['cursor'] }
   const { backend, request, value } = await fixture(t, { presentation: { interface: { ...defaults, theme: 'dark' } } })
   assert.deepEqual(await request('PUT', JSON.stringify(options)), { status: 200, body: { ...defaults, ...options } })
   assert.deepEqual((await request()).body, { ...defaults, ...options })
@@ -79,9 +79,23 @@ test('monitor options round-trip independently of legacy fields and preserve con
   assert.deepEqual((await request('POST', JSON.stringify(patch))).body, expected)
   assert.deepEqual(value().presentation.interface, { ...expected, theme: 'dark' })
   assert.deepEqual((await request('PUT', '{"tokenIsland":false}')).body, { ...expected, tokenIsland: false })
-  for (const bad of [{ tokenMetric: 0 }, { quotaMode: '' }, { autoIncludeNew: 0 }, { excluded: {} }, { included: [null] }]) {
+  for (const bad of [{ tokenMetric: 0 }, { quotaMode: '' }, { tokenMetric: 'total' }, { quotaMode: 'remaining' },
+    { autoIncludeNew: 0 }, { excluded: {} }, { included: [null] }]) {
     assert.equal((await request('PUT', JSON.stringify(bad))).status, 400)
   }
+})
+
+test('monitor accepts every scheme C metric and quota mode, ignoring invalid stored enums independently', async t => {
+  const { backend, request } = await fixture(t)
+  for (const tokenMetric of ['tokens', 'tokens_cost', 'cost', 'none']) {
+    for (const quotaMode of ['auto', 'custom']) {
+      const patch = { tokenMetric, quotaMode }
+      assert.equal((await request('PUT', JSON.stringify(patch))).status, 200)
+      assert.deepEqual((await request()).body, { ...defaults, ...patch })
+    }
+  }
+  backend.change({ presentation: { interface: { tokenMetric: 'total', quotaMode: 'custom', autoIncludeNew: false } } })
+  assert.deepEqual((await request()).body, { ...defaults, quotaMode: 'custom', autoIncludeNew: false })
 })
 
 test('interface preferences require a Host owner for reads and writes', async t => {

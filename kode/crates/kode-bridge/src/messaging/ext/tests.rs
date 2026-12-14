@@ -865,7 +865,7 @@ async fn session_index_round_trips_monitor_interface_options() {
     let http = reqwest::Client::new();
     let url = format!("{}/api/v1/messaging/workbench/documents/session-index", s.url);
     let interface = json!({
-        "tokenIsland":true, "tokenPeriod":"today", "tokenMetric":"total", "quotaMode":"remaining",
+        "tokenIsland":true, "tokenPeriod":"today", "tokenMetric":"tokens_cost", "quotaMode":"custom",
         "autoIncludeNew":false, "excluded":["codex"], "included":["cursor"]
     });
     let value = json!({"version":1, "presentation":{"interface":interface}});
