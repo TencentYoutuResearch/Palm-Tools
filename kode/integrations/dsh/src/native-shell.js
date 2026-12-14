@@ -1,6 +1,6 @@
 /** Human ! commands run on this Host through its existing workspace shell. */
 import { randomUUID } from 'node:crypto'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { appendPluginRecord } from './session-store-compat.js'
 export async function runHumanShell(agent, command, signal) {
   if (!command.trim()) throw new Error('请输入 ! 后面的终端命令。')
   const shell = agent.ctx.get('shell')

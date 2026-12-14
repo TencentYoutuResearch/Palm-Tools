@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -62,11 +63,55 @@ async function host(adapter, official = false, requests = false, fixture = {}) {
     ctx.agents.setFactory({ createAgent() { throw new Error('official create') }, createFromData() { throw new Error('official createFromData') }, resume() { throw new Error('official resume') } })
     ctx.provide('agentLoop', {})
   }
-  const fiber = await load(ctx,factoryPlugin)
+  const fiber = await load(ctx,fixture.factoryPlugin ?? factoryPlugin)
   return { ctx, stored, writers, fiber }
 }
 const message = (id, text) => ({ id, role: 'user', source: { kind: 'human' }, content: [{ type: 'text', text }] })
 const options = { sessionId: 'session-native-check', agentOptions: { provider: 'kode-agent-fixture', model: 'fixture' }, meta: { cwd: '/tmp' } }
+
+test('native resume binds SessionData to the desktop projection service', async () => {
+  // The npm alpha.4 package still folds projections on the array. The desktop
+  // alpha.4 package delegates state reads from the array to the bound service.
+  const factoryUrl = new URL('../src/native-agent-factory.js?desktop-session-data', import.meta.url)
+  const realData = JSON.stringify(import.meta.resolve('@deepseek-ai/dsh-session-data'))
+  const source = `
+    export * from ${realData}
+    import { ArraySessionData as Base } from ${realData}
+    export class ArraySessionData extends Base {
+      constructor(log, service) { super(log); this.service = service }
+      getState(key) { return this.service.getState(this, key) }
+      readonlyView() {
+        return Object.assign(super.readonlyView(), { getState: key => this.getState(key) })
+      }
+    }
+  `
+  const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
+    const desktopData = specifier === '@deepseek-ai/dsh-session-data' && context.parentURL === factoryUrl.href
+    return nextResolve(desktopData ? `data:text/javascript,${encodeURIComponent(source)}` : specifier, context)
+  } })
+  let desktopFactory
+  try { desktopFactory = await import(factoryUrl) }
+  finally { hooks.deregister() }
+
+  const h = await host({ closeSession: async () => {} }, false, false, { factoryPlugin: desktopFactory })
+  try {
+    const first = await h.ctx.agents.create(options)
+    first.agent.followup(message('before-resume', 'Persist a turn')); await first.agent.whenIdle()
+    await first.dispose()
+    const stateOf = h.ctx.sessionProjections.stateOf.bind(h.ctx.sessionProjections)
+    const keys = []
+    h.ctx.get('sessionData').getState = (data, key) => {
+      keys.push(key)
+      return { state: stateOf(data, key) }
+    }
+    h.ctx.sessionProjections.stateOf = (session, key) => session.readonlyView().getState(key)?.state
+    const restored = await h.ctx.agents.resume({ resumeSessionId: options.sessionId, agentOptions: options.agentOptions })
+    assert.equal(restored.agent.turn, 1)
+    assert.ok(keys.includes('kodeTurnBoundary'))
+    await restored.dispose()
+    assert.equal(h.writers.size, 0)
+  } finally { await h.ctx.fiber.dispose() }
+})
 
 test('startup skips stored bindings; legacy composition migrates only the resumed session, under one write handle', async () => {
   const binding = { profile: { type: 'codex' } }
@@ -596,22 +641,44 @@ test('goal pause reaches the live native thread while a turn is running',async()
 })
 
 
-test('third-party provider sessions use the real official loop while Kode sessions remain native', async () => {
+test('third-party history takes precedence over an old native preset on restore', async () => {
   const h = await host({ closeSession: async () => {} }, true)
   try {
     const route = { provider: 'deepseek-official', model: 'test-model' }
-    // An old QQ session may still carry the formerly global kode-native preset.
-    const qq = await h.ctx.agents.create({sessionId:'qq-isolated', agentOptions:route, meta:{agentPreset:'kode-native'}})
+    const qq = await h.ctx.agents.create({ sessionId: 'qq-isolated', agentOptions: route })
     assert.equal(qq.agent.options.provider, route.provider)
     assert.equal(qq.agent.assertSteeringAvailable, undefined)
     assert.equal(typeof qq.agent.followup, 'function')
     const native = await h.ctx.agents.create({...options, sessionId:'kode-isolated'})
     assert.equal(typeof native.agent.assertSteeringAvailable, 'function')
     assert.equal(h.ctx.agents.get('qq-isolated'), qq.agent)
+    qq.agent.session.append('model/selection', route)
     await native.dispose(); await qq.dispose()
+    // An old QQ session may still carry the formerly global kode-native preset.
+    const stored = h.stored.get('qq-isolated')
+    stored.header = { ...stored.header, agentPreset: 'kode-native' }
     const resumed = await h.ctx.agents.resume({resumeSessionId:'qq-isolated', agentOptions:route})
     assert.equal(resumed.agent.assertSteeringAvailable, undefined)
     await resumed.dispose()
+  } finally { await h.ctx.fiber.dispose() }
+})
+
+test('native preset creation and cold restore take precedence over desktop model defaults', async () => {
+  const h = await host({ closeSession: async () => {} }, true)
+  try {
+    const sessionId = 'native-preset-with-default'
+    const meta = { agentPreset: 'kode-native', cwd: '/tmp' }
+    const created = await h.ctx.agents.create({ sessionId, meta, agentOptions: { provider: 'deepseek-official' } })
+    assert.equal(created.agent.isKodeNativeAgent, true)
+    await created.dispose()
+
+    const restore = { resumeSessionId: sessionId, agentOptions: { provider: 'deepseek-official', model: 'desktop-default' } }
+    const resumed = await h.ctx.agents.resume(restore)
+    assert.equal(resumed.agent.isKodeNativeAgent, true)
+    await resumed.dispose()
+    const configured = await h.ctx.agentLoop.resumeWith(h.ctx, restore)
+    assert.equal(configured.agent.isKodeNativeAgent, true)
+    await configured.dispose()
   } finally { await h.ctx.fiber.dispose() }
 })
 

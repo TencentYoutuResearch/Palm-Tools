@@ -6,7 +6,7 @@ import { requireProfileExecutable } from './agent-defaults.js'
 import { relayImages } from './message-pages.js'
 import { creationModelPreference, resolveDefaultSelection } from './model-alias.js'
 import { appendFastPreference } from './model-fast.js'
-import { needsEmptySessionCheck, setupOnlySession, sessionInspector, noteEmptySessionCheck } from './empty-session.js'
+import { COLD_INSPECTION_RETRY_MS, needsEmptySessionCheck, setupOnlySession, sessionInspector, noteEmptySessionCheck } from './empty-session.js'
 /** Project the existing dsh runtime into Kode. Never run a second Agent loop. */
 import { randomUUID, createHash } from 'node:crypto'
 import { scheduler } from 'node:timers/promises'
@@ -32,10 +32,9 @@ const HISTORY_PROJECTION_VERSION = 2
 const PUBLISH_BATCH_MAX_BYTES = 2 * 1024 * 1024
 const PUBLISH_EVENT_MAX_BYTES = 1536 * 1024
 const PUBLISH_CHUNK_MAX_EVENTS = 128
-const COLD_INSPECT_CONCURRENCY = 4
 // Periodic work comes after command admission. Bound cold history replay so
 // the local UI and command mailbox get a chance between batches.
-const BACKGROUND_COLD_BATCH = 2
+const BACKGROUND_COLD_BATCH = 1
 const WARM_HISTORY_AGE_MS = 24 * 60 * 60 * 1000
 const WARM_HISTORY_IDLE_MS = 10000
 const COLD_HISTORY_AGE_MS = 7 * WARM_HISTORY_AGE_MS
@@ -51,11 +50,9 @@ function truncateUtf8(text, maxBytes) {
   if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
   const suffixBytes = Buffer.byteLength(TRUNCATED_SUFFIX, 'utf8')
   const budget = Math.max(0, maxBytes - suffixBytes)
-  const buf = Buffer.from(text, 'utf8')
-  let end = Math.min(buf.length, budget)
-  // Avoid splitting a multi-byte UTF-8 sequence.
-  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--
-  return buf.subarray(0, end).toString('utf8') + TRUNCATED_SUFFIX
+  const buf = Buffer.allocUnsafe(budget)
+  const end = buf.write(text, 'utf8')
+  return buf.toString('utf8', 0, end) + TRUNCATED_SUFFIX
 }
 
 function capEventForPublish(event) {
@@ -105,24 +102,22 @@ function capEventForPublish(event) {
   return { event: capped, bytes }
 }
 
-function chunkPublication(dtoBytes, publication) {
-  if (!publication.length) return [{ events: [], bytes: dtoBytes }]
-  const chunks = []
+function* chunkPublication(dtoBytes, publication) {
+  if (!publication.length) { yield { events: [], bytes: dtoBytes, final: true }; return }
   let current = []
   let currentBytes = dtoBytes + 64
   for (const raw of publication) {
     const { event, bytes } = capEventForPublish(raw)
     const nextBytes = currentBytes + bytes + 2
     if (current.length && (current.length >= PUBLISH_CHUNK_MAX_EVENTS || nextBytes > PUBLISH_BATCH_MAX_BYTES)) {
-      chunks.push({ events: current, bytes: currentBytes })
+      yield { events: current, bytes: currentBytes, final: false }
       current = []
       currentBytes = dtoBytes + 64
     }
     current.push(event)
     currentBytes += bytes + 2
   }
-  if (current.length) chunks.push({ events: current, bytes: currentBytes })
-  return chunks
+  yield { events: current, bytes: currentBytes, final: true }
 }
 
 function publicationChunk(entry, events, start, finish) {
@@ -132,20 +127,6 @@ function publicationChunk(entry, events, start, finish) {
     dto: entry.replayId ? { ...dto, dsh_history_replay: { id: entry.replayId, start, finish } } : dto,
     events,
   }
-}
-
-async function mapConcurrent(items, limit, worker) {
-  if (!items.length) return []
-  const results = new Array(items.length)
-  let next = 0
-  const run = async () => {
-    while (next < items.length) {
-      const index = next++
-      results[index] = await worker(items[index], index)
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
-  return results
 }
 
 export function projectSessionEvent(event, messageId) {
@@ -182,6 +163,7 @@ export class RuntimeBridge {
     this.idlePublishIntervalMs = idlePublishIntervalMs ?? Math.max(intervalMs, 5000)
     this.bootId = randomUUID(); this.stop = new AbortController(); this.ids = new Map(); this.pending = new Map(); this.extra = new Map(); this.results = new Map(); this.streams = new Map(); this.known = null; this.knownDtoJson = new Map(); this.liveState = new Map(); this.continued = new Map(); this.answeredContinued = new Set(); this.coldStamps = new Map(); this.setupOnlyStamps = new Map()
     this.longPoll = true; this.publishActive = null; this.publishQueued = null; this.initialPublishDone = false; this.coldRound = new Set(); this.warmColdNextAt = Date.now() + WARM_HISTORY_IDLE_MS; this.oldColdNextAt = Date.now() + COLD_HISTORY_IDLE_MS; this.dirty = true; this.lastPublishAt = 0
+    this.oversizedCold = new Map()
   }
   service(name) { return this.ctx.get?.(name) ?? this.ctx[name] }
   async call(name, body) {
@@ -246,6 +228,7 @@ export class RuntimeBridge {
     const listed = new Set(items.map(row => row.sessionId))
     for (const id of this.coldStamps.keys()) if (!listed.has(id)) this.coldStamps.delete(id)
     for (const id of this.setupOnlyStamps.keys()) if (!listed.has(id)) this.setupOnlyStamps.delete(id)
+    for (const id of this.oversizedCold.keys()) if (!listed.has(id)) this.oversizedCold.delete(id)
     const exited = []
     for (const [sessionId, dto] of this.known) if (!listed.has(sessionId) && dto.status !== 'exited') {
       exited.push({ session_id: sessionId, dto: { ...dto, status: 'exited' }, events: [] })
@@ -258,8 +241,10 @@ export class RuntimeBridge {
         this.liveState.delete(row.session_id)
       }
     }
-    const inspect = sessionInspector(controller, this.service('sessionQuery'))
+    const query = this.service('sessionQuery')
+    const inspect = sessionInspector(controller, query, this.service('sessionPersistence'))
     const pendingBySession = new Set([...this.pending.values()].map(request => request.sessionId))
+    const priorities = new Set(priorityIds)
     const work = items.map(row => {
       const agent = this.service('agents')?.get(row.sessionId)
       // An unloaded conversation changes only through its catalog row; skip
@@ -277,7 +262,8 @@ export class RuntimeBridge {
         || pendingBySession.has(row.sessionId)
       )
       if (
-        stamp
+        initial
+        && stamp
         && !this.coldStamps.has(row.sessionId)
         && knownDto
         && knownDto.status !== 'exited'
@@ -301,7 +287,10 @@ export class RuntimeBridge {
         && knownDto.status !== 'exited'
         && !hasPendingInteraction
       )
-      return { row, agent, stamp, getStampHash, unchanged, prepared: null }
+      const priority = priorities.has(row.sessionId)
+      const oversized = this.oversizedCold.get(row.sessionId)
+      const skipped = !priority && !agent && !hasPendingInteraction && oversized?.stamp === stamp && oversized.retryAt > Date.now()
+      return { row, agent, stamp, getStampHash, unchanged, priority, skipped }
     })
     if (initial && directoryOnly) {
       // Establish ownership and the usable session index before replaying any
@@ -407,7 +396,7 @@ export class RuntimeBridge {
       )
       return { setupOnly: false, projected, subagents, effectiveCursor, settledCold, nextLiveState, replayId: canIncrement ? undefined : randomUUID() }
     }
-    const allCold = work.filter(entry => !entry.unchanged && !entry.agent)
+    const allCold = work.filter(entry => !entry.unchanged && !entry.agent && !entry.skipped)
     let cold = allCold
     if (Number.isFinite(coldLimit)) {
       const current = new Set(allCold.map(item => item.row.sessionId))
@@ -422,7 +411,6 @@ export class RuntimeBridge {
       const available = allCold.filter(item => old(item) ? now >= this.oldColdNextAt : !warm(item) || now >= this.warmColdNextAt)
       let eligible = available.filter(item => !this.coldRound.has(item.row.sessionId))
       if (!eligible.length) { for (const item of available) this.coldRound.delete(item.row.sessionId); eligible = available }
-      const priorities = new Set(priorityIds)
       const priority = allCold.filter(item => priorities.has(item.row.sessionId))
       const ready = eligible.filter(item => !priorities.has(item.row.sessionId))
         .sort((a, b) => Number(Boolean(b.row.running)) - Number(Boolean(a.row.running)) || (b.row.updatedAt ?? 0) - (a.row.updatedAt ?? 0))
@@ -434,43 +422,44 @@ export class RuntimeBridge {
       for (const item of allCold) if (!selected.has(item)) item.deferred = true
       if (allCold.some(item => item.deferred && !old(item) && !warm(item))) this.dirty = true
     }
-    if (cold.length) {
-      await mapConcurrent(cold, Math.min(COLD_INSPECT_CONCURRENCY, Math.max(1, coldLimit)), async entry => {
-        this.stop.signal.throwIfAborted()
-        // One unreadable conversation must not hold back the whole directory
-        // (on the first pass that kept the runtime offline); retried next pass.
-        try {
-          const observed = await inspect(entry.row.sessionId, this.stop.signal)
-          // Project immediately and drop the raw session log so peak memory
-          // never retains every cold conversation simultaneously.
-          noteEmptySessionCheck(controller, this.service('sessionQuery'), entry.row, observed)
-          entry.prepared = prepareObserved(entry, observed)
-          if (Number.isFinite(coldLimit)) await scheduler.yield()
-        } catch (error) {
-          if (this.stop.signal.aborted) throw error
-          entry.failed = true
-          this.ctx.logger?.warn?.('Kode runtime: reading conversation %s failed: %s', entry.row.sessionId, error.message)
-        }
-      })
-    }
-    mark('cold-history-inspected', cold.length)
     const stagedLive = []
     const finalizeEntry = entry => {
       this.known.set(entry.row.sessionId, entry.dto)
       this.knownDtoJson.set(entry.row.sessionId, entry.dtoJson)
-      if (entry.stamp) this.coldStamps.set(entry.row.sessionId, entry.stamp)
+      if (entry.oversized) this.oversizedCold.set(entry.row.sessionId, { stamp: entry.stamp, retryAt: Date.now() + COLD_INSPECTION_RETRY_MS })
+      else if (entry.stamp) this.coldStamps.set(entry.row.sessionId, entry.stamp)
       if (entry.liveState) this.liveState.set(entry.row.sessionId, entry.liveState)
       this.extra.set(entry.row.sessionId, (this.extra.get(entry.row.sessionId) ?? []).filter(event => !entry.extra.includes(event)))
     }
     let firstError = null
     for (const item of work) {
       this.stop.signal.throwIfAborted()
-      const { row, agent, stamp, getStampHash, unchanged } = item
-      if (unchanged || item.failed || item.deferred) continue
+      const { row, agent, stamp, getStampHash, unchanged, priority } = item
+      if (unchanged || item.skipped || item.deferred) continue
       this.coldStamps.delete(row.sessionId)
       if (!agent) this.liveState.delete(row.sessionId)
-      const prepared = agent ? prepareObserved(item, { events: agent.session.snapshotEvents() }) : item.prepared
-      item.prepared = null
+      let prepared, oversized = false
+      if (agent) prepared = prepareObserved(item, { events: agent.session.snapshotEvents() })
+      else {
+        try {
+          const observed = await inspect(row.sessionId, this.stop.signal, { priority })
+          if (observed) {
+            this.oversizedCold.delete(row.sessionId)
+            noteEmptySessionCheck(controller, query, row, observed)
+            prepared = prepareObserved(item, observed)
+          } else {
+            // Keep the conversation routable without checkpointing unmirrored history.
+            oversized = true
+            prepared = { projected: [], subagents: this.known.get(row.sessionId)?.subagents ?? [] }
+          }
+          if (Number.isFinite(coldLimit)) await scheduler.yield()
+        } catch (error) {
+          if (this.stop.signal.aborted) throw error
+          item.failed = true
+          this.ctx.logger?.warn?.('Kode runtime: reading conversation %s failed: %s', row.sessionId, error.message)
+          continue
+        }
+      }
       if (prepared.setupOnly) {
         const previous = this.known.get(row.sessionId)
         if (previous && previous.status !== 'exited') {
@@ -525,11 +514,11 @@ export class RuntimeBridge {
       }
       const dtoJson = JSON.stringify(dto)
       const dtoBytes = Buffer.byteLength(dtoJson, 'utf8')
-      const entry = { row, baseDto, dto, dtoJson, dtoBytes, publication, stamp, extra, replayId, liveState: nextLiveState }
+      const entry = { row, baseDto, dto, dtoJson, dtoBytes, publication, stamp, oversized, extra, replayId, liveState: nextLiveState }
       if (initial) {
         stagedLive.push(entry)
       } else if (
-        agent
+        (agent || oversized)
         && !publication.length
         && !replayId
         && this.ids.has(row.sessionId)
@@ -539,14 +528,15 @@ export class RuntimeBridge {
         finalizeEntry(entry)
       } else {
         try {
-          const chunks = chunkPublication(dtoBytes, publication)
-          for (const [index, chunk] of chunks.entries()) {
+          let start = true
+          for (const chunk of chunkPublication(dtoBytes, publication)) {
             // Persist the cold checkpoint atomically with the final chunk so
             // a fresh bridge retries any history left by a partial publish.
-            const session = publicationChunk(entry, chunk.events, index === 0, index === chunks.length - 1)
+            const session = publicationChunk(entry, chunk.events, start, chunk.final)
             const response = await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [session] })
             const id = response?.sessions?.[0]?.id
             if (id !== undefined) this.ids.set(row.sessionId, id)
+            start = false
           }
           finalizeEntry(entry)
         } catch (error) {
@@ -559,6 +549,7 @@ export class RuntimeBridge {
         }
       }
     }
+    mark('cold-history-inspected', cold.length)
     if (initial) {
       // Register every live conversation DTO in the very first publication so
       // `runtimes.dsh` only flips online once the full directory is visible to Kode.
@@ -566,7 +557,7 @@ export class RuntimeBridge {
       const overflow = []
       let batchBytes = Buffer.byteLength(JSON.stringify(firstSessions), 'utf8')
       for (const entry of stagedLive) {
-        const chunks = chunkPublication(entry.dtoBytes, entry.publication)
+        const chunks = [...chunkPublication(entry.dtoBytes, entry.publication)]
         entry.publication = null
         const firstChunk = chunks[0]
         if (batchBytes + firstChunk.bytes <= PUBLISH_BATCH_MAX_BYTES || firstSessions.length === exited.length) {
