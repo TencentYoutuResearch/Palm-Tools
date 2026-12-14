@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises'
 import { workspaceArchive } from './workspace-archive.js'
 import { pipeMedia } from './nodes-api.js'
 import { admitHostRequest } from './host-admission.js'
+import { openHtmlInBrowser } from './html-opener.js'
 
 const ROOT_NAME = 'kode-attachments'
 const UPLOAD_ID = /^[A-Za-z0-9_-]{8,64}$/
@@ -84,17 +85,49 @@ async function serve(req, res, path, mime, roots, limit = Infinity, disposition)
   await pipeline(createReadStream(path, { start, end }), res).catch(() => res.destroy())
 }
 
-export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registeredRoots = async () => []) {
-  const routes = ['media', 'stat', 'list', 'download', 'archive'].map(action => ctx.webServer.register({
+function send(res, status, value) {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+  res.end(JSON.stringify(value))
+}
+
+async function readOpenBody(req) {
+  const chunks = []
+  let size = 0
+  // Keep the socket alive for the 413 response if we stop reading early.
+  for await (const chunk of req.iterator?.({ destroyOnReturn: false }) ?? req) {
+    size += Buffer.byteLength(chunk)
+    if (size > 16 * 1024) throw Object.assign(new Error('Request too large'), { status: 413 })
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
+export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registeredRoots = async () => [], deps = {}) {
+  const openBrowser = deps.openBrowser ?? deps.openExternal ?? openHtmlInBrowser
+  const routes = ['media', 'stat', 'list', 'download', 'archive', 'open-external'].map(action => ctx.webServer.register({
     kind: 'exact',
     path: '/api/kode/fs/' + action,
     handler: async (req, res, peer) => {
       const admitted = admitHostRequest(ctx, req, peer)
       if ('rejection' in admitted || admitted.peer?.principal?.kind !== 'owner') return res.writeHead(403).end()
-      if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405).end()
-      const query = new URL(req.url, 'http://localhost').searchParams
-      const path = query.get('path')
-      const sessionId = query.get('session_id')
+      let path, sessionId
+      if (action === 'open-external') {
+        if (req.method !== 'POST') return res.writeHead(405).end()
+        let body
+        try {
+          body = await readOpenBody(req)
+        } catch (error) { return res.writeHead(error.status === 413 ? 413 : 400).end() }
+        path = body?.path
+        if (typeof path !== 'string' || !isAbsolute(path)) return res.writeHead(404).end()
+        const id = body.session_id ?? body.sessionId
+        if (typeof id !== 'string' && typeof id !== 'number') return res.writeHead(404).end()
+        sessionId = String(id)
+      } else {
+        if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405).end()
+        const query = new URL(req.url, 'http://localhost').searchParams
+        path = query.get('path')
+        sessionId = query.get('session_id')
+      }
       const cwd = await sessionCwd(sessionId)
       if (action === 'media' && path && !cwd && /^\d+$/.test(sessionId ?? '') && attachmentMime(path)) {
         try {
@@ -134,6 +167,14 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
           }
           const info = await stat(canonical)
           if (!info.isDirectory() && !info.isFile()) return res.writeHead(404).end()
+          if (action === 'open-external') {
+            if (!info.isFile()) return res.writeHead(404).end()
+            if (!/\.html?$/i.test(canonical)) return res.writeHead(415).end()
+            try {
+              await openBrowser(canonical)
+            } catch { return send(res, 500, { error: 'Failed to open HTML in external browser' }) }
+            return send(res, 200, { ok: true, path: canonical })
+          }
           if (action === 'archive') {
             if (!info.isDirectory()) return res.writeHead(404).end()
             const archive = await workspaceArchive(canonical)
@@ -183,10 +224,6 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
 
 export function registerAttachmentPreviewApi(ctx, deps = {}) {
   const root = deps.root ?? join(tmpdir(), ROOT_NAME)
-  const send = (res, status, value) => {
-    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-    res.end(JSON.stringify(value))
-  }
   return ctx.webServer.register({
     kind: 'exact',
     path: '/api/kode/attachment',
