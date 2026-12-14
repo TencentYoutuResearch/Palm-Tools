@@ -1730,20 +1730,29 @@ test('existing session identity remains visible when its runtime is idle or unlo
  assert.equal(worn.children[0].props['aria-label'],'编辑伙伴')
  const clicks = []
  Object.assign(scope, {
-   SessionPanelRow: 'panel-row', HandoffAction: 'handoff', Tooltip: 'tooltip', selectedCatalogModel: () => undefined, IconEditOutlineRegular: 'edit',
-   openBotsPage: () => clicks.push('companions'), requestedBotEdit: null,
-   window: { dispatchEvent: event => clicks.push(event.type) }, CustomEvent: class { constructor(type) { this.type = type } },
+   SessionPanelRow: 'panel-row', HandoffAction: 'handoff', Tooltip: 'tooltip', Button: 'button',
+   selectedCatalogModel: () => undefined, IconEditOutlineRegular: 'edit', IconSettingsOutlineRegular: 'settings',
+   openBotSettings: (bot, tab) => clicks.push(['bot-settings', bot.id, tab]),
    openAvatarDialog: target => clicks.push(target),
  })
  const panelProps = { ...props, panel: true, dismissOverlay: () => clicks.push('close panel') }
- const panelParts = () => { const [avatarSeat, lines] = scope.AgentIdentity(panelProps).children[0].children; return { avatar: avatarSeat.children[0].props, edit: lines.children[0].children[1].children[0].props, name: lines.children[0].children[0].children[0] } }
+ const panelParts = () => {
+   const [avatarSeat, lines, actions] = scope.AgentIdentity(panelProps).children[0].children
+   return {
+     avatar: avatarSeat.children[0].props,
+     edit: lines.children[0].children[1].children[0].props,
+     name: lines.children[0].children[0].children[0],
+     settingsBtn: actions?.props?.className === 'kode-identity-actions' ? actions.children[0].props : null,
+   }
+ }
  const companionRow = panelParts()
  assert.equal(companionRow.name, '柚子 PM')
- assert.equal(companionRow.edit['aria-label'], '编辑伙伴 柚子 PM')
+ assert.equal(companionRow.edit['aria-label'], '打开伙伴 柚子 PM 设置')
  assert.equal(companionRow.avatar.profile.avatar.id, 'gallery/yuzu')
+ assert.ok(companionRow.settingsBtn, 'partner panel identity exposes explicit ⚙ 设置 capsule')
  companionRow.edit.onClick()
- assert.equal(scope.requestedBotEdit, 'b1')
- assert.deepEqual(clicks, ['close panel', 'companions', 'kode-bot-edit'])
+ companionRow.settingsBtn.onClick()
+ assert.deepEqual(clicks, ['close panel', ['bot-settings', 'b1', 'identity'], 'close panel', ['bot-settings', 'b1', 'identity']])
 
  scope.useWorkspaceDirectory = () => ({ current: 'remote-fixture', hosts: [{ id: 'remote-fixture', sessions: [{ id: 'saved-session', running: true, agent: { avatar: { id: 'gallery/remote' } } }] }] })
  const avatarRow = panelParts()
@@ -1999,11 +2008,16 @@ test('interface settings toggle the device service directly and report save fail
  assert.equal(toggle.props.checked, true); assert.equal(toggle.props.disabled, false)
  const period = findNode(tree, node => node.type === 'select' && node.props.label === '刘海用量范围')
  assert.equal(period.props.value, 'today'); assert.deepEqual(Array.from(period.props.options, item => item.value), ['today','month','all','follow'])
+ const metric = findNode(tree, node => node.type === 'select' && node.props.label === '刘海右侧读数')
+ assert.equal(metric.props.value, 'tokens'); assert.deepEqual(Array.from(metric.props.options, item => item.value), ['tokens', 'tokens_cost', 'cost', 'none'])
  const card = findNode(tree, node => node.props.className === 'kode-settings-card')
  assert.equal(findNode(card, node => node === toggle), toggle)
  assert.equal(findNode(card, node => node === period), period)
+ assert.equal(findNode(card, node => node === metric), metric)
  assert.equal(period.props.showLabel, false)
+ assert.equal(metric.props.showLabel, false)
  assert.equal(findNode(tree, node => node.type === 'details'), undefined)
+ metric.props.onChange('tokens_cost'); assert.equal(received.tokenMetric, 'tokens_cost')
  period.props.onChange('follow'); assert.equal(received.tokenPeriod, 'follow')
  period.props.onChange('month'); assert.equal(received.tokenPeriod, 'month')
  toggle.props.onChange({ target: { checked: false } }); assert.equal(received.tokenIsland, false)
@@ -2220,7 +2234,8 @@ test('the child header activity menu opens recorded output and removes settled c
     return control.type(control.props)
   }
   const menu = findNode(view(), node => node.type === 'Menu')
-  assert.equal(menu.props.items[0].icon.props.state, 'awaiting')
+  assert.equal(menu.props.items[0].icon.props.state, 'warning')
+  assert.equal(menu.props.items[0].icon.props.size, undefined)
   menu.props.onSelect(child.id)
   child.status = 'cancelled'
   assert.equal(findNode(view(), node => node.type === 'Menu'), undefined)
@@ -2351,7 +2366,16 @@ test('communication rows keep direction glyphs and add one outcome badge: a real
   assert.equal(JSON.stringify(icon.children[1].props), '{"className":"kode-relay-badge","data-badge":"fail"}')
   assert.equal(scope.relayIcon('waiting').children.length, 1, 'no badge, no empty node')
   assert.doesNotMatch(source, /kode-relay-badge\[data-badge=(?:ok|accepted|clock)/, 'accepted and waiting draw nothing; no clocks')
-  assert.match(source, /\.kode-relay-badge\{position:absolute;bottom:-2px;right:-3px;width:10px;height:10px;[^}]*box-shadow:0 0 0 1\.5px var\(--kode-badge-seam,var\(--dsw-alias-bg-layer-1\)\)\}/)
+  assert.match(source, /\.kode-relay-badge\{position:absolute;bottom:-2\.5px;right:-2\.5px;width:8px;height:8px;[^}]*box-shadow:0 0 0 1\.5px var\(--kode-badge-seam,var\(--dsw-alias-bg-layer-1\)\)\}/)
+  assert.match(source, /\.kode-relay-badge::after\{content:'';width:5px;height:5px;/)
+  assert.match(source, /\.kode-relay-badge\[data-badge=ring\]\{[^}]*inset 0 0 0 1\.75px #8a939d\}/)
+  assert.match(source, /\[data-review-status\]\{position:absolute;right:-2\.5px;bottom:-2\.5px;display:grid;place-items:center;width:8px;height:8px;/)
+  assert.match(source, /\[data-review-status\]::after\{content:'';width:5px;height:5px;/)
+  assert.match(source, /\[data-branch-dot\]\{position:absolute;right:-2\.5px;bottom:-2\.5px;width:8px;height:8px;[^}]*box-shadow:0 0 0 1\.5px var\(--dsw-alias-bg-layer-1,var\(--dsw-alias-bg-base\)\)\}/)
+  assert.match(source, /\.kode-panel-symbol-dot\{position:absolute;right:-2\.5px;bottom:-2\.5px;box-sizing:border-box;width:8px;height:8px;[^}]*box-shadow:0 0 0 1\.5px var\(--dsw-alias-bg-layer-1,var\(--dsw-alias-bg-base\)\)/)
+  assert.match(source, /\.kode-panel-symbol-dot\[data-st=awaiting\]\{[^}]*inset 0 0 0 1\.75px var\(--dsw-static-amber-500,#f59e0b\)\}/)
+  assert.match(source, /\.kode-panel-symbol-dot\[data-st=done\]\{background:var\(--dsw-alias-state-success-primary,#22c55e\)\}/)
+  assert.match(source, /\.kode-panel-symbol-dot\[data-st=idle\]\{[^}]*inset 0 0 0 1\.75px var\(--dsw-alias-label-tertiary\)\}/)
   assert.match(source, /\.kode-relay\{--kode-badge-seam:var\(--dsw-alias-bg-module-platform\)/, 'chat cards cut the seam from their own background')
   assert.equal(scope.relayTitle({ title: ' 代码评审 ', content: 'body' }), '代码评审')
   assert.equal(scope.relayTitle(request), '会话消息', 'untitled history never leaks its content')
@@ -4083,4 +4107,16 @@ test('macOS window drag regions protect DockKit tabs and leave the strip filler 
     assert.match(selectors, /\[role="?tab"?\]/)
     assert.doesNotMatch(selectors, /data-dockkit-strip-fill/)
   }
+})
+
+test('HandoffDialog resolves and forwards Cursor fastCapability and modelConfigOptions', () => {
+  assert.match(source, /function handoffModelChoice\(data, picked = \{\}\)/)
+  assert.match(source, /fastCapability && h\('div', \{ className: 'kode-default-fast' \}/)
+  assert.match(source, /configOptions\.map\(parameter => h\(SelectField,/)
+  assert.match(source, /model && fastCapability && typeof fast === 'boolean' \? \{ fast \} : \{\}/)
+  assert.match(source, /model && Object\.keys\(modelConfig\)\.length > 0 \? \{ modelConfig \} : \{\}/)
+  // SubagentDetails also uses default StateDot size and warning state for waiting subagents
+  const subagentsSource = readFileSync(new URL('../src/agent-client/subagents-pill.js', import.meta.url), 'utf8')
+  assert.match(subagentsSource, /waiting: 'warning'/)
+  assert.doesNotMatch(subagentsSource, /StateDot,\s*\{[^}]*size:\s*14/)
 })

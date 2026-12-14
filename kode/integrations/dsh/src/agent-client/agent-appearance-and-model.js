@@ -155,9 +155,7 @@
     const choose = () => {
       dismissOverlay?.()
       if (bot) {
-        requestedBotEdit = bot.id
-        openBotsPage?.()
-        window.dispatchEvent(new CustomEvent('kode-bot-edit'))
+        void openBotSettings(bot, 'identity')
       } else {
         openAvatarDialog({ sessionId, host, profile })
       }
@@ -165,17 +163,22 @@
     const avatar = h(AgentAvatar, { profile, host, size: panel ? 32 : 24, status: status ?? (currentSession?.running ? 'running' : 'idle') })
     if (panel) {
       // Two lines beside a 32px avatar: the name with its edit pencil right after it, then the Agent type.
-      // Only the pencil edits, so tapping the name or avatar never opens a dialog by surprise.
-      const editLabel = bot ? `编辑伙伴 ${bot.name}` : `设置 ${profile.name} 的头像与背景`
+      // Partner cards also expose an explicit ⚙ 设置 capsule on the identity header bar.
+      const editLabel = bot ? `打开伙伴 ${bot.name} 设置` : `设置 ${profile.name} 的头像与背景`
       return h(SessionIdentitySection, null, h('div', { className: 'kode-environment-identity' },
         h('span', { className: 'kode-identity-avatar' }, avatar),
         h('span', { className: 'kode-identity-lines' },
           h('span', { className: 'kode-identity-name' },
             h('strong', { title: profile.name }, profile.name),
-            h(Tooltip, { label: bot ? '编辑伙伴' : '头像与背景', side: 'bottom', delayMs: 350, portal: true },
+            h(Tooltip, { label: bot ? '伙伴设置' : '头像与背景', side: 'bottom', delayMs: 350, portal: true },
               h('button', { type: 'button', className: 'kode-identity-edit', 'aria-label': editLabel, onClick: choose }, h(IconEditOutlineRegular, { size: 14, 'aria-hidden': true })))),
           h('span', { className: 'kode-identity-type', title: type }, type)),
-        h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay })))
+        bot
+          ? h('span', { className: 'kode-identity-actions' },
+            h(Button, { className: 'kode-identity-settings-btn', variant: 'ghost', size: 'sm', 'aria-label': editLabel, title: '伙伴设置', onClick: choose },
+              h(IconSettingsOutlineRegular, { size: 14, 'aria-hidden': true }), h('span', null, '设置')),
+            h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay }))
+          : h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay })))
     }
     return h('span', { className: 'kode-agent-identity', title: bot ? `${bot.name} · 伙伴（${base.name}）` : `${profile.name} · ${type}` },
       h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': bot ? '编辑伙伴' : '设置会话头像与背景', onClick: choose }, avatar), h('span', null, profile.name))

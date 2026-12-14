@@ -1,22 +1,232 @@
+  const NOTCH_QUOTA_CATALOG = [
+    { key: 'codex', name: 'Codex', iconType: 'codex', monogram: 'CX' },
+    { key: 'claude', name: 'Claude', iconType: 'claude', monogram: 'CL' },
+    { key: 'antigravity', name: 'Antigravity', iconType: 'antigravity', monogram: 'AG' },
+    { key: 'cursor', name: 'Cursor', iconType: 'cursor', monogram: 'CU' },
+    { key: 'copilot', name: 'Copilot', iconType: null, monogram: 'CP' },
+    { key: 'tcodex', name: 'TCodex', iconType: 'codex', monogram: 'TC' },
+    { key: 'gemini', name: 'Gemini CLI', iconType: null, monogram: 'GM' },
+    { key: 'tclaude', name: 'TClaude', iconType: 'claude', monogram: 'TL' },
+    { key: 'kimi', name: 'Kimi CLI', iconType: null, monogram: 'KM' },
+  ]
+  const NOTCH_METRIC_OPTIONS = [
+    { value: 'tokens', label: 'Token 用量' },
+    { value: 'tokens_cost', label: 'Token + 预估费用 ($)' },
+    { value: 'cost', label: '仅预估费用 ($)' },
+    { value: 'none', label: '仅额度光环，隐藏数字' },
+  ]
+  function normalizeNotchCliKey(raw) {
+    const key = String(raw ?? '').trim().toLowerCase()
+    return key === 'agy' ? 'antigravity' : key
+  }
+  function notchCliVisible(key, snapshot) {
+    if ((snapshot?.quotaMode ?? 'auto') !== 'custom') return true
+    const canonical = normalizeNotchCliKey(key)
+    if (snapshot?.autoIncludeNew !== false) {
+      return !(snapshot?.excluded ?? []).some(id => normalizeNotchCliKey(id) === canonical)
+    }
+    return (snapshot?.included ?? []).some(id => normalizeNotchCliKey(id) === canonical)
+  }
+  function notchCliTogglePatch(snapshot, key, detectedKeys) {
+    const canonical = normalizeNotchCliKey(key)
+    const detected = [...new Set(detectedKeys.map(normalizeNotchCliKey).filter(Boolean))]
+    const mode = snapshot?.quotaMode ?? 'auto'
+    const autoIncludeNew = snapshot?.autoIncludeNew !== false
+    if (mode === 'auto') {
+      return {
+        quotaMode: 'custom',
+        autoIncludeNew: true,
+        excluded: [canonical],
+        included: detected.filter(id => id !== canonical),
+      }
+    }
+    if (autoIncludeNew) {
+      const excluded = new Set((snapshot?.excluded ?? []).map(normalizeNotchCliKey).filter(Boolean))
+      if (excluded.has(canonical)) excluded.delete(canonical); else excluded.add(canonical)
+      return {
+        quotaMode: 'custom',
+        autoIncludeNew: true,
+        excluded: [...excluded],
+        included: detected.filter(id => !excluded.has(id)),
+      }
+    }
+    const included = new Set((snapshot?.included ?? []).map(normalizeNotchCliKey).filter(Boolean))
+    if (included.has(canonical)) included.delete(canonical); else included.add(canonical)
+    return {
+      quotaMode: 'custom',
+      autoIncludeNew: false,
+      included: [...included],
+      excluded: detected.filter(id => !included.has(id)),
+    }
+  }
+  function notchCliAvatar(item, quotaData, size = 18, dotLevel = null) {
+    const custom = quotaData?.avatars?.[item.key] ?? (item.key === 'antigravity' ? quotaData?.avatars?.agy : null)
+    const rawUrl = custom?.url ?? (item.iconType ? `/api/kode/avatars/media?type=${encodeURIComponent(item.iconType)}&state=idle` : null)
+    const url = rawUrl && (transport && !rawUrl.startsWith('data:') ? transport.path(rawUrl, 'local') : rawUrl)
+    return h('span', {
+      className: 'kode-notch-cli-avatar',
+      'data-backend': item.key,
+      'data-custom': custom?.id ? 'true' : undefined,
+      style: { '--kode-notch-av-size': `${size}px` },
+      'aria-hidden': true,
+    },
+    h('span', { className: 'kode-notch-cli-avatar-art' },
+      url ? h('img', { src: url, alt: '' }) : h('span', { className: 'kode-notch-cli-monogram' }, item.monogram || item.name.slice(0, 2).toUpperCase())),
+    dotLevel && h('i', { className: 'kode-notch-cli-dot', 'data-level': dotLevel }))
+  }
+  function NotchCliSelector({ snapshot, disabled, onChange }) {
+    const [popoverOpen, setPopoverOpen] = useState(false)
+    const [quotaData, setQuotaData] = useState(null)
+    const anchorRef = React.useRef ? React.useRef(null) : { current: null }
+    useEffect(() => {
+      if (typeof fetchHost !== 'function') return
+      const stop = new AbortController()
+      void fetchHost('/api/kode/model-quota?force=0', { credentials: 'same-origin', cache: 'no-store', signal: stop.signal }, 'local')
+        .then(res => (res?.ok ? res.json() : null))
+        .then(data => { if (!stop.signal.aborted && data) setQuotaData(data) })
+        .catch(() => {})
+      return () => stop.abort()
+    }, [])
+    useEffect(() => {
+      if (!popoverOpen) return
+      const onPointerDown = event => { if (anchorRef.current && !anchorRef.current.contains(event.target)) setPopoverOpen(false) }
+      const onKeyDown = event => { if (event.key === 'Escape') setPopoverOpen(false) }
+      document.addEventListener?.('pointerdown', onPointerDown)
+      document.addEventListener?.('keydown', onKeyDown)
+      return () => {
+        document.removeEventListener?.('pointerdown', onPointerDown)
+        document.removeEventListener?.('keydown', onKeyDown)
+      }
+    }, [popoverOpen])
+    const localBackends = (quotaData?.backends ?? []).filter(row => !row.source || row.source === 'local')
+    const accountByKey = new Map(localBackends.map(row => [normalizeNotchCliKey(row.backend), row]))
+    const providers = [...NOTCH_QUOTA_CATALOG]
+    for (const [key, account] of accountByKey) {
+      if (!providers.some(item => item.key === key)) {
+        providers.push({ key, name: account.backend || key, iconType: null, monogram: key.slice(0, 2).toUpperCase() })
+      }
+    }
+    const providerRows = providers.map(item => {
+      const account = accountByKey.get(item.key)
+      const values = (account?.windows ?? []).map(w => w.remaining_percent).filter(Number.isFinite)
+      const minRem = values.length ? Math.max(0, Math.min(100, Math.min(...values))) : null
+      const probeState = !account ? 'absent' : (values.length > 0 || account.plan) ? 'ready' : 'unauth'
+      const dotLevel = probeState === 'absent' ? 'absent' : probeState === 'unauth' ? 'muted' : minRem != null && minRem <= 15 ? 'danger' : minRem != null && minRem <= 35 ? 'warn' : 'ok'
+      const tag = probeState === 'ready' ? { tone: 'kind', text: account.plan || '已就绪' } : probeState === 'unauth' ? { tone: 'warning', text: '未登录' } : { tone: 'kind', text: '未检出' }
+      return { ...item, account, probeState, dotLevel, tag }
+    })
+    const detectedRows = providerRows.filter(row => row.probeState !== 'absent')
+    const detectedKeys = detectedRows.map(row => row.key)
+    const visibleDetected = detectedRows.filter(row => notchCliVisible(row.key, snapshot))
+    const isAuto = (snapshot.quotaMode ?? 'auto') !== 'custom'
+    const autoIncludeNew = snapshot.autoIncludeNew !== false
+    const triggerSummary = isAuto
+      ? (detectedRows.length ? `自动 · 全部就绪 (${detectedRows.length})` : '自动 · 全部就绪')
+      : visibleDetected.length === 0
+        ? '已隐藏全部'
+        : `自定义 · ${visibleDetected.length} / ${detectedRows.length || providerRows.length} 项`
+    const stackItems = (visibleDetected.length ? visibleDetected : detectedRows).slice(0, 4)
+    return h('div', { ref: anchorRef, className: 'kode-notch-cli-anchor' },
+      h('button', {
+        type: 'button',
+        className: 'kode-notch-cli-trigger',
+        disabled,
+        'aria-expanded': popoverOpen,
+        'aria-haspopup': 'dialog',
+        onClick: () => setPopoverOpen(value => !value),
+      },
+      h('span', { className: 'kode-notch-cli-trigger-main' },
+        stackItems.length > 0 && h('span', { className: 'kode-notch-cli-stack', 'aria-hidden': true },
+          ...stackItems.map(item => notchCliAvatar(item, quotaData, 18, null))),
+        h('span', null, triggerSummary)),
+      h(IconChevronDownOutlineRegular, { size: 14, 'aria-hidden': true })),
+      popoverOpen && h('div', { className: 'kode-notch-cli-popover', role: 'dialog', 'aria-label': '选择刘海显示的 CLI' },
+        h('div', { className: 'kode-notch-cli-modes', role: 'radiogroup', 'aria-label': '刘海 CLI 显示模式' },
+          h('button', { type: 'button', role: 'radio', className: 'kode-notch-cli-radio', 'aria-checked': isAuto, onClick: () => onChange({ quotaMode: 'auto' }) },
+            h('span', { className: 'kode-notch-cli-radio-dot', 'aria-hidden': true }),
+            h('span', null,
+              h('strong', null, '自动显示全部就绪 CLI'),
+              h('span', { className: 'kode-config-note' }, '随本机安装与登录状态自动增减'))),
+          h('button', { type: 'button', role: 'radio', className: 'kode-notch-cli-radio', 'aria-checked': !isAuto, onClick: () => onChange({ quotaMode: 'custom', autoIncludeNew }) },
+            h('span', { className: 'kode-notch-cli-radio-dot', 'aria-hidden': true }),
+            h('span', null,
+              h('strong', null, '自定义显示的 CLI'),
+              h('span', { className: 'kode-config-note' }, '手动隐藏不想在刘海常驻的订阅光环')))),
+        h('div', { className: 'kode-notch-cli-list' },
+          ...providerRows.map(row => {
+            const checked = notchCliVisible(row.key, snapshot)
+            return h('button', {
+              key: row.key,
+              type: 'button',
+              role: 'checkbox',
+              className: 'kode-notch-cli-option',
+              'aria-checked': checked,
+              'data-absent': row.probeState === 'absent' ? 'true' : undefined,
+              onClick: () => onChange(notchCliTogglePatch(snapshot, row.key, detectedKeys)),
+            },
+            h('span', { className: 'kode-notch-cli-check', 'aria-hidden': true }, checked ? '✓' : ''),
+            notchCliAvatar(row, quotaData, 18, row.dotLevel),
+            h('span', { className: 'kode-notch-cli-title' }, row.name),
+            h(SettingsTag, { tone: row.tag.tone }, row.tag.text))
+          })),
+        !isAuto && h('div', { className: 'kode-notch-cli-policy' },
+          h('label', null,
+            h('input', {
+              type: 'checkbox',
+              checked: autoIncludeNew,
+              onChange: event => {
+                const nextAutoNew = event.target.checked
+                const currentlyVisible = detectedKeys.filter(k => notchCliVisible(k, snapshot))
+                onChange({
+                  quotaMode: 'custom',
+                  autoIncludeNew: nextAutoNew,
+                  excluded: detectedKeys.filter(k => !currentlyVisible.includes(k)),
+                  included: currentlyVisible,
+                })
+              },
+            }),
+            h('span', null, '新装 CLI 默认显示')),
+          h('button', { type: 'button', className: 'kode-notch-cli-done', onClick: () => setPopoverOpen(false) }, '完成'))))
+  }
   function InterfaceSettingsBody() {
     const service = avatarContext?.get('kodeInterface')
     const empty = React.useMemo(() => ({ tokenIsland: true, tokenPeriod: 'today' }), [])
     const subscribe = React.useCallback(fn => service?.subscribe(fn) ?? (() => {}), [service])
     const snapshot = useSyncExternalStore(subscribe, () => service?.getSnapshot() ?? empty)
     const [error, setError] = useState('')
+    const update = patch => {
+      setError('')
+      try { service.update(patch) } catch { setError('无法保存显示设置，请检查当前设备的存储权限。') }
+    }
+    const isAuto = (snapshot.quotaMode ?? 'auto') !== 'custom'
+    const autoIncludeNew = snapshot.autoIncludeNew !== false
+    const disabledControls = !service || !snapshot.tokenIsland
+    const metricOptions = typeof NOTCH_METRIC_OPTIONS !== 'undefined' ? NOTCH_METRIC_OPTIONS : [
+      { value: 'tokens', label: '仅 Token' },
+      { value: 'tokens_cost', label: 'Token + 费用 ($)' },
+      { value: 'cost', label: '仅费用 ($)' },
+      { value: 'none', label: '不显示（仅光环）' },
+    ]
     return h(React.Fragment, null,
       h(SettingsTitle, { icon: IconGaugeOutlineRegular }, '状态与用量'),
       h('div', { className: 'kode-settings-card' },
         h('label', { className: 'kode-integration-row' },
           h('span', null, h('strong', null, '显示 Token 刘海')),
-          h('input', { type: 'checkbox', role: 'switch', checked: snapshot.tokenIsland, disabled: !service, onChange: event => {
-            setError(''); try { service.update({ tokenIsland: event.target.checked }) } catch { setError('无法保存显示设置，请检查当前设备的存储权限。') }
-          } })),
+          h('input', { type: 'checkbox', role: 'switch', checked: snapshot.tokenIsland, disabled: !service, onChange: event => update({ tokenIsland: event.target.checked }) })),
         h('div', { className: 'kode-integration-row kode-settings-select-row' },
           h('span', null, h('strong', null, '刘海用量范围')),
-          h('div', { className: 'kode-settings-row-control' }, h(SelectField, { label: '刘海用量范围', showLabel: false, value: snapshot.tokenPeriod ?? 'today', disabled: !service, options: [{ value: 'today', label: '今日 Token' }, { value: 'month', label: '本月 Token' }, { value: 'all', label: '全部 Token' }, { value: 'follow', label: '跟随统计范围' }], onChange: tokenPeriod => {
-            setError(''); try { service.update({ tokenPeriod }) } catch { setError('无法保存显示设置，请检查当前设备的存储权限。') }
-          } })))),
+          h('div', { className: 'kode-settings-row-control' }, h(SelectField, { label: '刘海用量范围', showLabel: false, value: snapshot.tokenPeriod ?? 'today', disabled: disabledControls, options: [{ value: 'today', label: '今日 Token' }, { value: 'month', label: '本月 Token' }, { value: 'all', label: '全部 Token' }, { value: 'follow', label: '跟随统计范围' }], onChange: tokenPeriod => update({ tokenPeriod }) }))),
+        h('div', { className: 'kode-integration-row kode-settings-select-row' },
+          h('span', null,
+            h('strong', null, '刘海右侧读数'),
+            h('span', { className: 'kode-config-note' }, '控制收起态右翼展示 Token、预估 API 折算费用 ($) 或仅保留光环。')),
+          h('div', { className: 'kode-settings-row-control' }, h(SelectField, { label: '刘海右侧读数', showLabel: false, value: snapshot.tokenMetric ?? 'tokens', disabled: disabledControls, options: metricOptions, onChange: tokenMetric => update({ tokenMetric }) }))),
+        h('div', { className: 'kode-integration-row kode-settings-select-row' },
+          h('span', null,
+            h('strong', null, '刘海订阅额度 CLI'),
+            h('span', { className: 'kode-config-note' }, isAuto ? '自动显示本机全部已就绪订阅 CLI；点开可自定义筛选。' : autoIncludeNew ? '自定义显示（新装 CLI 默认加入显示）。' : '自定义白名单（仅显示已勾选的 CLI）。')),
+          typeof NotchCliSelector === 'function' && h(NotchCliSelector, { snapshot, disabled: disabledControls, onChange: update })),
+        h('p', { className: 'kode-notch-cli-footnote' }, '仅控制刘海与展开面板顶部的订阅额度项；下方跨设备 Token 与费用汇总仍统计全部 CLI。')),
       h(Failure, { text: error }))
   }
   // Mirrors mature desktop apps: macOS owns authorization and banner style, so the row states who decides, offers the system

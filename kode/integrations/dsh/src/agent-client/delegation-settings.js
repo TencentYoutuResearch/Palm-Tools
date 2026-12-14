@@ -1,11 +1,46 @@
+  /** Match src/model-alias.js: decompose legacy Cursor bracketed IDs (e.g. grok-4.7[context=256k,reasoning_effort=high,fast=true]). */
+  function parseCursorModelVariant(id) {
+    const match = typeof id === 'string' && /^([^\[\]]+)\[([^\[\]]+)\]$/.exec(id)
+    if (!match) return undefined
+    const pairs = match[2].split(',').map(part => /^([A-Za-z0-9_.-]+)=([^=,]+)$/.exec(part.trim()))
+    if (pairs.some(pair => !pair)) return undefined
+    const parameters = Object.fromEntries(pairs.map(([, key, value]) => [key, value.trim()]))
+    if (Object.keys(parameters).length !== pairs.length) return undefined
+    const { reasoning_effort, reasoning, effort, thinking, thought_level, fast, ...modelConfig } = parameters
+    return {
+      model: match[1],
+      parameters,
+      reasoningEffort: reasoning_effort ?? reasoning ?? effort ?? thinking ?? thought_level,
+      fast: fast === 'true' ? true : fast === 'false' ? false : undefined,
+      modelConfig: Object.keys(modelConfig).length ? modelConfig : undefined,
+    }
+  }
+  function normalizeDelegationSelection(role, models = []) {
+    const rawModel = role?.model || ''
+    const exact = rawModel && models.find(m => m.id === rawModel)
+    const variant = !exact && rawModel ? parseCursorModelVariant(rawModel) : undefined
+    const model = variant && (!models.length || models.some(m => m.id === variant.model)) ? variant.model : rawModel
+    const reasoningEffort = role?.reasoningEffort || variant?.reasoningEffort || ''
+    const fast = typeof role?.fast === 'boolean' ? role.fast : variant?.fast
+    const modelConfig = {
+      ...(variant?.modelConfig ?? {}),
+      ...(role?.modelConfig && typeof role.modelConfig === 'object' && !Array.isArray(role.modelConfig) ? role.modelConfig : {}),
+    }
+    return { model, reasoningEffort, fast, modelConfig }
+  }
   function DelegationRoleEditor({ role, profiles, busy, isNew, onSave, onRemove, onCancel }) {
-    const [draft, setDraft] = useState(() => ({
-      profileId: role.profileId || '',
-      name: role.name || '',
-      description: role.description || '',
-      model: role.model || '',
-      reasoningEffort: role.reasoningEffort || '',
-    }))
+    const [draft, setDraft] = useState(() => {
+      const normalized = normalizeDelegationSelection(role)
+      return {
+        profileId: role.profileId || '',
+        name: role.name || '',
+        description: role.description || '',
+        model: normalized.model,
+        reasoningEffort: normalized.reasoningEffort,
+        fast: normalized.fast,
+        modelConfig: normalized.modelConfig,
+      }
+    })
     const store = directory(undefined, 'local', true, draft.profileId, draft.model || undefined)
     const [confirm, setConfirm] = useState(false)
     useEffect(() => { if (draft.profileId) void store.load() }, [store, draft.profileId])
@@ -15,23 +50,42 @@
     const models = (data.models || []).filter((m) => m && m.id !== 'default')
     const current = models.find((m) => m.id === draft.model)
     const efforts = (current && current.reasoningEfforts) || []
+    const configOptions = (current && current.modelConfigOptions) || []
+    const fastCap = current && current.fastCapability
+    const draftConfig = draft.modelConfig || {}
     const loading = Boolean(draft.profileId && !snap.data && !snap.error)
     const modelError = data.modelError || snap.error || null
     const missingProfile = !!draft.profileId && !list.some((p) => p.id === draft.profileId)
     const missingModel = !!draft.model && !current && !loading && !modelError
     const missingEffort = !!draft.reasoningEffort && !efforts.some((e) => e.id === draft.reasoningEffort) && !loading && !modelError
+    const missingConfig = !!current && !loading && !modelError && Object.entries(draftConfig).some(([key, value]) => {
+      if (value == null || value === '') return false
+      const param = configOptions.find((p) => p.id === key)
+      return !param || !(param.options || []).some((o) => o.value === value)
+    })
     const showEffort = !!draft.model && (efforts.length > 0 || !!draft.reasoningEffort)
     const set = (patch) => setDraft((d) => Object.assign({}, d, patch))
     const keep = (opts, value, text) => (value && !opts.some((o) => o.value === value) ? opts.concat([{ value, label: text }]) : opts)
     const profileOptions = keep(list.map((p) => ({ value: p.id, label: p.name || p.id })), draft.profileId, draft.profileId + '（不可用）')
     const modelOptions = keep([{ value: '', label: '跟随 Agent 默认' }].concat(models.map((m) => ({ value: m.id, label: m.displayName || m.name || m.id }))), draft.model, draft.model + '（不可用）')
     const effortOptions = keep([{ value: '', label: '默认' }].concat(efforts.map((e) => ({ value: e.id, label: e.name || e.label || e.id }))), draft.reasoningEffort, draft.reasoningEffort + '（不可用）')
-    const canSave = !busy && !!draft.name.trim() && !!draft.description.trim() && !!draft.profileId && !missingProfile && (!draft.model || (!loading && !modelError && !missingModel && !missingEffort))
+    const canSave = !busy && !!draft.name.trim() && !!draft.description.trim() && !!draft.profileId && !missingProfile && (!draft.model || (!loading && !modelError && !missingModel && !missingEffort && !missingConfig))
     const submit = (e) => {
       e.preventDefault()
       const out = { id: role.id, enabled: role.enabled, profileId: draft.profileId, name: draft.name.trim(), description: draft.description.trim() }
-      if (draft.model) out.model = draft.model
-      if (draft.reasoningEffort) out.reasoningEffort = draft.reasoningEffort
+      if (draft.model) {
+        out.model = draft.model
+        if (draft.reasoningEffort) out.reasoningEffort = draft.reasoningEffort
+        if (fastCap && typeof draft.fast === 'boolean') out.fast = draft.fast
+        if (configOptions.length > 0) {
+          const cleanConfig = {}
+          for (const parameter of configOptions) {
+            const val = draftConfig[parameter.id]
+            if (val != null && val !== '') cleanConfig[parameter.id] = val
+          }
+          if (Object.keys(cleanConfig).length > 0) out.modelConfig = cleanConfig
+        }
+      }
       if (canSave) void onSave(out)
     }
     const warn = []
@@ -39,6 +93,7 @@
     if (missingProfile) warn.push('绑定的 Agent 已移除，请重新选择。')
     if (missingModel) warn.push('此 Agent 已不提供所选模型。')
     if (missingEffort) warn.push('当前推理强度不可用。')
+    if (missingConfig) warn.push('当前模型参数不可用。')
     return h('div', { className: 'kode-agent-editor' },
       h('form', { className: 'kode-config-form', onSubmit: submit },
         h('label', { className: 'kode-field' },
@@ -47,9 +102,22 @@
         h('label', { className: 'kode-field' },
           h('span', null, '职责描述'),
           h('textarea', { value: draft.description, maxLength: 1000, rows: 3, required: true, disabled: busy, 'aria-label': '职责描述', onChange: (e) => set({ description: e.target.value }) })),
-        h(SelectField, { label: 'Agent', value: draft.profileId, options: profileOptions, disabled: busy, onChange: (v) => set({ profileId: v, model: '', reasoningEffort: '' }) }),
-        h(SelectField, { label: '模型', value: draft.model, options: modelOptions, disabled: busy || loading, onChange: (v) => set({ model: v, reasoningEffort: '' }) }),
+        h(SelectField, { label: 'Agent', value: draft.profileId, options: profileOptions, disabled: busy, onChange: (v) => set({ profileId: v, model: '', reasoningEffort: '', fast: undefined, modelConfig: {} }) }),
+        h(SelectField, { label: '模型', value: draft.model, options: modelOptions, disabled: busy || loading, onChange: (v) => set({ model: v, reasoningEffort: '', fast: undefined, modelConfig: {} }) }),
         showEffort ? h(SelectField, { label: '推理强度', value: draft.reasoningEffort, options: effortOptions, disabled: busy, onChange: (v) => set({ reasoningEffort: v }) }) : null,
+        fastCap ? h('div', { className: 'kode-default-fast' }, h('span', null, 'Fast'), h(FastSwitch, { checked: Boolean(draft.fast ?? fastCap.defaultEnabled), disabled: busy, onChange: (fast) => set({ fast }) })) : null,
+        ...configOptions.map((parameter) => {
+          const currentValue = draftConfig[parameter.id] ?? parameter.defaultValue ?? ''
+          const parameterOptions = keep((parameter.options || []).map((opt) => ({ value: opt.value, label: opt.name ?? opt.value })), draftConfig[parameter.id], draftConfig[parameter.id] + '（不可用）')
+          return h(SelectField, {
+            key: parameter.id,
+            label: parameter.name ?? parameter.id,
+            value: currentValue,
+            disabled: busy || (parameter.options?.length ?? 0) < 2,
+            options: parameterOptions,
+            onChange: (value) => set({ modelConfig: Object.assign({}, draftConfig, { [parameter.id]: value }) }),
+          })
+        }),
         warn.length ? h('div', { className: 'kode-field', role: 'alert' },
           h('span', null, warn.join('')),
           modelError ? h(Button, { variant: 'outline', type: 'button', disabled: busy || loading, onClick: () => store.load(true) }, '重试') : null) : null,
@@ -180,10 +248,19 @@
     const row = role => {
       const editingRole = editing === role.id
       const profileMissing = snap.data && !profiles.some(profile => profile.id === role.profileId)
+      const normalized = normalizeDelegationSelection(role)
       // Reuse a completed editor scan; opening the tab must not start every CLI.
-      const scanned = role.model && directory(undefined, 'local', true, role.profileId, role.model).getSnapshot().data
-      const model = scanned?.models?.find(item => item.id === role.model)
-      const modelMissing = scanned && !scanned.modelError && (!model || (role.reasoningEffort && !model.reasoningEfforts?.some(item => item.id === role.reasoningEffort)))
+      const scanned = normalized.model && (directory(undefined, 'local', true, role.profileId, normalized.model).getSnapshot().data
+        || (role.model && role.model !== normalized.model && directory(undefined, 'local', true, role.profileId, role.model).getSnapshot().data))
+      const model = scanned?.models?.find(item => item.id === normalized.model) ?? scanned?.models?.find(item => item.id === role.model)
+      const configEntries = Object.entries(normalized.modelConfig ?? {}).filter(([, value]) => value != null && value !== '')
+      const configMissing = Boolean(model && configEntries.some(([key, value]) => {
+        const parameter = model.modelConfigOptions?.find(item => item.id === key)
+        return !parameter || !parameter.options?.some(opt => opt.value === value)
+      }))
+      const modelMissing = scanned && !scanned.modelError && (!model
+        || (normalized.reasoningEffort && !model.reasoningEfforts?.some(item => item.id === normalized.reasoningEffort))
+        || configMissing)
       return h('li', { key: role.id, className: 'kode-agent-row' },
         h('div', { className: 'kode-agent-row-head' },
           h('div', { className: 'kode-agent-version-identity kode-delegation-identity' },
@@ -191,8 +268,14 @@
             h('span', { className: 'kode-config-note' }, role.description),
             h('span', { className: 'kode-agent-version-line' },
               h(SettingsTag, null, cliName(role.profileId)),
-              role.model && h(SettingsTag, { tone: 'version' }, role.model),
-              role.reasoningEffort && h(SettingsTag, null, role.reasoningEffort),
+              normalized.model && h(SettingsTag, { tone: 'version' }, normalized.model),
+              normalized.reasoningEffort && h(SettingsTag, null, normalized.reasoningEffort),
+              normalized.fast === true && h(SettingsTag, { tone: 'info' }, 'Fast'),
+              ...configEntries.map(([key, value]) => {
+                const parameter = model?.modelConfigOptions?.find(item => item.id === key)
+                const option = parameter?.options?.find(opt => opt.value === value)
+                return h(SettingsTag, { key: 'cfg:' + key }, option?.name ?? value)
+              }),
               (profileMissing || modelMissing) && h(SettingsTag, { tone: 'warning' }, '需修复'))),
           h('div', { className: 'kode-agent-row-actions' },
             h(DelegationRoleToggle, { label: '启用' + role.name, checked: role.enabled, disabled: blocked,

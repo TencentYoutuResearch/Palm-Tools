@@ -203,7 +203,7 @@ test('AgentAvatar marks failed, sizes compact rows in CSS and falls back to a mo
   assert.deepEqual(monogram.children[0].children[0].children, ['OP'])
 })
 
-test('compact and failed avatar states are styled: red ring with a ! badge, done keeps only a quiet dot', () => {
+test('compact and failed avatar states are styled: unified 8px dot, fixed face notch, done drops outer ring', () => {
   const css = source.slice(source.indexOf('.kode-agent-avatar-art{position:absolute'), source.indexOf('.kode-status-avatar-body::after'))
   // failed: red ring over a notch, and a red badge whose ! is drawn inside it
   assert.match(css, /\.kode-agent-avatar\[data-avatar-state=failed\]\{--kode-avatar-ring:var\(--dsw-alias-state-error-primary,#dc2626\)\}/)
@@ -211,15 +211,48 @@ test('compact and failed avatar states are styled: red ring with a ! badge, done
   assert.match(css, /\.kode-agent-avatar\[data-avatar-state=failed\]>\.kode-agent-avatar-art\{[^}]*mask:var\(--kode-avatar-notch\)/)
   assert.match(css, /\.kode-agent-avatar\[data-avatar-state=failed\]>\.kode-agent-avatar-dot\{display:grid;place-items:center\}/)
   assert.match(css, /\.kode-agent-avatar\[data-avatar-state=failed\]>\.kode-agent-avatar-dot::after\{[^}]*linear-gradient\(to bottom,#fff/)
-  // compact: 0.75px gap (2.25px inset less the 1.5px ring) and per-state badge sizes
+  // compact: unified 8px dot at -2.5px, 1.5px/2px art notch, and fixed -2.25px face notch center
   assert.match(css, /\.kode-agent-avatar\[data-avatar-compact\]>\.kode-agent-avatar-face\{inset:-2\.25px\}/)
-  assert.match(css, /\.kode-agent-avatar\[data-avatar-compact\]\{--kode-avatar-dot:7px;--kode-avatar-dot-off:-2\.5px\}/)
-  assert.match(css, /\.kode-agent-avatar\[data-avatar-compact\]\[data-avatar-state=awaiting\]\{--kode-avatar-dot:7\.5px\}/)
-  assert.match(css, /\.kode-agent-avatar\[data-avatar-compact\]\[data-avatar-state=failed\]\{--kode-avatar-dot:8\.5px;--kode-avatar-dot-off:-3px\}/)
-  // done drops the whole ring and keeps a 6.5px dot, so the ring's weight belongs to the exceptions
-  assert.match(css, /\.kode-agent-avatar\[data-avatar-compact\]\[data-avatar-state=done\]\{--kode-avatar-dot:6\.5px;--kode-avatar-dot-off:-2px\}/)
+  assert.match(css, /\.kode-agent-avatar\[data-avatar-compact\]\{--kode-avatar-dot:8px;--kode-avatar-dot-off:-2\.5px\}/)
+  assert.match(css, /\.kode-agent-avatar\[data-avatar-compact\]:not\(\[data-avatar-state=idle\]\)>\.kode-agent-avatar-art\{[^}]*\+ 1\.5px\),#000 calc\(var\(--kode-avatar-dot\) \/ 2 \+ 2px\)/)
+  assert.match(css, /\.kode-agent-avatar\[data-avatar-compact\]:is\(\[data-avatar-state=running\],\[data-avatar-state=awaiting\],\[data-avatar-state=failed\]\)>\.kode-agent-avatar-face\{[^}]*- 2\.25px\) calc\(100% - var\(--kode-avatar-dot\) \/ 2 - var\(--kode-avatar-dot-off\) - 2\.25px\)/)
+  assert.doesNotMatch(css, /\.kode-agent-avatar\[data-avatar-compact\]\[data-avatar-state=(?:awaiting|failed|done)\]\{--kode-avatar-dot:/)
+  // done drops only the outer ring while keeping the unified 8px corner dot
   assert.match(css, /\.kode-agent-avatar\[data-avatar-compact\]\[data-avatar-state=done\]>\.kode-agent-avatar-face\{display:none\}/)
   // awaiting still differs by stroke, not only by colour
   assert.match(css, /\.kode-agent-avatar\[data-avatar-state=awaiting\]>\.kode-agent-avatar-face\{border-style:dashed\}/)
   assert.match(css, /\.kode-agent-avatar-monogram\{[^}]*font-size:7px/)
+})
+
+test('AgentAvatar falls back from broken avatar.url to built-in CLI type icon before monogram/preset', () => {
+  let stage = 0
+  const scope = {
+    React: { useRef: () => ({ current: null }) },
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: initial => typeof initial === 'number' && initial === 0 ? [stage, v => { stage = typeof v === 'function' ? v(stage) : v }] : [initial, () => {}],
+    useEffect: () => {},
+    useSyncExternalStore: (_sub, get) => get(),
+    useAvatarLibrary: () => ({ avatars: [] }),
+    transport: { path: p => p },
+    FishLogo: 'FishLogo',
+    IconAgentPresetOutlineRegular: 'PresetIcon',
+    avatarContext: null,
+  }
+  vm.runInNewContext(source.slice(source.indexOf('  const emptyAvatarStatuses'), source.indexOf('  async function stageAvatarPrompt')), scope)
+  const profile = { type: 'codebuddy', avatar: { id: 'missing-id', url: '/api/kode/avatars/media?id=missing-id' } }
+  const first = scope.AgentAvatar({ profile, status: 'idle', size: 20 })
+  assert.equal(first.children[0].children[0].type, 'img')
+  assert.equal(first.children[0].children[0].props.src, '/api/kode/avatars/media?id=missing-id')
+  // Trigger first onError -> should fall back to built-in type icon instead of PresetIcon
+  first.children[0].children[0].props.onError()
+  const second = scope.AgentAvatar({ profile, status: 'idle', size: 20 })
+  assert.equal(second.children[0].children[0].type, 'img')
+  assert.equal(second.children[0].children[0].props.src, '/api/kode/avatars/media?type=codebuddy&state=idle')
+  assert.equal(second.props['data-avatar-artwork'], 'icon')
+  // Trigger second onError -> should degrade to PresetIcon
+  second.children[0].children[0].props.onError()
+  const third = scope.AgentAvatar({ profile, status: 'idle', size: 20 })
+  assert.equal(third.children[0].children[0].type, 'PresetIcon')
+  // Session panel profile only attaches avatar when avatar.id is present
+  assert.match(source, /directoryRow\?\.agent\?\.avatar\?\.id \? \{ avatar: directoryRow\.agent\.avatar \} : \{\}/)
 })

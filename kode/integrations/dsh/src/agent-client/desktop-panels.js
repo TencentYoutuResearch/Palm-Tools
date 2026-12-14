@@ -58,15 +58,32 @@
     return request && h(HandoffDialog, { key: `${request.host}:${request.sessionId}`, ...request, sessions, close: () => setRequest(null) })
   }
   // The target Agent's own configuration store lists the models it publishes and its default selection.
-  // Model and effort start from that default; a choice survives only while the target still offers it.
+  // Model, effort, Fast and modelConfig start from that default; a choice survives only while the target still offers it.
   function handoffModelChoice(data, picked = {}) {
     const models = data?.models ?? [], fallback = data?.defaultModelSelection
     const model = models.find(row => row.id === picked.model) ?? models.find(row => row.id === fallback?.model) ?? (data?.modelError ? undefined : models[0])
     const efforts = model?.reasoningEfforts ?? []
     const effortIds = efforts.map(row => row.id)
-    const inherited = model?.id === fallback?.model ? fallback?.reasoningEffort : undefined
-    const effort = [picked.model === model?.id ? picked.reasoningEffort : undefined, inherited, model?.defaultReasoningEffort].find(id => id && effortIds.includes(id))
-    return { models, model, efforts, effort }
+    const samePicked = picked.model === model?.id
+    const sameFallback = model?.id === fallback?.model
+    const inherited = sameFallback ? fallback?.reasoningEffort : undefined
+    const effort = [samePicked ? picked.reasoningEffort : undefined, inherited, model?.defaultReasoningEffort].find(id => id && effortIds.includes(id))
+    const fastCapability = model?.fastCapability ?? null
+    const inheritedFast = sameFallback ? fallback?.fast : undefined
+    const fast = fastCapability
+      ? (samePicked && typeof picked.fast === 'boolean' ? picked.fast : typeof inheritedFast === 'boolean' ? inheritedFast : Boolean(fastCapability.defaultEnabled))
+      : undefined
+    const configOptions = model?.modelConfigOptions ?? []
+    const pickedConfig = samePicked && picked.modelConfig && typeof picked.modelConfig === 'object' ? picked.modelConfig : {}
+    const inheritedConfig = sameFallback && fallback?.modelConfig && typeof fallback.modelConfig === 'object' ? fallback.modelConfig : {}
+    const modelConfig = {}
+    for (const parameter of configOptions) {
+      const validValues = (parameter.options ?? []).map(row => row.value)
+      const chosen = [pickedConfig[parameter.id], inheritedConfig[parameter.id], parameter.defaultValue, validValues[0]]
+        .find(value => value != null && value !== '' && validValues.includes(value))
+      if (chosen !== undefined) modelConfig[parameter.id] = chosen
+    }
+    return { models, model, efforts, effort, fastCapability, fast, configOptions, modelConfig }
   }
   function HandoffDialog({ sessionId, sessions, host, close }) {
     const sourceStore = directory(sessionId, host, false, undefined, true)
@@ -94,7 +111,7 @@
     useEffect(() => { if (store) void store.load() }, [store])
     // The store is keyed by profile, but a fast switch can still render the previous target for a frame.
     const targetData = targetState.data && (targetState.data.selectedProfileId ?? target) === target ? targetState.data : undefined
-    const { models, model, efforts, effort } = handoffModelChoice(targetData, picked)
+    const { models, model, efforts, effort, fastCapability, fast, configOptions, modelConfig } = handoffModelChoice(targetData, picked)
     const loadingModels = Boolean(target && !targetData && !targetState.error)
     const choose = patch => { setPicked(previous => ({ ...previous, ...patch })); request.current = null }
     const changeMode = next => {
@@ -116,7 +133,10 @@
           } else {
             if (targetData?.modelError && !model) throw new Error(targetData.modelError)
             request.current ??= { action: mode, sessionId, profileId: target, requestId: crypto.randomUUID(),
-              ...(model ? { model: model.id } : {}), ...(model && effort ? { reasoningEffort: effort } : {}) }
+              ...(model ? { model: model.id } : {}),
+              ...(model && effort ? { reasoningEffort: effort } : {}),
+              ...(model && fastCapability && typeof fast === 'boolean' ? { fast } : {}),
+              ...(model && Object.keys(modelConfig).length > 0 ? { modelConfig } : {}) }
             result = await hubCall(request.current, host)
           }
           setCompleted(result)
@@ -165,9 +185,20 @@
                 h('div', { className: 'kode-loading-cover', role: 'status' }, h(IconLoadingOutlineRegular, { size: 16, className: 'kode-spin', 'aria-hidden': true }), h('span', null, '正在读取此 Agent 的模型…')))
               : models.length > 0 && h('div', { className: 'kode-handoff-model' },
                 h(SelectField, { label: '模型', value: model?.id ?? '', disabled: busy, options: [...(!model ? [{ value: '', label: '选择可用模型' }] : []), ...models.map(row => ({ value: row.id, label: (row.name ?? row.id) + (row.id === targetData?.defaultModelSelection?.model ? '（默认）' : '') }))],
-                  onChange: id => choose({ model: id, reasoningEffort: undefined }) }),
+                  onChange: id => choose({ model: id, reasoningEffort: undefined, fast: undefined, modelConfig: undefined }) }),
                 efforts.length > 0 && h(SelectField, { label: '推理强度', value: effort ?? '', disabled: busy || efforts.length < 2, options: efforts.map(row => ({ value: row.id, label: row.name ?? row.id })),
-                  onChange: id => choose({ model: model.id, reasoningEffort: id }) }))),
+                  onChange: id => choose({ model: model.id, reasoningEffort: id }) }),
+                fastCapability && h('div', { className: 'kode-default-fast' },
+                  h('span', null, 'Fast'),
+                  h(FastSwitch, { checked: Boolean(fast), disabled: busy, onChange: nextFast => choose({ model: model.id, fast: nextFast }) })),
+                ...configOptions.map(parameter => h(SelectField, {
+                  key: parameter.id,
+                  label: parameter.name ?? parameter.id,
+                  value: modelConfig[parameter.id] ?? '',
+                  disabled: busy || (parameter.options?.length ?? 0) < 2,
+                  options: (parameter.options ?? []).map(row => ({ value: row.value, label: row.name ?? row.value })),
+                  onChange: value => choose({ model: model.id, modelConfig: { ...modelConfig, [parameter.id]: value } }),
+                })))),
             target && !loadingModels && !models.length && !targetState.error && !targetData?.modelError && h('p', { className: 'kode-config-note' }, '此 Agent 未公布可选模型，将使用它的默认模型。')),
           h(Failure, { text: error || (!completed && (directoryError || (target && (targetState.error || targetData?.modelError)))) })))
   }

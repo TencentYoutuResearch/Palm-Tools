@@ -64,7 +64,7 @@
   }
   function SubagentDetails({ entry, onClose }) {
     return h(Modal, { open: true, title: entry.title, closeLabel: '关闭', onClose, className: 'kode-subagent-dialog' },
-      h('div', { className: 'kode-subagent-status' }, h(StateDot, { state: { working: 'ongoing', waiting: 'awaiting', completed: 'done', failed: 'error' }[entry.status], size: 14 }),
+      h('div', { className: 'kode-subagent-status' }, h(StateDot, { state: { working: 'ongoing', waiting: 'warning', completed: 'done', failed: 'error' }[entry.status] }),
         subagentStatusLabels[entry.status], entry.model && h('span', { className: 'kode-secondary' }, entry.model)),
       entry.prompt?.trim() && h('section', { className: 'kode-subagent-section' }, h('h4', null, '任务'), h(PanelMarkdown, { text: entry.prompt })),
       h('section', { className: 'kode-subagent-section' }, h('h4', null, '输出'),
