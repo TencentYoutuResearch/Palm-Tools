@@ -6,12 +6,12 @@ import { fileURLToPath } from 'node:url'
 import { compileFunction } from 'node:vm'
 import { join, posix } from 'node:path'
 const source = await readFile(new URL('../kode-extension/bin/start.mjs', import.meta.url), 'utf8')
-const body = source.slice(source.indexOf('async function ensurePlugin('), source.indexOf('function serve()'))
+const body = source.slice(source.indexOf('async function ensurePlugin('), source.indexOf('async function serve('))
 function fixture(saved, installed = true, fail = () => false) {
   const files = new Map([['/extension/vendor/kode-dsh.tgz', 'archive'], ['/data/plugin.stamp', saved]])
   if (installed) files.set('/home/profiles/kode/node_modules/@kode/dsh/package.json', '{}')
   const calls = []
-  const fn = compileFunction(`${body}; return ensurePlugin`, ['join', 'here', 'data', 'dshHome', 'PROFILE', 'dshVersion', 'existsSync', 'readFile', 'createHash', 'progress', 'log', 'mkdir', 'copyFile', 'run', 'writeFile', 'rename', 'rm', 'fail', 'recoverStalePluginOperation'])(
+  const fn = compileFunction(`${body}; return ensurePlugin`, ['join', 'here', 'data', 'dshHome', 'PROFILE', 'dshVersion', 'existsSync', 'readFile', 'createHash', 'progress', 'log', 'mkdir', 'copyFile', 'run', 'writeFile', 'rename', 'rm', 'fail', 'recoverStalePluginOperation', 'integrationReady'])(
     join, '/extension', '/data', '/home', 'kode', 'new', p => files.has(p), async p => files.get(p),
     () => ({ update: () => ({ digest: () => 'hash' }) }), () => {}, () => {}, async () => {}, async () => {},
     (_command, args) => {
@@ -20,7 +20,7 @@ function fixture(saved, installed = true, fail = () => false) {
       if (fail(mode)) throw new Error('install failed')
     },
     async (p, v) => files.set(p, v), async (a, b) => { files.set(b, files.get(a)); files.delete(a) },
-    async p => files.delete(p), message => { throw new Error(message) }, async () => ({ recovered: false }),
+    async p => files.delete(p), message => { throw new Error(message) }, async () => ({ recovered: false }), async p => files.has(p),
   )
   return { fn, calls, files }
 }
@@ -33,8 +33,10 @@ test('runtime upgrade and legacy stamps reinstall the integration', async () => 
 })
 test('matching stamp skips only an existing installation', async () => {
   for (const installed of [true, false]) {
-    const f = fixture('new:hash', installed); await f.fn('dsh')
-    assert.deepEqual(f.calls, installed ? [] : ['online'])
+    const f = fixture('new:hash', installed)
+    if (installed) await f.fn('dsh')
+    else await assert.rejects(f.fn('dsh'), /Cannot find module @kode\/dsh/)
+    assert.deepEqual(f.calls, [])
   }
 })
 test('an update missing cached dependencies falls back to the online install', async () => {

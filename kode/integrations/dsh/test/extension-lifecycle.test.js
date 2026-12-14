@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -32,6 +33,7 @@ test('host EOF stops a lock waiter and the installer tree, then releases the ins
   await symlink(process.execPath, join(data, 'node-24/node_modules/node/bin/node'))
   await file('runtime/install.complete', kodeNewUi.dsh)
   await file('runtime/node_modules/@deepseek-ai/dsh/package.json', JSON.stringify({ version: kodeNewUi.dsh }))
+  await file('runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', '')
 
   // An installer with its own long-lived package manager. Both ignore the
   // initial TERM to exercise the bounded shutdown and process-group cleanup.
@@ -80,4 +82,74 @@ test('host EOF stops a lock waiter and the installer tree, then releases the ins
   const { withInstallLock } = await import('../kode-extension/bin/install-lock.mjs')
   assert.equal(await withInstallLock(data, () => 'acquired', { waitMs: 0 }), 'acquired')
   assert.equal(existsSync(join(data, 'plugin.stamp')), false)
+})
+
+test('a missing plugin dependency repairs the Kode profile once before publishing a healthy URL', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'kode-extension-repair-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const extension = join(home, 'extension'), data = join(home, 'data')
+  const dshHome = join(home, 'dsh'), profile = join(dshHome, 'profiles', 'kode')
+  await cp(fileURLToPath(new URL('../kode-extension', import.meta.url)), extension, { recursive: true })
+  await cp(fileURLToPath(new URL('../src/desktop-host.mjs', import.meta.url)), join(extension, 'bin', 'desktop-host.mjs'))
+  async function file(path, contents, mode = 0o644) {
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, contents, { mode })
+  }
+  const archive = 'vendored fixture'
+  const digest = createHash('sha256').update(archive).digest('hex')
+  await file(join(extension, 'vendor', 'kode-dsh.tgz'), archive)
+  await file(join(data, 'plugin.stamp'), `${kodeNewUi.dsh}:${digest}\n`)
+  await file(join(data, 'node-24/node_modules/node/package.json'), JSON.stringify({ version: kodeNewUi.fallbackNode }))
+  await mkdir(join(data, 'node-24/node_modules/node/bin'))
+  await symlink(process.execPath, join(data, 'node-24/node_modules/node/bin/node'))
+  await file(join(data, 'runtime/install.complete'), kodeNewUi.dsh)
+  await file(join(data, 'runtime/node_modules/@deepseek-ai/dsh/package.json'), JSON.stringify({ version: kodeNewUi.dsh }))
+  await file(join(data, 'runtime/node_modules/@deepseek-ai/dsh/lib/bin.js'), '')
+  await file(join(data, 'runtime/node_modules/.bin/dsh'), `#!/usr/bin/env node
+    const fs = require('node:fs'), path = require('node:path'), http = require('node:http')
+    const profile = path.join(process.env.DSH_HOME, 'profiles', 'kode')
+    const installed = path.join(profile, 'node_modules/@kode/dsh/src')
+    if (process.argv[2] === 'plugin') {
+      fs.appendFileSync(path.join(process.env.KODE_EXTENSION_DATA, 'mounts'), 'mount\\n')
+      fs.mkdirSync(installed, { recursive: true })
+      fs.writeFileSync(path.join(installed, '../package.json'), '{"name":"@kode/dsh"}')
+      fs.writeFileSync(path.join(installed, 'host.js'), 'fixed')
+    } else if (fs.readFileSync(path.join(installed, 'host.js'), 'utf8') !== 'fixed') {
+      console.error("Error [ERR_MODULE_NOT_FOUND]: Cannot find package in the profile")
+      process.exitCode = 1
+    } else {
+      const server = http.createServer((req, res) => {
+        if (req.url === '/bundle.css') {
+          fs.writeFileSync(path.join(process.env.KODE_EXTENSION_DATA, 'css-checked'), req.method)
+          return res.writeHead(200, { 'content-type': 'text/css' }).end()
+        }
+        res.writeHead(200, { 'content-type': 'text/html' }).end('<link rel="stylesheet" href="/bundle.css">')
+      })
+      server.listen(0, '127.0.0.1', () => console.log('dsh web: http://127.0.0.1:' + server.address().port + '/?token=test'))
+      process.on('SIGINT', () => server.close())
+    }
+  `, 0o755)
+  await file(join(profile, 'cordis.yml'), 'business configuration')
+  await file(join(profile, 'sessions.sqlite'), 'session database')
+  await file(join(profile, 'node_modules/@kode/dsh/package.json'), '{"name":"@kode/dsh"}')
+  await file(join(profile, 'node_modules/@kode/dsh/src/host.js'), 'broken')
+  const child = spawn(process.execPath, [join(extension, 'bin', 'start.mjs')], {
+    env: { ...process.env, DSH_HOME: dshHome, KODE_EXTENSION_DATA: data, KODE_WORKBENCH_CONNECTION: join(home, 'offline.json') },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
+  let stdout = '', stderr = ''
+  child.stdout.on('data', chunk => { stdout += chunk })
+  child.stderr.on('data', chunk => { stderr += chunk })
+  await waitFor(() => stdout.includes('kode.extension.ready') || child.exitCode !== null)
+  assert.ok(stdout.includes('kode.extension.ready'), stderr)
+  assert.equal(await readFile(join(data, 'mounts'), 'utf8'), 'mount\n')
+  assert.equal(await readFile(join(data, 'css-checked'), 'utf8'), 'HEAD')
+  assert.equal(await readFile(join(profile, 'cordis.yml'), 'utf8'), 'business configuration')
+  assert.equal(await readFile(join(profile, 'sessions.sqlite'), 'utf8'), 'session database')
+  const quarantine = (await readdir(profile)).find(name => name.startsWith('.kode-dependencies-'))
+  assert.equal(await readFile(join(profile, quarantine, 'node_modules/@kode/dsh/src/host.js'), 'utf8'), 'broken')
+  const exit = once(child, 'exit', { signal: AbortSignal.timeout(5000) })
+  child.stdin.end()
+  assert.deepEqual(await exit, [0, null])
 })

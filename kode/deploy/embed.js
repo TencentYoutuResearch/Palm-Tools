@@ -76,6 +76,33 @@
     reportDiag('error', 'unhandledrejection', reason)
   })
 
+  // DSH can insert its stylesheet bundle after the document load event.
+  function checkLocalStylesheets() {
+    let reported = false, timer
+    const check = () => {
+      if (reported) return
+      for (const link of document.querySelectorAll('link[rel~="stylesheet"][href]')) {
+        if (link.disabled || link.relList.contains('alternate') || (link.media && !matchMedia(link.media).matches)) continue
+        const url = new URL(link.href, location.href)
+        if (url.origin !== location.origin) continue
+        try { if (link.sheet && link.sheet.cssRules.length > 0) continue } catch { continue }
+        reported = true
+        observer.disconnect()
+        // Report only the path: asset URLs may carry credentials in their query.
+        request('view-diag', { level: 'warn', event: 'stylesheet-load-failed', message: url.pathname.slice(0, 500) })
+        break
+      }
+    }
+    const schedule = () => {
+      clearTimeout(timer)
+      timer = setTimeout(check, 2000)
+    }
+    const observer = new MutationObserver(schedule)
+    observer.observe(document.head, { childList: true, subtree: true })
+    window.addEventListener('pagehide', () => { observer.disconnect(); clearTimeout(timer) }, { once: true })
+    schedule()
+  }
+
   const initializeLocalDsh = () => {
     const form = document.querySelector('form#token-form input[name="token"]')?.form
     if (!form) {
@@ -106,6 +133,8 @@
     }
   }
   if (config.localDsh) {
+    if (document.readyState === 'complete') checkLocalStylesheets()
+    else window.addEventListener('load', checkLocalStylesheets, { once: true })
     if (document.readyState === 'loading' || !nativeHost) window.addEventListener('DOMContentLoaded', initializeLocalDsh, { once: true })
     else initializeLocalDsh()
   }
