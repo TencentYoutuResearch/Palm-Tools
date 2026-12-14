@@ -43,10 +43,10 @@
         const url = new URL(value)
         if (url.hostname && url.hostname !== 'localhost') return value
         const path = decodeURIComponent(url.pathname)
-        return /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path
+        return /^\/[A-Za-z]:[/\\]/.test(path) ? path.slice(1) : path
       } catch { return value }
     }
-    return value.replace(/^(?:\.[\\/])+/, '').replace(/[\\/]+$/, '') || value
+    return value.replace(/^\/([A-Za-z]:[/\\])/, '$1').replace(/^(?:\.[\\/])+/, '').replace(/[\\/]+$/, '') || value
   }
 
   function registeredMediaPath(value, workspaces) {
@@ -192,7 +192,7 @@
       ? localMarkdownFileLinks(text) : text, [text])
     const texts = useMemo(() => [text], [text])
     const resolveFilePath = useCallback(path => path, [])
-    const refs = useMediaReferences({ texts, host: file.host, sessionId: file.sessionId, device: file.node, resolveFilePath, streaming })
+    const refs = useMediaReferences({ texts, host: file.host, sessionId: file.sessionId, cwd: file.cwd ?? mediaSessionDirectory(file.sessionId), device: file.node, resolveFilePath, streaming })
     const fileMentions = useMemo(() => refs && { resolve(value) {
       const child = refs.get(normalizeMediaReference(value))
       if (!child) return undefined

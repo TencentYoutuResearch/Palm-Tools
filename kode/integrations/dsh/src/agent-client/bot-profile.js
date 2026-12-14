@@ -373,39 +373,38 @@
         'aria-label': kodeT('伙伴'),
       },
         h('div', { className: 'kode-bots-rail-compact', role: 'list', 'aria-label': kodeT('伙伴') },
-          ordered.length > 0
-            ? ordered.map(bot => {
-                const unread = botNotificationUnread(bot, watches)
-                const botPending = botPendingSessions(bot, statuses, catalogById)
-                const selected = Boolean(currentSessionId) && (bot.main_session_id === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId))
-                const busy = Boolean(watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status)))
-                return h('button', {
-                  key: bot.id,
-                  type: 'button',
-                  role: 'listitem',
-                  className: `kode-bots-rail-avatar-btn${selected ? ' is-selected' : ''}`,
-                  title: bot.name,
-                  'aria-label': bot.name,
-                  'aria-current': selected ? 'page' : undefined,
-                  onClick: () => openCompactBot(bot),
-                },
-                  h('span', { className: 'kode-bot-avatar-frame' },
-                    typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28 }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1))),
-                  botPending.length > 0
-                    ? h('span', { className: 'kode-bots-rail-pending-dot', 'data-kind': botPending[0].kind, title: pendingBadges[botPending[0].kind]?.title })
-                    : unread > 0
-                      ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: unread }) }, unread > 99 ? '99+' : String(unread))
-                      : busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' }))
-              })
-            : h('button', {
-                type: 'button',
-                className: 'kode-bots-rail-hub',
-                title: kodeT('全部伙伴'),
-                'aria-label': kodeT('全部伙伴'),
-                onClick: () => { if (typeof openBotsPage === 'function') openBotsPage(); else expandSidebar?.() },
-              },
-                typeof companionIcon === 'function' ? companionIcon(18) : null,
-                railSummaryBadge && h('span', { className: 'kode-bots-rail-hub-badge' }, railSummaryBadge))),
+          ...ordered.map(bot => {
+            const unread = botNotificationUnread(bot, watches)
+            const botPending = botPendingSessions(bot, statuses, catalogById)
+            const selected = Boolean(currentSessionId) && (bot.main_session_id === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId))
+            const busy = Boolean(watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status)))
+            return h('button', {
+              key: bot.id,
+              type: 'button',
+              role: 'listitem',
+              className: `kode-bots-rail-avatar-btn${selected ? ' is-selected' : ''}`,
+              title: bot.name,
+              'aria-label': bot.name,
+              'aria-current': selected ? 'page' : undefined,
+              onClick: () => openCompactBot(bot),
+            },
+              h('span', { className: 'kode-bot-avatar-frame' },
+                typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28 }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1))),
+              botPending.length > 0
+                ? h('span', { className: 'kode-bots-rail-pending-dot', 'data-kind': botPending[0].kind, title: pendingBadges[botPending[0].kind]?.title })
+                : unread > 0
+                  ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: unread }) }, unread > 99 ? '99+' : String(unread))
+                  : busy && h('span', { className: 'kode-bot-busy', title: '正在处理关注的事' }))
+          }),
+          h('button', {
+            type: 'button',
+            className: 'kode-bots-rail-hub',
+            title: kodeT('全部伙伴'),
+            'aria-label': kodeT('全部伙伴'),
+            onClick: () => { if (typeof openBotsPage === 'function') openBotsPage(); else expandSidebar?.() },
+          },
+            typeof companionIcon === 'function' ? companionIcon(18) : null,
+            ordered.length === 0 && railSummaryBadge && h('span', { className: 'kode-bots-rail-hub-badge' }, railSummaryBadge))),
         !workspacesHidden && h('span', { className: 'kode-bots-rail-divider', 'aria-hidden': true }))
     }
     const styleLabel = style === 'rail' ? kodeT('切换为卡片列表视图') : kodeT('切换为紧凑头像视图')

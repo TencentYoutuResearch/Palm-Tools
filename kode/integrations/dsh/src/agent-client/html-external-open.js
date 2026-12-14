@@ -69,13 +69,14 @@
       try {
         const uri = new URL(value)
         if (uri.hostname && uri.hostname !== 'localhost') return null
-        value = decodeURIComponent(uri.pathname).replace(/^\/([A-Za-z]:\/)/, '$1')
+        value = decodeURIComponent(uri.pathname)
       } catch {
         return null
       }
     } else if (/^[a-z][a-z\d+.-]*:\/\//i.test(value)) {
       return null
     }
+    value = value.replace(/^\/([A-Za-z]:[/\\])/, '$1')
     const stripped = value.replace(/[?#].*$/, '').replace(/:[1-9]\d*(?::[1-9]\d*)?$/, '')
     if (!stripped || /[\\/]$/.test(stripped)) return null
     return /\.html?$/i.test(stripped) ? stripped : null
@@ -144,14 +145,14 @@
             ? payload.message
             : ''
       if (!response?.ok || payload?.ok === false) {
-        notify(reason || `无法在外部浏览器打开该 HTML 文件（HTTP ${response?.status ?? '未知'}）。`)
+        notify(reason || kodeT('无法在外部浏览器打开该 HTML 文件（HTTP {status}）。', { status: String(response?.status ?? '?') }))
         return false
       }
       return true
     } catch (error) {
       const reason = typeof error?.message === 'string' && error.message.trim()
         ? error.message.trim()
-        : '无法在外部浏览器打开该 HTML 文件，请检查连接后重试。'
+        : kodeT('无法在外部浏览器打开该 HTML 文件，请检查连接后重试。')
       notify(reason)
       return false
     }

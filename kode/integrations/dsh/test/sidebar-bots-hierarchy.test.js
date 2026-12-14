@@ -373,7 +373,7 @@ test('Scheme A: narrow rail (!wide) renders compact partner avatars both when wo
     'Object.assign(globalThis, { BotsSidebarSection })',
   ].join('\n'), scope)
 
-  // Narrow rail with workspaces visible -> avatars + hairline divider
+  // Narrow rail with workspaces visible -> avatars + 全部伙伴 hub button + hairline divider
   const withWs = scope.BotsSidebarSection({ wide: false, workspacesHidden: false, openSession: id => opened.push(id) })
   assert.equal(withWs.props.className, 'kode-bots-section is-rail-compact')
   const btnsWithWs = findAll(withWs, n => n.props?.className?.includes?.('kode-bots-rail-avatar-btn'))
@@ -381,13 +381,18 @@ test('Scheme A: narrow rail (!wide) renders compact partner avatars both when wo
   assert.equal(btnsWithWs[0].props['aria-label'], '小奏')
   assert.equal(btnsWithWs[0].props.className, 'kode-bots-rail-avatar-btn is-selected')
   assert.equal(textOf(findAll(btnsWithWs[0], n => n.props?.className === 'kode-bot-badge')[0]), '3')
+  const hubWithBots = findAll(withWs, n => n.props?.className === 'kode-bots-rail-hub')[0]
+  assert.ok(hubWithBots, '全部伙伴 hub button stays accessible in narrow rail when bots exist')
+  hubWithBots.props.onClick()
+  assert.equal(botsPages.length, 1)
   assert.equal(findAll(withWs, n => n.props?.className === 'kode-bots-rail-divider').length, 1)
 
-  // Narrow rail with workspaces hidden -> avatars still render cleanly, no trailing workspace divider
+  // Narrow rail with workspaces hidden -> avatars + 全部伙伴 hub button, no trailing workspace divider
   const withoutWs = scope.BotsSidebarSection({ wide: false, workspacesHidden: true, openSession: id => opened.push(id) })
   assert.equal(withoutWs.props['data-workspaces-hidden'], 'true')
   const btnsHidden = findAll(withoutWs, n => n.props?.className?.includes?.('kode-bots-rail-avatar-btn'))
   assert.equal(btnsHidden.length, 2)
+  assert.equal(findAll(withoutWs, n => n.props?.className === 'kode-bots-rail-hub').length, 1)
   assert.equal(findAll(withoutWs, n => n.props?.className === 'kode-bots-rail-divider').length, 0)
   btnsHidden[1].props.onClick()
   assert.deepEqual(opened, ['m2'])
@@ -399,5 +404,5 @@ test('Scheme A: narrow rail (!wide) renders compact partner avatars both when wo
   assert.ok(hubBtn)
   assert.equal(hubBtn.props['aria-label'], '全部伙伴')
   hubBtn.props.onClick()
-  assert.equal(botsPages.length, 1)
+  assert.equal(botsPages.length, 2)
 })

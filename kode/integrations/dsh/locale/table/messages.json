@@ -17459,6 +17459,12 @@
     },
     "关闭后侧边栏仅展示伙伴区块，可在伙伴列表下方或此处随时恢复。": {
       "en": "When turned off, only the Partners section is shown in the sidebar. You can restore workspaces below the partner list or here at any time."
+    },
+    "无法在外部浏览器打开该 HTML 文件（HTTP {status}）。": {
+      "en": "Could not open this HTML file in an external browser (HTTP {status})."
+    },
+    "无法在外部浏览器打开该 HTML 文件，请检查连接后重试。": {
+      "en": "Could not open this HTML file in an external browser. Check your connection and try again."
     }
   }
 }

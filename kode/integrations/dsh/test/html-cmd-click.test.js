@@ -100,7 +100,7 @@ function createHtmlClickHarness({ host = 'local', fetchImpl } = {}) {
     MarkdownText: 'MarkdownText',
     Failure: 'Failure',
     markdownLabels: { footnotes: '脚注' },
-    kodeT: text => text,
+    kodeT: (text, vars) => vars ? text.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '') : text,
     transport,
     fetchHost: (url, options, targetHost) => transport.fetch(url, options, targetHost),
     useMemo: fn => fn(),
@@ -200,6 +200,9 @@ test('isPrimaryCmdClick matches only unmodified primary-button Cmd+Click', () =>
   assert.equal(scope.isPrimaryCmdClick(cmdClickEvent({ shiftKey: true })), false)
   assert.equal(scope.isPrimaryCmdClick(normalClickEvent({ ctrlKey: true })), false)
   assert.equal(scope.isPrimaryCmdClick(null), false)
+  assert.equal(scope.normalizeLocalHtmlPath('file:///C:/work/report.html'), 'C:/work/report.html')
+  assert.equal(scope.normalizeLocalHtmlPath('/C:/work/report.html#top'), 'C:/work/report.html')
+  assert.equal(scope.normalizeLocalHtmlPath('~/reports/demo.htm'), '~/reports/demo.htm')
 })
 
 test('capture-phase click tracker exposes activeClickEvent synchronously and cleans up on bubble, stopPropagation, and unload', async () => {

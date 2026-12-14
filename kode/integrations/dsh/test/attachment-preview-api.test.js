@@ -161,7 +161,9 @@ test('external HTML requires an owner, POST and bounded JSON', async t => {
   setPrincipal('owner')
   for (const method of ['GET', 'HEAD', 'PUT']) assert.equal((await request(method, openUrl)).status, 405)
   assert.equal((await request('POST', openUrl, {}, '{')).status, 400)
-  assert.equal((await request('POST', openUrl, {}, JSON.stringify({ path: '文'.repeat(6000) }))).status, 413)
+  const tooBig = await request('POST', openUrl, {}, JSON.stringify({ path: '文'.repeat(6000) }))
+  assert.equal(tooBig.status, 413)
+  assert.equal(tooBig.headers.connection, 'close')
   assert.equal((await request('POST', openUrl, {}, [' '.repeat(16384), '{}'])).status, 413)
   assert.equal(openBrowser.mock.callCount(), 0)
 })
@@ -179,11 +181,12 @@ test('external HTML rejects non-local, out-of-root and non-HTML targets before o
   const openBrowser = t.mock.fn()
   const { request } = serve(workspace, true, [], { openBrowser })
   const post = (path, session_id = 'test-session') => request('POST', openUrl, {}, JSON.stringify({ path, session_id }))
-  for (const path of [undefined, 42, 'page.html', join(workspace, 'missing.htm'), join(workspace, 'folder.html')]) {
+  for (const path of [undefined, 42, '', '   ', 'missing-rel.html', join(workspace, 'missing.htm'), join(workspace, 'folder.html')]) {
     assert.equal((await post(path)).status, 404)
   }
   assert.equal((await post(html, '123')).status, 404)
   assert.equal((await post(outside)).status, 403)
+  assert.equal((await post('../outside.html')).status, 403)
   assert.equal((await post(`${workspace}/../outside.html`)).status, 403)
   for (const path of [script, join(workspace, 'page.html.txt'), join(workspace, 'page.sh')]) {
     await writeFile(path, '')
@@ -211,11 +214,12 @@ test('external HTML opens canonical workspace, upload and registered paths and r
   const post = body => request('POST', openUrl, {}, JSON.stringify(body))
   const files = [
     { path: join(workspace, '文 档.html'), session_id: 'test-session' },
+    { path: '文 档.html', session_id: 'test-session' },
     { path: join(upload, 'preview.htm'), sessionId: 'test-session' },
     { path: join(registered, 'index.HTML'), session_id: 'test-session' },
   ]
-  for (const { path } of files) {
-    await writeFile(path, '')
+  for (const file of files) {
+    if (file.path.startsWith('/')) await writeFile(file.path, '')
   }
   if (process.platform !== 'win32') {
     const alias = join(workspace, 'alias.htm')
@@ -223,7 +227,7 @@ test('external HTML opens canonical workspace, upload and registered paths and r
     files.push({ path: alias, session_id: 'test-session' })
   }
   for (const body of files) {
-    const canonical = await realpath(body.path)
+    const canonical = await realpath(body.path.startsWith('/') ? body.path : join(workspace, body.path))
     const response = await post(body)
     assert.equal(response.status, 200)
     assert.equal(response.headers['cache-control'], 'no-store')

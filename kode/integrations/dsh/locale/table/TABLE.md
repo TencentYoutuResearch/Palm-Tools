@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 1994 / 1994 | 100.0% |
-| en | English | 1994 / 1994 | 100.0% |
-| ja | 日本語 | 1916 / 1994 | 96.1% |
-| es | Español | 1908 / 1994 | 95.7% |
-| fr | Français | 1908 / 1994 | 95.7% |
-| de | Deutsch | 1908 / 1994 | 95.7% |
-| ru | Русский | 1908 / 1994 | 95.7% |
-| pt | Português (Brasil) | 1908 / 1994 | 95.7% |
+| zh | 中文 | 1996 / 1996 | 100.0% |
+| en | English | 1996 / 1996 | 100.0% |
+| ja | 日本語 | 1916 / 1996 | 96.0% |
+| es | Español | 1908 / 1996 | 95.6% |
+| fr | Français | 1908 / 1996 | 95.6% |
+| de | Deutsch | 1908 / 1996 | 95.6% |
+| ru | Русский | 1908 / 1996 | 95.6% |
+| pt | Português (Brasil) | 1908 / 1996 | 95.6% |
 
-源文案 1994 条；Client 源码中尚未收录的中文文案 221 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 1996 条；Client 源码中尚未收录的中文文案 220 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2022,3 +2022,5 @@
 | 控制侧边栏一级区块的展示方式，与侧边栏标题栏操作实时同步。 | Control how top-level sidebar sections are shown, synced in real time with sidebar header actions. | — | — | — | — | — | — |
 | 在侧边栏显示工作区 | Show workspaces in sidebar | — | — | — | — | — | — |
 | 关闭后侧边栏仅展示伙伴区块，可在伙伴列表下方或此处随时恢复。 | When turned off, only the Partners section is shown in the sidebar. You can restore workspaces below the partner list or here at any time. | — | — | — | — | — | — |
+| 无法在外部浏览器打开该 HTML 文件（HTTP {status}）。 | Could not open this HTML file in an external browser (HTTP {status}). | — | — | — | — | — | — |
+| 无法在外部浏览器打开该 HTML 文件，请检查连接后重试。 | Could not open this HTML file in an external browser. Check your connection and try again. | — | — | — | — | — | — |

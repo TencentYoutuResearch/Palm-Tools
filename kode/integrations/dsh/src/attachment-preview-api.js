@@ -116,9 +116,16 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
         let body
         try {
           body = await readOpenBody(req)
-        } catch (error) { return res.writeHead(error.status === 413 ? 413 : 400).end() }
+        } catch (error) {
+          if (error.status === 413) {
+            res.writeHead(413, { connection: 'close' }).end()
+            req.destroy?.()
+            return
+          }
+          return res.writeHead(400).end()
+        }
         path = body?.path
-        if (typeof path !== 'string' || !isAbsolute(path)) return res.writeHead(404).end()
+        if (typeof path !== 'string' || !path.trim() || /[\u0000-\u001f]/.test(path)) return res.writeHead(404).end()
         const id = body.session_id ?? body.sessionId
         if (typeof id !== 'string' && typeof id !== 'number') return res.writeHead(404).end()
         sessionId = String(id)
@@ -172,7 +179,7 @@ export function registerWorkspacePreviewApi(ctx, sessionCwd, backend, registered
             if (!/\.html?$/i.test(canonical)) return res.writeHead(415).end()
             try {
               await openBrowser(canonical)
-            } catch { return send(res, 500, { error: 'Failed to open HTML in external browser' }) }
+            } catch { return send(res, 500, { error: '在外部浏览器打开 HTML 文件失败' }) }
             return send(res, 200, { ok: true, path: canonical })
           }
           if (action === 'archive') {
