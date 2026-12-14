@@ -351,22 +351,41 @@ export function IslandHistory({ react, desktopRead, end, dimension, selected, re
       : periodContent)
 }
 
+const DETAIL_USD = '\x24'
+
+function formatDetailCost(value) {
+  if (!Number.isFinite(value) || value < 0) return '—'
+  if (value === 0) return `${DETAIL_USD}0.00`
+  if (value < 0.01) return `<${DETAIL_USD}0.01`
+  if (value >= 1000) return DETAIL_USD + new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
+  return DETAIL_USD + value.toFixed(2)
+}
+
+function formatDetailCostExact(value) {
+  if (!Number.isFinite(value) || value < 0) return '—'
+  if (value > 0 && value < 0.01) return DETAIL_USD + value.toFixed(4)
+  return DETAIL_USD + value.toFixed(2)
+}
+
 export function islandDetailGroups(raw, dimension, selected) {
   const chosen = selected && new Set(selected)
   const rows = raw.filter(row => !chosen || chosen.has(row[dimension] || '未知')).sort((a, b) => b.total_tokens - a.total_tokens)
   const groups = new Map()
-  let total = 0
+  let total = 0, totalCost = 0
   for (const row of rows) {
     const backend = row.backend || '未知'
-    if (!groups.has(backend)) groups.set(backend, { backend, models: new Set(), requests: 0, tokens: 0, rows: [] })
+    if (!groups.has(backend)) groups.set(backend, { backend, models: new Set(), requests: 0, tokens: 0, cost_usd: 0, rows: [] })
     const group = groups.get(backend)
     group.models.add(row.model)
     group.requests += row.requests ?? 0
     group.tokens += row.total_tokens
+    const rowCost = Number.isFinite(row.cost_usd) ? row.cost_usd : 0
+    group.cost_usd += rowCost
     group.rows.push(row)
     total += row.total_tokens
+    totalCost += rowCost
   }
-  return { rows, groups: [...groups.values()].sort((a, b) => b.tokens - a.tokens || a.backend.localeCompare(b.backend)), total }
+  return { rows, groups: [...groups.values()].sort((a, b) => b.tokens - a.tokens || a.backend.localeCompare(b.backend)), total, totalCost }
 }
 
 export function IslandRawDetails({ react, snapshot, selected, dimension, backendNames, format }) {
@@ -377,14 +396,15 @@ export function IslandRawDetails({ react, snapshot, selected, dimension, backend
   const percent = (n, total) => (total ? Math.round(100*n/total) : 0) + '%'
   const renderRow = (row, total) => h('tr', { key: JSON.stringify([row.backend, row.model, row.source]) },
     h('th', { scope: 'row', title: row.model }, row.model || '未知模型', h('small', null, backendNames[row.backend] ?? row.backend, ' · ', sources.get(row.source) ?? (row.source === 'local' ? '此计算机' : row.source || '未知设备'))),
-    ...['input_tokens', 'output_tokens', 'cached_tokens', 'requests', 'total_tokens'].map(field =>
-      h('td', { key: field, title: row[field]?.toLocaleString() }, field === 'requests' ? (row[field] ?? 0).toLocaleString() : format(row[field]))),
+    ...['input_tokens', 'output_tokens', 'cached_tokens', 'cost_usd', 'requests', 'total_tokens'].map(field =>
+      h('td', { key: field, title: field === 'cost_usd' ? formatDetailCostExact(row.cost_usd) : row[field]?.toLocaleString() },
+        field === 'cost_usd' ? formatDetailCost(row.cost_usd) : field === 'requests' ? (row[field] ?? 0).toLocaleString() : format(row[field]))),
     h('td', null, percent(row.total_tokens, total)))
   const table = data?.rows.length > 0 && h('div', { className: 'kode-token-table-scroll' },
-    h('table', null, h('thead', null, h('tr', null, ...['模型 / 设备', '输入', '输出', '缓存', '请求', 'Token 总计', grouped ? '组内占比' : '占比'].map(label => h('th', { key: label, scope: 'col' }, label)))),
+    h('table', null, h('thead', null, h('tr', null, ...['模型 / 设备', '输入', '输出', '缓存', '费用', '请求', 'Token 总计', grouped ? '组内占比' : '占比'].map(label => h('th', { key: label, scope: 'col' }, label)))),
       ...(grouped ? data.groups.map(group => h('tbody', { key: group.backend },
-        h('tr', { className: 'kode-token-detail-group' }, h('th', { scope: 'rowgroup', colSpan: 7 }, backendNames[group.backend] ?? group.backend,
-          ` · ${group.models.size} 个模型 · ${group.requests.toLocaleString()} 次请求 · ${format(group.tokens)} tokens · ${percent(group.tokens, data.total)}`)),
+        h('tr', { className: 'kode-token-detail-group' }, h('th', { scope: 'rowgroup', colSpan: 8 }, backendNames[group.backend] ?? group.backend,
+          ` · ${group.models.size} 个模型 · ${group.requests.toLocaleString()} 次请求 · ${format(group.tokens)} tokens${group.cost_usd > 0 ? ` · ${formatDetailCost(group.cost_usd)}` : ''} · ${percent(group.tokens, data.total)}`)),
         ...group.rows.map(row => renderRow(row, group.tokens))))
         : [h('tbody', { key: 'flat' }, ...data.rows.map(row => renderRow(row, data.total)))])))
   return h('details', { className: 'kode-token-disclosure', onToggle: e => setExpanded(e.currentTarget.open) },

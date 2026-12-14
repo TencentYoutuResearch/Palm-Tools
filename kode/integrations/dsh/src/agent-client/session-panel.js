@@ -1,9 +1,9 @@
   const childStatusLabels = { running: '运行中', awaiting: '等待操作', completed: '已完成', failed: '失败', cancelled: '已停止', idle: '空闲', disconnected: '连接中断', unknown: '状态未知' }
-  const childDotStates = { running: 'ongoing', awaiting: 'awaiting', completed: 'done', failed: 'error' }
+  const childDotStates = { running: 'ongoing', awaiting: 'warning', completed: 'done', failed: 'error' }
   // The task body is Markdown; a title line drops heading/quote prefixes and emphasis/code markers.
   const childTitle = child => child.name || child.task?.split('\n')[0]?.replace(/^\s*(?:#{1,6}|>|[-*+]|\d+[.)])\s+/, '').replace(/\*\*|~~|`/g, '').trim().slice(0, 120) || 'Subagent'
   const childStatusLabel = child => childStatusLabels[child.status] ?? childStatusLabels.unknown
-  const childStateDot = child => h(StateDot, { state: childDotStates[child.status] ?? 'idle', size: 14 })
+  const childStateDot = child => h(StateDot, { state: childDotStates[child.status] ?? 'idle' })
   const deliveryStatusLabels = { queued: '已入队', received: '已到达目标节点', delivering: '正在投递', accepted: '已交给目标会话', uncertain: '投递结果待确认', rejected: '已拒绝', expired: '已过期' }
   // The board and the parent navigation row keep semantic icons.
   function PanelRowSymbol({ icon, state }) {
@@ -39,7 +39,7 @@
   function panelAgentProfile(row, { directoryRow, agents } = {}) {
     const name = row?.agent ?? directoryRow?.agent?.name ?? null
     const type = row?.agent_type ?? directoryRow?.agent?.type ?? panelRosterAgentType(agents, row) ?? panelAgentTypeFromName(name)
-    if (type && panelAgentIcons.has(type)) return { type, name: panelAgentNames[type] ?? name ?? type, profile: { ...(directoryRow?.agent?.avatar ? { avatar: directoryRow.agent.avatar } : {}), type } }
+    if (type && panelAgentIcons.has(type)) return { type, name: panelAgentNames[type] ?? name ?? type, profile: { ...(directoryRow?.agent?.avatar?.id ? { avatar: directoryRow.agent.avatar } : {}), type } }
     const monogram = panelMonogram(name)
     return { type: null, name: name ?? 'Agent', profile: monogram ? { type: 'custom', monogram } : { type: 'custom' } }
   }
@@ -445,9 +445,7 @@
     const waiting = tasks.filter(t => t.status === 'waiting' || t.status === 'planned').map(t => ({ key: `t:${t.id}`, title: t.title, status: t.status, itemType: 'task', task: t }))
     const openFullBoard = () => {
       dismissOverlay?.()
-      requestedBotTasks = bot.id
-      openBotsPage?.()
-      window.dispatchEvent(new CustomEvent('kode-bot-tasks'))
+      void openBotSettings(bot, 'automation')
     }
     const all = [...needs, ...working, ...waiting]
     // An empty board hides the whole block here; 设置 → 自动化与看板 always keeps the entry.
@@ -464,11 +462,7 @@
     }, `${kodeT(label)} ${count(groups[id].length)}`)
     return h('div', { className: 'kode-session-bot-board', 'aria-busy': !watchData || undefined },
       h('div', { className: 'kode-session-bot-counts', role: 'group', 'aria-label': '按看板状态筛选' },
-        pill('needs_user', '待处理', 'is-amber'), pill('in_progress', '进行中', 'is-blue'), pill('waiting', '计划', 'is-slate'),
-        // The lightweight title action: the full board stays one click away.
-        h('button', { type: 'button', className: 'kode-section-icon-button', title: '打开完整看板', 'aria-label': '打开完整看板', onClick: openFullBoard },
-          h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.85, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-            h('rect', { x: 3.5, y: 4, width: 17, height: 16, rx: 2.5 }), h('line', { x1: 9.2, y1: 4, x2: 9.2, y2: 20 }), h('line', { x1: 14.8, y1: 4, x2: 14.8, y2: 20 })))),
+        pill('needs_user', '待处理', 'is-amber'), pill('in_progress', '进行中', 'is-blue'), pill('waiting', '计划', 'is-slate')),
       !watchData ? h('p', { className: 'kode-secondary kode-session-bot-empty kode-skeleton' }, h(LoadingStatus, { label: '正在读取看板' }), h(SkeletonBar, { width: '70%' }))
       : rows.length > 0
         ? h(PanelList, { key: `${cardKey(sessionId)}:${filter}`, rows, renderFactorySlot, visibleLimit: 3, renderRow: item => {
@@ -487,23 +481,41 @@
         } })
         : h('p', { className: 'kode-secondary kode-session-bot-empty' }, filter ? '当前筛选状态下没有条目。' : '看板暂无待办。'))
   }
-  function BotSessionConnectorsSection({ sessionId, dismissOverlay }) {
+  function BotSessionBoardAction({ sessionId, dismissOverlay }) {
+    const host = useWorkspaceDirectory().current
+    const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
+    const watchData = useWatches().data
+    if (!bot) return null
+    const hasBoard = !watchData
+      || (watchData.tasks ?? []).some(t => t.bot === bot.id && ['needs_user', 'in_progress', 'waiting', 'planned'].includes(t.status))
+      || (watchData.runs ?? []).some(r => r.bot === bot.id && ['needs_user', 'starting', 'running'].includes(r.status))
+    if (!hasBoard) return null
+    return h('button', {
+      type: 'button', className: 'kode-section-icon-button', title: '打开完整看板', 'aria-label': '打开完整看板',
+      onClick: () => { dismissOverlay?.(); void openBotSettings(bot, 'automation') },
+    }, h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.85, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+      h('rect', { x: 3.5, y: 4, width: 17, height: 16, rx: 2.5 }), h('line', { x1: 9.2, y1: 4, x2: 9.2, y2: 20 }), h('line', { x1: 14.8, y1: 4, x2: 14.8, y2: 20 })))
+  }
+  function BotSessionConnectorsSection({ sessionId }) {
     const host = useWorkspaceDirectory().current
     const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
     if (!bot) return null
     const connectors = (bot.connectors ?? []).filter(row => row.enabled !== false)
     // An empty connector list hides the whole block here; 设置 → 连接器 always keeps the entry.
     if (!connectors.length) return null
-    const openConnectors = () => {
-      dismissOverlay?.()
-      requestedBotConnectors = bot.id
-      openBotsPage?.()
-      window.dispatchEvent(new CustomEvent('kode-bot-connectors'))
-    }
     return h('div', { className: 'kode-session-bot-connectors' },
-      h(BotConnectorChips, { connectors }),
-      h('button', { type: 'button', className: 'kode-section-icon-button', title: '管理连接器', 'aria-label': '管理连接器', onClick: openConnectors },
-        h(IconSettingsOutlineRegular, { size: 14, 'aria-hidden': true })))
+      h(BotConnectorChips, { connectors }))
+  }
+  function BotSessionConnectorsAction({ sessionId, dismissOverlay }) {
+    const host = useWorkspaceDirectory().current
+    const roster = useBotsData(), bot = host === 'local' ? botOfSession(roster, sessionId) : undefined
+    if (!bot) return null
+    const connectors = (bot.connectors ?? []).filter(row => row.enabled !== false)
+    if (!connectors.length) return null
+    return h('button', {
+      type: 'button', className: 'kode-section-icon-button', title: '管理连接器', 'aria-label': '管理连接器',
+      onClick: () => { dismissOverlay?.(); void openBotSettings(bot, 'connectors') },
+    }, h(IconSettingsOutlineRegular, { size: 14, 'aria-hidden': true }))
   }
   // The bot's subtasks, watch runs and other sessions; the sidebar keeps one row per bot.
   function BotSessionsSection({ sessionId, renderFactorySlot, dismissOverlay }) {
@@ -653,6 +665,10 @@
       h(FilteredSubagentCatalog, { ...props, native }), h(NativeSubagentRows, props)))
     wrapSlot(ctx, 'conversation.session.panel.section.actions', entry => entry.options.key === 'subagents',
       native => props => h(FilteredSubagentCatalog, { ...props, native }))
+    ctx.slots.inject('conversation.session.panel.section.actions', function* () {
+      yield ctx.slots.register({ name: 'conversation.session.panel.section.actions', key: 'kode-bot-board', inject: session }, BotSessionBoardAction)
+      yield ctx.slots.register({ name: 'conversation.session.panel.section.actions', key: 'kode-bot-connectors', inject: session }, BotSessionConnectorsAction)
+    })
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-handoff-dialog', inject: () => ({ sessions: ctx.sessions }) }, HandoffOverlay))
     ctx.slots.inject('conversation.session.header.actions', function* () {
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-native-subagents', order: -110, inject: session }, legacyHeader(NativeSubagentActivity))

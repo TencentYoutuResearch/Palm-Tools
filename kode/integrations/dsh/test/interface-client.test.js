@@ -91,8 +91,45 @@ test('invalid patches are rejected before any local, host or remote write', asyn
   const before = h.requests.length
   assert.throws(() => h.service.update({ tokenIsland: 'false' }), /无效/)
   assert.throws(() => h.service.update({ tokenPeriod: 'weekly' }), /无效/)
+  assert.throws(() => h.service.update({ tokenMetric: 'usd' }), /无效/)
+  assert.throws(() => h.service.update({ quotaMode: 'manual' }), /无效/)
+  assert.throws(() => h.service.update({ autoIncludeNew: 'yes' }), /无效/)
+  assert.throws(() => h.service.update({ excluded: 'codex' }), /无效/)
+  assert.throws(() => h.service.update({ included: [123] }), /无效/)
   assert.deepEqual(h.service.getSnapshot(), { tokenIsland: true, tokenPeriod: 'today' })
   assert.equal(h.notifications.length, 0)
   assert.equal(h.requests.length, before, 'a rejected patch issues no PUT')
+  h.cleanup()
+})
+
+test('notch CLI filter and tokenMetric fields round-trip through localStorage, host and remote PUT', async () => {
+  const h = harness({
+    remote: {
+      tokenIsland: true,
+      tokenPeriod: 'month',
+      tokenMetric: 'tokens_cost',
+      quotaMode: 'custom',
+      autoIncludeNew: false,
+      excluded: ['cursor'],
+      included: ['claude', 'antigravity'],
+    },
+  })
+  await settle(); await settle()
+  assert.deepEqual(h.service.getSnapshot(), {
+    tokenIsland: true,
+    tokenPeriod: 'month',
+    tokenMetric: 'tokens_cost',
+    quotaMode: 'custom',
+    autoIncludeNew: false,
+    excluded: ['cursor'],
+    included: ['claude', 'antigravity'],
+  })
+  h.service.update({ tokenMetric: 'cost', quotaMode: 'custom', autoIncludeNew: true, excluded: ['agy', 'cursor', 'antigravity'] })
+  assert.deepEqual(h.service.getSnapshot().excluded, ['antigravity', 'cursor'])
+  assert.equal(h.service.getSnapshot().tokenMetric, 'cost')
+  assert.equal(h.service.getSnapshot().autoIncludeNew, true)
+  const putBody = JSON.parse(h.requests.at(-1).options.body)
+  assert.deepEqual(putBody.excluded, ['antigravity', 'cursor'])
+  assert.equal(putBody.tokenMetric, 'cost')
   h.cleanup()
 })

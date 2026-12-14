@@ -1,14 +1,48 @@
 /** Device-local interface preferences shared by settings and the token island. */
 export function installInterfacePreferences(ctx, env = globalThis) {
-  const key = 'kode.interface.v1', endpoint = '/api/kode/interface-preferences', listeners = new Set(), periods = ['today', 'month', 'all', 'follow']
+  const key = 'kode.interface.v1', endpoint = '/api/kode/interface-preferences', listeners = new Set()
+  const periods = ['today', 'month', 'all', 'follow']
+  const metrics = ['tokens', 'tokens_cost', 'cost', 'none']
+  const quotaModes = ['auto', 'custom']
+  const validIds = value => Array.isArray(value) && value.every(id => typeof id === 'string')
+  const canonicalId = id => {
+    const key = String(id ?? '').trim().toLowerCase()
+    return key === 'agy' ? 'antigravity' : key
+  }
+  const normalizeIds = list => [...new Set(list.map(canonicalId).filter(Boolean))]
+  const fieldValidators = {
+    tokenIsland: value => typeof value === 'boolean',
+    tokenPeriod: value => periods.includes(value),
+    tokenMetric: value => metrics.includes(value),
+    quotaMode: value => quotaModes.includes(value),
+    autoIncludeNew: value => typeof value === 'boolean',
+    excluded: validIds,
+    included: validIds,
+  }
+  const normalize = value => {
+    const result = {
+      tokenIsland: value?.tokenIsland !== false,
+      tokenPeriod: periods.includes(value?.tokenPeriod) ? value.tokenPeriod : 'today',
+    }
+    if (metrics.includes(value?.tokenMetric)) result.tokenMetric = value.tokenMetric
+    if (quotaModes.includes(value?.quotaMode)) result.quotaMode = value.quotaMode
+    if (typeof value?.autoIncludeNew === 'boolean') result.autoIncludeNew = value.autoIncludeNew
+    if (validIds(value?.excluded)) result.excluded = normalizeIds(value.excluded)
+    if (validIds(value?.included)) result.included = normalizeIds(value.included)
+    return result
+  }
+  const sameArray = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => item === b[index]))
+  const sameSnapshot = (a, b) => a.tokenIsland === b.tokenIsland && a.tokenPeriod === b.tokenPeriod
+    && a.tokenMetric === b.tokenMetric && a.quotaMode === b.quotaMode && a.autoIncludeNew === b.autoIncludeNew
+    && sameArray(a.excluded, b.excluded) && sameArray(a.included, b.included)
   const read = () => {
-    try { const value = JSON.parse(env.localStorage?.getItem(key) ?? '{}'); return { tokenIsland: value?.tokenIsland !== false, tokenPeriod: periods.includes(value?.tokenPeriod) ? value.tokenPeriod : 'today' } }
+    try { return normalize(JSON.parse(env.localStorage?.getItem(key) ?? '{}')) }
     catch { return { tokenIsland: true, tokenPeriod: 'today' } }
   }
   const valid = value => value && typeof value.tokenIsland === 'boolean' && periods.includes(value.tokenPeriod)
   let snapshot = read()
   const publish = next => {
-    if (snapshot.tokenIsland === next.tokenIsland && snapshot.tokenPeriod === next.tokenPeriod) return
+    if (sameSnapshot(snapshot, next)) return
     snapshot = next
     for (const listener of listeners) listener()
   }
@@ -23,7 +57,7 @@ export function installInterfacePreferences(ctx, env = globalThis) {
       if (!response?.ok) return
       const remote = await response.json()
       if (!valid(remote)) return
-      const next = { tokenIsland: remote.tokenIsland, tokenPeriod: remote.tokenPeriod }
+      const next = normalize(remote)
       persist(next)
       publish(next)
       notify(next)
@@ -33,8 +67,11 @@ export function installInterfacePreferences(ctx, env = globalThis) {
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) },
     getSnapshot: () => snapshot,
     update(patch) {
-      if (('tokenIsland' in patch && typeof patch.tokenIsland !== 'boolean') || ('tokenPeriod' in patch && !periods.includes(patch.tokenPeriod))) throw new Error('无效的刘海显示设置。')
-      const next = { ...snapshot, ...patch }
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)
+        || Object.entries(patch).some(([field, value]) => !Object.hasOwn(fieldValidators, field) || !fieldValidators[field](value))) {
+        throw new Error('无效的刘海显示设置。')
+      }
+      const next = normalize({ ...snapshot, ...patch })
       env.localStorage?.setItem(key, JSON.stringify(next))
       publish(next)
       // Notify the kode.app host synchronously so the native island reacts with

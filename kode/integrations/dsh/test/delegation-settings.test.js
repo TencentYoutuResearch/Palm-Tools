@@ -180,3 +180,89 @@ test('delegation role rows render value-only tags for Agent, model, and effort w
   assert.deepEqual(tags.map(t => t.children[0]), ['TCodex', 'a', 'high'])
   for (const tag of tags) assert.doesNotMatch(String(tag.children[0]), /CLI|模型|推理强度/)
 })
+
+test('delegation editor supports Cursor fastCapability, modelConfigOptions and legacy bracketed model ID normalization', async () => {
+  const states = [], effects = []
+  let cursor = 0
+  const profiles = [{ id: 'cursor-cli', name: 'Cursor' }, { id: 'plain-cli', name: 'Codex' }]
+  const cursorModels = [
+    {
+      id: 'grok-4.7',
+      name: 'Grok 4.7',
+      reasoningEfforts: [{ id: 'high', name: '高' }, { id: 'low', name: '低' }],
+      fastCapability: { defaultEnabled: false },
+      modelConfigOptions: [
+        { id: 'context', name: '上下文窗口', defaultValue: '128k', options: [{ value: '128k', name: '128K' }, { value: '256k', name: '256K' }] },
+      ],
+    },
+    { id: 'plain-model', name: 'Plain', reasoningEfforts: [] },
+  ]
+  const directory = (_session, _host, _config, id) => ({
+    subscribe: () => () => {},
+    getSnapshot: () => ({ data: { profiles, models: id === 'cursor-cli' ? cursorModels : [{ id: 'gpt-5', reasoningEfforts: [] }] } }),
+    load: async () => {},
+  })
+  const scope = {
+    React: { Fragment: 'fragment' }, h: createElement, AbortController, crypto, directory,
+    useState: value => {
+      const i = cursor++
+      if (!(i in states)) states[i] = typeof value === 'function' ? value() : value
+      return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next }]
+    },
+    useRef: value => { const i = cursor++; return states[i] ??= { current: value } },
+    useEffect: (fn, deps) => {
+      const i = cursor++, old = states[i]
+      if (!old || deps.some((value, index) => value !== old[index])) { states[i] = deps; effects.push(fn) }
+    },
+    useSyncExternalStore: (_sub, get) => get(),
+    parseHostJson: res => res.json(),
+    fetchHost: async () => Response.json({
+      revision: 1,
+      roles: [{ id: 'c1', name: '快速审查', description: '检查代码', profileId: 'cursor-cli', enabled: true, model: 'grok-4.7[context=256k,reasoning_effort=high,fast=true]' }],
+    }),
+  }
+  for (const type of ['Button', 'SettingsAddButton', 'SettingsTitle', 'IconAgentPresetOutlineRegular', 'SettingsTag', 'Failure', 'LoadingStatus', 'SkeletonRows', 'SelectField', 'FastSwitch']) scope[type] = type
+  vm.runInNewContext(roles, scope)
+  const render = (fn, props = {}) => { cursor = 0; const tree = fn(props); effects.splice(0).forEach(effect => effect()); return tree }
+
+  // 1. Legacy bracketed model ID normalizes cleanly in row tags without false warning
+  render(scope.DelegationSettingsBody); await settle()
+  const listTree = render(scope.DelegationSettingsBody)
+  const rowTags = nodes(listTree).filter(n => n.type === 'SettingsTag').map(t => t.children[0])
+  assert.ok(rowTags.includes('grok-4.7'))
+  assert.ok(rowTags.includes('high'))
+  assert.ok(rowTags.includes('Fast'))
+  assert.ok(rowTags.includes('256K'))
+  assert.ok(!rowTags.includes('需修复'), 'normalized legacy bracketed model ID does not trigger false 需修复 warning')
+
+  // 2. Editor renders FastSwitch + modelConfig SelectField, submits them, and resets on model switch
+  states.length = 0
+  const writes = []
+  const props = {
+    profiles,
+    role: { id: 'c1', name: '快速审查', description: '检查代码', profileId: 'cursor-cli', enabled: true, model: 'grok-4.7[context=256k,reasoning_effort=high,fast=true]' },
+    onSave: role => writes.push(JSON.parse(JSON.stringify(role))),
+  }
+  const view = () => nodes(render(scope.DelegationRoleEditor, props))
+  const select = label => view().find(n => n.type === 'SelectField' && n.props.label === label)
+  assert.equal(select('模型').props.value, 'grok-4.7')
+  assert.equal(select('推理强度').props.value, 'high')
+  assert.equal(select('上下文窗口').props.value, '256k')
+  const fastSwitch = view().find(n => n.type === 'FastSwitch')
+  assert.ok(fastSwitch)
+  assert.equal(fastSwitch.props.checked, true)
+  view().find(n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+  assert.deepEqual(writes[0], {
+    id: 'c1', enabled: true, profileId: 'cursor-cli', name: '快速审查', description: '检查代码',
+    model: 'grok-4.7', reasoningEffort: 'high', fast: true, modelConfig: { context: '256k' },
+  })
+  // Switching to a model without fast/modelConfig clears dependent values
+  select('模型').props.onChange('plain-model')
+  assert.equal(view().find(n => n.type === 'FastSwitch'), undefined)
+  assert.equal(select('上下文窗口'), undefined)
+  view().find(n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+  assert.deepEqual(writes[1], {
+    id: 'c1', enabled: true, profileId: 'cursor-cli', name: '快速审查', description: '检查代码',
+    model: 'plain-model',
+  })
+})

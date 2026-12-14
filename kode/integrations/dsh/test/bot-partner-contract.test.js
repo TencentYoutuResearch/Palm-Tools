@@ -9,9 +9,9 @@ const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
 
 function partnerScope(extra = {}) {
   const scope = { kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key, h, ...extra }
-  vm.runInNewContext(`${source.slice(source.indexOf('  // Pinned bots.'), source.indexOf('  /** Everything waiting for you across bots'))}
+  vm.runInNewContext(`${source.slice(source.indexOf('  /** Latest activity across the bot'), source.indexOf('  /** Everything waiting for you across bots'))}
 ${source.slice(source.indexOf('  /** Unread bot notifications'), source.indexOf('  /** The bot\'s sessions waiting on you'))}
-Object.assign(globalThis, { botIsPinned, setBotPinned, botLastActiveAt, botShortTime, botLastSnippet, botNotificationUnread, markBotNotificationsRead })`, scope)
+Object.assign(globalThis, { botLastActiveAt, botShortTime, botLastSnippet, botNotificationUnread, markBotNotificationsRead })`, scope)
   return scope
 }
 
@@ -97,25 +97,22 @@ test('1A: the default partner is gone from every client include', () => {
   assert.doesNotMatch(source, /data\.default_bot/)
 })
 
-test('2A: pinning is a server action and the local pin only covers older services', async () => {
-  const calls = [], published = []
-  const scope = partnerScope({
-    botsCall: async body => { calls.push(body); return { bots: [{ id: 'b1', pinned: body.pinned }] } },
-    publishBots: value => published.push(value),
-  })
-  scope.setBotPinned({ id: 'b1' }, true)
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ action: 'set_pinned', id: 'b1', pinned: true }])
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(published.length, 1, 'the answered roster is published')
-  assert.deepEqual(scope.botIsPinned({ id: 'b1', pinned: false }, ['b1']), false, 'the service field wins over the local pin')
-  assert.deepEqual(scope.botIsPinned({ id: 'b2' }, ['b2']), true, 'without the field the local pin still works')
-  assert.match(source, /action: 'set_pinned', id: bot\.id, pinned/)
-})
-
-test('2A: the roster keeps the server order and never re-sorts pinned or time', () => {
-  assert.match(source, /const serverOrdered = data\.bots\.some\(bot => bot\?\.pinned_at != null \|\| Number\.isFinite\(Number\(bot\?\.last_active_at\)\)\)/)
-  assert.match(source, /const ordered = serverOrdered \? rows : \[\.\.\.rows\]\.sort\(byActivity\)/)
-  assert.match(source, /const pinnedRows = ordered\.filter\(row => row\.pinned\)/)
+test('sidebar partner cards remove pin/group headers, use round avatar frame, preserve banner on select and flush-align timestamps', () => {
+  const botsNest = source.slice(source.indexOf('  function BotsNest('), source.indexOf('  function BotModelPicker('))
+  assert.doesNotMatch(source, /kode-bot-pin|kode-bot-pin-rail|kode-bot-group-label|切换为置顶头像轨样式|切换为分区卡片样式|action: 'set_pinned'/)
+  assert.doesNotMatch(botsNest, /全部伙伴|groupLabel|已置顶/, 'sidebar BotsNest renders partner cards flat with no group labels')
+  assert.doesNotMatch(source, /\.kode-bot-row\.is-selected::before/, 'selected state never hijacks ::before used by banner images')
+  assert.match(source, /const byActivity = \(a, b\) => botLastActiveAt\(b\.bot\) - botLastActiveAt\(a\.bot\)/)
+  assert.match(source, /const ordered = \[\.\.\.rows\]\.sort\(byActivity\)/)
+  assert.match(source, /\.kode-bot-avatar-frame\{[^}]*border-radius:50%;corner-shape:round/)
+  assert.match(source, /\.kode-bot-row\{[^}]*border-radius:var\(--dsw-radius-md,8px\);corner-shape:round/)
+  assert.match(source, /\.kode-bot-row\.is-selected:not\(\.has-banner\)\{background:var\(--dsw-specific-sidebar-nav-item-active/)
+  assert.match(source, /\.kode-bot-row\.has-banner\.is-selected\{[^}]*border-color:#7c3aed/)
+  assert.match(source, /\.kode-bot-item\.has-banner\.is-image\.is-selected::before\{opacity:\.82\}/)
+  assert.match(source, /\.kode-bot-meta-top\{position:relative;display:flex;align-items:center;gap:6px;min-width:0\}/)
+  assert.match(source, /\.kode-bot-time\{flex:none;margin-left:auto;/)
+  assert.match(source, /\.kode-bot-row:not\(:hover\):not\(:focus-within\) \.kode-bot-gear\{display:none\}/)
+  assert.match(source, /\.kode-bot-row:hover \.kode-bot-time,\.kode-bot-row:focus-within \.kode-bot-time\{opacity:0\}/)
 })
 
 test('2A: the second line prefers the server preview and marks who sent it', () => {
@@ -163,12 +160,20 @@ test('4A: ordinary workspace sessions keep their own completion badge', () => {
   assert.doesNotMatch(partner, /completionUnread/)
 })
 
-test('the 设置 view is registered only while a partner conversation is open', () => {
+test('the 设置 view is registered only while a partner conversation is open and unifies all bot settings entries', () => {
   assert.match(source, /id: 'kode-bot-settings', order: 20, label: \(\) => kodeT\('设置'\)/, 'it follows 轨迹 (order 10)')
-  assert.match(source, /const wanted = \(transport\?\.current \?\? 'local'\) === 'local' && Boolean\(current && botOfSession\(botsSnapshot\.data, current\.id\)\)/)
-  assert.match(source, /if \(wanted === Boolean\(dispose\)\) return\n {8}dispose\?\.\(\); dispose = undefined\n {8}if \(!wanted\) return/, 'an ordinary session unregisters the tab')
+  assert.match(source, /botOfSession\(botsSnapshot\.data, current\.id, byId, sessionTreeStore\?\.links\)/)
+  assert.match(source, /const keepPartial = local && current && Boolean\(dispose\) && lastBotSessionId === current\.id && Boolean\(botsSnapshot\.data\?\.partial\)/, 'cold start partial data preserves an active 设置 view')
+  assert.match(source, /function BotSettingsViewBridge/)
+  assert.match(source, /async function openBotSettings\(target, tab = 'identity'\)/)
   assert.match(source, /function BotSessionSettingsView/)
+  assert.match(source, /className: 'kode-settings-main kode-bot-settings-view'/, 'settings view uses kode-settings-main scroll container')
+  assert.match(source, /className: `kode-bot-settings-topbar\$\{dirty \? ' is-dirty-bar' : ''\}`/, 'Plan A sticky topbar with coaxial dirty indicator')
   assert.match(source, /\['identity', '身份与人设'\], \['appearance', '个性化设置'\], \['runtime', '运行与权限'\], \['connectors', '连接器'\], \['automation', '自动化与看板'\], \['skills', '技能与高级'\]/)
+  assert.doesNotMatch(source, /h\(AdvancedSection,\s*\{[^}]*title:\s*'伙伴设置'/, 'redundant AdvancedSection 伙伴设置 is removed from BotsPage')
+  assert.doesNotMatch(source, /kode-bot-settings-foot/, 'legacy bottom footer bar is removed in favor of Plan A sticky topbar')
+  assert.match(source, /className: 'kode-bot-pop-top-gear'/, 'BotProfilePopover exposes explicit top-right ⚙ 伙伴设置 capsule')
+  assert.match(source, /className: 'kode-identity-settings-btn'/, 'right panel partner identity exposes explicit ⚙ 设置 capsule')
 })
 
 test('the board and parent row retain semantic glyphs and round state dots', () => {
@@ -209,19 +214,22 @@ test('P2: permission, archive, skills, memory and communication jump are all pre
   assert.match(source, /id: 'kode-shared-memory', order: 240, label: \(\) => kodeT\('共享记忆'\)/)
 })
 
-test('Bug-Bot Dialog: the left-text alignment fixes are in place', () => {
+test('Bug-Bot Dialog & Layout: left-text alignment, sidebar header actions, flush panel rows and Plan A nav are in place', () => {
   assert.match(source, /\.kode-field-select\{[^}]*text-align:left/)
   assert.match(source, /\.kode-field-select>span\{min-width:0;text-align:left;/)
-  assert.match(source, /\.kode-agent-editor \.kode-field>span,\.kode-bot-quick-create \.kode-field>span\{display:block;min-width:0;text-align:left\}/)
+  assert.match(source, /\.kode-agent-editor \.kode-field>span,\.kode-bot-quick-create \.kode-field>span,\.kode-bot-start \.kode-field>span\{display:block;min-width:0;text-align:left\}/)
+  assert.match(source, /\.kode-bot-workspaces-field,\.kode-bot-workspaces-title>strong,\.kode-bot-workspace-text,\.kode-bot-workspace-text>strong,\.kode-bot-workspace-text>span,\.kode-bot-workspaces-note,\.kode-bot-workspaces-manual>summary\{text-align:left\}/)
   assert.match(source, /className: 'kode-bot-routine-picks'/)
   assert.match(source, /\.kode-bot-nameplate-body\{display:flex;flex-direction:column;gap:8px;padding:46px 18px 14px\}/, 'the nameplate body lines up with the 2px-offset avatar')
   assert.match(source, /\.kode-internal-body\{padding:12px 16px 16px 38px;/)
   assert.match(source, /\.kode-dispatch-receipt\{[^}]*justify-content:flex-start[^}]*text-align:left/)
-  assert.match(source, /\.kode-session-bot-board,\.kode-session-bot-connectors\{display:flex;flex-direction:column;gap:8px;padding-inline:6px\}/)
+  assert.match(source, /\.kode-session-bot-board,\.kode-session-bot-connectors\{display:flex;flex-direction:column;gap:8px\}/, 'right panel bot sections sit flush with sibling panel rows')
+  assert.match(source, /\.kode-bots-header-actions\{position:absolute;right:30px;top:50%;transform:translateY\(-50%\);z-index:2;/, 'sidebar bot header actions float cleanly left of the native Pin button')
+  assert.match(source, /\[class\*="panelEntry"\]:has\(\.kode-bots-trailing\) button\[class\*="panelRow"\]\{width:100%;padding-right:58px\}/)
   assert.match(source, /\.kode-avatar-background-toggle\{display:inline-flex;align-items:center;gap:8px;/)
   assert.match(source, /\.kode-bot-row\{[^}]*box-sizing:border-box/)
   assert.match(source, /\.kode-connector-how-label\{[^}]*min-width:4em/)
-  assert.match(source, /\.kode-bot-settings-nav\{position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;align-items:center;gap:4px;width:auto;/, 'the settings navigation is a horizontal segmented row')
+  assert.match(source, /\.kode-bot-settings-nav\{position:static;display:inline-flex;flex-direction:row;flex-wrap:nowrap;align-items:center;/, 'the settings navigation is a single-row horizontal segmented pill bar')
 })
 
 test('Bug-Bot Voice: sync_main, a fresh greeting and saved_id are wired', () => {

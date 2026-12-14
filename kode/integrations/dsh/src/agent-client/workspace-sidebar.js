@@ -101,21 +101,19 @@
     const { data, loaded, error: loadError } = useProjectHosts()
     const [editing, setEditing] = useState(false), [initial, setInitial] = useState(undefined), [busy, setBusy] = useState(false), [error, setError] = useState('')
     const hosts = data.hosts.filter(row => row.id !== 'local')
-    return h('div', { className: 'kode-agent-settings' },
-      h(HostServiceStatus, { key: host, host, onBusyChange }),
-      h(PowerSettings, { key: host, host }),
-      h('div', { className: 'kode-settings-group' }, h(SettingsTitle, { icon: IconRemoteConnectionOutlineRegular }, 'SSH 连接'),
-        h('div', { className: 'kode-settings-card kode-settings-card-padded kode-ssh-hosts-card' },
-          data.current !== 'local' && h('div', null, h('p', { className: 'kode-config-note' }, '当前连接的主机需返回此计算机后编辑，其他主机可直接管理。'), h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: async () => { setBusy(true); try { await switchHost('local') } catch (error) { setError(error.message) } finally { setBusy(false) } } }, '返回此计算机')),
-          !loaded && !loadError && h(LoadingStatus, { label: '正在读取 SSH 主机' }),
-          !loaded && !loadError && h('ul', { className: 'kode-agent-rows kode-skeleton', 'aria-busy': true },
-            h('li', { className: 'kode-agent-row', 'aria-hidden': true },
-              h('div', { className: 'kode-agent-row-head' }, h(RemoteComputerIcon), h('span', { className: 'kode-agent-name' }, h(SkeletonBar, { width: '8em' })), h(Button, { size: 'sm', variant: 'outline', disabled: true, tabIndex: -1 }, '编辑')),
-              h('span', { className: 'kode-secondary' }, h(SkeletonBar, { width: '10em' })))),
-          h('ul', { className: 'kode-agent-rows' }, ...hosts.map(host => h('li', { key: host.id, className: 'kode-agent-row' },
-            h('div', { className: 'kode-agent-row-head' }, h(RemoteComputerIcon), h('span', { className: 'kode-agent-name' }, host.name), host.id === data.current && h(SettingsTag, { tone: 'info' }, '当前主机'), h(Button, { size: 'sm', variant: 'outline', className: 'kode-agent-edit', disabled: host.id === data.current, onClick: () => { setInitial(host); setEditing(true) } }, '编辑')),
-            h('span', { className: 'kode-secondary' }, `${host.host}:${host.port}`)))),
-          h(Button, { variant: 'outline', className: 'kode-agent-add', onClick: () => { setInitial(undefined); setEditing(true) } }, h(IconPlusOutlineRegular, { size: 16 }), '添加 SSH 主机'))),
+    return h('div', { className: 'kode-settings-group', 'aria-label': 'SSH 远端主机' },
+      h(SettingsTitle, { icon: IconRemoteConnectionOutlineRegular, note: '使用已有 SSH 密钥部署、连接与管理远端 Kode 服务。' }, 'SSH 远端主机'),
+      h('div', { className: 'kode-settings-card kode-settings-card-padded kode-ssh-hosts-card' },
+        data.current !== 'local' && h('div', null, h('p', { className: 'kode-config-note' }, '当前连接的主机需返回此计算机后编辑，其他主机可直接管理。'), h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: async () => { setBusy(true); try { await switchHost('local') } catch (error) { setError(error.message) } finally { setBusy(false) } } }, '返回此计算机')),
+        !loaded && !loadError && h(LoadingStatus, { label: '正在读取 SSH 主机' }),
+        !loaded && !loadError && h('ul', { className: 'kode-agent-rows kode-skeleton', 'aria-busy': true },
+          h('li', { className: 'kode-agent-row', 'aria-hidden': true },
+            h('div', { className: 'kode-agent-row-head' }, h(RemoteComputerIcon), h('span', { className: 'kode-agent-name' }, h(SkeletonBar, { width: '8em' })), h(Button, { size: 'sm', variant: 'outline', disabled: true, tabIndex: -1 }, '编辑')),
+            h('span', { className: 'kode-secondary' }, h(SkeletonBar, { width: '10em' })))),
+        h('ul', { className: 'kode-agent-rows' }, ...hosts.map(host => h('li', { key: host.id, className: 'kode-agent-row' },
+          h('div', { className: 'kode-agent-row-head' }, h(RemoteComputerIcon), h('span', { className: 'kode-agent-name' }, host.name), host.id === data.current && h(SettingsTag, { tone: 'info' }, '当前主机'), h(Button, { size: 'sm', variant: 'outline', className: 'kode-agent-edit', disabled: host.id === data.current, onClick: () => { setInitial(host); setEditing(true) } }, '编辑')),
+          h('span', { className: 'kode-secondary' }, `${host.host}:${host.port}`)))),
+        h(Button, { variant: 'outline', className: 'kode-agent-add', onClick: () => { setInitial(undefined); setEditing(true) } }, h(IconPlusOutlineRegular, { size: 16 }), '添加 SSH 主机')),
       h(Failure, { text: error || loadError }),
       h(RemoteHostForm, { open: editing, initial, supportsDeployment: data.deploymentSupported, onClose: () => setEditing(false), onSaved: () => setEditing(false) }))
   }
@@ -601,7 +599,14 @@
             if (live) {
               if (listed) ids.add(row.id)
               // A newly retained live row may arrive before its history metadata.
-              byId[row.id] = { ...live, blank: listed ? false : live.blank, displayTitle: live.displayTitle || row.title, ...(row.agent ? { agent: row.agent } : {}) }
+              const realRowTitle = row.title && row.title !== '未命名会话' ? row.title : undefined
+              byId[row.id] = {
+                ...live,
+                blank: listed ? false : live.blank,
+                ...(!live.title && realRowTitle ? { title: realRowTitle } : {}),
+                displayTitle: live.displayTitle || row.title,
+                ...(row.agent ? { agent: row.agent } : {}),
+              }
             } else if (listed) {
               // The saved alias can be retired before the live session feed
               // publishes its replacement, including during a history reload.

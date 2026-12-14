@@ -36,6 +36,68 @@ function usageNumber(value) {
   if (!Number.isFinite(value)) return '—'
   return new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
 }
+const USAGE_USD = '\x24'
+
+function formatUsageCost(value) {
+  if (!Number.isFinite(value) || value < 0) return '—'
+  if (value === 0) return `${USAGE_USD}0.00`
+  if (value < 0.01) return `<${USAGE_USD}0.01`
+  if (value >= 1000) return USAGE_USD + new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
+  return USAGE_USD + value.toFixed(2)
+}
+function formatUsageCostExact(value) {
+  if (!Number.isFinite(value) || value < 0) return '—'
+  if (value > 0 && value < 0.01) return USAGE_USD + value.toFixed(4)
+  return USAGE_USD + value.toFixed(2)
+}
+const quotaCatalogOrder = ['codex', 'claude', 'antigravity', 'cursor', 'copilot', 'tcodex', 'gemini', 'tclaude', 'kimi']
+function canonicalQuotaKey(backend) {
+  const key = String(backend ?? '').trim().toLowerCase()
+  return key === 'agy' ? 'antigravity' : key
+}
+function isQuotaBackendVisible(backend, preferences) {
+  if ((preferences?.quotaMode ?? 'auto') !== 'custom') return true
+  const key = canonicalQuotaKey(backend)
+  if (!key) return true
+  if (preferences?.autoIncludeNew !== false) {
+    return !(preferences?.excluded ?? []).some(id => canonicalQuotaKey(id) === key)
+  }
+  return (preferences?.included ?? []).some(id => canonicalQuotaKey(id) === key)
+}
+function toggleQuotaBackendPatch(preferences, rawKey, detectedKeys = []) {
+  const key = canonicalQuotaKey(rawKey)
+  const detected = [...new Set(detectedKeys.map(canonicalQuotaKey).filter(Boolean))]
+  const mode = preferences?.quotaMode ?? 'auto'
+  const autoIncludeNew = preferences?.autoIncludeNew !== false
+  if (mode === 'auto') {
+    return {
+      quotaMode: 'custom',
+      autoIncludeNew: true,
+      excluded: [key],
+      included: detected.filter(id => id !== key),
+    }
+  }
+  if (autoIncludeNew) {
+    const excluded = new Set((preferences?.excluded ?? []).map(canonicalQuotaKey).filter(Boolean))
+    if (excluded.has(key)) excluded.delete(key); else excluded.add(key)
+    const nextExcluded = [...excluded]
+    return {
+      quotaMode: 'custom',
+      autoIncludeNew: true,
+      excluded: nextExcluded,
+      included: detected.filter(id => !excluded.has(id)),
+    }
+  }
+  const included = new Set((preferences?.included ?? []).map(canonicalQuotaKey).filter(Boolean))
+  if (included.has(key)) included.delete(key); else included.add(key)
+  const nextIncluded = [...included]
+  return {
+    quotaMode: 'custom',
+    autoIncludeNew: false,
+    included: nextIncluded,
+    excluded: detected.filter(id => !included.has(id)),
+  }
+}
 const usagePalette = ['#88e5b2', '#78b8ff', '#e6a58b', '#bdabff', '#f1cd78', '#ef96bd', '#63d5d1', '#d5b899']
 const usageDimensions = { backend: 'Agent', model: '模型', source: '设备' }
 const usageBackendNames = {codex:'Codex',tcodex:'TCodex',claude:'Claude',tclaude:'TClaude','claude-internal':'Claude Int',codebuddy:'CodeBuddy',antigravity:'Antigravity',agy:'Antigravity',cursor:'Cursor',dsh:'DSH',opencode:'OpenCode',gemini:'Gemini',kimi:'Kimi',pi:'Pi',amp:'Amp',copilot:'Copilot',grok:'Grok',kiro:'Kiro',droid:'Droid'}
@@ -47,8 +109,9 @@ function usageGroupRows(rows, dimension) {
   for (const row of rows) {
     const key = row[dimension] || '未知'
     let group = groups.get(key)
-    if (!group) { group = { key, input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, requests: 0 }; groups.set(key, group) }
+    if (!group) { group = { key, input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, requests: 0, cost_usd: 0 }; groups.set(key, group) }
     for (const field of ['input_tokens', 'output_tokens', 'cached_tokens', 'total_tokens', 'requests']) group[field] += row[field] ?? 0
+    if (Number.isFinite(row.cost_usd)) group.cost_usd += row.cost_usd
   }
   return [...groups.values()].sort((a, b) => b.total_tokens - a.total_tokens || a.key.localeCompare(b.key))
 }
@@ -56,8 +119,8 @@ function usageView(snapshot, period, dimension, selected, now = new Date(), star
   const names = new Map(dimension === 'source' ? (snapshot?.devices ?? []).map(device => [device.id, device.name]) : [])
   const groups = usageGroupRows(snapshot?.rows ?? [], dimension).map((row, index) => ({ ...row, label: names.get(row.key) ?? (dimension === "backend" ? usageBackendNames[row.key] : null) ?? row.key, color: usagePalette[index % usagePalette.length] }))
   const chosen = new Set(selected ?? groups.map(row => row.key)), rows = groups.filter(row => chosen.has(row.key))
-  const totals = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, requests: 0 }
-  for (const row of rows) for (const field of Object.keys(totals)) totals[field] += row[field]
+  const totals = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, total_tokens: 0, requests: 0, cost_usd: 0 }
+  for (const row of rows) for (const field of Object.keys(totals)) totals[field] += row[field] ?? 0
   const pad = n => String(n).padStart(2, '0'), dateKey = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
   const buckets = new Map((snapshot?.timeline ?? []).map(bucket => [bucket.date, usageGroupRows(bucket.rows, dimension)]))
   const keys = []
@@ -418,11 +481,14 @@ function buildQuotaHaloItems(snapshot, usageRows = []) {
   return [...accounts, ...missing]
 }
 
-function compactQuota(snapshot) {
+function compactQuota(snapshot, preferences = null) {
   let reading = null
-  for (const account of snapshot?.backends ?? []) for (const window of account.windows ?? []) {
-    if (!Number.isFinite(window.remaining_percent)) continue
-    if (!reading || window.remaining_percent < reading.window.remaining_percent) reading = { account, window }
+  for (const account of snapshot?.backends ?? []) {
+    if (preferences && !isQuotaBackendVisible(account.backend, preferences)) continue
+    for (const window of account.windows ?? []) {
+      if (!Number.isFinite(window.remaining_percent)) continue
+      if (!reading || window.remaining_percent < reading.window.remaining_percent) reading = { account, window }
+    }
   }
   return reading
 }
@@ -526,27 +592,35 @@ function renderPaceMeter(h, entry, now) {
       pacePct !== null && h('i', { className: 'kode-pace-tick', style: { left: pacePct + '%' }, title: '周期剩余时间 ' + pacePct + '%', 'aria-hidden': true })))
 }
 
-function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageRows = [], quotaTab = null, setQuotaTab = () => {}, loading = false, onRetry = null, resolveAvatar = null) {
+function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageRows = [], quotaTab = null, setQuotaTab = () => {}, loading = false, onRetry = null, resolveAvatar = null, preferences = defaultIslandAppearance, onUpdatePreferences = null, cliPickerOpen = false, setCliPickerOpen = () => {}) {
   if (!snapshot && !failed && !loading) return null
-  const accounts = (snapshot?.backends ?? []).map(account => {
+  const allAccounts = (snapshot?.backends ?? []).map(account => {
     const name = usageBackendNames[account.backend] ?? account.backend
     return { ...account, name, groups: quotaGroups(account.windows, account.backend, name) }
   })
+  const accounts = allAccounts.filter(account => isQuotaBackendVisible(account.backend, preferences))
   const missingBackends = (!failed && !loading) ? [...new Set(usageRows
     .filter(row => !row.source || row.source === 'local')
     .map(row => row.backend)
-    .filter(backend => ['codex', 'tcodex'].includes(backend) && !accounts.some(account => account.backend === backend)))] : []
+    .filter(backend => ['codex', 'tcodex'].includes(backend) && !allAccounts.some(account => account.backend === backend) && isQuotaBackendVisible(backend, preferences)))] : []
+  const detectedKeys = allAccounts.map(account => canonicalQuotaKey(account.backend))
+  const hiddenCount = allAccounts.length - accounts.length
   const now = new Date()
   const updatedText = snapshot?.fetched_at_ms > 0 ? islandClock.format(snapshot.fetched_at_ms) + ' 更新' : ''
   const validTab = (quotaTab === 'all' && accounts.length > 1) || accounts.some(a => a.backend === quotaTab)
     ? quotaTab : accounts[0]?.backend ?? null
   const chosen = accounts.find(account => account.backend === validTab) ?? null
+  const isAuto = (preferences?.quotaMode ?? 'auto') !== 'custom'
+  const autoIncludeNew = preferences?.autoIncludeNew !== false
+  const accountByKey = new Map(allAccounts.map(account => [canonicalQuotaKey(account.backend), account]))
+  const catalogKeys = [...new Set([...quotaCatalogOrder, ...detectedKeys])]
+  const canManage = typeof onUpdatePreferences === 'function' && allAccounts.length > 0
   return h('section', { className: 'kode-quota kode-quota-n1', 'aria-label': '本机订阅额度' },
     !snapshot && loading && h('p', { className: 'kode-quota-note', role: 'status' }, '正在读取本机订阅额度…'),
     failed && !snapshot && !loading && h('p', { className: 'kode-token-error', role: 'status' }, '暂时无法更新订阅额度。',
       onRetry && ' ', onRetry && h('button', { type: 'button', onClick: onRetry }, '重试')),
-    !failed && !loading && !accounts.length && !missingBackends.length && h('p', { className: 'kode-quota-note' }, '暂无可读取的订阅额度。'),
-    accounts.length > 0 && h('div', { className: 'kode-n1-tabs', role: 'tablist', 'aria-label': '本机订阅 CLI' },
+    !failed && !loading && !allAccounts.length && !missingBackends.length && h('p', { className: 'kode-quota-note' }, '暂无可读取的订阅额度。'),
+    (accounts.length > 0 || canManage) && h('div', { className: 'kode-n1-tabs', role: 'tablist', 'aria-label': '本机订阅 CLI' },
       ...accounts.map(account => {
         const hud = formatAccountHud(account, now)
         const isCurrent = validTab === account.backend
@@ -557,9 +631,46 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
           renderBackendAvatar(h, account.backend, snapshot, 16, accountDotTone(account), resolveAvatar),
           h('span', { className: 'kode-n1-tab-label' }, account.name))
       }),
+      accounts.length === 0 && allAccounts.length > 0 && h('span', { className: 'kode-quota-note' }, '已隐藏全部订阅额度项'),
       accounts.length > 1 && h('button', { key: 'all', type: 'button', role: 'tab', className: 'kode-n1-tab kode-n1-tab-all',
         'aria-selected': validTab === 'all', title: updatedText || '并排查看全部本机订阅',
-        onClick: () => setQuotaTab('all') }, '全部并排')),
+        onClick: () => setQuotaTab('all') }, '全部并排'),
+      canManage && h('button', {
+        key: 'manage', type: 'button', className: 'kode-n1-manage-btn',
+        'aria-expanded': cliPickerOpen, 'aria-haspopup': 'dialog',
+        title: '选择在刘海和此处显示的本机订阅 CLI',
+        onClick: () => setCliPickerOpen(value => !value),
+      }, hiddenCount > 0 ? `⚙ 显示项 (已隐藏 ${hiddenCount})` : '⚙ 显示项')),
+    cliPickerOpen && canManage && h('div', { className: 'kode-n1-cli-popover', role: 'dialog', 'aria-label': '选择刘海显示的 CLI' },
+      h('div', { className: 'kode-n1-cli-modes' },
+        h('button', { type: 'button', className: 'kode-n1-cli-radio', role: 'radio', 'aria-checked': isAuto, onClick: () => onUpdatePreferences({ quotaMode: 'auto' }) },
+          h('span', { className: 'kode-n1-cli-radio-dot', 'aria-hidden': true }),
+          h('span', null, h('strong', null, '自动显示全部就绪 CLI'), h('small', null, '随本机安装与登录状态自动增减'))),
+        h('button', { type: 'button', className: 'kode-n1-cli-radio', role: 'radio', 'aria-checked': !isAuto, onClick: () => onUpdatePreferences({ quotaMode: 'custom', autoIncludeNew }) },
+          h('span', { className: 'kode-n1-cli-radio-dot', 'aria-hidden': true }),
+          h('span', null, h('strong', null, '自定义显示的 CLI'), h('small', null, '手动隐藏不想在刘海常驻的订阅光环')))),
+      h('div', { className: 'kode-n1-cli-list' },
+        ...catalogKeys.map(key => {
+          const account = accountByKey.get(key)
+          const checked = isQuotaBackendVisible(key, preferences)
+          const label = usageBackendNames[key] ?? key
+          const dot = account ? accountDotTone(account) : 'muted'
+          const status = account ? (account.plan || ((account.windows ?? []).length ? '已就绪' : '未登录')) : '未检出'
+          return h('button', {
+            key, type: 'button', role: 'checkbox', className: 'kode-n1-cli-option',
+            'aria-checked': checked, 'data-absent': !account ? 'true' : undefined,
+            onClick: () => onUpdatePreferences(toggleQuotaBackendPatch(preferences, key, detectedKeys)),
+          },
+          h('span', { className: 'kode-n1-cli-check', 'aria-hidden': true }, checked ? '✓' : ''),
+          renderBackendAvatar(h, key, snapshot, 16, dot, resolveAvatar),
+          h('span', { className: 'kode-n1-cli-name' }, label),
+          h('small', { className: 'kode-n1-cli-status' }, status))
+        })),
+      !isAuto && h('div', { className: 'kode-n1-cli-foot' },
+        h('label', null,
+          h('input', { type: 'checkbox', checked: autoIncludeNew, onChange: event => onUpdatePreferences({ quotaMode: 'custom', autoIncludeNew: event.target.checked }) }),
+          h('span', null, '新装 CLI 默认显示')),
+        h('button', { type: 'button', className: 'kode-n1-cli-done', onClick: () => setCliPickerOpen(false) }, '完成'))),
     validTab === 'all' && accounts.length > 1 && h('div', { className: 'kode-n1-all-grid' },
       ...accounts.map(account => {
         const entries = accountWindowEntries(account)
@@ -602,12 +713,16 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
 }
 
 function renderDshUsageSummary(h, totals, exact) {
-  const hud = `精确 Token 统计（本机 + SSH）\n总计：${exact(totals.total_tokens)}（${exact(totals.requests)} 次请求）\n输入 ${exact(totals.input_tokens)} · 输出 ${exact(totals.output_tokens)} · 缓存 ${exact(totals.cached_tokens)}`
+  const hasCost = Number.isFinite(totals.cost_usd) && totals.cost_usd > 0
+  const costText = hasCost ? formatUsageCost(totals.cost_usd) : null
+  const hud = `精确 Token 统计（本机 + SSH）\n总计：${exact(totals.total_tokens)}（${exact(totals.requests)} 次请求）${hasCost ? ` · 预估费用 ${formatUsageCostExact(totals.cost_usd)}` : ''}\n输入 ${exact(totals.input_tokens)} · 输出 ${exact(totals.output_tokens)} · 缓存 ${exact(totals.cached_tokens)}`
   return h('dl', { className: 'kode-token-totals', 'data-kode-hud': hud },
     ...[['总计', 'total_tokens'], ['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens']].map(([label, key]) =>
       h('div', { key, 'data-metric': key },
         h('dt', null, key === 'total_tokens' ? label + ' · ' + exact(totals.requests) + ' 次请求' : label),
-        h('dd', { title: exact(totals[key]) }, usageNumber(totals[key])))))
+        h('dd', { title: key === 'total_tokens' && hasCost ? `${exact(totals[key])} · ${formatUsageCostExact(totals.cost_usd)}` : exact(totals[key]) },
+          usageNumber(totals[key]),
+          key === 'total_tokens' && costText && h('span', { className: 'kode-token-cost-pill', title: '预估 API 折算费用 ' + formatUsageCostExact(totals.cost_usd) }, costText)))))
 }
 
 function renderDshTopFilters(h, groups, total, dimension, selected, selectDimension, toggle, exact, quotaSnapshot, resolveAvatar = null) {
@@ -632,12 +747,13 @@ function renderDshTopFilters(h, groups, total, dimension, selected, selectDimens
 
 function renderUsageTable(h, rows, total, dimension, selected, exact) {
   const label = usageDimensions[dimension]
-  const columns = [['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens'], ['请求', 'requests'], ['总计', 'total_tokens']]
+  const columns = [['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens'], ['费用', 'cost_usd'], ['请求', 'requests'], ['总计', 'total_tokens']]
   return rows.length ? h('div', { className: 'kode-token-table-scroll' }, h('table', null,
     h('thead', null, h('tr', null, ...[label, ...columns.map(([name]) => name)].map(name => h('th', { key: name, scope: 'col' }, name)))),
     h('tbody', null, ...rows.map(row => h('tr', { key: row.key },
       h('th', { scope: 'row', title: row.label }, row.label, h('small', null, total ? Math.round(row.total_tokens / total * 100) + '%' : '0%')),
-      ...columns.map(([, key]) => h('td', { key, title: exact(row[key]) }, usageNumber(row[key]))))))))
+      ...columns.map(([, key]) => h('td', { key, title: key === 'cost_usd' ? formatUsageCostExact(row[key]) : exact(row[key]) },
+        key === 'cost_usd' ? formatUsageCost(row[key]) : usageNumber(row[key]))))))))
     : h('p', { className: 'kode-token-empty' }, selected?.length === 0 ? '请选择要统计的' + label + '。' : '这个时间段暂无 CLI 用量记录。')
 }
 
@@ -671,8 +787,11 @@ function renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, un
 export function renderUsageIsland(react, react_dom, icons, { activity, appearance, desktop } = {}) {
   const resolveAvatar = desktop?.resolveAvatar ?? null
   const h = react.createElement
-  const preferences = react.useSyncExternalStore(appearance?.subscribe ?? (() => () => {}), appearance?.getSnapshot ?? (() => defaultIslandAppearance))
+  const storedPreferences = react.useSyncExternalStore(appearance?.subscribe ?? (() => () => {}), appearance?.getSnapshot ?? (() => defaultIslandAppearance))
+  const [localPrefOverride, setLocalPrefOverride] = react.useState(null)
+  const preferences = localPrefOverride ? { ...storedPreferences, ...localPrefOverride } : storedPreferences
   const enabled = preferences.tokenIsland, tokenPeriod = preferences.tokenPeriod ?? 'today'
+  const tokenMetric = ['tokens', 'tokens_cost', 'cost', 'none'].includes(preferences.tokenMetric) ? preferences.tokenMetric : 'tokens'
   const followRange = tokenPeriod === 'follow'
   const status = react.useSyncExternalStore(activity?.subscribe ?? (() => () => {}), activity?.getSnapshot ?? (() => desktop ? desktopIdleActivity : idleIslandActivity))
   const [webOpen, setWebOpen] = react.useState(false), [webPresent, setPresent] = react.useState(false)
@@ -682,7 +801,24 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const [dimension, setDimension] = react.useState('backend'), [selected, setSelected] = react.useState(null)
   const [result, setResult] = react.useState(null), [error, setError] = react.useState(''), [loading, setLoading] = react.useState(false), [refresh, setRefresh] = react.useState(0)
   const [quota, setQuota] = react.useState(null), [quotaFailed, setQuotaFailed] = react.useState(false), [quotaLoading, setQuotaLoading] = react.useState(false)
-  const [quotaTab, setQuotaTab] = react.useState(null)
+  const [quotaTab, setQuotaTab] = react.useState(null), [cliPickerOpen, setCliPickerOpen] = react.useState(false)
+  const updatePreferences = patch => {
+    if (typeof appearance?.update === 'function') {
+      appearance.update(patch)
+      setLocalPrefOverride(null)
+      return
+    }
+    if (typeof desktop?.updatePreferences === 'function') {
+      void desktop.updatePreferences(patch)
+      setLocalPrefOverride(prior => ({ ...(prior ?? {}), ...patch }))
+      return
+    }
+    setLocalPrefOverride(prior => ({ ...(prior ?? {}), ...patch }))
+    const next = { ...preferences, ...patch }
+    globalThis.fetch?.('/api/kode/interface-preferences', {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify(next),
+    })?.catch(() => {})
+  }
   const [chartModes, setChartModes] = react.useState({ month: 'dots', all: 'dots', custom: 'dots' })
   const [allDailySnapshot, setAllDailySnapshot] = react.useState(null)
   const [hudState, setHudState] = react.useState(null)
@@ -751,11 +887,13 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const tokenPeriodLabel = { today: '今日', month: '本月', all: '全部', custom: '所选范围' }[followRange ? period : tokenPeriod]
   const meter = result?.tokenPeriod === tokenPeriod && (!followRange || (result.period === period && result.range === range)) ? result.meter : null
   const snapshot = result?.period === period && result?.range === range ? result.snapshot : null
-  const haloItems = buildQuotaHaloItems(quota, snapshot?.rows ?? meter?.rows ?? [])
+  const allHaloItems = buildQuotaHaloItems(quota, snapshot?.rows ?? meter?.rows ?? [])
+  const haloItems = allHaloItems.filter(item => isQuotaBackendVisible(item.backend, preferences))
   const leftCount = Math.ceil(haloItems.length / 2)
   const leftHalos = haloItems.slice(0, leftCount), rightHalos = haloItems.slice(leftCount)
-  const collapsedWidth = Math.max(250, 88 + haloItems.length * 28)
-  const collapsedWing = Math.max(116, 24 + leftHalos.length * 28, 66 + rightHalos.length * 28)
+  const metricExtra = tokenMetric === 'none' ? 22 : tokenMetric === 'tokens_cost' ? 76 : 66
+  const collapsedWidth = Math.max(tokenMetric === 'none' ? 200 : 250, (tokenMetric === 'none' ? 46 : 88) + haloItems.length * 28)
+  const collapsedWing = Math.max(tokenMetric === 'none' ? 96 : 116, 24 + leftHalos.length * 28, metricExtra + rightHalos.length * 28)
   // The native window is sized by its host, so the collapsed HUD must be measured
   // from the window top edge and reported back before it gets clipped away.
   const hudNode = react.useRef(null)
@@ -868,7 +1006,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     setDimension('backend')
     setSelected(quotaBackend === backend ? null : [backend])
   }
-  const compact = compactQuota(quota)
+  const compact = compactQuota(quota, preferences)
   const compactQuotaLabel = compact ? `；本机订阅最低剩余 ${Math.round(Math.max(0, Math.min(100, compact.window.remaining_percent)))}%` : ''
   const now = new Date()
   const activeHaloBackend = open ? (quotaTab && quotaTab !== 'all' ? quotaTab : quotaBackend) : quotaBackend
@@ -931,7 +1069,25 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     }
     setOpen(!open)
   }
-  const tokenNotchHud = `${tokenPeriodLabel} Token 汇总（本机 + SSH）\n总计 ${exact(meter?.totals?.total_tokens)} tokens`
+  const meterCost = Number.isFinite(meter?.totals?.cost_usd)
+    ? meter.totals.cost_usd
+    : (meter?.rows ?? []).reduce((sum, row) => sum + (Number.isFinite(row.cost_usd) ? row.cost_usd : 0), 0)
+  const meterCostText = formatUsageCost(meterCost)
+  const tokenNotchHud = tokenMetric === 'cost'
+    ? `${tokenPeriodLabel}预估 API 折算费用（本机 + SSH）\n费用：${formatUsageCostExact(meterCost)}（共 ${exact(meter?.totals?.total_tokens)} tokens）`
+    : `${tokenPeriodLabel} Token 汇总（本机 + SSH）\n总计 ${exact(meter?.totals?.total_tokens)} tokens${meterCost > 0 ? ` · 预估费用 ${formatUsageCostExact(meterCost)}` : ''}`
+  const tokenReadout = tokenMetric === 'none' ? null
+    : tokenMetric === 'cost'
+      ? h('span', { className: 'kode-island-token-stack', 'data-metric': 'cost', 'data-kode-hud': tokenNotchHud },
+        h('strong', { className: 'kode-island-cost-value' }, meterCostText),
+        h('span', { className: 'kode-island-period-label' }, `${tokenPeriodLabel}费用`))
+      : tokenMetric === 'tokens_cost'
+        ? h('span', { className: 'kode-island-token-stack', 'data-metric': 'tokens_cost', 'data-kode-hud': tokenNotchHud },
+          h('strong', null, usageNumber(meter?.totals?.total_tokens)),
+          h('span', { className: 'kode-island-period-label' }, `${tokenPeriodLabel} · `, h('span', { className: 'kode-island-cost-accent' }, meterCostText)))
+        : h('span', { className: 'kode-island-token-stack', 'data-metric': 'tokens', 'data-kode-hud': tokenNotchHud },
+          h('strong', null, usageNumber(meter?.totals?.total_tokens)),
+          h('span', { className: 'kode-island-period-label' }, tokenPeriodLabel))
   const content = h('div', { className: 'kode-token-rail', 'data-dsh': 'true', ref: root,
     onPointerOver: updateHud,
     onPointerLeave: () => setHudState(null),
@@ -941,7 +1097,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'aria-expanded': open, 'aria-controls': panelId,
       onClick: onNotchClick,
       title: `本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`,
-      'aria-label': `${status.label}；${tokenPeriodLabel} tokens：${usageNumber(meter?.totals?.total_tokens)}${compactQuotaLabel}` },
+      'aria-label': `${status.label}；${tokenPeriodLabel} tokens：${usageNumber(meter?.totals?.total_tokens)}${meterCost > 0 ? `，预估费用：${meterCostText}` : ''}${compactQuotaLabel}` },
       h('span', { className: 'kode-token-notch-grid' },
         h('span', { className: 'kode-island-host' },
           h('i', { 'data-state': status.state, role: 'img', 'aria-label': status.label, title: status.label }),
@@ -950,11 +1106,9 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
         h('span', { className: 'kode-island-camera-gap', 'aria-hidden': 'true' }),
         h('span', { className: 'kode-island-usage' },
           ...rightHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar)),
-          h('span', { className: 'kode-island-token-stack', 'data-kode-hud': tokenNotchHud },
-            h('strong', null, usageNumber(meter?.totals?.total_tokens)),
-            h('span', { className: 'kode-island-period-label' }, tokenPeriodLabel))))),
+          tokenReadout))),
     present && h('section', { id: panelId, ref: desktop?.panelRef, onAnimationEnd: desktop?.onPanelAnimationEnd, className: 'kode-token-panel', 'data-open': open, inert: !open ? '' : undefined, 'aria-hidden': !open || undefined, 'aria-label': 'Token 用量', 'aria-busy': loading },
-      renderQuota(h, quota, quotaFailed, selectQuotaBackend, quotaBackend, snapshot?.rows ?? [], quotaTab, setQuotaTab, quotaLoading, () => setRefresh(value => value + 1), resolveAvatar),
+      renderQuota(h, quota, quotaFailed, selectQuotaBackend, quotaBackend, snapshot?.rows ?? [], quotaTab, setQuotaTab, quotaLoading, () => setRefresh(value => value + 1), resolveAvatar, preferences, updatePreferences, cliPickerOpen, setCliPickerOpen),
       h('div', { className: 'kode-token-toolbar' },
         h('div', { className: 'kode-token-periods', role: 'group', 'aria-label': '统计范围' },
           ...[['today', '今天'], ['month', '本月'], ['all', '全部']].map(([id, label]) => h('button', {

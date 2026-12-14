@@ -83,15 +83,12 @@ test('the partner sidebar mounts from the wide trailing slot and remembers its d
   assert.equal(storage.get('kode.dsh.botsCollapsed'), '1')
   assert.equal(portal(box).props.collapsed, true)
   assert.match(text(render()), /2/)
-  const [create, toggleStyle] = portal(entry).children
+  assert.equal(portal(entry).children.length, 1, 'header actions keep only the create button')
+  const [create] = portal(entry).children
   assert.equal(create.type, 'button')
   assert.equal(create.props['aria-label'], '新建伙伴')
   create.props.onClick(event)
   assert.deepEqual(starts, [null])
-  assert.equal(toggleStyle.props['aria-pressed'], false)
-  toggleStyle.props.onClick(event)
-  assert.equal(storage.get('kode.dsh.botsSidebarStyle'), 'rail')
-  assert.equal(portal(entry).children[1].props['aria-pressed'], true)
   assert.equal(expanded, 'false')
   click(event)
   assert.equal(expanded, 'true')
@@ -119,7 +116,7 @@ function botNestScope(overrides = {}) {
   const scope = {
     kodeT, h, React: { Fragment: 'fragment' }, useState: value => [value, () => {}], useRef: () => ({ current: null }), useEffect() {},
     useSyncExternalStore: (_, read) => read(), emptyAvatarSubscribe: () => () => {}, avatarContext: {},
-    useAvatarLibrary: () => ({}), IconPinGlyph: 'pin', BotAvatar: 'avatar', botBannerStyle: () => null,
+    useAvatarLibrary: () => ({}), IconSettingsOutlineRegular: 'settings', openBotSettings: () => {}, BotAvatar: 'avatar', botBannerStyle: () => null,
     pendingBadges: {}, PendingBadge: 'pending', ...overrides,
   }
   vm.runInNewContext([
@@ -165,7 +162,7 @@ test('the open partner sidebar shows loading, retry, or an empty roster', () => 
   retry.props.onClick({ stopPropagation() {} })
   assert.equal(retries, 1)
   const empty = render({ data: { bots: [] } })
-  assert.equal(empty.props.className, 'kode-bots-list is-sections')
+  assert.equal(empty.props.className, 'kode-bots-list')
   assert.equal(nodes(empty).some(node => node.type === 'button'), false)
 })
 
@@ -256,13 +253,14 @@ test('the integrations GET exposes the default rules and supports older services
   assert.deepEqual(payload.delegationTrigger, { defaultPrompt: 'Built-in delegation rule' })
 })
 
-test('bot settings replace the 伙伴 page instead of opening a narrow dialog', () => {
+test('bot settings live inside the conversation 设置 view using Plan A single-page layout', () => {
   assert.doesNotMatch(source, /h\(Modal, \{ open: true, title: `\$\{bot\.name\} · 伙伴设置`/, 'no Modal: its own width rule caps it at 380px')
-  assert.match(source, /if \(settingsBot\) return h\(BotSettingsPage, \{ key: settingsBot\.id/)
-  assert.match(source, /\.kode-bot-settings\{height:100%;min-height:0;display:flex;flex-direction:column;box-sizing:border-box;container-type:inline-size\}/)
-  assert.doesNotMatch(source, /\.kode-bot-settings-body\{[^}]*container-type/, 'a container cannot style itself')
+  assert.doesNotMatch(source, /if \(settingsBot\) return h\(BotSettingsPage/, 'BotsPage no longer renders a duplicate full-screen BotSettingsPage takeover')
+  assert.match(source, /className: 'kode-settings-main kode-bot-settings-view'/)
+  assert.match(source, /\.kode-bot-settings\{height:auto;min-height:0;display:flex;flex-direction:column;box-sizing:border-box;max-width:760px;width:100%;margin:0 auto;padding:0 0 32px;container-type:inline-size\}/)
+  assert.match(source, /\.kode-bot-settings\.is-wide-tab\{max-width:940px\}/)
   assert.match(source, /\.kode-bot-pane-columns\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,280px\),1fr\)\)/)
-  assert.match(source, /@container \(max-width:820px\)\{[^@]*\.kode-bot-settings-nav\{flex-direction:row/)
+  assert.match(source, /\.kode-bot-settings-nav\{position:static;display:inline-flex;flex-direction:row;flex-wrap:nowrap;/)
   assert.match(source, /@container \(max-width:600px\)\{[^@]*\.kode-bot-pane-columns\{grid-template-columns:minmax\(0,1fr\)/)
   assert.doesNotMatch(source, /@media \(max-width:640px\)\{\.kode-bot-settings/, 'window width must not decide the settings layout')
 })
@@ -272,6 +270,7 @@ test('switching from run settings to skills clears a save error', async () => {
   let cursor = 0
   let pendingSave
   const scope = {
+    React: { Fragment: 'fragment' },
     h, kodeT, useEffect() {},
     useState(initial) {
       const index = cursor++
@@ -285,7 +284,9 @@ test('switching from run settings to skills clears a save error', async () => {
     useWatches: () => ({}),
     botsCall: () => pendingSave,
     storedBotFields: bot => bot,
-    Button: 'Button', SelectField: 'SelectField', BotModelPicker: 'BotModelPicker',
+    normalizeBotSettingsTab: tab => ({ run: 'runtime', board: 'automation', watches: 'automation', advanced: 'skills' }[tab] ?? tab),
+    ceilingLabel: () => '常规',
+    Button: 'Button', SelectField: 'SelectField', SettingsTag: 'SettingsTag', BotModelPicker: 'BotModelPicker',
     BotWorkspacePicker: 'BotWorkspacePicker', BotSkillsPanel: 'BotSkillsPanel',
     BotAvatar: 'BotAvatar', Failure: 'Failure', BOT_CEILINGS: [],
   }
@@ -296,7 +297,7 @@ test('switching from run settings to skills clears a save error', async () => {
   }
   const render = () => { cursor = 0; return nodes(scope.BotSettingsPage(props)) }
   const error = 'Could not synchronize the main conversation'
-  const save = () => render().find(node => node.type === 'Button' && text(node) === '同步到原对话').props.onClick()
+  const save = () => render().find(node => node.type === 'Button' && text(node) === '同步到主对话').props.onClick()
   const select = label => render().find(node => node.type === 'button' && text(node) === label).props.onClick()
   const failure = () => render().find(node => node.type === 'Failure').props.text
 
