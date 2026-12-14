@@ -1,7 +1,7 @@
 //! Opportunistic Cursor account sync. Usage reads never wait for credentials or network I/O.
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -12,8 +12,8 @@ use kode_core::session::cursor_usage::{self, CloudUsageEvent, CLOUD_FILE};
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 use serde_json::json;
 
-const ORIGIN: &str = "https://api2.cursor.sh";
-const EXCHANGE: &str = "/auth/exchange_user_api_key";
+use crate::cursor_auth::{load_credentials, resolve_cursor_access_token, Credential, ORIGIN};
+
 const FILTERED_USAGE: &str = "/aiserver.v1.DashboardService/GetFilteredUsageEvents";
 const PAGE_SIZE: u32 = 1_000;
 const MAX_PAGES: u32 = 40;
@@ -68,10 +68,12 @@ pub(crate) fn refresh_if_due(home: &Path) {
     let home = home.to_owned();
     runtime.spawn(async move {
         let _refresh = refresh;
+        let Some(credential) = load_credentials().await else {
+            return;
+        };
         let now = chrono::Utc::now().timestamp_millis();
         let Some(plan) = tokio::task::spawn_blocking(move || {
-            load_credentials(&home)
-                .and_then(|credentials| SyncPlan::open(&home, credentials, now).ok().flatten())
+            SyncPlan::open(&home, credential, now).ok().flatten()
         })
         .await
         .ok()
@@ -85,63 +87,6 @@ pub(crate) fn refresh_if_due(home: &Path) {
         };
         let _ = tokio::task::spawn_blocking(move || plan.persist(rows)).await;
     });
-}
-
-enum Credential {
-    ApiKey(String),
-    AccessToken(String),
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AuthFile {
-    api_key: Option<String>,
-    access_token: Option<String>,
-    #[serde(default)]
-    signed_out: bool,
-}
-
-fn nonempty(value: String) -> Option<String> {
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.to_owned())
-}
-
-fn load_credentials(home: &Path) -> Option<Credential> {
-    if let Some(value) = std::env::var("CURSOR_AUTH_TOKEN").ok().and_then(nonempty) {
-        return Some(Credential::AccessToken(value));
-    }
-    if let Some(value) = std::env::var("CURSOR_API_KEY").ok().and_then(nonempty) {
-        return Some(Credential::ApiKey(value));
-    }
-    let home_file = home.join(".cursor/auth.json");
-    if !cfg!(target_os = "macos") {
-        let name = if cfg!(windows) { "Cursor" } else { "cursor" };
-        if let Some(credential) =
-            dirs::config_dir().and_then(|dir| read_auth(&dir.join(name).join("auth.json")))
-        {
-            return Some(credential);
-        }
-    }
-    read_auth(&home_file)
-}
-
-fn read_auth(path: &Path) -> Option<Credential> {
-    if !cursor_usage::regular_file(path) {
-        return None;
-    }
-    // Never invoke the CLI, consult Keychain, or refresh/write Cursor's login state.
-    let auth: AuthFile = serde_json::from_reader(File::open(path).ok()?.take(64 * 1024)).ok()?;
-    if auth.signed_out {
-        return None;
-    }
-    auth.api_key
-        .and_then(nonempty)
-        .map(Credential::ApiKey)
-        .or_else(|| {
-            auth.access_token
-                .and_then(nonempty)
-                .map(Credential::AccessToken)
-        })
 }
 
 struct SyncPlan {
@@ -284,15 +229,15 @@ impl WireEvent {
         if !(start..=end).contains(&timestamp_ms) {
             return Ok(None);
         }
-        let model = self
-            .model
-            .and_then(nonempty)
-            .context("missing Cursor usage model")?;
+        let normalized = |value: Option<String>| {
+            value.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty())
+        };
+        let model = normalized(self.model).context("missing Cursor usage model")?;
         Ok(Some(CloudUsageEvent {
-            event_id: self.usage_event_id.and_then(nonempty),
+            event_id: normalized(self.usage_event_id),
             timestamp_ms,
             model,
-            conversation_id: self.conversation_id.and_then(nonempty),
+            conversation_id: normalized(self.conversation_id),
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
             cache_read_tokens: usage.cache_read_tokens,
@@ -306,27 +251,9 @@ async fn fetch(plan: &SyncPlan, origin: &str, page_size: u32) -> Result<Vec<Clou
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let access_token = match &plan.credential {
-        Credential::AccessToken(token) => token.clone(),
-        Credential::ApiKey(api_key) => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Exchange {
-                access_token: String,
-            }
-            let response = client
-                .post(format!("{origin}{EXCHANGE}"))
-                .bearer_auth(api_key)
-                .json(&json!({}))
-                .send()
-                .await?;
-            if !response.status().is_success() {
-                bail!("Cursor API key exchange failed");
-            }
-            nonempty(response.json::<Exchange>().await?.access_token)
-                .context("missing Cursor access token")?
-        }
-    };
+    let access_token = resolve_cursor_access_token(&client, origin, &plan.credential)
+        .await?
+        .context("missing Cursor access token")?;
     let mut rows = Vec::new();
     let mut raw_count = 0;
     let mut total = None;
@@ -399,29 +326,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_plain_cursor_credentials_without_using_the_secret_store() {
-        let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("auth.json");
-        assert!(read_auth(&path).is_none());
-        for data in [
-            r#"{"storedIn":"os-secret-store"}"#,
-            r#"{"accessToken":"example","signedOut":true}"#,
-            r#"{"refreshToken":"example"}"#,
-            r#"{"accessToken":" "}"#,
-            "{ broken",
-        ] {
-            fs::write(&path, data).unwrap();
-            assert!(read_auth(&path).is_none());
-        }
-        fs::write(&path, r#"{"accessToken":"example","apiKey":" key "}"#).unwrap();
-        assert!(matches!(read_auth(&path), Some(Credential::ApiKey(key)) if key == "key"));
-        fs::write(&path, r#"{"accessToken":"example"}"#).unwrap();
-        assert!(
-            matches!(read_auth(&path), Some(Credential::AccessToken(token)) if token == "example")
-        );
-    }
-
-    #[test]
     fn successful_sync_reopens_a_bounded_overlap_and_coalesces_other_processes() {
         let home = tempfile::tempdir().unwrap();
         let plan =
@@ -454,7 +358,7 @@ mod tests {
         let fixture = Arc::new(Fixture::default());
         let app = Router::new()
             .route(
-                EXCHANGE,
+                "/auth/exchange_user_api_key",
                 post(|headers: HeaderMap, Json(body): Json<Value>| async move {
                     assert_eq!(headers["authorization"], "Bearer fake-key");
                     assert_eq!(body, json!({}));
