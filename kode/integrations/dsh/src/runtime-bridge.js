@@ -195,11 +195,12 @@ export class RuntimeBridge {
     }
   }
   projection(row, agent) {
-    const selection = agent?.session.requestHeader?.()?.config ?? row.projections?.values?.modelSelection?.lastUsed ?? {}
+    const state = agent?.ctx?.sessionProjections?.stateOf(agent.session, 'modelSelection') ?? row.projections?.values?.modelSelection
+    const selection = state?.pending ?? state?.next ?? agent?.session.requestHeader?.()?.config ?? state?.lastUsed ?? {}
     const binding = this.service('kodeAgents').profiles.binding(row.sessionId)
     const profile = binding?.profile
     const running = agent ? agent.status === 'running' : Boolean(row.running)
-    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title: row.projections?.values?.title ?? row.title ?? '未命名会话', model: selection.model ?? profile?.defaultModel ?? '', status: running ? 'busy' : 'idle', cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
+    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title: row.projections?.values?.title ?? row.title ?? '未命名会话', model: selection.model ?? profile?.defaultModel ?? '', reasoning_effort: selection.reasoningEffort ?? profile?.defaultReasoningEffort ?? null, status: running ? 'busy' : 'idle', cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
   }
   publish(options = {}) {
     if (this.publishActive) {
@@ -665,7 +666,7 @@ export class RuntimeBridge {
       const profile = runtime.profiles.list().find(profile => `dsh:${profile.id}` === payload.backend_key)
       if (!profile) throw new Error('Agent configuration unavailable')
       const models = await runtime.adapter.listModels(profileRoute(profile.id), profile)
-      return { models: models.map(model => ({ id: model.id, label: model.name })), custom_allowed: true }
+      return { models: models.map(model => ({ id: model.id, label: model.name, is_default: profile.defaultModel ? model.id === profile.defaultModel : model.isDefault, reasoning_efforts: model.reasoningEfforts, default_reasoning_effort: model.defaultReasoningEffort })), custom_allowed: true }
     }
     if (kind === 'create_session') {
       await runtime.profiles.reload?.()
@@ -690,14 +691,14 @@ export class RuntimeBridge {
       // finish in the background. The first turn resolves the advertised model
       // and fails there if it is unknown.
       let models = (await runtime.adapter.warmModels?.(provider, profile, hint)) ?? null
-      if (payload.strict_selection || runtime.profiles.authorityNodeId) {
+      if (payload.strict_selection || runtime.profiles.authorityNodeId || payload.reasoning_effort != null) {
         models ??= await runtime.adapter.listModels(provider, profile, hint)
-        if (payload.model && !models.some(row => row.id === payload.model)) throw new Error('The selected model is no longer advertised by this Agent on this Host')
+        if ((payload.strict_selection || runtime.profiles.authorityNodeId) && payload.model && !models.some(row => row.id === payload.model)) throw new Error('The selected model is no longer advertised by this Agent on this Host')
       } else if (!models && hint) {
         const pending = Promise.resolve(runtime.adapter.listModels?.(provider, profile, hint))
         pending.catch(error => { this.ctx.logger?.warn?.('Kode runtime: warming the model catalog after create_session failed: %s', error.message) })
         models = await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => resolve(null), CREATE_MODEL_WAIT_MS).unref?.() ?? setTimeout(() => resolve(null), CREATE_MODEL_WAIT_MS)
+          const timer = setTimeout(() => resolve(null), CREATE_MODEL_WAIT_MS)
           pending.then(value => { clearTimeout(timer); resolve(value) }, error => { clearTimeout(timer); reject(error) })
         })
       } else if (!models) {
@@ -856,8 +857,23 @@ export class RuntimeBridge {
     if (kind === 'model') {
       const profile = runtime.profiles.binding(sessionId)?.profile
       if (!profile) throw new Error('Session Agent configuration unavailable')
-      const result = agent.selectModel({ provider: profileRoute(profile.id), model: payload.model })
-      await agent.ctx.sessions.flush(agent.session); return result
+      const provider = profileRoute(profile.id)
+      const effort = payload.reasoning_effort ?? undefined
+      const selection = effort === undefined
+        ? { model: payload.model }
+        : resolveDefaultSelection(await runtime.adapter.listModels(provider, profile, payload.model), { model: payload.model, reasoningEffort: effort })
+      const result = agent.selectModel({ provider, model: selection.model, reasoningEffort: selection.reasoningEffort })
+      await agent.ctx.sessions.flush(agent.session)
+      this.coldStamps.delete(sessionId)
+      this.emit(sessionId, {
+        key: `model:${id}`,
+        kind: 'meta',
+        payload: {
+          model: selection.model,
+          reasoning_effort: selection.reasoningEffort ?? profile.defaultReasoningEffort ?? null,
+        },
+      })
+      return result
     }
     if (kind === 'mode') {
       const service = this.service('permissionPresets')

@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'backend_identity.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -10,8 +9,11 @@ import '../../api/api_client.dart';
 import '../../protocol/session_setup.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
+import 'backend_identity.dart';
 import 'directory_picker_screen.dart';
 import 'project_path_tile.dart';
+import 'model_option_tile.dart';
+import 'reasoning_effort_picker.dart';
 
 class NewSessionScreen extends ConsumerStatefulWidget {
   const NewSessionScreen({super.key, this.initialCwd});
@@ -31,6 +33,10 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
   BackendOption? _backend;
   ModelCatalogue? _models;
   String _model = '';
+  String? _effort;
+
+  ModelOption? get _selectedModel =>
+      _models?.models.where((model) => model.id == _model).firstOrNull;
   bool _custom = false;
   bool _bypass = false;
   bool _loading = true;
@@ -97,7 +103,10 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
   Future<void> _loadModels() async {
     final generation = ++_modelGeneration;
     final backend = _backend;
+    final previousModel = _model;
+    final previousEffort = _effort;
     setState(() {
+      _effort = null;
       _models = null;
       _model = '';
       _custom = false;
@@ -109,7 +118,18 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
     try {
       final result = await _api!.listModels(backend.key);
       if (!_current || generation != _modelGeneration) return;
-      setState(() => _models = result);
+      setState(() {
+        _models = result;
+        if (previousModel.isNotEmpty &&
+            result.models.any((model) => model.id == previousModel)) {
+          _model = previousModel;
+        } else if (previousEffort != null) {
+          _model =
+              result.models.where((model) => model.isDefault).firstOrNull?.id ??
+              '';
+        }
+        _effort = _selectedModel?.resolveEffort(previousEffort);
+      });
     } catch (error) {
       if (!_current || generation != _modelGeneration) return;
       setState(
@@ -168,6 +188,7 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
         backendKey: _backend!.key,
         cwd: _cwd.text.trim(),
         model: model.isEmpty ? null : model,
+        reasoningEffort: _effort,
         permissionMode: _bypass && _backend!.bypassLabel != null
             ? 'bypass'
             : null,
@@ -192,7 +213,11 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
           error.status >= 500;
       setState(() {
         _uncertain = uncertain;
-        _submitError = uncertain
+        _submitError =
+            error is ApiException &&
+                error.error == 'creation_effort_unconfirmed'
+            ? error.detail
+            : uncertain
             ? 'Creation result is not confirmed. Check again to retrieve the same request, or check the session list before creating another.'
             : _errorText(
                 error,
@@ -247,29 +272,39 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
     final value = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            ListTile(
-              title: const Text('Backend default'),
-              onTap: () => Navigator.pop(context, ''),
-            ),
-            for (final model in {
-              for (final m in _models?.models ?? <ModelOption>[])
-                if (m.id.isNotEmpty && m.id != '__custom__') m.id: m,
-            }.values)
-              ListTile(
-                title: Text(model.label),
-                subtitle: Text(model.id),
-                onTap: () => Navigator.pop(context, model.id),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .82,
+          ),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            children: [
+              ModelOptionTile(
+                label: 'Backend default',
+                selected: !_custom && _model.isEmpty,
+                onTap: () => Navigator.pop(context, ''),
               ),
-            if (_models?.customAllowed ?? true)
-              ListTile(
-                title: const Text('Custom model…'),
-                onTap: () => Navigator.pop(context, '__custom__'),
-              ),
-          ],
+              for (final model in {
+                for (final m in _models?.models ?? <ModelOption>[])
+                  if (m.id.isNotEmpty && m.id != '__custom__') m.id: m,
+              }.values)
+                ModelOptionTile(
+                  label: model.label,
+                  id: model.id,
+                  selected: model.id == _model,
+                  onTap: () => Navigator.pop(context, model.id),
+                ),
+              if (_models?.customAllowed ?? true)
+                ModelOptionTile(
+                  label: 'Custom model…',
+                  selected: _custom,
+                  onTap: () => Navigator.pop(context, '__custom__'),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -282,6 +317,7 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
     setState(() {
       _custom = value == '__custom__';
       _model = _custom ? '' : value;
+      _effort = _custom ? null : _selectedModel?.resolveEffort(_effort);
       _dirty = true;
     });
   }
@@ -436,7 +472,9 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                                               size: 24,
                                             ),
                                             label: Text(
-                                              backendIdentity(backend.key).label,
+                                              backendIdentity(
+                                                backend.key,
+                                              ).label,
                                             ),
                                             selected:
                                                 _backend?.key == backend.key,
@@ -519,6 +557,34 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                                         Text(_models!.warning!),
                                       const SizedBox(height: 20),
                                     ],
+                                    AnimatedSize(
+                                      duration: const Duration(
+                                        milliseconds: 200,
+                                      ),
+                                      alignment: Alignment.topCenter,
+                                      child: switch (_selectedModel) {
+                                        final model?
+                                            when model
+                                                .reasoningEfforts
+                                                .isNotEmpty =>
+                                          Padding(
+                                            padding: const EdgeInsets.only(
+                                              bottom: 12,
+                                            ),
+                                            child: ReasoningEffortPicker(
+                                              model: model,
+                                              value: _effort,
+                                              onChanged: _locked
+                                                  ? null
+                                                  : (value) => setState(() {
+                                                      _effort = value;
+                                                      _dirty = true;
+                                                    }),
+                                            ),
+                                          ),
+                                        _ => const SizedBox.shrink(),
+                                      },
+                                    ),
                                     if (_backend?.bypassLabel != null) ...[
                                       SwitchListTile(
                                         key: const ValueKey(
@@ -574,8 +640,8 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                                 '${backendIdentity(_backend!.key).label} · ${_custom
                                     ? _customModel.text
                                     : _model.isEmpty
-                                    ? "Backend default"
-                                    : _model} · ${directoryName(_cwd.text)}',
+                                    ? 'Backend default'
+                                    : _model}${_effort == null ? '' : ' · ${_selectedModel?.effort(_effort)?.label ?? _effort}'} · ${directoryName(_cwd.text)}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),

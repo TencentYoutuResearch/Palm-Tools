@@ -298,6 +298,7 @@ class SessionImageRef {
 
 /// 协议 §4.1 / §5.3 session 对象。
 class SessionDto {
+  final String? reasoningEffort;
   final int id;
   final String backendKey;
   final String title;
@@ -340,6 +341,7 @@ class SessionDto {
   bool get isBot => botId != null && botId!.trim().isNotEmpty;
 
   SessionDto({
+    this.reasoningEffort,
     required this.id,
     required this.backendKey,
     required this.title,
@@ -374,6 +376,7 @@ class SessionDto {
 
   factory SessionDto.fromJson(Map<String, dynamic> j) => SessionDto(
     id: (j['id'] as num).toInt(),
+    reasoningEffort: j['reasoning_effort'] as String?,
     backendKey: j['backend_key'] as String? ?? '?',
     title: j['title'] as String? ?? '',
     model: j['model'] as String? ?? 'auto',
@@ -412,6 +415,8 @@ class SessionDto {
   );
 
   SessionDto copyWith({
+    String? reasoningEffort,
+    bool clearReasoningEffort = false,
     String? title,
     String? model,
     String? status,
@@ -423,6 +428,9 @@ class SessionDto {
     backendKey: backendKey,
     title: title ?? this.title,
     model: model ?? this.model,
+    reasoningEffort: clearReasoningEffort
+        ? null
+        : reasoningEffort ?? this.reasoningEffort,
     status: status ?? this.status,
     cwd: cwd,
     sessionUuid: sessionUuid,

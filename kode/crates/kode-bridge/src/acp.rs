@@ -388,13 +388,19 @@ impl Client {
         Ok(())
     }
     pub async fn set_model(&self, model: &str) -> Result<(), String> {
+        self.set_model_with_effort(model, None).await
+    }
+
+    pub async fn set_model_with_effort(&self, model: &str, effort: Option<&str>) -> Result<(), String> {
         if !self.interactions.lock().is_empty() {
             return Err("Resolve the pending interaction before switching models".into());
         }
         if self.busy.swap(true, Ordering::AcqRel) {
             return Err("Wait for the current turn before switching models".into());
         }
-        let result = if let Some(result) = self.select_config_option("model", model).await {
+        let result = if self.current_model().as_deref() == Some(model) && effort.is_some() {
+            Ok(())
+        } else if let Some(result) = self.select_config_option("model", model).await {
             result
         } else if self.legacy_models.load(Ordering::Acquire) {
             self.request(
@@ -407,15 +413,28 @@ impl Client {
         } else {
             Err("This ACP agent does not advertise model switching".into())
         };
-        self.busy.store(false, Ordering::Release);
-        result?;
+        if let Err(error) = result {
+            self.busy.store(false, Ordering::Release);
+            return Err(error);
+        }
+        let result = match effort {
+            Some(value) => self.select_config_option("thought_level", value).await
+                .unwrap_or_else(|| Err("This ACP agent does not advertise reasoning effort switching".into())),
+            None => Ok(()),
+        };
+        let actual_effort = self.config_options.lock().iter()
+            .find(|option| option["category"] == "thought_level")
+            .and_then(|option| option["currentValue"].as_str())
+            .map(str::to_owned);
         if let Some(ctx) = self.ctx.upgrade() {
             if let Some(session) = ctx.sessions.lock().get_mut(&self.local_id) {
                 session.state.model = model.to_owned();
+                session.state.reasoning_effort = actual_effort.clone();
             }
         }
-        self.emit("meta", json!({"model":model}));
-        Ok(())
+        self.emit("meta", json!({"model":model,"reasoning_effort":actual_effort}));
+        self.busy.store(false, Ordering::Release);
+        result
     }
 
     /// Model the agent currently reports through its config options.
@@ -1113,22 +1132,23 @@ mod model_tests {
         backend.default_model = None;
         backend.args = vec!["-u".into(), "-c".into(), r#"
 import json, sys
+effort={'id':'native-effort','category':'thought_level','type':'select','currentValue':'low','options':[{'value':'low'},{'value':'high'}]}
 option={'id':'provider-model','category':'model','type':'select','currentValue':'old','options':[{'value':'old','name':'Old'},{'value':'new','name':'New'}]}
 for line in sys.stdin:
     frame=json.loads(line)
     method=frame.get('method')
     if 'id' not in frame: continue
     if method=='initialize': result={'protocolVersion':1,'agentCapabilities':{}}
-    elif method=='session/new': result={'sessionId':'native-test','configOptions':[option], 'models':{'currentModelId':'old'}}
+    elif method=='session/new': result={'sessionId':'native-test','configOptions':[option,effort], 'models':{'currentModelId':'old'}}
     elif method=='session/prompt':
         if frame['params']['prompt'][0]['text']=='fail':
             print(json.dumps({'jsonrpc':'2.0','id':frame['id'],'error':{'code':-32000,'message':'prompt failed'}}),flush=True)
             continue
         result={'stopReason':'end_turn'}
     elif method=='session/set_config_option':
-        assert frame['params']['configId']=='provider-model'
-        if frame['params']['value']!='unconfirmed': option['currentValue']=frame['params']['value']
-        result={'configOptions':[option]}
+        selected=next(o for o in [option,effort] if o['id']==frame['params']['configId'])
+        if frame['params']['value']!='unconfirmed': selected['currentValue']=frame['params']['value']
+        result={'configOptions':[option,effort]}
     else:
         print(json.dumps({'jsonrpc':'2.0','id':frame['id'],'error':{'code':-32601,'message':'unsupported method'}}),flush=True)
         continue
@@ -1161,6 +1181,11 @@ for line in sys.stdin:
         assert_eq!(ctx.sessions.lock().get(&991).unwrap().state.model, "old");
         client.set_model("new").await.unwrap();
         assert_eq!(ctx.sessions.lock().get(&991).unwrap().state.model, "new");
+        let mut meta = ctx.bus.subscribe();
+        client.set_model_with_effort("new", Some("high")).await.unwrap();
+        assert_eq!(ctx.sessions.lock()[&991].state.reasoning_effort.as_deref(), Some("high"));
+        assert!(std::iter::from_fn(|| meta.try_recv().ok())
+            .any(|event| event.r#type == "meta" && event.payload["reasoning_effort"] == "high"));
         client.receive(json!({"method":"session/update","params":{"sessionId":"native-test","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"provider-model","category":"model","type":"select","currentValue":"external"}]}}}));
         assert_eq!(
             ctx.sessions.lock().get(&991).unwrap().state.model,

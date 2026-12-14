@@ -385,11 +385,15 @@ impl SessionIndex {
 }
 
 /// Folds an event into a session DTO. Mirrors kode-sync-server: `meta` is a
-/// sparse update where JSON null means "unchanged".
+/// sparse update. Explicit null clears reasoning effort, while older fields
+/// retain their existing null-as-unchanged behavior.
 fn patch_dto(dto: &mut Value, envelope: &CloudEnvelope) {
     match envelope.kind.as_str() {
         "session.created" | "session.updated" => *dto = envelope.payload.clone(),
         "meta" => {
+            if let Some(effort) = envelope.payload.get("reasoning_effort") {
+                dto["reasoning_effort"] = effort.clone();
+            }
             for field in ["title", "model", "context_pct", "cost_usd"] {
                 if let Some(v) = envelope.payload.get(field).filter(|v| !v.is_null()) {
                     dto[field] = v.clone();
@@ -447,6 +451,19 @@ mod tests {
         AgentEnvelope {
             seq: Some(seq),
             ..event(local, kind, payload)
+        }
+    }
+
+    #[test]
+    fn meta_can_set_preserve_and_clear_reasoning_effort() {
+        let mut dto = json!({"model":"m"});
+        for (payload, expected) in [
+            (json!({"reasoning_effort":"high"}), json!("high")),
+            (json!({"title":"New title"}), json!("high")),
+            (json!({"reasoning_effort":null}), Value::Null),
+        ] {
+            patch_dto(&mut dto, &CloudEnvelope::new(1, "meta", payload, 1));
+            assert_eq!(dto.get("reasoning_effort"), Some(&expected));
         }
     }
 

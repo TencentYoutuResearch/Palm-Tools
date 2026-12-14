@@ -35,10 +35,66 @@ class BackendCatalogue {
       );
 }
 
-class ModelOption {
-  const ModelOption({required this.id, required this.label});
+class ReasoningEffortOption {
+  const ReasoningEffortOption(this.id, this.label, [this.description]);
   final String id;
   final String label;
+  final String? description;
+
+  static String displayLabel(String id) => switch (id) {
+    'xhigh' => 'Extra High',
+    '' => '',
+    _ => id[0].toUpperCase() + id.substring(1),
+  };
+
+  static ReasoningEffortOption? tryParse(Object? value) => switch (value) {
+    String id when id.isNotEmpty => ReasoningEffortOption(id, displayLabel(id)),
+    {'id': String id} when id.isNotEmpty => ReasoningEffortOption(
+      id,
+      switch (value['label'] ?? value['name']) {
+        String label when label.isNotEmpty && label != id => label,
+        _ => displayLabel(id),
+      },
+      value['description'] as String?,
+    ),
+    _ => null,
+  };
+}
+
+class ModelOption {
+  const ModelOption({
+    required this.id,
+    required this.label,
+    this.reasoningEfforts = const [],
+    this.defaultReasoningEffort,
+    this.isDefault = false,
+  });
+  final String id;
+  final String label;
+  final List<ReasoningEffortOption> reasoningEfforts;
+  final String? defaultReasoningEffort;
+  final bool isDefault;
+
+  factory ModelOption.fromJson(Map<String, dynamic> json) => ModelOption(
+    id: json['id'] as String,
+    label: json['label'] as String? ?? json['id'] as String,
+    reasoningEfforts:
+        ((json['reasoning_efforts'] ?? json['reasoningEfforts']) as List? ??
+                const [])
+            .map(ReasoningEffortOption.tryParse)
+            .nonNulls
+            .toList(),
+    defaultReasoningEffort:
+        (json['default_reasoning_effort'] ?? json['defaultReasoningEffort'])
+            as String?,
+    isDefault: json['is_default'] == true,
+  );
+
+  ReasoningEffortOption? effort(String? id) =>
+      reasoningEfforts.where((option) => option.id == id).firstOrNull;
+
+  String? resolveEffort(String? previous) =>
+      effort(previous)?.id ?? effort(defaultReasoningEffort)?.id;
 }
 
 class ModelCatalogue {
@@ -48,12 +104,8 @@ class ModelCatalogue {
   final String? warning;
   factory ModelCatalogue.fromJson(Map<String, dynamic> json) => ModelCatalogue(
     (json['models'] as List? ?? [])
-        .map(
-          (item) => ModelOption(
-            id: item['id'] as String,
-            label: item['label'] as String? ?? item['id'] as String,
-          ),
-        )
+        .cast<Map<String, dynamic>>()
+        .map(ModelOption.fromJson)
         .toList(),
     customAllowed: json['custom_allowed'] as bool? ?? true,
     warning: json['warning'] as String?,

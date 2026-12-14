@@ -53,6 +53,8 @@ pub struct DiscoveredModel {
     pub is_default: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_effort: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -227,6 +229,7 @@ fn parse_codex_models(result: &Value) -> Vec<DiscoveredModel> {
                 .as_str()?
                 .to_string();
             Some(DiscoveredModel {
+                default_reasoning_effort: m["defaultReasoningEffort"].as_str().map(str::to_owned),
                 reasoning_efforts: m["supportedReasoningEfforts"].as_array().into_iter().flatten()
                     .filter_map(|option| option["reasoningEffort"].as_str())
                     .map(str::to_owned).collect(),
@@ -340,6 +343,7 @@ fn parse_codebuddy_models(result: &Value) -> Vec<DiscoveredModel> {
                 .to_string();
             Some(DiscoveredModel {
                 reasoning_efforts: Vec::new(),
+                default_reasoning_effort: None,
                 label: m
                     .get("name")
                     .and_then(Value::as_str)
@@ -440,6 +444,7 @@ async fn discover_claude(backend: &str, command: &str) -> Result<ModelDiscoveryR
         .into_iter()
         .map(|id| DiscoveredModel {
             reasoning_efforts: efforts.clone(),
+            default_reasoning_effort: None,
             id: id.into(),
             label: id.into(),
             description: None,
@@ -567,6 +572,7 @@ fn parse_tclaude_models(text: &str) -> Vec<DiscoveredModel> {
         })
         .map(|id| DiscoveredModel {
             reasoning_efforts: Vec::new(),
+                default_reasoning_effort: None,
             id: id.into(),
             label: id.into(),
             description: None,
@@ -594,6 +600,7 @@ fn parse_cursor_models(text: &str) -> Vec<DiscoveredModel> {
                 .unwrap_or(label);
             Some(DiscoveredModel {
                 reasoning_efforts: Vec::new(),
+                default_reasoning_effort: None,
                 id: id.into(),
                 label: label.into(),
                 description: None,
@@ -653,6 +660,7 @@ fn parse_antigravity_models(text: &str) -> Vec<DiscoveredModel> {
             }
             Some(DiscoveredModel {
                 reasoning_efforts: Vec::new(),
+                default_reasoning_effort: None,
                 id: id.into(),
                 label: if label.is_empty() {
                     id.into()
@@ -819,12 +827,13 @@ printf '{"id":2,"result":{"data":[{"id":"%s","isDefault":true}]}}\n' "$KODE_MODE
     #[test]
     fn parses_codex_model_list() {
         let models = parse_codex_models(
-            &json!({"data":[{"id":"gpt-5.4","displayName":"GPT-5.4","description":"Fast","isDefault":true}]}),
+            &json!({"data":[{"id":"gpt-5.4","displayName":"GPT-5.4","description":"Fast","isDefault":true,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}),
         );
         assert_eq!(
             models,
             vec![DiscoveredModel {
-                reasoning_efforts: Vec::new(),
+                reasoning_efforts: vec!["low".into(), "high".into()],
+                default_reasoning_effort: Some("high".into()),
                 id: "gpt-5.4".into(),
                 label: "GPT-5.4".into(),
                 description: Some("Fast".into()),

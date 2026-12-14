@@ -2188,6 +2188,7 @@ pub fn session_snapshots(ctx: &crate::Ctx) -> Vec<Value> {
                     "transport_kind": if session.args == ["--acp"] { "acp" } else { "pty" },
                     "title": session.state.title,
                     "model": session.state.model,
+                    "reasoning_effort": session.state.reasoning_effort,
                     "status": status,
                     "cwd": session.cwd.to_string_lossy(),
                     "session_uuid": session.session_id,
@@ -3419,7 +3420,7 @@ pub async fn execute_local_command(
             None => Err("plan response command is missing accept".into()),
         },
         "model" => match payload.get("model").and_then(Value::as_str) {
-            Some(model) => crate::set_session_model(ctx, id, model).await,
+            Some(model) => crate::set_session_model_with_effort(ctx, id, model, payload["reasoning_effort"].as_str()).await,
             None => Err("model command is missing model".into()),
         },
         "mode" => match payload.get("mode").and_then(Value::as_str) {

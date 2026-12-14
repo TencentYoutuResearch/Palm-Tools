@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -5,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
+import 'package:kode_mobile/src/protocol/session_setup.dart';
 import 'package:kode_mobile/src/state/providers.dart';
 import 'package:kode_mobile/src/ui/glass.dart';
 import 'package:kode_mobile/src/ui/theme.dart';
@@ -28,6 +30,7 @@ class PreviewApi extends ApiClient {
       backendKey: 'codex',
       title: 'Polish the mobile experience',
       model: 'gpt-test',
+      reasoningEffort: 'high',
       status: 'busy',
       cwd: '/workspace/kode',
       tokens: TokensDto(total: 18400),
@@ -79,6 +82,33 @@ class PreviewApi extends ApiClient {
   ];
 }
 
+class _EffortPreviewApi extends PreviewApi {
+  final selections = <(int, String, String?)>[];
+
+  @override
+  Future<List<SessionDto>> listSessions() async => [
+    (await super.listSessions()).first.copyWith(status: 'idle'),
+  ];
+
+  @override
+  Future<ModelCatalogue> listModels(String backendKey) async =>
+      const ModelCatalogue([
+        ModelOption(
+          id: 'gpt-test',
+          label: 'GPT Test',
+          reasoningEfforts: [
+            ReasoningEffortOption('low', 'Low'),
+            ReasoningEffortOption('high', 'High'),
+          ],
+        ),
+      ]);
+
+  @override
+  Future<void> setModel(int id, String model, {String? reasoningEffort}) async {
+    selections.add((id, model, reasoningEffort));
+  }
+}
+
 void main() {
   const output = String.fromEnvironment('GLASS_SCREENSHOT_DIR');
   const fontPath = String.fromEnvironment('GLASS_FONT_PATH');
@@ -103,6 +133,54 @@ void main() {
       await (FontLoader('MaterialIcons')..addFont(Future.value(bytes))).load();
     }
   });
+
+  testWidgets(
+    'composer applies an effort-only change and follows desktop meta',
+    (tester) async {
+      final api = _EffortPreviewApi();
+      final events = StreamController<Envelope>.broadcast();
+      addTearDown(events.close);
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            apiClientProvider.overrideWithValue(api),
+            eventStreamProvider.overrideWith((ref) => events.stream),
+          ],
+          child: const MaterialApp(home: SessionDetailScreen(sessionId: 1)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('session-composer-input')));
+      await tester.pumpAndSettle();
+      expect(find.text('gpt-test · High'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('session-composer-model')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Low'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(api.selections, [(1, 'gpt-test', 'low')]);
+      events.add(
+        Envelope(
+          protocolVersion: 'v1',
+          schemaVersion: 1,
+          sessionId: 1,
+          ts: 10,
+          type: 'meta',
+          payload: {'reasoning_effort': 'low'},
+        ),
+      );
+      await tester.pump();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('session-composer-input')));
+      await tester.pumpAndSettle();
+      expect(find.text('gpt-test · Low'), findsOneWidget);
+    },
+  );
 
   testWidgets('high contrast and reduced motion remove backdrop filtering', (
     tester,
@@ -192,7 +270,7 @@ void main() {
           );
         }
         if (page == 'conversation') {
-          expect(find.text('gpt-test'), findsNothing);
+          expect(find.text('gpt-test · High'), findsNothing);
           await tester.tap(
             find.byKey(const ValueKey('session-composer-input')),
           );
@@ -209,7 +287,7 @@ void main() {
           expect(
             find.descendant(
               of: find.byKey(const ValueKey('session-floating-composer')),
-              matching: find.text('gpt-test'),
+              matching: find.text('gpt-test · High'),
             ),
             findsOneWidget,
           );

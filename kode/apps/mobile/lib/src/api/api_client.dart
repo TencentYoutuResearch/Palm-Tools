@@ -13,6 +13,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/io.dart';
 
@@ -187,11 +188,14 @@ class ApiClient {
     required String backendKey,
     String? cwd,
     String? model,
+    String? reasoningEffort,
     String? resumeSessionUuid,
     String? permissionMode,
     String? requestId,
   }) async {
     final key = requestId ?? _idempotencyKey();
+    final effort = reasoningEffort?.trim();
+    var legacyRelay = false;
     Future<Response<dynamic>> send() => _dio.post(
       '/api/v1/sessions',
       options: Options(
@@ -202,6 +206,8 @@ class ApiClient {
         'backend_key': backendKey,
         'cwd': ?cwd,
         'model': ?model,
+        if (!legacyRelay && effort != null && effort.isNotEmpty)
+          'reasoning_effort': effort,
         'resume_session_uuid': ?resumeSessionUuid,
         'permission_mode': ?permissionMode,
       },
@@ -211,9 +217,21 @@ class ApiClient {
       await _gateway.ensureReady(refresh: true);
       resp = await send();
     }
-    for (var attempt = 0;
-        _isMigrationConflict(resp) && attempt < 7;
-        attempt++) {
+    final rejection = resp.data.toString().toLowerCase();
+    if (effort != null &&
+        effort.isNotEmpty &&
+        (resp.statusCode == 400 || resp.statusCode == 422) &&
+        rejection.contains('unknown field') &&
+        rejection.contains('reasoning_effort')) {
+      legacyRelay = true;
+      debugPrint('[api] legacy_fallback=relay_create_reasoning_effort');
+      resp = await send();
+    }
+    for (
+      var attempt = 0;
+      _isMigrationConflict(resp) && attempt < 7;
+      attempt++
+    ) {
       await Future<void>.delayed(const Duration(milliseconds: 300));
       resp = await send();
     }
@@ -226,7 +244,24 @@ class ApiClient {
             'Creation is still pending. Check again.',
       );
     }
-    return SessionDto.fromJson(resp.data as Map<String, dynamic>);
+    final session = SessionDto.fromJson(resp.data as Map<String, dynamic>);
+    if (legacyRelay) {
+      try {
+        await setModel(
+          session.id,
+          model ?? session.model,
+          reasoningEffort: effort,
+        );
+      } catch (error) {
+        throw ApiException(
+          409,
+          'creation_effort_unconfirmed',
+          'Session created, but the desktop could not confirm the reasoning effort. Check again to retry the same session. $error',
+        );
+      }
+      return session.copyWith(reasoningEffort: effort);
+    }
+    return session;
   }
 
   /// Stop a session on the desktop. A direct bridge returns 204. The sync
@@ -376,9 +411,9 @@ class ApiClient {
     }
   }
 
-  Uri mediaUri(int sessionId, String path) =>
-      Uri.parse('${endpoint.baseUrl}/api/v1/sessions/$sessionId/media')
-          .replace(queryParameters: {'path': path});
+  Uri mediaUri(int sessionId, String path) => Uri.parse(
+    '${endpoint.baseUrl}/api/v1/sessions/$sessionId/media',
+  ).replace(queryParameters: {'path': path});
 
   Future<Map<String, String>> mediaHeaders() async => {
     ...await _gateway.websocketHeaders(endpoint.token, endpoint.activeWorkerId),
@@ -786,11 +821,15 @@ class ApiClient {
   }
 
   /// Change this session model and wait for the desktop execution receipt.
-  Future<void> setModel(int id, String model) async {
+  Future<void> setModel(int id, String model, {String? reasoningEffort}) async {
     final resp = await _dio.post(
       '/api/v1/sessions/$id/model',
       options: Options(headers: {'Idempotency-Key': _idempotencyKey()}),
-      data: {'model': model},
+      data: {
+        'model': model,
+        if (reasoningEffort != null && reasoningEffort.trim().isNotEmpty)
+          'reasoning_effort': reasoningEffort.trim(),
+      },
     );
     _check(resp);
     await _waitForActionExecution(id, resp);
